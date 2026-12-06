@@ -6,22 +6,23 @@
 //! default preset and the bindings), the real campaign schema and the real campaign owner, copied into a temporary
 //! directory where the checks change files; nothing in the installation is touched. A missing installed file is a
 //! failure of the suite, not a skipped check.
+use crate::error::ErrorKind;
 
 use crate::bench_preset::{
-    self, dumps_sorted, load_bindings, load_preset, resolve, resolve_text, serving_caps,
-    validate_preset, CallDepth, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
+    self, dumps_sorted, load_bindings, load_preset, resolve_path, resolve_transport, serving_caps,
+    validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
     KNOB_SPECS, OPTION_KEYS, TOP_KEYS,
 };
 use crate::bench_preset_cli::Runtime;
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pysort::py_eq;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::SCHEMA_REL;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::FULL_REPEATS_MIN;
+use agent_runtime_support::json::wire::Record;
 use ring::digest::{digest, SHA256};
 use std::path::{Path, PathBuf};
 
@@ -65,56 +66,53 @@ const SNAP_KNOBS: [&str; 17] = [
 
 // ── value helpers ───────────────────────────────────────────────────────────────
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    record_text(text)
 }
 
-fn n(number: i64) -> PyValue {
-    PyValue::int(number)
+fn n(number: i64) -> Record {
+    record_int(number)
 }
 
-fn ints(numbers: &[i64]) -> PyValue {
-    PyValue::List(numbers.iter().map(|&number| n(number)).collect())
+fn ints(numbers: &[i64]) -> Record {
+    Record::Array(numbers.iter().map(|&number| n(number)).collect())
 }
 
-fn dict(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::new();
+fn dict(pairs: Vec<(&str, Record)>) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in pairs {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    map
 }
 
 /// `value[path...]`, `None` when a step is missing (the suite only reads documents it knows are shaped).
-fn at(value: &PyValue, path: &[&str]) -> PyValue {
+fn at(value: &Record, path: &[&str]) -> Record {
     let mut current = value.clone();
     for key in path {
-        current = match current.peel() {
-            PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-            _ => PyValue::None,
-        };
+        current = current.get(key).cloned().unwrap_or(Record::Null);
     }
     current
 }
 
-fn is(value: &PyValue, text: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(text))
+fn is(value: &Record, text: &str) -> bool {
+    CampaignField::Open(value).text_is(text)
 }
 
-fn is_int(value: &PyValue, number: i64) -> bool {
-    py_eq(value, &n(number))
+fn is_int(value: &Record, number: i64) -> bool {
+    bench_preset::equal_records(value, &n(number))
 }
 
-fn starts_with(value: &PyValue, prefix: &str) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().is_some_and(|own| own.starts_with(prefix)),
+fn starts_with(value: &Record, prefix: &str) -> bool {
+    match value {
+        Record::String(text) => text.as_str().is_some_and(|own| own.starts_with(prefix)),
         _ => false,
     }
 }
 
-fn contains_text(value: &PyValue, needle: &str) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().is_some_and(|own| own.contains(needle)),
+fn contains_text(value: &Record, needle: &str) -> bool {
+    match value {
+        Record::String(text) => text.as_str().is_some_and(|own| own.contains(needle)),
         _ => false,
     }
 }
@@ -127,54 +125,54 @@ enum Seg<'a> {
 
 /// What to do at the end of a path.
 enum Edit {
-    Set(&'static str, PyValue),
+    Set(&'static str, Record),
     Remove(&'static str),
-    Append(PyValue),
-    SetIndex(usize, PyValue),
+    Append(Record),
+    SetIndex(usize, Record),
 }
 
 /// A copy of `value` with `edit` applied at `path` (the suite's `copy.deepcopy` plus mutation).
-fn edited(value: &PyValue, path: &[Seg<'_>], edit: &Edit) -> PyValue {
+fn edited(value: &Record, path: &[Seg<'_>], edit: &Edit) -> Record {
     match path.split_first() {
-        None => match (value.peel(), edit) {
-            (PyValue::Dict(map), Edit::Set(key, new)) => {
-                let mut copy = map.clone();
+        None => match (value, edit) {
+            (Record::Object(_), Edit::Set(key, new)) => {
+                let mut copy = value.clone();
                 copy.set(key, new.clone());
-                PyValue::Dict(copy)
+                copy
             }
-            (PyValue::Dict(map), Edit::Remove(key)) => {
-                let mut copy = PyDict::new();
+            (Record::Object(map), Edit::Remove(key)) => {
+                let mut copy = Vec::new();
                 for (name, entry) in map.iter() {
-                    if !name.equals(key) {
-                        copy.insert(name.clone(), entry.clone());
+                    if name.as_str() != Some(key) {
+                        copy.push((name.clone(), entry.clone()));
                     }
                 }
-                PyValue::Dict(copy)
+                Record::Object(copy)
             }
-            (PyValue::List(items), Edit::Append(new)) => {
+            (Record::Array(items), Edit::Append(new)) => {
                 let mut copy = items.clone();
                 copy.push(new.clone());
-                PyValue::List(copy)
+                Record::Array(copy)
             }
-            (PyValue::List(items), Edit::SetIndex(index, new)) => {
+            (Record::Array(items), Edit::SetIndex(index, new)) => {
                 let mut copy = items.clone();
                 copy[*index] = new.clone();
-                PyValue::List(copy)
+                Record::Array(copy)
             }
             _ => value.clone(),
         },
-        Some((Seg::Key(key), rest)) => match value.peel() {
-            PyValue::Dict(map) => {
-                let mut copy = PyDict::new();
+        Some((Seg::Key(key), rest)) => match value {
+            Record::Object(map) => {
+                let mut copy = Vec::new();
                 for (name, entry) in map.iter() {
-                    let entry = if name.equals(key) {
+                    let entry = if name.as_str() == Some(key) {
                         edited(entry, rest, edit)
                     } else {
                         entry.clone()
                     };
-                    copy.insert(name.clone(), entry);
+                    copy.push((name.clone(), entry));
                 }
-                PyValue::Dict(copy)
+                Record::Object(copy)
             }
             _ => value.clone(),
         },
@@ -185,10 +183,10 @@ fn k<'a>(name: &'a str) -> Seg<'a> {
     Seg::Key(name)
 }
 
-fn same_keys(value: &PyValue, wanted: &[&str]) -> bool {
-    match value.peel() {
-        PyValue::Dict(map) => {
-            map.len() == wanted.len() && wanted.iter().all(|name| map.get(name).is_some())
+fn same_keys(value: &Record, wanted: &[&str]) -> bool {
+    match value {
+        Record::Object(map) => {
+            map.len() == wanted.len() && wanted.iter().all(|name| value.get(name).is_some())
         }
         _ => false,
     }
@@ -218,7 +216,7 @@ impl Suite {
 fn rejected<T>(result: Result<T, Failure>) -> Result<bool, Failure> {
     match result {
         Ok(_) => Ok(false),
-        Err(failure) if failure.class == bench_preset::PRESET_ERROR => Ok(true),
+        Err(Failure::Preset(_)) => Ok(true),
         Err(other) => Err(other),
     }
 }
@@ -233,13 +231,13 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let path = base.join(format!("bench-preset.{}.{nanos}", std::process::id()));
-        std::fs::create_dir(&path).map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        std::fs::create_dir(&path)
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         Ok(Scratch(path))
     }
 
-    fn text(&self, rel: &str) -> PyStr {
-        use std::os::unix::ffi::OsStrExt;
-        PyStr::from_surrogateescape(self.0.join(rel).as_os_str().as_bytes())
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
     }
 }
 
@@ -250,17 +248,23 @@ impl Drop for Scratch {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), Failure> {
-    std::fs::create_dir_all(to).map_err(|error| Failure::new("OSError", &error.to_string()))?;
-    let entries = std::fs::read_dir(from)
-        .map_err(|error| Failure::new("OSError", &format!("{}: {error}", from.display())))?;
+    std::fs::create_dir_all(to)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
+    let entries = std::fs::read_dir(from).map_err(|error| {
+        Failure::builtin(ErrorKind::OsError, &format!("{}: {error}", from.display()))
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        let entry =
+            entry.map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         let target = to.join(entry.file_name());
         if entry.path().is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), &target).map_err(|error| {
-                Failure::new("OSError", &format!("{}: {error}", entry.path().display()))
+                Failure::builtin(
+                    ErrorKind::OsError,
+                    &format!("{}: {error}", entry.path().display()),
+                )
             })?;
         }
     }
@@ -268,26 +272,18 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Failure> {
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
-    std::fs::write(path, text).map_err(|error| Failure::new("OSError", &error.to_string()))
-}
-
-fn to_path(text: &PyStr) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    PathBuf::from(std::ffi::OsString::from_vec(
-        text.to_surrogateescape_bytes().unwrap_or_default(),
-    ))
+    std::fs::write(path, text)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))
 }
 
 /// The last line of the traceback of an exception that ends the suite. The suite reaches the preset program as the
 /// module `bench_preset` (the original imports it, whether run standalone or through `--self-test`), so a
 /// `PresetError` that escapes it is shown with that module name; every other class is shown as it is.
-fn uncaught_line(failure: &Failure) -> PyStr {
-    if failure.class != bench_preset::PRESET_ERROR {
+fn uncaught_line(failure: &Failure) -> String {
+    if !matches!(failure, Failure::Preset(_)) {
         return failure.line();
     }
-    let mut line = PyStr::new("bench_preset.");
-    line.push_py(&failure.line());
-    line
+    format!("bench_preset.{}", failure.line())
 }
 
 /// Runs the suite against the installation the runtime names.
@@ -301,16 +297,13 @@ pub fn run_self_test(runtime: &Runtime) -> SelfTestReport {
         Err(failure) => {
             return SelfTestReport {
                 stdout: suite.out,
-                stderr: format!(
-                    "{TRACEBACK_HEADER}{}\n",
-                    uncaught_line(&failure).to_utf8().unwrap_or_default()
-                ),
+                stderr: format!("{TRACEBACK_HEADER}{}\n", uncaught_line(&failure)),
                 exit_code: 1,
             }
         }
     }
     if !suite.fails.is_empty() {
-        let labels = PyValue::List(suite.fails.iter().map(|label| s(label)).collect()).repr();
+        let labels = Record::Array(suite.fails.iter().map(|label| s(label)).collect()).repr();
         return SelfTestReport {
             stdout: suite.out,
             stderr: format!(
@@ -335,7 +328,7 @@ pub fn run_self_test(runtime: &Runtime) -> SelfTestReport {
 struct Call<'a> {
     cli: Vec<(&'a str, &'a str)>,
     reasons: Vec<(&'a str, &'a str)>,
-    serving: Option<&'a PyValue>,
+    serving: Option<&'a Record>,
     tool: &'a str,
     cli_pins: Vec<(&'a str, &'a str)>,
     pinned_by: Option<&'a str>,
@@ -359,26 +352,33 @@ impl<'a> Default for Call<'a> {
 }
 
 struct Resolved {
-    values: PyDict,
-    block: PyValue,
+    values: Record,
+    block: Record,
+}
+
+fn resolved_for_self_test(values: Record, block: Record) -> Result<Resolved, Failure> {
+    let values @ Record::Object(_) = values else {
+        unreachable!("preset resolution builds an object")
+    };
+    Ok(Resolved { values, block })
 }
 
 impl Resolved {
-    fn value(&self, name: &str) -> PyValue {
-        self.values.get(name).cloned().unwrap_or(PyValue::None)
+    fn value(&self, name: &str) -> Record {
+        self.values.get(name).cloned().unwrap_or(Record::Null)
     }
 
-    fn knob(&self, name: &str, field: &str) -> PyValue {
+    fn knob(&self, name: &str, field: &str) -> Record {
         at(&self.block, &["knobs", name, field])
     }
 }
 
-fn text_dict(pairs: &[(&str, &str)]) -> PyValue {
+fn text_dict(pairs: &[(&str, &str)]) -> Record {
     dict(pairs.iter().map(|(key, value)| (*key, s(value))).collect())
 }
 
 fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
-    let loaded = load_preset(&PyValue::None, &runtime.skill_dir, CallDepth::API)?;
+    let loaded = load_preset(&Record::Null, &runtime.skill_dir)?;
     let base = loaded.document.clone();
     let bindings = loaded.bindings.clone();
     let none_detail = || String::new();
@@ -395,8 +395,8 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         &none_detail,
     );
     let knobs_doc = at(&base, &["knobs"]);
-    let all_knobs_fixed = match knobs_doc.peel() {
-        PyValue::Dict(map) => map.iter().all(|(_, knob)| same_keys(knob, &SNAP_KNOB)),
+    let all_knobs_fixed = match knobs_doc {
+        Record::Object(ref map) => map.iter().all(|(_, knob)| same_keys(knob, &SNAP_KNOB)),
         _ => false,
     };
     suite.ck(
@@ -406,15 +406,14 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     suite.ck(
         "K3 바인딩 full-bench → 존재하는 도구 폴더",
-        py_eq(&bindings, &dict(vec![("full-bench", s("guide-llm"))])),
+        bench_preset::equal_records(&bindings, &dict(vec![("full-bench", s("guide-llm"))])),
         &|| bindings.repr(),
     );
-    let schema_path = pyfs::join_text(runtime.repo_root.get()?, &PyStr::new(SCHEMA_REL));
+    let schema_path = runtime.repo_root.get()?.join(SCHEMA_REL);
     let schema_bytes = pyfs::read_bytes(&schema_path)?;
-    let schema_text = crate::pyjson::decode_file_text(&schema_bytes)
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
-    let schema = crate::pyjson::loads_text(&schema_text)
-        .map_err(|error| Failure::new("JSONDecodeError", &error.to_string()))?;
+    let schema = crate::campaign_record::CampaignRecord::parse_file(&schema_bytes)
+        .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?
+        .into_open();
     let pn = at(
         &schema,
         &[
@@ -431,8 +430,8 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         .map(|spec| spec.name)
         .filter(|name| *name != "repeats")
         .collect();
-    let pn_ok = match pn.peel() {
-        PyValue::List(items) => {
+    let pn_ok = match pn {
+        Record::Array(ref items) => {
             items.len() == wanted.len()
                 && wanted
                     .iter()
@@ -546,25 +545,24 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
 
     let scratch = Scratch::new()?;
     // an isolated skill directory (copies of the bindings and presets): the installation is not touched
-    let skill = scratch.text("skill");
-    let skill_path = to_path(&skill);
-    let installed_config = to_path(&pyfs::join(runtime.skill_dir.get()?, "config"));
+    let skill_path = scratch.path("skill");
+    let installed_config = runtime.skill_dir.get()?.join("config");
     copy_tree(&installed_config, &skill_path.join("config"))?;
     let bindings_file = skill_path.join(BINDINGS_REL);
-    let isolated = SkillDir::given(skill.clone());
+    let isolated = SkillDir::given(skill_path.clone());
     write(
         &bindings_file,
         "full-bench: guide-llm\nlite-bench: vllm-bench\n",
     )?;
     suite.ck(
         "V14 바인딩 키 추가 거부",
-        rejected(load_bindings(&isolated, CallDepth::API))?,
+        rejected(load_bindings(&isolated))?,
         &none_detail,
     );
     write(&bindings_file, "full-bench: no-such-tool\n")?;
     suite.ck(
         "V15 바인딩이 없는 폴더를 가리키면 거부",
-        rejected(load_bindings(&isolated, CallDepth::API))?,
+        rejected(load_bindings(&isolated))?,
         &none_detail,
     );
     write(&bindings_file, "full-bench: guide-llm\n")?;
@@ -575,37 +573,21 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     let long_ctx = skill_path.join("config/guide-llm/long_ctx.yaml");
     // JSON is YAML: the preset is written as the JSON text of the document
-    write(
-        &long_ctx,
-        &custom
-            .dumps_ascii()
-            .map_err(|e| Failure::new(e.python_type(), &e.to_string()))?,
-    )?;
-    let named = load_preset(&s("long_ctx"), &isolated, CallDepth::API)?;
+    write(&long_ctx, &ascii_record(&custom)?)?;
+    let named = load_preset(&s("long_ctx"), &isolated)?;
     suite.ck(
         "R14a 커스텀 프리셋 이름으로 선택 · 같은 검증 통과",
-        named
-            .path
-            .to_utf8()
-            .is_some_and(|path| path.ends_with("/long_ctx.yaml"))
+        named.path.ends_with("long_ctx.yaml")
             && is_int(
                 &at(&named.document, &["knobs", "input_len", "default"]),
                 8192,
             ),
         &none_detail,
     );
-    let long_ctx_text = {
-        use std::os::unix::ffi::OsStrExt;
-        PyStr::from_surrogateescape(long_ctx.as_os_str().as_bytes())
-    };
-    let by_path = load_preset(
-        &PyValue::Str(long_ctx_text.clone()),
-        &isolated,
-        CallDepth::API,
-    )?;
+    let by_path = load_preset(&record_path(&long_ctx), &isolated)?;
     suite.ck(
         "R14b 커스텀 프리셋 경로로 선택",
-        by_path.path == resolve_text(&long_ctx_text),
+        by_path.path == resolve_path(&long_ctx),
         &none_detail,
     );
     let bad = edited(
@@ -615,49 +597,52 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     write(
         &skill_path.join("config/guide-llm/bad.yaml"),
-        &bad.dumps_ascii()
-            .map_err(|e| Failure::new(e.python_type(), &e.to_string()))?,
+        &ascii_record(&bad)?,
     )?;
     suite.ck(
         "R14c 계약 위반 커스텀 프리셋은 선택되지 않는다",
-        rejected(load_preset(&s("bad"), &isolated, CallDepth::API))?,
+        rejected(load_preset(&s("bad"), &isolated))?,
         &none_detail,
     );
     suite.ck(
         "R14d 없는 프리셋 이름 거부",
-        rejected(load_preset(&s("nope"), &isolated, CallDepth::API))?,
+        rejected(load_preset(&s("nope"), &isolated))?,
         &none_detail,
     );
 
     // an isolated repository: the campaign owner copy; campaign pins are changed between the checks
-    let root = scratch.text("repo");
-    let root_path = to_path(&root);
+    let root_path = scratch.path("repo");
     // the campaign owner is its native launcher (the retired campaign_init.py may be absent)
     let owner_copy = root_path.join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
     std::fs::create_dir_all(owner_copy.parent().expect("owner path has a parent"))
-        .map_err(|error| Failure::new("OSError", &error.to_string()))?;
-    let installed_owner = pyfs::join_text(runtime.repo_root.get()?, &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL));
-    std::fs::copy(to_path(&installed_owner), &owner_copy).map_err(|error| {
-        Failure::new("OSError", &format!("{}: {error}", installed_owner.repr()))
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
+    let installed_owner = runtime
+        .repo_root
+        .get()?
+        .join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
+    std::fs::copy(&installed_owner, &owner_copy).map_err(|error| {
+        Failure::builtin(
+            ErrorKind::OsError,
+            &format!("{}: {error}", crate::cli::path_repr(&installed_owner)),
+        )
     })?;
     let camps = root_path.join("campaigns");
-    std::fs::create_dir(&camps).map_err(|error| Failure::new("OSError", &error.to_string()))?;
-    let repo_root = RepoRoot::given(root.clone());
+    std::fs::create_dir(&camps)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
+    let repo_root = RepoRoot::given(root_path.clone());
     let owner: &ConfiguredCampaignOwner = &runtime.owner;
 
-    let set_campaign = |budgets: Option<PyValue>| -> Result<(), Failure> {
+    let set_campaign = |budgets: Option<Record>| -> Result<(), Failure> {
         let Some(budgets) = budgets else {
             let _ = std::fs::remove_file(camps.join("ACTIVE"));
             return Ok(());
         };
         std::fs::create_dir_all(camps.join("camp-x"))
-            .map_err(|error| Failure::new("OSError", &error.to_string()))?;
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         let document = dict(vec![("id", s("camp-x")), ("budgets", budgets)]);
         write(
             &camps.join("camp-x/campaign.yaml"),
-            &document
-                .dumps_ascii()
-                .map_err(|e| Failure::new(e.python_type(), &e.to_string()))?,
+            &ascii_record(&document)?,
         )?;
         write(&camps.join("ACTIVE"), "camp-x\n")
     };
@@ -674,7 +659,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             ("source", s("declared(fixture)")),
         ])
     };
-    let res_doc = |doc: &PyValue,
+    let res_doc = |doc: &Record,
                    name: &str,
                    call: &Call<'_>,
                    dry_run: bool,
@@ -694,7 +679,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         let cli = text_dict(&cli);
         let reasons = text_dict(&reasons);
         let pins = text_dict(&call.cli_pins);
-        let optional = |text: Option<&str>| text.map_or(PyValue::None, s);
+        let optional = |text: Option<&str>| text.map_or(Record::Null, s);
         let (pinned_by, approved_by, repeats_source) = (
             optional(call.pinned_by),
             optional(call.approved_by),
@@ -703,9 +688,9 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         let preset_name = s(name);
         let tool = s(call.tool);
         let serving = call.serving.cloned().unwrap_or_else(|| serv.clone());
-        let no_campaign = PyValue::None;
-        let dry = PyValue::Bool(dry_run);
-        let outcome = resolve(
+        let no_campaign = Record::Null;
+        let dry = Record::Bool(dry_run);
+        resolve_transport(
             &ResolveArguments {
                 preset_doc: doc,
                 preset_name: &preset_name,
@@ -722,11 +707,14 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
                 dry_run: &dry,
             },
             owner,
-        )?;
-        Ok(Resolved {
-            values: outcome.values,
-            block: PyValue::Dict(outcome.block),
-        })
+            |resolution| {
+                resolved_for_self_test(
+                    Record::from(resolution.values),
+                    Record::from(resolution.block),
+                )
+            },
+            |resolution| resolved_for_self_test(resolution.values, resolution.block),
+        )
     };
     let need: &[(&str, &str)] = &[("backend", "openai")];
     let rs: &[(&str, &str)] = &[("backend", "harmony_completion")];
@@ -734,14 +722,14 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
 
     set_campaign(None)?;
     let r = res(&Call::default())?;
-    let filtered: Vec<PyValue> = match r.knob("levels", "filtered_out").peel() {
-        PyValue::List(items) => items.iter().map(|item| at(item, &["value"])).collect(),
+    let filtered: Vec<Record> = match r.knob("levels", "filtered_out") {
+        Record::Array(items) => items.iter().map(|item| at(item, &["value"])).collect(),
         _ => Vec::new(),
     };
     suite.ck(
         "R1 기본값 + 상한 필터: max-num-seqs 2 → levels [1,2] · 4·8·16 제외 기록",
-        py_eq(&r.value("levels"), &ints(&[1, 2]))
-            && py_eq(&PyValue::List(filtered), &ints(&[4, 8, 16]))
+        bench_preset::equal_records(&r.value("levels"), &ints(&[1, 2]))
+            && bench_preset::equal_records(&Record::Array(filtered), &ints(&[4, 8, 16]))
             && is(&r.knob("levels", "source"), "preset")
             && is(&r.knob("levels", "reason"), "preset_default"),
         &|| r.knob("levels", "source").repr(),
@@ -984,7 +972,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     })?;
     suite.ck(
         "R9c vllm 도구는 예산 not_applicable 로 기록",
-        matches!(r.value("bench_budget_mib").peel(), PyValue::None)
+        matches!(r.value("bench_budget_mib"), Record::Null)
             && is(&r.knob("bench_budget_mib", "source"), "not_applicable"),
         &none_detail,
     );
@@ -1024,25 +1012,25 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         }))?,
         &none_detail,
     );
-    let missing_serving = scratch.text("nope.yaml");
+    let missing_serving = scratch.path("nope.yaml");
     suite.ck(
         "R13 실측에서 서빙 yaml 부재 → 거부",
         rejected(serving_caps(
-            &PyValue::Str(missing_serving.clone()),
-            &PyValue::Bool(false),
+            &record_path(&missing_serving),
+            &Record::Bool(false),
         ))?,
         &none_detail,
     );
-    let caps = serving_caps(&PyValue::Str(missing_serving), &PyValue::Bool(true))?;
+    let caps = serving_caps(&record_path(&missing_serving), &Record::Bool(true))?;
     suite.ck(
         "R13b dry-run 은 unavailable 로 기록",
-        matches!(at(&caps, &["max_num_seqs"]).peel(), PyValue::None)
+        matches!(at(&caps, &["max_num_seqs"]), Record::Null)
             && starts_with(&at(&caps, &["source"]), "unavailable("),
         &none_detail,
     );
     let nolim = dict(vec![
-        ("max_num_seqs", PyValue::None),
-        ("max_model_len", PyValue::None),
+        ("max_num_seqs", Record::Null),
+        ("max_model_len", Record::Null),
         ("source", s("declared(fixture · 선언 없음)")),
     ]);
     let r = res(&Call {
@@ -1051,7 +1039,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     })?;
     suite.ck(
         "R16 서빙 yaml 에 한계 선언이 없으면 필터는 not_applied 로 기록(값을 만들지 않는다)",
-        py_eq(&r.value("levels"), &ints(&[1, 2, 4, 8, 16]))
+        bench_preset::equal_records(&r.value("levels"), &ints(&[1, 2, 4, 8, 16]))
             && starts_with(&r.knob("levels", "serving_cap_applied"), "not_applied"),
         &none_detail,
     );
@@ -1063,11 +1051,8 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     })?;
     suite.ck(
         "R17 판정점 1 은 Agent 가 빼도 포함된다",
-        py_eq(&r.value("levels"), &ints(&[1, 2, 4]))
-            && matches!(
-                r.knob("levels", "verdict_point_added").peel(),
-                PyValue::Bool(true)
-            ),
+        bench_preset::equal_records(&r.value("levels"), &ints(&[1, 2, 4]))
+            && matches!(r.knob("levels", "verdict_point_added"), Record::Bool(true)),
         &none_detail,
     );
     suite.ck(
@@ -1089,7 +1074,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     let others_null = DATASET_KNOBS
         .iter()
         .filter(|name| **name != "dataset_kind")
-        .all(|name| matches!(r.value(name).peel(), PyValue::None));
+        .all(|name| matches!(r.value(name), Record::Null));
     suite.ck(
         "D1 기본 프리셋 = synthetic · 나머지 null · 기록 블록에 dataset 이 실린다",
         is(&r.value("dataset_kind"), "synthetic")
@@ -1097,21 +1082,21 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             && is(&at(&r.block, &["dataset", "dataset_kind"]), "synthetic"),
         &none_detail,
     );
-    let raw = scratch.text("raw.parquet");
-    std::fs::write(to_path(&raw), b"cnn-fixture")
-        .map_err(|error| Failure::new("OSError", &error.to_string()))?;
+    let raw = scratch.path("raw.parquet");
+    std::fs::write(&raw, b"cnn-fixture")
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
     let digest = digest(&SHA256, b"cnn-fixture");
     let good_sha: String = digest
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let dataset_values = |over: &[(&str, PyValue)]| -> Vec<(&'static str, PyValue)> {
-        let mut values: Vec<(&'static str, PyValue)> = vec![
+    let dataset_values = |over: &[(&str, Record)]| -> Vec<(&'static str, Record)> {
+        let mut values: Vec<(&'static str, Record)> = vec![
             ("dataset_kind", s("parquet_file")),
             ("dataset_source", s("managed")),
             ("dataset_id", s("abisee/cnn_dailymail 3.0.0 test")),
-            ("dataset_path", PyValue::Str(raw.clone())),
+            ("dataset_path", record_path(&raw)),
             ("dataset_revision", s(&"a".repeat(40))),
             ("source_sha256", s(&good_sha)),
             ("column_map", dict(vec![("text_column", s("article"))])),
@@ -1127,7 +1112,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         }
         values
     };
-    let dset_preset = |over: &[(&str, PyValue)]| -> PyValue {
+    let dset_preset = |over: &[(&str, Record)]| -> Record {
         let mut doc = base.clone();
         for (name, value) in dataset_values(over) {
             doc = edited(
@@ -1140,7 +1125,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
                 &[k("knobs"), k(name)],
                 &Edit::Set(
                     "options",
-                    PyValue::List(vec![dict(vec![("value", value), ("grade", s("auto"))])]),
+                    Record::Array(vec![dict(vec![("value", value), ("grade", s("auto"))])]),
                 ),
             );
         }
@@ -1151,9 +1136,9 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     suite.ck(
         "D2 사용자 프리셋(CNN 모양)이 같은 검증을 통과한다",
         cnn_problems.is_empty(),
-        &|| PyValue::List(cnn_problems.iter().cloned().map(PyValue::Str).collect()).repr(),
+        &|| Record::Array(cnn_problems.iter().map(|text| record_text(text)).collect()).repr(),
     );
-    let invalid = |doc: PyValue| -> Result<bool, Failure> {
+    let invalid = |doc: Record| -> Result<bool, Failure> {
         Ok(!validate_preset(&doc, &bindings)?.is_empty())
     };
     suite.ck(
@@ -1173,20 +1158,20 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     suite.ck(
         "D6 교차 규칙: 실제 데이터셋인데 sha256 이 null → 거부",
-        invalid(dset_preset(&[("source_sha256", PyValue::None)]))?,
+        invalid(dset_preset(&[("source_sha256", Record::Null)]))?,
         &none_detail,
     );
     suite.ck(
         "D6b 교차 규칙: synthetic 인데 경로가 있다 → 거부",
         invalid(dset_preset(&[
             ("dataset_kind", s("synthetic")),
-            ("dataset_source", PyValue::None),
-            ("dataset_id", PyValue::None),
-            ("dataset_revision", PyValue::None),
-            ("source_sha256", PyValue::None),
-            ("column_map", PyValue::None),
-            ("preprocess_strategy", PyValue::None),
-            ("seed", PyValue::None),
+            ("dataset_source", Record::Null),
+            ("dataset_id", Record::Null),
+            ("dataset_revision", Record::Null),
+            ("source_sha256", Record::Null),
+            ("column_map", Record::Null),
+            ("preprocess_strategy", Record::Null),
+            ("seed", Record::Null),
         ]))?,
         &none_detail,
     );
@@ -1203,7 +1188,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         ("backend", "harmony_completion"),
         ("bench_budget_mib", "host_budget"),
     ];
-    let res_d = |doc: &PyValue, tool: &'static str, dry_run: bool| {
+    let res_d = |doc: &Record, tool: &'static str, dry_run: bool| {
         res_doc(
             doc,
             "cnn_preset",
@@ -1241,7 +1226,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         ))?,
         &none_detail,
     );
-    let missing_dataset = PyValue::Str(scratch.text("missing.parquet"));
+    let missing_dataset = record_path(&scratch.path("missing.parquet"));
     suite.ck(
         "D9b 원본 부재 → 거부",
         rejected(res_d(
@@ -1278,10 +1263,12 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         .all(|name| {
             let knob = at(&base, &["knobs", name]);
             let default = at(&knob, &["default"]);
-            match at(&knob, &["options"]).peel() {
-                PyValue::List(options) => options
+            match at(&knob, &["options"]) {
+                Record::Array(options) => options
                     .iter()
-                    .filter(|option| !py_eq(&at(option, &["value"]), &default))
+                    .filter(|option| {
+                        !bench_preset::equal_records(&at(option, &["value"]), &default)
+                    })
                     .all(|option| is(&at(option, &["grade"]), "escalate")),
                 _ => false,
             }

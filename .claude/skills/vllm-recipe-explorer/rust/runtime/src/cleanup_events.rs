@@ -10,14 +10,36 @@
 
 use crate::cleanup_api::{answer_on, Defaults};
 use crate::cleanup_docker::{parser_write_failure, CleanupConsole, Ctor, Done, Thrown};
+use crate::error::ErrorKind;
 use crate::escalation::Raised;
 use crate::model_dyn::is_os_error;
+use crate::operation_record::{object, render_line, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::serde_json::{self, Value};
 use std::io::{BufRead, Write};
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    fn write_event(self, sequence: i64, text: &str) -> String {
+        let stream = match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        };
+        let mut line = format!(
+            "{{\"event\": \"write\", \"sequence\": {sequence}, \"stream\": \"{stream}\", \"text\": "
+        );
+        agent_runtime_support::json::wire::push_json_str(&mut line, text, true);
+        line.push('}');
+        line
+    }
+}
 
 /// The console of an event run.
 pub struct EventConsole<'a> {
@@ -49,21 +71,11 @@ impl<'a> EventConsole<'a> {
     }
 
     /// Announces one write and waits for its acknowledgement: `Ok` when the caller's stream took it, the exception it reported otherwise.
-    fn write(&mut self, stream: &str, text: &PyStr) -> Done<()> {
+    fn write(&mut self, stream: Stream, text: &str) -> Done<()> {
         if let Some(why) = self.fatal.clone() {
             return Err(Thrown::plain(Raised::plain("ProtocolError", &why)));
         }
-        let mut event = PyDict::new();
-        event.set("event", PyValue::str("write"));
-        event.set("sequence", PyValue::int(self.sequence));
-        event.set("stream", PyValue::str(stream));
-        event.set("text", PyValue::Str(text.clone()));
-        let line = match PyValue::Dict(event).dumps_ascii() {
-            Ok(line) => line,
-            Err(error) => {
-                return Err(self.abandon(&format!("cannot encode a write event: {error}")))
-            }
-        };
+        let line = stream.write_event(self.sequence, text);
         if let Err(error) = writeln!(self.events, "{line}").and_then(|()| self.events.flush()) {
             return Err(self.abandon(&format!("cannot send a write event: {error}")));
         }
@@ -85,31 +97,31 @@ impl<'a> EventConsole<'a> {
     }
 }
 
-fn int_member(map: &PyDict, key: &str) -> Option<i64> {
-    match map.get(key) {
-        Some(PyValue::Int(number)) => i64::try_from(number.clone()).ok(),
+fn int_member(map: &Members, key: &str) -> Option<i64> {
+    match map.field(key) {
+        Some(Record::Integer(number)) => number.parse().ok(),
         _ => None,
     }
 }
 
-fn text_member(map: &PyDict, key: &str) -> Option<PyStr> {
-    match map.get(key) {
-        Some(PyValue::Str(text)) => Some(text.clone()),
+fn text_member(map: &Members, key: &str) -> Option<String> {
+    match map.field(key) {
+        Some(Record::String(text)) => Some(((text).clone().into_owned()).to_string()),
         _ => None,
     }
 }
 
-fn index_member(map: &PyDict, key: &str) -> Option<usize> {
+fn index_member(map: &Members, key: &str) -> Option<usize> {
     int_member(map, key).and_then(|number| usize::try_from(number).ok())
 }
 
 /// The constructor DTO of an acknowledged exception (`unicode_encode` / `unicode_decode`).
-fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
+fn constructor_of(value: &Record) -> Result<Ctor, String> {
     let bad = || "an acknowledgement has an invalid constructor".to_string();
-    let PyValue::Dict(map) = value else {
+    let Record::Object(map) = value else {
         return Err(bad());
     };
-    let utf8 = |key: &str| text_member(map, key).and_then(|text| text.to_utf8());
+    let utf8 = |key: &str| text_member(map, key);
     let (kind, encoding, reason) = (utf8("kind"), utf8("encoding"), utf8("reason"));
     let (Some(kind), Some(encoding), Some(reason)) = (kind, encoding, reason) else {
         return Err(bad());
@@ -118,11 +130,15 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
         return Err(bad());
     };
     let names = |expected: &[&str]| {
-        map.len() == expected.len() && expected.iter().all(|name| map.contains_key(name))
+        map.len() == expected.len() && expected.iter().all(|name| map.field(name).is_some())
     };
     match kind.as_str() {
         "unicode_encode" if names(&["kind", "encoding", "object", "start", "end", "reason"]) => {
-            let object = text_member(map, "object").ok_or_else(bad)?;
+            let object = map
+                .field("object")
+                .filter(|value| value.text().is_some())
+                .cloned()
+                .ok_or_else(bad)?;
             Ok(Ctor::Encode {
                 encoding,
                 object,
@@ -156,12 +172,23 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
 /// One acknowledgement line: `Ok(None)` for success, `Ok(Some(error))` for the exception it reports, `Err` for an acknowledgement that
 /// is not valid (the run is abandoned).
 fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
+    if let Ok(Value::Object(ack)) = serde_json::from_slice(raw) {
+        if ack.len() == 3
+            && ack.get("event").and_then(Value::as_str) == Some("write_ack")
+            && ack.get("sequence").and_then(Value::as_i64) == Some(sequence)
+            && ack.get("kind").and_then(Value::as_str) == Some("ok")
+        {
+            return Ok(None);
+        }
+    }
+    // The wire also accepts integer -0 and exception messages or objects with lone surrogates.
+    // Diagnose all other acknowledgements in the original validation order.
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
-    let line = PyStr::from_surrogateescape(raw);
-    let PyValue::Dict(ack) = loads_text_objects(&line).map_err(|_| invalid("not JSON"))? else {
+    let document = wire::from_stdin(raw).map_err(|_| invalid("not JSON"))?;
+    let Record::Object(ack) = Record::decode(document.root()) else {
         return Err(invalid("not an object"));
     };
-    if text_member(&ack, "event").is_none_or(|event| !event.equals("write_ack")) {
+    if text_member(&ack, "event").is_none_or(|event| event != "write_ack") {
         return Err(invalid("not a write_ack"));
     }
     if int_member(&ack, "sequence") != Some(sequence) {
@@ -171,19 +198,19 @@ fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
         return Err(invalid("no kind"));
     };
     let names = |expected: &[&str]| {
-        ack.len() == expected.len() && expected.iter().all(|name| ack.contains_key(name))
+        ack.len() == expected.len() && expected.iter().all(|name| ack.field(name).is_some())
     };
-    if kind.equals("ok") {
+    if kind == "ok" {
         return if names(&["event", "sequence", "kind"]) {
             Ok(None)
         } else {
             Err(invalid("members of an ok acknowledgement"))
         };
     }
-    if !kind.equals("exception") {
+    if kind != "exception" {
         return Err(invalid("unknown kind"));
     }
-    let with_constructor = ack.contains_key("constructor");
+    let with_constructor = ack.field("constructor").is_some();
     let expected: &[&str] = if with_constructor {
         &[
             "event",
@@ -210,22 +237,22 @@ fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
         return Err(invalid("members of an exception acknowledgement"));
     }
     let (Some(class), Some(module), Some(message)) = (
-        text_member(&ack, "type").and_then(|text| text.to_utf8()),
-        text_member(&ack, "module").and_then(|text| text.to_utf8()),
+        text_member(&ack, "type"),
+        text_member(&ack, "module"),
         text_member(&ack, "message"),
     ) else {
         return Err(invalid("type, module and message are text"));
     };
-    let bases = bases_of(ack.get("builtin_bases"))?;
+    let bases = bases_of(ack.field("builtin_bases"))?;
     // a constructor belongs to exactly the exceptions that ARE a `UnicodeEncodeError` or a `UnicodeDecodeError` (by their real ancestry)
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    let (is_encode, is_decode) = (has("UnicodeEncodeError"), has("UnicodeDecodeError"));
+    let is_encode = bases.contains(&ErrorKind::TextEncode);
+    let is_decode = bases.contains(&ErrorKind::TextDecode);
     if (is_encode || is_decode) != with_constructor {
         return Err(invalid(
             "a constructor belongs to exactly the two Unicode classes",
         ));
     }
-    let ctor = match ack.get("constructor") {
+    let ctor = match ack.field("constructor") {
         Some(value) => Some(constructor_of(value)?),
         None => None,
     };
@@ -245,17 +272,20 @@ fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
 /// non-empty list of distinct non-empty names that ends with `BaseException` (or `BaseException`, `object`: the builtin `object` every MRO
 /// ends in, which has no exception meaning). The immediate `type` and `module` are descriptive strings, never proof of a canonical identity
 /// (`type("OSError", (Exception,), {"__module__": "builtins"})` is a valid class whose canonical ancestry is `Exception`): the constraints on
-/// the hierarchy are read from the canonical names PRESENT in the list, an `OSError`-family builtin has `OSError`, the Unicode classes have
-/// `UnicodeError` and `ValueError`.
-fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
+/// the hierarchy are read from the canonical names PRESENT in the list. Known exception labels are decoded to kinds after the
+/// descriptor's names and terminal entries have been validated.
+fn bases_of(value: Option<&Record>) -> Result<Vec<ErrorKind>, String> {
     let bad = |why: &str| format!("invalid acknowledgement: builtin_bases {why}");
-    let Some(PyValue::List(rows)) = value else {
+    let Some(Record::Array(rows)) = value else {
         return Err(bad("is not a list"));
     };
     let mut bases: Vec<String> = Vec::new();
     for row in rows {
         let Some(name) = (match row {
-            PyValue::Str(text) => text.to_utf8().filter(|name| !name.is_empty()),
+            Record::String(text) => text
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             _ => None,
         }) else {
             return Err(bad("holds a name that is not non-empty text"));
@@ -278,29 +308,32 @@ fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
     {
         return Err(bad("does not end with BaseException"));
     }
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    if bases
+    let kinds: Vec<_> = bases
         .iter()
-        .any(|base| is_os_error(base) || base == "ConnectionError")
-        && !has("OSError")
+        .filter_map(|base| ErrorKind::from_class(base))
+        .collect();
+    if kinds
+        .iter()
+        .any(|&kind| is_os_error(kind) || kind == ErrorKind::Connection)
+        && !kinds.contains(&ErrorKind::Io)
     {
         return Err(bad("names an OSError-family class without OSError"));
     }
-    if (has("UnicodeEncodeError") || has("UnicodeDecodeError"))
-        && !(has("UnicodeError") && has("ValueError"))
+    if (kinds.contains(&ErrorKind::TextEncode) || kinds.contains(&ErrorKind::TextDecode))
+        && !(kinds.contains(&ErrorKind::Unicode) && kinds.contains(&ErrorKind::Value))
     {
         return Err(bad("lacks UnicodeError and ValueError for a Unicode class"));
     }
-    Ok(bases)
+    Ok(kinds)
 }
 
 impl CleanupConsole for EventConsole<'_> {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stdout", text)
+    fn out(&mut self, text: &str) -> Done<()> {
+        self.write(Stream::Stdout, text)
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stderr", text)
+    fn err(&mut self, text: &str) -> Done<()> {
+        self.write(Stream::Stderr, text)
     }
 
     fn take_parser_failure(&mut self) -> Option<Box<Thrown>> {
@@ -309,20 +342,20 @@ impl CleanupConsole for EventConsole<'_> {
 }
 
 impl Console for EventConsole<'_> {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
-        let _ = self.write("stderr", text);
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
+        let _ = self.write(Stream::Stderr, text);
         Ok(())
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
-        let _ = self.write("stdout", text);
+    fn write_stdout(&mut self, text: &str) {
+        let _ = self.write(Stream::Stdout, text);
     }
 
     /// argparse's usage and error writes (`_print_message`): announced one after the other; an `AttributeError` or `OSError` of the caller's
     /// stream is swallowed and the next write follows, any other exception stops the parser at that write.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-            let outcome = self.write("stderr", text);
+            let outcome = self.write(Stream::Stderr, text);
             if let Some(failure) = parser_write_failure(outcome) {
                 self.parser_failure = Some(failure);
                 return;
@@ -330,34 +363,34 @@ impl Console for EventConsole<'_> {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
-        let outcome = self.write("stdout", help);
+    fn parser_help(&mut self, help: &str) {
+        let outcome = self.write(Stream::Stdout, help);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
         }
     }
 
-    fn write_uncaught(&mut self, _text: &PyStr) {}
+    fn write_uncaught(&mut self, _text: &str) {}
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
-        Ok(PyStr::default())
+    fn read_stdin(&mut self) -> Result<String, Raised> {
+        Ok(String::new())
     }
 }
 
 /// Reads the one request line (without its line end) from the caller's descriptor.
-pub fn read_request(acks: &mut dyn BufRead) -> Result<PyStr, String> {
+pub fn read_request(acks: &mut dyn BufRead) -> Result<Vec<u8>, String> {
     let mut raw = Vec::new();
     acks.read_until(b'\n', &mut raw)
         .map_err(|error| format!("cannot read the request: {error}"))?;
     if raw.last() == Some(&b'\n') {
         raw.pop();
     }
-    Ok(PyStr::from_surrogateescape(&raw))
+    Ok(raw)
 }
 
 /// One event run: the request, the call with its synchronous writes, the result event. `Err` is a transport failure (no result was sent).
 pub fn run_events(
-    request: &PyStr,
+    request: &[u8],
     defaults: &Defaults,
     events: &mut dyn Write,
     acks: &mut dyn BufRead,
@@ -367,12 +400,9 @@ pub fn run_events(
     if let Some(why) = console.fatal.take() {
         return Err(why);
     }
-    let mut result = PyDict::new();
-    result.set("event", PyValue::str("result"));
-    result.set("record", record);
-    let line = PyValue::Dict(result)
-        .dumps_ascii()
-        .map_err(|error| format!("cannot encode the result: {error}"))?;
+    let result = object([("event", string("result")), ("record", record)]);
+    let line = render_line(&result)
+        .map_err(|error| format!("cannot encode the result: {}", error.message()))?;
     writeln!(events, "{line}")
         .and_then(|()| events.flush())
         .map_err(|error| format!("cannot send the result: {error}"))

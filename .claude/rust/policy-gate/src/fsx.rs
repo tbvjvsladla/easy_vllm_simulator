@@ -48,7 +48,11 @@ pub fn strerror(code: i32) -> String {
 
 /// `str(OSError)` with a filename: `[Errno N] text: 'name'`.
 pub fn os_error_text(code: i32, filename: &str) -> String {
-    format!("[Errno {code}] {}: {}", strerror(code), crate::pytext::repr(filename))
+    format!(
+        "[Errno {code}] {}: {}",
+        strerror(code),
+        crate::pytext::repr(filename)
+    )
 }
 
 fn cstr(bytes: &[u8]) -> Option<CString> {
@@ -132,7 +136,9 @@ pub fn listdir_fd(fd: libc::c_int) -> Result<Vec<Vec<u8>>, i32> {
             }
             break;
         }
-        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes().to_vec();
+        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }
+            .to_bytes()
+            .to_vec();
         if name == b"." || name == b".." {
             continue;
         }
@@ -150,6 +156,7 @@ pub fn read_all_dup(fd: &Fd) -> Result<Vec<u8>, i32> {
     std::mem::forget(d);
     let mut f = unsafe { std::fs::File::from_raw_fd(raw) };
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+    f.read_to_end(&mut buf)
+        .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
     Ok(buf)
 }

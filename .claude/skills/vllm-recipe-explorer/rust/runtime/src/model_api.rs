@@ -7,90 +7,61 @@
 //! place, so its additions are there even when the call then failed. `context.hf_api_base` points that one call's HTTP lookups at
 //! another base (never a global setting). Arguments are bound before any body runs, with CPython's order and messages.
 
+use crate::api::{bind_failure, read_request, WireRequest};
+use crate::error::{Error, ErrorKind};
 use crate::model_card::{self, Origin, HF_API_BASE};
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::Warnings;
+use crate::operation_record::{integer, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
+use agent_runtime_support::json::call::{optional, required, Param, Signature, Source};
+use agent_runtime_support::json::wire::{Kind, Record};
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use std::ops::Index;
 
-/// One parameter: its name and default (`None` = required).
-pub struct Param {
-    pub name: &'static str,
-    pub default: Option<fn() -> PyValue>,
+fn none() -> Value {
+    Value::Null
 }
 
-const fn required(name: &'static str) -> Param {
-    Param {
-        name,
-        default: None,
-    }
+fn nas_host_root() -> Value {
+    Value::from(DEFAULT_NAS_HOST_ROOT)
 }
 
-const fn optional(name: &'static str, default: fn() -> PyValue) -> Param {
-    Param {
-        name,
-        default: Some(default),
-    }
+fn container_root() -> Value {
+    Value::from("/app/models")
 }
 
-fn none() -> PyValue {
-    PyValue::None
+fn timeout() -> Value {
+    Value::from(8.0)
 }
 
-fn nas_host_root() -> PyValue {
-    PyValue::str(DEFAULT_NAS_HOST_ROOT)
-}
-
-fn container_root() -> PyValue {
-    PyValue::str("/app/models")
-}
-
-fn timeout() -> PyValue {
-    PyValue::Float(8.0)
-}
-
-fn tolerance() -> PyValue {
-    PyValue::Float(0.05)
+fn tolerance() -> Value {
+    Value::from(0.05)
 }
 
 const MAX_PARAMS: usize = 4;
 const MAX_DEFAULTS: usize = 3;
 
-#[derive(Clone, Copy)]
-enum Source {
-    Positional(usize),
-    Keyword,
-    Default,
-}
-
 /// The arguments of one call as the body sees them. Supplied arguments stay where the caller put them (so a body can write to
 /// a list it was given); defaults are made for the call and owned here.
 pub struct Call<'a> {
-    function: &'static ModelFunction,
-    args: &'a mut [PyValue],
-    kwargs: &'a mut PyDict,
+    args: &'a mut [Record],
+    kwargs: &'a mut Members,
     sources: [Source; MAX_PARAMS],
     first_default: usize,
-    defaults: [Option<PyValue>; MAX_DEFAULTS],
+    defaults: [Option<Record>; MAX_DEFAULTS],
     /// The Hugging Face API base this call's lookups use.
     pub api_base: &'a str,
 }
 
 impl Index<usize> for Call<'_> {
-    type Output = PyValue;
+    type Output = Record;
 
-    fn index(&self, index: usize) -> &PyValue {
+    fn index(&self, index: usize) -> &Record {
         match self.sources[index] {
             Source::Positional(at) => &self.args[at],
-            Source::Keyword => self
-                .kwargs
-                .get(self.function.params[index].name)
-                .expect("a keyword source names a present key"),
+            Source::Keyword(at) => &self.kwargs[at].1,
             Source::Default => self.defaults[index - self.first_default]
                 .as_ref()
                 .expect("binding made every default"),
@@ -100,13 +71,10 @@ impl Index<usize> for Call<'_> {
 
 impl Call<'_> {
     /// Parameter `index` for change in place (a warnings list).
-    fn slot_mut(&mut self, index: usize) -> &mut PyValue {
+    fn slot_mut(&mut self, index: usize) -> &mut Record {
         match self.sources[index] {
             Source::Positional(at) => &mut self.args[at],
-            Source::Keyword => self
-                .kwargs
-                .get_mut(self.function.params[index].name)
-                .expect("a keyword source names a present key"),
+            Source::Keyword(at) => &mut self.kwargs[at].1,
             Source::Default => self.defaults[index - self.first_default]
                 .as_mut()
                 .expect("binding made every default"),
@@ -120,7 +88,7 @@ impl Call<'_> {
     }
 }
 
-type Body = fn(&mut Call<'_>) -> Res<PyValue>;
+type Body = fn(&mut Call<'_>) -> Res<Record>;
 
 /// A function of one of the two modules.
 pub struct ModelFunction {
@@ -130,24 +98,24 @@ pub struct ModelFunction {
     pub body: Body,
 }
 
-fn dict(value: Res<PyDict>) -> Res<PyValue> {
-    value.map(PyValue::Dict)
+fn dict(value: Res<Members>) -> Res<Record> {
+    value.map(Record::Object)
 }
 
-fn texts(items: Vec<agent_runtime_support::pystr::PyStr>) -> PyValue {
-    PyValue::List(items.into_iter().map(PyValue::Str).collect())
+fn point_text(value: String) -> Record {
+    crate::operation_record::string(&value)
 }
 
-fn optional_big(value: Option<BigInt>) -> PyValue {
-    value.map_or(PyValue::None, PyValue::Int)
+fn optional_big(value: Option<BigInt>) -> Record {
+    value.map_or(Record::Null, integer)
 }
 
 /// `fetch_hf_safetensors_total` as a closure over this call's origin and the default timeout.
-fn lookup(base: &str) -> impl Fn(&PyValue) -> Res<PyValue> + '_ {
+fn lookup(base: &str) -> impl Fn(&Record) -> Res<Record> + '_ {
     move |repo_id| {
         model_card::fetch_hf_safetensors_total(
             repo_id,
-            &PyValue::Float(8.0),
+            &Record::Float(8.0),
             &Origin { api_base: base },
         )
     }
@@ -164,7 +132,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         ],
         body: |c| {
             model_config::resolve_kv_layers(&c[0], &c[1], &c[2])
-                .map(model_config::KvLayers::into_value)
+                .map(model_config::KvLayers::into_record)
         },
     },
     ModelFunction {
@@ -175,13 +143,16 @@ pub const FUNCTIONS: &[ModelFunction] = &[
             required("nas_host_root"),
             optional("nas_container_root", container_root),
         ],
-        body: |c| model_config::resolve_host_path(&c[0], &c[1], &c[2]).map(PyValue::Str),
+        body: |c| {
+            model_config::resolve_host_path(&c[0], &c[1], &c[2])
+                .map(|path| crate::operation_record::path_value(&path))
+        },
     },
     ModelFunction {
         module: "parse_model_config",
         name: "_model_id_from_path",
         params: &[required("model_path")],
-        body: |c| model_config::model_id_from_path(&c[0]).map(PyValue::Str),
+        body: |c| model_config::model_id_from_path(&c[0]),
     },
     ModelFunction {
         module: "parse_model_config",
@@ -189,7 +160,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         params: &[required("st_path")],
         body: |c| {
             model_config::read_safetensors_header(&c[0])
-                .map(|header| header.unwrap_or(PyValue::None))
+                .map(|header| header.unwrap_or(Record::Null))
         },
     },
     ModelFunction {
@@ -198,10 +169,13 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         params: &[required("st_path")],
         body: |c| {
             model_config::measure_disk_dtype(&c[0]).map(|(dtype, bpw)| {
-                PyValue::Tuple(vec![
-                    dtype.unwrap_or(PyValue::None),
-                    bpw.map_or(PyValue::None, PyValue::Float),
-                ])
+                object([(
+                    "__tuple__",
+                    Record::Array(vec![
+                        dtype.unwrap_or(Record::Null),
+                        bpw.map_or(Record::Null, Record::Float),
+                    ]),
+                )])
             })
         },
     },
@@ -211,7 +185,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         params: &[required("host_path"), required("warnings")],
         body: |c| {
             let host = c[0].clone();
-            let mut sink = Warnings::of(c.slot_mut(1));
+            let mut sink = Warnings::from_record(c.slot_mut(1));
             model_config::native_weight_bytes(&host, &mut sink).map(optional_big)
         },
     },
@@ -225,7 +199,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         ],
         body: |c| {
             let (host, mechanism) = (c[0].clone(), c[1].clone());
-            let mut sink = Warnings::of(c.slot_mut(2));
+            let mut sink = Warnings::from_record(c.slot_mut(2));
             model_config::offloadable_weight_bytes(&host, &mechanism, &mut sink).map(optional_big)
         },
     },
@@ -234,8 +208,11 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         name: "_largest_safetensors",
         params: &[required("host_path")],
         body: |c| {
-            model_config::largest_safetensors(&c[0])
-                .map(|path| path.map_or(PyValue::None, PyValue::Str))
+            model_config::largest_safetensors(&c[0]).map(|path| {
+                path.map_or(Record::Null, |path| {
+                    crate::operation_record::path_value(&path)
+                })
+            })
         },
     },
     ModelFunction {
@@ -270,7 +247,16 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         module: "crosscheck_model_card",
         name: "_canonical_shards",
         params: &[required("model_dir")],
-        body: |c| model_card::canonical_shards(&c[0]).map(texts),
+        body: |c| {
+            model_card::canonical_shards(&c[0]).map(|paths| {
+                Record::Array(
+                    paths
+                        .iter()
+                        .map(|path| crate::operation_record::path_value(path))
+                        .collect(),
+                )
+            })
+        },
     },
     ModelFunction {
         module: "crosscheck_model_card",
@@ -282,7 +268,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         module: "crosscheck_model_card",
         name: "config_precision",
         params: &[required("cfg")],
-        body: |c| model_card::config_precision(&c[0]).map(PyValue::Str),
+        body: |c| model_card::config_precision(&c[0]).map(point_text),
     },
     ModelFunction {
         module: "crosscheck_model_card",
@@ -294,7 +280,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         module: "crosscheck_model_card",
         name: "read_inference_deps",
         params: &[required("model_dir")],
-        body: |c| model_card::read_inference_deps(&c[0]).map(PyValue::List),
+        body: |c| model_card::read_inference_deps(&c[0]).map(Record::Array),
     },
     ModelFunction {
         module: "crosscheck_model_card",
@@ -339,7 +325,7 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         module: "crosscheck_model_card",
         name: "_human",
         params: &[required("r")],
-        body: |c| model_card::human(&c[0]).map(PyValue::Str),
+        body: |c| model_card::human(&c[0]).map(point_text),
     },
 ];
 
@@ -368,115 +354,52 @@ const _: () = {
 pub const MODULES: [&str; 2] = ["parse_model_config", "crosscheck_model_card"];
 
 /// Resolves `module.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static ModelFunction, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static ModelFunction, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if !MODULES.contains(&module) {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.module == module && function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
-}
-
-fn join_names(names: &[&str]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
-    match quoted.len() {
-        1 => quoted[0].clone(),
-        2 => format!("{} and {}", quoted[0], quoted[1]),
-        _ => format!(
-            "{}, and {}",
-            quoted[..quoted.len() - 1].join(", "),
-            quoted[quoted.len() - 1]
-        ),
-    }
 }
 
 impl ModelFunction {
     /// Binds positional and keyword arguments as a Python call does; the failures are CPython 3.12's `TypeError`s.
     fn bind<'a>(
         &'static self,
-        args: &'a mut [PyValue],
-        kwargs: &'a mut PyDict,
+        args: &'a mut [Record],
+        kwargs: &'a mut Members,
         api_base: &'a str,
-    ) -> Result<Call<'a>, Failure> {
-        let name = self.name;
-        let total = self.params.len();
-        let mut sources: [Option<Source>; MAX_PARAMS] = [None; MAX_PARAMS];
-        for (index, slot) in sources.iter_mut().enumerate().take(total.min(args.len())) {
-            *slot = Some(Source::Positional(index));
-        }
-        for (key, _) in kwargs.iter() {
-            let Some(position) = self.params.iter().position(|p| key.equals(p.name)) else {
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!("{name}() got an unexpected keyword argument {}", key.repr()),
-                ));
-            };
-            if sources[position].is_some() {
-                let key_text = key.to_utf8().unwrap_or_default();
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!("{name}() got multiple values for argument '{key_text}'"),
-                ));
-            }
-            sources[position] = Some(Source::Keyword);
-        }
-        if args.len() > total {
-            let required_count = self.params.iter().filter(|p| p.default.is_none()).count();
-            let given = args.len();
-            let takes = if required_count == total {
-                format!(
-                    "{total} positional argument{}",
-                    if total == 1 { "" } else { "s" }
-                )
-            } else {
-                format!("from {required_count} to {total} positional arguments")
-            };
-            let verb = if given == 1 { "was" } else { "were" };
-            return Err(Failure::new(
-                "TypeError",
-                &format!("{name}() takes {takes} but {given} {verb} given"),
-            ));
-        }
-        let missing: Vec<&str> = self
-            .params
-            .iter()
-            .zip(&sources)
-            .filter(|(p, source)| source.is_none() && p.default.is_none())
-            .map(|(p, _)| p.name)
-            .collect();
-        if !missing.is_empty() {
-            let count = missing.len();
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "{name}() missing {count} required positional argument{}: {}",
-                    if count == 1 { "" } else { "s" },
-                    join_names(&missing)
-                ),
-            ));
-        }
+    ) -> Result<Call<'a>, Error> {
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let sources = signature
+            .sources(args.len(), kwargs.iter().map(|(key, _)| key))
+            .map_err(bind_failure)?;
         let first_default = self.params.partition_point(|p| p.default.is_none());
-        let mut defaults: [Option<PyValue>; MAX_DEFAULTS] = [const { None }; MAX_DEFAULTS];
+        let mut defaults: [Option<Record>; MAX_DEFAULTS] = [const { None }; MAX_DEFAULTS];
         let mut bound = [Source::Default; MAX_PARAMS];
-        for (index, source) in sources.iter().enumerate().take(total) {
-            if let Some(source) = source {
-                bound[index] = *source;
-            } else if let Some(make) = self.params[index].default {
-                defaults[index - first_default] = Some(make());
+        for (index, source) in sources.into_iter().enumerate() {
+            bound[index] = source;
+            if source == Source::Default {
+                defaults[index - first_default] =
+                    self.params[index].default.map(|make| Record::from(make()));
             }
         }
         Ok(Call {
-            function: self,
             args,
             kwargs,
             sources: bound,
@@ -489,178 +412,148 @@ impl ModelFunction {
     /// Binds and runs; the arguments are left as the body left them.
     pub fn call(
         &'static self,
-        args: &mut [PyValue],
-        kwargs: &mut PyDict,
+        args: &mut [Record],
+        kwargs: &mut Members,
         api_base: &str,
-    ) -> Result<PyValue, Failure> {
+    ) -> Result<Record, Error> {
         let mut call = self.bind(args, kwargs, api_base)?;
         (self.body)(&mut call)
     }
 }
 
 /// The module constants of both scripts as one object.
-pub fn constants() -> PyValue {
-    let mut all = PyDict::new();
-    all.set("DEFAULT_NAS_HOST_ROOT", PyValue::str(DEFAULT_NAS_HOST_ROOT));
+pub fn constants() -> Record {
+    let mut all = Members::new();
+    all.set("DEFAULT_NAS_HOST_ROOT", string(DEFAULT_NAS_HOST_ROOT));
     all.set(
         "_SAFETENSORS_MAX_HEADER",
-        PyValue::int(BigInt::from(model_config::SAFETENSORS_MAX_HEADER)),
+        integer(BigInt::from(model_config::SAFETENSORS_MAX_HEADER)),
     );
     let table = |rows: &[(&str, f64)]| {
-        let mut dict = PyDict::new();
+        let mut dict = Members::new();
         for (name, value) in rows {
-            dict.set(name, PyValue::Float(*value));
+            dict.set(name, Record::Float(*value));
         }
-        PyValue::Dict(dict)
+        Record::Object(dict)
     };
     all.set(
         "_SAFETENSORS_DTYPE_BPW",
         table(&model_config::SAFETENSORS_DTYPE_BPW),
     );
-    let mut elem = PyDict::new();
+    let mut elem = Members::new();
     for (name, bytes) in model_config::SAFETENSORS_DTYPE_ELEM_BYTES {
-        elem.set(name, PyValue::int(BigInt::from(bytes)));
+        elem.set(name, integer(BigInt::from(bytes)));
     }
-    all.set("_SAFETENSORS_DTYPE_ELEM_BYTES", PyValue::Dict(elem));
+    all.set("_SAFETENSORS_DTYPE_ELEM_BYTES", Record::Object(elem));
     all.set(
         "_KV_FREE_LAYER_TYPES",
-        PyValue::List(
+        Record::Array(
             model_config::KV_FREE_LAYER_TYPES
                 .iter()
-                .map(|name| PyValue::str(name))
+                .map(|name| string(name))
                 .collect(),
         ),
     );
     all.set(
         "_KV_FULL_LAYER_TYPE",
-        PyValue::str(model_config::KV_FULL_LAYER_TYPE),
+        string(model_config::KV_FULL_LAYER_TYPE),
     );
-    let mut patterns = PyDict::new();
+    let mut patterns = Members::new();
     for (name, pattern) in model_config::MMAP_OFFLOADABLE_PATTERNS {
-        patterns.set(name, PyValue::str(pattern));
+        patterns.set(name, string(pattern));
     }
-    all.set("MMAP_OFFLOADABLE_PATTERNS", PyValue::Dict(patterns));
-    all.set("HF_API_BASE", PyValue::str(HF_API_BASE));
-    let mut deps = PyDict::new();
+    all.set("MMAP_OFFLOADABLE_PATTERNS", Record::Object(patterns));
+    all.set("HF_API_BASE", string(HF_API_BASE));
+    let mut deps = Members::new();
     for (name, why) in model_card::KNOWN_SPECIAL_DEPS {
-        deps.set(name, PyValue::str(why));
+        deps.set(name, string(why));
     }
-    all.set("KNOWN_SPECIAL_DEPS", PyValue::Dict(deps));
-    let set_of =
-        |names: &[&str]| PyValue::List(names.iter().map(|name| PyValue::str(name)).collect());
+    all.set("KNOWN_SPECIAL_DEPS", Record::Object(deps));
+    let set_of = |names: &[&str]| Record::Array(names.iter().map(|name| string(name)).collect());
     all.set("_FP8", set_of(&model_card::FP8_DTYPES));
     all.set("_SCALE", set_of(&model_card::SCALE_DTYPES));
     all.set("_HIGH", set_of(&model_card::HIGH_DTYPES));
     all.set("_INTPACK", set_of(&model_card::INTPACK_DTYPES));
-    PyValue::Dict(all)
+    Record::Object(all)
 }
 
-/// Tuples become `{"__tuple__": [...]}`, recursively.
-pub fn encode(value: &PyValue) -> PyValue {
-    match value {
-        PyValue::Tuple(items) => {
-            let mut tagged = PyDict::new();
-            tagged.set(
-                "__tuple__",
-                PyValue::List(items.iter().map(encode).collect()),
-            );
-            PyValue::Dict(tagged)
-        }
-        PyValue::List(items) => PyValue::List(items.iter().map(encode).collect()),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
-            for (other, key, item) in map.keyed_entries() {
-                match other {
-                    Some(other) => copy.insert_key(DictKey::Other(other.clone()), encode(item)),
-                    None => copy.insert(key.clone(), encode(item)),
-                }
-            }
-            PyValue::Dict(copy)
-        }
-        other => other.clone(),
-    }
-}
-
-/// The record of one request.
 fn record(
-    id: PyValue,
-    outcome: Result<PyValue, Failure>,
-    args_after: PyValue,
-    kwargs_after: PyValue,
-) -> PyValue {
-    let mut row = PyDict::new();
+    id: Record,
+    outcome: Result<Record, Error>,
+    args_after: Record,
+    kwargs_after: Record,
+) -> Record {
+    let mut row = Members::new();
     row.set("id", id);
     match outcome {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
+            row.set("kind", string("value"));
+            row.set("value", value);
         }
         Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(failure.class));
-            row.set("message", PyValue::Str(failure.message));
+            row.set("kind", string("exception"));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
         }
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
+    row.set("stdout", string(""));
+    row.set("stderr", string(""));
     row.set("args_after", args_after);
     row.set("kwargs_after", kwargs_after);
-    PyValue::Dict(row)
+    Record::Object(row)
 }
 
-fn request_error(message: &str) -> Failure {
-    Failure::new("RequestError", message)
+fn request_error(message: &str) -> Error {
+    Error::new(ErrorKind::Request, message)
 }
 
-fn request_record(id: PyValue, message: &str) -> PyValue {
+fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
         Err(request_error(message)),
-        PyValue::List(Vec::new()),
-        PyValue::Dict(PyDict::new()),
+        Record::Array(Vec::new()),
+        Record::Object(Members::new()),
     )
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
-    let request = match loads_text(line) {
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
+        Ok(document) => document,
+        Err(error) => return request_record(Record::Null, &error),
+    };
+    let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err(error) => return request_record(PyValue::None, &format!("not JSON: {error}")),
+        Err((id, message)) => {
+            return request_record(id.map_or(Record::Null, Record::decode), &message)
+        }
     };
-    let PyValue::Dict(members) = &request else {
-        return request_record(PyValue::None, "the request is not an object");
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return request_record(PyValue::None, "the request has no id");
-    };
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return request_record(id, "operation must be a string 'module.function'");
-    };
-    let mut args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return request_record(id, "args must be an array"),
-    };
-    let mut kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return request_record(id, "kwargs must be an object"),
-    };
-    let api_base = match members.get("context") {
-        None | Some(PyValue::None) => HF_API_BASE.to_string(),
-        Some(PyValue::Dict(context)) => match context.get("hf_api_base") {
-            Some(PyValue::Str(base)) => base.to_utf8().unwrap_or_default(),
-            None => HF_API_BASE.to_string(),
-            Some(_) => return request_record(id, "context.hf_api_base must be a string"),
+    let api_base = match request.members.get("context").map(|value| value.kind()) {
+        None | Some(Kind::Null) => HF_API_BASE,
+        Some(Kind::Object(context)) => match context.get("hf_api_base").map(|value| value.kind()) {
+            Some(Kind::String(base)) => base.as_str().unwrap_or_default(),
+            None => HF_API_BASE,
+            Some(_) => {
+                return request_record(
+                    Record::decode(request.id),
+                    "context.hf_api_base must be a string",
+                )
+            }
         },
-        Some(_) => return request_record(id, "context must be an object"),
+        Some(_) => return request_record(Record::decode(request.id), "context must be an object"),
     };
-    let outcome = resolve(&operation.to_utf8().unwrap_or_default())
-        .and_then(|function| function.call(&mut args, &mut kwargs, &api_base));
+    let mut args: Vec<_> = request.args.iter().map(Record::decode).collect();
+    let mut kwargs = request
+        .kwargs
+        .iter()
+        .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
+        .collect();
+    let outcome = resolve(request.operation)
+        .and_then(|function| function.call(&mut args, &mut kwargs, api_base));
     record(
-        id,
+        Record::decode(request.id),
         outcome,
-        encode(&PyValue::List(args)),
-        encode(&PyValue::Dict(kwargs)),
+        Record::Array(args),
+        Record::Object(kwargs),
     )
 }

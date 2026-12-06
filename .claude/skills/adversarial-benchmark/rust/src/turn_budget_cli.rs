@@ -14,21 +14,26 @@
 //! has started nothing is retried.
 
 use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
+use crate::campaign_record::encode_error_text;
+use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
-use crate::pystr::PyStr as CallerText;
+use crate::cli_profile::{encode_text, push_frame};
+use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
-use agent_runtime_support::pystr::PyStr as Text;
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue, StreamError};
-use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextProfile};
+use agent_runtime_support::decimal::BigInt;
+use agent_runtime_support::json::wire::EncodeError;
+use agent_runtime_support::serde_json::Value;
+use role_contract::pyprofile::{self, EncodeFailure, Errors, TextProfile};
 use role_contract::topology::Frame;
-use role_contract::topology_cli::push_frame;
 use role_contract::turn_budget::{
-    self as budget, Declaration, Failure, PathValue, PrintSite, Raised, SelfTestStop,
+    self as budget, Failure, PrintSite, Raised, SchemaCap, SelfTestStop,
 };
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 pub const OWNER_ENV: &str = "TURN_BUDGET_OWNER_PATH";
 pub const OBSERVER_ENV: &str = "TURN_BUDGET_ROUTE_OBSERVER";
@@ -51,7 +56,7 @@ const PROFILE_VARIABLES: [&str; 6] = [
 /// What the process environment holds that this program reads.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
-    pub owner: Option<Vec<u8>>,
+    pub owner: Option<PathBuf>,
     pub observer: Option<OsString>,
     pub module_names: Option<Vec<Vec<u8>>>,
     pub text_variables: Vec<(String, Vec<u8>)>,
@@ -61,7 +66,7 @@ impl Environment {
     pub fn from_process() -> Self {
         let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Environment {
-            owner: non_empty(OWNER_ENV).map(OsString::into_vec),
+            owner: non_empty(OWNER_ENV).map(PathBuf::from),
             observer: non_empty(OBSERVER_ENV),
             module_names: non_empty(MODULE_NAMES_ENV).map(|value| {
                 value
@@ -88,10 +93,6 @@ impl Environment {
                 .map(|(_, value)| value.clone())
         })
     }
-}
-
-fn text(value: &CallerText) -> Text {
-    Text::from_code_points(value.code_points().to_vec())
 }
 
 // ── the owner's own source lines that appear in a traceback ──────────────────────────────
@@ -222,14 +223,14 @@ fn dump_write_frame(absent: bool) -> Frame {
 }
 
 /// The traceback text: `Traceback...`, each frame (owner frames get the owner path), then `Class: message`.
-fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &Text) -> Text {
-    let mut out = Text::new("Traceback (most recent call last):\n");
+fn traceback(owner: &Path, frames: &[Frame], class: &str, message: &str) -> String {
+    let mut out = String::from("Traceback (most recent call last):\n");
     for frame in std::iter::once(&module_frame()).chain(frames.iter()) {
         let mut shown = frame.clone();
         if shown.file.is_empty() {
-            shown.file = owner.to_vec();
+            shown.file = owner.as_os_str().as_bytes().to_vec();
         }
-        push_frame(&mut out, &shown);
+        push_frame(&mut out, &shown, pyprofile::current().filesystem);
     }
     let printed = if class == "JSONDecodeError" {
         "json.decoder.JSONDecodeError"
@@ -239,23 +240,23 @@ fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &Text) -> Tex
     out.push_str(printed);
     if !message.is_empty() {
         out.push_str(": ");
-        out.push_py(message);
+        out.push_str(message);
     }
-    out.push_str("\n");
+    out.push('\n');
     out
 }
 
 // ── streams ───────────────────────────────────────────────────────
 
 /// The traceback of an unhandled exception: the interpreter flushes `sys.stdout` first (so buffered stdout precedes it on a merged stream), then writes stderr.
-fn write_traceback(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) {
+fn write_traceback(io: &mut Streams<'_>, out: &str, profile: &TextProfile) {
     io.flush_before_traceback();
     write_error_stream(io, out, profile);
 }
 
 /// stderr: the stdout codec with `backslashreplace` (never fails).
-fn write_error_stream(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) {
-    let bytes = encode_stream(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
+fn write_error_stream(io: &mut Streams<'_>, out: &str, profile: &TextProfile) {
+    let bytes = encode_text(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
     let _ = io.stderr.write_all(&bytes);
 }
 
@@ -268,35 +269,35 @@ enum Stop {
 }
 
 impl Stop {
-    fn line(&self) -> (&'static str, Text) {
+    fn line(&self) -> (&'static str, &str) {
         match self {
-            Stop::Encode(failure) => ("UnicodeEncodeError", Text::new(&failure.message)),
-            Stop::Write(failure) => (failure.class, Text::new(&failure.message)),
+            Stop::Encode(failure) => ("UnicodeEncodeError", &failure.message),
+            Stop::Write(failure) => (failure.kind.class(), &failure.message),
             Stop::Absent => (
                 "AttributeError",
-                Text::new("'NoneType' object has no attribute 'write'"),
+                "'NoneType' object has no attribute 'write'",
             ),
         }
     }
 }
 
 /// One `write` of a text to `sys.stdout`: the profile's codec, then the buffered layers.
-fn write_text(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) -> Result<(), Stop> {
+fn write_text(io: &mut Streams<'_>, out: &str, profile: &TextProfile) -> Result<(), Stop> {
     if io.stdout_is_absent() {
         return Err(Stop::Absent);
     }
-    let bytes = encode_stream(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
+    let bytes = encode_text(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
     io.write_encoded(&bytes).map_err(Stop::Write)
 }
 
 /// `print(out)`: the text, then the newline, as two writes; a line-buffered terminal flushes after it.
-fn print_line(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) -> Result<(), Stop> {
+fn print_line(io: &mut Streams<'_>, out: &str, profile: &TextProfile) -> Result<(), Stop> {
     // `print` with `sys.stdout` None does nothing and fails nothing
     if io.stdout_is_absent() {
         return Ok(());
     }
     write_text(io, out, profile)?;
-    write_text(io, &Text::new("\n"), profile)?;
+    write_text(io, "\n", profile)?;
     match io.flush_if_terminal() {
         Ok(()) => Ok(()),
         Err(PrintFailure::Write(failure)) => Err(Stop::Write(failure)),
@@ -304,19 +305,57 @@ fn print_line(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) -> Result
     }
 }
 
-/// `json.dump(value, sys.stdout, ensure_ascii=False, indent=2)`: chunk by chunk, so a failing chunk leaves the chunks before it.
-fn dump(io: &mut Streams<'_>, value: &PyValue, profile: &TextProfile) -> Result<(), DumpStop> {
-    let mut sink = |chunk: &Text| write_text(io, chunk, profile);
-    value
-        .json_dump_chunks(2, &mut sink)
-        .map_err(|error| match error {
-            StreamError::Dump(error) => DumpStop::Value(error),
-            StreamError::Sink(stop) => DumpStop::Stream(stop),
-        })
+enum BudgetField<'a> {
+    Null,
+    True,
+    Integer(&'a BigInt),
+    Text(&'a str),
+}
+
+impl<'a> From<&'a SchemaCap> for BudgetField<'a> {
+    fn from(cap: &'a SchemaCap) -> Self {
+        match cap {
+            SchemaCap::True => Self::True,
+            SchemaCap::Integer(value) => Self::Integer(value),
+        }
+    }
+}
+
+fn dump(
+    io: &mut Streams<'_>,
+    fields: &[(&str, BudgetField<'_>)],
+    profile: &TextProfile,
+) -> Result<(), DumpStop> {
+    let mut sink = |chunk: &str| write_text(io, chunk, profile).map_err(DumpStop::Stream);
+    sink("{")?;
+    // Each chunk is encoded and buffered separately by the owner.
+    for (index, (key, value)) in fields.iter().enumerate() {
+        sink(if index == 0 { "\n  " } else { ",\n  " })?;
+        let quoted = agent_runtime_support::serde_json::to_string(key).expect("JSON string");
+        sink(&quoted)?;
+        sink(": ")?;
+        let encoded = match value {
+            BudgetField::Null => "null".into(),
+            BudgetField::True => "true".into(),
+            BudgetField::Integer(value) => {
+                let decimal = value.to_string();
+                if decimal.trim_start_matches('-').len() > 4300 {
+                    return Err(DumpStop::Value(EncodeError::IntegerTooLong));
+                }
+                decimal
+            }
+            BudgetField::Text(value) => {
+                agent_runtime_support::serde_json::to_string(value).expect("JSON string")
+            }
+        };
+        sink(&encoded)?;
+    }
+    sink("\n")?;
+    sink("}")
 }
 
 enum DumpStop {
-    Value(DumpError),
+    Value(EncodeError),
     Stream(Stop),
 }
 
@@ -327,7 +366,7 @@ fn observe(
     env: &Environment,
     route: &str,
     reason: Option<&str>,
-    owner: Option<&[u8]>,
+    owner: Option<&Path>,
     shape: Option<&str>,
 ) -> Result<(), String> {
     observe_event(env, "start", route, reason, owner, shape, None)
@@ -342,30 +381,35 @@ pub fn observe_event(
     event: &str,
     route: &str,
     reason: Option<&str>,
-    owner: Option<&[u8]>,
+    owner: Option<&Path>,
     shape: Option<&str>,
     outcome: Option<&str>,
 ) -> Result<(), String> {
     let Some(path) = &env.observer else {
         return Ok(());
     };
-    let mut line = PyDict::new();
-    line.set("event", PyValue::str(event));
-    line.set("route", PyValue::str(route));
-    line.set("reason", reason.map_or(PyValue::None, PyValue::str));
-    line.set("pid", PyValue::int(std::process::id()));
-    line.set("ppid", PyValue::int(std::os::unix::process::parent_id()));
-    line.set(
+    let mut line = CampaignRecord::object();
+    line.set("event", event.into());
+    line.set("route", route.into());
+    line.set("reason", reason.into());
+    line.set("pid", std::process::id().into());
+    line.set("ppid", std::os::unix::process::parent_id().into());
+    line.set_record(
         "owner_path",
-        owner.map_or(PyValue::None, |bytes| {
-            PyValue::Str(Text::from_surrogateescape(bytes))
-        }),
+        owner.map_or(
+            CampaignRecord::Native(Value::Null),
+            CampaignRecord::from_path,
+        ),
     );
-    line.set("shape", shape.map_or(PyValue::None, PyValue::str));
-    line.set("outcome", outcome.map_or(PyValue::None, PyValue::str));
-    let rendered = PyValue::Dict(line)
-        .dumps_ascii()
-        .map_err(|error| error.to_string())?;
+    line.set("shape", shape.into());
+    line.set("outcome", outcome.into());
+    let rendered = match line {
+        CampaignRecord::Native(value) => json_text(&value, JsonText::AsciiWire),
+        CampaignRecord::Open(value) => CampaignRecord::open_ascii(&value, false)
+            .map_err(encode_error_text)?
+            .into_utf8()
+            .expect("ASCII JSON"),
+    };
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -384,7 +428,7 @@ fn control_failure(io: &mut Streams<'_>, message: &str) -> i32 {
 // ── the run ────────────────────────────────────────────────────
 
 /// Runs the program. `args` excludes the program name; the return value is the exit status.
-pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], env: &Environment, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, env, io);
     // the exit-120 notice names the codec the text layer really has
     let codec = env
@@ -414,7 +458,7 @@ pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
     status
 }
 
-fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[OsString], env: &Environment, io: &mut Streams<'_>) -> i32 {
     let Some(owner) = env.owner.as_deref() else {
         let _ = observe(env, "ControlFailure", Some("owner path unset"), None, None);
         return control_failure(
@@ -440,21 +484,14 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
 }
 
 fn native(
-    args: &[Vec<u8>],
+    args: &[OsString],
     env: &Environment,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let decoded: Vec<CallerText> = args
-        .iter()
-        .map(|arg| {
-            let decoded = pyprofile::fs_decode(arg);
-            CallerText::from_code_points(decoded.code_points().to_vec())
-        })
-        .collect();
     let columns = terminal::columns();
-    let matches = match argv::parse_with(&TURN_BUDGET, &decoded) {
+    let matches = match argv::parse_with(&TURN_BUDGET, args) {
         Outcome::Help => {
             if let Err(message) =
                 observe(env, "NativeCurrentSource", None, Some(owner), Some("help"))
@@ -466,14 +503,12 @@ fn native(
             // owner's `UnicodeEncodeError` (argparse swallows only `OSError` there) and the program dies with status 1.
             // With no stdout (`None`) argparse writes the help to stderr instead and nothing is encoded for stdout.
             if !io.stdout_is_absent() {
-                if let Err(failure) =
-                    encode_stream(&Text::new(help), profile.stdout, profile.stdout_errors)
-                {
+                if let Err(failure) = encode_text(help, profile.stdout, profile.stdout_errors) {
                     let stop = Stop::Encode(failure);
                     let (class, message) = stop.line();
                     write_traceback(
                         io,
-                        &traceback(owner, &help_frames(), class, &message),
+                        &traceback(owner, &help_frames(), class, message),
                         profile,
                     );
                     return 1;
@@ -492,11 +527,11 @@ fn native(
             ) {
                 return control_failure(io, &message);
             }
-            let mut out = Text::new(TURN_BUDGET.usage(columns));
+            let mut out = String::from(TURN_BUDGET.usage(columns));
             out.push_str(TURN_BUDGET.prog);
             out.push_str(": error: ");
-            out.push_py(&text(&message));
-            out.push_str("\n");
+            out.push_str(&message);
+            out.push('\n');
             write_error_stream(io, &out, profile);
             return EXIT_USAGE;
         }
@@ -512,32 +547,27 @@ fn native(
     if let Err(message) = observe(env, "NativeCurrentSource", None, Some(owner), Some(shape)) {
         return control_failure(io, &message);
     }
-    let repo = budget::repo_of(owner);
-    let schema = PathValue::text_of(&pyprofile::fs_decode(&budget::request_schema_of(&repo)));
+    let repo = budget::repo_of(owner.as_os_str().as_bytes());
+    let schema_bytes = budget::request_schema_of(&repo);
+    let schema = std::path::Path::new(std::ffi::OsStr::from_bytes(&schema_bytes));
     match shape {
-        "self-test" => run_self_test(owner, env, &schema, profile, io),
-        "caps" => run_caps(owner, &schema, profile, io),
-        _ => run_declare(owner, &matches, &schema, profile, io),
+        "self-test" => run_self_test(owner, env, schema, profile, io),
+        "caps" => run_caps(owner, schema, profile, io),
+        _ => run_declare(owner, &matches, schema, profile, io),
     }
-}
-
-fn int_of(matches: &argv::Matches, action: usize) -> PyValue {
-    matches
-        .int(action)
-        .map_or(PyValue::None, |number| PyValue::int(number.clone()))
 }
 
 /// The owner dies with an uncaught exception: the traceback on stderr, status 1. A `SystemExit` with a message prints just the message.
 fn die(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     caller: Vec<Frame>,
     raised: &Raised,
 ) -> i32 {
     if raised.is_system_exit() {
-        let mut out = raised.message.clone();
-        out.push_str("\n");
+        let mut out = raised.message.to_string();
+        out.push('\n');
         write_error_stream(io, &out, profile);
         return 1;
     }
@@ -545,15 +575,10 @@ fn die(
     frames.extend(raised.frames.iter().cloned());
     write_traceback(
         io,
-        &traceback(owner, &frames, raised.class, &raised.message),
+        &traceback(owner, &frames, raised.class, &raised.message.to_string()),
         profile,
     );
     1
-}
-
-/// A shape this program does not carry (never reached by this command line; kept visible).
-fn unsupported(io: &mut Streams<'_>, why: &str) -> i32 {
-    control_failure(io, &format!("unsupported shape: {why}"))
 }
 
 /// `json.dump` ended without a write failure: the value could not be spelled. Not reachable from this command line's real shapes:
@@ -564,7 +589,7 @@ fn unsupported(io: &mut Streams<'_>, why: &str) -> i32 {
 /// f-strings stay where reachable (`repr_checked`). Kept as a visible control failure so a future shape cannot pass unnoticed.
 fn dump_failed(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     call: Frame,
     stop: DumpStop,
@@ -575,25 +600,28 @@ fn dump_failed(
             let (class, message) = stop.line();
             write_traceback(
                 io,
-                &traceback(owner, &[call, dump_write_frame(absent)], class, &message),
+                &traceback(owner, &[call, dump_write_frame(absent)], class, message),
                 profile,
             );
             1
         }
         DumpStop::Value(error) => control_failure(
             io,
-            &format!("json.dump failed in a shape this program does not model: {error}"),
+            &format!(
+                "json.dump failed in a shape this program does not model: {}",
+                encode_error_text(error)
+            ),
         ),
     }
 }
 
 fn write_newline(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     line: u32,
 ) -> Option<i32> {
-    match write_text(io, &Text::new("\n"), profile) {
+    match write_text(io, "\n", profile) {
         Ok(()) => None,
         Err(stop) => {
             let absent = matches!(stop, Stop::Absent);
@@ -603,19 +631,31 @@ fn write_newline(
                 "sys.stdout.write(\"\\n\")",
                 if absent { "sys.stdout.write" } else { "" },
             );
-            write_traceback(io, &traceback(owner, &[frame], class, &message), profile);
+            write_traceback(io, &traceback(owner, &[frame], class, message), profile);
             Some(1)
         }
     }
 }
 
-fn run_caps(owner: &[u8], schema: &PathValue, profile: &TextProfile, io: &mut Streams<'_>) -> i32 {
+fn run_caps(
+    owner: &Path,
+    schema: &std::path::Path,
+    profile: &TextProfile,
+    io: &mut Streams<'_>,
+) -> i32 {
     let document = match budget::caps_document(schema) {
         Ok(document) => document,
         Err(Failure::Raised(raised)) => return die(io, owner, profile, vec![], &raised),
-        Err(Failure::Unsupported(why)) => return unsupported(io, &why),
     };
-    if let Err(stop) = dump(io, &document, profile) {
+    let fields = [
+        ("max_turns", BudgetField::from(&document.max_turns)),
+        (
+            "timeout_seconds",
+            BudgetField::from(&document.timeout_seconds),
+        ),
+        ("source", BudgetField::Text(&document.source)),
+    ];
+    if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
             io,
             owner,
@@ -628,29 +668,42 @@ fn run_caps(owner: &[u8], schema: &PathValue, profile: &TextProfile, io: &mut St
 }
 
 fn run_declare(
-    owner: &[u8],
+    owner: &Path,
     matches: &argv::Matches,
-    schema: &PathValue,
+    schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let source = match matches.value(arg::SOURCE) {
-        Some(value) if !value.is_empty() => PyValue::Str(text(value)),
-        _ => PyValue::str(""),
-    };
-    let declaration = Declaration::new(
-        int_of(matches, arg::MAX_TURNS),
-        int_of(matches, arg::TIMEOUT_SECONDS),
-        source,
-    );
-    let declared = match budget::declare(&declaration, schema) {
+    let source = matches.value(arg::SOURCE).unwrap_or_default();
+    let declared = match budget::declare_native(
+        matches.int(arg::MAX_TURNS),
+        matches.int(arg::TIMEOUT_SECONDS),
+        &source.into(),
+        schema,
+    ) {
         Ok(declared) => declared,
         Err(Failure::Raised(raised)) => {
             return die(io, owner, profile, vec![declare_call()], &raised)
         }
-        Err(Failure::Unsupported(why)) => return unsupported(io, &why),
     };
-    if let Err(stop) = dump(io, &declared, profile) {
+    let fields = [
+        (
+            "max_turns",
+            declared
+                .max_turns
+                .as_ref()
+                .map_or(BudgetField::Null, BudgetField::Integer),
+        ),
+        (
+            "timeout_seconds",
+            BudgetField::Integer(&declared.timeout_seconds),
+        ),
+        (
+            "source",
+            BudgetField::Text(declared.source.as_str().expect("native input text")),
+        ),
+    ];
+    if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
             io,
             owner,
@@ -663,25 +716,24 @@ fn run_declare(
 }
 
 fn run_self_test(
-    owner: &[u8],
+    owner: &Path,
     env: &Environment,
-    schema: &PathValue,
+    schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let names: Option<Vec<Text>> = env.module_names.as_ref().map(|names| {
+    let names: Option<Vec<&str>> = env.module_names.as_ref().map(|names| {
         names
             .iter()
-            .map(|name| pyprofile::fs_decode(name))
+            .filter_map(|name| std::str::from_utf8(name).ok())
             .collect()
     });
-    let mut emit = |line: &Text, _site: PrintSite| print_line(io, line, profile);
+    let mut emit = |line: &str, _site: PrintSite| print_line(io, line, profile);
     match budget::self_test(schema, names.as_deref(), &mut emit) {
         Ok(status) => status,
         Err(SelfTestStop::Raised(raised)) => {
             die(io, owner, profile, vec![self_test_call()], &raised)
         }
-        Err(SelfTestStop::Unsupported(why)) => unsupported(io, &why),
         Err(SelfTestStop::Print(stop, site)) => {
             let (class, message) = stop.line();
             let mut frames = vec![
@@ -704,7 +756,7 @@ fn run_self_test(
                     expr: "",
                 });
             }
-            write_traceback(io, &traceback(owner, &frames, class, &message), profile);
+            write_traceback(io, &traceback(owner, &frames, class, message), profile);
             1
         }
     }

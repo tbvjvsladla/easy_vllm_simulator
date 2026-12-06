@@ -630,7 +630,7 @@ plan (의도)  →  simlog (원시)  →  benchmark (계측)  →  testlog (판�
 
 ### 6-2. `wiki-desk` — 문서는 참조형태로만 관리
 
-`wiki-desk` 는 메인 노드의 프로젝트 루트에 `__llm-wiki/` 를 만듭니다(**비추적**). 색인 대상은
+`wiki-desk` 는 메인 노드의 프로젝트 루트에 `__llm-wiki/` 를 만듭니다(**비추적** — 새 clone에는 없으며 온보딩 0.5.10에서 만듭니다). 색인 대상은
 `docs/{devlog,testlog,plan,simlog}` + 서브 노드 문서 미러(`sync_staging/library_mirror/<node_id>/`) + `seed/` 입니다.
 사서는 TypeScript(Node.js 24, 런타임 의존성 0)로 돌고, 서고는 OKF 0.2 형식의 **포인터 카드**(원문 1건당 카드 1장)입니다.
 
@@ -942,10 +942,15 @@ compose 하나로 자기완결적으로 뜹니다. **`--env-file` 이 필수**�
 
 #### 띄우기
 
+저장소 루트에서 아래 명령을 함께 실행하세요. 설치 manifest가 Docker를 허용하면 Compose가 실행됩니다.
+
 ```bash
-docker compose -f output/single/docker-compose.yaml \
-  --env-file output/single/envs/.env.<config> \
-  --profile serve up -d
+build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+  --resolve-build-method --topology single --build-method docker)" \
+  && [ "$build_method" = docker ] \
+  && docker compose -f output/single/docker-compose.yaml \
+    --env-file output/single/envs/.env.<config> \
+    --profile serve up -d
 ```
 
 #### 준비 확인

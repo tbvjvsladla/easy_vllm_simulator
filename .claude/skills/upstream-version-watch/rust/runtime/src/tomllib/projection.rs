@@ -5,21 +5,23 @@
 use super::failure::{LoadsFailure, Raised, UnsupportedDomain};
 use super::parser::loads;
 use super::value::{Table, TomlValue};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::Sign;
+use recipe_runtime::operation_record::string;
 
 /// The scope string of every record of this component.
 pub const SCOPE: &str = "tomllib-default-loads-cpython3123";
 
-fn tag(name: &str, data: PyValue) -> PyValue {
-    PyValue::List(vec![PyValue::str(name), data])
+fn tag(name: &str, data: Record) -> Record {
+    Record::Array(vec![string(name), data])
 }
 
-fn text_value(points: &[u32]) -> PyValue {
+fn text_value(points: &[u32]) -> Record {
     tag(
         "str",
-        PyValue::Str(PyStr::from_code_points(points.to_vec())),
+        Record::String(Text::from_code_points(points.to_vec())),
     )
 }
 
@@ -33,86 +35,90 @@ fn signed_hex(number: &num_bigint::BigInt) -> String {
     format!("{sign}0x{}", number.magnitude().to_str_radix(16))
 }
 
-fn table_value(table: &Table) -> PyValue {
+fn table_value(table: &Table) -> Record {
     let pairs = table
         .iter()
-        .map(|(key, value)| PyValue::List(vec![text_value(key), typed(value)]))
+        .map(|(key, value)| Record::Array(vec![text_value(key), typed(value)]))
         .collect();
-    tag("dict", PyValue::List(pairs))
+    tag("dict", Record::Array(pairs))
 }
 
 /// The typed observation of a parsed value.
-pub fn typed(value: &TomlValue) -> PyValue {
+pub fn typed(value: &TomlValue) -> Record {
     match value {
-        TomlValue::Bool(flag) => tag("bool", PyValue::Bool(*flag)),
-        TomlValue::Int(number) => tag("int_hex", PyValue::str(&signed_hex(number))),
-        TomlValue::Float(number) => PyValue::List(vec![
-            PyValue::str("float"),
-            PyValue::str(&float_repr(*number)),
-            PyValue::str(&format!("{:016x}", number.to_bits())),
+        TomlValue::Bool(flag) => tag("bool", Record::Bool(*flag)),
+        TomlValue::Int(number) => tag("int_hex", string(&signed_hex(number))),
+        TomlValue::Float(number) => Record::Array(vec![
+            string("float"),
+            string(&float_repr(*number)),
+            string(&format!("{:016x}", number.to_bits())),
         ]),
         TomlValue::Str(points) => text_value(points),
-        TomlValue::Date(date) => tag("date", PyValue::str(&date.isoformat())),
-        TomlValue::Time(time) => tag("time", PyValue::str(&time.isoformat())),
-        TomlValue::DateTime(moment) => tag("datetime", PyValue::str(&moment.isoformat())),
-        TomlValue::Array(items) => tag("list", PyValue::List(items.iter().map(typed).collect())),
+        TomlValue::Date(date) => tag("date", string(&date.isoformat())),
+        TomlValue::Time(time) => tag("time", string(&time.isoformat())),
+        TomlValue::DateTime(moment) => tag("datetime", string(&moment.isoformat())),
+        TomlValue::Array(items) => tag("list", Record::Array(items.iter().map(typed).collect())),
         TomlValue::Table(table) => table_value(table),
     }
 }
 
 /// `encode(exception.args)`: `["tuple", [["str", message]]]`.
-fn args_value(raised: &Raised) -> PyValue {
+fn args_value(raised: &Raised) -> Record {
     tag(
         "tuple",
-        PyValue::List(vec![tag("str", PyValue::str(&raised.message))]),
+        Record::Array(vec![tag("str", string(&raised.message))]),
     )
 }
 
 /// One row of `exception_chain`.
-fn chain_row(raised: &Raised) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("type", PyValue::str(raised.class.name()));
-    row.set("module", PyValue::str(raised.class.module()));
-    row.set("message", PyValue::str(&raised.message));
-    row.set("suppress_context", PyValue::Bool(raised.suppress_context));
+fn chain_row(raised: &Raised) -> Record {
+    let mut row = Record::Object(Vec::new());
+    row.set("type", string(raised.class.name()));
+    row.set("module", string(raised.class.module()));
+    row.set("message", string(&raised.message));
+    row.set("suppress_context", Record::Bool(raised.suppress_context));
     row.set(
         "relation",
         if raised.cause.is_some() {
-            PyValue::str("cause")
+            string("cause")
         } else {
-            PyValue::None
+            Record::Null
         },
     );
     row.set("args", args_value(raised));
-    PyValue::Dict(row)
+    row
 }
 
 /// The projection of a raised exception: `{kind: "exception", type, module, message, args, exception_chain}`.
-fn exception_projection(raised: &Raised) -> PyValue {
+fn exception_projection(raised: &Raised) -> Record {
     let mut chain = Vec::new();
     let mut current = Some(raised);
     while let Some(error) = current {
         chain.push(chain_row(error));
         current = error.cause.as_deref();
     }
-    let mut projection = PyDict::new();
-    projection.set("kind", PyValue::str("exception"));
-    projection.set("type", PyValue::str(raised.class.name()));
-    projection.set("module", PyValue::str(raised.class.module()));
-    projection.set("message", PyValue::str(&raised.message));
+    let mut projection = Record::Object(Vec::new());
+    projection.set("kind", string("exception"));
+    projection.set("type", string(raised.class.name()));
+    projection.set("module", string(raised.class.module()));
+    projection.set("message", string(&raised.message));
     projection.set("args", args_value(raised));
-    projection.set("exception_chain", PyValue::List(chain));
-    PyValue::Dict(projection)
+    projection.set("exception_chain", Record::Array(chain));
+    projection
 }
 
 /// `tomllib.loads(source)` observed. `Err` is a domain this component does not model (a refusal, not a parser exception).
-pub fn observe_loads(source: &PyStr) -> Result<PyValue, UnsupportedDomain> {
-    match loads(source.code_points()) {
+pub fn observe_loads(source: &Text<'static>) -> Result<Record, UnsupportedDomain> {
+    observe_loads_points(&source.code_points().collect::<Vec<_>>())
+}
+
+pub(crate) fn observe_loads_points(source: &[u32]) -> Result<Record, UnsupportedDomain> {
+    match loads(source) {
         Ok(table) => {
-            let mut projection = PyDict::new();
-            projection.set("kind", PyValue::str("value"));
+            let mut projection = Record::Object(Vec::new());
+            projection.set("kind", string("value"));
             projection.set("value", table_value(&table));
-            Ok(PyValue::Dict(projection))
+            Ok(projection)
         }
         Err(LoadsFailure::Raised(raised)) => Ok(exception_projection(&raised)),
         Err(LoadsFailure::Unsupported(domain)) => Err(domain),

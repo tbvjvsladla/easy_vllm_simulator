@@ -41,17 +41,8 @@ pub fn os_error(e: &std::io::Error, path: &str) -> String {
         Some(13) => ("PermissionError", 13, "Permission denied"),
         Some(21) => ("IsADirectoryError", 21, "Is a directory"),
         Some(20) => ("NotADirectoryError", 20, "Not a directory"),
-        Some(n) => {
-            return format!(
-                "OSError: [Errno {n}] {}: {}",
-                e,
-                agent_runtime_support::pystr::PyStr::new(path).repr()
-            )
-        }
+        Some(n) => return format!("OSError: [Errno {n}] {}: {}", e, crate::bb::repr(path)),
         None => return format!("OSError: {e}"),
     };
-    format!(
-        "{class}: [Errno {errno}] {msg}: {}",
-        agent_runtime_support::pystr::PyStr::new(path).repr()
-    )
+    format!("{class}: [Errno {errno}] {msg}: {}", crate::bb::repr(path))
 }

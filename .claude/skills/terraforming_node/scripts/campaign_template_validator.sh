@@ -12,7 +12,10 @@ BIN="${CAMPAIGN_VALIDATOR_BIN:-$SDIR/../../adversarial-benchmark/rust/target/rel
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[campaign_template_validator] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[campaign_template_validator] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../adversarial-benchmark/scripts/build_rust.sh" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 # `CAMPAIGN_VALIDATOR_VALIDATE_ONLY=1` is an availability check for callers that must stop before their first side effect: it
 # returns 0 after the same ELF and executable-bit check, without any native or Python business.

@@ -13,22 +13,24 @@
 //! * `bench-tool` — `docker image inspect <ref> --format {{json .RepoDigests}}`: records the call, writes
 //!   `BENCH_TOOL_FIXTURE_STDOUT` / `BENCH_TOOL_FIXTURE_STDERR` and exits with `BENCH_TOOL_FIXTURE_RC`.
 
+use agent_runtime_support::json::wire::{Format, Record};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use sweep_stop::campaign_record::record_path;
 
 fn record(args: &[OsString]) {
-    let line = PyValue::List(
+    let line = Record::Array(
         args.iter()
-            .map(|arg| PyValue::Str(PyStr::from_surrogateescape(arg.as_bytes())))
+            .map(|arg| record_path(std::path::Path::new(arg)))
             .collect(),
     )
-    .dumps_ascii()
-    .expect("argv is JSON");
+    .encode_text(Format::Ascii)
+    .expect("argv is JSON")
+    .into_utf8()
+    .expect("ASCII JSON");
     let mut out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

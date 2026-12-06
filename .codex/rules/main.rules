@@ -1,0 +1,2 @@
+prefix_rule(pattern = ["git", "push", "--force"], decision = "forbidden", justification = "EVS Rust-native harness plan 26112219 §2 prohibits force-push and history rewriting")
+prefix_rule(pattern = ["git", "push", "-f"], decision = "forbidden", justification = "EVS Rust-native harness plan 26112219 §2 prohibits force-push and history rewriting")

@@ -6,11 +6,21 @@ mod common;
 
 use common::*;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
-fn evaluate(rows: &[String]) -> Vec<PyValue> {
+#[test]
+fn non_utf8_command_is_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool_api"))
+        .arg(std::ffi::OsString::from_vec(b"constants\xff".to_vec()))
+        .output()
+        .expect("run benchmark API");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"argument 1 is not valid UTF-8\n");
+}
+
+fn evaluate(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool_api"))
         .arg("evaluate-jsonl")
         .stdin(Stdio::piped())
@@ -31,15 +41,15 @@ fn evaluate(rows: &[String]) -> Vec<PyValue> {
         .collect()
 }
 
-fn request(row: &PyDict, arguments: &PyValue) -> String {
-    let mut request = PyDict::new();
+fn request(row: &Record, arguments: &Record) -> String {
+    let mut request = Record::Object(Vec::new());
     request.set("id", field(row, "id").clone());
     request.set("operation", field(row, "operation").clone());
     request.set("arguments", arguments.clone());
-    PyValue::Dict(request).dumps_ascii().expect("row")
+    key(&request)
 }
 
-fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
+fn same_answer(answer: &Record, want: &Record, id: &str) {
     let answer = dict(answer);
     assert_eq!(text(field(answer, "id")), id);
     assert_eq!(

@@ -17,13 +17,16 @@ binary="$runtime_root/target/release/crosscheck_model_card"
 if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
   printf '[crosscheck_model_card] ERROR normal Rust ELF missing/non-executable: %s\n' "$binary" >&2
   printf '[crosscheck_model_card] build first: bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh\n' >&2
-  exit 2
+  if [ ! -e "$binary" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$binary" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[crosscheck_model_card] ERROR normal Rust ELF invalid: %s\n' "$binary" >&2
-  exit 2
+  exit 126
 fi
 # argv[0] names the skill that owns this launcher (<skill>/rust/runtime/target/release/crosscheck_model_card): a binary that derives its skill root
 # (feedback dir, repo root) from it acts on THIS skill's tree even under a runtime-root override.

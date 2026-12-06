@@ -1,13 +1,15 @@
 //! The wiring between the installed shell scripts and the native `bench_shell`: what the scripts call, how the
 //! launcher finds the program and what it does when the program is missing or cannot run. The installed skill is
-//! the one `BENCH_SHELL_WIRING_ROOT` names, or else `BENCH_VERIFY_REPO_ROOT` (a missing variable fails the check; an
-//! absent installation must never read as a pass).
+//! the Cargo checkout, unless `BENCH_SHELL_WIRING_ROOT` or `BENCH_VERIFY_REPO_ROOT` points to an explicit installation.
+
+mod fixture_inputs;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CALLERS: [&str; 6] = [
+const CALLERS: [&str; 7] = [
+    "bench_serve.sh",
     "broad_search.sh",
     "judge_bench.sh",
     "lite_bench.sh",
@@ -16,7 +18,7 @@ const CALLERS: [&str; 6] = [
     "sweep_bench.sh",
 ];
 const LAUNCHER: &str = "bench_shell.sh";
-/// The only inline interpreter programs the six callers keep: the thermal-owner probe of `broad_search.sh` (a node
+/// The only inline interpreter programs the callers keep: the thermal-owner probe of `broad_search.sh` (a node
 /// owner that is not part of this port) and the health probe `lite_bench.sh` runs inside the serving container.
 const KEPT_INLINE: [(&str, &str); 2] = [
     ("broad_search.sh", "python3 - <<'PY'"),
@@ -24,12 +26,14 @@ const KEPT_INLINE: [(&str, &str); 2] = [
 ];
 
 fn scripts_dir() -> PathBuf {
-    let root = std::env::var_os("BENCH_SHELL_WIRING_ROOT")
-        .or_else(|| std::env::var_os("BENCH_VERIFY_REPO_ROOT"))
-        .unwrap_or_else(|| {
-            panic!("NOT_RUN: BENCH_SHELL_WIRING_ROOT names no installed repository")
-        });
-    PathBuf::from(root).join(".claude/skills/adversarial-benchmark/scripts")
+    let root = fixture_inputs::required_path(
+        "BENCH_SHELL_WIRING_ROOT",
+        std::env::var_os("BENCH_SHELL_WIRING_ROOT")
+            .or_else(|| std::env::var_os("BENCH_VERIFY_REPO_ROOT")),
+        "../../../..",
+        Path::is_dir,
+    );
+    root.join(".claude/skills/adversarial-benchmark/scripts")
 }
 
 fn source(name: &str) -> String {
@@ -56,7 +60,7 @@ fn operations_called(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn every_call_names_a_native_operation_and_every_operation_is_called() {
+fn every_shell_and_native_route_names_an_operation_and_every_operation_is_called() {
     let known: BTreeSet<String> = sweep_stop::bench_shell::operation_names()
         .map(str::to_string)
         .collect();
@@ -70,10 +74,29 @@ fn every_call_names_a_native_operation_and_every_operation_is_called() {
             used.insert(operation);
         }
     }
+    let route = source("../../terraforming_node/rust/src/bin/native_runtime/route.rs");
+    let resource_routes = route
+        .split_once("let (verb, second) = match action.as_str()")
+        .expect("protected resource routes")
+        .1
+        .split_once("let mut cmd = shell(root, B, \"bench_shell.sh\");")
+        .expect("protected resource routes dispatch through bench_shell");
+    assert!(resource_routes.1.trim_start().starts_with("cmd.arg(verb)"));
+    for operation in resource_routes
+        .0
+        .split('"')
+        .filter(|token| token.starts_with("native-resource-"))
+    {
+        assert!(
+            known.contains(operation),
+            "unknown native route: {operation}"
+        );
+        used.insert(operation.to_owned());
+    }
     let unused: Vec<_> = known.difference(&used).collect();
     assert!(
         unused.is_empty(),
-        "native operations no installed script calls: {unused:?}"
+        "native operations no installed entrypoint calls: {unused:?}"
     );
 }
 
@@ -82,6 +105,18 @@ fn each_caller_defines_the_directory_it_launches_from() {
     for caller in CALLERS {
         let text = source(caller);
         if operations_called(&text).is_empty() {
+            continue;
+        }
+        // bench_serve.sh is sourced by the launchers in this list.
+        if caller == "bench_serve.sh" {
+            for launcher in CALLERS.into_iter().filter(|name| *name != caller) {
+                let launcher = source(launcher);
+                if let Some((before, _)) = launcher.split_once("source \"$SDIR/bench_serve.sh\"") {
+                    assert!(before
+                        .lines()
+                        .any(|line| line.trim_start().starts_with("SDIR=")));
+                }
+            }
             continue;
         }
         let defined = text.lines().any(|line| {
@@ -139,7 +174,7 @@ fn the_launcher_runs_the_override_and_refuses_a_missing_or_unrunnable_program() 
         &["warm-fraction", "1", "4"],
         Some("/nonexistent/bench_shell"),
     );
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(127));
     assert!(out.is_empty());
     assert_eq!(
         err,
@@ -152,7 +187,7 @@ fn the_launcher_runs_the_override_and_refuses_a_missing_or_unrunnable_program() 
     let plain = directory.join("not-executable");
     std::fs::write(&plain, "#!/bin/sh\n").expect("file");
     let (status, _, err) = launcher(&scripts, &["max-level"], Some(plain.to_str().unwrap()));
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(126));
     assert!(err.contains("실행할 수 없다"), "{err}");
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -168,7 +203,7 @@ fn the_launcher_finds_the_installed_program_beside_the_scripts_by_default() {
     std::fs::create_dir_all(&release).expect("release");
     std::fs::copy(scripts_dir().join(LAUNCHER), scripts.join(LAUNCHER)).expect("launcher");
     let (status, _, err) = launcher(&scripts, &["warm-fraction", "1", "4"], None);
-    assert_eq!(status, Some(2), "no program installed yet");
+    assert_eq!(status, Some(127), "no program installed yet");
     assert!(err.contains("rust/target/release/bench_shell"), "{err}");
     std::fs::copy(
         env!("CARGO_BIN_EXE_bench_shell"),

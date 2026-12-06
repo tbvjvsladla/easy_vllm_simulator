@@ -45,7 +45,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "../outside.py",
+          "path": "../outside.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -54,7 +54,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/link.py",
+          "path": "ev/link.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -63,7 +63,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "evlink/a.py",
+          "path": "evlink/a.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -72,7 +72,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/missing.py",
+          "path": "ev/missing.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -81,7 +81,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/untracked.py",
+          "path": "ev/untracked.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -90,7 +90,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/./a.py",
+          "path": "ev/./a.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -99,7 +99,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_EV.C9"
           ],
@@ -126,7 +126,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_EV.C4"
           ],
@@ -135,7 +135,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
           ]
         },
         {
-          "path": "~/x.py",
+          "path": "~/x.rs",
           "supports": [
             "TEST_EV.C1"
           ],
@@ -184,8 +184,8 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
   ]
 }
 JSON_EOF
-ln -s a.py "$ROOT/r/ev/link.py" || return 1
+ln -s a.rs "$ROOT/r/ev/link.rs" || return 1
 ln -s ev "$ROOT/r/evlink" || return 1
 fx_commit || return 1
-printf 'X = 1\n' >"$ROOT/r/ev/untracked.py" || return 1
+printf 'X = 1\n' >"$ROOT/r/ev/untracked.rs" || return 1
 }

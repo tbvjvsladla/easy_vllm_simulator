@@ -27,6 +27,18 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
 
+/// A scratch directory named by the process id and an atomic counter (no clock read); for new checks.
+fn scratch_counted(tag: &str) -> Scratch {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!(
+        "policy-audit-contract-{tag}-{}-c{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    Scratch(std::fs::canonicalize(&p).unwrap())
+}
+
 fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
@@ -89,7 +101,7 @@ fn codes(doc: &Json) -> Vec<String> {
 }
 
 /// Both launchers are the files the documents, the ledger and sync_branches.sh name; `POLICY_REGISTRY_BIN` and
-/// `HARNESS_VERIFY_BIN` select the executables; an absent one is exit 2 with nothing on stdout; `--help` is exit 0.
+/// `HARNESS_VERIFY_BIN` select the executables; an absent one is exit 127 with nothing on stdout; `--help` is exit 0.
 #[test]
 fn launchers_override_and_absent_executable() {
     for (rel, var, bin) in [
@@ -112,7 +124,7 @@ fn launchers_override_and_absent_executable() {
             .env(var, "/nonexistent/bin")
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{rel}");
+        assert_eq!(out.status.code(), Some(127), "{rel}");
         assert_eq!(text(&out.stdout), "", "{rel}");
         let out = Command::new("bash")
             .arg(&launcher)
@@ -246,6 +258,43 @@ fn registry_usage_and_input_errors_are_exit_2() {
 
 /// A scratch tree holding a copy of the harness launcher and stub stage launchers that log `<name> <argv>` to `$HV_LOG`
 /// and exit `$RC_<NAME>` (default 0).
+/// What a caller reads of an unreadable registry is the exit code and the reason code; the parser's and the decoder's own
+/// message text is not part of the surface (the frozen goldens PA-in-reg-{badjson,bom,empty,utf8} carry CPython's wording).
+/// NaN and Infinity are not JSON and are refused like any other syntax error.
+#[test]
+fn registry_unreadable_inputs_keep_exit_2_and_their_reason_code() {
+    let s = scratch_counted("unreadable");
+    std::fs::write(s.0.join("bom.json"), b"\xef\xbb\xbf{}").unwrap();
+    write(&s.0.join("empty.json"), "");
+    std::fs::write(s.0.join("latin.json"), b"\xff{}").unwrap();
+    write(&s.0.join("nan.json"), "{\"policies\": [], \"x\": NaN}");
+    write(&s.0.join("inf.json"), "{\"policies\": [], \"x\": Infinity}");
+    write(&s.0.join("trailing.json"), "{} {}");
+    let rows: [(&str, &str); 6] = [
+        ("bom.json", "REGISTRY_INVALID_JSON"),
+        ("empty.json", "REGISTRY_INVALID_JSON"),
+        ("latin.json", "REGISTRY_INVALID_UTF8"),
+        ("nan.json", "REGISTRY_INVALID_JSON"),
+        ("inf.json", "REGISTRY_INVALID_JSON"),
+        ("trailing.json", "REGISTRY_INVALID_JSON"),
+    ];
+    for (file, code) in rows {
+        let out = registry(&s.0, &["verify", "--registry", file]);
+        assert_eq!(out.status.code(), Some(2), "{file}");
+        let doc = envelope(&out);
+        assert_eq!(codes(&doc), [code], "{file}");
+        let message = doc.at("violations").arr().unwrap()[0]
+            .at("message")
+            .str()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains(file),
+            "{file}: the message names the file: {message}"
+        );
+    }
+}
+
 fn harness_tree(tag: &str) -> Scratch {
     let s = scratch(tag);
     let l = s.0.join(HARNESS_REL);
@@ -370,9 +419,6 @@ fn harness_usage_errors_are_exit_2() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -407,12 +453,6 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
@@ -435,20 +475,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 

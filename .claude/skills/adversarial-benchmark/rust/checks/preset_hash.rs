@@ -6,7 +6,6 @@
 mod preset_common;
 
 use preset_common::*;
-use sweep_stop::pyjson::loads;
 
 const API: &str = env!("CARGO_BIN_EXE_bench_preset_api");
 

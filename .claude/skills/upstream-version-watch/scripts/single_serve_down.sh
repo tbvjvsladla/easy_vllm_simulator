@@ -25,8 +25,8 @@
 #
 # 사용:
 #   bash single_serve_down.sh <config_name> [--dry-run] [--session-id <id>] [--node-id <slug>]
-#                                           [--no-drop-caches] [--keep-session]
-# 종료코드: 0=전 단계 완료(정당한 skip 포함) · 2=단계 실패 · 3=설정/통로 부재
+#                                           [--no-drop-caches] [--keep-session] [--build-method native]
+# 종료코드: .claude/rules/codes.tsv 의 global, single_serve_down.sh, native_single_serve 행 참조.
 set -uo pipefail
 
 TAG="[single-down]"
@@ -34,9 +34,12 @@ CONFIG="${1:-}"
 [ -n "$CONFIG" ] || { echo "$TAG FAIL: 사용: single_serve_down.sh <config_name> [--dry-run] …" >&2; exit 3; }
 shift
 
-DRY=0; SESSION_ID=""; EXPLICIT_NODE_ID=""; DROP=1; KEEP_SESSION=0
+DRY=0; SESSION_ID=""; EXPLICIT_NODE_ID=""; DROP=1; KEEP_SESSION=0; NATIVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --build-method)
+      [[ "${2:-}" == native && "$NATIVE" == 0 ]] || { echo "$TAG FAIL: use --build-method native" >&2; exit 2; }
+      NATIVE=1; shift 2 ;;
     --dry-run)         DRY=1; shift ;;
     --session-id)      SESSION_ID="${2:-}"; shift 2 ;;
     --node-id)         EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
@@ -49,6 +52,18 @@ done
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
 cd "$REPO" || exit 3
+
+# The sourced entry is only the in-flight Docker rollback selected by single_serve_up.sh.
+# Normal Native down consults the durable owner before touching manifest-driven Docker state.
+NATIVE_ACTIVE="$REPO/.claude/runtime/native-serving/single/active.json"
+if [[ "${BASH_SOURCE[0]}" == "$0" &&
+      ( "$NATIVE" == 1 || "$SESSION_ID" == native-* || -e "$NATIVE_ACTIVE" || -L "$NATIVE_ACTIVE" ) ]]; then
+  if [ "$KEEP_SESSION" = 1 ]; then
+    echo "$TAG FAIL: Native teardown closes its owned blackbox session" >&2
+    exit 2
+  fi
+  exec bash "$SDIR/native_single_serve.sh" down "$REPO" "$CONFIG" "$SESSION_ID" "$EXPLICIT_NODE_ID" "$DRY"
+fi
 
 # ── 통로 해소 (single 고정 — 브랜치로 추론하지 않는다. 통로는 인자와 경로가 정한다) ──
 COMPOSE="output/single/docker-compose.yaml"
@@ -90,8 +105,7 @@ BB_DIR="$(_bb_dir)" || {
   echo "$TAG FAIL: node_blackbox 도구 디렉터리를 찾지 못했다 — 메인 .claude/skills/terraforming_node/scripts/node_blackbox 도, 서브 .claude/runtime/node_blackbox 도 없다." >&2; exit 3; }
 
 # ── node_id 는 단일 해소기가 답한다(각자 파싱 ✗ · hostname 폴백 ✗) ──
-. "$BB_DIR/node_identity.sh"
-NODE_ID="$(ni_resolve_node_id "$REPO" "$EXPLICIT_NODE_ID")" || {
+NODE_ID="$(bash "$BB_DIR/node_identity.sh" --resolve --repo "$REPO" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"})" || {
   echo "$TAG FAIL: node_id 미해소 — 예산·세션 회수 대상 디렉터리를 정할 수 없다(fail-loud)." >&2; exit 2; }
 NODE_DIR="$REPO/docs/logs/$NODE_ID"
 SESSION_SH="$BB_DIR/blackbox_session.sh"  # Rust 런처
@@ -115,7 +129,8 @@ else
 fi
 
 # ── 2/5 상주 사이드카 회수 (협역 워치독 · 예산갱신 루프) ──────────────────────────────
-#   판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/<script>(끝 앵커). 부분문자열 매칭
+#   판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/<script>(끝 앵커), 또는 Rust 런처가 `exec -a`
+#   로 argv[1]=…/<script> 인 프로세스(예산갱신 루프 · budget_renew_loop.sh). 부분문자열 매칭
 #   (`pkill -f`)은 이름을 언급만 한 명령까지 잡아 자기 부모셸을 죽인 선례가 있다(exit144).
 reap_by_argv(){   # $1=스크립트 basename(정규식 앵커용) $2=라벨
   local script="$1" label="$2" n=0 p
@@ -124,7 +139,7 @@ reap_by_argv(){   # $1=스크립트 basename(정규식 앵커용) $2=라벨
     if [ "$DRY" = "1" ]; then echo "$TAG   (dry-run) kill $p ($label)"; n=$((n+1)); continue; fi
     kill "$p" 2>/dev/null && { echo "$TAG   회수 $label pid=$p"; n=$((n+1)); }
   done < <(ps -eo pid= -o args= | awk -v self="$$" -v s="$script" \
-             '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ ("(^|/)" s "$") {print $1}')
+             '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ ("(^|/)" s "$")) || $2 ~ ("(^|/)" s "$")) {print $1}')
   echo "$n"
 }
 # ⚠ awk **문자열 리터럴**로 넘어가므로 백슬래시를 한 겹 더 쓴다("\\." → awk 문자열 `\.` → 정규식 `\.`).
@@ -250,4 +265,4 @@ if [ "$FAILED" = "0" ]; then
   exit 0
 fi
 echo "$TAG 일부 단계 실패 — 위 FAIL 을 확인하라(부분 회수 상태다)." >&2
-exit 2
+exit 1

@@ -5,7 +5,7 @@
 # 준비 판정은 **엔드포인트 health(http 200)** 폴링 — master 로그의 "Application startup complete" 는
 # 조기 컴포넌트에서도 떠 거짓양성이 나므로 쓰지 않는다(testlog_260607_7 §3 학습).
 #
-# 사용: bash multinode_serve_smoke.sh <config_name> [--build] [--build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]
+# 사용: bash multinode_serve_smoke.sh <config_name> [--build-method docker] [--build] [--build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]
 #   --build   : 서빙 전 양 노드 이미지 빌드(병렬, 최소병렬 원칙)
 #   --build-only : 양 노드 빌드만 하고 **종료**(서빙·스모크 없음). 로드-전 RAM 게이트를 타지 않는다.
 #                  ★ 2026-08-15 신설(R3 포크 핀이 노출). 그 게이트는 **가중치 로드**의 전제조건인데
@@ -30,13 +30,53 @@
 #                   생략 사실은 로그와 `budget_skipped` 이벤트로 **반드시** 남는다(침묵 금지).
 # STRICT_DROP_CACHES=1: teardown에서 양 노드 cache helper 출력/rc를 보존하고 실패 시 비0.
 # SAVE_SERVE_LOGS=1: 성공·실패에 관계없이 현재 양 노드 엔진 로그를 종료 전에 보존한다.
-# 종료코드: 0=스모크 통과, 2=미준비/스모크 실패, 3=NAS/설정 실패(7=RAM 게이트 거부 포함 시 3으로 수렴),
+# 종료코드: 0=통과/회수 완료, 2=Docker 요청 거부/미준비/스모크 실패, 3=NAS/설정 실패(7=RAM 게이트 거부 포함 시 3으로 수렴),
 #           4=예산 선언 실패(진입 차단 — plan_26081415 C3 실패정책 ㄴ. 로드는 0초도 시작하지 않았다).
 set -uo pipefail
 
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]"
+  echo "Native serving: native_multinode_serve.sh up --help"
+  exit 0
+fi
+
 CONFIG="${1:?사용: multinode_serve_smoke.sh <config_name> [--build] [--keep-up] [--down] [--no-watchdog] [--no-budget]}"; shift || true
 BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0
-for a in "$@"; do [ "$a" = "--build" ] && BUILD=1; [ "$a" = "--keep-up" ] && KEEP=1; [ "$a" = "--down" ] && DOWN=1; [ "$a" = "--no-watchdog" ] && WATCHDOG=0; [ "$a" = "--no-budget" ] && BUDGET=0; [ "$a" = "--build-only" ] && { BUILD=1; BUILD_ONLY=1; }; done
+case "$CONFIG" in
+  --build-method|--build-method=*)
+    echo "[mn] FAIL: put CONFIG first, followed by --build-method docker for Docker." >&2
+    exit 2 ;;
+esac
+BUILD_METHOD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-method)
+      if [[ -n "$BUILD_METHOD" || ( "${2:-}" != docker && "${2:-}" != native ) ]]; then
+        echo "[mn] FAIL: use --build-method docker once for Docker (after CONFIG)." >&2
+        exit 2
+      fi
+      BUILD_METHOD="$2"
+      shift ;;
+    --build-method=*)
+      echo "[mn] FAIL: use --build-method docker with a separate value (after CONFIG)." >&2
+      exit 2 ;;
+    --build) BUILD=1 ;;
+    --build-only) BUILD=1; BUILD_ONLY=1 ;;
+    --keep-up) KEEP=1 ;;
+    --down) DOWN=1 ;;
+    --no-watchdog) WATCHDOG=0 ;;
+    --no-budget) BUDGET=0 ;;
+  esac
+  shift
+done
+if [ "$BUILD_METHOD" = "native" ]; then
+  case "$DOWN:$BUILD_ONLY" in
+    1:*) echo "[mn] FAIL: for Native teardown, see native_multinode_serve.sh down --help." >&2 ;;
+    0:1) echo "[mn] FAIL: for Native build preparation, see native_wheelhouse.sh build-dir in references/serve-entrypoints.md." >&2 ;;
+    *)   echo "[mn] FAIL: for Native serving, see native_multinode_serve.sh up --help." >&2 ;;
+  esac
+  exit 2
+fi
 # --down 은 "내리기만" 이므로 기동 계열 플래그와 동시에 오면 의도가 모순이다. 조용히 한쪽을 이기게
 # 두지 않고 fail-closed 한다 — 어느 쪽이 이겼는지 모르는 채 컨테이너가 뜨거나 내려가면 안 된다.
 if [ "$DOWN" = "1" ]; then
@@ -46,6 +86,18 @@ if [ "$DOWN" = "1" ]; then
   [ "$BUILD_ONLY" = "1" ] && { echo "[mn] FAIL: --down 과 --build-only 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   [ "$BUILD" = "1" ]      && { echo "[mn] FAIL: --down 과 --build 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   WATCHDOG=0; BUDGET=0     # 내리는 경로에서는 새 워치독·새 선언을 만들지 않는다(회수만 한다).
+fi
+
+SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
+cd "$REPO" || exit 3
+if [ "$DOWN" != "1" ]; then
+  build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+    --resolve-build-method --repo "$REPO" --topology multi --build-method docker)" || exit 2
+  if [ "$build_method" != "docker" ]; then
+    echo "[mn] FAIL: build-method resolver did not authorize Docker." >&2
+    exit 2
+  fi
 fi
 
 # ── READY_MAX 단일 정의 (2026-08-16) ────────────────────────────────────────────────────────
@@ -64,7 +116,7 @@ fi
 #   두 자리). 활성 캠페인이 없거나(_bootstrap) 값이 0(뼈대 미기입)이면 아무것도 내지 않는다 — 그러면
 #   아래의 '선언되지 않았다' fail-loud 가 그대로 선다(기본값을 만들지 않는다).
 _campaign_budget() {   # $1 = budgets 키 → 활성 캠페인 선언의 양의 정수만 stdout
-  "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/inline_json.sh" campaign-budget "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)" "$1"
+  "$SDIR/inline_json.sh" campaign-budget "$REPO" "$1"
 }
 
 READY_MAX="${READY_MAX:-}"
@@ -89,9 +141,6 @@ esac
 READY_WINDOW_S=$(( READY_MAX * 5 ))
 [ "$DOWN" = "1" ] || echo "[mn] READY_MAX 출처: $READY_MAX_SOURCE"
 
-SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$SDIR/../../../.." && pwd)"
-cd "$REPO"
 EF="output/multi/envs/.env.${CONFIG}"   # 산출물 통로 분리(plan_26062312): compose·env 는 output/multi/ 아래
 [ -f "$EF" ] || { echo "[mn] FAIL: $EF 없음"; exit 3; }
 EFC="output/multi/envs/.env.cluster"    # Ray 클러스터-배포 env(Band2, S6 env-split). compose 보간(${MASTER_HOST_IP}·${SLAVE_HOST_IP}·${RAY_PORT})에 필요.
@@ -169,13 +218,37 @@ for _r in MAIN_NODE_ID SUB_NODE_ID; do
     || { echo "[mn] FAIL: $_r='$_v' 가 node_id 스킴 위반이다."; exit 3; }
 done
 unset _r _v
-SLAVE_IP="${SLAVE_IP:-$(_mf_sub host)}"                                              # env-file > manifest
-SSH_USER="${SSH_USER:-$(val SSH_USER)}"; SSH_USER="${SSH_USER:-$(_mf_sub ssh_user)}"; SSH_USER="${SSH_USER:-$(id -un)}"  # env-file > manifest > 현재 사용자
+manifest_sub_host="$(_mf_sub host)"
+manifest_sub_user="$(_mf_sub ssh_user)"
+manifest_sub_dir="$(_mf_sub work_dir)"
+SLAVE_IP="${SLAVE_IP:-$manifest_sub_host}"                                          # env-file > manifest
+SSH_USER="${SSH_USER:-$(val SSH_USER)}"; SSH_USER="${SSH_USER:-$manifest_sub_user}"; SSH_USER="${SSH_USER:-$(id -un)}"  # env-file > manifest > 현재 사용자
 SUB_HOST="${SUB_HOST:-${SSH_USER}@${SLAVE_IP}}"
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8"
-SUB_WORK_DIR="${SUB_WORK_DIR:-$(_mf_sub work_dir)}"; SUB_WORK_DIR="${SUB_WORK_DIR:-$REPO}"  # env > manifest > 메인 REPO(R2 기본값=동일)
+SUB_WORK_DIR="${SUB_WORK_DIR:-$manifest_sub_dir}"; SUB_WORK_DIR="${SUB_WORK_DIR:-$REPO}"  # env > manifest > 메인 REPO(R2 기본값=동일)
 case "$SUB_WORK_DIR" in *[[:space:]]*) echo "[mn] FAIL: SUB_WORK_DIR 공백 — 원격 cd 임베드 불가: '$SUB_WORK_DIR'"; exit 3;; esac
 SUB_CD="cd $SUB_WORK_DIR &&"   # bash -lc '...' 단일인용 컨텍스트 임베드 — 무공백 보장(위 가드)
+
+if [ "$DOWN" != "1" ]; then
+  # The launch transport and the manifest read must address the same registered worker.
+  if [[ ! "$SUB_HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ||
+        ! "$SUB_WORK_DIR" =~ ^(/[a-zA-Z0-9_.@%,=+-]+)+/?$ ||
+        "$SLAVE_IP" != "$manifest_sub_host" ||
+        "$SUB_HOST" != "${SSH_USER}@$manifest_sub_host" ||
+        ( -n "$manifest_sub_user" && "$SSH_USER" != "$manifest_sub_user" ) ||
+        ( -n "$manifest_sub_dir" && "${SUB_WORK_DIR%/}" != "${manifest_sub_dir%/}" ) ||
+        "${SUB_WORK_DIR%/}/" == *"/../"* || "${SUB_WORK_DIR%/}/" == *"/./"* ]]; then
+    echo "[mn] FAIL: Docker worker endpoint/work directory does not match the installed manifest." >&2
+    exit 2
+  fi
+  if ! timeout 20 $SSH -n "$SUB_HOST" \
+      "head -c 1048577 -- ${SUB_WORK_DIR%/}/output/multi/manifest.yaml" |
+      "$SDIR/inline_json.sh" worker-docker-policy "$REPO" "$SUB_HOST" "$SUB_WORK_DIR"; then
+    echo "[mn] FAIL: Docker worker manifest preflight refused startup." >&2
+    exit 2
+  fi
+  echo "[mn] worker manifest preflight: Docker permitted for selected multi rank."
+fi
 echo "[mn] config=$CONFIG master=$MC port=$PORT model=$MODEL sub=$SUB_HOST sub_work_dir=$SUB_WORK_DIR"
 
 # ── NAS pre-flight + 로드-전 RAM 게이트(메인) — 다운로드 금지 · plan_26071019 §2.6 ──
@@ -308,7 +381,7 @@ _close_open_build_phase() {
 #   policy:GIT_SINGLE_AUTHORITY: git 이 들지 않는 실행 시점 사실(맹점층)이다. 파일은 output/multi/benchlog(비추적).
 ATTEST_DIR="$REPO/output/multi/benchlog"   # $TOPO 아님 — 이 스크립트는 멀티 전용
 ATTEST_JSON="$ATTEST_DIR/attestation_${CONFIG}.json"
-ATTEST_ROWS="/tmp/mn_attest_rows.${CONFIG}.$$"   # 이번 실행의 빌드 후 대조 행(필요할 때만 생긴다 · serve 기록 후 지운다)
+ATTEST_ROWS="${TMPDIR:-/tmp}/mn_attest_rows.${CONFIG}.$$"   # 이번 실행의 빌드 후 대조 행(필요할 때만 생긴다 · serve 기록 후 지운다)
 _attest_add() {   # $1=축 $2=노드 $3=값 $4=기대(선택) — TSV 로 모으고 JSON 조립은 Rust(inline_json attestation-write)가 한다(따옴표 깨짐 ✗)
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" >> "$ATTEST_ROWS"
 }
@@ -413,8 +486,10 @@ else
 fi
 echo "[mn] 빌드 트랙 정합: IMAGE_TAG=$_it ↔ BUILD_DOCKERFILE=$_bd"
   echo "[mn] 양 노드 빌드(병렬)... build_jobs=${BJOBS:-<Dockerfile 기본 16>}"
-  docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master build >/tmp/mn_build_master.log 2>&1 & BPID=$!
-  $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS $SLAVE_BUILDVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave build'" >/tmp/mn_build_slave.log 2>&1 & SPID=$!
+  MASTER_BUILD_LOG="${TMPDIR:-/tmp}/mn_build_master.log"
+  SLAVE_BUILD_LOG="${TMPDIR:-/tmp}/mn_build_slave.log"
+  docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master build >"$MASTER_BUILD_LOG" 2>&1 & BPID=$!
+  $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS $SLAVE_BUILDVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave build'" >"$SLAVE_BUILD_LOG" 2>&1 & SPID=$!
   wait $BPID; MR=$?; wait $SPID; SR=$?
   if [ $MR -eq 0 ] && [ $SR -eq 0 ]; then echo "[mn] 빌드 OK(양 노드)";
 # ── 빌드 후 ABI 불변식 검증 (2026-09-04 신설) ─────────────────────────────────────
@@ -494,7 +569,7 @@ _attest_write build
 _BUILD_PHASE_OPEN=0
 _campaign_phase build done 1 "양 노드 compose build rc=0 + 빌드 후 대조(wheel: torch ABI·vllm 버전)" \
   "multinode_serve_smoke.sh: compose build master rc=$MR · slave rc=$SR (image=$IMG) · ${ATTEST_JSON#$REPO/}" "$_BUILD_T0"
-  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 /tmp/mn_build_master.log /tmp/mn_build_slave.log; exit 2; fi
+  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 "$MASTER_BUILD_LOG" "$SLAVE_BUILD_LOG"; exit 1; fi
 fi
 
 if [ "$BUILD_ONLY" = "1" ]; then
@@ -513,17 +588,18 @@ fi
 #   **선언된 바닥을 모른다** — 즉 위양성 사살기가 백그라운드에 누적된다. 기동 전에 회수한다.
 #   멀티는 클러스터 전체가 한 서빙에 전용되므로 "동시 서빙 보호"를 깨뜨리지 않는다.
 #
-#   ★ 판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/mem_watchdog.sh(끝 앵커).
+#   ★ 판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/mem_watchdog.sh(끝 앵커), 또는 Rust 런처가
+#     `exec -a` 로 argv[1]=…/mem_watchdog.sh 인 프로세스(런처 교체 뒤의 현행 모양).
 #     부분문자열 매칭(`pkill -f`·`pgrep -fc`·`case *…*`)은 **이름을 언급만 한 명령까지** 잡아
 #     자기 부모셸을 죽이거나(exit 144, devlog_26062718) 자기 진단 명령을 좀비로 센다
 #     (testlog_26080207 §7). 2026-08-02 이 트랩을 또 밟았다 — 위치 대조가 유일한 정답이다.
 reap_stale_watchdogs() {   # $1 = "master" | "slave"
   if [ "$1" = "master" ]; then
     ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ /mem_watchdog\.sh$/ {print $1}' \
+      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /mem_watchdog\.sh$/) || $2 ~ /(^|\/)mem_watchdog\.sh$/) {print $1}' \
       | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 잔존 워치독 회수(master pid=$p)"; done
   else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '\$2 ~ /(^|\/)bash\$/ && \$3 ~ /mem_watchdog\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
+    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /mem_watchdog\.sh\$/) || \$2 ~ /(^|\/)mem_watchdog\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
       | while read -r p; do [ -n "$p" ] && echo "[mn] 잔존 워치독 회수(slave pid=$p)"; done
   fi
 }
@@ -536,10 +612,10 @@ reap_stale_watchdogs() {   # $1 = "master" | "slave"
 reap_renew_loops() {   # $1 = "master" | "slave"
   if [ "$1" = "master" ]; then
     ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ /budget_renew_loop\.sh$/ {print $1}' \
+      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /budget_renew_loop\.sh$/) || $2 ~ /(^|\/)budget_renew_loop\.sh$/) {print $1}' \
       | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 예산갱신 루프 회수(master pid=$p)"; done
   else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '\$2 ~ /(^|\/)bash\$/ && \$3 ~ /budget_renew_loop\\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
+    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /budget_renew_loop\\.sh\$/) || \$2 ~ /(^|\/)budget_renew_loop\\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
       | while read -r p; do [ -n "$p" ] && echo "[mn] 예산갱신 루프 회수(slave pid=$p)"; done
   fi
 }
@@ -570,7 +646,7 @@ if [ "$WATCHDOG" = "1" ]; then
   [ -n "$WFILTER_SUB" ]  || { echo "[mn] FAIL: 슬레이브 워치독 필터가 비었다(SLAVE_CONTAINER_NAME 미설정) — 서브 협역층이 매칭 0 으로 무장한다. env 를 고쳐라."; exit 2; }
   MAIN_WATCHDOG="$REPO/.claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh"
   SUB_WATCHDOG_REL=".claude/runtime/host_safety/mem_watchdog.sh"
-  [ -f "$MAIN_WATCHDOG" ] || { echo "[mn] FAIL: canonical host-safety watchdog absent: $MAIN_WATCHDOG"; exit 2; }
+  [ -f "$MAIN_WATCHDOG" ] || { echo "[mn] FAIL: canonical host-safety watchdog absent: $MAIN_WATCHDOG"; exit 127; }
   reap_stale_watchdogs master
   bash "$MAIN_WATCHDOG" "$WFILTER_MAIN" "${WATCHDOG_THRESH_MIB:-10240}" 2 >/tmp/mn_watchdog_master.log 2>&1 & WD_MAIN_PID=$!
   echo "$WD_MAIN_PID" > /tmp/mn_watchdog_master.pid
@@ -693,6 +769,23 @@ teardown_serve(){
 
 # ── `--down` 진입점: 여기까지가 변수 파생이고, 아래부터가 기동이다. 내리기만 할 때는 여기서 끝낸다. ──
 if [ "$DOWN" = "1" ]; then
+  # 현재 Compose 프로젝트의 서빙 컨테이너를 대조한다. 중지된 컨테이너도 회수 대상이다.
+  target_format='{{.Name}}:{{.Service}}'
+  printf -v remote_target_format '%q' "$target_format"
+  if ! master_targets="$(docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master ps --all --format "$target_format")" ||
+     ! slave_targets="$(timeout 20 $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave ps --all --format $remote_target_format'")"; then
+    echo "[mn] FAIL: Compose 회수 대상 확인 실패." >&2
+    exit 3
+  fi
+  if [ -z "$master_targets" ] && [ -z "$slave_targets" ]; then
+    echo "[mn] --down: 회수할 Docker 서빙이 없다."
+    exit 0
+  fi
+  if [[ -n "$master_targets" && "$master_targets" != "${MC:-vllm-master-serve-container}:vllm-master-serve" ]] ||
+     [[ -n "$slave_targets" && "$slave_targets" != "${SLVC:-vllm-slave-serve-container}:vllm-slave-serve" ]]; then
+    echo "[mn] FAIL: Compose 회수 대상이 config '$CONFIG'와 일치하지 않는다." >&2
+    exit 3
+  fi
   echo "[mn] --down: 상주 서빙 회수(컨테이너 · 워치독 · 페이지캐시 · 예산선언) — 기동·스모크 없음"
   echo "[mn]   대상: $MC / ${SLVC:-slave} · compose=$COMPOSE_MULTI · config=$CONFIG"
   teardown_serve standalone || exit $?
@@ -1109,8 +1202,8 @@ fi
 #                                              (evidence=v1.completions) · 확증 실패면 FAIL
 #     ③ 둘 다 비었음                          → FAIL (종전과 동일)
 #   ②의 탈출구는 `SMOKE_ALLOW_REASONING_ONLY=1` 이며, 쓰면 **크게 로그를 남긴다**(침묵 완화 ✗).
-RESULT=2
-SMOKE_VERDICT="not-attempted"; SMOKE_EVIDENCE=""; CH_CLEN=""; CH_RLEN=""; CH_FR=""; CO_LEN=""
+RESULT=1
+SMOKE_VERDICT="not_attempted"; SMOKE_EVIDENCE=""; CH_CLEN=""; CH_RLEN=""; CH_FR=""; CO_LEN=""
 if [ "$READY" = "1" ]; then
   printf '{"model":"%s","messages":[{"role":"user","content":"2+2= ? \xec\x88\xab\xec\x9e\x90\xeb\xa7\x8c \xeb\x8b\xb5\xed\x95\x98\xec\x84\xb8\xec\x9a\x94."}],"max_tokens":256}' "$MODEL" > /tmp/mn_req.json
   curl -s -m 120 "http://localhost:$PORT/v1/chat/completions" -H "Content-Type: application/json" -d @/tmp/mn_req.json -o /tmp/mn_resp.json
@@ -1122,7 +1215,7 @@ if [ "$READY" = "1" ]; then
   case "$CH_VERDICT" in
     content)
       echo "[mn] SMOKE PASS — evidence=chat.content (content_len=$CH_CLEN fr=$CH_FR)"; RESULT=0
-      SMOKE_VERDICT="pass"; SMOKE_EVIDENCE="chat.content" ;;
+      SMOKE_VERDICT="PASS"; SMOKE_EVIDENCE="chat.content" ;;
     reasoning-only)
       # 파서 우회 프로브: reasoning 파서가 content 를 비워도 /v1/completions 는 원시 텍스트를 돌려준다.
       echo "[mn] ⚠ chat content 가 비었다(reasoning_len=$CH_RLEN · fr=$CH_FR) — 생성 실재를 /v1/completions 로 확증한다."
@@ -1133,21 +1226,21 @@ if [ "$READY" = "1" ]; then
         echo "[mn] SMOKE PASS — evidence=v1.completions (text_len=$CO_LEN · chat.reasoning_len=$CH_RLEN)"
         echo "[mn]   ⚠ 그러나 chat content 는 비어 있다(fr=$CH_FR). reasoning 파서가 활성인데 사고 블록이"
         echo "[mn]     max_tokens 안에서 끝나지 않은 형태다 — 서빙 레시피(max_tokens·reasoning-parser)를 점검하라."
-        RESULT=0; SMOKE_VERDICT="pass"; SMOKE_EVIDENCE="v1.completions"
+        RESULT=0; SMOKE_VERDICT="PASS"; SMOKE_EVIDENCE="v1.completions"
       elif [ "${SMOKE_ALLOW_REASONING_ONLY:-0}" = "1" ]; then
         echo "[mn] SMOKE PASS(완화) — evidence=chat.reasoning only · SMOKE_ALLOW_REASONING_ONLY=1 탈출구 사용"
         echo "[mn]   ⚠ /v1/completions 확증에 실패했다(text_len=${CO_LEN:-0}). 이 PASS 는 생성 실재를 증명하지 않는다."
-        # 완화 PASS 는 생성 실재를 증명하지 않는다 — serve_proof 에는 pass 가 아니라 그 사실대로 적는다
+        # 완화 PASS 는 생성 실재를 증명하지 않는다 — serve_proof 에는 PASS 가 아니라 그 사실대로 적는다
         #   (hint 발행 자격 X8 은 이 값을 추론 관측으로 인정하지 않는다).
         RESULT=0; SMOKE_VERDICT="relaxed-reasoning-only"; SMOKE_EVIDENCE="chat.reasoning(relaxed)"
       else
-        SMOKE_VERDICT="fail"
+        SMOKE_VERDICT="FAIL"
         echo "[mn] SMOKE FAIL — 생성 실재 미확증: chat content 비었고 /v1/completions 도 비었다(text_len=${CO_LEN:-0})."
         echo "[mn]   reasoning 만으로 통과시키려면 SMOKE_ALLOW_REASONING_ONLY=1 (완화는 로그에 남는다). raw:"
         head -c 300 /tmp/mn_resp_compl.json; echo
       fi ;;
     *)
-      SMOKE_VERDICT="fail"
+      SMOKE_VERDICT="FAIL"
       echo "[mn] SMOKE FAIL — content·reasoning 모두 비었다(verdict=$CH_VERDICT). raw:"
       head -c 300 /tmp/mn_resp.json; echo ;;
   esac
@@ -1180,7 +1273,7 @@ if "$SDIR/inline_json.sh" serve-proof "$SERVE_PROOF" "$CONFIG" "$READY" "$LAST_H
      "${CO_LEN:-}" "${CH_RLEN:-}" "${CH_FR:-}" "$IMG" "$MC" "$_ATT_REF"
 then echo "[mn] serve proof → ${SERVE_PROOF#$REPO/} (verdict=$SMOKE_VERDICT evidence=${SMOKE_EVIDENCE:-없음})"
 else echo "[mn] ⚠ serve proof 기록 실패 — hint 발행 자격을 이 셀에서 관측할 수 없다"; fi
-if [ "$RESULT" = "0" ] && [ "$SMOKE_VERDICT" = "pass" ]; then
+if [ "$RESULT" = "0" ] && [ "$SMOKE_VERDICT" = "PASS" ]; then
   _campaign_phase serve done 1 "health 200 + 추론 1회" \
     "multinode_serve_smoke.sh: /health=200 · 추론 evidence=$SMOKE_EVIDENCE → ${SERVE_PROOF#$REPO/}" "$_SERVE_T0"
 else

@@ -5,21 +5,26 @@
 //! Standard output is the interpreter's: block-buffered into a pipe or file (so output a child process writes
 //! straight to the shared descriptor comes first), flushed after every `print` when it is a terminal. An uncaught
 //! exception ends with a traceback marker and `Class: message` on standard error and status 1.
+use crate::error::ErrorKind;
+use std::ffi::OsString;
 
 use crate::argv::{
     self, dataset_prepare_args as prepare, dataset_slice_args as slice,
-    dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_SLICE,
-    DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
+    dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
+    DATASET_SLICE, DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
 };
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
-use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
+use crate::dataset_commands::{
+    cmd_prepare, cmd_prepare_native, cmd_slice, cmd_synthetic_sidecar, Namespace,
+};
 use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
 use crate::stdout::OutputFailure;
 use crate::terminal;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 /// The subcommands in the order `add_subparsers` registered them.
 const COMMANDS: [&str; 3] = ["prepare", "slice", "synthetic-sidecar"];
@@ -32,16 +37,16 @@ pub(crate) struct StreamsConsole<'a, 'b> {
 fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
     match failure {
         crate::cli::PrintFailure::Encode(encode) => {
-            Failure::new("UnicodeEncodeError", &encode.message())
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &encode.to_string())
         }
-        crate::cli::PrintFailure::Write(OutputFailure { class, message }) => {
-            Failure::new(class, message)
+        crate::cli::PrintFailure::Write(OutputFailure { kind, message }) => {
+            Failure::builtin(*kind, message)
         }
     }
 }
 
 impl Console for StreamsConsole<'_, '_> {
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure> {
+    fn print(&mut self, line: &str) -> Result<(), Failure> {
         self.io
             .print(line)
             .map_err(|failure| print_failure(&failure))?;
@@ -50,21 +55,32 @@ impl Console for StreamsConsole<'_, '_> {
             .map_err(|failure| print_failure(&failure))
     }
 
-    /// `sys.stdout.write(text)`: on a terminal the stream is line-buffered, so text with a line break goes out at once.
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure> {
+    fn write(&mut self, text: &str) -> Result<(), Failure> {
         self.io
             .write_plain(text)
             .map_err(|failure| print_failure(&failure))?;
-        let breaks_line = text
-            .code_points()
-            .iter()
-            .any(|&point| point == u32::from('\n') || point == u32::from('\r'));
-        if breaks_line {
+        if text.contains(['\r', '\n']) {
             self.io
                 .flush_if_terminal()
                 .map_err(|failure| print_failure(&failure))?;
         }
         Ok(())
+    }
+
+    fn error(&mut self, text: &str) {
+        write_stderr(self.io, text);
+    }
+
+    fn print_wire(
+        &mut self,
+        line: &agent_runtime_support::json::wire::Text<'_>,
+    ) -> Result<(), Failure> {
+        self.io
+            .print_wire(line)
+            .map_err(|failure| print_failure(&failure))?;
+        self.io
+            .flush_if_terminal()
+            .map_err(|failure| print_failure(&failure))
     }
 
     fn flush(&mut self) -> Result<(), Failure> {
@@ -76,23 +92,20 @@ impl Console for StreamsConsole<'_, '_> {
     fn help(&mut self, text: &str) {
         self.io.print_help(text);
     }
-
-    fn error(&mut self, text: &PyStr) {
-        write_stderr(self.io, text);
-    }
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name. Deeply nested JSON needs the
 /// large stack of [`crate::cli::on_large_stack`]; the binary runs this inside it.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&failure));
+            text.push('\n');
             console.error(&text);
             1
         }
@@ -100,55 +113,49 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     io.finish(status)
 }
 
-/// `SystemExit(n)` as a process status: an integer is the status, anything else prints and exits 1.
-pub(crate) fn exit_status(failure: &Failure) -> i32 {
-    failure
-        .message
-        .to_utf8()
-        .and_then(|text| text.parse::<i64>().ok())
-        .map_or(1, |code| (code & 0xff) as i32)
-}
-
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = match failure.class {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        other => other,
+fn traceback_line(failure: &Failure) -> String {
+    let class = match failure {
+        Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
+        _ => failure.class(),
     };
-    let mut text = PyStr::new(class);
-    if !failure.message.is_empty() {
+    let mut text = class.to_owned();
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_str(&failure.message());
     }
     text
 }
 
 /// What the dispatcher found on the command line.
 enum Dispatch {
-    Run(&'static str, PyDict),
+    Run(&'static str, Record),
     Help(&'static Spec),
-    Error(&'static Spec, PyStr),
+    Error(&'static Spec, String),
 }
 
-fn text_value(text: Option<&PyStr>, default: &str) -> PyValue {
-    PyValue::Str(text.cloned().unwrap_or_else(|| PyStr::new(default)))
-}
-
-fn namespace_of(command: &str, matches: &argv::Matches) -> PyDict {
-    let mut fields = PyDict::new();
+fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
+    let mut fields = Record::Object(Vec::new());
     let mut put = |name: &str, action: usize, default: Option<&str>| {
-        if let Some(text) = matches.value(action) {
-            fields.set(name, PyValue::Str(text.clone()));
+        if let Some(path) = matches.path(action) {
+            fields.set(name, crate::campaign_record::record_path(path));
+        } else if let Some(text) = matches.value(action) {
+            fields.set(name, Record::string(text));
         } else if let Some(default) = default {
-            fields.set(name, text_value(None, default));
+            fields.set(name, Record::string(default));
         }
     };
     match command {
-        "prepare" => {
+        "prepare" | "prepare-native" => {
             put("spec", prepare::SPEC, None);
             put("tokstage", prepare::TOKSTAGE, None);
             put("cache", prepare::CACHE, None);
-            put("image", prepare::IMAGE, None);
+            let tool = if command == "prepare" {
+                "image"
+            } else {
+                "version"
+            };
+            put(tool, prepare::IMAGE, None);
             put("budget_mib", prepare::BUDGET_MIB, None);
             put("input_len", prepare::INPUT_LEN, None);
             put("output_len", prepare::OUTPUT_LEN, None);
@@ -177,8 +184,8 @@ fn namespace_of(command: &str, matches: &argv::Matches) -> PyDict {
 
 /// `ap.parse_args(argv)`: the top-level parser takes its own options up to the first word, and that word (the
 /// subcommand) hands the rest of the line to its parser. Leftovers of either are refused by the top-level parser.
-fn dispatch(args: &[PyStr]) -> Dispatch {
-    let dashes = PyStr::new("--");
+fn dispatch(args: &[OsString]) -> Dispatch {
+    let dashes = "--";
     let mut command_at = None;
     for (index, argument) in args.iter().enumerate() {
         if *argument == dashes {
@@ -203,7 +210,7 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
     let required = || {
         Dispatch::Error(
             &DATASET_TOP,
-            PyStr::new("the following arguments are required: cmd"),
+            "the following arguments are required: cmd".to_owned(),
         )
     };
     let Some(at) = command_at else {
@@ -212,18 +219,27 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
     if args[at] == dashes && at + 1 == args.len() {
         return required();
     }
-    let Some(command) = COMMANDS.iter().find(|name| args[at].equals(name)) else {
-        let choices: Vec<String> = COMMANDS
-            .iter()
-            .map(|name| PyStr::new(name).repr())
-            .collect();
-        let mut message = PyStr::new("argument cmd: invalid choice: ");
-        message.push_str(&args[at].repr());
+    let command = if args[at] == "prepare-native" {
+        Some("prepare-native")
+    } else {
+        COMMANDS.iter().copied().find(|name| args[at] == *name)
+    };
+    let Some(command) = command else {
+        let choices: Vec<String> = COMMANDS.iter().map(|name| repr_str(name)).collect();
+        let Some(word) = args[at].to_str() else {
+            return Dispatch::Error(
+                &DATASET_TOP,
+                "argument cmd: value is not valid UTF-8".to_owned(),
+            );
+        };
+        let mut message = String::from("argument cmd: invalid choice: ");
+        message.push_str(&agent_runtime_support::repr_text::exact::repr_str(word));
         message.push_str(&format!(" (choose from {})", choices.join(", ")));
         return Dispatch::Error(&DATASET_TOP, message);
     };
-    let sub: &'static Spec = match *command {
+    let sub: &'static Spec = match command {
         "prepare" => &DATASET_PREPARE,
+        "prepare-native" => &DATASET_PREPARE_NATIVE,
         "slice" => &DATASET_SLICE,
         _ => &DATASET_SYNTHETIC_SIDECAR,
     };
@@ -242,28 +258,29 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
-pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failure> {
-    if args.len() == 1 && args[0].equals("--self-test") {
+pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Failure> {
+    if args.len() == 1 && args[0] == "--self-test" {
         return self_test(console);
     }
     match dispatch(args) {
         Dispatch::Help(spec) => {
             console.help(spec.help(terminal::columns()));
-            Err(Failure::new("SystemExit", "0"))
+            Err(Failure::Exit(0))
         }
         Dispatch::Error(spec, message) => {
-            let mut text = PyStr::new(spec.usage(terminal::columns()));
+            let mut text = spec.usage(terminal::columns()).to_owned();
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
-            text.push_str("\n");
+            text.push_str(&message);
+            text.push('\n');
             console.error(&text);
-            Err(Failure::new("SystemExit", "2"))
+            Err(Failure::Exit(2))
         }
         Dispatch::Run(command, fields) => {
             let namespace = Namespace(&fields);
             match command {
                 "prepare" => cmd_prepare(&namespace, console),
+                "prepare-native" => cmd_prepare_native(&namespace, console),
                 "slice" => cmd_slice(&namespace, console),
                 _ => cmd_synthetic_sidecar(&namespace, console),
             }

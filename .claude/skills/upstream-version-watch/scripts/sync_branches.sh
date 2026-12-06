@@ -341,15 +341,15 @@ if [ "$HAVE_MANIFEST" -eq 1 ]; then
     esac
 fi
 
-# 게이트 = Rust completion_gate 런처(.claude/rust/policy-gate · 실행파일 부재 = 런처가 exit 2 + 빌드 안내, Python 폴백 없음).
+# 게이트 = Rust completion_gate 런처(.claude/rust/policy-gate · 실행파일 부재 = 런처가 exit 127 + 빌드 안내, Python 폴백 없음).
 GATE_SCRIPT="$REPO_ROOT/.claude/policies/runtime/completion_gate.sh"
 if [ ! -f "$GATE_SCRIPT" ]; then
     echo "[sync-branches] FAIL: completion_gate 런처가 없어 authorize 를 실행할 수 없습니다: $GATE_SCRIPT" >&2
-    exit 2
+    exit 127
 fi
 # 게이트 ELF 는 비추적 빌드 산출물이다 — 종료 시퀀스가 만든 반대 브랜치 임시 워크트리에는 target/ 가 없다.
 #   layer_ledger·inline_json 과 같은 규칙으로 찾는다: 호출자의 COMPLETION_GATE_BIN → 이 체크아웃의 빌드 →
-#   같은 저장소 주 작업 트리(정본 체크아웃)의 빌드. 어디에도 없으면 런처가 exit 2 + 빌드 안내(Python 폴백 ✗).
+#   같은 저장소 주 작업 트리(정본 체크아웃)의 빌드. 어디에도 없으면 런처가 exit 127 + 빌드 안내(Python 폴백 ✗).
 #   게이트의 pre-side-effect tripwire 가 부르는 runtime_selftest ELF 도 같은 규칙이다(2026-11-17 실측: 워크트리에서
 #   게이트 ELF 만 찾아 넘겨 tripwire 가 "Rust 실행파일이 없다" 로 TRIPWIRE_FAILED — 이식이 남긴 이음매).
 _GATE_BIN_REL=".claude/rust/policy-gate/target/release/completion_gate"

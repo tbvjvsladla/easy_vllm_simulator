@@ -6,6 +6,8 @@
 #   --num-warmups 로 콜드 JIT 폐기 → --save-result JSON → 호스트로 회수 + docker logs 교차캡처.
 # 사용: run_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL]
 #                    [--concurrency N] [--input-len N] [--output-len N] [--num-prompts N] [--warmups N] [--out-dir DIR]
+# Native measurement requires --native-run-id ID. Attachment details are checked against the live producer.
+# Native GuideLLM uses the managed checkout installation. Optional tool paths must match it.
 # native는 이미 실행 중인 host endpoint/proof만 소비한다. 측정 client lifecycle만 이 스크립트가 소유하며 Docker inspect/log는 하지 않는다.
 set -euo pipefail
 
@@ -32,7 +34,9 @@ BACKEND=""
 TOOL="vllm"
 TOOL_VERSION=""      # 미선언이면 기록의 default_version(= 마지막 스테이징분)
 BENCH_BUDGET_MIB=""
-TOPO=""; SERVE_PLANE="docker"; HOST_ENDPOINT=""; CLIENT_VLLM=""; CONC=1; OUTDIR=""
+TOPO=""; SERVE_PLANE_REQUEST=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; CONC=1; OUTDIR=""
+NATIVE_RUN_ID=""; NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
+CLIENT_GUIDELLM=""; NATIVE_GUIDELLM_RUNNER=""
 # 측정 형상은 빈 값으로 출발한다(2026-10-10 · plan_26101011). full-bench(--tool guidellm)의 형상은 프리셋이 정하고
 #   sweep_bench 가 해소값을 넘긴다 — 여기서 기본값으로 떨어지면 프리셋을 우회한 측정이 된다(아래 guidellm 가지가 거부).
 ILEN=""; OLEN=""; NPROMPTS=""; WARMUPS=""
@@ -44,9 +48,24 @@ while [ $# -gt 0 ]; do case "$1" in
   --tool-version) TOOL_VERSION="$2"; shift 2;;
   --bench-budget-mib) BENCH_BUDGET_MIB="$2"; shift 2;;
   --topology) TOPO="$2"; shift 2;;
-  --serve-plane) SERVE_PLANE="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE_REQUEST:${2:-}" in
+      :docker|:native) SERVE_PLANE_REQUEST="$2"; shift 2 ;;
+      *) echo "[run_bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
+  --native-run-id|--native-campaign-id|--native-process-id)
+    [ -n "${2:-}" ] || { echo "[run_bench] $1 requires a value" >&2; exit 2; }
+    case "$1" in
+      --native-run-id) NATIVE_RUN_ID="$2";;
+      --native-campaign-id) NATIVE_CAMPAIGN_ID="$2";;
+      --native-process-id) NATIVE_PROCESS_ID="$2";;
+    esac
+    shift 2;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
+  --engine-log) NATIVE_ELOG="$2"; shift 2;;
+  --client-guidellm) CLIENT_GUIDELLM="$2"; shift 2;;
+  --native-guidellm-runner) NATIVE_GUIDELLM_RUNNER="$2"; shift 2;;
   --concurrency) CONC="$2"; shift 2;;
   --input-len) ILEN="$2"; shift 2;;
   --output-len) OLEN="$2"; shift 2;;
@@ -63,41 +82,15 @@ esac; done
 
 # 도구 값역은 **어떤 일을 하기 전에** 친다. 게이트 뒤로 미루면 오타가 라이브 서빙 점검을 다 돌고
 # 나서야 드러나고, 인자 평면만 시험하려는 가드가 그 오타를 검출할 수 없다.
-case "$SERVE_PLANE" in
-  docker|native) ;;
-  *) echo "[run_bench] 알 수 없는 --serve-plane: $SERVE_PLANE (docker|native)" >&2; exit 2;;
+case "$SERVE_PLANE_REQUEST" in
+  ''|docker|native) ;;
+  *) echo "[run_bench] 알 수 없는 --serve-plane: $SERVE_PLANE_REQUEST (docker|native)" >&2; exit 2;;
 esac
-if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
-  echo "[run_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --host-endpoint/--client-vllm은 --serve-plane native에서만 준다." >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2
-  exit 2
-fi
 
 case "$TOOL" in
   vllm)
     # 단발 `vllm bench serve` 경로의 형상 기본값 — full-bench 프리셋 범위 밖(plan_26101011 §2 · lite/단발 후방호환).
     : "${ILEN:=1024}" "${OLEN:=256}" "${NPROMPTS:=16}" "${WARMUPS:=2}"
-    # 실제 데이터셋 입력은 full-bench(guidellm) 전용이다 — 조용히 random 으로 재지 않는다(plan_26101614 D4).
-    if [ -n "$DATASET_SPEC" ]; then
-      SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-      _DK="$(bash "$SDIR/bench_shell.sh" dataset-kind "$DATASET_SPEC" 2>/dev/null)" \
-        || { echo "[run_bench] ERROR --dataset-spec 을 읽지 못했다: $DATASET_SPEC" >&2; exit 2; }
-      if [ "$_DK" != "synthetic" ]; then
-        echo "[run_bench] ERROR --tool vllm 은 데이터셋 knob 을 받지 않는다(dataset_kind=$_DK) — full-bench(--tool guidellm) 전용" >&2
-        exit 2
-      fi
-    fi
     ;;
   guidellm)
     # 예산은 **선언에서만** 온다(§3.4·§4.8). 기본값을 두면 부하 생성기가 무제한으로 자라 serve 와
@@ -130,7 +123,7 @@ case "$TOOL" in
 esac
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
 if [ -z "$TOPO" ]; then
   # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
   #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
@@ -163,9 +156,50 @@ if [ ! -f "$MC" ] || ! bash "$MC" --topology "$TOPO" --repo "$REPO" --require-fl
   echo "[run_bench] 테라포밍-완수 Flag 미발급 — info-only(fail-closed; topology 준비성 미확인)." >&2
   exit 4
 fi
+requested="$SERVE_PLANE_REQUEST"
+[ -z "$NATIVE_RUN_ID" ] || requested="${requested:-native}"
+build_method_args=("$REPO" "$TOPO")
+[ -z "$requested" ] || build_method_args+=("$requested")
+SERVE_PLANE="$(bash "$SDIR/bench_shell.sh" resolve-build-method "${build_method_args[@]}")" || exit 2
+case "$SERVE_PLANE" in
+  native)
+    source "$SDIR/bench_serve.sh"
+    if [ "$TOOL" = guidellm ]; then
+      bench_require_native_guidellm || exit 2
+    fi
+    bench_validate_measurement_serve "$CONFIG" "$NATIVE_CAMPAIGN_ID" || exit 2;;
+  docker)
+    if [ -n "$NATIVE_RUN_ID$NATIVE_CAMPAIGN_ID$NATIVE_PROCESS_ID$HOST_ENDPOINT$CLIENT_VLLM$NATIVE_ELOG" ]; then
+      echo "[run_bench] ERROR Native attachment inputs require Native mode." >&2; exit 2
+    fi;;
+  *) echo "[run_bench] ERROR build method resolver must return docker or native." >&2; exit 2 ;;
+esac
+
+if { [ "$SERVE_PLANE" != native ] || [ "$TOOL" != guidellm ]; } &&
+   [ -n "$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+  echo "[run_bench] ERROR --client-guidellm and --native-guidellm-runner require native GuideLLM." >&2
+  exit 2
+fi
+
+readonly SERVE_PLANE TOOL
+
+# 실제 데이터셋 입력은 full-bench(guidellm) 전용이다 — 조용히 random 으로 재지 않는다(plan_26101614 D4).
+if [ "$TOOL" = vllm ] && [ -n "$DATASET_SPEC" ]; then
+  _DK="$(bash "$SDIR/bench_shell.sh" dataset-kind "$DATASET_SPEC" 2>/dev/null)" \
+    || { echo "[run_bench] ERROR --dataset-spec 을 읽지 못했다: $DATASET_SPEC" >&2; exit 2; }
+  if [ "$_DK" != "synthetic" ]; then
+    echo "[run_bench] ERROR --tool vllm 은 데이터셋 knob 을 받지 않는다(dataset_kind=$_DK) — full-bench(--tool guidellm) 전용" >&2
+    exit 2
+  fi
+fi
 EF="$REPO/output/$TOPO/envs/.env.$CONFIG"
 [ -f "$EF" ] || { echo "[run_bench] envfile 없음: $EF" >&2; exit 2; }
-# shellcheck disable=SC1090
+readonly REPO SDIR TOPO CONFIG SERVE_PLANE
+if [ "$SERVE_PLANE" = native ]; then
+  readonly BENCH_NATIVE_RECORD NATIVE_RUN_ID NATIVE_CAMPAIGN_ID NATIVE_PROCESS_ID
+  readonly HOST_ENDPOINT CLIENT_VLLM NATIVE_ELOG CLIENT_GUIDELLM NATIVE_GUIDELLM_RUNNER
+  readonly BENCH_BUDGET_MIB TOOL_VERSION
+fi
 set -a; . "$EF"; set +a
 
 PORT="${SERVING_PORT:?SERVING_PORT 미정}"
@@ -178,7 +212,11 @@ if [ "$SERVE_PLANE" = "docker" ]; then
     CTR="${CONTAINER_NAME:-vllm-serve-container}"; INPORT=8000
   fi
 else
-  # Native endpoint is explicit: do not derive it from Docker names or inspect a server container.
+  # The verified producer attachment supplies the Native endpoint.
+  if [ "$CFGFILE" != "$CONFIG" ]; then
+    echo "[run_bench] Native config must match the producer's cell" >&2
+    exit 2
+  fi
   CTR=""; INPORT=""
 fi
 CFGYAML="$REPO/output/$TOPO/configs/$CFGFILE.yaml"
@@ -191,17 +229,19 @@ mkdir -p "$OUTDIR"
 ELOG="$OUTDIR/engine_${CONFIG}.log"   # BJSON 은 도구 분기가 정한다(스키마가 다르므로 파일명도 다르다)
 
 # --- serve 가동 확인(이 스킬은 기동 안 함) ---
+SERVE_CURL_ARGS=()
+[ "$SERVE_PLANE" != native ] || SERVE_CURL_ARGS=(--noproxy '*')
 if [ "$SERVE_PLANE" = "docker" ]; then
   BASE_URL="http://localhost:$PORT"
   echo "[run_bench] precheck $BASE_URL/health"
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
+  [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
     || { echo "[run_bench] serve 미가동(:$PORT/health≠200). recipe/compose 로 먼저 기동하세요." >&2; exit 3; }
   docker ps --filter "name=$CTR" --filter status=running -q | grep -q . \
     || { echo "[run_bench] 컨테이너 $CTR 미실행" >&2; exit 3; }
 else
   BASE_URL="${HOST_ENDPOINT%/}"
   echo "[run_bench] native precheck $BASE_URL/health"
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
+  [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
     || { echo "[run_bench] native serve 미가동($BASE_URL/health≠200). native producer로 먼저 기동하세요." >&2; exit 3; }
 fi
 
@@ -250,6 +290,10 @@ if [ "$BACKEND" = "openai-chat" ] && [ "$_HARMONY" = 1 ]; then
   exit 2
 fi
 
+if [ "$SERVE_PLANE" = native ] && [ "$TOOL" = guidellm ]; then
+  bench_native_resource_check
+fi
+
 # ── 도구별 실행 ────────────────────────────────────────────────────────────────
 #   두 분기는 **같은 게이트를 이미 통과한 뒤** 갈라진다(Flag/A2A · envfile · health · 컨테이너 생존).
 #   게이트를 분기 안으로 복제하지 않는 것이 요점이다 — 정책 술어가 위 블록을 **원문 그대로 뽑아
@@ -269,31 +313,87 @@ bench_with_vllm(){
       || { echo "[run_bench] vllm bench serve 실패" >&2; docker exec "$CTR" bash -lc "tail -5 /tmp/$RFN 2>/dev/null" || true; return 4; }
     docker exec "$CTR" cat "/tmp/$RFN" > "$BJSON"
   else
-    # Native service: client process only. The executable must be available on the host;
-    # this script never starts, inspects, or tails a native server process.
+    # Use the host client from the verified producer attachment.
+    local tokenizer="$MODEL_PATH"
+    if [ "$TOPO" = single ]; then
+      tokenizer="$(bench_native_model_path)" || return 3
+    else
+      bench_verify_native_attachment || return 3
+    fi
     echo "[run_bench] bench(vllm/native): endpoint=$BASE_URL model=$MODEL_NAME conc=$CONC in=$ILEN out=$OLEN n=$NPROMPTS warmup=$WARMUPS backend=$BACKEND"
-    "$CLIENT_VLLM" bench serve --backend "$BACKEND" --base-url "$BASE_URL" --endpoint "$ENDPOINT" \
-      --model "$MODEL_NAME" --tokenizer "$MODEL_PATH" --trust-remote-code \
+    NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "$CLIENT_VLLM" bench serve --backend "$BACKEND" --base-url "$BASE_URL" --endpoint "$ENDPOINT" \
+      --model "$MODEL_NAME" --tokenizer "$tokenizer" --trust-remote-code \
       --dataset-name random --random-input-len "$ILEN" --random-output-len "$OLEN" --random-range-ratio 0 \
       --num-prompts "$NPROMPTS" --max-concurrency "$CONC" --request-rate inf --ignore-eos --num-warmups "$WARMUPS" --temperature 0 \
-      --save-result --result-dir "$OUTDIR" --result-filename "$RFN" \
+      --save-result --result-dir "$OUTDIR" --result-filename "${BJSON##*/}" \
       || { echo "[run_bench] native vllm bench serve 실패" >&2; return 4; }
   fi
 }
 
-# GuideLLM = **별도 컨테이너**. 이 스킬의 "기동하지 않는다" 불변식의 목적어는 **추론 서버**이며,
+# GuideLLM runs in its own client environment. 이 스킬의 "기동하지 않는다" 불변식의 목적어는 **추론 서버**이며,
 #   측정 도구 컨테이너는 teardown 계약 하에 이 스킬이 소유한다(SKILL.md §8).
 #   소유 기준은 기동이 아니라 정리다 — 실질 실패모드는 "누가 띄웠나"가 아니라 "크래시가 컨테이너를
 #   흘렸나"이므로 explorer run_trial 의 `finally: docker rm -f` 선례를 그대로 이식한다.
+native_guidellm_cleanup() {
+  if [ -n "$NATIVE_GUIDELLM_PID" ]; then
+    # The phase has a private process group. Cover a signal arriving before setsid.
+    if ! kill -TERM -- "-$NATIVE_GUIDELLM_PID" 2>/dev/null; then
+      kill -TERM "$NATIVE_GUIDELLM_PID" 2>/dev/null || true
+    fi
+    wait "$NATIVE_GUIDELLM_PID" 2>/dev/null || true
+  fi
+  if [ -n "$NATIVE_GUIDELLM_WORK_DIR" ]; then
+    if ! rm -rf -- "$NATIVE_GUIDELLM_WORK_DIR"; then
+      echo "[run_bench] ERROR could not clean native workspace: $NATIVE_GUIDELLM_WORK_DIR" >&2
+      return 4
+    fi
+  fi
+}
+
+native_guidellm_phase() {
+  local rc=0
+  setsid --wait "$@" < /dev/null 9>&- &
+  NATIVE_GUIDELLM_PID=$!
+  wait "$NATIVE_GUIDELLM_PID" || rc=$?
+  NATIVE_GUIDELLM_PID=""
+  return "$rc"
+}
+
 bench_with_guidellm(){
   # 예산 유효성은 **인자 평면**이 이미 쳤다(위 case). 여기서 다시 적으면 두 벌이 갈라진다.
-  local PINJSON IMAGE PRC
+  local PINJSON IMAGE PRC GL_VERSION
   # 버전은 **선언**이면 그것을, 아니면 기록의 default_version(= 마지막 스테이징분)을 쓴다.
   # 최신 릴리즈 해소는 스테이징 평면(resolve_guidellm.py)의 일이다 — 벤치 도중 상류를 조회하지 않는다.
   local VERARG=()
   # `[ ... ] && x=(...)` 로 쓰면 조건이 거짓일 때 AND-리스트가 1 을 돌려주고 `set -e` 가 스크립트를
   # 죽인다 — 버전 미선언(정상 경로)에서 벤치가 통째로 사라지는 형태다. if 로 쓴다.
   if [ -n "${TOOL_VERSION:-}" ]; then VERARG=(--tool-version "$TOOL_VERSION"); fi
+  local BENCH_TOOL_JSON="$OUTDIR/bench_tool_${CONFIG}.json"
+  local ABS_OUTDIR TOKSTAGE TOK_ARG OUTPUT_ARG DATA_ROWS
+  ABS_OUTDIR="$(cd "$OUTDIR" && pwd)" || return 2
+  if [ "$SERVE_PLANE" = "native" ]; then
+    NATIVE_GUIDELLM_PID=""; NATIVE_GUIDELLM_WORK_DIR=""
+    trap native_guidellm_cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    set +m
+    NATIVE_GUIDELLM_WORK_DIR="$(mktemp -d "$ABS_OUTDIR/.guidellm.XXXXXXXX")" || return 2
+    export NATIVE_GUIDELLM_WORK_DIR
+    export NATIVE_GUIDELLM_CLIENT="$CLIENT_GUIDELLM"
+    export NATIVE_GUIDELLM_RUNNER
+    export NATIVE_GUIDELLM_BUDGET_MIB="$BENCH_BUDGET_MIB"
+    native_guidellm_phase bash "$SDIR/bench_shell.sh" native-tool-version "$TOOL_VERSION" \
+      > "$NATIVE_GUIDELLM_WORK_DIR/version" || return 2
+    read -r GL_VERSION < "$NATIVE_GUIDELLM_WORK_DIR/version" || return 2
+    TOKSTAGE="$NATIVE_GUIDELLM_WORK_DIR/tok"
+    DATA_ROWS="$ABS_OUTDIR/dataset_rows.jsonl"
+    local tok_json output_json
+    tok_json="$(printf '%s' "$TOKSTAGE" | bash "$SDIR/bench_shell.sh" json-escape-stdin)" || return 2
+    output_json="$(printf '%s' "$NATIVE_GUIDELLM_WORK_DIR/report.json" | bash "$SDIR/bench_shell.sh" json-escape-stdin)" || return 2
+    TOK_ARG="{\"kind\":\"huggingface_auto\",\"model\":$tok_json}"
+    OUTPUT_ARG="{\"kind\":\"json\",\"path\":$output_json}"
+  else
   PINJSON="$(bash "$SDIR/resolve_bench_tool.sh" --tool guidellm "${VERARG[@]}" --json 2>/dev/null)"; PRC=$?
   if [ "$PRC" != "0" ]; then
     bash "$SDIR/resolve_bench_tool.sh" --tool guidellm "${VERARG[@]}" >/dev/null  # 사유는 stderr 로
@@ -303,13 +403,20 @@ bench_with_guidellm(){
   IMAGE="$(printf '%s' "$PINJSON" | bash "$SDIR/bench_shell.sh" image-ref)"
   # ★ 런별 기록(2026-09-05 · 축 A): 무엇으로 쟀는지를 산출물에 남긴다. digest 게이트를 걷어낸
   #   대신 **실제로 돈 이미지의 digest** 가 vault 에 남아 리포트·인증서가 그것을 인용한다.
-  BENCH_TOOL_JSON="$OUTDIR/bench_tool_${CONFIG}.json"
   printf '%s' "$PINJSON" | GL_ENDPOINT="$ENDPOINT" GL_BACKEND_SOURCE="$BACKEND_SOURCE" \
     GL_OUT="$BENCH_TOOL_JSON" bash "$SDIR/bench_shell.sh" tool-sidecar
+  TOKSTAGE="$ABS_OUTDIR/.tokstage"
+  DATA_ROWS=/out/dataset_rows.jsonl
+  TOK_ARG="kind=huggingface_auto,model=/tok"
+  OUTPUT_ARG="kind=json,path=/out/$(basename "$BJSON")"
+  fi
 
   # 토크나이저는 **호스트 경로**가 필요하다. serve 컨테이너 안의 /app/models/... 를 manifest 의
   # nas_model_path 로 되돌린다. 되돌리지 못하면 추측하지 않고 멈춘다.
   local NAS HOSTTOK
+  if [ "$SERVE_PLANE" = native ] && [ "$TOPO" = single ]; then
+    HOSTTOK="$(bench_native_model_path)" || return 3
+  else
   NAS="$(sed -n 's/^[[:space:]]*nas_model_path:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p' \
           "$REPO/output/$TOPO/manifest.yaml" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')"
   # /app/quant_models/* 도 되돌린다(2026-09-10 · camp-26090918): NVFP4/FP4 계열은 별도 NAS
@@ -325,7 +432,10 @@ bench_with_guidellm(){
       HOSTTOK="${QUANT%/}/${MODEL_PATH#/app/quant_models/}" ;;
     *)             HOSTTOK="$MODEL_PATH" ;;
   esac
-  [ -n "$NAS" ] || { echo "[run_bench] ERROR manifest 의 nas_model_path 를 읽지 못했다 — 토크나이저 호스트 경로를 추측하지 않는다" >&2; return 2; }
+  if [ "$SERVE_PLANE" = "docker" ] || [[ "$MODEL_PATH" = /app/models/* ]]; then
+    [ -n "$NAS" ] || { echo "[run_bench] ERROR manifest 의 nas_model_path 를 읽지 못했다 — 토크나이저 호스트 경로를 추측하지 않는다" >&2; return 2; }
+  fi
+  fi
   [ -d "$HOSTTOK" ] || { echo "[run_bench] ERROR 토크나이저 호스트 경로 부재: $HOSTTOK" >&2; return 2; }
 
   # ★ 토크나이저 전용 스테이징(2026-09-09 · 침묵 누락 배선): 모델 디렉터리를 통째로 /tok 에 마운트하면
@@ -333,14 +443,12 @@ bench_with_guidellm(){
   #   KeyError→AttributeError 로 죽는다(토큰화엔 config 가 불필요한데 죽는, 측정 아닌 도구 결함).
   #   토큰화 파일만 복사해 마운트한다 — config.json 은 **의도적으로 제외**(모델 설정 위조가 아니라
   #   클라이언트 토크나이저의 필요집합이다). 전 모델 공통 경로라 기성 모델 동작도 불변이다.
-  local ABS_OUTDIR TOKSTAGE
-  ABS_OUTDIR="$(cd "$OUTDIR" && pwd)"
-  TOKSTAGE="$ABS_OUTDIR/.tokstage"
-  rm -rf "$TOKSTAGE"; mkdir -p "$TOKSTAGE"
+  if [ "$SERVE_PLANE" = "docker" ]; then rm -rf "$TOKSTAGE"; fi
+  mkdir -p "$TOKSTAGE" || return 2
   local _tf _copied=0
   for _tf in tokenizer.json tokenizer_config.json vocab.json merges.txt \
              special_tokens_map.json added_tokens.json chat_template.jinja; do
-    [ -f "$HOSTTOK/$_tf" ] && { cp "$HOSTTOK/$_tf" "$TOKSTAGE/"; _copied=$((_copied+1)); }
+    [ -f "$HOSTTOK/$_tf" ] && { cp "$HOSTTOK/$_tf" "$TOKSTAGE/" || return 2; _copied=$((_copied+1)); }
   done
   [ "$_copied" -ge 2 ] || { echo "[run_bench] ERROR 토크나이저 파일 스테이징 실패(${_copied}개): $HOSTTOK" >&2; return 2; }
 
@@ -349,7 +457,7 @@ bench_with_guidellm(){
   # 총 요청을 warmup 만큼 늘려 **집계 대상 수를 보존**한다(근사이며, 실제 집계 수는 산출물이 밝힌다).
   local TOTAL_REQ WARM_FRAC
   TOTAL_REQ=$(( NPROMPTS + WARMUPS ))
-  WARM_FRAC="$(bash "$SDIR/bench_shell.sh" warm-fraction "$WARMUPS" "$TOTAL_REQ")"
+  WARM_FRAC="$(bash "$SDIR/bench_shell.sh" warm-fraction "$WARMUPS" "$TOTAL_REQ")" || return 2
 
   # ── 벤치 진입 예산 게이트(2026-09-11 신설 · plan_26091108 R3) ─────────────────────────
   #   ★ 종전에는 **끊겨 있었다**: 이 컨테이너는 `--memory ${BENCH_BUDGET_MIB}m` 하드 제한을
@@ -363,11 +471,7 @@ bench_with_guidellm(){
   #   ★ 노드: GuideLLM 은 `--network host` 로 `localhost:$PORT` 에 붙으므로 **API 서버가 뜬
   #     노드에만** 존재한다(multi 에서는 메인). 그래서 이 노드의 선언만 본다 — 양 노드에
   #     같은 몫을 반영하면 서브 예산이 없는 비용을 계상한다.
-  # Native host serving is outside the Docker-backed serve-budget contract. Its producer
-  # owns server lifecycle and cleanup attestation; only the GuideLLM client container is ours.
-  if [ "$SERVE_PLANE" = "native" ]; then
-    echo "[run_bench] native: Docker serve-budget inspection skipped (host endpoint/proof plane)"
-  else
+  if [ "$SERVE_PLANE" = "docker" ]; then
   # 메인 = terraforming_node 정본 자리 · 서브 = render_sub_env 배달 자리(.claude/runtime/node_blackbox) — 세션 런처가 있는 쪽.
   local _BB_DIR="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox" _bb_c
   for _bb_c in "$REPO/.claude/runtime/node_blackbox" "$REPO/.claude/skills/terraforming_node/scripts/node_blackbox"; do
@@ -376,10 +480,8 @@ bench_with_guidellm(){
   local _SESSION_SH="$_BB_DIR/blackbox_session.sh"
   local _PREFLIGHT="$REPO/.claude/skills/upstream-version-watch/scripts/budget_preflight.sh"
   if [ -f "$_BB_DIR/node_identity.sh" ] && [ -f "$_SESSION_SH" ] && [ -f "$_PREFLIGHT" ]; then
-    # shellcheck source=/dev/null
-    . "$_BB_DIR/node_identity.sh"
     local _NID _NDIR _BSTAT _BRC _FLOOR
-    if _NID="$(ni_resolve_node_id "$REPO" "" 2>/dev/null)" && [ -n "$_NID" ]; then
+    if _NID="$(bash "$_BB_DIR/node_identity.sh" --resolve --repo "$REPO" 2>/dev/null)" && [ -n "$_NID" ]; then
       _NDIR="$REPO/docs/logs/$_NID"
       _BSTAT="$(bash "$_SESSION_SH" --node-dir "$_NDIR" budget-status --now "$(date -u +%FT%TZ)" 2>/dev/null)"; _BRC=$?
       if [ "$_BRC" = "0" ]; then
@@ -415,21 +517,76 @@ bench_with_guidellm(){
     || { echo "[run_bench] ERROR --dataset-spec 을 읽지 못했다: $DATASET_SPEC" >&2; return 2; }
   if [ "$DKIND" = "synthetic" ]; then
     DATA_ARG="kind=synthetic_text,prompt_tokens=$ILEN,output_tokens=$OLEN"
+    local sidecar="$OUTDIR/dataset_${CONFIG}.json"
+    if [ "$SERVE_PLANE" = "native" ]; then sidecar="$NATIVE_GUIDELLM_WORK_DIR/dataset.json"; fi
     bash "$SDIR/dataset_prep.sh" synthetic-sidecar --input-len "$ILEN" --output-len "$OLEN" \
-      --sidecar "$OUTDIR/dataset_${CONFIG}.json" || return 2
+      --sidecar "$sidecar" || return 2
+    if [ "$SERVE_PLANE" = "native" ]; then
+      mv -fT -- "$sidecar" "$OUTDIR/dataset_${CONFIG}.json" || return 4
+    fi
   else
     [ -n "$DATASET_CACHE" ] && [ -n "$DATASET_RUN_INDEX" ] || {
       echo "[run_bench] ERROR 실제 데이터셋(dataset_kind=$DKIND)에는 --dataset-cache 와 --dataset-run-index 가 필수다(sweep_bench 가 넘긴다)" >&2
       return 2; }
-    bash "$SDIR/dataset_prep.sh" prepare --spec "$DATASET_SPEC" --tokstage "$TOKSTAGE" --cache "$DATASET_CACHE" \
-      --image "$IMAGE" --budget-mib "$BENCH_BUDGET_MIB" --input-len "$ILEN" --output-len "$OLEN" \
+    local cache="$DATASET_CACHE" label="$MODEL_PATH"
+    local prep=(bash "$SDIR/dataset_prep.sh" prepare --image "${IMAGE:-}")
+    local slice_out="$ABS_OUTDIR/dataset_rows.jsonl" slice_sidecar="$OUTDIR/dataset_${CONFIG}.json"
+    if [ "$SERVE_PLANE" = "native" ]; then
+      cache="$DATASET_CACHE/native-guidellm"
+      mkdir -p "$cache" || return 4
+      exec 9>"$cache/.lock" || return 4
+      # Hold the lock through slicing, with no lock FD in the GuideLLM child.
+      native_guidellm_phase flock -x 3 3<&9 || return 4
+      prep=(native_guidellm_phase bash "$SDIR/dataset_prep.sh" prepare-native --version "$GL_VERSION")
+      label="$MODEL_NAME"
+      slice_out="$NATIVE_GUIDELLM_WORK_DIR/dataset_rows.jsonl"
+      slice_sidecar="$NATIVE_GUIDELLM_WORK_DIR/dataset.json"
+    fi
+    "${prep[@]}" --spec "$DATASET_SPEC" --tokstage "$TOKSTAGE" --cache "$cache" \
+      --budget-mib "$BENCH_BUDGET_MIB" --input-len "$ILEN" --output-len "$OLEN" \
       || { echo "[run_bench] 데이터셋 전처리 실패 — 측정하지 않는다(합성으로 대체 ✗)" >&2; return 4; }
-    bash "$SDIR/dataset_prep.sh" slice --spec "$DATASET_SPEC" --cache "$DATASET_CACHE" \
+    bash "$SDIR/dataset_prep.sh" slice --spec "$DATASET_SPEC" --cache "$cache" \
       --run-index "$DATASET_RUN_INDEX" --sweep-salt "$DATASET_SWEEP_SALT" --count "$TOTAL_REQ" --input-len "$ILEN" --output-len "$OLEN" \
-      --out "$ABS_OUTDIR/dataset_rows.jsonl" --sidecar "$OUTDIR/dataset_${CONFIG}.json" \
-      --tokenizer-label "$MODEL_PATH" || return 4   # 컨테이너 경로(/app/models/…) — 호스트 운영자 경로는 배포물 PII 다
-    DATA_ARG="$(bash "$SDIR/bench_shell.sh" data-arg json_file /out/dataset_rows.jsonl)"
-    DATA_EXTRA=(--data-column-mapper "$(bash "$SDIR/bench_shell.sh" column-mapper "$DATASET_SPEC")")
+      --out "$slice_out" --sidecar "$slice_sidecar" \
+      --tokenizer-label "$label" || return 4   # 배포용 출처에는 호스트 경로를 싣지 않는다.
+    if [ "$SERVE_PLANE" = "native" ]; then
+      exec 9>&-
+      mv -fT -- "$slice_out" "$DATA_ROWS" &&
+        mv -fT -- "$slice_sidecar" "$OUTDIR/dataset_${CONFIG}.json" || return 4
+    fi
+    DATA_ARG="$(bash "$SDIR/bench_shell.sh" data-arg json_file "$DATA_ROWS")" || return 4
+    local mapper
+    mapper="$(bash "$SDIR/bench_shell.sh" column-mapper "$DATASET_SPEC")" || return 4
+    DATA_EXTRA=(--data-column-mapper "$mapper")
+  fi
+
+  local guide_args=(run
+    --backend "kind=openai_http,target=$BASE_URL,model=$MODEL_NAME,request_format=$ENDPOINT,extras={\"ignore_eos\":true}"
+    --profile "kind=concurrent,streams=$CONC,warmup=$WARM_FRAC"
+    --data "$DATA_ARG" "${DATA_EXTRA[@]}"
+    --tokenizer "$TOK_ARG"
+    --constraint "kind=max_requests,count=$TOTAL_REQ"
+    --output "$OUTPUT_ARG"
+    --disable-progress)
+  if [ "$SERVE_PLANE" = "native" ]; then
+    bench_verify_native_attachment || return 3
+    echo "[run_bench] bench(guidellm/native): version=$GL_VERSION supervisor=$NATIVE_GUIDELLM_RUNNER budget=${BENCH_BUDGET_MIB}MiB conc=$CONC in=$ILEN out=$OLEN n=$NPROMPTS(+warm $WARMUPS) endpoint=$ENDPOINT tokstage=${_copied}files"
+    local guide_rc=0
+    native_guidellm_phase bash "$SDIR/bench_shell.sh" native-tool-run "$REPO" "$TOPO" "$CONFIG" \
+      "$NATIVE_RUN_ID" "$NATIVE_CAMPAIGN_ID" "$BENCH_NATIVE_RECORD" -- "${guide_args[@]}" || guide_rc=$?
+    if [ "$guide_rc" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+      return 8
+    elif [ "$guide_rc" != 0 ]; then
+      echo "[run_bench] native GuideLLM run failed" >&2
+      return 4
+    fi
+    bench_verify_native_attachment || return 3
+    GL_ENDPOINT="$ENDPOINT" GL_BACKEND_SOURCE="$BACKEND_SOURCE" GL_OUT="$NATIVE_GUIDELLM_WORK_DIR/tool.json" \
+      bash "$SDIR/bench_shell.sh" native-tool-sidecar "$NATIVE_GUIDELLM_WORK_DIR/report.json" "$GL_VERSION" \
+        "$NATIVE_RUN_ID" "$NATIVE_CAMPAIGN_ID" "$NATIVE_PROCESS_ID" || return 4
+    mv -fT -- "$NATIVE_GUIDELLM_WORK_DIR/report.json" "$BJSON" &&
+      mv -fT -- "$NATIVE_GUIDELLM_WORK_DIR/tool.json" "$BENCH_TOOL_JSON" || return 4
+    return 0
   fi
 
   local GLNAME="guidellm-bench-${CONFIG}-c${CONC}"
@@ -449,14 +606,7 @@ bench_with_guidellm(){
     -v "$TOKSTAGE:/tok:ro" -v "$ABS_OUTDIR:/out" \
     -e HOME=/tmp -e XDG_CACHE_HOME=/tmp/.cache \
     -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
-    --entrypoint guidellm "$IMAGE" run \
-    --backend "kind=openai_http,target=$BASE_URL,model=$MODEL_NAME,request_format=$ENDPOINT,extras={\"ignore_eos\":true}" \
-    --profile "kind=concurrent,streams=$CONC,warmup=$WARM_FRAC" \
-    --data "$DATA_ARG" "${DATA_EXTRA[@]}" \
-    --tokenizer "kind=huggingface_auto,model=/tok" \
-    --constraint "kind=max_requests,count=$TOTAL_REQ" \
-    --output "kind=json,path=/out/$(basename "$BJSON")" \
-    --disable-progress \
+    --entrypoint guidellm "$IMAGE" "${guide_args[@]}" \
     || { echo "[run_bench] guidellm run 실패" >&2; return 4; }
 }
 
@@ -471,7 +621,7 @@ bench_with_guidellm(){
 BENCH_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 PCJSON="$OUTDIR/prefix_cache_${CONFIG}.json"
 _pc_snapshot() {   # stdout: "<queries> <hits> <requests>" · 수집 실패 = 빈 출력(호출부가 unobserved 로 기재)
-  curl -s -m 5 "$BASE_URL/metrics" 2>/dev/null | bash "$SDIR/bench_shell.sh" prefix-snapshot 2>/dev/null
+  curl "${SERVE_CURL_ARGS[@]}" -s -m 5 "$BASE_URL/metrics" 2>/dev/null | bash "$SDIR/bench_shell.sh" prefix-snapshot 2>/dev/null
 }
 PC_BEFORE="$(_pc_snapshot)"
 
@@ -500,7 +650,8 @@ fi
 #   기록되지 않았다 — 그래서 엔진 사망 중 잘린 SSE 가 tool_boundary 로 면제되는 역방향
 #   fail-open 이 열려 있었다. 관측은 여기서만 할 수 있다(벤치 직후 · 아직 teardown 전).
 POST_HEALTH="$OUTDIR/post_health_${CONFIG}.json"
-_PH_CODE="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null || echo 000)"
+NATIVE_ATTACHMENT_OK=1
+_PH_CODE="$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null || echo 000)"
 if [ "$SERVE_PLANE" = "docker" ]; then
   _PH_RUNNING="$(docker inspect -f '{{.State.Running}}' "$CTR" 2>/dev/null || echo unknown)"
   _PH_OOM="$(docker inspect -f '{{.State.OOMKilled}}' "$CTR" 2>/dev/null || echo unknown)"
@@ -510,7 +661,13 @@ if [ "$SERVE_PLANE" = "docker" ]; then
 else
   # Native proof is the lifecycle authority. We deliberately do not Docker inspect a host process.
   _PH_RUNNING="not-applicable(native)"; _PH_OOM="not-applicable(native)"; _PH_EXIT="not-applicable(native)"
-  _PH_ALIVE=false; [ "$_PH_CODE" = "200" ] && _PH_ALIVE=true
+  bench_verify_native_attachment || NATIVE_ATTACHMENT_OK=0
+  _PH_ALIVE=false
+  [ "$_PH_CODE" = "200" ] && [ "$NATIVE_ATTACHMENT_OK" = 1 ] && _PH_ALIVE=true
+fi
+NATIVE_PROVENANCE=""
+if [ "$SERVE_PLANE" = native ]; then
+  NATIVE_PROVENANCE="  \"native_run_id\": \"$NATIVE_RUN_ID\", \"native_campaign_id\": \"$NATIVE_CAMPAIGN_ID\","
 fi
 cat > "$POST_HEALTH" <<JSON
 {
@@ -519,7 +676,8 @@ cat > "$POST_HEALTH" <<JSON
   "config": "$CONFIG",
   "checked_after": "bench",
   "serve_plane": "$SERVE_PLANE",
-  "host_endpoint": "$BASE_URL",
+  "host_endpoint": "$BASE_URL",${NATIVE_PROVENANCE:+
+$NATIVE_PROVENANCE}
   "server_alive_at_bench_end": $_PH_ALIVE,
   "health_http_code": "$_PH_CODE",
   "container_running": "$_PH_RUNNING",
@@ -529,6 +687,12 @@ cat > "$POST_HEALTH" <<JSON
 }
 JSON
 echo "[run_bench] post-bench health: alive=$_PH_ALIVE (http=$_PH_CODE running=$_PH_RUNNING oom=$_PH_OOM exit=$_PH_EXIT)"
+
+[ "$NATIVE_ATTACHMENT_OK" = 1 ] || exit 3
+if [ "$SERVE_PLANE" = "native" ] && [ "$TOOL" = "guidellm" ]; then
+  native_guidellm_cleanup || exit 4
+  trap - EXIT HUP INT TERM
+fi
 
 echo "[run_bench] DONE"
 echo "BENCH_TOOL=$TOOL"

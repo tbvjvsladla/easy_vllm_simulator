@@ -14,8 +14,9 @@
 //! non-ASCII host names, a timeout of zero or one that is not a number.
 
 use crate::escalation::Raised;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
+use num_bigint::BigInt;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -28,7 +29,7 @@ fn plain(class: &str, message: &str) -> Raised {
 }
 
 fn module_error(class: &str, module: &str, message: &str) -> Raised {
-    Raised::new(class, module, PyStr::new(message))
+    Raised::new(class, module, message.to_string())
 }
 
 // ── the URL, as `urllib.request.Request` takes it apart ──────────────────────────────────────────
@@ -37,12 +38,12 @@ fn module_error(class: &str, module: &str, message: &str) -> Raised {
 #[derive(Clone, Debug)]
 pub struct UrlRequest {
     /// `req.type`: the scheme, lower-cased.
-    pub scheme: PyStr,
+    pub scheme: String,
     /// `req.host`: the authority after `unquote`, `None` when the URL has none.
-    pub host: Option<PyStr>,
-    pub selector: PyStr,
+    pub host: Option<String>,
+    pub selector: String,
     /// `req.full_url` (the URL with its fragment).
-    pub full_url: PyStr,
+    pub full_url: String,
 }
 
 fn points(text: &str) -> Vec<u32> {
@@ -54,24 +55,20 @@ fn starts(haystack: &[u32], needle: &str) -> bool {
 }
 
 /// `urllib.parse.unwrap`.
-fn unwrap(url: &PyStr) -> PyStr {
-    let mut text = url.strip();
-    let all = text.code_points().to_vec();
-    if all.first() == Some(&u32::from('<')) && all.last() == Some(&u32::from('>')) {
-        text = PyStr::from_code_points(all[1..all.len() - 1].to_vec()).strip();
-    }
-    let all = text.code_points().to_vec();
-    if starts(&all, "URL:") {
-        text = PyStr::from_code_points(all[4..].to_vec()).strip();
-    }
-    text
+fn unwrap(url: &str) -> &str {
+    let text = url.trim();
+    let text = text
+        .strip_prefix('<')
+        .and_then(|text| text.strip_suffix('>'))
+        .map_or(text, str::trim);
+    text.strip_prefix("URL:").map_or(text, str::trim)
 }
 
 /// `urllib.parse.unquote` of a host: percent escapes decoded as UTF-8 with replacement characters.
-fn unquote(text: &PyStr) -> PyStr {
-    let source = text.code_points();
+fn unquote(text: &str) -> String {
+    let source = text.chars().map(u32::from).collect::<Vec<_>>();
     if !source.contains(&u32::from('%')) {
-        return text.clone();
+        return text.to_owned();
     }
     let mut out: Vec<u32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
@@ -101,7 +98,7 @@ fn unquote(text: &PyStr) -> PyStr {
         at += 1;
     }
     flush(&mut bytes, &mut out);
-    PyStr::from_code_points(out)
+    crate::pyexpr::points_to_text(out)
 }
 
 /// `_splittype`: `([^/:]+):(.*)` with the scheme lower-cased, else no scheme.
@@ -147,9 +144,9 @@ fn split_host(rest: &[u32]) -> (Option<Vec<u32>>, Vec<u32>) {
 }
 
 /// `urllib.request.Request(url)`: `ValueError("unknown url type: ...")` for a URL without a scheme.
-pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
+pub fn parse_url(url: &str) -> Result<UrlRequest, Raised> {
     let unwrapped = unwrap(url);
-    let all = unwrapped.code_points().to_vec();
+    let all = unwrapped.chars().map(u32::from).collect::<Vec<_>>();
     let (without_fragment, fragment) = match all.iter().rposition(|&p| p == u32::from('#')) {
         Some(at) => (all[..at].to_vec(), Some(all[at + 1..].to_vec())),
         None => (all.clone(), None),
@@ -159,19 +156,19 @@ pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
         full.push(u32::from('#'));
         full.extend_from_slice(tag);
     }
-    let full_url = PyStr::from_code_points(full);
+    let full_url = crate::pyexpr::points_to_text(full);
     let (scheme, rest) = split_type(&without_fragment);
     let Some(scheme) = scheme else {
         return Err(plain(
             "ValueError",
-            &format!("unknown url type: {}", full_url.repr()),
+            &format!("unknown url type: {}", repr_str(&full_url)),
         ));
     };
     let (host, selector) = split_host(&rest);
     Ok(UrlRequest {
-        scheme: PyStr::from_code_points(scheme),
-        host: host.map(|h| unquote(&PyStr::from_code_points(h))),
-        selector: PyStr::from_code_points(selector),
+        scheme: crate::pyexpr::points_to_text(scheme),
+        host: host.map(|h| unquote(&crate::pyexpr::points_to_text(h))),
+        selector: crate::pyexpr::points_to_text(selector),
         full_url,
     })
 }
@@ -182,7 +179,7 @@ pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
 #[derive(Debug)]
 pub enum OpenError {
     /// `urllib.error.URLError(reason)`: `str(error)` is `<urlopen error REASON>`.
-    Url { reason: PyStr },
+    Url { reason: String },
     /// `urllib.error.HTTPError`: a non-2xx answer, whose body is still to be read.
     Status(Box<Reply>),
     /// Any other exception.
@@ -191,7 +188,7 @@ pub enum OpenError {
 
 fn url_error(reason: &str) -> OpenError {
     OpenError::Url {
-        reason: PyStr::new(reason),
+        reason: reason.to_string(),
     }
 }
 
@@ -234,13 +231,14 @@ pub enum Timeout {
 
 /// The timeout argument as the socket layer takes it: `None` or a real number above zero are supported; a negative number or `NaN`
 /// have the interpreter's own messages; zero and other types are outside the profile.
-pub fn timeout_of(value: &PyValue) -> Result<Timeout, Raised> {
-    match value.peel() {
-        PyValue::None => Ok(Timeout::None),
-        PyValue::Bool(flag) => Ok(Timeout::Seconds(f64::from(u8::from(*flag)))).and_then(positive),
-        PyValue::Int(number) => {
+pub fn timeout_of(value: &Record) -> Result<Timeout, Raised> {
+    match value {
+        Record::Null => Ok(Timeout::None),
+        Record::Bool(flag) => Ok(Timeout::Seconds(f64::from(u8::from(*flag)))).and_then(positive),
+        Record::Integer(digits) => {
+            let number = digits.parse().expect("validated integer");
             let seconds =
-                agent_runtime_support::pynumber::float_from_int(number).map_err(|_| {
+                agent_runtime_support::decimal::float_from_int(&number).map_err(|_| {
                     plain(
                         "OverflowError",
                         "timestamp too large to convert to C _PyTime_t",
@@ -248,7 +246,7 @@ pub fn timeout_of(value: &PyValue) -> Result<Timeout, Raised> {
                 })?;
             positive(Timeout::Seconds(seconds))
         }
-        PyValue::Float(number) => {
+        Record::Float(number) => {
             if number.is_nan() {
                 return Err(plain("ValueError", "Invalid value NaN (not a number)"));
             }
@@ -296,30 +294,29 @@ fn escaped_character(point: u32) -> String {
 }
 
 /// `HTTPConnection._get_hostport`: the host and the port of the authority (`InvalidURL` for a port that is not a number).
-fn host_port(authority: &PyStr) -> Result<(PyStr, PyValue), Raised> {
-    let all = authority.code_points().to_vec();
+fn host_port(authority: &str) -> Result<(String, BigInt), Raised> {
+    let all = authority.chars().map(u32::from).collect::<Vec<_>>();
     let colon = all.iter().rposition(|&p| p == u32::from(':'));
     let bracket = all.iter().rposition(|&p| p == u32::from(']'));
-    let (mut host, mut port) = (all.clone(), PyValue::int(80));
+    let (mut host, mut port) = (all.clone(), BigInt::from(80));
     if let Some(i) = colon {
         if bracket.is_none_or(|j| i > j) {
-            let digits = PyStr::from_code_points(all[i + 1..].to_vec());
+            let digits = crate::pyexpr::points_to_text(all[i + 1..].to_vec());
             if digits.is_empty() {
                 host = all[..i].to_vec();
             } else {
-                match crate::pyexpr::int_of(&PyValue::Str(digits.clone())) {
+                match agent_runtime_support::decimal::int_from_points(
+                    &digits.chars().map(u32::from).collect::<Vec<_>>(),
+                ) {
                     Ok(number) => {
-                        port = PyValue::Int(number);
+                        port = number;
                         host = all[..i].to_vec();
                     }
                     Err(_) => {
                         return Err(module_error(
                             "InvalidURL",
                             "http.client",
-                            &format!(
-                                "nonnumeric port: '{}'",
-                                digits.to_utf8().unwrap_or_default()
-                            ),
+                            &format!("nonnumeric port: '{}'", digits.as_str()),
                         ))
                     }
                 }
@@ -329,25 +326,27 @@ fn host_port(authority: &PyStr) -> Result<(PyStr, PyValue), Raised> {
     if host.first() == Some(&u32::from('[')) && host.last() == Some(&u32::from(']')) {
         host = host[1..host.len() - 1].to_vec();
     }
-    Ok((PyStr::from_code_points(host), port))
+    Ok((crate::pyexpr::points_to_text(host), port))
 }
 
 /// The control-character test of `http.client` (`[\x00-\x20\x7f]`): the first offending character.
-fn disallowed(text: &PyStr) -> Option<u32> {
-    text.code_points()
+fn disallowed(text: &str) -> Option<u32> {
+    text.chars()
+        .map(u32::from)
+        .collect::<Vec<_>>()
         .iter()
         .copied()
         .find(|&p| p <= 0x20 || p == 0x7F)
 }
 
-fn control_characters(text: &PyStr, found: u32) -> Raised {
+fn control_characters(text: &str, found: u32) -> Raised {
     module_error(
         "InvalidURL",
         "http.client",
         &format!(
             "URL can't contain control characters. {} (found at least {})",
-            text.repr(),
-            PyStr::from_code_points(vec![found]).repr()
+            repr_str(text),
+            repr_str(&crate::pyexpr::points_to_text([found]))
         ),
     )
 }
@@ -445,14 +444,14 @@ enum Body {
 pub struct Reply {
     pub status: u32,
     /// `response.reason`, stripped (the `msg` of an `HTTPError`).
-    pub reason: PyStr,
+    pub reason: String,
     source: Option<Source>,
     body: Body,
 }
 
 impl std::fmt::Debug for Reply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Reply({} {})", self.status, self.reason.repr())
+        write!(f, "Reply({} {})", self.status, repr_str(&self.reason))
     }
 }
 
@@ -621,7 +620,7 @@ fn bad_status(line: &[u8]) -> Raised {
     Raised::new(
         "BadStatusLine",
         "http.client",
-        PyStr::new(if text.is_empty() { "''" } else { &text }),
+        (if text.is_empty() { "''" } else { &text }).to_owned(),
     )
 }
 
@@ -772,7 +771,7 @@ fn begin(mut source: Source) -> Result<Reply, Raised> {
     };
     Ok(Reply {
         status,
-        reason: PyStr::new(reason.trim()),
+        reason: reason.trim().to_string(),
         source: Some(source),
         body,
     })
@@ -780,9 +779,9 @@ fn begin(mut source: Source) -> Result<Reply, Raised> {
 
 /// `urllib.request.urlopen(req, timeout=...)` for a `POST` of `data`: the answer of a 2xx, `OpenError::Status` for any other
 /// status, or what `urllib` raised.
-pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Reply, OpenError> {
-    let scheme = request.scheme.to_utf8().unwrap_or_default();
-    match scheme.as_str() {
+pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply, OpenError> {
+    let scheme = request.scheme.as_str();
+    match scheme {
         "http" => {}
         "https" | "file" | "ftp" | "data" => {
             return Err(OpenError::Other(plain(
@@ -803,7 +802,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Repl
     }
     // `putrequest`: the selector is validated, then the whole request line is ASCII.
     let selector = if request.selector.is_empty() {
-        PyStr::new("/")
+        String::from("/")
     } else {
         request.selector.clone()
     };
@@ -811,7 +810,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Repl
         return Err(OpenError::Other(control_characters(&selector, found)));
     }
     let line_prefix = "POST ".chars().count();
-    let sel_points = selector.code_points();
+    let sel_points = selector.chars().map(u32::from).collect::<Vec<_>>();
     if let Some(start) = sel_points.iter().position(|&p| p > 0x7F) {
         let end = start
             + sel_points[start..]
@@ -833,36 +832,31 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Repl
         };
         return Err(OpenError::Other(plain("UnicodeEncodeError", &message)));
     }
-    if authority.code_points().iter().any(|&p| p > 0x7F) {
+    if authority.chars().map(u32::from).any(|p| p > 0x7F) {
         return Err(OpenError::Other(plain(
             "NotImplementedError",
             "a non-ASCII host name is outside the native HTTP client's profile",
         )));
     }
-    let selector_text = selector.to_utf8().unwrap_or_default();
-    let authority_text = authority.to_utf8().unwrap_or_default();
+    let selector_text = selector.as_str();
+    let authority_text = authority.as_str();
     let timeout = timeout_of(timeout).map_err(OpenError::Other)?;
 
     // connect (`socket.create_connection`): every address in turn, the last error is the error
-    let port_number = match &port {
-        PyValue::Int(number) => i64::try_from(number.clone())
-            .ok()
-            .filter(|p| (0..=65535).contains(p)),
-        _ => None,
-    };
+    let port_number = u16::try_from(&port).ok();
     let Some(port_number) = port_number else {
         return Err(OpenError::Other(plain(
             "OverflowError",
             "getsockaddrarg: port must be 0-65535.",
         )));
     };
-    let host_text = host.to_utf8().unwrap_or_default();
+    let host_text = host.as_str();
     let addresses: Vec<std::net::SocketAddr> =
-        match (host_text.as_str(), u16::try_from(port_number).unwrap_or(0)).to_socket_addrs() {
+        match (host_text, u16::try_from(port_number).unwrap_or(0)).to_socket_addrs() {
             Ok(found) => found.collect(),
             Err(error) => {
                 return Err(OpenError::Url {
-                    reason: PyStr::new(&io_exception(&error).message.to_utf8().unwrap_or_default()),
+                    reason: io_exception(&error).message,
                 })
             }
         };
@@ -883,7 +877,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Repl
     }
     let Some(stream) = stream else {
         let reason = last.map_or_else(
-            || PyStr::new("getaddrinfo returns an empty list"),
+            || String::from("getaddrinfo returns an empty list"),
             |raised| raised.message,
         );
         return Err(OpenError::Url { reason });

@@ -3,12 +3,17 @@
 //! container-liveness check. The session part (a real docker run: memory watchdog, budget declaration, functional smoke, log
 //! capture) lives in `run_trial_session`.
 
-use crate::pyexpr::{float_of, get, int_of, is_none, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::error::{Error, ErrorKind};
+use crate::model_dyn::json_float;
+use crate::model_files::{ModelJson, ModelObject, ModelValue};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::serde_json::{json, Map, Value};
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+
 use std::time::{Duration, Instant};
 
 pub const PROVENANCE_MEASURED: &str = "measured";
@@ -21,8 +26,8 @@ pub const PROVENANCE_DRY_RUN: &str = "dry-run";
 pub const MISSING_IMAGE: &str = "--image 미지정 — 실서빙 트라이얼(--dry-run·--mock-profile 아님)은 docker 이미지를 명시해야 한다: --image <IMAGE_TAG> (셀 env 의 IMAGE_TAG 또는 `docker image ls` 로 확인한 로컬 보유 이미지). 기본값은 없다 — 옛 기본값 vllm-src-022:clean 은 이 노드에 없어 pull 실패로 끝났다(plan_26111708 B L1).";
 
 /// The trial image, or the refusal text when it is absent or empty (see [`MISSING_IMAGE`]).
-pub fn require_image(image: Option<&PyStr>) -> Result<PyStr, &'static str> {
-    image.filter(|text| !text.is_empty()).cloned().ok_or(MISSING_IMAGE)
+pub fn require_image(image: Option<&OsStr>) -> Result<&OsStr, &'static str> {
+    image.filter(|text| !text.is_empty()).ok_or(MISSING_IMAGE)
 }
 
 pub const DEFAULT_TIMEOUT: f64 = 900.0;
@@ -38,54 +43,66 @@ pub const MIN_MEASURE_KV_MIB: i64 = 4096;
 /// Self-test fixture overhead only: production requires a declared overhead.
 const FIXTURE_OVERHEAD_MIB: i64 = 12288; // antipattern-ok: G-B1-overhead-default
 
-fn s(text: &str) -> PyStr {
-    PyStr::new(text)
+fn field<'a>(candidate: ModelObject<'a>, key: &str) -> ModelValue<'a> {
+    candidate.field(key)
 }
 
-fn truthy(candidate: &PyValue, key: &str) -> Res<bool> {
-    Ok(get(candidate, key)?.is_truthy())
+fn truthy(candidate: ModelObject<'_>, key: &str) -> bool {
+    field(candidate, key).is_truthy()
 }
 
-fn capabilities(candidate: &PyValue) -> Res<PyValue> {
-    let caps = get(candidate, "model_capabilities")?;
-    Ok(if caps.is_truthy() {
-        caps
-    } else {
-        PyValue::Dict(PyDict::new())
-    })
+fn capabilities(candidate: ModelObject<'_>) -> Option<ModelValue<'_>> {
+    candidate
+        .get("model_capabilities")
+        .filter(|caps| caps.is_truthy())
 }
 
-fn int_text(value: &PyValue) -> Res<PyStr> {
-    Ok(s(&int_of(value)?.to_string()))
+fn capability(caps: Option<ModelValue<'_>>, key: &str) -> Res<bool> {
+    let Some(caps) = caps else {
+        return Ok(false);
+    };
+    Ok(caps.get(key)?.is_truthy())
 }
 
-fn push(args: &mut Vec<PyStr>, flag: &str, value: PyStr) {
-    args.push(s(flag));
+fn int_text(value: ModelValue<'_>) -> Res<String> {
+    Ok(value.int()?.to_string())
+}
+
+fn push(args: &mut Vec<String>, flag: &str, value: String) {
+    args.push(flag.to_owned());
     args.push(value);
 }
 
 /// `_kv_dtype_flag(candidate)`: `str(kv_cache_quant)` or `None`.
-pub fn kv_dtype_flag(candidate: &PyValue) -> Res<Option<PyStr>> {
-    let q = get(candidate, "kv_cache_quant")?;
-    Ok(if q.is_truthy() {
-        Some(q.display_text())
-    } else {
-        None
-    })
+pub fn kv_dtype_flag(candidate: &Map<String, Value>) -> Option<String> {
+    kv_dtype_from_fields(ModelObject::Native(candidate))
+}
+
+fn kv_dtype_from_fields(candidate: ModelObject<'_>) -> Option<String> {
+    let q = field(candidate, "kv_cache_quant");
+    q.is_truthy().then(|| q.display_text())
 }
 
 /// `_build_serve_args(candidate)`.
-pub fn build_serve_args(candidate: &PyValue) -> Res<Vec<PyStr>> {
-    let mut model_path = get(candidate, "model_path_container")?;
-    if !model_path.is_truthy() {
-        model_path = get(candidate, "model_path")?;
-    }
-    if !model_path.is_truthy() {
-        model_path = PyValue::str(CONTAINER_MODELS);
-    }
-    let mut args = vec![s("vllm"), s("serve"), model_path.display_text()];
+pub fn build_serve_args(candidate: &Map<String, Value>) -> Res<Vec<String>> {
+    Ok(serve_args_for(ModelObject::Native(candidate))?
+        .into_iter()
+        .collect())
+}
 
-    let served = get(candidate, "served_model_name")?;
+fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<String>> {
+    let mut model_path = field(candidate, "model_path_container");
+    if !model_path.is_truthy() {
+        model_path = field(candidate, "model_path");
+    }
+    let model_path = if model_path.is_truthy() {
+        model_path.display_text()
+    } else {
+        CONTAINER_MODELS.to_owned()
+    };
+    let mut args = vec!["vllm".to_owned(), "serve".to_owned(), model_path];
+
+    let served = field(candidate, "served_model_name");
     if served.is_truthy() {
         push(&mut args, "--served-model-name", served.display_text());
     }
@@ -94,81 +111,85 @@ pub fn build_serve_args(candidate: &PyValue) -> Res<Vec<PyStr>> {
         ("batch", "--max-num-seqs"),
         ("max_num_batched_tokens", "--max-num-batched-tokens"),
     ] {
-        let value = get(candidate, key)?;
-        if !is_none(&value) {
-            push(&mut args, flag, int_text(&value)?);
+        let value = field(candidate, key);
+        if !value.is_null() {
+            push(&mut args, flag, int_text(value)?);
         }
     }
-    let gmu = get(candidate, "gpu_memory_utilization")?;
-    if !is_none(&gmu) {
+    let gmu = field(candidate, "gpu_memory_utilization");
+    if !gmu.is_null() {
         push(
             &mut args,
             "--gpu-memory-utilization",
-            PyValue::Float(float_of(&gmu)?).display_text(),
+            float_repr(gmu.float()?),
         );
     }
-    let gdn = get(candidate, "gdn_prefill_backend")?;
+    let gdn = field(candidate, "gdn_prefill_backend");
     if gdn.is_truthy() {
         push(&mut args, "--gdn-prefill-backend", gdn.display_text());
     }
-    if truthy(candidate, "enforce_eager")? {
-        args.push(s("--enforce-eager"));
+    if truthy(candidate, "enforce_eager") {
+        args.push("--enforce-eager".to_owned());
     }
-    if truthy(candidate, "language_model_only")? {
-        args.push(s("--language-model-only"));
+    if truthy(candidate, "language_model_only") {
+        args.push("--language-model-only".to_owned());
     }
-    let quant = get(candidate, "quantization")?;
-    if quant.is_truthy() && !crate::pyexpr::lower(&quant.display_text()).equals("none") {
+    let quant = field(candidate, "quantization");
+    if quant.is_truthy() && !(quant.display_text()).to_lowercase().eq("none") {
         push(&mut args, "--quantization", quant.display_text());
     }
-    let moe = get(candidate, "moe_backend")?;
-    if moe.is_truthy() && !crate::pyexpr::lower(&moe.display_text()).equals("auto") {
+    let moe = field(candidate, "moe_backend");
+    if moe.is_truthy() && !(moe.display_text()).to_lowercase().eq("auto") {
         push(&mut args, "--moe-backend", moe.display_text());
     }
-    let kv_bytes = get(candidate, "kv_cache_memory_bytes")?;
-    if !is_none(&kv_bytes) {
-        push(&mut args, "--kv-cache-memory-bytes", int_text(&kv_bytes)?);
+    let kv_bytes = field(candidate, "kv_cache_memory_bytes");
+    if !kv_bytes.is_null() {
+        push(&mut args, "--kv-cache-memory-bytes", int_text(kv_bytes)?);
     }
-    if let Some(dtype) = kv_dtype_flag(candidate)? {
+    if let Some(dtype) = kv_dtype_from_fields(candidate) {
         push(&mut args, "--kv-cache-dtype", dtype);
     }
-    let caps = capabilities(candidate)?;
-    let tcp = get(candidate, "tool_call_parser")?;
-    if tcp.is_truthy() && get(&caps, "tool_call")?.is_truthy() {
-        args.push(s("--enable-auto-tool-choice"));
+    let caps = capabilities(candidate);
+    let tcp = field(candidate, "tool_call_parser");
+    if tcp.is_truthy() && capability(caps, "tool_call")? {
+        args.push("--enable-auto-tool-choice".to_owned());
         push(&mut args, "--tool-call-parser", tcp.display_text());
     }
-    let rp = get(candidate, "reasoning_parser")?;
-    if rp.is_truthy() && get(&caps, "reasoning")?.is_truthy() {
+    let rp = field(candidate, "reasoning_parser");
+    if rp.is_truthy() && capability(caps, "reasoning")? {
         push(&mut args, "--reasoning-parser", rp.display_text());
     }
-    push(&mut args, "--host", s("0.0.0.0"));
-    push(&mut args, "--port", s(&DEFAULT_PORT.to_string()));
+    push(&mut args, "--host", "0.0.0.0".to_owned());
+    push(&mut args, "--port", DEFAULT_PORT.to_string());
     Ok(args)
 }
 
 /// `_needs_tiktoken(candidate)`.
-pub fn needs_tiktoken(candidate: &PyValue) -> Res<bool> {
-    let caps = capabilities(candidate)?;
-    Ok(get(&caps, "tool_call")?.is_truthy() || get(&caps, "reasoning")?.is_truthy())
+pub fn needs_tiktoken(candidate: &Map<String, Value>) -> Res<bool> {
+    tiktoken_for(ModelObject::Native(candidate))
+}
+
+fn tiktoken_for(candidate: ModelObject<'_>) -> Res<bool> {
+    let caps = capabilities(candidate);
+    Ok(capability(caps, "tool_call")? || capability(caps, "reasoning")?)
 }
 
 /// The arguments of `_build_docker_cmd` after the candidate.
 pub struct DockerOptions<'a> {
-    pub image: &'a PyStr,
-    pub container_name: &'a PyStr,
+    pub image: &'a OsStr,
+    pub container_name: &'a OsStr,
     pub port: i64,
-    pub nas_mount: &'a PyStr,
-    pub tiktoken_host_path: Option<&'a PyStr>,
-    pub jit_cache_root: Option<&'a PyStr>,
+    pub nas_mount: &'a OsStr,
+    pub tiktoken_host_path: Option<&'a OsStr>,
+    pub jit_cache_root: Option<&'a OsStr>,
     pub max_jobs: Option<i64>,
-    pub nas_container_root: Option<&'a PyStr>,
+    pub nas_container_root: Option<&'a OsStr>,
 }
 
-fn joined(parts: &[&PyStr]) -> PyStr {
-    let mut out = PyStr::default();
+fn joined(parts: &[&str]) -> String {
+    let mut out = String::new();
     for part in parts {
-        out.push_py(part);
+        out.push_str(part);
     }
     out
 }
@@ -176,12 +197,31 @@ fn joined(parts: &[&PyStr]) -> PyStr {
 /// `_build_docker_cmd(...)`. The stderr warning of the original (a tiktoken requirement without a host path) is appended to
 /// `warnings`; creating the JIT cache directories is the one file-system effect, as in the original.
 pub fn build_docker_cmd(
-    candidate: &PyValue,
+    candidate: &Map<String, Value>,
     options: &DockerOptions,
-    warnings: &mut Vec<PyStr>,
-) -> Res<Vec<PyStr>> {
-    let mut cmd: Vec<PyStr> = ["docker", "run", "-d", "--name"].iter().map(|t| s(t)).collect();
-    cmd.push(options.container_name.clone());
+    warnings: &mut Vec<String>,
+) -> Res<Vec<OsString>> {
+    docker_cmd_for(ModelObject::Native(candidate), options, warnings)
+}
+
+fn joined_os(parts: &[&OsStr]) -> OsString {
+    let mut out = OsString::new();
+    for part in parts {
+        out.push(part);
+    }
+    out
+}
+
+pub(crate) fn docker_cmd_for(
+    candidate: ModelObject<'_>,
+    options: &DockerOptions,
+    warnings: &mut Vec<String>,
+) -> Res<Vec<OsString>> {
+    let mut cmd: Vec<OsString> = ["docker", "run", "-d", "--name"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    cmd.push(options.container_name.to_owned());
     for t in [
         "--runtime",
         "nvidia",
@@ -193,95 +233,100 @@ pub fn build_docker_cmd(
         "800",
         "-p",
     ] {
-        cmd.push(s(t));
+        cmd.push(OsString::from(t));
     }
-    cmd.push(s(&format!("{}:{}", options.port, DEFAULT_PORT)));
-    cmd.push(s("-v"));
+    cmd.push(OsString::from(&format!(
+        "{}:{}",
+        options.port, DEFAULT_PORT
+    )));
+    cmd.push(OsString::from("-v"));
     let root = options
         .nas_container_root
         .filter(|r| !r.is_empty())
-        .cloned()
-        .unwrap_or_else(|| s(CONTAINER_MODELS));
-    cmd.push(joined(&[options.nas_mount, &s(":"), &root, &s(":ro")]));
+        .unwrap_or_else(|| OsStr::new(CONTAINER_MODELS));
+    cmd.push(joined_os(&[
+        options.nas_mount,
+        OsStr::new(":"),
+        root,
+        OsStr::new(":ro"),
+    ]));
 
     match options.tiktoken_host_path.filter(|p| !p.is_empty()) {
         Some(path) => {
-            cmd.push(s("-v"));
-            cmd.push(joined(&[path, &s(&format!(":{}:ro", CONTAINER_ENCODINGS))]));
+            cmd.push(OsString::from("-v"));
+            cmd.push(joined_os(&[
+                path,
+                OsStr::new(&format!(":{CONTAINER_ENCODINGS}:ro")),
+            ]));
             for env in [
                 format!("TIKTOKEN_ENCODINGS_BASE={}", CONTAINER_ENCODINGS),
                 format!("TIKTOKEN_RS_CACHE_DIR={}", CONTAINER_ENCODINGS),
                 "TIKTOKEN_ENABLED=1".to_string(),
             ] {
-                cmd.push(s("-e"));
-                cmd.push(s(&env));
+                cmd.push(OsString::from("-e"));
+                cmd.push(OsString::from(&env));
             }
         }
         None => {
-            if needs_tiktoken(candidate)? {
-                warnings.push(s("[run_trial] WARN: candidate가 tiktoken(harmony/o200k)을 요구하나 tiktoken_host_path 미설정 — 폐쇄망 스모크 실패 가능(config.tiktoken_host_path 설정 권장).\n"));
+            if tiktoken_for(candidate)? {
+                warnings.push("[run_trial] WARN: candidate가 tiktoken(harmony/o200k)을 요구하나 tiktoken_host_path 미설정 — 폐쇄망 스모크 실패 가능(config.tiktoken_host_path 설정 권장).\n".to_owned());
             }
         }
     }
 
     if let Some(root) = options.jit_cache_root.filter(|r| !r.is_empty()) {
         for sub in ["vllm", "flashinfer"] {
-            let host_dir = joined(&[root, &s("/"), &s(sub)]);
-            if let Ok(bytes) = host_dir.to_surrogateescape_bytes() {
-                use std::os::unix::ffi::OsStringExt;
-                let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
-            }
-            cmd.push(s("-v"));
-            cmd.push(joined(&[&host_dir, &s(&format!(":/root/.cache/{}", sub))]));
+            let mut host_dir = root.to_os_string();
+            host_dir.push("/");
+            host_dir.push(sub);
+            let _ = std::fs::create_dir_all(&host_dir);
+            cmd.push(OsString::from("-v"));
+            cmd.push(joined_os(&[
+                &host_dir,
+                OsStr::new(&format!(":/root/.cache/{sub}")),
+            ]));
         }
     }
     if let Some(jobs) = options.max_jobs.filter(|j| *j != 0) {
-        cmd.push(s("-e"));
-        cmd.push(s(&format!("MAX_JOBS={}", jobs)));
+        cmd.push(OsString::from("-e"));
+        cmd.push(OsString::from(&format!("MAX_JOBS={}", jobs)));
     }
 
-    let backend = get(candidate, "attention_backend")?;
+    let backend = field(candidate, "attention_backend");
     if backend.is_truthy() {
-        cmd.push(s("-e"));
-        cmd.push(joined(&[&s("VLLM_ATTENTION_BACKEND="), &backend.display_text()]));
+        cmd.push(OsString::from("-e"));
+        cmd.push(joined(&["VLLM_ATTENTION_BACKEND=", &backend.display_text()]).into());
     }
-    let extra = get(candidate, "extra_env")?;
-    if extra.is_truthy() {
-        match extra.peel() {
-            PyValue::Dict(map) => {
-                for (_, key, value) in map.keyed_entries() {
-                    cmd.push(s("-e"));
-                    cmd.push(joined(&[key, &s("="), &value.display_text()]));
-                }
-            }
-            other => {
-                return Err(Failure::new(
-                    "AttributeError",
-                    &format!("'{}' object has no attribute 'items'", other.type_name()),
-                ))
-            }
+    if let Some(extra) = candidate.get("extra_env").filter(|extra| extra.is_truthy()) {
+        for (key, value) in extra.mapping("items")?.iter() {
+            cmd.push(OsString::from("-e"));
+            cmd.push(joined(&[&String::from(key), "=", &value.display_text()]).into());
         }
     }
-    for (k, v) in crate::recipe_set::serve_env_pairs(&get(candidate, "serve_env")?)? {
-        cmd.push(s("-e"));
-        cmd.push(joined(&[&k, &s("="), &v]));
+    for (k, v) in crate::recipe_set::serve_env_field_pairs(field(candidate, "serve_env")) {
+        cmd.push(OsString::from("-e"));
+        cmd.push(joined(&[&k, "=", &v]).into());
     }
-    cmd.push(options.image.clone());
-    cmd.extend(build_serve_args(candidate)?);
+    cmd.push(options.image.to_owned());
+    cmd.extend(serve_args_for(candidate)?.into_iter().map(OsString::from));
     Ok(cmd)
 }
 
 /// `_audit_emitted(candidate, docker_cmd)`: `Err` is the `RuntimeError` of a serve field missing from the command.
-pub fn audit_emitted(candidate: &PyValue, docker_cmd: &[PyStr]) -> Res<()> {
-    let mut cmd_str = PyStr::default();
+pub fn audit_emitted(candidate: &Map<String, Value>, docker_cmd: &[OsString]) -> Res<()> {
+    audit_fields(ModelObject::Native(candidate), docker_cmd)
+}
+
+pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[OsString]) -> Res<()> {
+    let mut cmd_str = String::new();
     for (i, part) in docker_cmd.iter().enumerate() {
         if i > 0 {
-            cmd_str.push_str(" ");
+            cmd_str.push(' ');
         }
-        cmd_str.push_py(part);
+        cmd_str.push_str(&part.to_string_lossy());
     }
-    let caps = capabilities(candidate)?;
-    let mut flags: Vec<(&'static str, PyStr)> = [
+    let caps = capabilities(candidate);
+    let mut flags: Vec<(&'static str, String)> = [
         ("gpu_memory_utilization", "--gpu-memory-utilization"),
         ("max_model_len", "--max-model-len"),
         ("batch", "--max-num-seqs"),
@@ -292,51 +337,46 @@ pub fn audit_emitted(candidate: &PyValue, docker_cmd: &[PyStr]) -> Res<()> {
         ("moe_backend", "--moe-backend"),
     ]
     .iter()
-    .map(|(k, f)| (*k, s(f)))
+    .map(|(k, f)| (*k, (*f).to_owned()))
     .collect();
-    for (k, _) in crate::recipe_set::serve_env_pairs(&get(candidate, "serve_env")?)? {
-        flags.push(("serve_env", joined(&[&k, &s("=")])));
+    for (k, _) in crate::recipe_set::serve_env_field_pairs(field(candidate, "serve_env")) {
+        flags.push(("serve_env", joined(&[&k, "="])));
     }
-    if truthy(candidate, "enforce_eager")? {
-        flags.push(("enforce_eager", s("--enforce-eager")));
+    if truthy(candidate, "enforce_eager") {
+        flags.push(("enforce_eager", "--enforce-eager".to_owned()));
     }
-    if truthy(candidate, "language_model_only")? {
-        flags.push(("language_model_only", s("--language-model-only")));
+    if truthy(candidate, "language_model_only") {
+        flags.push(("language_model_only", "--language-model-only".to_owned()));
     }
-    if truthy(candidate, "gdn_prefill_backend")? {
-        flags.push(("gdn_prefill_backend", s("--gdn-prefill-backend")));
+    if truthy(candidate, "gdn_prefill_backend") {
+        flags.push(("gdn_prefill_backend", "--gdn-prefill-backend".to_owned()));
     }
-    let quant = get(candidate, "quantization")?;
-    if quant.is_truthy() && !crate::pyexpr::lower(&quant.display_text()).equals("none") {
-        flags.push(("quantization", s("--quantization")));
+    let quant = field(candidate, "quantization");
+    if quant.is_truthy() && !(quant.display_text()).to_lowercase().eq("none") {
+        flags.push(("quantization", "--quantization".to_owned()));
     }
-    if truthy(candidate, "tool_call_parser")? && get(&caps, "tool_call")?.is_truthy() {
-        flags.push(("tool_call_parser", s("--tool-call-parser")));
+    if truthy(candidate, "tool_call_parser") && capability(caps, "tool_call")? {
+        flags.push(("tool_call_parser", "--tool-call-parser".to_owned()));
     }
-    if truthy(candidate, "reasoning_parser")? && get(&caps, "reasoning")?.is_truthy() {
-        flags.push(("reasoning_parser", s("--reasoning-parser")));
+    if truthy(candidate, "reasoning_parser") && capability(caps, "reasoning")? {
+        flags.push(("reasoning_parser", "--reasoning-parser".to_owned()));
     }
     let mut missing: Vec<String> = Vec::new();
     for (key, flag) in &flags {
-        if !is_none(&get(candidate, key)?) && !contains(&cmd_str, flag) {
-            missing.push(format!("{}(기대 {})", key, flag.to_utf8().unwrap_or_default()));
+        if candidate.get(key).is_some_and(|value| !value.is_null()) && !cmd_str.contains(flag) {
+            missing.push(format!("{}(기대 {})", key, flag));
         }
     }
     if missing.is_empty() {
         return Ok(());
     }
-    Err(Failure::new(
-        "RuntimeError",
-        &format!(
+    Err(Error::new(
+        ErrorKind::Runtime,
+        format!(
             "emit-audit 실패 — candidate 의 비-null serve 필드가 cmd 에 누락됨: {} | 이 가드는 gmu 미emit 같은 회귀류 클래스를 차단한다(§9.3).",
             missing.join(", ")
         ),
     ))
-}
-
-fn contains(haystack: &PyStr, needle: &PyStr) -> bool {
-    let (h, n) = (haystack.code_points(), needle.code_points());
-    n.is_empty() || h.windows(n.len()).any(|w| w == n)
 }
 
 /// The liveness reading of one `docker inspect`: `running` | `dead` | `absent` | `unknown`.
@@ -394,7 +434,12 @@ pub fn parse_inspect_state(returncode: i32, stdout: &str, stderr: &str) -> Conta
 /// `_container_state(name)`: one `docker inspect` (20 s limit); a missing CLI or a timeout is `unknown`.
 pub fn container_state(name: &str) -> ContainerState {
     let child = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", name])
+        .args([
+            "inspect",
+            "-f",
+            "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}",
+            name,
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn();
@@ -454,22 +499,16 @@ pub struct HealthWait {
 }
 
 impl HealthWait {
-    pub fn to_value(&self) -> PyValue {
-        let mut d = PyDict::new();
-        d.set("healthy", PyValue::Bool(self.healthy));
-        d.set("outcome", PyValue::str(self.outcome));
-        d.set("waited_s", PyValue::Float((self.waited_s * 1000.0).round() / 1000.0));
-        d.set("polls", PyValue::int(self.polls));
-        d.set(
-            "container_state",
-            self.container_state.map_or(PyValue::None, PyValue::str),
-        );
-        d.set(
-            "container_detail",
-            self.container_detail.as_deref().map_or(PyValue::None, PyValue::str),
-        );
-        d.set("unknown_polls", PyValue::int(self.unknown_polls));
-        PyValue::Dict(d)
+    pub fn to_value(&self) -> Value {
+        json!({
+            "healthy": self.healthy,
+            "outcome": self.outcome,
+            "waited_s": (self.waited_s * 1000.0).round() / 1000.0,
+            "polls": self.polls,
+            "container_state": self.container_state,
+            "container_detail": self.container_detail,
+            "unknown_polls": self.unknown_polls,
+        })
     }
 }
 
@@ -501,7 +540,9 @@ fn health_ok(port: i64) -> bool {
             Ok(n) => got += n,
         }
     }
-    got >= 12 && (&head[..9] == b"HTTP/1.1 " || &head[..9] == b"HTTP/1.0 ") && head[9..12] == *b"200"
+    got >= 12
+        && (&head[..9] == b"HTTP/1.1 " || &head[..9] == b"HTTP/1.0 ")
+        && head[9..12] == *b"200"
 }
 
 /// `_poll_health(port, timeout, container_name)`: poll `/health` until HTTP 200, leaving at once when the container is dead or
@@ -521,19 +562,29 @@ pub fn poll_health(
     let mut unknown_polls = 0i64;
     let mut last_state: Option<&'static str> = None;
     let mut last_detail: Option<String> = None;
-    let done = |healthy: bool, outcome: &'static str, polls, last_state, last_detail, unknown_polls| HealthWait {
-        healthy,
-        outcome,
-        waited_s: started.elapsed().as_secs_f64(),
-        polls,
-        container_state: last_state,
-        container_detail: last_detail,
-        unknown_polls,
-    };
+    let done =
+        |healthy: bool, outcome: &'static str, polls, last_state, last_detail, unknown_polls| {
+            HealthWait {
+                healthy,
+                outcome,
+                waited_s: started.elapsed().as_secs_f64(),
+                polls,
+                container_state: last_state,
+                container_detail: last_detail,
+                unknown_polls,
+            }
+        };
     while Instant::now() < deadline {
         polls += 1;
         if health_ok(port) {
-            return done(true, "healthy", polls, last_state, last_detail, unknown_polls);
+            return done(
+                true,
+                "healthy",
+                polls,
+                last_state,
+                last_detail,
+                unknown_polls,
+            );
         }
         if let Some(name) = container_name.filter(|n| !n.is_empty()) {
             let info = state_of(name);
@@ -547,7 +598,14 @@ pub fn poll_health(
                     timeout,
                     info.detail
                 ));
-                return done(false, "container_died", polls, last_state, last_detail, unknown_polls);
+                return done(
+                    false,
+                    "container_died",
+                    polls,
+                    last_state,
+                    last_detail,
+                    unknown_polls,
+                );
             }
             if info.state == "unknown" {
                 unknown_polls += 1;
@@ -561,7 +619,14 @@ pub fn poll_health(
         }
         std::thread::sleep(Duration::from_secs_f64(interval));
     }
-    done(false, "timeout", polls, last_state, last_detail, unknown_polls)
+    done(
+        false,
+        "timeout",
+        polls,
+        last_state,
+        last_detail,
+        unknown_polls,
+    )
 }
 
 /// The record `host_floor_gmu_cap` returns (a dict in the original).
@@ -581,22 +646,26 @@ pub struct GmuCap {
 }
 
 impl GmuCap {
-    pub fn to_value(&self) -> PyValue {
-        let f = |v: Option<f64>| v.map_or(PyValue::None, PyValue::Float);
-        let i = |v: Option<i64>| v.map_or(PyValue::None, PyValue::int);
-        let mut d = PyDict::new();
-        d.set("gmu", f(self.gmu));
-        d.set("applied", PyValue::Bool(self.applied));
-        d.set("reason", PyValue::str(&self.reason));
-        d.set("cap", f(self.cap));
-        d.set("requested", f(self.requested));
-        d.set("mem_total_mib", i(self.mem_total_mib));
-        d.set("mem_available_mib", i(self.mem_available_mib));
-        d.set("floor_mib", PyValue::int(self.floor_mib));
-        d.set("headroom_mib", PyValue::int(self.headroom_mib));
-        d.set("weights_mib", i(self.weights_mib));
-        d.set("overhead_mib", i(self.overhead_mib));
-        PyValue::Dict(d)
+    pub fn to_value(&self) -> Res<Value> {
+        let f = |value: Option<f64>| {
+            value
+                .map(json_float)
+                .transpose()
+                .map(|v| v.unwrap_or(Value::Null))
+        };
+        Ok(json!({
+            "gmu": f(self.gmu)?,
+            "applied": self.applied,
+            "reason": self.reason,
+            "cap": f(self.cap)?,
+            "requested": f(self.requested)?,
+            "mem_total_mib": self.mem_total_mib,
+            "mem_available_mib": self.mem_available_mib,
+            "floor_mib": self.floor_mib,
+            "headroom_mib": self.headroom_mib,
+            "weights_mib": self.weights_mib,
+            "overhead_mib": self.overhead_mib,
+        }))
     }
 }
 
@@ -666,30 +735,126 @@ pub fn host_floor_gmu_cap(
 
 /// `_mock_result(...)`: the dry-run/mock record; it never claims measured provenance.
 pub fn mock_result(
-    candidate: &PyValue,
+    candidate: Value,
     trial_number: i64,
-    vllm_profile: PyValue,
-    functional: PyValue,
-    log_path: &PyStr,
+    vllm_profile: Value,
+    functional: Value,
+    log_path: &str,
     provenance: &str,
-) -> Res<PyValue> {
+) -> Res<Map<String, Value>> {
+    require_mock_provenance(provenance)?;
+    let load_ok = !vllm_profile.is_null();
+    Ok(mock_fields(
+        Value::from(trial_number),
+        candidate,
+        Value::Bool(load_ok),
+        (vllm_profile, functional),
+        Value::String(log_path.to_owned()),
+        Value::from(provenance),
+        Value::Null,
+    )
+    .into_iter()
+    .map(|(key, value)| (key.into(), value))
+    .collect())
+}
+
+fn require_mock_provenance(provenance: &str) -> Res<()> {
     if provenance == PROVENANCE_MEASURED {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Error::new(
+            ErrorKind::Value,
             "mock result must never claim measured provenance",
         ));
     }
-    let mut d = PyDict::new();
-    d.set("trial_number", PyValue::int(trial_number));
-    d.set("candidate", candidate.clone());
-    d.set("load_ok", PyValue::Bool(!is_none(&vllm_profile)));
-    d.set("vllm_profile", vllm_profile);
-    d.set("functional", functional);
-    d.set("log_path", PyValue::Str(log_path.clone()));
-    d.set("error_excerpt", PyValue::None);
-    d.set("provenance", PyValue::str(provenance));
-    d.set("health_wait", PyValue::None);
-    Ok(PyValue::Dict(d))
+    Ok(())
+}
+
+fn mock_fields<V: Clone>(
+    trial_number: V,
+    candidate: V,
+    load_ok: V,
+    (vllm_profile, functional): (V, V),
+    log_path: V,
+    provenance: V,
+    null: V,
+) -> [(&'static str, V); 9] {
+    [
+        ("trial_number", trial_number),
+        ("candidate", candidate),
+        ("load_ok", load_ok),
+        ("vllm_profile", vllm_profile),
+        ("functional", functional),
+        ("log_path", log_path),
+        ("error_excerpt", null.clone()),
+        ("provenance", provenance),
+        ("health_wait", null),
+    ]
+}
+
+pub(crate) fn mock_trial_record(
+    candidate: ModelJson,
+    trial_number: i64,
+    mock: ModelJson,
+    log_path: &std::path::Path,
+    provenance: &str,
+) -> Res<ModelJson> {
+    match (candidate, mock) {
+        (ModelJson::Native(candidate), ModelJson::Native(mock)) if log_path.to_str().is_some() => {
+            let (profile, functional) = split_mock_profile(mock);
+            let fields = mock_result(
+                candidate,
+                trial_number,
+                profile,
+                functional,
+                log_path.to_str().expect("guarded UTF-8 path"),
+                provenance,
+            )?;
+            Ok(ModelJson::Native(Value::Object(fields)))
+        }
+        (candidate, mock) => {
+            require_mock_provenance(provenance)?;
+            let wrapped = mock.value().object().filter(|fields| {
+                fields.get("vllm_profile").is_some() || fields.get("functional").is_some()
+            });
+            let profile = match wrapped {
+                Some(fields) => (
+                    fields.field("vllm_profile").to_owned().into_record(),
+                    fields.field("functional").to_owned().into_record(),
+                ),
+                None => (mock.into_record(), Record::Null),
+            };
+            let load_ok = !matches!(profile.0, Record::Null);
+            let log_path = crate::operation_record::path_value(log_path);
+            let fields = mock_fields(
+                Record::Integer(trial_number.to_string()),
+                candidate.into_record(),
+                Record::Bool(load_ok),
+                profile,
+                log_path,
+                Record::String(provenance.to_owned().into()),
+                Record::Null,
+            );
+            Ok(ModelJson::Wire(Record::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned().into(), value))
+                    .collect(),
+            )))
+        }
+    }
+}
+
+fn split_mock_profile(blob: Value) -> (Value, Value) {
+    match blob {
+        Value::Object(mut fields)
+            if fields.contains_key("vllm_profile") || fields.contains_key("functional") =>
+        {
+            (
+                fields.shift_remove("vllm_profile").unwrap_or(Value::Null),
+                fields.shift_remove("functional").unwrap_or(Value::Null),
+            )
+        }
+        profile => (profile, Value::Null),
+    }
 }
 
 /// `_self_test()`: the report line on success, the failure lines otherwise.
@@ -702,7 +867,8 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
     }
     // A port nothing listens on.
     let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map(|l| l.local_addr().map(|a| a.port()));
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").map(|l| l.local_addr().map(|a| a.port()));
         match listener {
             Ok(Ok(p)) => p as i64,
             _ => 1,
@@ -712,23 +878,76 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
     let mut quiet = |line: &str| log_buf.push_str(line);
     let mut never = |_: &str| -> ContainerState { unreachable_state() };
     let r = poll_health(port, 0.15, None, &mut never, 0.01, &mut quiet);
-    check(&mut failures, "C1.healthy", !r.healthy, format!("got={}", r.healthy));
-    check(&mut failures, "C1.outcome", r.outcome == "timeout", format!("got={}", r.outcome));
+    check(
+        &mut failures,
+        "C1.healthy",
+        !r.healthy,
+        format!("got={}", r.healthy),
+    );
+    check(
+        &mut failures,
+        "C1.outcome",
+        r.outcome == "timeout",
+        format!("got={}", r.outcome),
+    );
 
-    let mut dead = |_: &str| ContainerState { state: "dead", detail: "false 137 true".into(), exit_code: None, oom_killed: None };
+    let mut dead = |_: &str| ContainerState {
+        state: "dead",
+        detail: "false 137 true".into(),
+        exit_code: None,
+        oom_killed: None,
+    };
     let r = poll_health(port, 30.0, Some("probe"), &mut dead, 0.01, &mut quiet);
-    check(&mut failures, "C2.outcome", r.outcome == "container_died", format!("got={}", r.outcome));
-    check(&mut failures, "C2.healthy", !r.healthy, format!("got={}", r.healthy));
-    check(&mut failures, "C2.container_state", r.container_state == Some("dead"), format!("got={:?}", r.container_state));
+    check(
+        &mut failures,
+        "C2.outcome",
+        r.outcome == "container_died",
+        format!("got={}", r.outcome),
+    );
+    check(
+        &mut failures,
+        "C2.healthy",
+        !r.healthy,
+        format!("got={}", r.healthy),
+    );
+    check(
+        &mut failures,
+        "C2.container_state",
+        r.container_state == Some("dead"),
+        format!("got={:?}", r.container_state),
+    );
     if r.waited_s >= 5.0 {
-        failures.push(format!("C2.early_exit: {:.2}s 소요 — 즉시 이탈이 아니다", r.waited_s));
+        failures.push(format!(
+            "C2.early_exit: {:.2}s 소요 — 즉시 이탈이 아니다",
+            r.waited_s
+        ));
     }
-    let mut absent = |_: &str| ContainerState { state: "absent", detail: "No such object".into(), exit_code: None, oom_killed: None };
+    let mut absent = |_: &str| ContainerState {
+        state: "absent",
+        detail: "No such object".into(),
+        exit_code: None,
+        oom_killed: None,
+    };
     let r = poll_health(port, 30.0, Some("probe"), &mut absent, 0.01, &mut quiet);
-    check(&mut failures, "C3.outcome", r.outcome == "container_died", format!("got={}", r.outcome));
-    let mut unknown = |_: &str| ContainerState { state: "unknown", detail: "daemon busy".into(), exit_code: None, oom_killed: None };
+    check(
+        &mut failures,
+        "C3.outcome",
+        r.outcome == "container_died",
+        format!("got={}", r.outcome),
+    );
+    let mut unknown = |_: &str| ContainerState {
+        state: "unknown",
+        detail: "daemon busy".into(),
+        exit_code: None,
+        oom_killed: None,
+    };
     let r = poll_health(port, 0.15, Some("probe"), &mut unknown, 0.01, &mut quiet);
-    check(&mut failures, "C4.outcome", r.outcome == "timeout", format!("got={}", r.outcome));
+    check(
+        &mut failures,
+        "C4.outcome",
+        r.outcome == "timeout",
+        format!("got={}", r.outcome),
+    );
     if r.unknown_polls < 1 {
         failures.push("C4.unknown_polls: 조회 실패가 기록되지 않았다(침묵 금지 위반)".into());
     }
@@ -738,18 +957,50 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
             failures.push(format!("{}: got={:?} want={:?}", name, got, want));
         }
     }
-    c6(&mut failures, "C6.running", state(0, "true 0 false", "").state, "running");
-    c6(&mut failures, "C6.dead", state(0, "false 137 false", "").state, "dead");
+    c6(
+        &mut failures,
+        "C6.running",
+        state(0, "true 0 false", "").state,
+        "running",
+    );
+    c6(
+        &mut failures,
+        "C6.dead",
+        state(0, "false 137 false", "").state,
+        "dead",
+    );
     if state(0, "false 137 true", "").oom_killed != Some(true) {
         failures.push("C6.oom: got!=True".into());
     }
-    c6(&mut failures, "C6.absent", state(1, "", "Error: No such object: x").state, "absent");
-    c6(&mut failures, "C6.unknown_rc", state(1, "", "daemon down").state, "unknown");
-    c6(&mut failures, "C6.unknown_empty", state(0, "", "").state, "unknown");
+    c6(
+        &mut failures,
+        "C6.absent",
+        state(1, "", "Error: No such object: x").state,
+        "absent",
+    );
+    c6(
+        &mut failures,
+        "C6.unknown_rc",
+        state(1, "", "daemon down").state,
+        "unknown",
+    );
+    c6(
+        &mut failures,
+        "C6.unknown_empty",
+        state(0, "", "").state,
+        "unknown",
+    );
 
     let (total, weights, floor) = (124610i64, 52989i64, HOST_FLOOR_MIB);
     let avail = 119215i64;
-    let b = host_floor_gmu_cap(Some(0.90), Some(total), Some(avail), floor, Some(weights), Some(FIXTURE_OVERHEAD_MIB));
+    let b = host_floor_gmu_cap(
+        Some(0.90),
+        Some(total),
+        Some(avail),
+        floor,
+        Some(weights),
+        Some(FIXTURE_OVERHEAD_MIB),
+    );
     if !b.applied {
         failures.push("B1.applied: got=false want=true".into());
     }
@@ -759,27 +1010,62 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
     }
     let landed = avail as f64 - bg * total as f64;
     if !(landed >= floor as f64) {
-        failures.push(format!("B1.floor: 캡 후 착지 {:.0}MiB < 바닥 {}MiB — 캡이 제 목적을 못 한다", landed, floor));
+        failures.push(format!(
+            "B1.floor: 캡 후 착지 {:.0}MiB < 바닥 {}MiB — 캡이 제 목적을 못 한다",
+            landed, floor
+        ));
     }
     if b.floor_mib != floor {
         failures.push("B2.floor_untouched".into());
     }
-    let b3 = host_floor_gmu_cap(Some(0.50), Some(total), Some(avail), floor, Some(weights), Some(FIXTURE_OVERHEAD_MIB));
+    let b3 = host_floor_gmu_cap(
+        Some(0.50),
+        Some(total),
+        Some(avail),
+        floor,
+        Some(weights),
+        Some(FIXTURE_OVERHEAD_MIB),
+    );
     if b3.applied || b3.reason != "not_needed" || b3.gmu != Some(0.50) {
-        failures.push(format!("B3: applied={} reason={} gmu={:?}", b3.applied, b3.reason, b3.gmu));
+        failures.push(format!(
+            "B3: applied={} reason={} gmu={:?}",
+            b3.applied, b3.reason, b3.gmu
+        ));
     }
-    let b4 = host_floor_gmu_cap(Some(0.90), Some(total), Some(70000), floor, Some(weights), Some(FIXTURE_OVERHEAD_MIB));
+    let b4 = host_floor_gmu_cap(
+        Some(0.90),
+        Some(total),
+        Some(70000),
+        floor,
+        Some(weights),
+        Some(FIXTURE_OVERHEAD_MIB),
+    );
     if b4.applied || !b4.reason.starts_with("cap_infeasible") {
         failures.push(format!("B4: applied={} reason={}", b4.applied, b4.reason));
     }
     for (name, g) in [
-        ("weights_unknown", host_floor_gmu_cap(Some(0.90), Some(total), Some(avail), floor, None, None)),
-        ("meminfo_unavailable", host_floor_gmu_cap(Some(0.90), None, None, floor, None, None)),
-        ("gmu_unset", host_floor_gmu_cap(None, Some(total), Some(avail), floor, None, None)),
-        ("cap_nonpositive", host_floor_gmu_cap(Some(0.90), Some(total), Some(floor), floor, Some(1), None)),
+        (
+            "weights_unknown",
+            host_floor_gmu_cap(Some(0.90), Some(total), Some(avail), floor, None, None),
+        ),
+        (
+            "meminfo_unavailable",
+            host_floor_gmu_cap(Some(0.90), None, None, floor, None, None),
+        ),
+        (
+            "gmu_unset",
+            host_floor_gmu_cap(None, Some(total), Some(avail), floor, None, None),
+        ),
+        (
+            "cap_nonpositive",
+            host_floor_gmu_cap(Some(0.90), Some(total), Some(floor), floor, Some(1), None),
+        ),
     ] {
         if g.reason != name || g.applied {
-            failures.push(format!("B5.{}: reason={} applied={}", name, g.reason, g.applied));
+            failures.push(format!(
+                "B5.{}: reason={} applied={}",
+                name, g.reason, g.applied
+            ));
         }
         if g.gmu != g.requested {
             failures.push(format!("B5.{}: applied=False 인데 gmu 가 바뀌었다", name));
@@ -795,7 +1081,10 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
         failures.push("B6: plan 리터럴 식이 weights 를 담는다".into());
     }
     if !(bg > plan_literal) {
-        failures.push(format!("B6: 교정된 캡({:.4})이 리터럴 식({:.4})보다 크지 않다", bg, plan_literal));
+        failures.push(format!(
+            "B6: 교정된 캡({:.4})이 리터럴 식({:.4})보다 크지 않다",
+            bg, plan_literal
+        ));
     }
     drop(quiet);
     log_lines.push_str(&log_buf);
@@ -807,5 +1096,10 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
 }
 
 fn unreachable_state() -> ContainerState {
-    ContainerState { state: "unknown", detail: "probe called without container name".into(), exit_code: None, oom_killed: None }
+    ContainerState {
+        state: "unknown",
+        detail: "probe called without container name".into(),
+        exit_code: None,
+        oom_killed: None,
+    }
 }

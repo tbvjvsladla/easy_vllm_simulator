@@ -4,6 +4,8 @@
 //! The writer of the tables read here is adversarial-benchmark `render_report` (its strings are the contract).
 //! `BenchSectionFailure` is `HintError::py("BenchSectionFailure", msg)`; Python built-ins the original lets through keep
 //! their type names (`ValueError`, `OSError` subclasses, `KeyError`, `AttributeError`, `TypeError`, `OverflowError`).
+type DiffOpcode = (&'static str, usize, usize, usize, usize);
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -12,13 +14,16 @@ use crate::io;
 use crate::value::{py_repr, Map, J};
 
 pub const SECTION_TITLE: &str = "## 부하 스윕 곡선 — 동시성별 (결정론 파싱 · 손저작 ✗)";
-pub const LEGACY_CAPTION: &str = "> 단일 running serve 에 **동시 요청 수만** 바꿔 잰 곡선이다(reload 없음 · request-rate=inf).";
+pub const LEGACY_CAPTION: &str =
+    "> 단일 running serve 에 **동시 요청 수만** 바꿔 잰 곡선이다(reload 없음 · request-rate=inf).";
 pub const CURRENT_CAPTION: &str = "> 동시 요청 수를 부하 축으로 표시한다. 값이 있는 행은 원천에 기록된 해당 레벨의 대표 run(첫 완주 run)을 나타낸다.\n> 반복 run의 warmup·요청 수·완료 결과는 서로 다를 수 있으므로 원천 기록을 함께 확인한다.";
-pub const REPORT_HEADER: &str = "| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |";
+pub const REPORT_HEADER: &str =
+    "| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |";
 pub const REPORT_TRUNC_MARK: &str = "**⚠ 절삭된 부하 레벨";
 pub const REPORT_NO_TRUNC: &str = "_절삭된 레벨 없음";
 pub const VERDICT_MARK: &str = "★판정점";
-pub const MEASUREMENT_CONFIG_TITLE: &str = "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
+pub const MEASUREMENT_CONFIG_TITLE: &str =
+    "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
 pub const MEASUREMENT_CONFIG_KEYS: [&str; 21] = [
     "bench_mode",
     "bench_mode_kind",
@@ -45,9 +50,10 @@ pub const MEASUREMENT_CONFIG_KEYS: [&str; 21] = [
 const _MEASUREMENT_INT_KEYS: [&str; 2] = ["repeats", "repeats_completed"];
 pub const REPORT_LITE_MODE_LINE: &str = "mode: lite";
 pub const REPORT_LITE_SECTION_PREFIX: &str = "## lite 지표";
-pub const LITE_SECTION_TITLE: &str = "## lite 지표 — 서빙 성공 직후 스냅샷 (결정론 파싱 · 손저작 ✗)";
-crate::re_static!(_LITE_GEN_TPS_ROW, r"gen tokens/sec[^|]*\|\s*[0-9]");
-crate::re_static!(_INT_VALUE, r"-?[0-9]+");
+pub const LITE_SECTION_TITLE: &str =
+    "## lite 지표 — 서빙 성공 직후 스냅샷 (결정론 파싱 · 손저작 ✗)";
+crate::re_static!(_lite_gen_tps_row, r"gen tokens/sec[^|]*\|\s*[0-9]");
+crate::re_static!(_int_value, r"-?[0-9]+");
 
 const PROG: &str = "render_bench_section.sh";
 /// The module docstring (`argparse` description, RawDescriptionHelpFormatter).
@@ -108,7 +114,18 @@ fn splitlines(s: &str) -> Vec<&str> {
     let mut start = 0;
     let mut it = s.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        let brk = matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        let brk = matches!(
+            c,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
         if brk {
             out.push(&s[start..i]);
             let mut end = i + c.len_utf8();
@@ -134,18 +151,34 @@ fn py_path_str(s: &str) -> String {
     }
     let abs = s.starts_with('/');
     let lead2 = s.starts_with("//") && !s.starts_with("///");
-    let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = s
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     let body = parts.join("/");
-    let prefix = if lead2 { "//" } else if abs { "/" } else { "" };
+    let prefix = if lead2 {
+        "//"
+    } else if abs {
+        "/"
+    } else {
+        ""
+    };
     if body.is_empty() {
-        return if prefix.is_empty() { ".".to_string() } else { prefix.to_string() };
+        return if prefix.is_empty() {
+            ".".to_string()
+        } else {
+            prefix.to_string()
+        };
     }
     format!("{prefix}{body}")
 }
 
 /// `Path(s).name`.
 fn py_path_name(s: &str) -> String {
-    s.split('/').filter(|p| !p.is_empty() && *p != ".").last().unwrap_or("").to_string()
+    s.split('/')
+        .rfind(|p| !p.is_empty() && *p != ".")
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `float(text)` of a str (already stripped); `None` = ValueError.
@@ -168,9 +201,13 @@ fn py_float(text: &str) -> Option<f64> {
     let digits = |i: &mut usize| -> Option<usize> {
         let st = *i;
         while *i < b.len() {
-            if b[*i].is_ascii_digit() {
-                *i += 1;
-            } else if b[*i] == '_' && *i > st && b[*i - 1].is_ascii_digit() && *i + 1 < b.len() && b[*i + 1].is_ascii_digit() {
+            if b[*i].is_ascii_digit()
+                || (b[*i] == '_'
+                    && *i > st
+                    && b[*i - 1].is_ascii_digit()
+                    && *i + 1 < b.len()
+                    && b[*i + 1].is_ascii_digit())
+            {
                 *i += 1;
             } else {
                 break;
@@ -220,9 +257,13 @@ fn py_eq(a: &J, b: &J) -> bool {
             (None, None) => match (a, b) {
                 (J::Null, J::Null) => true,
                 (J::Str(x), J::Str(y)) => x == y,
-                (J::List(x), J::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
+                (J::List(x), J::List(y)) => {
+                    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
+                }
                 (J::Dict(x), J::Dict(y)) => {
-                    x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false))
+                    x.len() == y.len()
+                        && x.iter()
+                            .all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false))
                 }
                 _ => false,
             },
@@ -235,7 +276,10 @@ fn py_eq(a: &J, b: &J) -> bool {
 fn dget<'a>(x: &'a J, key: &str) -> HR<&'a J> {
     match x {
         J::Dict(m) => Ok(m.get(key).unwrap_or(&crate::value::NULL)),
-        other => pyerr("AttributeError", format!("'{}' object has no attribute 'get'", other.type_name())),
+        other => pyerr(
+            "AttributeError",
+            format!("'{}' object has no attribute 'get'", other.type_name()),
+        ),
     }
 }
 
@@ -246,9 +290,15 @@ fn dkey<'a>(x: &'a J, key: &str) -> HR<&'a J> {
             Some(v) => Ok(v),
             None => pyerr("KeyError", py_repr(key)),
         },
-        J::List(_) => pyerr("TypeError", "list indices must be integers or slices, not str"),
+        J::List(_) => pyerr(
+            "TypeError",
+            "list indices must be integers or slices, not str",
+        ),
         J::Str(_) => pyerr("TypeError", "string indices must be integers, not 'str'"),
-        other => pyerr("TypeError", format!("'{}' object is not subscriptable", other.type_name())),
+        other => pyerr(
+            "TypeError",
+            format!("'{}' object is not subscriptable", other.type_name()),
+        ),
     }
 }
 
@@ -258,7 +308,10 @@ fn py_iter(x: &J) -> HR<Vec<J>> {
         J::List(v) => Ok(v.clone()),
         J::Dict(m) => Ok(m.keys().map(J::from).collect()),
         J::Str(s) => Ok(s.chars().map(|c| J::Str(c.to_string())).collect()),
-        other => pyerr("TypeError", format!("'{}' object is not iterable", other.type_name())),
+        other => pyerr(
+            "TypeError",
+            format!("'{}' object is not iterable", other.type_name()),
+        ),
     }
 }
 
@@ -313,9 +366,18 @@ pub fn _fmt(value: &J, digits: i64) -> HR<String> {
         }
         J::Str(s) => match py_float(s) {
             Some(x) => Ok(fmt_fixed(x, d)),
-            None => pyerr("ValueError", format!("could not convert string to float: {}", py_repr(s))),
+            None => pyerr(
+                "ValueError",
+                format!("could not convert string to float: {}", py_repr(s)),
+            ),
         },
-        other => pyerr("TypeError", format!("float() argument must be a string or a real number, not '{}'", other.type_name())),
+        other => pyerr(
+            "TypeError",
+            format!(
+                "float() argument must be a string or a real number, not '{}'",
+                other.type_name()
+            ),
+        ),
     }
 }
 
@@ -338,22 +400,25 @@ fn float_to_int(x: f64) -> HR<J> {
 /// `parse_report(text)`: the sweep table of a `bench_report_*.md` → `{"levels", "truncated", "source_kind"}`.
 pub fn parse_report(text: &str) -> HR<J> {
     let lines = splitlines(text);
-    let head = match lines.iter().position(|ln| py_strip(ln) == REPORT_HEADER) {
-        Some(i) => i,
-        None => {
-            return failure(
+    let head =
+        match lines.iter().position(|ln| py_strip(ln) == REPORT_HEADER) {
+            Some(i) => i,
+            None => return failure(
                 "리포트에서 스윕 표 머리행을 찾지 못했다 — render_report.sh 의 형식이 바뀌었거나 \
                  이 문서가 full 리포트가 아니다. 빈 표를 내지 않는다(형식 계약 위반은 fail-loud).",
-            )
-        }
-    };
+            ),
+        };
     let mut levels: Vec<J> = Vec::new();
     for ln in lines.iter().skip(head + 2) {
         let s = py_strip(ln);
         if !s.starts_with('|') {
             break;
         }
-        let cells: Vec<String> = s.trim_matches('|').split('|').map(|c| py_strip(c).to_string()).collect();
+        let cells: Vec<String> = s
+            .trim_matches('|')
+            .split('|')
+            .map(|c| py_strip(c).to_string())
+            .collect();
         if cells.len() != 7 {
             break;
         }
@@ -403,12 +468,14 @@ pub fn parse_report(text: &str) -> HR<J> {
 
 /// `is_lite_report(text)`: the header line `mode: lite` stands on a line of its own.
 pub fn is_lite_report(text: &str) -> HR<bool> {
-    Ok(splitlines(text).iter().any(|ln| py_strip(ln) == REPORT_LITE_MODE_LINE))
+    Ok(splitlines(text)
+        .iter()
+        .any(|ln| py_strip(ln) == REPORT_LITE_MODE_LINE))
 }
 
 /// `lite_metrics_present(text)`: the single `HINT_MISSING_LITE` predicate (section present · gen tokens/sec measured).
 pub fn lite_metrics_present(text: &str) -> HR<bool> {
-    Ok(text.contains("lite 지표") && _LITE_GEN_TPS_ROW().is_search(text))
+    Ok(text.contains("lite 지표") && _lite_gen_tps_row().is_search(text))
 }
 
 pub fn _unescape_cell(cell: &str) -> HR<String> {
@@ -443,7 +510,10 @@ pub fn _split_row(line: &str) -> HR<Vec<String>> {
 /// `parse_measurement_config(text)`: the measurement-config table → `{key: value}`; `None` when the section is absent.
 pub fn parse_measurement_config(text: &str) -> HR<Option<J>> {
     let lines = splitlines(text);
-    let start = match lines.iter().position(|ln| py_strip(ln) == MEASUREMENT_CONFIG_TITLE) {
+    let start = match lines
+        .iter()
+        .position(|ln| py_strip(ln) == MEASUREMENT_CONFIG_TITLE)
+    {
         Some(i) => i,
         None => return Ok(None),
     };
@@ -462,7 +532,10 @@ pub fn parse_measurement_config(text: &str) -> HR<Option<J>> {
         }
         let cells = _split_row(stripped)?;
         if cells.len() != 2 {
-            return failure(format!("측정 구성 표 행이 2칸이 아니다: {}", py_repr(stripped)));
+            return failure(format!(
+                "측정 구성 표 행이 2칸이 아니다: {}",
+                py_repr(stripped)
+            ));
         }
         let (key, value) = (&cells[0], &cells[1]);
         if key == "키" || key == "---" || key.chars().all(|c| c == '-') {
@@ -470,13 +543,22 @@ pub fn parse_measurement_config(text: &str) -> HR<Option<J>> {
             continue;
         }
         if !MEASUREMENT_CONFIG_KEYS.contains(&key.as_str()) {
-            return failure(format!("측정 구성 표에 계약 밖 키가 있다: {} — render_report 와 계약이 갈라졌다", py_repr(key)));
+            return failure(format!(
+                "측정 구성 표에 계약 밖 키가 있다: {} — render_report 와 계약이 갈라졌다",
+                py_repr(key)
+            ));
         }
         seen_table = true;
         if value.to_uppercase() == "N/A" || value.is_empty() {
             out.insert(key.as_str(), J::Null);
-        } else if _MEASUREMENT_INT_KEYS.contains(&key.as_str()) && _INT_VALUE().is_full(value) {
-            out.insert(key.as_str(), value.parse::<i64>().map(J::Int).unwrap_or_else(|_| J::Float(value.parse::<f64>().unwrap_or(0.0))));
+        } else if _MEASUREMENT_INT_KEYS.contains(&key.as_str()) && _int_value().is_full(value) {
+            out.insert(
+                key.as_str(),
+                value
+                    .parse::<i64>()
+                    .map(J::Int)
+                    .unwrap_or_else(|_| J::Float(value.parse::<f64>().unwrap_or(0.0))),
+            );
         } else {
             out.insert(key.as_str(), value.as_str());
         }
@@ -490,7 +572,10 @@ pub fn parse_measurement_config(text: &str) -> HR<Option<J>> {
 /// `parse_lite_report(text)`: the `## lite 지표` table of a lite report, rows kept verbatim.
 pub fn parse_lite_report(text: &str) -> HR<J> {
     let lines = splitlines(text);
-    let start = match lines.iter().position(|ln| py_strip(ln).starts_with(REPORT_LITE_SECTION_PREFIX)) {
+    let start = match lines
+        .iter()
+        .position(|ln| py_strip(ln).starts_with(REPORT_LITE_SECTION_PREFIX))
+    {
         Some(i) => i,
         None => return failure("리포트에 `## lite 지표` 절이 없다 — 빈 lite 절을 내지 않는다."),
     };
@@ -517,7 +602,15 @@ fn join_str(items: &[J]) -> HR<String> {
     for (i, v) in items.iter().enumerate() {
         match v {
             J::Str(s) => parts.push(s.clone()),
-            other => return pyerr("TypeError", format!("sequence item {i}: expected str instance, {} found", other.type_name())),
+            other => {
+                return pyerr(
+                    "TypeError",
+                    format!(
+                        "sequence item {i}: expected str instance, {} found",
+                        other.type_name()
+                    ),
+                )
+            }
         }
     }
     Ok(parts.join("\n"))
@@ -601,7 +694,11 @@ pub fn render(parsed: &J, source_name: &str) -> HR<String> {
         out.push("| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50 | TTFT p99 | ITL p50 | ITL p99 | 완료/실패 |".to_string());
         out.push("|---|---|---|---|---|---|---|---|---|".to_string());
         for lv in &levels {
-            let mark = if dget(lv, "verdict_point")?.truthy() { " ★판정점" } else { "" };
+            let mark = if dget(lv, "verdict_point")?.truthy() {
+                " ★판정점"
+            } else {
+                ""
+            };
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {} | {} | {}/{} |",
                 dget(lv, "level")?.display(),
@@ -621,7 +718,11 @@ pub fn render(parsed: &J, source_name: &str) -> HR<String> {
         out.push("| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |".to_string());
         out.push("|---|---|---|---|---|---|---|".to_string());
         for lv in &levels {
-            let mark = if dget(lv, "verdict_point")?.truthy() { " ★판정점" } else { "" };
+            let mark = if dget(lv, "verdict_point")?.truthy() {
+                " ★판정점"
+            } else {
+                ""
+            };
             out.push(format!(
                 "| {}{} | {} | {} | {} | {} | {} | {}/{} |",
                 dget(lv, "level")?.display(),
@@ -672,7 +773,10 @@ pub fn extract_section(text: &str, title: &str) -> HR<Option<String>> {
             break;
         }
     }
-    Ok(Some(format!("{}\n", py_rstrip(&lines[start..end].join("\n")))))
+    Ok(Some(format!(
+        "{}\n",
+        py_rstrip(&lines[start..end].join("\n"))
+    )))
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────────────────────────────
@@ -748,18 +852,29 @@ fn run(a: &Args) -> HR<i32> {
             None => return failure("--verify 는 --section 이 필요하다"),
         };
         let text = read_path(section)?;
-        let title = splitlines(&body).first().map(|l| py_strip(l).to_string()).unwrap_or_default();
+        let title = splitlines(&body)
+            .first()
+            .map(|l| py_strip(l).to_string())
+            .unwrap_or_default();
         let published = match extract_section(&text, &title)? {
             Some(p) => p,
             None => return failure(format!("발행 문서에 벤치 절이 없다: {section}")),
         };
         if py_strip(&published) != py_strip(&body) {
             let a_lines: Vec<String> = splitlines(&body).iter().map(|s| s.to_string()).collect();
-            let b_lines: Vec<String> = splitlines(py_strip(&published)).iter().map(|s| s.to_string()).collect();
+            let b_lines: Vec<String> = splitlines(py_strip(&published))
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             let diff = unified_diff(&a_lines, &b_lines, "rendered", "published").join("\n");
-            return failure(format!("발행된 벤치 절이 재렌더와 다르다 — 숫자가 손을 탔다:\n{}", crate::core::head_chars(&diff, 4000)));
+            return failure(format!(
+                "발행된 벤치 절이 재렌더와 다르다 — 숫자가 손을 탔다:\n{}",
+                crate::core::head_chars(&diff, 4000)
+            ));
         }
-        io::outln(&format!("[render_bench_section] VERIFY PASS diff=0 ({src})"));
+        io::outln(&format!(
+            "[render_bench_section] VERIFY PASS diff=0 ({src})"
+        ));
         return Ok(0);
     }
     if let Some(out) = a.out.as_deref().filter(|s| !s.is_empty()) {
@@ -793,7 +908,11 @@ pub fn main(args: &[String]) -> i32 {
         Ok(Err(e)) => {
             // An exception the original does not catch: Python prints a traceback and exits 1.
             io::errln("Traceback (most recent call last):");
-            io::errln(&format!("{}: {}", e.code.trim_start_matches("py:"), e.message));
+            io::errln(&format!(
+                "{}: {}",
+                e.code.trim_start_matches("py:"),
+                e.message
+            ));
             1
         }
     }
@@ -831,12 +950,24 @@ fn action_name(k: Kind) -> &'static str {
 }
 
 fn columns() -> i64 {
-    std::env::var("COLUMNS").ok().and_then(|v| v.trim().parse::<i64>().ok()).filter(|c| *c > 0).unwrap_or(80)
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|c| *c > 0)
+        .unwrap_or(80)
 }
 
 fn usage_text(width: i64) -> String {
     let prefix = "usage: ";
-    let parts = ["[-h]", "[--report REPORT]", "[--sweep-index SWEEP_INDEX]", "[--section SECTION]", "[--out OUT]", "[--verify]", "[--selftest]"];
+    let parts = [
+        "[-h]",
+        "[--report REPORT]",
+        "[--sweep-index SWEEP_INDEX]",
+        "[--section SECTION]",
+        "[--out OUT]",
+        "[--verify]",
+        "[--selftest]",
+    ];
     let full = format!("{PROG} {}", parts.join(" "));
     let text_width = width;
     if (prefix.len() + full.len()) as i64 <= text_width {
@@ -913,19 +1044,14 @@ fn wrap(text: &str, width: i64) -> Vec<String> {
                 break;
             }
         }
-        if let Some(c) = chunks.last() {
-            if c.chars().count() as i64 > width {
-                let space_left = (width - cur_len).max(1) as usize;
-                let c = chunks.pop().unwrap();
-                let head: String = c.chars().take(space_left).collect();
-                let tail: String = c.chars().skip(space_left).collect();
-                cur.push(head);
-                chunks.push(tail);
-            }
+        if let Some(c) = chunks.pop_if(|c| c.chars().count() as i64 > width) {
+            let space_left = (width - cur_len).max(1) as usize;
+            let head: String = c.chars().take(space_left).collect();
+            let tail: String = c.chars().skip(space_left).collect();
+            cur.push(head);
+            chunks.push(tail);
         }
-        if cur.last().map(|c| c.trim().is_empty()).unwrap_or(false) {
-            cur.pop();
-        }
+        cur.pop_if(|c| c.trim().is_empty());
         if !cur.is_empty() {
             lines.push(cur.concat());
         }
@@ -953,14 +1079,14 @@ fn help_text(width: i64) -> String {
             None => items.push_str(&format!("  {header}\n")),
             Some(h) => {
                 let lines = wrap(h, help_width);
-                let indent_first;
-                if header.len() <= action_width {
+
+                let indent_first = if header.len() <= action_width {
                     items.push_str(&format!("  {header:<action_width$}  "));
-                    indent_first = 0;
+                    0
                 } else {
                     items.push_str(&format!("  {header}\n"));
-                    indent_first = help_position as usize;
-                }
+                    help_position as usize
+                };
                 if let Some(first) = lines.first() {
                     items.push_str(&format!("{}{first}\n", " ".repeat(indent_first)));
                     for l in &lines[1..] {
@@ -997,7 +1123,11 @@ fn negative_number(s: &str) -> bool {
     let b = &s[1..];
     (!b.is_empty() && b.chars().all(|c| c.is_ascii_digit()))
         || match b.split_once('.') {
-            Some((i, f)) => i.chars().all(|c| c.is_ascii_digit()) && !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()),
+            Some((i, f)) => {
+                i.chars().all(|c| c.is_ascii_digit())
+                    && !f.is_empty()
+                    && f.chars().all(|c| c.is_ascii_digit())
+            }
             None => false,
         }
 }
@@ -1049,7 +1179,10 @@ fn classify(arg: &str) -> Result<Pat, String> {
     }
     if tuples.len() > 1 {
         let names: Vec<&str> = tuples.iter().map(|t| t.1).collect();
-        return Err(format!("ambiguous option: {arg} could match {}", names.join(", ")));
+        return Err(format!(
+            "ambiguous option: {arg} could match {}",
+            names.join(", ")
+        ));
     }
     if let Some((k, n, e)) = tuples.into_iter().next() {
         return Ok(Pat::O(Some(k), n.to_string(), e, sep));
@@ -1099,11 +1232,22 @@ fn parse_args(argv: &[String]) -> Result<Args, i32> {
                     (Kind::Help | Kind::Flag(_), Some(e)) => {
                         // Python 3.12: a single-dash flag with an attached (non `=`, non-dash) rest queues the flag
                         // and moves the rest on as further short flags/extras — here -h runs and exits first.
-                        if !opt[1..].starts_with('-') && !e.is_empty() && !*sep && !e.starts_with('-') {
+                        if !opt[1..].starts_with('-')
+                            && !e.is_empty()
+                            && !*sep
+                            && !e.starts_with('-')
+                        {
                             io::out(&help_text(width));
                             return Err(0);
                         }
-                        return Err(arg_error(width, &format!("argument {}: ignored explicit argument {}", action_name(k), py_repr(e))));
+                        return Err(arg_error(
+                            width,
+                            &format!(
+                                "argument {}: ignored explicit argument {}",
+                                action_name(k),
+                                py_repr(e)
+                            ),
+                        ));
                     }
                     (Kind::Help, None) => {
                         io::out(&help_text(width));
@@ -1127,7 +1271,13 @@ fn parse_args(argv: &[String]) -> Result<Args, i32> {
                                 // nargs=None: exactly one following 'A' (a `--` separator does not count).
                                 let j = i + 1;
                                 if !(j < pats.len() && matches!(pats[j], Pat::A)) {
-                                    return Err(arg_error(width, &format!("argument {}: expected one argument", action_name(k))));
+                                    return Err(arg_error(
+                                        width,
+                                        &format!(
+                                            "argument {}: expected one argument",
+                                            action_name(k)
+                                        ),
+                                    ));
                                 }
                                 i = j + 1;
                                 argv[j].clone()
@@ -1145,7 +1295,10 @@ fn parse_args(argv: &[String]) -> Result<Args, i32> {
         }
     }
     if !extras.is_empty() {
-        return Err(arg_error(width, &format!("unrecognized arguments: {}", extras.join(" "))));
+        return Err(arg_error(
+            width,
+            &format!("unrecognized arguments: {}", extras.join(" ")),
+        ));
     }
     Ok(out)
 }
@@ -1171,13 +1324,19 @@ impl<'a> Matcher<'a> {
         Matcher { a, b, b2j }
     }
 
-    fn find_longest_match(&self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
+    fn find_longest_match(
+        &self,
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+    ) -> (usize, usize, usize) {
         let (a, b) = (self.a, self.b);
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
         let mut j2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
+        for (i, record) in a.iter().enumerate().take(ahi).skip(alo) {
             let mut newj2len: HashMap<usize, usize> = HashMap::new();
-            if let Some(js) = self.b2j.get(a[i].as_str()) {
+            if let Some(js) = self.b2j.get(record.as_str()) {
                 for &j in js {
                     if j < blo {
                         continue;
@@ -1185,7 +1344,12 @@ impl<'a> Matcher<'a> {
                     if j >= bhi {
                         break;
                     }
-                    let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
+                    let k = j
+                        .checked_sub(1)
+                        .and_then(|p| j2len.get(&p))
+                        .copied()
+                        .unwrap_or(0)
+                        + 1;
                     newj2len.insert(j, k);
                     if k > bestsize {
                         besti = i + 1 - k;
@@ -1201,7 +1365,10 @@ impl<'a> Matcher<'a> {
             bestj -= 1;
             bestsize += 1;
         }
-        while besti + bestsize < ahi && bestj + bestsize < bhi && a[besti + bestsize] == b[bestj + bestsize] {
+        while besti + bestsize < ahi
+            && bestj + bestsize < bhi
+            && a[besti + bestsize] == b[bestj + bestsize]
+        {
             bestsize += 1;
         }
         (besti, bestj, bestsize)
@@ -1268,14 +1435,20 @@ impl<'a> Matcher<'a> {
         ans
     }
 
-    fn grouped_opcodes(&self, n: usize) -> Vec<Vec<(&'static str, usize, usize, usize, usize)>> {
+    fn grouped_opcodes(&self, n: usize) -> Vec<Vec<DiffOpcode>> {
         let mut codes = self.opcodes();
         if codes.is_empty() {
             codes = vec![("equal", 0, 1, 0, 1)];
         }
         if codes[0].0 == "equal" {
             let (t, i1, i2, j1, j2) = codes[0];
-            codes[0] = (t, i1.max(i2.saturating_sub(n)), i2, j1.max(j2.saturating_sub(n)), j2);
+            codes[0] = (
+                t,
+                i1.max(i2.saturating_sub(n)),
+                i2,
+                j1.max(j2.saturating_sub(n)),
+                j2,
+            );
         }
         let last = codes.len() - 1;
         if codes[last].0 == "equal" {
@@ -1325,7 +1498,11 @@ fn unified_diff(a: &[String], b: &[String], fromfile: &str, tofile: &str) -> Vec
             out.push(format!("+++ {tofile}"));
         }
         let (first, last) = (group[0], group[group.len() - 1]);
-        out.push(format!("@@ -{} +{} @@", format_range_unified(first.1, last.2), format_range_unified(first.3, last.4)));
+        out.push(format!(
+            "@@ -{} +{} @@",
+            format_range_unified(first.1, last.2),
+            format_range_unified(first.3, last.4)
+        ));
         for (tag, i1, i2, j1, j2) in group {
             if tag == "equal" {
                 for l in &a[i1..i2] {
@@ -1374,11 +1551,26 @@ fn run_checks(ck: &mut dyn FnMut(&str, bool)) {
     let parsed = parse_report(&report).unwrap_or(J::Null);
     let levels = parsed["levels"].items();
     ck("리포트 표 2행 파싱", levels.len() == 2);
-    ck("판정점 표시가 값을 오염시키지 않는다", levels.first().map(|l| l["level"] == J::Int(1) && l["verdict_point"] == J::Bool(true)).unwrap_or(false));
-    ck("절삭 로그 회수", parsed["truncated"] == crate::jl!["level 4 truncated: parse/measurement_ok=false"]);
+    ck(
+        "판정점 표시가 값을 오염시키지 않는다",
+        levels
+            .first()
+            .map(|l| l["level"] == J::Int(1) && l["verdict_point"] == J::Bool(true))
+            .unwrap_or(false),
+    );
+    ck(
+        "절삭 로그 회수",
+        parsed["truncated"] == crate::jl!["level 4 truncated: parse/measurement_ok=false"],
+    );
     let body = render(&parsed, "bench_report_x.md").unwrap_or_default();
-    ck("렌더에 두 레벨이 모두 있다", body.contains("| 1 ★판정점 |") && body.contains("| 2 |"));
-    ck("표시 반올림(원본 오염 ✗)", body.contains("50.70") && !body.contains("50.69957426582275"));
+    ck(
+        "렌더에 두 레벨이 모두 있다",
+        body.contains("| 1 ★판정점 |") && body.contains("| 2 |"),
+    );
+    ck(
+        "표시 반올림(원본 오염 ✗)",
+        body.contains("50.70") && !body.contains("50.69957426582275"),
+    );
     ck("절삭이 절에 남는다", body.contains("level 4 truncated"));
     ck(
         "대표 run 범위와 반복별 warmup·요청 수 차이를 명시",
@@ -1387,19 +1579,45 @@ fn run_checks(ck: &mut dyn FnMut(&str, bool)) {
             && !body.contains("동시 요청 수만")
             && !body.contains("request-rate=inf"),
     );
-    ck("★음성대조: 머리행 부재는 빈 표가 아니라 FAIL", raised(parse_report("# 리포트\n본문뿐\n")));
-    ck("★음성대조: 행 0 은 FAIL", raised(parse_report(&["#", REPORT_HEADER, "|---|---|---|---|---|---|---|", "", ""].join("\n"))));
+    ck(
+        "★음성대조: 머리행 부재는 빈 표가 아니라 FAIL",
+        raised(parse_report("# 리포트\n본문뿐\n")),
+    );
+    ck(
+        "★음성대조: 행 0 은 FAIL",
+        raised(parse_report(
+            &["#", REPORT_HEADER, "|---|---|---|---|---|---|---|", "", ""].join("\n"),
+        )),
+    );
 
     let mut idx = crate::jd! {"verdict_point_level" => 1, "levels" => vec![crate::jd!{
-        "level" => 1, "status" => "ok", "measured" => crate::jd!{"decode_tps" => 50.58, "ttft_ms_median" => 210.5,
-            "ttft_ms_p99" => 217.6, "itl_ms_median" => 19.0, "itl_ms_p99" => 19.15, "completed" => 16, "failed" => 0}}],
-        "truncated" => J::List(vec![])};
-    let tail_body = parse_sweep_index(&idx).and_then(|p| render(&p, "sweep_index.json")).unwrap_or_default();
-    ck("sweep_index 는 꼬리 열(p99)을 낸다", tail_body.contains("TTFT p99") && tail_body.contains("217.60"));
-    if let Some(m) = idx.get_mut("levels").and_then(|l| l.as_list_mut()).and_then(|l| l.get_mut(0)).and_then(|l| l.get_mut("measured")) {
-        m.set("runs", crate::jl![crate::jd! {"completed" => 16, "warmup" => 2}, crate::jd! {"completed" => 18, "warmup" => 0}]);
+    "level" => 1, "status" => "ok", "measured" => crate::jd!{"decode_tps" => 50.58, "ttft_ms_median" => 210.5,
+        "ttft_ms_p99" => 217.6, "itl_ms_median" => 19.0, "itl_ms_p99" => 19.15, "completed" => 16, "failed" => 0}}],
+    "truncated" => J::List(vec![])};
+    let tail_body = parse_sweep_index(&idx)
+        .and_then(|p| render(&p, "sweep_index.json"))
+        .unwrap_or_default();
+    ck(
+        "sweep_index 는 꼬리 열(p99)을 낸다",
+        tail_body.contains("TTFT p99") && tail_body.contains("217.60"),
+    );
+    if let Some(m) = idx
+        .get_mut("levels")
+        .and_then(|l| l.as_list_mut())
+        .and_then(|l| l.get_mut(0))
+        .and_then(|l| l.get_mut("measured"))
+    {
+        m.set(
+            "runs",
+            crate::jl![
+                crate::jd! {"completed" => 16, "warmup" => 2},
+                crate::jd! {"completed" => 18, "warmup" => 0}
+            ],
+        );
     }
-    let heterogeneous = parse_sweep_index(&idx).and_then(|p| render(&p, "sweep_index.json")).unwrap_or_default();
+    let heterogeneous = parse_sweep_index(&idx)
+        .and_then(|p| render(&p, "sweep_index.json"))
+        .unwrap_or_default();
     ck(
         "반복별 요청·warmup 차이가 있어도 대표 표 값은 유지하고 동일 반복이라고 단정하지 않는다",
         heterogeneous.contains("16/0")
@@ -1407,14 +1625,30 @@ fn run_checks(ck: &mut dyn FnMut(&str, bool)) {
             && heterogeneous.contains("서로 다를 수")
             && !heterogeneous.contains("동시 요청 수만"),
     );
-    ck("레벨 1개면 곡선 부재를 명시한다", tail_body.contains("레벨이 **하나뿐**"));
+    ck(
+        "레벨 1개면 곡선 부재를 명시한다",
+        tail_body.contains("레벨이 **하나뿐**"),
+    );
 
     let doc = format!("머리말\n\n{body}\n## 그다음\n내용\n");
     let ex = |t: &str, title: &str| extract_section(t, title).ok().flatten();
-    ck("절 추출이 왕복한다", ex(&doc, SECTION_TITLE).map(|s| py_strip(&s) == py_strip(&body)).unwrap_or(false));
-    ck("절 부재는 None", ex("# 아무것도 없음\n", SECTION_TITLE).is_none());
+    ck(
+        "절 추출이 왕복한다",
+        ex(&doc, SECTION_TITLE)
+            .map(|s| py_strip(&s) == py_strip(&body))
+            .unwrap_or(false),
+    );
+    ck(
+        "절 부재는 None",
+        ex("# 아무것도 없음\n", SECTION_TITLE).is_none(),
+    );
     let tampered = doc.replace("50.58", "99.99");
-    ck("★음성대조: 한 숫자만 손대도 diff 가 잡는다", ex(&tampered, SECTION_TITLE).map(|s| py_strip(&s) != py_strip(&body)).unwrap_or(false));
+    ck(
+        "★음성대조: 한 숫자만 손대도 diff 가 잡는다",
+        ex(&tampered, SECTION_TITLE)
+            .map(|s| py_strip(&s) != py_strip(&body))
+            .unwrap_or(false),
+    );
 
     let lite_doc = [
         "# 경량 성능 보고서(lite)",
@@ -1450,38 +1684,76 @@ fn run_checks(ck: &mut dyn FnMut(&str, bool)) {
     .join("\n");
     let mc = parse_measurement_config(&lite_doc).ok().flatten();
     let want = crate::jd! {"bench_mode" => "lite", "bench_mode_kind" => "declared-lite", "bench_mode_source" => "declared(a | b)",
-        "downgrade_reason" => J::Null, "repeats" => 1};
-    ck("측정 구성 표를 키→값으로 읽는다(N/A=None · 반복 정수 · 이스케이프 `|` 복원)", mc.map(|m| py_eq(&m, &want)).unwrap_or(false));
-    ck("★측정 구성 절 부재는 None(미기재 — 파싱 실패와 다르다)", matches!(parse_measurement_config(&report), Ok(None)));
+    "downgrade_reason" => J::Null, "repeats" => 1};
+    ck(
+        "측정 구성 표를 키→값으로 읽는다(N/A=None · 반복 정수 · 이스케이프 `|` 복원)",
+        mc.map(|m| py_eq(&m, &want)).unwrap_or(false),
+    );
+    ck(
+        "★측정 구성 절 부재는 None(미기재 — 파싱 실패와 다르다)",
+        matches!(parse_measurement_config(&report), Ok(None)),
+    );
     ck(
         "★음성대조: 계약 밖 키는 FAIL(계약이 갈라진 것을 조용히 버리지 않는다)",
-        raised(parse_measurement_config(&lite_doc.replace("| repeats | 1 |", "| surprise | 1 |"))),
+        raised(parse_measurement_config(
+            &lite_doc.replace("| repeats | 1 |", "| surprise | 1 |"),
+        )),
     );
     let lite = |t: &str| is_lite_report(t).unwrap_or(false);
-    ck("경량 리포트 판별은 헤더 줄로만", lite(&lite_doc) && !lite(&report) && !lite("본문에 mode: lite 라는 말이 섞였을 뿐\n"));
+    ck(
+        "경량 리포트 판별은 헤더 줄로만",
+        lite(&lite_doc) && !lite(&report) && !lite("본문에 mode: lite 라는 말이 섞였을 뿐\n"),
+    );
     let lmp = |t: &str| lite_metrics_present(t).unwrap_or(false);
     ck("lite 지표 술어: 수치 행이 있으면 참", lmp(&lite_doc));
-    ck("★음성대조 lite 지표 술어: gen tokens/sec 가 N/A 면 거짓(결손)", !lmp(&lite_doc.replace("26.00 t/s", "N/A")));
+    ck(
+        "★음성대조 lite 지표 술어: gen tokens/sec 가 N/A 면 거짓(결손)",
+        !lmp(&lite_doc.replace("26.00 t/s", "N/A")),
+    );
     ck("★음성대조 lite 지표 술어: 절이 없으면 거짓", !lmp(&report));
-    let lite_body = parse_lite_report(&lite_doc).and_then(|p| render_lite(&p, "bench_report_x.md")).unwrap_or_default();
-    ck("lite 절이 표를 행 그대로 옮긴다", lite_body.contains("| gen tokens/sec (warm) | 26.00 t/s |") && lite_body.starts_with(LITE_SECTION_TITLE));
+    let lite_body = parse_lite_report(&lite_doc)
+        .and_then(|p| render_lite(&p, "bench_report_x.md"))
+        .unwrap_or_default();
+    ck(
+        "lite 절이 표를 행 그대로 옮긴다",
+        lite_body.contains("| gen tokens/sec (warm) | 26.00 t/s |")
+            && lite_body.starts_with(LITE_SECTION_TITLE),
+    );
     let doc2 = format!("머리\n\n{lite_body}\n## 다음\n");
-    ck("lite 절 추출이 왕복한다", ex(&doc2, LITE_SECTION_TITLE).map(|s| py_strip(&s) == py_strip(&lite_body)).unwrap_or(false));
+    ck(
+        "lite 절 추출이 왕복한다",
+        ex(&doc2, LITE_SECTION_TITLE)
+            .map(|s| py_strip(&s) == py_strip(&lite_body))
+            .unwrap_or(false),
+    );
     ck(
         "★음성대조: lite 절 숫자 손댐을 diff 가 잡는다",
-        ex(&doc2.replace("26.00", "99.00"), LITE_SECTION_TITLE).map(|s| py_strip(&s) != py_strip(&lite_body)).unwrap_or(false),
+        ex(&doc2.replace("26.00", "99.00"), LITE_SECTION_TITLE)
+            .map(|s| py_strip(&s) != py_strip(&lite_body))
+            .unwrap_or(false),
     );
-    ck("★음성대조: 표 없는 lite 절은 빈 절이 아니라 FAIL", raised(parse_lite_report("# r\n\nmode: lite\n\n## lite 지표\n\n> 산정 실패\n")));
+    ck(
+        "★음성대조: 표 없는 lite 절은 빈 절이 아니라 FAIL",
+        raised(parse_lite_report(
+            "# r\n\nmode: lite\n\n## lite 지표\n\n> 산정 실패\n",
+        )),
+    );
 }
 
 /// `_selftest()`: prints `  PASS/FAIL <label>` lines and the verdict; returns the exit code.
 pub fn _selftest() -> i32 {
     let mut ok = true;
     run_checks(&mut |label, cond| {
-        io::outln(&format!("{}{label}", if cond { "  PASS " } else { "  FAIL " }));
+        io::outln(&format!(
+            "{}{label}",
+            if cond { "  PASS " } else { "  FAIL " }
+        ));
         ok = ok && cond;
     });
-    io::outln(&format!("[render_bench_section] {}", if ok { "PASS" } else { "FAIL" }));
+    io::outln(&format!(
+        "[render_bench_section] {}",
+        if ok { "PASS" } else { "FAIL" }
+    ));
     if ok {
         0
     } else {
@@ -1499,4 +1771,3 @@ pub fn selftest() -> Vec<String> {
     });
     bad
 }
-

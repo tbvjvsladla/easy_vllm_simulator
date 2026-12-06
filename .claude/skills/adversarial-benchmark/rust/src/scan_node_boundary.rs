@@ -4,9 +4,8 @@
 //! with the C library's `localtime_r`, exactly the source of Python's `datetime.now()`. A check supplies [`FixedClock`] with a
 //! literal hour and its provenance instead of pretending to be the current time.
 
-use agent_runtime_support::pystr::PyStr;
 use role_contract::scan_node_files::{FileFault, Files};
-use role_contract::scan_node_manifest::Clock;
+pub use role_contract::scan_node_manifest::Clock as ScanClock;
 use std::ffi::{c_char, c_int, c_long};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -60,8 +59,8 @@ extern "C" {
 /// The system-zone wall clock (the zone comes from `TZ` / `/etc/localtime`, as it does for the interpreter).
 pub struct LocalClock;
 
-impl Clock for LocalClock {
-    fn local_hour(&self) -> PyStr {
+impl ScanClock for LocalClock {
+    fn local_hour(&self) -> String {
         // SAFETY: `time` writes one i64; `tzset` takes no argument; `localtime_r` fills the caller-owned `Tm` (glibc layout of
         // `struct tm`, identical on aarch64 and x86_64) from a valid time value, and `Tm` is plain data.
         let (year, month, day, hour) = unsafe {
@@ -70,7 +69,7 @@ impl Clock for LocalClock {
             time(&mut seconds);
             let mut parts = std::mem::MaybeUninit::<Tm>::zeroed();
             if localtime_r(&seconds, parts.as_mut_ptr()).is_null() {
-                return PyStr::new("");
+                return String::new();
             }
             let parts = parts.assume_init();
             (
@@ -80,7 +79,7 @@ impl Clock for LocalClock {
                 parts.tm_hour,
             )
         };
-        PyStr::new(&format!("{year:04}{month:02}{day:02}{hour:02}"))
+        format!("{year:04}{month:02}{day:02}{hour:02}")
     }
 }
 
@@ -90,8 +89,8 @@ pub struct FixedClock {
     pub provenance: &'static str,
 }
 
-impl Clock for FixedClock {
-    fn local_hour(&self) -> PyStr {
-        PyStr::new(&self.hour)
+impl ScanClock for FixedClock {
+    fn local_hour(&self) -> String {
+        self.hour.clone()
     }
 }

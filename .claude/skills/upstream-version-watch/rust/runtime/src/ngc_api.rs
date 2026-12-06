@@ -4,16 +4,19 @@
 //! original-input return), the two streams (always empty: the functions print nothing) and the arguments after the call (never modified).
 //! `inspect_env` runs the real `docker` found on this process's `PATH`; the timeout is the original's 90 seconds.
 
-use crate::dto::encode;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::string;
+
+use crate::dto::encode_record;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_tag::{
-    gen_candidates, inspect_env, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
+    gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where,
+    MODULE,
 };
+use crate::tagged::{Argument, ArgumentMap};
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
@@ -36,13 +39,18 @@ impl Function {
         })
     }
 
-    pub fn call(self, docker: &dyn Docker, args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+    pub fn call(
+        self,
+        docker: &dyn Docker,
+        args: &[Argument],
+        kwargs: &ArgumentMap,
+    ) -> Call<Returned> {
         match self {
             Function::ReleaseTuple => release_tuple(args, kwargs),
             Function::Norm => norm(args, kwargs),
             Function::IsTuplePrefix => is_tuple_prefix(args, kwargs),
-            Function::InspectEnv => inspect_env(docker, args, kwargs),
-            Function::GenCandidates => gen_candidates(args, kwargs),
+            Function::InspectEnv => inspect_env_dto(docker, args, kwargs),
+            Function::GenCandidates => gen_candidates_dto(args, kwargs),
         }
     }
 }
@@ -52,93 +60,96 @@ pub fn resolve_operation(operation: &str) -> Call<Function> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
         return Err(Raised::builtin(
-            "ModuleNotFoundError",
+            ErrorKind::ModuleNotFound,
             &format!("No module named '{module}'"),
             Where::Elsewhere,
         ));
     }
     Function::named(name).ok_or_else(|| {
         Raised::builtin(
-            "AttributeError",
+            ErrorKind::Attribute,
             &format!("module '{module}' has no attribute '{name}'"),
             Where::Elsewhere,
         )
     })
 }
 
-fn chain_row(error: &Raised) -> PyValue {
-    let mut out = PyDict::new();
+fn chain_row(error: &Raised) -> Record {
+    let mut out = Record::Object(Vec::new());
     let (class, module, message, args, attributes) = match error {
         Raised::Exception(row) => (
-            row.class.to_string(),
+            row.kind.class().to_string(),
             row.module.to_string(),
             row.message.clone(),
-            PyValue::Tuple(row.args.clone()),
+            Argument::Tuple(row.args.clone()),
             row.attributes.clone(),
         ),
         Raised::Limit(detail) => (
             "ResourceLimit".to_string(),
             "resolve_ngc_tag_port".to_string(),
-            PyStr::new(detail),
-            PyValue::Tuple(vec![PyValue::str(detail)]),
+            detail.clone(),
+            Argument::Tuple(vec![Argument::str(detail)]),
             Vec::new(),
         ),
     };
-    let mut shown = PyDict::new();
+    let mut shown = Record::Object(Vec::new());
     for (name, value) in attributes {
-        shown.set(name, encode(&value).unwrap_or(PyValue::None));
+        shown.set(name, encode_record(&value).unwrap_or(Record::Null));
     }
-    out.set("type", PyValue::str(&class));
-    out.set("module", PyValue::str(&module));
-    out.set("message", PyValue::Str(message));
-    out.set("suppress_context", PyValue::Bool(false));
-    out.set("relation", PyValue::None);
-    out.set("args", encode(&args).unwrap_or(PyValue::None));
-    out.set("attributes", PyValue::Dict(shown));
-    out.set("dict", PyValue::Dict(PyDict::new()));
-    PyValue::Dict(out)
+    out.set("type", string(&class));
+    out.set("module", string(&module));
+    out.set("message", string(&message));
+    out.set("suppress_context", Record::Bool(false));
+    out.set("relation", Record::Null);
+    out.set("args", encode_record(&args).unwrap_or(Record::Null));
+    out.set("attributes", shown);
+    out.set("dict", Record::Object(Vec::new()));
+    out
 }
 
 /// The answer of a call.
-pub fn record(id: PyValue, outcome: Call<Returned>, args: &[PyValue], kwargs: &PyDict) -> PyValue {
-    let mut row = PyDict::new();
+pub fn record(
+    id: Record,
+    outcome: Call<Returned>,
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Record {
+    let mut row = Record::Object(Vec::new());
     row.set("id", id);
     let shown = outcome.and_then(|returned| {
         typed_result(&returned)
-            .map_err(|refusal| Raised::builtin("TypeError", &refusal, Where::Elsewhere))
+            .map_err(|refusal| Raised::builtin(ErrorKind::Type, &refusal, Where::Elsewhere))
     });
     match shown {
         Ok((value, origin)) => {
-            row.set("kind", PyValue::str("value"));
+            row.set("kind", string("value"));
             row.set("value", value);
             row.set("input_ref", origin);
         }
         Err(error) => {
             let top = chain_row(&error);
-            row.set("kind", PyValue::str("exception"));
-            if let PyValue::Dict(members) = &top {
-                for key in ["type", "module", "message"] {
-                    row.set(key, members.get(key).cloned().unwrap_or(PyValue::None));
-                }
+            row.set("kind", string("exception"));
+            for key in ["type", "module", "message"] {
+                row.set(key, top.get(key).cloned().unwrap_or(Record::Null));
             }
-            row.set("exception_chain", PyValue::List(vec![top]));
+            row.set("exception_chain", Record::Array(vec![top]));
         }
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
+    row.set("stdout", string(""));
+    row.set("stderr", string(""));
     row.set(
         "args_after",
-        encode(&PyValue::List(args.to_vec())).unwrap_or(PyValue::None),
+        encode_record(&Argument::List(args.to_vec())).unwrap_or(Record::Null),
     );
     row.set(
         "kwargs_after",
-        encode(&PyValue::Dict(kwargs.clone())).unwrap_or(PyValue::None),
+        encode_record(&Argument::Dict(kwargs.clone())).unwrap_or(Record::Null),
     );
-    PyValue::Dict(row)
+    row
 }
 
 /// Answers one request line on `docker`.
-pub fn answer_with(line: &PyStr, docker: &dyn Docker) -> PyValue {
+pub fn answer_with(line: &[u8], docker: &dyn Docker) -> Record {
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -149,22 +160,11 @@ pub fn answer_with(line: &PyStr, docker: &dyn Docker) -> PyValue {
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each, with the real Docker boundary.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
     evaluate_with(input, &ProcessDocker::default())
 }
 
 /// [`evaluate_jsonl`] on any Docker boundary (the checks' stand-in).
-pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer_with(&line, docker))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer_with(line, docker))
 }

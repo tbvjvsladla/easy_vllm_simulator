@@ -2,31 +2,34 @@
 //! does not control, the result key order, the uncaught-exception shapes (as data), and the branch helpers with a stub probe.
 //! The byte-level replay of the actual ORIGINAL190 capture lives in the B program checks (`manifest_contract_cli`).
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::pyyaml::{safe_load, safe_load_objects};
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str, repr_value};
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::yaml;
 use role_contract::manifest_gate::{
-    branch_topology_conflict, evaluate_contract, manifest_tp_value, resolve_topology, BranchProbe,
-    Evaluation, GateFailure, CALL_MANIFEST_TP, ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET,
-    NEXT_CALL, TP_INT, TP_LEN,
+    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty, manifest_tp_value,
+    resolve_topology, BranchProbe, Evaluation, GateFailure, ManifestKey, CALL_MANIFEST_TP,
+    ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET, NEXT_CALL, TP_LEN,
 };
 
 const OK: &str = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\nnodes: []\n";
 
-fn load(yaml: &str) -> PyValue {
-    safe_load(yaml.as_bytes(), &PyStr::new("fixture.yaml")).expect("fixture YAML")
-}
-
 fn eval(yaml: &str, topology: &str) -> Result<Evaluation, GateFailure> {
-    evaluate_contract(&load(yaml), topology)
+    let manifest = yaml::from_str(yaml).expect("fixture YAML");
+    evaluate_manifest_value(&manifest, &Value::from(topology))
 }
 
 fn answered(yaml: &str, topology: &str) -> Evaluation {
     eval(yaml, topology).unwrap_or_else(|failure| panic!("an answer, got {failure:?}"))
 }
 
-fn reason(evaluation: &Evaluation) -> String {
-    evaluation.reason().to_utf8().expect("UTF-8 reason")
+fn reason(evaluation: &Evaluation) -> &str {
+    evaluation.reason_text()
+}
+
+fn tp_text(evaluation: &Evaluation) -> String {
+    evaluation
+        .tp()
+        .map_or_else(|| "None".to_owned(), ToString::to_string)
 }
 
 fn raised(yaml: &str, topology: &str) -> role_contract::manifest_gate::Raised {
@@ -41,11 +44,7 @@ fn a_valid_manifest_answers_in_the_owners_key_order() {
     let evaluation = answered(OK, "single");
     assert!(evaluation.flag());
     assert_eq!(evaluation.exit_code(), 0);
-    let keys: Vec<String> = evaluation
-        .res
-        .iter()
-        .map(|(key, _)| key.to_utf8().expect("key"))
-        .collect();
+    let keys: Vec<_> = evaluation.keys().collect();
     assert_eq!(
         keys,
         [
@@ -80,8 +79,56 @@ fn the_flag_is_identity_true_not_truthiness() {
     }
     let sub = format!("self_role: sub\n{OK}");
     assert_eq!(answered(&sub, "single").exit_code(), 4);
-    let issued = sub.replace("complete: true,", "complete: true, issued_by: main,");
-    assert!(answered(&issued, "single").flag());
+}
+
+/// evs-rust-261122:h1 — a sub manifest is readiness only when the sub issued it AND the main confirmed it, with a time.
+#[test]
+fn a_sub_manifest_needs_sub_issuance_and_main_confirmation() {
+    let sub = format!("self_role: sub\n{OK}");
+    let with = |terra: &str| sub.replace("complete: true,", &format!("complete: true, {terra},"));
+    let confirmed =
+        with("issued_by: sub, confirmed_by: main, confirmed_at: '2026-11-22T13:40:00Z'");
+    assert!(answered(&confirmed, "single").flag());
+    for (label, yaml, needle) in [
+        (
+            "sub, unconfirmed",
+            with("issued_by: sub"),
+            "confirmed_by != 'main'",
+        ),
+        (
+            "issued by main",
+            with("issued_by: main, confirmed_by: main, confirmed_at: x"),
+            "issued_by != 'sub'",
+        ),
+        (
+            "no issuer",
+            with("confirmed_by: main, confirmed_at: x"),
+            "issued_by != 'sub'",
+        ),
+        (
+            "confirmed by sub",
+            with("issued_by: sub, confirmed_by: sub, confirmed_at: x"),
+            "confirmed_by != 'main'",
+        ),
+        (
+            "no time",
+            with("issued_by: sub, confirmed_by: main"),
+            "confirmed_at 누락",
+        ),
+    ] {
+        let evaluation = answered(&yaml, "single");
+        assert!(!evaluation.flag(), "{label}");
+        assert_eq!(evaluation.exit_code(), 4, "{label}");
+        assert!(
+            reason(&evaluation).contains(needle),
+            "{label}: {}",
+            reason(&evaluation)
+        );
+    }
+    assert!(
+        answered(OK, "single").flag(),
+        "a main manifest needs no confirmation"
+    );
 }
 
 #[test]
@@ -115,39 +162,21 @@ fn gpus_per_node_coercion_follows_int_with_only_type_and_value_errors_caught() {
         ("2.9", "2"),
         ("true", "1"),
         ("\"1_0\"", "10"),
+        ("\"\u{a0}+١_２\u{2003}\"", "12"),
     ] {
         let evaluation = answered(
             &OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}")),
             "single",
         );
         assert!(evaluation.flag(), "gpus_per_node: {raw}");
-        assert_eq!(
-            evaluation
-                .res
-                .get("manifest_tp")
-                .map(PyValue::repr)
-                .as_deref(),
-            Some(tp)
+        assert_eq!(tp_text(&evaluation), tp);
+    }
+    for text in [".inf", ".nan"] {
+        assert!(
+            yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}")))
+                .is_err()
         );
     }
-    let failure = raised(
-        &OK.replace("gpus_per_node: 1", "gpus_per_node: .inf"),
-        "single",
-    );
-    assert_eq!(failure.class, "OverflowError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "cannot convert float infinity to integer"
-    );
-    assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_INT]);
-    assert_eq!(
-        answered(
-            &OK.replace("gpus_per_node: 1", "gpus_per_node: .nan"),
-            "single"
-        )
-        .exit_code(),
-        5
-    );
 }
 
 #[test]
@@ -159,52 +188,73 @@ fn tp_multiplies_the_node_count_only_outside_single() {
         &two.replace("gpus_per_node: 1", "gpus_per_node: 2"),
         "multi",
     );
-    assert_eq!(
-        multi.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("4")
-    );
+    assert_eq!(tp_text(&multi), "4");
     let single = answered(
         &OK.replace("nodes: []", "nodes: [{role: main}, {role: sub}]"),
         "single",
     );
-    assert_eq!(
-        single.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("1")
-    );
+    assert_eq!(tp_text(&single), "1");
     let empty = answered(&OK.replace("topology: single", "topology: multi"), "multi");
-    assert_eq!(
-        empty.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("None")
-    );
+    assert_eq!(tp_text(&empty), "None");
     let failure = raised(
         &OK.replace("topology: single", "topology: multi")
             .replace("nodes: []", "nodes: 5"),
         "multi",
     );
     assert_eq!(failure.class, "TypeError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "object of type 'int' has no len()"
-    );
+    assert_eq!(failure.message, "object of type 'int' has no len()");
     assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_LEN]);
-    let man = match load(OK).peel() {
-        PyValue::Dict(map) => map.clone(),
-        _ => unreachable!(),
-    };
+    let man = yaml::from_str(OK).unwrap();
     assert!(matches!(manifest_tp_value(&man, "single"), Ok(Ok(_))));
 }
 
 #[test]
+fn tp_keeps_exact_integers_beyond_the_json_number_range() {
+    for (raw, tp) in [
+        ("18446744073709551615", "36893488147419103230"),
+        ("\"18_446_744_073_709_551_616\"", "36893488147419103232"),
+        ("18446744073709551616.0", "36893488147419103232"),
+    ] {
+        let yaml = OK
+            .replace("topology: single", "topology: multi")
+            .replace("nodes: []", "nodes: [{role: main}, {role: sub}]")
+            .replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}"));
+        let evaluation = answered(&yaml, "multi");
+        assert!(evaluation.flag());
+        assert_eq!(tp_text(&evaluation), tp);
+    }
+}
+
+#[test]
+fn native_yaml_keeps_missing_null_and_false_distinctions() {
+    for input in ["", "null", "false", "0", "[]", "{}", "\"\""] {
+        let manifest = manifest_or_empty(yaml::from_str(input).unwrap());
+        let evaluation =
+            evaluate_manifest_value(&manifest, &Value::String("single".into())).unwrap();
+        assert_eq!(evaluation.exit_code(), 4, "{input}");
+        assert_eq!(
+            reason(&evaluation),
+            "terraforming.complete != true (Flag 미발급 — info-only)"
+        );
+    }
+    for (node, status) in [
+        ("{role: sub}", 0),
+        ("{role: sub, model_source: null}", 0),
+        ("{role: sub, model_source: false}", 5),
+    ] {
+        let yaml = OK.replace("nodes: []", &format!("nodes: [{node}]"));
+        assert_eq!(answered(&yaml, "single").exit_code(), status, "{node}");
+    }
+}
+
+#[test]
 fn values_that_are_not_mappings_end_in_the_owners_attribute_errors() {
-    let failure = match evaluate_contract(&load("[a, b]"), "single") {
+    let failure = match eval("[a, b]", "single") {
         Err(GateFailure::Raised(raised)) => raised,
         other => panic!("{other:?}"),
     };
     assert_eq!(failure.class, "AttributeError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'list' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message, "'list' object has no attribute 'get'");
     assert_eq!(failure.frames, vec![MAN_GET]);
     let failure = raised(
         &OK.replace(
@@ -213,15 +263,9 @@ fn values_that_are_not_mappings_end_in_the_owners_attribute_errors() {
         ),
         "single",
     );
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'str' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message, "'str' object has no attribute 'get'");
     let failure = raised(&OK.replace("nodes: []", "nodes: 5"), "single");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'int' object is not iterable"
-    );
+    assert_eq!(failure.message, "'int' object is not iterable");
     assert_eq!(failure.frames, vec![ENUMERATE_NODES]);
 }
 
@@ -244,7 +288,7 @@ fn per_node_model_source_errors_warnings_and_keys() {
     let evaluation = answered(&multi, "multi");
     assert!(evaluation.flag());
     assert_eq!(
-        evaluation.res.get("node_warnings").map(PyValue::repr).as_deref(),
+        evaluation.field("node_warnings").as_ref().map(repr_value).as_deref(),
         Some("['nodes[1](sub).model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)']")
     );
     let unnamed = answered(
@@ -256,9 +300,9 @@ fn per_node_model_source_errors_warnings_and_keys() {
     );
     assert_eq!(
         unnamed
-            .res
-            .get("effective_model_source")
-            .map(PyValue::repr)
+            .field("effective_model_source")
+            .as_ref()
+            .map(repr_value)
             .as_deref(),
         Some("{'node0': 'custom', 'sub': 'managed'}")
     );
@@ -274,9 +318,8 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
     );
     assert_eq!(
         warned
-            .res
-            .get("node_warnings")
-            .map(|value| value.repr().contains("노드 작업경로(/fixture/proj)")),
+            .field("node_warnings")
+            .map(|value| repr_value(&value).contains("노드 작업경로(/fixture/proj)")),
         Some(true)
     );
     let outside = answered(
@@ -285,9 +328,9 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
     );
     assert_eq!(
         outside
-            .res
-            .get("node_warnings")
-            .map(PyValue::repr)
+            .field("node_warnings")
+            .as_ref()
+            .map(repr_value)
             .as_deref(),
         Some("[]")
     );
@@ -298,18 +341,15 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
         ),
         "single",
     );
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'int' object has no attribute 'rstrip'"
-    );
+    assert_eq!(failure.message, "'int' object has no attribute 'rstrip'");
     assert_eq!(failure.frames, vec![NEXT_CALL, GENEXPR_RSTRIP_ATTR]);
 }
 
 struct Lane(Option<&'static str>);
 
 impl BranchProbe for Lane {
-    fn branch(&mut self, _repo: &[u8]) -> Option<PyStr> {
-        self.0.map(PyStr::new)
+    fn branch(&mut self, _repo: &[u8]) -> Option<String> {
+        self.0.map(str::to_owned)
     }
 }
 
@@ -332,7 +372,7 @@ fn branch_helpers_follow_the_owner() {
     let conflict = branch_topology_conflict(&mut Lane(Some("single-node")), b"/r", Some("multi"))
         .expect("conflict");
     assert_eq!(
-        conflict.to_utf8().unwrap(),
+        conflict,
         "요청 topology='multi' 이 체크아웃 브랜치가 고르는 통로 'single' 와 다르다 — 브랜치를 바꾸거나 요청을 바꿔라(자동 교정하지 않는다). 정본 술어: topology_parity.sh"
     );
     assert!(
@@ -349,11 +389,20 @@ fn effective_keys(nodes: &str) -> String {
         &OK.replace("nodes: []", &format!("nodes: {nodes}")),
         "single",
     );
-    evaluation
-        .res
-        .get("effective_model_source")
-        .map(PyValue::repr)
-        .expect("effective_model_source")
+    let entries = evaluation.sources().expect("effective_model_source");
+    let fields: Vec<_> = entries
+        .iter()
+        .map(|(key, value)| {
+            let key = match key {
+                ManifestKey::Text(text) => repr_str(text),
+                ManifestKey::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
+                ManifestKey::Int(value) => value.to_string(),
+                ManifestKey::Float(value) => float_repr(*value),
+            };
+            format!("{key}: {}", repr_str(value))
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 #[test]
@@ -370,8 +419,8 @@ fn role_keys_follow_python_dictionary_semantics() {
         effective_keys("[{role: null}, {role: false}, {role: 0}, {role: \"\"}, 7, {role: true}]"),
         "{'node0': 'managed', 'node1': 'managed', 'node2': 'managed', 'node3': 'managed', True: 'managed'}"
     );
-    // A date is a valid key (only json.dumps refuses it later).
-    assert!(effective_keys("[{role: 2026-11-08}]").starts_with("{datetime.date(2026, 11, 8): "));
+    // A date-shaped role is text under YAML 1.2 core (h11: the 1.1 timestamp type is gone).
+    assert!(effective_keys("[{role: 2026-11-08}]").starts_with("{'2026-11-08': "));
 }
 
 #[test]
@@ -382,10 +431,7 @@ fn an_unhashable_role_is_the_owners_type_error() {
             "single",
         );
         assert_eq!(failure.class, "TypeError");
-        assert_eq!(
-            failure.message.to_utf8().unwrap(),
-            format!("unhashable type: '{name}'")
-        );
+        assert_eq!(failure.message, format!("unhashable type: '{name}'"));
         assert_eq!(
             failure.frames,
             vec![role_contract::manifest_gate::EFFECTIVE_KEY]
@@ -414,22 +460,19 @@ fn str_of_a_date_or_timestamp_role_is_not_its_repr() {
 }
 
 #[test]
-fn nan_role_keys_follow_object_identity() {
-    // `.nan` is one shared object, an aliased `!!float nan` is one object, a separate `!!float nan` is another: three keys
-    // (captured Y07: values custom, ephemeral, managed).
+fn a_nan_role_is_refused_by_the_reader_so_no_nan_key_reaches_the_gate() {
+    // The YAML 1.2 reader refuses `.nan`; the manifest never carries a NaN role, so there is no NaN key identity to keep.
+    let yaml = OK.replace("nodes: []", "nodes: [{role: .nan}]");
+    let error = yaml::from_str(&yaml).expect_err(".nan is an error");
+    assert!(!error.message.is_empty());
+}
+
+#[test]
+fn a_merge_key_in_a_node_reaches_the_gate_as_plain_keys() {
     let yaml = OK.replace(
         "nodes: []",
-        "nodes: [{role: .nan}, {role: .nan, model_source: custom}, {role: &n !!float nan}, {role: *n, model_source: ephemeral}, {role: !!float nan}]",
+        "nodes: [{role: main, model_source: custom}, {<<: {role: sub}}]",
     );
-    let man =
-        safe_load_objects(yaml.as_bytes(), &PyStr::new("fixture.yaml")).expect("fixture YAML");
-    let evaluation = evaluate_contract(&man, "single").expect("an answer");
-    assert_eq!(
-        evaluation
-            .res
-            .get("effective_model_source")
-            .map(PyValue::repr)
-            .as_deref(),
-        Some("{nan: 'custom', nan: 'ephemeral', nan: 'managed'}")
-    );
+    let evaluation = answered(&yaml, "single");
+    assert!(evaluation.sources().is_some());
 }

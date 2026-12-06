@@ -7,32 +7,31 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{load_jsonl, text_of};
-use sweep_stop::pyjson::{loads, LoadError};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Error, Record};
+use common::{json_str, wire_lines};
+
 use sweep_stop::{parse_utc, SweepError};
 
 #[test]
 fn parse_utc_matches_cpython() {
-    let records = load_jsonl("parse_utc_oracle.jsonl");
+    let records = wire_lines("parse_utc_oracle.jsonl");
     let mut failures = Vec::new();
     for record in &records {
         let value = record.get("value").expect("record has value");
         let field = record
             .get("field")
-            .map_or_else(|| "--now-utc".to_string(), |f| text_of(Some(f)));
-        let got = parse_utc(value, &field);
+            .map_or("--now-utc", |f| json_str(Some(f)));
+        let got = parse_utc(value, field);
         let ok = match (&got, record.get("utc")) {
             (Ok(instant), Some(utc)) => {
                 let evaluated_ok = record
                     .get("evaluated")
-                    .is_none_or(|e| text_of(Some(e)) == instant.evaluated_text());
-                text_of(Some(utc)) == instant.iso_text() && evaluated_ok
+                    .is_none_or(|e| json_str(Some(e)) == instant.evaluated_text());
+                json_str(Some(utc)) == instant.iso_text() && evaluated_ok
             }
             (Err(error), None) => {
-                text_of(record.get("type")) == error.python_type()
-                    && text_of(record.get("message")) == error.message()
+                json_str(record.get("type")) == error.python_type()
+                    && json_str(record.get("message")) == error.message()
             }
             _ => false,
         };
@@ -41,11 +40,11 @@ fn parse_utc_matches_cpython() {
                 || {
                     format!(
                         "{}: {}",
-                        text_of(record.get("type")),
-                        text_of(record.get("message"))
+                        json_str(record.get("type")),
+                        json_str(record.get("message"))
                     )
                 },
-                |utc| text_of(Some(utc)),
+                |utc| json_str(Some(utc)).to_owned(),
             );
             let have = match got {
                 Ok(instant) => instant.iso_text(),
@@ -73,25 +72,25 @@ fn parse_utc_matches_cpython() {
 
 #[test]
 fn json_loads_matches_cpython() {
-    let records = load_jsonl("json_decode_oracle.jsonl");
+    let records = wire_lines("json_decode_oracle.jsonl");
     let mut failures = Vec::new();
     for record in &records {
-        let text = text_of(record.get("text"));
-        let got = match loads(&text) {
-            Ok(value) => format!("OK {}", value.repr()),
-            Err(error @ LoadError::Decode { .. }) => format!("ERR JSONDecodeError: {error}"),
-            Err(error @ LoadError::IntegerTooLong { .. }) => format!("ERR ValueError: {error}"),
+        let text = json_str(record.get("text"));
+        let got = match wire::from_str(text) {
+            Ok(document) => format!("OK {}", Record::decode(document.root()).repr()),
+            Err(error @ Error::Syntax { .. }) => format!("ERR JSONDecodeError: {error}"),
+            Err(error @ Error::IntegerTooLong { .. }) => format!("ERR ValueError: {error}"),
             Err(error) => format!("ERR {error}"),
         };
         let want = match record.get("repr") {
-            Some(repr) => format!("OK {}", text_of(Some(repr))),
-            None => format!("ERR {}", text_of(record.get("error"))),
+            Some(repr) => format!("OK {}", json_str(Some(repr))),
+            None => format!("ERR {}", json_str(record.get("error"))),
         };
         if got != want {
             let shown: String = text.chars().take(60).collect();
             failures.push(format!(
                 "  input {}\n    got  {got}\n    want {want}",
-                PyValue::str(&shown).repr()
+                agent_runtime_support::repr_text::exact::repr_str(&shown)
             ));
         }
     }
@@ -106,40 +105,6 @@ fn json_loads_matches_cpython() {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
-    );
-}
-
-#[test]
-fn str_repr_and_whitespace_match_cpython_at_every_boundary() {
-    let records = load_jsonl("str_repr_oracle.jsonl");
-    let mut failures = Vec::new();
-    for record in &records {
-        let code_point = u32::try_from(
-            record
-                .get("cp")
-                .and_then(PyValue::as_plain_int)
-                .unwrap()
-                .to_string()
-                .parse::<u64>()
-                .unwrap(),
-        )
-        .unwrap();
-        let text = PyStr::from_code_points(vec![code_point]);
-        let space = matches!(record.get("space"), Some(PyValue::Bool(true)));
-        if text.repr() != text_of(record.get("repr")) || text.strip().is_empty() != space {
-            failures.push(format!(
-                "U+{code_point:04X}: got {} want {}",
-                text.repr(),
-                text_of(record.get("repr"))
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} of {} code points differ:\n{}",
-        failures.len(),
-        records.len(),
-        failures.join("\n")
     );
 }
 

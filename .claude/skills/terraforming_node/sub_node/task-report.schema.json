@@ -248,6 +248,30 @@
       "type": "string",
       "description": "메인이 알아야 할 한두 줄(예: NGC pull 시간, ray status GPU 수, 피드백 요청 근거)."
     },
+    "assembly_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "서브 자기조립 결과(`scan_node --assemble-sub-manifest` 가 stdout 의 assembly_summary 로 낸 것을 그대로 옮긴다). 메인 감독 대조(`render_sub_env.sh --verify-sub-assembly`)가 이 자리를 읽는다 — notes 같은 문자열 안의 JSON 을 읽지 않는다. 자기조립 위임의 리포트에만 싣는다.",
+      "required": ["self_role", "topology", "gpus_per_node", "gpu_model", "driver_version", "cuda_version", "terraforming"],
+      "properties": {
+        "self_role": {"type": ["string", "null"]},
+        "topology": {"type": ["string", "null"]},
+        "gpus_per_node": {"type": ["integer", "null"]},
+        "gpu_model": {"type": ["string", "null"]},
+        "driver_version": {"type": ["string", "null"]},
+        "cuda_version": {"type": ["string", "integer", "null"]},
+        "terraforming": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["complete", "branch_verified", "issued_by"],
+          "properties": {
+            "complete": {"type": ["boolean", "null"]},
+            "branch_verified": {"type": ["boolean", "null"]},
+            "issued_by": {"type": ["string", "null"]}
+          }
+        }
+      }
+    },
     "hitl": {
       "type": "object",
       "additionalProperties": false,

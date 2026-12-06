@@ -32,12 +32,13 @@ pub fn establish(wire: Box<dyn Wire>, host: &str, port: u16) -> Fetched<Box<dyn 
     let request = connect_request_bytes(host, port)?;
     let mut reader = BufferedReader::new(wire);
     reader.send_all(&request)?;
-    let (_version, status, reason) = read_status(&mut reader)?;
+    let status = read_status(&mut reader)?;
     read_headers(&mut reader)?;
-    if status != 200 {
+    if status.code != 200 {
         return Err(os_error(&format!(
-            "Tunnel connection failed: {status} {}",
-            strip(&reason)
+            "Tunnel connection failed: {} {}",
+            status.code,
+            strip(&status.reason)
         ))
         .into());
     }
@@ -78,20 +79,20 @@ mod tests {
         assert!(outcome(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_ok());
         assert!(outcome(b"HTTP/1.0 200 OK\r\nVia: x\r\n\r\n").is_ok());
         let refusal = raised(b"HTTP/1.1 403 Forbidden\r\n\r\n");
-        assert_eq!(refusal.class, "OSError");
+        assert_eq!(refusal.class(), "OSError");
         assert_eq!(
-            refusal.message.to_utf8().unwrap(),
+            refusal.message.to_owned(),
             "Tunnel connection failed: 403 Forbidden"
         );
         assert_eq!(
-            raised(b"HTTP/1.1 204\r\n\r\n").message.to_utf8().unwrap(),
+            raised(b"HTTP/1.1 204\r\n\r\n").message.to_owned(),
             "Tunnel connection failed: 204 "
         );
     }
 
     #[test]
     fn a_damaged_reply_raises_the_http_client_exception() {
-        assert_eq!(raised(b"not HTTP\r\n\r\n").class, "BadStatusLine");
-        assert_eq!(raised(b"").class, "RemoteDisconnected");
+        assert_eq!(raised(b"not HTTP\r\n\r\n").class(), "BadStatusLine");
+        assert_eq!(raised(b"").class(), "RemoteDisconnected");
     }
 }

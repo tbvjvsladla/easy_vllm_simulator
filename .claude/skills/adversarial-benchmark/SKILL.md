@@ -18,7 +18,7 @@ description: >-
 **런타임블럭 검증 스킬**. 동기 = self-preference 사건(에이전트가 DeepSeek 15 t/s 를 "천장"으로 자기-선호 →
 사용자 외부 레퍼런스가 반증; testlog_26063004). **기능 스모크는 *작동*만, 이 스킬은 *성능*을 별도 게이트.**
 
-> **§0.0 진입 전제 — 테라포밍-완수 Flag 게이트 (헌법 §테라포밍-완수 Flag 게이트 따름정리 · plan_26063018)**: bench·verdict 는 *돌고 있는 serve* 전제 — 그 serve 자체가 recipe/upstream(=Flag)을 거쳤다(**전이적 게이트**). 직접 진입 시에도 `manifest_contract.sh --require-flag`가 manifest 존재·`terraforming.complete/branch_verified`·HW 사실·model source를 검사하고, `self_role: sub`이면 `terraforming.issued_by: main`까지 fail-closed로 요구한다. 미발급이면 **info-only**(루프라인 개념 설명 OK / bench·verdict ✗)다. SSH가 프로비저닝된 endpoint를 인증하며 unsigned Agent Card는 capability/discovery metadata일 뿐 실행 readiness의 credential이나 면제가 아니다. egress는 스캔 시점 attestation이고 서브는 자기 검색 이력을 `external_search[]`로 회수한다.
+> **§0.0 진입 전제 — 테라포밍-완수 Flag 게이트 (헌법 §테라포밍-완수 Flag 게이트 따름정리 · plan_26063018)**: bench·verdict 는 *돌고 있는 serve* 전제 — 그 serve 자체가 recipe/upstream(=Flag)을 거쳤다(**전이적 게이트**). 직접 진입 시에도 `manifest_contract.sh --require-flag`가 manifest 존재·`terraforming.complete/branch_verified`·HW 사실·model source를 검사하고, `self_role: sub`이면 `terraforming.issued_by: sub`(서브 자기조립)와 `terraforming.confirmed_by: main` + `confirmed_at`(메인 감독 확인)까지 fail-closed로 요구한다. 미발급이면 **info-only**(루프라인 개념 설명 OK / bench·verdict ✗)다. SSH가 프로비저닝된 endpoint를 인증하며 unsigned Agent Card는 capability/discovery metadata일 뿐 실행 readiness의 credential이나 면제가 아니다. egress는 스캔 시점 attestation이고 서브는 자기 검색 이력을 `external_search[]`로 회수한다.
 
 > 설계 원칙(하네스 엔지니어링): **측정·루프라인·게이트는 결정론 스크립트**(`scripts/`). LLM 은 **외부검색(E)·
 > 정성 진단·재탐색 힌트**만 생산해 결정론 게이트에 투입한다. PASS/REFUTE 는 규칙이 결정(LLM 다수결 아님).
@@ -53,6 +53,23 @@ description: >-
 6. **판정(결정론 게이트)** — `judge_bench.sh <config> --authority {weak,explicit,explore}` (roofline→verdict 체인 · 권한 인자 필수 · 기본값 없음). 판정 규칙 자체는 `verdict_rule.sh --authority {weak,explicit,explore}`(§2 — 기본 `weak`; 사용자가 목표를 HITL 명시했을 때만 `explicit`; 사용자가 *광범위 탐색/목표 미설정*을 HITL 지시했을 때만 `explore`). PASS → done-게이트 클리어 / REFUTE → 기각 리포트 + **escalation 후보 적재** → 종결 HITL(cap 한정, **`explore` 에서는 해제** — 다음 항목으로 진행) / NEEDS_RUBRIC → (c) 사용자 백스톱.
 7. **종결 발행** — cap 소진 or PASS 로 종결되면 사람용 report(항상) + 인증서(explicit ∧ PASS 시만) 발행(`references/lite-and-publication.md` §2).
 
+## Native GuideLLM resource decision
+
+For Single Native, use the Terraforming-installed absolute `R/.claude/runtime/native/native_runtime` entrypoint for full, sweep, broad, lite and resource decisions. Terraforming publishes the private root R and its binding during provisioning. See [owner-private Native installation](../terraforming_node/references/install/native_runtime.md) in the reviewed install source.
+
+Direct full runs, sweeps and broad cells carry the decision status in [the code table](../../rules/codes.tsv). On that status, read the JSON request printed by the launcher. The authoritative request is under `R/output/single/benchlog/native_resource/CAMPAIGN/CELL/RUN/`. Its `hitl` object carries the exact prompt, two options and request ID. Present the same two options through the existing human-question channel. An existing delegated relay can present the request as `status=input-required`, `hitl.needed=true`, the two labels in `hitl.prompt` and the original request ID. The runtime owner records the explicit user selection through the protected entrypoint. Further full work on the affected instance follows the recorded decision.
+
+`stage: before_full` records measured prelaunch host or ancestor headroom, including any current C1 enforced host floor. `stage: during_full` records an unsuccessful measurement with local memory exhaustion observed by its own guard. Both stages require the same protected serving instance. See the [Native runtime contract](references/native-guidellm.md).
+
+Use these actions at the protected entrypoint.
+
+- `reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm` authorizes the upstream owner to reduce the current vLLM footprint. Use the protected upstream restart and verify the successor using `successor CELL NEW_RUN CAMPAIGN OLD_RUN REQUEST_ID`. Retry full with that new run and the original budget after headroom has been verified.
+- `reply CELL RUN CAMPAIGN REQUEST_ID lite-only` authorizes lite on the verified current instance. Run `lite CELL --native-run-id RUN --backend BACKEND` if a same-instance PASS raw is needed. Use `retain-lite CELL RUN CAMPAIGN REQUEST_ID LITE_RAW` to record verified lite completion. Full certificates and full hints require valid full completion.
+
+The request records the declared budget and the supervisor's Linux MemAvailable and limiting cgroup-v2 ancestor observation when available. GuideLLM's host-memory budget is independent of discrete GPU capacity. Missing protection, invalid evidence, and generic payload failures follow the ordinary refusal or measurement-failure path. Scope, boot, live process and endpoint are checked again when accepting a reply.
+
+[Native installation and serving-owner contract](references/native-guidellm.md)
+
 ## Failure → reference routing
 
 | 실패 신호 | 라우팅 대상 (정확 경로) |
@@ -66,10 +83,7 @@ description: >-
 
 ## 2. 루브릭 authority 모델 — 트리거 기반 (2026-08-15 신설 · `plan_26081514` Q4/Step 5)
 
-> **왜 필요했나**(본 세션 실증): 이 스킬은 **약한 권한**만 갖고 있었다 — E(외부 레퍼런스)가 무조건
-> 정본이라, 사용자가 HITL 로 목표를 명시해도 E 가 이겼다. R0~R3 사다리에서 **E=41 t/s 가 REFUTE**
-> 를 내는데 **사용자 목표 30 t/s 는 PASS** 인 상태가 되어, 진행하려면 매번 사람 서명(성능 면제 · 2026-10-11 폐기)이
-> 필요했다. 루브릭 정의는 **이 스킬이 소유**하므로 권한 전환도 여기서 정의한다.
+루브릭 정의는 **이 스킬이 소유**하므로 권한 전환도 여기서 정의한다. 배경·`explore` 계약·발행 자격·밸런스 축 상세는 `references/rubric-and-lenses.md` §6 이다.
 
 | 상태 | 루브릭 **정본** | 발동 조건 | `verdict_rule.sh` |
 |---|---|---|---|
@@ -78,66 +92,7 @@ description: >-
 | **탐색 권한**(트리거 · 2026-08-22 신설) | **E**(외부 레퍼런스) — 단 **문턱으로 쓰지 않는다** | 사용자가 HITL 로 *"목표 0 / NULL / None / 광범위 탐색"* 지시 | `--authority explore` → **E > expected**(`c` 칸 **부재**). `--target-tps` 는 **금지(exit 2)** |
 
 - **트리거 발동 시 c 달성 = PASS** 이며 사람 서명이 불요하다(본 세션 B1 마찰의 제거점).
-- ★ **판정(PASS/REFUTE)은 성능 게이트이지 발행 게이트가 아니다**(2026-10-11 사용자 결정 · `plan_26101104` Step 1 · 계약 v8 §3.2).
-  어느 권한이든 hint 발행(승격) 자격은 **서빙 성립 ∧ lite·full 유효 측정**이고, 판정은 태그 배너·카탈로그 판정 열로 **표시만**
-  된다. PASS/REFUTE 가 모는 것은 이 스킬의 **loop-until-done**(재탐색)뿐이다. 인증서는 여전히 **explicit ∧ PASS** 때만 발행된다.
-  사람 서명 성능 면제 필드는 **폐기**됐다(writer 가 없어 실제로 열린 적이 없다 · M1 실례).
-- ★ **기준 부재 = `OBSERVATION-ONLY`** — c 도 E 도 없고 expected 도 산출 불가해 `verdict_rule.sh` 가 `NEEDS_RUBRIC`(사다리 공백)을
-  내는 셀(마이너·파인튜닝·Unknown 아키텍처)은 발행 기록에서 `--verdict OBSERVATION-ONLY --verdict-json-src <verdict.json>` 으로
-  **관측 발행**한다(판정 주장 ✗ · 인증서 ✗ · 루프 없음). 같은 `NEEDS_RUBRIC` 이라도 물리 초과(문턱은 있다)·spec accept_len 결손은
-  관측 전용이 아니다 — 발행기가 거부한다(루브릭·측정을 고친다).
-
-### 2.1 `explore` 계약 — 게이트 미설정 상태 (`plan_26082219` D2·U1)
-
-> **`--target-tps 0` 은 explore 가 아니다.** 상수 0 투입은 **loud reject(exit 2)** 이며 explore 로 자동
-> 매핑하지 **않는다** — 자동 매핑은 에이전트/스크립트가 authority 를 전환하는 것이고(트리거는 사용자만
-> 당긴다), 산출물에서 사용자가 `weak` 를 의도했는지 `explore` 를 의도했는지 구분 불가하게 만든다
-> (표시 없는 권한 전환 금지). 오타(`3O`→파싱실패 0)가 조용히 탐색모드가 되는 것도 같은 이유로 막는다.
-
-- **`c` 칸을 사다리에서 제거한다.** explore 의 정의가 *"목표를 세우지 않는다"* 이므로 `c` 는 존재해서는
-  안 되는 값이다. 칸을 남겨두면 "explore 인데 목표가 있다"는 **모순 상태가 표현 가능**해지고, 그 모순이
-  다시 침묵 폴백의 자리가 된다. 출력의 `rubric.target_c` 는 explore 에서 **항상 `null`** 이고
-  `rubric.candidates[]` 에 `{"source":"c(user_target)","state":"absent-by-authority"}` 로 남는다.
-- **`E` 는 explore 에서도 사라지지 않는다** — `weak` 와 동일하게 1순위이며 `rubric.reference_E` 상수
-  보존 규칙은 **전 authority 불변**이다(칸 비교의 성립 조건).
-- **실질은 오케스트레이션 해제다**: REFUTE 여도 다음 항목으로 진행한다(loop-until-done 해제). 이는 판정
-  규칙이 아니라 오케스트레이션 계약이므로 산출물이 `rubric.loop_until_done: false` 로 스스로 밝힌다.
-  ⚠ 해제 대상은 *재탐색 강제*이지 `reconciliation_cap` 이 아니다 — §3 의 cap→Model-C 규율은 **불변**이다.
-- ★ **hint 발행 자격(승격 기준)이 바뀐다 — `explore` 에서는 성능 판정이 게이트가 아니다**(2026-08-22
-  사용자 결정 · `plan_26082219` U1 해소):
-
-  | | `weak`·`explicit` | **`explore`** |
-  |---|---|---|
-  | 승격 게이트(= hint 발행 자격 · 2026-10-11 통일) | **서빙 성립(기능) ∧ 유효 측정**(`floor > 0` ∧ `ratio ≠ null` ∧ `primary_source` ∧ 출처 표시) — 판정 무관 | **동일** — 서빙 성립(기능) = 모델이 실제로 떠서 curl 통신으로 응답을 낸다 **∧ 유효 측정** |
-  | `PASS`/`REFUTE` 의 지위 | **성능 게이트** — loop-until-done(재탐색)을 몬다 · 발행은 막지 않는다(표시만) | **서술** — 벽 지도 데이터(어디서 얼마나 못 미쳤나) · loop-until-done 해제 |
-
-  - "서빙 성립"의 기계 증거는 `runtime.health_ok ∧ containers[].oom_killed=false ∧
-    runtime.functional_smoke_passed` 이며, 이는 `completion_gate.sh` 의 **runtime tier 가 이미 강제**한다
-    (그 관문을 통과하지 못하면 어떤 authority 로도 evidence-complete 에 못 간다).
-  - **공허 PASS 배제 규칙은 어느 authority 에서도 불변이다** — `floor = 0` 은 **어떤 모드에서도** 승격
-    불가다. explore 가 무는 것은 *문턱의 높이*이지 *측정의 유효성*이 아니다.
-  - 인증서 이음매(2026-09-29 해소 · plan_26092908 §4.8 · 옛 "잔여 경계" 2026-08-22 의 후계): 인증서는
-    **explicit ∧ PASS 때만 발행**된다(PASS-only 규칙은 그대로다 · `judge_bench.sh`). explore 로 끝난 항목은
-    PASS 든 REFUTE 든 인증서를 갖지 못하고, 그 승격은 **manifest rubric carrier**
-    (발행기가 `verdict.json` 에서 옮긴 `rubric_authority`·`floor_tps`·`ratio`·`primary_source` · 출처 표시
-    `rubric_source`) 경로로 열린다 — `completion_gate` 가 bench_report 판정 표의 `verdict`·`루브릭 권한` 행을
-    그 carrier 와 교차검증하고(`CERTIFICATE_WAIVED_NON_ISSUING_AUTHORITY` · 불일치 = `CERTIFICATE_WAIVER_UNCORROBORATED`),
-    공허 PASS 배제(floor>0 ∧ ratio)도 carrier 에서 그대로 요구한다(`CERTIFICATE_WAIVED_RUBRIC_CONTRACT_UNMET`).
-    권한의 출처 표시가 없으면(옛 manifest) 종전대로 인증서를 요구한다(fail-closed). 그 전에는 explore PASS 셀이
-    게이트의 인증서 요구에 막혀 인증서를 손으로 만들었다(DS4F · 2026-09-28).
-- ★ **밸런스 축(`--node-vram-gib`)도 explore 에서는 서술이다**(2026-08-22 · U1 후속). 노드간 VRAM
-  편차는 decode-tps 축과 **직교**하지만 성질은 같은 *성능 문턱*이므로, explore 에서 그것만 게이트로
-  남기면 U1 계약이 옆문으로 뚫린다. 값은 종전대로 전부 기록하되(`balance.pass` · `balance_dev` ·
-  `node_vram_gib`) **`verdict` 를 `REFUTE` 로 뒤집지 않는다**.
-  - 우회의 실체: 밸런스가 `verdict` 를 뒤집으면 → 인증서가 **PASS 때만 발행**되는 규칙에 걸려 미발행 →
-    인증서가 없으면 당시 `completion_gate.py` 의 explore 승격 경로(`cert_rubric_authority=='explore'`)가
-    닫혀 사람 서명을 강요했다(역사 · 2026-10-11 발행 게이트 통일 뒤로는 발행이 막히지 않는다). 지금도 뒤집지 않는
-    이유는 explore 의 **서술 계약**이다 — 뒤집으면 해제한 loop-until-done 이 이 축으로 되살아난다.
-  - **`weak`·`explicit` 은 종전 그대로 게이트다** — `balance_dev > --balance-tol` → `REFUTE` +
-    `failure_axis="balance"` + recipe-explorer loop-back. 이 완화는 **explore 에만** 적용된다.
-  - 출력이 스스로 밝힌다(헌법 §결정론 규율 — 출처 표시): `balance.gates_verdict` 가 `true`(게이트) /
-    `false`(서술)이며, explore 의 편차 초과는 `refuted_claims` 가 아니라 `diagnosis_hint` 에 **벽 지도
-    데이터**로 적힌다(기각 목록과 서술을 섞지 않는다).
+- 판정(PASS/REFUTE)은 성능 게이트이지 발행 게이트가 아니다 — 발행 자격은 서빙 성립 ∧ 유효 측정이고, 인증서는 **explicit ∧ PASS** 때만 발행된다. 기준 부재(`NEEDS_RUBRIC`)는 `OBSERVATION-ONLY` 관측 발행이다. `explore` 계약(`c` 칸 부재 · loop-until-done 해제 · 밸런스 축 서술)은 `references/rubric-and-lenses.md` §6.1 이다.
 - **E 는 사라지지 않는다** — 트리거 상태에서도 `rubric.reference_E` 로 **칸 비교용 상수**로 보존된다.
   R0~R3 같은 사다리 비교는 "모든 칸이 같은 E 로 재어졌다"가 성립 조건이므로, 우선순위만 바뀌고
   **상수 자체는 불변**이어야 한다. E 를 지우면 칸 간 비교가 무효가 된다.
@@ -211,11 +166,11 @@ description: >-
 - `scripts/roofline.sh` — (a) spec-aware R_fp/R_token/expected(manifest+config/index). **accept_len 은 R_token 과 expected_achievable(= realistic_fraction × accept_len × R_fp) 양쪽에 곱해진다** — E·c 가 없으면 expected 가 primary 이므로 accept_len 은 상한만이 아니라 합격선을 움직인다(2026-09-14 · plan_26091407 F6). 그래서 값 옆에 `accept_len_source` 를 싣고 그 닫힌 어휘를 이 파일이 소유한다: `measured`(판정 레벨 measured.json 실측 승계) · `declared`(사람 `--accept-len` 명시) · `declared-absent`(spec 미선언 — 1.0 이 정상) · `absent`(실측도 명시도 없음 — 1.0 은 자리표시자, 뜻은 판정기가 정한다). 무효 값(비유한·<1)은 조용히 1.0 으로 눕히지 않고 exit 2 다(모델을 읽기 전에 판정한다). ⚠ `parse_guidellm` 의 `spec_axis_source=declared-absent`(lite 승계원 부재 명시)는 **다른 층의 같은 토큰**이며 이 어휘로 옮기지 않는다 — roofline 기준으로는 선언 지문에 따라 `absent` 또는 `declared-absent` 다.
 - `scripts/run_bench.sh` · `scripts/parse_bench.sh` — 측정 M(+engine-log 교차). `--tool vllm|guidellm`(기본 `vllm`)이 도구를 고른다 — **lite 는 언제나 `vllm bench serve`**, full 만 GuideLLM 으로 간다(도구 구성 `full = lite ∪ GuideLLM` · 반복 축을 포함한 정의는 위 **full bench 의 정의**). 두 경로를 이질적으로 유지하는 것이 설계다: 통합하면 같은 버그가 양쪽에 균일하게 먹어 **일치해 보이면서 둘 다 틀리는** 상태가 되고, 실제로 그 이질성이 실결함 2건을 잡았다(2026-09-01·09-03).
 - `scripts/parse_guidellm.sh` — GuideLLM `benchmarks.json` → **`parse_bench` 와 동일 계약**의 측정 M(소비자가 도구를 몰라도 되게). 정본 지표도 그대로 `1000/median(TPOT)`. **spec 축은 추측하지 않고 요구한다** — GuideLLM 은 수용길이를 보고하지 않는데 `verdict_rule` 은 `spec_on` 으로 물리 상한을 R_token/R_fp 중에서 고르므로, 조용한 False 는 거짓 판정이 된다. `--accept-len-src`(같은 스윕 lite 레그에서 승계) 또는 `--spec-axis-absent`(부재 명시) 중 **정확히 하나**가 필수다. 승계원은 **`vllm bench serve` 결과**여야 한다 — lite raw 포인터 문서(`bench_warm_json` …)를 넘기면 exit 2(2026-09-14: 종전에는 포인터 문서를 받아 None 을 조용히 승계해 spec 선언 GuideLLM 스윕이 전부 결손으로 기록됐고, `sweep_bench.sh` 는 이제 포인터가 가리키는 warm JSON 을 넘긴다). **`--self-test`**(G1~G25 · 실측 산출물 픽스처 포함).
-- `scripts/verdict_rule.sh` — 결정론 PASS/REFUTE 게이트(**`--authority weak|explicit|explore`** = E>c>expected / c>E>expected / E>expected(c 부재)(§2), like-with-like, spec-off 강제함수, 밸런스 축 — **`explore` 에서 밸런스는 게이트가 아니라 서술**(§2.1)). `explicit` + `--target-tps` 부재, `explore` + `--target-tps` 존재, `--target-tps|--reference-tps ≤0·NaN·Inf`, `--tolerance ∉[0,1)` 은 전부 **fail-closed(exit 2)** — 침묵 폴백 금지. **spec 축**(2026-09-14 · plan_26091407 §4.1): `--spec-declared on|off|unknown`(sweep meta 승계) × `roofline.accept_len_source` 로 물리 상한을 고른다 — `off` → R_fp(결손 아님) · `on` ∧ 실측/명시 → R_token · `on` ∧ 결손/무효 → **`NEEDS_RUBRIC` + `reason_code: SPEC_ACCEPT_LEN_MISSING`**(failure_axis=establish · 1.0 자동 대체 ✗) · `unknown`(지문 없는 과거 sweep) → 종전 `measured.spec_on` 보존. `off` ∧ 실측 spec_on 은 측정 우선 + 불일치 기재(게이트 ✗) · `off` ∧ 실측 spec_off 인데 accept_len > 1 이 곱해졌으면 상한 R_fp + 불일치 기재. 해소 결과는 `rubric.spec_axis` 로 산출물에 실린다. `SPEC_ACCEPT_LEN_MISSING` 의 소유는 이 파일이다. **`--self-test`** 로 T1~T23 결정론 자체검사(파일 입력 불요 — T16 = explore 밸런스=서술 회귀 · T18~T23 = spec 축).
+- `scripts/verdict_rule.sh` — 결정론 PASS/REFUTE 게이트(**`--authority weak|explicit|explore`** = E>c>expected / c>E>expected / E>expected(c 부재)(§2), like-with-like, spec-off 강제함수, 밸런스 축 — **`explore` 에서 밸런스는 게이트가 아니라 서술**(`references/rubric-and-lenses.md` §6.1)). `explicit` + `--target-tps` 부재, `explore` + `--target-tps` 존재, `--target-tps|--reference-tps ≤0·NaN·Inf`, `--tolerance ∉[0,1)` 은 전부 **fail-closed(exit 2)** — 침묵 폴백 금지. **spec 축**(2026-09-14 · plan_26091407 §4.1): `--spec-declared on|off|unknown`(sweep meta 승계) × `roofline.accept_len_source` 로 물리 상한을 고른다 — `off` → R_fp(결손 아님) · `on` ∧ 실측/명시 → R_token · `on` ∧ 결손/무효 → **`NEEDS_RUBRIC` + `reason_code: SPEC_ACCEPT_LEN_MISSING`**(failure_axis=establish · 1.0 자동 대체 ✗) · `unknown`(지문 없는 과거 sweep) → 종전 `measured.spec_on` 보존. `off` ∧ 실측 spec_on 은 측정 우선 + 불일치 기재(게이트 ✗) · `off` ∧ 실측 spec_off 인데 accept_len > 1 이 곱해졌으면 상한 R_fp + 불일치 기재. 해소 결과는 `rubric.spec_axis` 로 산출물에 실린다. `SPEC_ACCEPT_LEN_MISSING` 의 소유는 이 파일이다. **`--self-test`** 로 T1~T23 결정론 자체검사(파일 입력 불요 — T16 = explore 밸런스=서술 회귀 · T18~T23 = spec 축).
 - `scripts/resolve_guidellm.sh` — **버전 해소(스테이징 평면)**. 기본은 **최신 릴리즈**를 GitHub Releases 에서 결정론으로 해소하고(`--version` 으로 선언 override), `--record` 로 `bench_tool_pin.json` 에 병합한다. 네트워크로 못 풀면 **조용히 옛 버전으로 떨어지지 않고 exit 3**(버전을 선언하라). **`--self-test`**(T1~T9).
 - `scripts/resolve_bench_tool.sh` + `bench_tool_pin.json` — **실행 평면의 해소·기록**. 네트워크를 쓰지 않고 로컬 이미지를 확인만 한다. 이미지 부재는 **자동 pull 하지 않고 exit 3**(사전 스테이징 계약 — airgap-safe 불변식 보존). **2026-09-05(`plan_26090516` ③ 3-8 · `audit_26090515` G-C3): digest 드리프트 게이트(exit 4)는 삭제됐다** — 핀=버전고정은 "기본은 최신 릴리즈"라는 결정과 충돌해 버전을 올릴 때마다 하네스를 고쳐야 했다. digest 는 이제 **관문이 아니라 측정 provenance** 이며, 실제로 돈 이미지의 digest·요청 포맷이 런별 사이드카(`bench_tool_<config>.json`)를 거쳐 인증서 소프트 지문(`bench_tool_image_digest`·`bench_endpoint`·`bench_max_error_rate`)과 hint 동봉 문서의 **측정 구성 표**에 실린다(기재 · 게이트 ✗ · 축 A/B). **`--self-test`**(P1~P9).
 - `scripts/judge_bench.sh` — **루브릭 권한 통로**(roofline → verdict 체인). `--authority` 는 **필수이며 기본값이 없다** — 권한은 사용자 HITL 트리거이지 스크립트의 판단이 아니고, 기본값을 두면 "사용자가 약한 권한을 골랐다"와 "아무도 안 골랐다"가 구분 불가가 된다(이것이 1년간 explore 인증서 0건이었던 원인이다). 권한↔`--target-tps` 조합 규칙은 **복제하지 않고** `verdict_rule.sh` 의 exit 2 를 그대로 전달한다. 루프라인 입력은 `sweep_index.json` meta 에서 **승계**한다(파생 복제 ✗). **accept_len 은 승계 XOR 부재 명시**다(2026-09-14 · plan_26091407 §4.1 — `parse_guidellm` 의 규율을 동형 적용): 사람 `--accept-len` → `declared` · 없으면 판정 레벨 `level_NN/measured.json` 의 유효 실측 → `measured` · 실측 없음 ∧ `meta.spec_declared=off` → `declared-absent` · 그 밖 → `absent`(결손 여부는 판정기가 정한다). spec 선언 지문 `meta.spec_declared`(`sweep_bench.sh` 가 서빙 yaml·러너 sh 의 `speculative-config` 에서 기록 · 부재 = `unknown`)는 판정기에 `--spec-declared` 로 넘긴다. 사람 명시가 유효 실측을 덮으면 `accept_len_evidence` 에 `shadowed measured=<v>` 를 남긴다(기재만). roofline/verdict 는 **짝으로 원자적 교체**한다 — 둘 다 임시 자리에 쓰고 둘 다 성공했을 때만 옮기므로, 제자리 재판정이 exit 2 로 끝나도 정본 짝이 찢어지지 않는다. 재판정 자리는 `--out-dir DIR`(roofline/verdict 를 sweep 디렉터리가 아닌 DIR 에 쓰고 **인증서 자동 발행을 억제**) · 제자리 억제는 `--no-publish`. **`--self-test`**(`scripts/selftest_judge_bench.sh` · J1~J11 — 배포되는 사본을 임시 git 저장소에서 돌리고 발행기는 스텁 · roofline 조합 계약 직접 음성대조 포함 · verify_distribution 이 매번 부른다).
-- **lite ⊂ full(2026-09-29 · `plan_26092923`)** — lite 는 full 의 **첫 단계이자 진입 게이트**다. `lite_metrics.judge_lite` 가 성립만 판정해 raw 에 `lite_verdict` 를 적는다(pass · measurement_path_failed · server_failed — 임계값 없음 · 단일 권위) · `lite_bench.sh` 종료코드 0/6/7 은 그 파생이고 호출부는 raw 부재·모르는 값을 불통과로 읽는다. `sweep_bench.sh` 는 lite 불통과면 **GuideLLM 에 들어가지 않고** 6/7 로 끝난다. lite 통과는 **lite 등급 인증서**(`benchmark_mode: lite` · `verdict: not_applicable` · `lite_verdict: pass`)를 연다 — β lite-only 셀은 `--publish-report`, γ 강등 셀은 sweep 경로. 그 인증서는 hint 발행 자격의 근거이고 **성능 완료는 여전히 full 인증서만** 연다(completion_gate). α 서빙 직후 자동 핸드오프는 판정을 기록·보고만 한다. ② `server_failed` 는 **재발동 제안**까지 기계가 나른다(2026-09-29 `plan_26092923_58_27`): `classify_cell --lite-raw` 가 셀 사유 `lite_server_failed` 로 옮기고 캠페인 셀이면 `campaign_init --cell-set --lite-raw` 가 cap 차감·제안을 적으며 explorer 가 그 셀의 cap 을 줄인다(실행은 사람 승인). native 평면은 `--engine-log` 필수(lite·sweep). 계약 검사 `conformance_full_superset_lite.sh` E·E②(게이트 포함 · D1 연결거부 픽스처 · ② 배선) · 격리 시험 `selftest_lite_gate.sh` K1~K8.
+- **lite ⊂ full(2026-09-29 · `plan_26092923`)** — lite 는 full 의 **첫 단계이자 진입 게이트**다. `lite_metrics.judge_lite` 가 성립만 판정해 raw 에 `lite_verdict` 를 적는다(PASS · measurement_path_failed · server_failed — 임계값 없음 · 단일 권위) · `lite_bench.sh` 종료코드 0/6/7 은 그 파생이고 호출부는 raw 부재·모르는 값을 불통과로 읽는다. `sweep_bench.sh` 는 lite 불통과면 **GuideLLM 에 들어가지 않고** 6/7 로 끝난다. lite 통과는 **lite 등급 인증서**(`benchmark_mode: lite` · `verdict: not_applicable` · `lite_verdict: PASS`)를 연다 — β lite-only 셀은 `--publish-report`, γ 강등 셀은 sweep 경로. 그 인증서는 hint 발행 자격의 근거이고 **성능 완료는 여전히 full 인증서만** 연다(completion_gate). α 서빙 직후 자동 핸드오프는 판정을 기록·보고만 한다. ② `server_failed` 는 **재발동 제안**까지 기계가 나른다(2026-09-29 `plan_26092923_58_27`): `classify_cell --lite-raw` 가 셀 사유 `lite_server_failed` 로 옮기고 캠페인 셀이면 `campaign_init --cell-set --lite-raw` 가 cap 차감·제안을 적으며 explorer 가 그 셀의 cap 을 줄인다(실행은 사람 승인). native 평면은 `--engine-log` 필수(lite·sweep). 계약 검사 `conformance_full_superset_lite.sh` E·E②(게이트 포함 · D1 연결거부 픽스처 · ② 배선) · 격리 시험 `selftest_lite_gate.sh` K1~K8.
 - `scripts/lite_bench.sh` · `scripts/lite_metrics.sh` — lite 오케스트레이터 + 5종 메트릭 렌더 + lite 판정. `--publish-report`(기본 off — 자동 핸드오프·full 스윕 lite 레그는 발행하지 않는다)면 종결부가 `render_report.sh --lite-only` 로 경량 리포트를 발행하고, 실패는 exit 5(raw 는 남는다). 격리 자체검사 `scripts/selftest_lite_report.sh`(shim · L1~L10 · verify_distribution 이 매번 부른다).
 - `scripts/repeat_axis.sh` — **full bench 반복 축의 단일 소유자**(2026-09-14 · plan_26091407 §4.4). `FULL_REPEATS_MIN`(=3 · `campaigns/_template/campaign.schema.json` `budgets.repeats.minimum` 과 자체검사가 **교차검증**) · 반복 수 해소 `resolve`(argv `--repeats` > 활성 캠페인 `campaign.yaml budgets.repeats` > full 정의값 3 · 활성 캠페인 해소는 Rust native 캠페인 읽기면(role-contract · Python 0) · 출처를 값 옆에 적는다 · <3·비정수·선언 파손은 exit 2 · 해소자 부재만 fail-loud 대체) · run 경계 기록 `record-run` · 레벨 집계 `aggregate-level`(대표 run = 첫 완주 run 의 `measured.json` 에 `runs[]`·`repeats_completed`·`repro_band_pct`·`repro_band_source=measured(n=N)`·`repeat_kind` 를 덧붙이고 **대표 필드는 그대로** 둔다) · 요약 `summarize`(레벨별 완주·재현 밴드 `(max−min)/mean×100`·레벨 run 시도 합·**스윕이 멈춘 자리** `stop` ∈ {`repeat-break`(대표 run 이 선 레벨의 run k≥2 실패), `clamp`(레벨 첫 run 실패 · 경계 사실 `clamp_run`)}와 시각 대조 창 = 직전 run 시작~끊긴 run 끝) · **반복 조건** `repetition_established`(범위 = 판정점 — 판정점 완주 ≥3 이면 성립 · 경계 레벨의 반복 중단은 적응 상한 클램프 · 판정점에서 끊기면 불성립 · 경계 밖 정의 미만·runs[] 부재·판정점 부재는 판정 불가). 블랙박스 사인은 보지 않고 bench_mode 도 확정하지 않는다. `repeat_kind` 는 `warm-rerun`(구현)·`cold-restart`(선언 슬롯만). **`--self-test`**(A1 · B1~B3 · P1~P2 · R1~R9 · G1~G9 · H1~H11).
 - `scripts/sweep_bench.sh` · `scripts/render_report.sh` · `scripts/publish_benchmark_record.sh` — full 종결 스윕·report·인증서. **반복 축**(2026-09-14): `sweep_bench.sh --repeats N`(생략 시 `repeat_axis resolve` · `--campaign-id` 로 캠페인 지정 · **N<3 명시는 exit 2** · 선언 오류도 부하 전에 exit 2)이 레벨마다 run 1..N 을 같은 serve 에 연속으로 잰다 — run 1 은 `level_NN/`(종전 배치 · 판정점·인증서·judge_bench 승계가 읽는 대표 run), run k≥2 는 `level_NN/run_KK/`. **반복 대상은 레벨 측정 레그**이고 lite 선행 레그는 1회다(cold TTFT 는 반복하면 cold 가 아니다 · 레벨 run 들이 그 lite warm JSON 을 spec 승계원으로 함께 쓴다). 레벨 첫 run 실패는 종전 적응 상한 클램프(절삭 · 경계 사실 `repetition.clamp_run`)이고, run k≥2 실패는 **반복 중단 즉시 신호**(남은 반복·상위 레벨 중단 — 끊긴 동시성은 반복해 버티지 못한 포화 경계라 클램프와 같은 이유 · truncation.log `truncated-above … repeat-break`)다. 이 스크립트는 raw `runs[]`·`sweep_index.repetition`(요청·출처·레벨별 완주·밴드·멈춘 자리)만 쓰고, **종료부에서 판정 소유자 `classify_cell.sh`(bench-mode 모드)를 불러** 판정 기록 `bench_mode.json` 을 남긴다(규칙 복제 ✗ — 정규 경로 sweep_bench → judge_bench → render_report·인증서에서도 기록이 생긴다 · 실패는 스윕을 죽이지 않고 경고). 재조립(`--reassemble-only`)은 요청 반복·출처·클램프 경계 사실을 기존 index 에서 **승계**하고 선언을 다시 읽지 않으며(측정하지 않은 반복 수 ✗ · 반복 인자를 주면 exit 2), 복원 레벨을 **기존 index 의 levels[]** 로 한정한다(디스크에 남은 이전 스윕의 level_NN 부활 ✗ · 재스윕은 이전 `run_KK` 를 먼저 걷어낸다). `render_report.sh` 는 스윕 표·절삭 블록(hint 파서의 형식 계약) **뒤**에 반복 절(완주/요청 · run 순 decode · 밴드 · 멈춘 자리 · bench_mode·사살 대조)을 렌더한다 — 판정 기록의 부재·판독 실패·다른 측정의 기록은 **발행을 막지 않고** "미확정 — 사유" 로 적는다(리포트는 항상 발행 · 명시 `--bench-mode-json` 이 그러면 exit 2). `publish_benchmark_record.sh` 는 반복 축 산출물(`repetition.requested` 가 정수)이면 판정 기록(`classify_cell.read_bench_mode_record` · `bench_mode_kind`)이 **full 일 때만** `benchmark_mode: full` 인증서를 낸다 — 강등(lite)·기록 부재·낡음·판정 불가(집계 실패 등)는 PASS 여도 미발행이고(거짓 주장 ✗ · 강등 셀의 통로는 lite · plan §4.5 `--downgrade-from`), 완주 수를 다시 세지 않는다. 반복 축 이전 산출물은 종전대로다. 인증서는 대표 run 1회 값과 스윕 측정시각 1개만 실어 반복이 인증서 키를 늘리지 않는다. 격리 실행 자체검사 `scripts/selftest_sweep_repeats.sh`(부하 도구 shim · 실측 GuideLLM 픽스처 · N1~N8(정규 경로 판정 기록·기록 결손 fail-soft 포함) · R1(재조립 레벨 한정) · 실패주입 F1~F8(판정점 끊김·경계 반복 중단 대칭·클램프 사살·트립 단독·집계 실패) · V1 · A1~A4 · broad_search 배선 B1~B7(노드 간 허용오차 전달·짝 검사·셀 종결 대조 노드) · multi 배선 끝-끝 M1~M2(sweep_bench·broad_search → classify_cell 허용오차 전달) · 리포트 대조 불가 표지 R★ · verify_distribution 이 매번 부른다 · E2E 정상 경로는 강등 경로를 밟지 않으므로 이것이 그 경로의 상시 증거다). `sweep_bench.sh` 는 meta 에 **spec 선언 지문**(`spec_declared` ∈ on|off|unknown · `spec_declared_k` · `spec_declared_source`)을 싣는다 — 주석 줄은 선언이 아니고, config yaml 부재는 `off` 가 아니라 `unknown` 이다. `--reassemble-only` 는 기존 index 의 지문을 **승계**하고, 없을 때만 현재 파일로 계산하되 출처에 `retro(reassemble …)` 표지를 붙인다. GuideLLM 레벨의 spec 축 승계원은 `_spec_axis_args` 가 정한다 — lite raw 포인터가 가리키는 warm JSON 을 파서 술어(`inherit_accept_len`)로 먼저 판정하고, 무효면 사유를 truncation.log 에 적고 부재 명시로 강등한다(스윕을 죽이지 않는다 · 파서 거부 사유도 절삭 로그에 남는다). 회귀는 `scripts/selftest_sweep_meta.sh`(조립 heredoc·`_spec_axis_args` 구간을 그대로 뽑아 실행 · S1~S10 · W1~W7 + 실 config 스냅샷).
@@ -226,8 +181,8 @@ description: >-
 - `scripts/render_sweep_map.sh` — 탐색 지도 렌더러. **순위를 만들지 않는다**(목적함수 ✗ · 파레토 선언 ✗ · 셀은 **실행 순서**로만). 그 금지를 산문이 아니라 `assert_no_ranking` 이 **깊이 무제한 키 검사**로 집행하고, 위반 시 자기 산출물을 스스로 거부한다(exit 3). 미완 지도도 발행한다(`sweep_status: incomplete` · `remaining[]`). 셀마다 **반복 축**(요청·출처·레벨별 완주·재현 밴드·반복 중단)과 `bench_mode`·강등 사유·출처를 나란히 싣는다 — 밴드는 기재이지 평가가 아니며 셀을 밴드로 줄 세우지 않는다. 헤더에 반복 수 출처·레벨 run 시도 합·선언과 다른 반복으로 잰 셀·반복 기록 없는 측정 셀(반복 수 미선언 상태면 경고)이 실린다. **`--self-test`**(R1~R18 · 음성대조 4건).
 - `scripts/assemble_sweep_meta.sh` — `sweep_bench.sh`의 실제 index·meta 생성 Rust 진입점이다. 기존 naming/repeat/lite 소유자 함수를 재사용하며 재조립은 측정 시각·출처를 승계한다. 실행파일 부재/실행 불가는 exit2이며 `build_rust.sh`로 노드에서 빌드한다. `selftest_sweep_meta.sh`는 이 실제 생성부와 선언 지문·재조립·spec 축 호출을 검사한다.
 - `scripts/build_rust.sh` — Terraform 관리 Rust 환경으로 `rust/Cargo.lock`의 의존성을 고정해 현재 노드용 release를 빌드하고 native 자체검사를 수행한다. 새 PC/main/a2a-agent sub의 설치 절차는 Terraform `references/install/rust_runtime.md`를 따른다. 일반 판정 호출은 설치/컴파일하지 않는다.
-- `scripts/sweep_stop.sh` — **Rust native 진입점**(`rust/`). 실행파일 부재는 exit2와 빌드 안내이며 Python 대체가 없다. 원본 `sweep_stop.py` 는 삭제됐다(plan_26111615 · 이행 대조는 동결 골든이 대신한다). 아래 판정 계약은 native가 수행한다.  **광의의 탐색(Broad Search) 정지 조건 평가기**(`stop ⟸ 남은 셀 0 ∨ 셀 수 예산 ∨ 벽시계 예산 ∨ 연속 실패 한도`). 세 한도는 전부 상태 파일의 `declared_budget` 에서만 오고 **기본값이 없다** — 미선언은 exit 2 다(깊이 HITL 이 숫자를 낳는다). 셀 종결 3분류(`measured`/`serve_failed`/`measurement_void`) 중 뒤 둘만 연속 실패로 세며, `measured` 는 verdict 가 REFUTE 여도 실패가 아니다(잴 수 있었다). **반복 수도 예산 선언에 실린다**(2026-09-14): 셀 비용 = 레벨 × 반복이라 `broad_search.sh init` 이 캠페인 선언(`budgets.repeats` · 미선언이면 full 정의값)에서 파생해 `declared_budget.repeats` 와 출처(`repeats_source`)를 적고 `cell` 이 그 값을 `sweep_bench --repeats` 로 넘긴다(스윕 도중 선언이 바뀌어도 셀끼리 반복 수가 갈라지지 않는다). 여기서는 그 값·출처와 소비를 **기재**한다 — 셀이 요청한 반복이 선언과 다르면 `repeats_mismatch[]`, 레벨 run 시도 합(측정 레벨 runs[] + 클램프 레벨 첫 run)은 `runs_attempted`. **정지 술어는 바꾸지 않는다**(비용 초과는 벽시계·셀 수 한도가 멈추고, 반복을 정지 조건에 넣을 런당 시간은 선언에 없다). 기본값은 없다: 있는데 무효(비정수·<3)면 exit 2, **없으면**(반복 축 신설 전 상태 파일) 3 으로 메우지 않고 `None`·출처 `absent(…)`·`repeats_mismatch: null` 로 적고 판정은 계속한다 — status·map·재조립 같은 읽기 경로를 막지 않기 위해서다(새 run 을 소비하는 `broad_search cell` 측정 진입이 그 부재를 exit 2 로 막는다). 시각은 `--now-utc` 주입만. **`--self-test`**(S1~S20 · 음성 사례 9건). 종료 `0=계속 · 3=정지 · 2=판정 불가`.
-- `.claude/skills/wiki-desk/src/doc_naming.ts`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`) — 발행 명명 SSOT.
+- `scripts/sweep_stop.sh` — **Rust native 진입점**(`rust/`). 실행파일 부재는 exit2와 빌드 안내이며 Python 대체가 없다. `--self-test`가 현재 Rust 판정 계약을 확인한다.  **광의의 탐색(Broad Search) 정지 조건 평가기**(`stop ⟸ 남은 셀 0 ∨ 셀 수 예산 ∨ 벽시계 예산 ∨ 연속 실패 한도`). 세 한도는 전부 상태 파일의 `declared_budget` 에서만 오고 **기본값이 없다** — 미선언은 exit 2 다(깊이 HITL 이 숫자를 낳는다). 셀 종결 3분류(`measured`/`serve_failed`/`measurement_void`) 중 뒤 둘만 연속 실패로 세며, `measured` 는 verdict 가 REFUTE 여도 실패가 아니다(잴 수 있었다). **반복 수도 예산 선언에 실린다**(2026-09-14): 셀 비용 = 레벨 × 반복이라 `broad_search.sh init` 이 캠페인 선언(`budgets.repeats` · 미선언이면 full 정의값)에서 파생해 `declared_budget.repeats` 와 출처(`repeats_source`)를 적고 `cell` 이 그 값을 `sweep_bench --repeats` 로 넘긴다(스윕 도중 선언이 바뀌어도 셀끼리 반복 수가 갈라지지 않는다). 여기서는 그 값·출처와 소비를 **기재**한다 — 셀이 요청한 반복이 선언과 다르면 `repeats_mismatch[]`, 레벨 run 시도 합(측정 레벨 runs[] + 클램프 레벨 첫 run)은 `runs_attempted`. **정지 술어는 바꾸지 않는다**(비용 초과는 벽시계·셀 수 한도가 멈추고, 반복을 정지 조건에 넣을 런당 시간은 선언에 없다). 기본값은 없다: 있는데 무효(비정수·<3)면 exit 2, **없으면**(반복 축 신설 전 상태 파일) 3 으로 메우지 않고 `None`·출처 `absent(…)`·`repeats_mismatch: null` 로 적고 판정은 계속한다 — status·map·재조립 같은 읽기 경로를 막지 않기 위해서다(새 run 을 소비하는 `broad_search cell` 측정 진입이 그 부재를 exit 2 로 막는다). 시각은 `--now-utc` 주입만. **`--self-test`**(S1~S20 · 음성 사례 9건). 종료 `0=계속 · 3=정지 · 2=판정 불가`.
+- `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`) — 발행 명명 SSOT.
 
 **조건부 references(필요할 때만 연다)**
 - `references/rubric-and-lenses.md` — 3중 방어막·밸런스 축·`vllm bench serve` 측정 사양·Devil's Advocate 렌즈·config 입력.

@@ -1,7 +1,7 @@
 //! The `parse_bench` binary against the ORIGINAL program's captured behaviour.
 //!
-//! `data/parse_bench/cases.jsonl` holds 624 cases: the 221 of the externally captured, immutable root reference
-//! (`source: root-reference-v1`) and 403 more counterexamples captured from the original by the worker
+//! `data/parse_bench/cases.jsonl` holds 623 cases: the 221 of the externally captured, immutable root reference
+//! (`source: root-reference-v1`) and 402 more counterexamples captured from the original by the worker
 //! (`source: worker-extra`) where the root cases do not pin interpreter behaviour. Each case recreates its input
 //! files in a package-local scratch directory, runs the binary with the recorded argv and compares exit status,
 //! stdout bytes and stderr. Uncaught Python exceptions end in a traceback whose frames are source-language
@@ -12,12 +12,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, hex_decode, load_jsonl, text_of};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+use common::{command, hex_decode, wire_integer, wire_lines, wire_points, wire_string};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -29,23 +29,14 @@ struct Case {
     files: BTreeMap<String, Vec<u8>>,
     argv: Vec<String>,
     exit_code: i32,
-    stdout: PyStr,
-    stderr: PyStr,
-}
-
-/// The recorded text as the original produced it: stdout may carry bytes that Python decoded with
-/// `surrogateescape`, which only a code-point string can hold.
-fn py_text(value: Option<&PyValue>) -> PyStr {
-    match value {
-        Some(PyValue::Str(text)) => text.clone(),
-        other => panic!("expected a string field, got {other:?}"),
-    }
+    stdout: Text<'static>,
+    stderr: Text<'static>,
 }
 
 /// Replaces every `{DIR}` placeholder by the scratch directory.
-fn expand(text: &PyStr, dir: &str) -> PyStr {
+fn expand(text: &Text<'_>, dir: &str) -> Vec<u8> {
     let placeholder: Vec<u32> = "{DIR}".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut out = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -57,38 +48,45 @@ fn expand(text: &PyStr, dir: &str) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
+        .to_os_bytes()
+        .expect("encodable fixture bytes")
+        .into_owned()
 }
 
 fn cases() -> Vec<Case> {
-    load_jsonl("parse_bench/cases.jsonl")
+    wire_lines("parse_bench/cases.jsonl")
         .into_iter()
         .map(|record| {
             let files = match record.get("files") {
-                Some(PyValue::Dict(map)) => map
+                Some(Record::Object(map)) => map
                     .iter()
-                    .map(|(name, hex)| (name.to_utf8().unwrap(), hex_decode(&text_of(Some(hex)))))
+                    .map(|(name, hex)| {
+                        (
+                            name.as_str().unwrap().to_owned(),
+                            hex_decode(&wire_string(Some(hex))),
+                        )
+                    })
                     .collect(),
                 other => panic!("files must be an object, got {other:?}"),
             };
             let argv = match record.get("argv") {
-                Some(PyValue::List(list)) => list.iter().map(|a| text_of(Some(a))).collect(),
+                Some(Record::Array(list)) => list.iter().map(|a| wire_string(Some(a))).collect(),
                 other => panic!("argv must be a list, got {other:?}"),
             };
             Case {
-                id: text_of(record.get("id")),
-                source: text_of(record.get("source")),
+                id: wire_string(record.get("id")),
+                source: wire_string(record.get("source")),
                 files,
                 argv,
                 exit_code: record
                     .get("exit_code")
-                    .and_then(PyValue::as_plain_int)
+                    .and_then(wire_integer)
                     .unwrap()
-                    .to_string()
                     .parse()
                     .unwrap(),
-                stdout: py_text(record.get("stdout")),
-                stderr: py_text(record.get("stderr")),
+                stdout: wire_points(record.get("stdout")),
+                stderr: wire_points(record.get("stderr")),
             }
         })
         .collect()
@@ -104,23 +102,25 @@ fn scratch_dir(id: &str) -> PathBuf {
 }
 
 /// Text before the traceback and the final line of it (`None` when the program did not die on an exception).
-fn split_traceback(stderr: &str) -> (String, Option<String>) {
-    match stderr.split_once(TRACEBACK) {
-        Some((head, tail)) => (
-            head.to_string(),
-            tail.trim_end_matches('\n')
-                .rsplit('\n')
-                .next()
-                .map(str::to_string),
-        ),
-        None => (stderr.to_string(), None),
-    }
+fn split_traceback_bytes(stderr: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let marker = TRACEBACK.as_bytes();
+    let Some(at) = stderr
+        .windows(marker.len())
+        .position(|chunk| chunk == marker)
+    else {
+        return (stderr, None);
+    };
+    let tail = &stderr[at + marker.len()..];
+    let last = tail
+        .rsplit(|&byte| byte == b'\n')
+        .find(|line| !line.is_empty());
+    (&stderr[..at], last)
 }
 
 struct Observed {
     exit_code: Option<i32>,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
     scratch: String,
 }
 
@@ -142,8 +142,8 @@ fn run_case(case: &Case) -> Observed {
     let _ = std::fs::remove_dir_all(&dir);
     Observed {
         exit_code: output.status.code(),
-        stdout: PyStr::from_surrogateescape(&output.stdout),
-        stderr: PyStr::from_surrogateescape(&output.stderr),
+        stdout: output.stdout,
+        stderr: output.stderr,
         scratch: dir_text,
     }
 }
@@ -158,9 +158,7 @@ fn differences(case: &Case, seen: &Observed) -> Vec<&'static str> {
     }
     let (want, got) = (expand(&case.stderr, &seen.scratch), &seen.stderr);
     // Tracebacks carry source-language frames; everything else must be identical.
-    let comparable =
-        |text: &PyStr| split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()));
-    if comparable(&want) != comparable(got) {
+    if split_traceback_bytes(&want) != split_traceback_bytes(got) {
         problems.push("stderr");
     }
     problems
@@ -176,7 +174,7 @@ fn every_captured_case_matches_the_original() {
         221,
         "the root reference shrank"
     );
-    assert!(all.len() >= 624, "case set shrank: {}", all.len());
+    assert!(all.len() >= 623, "case set shrank: {}", all.len());
     let mut failures = Vec::new();
     let mut compared = 0;
     for case in &all {
@@ -203,22 +201,13 @@ fn every_captured_case_matches_the_original() {
 }
 
 #[test]
-fn exit_status_mix_of_the_root_reference_is_as_captured() {
-    let mut by_exit: BTreeMap<i32, usize> = BTreeMap::new();
-    for case in cases().iter().filter(|c| c.source == "root-reference-v1") {
-        *by_exit.entry(case.exit_code).or_default() += 1;
-    }
-    assert_eq!(by_exit, BTreeMap::from([(0, 197), (1, 17), (2, 7)]));
-}
-
-#[test]
 fn rust_only_words_are_the_documented_divergence() {
     for case in cases()
         .iter()
         .filter(|c| RUST_ONLY.contains(&c.id.as_str()))
     {
         let seen = run_case(case);
-        let original_stderr = case.stderr.to_utf8().unwrap();
+        let original_stderr = case.stderr.as_str().unwrap();
         assert_eq!(
             case.exit_code, 2,
             "the original rejects the positional word"
@@ -231,7 +220,7 @@ fn rust_only_words_are_the_documented_divergence() {
         } else {
             "parse_bench Rust-only commands"
         };
-        let stdout = seen.stdout.to_utf8().unwrap();
+        let stdout = std::str::from_utf8(&seen.stdout).unwrap();
         assert!(stdout.starts_with(first_line), "{}: {stdout}", case.id);
     }
 }

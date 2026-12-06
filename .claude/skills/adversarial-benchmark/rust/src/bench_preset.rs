@@ -2,10 +2,9 @@
 //! `.claude/skills/adversarial-benchmark/scripts/bench_preset.py`, the single owner of the preset schema, its
 //! loader, the knob resolution order and the record block `bench_knobs`.
 //!
-//! Every function takes and returns the values the original's callers pass, as [`PyValue`]s: a preset document is
-//! whatever `yaml.safe_load` produced, and the checks below look at it with Python's rules (`==` across `bool`/`int`/
-//! `float`, truthiness, dict and list membership, `repr`/`str` in messages) so that a wrong document is rejected
-//! with the same text, and an exception happens at the same operation, as in the original.
+//! Production presets use ordered native JSON from the YAML reader. The compatibility entry points also accept
+//! [`Record`]s outside that domain. Both preserve the original equality, truthiness, membership and diagnostic
+//! formatting rules, including the order in which validation can fail.
 //!
 //! * [`validate_preset`] returns the list of contract violations (empty = pass); [`load_bindings`], [`preset_path`],
 //!   [`load_preset`] and [`serving_caps`] read files; [`resolve`] is the whole resolution.
@@ -14,27 +13,32 @@
 //! * The original located itself by its file path (`SKILL_DIR`, `REPO_ROOT`). A native build has no such file: the
 //!   skill directory and the repository root are parameters ([`SkillDir`], [`RepoRoot`]), taken by the programs from
 //!   `BENCH_PRESET_SKILL_DIR` and `BENCH_PRESET_REPO_ROOT`, and an operation that needs one without it fails by name.
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{record_int, record_path, record_text};
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text_objects};
-use crate::pyops::{compare, Compare};
-use crate::pysort::{py_eq, same_or_eq, sorted_by_key};
-use crate::pystr::{is_python_space, PyStr};
-use crate::pyvalue::{DumpError, NonStringKey, Opaque, PyDict, PyValue, Typed};
-use crate::pyyaml;
+use crate::pyfs as fs;
+use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{
-    load_campaign_budgets, resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest,
+    read_budget_declaration, resolve_repeat_inputs, BudgetDeclaration, CampaignOwner, RepeatInputs,
+    RepoRoot,
 };
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
+use crate::report_support::{json_text, JsonText};
 use crate::FULL_REPEATS_MIN;
+use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
+use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
 use num_traits::Zero;
 use ring::digest::{Context, SHA256};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 // ── constants ───────────────────────────────────────────────────────────────────
 
@@ -51,10 +55,6 @@ pub const HUMAN_PIN_REASON: &str = "human_pin";
 pub const DEFAULT_REASON: &str = "preset_default";
 /// The verdict point (concurrency 1); `sweep_bench` reuses it.
 pub const VERDICT_LEVEL: i64 = 1;
-/// Exception class of the original's `PresetError` (a `ValueError`).
-pub const PRESET_ERROR: &str = "PresetError";
-/// Exception class when an operation needs the skill directory and none is configured.
-pub const CONFIGURATION_ERROR: &str = "BenchPresetConfigurationError";
 pub const SKILL_DIR_ENV: &str = "BENCH_PRESET_SKILL_DIR";
 pub const REPO_ROOT_ENV: &str = "BENCH_PRESET_REPO_ROOT";
 
@@ -105,12 +105,12 @@ impl ValueType {
     }
 
     /// `_typed(value, typ)`: an `int` excludes `bool`.
-    pub fn accepts(self, value: &PyValue) -> bool {
+    pub fn accepts(self, value: &Record) -> bool {
         matches!(
-            (self, value.peel()),
-            (ValueType::Int, PyValue::Int(_))
-                | (ValueType::Str, PyValue::Str(_))
-                | (ValueType::Dict, PyValue::Dict(_))
+            (self, value),
+            (ValueType::Int, Record::Integer(_))
+                | (ValueType::Str, Record::String(_))
+                | (ValueType::Dict, Record::Object(_))
         )
     }
 }
@@ -332,20 +332,27 @@ fn is_dataset_knob(name: &str) -> bool {
 // ── failures and Python helpers ─────────────────────────────────────────────────
 
 /// `PresetError(message)`.
-pub fn preset_error(message: PyStr) -> Failure {
-    Failure::with_message(PRESET_ERROR, message)
+pub fn preset_error(message: impl Into<String>) -> Failure {
+    Failure::Preset(message.into())
 }
 
 fn type_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
+    Failure::builtin(ErrorKind::TypeError, message)
+}
+
+fn invalid_text() -> Failure {
+    Failure::Builtin(
+        ErrorKind::UnicodeError,
+        "preset text is not valid UTF-8".into(),
+    )
 }
 
 fn key_error(key: &str) -> Failure {
-    Failure::with_message("KeyError", PyStr::new(&PyStr::new(key).repr()))
+    Failure::Builtin(ErrorKind::KeyError, repr_str(key))
 }
 
-fn strs(names: &[&str]) -> PyValue {
-    PyValue::List(names.iter().map(|name| PyValue::str(name)).collect())
+fn strs(names: &[&str]) -> Record {
+    Record::Array(names.iter().map(|name| record_text(name)).collect())
 }
 
 /// `str(list_of_names)`.
@@ -353,63 +360,37 @@ fn names_repr(names: &[&str]) -> String {
     strs(names).repr()
 }
 
-fn is_str(value: &PyValue, text: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(text))
+fn is_str(value: &Record, text: &str) -> bool {
+    JsonField::Open(value).text_is(text)
 }
-
-/// A document value that is absent reads as this (`dict.get(key)` without a default).
-const NONE: &PyValue = &PyValue::None;
 
 /// `map.get(key)` of a dict, `None` when absent.
-fn field_of<'a>(map: &'a PyDict, key: &str) -> &'a PyValue {
-    map.get(key).unwrap_or(NONE)
+fn field_of<'a, V: ValidationValue>(map: &'a V, key: &str) -> &'a V {
+    map.field(key).unwrap_or_else(|| V::null_ref())
 }
 
-/// Whether the dict's keys are exactly the strings `wanted` (in any order). The common case, the keys in the order
-/// of `wanted`, is one pass without lookups.
-fn keys_exactly(map: &PyDict, wanted: &[&str]) -> bool {
-    if map.len() != wanted.len() {
-        return false;
-    }
-    let in_order = map
-        .keyed_entries()
-        .zip(wanted)
-        .all(|((other, key, _), name)| other.is_none() && key.equals(name));
-    in_order || wanted.iter().all(|name| map.get(name).is_some())
+fn keys_exactly<V: ValidationValue>(map: &V, wanted: &[&str]) -> bool {
+    map.object_len() == Some(wanted.len()) && wanted.iter().all(|name| map.field(name).is_some())
 }
 
 /// `value == number` for a small integer (`bool`, `int` and integral `float` compare equal to it).
-fn is_small_int(value: &PyValue, number: i64) -> bool {
-    use num_traits::ToPrimitive;
-    match value.peel() {
-        PyValue::Int(own) => own.to_i64() == Some(number),
-        PyValue::Bool(flag) => i64::from(*flag) == number,
-        PyValue::Float(own) => *own == number as f64,
-        _ => false,
-    }
+fn is_small_int<V: ResolveValue>(value: &V, number: i64) -> bool {
+    value.equal(&V::int(number))
 }
 
-fn list_contains(items: &[PyValue], needle: &PyValue) -> bool {
-    items.iter().any(|item| same_or_eq(item, needle))
-}
-
-fn text_contains(items: &[&str], value: &PyValue) -> bool {
-    items.iter().any(|item| is_str(value, item))
-}
-
-fn int_value(number: i64) -> PyValue {
-    PyValue::int(number)
+fn text_contains<V: ResolveValue>(items: &[&str], value: &V) -> bool {
+    items.iter().any(|item| value.is_text(item))
 }
 
 /// `value[key]`: a dict item, or the error Python raises.
-fn item(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().ok_or_else(|| key_error(key)),
-        PyValue::List(_) | PyValue::Tuple(_) => Err(type_error(&format!(
+fn item(value: &Record, key: &str) -> Result<Record, Failure> {
+    match value {
+        Record::Object(_) => value.get(key).cloned().ok_or_else(|| key_error(key)),
+        Record::Array(_) => Err(type_error(&format!(
             "{} indices must be integers or slices, not str",
             value.type_name()
         ))),
-        PyValue::Str(_) => Err(type_error("string indices must be integers, not 'str'")),
+        Record::String(_) => Err(type_error("string indices must be integers, not 'str'")),
         other => Err(type_error(&format!(
             "'{}' object is not subscriptable",
             other.type_name()
@@ -417,99 +398,14 @@ fn item(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
     }
 }
 
-/// `value.get(key)` on a dict; any other type has no `get`.
-fn get_or_none(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(PyValue::None)),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
-
-/// The keys of a dict as the values Python sees (a non-string key is rebuilt from the `repr` it was kept by).
-fn dict_keys(map: &PyDict) -> Vec<PyValue> {
-    map.keyed_entries()
-        .map(|(other, key, _)| match other {
-            Some(other) => rebuild_key(other),
-            None => PyValue::Str(key.clone()),
-        })
-        .collect()
-}
-
-fn rebuild_key(key: &NonStringKey) -> PyValue {
-    let repr = key.repr.as_str();
-    match repr {
-        "None" => PyValue::None,
-        "True" => PyValue::Bool(true),
-        "False" => PyValue::Bool(false),
-        "inf" => PyValue::Float(f64::INFINITY),
-        "-inf" => PyValue::Float(f64::NEG_INFINITY),
-        "nan" => PyValue::Float(f64::NAN),
-        other => {
-            if let Some(number) = BigInt::parse_bytes(other.as_bytes(), 10) {
-                PyValue::Int(number)
-            } else if let Ok(number) = other.parse::<f64>() {
-                PyValue::Float(number)
-            } else {
-                let type_name = if other.starts_with("datetime.datetime") {
-                    "datetime.datetime"
-                } else if other.starts_with("datetime.date") {
-                    "datetime.date"
-                } else {
-                    "bytes"
-                };
-                PyValue::Opaque(Opaque {
-                    type_name,
-                    repr: other.to_string(),
-                    truthy: true,
-                    typed: Typed::Plain,
-                    identity: None,
-                })
-            }
-        }
-    }
-}
-
-/// `key in dict`: a hash lookup, so a list or dict key is a `TypeError`.
-fn dict_has_key(map: &PyDict, key: &PyValue) -> Result<bool, Failure> {
-    check_hashable(key)?;
-    Ok(dict_keys(map).iter().any(|own| same_or_eq(own, key)))
-}
-
 /// The names of the keys that are strings equal to one of `wanted`, and the other keys of the dict sorted as
 /// `sorted(set(d) - set(wanted))` does (which can fail on keys that do not compare).
 struct KeyContract {
     missing: Vec<&'static str>,
-    extra: Vec<PyValue>,
+    extra: Vec<Record>,
 }
 
 impl KeyContract {
-    fn of(map: &PyDict, wanted: &[&'static str]) -> Result<Self, Failure> {
-        let keys = dict_keys(map);
-        let mut extra: Vec<PyValue> = Vec::new();
-        for key in &keys {
-            let known = wanted.iter().any(|name| is_str(key, name));
-            if !known {
-                extra.push(key.clone());
-            }
-        }
-        let mut missing: Vec<&'static str> = wanted
-            .iter()
-            .copied()
-            .filter(|name| !keys.iter().any(|key| is_str(key, name)))
-            .collect();
-        missing.sort_unstable();
-        let extra = if extra.is_empty() {
-            extra
-        } else {
-            let sort_keys = extra.clone();
-            sorted_by_key(extra, &sort_keys)?
-        };
-        Ok(KeyContract { missing, extra })
-    }
-
     fn holds(&self) -> bool {
         self.missing.is_empty() && self.extra.is_empty()
     }
@@ -519,55 +415,202 @@ impl KeyContract {
     }
 
     fn extra_repr(&self) -> String {
-        PyValue::List(self.extra.clone()).repr()
+        Record::Array(self.extra.clone()).repr()
     }
 }
 
-// ── hashing of dict keys ────────────────────────────────────────────────────────
+enum ValidationKey<'a> {
+    Native(&'a str),
+    Open(&'a Text<'static>),
+}
 
-/// A hashable value is any value Python can hash: a list, dict or set is not (`TypeError`), a tuple is when its
-/// items are.
-fn check_hashable(value: &PyValue) -> Result<(), Failure> {
-    match value.peel() {
-        PyValue::List(_) => Err(type_error("unhashable type: 'list'")),
-        PyValue::Dict(_) => Err(type_error("unhashable type: 'dict'")),
-        PyValue::Opaque(opaque) if opaque.type_name == "set" => {
-            Err(type_error("unhashable type: 'set'"))
+impl ValidationKey<'_> {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Native(name) => Some(name),
+            Self::Open(name) => name.as_str(),
         }
-        PyValue::Tuple(items) => items.iter().try_for_each(check_hashable),
-        _ => Ok(()),
+    }
+
+    fn equals(&self, expected: &str) -> bool {
+        self.text() == Some(expected)
+    }
+
+    fn is_reason_code(&self) -> bool {
+        self.text().is_some_and(is_reason_code)
+    }
+
+    fn repr(&self) -> String {
+        match self {
+            Self::Native(name) => repr_str(name),
+            Self::Open(name) => name.repr(),
+        }
+    }
+}
+
+/// The native YAML and JSON paths borrow their keys, members and lists.
+/// The wire path also supplies the historical behavior for non-string keys.
+trait ValidationValue: ResolveValue + 'static {
+    fn null_ref() -> &'static Self;
+    fn object_len(&self) -> Option<usize>;
+    fn list_ref(&self) -> Option<&[Self]>;
+    fn text_ref(&self) -> Option<&str>;
+    fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)>;
+    fn key_contract(&self, wanted: &[&'static str]) -> Result<KeyContract, Failure>;
+    fn contains_key(&self, key: &Self) -> Result<bool, Failure>;
+    fn has_type(&self, expected: ValueType) -> bool;
+}
+
+impl ValidationValue for Value {
+    fn null_ref() -> &'static Self {
+        &Value::Null
+    }
+
+    fn object_len(&self) -> Option<usize> {
+        self.as_object().map(Map::len)
+    }
+
+    fn list_ref(&self) -> Option<&[Self]> {
+        self.as_array().map(Vec::as_slice)
+    }
+
+    fn text_ref(&self) -> Option<&str> {
+        self.as_str()
+    }
+
+    fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)> {
+        self.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (ValidationKey::Native(key), value))
+    }
+
+    fn key_contract(&self, wanted: &[&'static str]) -> Result<KeyContract, Failure> {
+        let mut missing: Vec<_> = wanted
+            .iter()
+            .copied()
+            .filter(|name| self.field(name).is_none())
+            .collect();
+        missing.sort_unstable();
+        let mut extra: Vec<_> = self
+            .as_object()
+            .expect("checked object")
+            .keys()
+            .filter(|key| !wanted.contains(&key.as_str()))
+            .collect();
+        extra.sort_unstable();
+        Ok(KeyContract {
+            missing,
+            extra: extra.into_iter().map(|key| record_text(key)).collect(),
+        })
+    }
+
+    fn contains_key(&self, key: &Self) -> Result<bool, Failure> {
+        key.check_hashable()?;
+        Ok(key.as_str().is_some_and(|name| self.field(name).is_some()))
+    }
+
+    fn has_type(&self, expected: ValueType) -> bool {
+        self.type_name() == expected.name()
+    }
+}
+
+impl ValidationValue for Record {
+    fn null_ref() -> &'static Self {
+        &Record::Null
+    }
+
+    fn object_len(&self) -> Option<usize> {
+        match self {
+            Self::Object(fields) => Some(fields.len()),
+            _ => None,
+        }
+    }
+
+    fn list_ref(&self) -> Option<&[Self]> {
+        Record::items(self)
+    }
+
+    fn text_ref(&self) -> Option<&str> {
+        self.text().and_then(Text::as_str)
+    }
+
+    fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)> {
+        self.members()
+            .iter()
+            .map(|(name, value)| (ValidationKey::Open(name), value))
+    }
+
+    fn key_contract(&self, wanted: &[&'static str]) -> Result<KeyContract, Failure> {
+        let mut missing: Vec<_> = wanted
+            .iter()
+            .copied()
+            .filter(|name| self.get(name).is_none())
+            .collect();
+        missing.sort_unstable();
+        let mut extra: Vec<_> = self
+            .members()
+            .iter()
+            .filter(|(key, _)| key.as_str().is_none_or(|key| !wanted.contains(&key)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        extra.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        Ok(KeyContract {
+            missing,
+            extra: extra.into_iter().map(Self::String).collect(),
+        })
+    }
+
+    fn contains_key(&self, key: &Self) -> Result<bool, Failure> {
+        key.check_hashable()?;
+        Ok(key.text().is_some_and(|text| {
+            self.members()
+                .iter()
+                .any(|(key, _)| key.code_points().eq(text.code_points()))
+        }))
+    }
+
+    fn has_type(&self, expected: ValueType) -> bool {
+        expected.accepts(self)
     }
 }
 
 /// An insertion-ordered dict keyed by hashable values: `grade_of` of the original. Keys compare as a Python dict
 /// compares them (`==` for hashable values, so `1`, `1.0` and `True` are one key); the maps here hold a handful of
 /// entries, so a lookup is a scan. Keys and grades are borrowed from the document being read where they can be.
-#[derive(Default)]
-struct GradeMap<'a> {
-    entries: Vec<(Cow<'a, PyValue>, Cow<'a, PyValue>)>,
+struct GradeMap<'a, V: Clone = Record> {
+    entries: Vec<(Cow<'a, V>, Cow<'a, V>)>,
 }
 
-impl<'a> GradeMap<'a> {
-    fn position(&self, key: &PyValue) -> Result<Option<usize>, Failure> {
-        check_hashable(key)?;
+impl<V: Clone> Default for GradeMap<'_, V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<'a, V: ResolveValue> GradeMap<'a, V> {
+    fn position(&self, key: &V) -> Result<Option<usize>, Failure> {
+        key.check_hashable()?;
         Ok(self
             .entries
             .iter()
-            .position(|(own, _)| same_or_eq(own, key)))
+            .position(|(own, _)| own.same_or_equal(key)))
     }
 
     /// `key in grade_of`
-    fn contains(&self, key: &PyValue) -> Result<bool, Failure> {
+    fn contains(&self, key: &V) -> Result<bool, Failure> {
         Ok(self.position(key)?.is_some())
     }
 
     /// `grade_of[key]`
-    fn get(&self, key: &PyValue) -> Result<Option<&PyValue>, Failure> {
+    fn get(&self, key: &V) -> Result<Option<&V>, Failure> {
         Ok(self.position(key)?.map(|at| &*self.entries[at].1))
     }
 
     /// `grade_of[key] = grade`: an existing key keeps its place and its first spelling.
-    fn set(&mut self, key: Cow<'a, PyValue>, grade: Cow<'a, PyValue>) -> Result<(), Failure> {
+    fn set(&mut self, key: Cow<'a, V>, grade: Cow<'a, V>) -> Result<(), Failure> {
         match self.position(&key)? {
             Some(at) => self.entries[at].1 = grade,
             None => self.entries.push((key, grade)),
@@ -575,111 +618,50 @@ impl<'a> GradeMap<'a> {
         Ok(())
     }
 
-    fn iter(&self) -> impl Iterator<Item = (&PyValue, &PyValue)> {
+    fn iter(&self) -> impl Iterator<Item = (&V, &V)> {
         self.entries.iter().map(|(key, grade)| (&**key, &**grade))
     }
 }
 
 // ── json.dumps(value, sort_keys=True) ───────────────────────────────────────────
 
-fn dump_failure(error: DumpError) -> Failure {
-    let text = error.to_string();
-    let message = text
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&text)
-        .to_string();
-    Failure::new(error.python_type(), &message)
-}
-
-/// `json.dumps(value, sort_keys=True)`: default separators, ASCII output, the keys of every dict sorted (the C
-/// encoder sorts a dict's items when it reaches it, so a sort that fails does so at that point of the walk).
-pub fn dumps_sorted(value: &PyValue) -> Result<String, Failure> {
-    let mut out = String::new();
-    write_sorted(value, &mut out)?;
-    Ok(out)
-}
-
-fn write_sorted(value: &PyValue, out: &mut String) -> Result<(), Failure> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            out.push('[');
-            for (index, element) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_sorted(element, out)?;
+/// Render sorted object keys at every level, retaining the default ASCII separators.
+pub fn dumps_sorted(value: &Record) -> Result<String, Failure> {
+    fn sorted(value: &Record) -> Record {
+        match value {
+            Record::Array(items) => Record::Array(items.iter().map(sorted).collect()),
+            Record::Object(fields) => {
+                let mut fields: Vec<_> = fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), sorted(value)))
+                    .collect();
+                fields.sort_by(|(left, _), (right, _)| left.code_points().cmp(right.code_points()));
+                Record::Object(fields)
             }
-            out.push(']');
+            value => value.clone(),
         }
-        PyValue::Dict(map) => {
-            let mut entries: Vec<(PyValue, &PyValue)> = map
-                .keyed_entries()
-                .map(|(other, key, value)| {
-                    (
-                        match other {
-                            Some(other) => rebuild_key(other),
-                            None => PyValue::Str(key.clone()),
-                        },
-                        value,
-                    )
-                })
-                .collect();
-            let keys: Vec<PyValue> = entries.iter().map(|(key, _)| key.clone()).collect();
-            let order = sorted_by_key((0..entries.len()).collect(), &keys)?;
-            let mut sorted: Vec<(PyValue, &PyValue)> = Vec::with_capacity(entries.len());
-            for index in order {
-                sorted.push(std::mem::replace(
-                    &mut entries[index],
-                    (PyValue::None, &PyValue::None),
-                ));
-            }
-            out.push('{');
-            for (index, (key, entry)) in sorted.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                let spelled = match key {
-                    PyValue::Str(_) => key.clone(),
-                    PyValue::None => PyValue::str("null"),
-                    PyValue::Bool(true) => PyValue::str("true"),
-                    PyValue::Bool(false) => PyValue::str("false"),
-                    PyValue::Int(number) => PyValue::str(&number.to_string()),
-                    PyValue::Float(_) => PyValue::str(&key.dumps_ascii().map_err(dump_failure)?),
-                    other => {
-                        return Err(type_error(&format!(
-                            "keys must be str, int, float, bool or None, not {}",
-                            other.type_name().rsplit('.').next().unwrap_or("")
-                        )))
-                    }
-                };
-                out.push_str(&spelled.dumps_ascii().map_err(dump_failure)?);
-                out.push_str(": ");
-                write_sorted(entry, out)?;
-            }
-            out.push('}');
-        }
-        scalar => out.push_str(&scalar.dumps_ascii().map_err(dump_failure)?),
     }
-    Ok(())
+    ascii_record(&sorted(value))
 }
 
 /// `_norm(v)` that keeps a value that needs no conversion where it is.
-fn norm_cow(value: &PyValue) -> Result<Cow<'_, PyValue>, Failure> {
-    match value.peel() {
-        PyValue::Dict(_) => Ok(Cow::Owned(PyValue::str(&dumps_sorted(value)?))),
-        _ => Ok(Cow::Borrowed(value)),
+fn norm_cow<V: ResolveValue>(value: &V) -> Result<Cow<'_, V>, Failure> {
+    if value.is_object() {
+        Ok(Cow::Owned(value.normalized()?))
+    } else {
+        Ok(Cow::Borrowed(value))
     }
 }
 
 /// `_norm(v)` for callers outside this module.
-pub fn norm_value(value: &PyValue) -> Result<PyValue, Failure> {
+pub fn norm_value(value: &Record) -> Result<Record, Failure> {
     norm(value)
 }
 
 /// `_norm(v)`: a dict is compared by its sorted-key JSON text (a dict is not hashable).
-fn norm(value: &PyValue) -> Result<PyValue, Failure> {
-    match value.peel() {
-        PyValue::Dict(_) => Ok(PyValue::str(&dumps_sorted(value)?)),
+fn norm(value: &Record) -> Result<Record, Failure> {
+    match value {
+        Record::Object(_) => Ok(record_text(&dumps_sorted(value)?)),
         _ => Ok(value.clone()),
     }
 }
@@ -694,12 +676,12 @@ pub struct SkillDir(Location);
 enum Location {
     #[default]
     Unset,
-    Given(PyStr),
+    Given(PathBuf),
     Invalid(String),
 }
 
 impl SkillDir {
-    pub fn given(path: PyStr) -> Self {
+    pub fn given(path: PathBuf) -> Self {
         SkillDir(Location::Given(path))
     }
 
@@ -708,9 +690,12 @@ impl SkillDir {
     }
 
     /// A directory as a caller's JSON value gives it: only a string is a path.
-    pub fn from_value(value: &PyValue) -> Self {
-        match value.peel() {
-            PyValue::Str(path) => SkillDir::given(path.clone()),
+    pub fn from_value(value: &Record) -> Self {
+        match value {
+            Record::String(_) => match JsonField::Open(value).path() {
+                Ok(path) => SkillDir::given(path),
+                Err(failure) => SkillDir(Location::Invalid(failure.message())),
+            },
             other => SkillDir(Location::Invalid(format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 other.type_name()
@@ -720,23 +705,17 @@ impl SkillDir {
 
     /// The directory named by [`SKILL_DIR_ENV`], canonicalised as the original's `Path(__file__).resolve()`.
     pub fn from_environment() -> Self {
-        use std::os::unix::ffi::OsStrExt;
         match std::env::var_os(SKILL_DIR_ENV).filter(|value| !value.is_empty()) {
-            Some(value) => {
-                SkillDir::given(resolve_text(&PyStr::from_surrogateescape(value.as_bytes())))
-            }
+            Some(value) => SkillDir::given(resolve_path(Path::new(&value))),
             None => SkillDir::unset(),
         }
     }
 
-    pub fn get(&self) -> Result<&PyStr, Failure> {
+    pub fn get(&self) -> Result<&Path, Failure> {
         match &self.0 {
             Location::Given(path) => Ok(path),
             Location::Invalid(message) => Err(type_error(message)),
-            Location::Unset => Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)"),
-            )),
+            Location::Unset => Err(Failure::BenchPresetConfiguration(format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)"))),
         }
     }
 }
@@ -744,164 +723,105 @@ impl SkillDir {
 /// The repository root of the preset programs: [`REPO_ROOT_ENV`], else the repeat axis's own variable (the same
 /// repository), canonicalised as the original's `Path(__file__).resolve().parents[3]`.
 pub fn repo_root_from_environment() -> RepoRoot {
-    use std::os::unix::ffi::OsStrExt;
     match std::env::var_os(REPO_ROOT_ENV).filter(|value| !value.is_empty()) {
         Some(value) => {
-            RepoRoot::given(resolve_text(&PyStr::from_surrogateescape(value.as_bytes())))
+            let path = std::path::PathBuf::from(value);
+            let absolute = if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| ".".into())
+                    .join(path)
+            };
+            let resolved = std::fs::canonicalize(&absolute)
+                .unwrap_or_else(|_| crate::pyfs::normalize(&absolute));
+            RepoRoot::given(resolved)
         }
         None => RepoRoot::from_environment(),
     }
 }
 
-/// `str(Path(text).resolve())` (non-strict: a path that does not exist is only normalised).
-pub fn resolve_text(text: &PyStr) -> PyStr {
-    use std::os::unix::ffi::OsStrExt;
-    let absolute = if text.code_points().first() == Some(&u32::from('/')) {
-        pyfs::normalize(text)
-    } else {
-        pyfs::join_text(&current_dir(), text)
-    };
-    let Ok(os) = pyfs::os_string(&absolute) else {
-        return absolute;
-    };
-    match std::fs::canonicalize(&os) {
-        Ok(real) => PyStr::from_surrogateescape(real.as_os_str().as_bytes()),
-        Err(_) => absolute,
-    }
+/// Resolve an absolute filesystem path, normalizing paths that do not exist.
+pub fn resolve_path(path: &Path) -> PathBuf {
+    let absolute = current_dir().join(path);
+    std::fs::canonicalize(&absolute).unwrap_or_else(|_| fs::normalize(&absolute))
 }
 
-/// `Path.cwd()`
-fn current_dir() -> PyStr {
-    use std::os::unix::ffi::OsStrExt;
-    match std::env::current_dir() {
-        Ok(path) => PyStr::from_surrogateescape(path.as_os_str().as_bytes()),
-        Err(_) => PyStr::new("."),
-    }
+fn current_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| ".".into())
 }
 
-/// `Path(value)` for a caller's value: a string, normalised, or the `TypeError` of any other type.
-fn path_of(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(pyfs::normalize(text)),
-        other => Err(type_error(&format!(
-            "expected str, bytes or os.PathLike object, not {}",
-            other.type_name()
-        ))),
-    }
+fn path_of(value: &Record) -> Result<PathBuf, Failure> {
+    JsonField::Open(value)
+        .path()
+        .map(|path| fs::normalize(&path))
 }
 
 // ── loading ─────────────────────────────────────────────────────────────────────
 
-/// The number of Python frames the original keeps open around `yaml.safe_load` (module, `main`, the command,
-/// `load_preset`, `_load_yaml`, ...): the recursion budget of a deeply nested document.
-#[derive(Clone, Copy, Debug)]
-pub struct CallDepth(pub usize);
-
-impl CallDepth {
-    /// `<module>`, `main`, `load_preset`, `_load_yaml` — the `validate` and `default` commands.
-    pub const PRESET_COMMAND: CallDepth = CallDepth(4);
-    /// The same under `_cmd_resolve`.
-    pub const RESOLVE_COMMAND: CallDepth = CallDepth(5);
-    /// A direct call of a public function (the frame of the caller counts as one).
-    pub const API: CallDepth = CallDepth(1);
-}
-
-/// `_load_yaml(path)`: an unreadable file or a YAML error is a `PresetError`; a document that is not UTF-8 is not.
-fn load_yaml(path: &PyStr, depth: CallDepth) -> Result<PyValue, Failure> {
-    let os = pyfs::os_string(path).map_err(|failure| failure.into_failure())?;
-    let bytes = match std::fs::read(std::path::Path::new(&os)) {
+/// `_load_yaml(path)`: an unreadable file or a YAML error is a `PresetError`; a document that is not UTF-8 is not. The nesting
+/// limit is the reader's own ([`agent_runtime_support::yaml::MAX_DEPTH`]).
+fn load_yaml(path: &Path) -> Result<Value, Failure> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
             return Err(preset_error(cat!(
-                path,
+                crate::cli::path_display(path),
                 " 를 읽지 못했다: ",
-                crate::cli::os_error_text(&error, path)
+                crate::cli::os_path_error(&error, path)
             )))
         }
     };
-    let text = decode_file_text(&bytes).map_err(|error| {
+    let text = agent_runtime_support::encoding::decode_file_utf8(&bytes).map_err(|error| {
         let text = error.to_string();
-        Failure::new("UnicodeDecodeError", &text)
+        Failure::builtin(ErrorKind::UnicodeDecodeError, &text)
     })?;
-    match pyyaml::safe_load_text(&text, depth.0) {
+    match agent_runtime_support::yaml::from_str(&text) {
         Ok(document) => Ok(document),
-        Err(error) if is_yaml_error(error.class) => Err(preset_error(cat!(
-            path,
+        Err(error) => Err(preset_error(cat!(
+            crate::cli::path_display(path),
             " 가 yaml 이 아니다: ",
-            error.message
+            error
         ))),
-        Err(error) => Err(Failure::with_message(error.class, error.message)),
     }
 }
 
-/// The classes of `yaml.YAMLError` the original's `_load_yaml` catches.
-fn is_yaml_error(class: &str) -> bool {
-    matches!(
-        class,
-        "ReaderError" | "ScannerError" | "ParserError" | "ComposerError" | "ConstructorError"
-    )
+fn is_folder_name(text: &str) -> bool {
+    let lower_or_digit = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    text.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        lower_or_digit(first)
+            && rest
+                .iter()
+                .all(|&byte| lower_or_digit(byte) || b"._-".contains(&byte))
+    })
 }
 
-/// `str.fullmatch(r"[a-z0-9][a-z0-9._-]*")`
-fn is_folder_name(text: &PyStr) -> bool {
-    let points = text.code_points();
-    let lower_or_digit = |p: u32| {
-        (u32::from('a')..=u32::from('z')).contains(&p)
-            || (u32::from('0')..=u32::from('9')).contains(&p)
-    };
-    match points.split_first() {
-        Some((&first, rest)) => {
-            lower_or_digit(first)
-                && rest.iter().all(|&p| {
-                    lower_or_digit(p)
-                        || p == u32::from('.')
-                        || p == u32::from('_')
-                        || p == u32::from('-')
-                })
-        }
-        None => false,
-    }
-}
-
-/// `str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*")`
-fn is_preset_name(text: &PyStr) -> bool {
-    let points = text.code_points();
-    let alnum = |p: u32| {
-        (u32::from('a')..=u32::from('z')).contains(&p)
-            || (u32::from('A')..=u32::from('Z')).contains(&p)
-            || (u32::from('0')..=u32::from('9')).contains(&p)
-    };
-    match points.split_first() {
-        Some((&first, rest)) => {
-            alnum(first)
-                && rest.iter().all(|&p| {
-                    alnum(p) || p == u32::from('.') || p == u32::from('_') || p == u32::from('-')
-                })
-        }
-        None => false,
-    }
+fn is_preset_name(text: &str) -> bool {
+    text.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        first.is_ascii_alphanumeric()
+            && rest
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+    })
 }
 
 /// `load_bindings(skill_dir)`: the bindings document, when it is exactly `{full-bench: <existing tool folder>}`.
-pub fn load_bindings(skill_dir: &SkillDir, depth: CallDepth) -> Result<PyValue, Failure> {
-    let skill = pyfs::normalize(skill_dir.get()?);
-    let path = pyfs::join_text(&skill, &PyStr::new(BINDINGS_REL));
-    let document = load_yaml(&path, depth)?;
-    let single = match document.peel() {
-        PyValue::Dict(map) => {
-            let keys = dict_keys(map);
-            keys.len() == 1 && is_str(&keys[0], FULL_BENCH)
-        }
-        _ => false,
-    };
-    if !single {
-        let shown = match document.peel() {
-            PyValue::Dict(map) => {
-                let keys = dict_keys(map);
-                let order = sorted_by_key(keys.clone(), &keys)?;
-                PyValue::List(order).repr()
+pub fn load_bindings(skill_dir: &SkillDir) -> Result<Record, Failure> {
+    load_native_bindings(skill_dir).map(Record::from)
+}
+
+fn load_native_bindings(skill_dir: &SkillDir) -> Result<Value, Failure> {
+    let skill = fs::normalize(skill_dir.get()?);
+    let path = skill.join(BINDINGS_REL);
+    let document = load_yaml(&path)?;
+    if !keys_exactly(&document, &[FULL_BENCH]) {
+        let shown = match document.as_object() {
+            Some(map) => {
+                let mut keys = map.keys().collect::<Vec<_>>();
+                keys.sort_unstable();
+                Record::Array(keys.into_iter().map(|key| record_text(key)).collect()).repr()
             }
-            other => other.repr(),
+            None => document.repr(),
         };
         return Err(preset_error(cat!(
             BINDINGS_REL,
@@ -912,9 +832,8 @@ pub fn load_bindings(skill_dir: &SkillDir, depth: CallDepth) -> Result<PyValue, 
             ")"
         )));
     }
-    let folder = item(&document, FULL_BENCH)?;
-    let valid_name = matches!(folder.peel(), PyValue::Str(name) if is_folder_name(name));
-    if !valid_name {
+    let folder = document.field(FULL_BENCH).expect("validated binding key");
+    let Some(folder_name) = folder.text_ref().filter(|name| is_folder_name(name)) else {
         return Err(preset_error(cat!(
             BINDINGS_REL,
             " 의 ",
@@ -922,12 +841,9 @@ pub fn load_bindings(skill_dir: &SkillDir, depth: CallDepth) -> Result<PyValue, 
             " 값은 도구 폴더 이름이어야 한다: ",
             folder.repr()
         )));
-    }
-    let PyValue::Str(folder_name) = folder.peel() else {
-        unreachable!("checked above")
     };
-    let tool_dir = pyfs::join_text(&pyfs::join(&skill, "config"), folder_name);
-    if !pyfs::is_dir(&tool_dir)? {
+    let tool_dir = skill.join("config").join(folder_name);
+    if !fs::is_dir(&tool_dir)? {
         return Err(preset_error(cat!(
             BINDINGS_REL,
             " 가 가리키는 도구 폴더 config/",
@@ -938,36 +854,23 @@ pub fn load_bindings(skill_dir: &SkillDir, depth: CallDepth) -> Result<PyValue, 
     Ok(document)
 }
 
-/// `Path.suffix` of a normalised path text.
-fn suffix_of(path: &PyStr) -> PyStr {
-    let points = path.code_points();
-    let name_start = points
-        .iter()
-        .rposition(|&p| p == u32::from('/'))
-        .map_or(0, |at| at + 1);
-    let name = &points[name_start..];
-    match name.iter().rposition(|&p| p == u32::from('.')) {
-        Some(at) if at > 0 && at < name.len() - 1 => PyStr::from_code_points(name[at..].to_vec()),
-        _ => PyStr::default(),
-    }
-}
-
-/// The names `Path.glob("*.yaml")` yields in a folder, as stems (an unreadable folder yields none).
-fn yaml_stems(folder: &PyStr) -> Vec<PyStr> {
-    let Ok(names) = pyfs::list_dir(folder) else {
+/// The file names matching `*.yaml`, shown without their suffix.
+fn yaml_stems(folder: &Path) -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Ok(names) = fs::list_dir(folder) else {
         return Vec::new();
     };
     names
         .into_iter()
-        .filter(|name| {
-            let points = name.code_points();
-            let tail: Vec<u32> = ".yaml".chars().map(u32::from).collect();
-            points.ends_with(&tail)
-        })
-        .map(|name| {
-            let suffix = suffix_of(&name);
-            let points = name.code_points();
-            PyStr::from_code_points(points[..points.len() - suffix.len()].to_vec())
+        .filter_map(|name| {
+            let bytes = name.as_bytes();
+            bytes.strip_suffix(b".yaml").map(|stem| {
+                if stem.is_empty() {
+                    name.clone()
+                } else {
+                    std::ffi::OsString::from_vec(stem.to_vec())
+                }
+            })
         })
         .collect()
 }
@@ -975,47 +878,64 @@ fn yaml_stems(folder: &PyStr) -> Vec<PyStr> {
 /// `preset_path(name, skill_dir, bindings)`: a preset by name (under the bound tool folder) or by path. No name is
 /// the default preset. `bindings` falsy means they are loaded here.
 pub fn preset_path(
-    name: &PyValue,
+    name: &Record,
     skill_dir: &SkillDir,
-    bindings: &PyValue,
-    depth: CallDepth,
-) -> Result<PyStr, Failure> {
-    let bindings = if bindings.is_truthy() {
-        bindings.clone()
-    } else {
-        load_bindings(skill_dir, depth)?
-    };
-    let skill = pyfs::normalize(skill_dir.get()?);
-    let bound = item(&bindings, FULL_BENCH)?;
-    let PyValue::Str(bound_name) = bound.peel() else {
+    bindings: &Record,
+) -> Result<PathBuf, Failure> {
+    if !bindings.is_truthy() {
+        return native_preset_path(name, skill_dir, &load_native_bindings(skill_dir)?);
+    }
+    let skill = fs::normalize(skill_dir.get()?);
+    let bound = item(bindings, FULL_BENCH)?;
+    let Record::String(_) = &bound else {
         return Err(type_error(&format!(
             "unsupported operand type(s) for /: 'PosixPath' and '{}'",
             bound.type_name()
         )));
     };
-    let folder = pyfs::join_text(&pyfs::join(&skill, "config"), bound_name);
-    let name = if name.is_truthy() {
-        name.clone()
-    } else {
-        PyValue::str(DEFAULT_PRESET)
-    };
-    let candidate = path_of(&name)?;
-    let shown = name.display_text();
-    let has_slash = shown.code_points().contains(&u32::from('/'));
-    let suffix = suffix_of(&candidate);
-    if has_slash || suffix.equals(".yaml") || suffix.equals(".yml") {
-        let absolute = if candidate.code_points().first() == Some(&u32::from('/')) {
-            candidate
-        } else {
-            pyfs::join_text(&current_dir(), &candidate)
-        };
-        if !pyfs::is_file(&absolute)? {
+    preset_path_in_folder(name, &skill, &path_of(&bound)?)
+}
+
+fn native_preset_path(
+    name: &Record,
+    skill_dir: &SkillDir,
+    bindings: &Value,
+) -> Result<PathBuf, Failure> {
+    let skill = fs::normalize(skill_dir.get()?);
+    let folder = bindings[FULL_BENCH]
+        .as_str()
+        .expect("validated binding folder");
+    preset_path_in_folder(name, &skill, Path::new(folder))
+}
+
+fn preset_path_in_folder(
+    name: &Record,
+    skill: &Path,
+    bound_name: &Path,
+) -> Result<PathBuf, Failure> {
+    let folder = skill.join("config").join(bound_name);
+    let default = record_text(DEFAULT_PRESET);
+    let name = if name.is_truthy() { name } else { &default };
+    let candidate = path_of(name)?;
+    let shown = crate::cli::path_display(&candidate);
+    let has_slash = name
+        .text()
+        .and_then(|text| text.to_os_bytes().ok())
+        .is_some_and(|bytes| bytes.contains(&b'/'));
+    if has_slash
+        || matches!(
+            candidate.extension().and_then(|ext| ext.to_str()),
+            Some("yaml" | "yml")
+        )
+    {
+        let absolute = current_dir().join(candidate);
+        if !fs::is_file(&absolute)? {
             return Err(preset_error(cat!(
                 "프리셋 파일이 없다: ",
                 name.display_text()
             )));
         }
-        return Ok(resolve_text(&absolute));
+        return Ok(resolve_path(&absolute));
     }
     if !is_preset_name(&shown) {
         return Err(preset_error(cat!(
@@ -1023,20 +943,21 @@ pub fn preset_path(
             name.repr()
         )));
     }
-    let file = pyfs::join_text(&folder, &cat!(&shown, ".yaml"));
-    if !pyfs::is_file(&file)? {
+    let file = folder.join(format!("{shown}.yaml"));
+    if !fs::is_file(&file)? {
         let mut stems = yaml_stems(&folder);
-        let keys: Vec<PyValue> = stems
-            .iter()
-            .map(|stem| PyValue::Str(stem.clone()))
-            .collect();
-        stems = sorted_by_key(stems, &keys)?;
-        let available = PyValue::List(stems.into_iter().map(PyValue::Str).collect());
+        stems.sort_by(|left, right| crate::ospath::compare_os_names(left, right));
+        let available = Record::Array(
+            stems
+                .into_iter()
+                .map(|stem| record_path(Path::new(&stem)))
+                .collect(),
+        );
         return Err(preset_error(cat!(
             "프리셋 '",
             shown,
             "' 이 config/",
-            bound_name,
+            crate::cli::path_display(bound_name),
             "/ 에 없다(있는 것: ",
             available.repr(),
             ")"
@@ -1046,33 +967,35 @@ pub fn preset_path(
 }
 
 /// What [`load_preset`] returns: the path read, the validated document and the bindings.
-pub struct LoadedPreset {
-    pub path: PyStr,
-    pub document: PyValue,
-    pub bindings: PyValue,
+pub struct LoadedPreset<V = Record> {
+    pub path: PathBuf,
+    pub document: V,
+    pub bindings: V,
 }
 
 /// `load_preset(name, skill_dir)`
-pub fn load_preset(
-    name: &PyValue,
+pub fn load_preset(name: &Record, skill_dir: &SkillDir) -> Result<LoadedPreset, Failure> {
+    let loaded = load_native_preset(name, skill_dir)?;
+    Ok(LoadedPreset {
+        path: loaded.path,
+        document: loaded.document.into(),
+        bindings: loaded.bindings.into(),
+    })
+}
+
+pub(crate) fn load_native_preset(
+    name: &Record,
     skill_dir: &SkillDir,
-    depth: CallDepth,
-) -> Result<LoadedPreset, Failure> {
-    let bindings = load_bindings(skill_dir, depth)?;
-    let path = preset_path(name, skill_dir, &bindings, depth)?;
-    let document = load_yaml(&path, depth)?;
-    let problems = validate_preset(&document, &bindings)?;
+) -> Result<LoadedPreset<Value>, Failure> {
+    let bindings = load_native_bindings(skill_dir)?;
+    let path = native_preset_path(name, skill_dir, &bindings)?;
+    let document = load_yaml(&path)?;
+    let problems = validate_document(&document)?;
     if !problems.is_empty() {
-        let mut joined = PyStr::default();
-        for (index, problem) in problems.iter().enumerate() {
-            if index > 0 {
-                joined.push_str("\n  - ");
-            }
-            joined.push_py(problem);
-        }
+        let joined = problems.join("\n  - ");
         return Err(preset_error(cat!(
             "프리셋 ",
-            path,
+            crate::cli::path_display(&path),
             " 계약 위반 ",
             problems.len().to_string(),
             "건:\n  - ",
@@ -1088,32 +1011,31 @@ pub fn load_preset(
 
 // ── dataset knobs ───────────────────────────────────────────────────────────────
 
-fn is_hex(text: &PyStr, length: usize) -> bool {
-    let points = text.code_points();
-    points.len() == length
-        && points.iter().all(|&p| {
-            (u32::from('0')..=u32::from('9')).contains(&p)
-                || (u32::from('a')..=u32::from('f')).contains(&p)
-        })
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_column_name(text: &PyStr) -> bool {
-    let points = text.code_points();
-    !points.is_empty()
-        && points.iter().all(|&p| {
-            (u32::from('a')..=u32::from('z')).contains(&p)
-                || (u32::from('A')..=u32::from('Z')).contains(&p)
-                || (u32::from('0')..=u32::from('9')).contains(&p)
-                || p == u32::from('_')
-                || p == u32::from('.')
-                || p == u32::from('-')
-        })
+fn is_column_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
 /// `_dataset_shape_problem(name, value)`: the form of one dataset knob value (existence is checked at measurement).
 /// `None` = fine.
-pub fn dataset_shape_problem(name: &str, value: &PyValue) -> Result<Option<PyStr>, Failure> {
-    if matches!(value.peel(), PyValue::None) {
+pub fn dataset_shape_problem(name: &str, value: &Record) -> Result<Option<String>, Failure> {
+    match value.project_checked() {
+        Ok(native) => dataset_shape(name, &native),
+        Err(_) => dataset_shape(name, value),
+    }
+}
+
+fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<String>, Failure> {
+    if value.is_null() {
         return Ok(None);
     }
     let kind = knob_spec(name).ok_or_else(|| key_error(name))?.kind;
@@ -1128,17 +1050,13 @@ pub fn dataset_shape_problem(name: &str, value: &PyValue) -> Result<Option<PyStr
     if name == "preprocess_strategy" && !text_contains(&PREPROCESS_STRATEGIES, value) {
         return Ok(outside(&PREPROCESS_STRATEGIES));
     }
-    let text = match value.peel() {
-        PyValue::Str(text) => Some(text),
-        _ => None,
-    };
+    let text = value.text_ref();
     if kind == "path" {
-        let ok = text.is_some_and(|text| {
-            text.code_points().first() == Some(&u32::from('/'))
-                && !text
-                    .code_points()
-                    .split(|&p| p == u32::from('/'))
-                    .any(|part| part == [u32::from('.'), u32::from('.')])
+        let ok = value.path().is_ok_and(|path| {
+            path.is_absolute()
+                && !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
         });
         if !ok {
             return Ok(Some(cat!(value.repr(), " 는 '..' 없는 절대경로여야 한다")));
@@ -1156,25 +1074,23 @@ pub fn dataset_shape_problem(name: &str, value: &PyValue) -> Result<Option<PyStr
             " 는 64자 소문자 hex(sha256)여야 한다"
         )));
     }
-    if kind == "text"
-        && !text
-            .is_some_and(|text| !text.is_blank() && !text.code_points().contains(&u32::from('\n')))
-    {
+    if kind == "text" && !text.is_some_and(|text| !text.trim().is_empty() && !text.contains('\n')) {
         return Ok(Some(cat!(
             value.repr(),
             " 는 비어 있지 않은 한 줄 문자열이어야 한다"
         )));
     }
     if kind == "map" {
-        let PyValue::Dict(map) = value.peel() else {
-            return Ok(Some(map_shape(value)));
-        };
-        if !KeyContract::of(map, &COLUMN_MAP_KEYS)?.holds() {
+        if !value.is_object() {
             return Ok(Some(map_shape(value)));
         }
-        let names_ok = map.iter().all(
-            |(_, entry)| matches!(entry.peel(), PyValue::Str(column) if is_column_name(column)),
-        );
+        if !keys_exactly(value, &COLUMN_MAP_KEYS) && !value.key_contract(&COLUMN_MAP_KEYS)?.holds()
+        {
+            return Ok(Some(map_shape(value)));
+        }
+        let names_ok = value
+            .keyed_fields()
+            .all(|(_, entry)| entry.text_ref().is_some_and(is_column_name));
         if !names_ok {
             return Ok(Some(cat!(
                 value.repr(),
@@ -1185,7 +1101,7 @@ pub fn dataset_shape_problem(name: &str, value: &PyValue) -> Result<Option<PyStr
     Ok(None)
 }
 
-fn map_shape(value: &PyValue) -> PyStr {
+fn map_shape(value: &impl ResolveValue) -> String {
     cat!(
         value.repr(),
         " 는 정확히 키 ",
@@ -1196,25 +1112,25 @@ fn map_shape(value: &PyValue) -> PyStr {
 
 /// `dataset_cross_problems(values)`: `synthetic` means every other dataset knob is null, anything else means none
 /// is. `values` is read with `.get`, so a knob that is absent counts as null.
-pub fn dataset_cross_problems(values: &PyValue) -> Result<Vec<PyStr>, Failure> {
-    match values.peel() {
-        PyValue::Dict(map) => Ok(cross_problems(&|name| field_of(map, name))),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
+pub fn dataset_cross_problems(values: &Record) -> Result<Vec<String>, Failure> {
+    if !values.is_object() {
+        return Err(no_method(values, "get"));
     }
+    Ok(match values.project_checked() {
+        Ok(native) => cross_problems(&|name| field_of(&native, name)),
+        Err(_) => cross_problems(&|name| field_of(values, name)),
+    })
 }
 
 /// The cross rule over a reader of the dataset knob values.
-fn cross_problems<'a>(get: &dyn Fn(&str) -> &'a PyValue) -> Vec<PyStr> {
+fn cross_problems<'a, V: ResolveValue + 'a>(get: &dyn Fn(&str) -> &'a V) -> Vec<String> {
     let kind = get("dataset_kind");
     let rest = &DATASET_KNOBS[1..];
-    if is_str(kind, DATASET_SYNTHETIC) {
+    if kind.is_text(DATASET_SYNTHETIC) {
         let bad: Vec<&str> = rest
             .iter()
             .copied()
-            .filter(|name| !matches!(get(name).peel(), PyValue::None))
+            .filter(|name| !get(name).is_null())
             .collect();
         return if bad.is_empty() {
             Vec::new()
@@ -1229,7 +1145,7 @@ fn cross_problems<'a>(get: &dyn Fn(&str) -> &'a PyValue) -> Vec<PyStr> {
     let missing: Vec<&str> = rest
         .iter()
         .copied()
-        .filter(|name| matches!(get(name).peel(), PyValue::None))
+        .filter(|name| get(name).is_null())
         .collect();
     if missing.is_empty() {
         Vec::new()
@@ -1248,36 +1164,56 @@ fn cross_problems<'a>(get: &dyn Fn(&str) -> &'a PyValue) -> Vec<PyStr> {
 /// sha256. The record it returns is attached to the provenance fields.
 ///
 /// The file is read in 1 MiB pieces and hashed as it is read; nothing is remembered between calls.
-pub fn check_dataset_runtime(values: &PyValue) -> Result<PyValue, Failure> {
-    let get = |name: &str| get_or_none(values, name);
-    let record = |text: PyStr| {
-        let mut map = PyDict::new();
-        map.set("checked", PyValue::Str(text));
-        PyValue::Dict(map)
+pub fn check_dataset_runtime(values: &Record) -> Result<Record, Failure> {
+    let record = match values.project_checked() {
+        Ok(native) => dataset_runtime(&native).map(Record::from),
+        Err(_) => dataset_runtime(values),
     };
-    if py_eq(&get("dataset_kind")?, &PyValue::str(DATASET_SYNTHETIC)) {
-        return Ok(record(PyStr::new("not_applicable(synthetic)")));
+    record.map_err(ResolveError::into_failure)
+}
+
+fn dataset_runtime<V: ResolveValue>(values: &V) -> Result<V, ResolveError> {
+    let get = |name| {
+        if values.is_object() {
+            Ok(values.field(name))
+        } else {
+            Err(no_method(values, "get"))
+        }
+    };
+    let record = |text: String| -> Result<V, ResolveError> {
+        let mut map = V::object();
+        map.set("checked", V::from_text(text)?);
+        Ok(map)
+    };
+    if get("dataset_kind")?.is_some_and(|value| value.is_text(DATASET_SYNTHETIC)) {
+        return record(String::from("not_applicable(synthetic)"));
     }
-    if py_eq(&get("dataset_source")?, &PyValue::str("ephemeral")) {
-        return Err(preset_error(PyStr::new(
+    if get("dataset_source")?.is_some_and(|value| value.is_text("ephemeral")) {
+        return Err(preset_error(String::from(
             "dataset_source=ephemeral 은 이번 개정에서 경로가 없다 — 벤치 컨테이너는 HF_HUB_OFFLINE=1 이고 임시 다운로드 경로를 아직 만들지 않았다(managed|custom 으로 원본을 두고 다시)",
-        )));
+        )).into());
     }
-    let path = path_of(&item(values, "dataset_path")?)?;
-    if !pyfs::is_file(&path)? {
+    let path = get("dataset_path")?
+        .ok_or_else(|| key_error("dataset_path"))?
+        .path()?;
+    if !fs::is_file(&path)? {
         return Err(preset_error(cat!(
             "dataset_path 가 없다(또는 파일이 아니다): ",
-            path
-        )));
+            crate::cli::path_display(&path)
+        ))
+        .into());
     }
-    let os = pyfs::os_string(&path).map_err(|failure| failure.into_failure())?;
-    if rustix::fs::access(os.as_os_str(), rustix::fs::Access::READ_OK).is_err() {
-        return Err(preset_error(cat!("dataset_path 를 읽을 수 없다: ", path)));
+    if rustix::fs::access(path.as_os_str(), rustix::fs::Access::READ_OK).is_err() {
+        return Err(preset_error(cat!(
+            "dataset_path 를 읽을 수 없다: ",
+            crate::cli::path_display(&path)
+        ))
+        .into());
     }
-    let mut file = std::fs::File::open(&os).map_err(|error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
-            &crate::cli::os_error_text(&error, &path),
+    let mut file = std::fs::File::open(&path).map_err(|error| {
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
+            &crate::cli::os_path_error(&error, &path),
         )
     })?;
     let mut digest = Context::new(&SHA256);
@@ -1290,29 +1226,26 @@ pub fn check_dataset_runtime(values: &PyValue) -> Result<PyValue, Failure> {
         digest.update(&chunk[..filled]);
     }
     let measured = hex_lower(digest.finish().as_ref());
-    let declared = item(values, "source_sha256")?;
-    if !py_eq(&PyValue::str(&measured), &declared) {
+    let declared = get("source_sha256")?.ok_or_else(|| key_error("source_sha256"))?;
+    if !declared.is_text(&measured) {
         return Err(preset_error(cat!(
             "dataset_path 의 sha256 이 프리셋 선언과 다르다(선언 ",
             declared.display_text(),
             " · 실측 ",
             measured,
             ") — 다른 바이트로 재지 않는다"
-        )));
+        ))
+        .into());
     }
-    let size = std::fs::metadata(&os)
+    let size = std::fs::metadata(&path)
         .map_err(|error| {
-            Failure::new(
-                crate::pyfs::os_error_class(&error),
-                &crate::cli::os_error_text(&error, &path),
+            Failure::builtin(
+                crate::pyfs::os_error_kind(&error),
+                &crate::cli::os_path_error(&error, &path),
             )
         })?
         .len();
-    Ok(record(cat!(
-        "measured(sha256 일치 · ",
-        size.to_string(),
-        " bytes)"
-    )))
+    record(cat!("measured(sha256 일치 · ", size.to_string(), " bytes)"))
 }
 
 /// `f.read(1 << 20)`: a full piece unless the file ends.
@@ -1330,7 +1263,7 @@ fn read_piece(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<usize, Fail
                     Some(errno) => format!("[Errno {errno}] {message}"),
                     None => message.to_string(),
                 };
-                return Err(Failure::new(crate::pyfs::os_error_class(&error), &text));
+                return Err(Failure::builtin(crate::pyfs::os_error_kind(&error), &text));
             }
         }
     }
@@ -1352,13 +1285,20 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// `validate_preset(doc, bindings)`: the violations of the closed schema (empty = pass). `bindings` is not read.
 ///
 /// The document is only read: a value is looked at where it lies, and a message is built only for a violation.
-pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>, Failure> {
-    let mut problems: Vec<PyStr> = Vec::new();
-    let PyValue::Dict(top) = doc.peel() else {
-        return Ok(vec![PyStr::new("프리셋 최상위가 객체가 아니다")]);
-    };
+pub fn validate_preset(doc: &Record, _bindings: &Record) -> Result<Vec<String>, Failure> {
+    match doc.project_checked() {
+        Ok(native) => validate_document(&native),
+        Err(_) => validate_document(doc),
+    }
+}
+
+fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<String>, Failure> {
+    let mut problems: Vec<String> = Vec::new();
+    if !top.is_object() {
+        return Ok(vec![String::from("프리셋 최상위가 객체가 아니다")]);
+    }
     if !keys_exactly(top, &TOP_KEYS) {
-        let top_contract = KeyContract::of(top, &TOP_KEYS)?;
+        let top_contract = top.key_contract(&TOP_KEYS)?;
         problems.push(cat!(
             "최상위 키 계약 위반(누락 ",
             top_contract.missing_repr(),
@@ -1378,7 +1318,7 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
         ));
     }
     let bench = field_of(top, "bench");
-    if !is_str(bench, FULL_BENCH) {
+    if !bench.is_text(FULL_BENCH) {
         problems.push(cat!(
             "bench 는 바인딩 키 '",
             FULL_BENCH,
@@ -1397,38 +1337,30 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
             ")"
         ));
     }
-    let empty = PyDict::new();
-    let reasons_map: &PyDict = match field_of(top, "reason_codes").peel() {
-        PyValue::Dict(map) if !map.is_empty() => map,
-        _ => {
-            problems.push(PyStr::new("reason_codes 는 비어 있지 않은 객체여야 한다"));
-            &empty
-        }
+    let reasons_map = field_of(top, "reason_codes");
+    let reasons_map = if reasons_map.object_len().is_some_and(|len| len != 0) {
+        reasons_map
+    } else {
+        problems.push(String::from("reason_codes 는 비어 있지 않은 객체여야 한다"));
+        V::null_ref()
     };
-    for (other, code, description) in reasons_map.keyed_entries() {
-        let code_ok = other.is_none() && is_reason_code(code);
-        if !code_ok {
-            let shown = match other {
-                Some(other) => other.repr.clone(),
-                None => code.repr(),
-            };
+    for (code, description) in reasons_map.keyed_fields() {
+        if !code.is_reason_code() {
             problems.push(cat!(
                 "근거 코드 이름 ",
-                shown,
+                code.repr(),
                 " 는 [a-z][a-z0-9_]* 여야 한다"
             ));
         }
-        let description_ok = matches!(description.peel(), PyValue::Str(text) if !text.is_blank());
+        let description_ok = description
+            .text_ref()
+            .is_some_and(|text| !text.trim().is_empty());
         if !description_ok {
-            let shown = match other {
-                Some(other) => other.repr.clone(),
-                None => code.repr(),
-            };
-            problems.push(cat!("근거 코드 ", shown, " 의 설명이 비었다"));
+            problems.push(cat!("근거 코드 ", code.repr(), " 의 설명이 비었다"));
         }
     }
     for need in [HUMAN_PIN_REASON, DEFAULT_REASON] {
-        if reasons_map.get(need).is_none() {
+        if reasons_map.field(need).is_none() {
             problems.push(cat!(
                 "reason_codes 에 필수 코드 '",
                 need,
@@ -1436,13 +1368,14 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
             ));
         }
     }
-    let PyValue::Dict(knobs) = field_of(top, "knobs").peel() else {
-        problems.push(PyStr::new("knobs 는 객체여야 한다"));
+    let knobs = field_of(top, "knobs");
+    if !knobs.is_object() {
+        problems.push(String::from("knobs 는 객체여야 한다"));
         return Ok(problems);
-    };
+    }
     let spec_names: Vec<&'static str> = KNOB_SPECS.iter().map(|spec| spec.name).collect();
     if !keys_exactly(knobs, &spec_names) {
-        let knob_contract = KeyContract::of(knobs, &spec_names)?;
+        let knob_contract = knobs.key_contract(&spec_names)?;
         problems.push(cat!(
             "knobs 키 계약 위반(누락 ",
             knob_contract.missing_repr(),
@@ -1451,10 +1384,7 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
             ")"
         ));
     }
-    for (position, (other, name_text, knob_value)) in knobs.keyed_entries().enumerate() {
-        if other.is_some() {
-            continue;
-        }
+    for (position, (name_text, knob_value)) in knobs.keyed_fields().enumerate() {
         // the table is usually in the document's order: try the spec at the same position first
         let spec = KNOB_SPECS
             .get(position)
@@ -1467,12 +1397,9 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
     }
     let all_datasets = DATASET_KNOBS
         .iter()
-        .all(|name| matches!(knobs.get(name).map(PyValue::peel), Some(PyValue::Dict(_))));
+        .all(|name| knobs.field(name).is_some_and(ResolveValue::is_object));
     if all_datasets {
-        let default_of = |name: &str| match knobs.get(name).map(PyValue::peel) {
-            Some(PyValue::Dict(knob)) => field_of(knob, "default"),
-            _ => NONE,
-        };
+        let default_of = |name: &str| field_of(field_of(knobs, name), "default");
         for problem in cross_problems(&default_of) {
             problems.push(cat!("knobs 기본값 ", problem));
         }
@@ -1481,35 +1408,29 @@ pub fn validate_preset(doc: &PyValue, _bindings: &PyValue) -> Result<Vec<PyStr>,
 }
 
 /// `re.fullmatch(r"[a-z][a-z0-9_]*", code)`
-fn is_reason_code(code: &PyStr) -> bool {
-    let points = code.code_points();
-    match points.split_first() {
-        Some((&first, rest)) => {
-            (u32::from('a')..=u32::from('z')).contains(&first)
-                && rest.iter().all(|&p| {
-                    (u32::from('a')..=u32::from('z')).contains(&p)
-                        || (u32::from('0')..=u32::from('9')).contains(&p)
-                        || p == u32::from('_')
-                })
-        }
-        None => false,
-    }
+fn is_reason_code(code: &str) -> bool {
+    code.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        first.is_ascii_lowercase()
+            && rest
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
-fn validate_knob(
+fn validate_knob<V: ValidationValue>(
     spec: &KnobSpec,
-    knob_doc: &PyValue,
-    reason_codes: &PyDict,
-    problems: &mut Vec<PyStr>,
+    knob_map: &V,
+    reason_codes: &V,
+    problems: &mut Vec<String>,
 ) -> Result<(), Failure> {
     let name = spec.name;
     let where_ = || format!("knobs.{name}");
-    let PyValue::Dict(knob_map) = knob_doc.peel() else {
+    if !knob_map.is_object() {
         problems.push(cat!(where_(), " 는 객체여야 한다"));
         return Ok(());
-    };
+    }
     if !keys_exactly(knob_map, &KNOB_KEYS) {
-        let contract = KeyContract::of(knob_map, &KNOB_KEYS)?;
+        let contract = knob_map.key_contract(&KNOB_KEYS)?;
         problems.push(cat!(
             where_(),
             " 키 계약 위반(누락 ",
@@ -1530,7 +1451,7 @@ fn validate_knob(
         ));
     }
     let kind = field_of(knob_map, "kind");
-    if !is_str(kind, spec.kind) {
+    if !kind.is_text(spec.kind) {
         problems.push(cat!(
             where_(),
             ".kind 는 ",
@@ -1551,42 +1472,32 @@ fn validate_knob(
             ")"
         ));
     }
-    let mut grade_of = GradeMap::default();
-    let option_list: &[PyValue] = match field_of(knob_map, "options").peel() {
-        PyValue::List(list) if !list.is_empty() => list,
+    let mut grade_of: GradeMap<'_, V> = GradeMap::default();
+    let option_list = match field_of(knob_map, "options").list_ref() {
+        Some(list) if !list.is_empty() => list,
         _ => {
             problems.push(cat!(where_(), ".options 는 비어 있지 않은 목록이어야 한다"));
             &[]
         }
     };
     for (index, option) in option_list.iter().enumerate() {
-        let option_map = match option.peel() {
-            PyValue::Dict(map) if keys_exactly(map, &OPTION_KEYS) => map,
-            PyValue::Dict(map) => {
-                // the contract check of the original sorts the stray keys, which can fail
-                KeyContract::of(map, &OPTION_KEYS)?;
-                problems.push(cat!(
-                    where_(),
-                    ".options[",
-                    index.to_string(),
-                    "] 는 정확히 {value, grade} 여야 한다"
-                ));
-                continue;
+        if !keys_exactly(option, &OPTION_KEYS) {
+            if option.is_object() {
+                // A malformed wire object can fail while sorting its extra keys.
+                option.key_contract(&OPTION_KEYS)?;
             }
-            _ => {
-                problems.push(cat!(
-                    where_(),
-                    ".options[",
-                    index.to_string(),
-                    "] 는 정확히 {value, grade} 여야 한다"
-                ));
-                continue;
-            }
-        };
-        let value = field_of(option_map, "value");
-        let grade = field_of(option_map, "grade");
-        let nullable = is_dataset_knob(name) && matches!(value.peel(), PyValue::None);
-        if !nullable && !spec.value_type.accepts(value) {
+            problems.push(cat!(
+                where_(),
+                ".options[",
+                index.to_string(),
+                "] 는 정확히 {value, grade} 여야 한다"
+            ));
+            continue;
+        }
+        let value = field_of(option, "value");
+        let grade = field_of(option, "grade");
+        let nullable = is_dataset_knob(name) && value.is_null();
+        if !nullable && !value.has_type(spec.value_type) {
             problems.push(cat!(
                 where_(),
                 ".options[",
@@ -1600,7 +1511,7 @@ fn validate_knob(
             continue;
         }
         if is_dataset_knob(name) {
-            if let Some(bad) = dataset_shape_problem(name, value)? {
+            if let Some(bad) = dataset_shape(name, value)? {
                 problems.push(cat!(
                     where_(),
                     ".options[",
@@ -1632,21 +1543,15 @@ fn validate_knob(
         }
         grade_of.set(value, Cow::Borrowed(grade))?;
     }
-    let reasons: &[PyValue] = match field_of(knob_map, "reasons").peel() {
-        PyValue::List(list) if !list.is_empty() => list,
+    let reasons = match field_of(knob_map, "reasons").list_ref() {
+        Some(list) if !list.is_empty() => list,
         _ => {
             problems.push(cat!(where_(), ".reasons 는 비어 있지 않은 목록이어야 한다"));
             &[]
         }
     };
     for reason in reasons {
-        let defined = match reason.peel() {
-            PyValue::Str(text) => reason_codes
-                .keyed_entries()
-                .any(|(other, key, _)| other.is_none() && key == text),
-            _ => dict_has_key(reason_codes, reason)?,
-        };
-        if !defined {
+        if !reason_codes.contains_key(reason)? {
             problems.push(cat!(
                 where_(),
                 ".reasons 의 ",
@@ -1655,7 +1560,7 @@ fn validate_knob(
             ));
         }
     }
-    let has_reason = |wanted: &str| reasons.iter().any(|reason| is_str(reason, wanted));
+    let has_reason = |wanted: &str| reasons.iter().any(|reason| reason.is_text(wanted));
     if !has_reason(HUMAN_PIN_REASON) {
         problems.push(cat!(
             where_(),
@@ -1666,7 +1571,7 @@ fn validate_knob(
     }
     let default = field_of(knob_map, "default");
     if spec.no_default {
-        if !matches!(default.peel(), PyValue::None) {
+        if !default.is_null() {
             problems.push(cat!(
                 where_(),
                 ".default 는 null 이어야 한다(기본값 없음 결정 유지 — 값이 없으면 기동 거부)"
@@ -1674,9 +1579,9 @@ fn validate_knob(
         }
     } else {
         let is_list_kind = spec.kind == "list";
-        let raw_defaults: &[PyValue] = if is_list_kind {
-            match default.peel() {
-                PyValue::List(list) if !list.is_empty() => list,
+        let raw_defaults = if is_list_kind {
+            match default.list_ref() {
+                Some(list) if !list.is_empty() => list,
                 _ => {
                     problems.push(cat!(where_(), ".default 는 비어 있지 않은 목록이어야 한다"));
                     &[]
@@ -1693,7 +1598,7 @@ fn validate_knob(
                 "' 가 없다(기본값이 있는 knob)"
             ));
         }
-        let default_values: Vec<Cow<'_, PyValue>> = raw_defaults
+        let default_values: Vec<Cow<'_, V>> = raw_defaults
             .iter()
             .map(norm_cow)
             .collect::<Result<_, Failure>>()?;
@@ -1705,7 +1610,7 @@ fn validate_knob(
                     value.repr(),
                     " 가 options 밖이다"
                 )),
-                Some(grade) if !is_str(grade, "auto") => problems.push(cat!(
+                Some(grade) if !grade.is_text("auto") => problems.push(cat!(
                     where_(),
                     ".default 의 ",
                     value.repr(),
@@ -1717,7 +1622,7 @@ fn validate_knob(
         if name == "levels"
             && !default_values
                 .iter()
-                .any(|value| is_small_int(value, VERDICT_LEVEL))
+                .any(|value| is_small_int(value.as_ref(), VERDICT_LEVEL))
         {
             problems.push(cat!(
                 where_(),
@@ -1726,10 +1631,10 @@ fn validate_knob(
                 " 을 포함해야 한다"
             ));
         }
-        if is_str(owner, "user") {
+        if owner.is_text("user") {
             for (value, grade) in grade_of.iter() {
-                let is_default = default_values.iter().any(|own| same_or_eq(own, value));
-                if !is_default && !is_str(grade, "escalate") {
+                let is_default = default_values.iter().any(|own| own.same_or_equal(value));
+                if !is_default && !grade.is_text("escalate") {
                     problems.push(cat!(
                         where_(),
                         " 는 owner: user 인데 비기본 값 ",
@@ -1756,29 +1661,24 @@ fn validate_knob(
     }
     if name == "repeats" {
         for (value, _) in grade_of.iter() {
-            if let PyValue::Int(number) = value.peel() {
-                use num_traits::ToPrimitive;
-                let below = match number.to_i64() {
-                    Some(own) => own < i64::from(FULL_REPEATS_MIN),
-                    None => number.sign() == num_bigint::Sign::Minus,
-                };
-                if below {
-                    problems.push(cat!(
-                        where_(),
-                        ".options 의 ",
-                        value.repr(),
-                        " 는 full 정의 하한 ",
-                        FULL_REPEATS_MIN.to_string(),
-                        " 미만이다(repeat_axis.FULL_REPEATS_MIN 교차검증)"
-                    ));
-                }
+            if value.has_type(ValueType::Int)
+                && value.compare(Compare::Less, &V::int(i64::from(FULL_REPEATS_MIN)))?
+            {
+                problems.push(cat!(
+                    where_(),
+                    ".options 의 ",
+                    value.repr(),
+                    " 는 full 정의 하한 ",
+                    FULL_REPEATS_MIN.to_string(),
+                    " 미만이다(repeat_axis.FULL_REPEATS_MIN 교차검증)"
+                ));
             }
         }
     }
-    if name == "backend" && !is_str(owner, "agent") {
+    if name == "backend" && !owner.is_text("agent") {
         problems.push(cat!(where_(), ".owner 는 agent 다(모델 계열에서 파생)"));
     }
-    if is_dataset_knob(name) && !is_str(owner, "user") {
+    if is_dataset_knob(name) && !owner.is_text("user") {
         problems.push(cat!(
             where_(),
             ".owner 는 user 다(데이터셋은 측정 축 — 프리셋 작성자가 정한다)"
@@ -1792,88 +1692,59 @@ fn validate_knob(
 /// `_grep_yaml_int(text, key)`: the value of a `key: value` line (a `# comment` cut off, quotes stripped), an
 /// integer when it is all digits, else the text; `None` when no such line. The dash spelling of the key is tried
 /// first, then the underscore one.
-pub fn grep_yaml_int(text: &PyStr, key: &str) -> Result<PyValue, Failure> {
+pub fn grep_yaml_int(text: &str, key: &str) -> Result<Record, Failure> {
+    Ok(match yaml_integer(text, key)? {
+        YamlInteger::Absent => Record::Null,
+        YamlInteger::Integer(number) => record_int(number),
+        YamlInteger::Text(text) => record_text(&text),
+    })
+}
+
+enum YamlInteger {
+    Absent,
+    Integer(BigInt),
+    Text(String),
+}
+
+fn yaml_integer(text: &str, key: &str) -> Result<YamlInteger, Failure> {
     let underscored = key.replace('-', "_");
     for spelled in [key, underscored.as_str()] {
-        if let Some(raw) = find_key_value(text.code_points(), spelled) {
-            let stripped = PyStr::from_code_points(raw).strip();
-            let trimmed = strip_char(&strip_char(&stripped, u32::from('"')), u32::from('\''));
-            let digits = !trimmed.is_empty()
-                && trimmed
-                    .code_points()
-                    .iter()
-                    .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p));
-            return Ok(if digits {
-                PyValue::Int(crate::pynumber::int_from_str(&trimmed).map_err(Failure::from)?)
+        if let Some(raw) = find_key_value(text, spelled) {
+            let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+            return Ok(if all_digits(trimmed) {
+                YamlInteger::Integer(
+                    agent_runtime_support::decimal::int_from_code_points(
+                        trimmed.chars().map(u32::from),
+                    )
+                    .map_err(Failure::from)?,
+                )
             } else {
-                PyValue::Str(trimmed)
+                YamlInteger::Text(trimmed.to_owned())
             });
         }
     }
-    Ok(PyValue::None)
-}
-
-fn strip_char(text: &PyStr, wanted: u32) -> PyStr {
-    let points = text.code_points();
-    let start = points
-        .iter()
-        .position(|&p| p != wanted)
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| p != wanted)
-        .map_or(start, |last| last + 1);
-    PyStr::from_code_points(points[start..end].to_vec())
+    Ok(YamlInteger::Absent)
 }
 
 /// `re.search(r"(?m)^\s*KEY\s*:\s*([^\n#]+)", text)` group 1 with the regex engine's backtracking: the first line
 /// start (the text start, or after a `\n`) where the pattern matches, `\s*` taking whitespace greedily and giving it
 /// back one character at a time when the value group cannot start.
-fn find_key_value(text: &[u32], key: &str) -> Option<Vec<u32>> {
-    let literal: Vec<u32> = key.chars().map(u32::from).collect();
-    let newline = u32::from('\n');
-    let hash = u32::from('#');
-    let mut starts = vec![0usize];
-    starts.extend(
-        text.iter()
-            .enumerate()
-            .filter(|(_, &p)| p == newline)
-            .map(|(at, _)| at + 1),
-    );
-    let skip_space = |from: usize| {
-        let mut at = from;
-        while at < text.len() && is_python_space(text[at]) {
-            at += 1;
-        }
-        at
-    };
+fn find_key_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
     for start in starts {
-        let key_at = skip_space(start);
-        if !text[key_at..].starts_with(&literal) {
+        let Some(after_key) = text[start..].trim_start().strip_prefix(key) else {
             continue;
-        }
-        let after_key = key_at + literal.len();
-        let colon_at = skip_space(after_key);
-        if text.get(colon_at) != Some(&u32::from(':')) {
+        };
+        let Some(tail) = after_key.trim_start().strip_prefix(':') else {
             continue;
+        };
+        let trimmed = tail.trim_start();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            return trimmed.split(['\n', '#']).next();
         }
-        let first = colon_at + 1;
-        let widest = skip_space(first);
-        let mut begin = widest;
-        loop {
-            if let Some(&p) = text.get(begin) {
-                if p != newline && p != hash {
-                    let end = text[begin..]
-                        .iter()
-                        .position(|&q| q == newline || q == hash)
-                        .map_or(text.len(), |offset| begin + offset);
-                    return Some(text[begin..end].to_vec());
-                }
-            }
-            if begin == first {
-                break;
-            }
-            begin -= 1;
+        let skipped = &tail[..tail.len() - trimmed.len()];
+        if let Some((at, _)) = skipped.char_indices().rfind(|(_, ch)| *ch != '\n') {
+            return tail[at..].split(['\n', '#']).next();
         }
     }
     None
@@ -1881,22 +1752,63 @@ fn find_key_value(text: &[u32], key: &str) -> Option<Vec<u32>> {
 
 /// `serving_caps(serving_yaml, dry_run)`: the limits the serving yaml declares (`max-num-seqs`, `max-model-len`).
 /// No file is an error, except in a dry run, which records the absence.
-pub fn serving_caps(serving_yaml: &PyValue, dry_run: &PyValue) -> Result<PyValue, Failure> {
-    let missing = !serving_yaml.is_truthy() || !pyfs::is_file(&path_of(serving_yaml)?)?;
+pub fn serving_caps(serving_yaml: &Record, dry_run: &Record) -> Result<Record, Failure> {
+    Ok(read_serving_caps(serving_yaml, dry_run.is_truthy())?
+        .into_record()
+        .into_open())
+}
+
+pub(crate) enum ServingCaps {
+    Unavailable {
+        source: String,
+    },
+    Declared {
+        source: String,
+        max_num_seqs: Option<BigInt>,
+        max_model_len: Option<BigInt>,
+    },
+}
+
+impl ServingCaps {
+    pub(crate) fn into_record(self) -> JsonRecord {
+        let mut record = JsonRecord::object();
+        let cap = |number: Option<BigInt>| {
+            number.map_or(JsonRecord::Native(Value::Null), JsonRecord::from_integer)
+        };
+        match self {
+            Self::Unavailable { source } => {
+                record.set("max_num_seqs", Value::Null);
+                record.set("max_model_len", Value::Null);
+                record.set_record("source", JsonRecord::Native(Value::String(source)));
+            }
+            Self::Declared {
+                source,
+                max_num_seqs,
+                max_model_len,
+            } => {
+                record.set_record("source", JsonRecord::Native(Value::String(source)));
+                record.set_record("max_num_seqs", cap(max_num_seqs));
+                record.set_record("max_model_len", cap(max_model_len));
+            }
+        }
+        record
+    }
+}
+
+pub(crate) fn read_serving_caps(
+    serving_yaml: &Record,
+    dry_run: bool,
+) -> Result<ServingCaps, Failure> {
+    let missing = !serving_yaml.is_truthy() || !fs::is_file(&path_of(serving_yaml)?)?;
     if missing {
-        if dry_run.is_truthy() {
-            let mut map = PyDict::new();
-            map.set("max_num_seqs", PyValue::None);
-            map.set("max_model_len", PyValue::None);
-            map.set(
-                "source",
-                PyValue::Str(cat!(
+        if dry_run {
+            return Ok(ServingCaps::Unavailable {
+                source: cat!(
                     "unavailable(dry-run · 서빙 yaml 부재: ",
                     serving_yaml.display_text(),
                     ")"
-                )),
-            );
-            return Ok(PyValue::Dict(map));
+                ),
+            });
         }
         return Err(preset_error(cat!(
             "서빙 yaml 이 없다(",
@@ -1905,175 +1817,142 @@ pub fn serving_caps(serving_yaml: &PyValue, dry_run: &PyValue) -> Result<PyValue
         )));
     }
     let path = path_of(serving_yaml)?;
-    let bytes = pyfs::read_bytes(&path)?;
+    let bytes = fs::read_bytes(&path)?;
     let text = decode_replace(&bytes);
-    let mut map = PyDict::new();
-    map.set(
-        "source",
-        PyValue::Str(cat!("declared(", serving_yaml.display_text(), ")")),
-    );
-    for (key, dashed) in [
-        ("max_num_seqs", "max-num-seqs"),
-        ("max_model_len", "max-model-len"),
-    ] {
-        let value = grep_yaml_int(&text, dashed)?;
-        if !matches!(value.peel(), PyValue::None) && !matches!(value.peel(), PyValue::Int(_)) {
-            return Err(preset_error(cat!(
-                "서빙 yaml ",
-                serving_yaml.display_text(),
-                " 의 ",
-                dashed,
-                "=",
-                value.repr(),
-                " 를 정수로 읽지 못했다"
-            )));
-        }
-        map.set(key, value);
-    }
-    Ok(PyValue::Dict(map))
+    let source = cat!("declared(", serving_yaml.display_text(), ")");
+    let read_limit = |key| match yaml_integer(&text, key)? {
+        YamlInteger::Absent => Ok(None),
+        YamlInteger::Integer(number) => Ok(Some(number)),
+        YamlInteger::Text(value) => Err(preset_error(cat!(
+            "서빙 yaml ",
+            serving_yaml.display_text(),
+            " 의 ",
+            key,
+            "=",
+            repr_str(&value),
+            " 를 정수로 읽지 못했다"
+        ))),
+    };
+    Ok(ServingCaps::Declared {
+        source,
+        max_num_seqs: read_limit("max-num-seqs")?,
+        max_model_len: read_limit("max-model-len")?,
+    })
 }
 
 /// `bytes.decode("utf-8", errors="replace")` with universal newlines, as `Path.read_text` reads it.
-fn decode_replace(bytes: &[u8]) -> PyStr {
-    let decoded = String::from_utf8_lossy(bytes);
-    let mut points: Vec<u32> = Vec::with_capacity(decoded.len());
-    let mut chars = decoded.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            points.push(u32::from('\n'));
-        } else {
-            points.push(u32::from(c));
-        }
-    }
-    PyStr::from_code_points(points)
+fn decode_replace(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
 }
 
 // ── CLI value parsing ───────────────────────────────────────────────────────────
 
-fn all_digits(text: &PyStr) -> bool {
-    !text.is_empty()
-        && text
-            .code_points()
-            .iter()
-            .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p))
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// `_parse_cli_value(name, raw)`: the text of a command-line value as the knob's type. Nothing (or only blanks) is
 /// `None`.
-pub fn parse_cli_value(name: &PyValue, raw: &PyValue) -> Result<PyValue, Failure> {
-    let spec = match name.peel() {
-        PyValue::Str(text) => KNOB_SPECS.iter().find(|spec| text.equals(spec.name)),
-        _ => None,
-    };
+pub fn parse_cli_value(name: &Record, raw: &Record) -> Result<Record, Failure> {
+    parse_knob(name, raw).map_err(ResolveError::into_failure)
+}
+
+fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
+    let spec = KNOB_SPECS.iter().find(|spec| name.is_text(spec.name));
     let Some(spec) = spec else {
-        check_hashable(name)?;
-        return Err(Failure::with_message("KeyError", PyStr::new(&name.repr())));
+        name.check_hashable()?;
+        return Err(Failure::Builtin(ErrorKind::KeyError, name.repr()).into());
     };
-    // only a string can be blank (`str(value)` of anything else has characters)
-    if matches!(raw.peel(), PyValue::None)
-        || matches!(raw.peel(), PyValue::Str(text) if text.is_blank())
-    {
-        return Ok(PyValue::None);
+    if raw.type_name() == "str" && raw.scalar_text().is_none() {
+        if spec.kind == "path" {
+            raw.path()?;
+            return Ok(raw.clone());
+        }
+        return Err(invalid_text().into());
+    }
+    let text = raw.display_text();
+    if raw.is_null() || raw.type_name() == "str" && text.trim().is_empty() {
+        return Ok(V::null());
     }
     let flag = || flag_of(spec.name);
-    let text = raw.display_text();
     if spec.kind == "list" {
         let mut values = Vec::new();
-        for token in split_on(&text, u32::from(',')) {
-            let token = token.strip();
+        for token in text.split(',') {
+            let token = token.trim();
             if token.is_empty() {
                 continue;
             }
-            if !all_digits(&token) {
-                return Err(preset_error(cat!(flag(), " 원소는 정수만: ", token.repr())));
+            if !all_digits(token) {
+                return Err(preset_error(cat!(flag(), " 원소는 정수만: ", repr_str(token))).into());
             }
-            values.push(PyValue::Int(
-                crate::pynumber::int_from_str(&token).map_err(Failure::from)?,
-            ));
+            let number =
+                agent_runtime_support::decimal::int_from_code_points(token.chars().map(u32::from))
+                    .map_err(Failure::from)?;
+            values.push(V::from_integer(number)?);
         }
-        return Ok(PyValue::List(values));
+        return Ok(V::list(values));
     }
     if spec.value_type == ValueType::Int {
-        let stripped = text.strip();
-        if !all_digits(&stripped) {
-            return Err(preset_error(cat!(flag(), " 는 정수다: ", raw.repr())));
+        let stripped = text.trim();
+        if !all_digits(stripped) {
+            return Err(preset_error(cat!(flag(), " 는 정수다: ", raw.repr())).into());
         }
-        return Ok(PyValue::Int(
-            crate::pynumber::int_from_str(&stripped).map_err(Failure::from)?,
-        ));
+        let number =
+            agent_runtime_support::decimal::int_from_code_points(stripped.chars().map(u32::from))
+                .map_err(Failure::from)?;
+        return Ok(V::from_integer(number)?);
     }
     if spec.value_type == ValueType::Dict {
         let refused = || preset_error(cat!(flag(), " 는 JSON 객체다: ", raw.repr()));
-        return match loads_text_objects(&text) {
-            Ok(value @ PyValue::Dict(_)) => Ok(value),
-            Ok(_) => Err(refused()),
-            Err(error) if error.is_value_error() => Err(refused()),
+        return match wire::from_code_points(text.chars().map(u32::from), false) {
+            Ok(value @ Record::Object(_)) => Ok(V::from_open_record(value)?),
+            Ok(_) => Err(refused().into()),
+            Err(error) if !matches!(error, wire::Error::TooDeep { .. }) => Err(refused().into()),
             Err(error) => {
                 let text = error.to_string();
-                Err(Failure::new(
-                    "RecursionError",
+                Err(Failure::builtin(
+                    ErrorKind::RecursionError,
                     text.strip_prefix("RecursionError: ").unwrap_or(&text),
-                ))
+                )
+                .into())
             }
         };
     }
-    Ok(PyValue::Str(text.strip()))
+    Ok(V::string(text.trim()))
 }
 
 /// `left + right` for the numbers a resolution adds (`bool` counts as 0 or 1); other types are the `TypeError`.
-fn add_numbers(left: &PyValue, right: &PyValue) -> Result<PyValue, Failure> {
-    let integer = |value: &PyValue| match value.peel() {
-        PyValue::Int(number) => Some(number.clone()),
-        PyValue::Bool(flag) => Some(BigInt::from(u8::from(*flag))),
-        _ => None,
-    };
-    if let (Some(a), Some(b)) = (integer(left), integer(right)) {
-        return Ok(PyValue::Int(a + b));
+fn add_numbers(left: &Record, right: &Record) -> Result<Record, Failure> {
+    use crate::campaign_record::RecordNumber;
+    match (
+        JsonField::Open(left).number(),
+        JsonField::Open(right).number(),
+    ) {
+        (Some(RecordNumber::Int(a)), Some(RecordNumber::Int(b))) => return Ok(record_int(a + b)),
+        (Some(a), Some(b)) => {
+            if let (Ok(a), Ok(b)) = (a.to_f64(), b.to_f64()) {
+                return Ok(Record::Float(a + b));
+            }
+        }
+        _ => {}
     }
-    let real = |value: &PyValue| match value.peel() {
-        PyValue::Float(number) => Some(*number),
-        other => integer(other).and_then(|number| crate::pynumber::float_from_int(&number).ok()),
-    };
-    match (real(left), real(right)) {
-        (Some(a), Some(b)) => Ok(PyValue::Float(a + b)),
-        _ => Err(type_error(&format!(
-            "unsupported operand type(s) for +: '{}' and '{}'",
-            left.type_name(),
-            right.type_name()
-        ))),
-    }
-}
-
-/// `text.split(separator)` for one code point.
-fn split_on(text: &PyStr, separator: u32) -> Vec<PyStr> {
-    text.code_points()
-        .split(|&p| p == separator)
-        .map(|part| PyStr::from_code_points(part.to_vec()))
-        .collect()
-}
-
-/// `str.split(sep, 1)`: the text before and after the first separator.
-fn split_once(text: &PyStr, separator: u32) -> Option<(PyStr, PyStr)> {
-    let points = text.code_points();
-    let at = points.iter().position(|&p| p == separator)?;
-    Some((
-        PyStr::from_code_points(points[..at].to_vec()),
-        PyStr::from_code_points(points[at + 1..].to_vec()),
-    ))
+    Err(type_error(&format!(
+        "unsupported operand type(s) for +: '{}' and '{}'",
+        left.type_name(),
+        right.type_name(),
+    )))
 }
 
 /// The items of a repeated option as texts: `it in items or []`.
-fn item_texts<'a>(items: &'a PyValue, option: &str) -> Result<Vec<&'a PyStr>, Failure> {
-    let _ = option;
-    match items.peel() {
-        PyValue::None => Ok(Vec::new()),
-        PyValue::List(list) | PyValue::Tuple(list) => list
+fn item_texts(items: &Record) -> Result<Vec<&str>, Failure> {
+    match items {
+        Record::Null => Ok(Vec::new()),
+        Record::Array(list) => list
             .iter()
-            .map(|entry| match entry.peel() {
-                PyValue::Str(text) => Ok(text),
+            .map(|entry| match entry {
+                Record::String(text) => text.as_str().ok_or_else(invalid_text),
                 other => Err(type_error(&format!(
                     "argument of type '{}' is not iterable",
                     other.type_name()
@@ -2089,33 +1968,29 @@ fn item_texts<'a>(items: &'a PyValue, option: &str) -> Result<Vec<&'a PyStr>, Fa
 }
 
 /// `_parse_knob_reasons(items)`: `KNOB=CODE` texts as a dict (the same knob twice must agree).
-pub fn parse_knob_reasons(items: &PyValue) -> Result<PyDict, Failure> {
-    let mut out = PyDict::new();
-    for text in item_texts(items, "--knob-reason")? {
-        let Some((knob, code)) = split_once(text, u32::from('=')) else {
+pub fn parse_knob_reasons(items: &Record) -> Result<Record, Failure> {
+    let mut out = Record::Object(Vec::new());
+    for text in item_texts(items)? {
+        let Some((knob, code)) = text.split_once('=') else {
             return Err(preset_error(cat!(
                 "--knob-reason 은 KNOB=CODE 모양이다: ",
-                text.repr()
+                repr_str(text)
             )));
         };
-        let (knob, code) = (knob.strip(), code.strip());
-        let known = knob
-            .to_utf8()
-            .as_deref()
-            .is_some_and(|name| knob_spec(name).is_some());
+        let (knob, code) = (knob.trim(), code.trim());
+        let known = knob_spec(knob).is_some();
         if !known {
             let names: Vec<&str> = sorted_knob_names();
             return Err(preset_error(cat!(
                 "--knob-reason 의 knob ",
-                knob.repr(),
+                repr_str(knob),
                 " 를 모른다(",
                 names_repr(&names),
                 ")"
             )));
         }
-        let key = knob.to_utf8().unwrap_or_default();
-        if let Some(existing) = out.get(&key) {
-            if !py_eq(existing, &PyValue::Str(code.clone())) {
+        if let Some(existing) = out.get(knob) {
+            if !is_str(existing, code) {
                 return Err(preset_error(cat!(
                     "--knob-reason ",
                     knob,
@@ -2123,7 +1998,7 @@ pub fn parse_knob_reasons(items: &PyValue) -> Result<PyDict, Failure> {
                 )));
             }
         }
-        out.insert(knob, PyValue::Str(code));
+        out.set(knob, record_text(code));
     }
     Ok(out)
 }
@@ -2136,34 +2011,30 @@ fn sorted_knob_names() -> Vec<&'static str> {
 }
 
 /// `_parse_pins(items)`: `KNOB=VALUE` texts as a dict (each knob once); the values stay raw text.
-pub fn parse_pins(items: &PyValue) -> Result<PyDict, Failure> {
-    let mut out = PyDict::new();
-    for text in item_texts(items, "--pin")? {
-        let Some((knob, raw)) = split_once(text, u32::from('=')) else {
+pub fn parse_pins(items: &Record) -> Result<Record, Failure> {
+    let mut out = Record::Object(Vec::new());
+    for text in item_texts(items)? {
+        let Some((knob, raw)) = text.split_once('=') else {
             return Err(preset_error(cat!(
                 "--pin 은 KNOB=VALUE 모양이다: ",
-                text.repr()
+                repr_str(text)
             )));
         };
-        let (knob, raw) = (knob.strip(), raw.strip());
-        let known = knob
-            .to_utf8()
-            .as_deref()
-            .is_some_and(|name| knob_spec(name).is_some());
+        let (knob, raw) = (knob.trim(), raw.trim());
+        let known = knob_spec(knob).is_some();
         if !known {
             return Err(preset_error(cat!(
                 "--pin 의 knob ",
-                knob.repr(),
+                repr_str(knob),
                 " 를 모른다(",
                 names_repr(&sorted_knob_names()),
                 ")"
             )));
         }
-        let key = knob.to_utf8().unwrap_or_default();
-        if out.get(&key).is_some() {
+        if out.get(knob).is_some() {
             return Err(preset_error(cat!("--pin ", knob, " 가 두 번 왔다")));
         }
-        out.insert(knob, PyValue::Str(raw));
+        out.set(knob, record_text(raw));
     }
     Ok(out)
 }
@@ -2171,32 +2042,34 @@ pub fn parse_pins(items: &PyValue) -> Result<PyDict, Failure> {
 // ── resolve ─────────────────────────────────────────────────────────────────────
 
 /// What `_campaign_pins` found: the campaign (if one was read), its `bench_pins` and why there are none.
+#[derive(Clone)]
 pub struct CampaignPins {
-    pub campaign: Option<PyValue>,
-    pub pins: PyDict,
-    pub note: PyStr,
+    pub campaign: Option<Record>,
+    pub pins: Record,
+    pub note: String,
 }
 
 /// `_campaign_pins(campaign_id, repo_root)`: the knob pins of the campaign declaration. A declaration that exists
 /// and is damaged is the repeat axis's own refusal (`RepeatAxisError`, not a `PresetError`).
 pub fn campaign_pins(
-    campaign_id: &PyValue,
+    campaign_id: &Record,
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignPins, Failure> {
-    let found = load_campaign_budgets(campaign_id, repo_root, owner)?;
-    let Some(budgets) = &found.budgets else {
-        return Ok(CampaignPins {
-            campaign: None,
-            pins: PyDict::new(),
-            note: found.absence,
-        });
+    let (campaign, budgets) = match read_budget_declaration(campaign_id, repo_root, owner)? {
+        BudgetDeclaration::Absent(note) => {
+            return Ok(CampaignPins {
+                campaign: None,
+                pins: Record::Object(Vec::new()),
+                note,
+            })
+        }
+        BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
     };
-    let campaign = found.campaign.clone().unwrap_or(PyValue::None);
-    let pins = match budgets.get("bench_pins") {
-        None => PyDict::new(),
-        Some(value) => match value.peel() {
-            PyValue::Dict(map) => map.clone(),
+    let pins = match budgets.value().get("bench_pins") {
+        None => Record::Object(Vec::new()),
+        Some(value) => match value.to_record().into_open() {
+            map @ Record::Object(_) => map,
             _ => {
                 return Err(preset_error(cat!(
                     "campaigns/",
@@ -2206,18 +2079,15 @@ pub fn campaign_pins(
             }
         },
     };
-    for (other, key, value) in pins.keyed_entries() {
-        let key_value = match other {
-            Some(other) => rebuild_key(other),
-            None => PyValue::Str(key.clone()),
-        };
+    for (key, value) in pins.members() {
+        let key_value = Record::String(key.clone());
         if is_str(&key_value, "repeats") {
-            return Err(preset_error(PyStr::new(
+            return Err(preset_error(String::from(
                 "budgets.bench_pins.repeats 는 두 번째 자리다 — 반복 수 핀은 budgets.repeats 하나다",
             )));
         }
         let spec = match &key_value {
-            PyValue::Str(text) => text.to_utf8().as_deref().and_then(knob_spec),
+            Record::String(text) => text.as_str().and_then(knob_spec),
             _ => None,
         };
         let Some(spec) = spec else {
@@ -2230,7 +2100,7 @@ pub fn campaign_pins(
             )));
         };
         let well_formed = if spec.kind == "list" {
-            matches!(value.peel(), PyValue::List(items)
+            matches!(value, Record::Array(items)
                 if !items.is_empty() && items.iter().all(|entry| ValueType::Int.accepts(entry)))
         } else {
             spec.value_type.accepts(value)
@@ -2248,64 +2118,799 @@ pub fn campaign_pins(
     Ok(CampaignPins {
         campaign: Some(campaign),
         pins,
-        note: PyStr::default(),
+        note: String::default(),
     })
 }
 
-/// The arguments of [`resolve`], each as the caller gave it (`None` is "not given").
-pub struct ResolveArguments<'a> {
-    pub preset_doc: &'a PyValue,
-    pub preset_name: &'a PyValue,
-    pub tool: &'a PyValue,
-    /// Sweep-flag values: the Agent's choices.
-    pub cli: &'a PyValue,
-    /// `--pin KNOB=VALUE`: human pins.
-    pub cli_pins: &'a PyValue,
-    pub pinned_by: &'a PyValue,
-    pub knob_reasons: &'a PyValue,
-    pub approved_by: &'a PyValue,
-    pub campaign_id: &'a PyValue,
-    pub serving: &'a PyValue,
+/// Inputs to one preset resolution. Null denotes an omitted optional value.
+pub struct ResolveArguments<'a, V = Value, P = V, S = V> {
+    pub preset_doc: &'a P,
+    pub preset_name: &'a V,
+    pub tool: &'a V,
+    /// Sweep-flag values chosen by the agent.
+    pub cli: &'a V,
+    /// Human pins from `--pin KNOB=VALUE`.
+    pub cli_pins: &'a V,
+    pub pinned_by: &'a V,
+    pub knob_reasons: &'a V,
+    pub approved_by: &'a V,
+    pub campaign_id: &'a V,
+    pub serving: &'a S,
     pub repo_root: &'a RepoRoot,
-    pub repeats_source: &'a PyValue,
-    pub dry_run: &'a PyValue,
+    pub repeats_source: &'a V,
+    pub dry_run: &'a V,
 }
 
-/// The resolved values and the record block of one resolution.
-pub struct Resolution {
-    pub values: PyDict,
-    pub block: PyDict,
+/// Resolved values and the ordered metadata block.
+pub struct Resolution<V = Value> {
+    pub values: V,
+    pub block: V,
 }
 
-fn dict_or_empty(value: &PyValue) -> Result<PyDict, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.clone()),
-        other if !other.is_truthy() => Ok(PyDict::new()),
-        other => Err(type_error(&format!(
-            "'{}' object is not iterable",
-            other.type_name()
-        ))),
+pub(crate) enum ResolveError {
+    Failure(Failure),
+    OutsideJson(ProjectionError),
+}
+
+impl ResolveError {
+    fn into_failure(self) -> Failure {
+        match self {
+            Self::Failure(error) => error,
+            Self::OutsideJson(error) => type_error(&error.to_string()),
+        }
     }
 }
 
-fn dict_value(map: PyDict) -> PyValue {
-    PyValue::Dict(map)
+impl From<Failure> for ResolveError {
+    fn from(error: Failure) -> Self {
+        Self::Failure(error)
+    }
 }
 
-/// The record of one knob while it is being built; it stays open until the end because the `input_len` cap is
-/// recorded after every knob is known.
-struct KnobRecord {
-    name: PyStr,
-    entries: PyDict,
+impl From<ProjectionError> for ResolveError {
+    fn from(error: ProjectionError) -> Self {
+        Self::OutsideJson(error)
+    }
 }
 
-/// `resolve(preset_doc, preset_name, ...)`: the resolution order is CLI pin > campaign pin > Agent choice > preset
-/// default. Returns the values and the record block; a violation is a `PresetError` (the start is refused).
+/// Resolves S1 JSON values in the production path.
 pub fn resolve(
     arguments: &ResolveArguments<'_>,
     owner: &dyn CampaignOwner,
 ) -> Result<Resolution, Failure> {
-    let ResolveArguments {
+    resolve_with(arguments, &mut ResolutionReads::new(owner)).map_err(ResolveError::into_failure)
+}
+
+pub(crate) trait ResolveInput {
+    fn as_json_field(&self) -> JsonField<'_>;
+}
+
+impl ResolveInput for Value {
+    fn as_json_field(&self) -> JsonField<'_> {
+        JsonField::Native(self)
+    }
+}
+
+impl ResolveInput for Record {
+    fn as_json_field(&self) -> JsonField<'_> {
+        JsonField::Open(self)
+    }
+}
+
+impl ResolveInput for JsonRecord {
+    fn as_json_field(&self) -> JsonField<'_> {
+        self.value()
+    }
+}
+
+fn native_input(input: &impl ResolveInput) -> Result<Cow<'_, Value>, ProjectionError> {
+    match input.as_json_field() {
+        JsonField::Native(value) => Ok(Cow::Borrowed(value)),
+        JsonField::Open(value) => value.project_checked().map(Cow::Owned),
+    }
+}
+
+fn wire_input(input: &impl ResolveInput) -> Cow<'_, Record> {
+    match input.as_json_field() {
+        JsonField::Open(value) => Cow::Borrowed(value),
+        field => Cow::Owned(field_record(field)),
+    }
+}
+
+/// The JSONL transport and OS text can carry values outside S1 JSON. Both
+/// representations use the same resolution and ordering rules.
+pub(crate) fn resolve_transport<T>(
+    arguments: &ResolveArguments<'_, Record, impl ResolveInput, impl ResolveInput>,
+    owner: &dyn CampaignOwner,
+    native: impl FnOnce(Resolution) -> Result<T, Failure>,
+    historical: impl FnOnce(Resolution<Record>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let mut reads = ResolutionReads::new(owner);
+    let mut attempt = || -> Result<Resolution, ResolveError> {
+        let preset_doc = native_input(arguments.preset_doc)?;
+        let preset_name = arguments.preset_name.project_checked()?;
+        let tool = arguments.tool.project_checked()?;
+        let cli = arguments.cli.project_checked()?;
+        let cli_pins = arguments.cli_pins.project_checked()?;
+        let pinned_by = arguments.pinned_by.project_checked()?;
+        let knob_reasons = arguments.knob_reasons.project_checked()?;
+        let approved_by = arguments.approved_by.project_checked()?;
+        let campaign_id = arguments.campaign_id.project_checked()?;
+        let serving = native_input(arguments.serving)?;
+        let repeats_source = arguments.repeats_source.project_checked()?;
+        let dry_run = arguments.dry_run.project_checked()?;
+        resolve_with(
+            &ResolveArguments {
+                preset_doc: &preset_doc,
+                preset_name: &preset_name,
+                tool: &tool,
+                cli: &cli,
+                cli_pins: &cli_pins,
+                pinned_by: &pinned_by,
+                knob_reasons: &knob_reasons,
+                approved_by: &approved_by,
+                campaign_id: &campaign_id,
+                serving: &serving,
+                repeats_source: &repeats_source,
+                dry_run: &dry_run,
+                repo_root: arguments.repo_root,
+            },
+            &mut reads,
+        )
+    };
+    match attempt() {
+        Ok(resolution) => native(resolution),
+        Err(ResolveError::Failure(error)) => Err(error),
+        Err(ResolveError::OutsideJson(_)) => {
+            let preset_doc = wire_input(arguments.preset_doc);
+            let serving = wire_input(arguments.serving);
+            historical(
+                resolve_with(
+                    &ResolveArguments {
+                        preset_doc: preset_doc.as_ref(),
+                        preset_name: arguments.preset_name,
+                        tool: arguments.tool,
+                        cli: arguments.cli,
+                        cli_pins: arguments.cli_pins,
+                        pinned_by: arguments.pinned_by,
+                        knob_reasons: arguments.knob_reasons,
+                        approved_by: arguments.approved_by,
+                        campaign_id: arguments.campaign_id,
+                        serving: serving.as_ref(),
+                        repo_root: arguments.repo_root,
+                        repeats_source: arguments.repeats_source,
+                        dry_run: arguments.dry_run,
+                    },
+                    &mut reads,
+                )
+                .map_err(ResolveError::into_failure)?,
+            )
+        }
+    }
+}
+
+// The campaign owner can record a route observation on open. A value outside
+// S1 JSON must not issue the same query a second time.
+struct ResolutionReads<'a> {
+    owner: &'a dyn CampaignOwner,
+    pins: Option<CampaignPins>,
+    repeats: Option<crate::repeat_owner::ResolvedRepeats>,
+}
+
+impl<'a> ResolutionReads<'a> {
+    fn new(owner: &'a dyn CampaignOwner) -> Self {
+        Self {
+            owner,
+            pins: None,
+            repeats: None,
+        }
+    }
+
+    fn pins(&mut self, campaign_id: &Record, root: &RepoRoot) -> Result<CampaignPins, Failure> {
+        if let Some(found) = &self.pins {
+            return Ok(found.clone());
+        }
+        let found = campaign_pins(campaign_id, root, self.owner)?;
+        self.pins = Some(found.clone());
+        Ok(found)
+    }
+
+    fn repeats(
+        &mut self,
+        request: RepeatInputs<'_>,
+        root: &RepoRoot,
+    ) -> Result<crate::repeat_owner::ResolvedRepeats, Failure> {
+        if let Some(found) = &self.repeats {
+            return Ok(found.clone());
+        }
+        let found = resolve_repeat_inputs(request, root, self.owner)?;
+        self.repeats = Some(found.clone());
+        Ok(found)
+    }
+}
+
+struct KnobRecord<V> {
+    name: String,
+    entries: V,
+}
+
+fn is_text<V: ResolveValue>(value: &V, text: &str) -> bool {
+    value.is_text(text)
+}
+
+fn resolve_eq<V: ResolveValue>(left: &V, right: &V) -> bool {
+    left.equal(right)
+}
+
+fn resolve_contains<V: ResolveValue>(items: &[V], needle: &V) -> bool {
+    items.iter().any(|item| item.same_or_equal(needle))
+}
+
+fn required<V: ResolveValue>(value: &V, key: &str) -> Result<V, Failure> {
+    value.required(key)
+}
+
+fn lookup<V: ResolveValue>(value: &V, key: &str) -> Result<V, Failure> {
+    if value.is_object() {
+        return Ok(value.field(key).cloned().unwrap_or_else(V::null));
+    }
+    Err(no_method(value, "get"))
+}
+
+fn no_method<V: ResolveValue>(value: &V, attribute: &str) -> Failure {
+    Failure::builtin(
+        ErrorKind::AttributeError,
+        &format!(
+            "'{}' object has no attribute '{attribute}'",
+            value.type_name()
+        ),
+    )
+}
+
+fn resolve_object_or_empty<V: ResolveValue>(value: &V) -> Result<V, Failure> {
+    if value.is_object() {
+        Ok(value.clone())
+    } else if !value.is_truthy() {
+        Ok(V::object())
+    } else {
+        Err(type_error(&format!(
+            "'{}' object is not iterable",
+            value.type_name()
+        )))
+    }
+}
+
+pub(crate) trait ResolveValue: Clone + ResolveInput {
+    fn null() -> Self;
+    fn boolean(value: bool) -> Self;
+    fn int(value: i64) -> Self;
+    fn string(value: &str) -> Self;
+    fn list(items: Vec<Self>) -> Self;
+    fn object() -> Self;
+    fn from_open_record(value: Record) -> Result<Self, ProjectionError>;
+    fn from_integer(number: BigInt) -> Result<Self, ProjectionError> {
+        Self::from_open_record(record_int(number))
+    }
+    fn to_open_record(&self) -> Record;
+    fn into_record(self) -> JsonRecord;
+    fn path(&self) -> Result<PathBuf, Failure>;
+    fn from_text(text: String) -> Result<Self, ProjectionError> {
+        Ok(Self::string(&text))
+    }
+    fn set(&mut self, key: &str, value: Self);
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError>;
+    fn field(&self, key: &str) -> Option<&Self>;
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure>;
+    fn items(&self) -> Result<Vec<Self>, Failure>;
+    fn required(&self, key: &str) -> Result<Self, Failure>;
+    fn is_object(&self) -> bool;
+    fn is_empty(&self) -> bool;
+    fn is_null(&self) -> bool;
+    fn is_text(&self, value: &str) -> bool;
+    fn is_truthy(&self) -> bool;
+    fn type_name(&self) -> &'static str;
+    fn scalar_text(&self) -> Option<&str>;
+    fn display_text(&self) -> String;
+    fn repr(&self) -> String;
+    fn equal(&self, other: &Self) -> bool;
+    fn same_or_equal(&self, other: &Self) -> bool;
+    fn check_hashable(&self) -> Result<(), Failure>;
+    fn normalized(&self) -> Result<Self, Failure>;
+    fn compare(&self, op: Compare, other: &Self) -> Result<bool, Failure>;
+    fn decimal_text(&self) -> Result<String, Failure>;
+    fn sort(values: &mut Vec<Self>) -> Result<(), Failure>;
+    fn sorted_unique(values: Vec<Self>) -> Result<Vec<Self>, Failure>;
+    fn shell_text(&self) -> String;
+    fn add(left: &Self, right: &Self) -> Result<Self, ResolveError> {
+        Ok(Self::from_open_record(add_numbers(
+            &left.to_open_record(),
+            &right.to_open_record(),
+        )?)?)
+    }
+}
+
+impl ResolveValue for Value {
+    fn null() -> Self {
+        Self::Null
+    }
+    fn boolean(value: bool) -> Self {
+        Self::Bool(value)
+    }
+    fn int(value: i64) -> Self {
+        Self::from(value)
+    }
+    fn string(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+    fn object() -> Self {
+        Self::Object(Map::new())
+    }
+    fn from_open_record(value: Record) -> Result<Self, ProjectionError> {
+        value.project_checked()
+    }
+    fn to_open_record(&self) -> Record {
+        self.clone().into()
+    }
+    fn into_record(self) -> JsonRecord {
+        JsonRecord::Native(self)
+    }
+    fn path(&self) -> Result<PathBuf, Failure> {
+        self.as_str()
+            .map(|text| fs::normalize(Path::new(text)))
+            .ok_or_else(|| {
+                type_error(&format!(
+                    "expected str, bytes or os.PathLike object, not {}",
+                    self.type_name()
+                ))
+            })
+    }
+    fn from_integer(number: BigInt) -> Result<Self, ProjectionError> {
+        use num_traits::ToPrimitive;
+        if let Some(number) = number.to_i64() {
+            return Ok(Self::from(number));
+        }
+        if let Some(number) = number.to_u64() {
+            return Ok(Self::from(number));
+        }
+        Self::from_open_record(record_int(number))
+    }
+    fn from_text(text: String) -> Result<Self, ProjectionError> {
+        Ok(Self::String(text))
+    }
+    fn add(left: &Self, right: &Self) -> Result<Self, ResolveError> {
+        if let (Some(left), Some(right)) = (preset_integer(left), preset_integer(right)) {
+            let total = left + right;
+            if let Some(number) = Number::from_i128(total) {
+                return Ok(Self::Number(number));
+            }
+            return Ok(Self::from_integer(total.into())?);
+        }
+        let numeric = |value: &Self| {
+            preset_integer(value)
+                .map(|integer| integer as f64)
+                .or_else(|| value.as_f64())
+        };
+        if let (Some(left), Some(right)) = (numeric(left), numeric(right)) {
+            let total = left + right;
+            if let Some(number) = Number::from_f64(total) {
+                return Ok(Self::Number(number));
+            }
+            return Ok(Self::from_open_record(Record::Float(total))?);
+        }
+        Err(type_error(&format!(
+            "unsupported operand type(s) for +: '{}' and '{}'",
+            left.type_name(),
+            right.type_name(),
+        ))
+        .into())
+    }
+    fn shell_text(&self) -> String {
+        match self {
+            Self::Array(items) => {
+                let mut text = String::default();
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        text.push(',');
+                    }
+                    text.push_str(&item.display_text());
+                }
+                text
+            }
+            Self::Null => String::default(),
+            other => other.display_text(),
+        }
+    }
+    fn set(&mut self, key: &str, value: Self) {
+        self.as_object_mut()
+            .expect("preset record")
+            .insert(key.to_owned(), value);
+    }
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError> {
+        self.as_object_mut()
+            .expect("preset record")
+            .insert(key, value);
+        Ok(())
+    }
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure> {
+        let map = self.as_object().ok_or_else(|| no_method(self, attribute))?;
+        Ok(map
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+    fn items(&self) -> Result<Vec<Self>, Failure> {
+        match self {
+            Self::Array(items) => Ok(items.clone()),
+            Self::String(text) => Ok(text
+                .chars()
+                .map(|ch| Self::String(ch.to_string()))
+                .collect()),
+            Self::Object(map) => Ok(map.keys().cloned().map(Self::String).collect()),
+            _ => Err(type_error(&format!(
+                "'{}' object is not iterable",
+                self.type_name()
+            ))),
+        }
+    }
+    fn required(&self, key: &str) -> Result<Self, Failure> {
+        match self {
+            Self::Object(map) => map.get(key).cloned().ok_or_else(|| key_error(key)),
+            Self::Array(_) => Err(type_error(
+                "list indices must be integers or slices, not str",
+            )),
+            Self::String(_) => Err(type_error("string indices must be integers, not 'str'")),
+            _ => Err(type_error(&format!(
+                "'{}' object is not subscriptable",
+                self.type_name()
+            ))),
+        }
+    }
+    fn is_object(&self) -> bool {
+        self.is_object()
+    }
+    fn is_empty(&self) -> bool {
+        self.as_object().is_some_and(Map::is_empty)
+    }
+    fn is_null(&self) -> bool {
+        self.is_null()
+    }
+    fn is_text(&self, value: &str) -> bool {
+        self.as_str() == Some(value)
+    }
+    fn is_truthy(&self) -> bool {
+        policy_gate::completion_gate::truthy(Some(self))
+    }
+    fn type_name(&self) -> &'static str {
+        policy_publisher::json::type_name(self)
+    }
+    fn scalar_text(&self) -> Option<&str> {
+        self.as_str()
+    }
+    fn display_text(&self) -> String {
+        crate::report_support::display_json(self)
+    }
+    fn repr(&self) -> String {
+        self.to_open_record().repr()
+    }
+    fn equal(&self, other: &Self) -> bool {
+        preset_json_eq(self, other)
+    }
+    fn same_or_equal(&self, other: &Self) -> bool {
+        self.equal(other)
+    }
+    fn check_hashable(&self) -> Result<(), Failure> {
+        match self {
+            Self::Array(_) => Err(type_error("unhashable type: 'list'")),
+            Self::Object(_) => Err(type_error("unhashable type: 'dict'")),
+            _ => Ok(()),
+        }
+    }
+    fn normalized(&self) -> Result<Self, Failure> {
+        if self.is_object() {
+            // Option objects compare by the historical sorted JSON text.
+            let text = json_text(self, JsonText::AsciiSorted);
+            return Ok(Self::String(text));
+        }
+        Ok(self.clone())
+    }
+    fn compare(&self, op: Compare, other: &Self) -> Result<bool, Failure> {
+        let ordering =
+            preset_number_order(self, other).or_else(|| Some(self.as_str()?.cmp(other.as_str()?)));
+        if let Some(ordering) = ordering {
+            return Ok(match op {
+                Compare::Less => ordering.is_lt(),
+                Compare::LessEqual => ordering.is_le(),
+                Compare::Greater => ordering.is_gt(),
+            });
+        }
+        compare_records(op, &self.to_open_record(), &other.to_open_record())
+    }
+    fn decimal_text(&self) -> Result<String, Failure> {
+        if let Some(integer) = preset_integer(self) {
+            return Ok(integer.to_string());
+        }
+        percent_d(&self.to_open_record())
+    }
+    fn sort(values: &mut Vec<Self>) -> Result<(), Failure> {
+        // Preset lists are integers and stray reason keys are strings.
+        // Malformed oracle values still use the original comparison sequence.
+        if values
+            .iter()
+            .all(|value| value.is_number() || value.is_boolean())
+        {
+            values.sort_by(|left, right| preset_number_order(left, right).expect("numbers"));
+        } else if values.iter().all(Value::is_string) {
+            values.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+        } else {
+            let keys: Vec<Record> = values.iter().map(ResolveValue::to_open_record).collect();
+            let order = record_sort_order(&keys)?;
+            let mut original = std::mem::take(values);
+            for index in order {
+                values.push(std::mem::take(&mut original[index]));
+            }
+        }
+        Ok(())
+    }
+    fn sorted_unique(values: Vec<Self>) -> Result<Vec<Self>, Failure> {
+        let mut distinct = Vec::new();
+        for value in values {
+            value.check_hashable()?;
+            if !resolve_contains(&distinct, &value) {
+                distinct.push(value);
+            }
+        }
+        Self::sort(&mut distinct)?;
+        Ok(distinct)
+    }
+}
+
+fn preset_integer(value: &Value) -> Option<i128> {
+    match value {
+        Value::Bool(flag) => Some(i128::from(*flag)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        _ => None,
+    }
+}
+
+fn preset_number_order(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
+    fn compare_float(integer: i128, float: f64) -> std::cmp::Ordering {
+        integer.cmp(&(float as i128)).then_with(|| {
+            0.0_f64
+                .partial_cmp(&float.fract())
+                .expect("finite JSON float")
+        })
+    }
+    match (preset_integer(left), preset_integer(right)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => Some(compare_float(a, right.as_f64()?)),
+        (None, Some(b)) => Some(compare_float(b, left.as_f64()?).reverse()),
+        (None, None) => left.as_f64()?.partial_cmp(&right.as_f64()?),
+    }
+}
+
+fn preset_json_eq(left: &Value, right: &Value) -> bool {
+    if let Some(ordering) = preset_number_order(left, right) {
+        return ordering.is_eq();
+    }
+    match (left, right) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| preset_json_eq(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| preset_json_eq(a, b)))
+        }
+        _ => left == right,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Compare {
+    Less,
+    LessEqual,
+    Greater,
+}
+
+fn compare_records(op: Compare, left: &Record, right: &Record) -> Result<bool, Failure> {
+    let left = JsonField::Open(left);
+    let right = JsonField::Open(right);
+    let ordering = if let (Some(a), Some(b)) = (left.text_points(), right.text_points()) {
+        Some(a.code_points().cmp(b.code_points()))
+    } else if let (Some(a), Some(b)) = (left.number(), right.number()) {
+        a.order(&b)
+    } else {
+        let operator = match op {
+            Compare::Less => "<",
+            Compare::LessEqual => "<=",
+            Compare::Greater => ">",
+        };
+        return Err(type_error(&format!(
+            "'{operator}' not supported between instances of '{}' and '{}'",
+            left.type_name(),
+            right.type_name(),
+        )));
+    };
+    Ok(ordering.is_some_and(|order| match op {
+        Compare::Less => order == Ordering::Less,
+        Compare::LessEqual => order != Ordering::Greater,
+        Compare::Greater => order == Ordering::Greater,
+    }))
+}
+
+fn record_sort_order(values: &[Record]) -> Result<Vec<usize>, Failure> {
+    agent_runtime_support::sort_schedule::sort_indices(values.len(), &|left, right| {
+        crate::repeat_axis::level_key_less(&values[left], &values[right])
+    })
+}
+
+/// Numeric equality for preset values. A decoded NaN shares identity inside containers.
+pub fn equal_records(left: &Record, right: &Record) -> bool {
+    let a = JsonField::Open(left);
+    let b = JsonField::Open(right);
+    if matches!(left, Record::Array(_) | Record::Object(_)) {
+        a.same_decoded_json(b)
+    } else {
+        a.same_value(b)
+    }
+}
+
+/// Dictionary and membership equality treats two decoded NaN literals as the shared constant.
+pub fn same_literal(left: &Record, right: &Record) -> bool {
+    JsonField::Open(left).same_decoded_json(JsonField::Open(right))
+}
+
+impl ResolveValue for Record {
+    fn null() -> Self {
+        Self::Null
+    }
+    fn boolean(value: bool) -> Self {
+        Self::Bool(value)
+    }
+    fn int(value: i64) -> Self {
+        record_int(value)
+    }
+    fn string(value: &str) -> Self {
+        record_text(value)
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+    fn object() -> Self {
+        Self::Object(Vec::new())
+    }
+    fn from_open_record(value: Record) -> Result<Self, ProjectionError> {
+        Ok(value)
+    }
+    fn to_open_record(&self) -> Record {
+        self.clone()
+    }
+    fn into_record(self) -> JsonRecord {
+        JsonRecord::Open(self)
+    }
+    fn path(&self) -> Result<PathBuf, Failure> {
+        path_of(self)
+    }
+    fn shell_text(&self) -> String {
+        shell_text(self)
+    }
+    fn set(&mut self, key: &str, value: Self) {
+        Record::set(self, key, value);
+    }
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError> {
+        Record::set(self, &key, value);
+        Ok(())
+    }
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure> {
+        if !self.is_object() {
+            return Err(no_method(self, attribute));
+        }
+        self.members()
+            .iter()
+            .map(|(key, value)| {
+                key.as_str()
+                    .map(|key| (key.to_owned(), value.clone()))
+                    .ok_or_else(invalid_text)
+            })
+            .collect::<Result<_, _>>()
+    }
+    fn items(&self) -> Result<Vec<Self>, Failure> {
+        list_items(self)
+    }
+    fn required(&self, key: &str) -> Result<Self, Failure> {
+        item(self, key)
+    }
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Object(map) if map.is_empty())
+    }
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+    fn is_text(&self, value: &str) -> bool {
+        is_str(self, value)
+    }
+    fn is_truthy(&self) -> bool {
+        Record::is_truthy(self)
+    }
+    fn type_name(&self) -> &'static str {
+        Record::type_name(self)
+    }
+    fn scalar_text(&self) -> Option<&str> {
+        self.text().and_then(Text::as_str)
+    }
+    fn display_text(&self) -> String {
+        JsonField::Open(self).display_text()
+    }
+    fn repr(&self) -> String {
+        Record::repr(self)
+    }
+    fn equal(&self, other: &Self) -> bool {
+        equal_records(self, other)
+    }
+    fn same_or_equal(&self, other: &Self) -> bool {
+        same_literal(self, other)
+    }
+    fn check_hashable(&self) -> Result<(), Failure> {
+        match self {
+            Self::Array(_) | Self::Object(_) => Err(type_error(&format!(
+                "unhashable type: '{}'",
+                self.type_name()
+            ))),
+            _ => Ok(()),
+        }
+    }
+    fn normalized(&self) -> Result<Self, Failure> {
+        norm(self)
+    }
+    fn compare(&self, op: Compare, other: &Self) -> Result<bool, Failure> {
+        compare_records(op, self, other)
+    }
+    fn decimal_text(&self) -> Result<String, Failure> {
+        percent_d(self)
+    }
+    fn sort(values: &mut Vec<Self>) -> Result<(), Failure> {
+        let order = record_sort_order(values)?;
+        let mut original = std::mem::take(values);
+        for index in order {
+            values.push(std::mem::replace(&mut original[index], Self::Null));
+        }
+        Ok(())
+    }
+    fn sorted_unique(values: Vec<Self>) -> Result<Vec<Self>, Failure> {
+        let mut distinct = Vec::new();
+        for value in values {
+            value.check_hashable()?;
+            if !resolve_contains(&distinct, &value) {
+                distinct.push(value);
+            }
+        }
+        Self::sort(&mut distinct)?;
+        Ok(distinct)
+    }
+}
+
+/// `resolve(preset_doc, preset_name, ...)`: the resolution order is CLI pin > campaign pin > Agent choice > preset
+/// default. Returns the values and the record block; a violation is a `PresetError` (the start is refused).
+fn resolve_with<V: ResolveValue>(
+    arguments: &ResolveArguments<'_, V>,
+    reads: &mut ResolutionReads<'_>,
+) -> Result<Resolution<V>, ResolveError> {
+    let &ResolveArguments {
         preset_doc,
         preset_name,
         tool,
@@ -2320,109 +2925,102 @@ pub fn resolve(
         repeats_source,
         dry_run,
     } = arguments;
-    if !text_contains(&KNOWN_TOOLS, tool) {
+    if !KNOWN_TOOLS.iter().any(|name| tool.is_text(name)) {
         return Err(preset_error(cat!(
             "--tool 은 ",
             names_repr(&KNOWN_TOOLS),
             " 중 하나다: ",
             tool.repr()
-        )));
+        ))
+        .into());
     }
-    let knob_reasons = dict_or_empty(knob_reasons)?;
-    let cli_pins = dict_or_empty(cli_pins)?;
-    let pinned_text_present = pinned_by.is_truthy() && !pinned_by.display_text().strip().is_empty();
+    let knob_reasons = resolve_object_or_empty(knob_reasons)?;
+    let cli_pins = resolve_object_or_empty(cli_pins)?;
+    let pinned_text_present = pinned_by.is_truthy() && !pinned_by.display_text().trim().is_empty();
     if !cli_pins.is_empty() && !pinned_text_present {
-        return Err(preset_error(PyStr::new(
+        return Err(preset_error(String::from(
             "--pin 은 --pinned-by <사람 발화 전사> 와 함께만 쓴다(귀속 없는 핀은 Agent 선택이다)",
-        )));
+        ))
+        .into());
     }
     if pinned_by.is_truthy() && cli_pins.is_empty() {
-        return Err(preset_error(PyStr::new(
+        return Err(preset_error(String::from(
             "--pinned-by 는 --pin KNOB=VALUE 와 함께 쓴다(무엇을 핀했는지 없다)",
-        )));
+        ))
+        .into());
     }
-    let knobs_value = item(preset_doc, "knobs")?;
-    let campaign = campaign_pins(campaign_id, repo_root, owner)?;
+    let knobs_value = required(preset_doc, "knobs")?;
+    let campaign = reads.pins(&campaign_id.to_open_record(), repo_root)?;
+    let campaign_id_output = V::from_open_record(campaign.campaign.unwrap_or(Record::Null))?;
+    let campaign_pins = V::from_open_record(campaign.pins)?;
     let preset_label = preset_name.display_text();
-    let mut values = PyDict::new();
-    let mut records: Vec<KnobRecord> = Vec::new();
-    let knob_entries: Vec<(PyStr, PyValue)> = match knobs_value.peel() {
-        PyValue::Dict(map) => map.iter().cloned().collect(),
-        other => {
-            return Err(Failure::new(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'items'", other.type_name()),
-            ))
-        }
-    };
+    let mut values = V::object();
+    let mut records: Vec<KnobRecord<V>> = Vec::new();
+    let knob_entries = knobs_value.entries("items")?;
     for (name_text, spec) in &knob_entries {
-        let name_value = PyValue::Str(name_text.clone());
-        let name_utf8 = name_text.to_utf8().unwrap_or_default();
-        let kind = item(spec, "kind")?;
-        let is_list = is_str(&kind, "list");
-        let mut grade_of = GradeMap::default();
-        for option in list_items(&item(spec, "options")?)? {
+        let name_value = V::from_text(name_text.clone())?;
+        let name_utf8 = name_text.as_str();
+        let kind = required(spec, "kind")?;
+        let is_list = is_text(&kind, "list");
+        let mut grade_of: GradeMap<'_, V> = GradeMap::default();
+        for option in ResolveValue::items(&required(spec, "options")?)? {
             grade_of.set(
-                Cow::Owned(norm(&item(&option, "value")?)?),
-                Cow::Owned(item(&option, "grade")?),
+                Cow::Owned(ResolveValue::normalized(&required(&option, "value")?)?),
+                Cow::Owned(required(&option, "grade")?),
             )?;
         }
-        let cli_raw = get_or_none(cli, &name_utf8)?;
-        let cli_value = parse_cli_value(&name_value, &cli_raw)?;
-        let pin_given = cli_pins.get(&name_utf8).is_some();
-        let pin_value = if pin_given {
-            parse_cli_value(
-                &name_value,
-                &get_or_none(&dict_value(cli_pins.clone()), &name_utf8)?,
-            )?
-        } else {
-            PyValue::None
+        let cli_raw = lookup(cli, name_utf8)?;
+        let cli_value = parse_knob(&name_value, &cli_raw)?;
+        let pin_value = match cli_pins.field(name_utf8) {
+            Some(raw) => parse_knob(&name_value, raw)?,
+            None => V::null(),
         };
-        let pin_present = !matches!(pin_value, PyValue::None);
-        let cli_present = !matches!(cli_value, PyValue::None);
-        if pin_present && cli_present && !py_eq(&cli_value, &pin_value) {
+        let pin_present = !pin_value.is_null();
+        let cli_present = !cli_value.is_null();
+        if pin_present && cli_present && !resolve_eq(&cli_value, &pin_value) {
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 "=",
                 cli_value.repr(),
                 "(Agent) 와 --pin ",
-                name_utf8.as_str(),
+                name_utf8,
                 "=",
                 pin_value.repr(),
                 "(사람)가 다르다 — 사람 핀을 조용히 덮지 않는다"
-            )));
+            ))
+            .into());
         }
-        let mut rec = PyDict::new();
-        rec.set("owner", item(spec, "owner")?);
-        let campaign_pin = campaign.pins.get(&name_utf8).cloned();
+        let mut rec = V::object();
+        rec.set("owner", required(spec, "owner")?);
+        let campaign_pin = campaign_pins.field(name_utf8);
         let campaign_pin_listed = campaign_pin.is_some();
         if name_utf8 == "bench_budget_mib"
-            && !is_str(tool, "guidellm")
+            && !is_text(tool, "guidellm")
             && !cli_present
             && !pin_present
             && !campaign_pin_listed
         {
-            rec.set("value", PyValue::None);
-            rec.set("source", PyValue::str("not_applicable"));
-            rec.set("grade", PyValue::None);
-            rec.set("reason", PyValue::None);
+            rec.set("value", V::null());
+            rec.set("source", V::string("not_applicable"));
+            rec.set("grade", V::null());
+            rec.set("reason", V::null());
             rec.set(
                 "note",
-                PyValue::Str(cat!(
+                V::from_text(cat!(
                     "--tool ",
                     tool.display_text(),
                     " 는 벤치 컨테이너를 띄우지 않는다(예산은 guidellm 전용)"
-                )),
+                ))?,
             );
             records.push(KnobRecord {
                 name: name_text.clone(),
                 entries: rec,
             });
-            values.insert(name_text.clone(), PyValue::None);
+            values.insert(name_text.clone(), V::null())?;
             continue;
         }
         let source: &str;
-        let value: PyValue;
+        let value: V;
         if name_utf8 == "repeats" {
             let attributed = repeats_source.is_truthy() || pin_present;
             let repeats_value = if pin_present {
@@ -2431,27 +3029,29 @@ pub fn resolve(
                 cli_value.clone()
             };
             let source_text = if repeats_source.is_truthy() {
-                (*repeats_source).clone()
+                repeats_source.clone()
             } else if pin_present {
-                PyValue::Str(cat!("pinned-by: ", pinned_by.display_text()))
+                V::from_text(cat!("pinned-by: ", pinned_by.display_text()))?
             } else {
-                PyValue::None
+                V::null()
             };
-            let request = ResolveRequest {
-                argv_value: repeats_value,
-                argv_source: source_text,
-                campaign_id: (*campaign_id).clone(),
-                preset_default: item(spec, "default")?,
-                preset_source: (*preset_name).clone(),
+            let preset_default = required(spec, "default")?;
+            let campaign_id = field_record(campaign_id.as_json_field());
+            let request = RepeatInputs {
+                argv_value: repeats_value.as_json_field(),
+                argv_source: source_text.as_json_field(),
+                campaign_id: &campaign_id,
+                preset_default: preset_default.as_json_field(),
+                preset_source: preset_name.as_json_field(),
             };
-            let resolved = match resolve_repeats(&request, repo_root, owner) {
+            let resolved = match reads.repeats(request, repo_root) {
                 Ok(resolved) => resolved,
-                Err(failure) if failure.class == "RepeatAxisError" => {
-                    return Err(preset_error(cat!("반복 수: ", failure.message)))
+                Err(failure @ Failure::RepeatAxis(_)) => {
+                    return Err(preset_error(cat!("반복 수: ", failure.message())).into());
                 }
-                Err(failure) => return Err(failure),
+                Err(failure) => return Err(failure.into()),
             };
-            let text = resolved.source.to_utf8().unwrap_or_default();
+            let text = &resolved.source;
             source = if text.starts_with("declared(argv") {
                 if attributed {
                     "cli_pin"
@@ -2463,490 +3063,472 @@ pub fn resolve(
             } else {
                 "preset"
             };
-            value = PyValue::Int(resolved.count.clone());
-            rec.set("repeats_source", PyValue::Str(resolved.source));
+            value = V::from_integer(resolved.count)?;
+            rec.set("repeats_source", V::from_text(resolved.source)?);
         } else if pin_present {
             source = "cli_pin";
             value = pin_value.clone();
-            if let Some(listed) = &campaign_pin {
-                if !matches!(listed.peel(), PyValue::None) && !py_eq(listed, &pin_value) {
+            if let Some(listed) = campaign_pin {
+                if !listed.is_null() && !resolve_eq(listed, &pin_value) {
                     rec.set("overrode_campaign_pin", listed.clone());
                 }
             }
-        } else if let Some(listed) = campaign_pin
-            .as_ref()
-            .filter(|v| !matches!(v.peel(), PyValue::None))
-        {
-            if cli_present && !py_eq(&cli_value, listed) {
+        } else if let Some(listed) = campaign_pin.filter(|v| !v.is_null()) {
+            if cli_present && !resolve_eq(&cli_value, listed) {
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     ": Agent 선택 ",
                     cli_value.repr(),
                     " 가 사람 핀(campaigns/",
-                    campaign
-                        .campaign
-                        .as_ref()
-                        .map_or(PyStr::new("None"), PyValue::display_text),
+                    campaign_id_output.display_text(),
                     " budgets.bench_pins.",
-                    name_utf8.as_str(),
+                    name_utf8,
                     "=",
                     listed.repr(),
                     ")과 다르다 — 조용히 덮어쓰지 않는다(사람 핀이면 --pinned-by 로 귀속을 밝혀라)"
-                )));
+                ))
+                .into());
             }
             source = "campaign";
             value = listed.clone();
         } else if cli_present {
             source = "agent";
             value = cli_value.clone();
-        } else if !matches!(item(spec, "default")?.peel(), PyValue::None)
-            || is_dataset_knob(&name_utf8)
-        {
+        } else if !required(spec, "default")?.is_null() || is_dataset_knob(name_utf8) {
             source = "preset";
-            value = item(spec, "default")?;
+            value = required(spec, "default")?;
         } else {
-            let choices: Vec<PyValue> = list_items(&item(spec, "options")?)?
+            let choices: Vec<V> = ResolveValue::items(&required(spec, "options")?)?
                 .iter()
-                .map(|option| item(option, "value"))
+                .map(|option| required(option, "value"))
                 .collect::<Result<_, _>>()?;
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 " 는 필수다 — 프리셋 ",
                 preset_label,
                 " 에 기본값이 없다(기본값 없음 결정). 선택지: ",
-                PyValue::List(choices).repr()
-            )));
+                V::list(choices).repr()
+            ))
+            .into());
         }
-        let mut vals: Vec<PyValue> = if is_list {
-            list_items(&value)?
+        let mut vals: Vec<V> = if is_list {
+            ResolveValue::items(&value)?
         } else {
             vec![value]
         };
-        if name_utf8 == "levels" && !list_contains(&vals, &int_value(VERDICT_LEVEL)) {
-            vals.insert(0, int_value(VERDICT_LEVEL));
-            rec.set("verdict_point_added", PyValue::Bool(true));
+        if name_utf8 == "levels" && !resolve_contains(&vals, &V::int(VERDICT_LEVEL)) {
+            vals.insert(0, V::int(VERDICT_LEVEL));
+            rec.set("verdict_point_added", V::boolean(true));
         }
         if is_list {
-            vals = sorted_unique(vals)?;
+            vals = V::sorted_unique(vals)?;
         }
-        let option_values = |spec: &PyValue| -> Result<PyValue, Failure> {
+        let option_values = |spec: &V| -> Result<V, Failure> {
             let mut list = Vec::new();
-            for option in list_items(&item(spec, "options")?)? {
-                list.push(item(&option, "value")?);
+            for option in ResolveValue::items(&required(spec, "options")?)? {
+                list.push(required(&option, "value")?);
             }
-            Ok(PyValue::List(list))
+            Ok(V::list(list))
         };
         let mut outside = Vec::new();
         for entry in &vals {
-            if !grade_of.contains(&norm(entry)?)? {
+            if !grade_of.contains(&ResolveValue::normalized(entry)?)? {
                 outside.push(entry.clone());
             }
         }
         if !outside.is_empty() {
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 "=",
-                PyValue::List(outside).repr(),
+                V::list(outside).repr(),
                 " 가 프리셋 ",
                 preset_label,
                 " 의 선택지 밖이다(선택지 ",
                 option_values(spec)?.repr(),
                 ") — 선택지를 늘리려면 프리셋을 고친다(리뷰 대상)"
-            )));
+            ))
+            .into());
         }
-        let mut grades = GradeMap::default();
+        let mut grades: GradeMap<'_, V> = GradeMap::default();
         for entry in &vals {
-            let normed = norm(entry)?;
-            let grade = grade_of.get(&normed)?.cloned().unwrap_or(PyValue::None);
+            let normed = ResolveValue::normalized(entry)?;
+            let grade = grade_of.get(&normed)?.cloned().unwrap_or(V::null());
             grades.set(Cow::Owned(normed), Cow::Owned(grade))?;
         }
-        let reason: PyValue;
+        let reason: V;
         if source == "cli_pin" || source == "campaign" {
-            reason = PyValue::str(HUMAN_PIN_REASON);
+            reason = V::string(HUMAN_PIN_REASON);
         } else if source == "preset" {
-            reason = PyValue::str(DEFAULT_REASON);
+            reason = V::string(DEFAULT_REASON);
         } else {
-            let reasons_allowed = list_items(&item(spec, "reasons")?)?;
-            let agent_reasons: Vec<PyValue> = reasons_allowed
+            let reasons_allowed = ResolveValue::items(&required(spec, "reasons")?)?;
+            let agent_reasons: Vec<V> = reasons_allowed
                 .iter()
-                .filter(|code| !is_str(code, HUMAN_PIN_REASON))
+                .filter(|code| !code.is_text(HUMAN_PIN_REASON))
                 .cloned()
                 .collect();
-            let mut given = knob_reasons
-                .get(&name_utf8)
-                .cloned()
-                .unwrap_or(PyValue::None);
-            let default = item(spec, "default")?;
-            let is_default = if matches!(default.peel(), PyValue::None) {
+            let mut given = knob_reasons.field(name_utf8).cloned().unwrap_or(V::null());
+            let default = required(spec, "default")?;
+            let is_default = if default.is_null() {
                 false
             } else if is_list {
-                let mut expected = vec![int_value(VERDICT_LEVEL)];
-                expected.extend(list_items(&default)?);
-                let expected = sorted_unique(expected)?;
-                py_eq(&PyValue::List(vals.clone()), &PyValue::List(expected))
+                let mut expected = vec![V::int(VERDICT_LEVEL)];
+                expected.extend(ResolveValue::items(&default)?);
+                let expected = V::sorted_unique(expected)?;
+                resolve_eq(&V::list(vals.clone()), &V::list(expected))
             } else {
-                py_eq(&norm(&vals[0])?, &norm(&default)?)
+                resolve_eq(
+                    &ResolveValue::normalized(&vals[0])?,
+                    &ResolveValue::normalized(&default)?,
+                )
             };
-            if matches!(given.peel(), PyValue::None) {
+            if given.is_null() {
                 if !is_default {
-                    let joined: Vec<PyStr> =
-                        agent_reasons.iter().map(PyValue::display_text).collect();
-                    let mut text = PyStr::default();
+                    let joined: Vec<String> = agent_reasons
+                        .iter()
+                        .map(ResolveValue::display_text)
+                        .collect();
+                    let mut text = String::default();
                     for (index, code) in joined.iter().enumerate() {
                         if index > 0 {
-                            text.push_str("|");
+                            text.push('|');
                         }
-                        text.push_py(code);
+                        text.push_str(code);
                     }
                     let shown = if is_list {
-                        PyValue::List(vals.clone()).display_text()
+                        V::list(vals.clone()).display_text()
                     } else {
                         vals[0].display_text()
                     };
                     return Err(preset_error(cat!(
-                        flag_of(&name_utf8),
+                        flag_of(name_utf8),
                         "=",
                         shown,
                         " 는 Agent 선택인데 근거 코드가 없다 — --knob-reason ",
-                        name_utf8.as_str(),
+                        name_utf8,
                         "=<",
                         text,
                         ">"
-                    )));
+                    ))
+                    .into());
                 }
-                given = PyValue::str(DEFAULT_REASON);
+                given = V::string(DEFAULT_REASON);
             }
-            if !list_contains(&reasons_allowed, &given) || is_str(&given, HUMAN_PIN_REASON) {
+            if !resolve_contains(&reasons_allowed, &given) || is_text(&given, HUMAN_PIN_REASON) {
                 return Err(preset_error(cat!(
                     "--knob-reason ",
-                    name_utf8.as_str(),
+                    name_utf8,
                     "=",
                     given.display_text(),
                     " 는 이 knob 의 Agent 근거 코드가 아니다(허용 ",
-                    PyValue::List(agent_reasons).repr(),
+                    V::list(agent_reasons).repr(),
                     ")"
-                )));
+                ))
+                .into());
             }
             reason = given;
-            let escalated: Vec<PyValue> = grades
+            let escalated: Vec<V> = grades
                 .iter()
-                .filter(|(_, grade)| is_str(grade, "escalate"))
+                .filter(|(_, grade)| grade.is_text("escalate"))
                 .map(|(key, _)| key.clone())
                 .collect();
             if !escalated.is_empty() {
-                let owner_note = if is_str(&item(spec, "owner")?, "user") {
+                let owner_note = if is_text(&required(spec, "owner")?, "user") {
                     " (owner: user knob)"
                 } else {
                     ""
                 };
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     "=",
-                    PyValue::List(escalated).display_text(),
+                    V::list(escalated).display_text(),
                     " 는 escalate 등급이다 — 사람 핀(--pinned-by · campaign.yaml budgets.bench_pins)으로만 열린다",
                     owner_note
-                )));
+                )).into());
             }
-            let confirm: Vec<PyValue> = grades
+            let confirm: Vec<V> = grades
                 .iter()
-                .filter(|(_, grade)| is_str(grade, "confirm"))
+                .filter(|(_, grade)| grade.is_text("confirm"))
                 .map(|(key, _)| key.clone())
                 .collect();
             if !confirm.is_empty() && !approved_by.is_truthy() {
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     "=",
-                    PyValue::List(confirm).display_text(),
+                    V::list(confirm).display_text(),
                     " 는 confirm 등급이다 — 셀별 사전 승인(사람 발화 전사 --approved-by)이 있을 때만 Agent 가 고른다"
-                )));
+                )).into());
             }
             if !confirm.is_empty() {
-                rec.set("approved_by", (*approved_by).clone());
+                rec.set("approved_by", approved_by.clone());
             }
         }
         // the serving cap filter
-        let mut filtered: Vec<PyValue> = Vec::new();
-        let cap = item(spec, "serving_cap")?;
-        if is_str(&cap, CAP_LE_MAX_NUM_SEQS) {
-            let limit = get_or_none(serving, "max_num_seqs")?;
-            let source_text = get_or_none(serving, "source")?;
-            if matches!(limit.peel(), PyValue::None) {
+        let mut filtered: Vec<V> = Vec::new();
+        let cap = required(spec, "serving_cap")?;
+        if is_text(&cap, CAP_LE_MAX_NUM_SEQS) {
+            let limit = lookup(serving, "max_num_seqs")?;
+            let source_text = lookup(serving, "source")?;
+            if limit.is_null() {
                 rec.set(
                     "serving_cap_applied",
-                    PyValue::Str(cat!(
+                    V::from_text(cat!(
                         "not_applied(서빙 yaml 에 max-num-seqs 선언 없음 · ",
                         source_text.display_text(),
                         ")"
-                    )),
+                    ))?,
                 );
             } else {
                 let mut keep = Vec::new();
                 for entry in &vals {
-                    if compare(Compare::LessEqual, entry.peel(), limit.peel())
-                        .map_err(Failure::from)?
-                        || py_eq(entry, &int_value(VERDICT_LEVEL))
+                    if entry.compare(Compare::LessEqual, &limit)?
+                        || resolve_eq(entry, &V::int(VERDICT_LEVEL))
                     {
                         keep.push(entry.clone());
                     }
                 }
                 for entry in &vals {
-                    if !list_contains(&keep, entry) {
-                        let mut dropped = PyDict::new();
+                    if !resolve_contains(&keep, entry) {
+                        let mut dropped = V::object();
                         dropped.set("value", entry.clone());
                         dropped.set(
                             "reason",
-                            PyValue::Str(cat!(
+                            V::from_text(cat!(
                                 "> max-num-seqs ",
-                                percent_d(&limit)?,
+                                ResolveValue::decimal_text(&limit)?,
                                 " (",
                                 source_text.display_text(),
                                 ")"
-                            )),
+                            ))?,
                         );
-                        filtered.push(dict_value(dropped));
+                        filtered.push(dropped);
                     }
                 }
                 vals = keep;
                 rec.set(
                     "serving_cap_applied",
-                    PyValue::Str(cat!("le_max_num_seqs(", percent_d(&limit)?, ")")),
+                    V::from_text(cat!(
+                        "le_max_num_seqs(",
+                        ResolveValue::decimal_text(&limit)?,
+                        ")"
+                    ))?,
                 );
                 if vals.is_empty() {
                     return Err(preset_error(cat!(
-                        flag_of(&name_utf8),
+                        flag_of(name_utf8),
                         ": 상한 필터 뒤 남은 레벨이 없다"
-                    )));
+                    ))
+                    .into());
                 }
             }
         }
         rec.set(
             "value",
             if is_list {
-                PyValue::List(vals.clone())
+                V::list(vals.clone())
             } else {
                 vals[0].clone()
             },
         );
-        rec.set("source", PyValue::str(source));
+        rec.set("source", V::string(source));
         let grade_value = if is_list {
-            let mut map = PyDict::new();
+            let mut map = V::object();
             for entry in &vals {
                 let key = entry.display_text();
-                let grade = grades.get(&norm(entry)?)?.cloned().unwrap_or(PyValue::None);
-                map.insert(key, grade);
+                let grade = grades
+                    .get(&ResolveValue::normalized(entry)?)?
+                    .cloned()
+                    .unwrap_or(V::null());
+                map.insert(key, grade)?;
             }
-            dict_value(map)
+            map
         } else {
             grades
-                .get(&norm(&vals[0])?)?
+                .get(&ResolveValue::normalized(&vals[0])?)?
                 .cloned()
-                .unwrap_or(PyValue::None)
+                .unwrap_or(V::null())
         };
         rec.set("grade", grade_value);
         rec.set("reason", reason);
         if !filtered.is_empty() {
-            rec.set("filtered_out", PyValue::List(filtered));
+            rec.set("filtered_out", V::list(filtered));
         }
         values.insert(
             name_text.clone(),
             if is_list {
-                PyValue::List(vals)
+                V::list(vals)
             } else {
                 vals.remove(0)
             },
-        );
+        )?;
         records.push(KnobRecord {
             name: name_text.clone(),
             entries: rec,
         });
     }
     // input_len cap, once both lengths are known
-    let input_len_spec = item(&knobs_value, "input_len")?;
-    if is_str(
-        &item(&input_len_spec, "serving_cap")?,
+    let input_len_spec = required(&knobs_value, "input_len")?;
+    if is_text(
+        &required(&input_len_spec, "serving_cap")?,
         CAP_INPUT_PLUS_OUTPUT,
     ) {
-        let model_len = get_or_none(serving, "max_model_len")?;
-        let source_text = get_or_none(serving, "source")?;
+        let model_len = lookup(serving, "max_model_len")?;
+        let source_text = lookup(serving, "source")?;
         let record = records
             .iter_mut()
-            .find(|record| record.name.equals("input_len"))
+            .find(|record| record.name == "input_len")
             .ok_or_else(|| key_error("input_len"))?;
-        if matches!(model_len.peel(), PyValue::None) {
+        if model_len.is_null() {
             record.entries.set(
                 "serving_cap_applied",
-                PyValue::Str(cat!(
+                V::from_text(cat!(
                     "not_applied(서빙 yaml 에 max-model-len 선언 없음 · ",
                     source_text.display_text(),
                     ")"
-                )),
+                ))?,
             );
         } else {
-            let input_len = values.get("input_len").cloned().unwrap_or(PyValue::None);
+            let input_len = values.field("input_len").cloned().unwrap_or(V::null());
             let output_len = values
-                .get("output_len")
+                .field("output_len")
                 .cloned()
                 .ok_or_else(|| key_error("output_len"))?;
-            let need = add_numbers(&input_len, &output_len)?;
-            if compare(Compare::Greater, need.peel(), model_len.peel()).map_err(Failure::from)? {
+            let need = V::add(&input_len, &output_len)?;
+            if need.compare(Compare::Greater, &model_len)? {
                 return Err(preset_error(cat!(
                     "--input-len ",
-                    percent_d(&input_len)?,
+                    ResolveValue::decimal_text(&input_len)?,
                     " + --output-len ",
-                    percent_d(&output_len)?,
+                    ResolveValue::decimal_text(&output_len)?,
                     " = ",
-                    percent_d(&need)?,
+                    ResolveValue::decimal_text(&need)?,
                     " > max-model-len ",
-                    percent_d(&model_len)?,
+                    ResolveValue::decimal_text(&model_len)?,
                     " (",
                     source_text.display_text(),
                     ") — 서빙 context window 밖은 측정하지 않는다"
-                )));
+                ))
+                .into());
             }
             record.entries.set(
                 "serving_cap_applied",
-                PyValue::Str(cat!(
+                V::from_text(cat!(
                     "input_plus_output_le_max_model_len(",
-                    percent_d(&model_len)?,
+                    ResolveValue::decimal_text(&model_len)?,
                     ")"
-                )),
+                ))?,
             );
         }
     }
     // the dataset axis: the cross rule, the tool pairing and the measurement-time check of the source
-    let mut dataset = PyDict::new();
+    let mut dataset = V::object();
     for name in DATASET_KNOBS {
-        let found = values.get(name).cloned().ok_or_else(|| key_error(name))?;
+        let found = values.field(name).cloned().ok_or_else(|| key_error(name))?;
         dataset.set(name, found);
     }
-    let dataset_value = dict_value(dataset.clone());
-    let cross = dataset_cross_problems(&dataset_value)?;
+    let cross = cross_problems(&|name| dataset.field(name).expect("collected dataset knob"));
     if !cross.is_empty() {
-        let mut joined = PyStr::default();
+        let mut joined = String::default();
         for (index, problem) in cross.iter().enumerate() {
             if index > 0 {
                 joined.push_str("; ");
             }
-            joined.push_py(problem);
+            joined.push_str(problem);
         }
-        return Err(preset_error(cat!("데이터셋 knob 해소값 ", joined)));
+        return Err(preset_error(cat!("데이터셋 knob 해소값 ", joined)).into());
     }
-    let dataset_kind = dataset
-        .get("dataset_kind")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    if !is_str(tool, "guidellm") && !is_str(&dataset_kind, DATASET_SYNTHETIC) {
+    let dataset_kind = dataset.field("dataset_kind").cloned().unwrap_or(V::null());
+    if !is_text(tool, "guidellm") && !is_text(&dataset_kind, DATASET_SYNTHETIC) {
         return Err(preset_error(cat!(
             "--tool ",
             tool.display_text(),
             " 는 데이터셋 knob 을 받지 않는다(dataset_kind=",
             dataset_kind.repr(),
             ") — 실제 데이터셋 입력은 full-bench (--tool guidellm) 전용이다. 조용히 synthetic 으로 재지 않는다"
-        )));
+        )).into());
     }
     let runtime_check = if dry_run.is_truthy() {
-        let mut map = PyDict::new();
+        let mut map = V::object();
         map.set(
             "checked",
-            PyValue::str("skipped(dry-run · 측정 시점에 원본 실재·sha256 을 본다)"),
+            V::string("skipped(dry-run · 측정 시점에 원본 실재·sha256 을 본다)"),
         );
-        dict_value(map)
+        map
     } else {
-        check_dataset_runtime(&dataset_value)?
+        dataset_runtime(&dataset)?
     };
-    let agent_chosen: HashSet<Vec<u32>> = records
+    let agent_chosen: HashSet<&str> = records
         .iter()
-        .filter(|record| matches!(record.entries.get("source"), Some(source) if is_str(source, "agent")))
-        .map(|record| record.name.code_points().to_vec())
+        .filter(|record| matches!(record.entries.field("source"), Some(source) if is_text(source, "agent")))
+        .map(|record| record.name.as_str())
         .collect();
-    let mut stray: Vec<PyValue> = knob_reasons
-        .iter()
-        .filter(|(name, _)| !agent_chosen.contains(name.code_points()))
-        .map(|(name, _)| PyValue::Str(name.clone()))
-        .collect();
+    let mut stray: Vec<V> = knob_reasons
+        .entries("items")?
+        .into_iter()
+        .filter(|(name, _)| !agent_chosen.contains(name.as_str()))
+        .map(|(name, _)| V::from_text(name))
+        .collect::<Result<_, _>>()?;
     if !stray.is_empty() {
-        let keys = stray.clone();
-        stray = sorted_by_key(stray, &keys)?;
+        V::sort(&mut stray)?;
         return Err(preset_error(cat!(
             "--knob-reason ",
-            PyValue::List(stray).repr(),
+            V::list(stray).repr(),
             " 의 knob 은 Agent 선택이 아니다(사람 핀·기본값 · 근거 코드가 붙지 않는다)"
-        )));
+        ))
+        .into());
     }
-    let mut record_map = PyDict::new();
+    let mut record_map = V::object();
     for record in records {
-        record_map.insert(record.name, dict_value(record.entries));
+        record_map.insert(record.name, record.entries)?;
     }
     let mut dataset_record = dataset;
     dataset_record.set("runtime_check", runtime_check);
-    let mut block = PyDict::new();
-    block.set("bench", PyValue::str(FULL_BENCH));
-    block.set("measured_tool", (*tool).clone());
-    block.set("preset_tool", item(preset_doc, "tool")?);
-    block.set("preset", (*preset_name).clone());
-    block.set(
-        "campaign",
-        campaign.campaign.clone().unwrap_or(PyValue::None),
-    );
+    let mut block = V::object();
+    block.set("bench", V::string(FULL_BENCH));
+    block.set("measured_tool", tool.clone());
+    block.set("preset_tool", required(preset_doc, "tool")?);
+    block.set("preset", preset_name.clone());
+    block.set("campaign", campaign_id_output);
     block.set(
         "campaign_pins_note",
         if campaign.note.is_empty() {
-            PyValue::None
+            V::null()
         } else {
-            PyValue::Str(campaign.note.clone())
+            V::from_text(campaign.note)?
         },
     );
-    block.set("pinned_by", (*pinned_by).clone());
-    block.set("approved_by", (*approved_by).clone());
-    block.set("serving_cap", (*serving).clone());
-    block.set("knobs", dict_value(record_map));
-    block.set("dataset", dict_value(dataset_record));
+    block.set("pinned_by", pinned_by.clone());
+    block.set("approved_by", approved_by.clone());
+    block.set("serving_cap", serving.clone());
+    block.set("knobs", record_map);
+    block.set("dataset", dataset_record);
     block.set(
         "resolution_order",
-        PyValue::str("cli_pin > campaign > agent > preset"),
+        V::string("cli_pin > campaign > agent > preset"),
     );
     Ok(Resolution { values, block })
 }
 
 /// `list(value)` for the sequences a document holds; any other type is not iterable.
-fn list_items(value: &PyValue) -> Result<Vec<PyValue>, Failure> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect()),
-        PyValue::Dict(map) => Ok(dict_keys(map)),
-        other => Err(type_error(&format!(
-            "'{}' object is not iterable",
-            other.type_name()
-        ))),
-    }
-}
-
-/// `sorted(dict.fromkeys(values))`: the distinct values (as a dict sees them), in order.
-fn sorted_unique(values: Vec<PyValue>) -> Result<Vec<PyValue>, Failure> {
-    let mut unique: Vec<PyValue> = Vec::new();
-    for entry in values {
-        check_hashable(&entry)?;
-        if !unique.iter().any(|kept| same_or_eq(kept, &entry)) {
-            unique.push(entry);
-        }
-    }
-    let keys = unique.clone();
-    sorted_by_key(unique, &keys)
+fn list_items(value: &Record) -> Result<Vec<Record>, Failure> {
+    let mut items = Vec::new();
+    JsonField::Open(value).visit_items(|item| {
+        items.push(field_record(item));
+        Ok(())
+    })?;
+    Ok(items)
 }
 
 /// `"%d" % value`: the integer text of a number (a `float` truncates, a `bool` is 0 or 1); anything else is the
 /// `TypeError` Python raises.
-fn percent_d(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Int(number) => Ok(PyStr::new(&number.to_string())),
-        PyValue::Bool(flag) => Ok(PyStr::new(if *flag { "1" } else { "0" })),
-        PyValue::Float(number) => {
-            let integer = crate::pynumber::int_from_float(*number).map_err(Failure::from)?;
-            Ok(PyStr::new(&integer.to_string()))
+fn percent_d(value: &Record) -> Result<String, Failure> {
+    match value {
+        Record::Integer(number) => Ok(number.to_string()),
+        Record::Bool(flag) => Ok(String::from(if *flag { "1" } else { "0" })),
+        Record::Float(number) => {
+            let integer =
+                agent_runtime_support::decimal::int_from_float(*number).map_err(Failure::from)?;
+            Ok(integer.to_string())
         }
         other => Err(type_error(&format!(
             "%d format: a real number is required, not {}",
@@ -2956,19 +3538,19 @@ fn percent_d(value: &PyValue) -> Result<PyStr, Failure> {
 }
 
 /// The `KEY<US>VALUE` text of a resolved value for the shell lines (`,`-joined list, empty for `None`).
-pub fn shell_text(value: &PyValue) -> PyStr {
-    match value.peel() {
-        PyValue::List(items) => {
-            let mut text = PyStr::default();
+pub fn shell_text(value: &Record) -> String {
+    match value {
+        Record::Array(items) => {
+            let mut text = String::default();
             for (index, entry) in items.iter().enumerate() {
                 if index > 0 {
-                    text.push_str(",");
+                    text.push(',');
                 }
-                text.push_py(&entry.display_text());
+                text.push_str(&entry.display_text());
             }
             text
         }
-        PyValue::None => PyStr::default(),
+        Record::Null => String::default(),
         other => other.display_text(),
     }
 }
@@ -2979,4 +3561,8 @@ pub const REPEAT_KIND: &str = REPEAT_KIND_WARM;
 /// Whether the integer text is zero (used by the self-test fixtures).
 pub fn is_zero(number: &BigInt) -> bool {
     number.is_zero()
+}
+
+fn field_record(field: JsonField<'_>) -> Record {
+    field.to_record().into_open()
 }

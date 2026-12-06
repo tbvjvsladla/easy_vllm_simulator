@@ -11,7 +11,6 @@
 //! address (CPython lists every socket type), and the text encoding of the locale is taken to be UTF-8.
 
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
-use agent_runtime_support::pystr::PyStr;
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -25,15 +24,14 @@ use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
-/// The plumbing variables the adapter/launcher add, hide or remove, with the carrier that holds the CALLER's value of each.
-const PLUMBING: [(&str, &str); 3] = [
-    ("SCAN_NODE_BRIDGE", "SCAN_NODE_CALLER_BRIDGE"),
+/// The plumbing variables the launcher adds or removes, with the carrier that holds the CALLER's value of each.
+const PLUMBING: [(&str, &str); 2] = [
     ("SCAN_NODE_OWNER_PATH", "SCAN_NODE_CALLER_OWNER_PATH"),
     ("SCAN_NODE_VALIDATE_ONLY", "SCAN_NODE_CALLER_VALIDATE_ONLY"),
 ];
 const CALLER_FLAG: &str = "SCAN_NODE_CALLER_ENV";
 
-/// A command the native probes start sees the environment of the CALLER of the program (what the original's child saw): when a launcher/adapter
+/// A command the native probes start sees the environment of the CALLER of the program (what the original's child saw): when a launcher
 /// start recorded the caller's values (`SCAN_NODE_CALLER_ENV`), each plumbing variable is first removed from the child and then restored from its
 /// carrier if the caller had it (an empty or explicit user value included), and the carriers never reach the child. A start without a
 /// transport (the executable run directly) has nothing to undo: the environment is inherited untouched.
@@ -58,8 +56,8 @@ const DEFPATH: &[u8] = b"/bin:/usr/bin";
 /// either written at once (`direct`, the command line) or collected for the bridge to hand to the importer (`collected`).
 pub struct StdHost {
     direct_stderr: bool,
-    lines: Mutex<Vec<PyStr>>,
-    errors: Mutex<Vec<(String, PyStr)>>,
+    lines: Mutex<Vec<String>>,
+    errors: Mutex<Vec<(String, String)>>,
 }
 
 impl StdHost {
@@ -82,7 +80,7 @@ impl StdHost {
     }
 
     /// The collected `print(..., file=sys.stderr)` texts, in order.
-    pub fn take_stderr_lines(&self) -> Vec<PyStr> {
+    pub fn take_stderr_lines(&self) -> Vec<String> {
         std::mem::take(
             &mut *self
                 .lines
@@ -92,7 +90,7 @@ impl StdHost {
     }
 
     /// The collected `PEER_SSH_LAST_ERROR` assignments, in order.
-    pub fn take_peer_errors(&self) -> Vec<(String, PyStr)> {
+    pub fn take_peer_errors(&self) -> Vec<(String, String)> {
         std::mem::take(
             &mut *self
                 .errors
@@ -148,7 +146,7 @@ fn spawn_failure(error: &std::io::Error, program: &[u8]) -> Capture {
         .next()
         .unwrap_or(&shown)
         .to_string();
-    let subject = PyStr::from_surrogateescape(program).repr();
+    let subject = crate::cli::path_repr(Path::new(OsStr::from_bytes(program)));
     Capture::Failed {
         class: errno_class(code).to_string(),
         message: format!("[Errno {code}] {message}: {subject}"),
@@ -336,23 +334,23 @@ impl Host for StdHost {
             .into_owned()
     }
 
-    fn stderr_line(&self, text: &PyStr) {
+    fn stderr_line(&self, text: &str) {
         if self.direct_stderr {
-            let mut bytes = text.to_backslashreplace_bytes();
+            let mut bytes = text.as_bytes().to_vec();
             bytes.push(b'\n');
             let _ = std::io::stderr().write_all(&bytes);
         } else {
             self.lines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(text.clone());
+                .push(text.to_owned());
         }
     }
 
-    fn peer_error(&self, what: &str, cause: &PyStr) {
+    fn peer_error(&self, what: &str, cause: &str) {
         self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((what.to_string(), cause.clone()));
+            .push((what.to_owned(), cause.to_owned()));
     }
 }

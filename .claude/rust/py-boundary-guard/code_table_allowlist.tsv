@@ -1,0 +1,201 @@
+# code_table_scan 기준선 — 값으로 판정하지 않는 자리의 파일별 개수(h30 결정 7·8 · 지침 .claude/rules/codes.md).
+# 열: path(파일, 또는 / 로 끝나는 디렉터리 — exclude 꼴만) · form · count(그 자리의 정확한 개수) · reason(사유 · 늘리거나 새로 둔 행은 evs-rust-261122:hN).
+# form: exit-dynamic(변수·전달 종료 코드) · exit-exclude(시험·픽스처·빌드의 종료 지점 전부) · value-exclude(동결 기록·픽스처의 키-값 전부)
+#   · value:<key>=<value>(그 파일의 음성 입력·오탐 한 가지).
+# 작업 트리 개수가 더 많으면 ALLOW-OVER, 더 적거나 0 이면 ALLOW-STALE 이다. 커밋된(HEAD) 행보다 늘었거나 새 행이면 reason 에 승인 ref 가 있어야 한다.
+# exit-dynamic 사유: 반환값·변수 = main 이 라이브러리가 돌려준 코드·변수를 ExitCode·process::exit 로 낸다 · 자식·변수 전달 = 셸이 자식 rc·변수를 exit 로 낸다 · 변수 = TypeScript 변수 코드.
+path	form	count	reason
+# ── 시험·픽스처·빌드 (종료 지점)
+.claude/rust/policy-audit/checks/	exit-exclude	4	시험 하네스 run_case.sh(90-93 은 시험 단언) · evs-rust-261122:h30
+.claude/rust/policy-selftest/checks/	exit-exclude	2	시험 픽스처 셸 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/checks/	exit-exclude	1	cargo 시험 소스 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/tools/gen_unicode_names.rs	exit-exclude	1	빌드 때 쓰는 생성 도구 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_fixture_docker.rs	exit-exclude	10	셀프테스트용 가짜 docker 픽스처 bin(exit 17 은 시험 신호) · evs-rust-261122:h30
+# ── 동결 기록·픽스처 (키-값)
+.claude/rust/policy-audit/checks/data/	value-exclude	136	동결 골든·픽스처(A14) · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/checks/data/	value-exclude	5422	동결 캡처(RETURNED·RAISED 등 W14)·골든(A14) · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/	value-exclude	53	동결 골든·픽스처(A14) · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/fixtures/	value-exclude	13	벤치 셀프테스트 픽스처 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/fixtures/	value-exclude	30	버전 델타 판정 골든·음성 픽스처 · evs-rust-261122:h30
+# ── 음성 입력(W14)·오탐 (키-값 한 가지)
+.claude/skills/adversarial-benchmark/rust/src/bench_preset_selftest.rs	value:grade=maybe	1	음성 입력: 어휘 밖 등급(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/checks/roofline_verdict_cli.rs	value:rubric_authority=bad	1	음성 입력: 어휘 밖 루브릭 권한(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs	value:rubric_authority=bogus	1	음성 입력: 어휘 밖 루브릭 권한(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/src/conformance_checks.rs	value:lite_verdict=ok	1	음성 입력: 어휘 밖 lite_verdict(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=ok	1	음성 입력: 어휘 밖 lite_verdict(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite_verdict 는 읽히지 않는다(R1) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite raw 는 인증서를 열지 않는다(R1) · evs-rust-261122:h32
+.claude/skills/hint-publisher/rust/src/catalog.rs	value:verdict=MAYBE	1	음성 입력: 어휘 밖 판정(W14) · evs-rust-261122:h32
+.claude/rust/policy-selftest/src/suite.rs	value:rubric_authority=EXPLORE	1	음성 입력: 대소문자 변종(W14) · evs-rust-261122:h32
+.claude/skills/hint-publisher/rust/src/evidence/selftest.rs	value:verdict=explicit	1	오탐: ("verdict", pass_rub("explicit")) — 값이 아니라 루브릭 구조를 만드는 호출 · evs-rust-261122:h30
+.claude/skills/hint-publisher/rust/src/evidence/selftest.rs	value:verdict=weak	1	오탐: ("verdict", pass_rub("weak")) — 값이 아니라 루브릭 구조를 만드는 호출 · evs-rust-261122:h30
+.claude/rust/policy-gate/src/completion_gate.rs	value:verdict=verdict	1	오탐: 판정 표의 행 이름(키 이름이 값 자리에 옴) · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/relay/dispatch.rs	value:status=status	1	오탐: 키 이름이 값 자리에 옴 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/agent_control/selftest.rs	value:result=done	1	오탐: provider CLI 결과 문장(판정이 아님) · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/agent_control/selftest.rs	value:result=…	1	오탐: provider CLI 결과 문장의 말줄임 · evs-rust-261122:h30
+# ── 동적 종료 코드
+.claude/rust/policy-audit/src/bin/harness_verify.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-audit/src/bin/policy_registry.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-distribution/src/bin/verify_distribution.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-gate/src/bin/completion_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-gate/src/bin/doc_naming.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-predicates/src/bin/claim_predicates.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-predicates/src/bin/companion_predicate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-predicates/src/bin/runtime_patch_predicate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-publisher/src/bin/evidence_publisher.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-selftest/src/bin/antipattern_scan.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-selftest/src/bin/constitution_lint.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/rust/policy-selftest/src/bin/runtime_selftest.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/assemble_sweep_meta.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/bench_doc_naming.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/bench_preset.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/bench_preset_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/bench_reporting_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/bench_shell.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/guidellm_host_supervisor.rs	exit-dynamic	1	Owned payload status or cancellation · evs-rust-261122:h25
+.claude/skills/adversarial-benchmark/rust/src/bin/campaign_init.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/campaign_read.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/campaign_template_validator.rs	exit-dynamic	2	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/classify_cell.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/classify_cell_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/conformance_full_superset_lite.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/conformance_full_superset_lite_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/dataset_prep.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/dataset_prep_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/lite_metrics.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/lite_metrics_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/manifest_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/node_identity_resolve.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/parse_bench.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/parse_guidellm.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/publish_benchmark_record.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/render_max_report.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/render_report.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/render_sweep_map.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/repeat_axis.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/repeat_axis_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_bench_tool.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_bench_tool_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_guidellm.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_guidellm_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_topology.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/resolve_topology_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/roofline.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/scan_node.rs	exit-dynamic	2	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_broad_search_cell_args.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_broad_search_precheck.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_judge_bench.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_lite_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_lite_report.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_load_shim.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_sweep_meta.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/selftest_sweep_repeats.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/sweep_stop.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/topology_parity.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/turn_budget.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/verdict_rule.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/scripts/run_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/hint-publisher/rust/src/bin/hint.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/hint-publisher/rust/src/bin/render_bench_section.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/agent_control.rs	exit-dynamic	3	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/adversarial_stress.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/agent_card_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/agent_control.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/agent_guard.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/audit_session_ssh.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/bb_host.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_collect.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_eta.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_events.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_session.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_thermal.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/blackbox_watchdog.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/bootstrap_canary.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/check_sub_hint_equip.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/harness_permission_probe.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/library_access.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/logs_lifecycle.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/mem_watchdog.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/native_runtime/route.rs	exit-dynamic	1	자식 종료 코드 전달(신호 종료는 128+N) · evs-rust-261122:h69
+.claude/skills/terraforming_node/rust/src/bin/publish_install_request.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/regen_envelope.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/relay.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/render_sub_env.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/seed_from_journal.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/selftest_bootstrap_permissions.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/selftest_campaign_lifecycle.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/selftest_claude_native_events.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/selftest_harness_switch.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/selftest_sub_hint_write_scopes.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/staleness_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/vllm_drop_caches.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/scripts/rust_bootstrap.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/budget_preflight.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/check_smoke_model.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/check_spec_layout.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/classify_failure.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/inline_json.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/judge_version_delta.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/layer_ledger.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_multinode_serve.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_remote.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_wheelhouse.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/node_role_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/push_branches.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/regen_build_patches_src.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/regen_requirements.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/render_dockerfile.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/render_native_triplet.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_build_track.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_ngc_tag.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_torch_pin.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_wheel.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/selftest_branch_sync.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/slave_forward.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/upstream_fixture_cli.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/upstream_layout_fixture_cli.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime/src/bin/validate_runtime_patch.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/closing_sequence.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/single_serve_up.sh	exit-dynamic	1	Native prepare_venv 함수의 반환 상태 전달 · evs-rust-261122:h69
+.claude/skills/upstream-version-watch/scripts/sync_branches.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh	exit-dynamic	4	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/cleanup_docker.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/crosscheck_model_card.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/escalation_predicate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/escalation_predicate_fixture.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/estimate_vram.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/feedback_log.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/functional_smoke.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/gen_recipe_set.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/parse_model_config.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/parse_vllm_log.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/preload_ram_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/preload_ram_gate_fixture.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/quant_table.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/rank_recipes.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_cleanup_fixture_cli.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_functional_fixture_cli.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_memory_fixture_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_transform_fixture.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/rope_scaling_translate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/run_trial.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/selftest_gmu_roles_batch.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/sim_classify.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/rust/src/bin/wiki-desk-gateway.rs	exit-dynamic	2	게이트웨이가 반환한 코드와 오류에 담긴 코드 전달 · evs-rust-261122:h69
+.claude/skills/wiki-desk/rust/src/bin/wiki-desk.rs	exit-dynamic	1	서고 CLI가 반환한 코드 전달 · evs-rust-261122:h69
+.claude/skills/wiki-desk/rust/src/publication.rs	exit-dynamic	1	발행 도구가 반환한 코드 전달(오류는 1) · evs-rust-261122:h69
+.claude/skills/wiki-desk/scripts/package-manifest.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/scripts/sanitize-check.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/scripts/scan-forbidden-strings.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/src/cli.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/src/commands.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/src/concurrency.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/src/gateway.ts	exit-dynamic	3	변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/src/remote.ts	exit-dynamic	2	변수 · evs-rust-261122:h30

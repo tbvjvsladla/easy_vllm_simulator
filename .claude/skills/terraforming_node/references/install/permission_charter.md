@@ -1,0 +1,61 @@
+# 권한 헌장
+
+메인에서 Claude Code의 `allow`·`deny`·`ask` 또는 Codex의 `.rules` 줄을 추가·삭제·수정할 때 적용한다.
+설치와 검증 순서는 [하네스 실행환경 §2.5.2](harness_environment.md)를 따른다.
+
+## 변경 절차
+
+1. 변경 작업마다 최신 공식 문서에서 규칙 문법·우선순위·로드 조건을 확인한다. 확인 시각(UTC), 조회 URL과
+   리다이렉트 목적지, `claude --version`과 `codex --version` 결과를 testlog에 적는다. 이전 조사에
+   의존한 오프라인 작업은 그 조사 시각과 근거를 적는다.
+2. 적용 범위와 대상 정본을 확인한다. allow를 작성하기 전에 managed deny와 겹치는지 대조한다.
+   서브의 `SUB_GIT_LOCAL_ONLY.C4`에 닿는 deny 변경은 별도 승인을 받고 진행한다.
+3. 메인 `.claude/settings.json`과 `.codex/rules/main.rules`, 호스트 managed 정책은 에이전트가
+   diff를 준비하고 사람이 적용한다. Linux managed 정책의 설치 경로는
+   `/etc/claude-code/managed-settings.json`이며, 호스트 설치는 사람이 sudo로 한다. 서브 변경은
+   `sub_node/settings.local.template.json`, `sub_node/codex.sub.rules`,
+   `sub_node/managed-settings.template.json`(permissions 항목만) 중 해당 정본을 편집한 뒤
+   렌더하고 공식 sync로 배달한다. managed 파일의 호스트 적용은 사람의 설치 절차를 따른다.
+   메인과 서브의 Codex 고정값 `default_permissions = ":danger-full-access"`와
+   `approval_policy = "never"`를 유지한다. 사용자 설정과 managed 정책의 권한 경계를 지킨다.
+4. 아래 고정점을 변경 diff와 함께 검토하고 해당 검사를 실행한다. 메인 rules를 사람이 적용한 뒤
+   `codex execpolicy check --rules .codex/rules/main.rules -- git push --force`처럼 argv를 넘겨
+   정적 판정과 매치된 규칙을 기록한다. 명령 문자열을 인자로 전달하는 검사다. A17의 실제 실행 차단
+   증거는 s6에서 별도로 회수한다.
+
+## 공식 문서에서 확인한 규칙
+
+2026-11-23T02:43–02:47Z prepare 조사 기준이다. 이번 개정의 설치본은 Claude Code 2.1.332와
+codex-cli 0.172.0이다.
+
+- Claude Code는 `deny → ask → allow` 순서로 평가한다. 레이어를 합칠 때 어느 레벨의 deny든
+  allow에 우선한다. `Bash(x:*)`와 `Bash(x *)`는 동치다. Read/Edit에서 `//path`는
+  절대경로이고 `/path`는 설정 출처 기준이다. Linux에서 managed 파일과
+  `/etc/claude-code/managed-settings.d/` 드롭인이 정책을 공급한다.
+  [Permissions](https://code.claude.com/docs/en/permissions) ·
+  [Settings](https://code.claude.com/docs/en/settings) ·
+  [Managed settings](https://code.claude.com/docs/en/managed-settings)
+- Codex rules는 실험 기능이다. `prefix_rule`은 argv `pattern`, `decision`,
+  `justification`, 검증용 `match`·`not_match`를 받는다. 여러 규칙에 매치하면
+  `forbidden > prompt > allow` 순으로 엄격한 판정이 우선한다. 프로젝트
+  `.codex/config.toml`과 `.codex/rules/`는 신뢰된 프로젝트에서 로드된다.
+  prepare는 기존 개발자 문서 URL의 HTTP 308과 `learn.chatgpt.com` 하위 목적지를 확인했다.
+  [기존 rules](https://developers.openai.com/codex/rules) ·
+  [기존 config-basic](https://developers.openai.com/codex/config-basic) ·
+  [기존 exec-policy](https://developers.openai.com/codex/exec-policy) ·
+  [Rules](https://learn.chatgpt.com/docs/agent-configuration/rules) ·
+  [Config basics](https://learn.chatgpt.com/docs/config-file/config-basic) ·
+  [Permissions](https://learn.chatgpt.com/docs/permissions) ·
+  [Approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security.md)
+- A17은 `:danger-full-access`와 `approval_policy = "never"` 조합에서 forbidden이 실제로
+  집행되는지를 묻는다. 공식 문서만으로는 판정할 수 없다. s6에서 실측하고, 집행이 확인되지
+  않으면 Codex 증거를 diff 판정으로 남겨 사용자에게 알린다.
+  [Rules](https://learn.chatgpt.com/docs/agent-configuration/rules)
+
+## 함께 검토할 고정점
+
+| 변경 표면 | 고정점 |
+| --- | --- |
+| 서브의 Git allow·deny | `.claude/rust/policy-predicates/src/claims_text.rs`의 `predicate_SUB_GIT_LOCAL_ONLY_C4`가 local의 clone allow, local과 managed의 HF·LFS·원격 Git deny, managed의 포괄 clone deny 부재를 확인한다. 보호 조항·증거에 닿으면 별도 승인 절차를 따른다. |
+| 서브의 렌더된 권한 | `rust/src/render_sub_env/selftest.rs`가 Git 규칙과 Read/Edit의 작업공간 경로 및 모드별 배치를 확인한다. |
+| 메인 settings의 호출자 규칙 | `rust/src/bootstrap_canary.rs`의 `CALLER_PLANE_RULES`와 §2.5.2 호출자 평면 문구를 대조한다. 메인 settings를 바꾼 뒤 `bootstrap_canary --phase caller`로 확인한다. |

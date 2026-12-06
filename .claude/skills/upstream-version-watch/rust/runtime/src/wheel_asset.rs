@@ -16,11 +16,15 @@
 //! beside the candidates under `default_variants`, while `all_arch_assets` holds only the `+cuNNN` candidates; `browser_download_url` is never
 //! read. Each failure of the original's Python code is returned as the exception it raises, with the place it was raised from.
 
+use agent_runtime_support::decimal;
+use recipe_runtime::error::ErrorKind;
+
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
-use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::resolver_json::Report;
+use crate::tagged::{Argument, ArgumentMap};
+use agent_runtime_support::decimal::int_from_points;
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::Signed;
 
@@ -55,10 +59,10 @@ pub struct Raised {
 /// A wheel asset the patterns matched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
-    pub name: PyStr,
+    pub name: String,
     /// The digits after `+cu` (any Unicode decimal digits, as text); `None` for a default-variant wheel.
-    pub cuda: Option<PyStr>,
-    pub manylinux: PyStr,
+    pub cuda: Option<String>,
+    pub manylinux: String,
     /// The fixed label of a default-variant wheel.
     pub variant: Option<&'static str>,
 }
@@ -67,18 +71,30 @@ const DEFAULT_VARIANT_LABEL: &str = "default(release-CUDA, 파일명에 cuXXX �
 
 impl Candidate {
     /// The dictionary the original builds for it, with its keys in the original order.
-    pub fn to_value(&self) -> PyValue {
-        let mut row = PyDict::new();
-        row.set("name", PyValue::Str(self.name.clone()));
-        row.set(
+    pub fn to_value(&self) -> Argument {
+        let mut fields = ArgumentMap::new();
+        fields.set("name", Argument::str(&self.name));
+        fields.set(
             "cuda",
-            self.cuda.clone().map_or(PyValue::None, PyValue::Str),
+            self.cuda.as_deref().map_or(Argument::None, Argument::str),
         );
-        row.set("manylinux", PyValue::Str(self.manylinux.clone()));
+        fields.set("manylinux", Argument::str(&self.manylinux));
         if let Some(label) = self.variant {
-            row.set("variant", PyValue::str(label));
+            fields.set("variant", Argument::str(label));
         }
-        PyValue::Dict(row)
+        Argument::Dict(fields)
+    }
+
+    pub(crate) fn report(&self) -> Report {
+        let mut fields = vec![
+            ("name", Report::Text(self.name.clone())),
+            ("cuda", Report::optional(self.cuda.clone())),
+            ("manylinux", Report::Text(self.manylinux.clone())),
+        ];
+        if let Some(label) = self.variant {
+            fields.push(("variant", Report::Utf8(label)));
+        }
+        Report::Object(fields)
     }
 }
 
@@ -86,10 +102,10 @@ impl Candidate {
 #[derive(Clone, Debug)]
 pub enum Selection {
     /// No `+cu` and no default wheel for the architecture: the error report of exit status 4.
-    NoWheelAssets { assets: Vec<PyStr> },
+    NoWheelAssets { assets: Vec<String> },
     /// An explicit CUDA text without an exact candidate: the report of exit status 5.
     NoExactCuda {
-        requested: PyStr,
+        requested: String,
         available: Vec<Candidate>,
         default_variants: Vec<Candidate>,
         nearest: Vec<Candidate>,
@@ -104,10 +120,10 @@ pub enum Selection {
 
 fn plain(class: &'static str, message: &str) -> PyException {
     PyException {
-        class,
+        kind: ErrorKind::from_class(class).unwrap_or(ErrorKind::External(class)),
         module: "builtins",
-        message: PyStr::new(message),
-        args: vec![ErrorValue::Plain(PyValue::str(message))],
+        message: message.to_owned(),
+        args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
@@ -121,23 +137,16 @@ fn raised(class: &'static str, message: &str, site: RaiseSite) -> Raised {
     }
 }
 
-fn type_name(value: &PyValue) -> &'static str {
-    value.type_name()
-}
-
 /// `rel.get("assets", [])`: the value of the key, or an empty list; a document that is not an object has no `get`.
-fn assets_value(release: &PyValue) -> Result<PyValue, Raised> {
+fn assets_value(release: &Record) -> Result<Option<&Record>, Raised> {
     match release {
-        PyValue::Dict(members) => Ok(members
-            .get("assets")
-            .cloned()
-            .unwrap_or_else(|| PyValue::List(Vec::new()))),
+        Record::Object(_) => Ok(release.get("assets")),
         other => {
-            let message = format!("'{}' object has no attribute 'get'", type_name(other));
+            let message = format!("'{}' object has no attribute 'get'", other.type_name());
             let mut error = plain("AttributeError", &message);
             error.attributes = vec![
-                ("name", PyValue::str("get").into()),
-                ("obj", ErrorValue::Plain(other.clone())),
+                ("name", ErrorValue::text("get")),
+                ("obj", ErrorValue::Json(other.clone())),
             ];
             Err(Raised {
                 error: Box::new(error),
@@ -147,69 +156,62 @@ fn assets_value(release: &PyValue) -> Result<PyValue, Raised> {
     }
 }
 
-/// The elements `for x in value` yields: list items, dictionary keys, string characters; anything else cannot be iterated.
-fn iterate(value: &PyValue) -> Result<Vec<PyValue>, Raised> {
-    match value {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(members) => Ok(members
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect()),
-        other => Err(raised(
-            "TypeError",
-            &format!("'{}' object is not iterable", type_name(other)),
-            RaiseSite::AssetsIteration,
-        )),
-    }
+fn string_asset_error() -> Raised {
+    raised(
+        "TypeError",
+        "string indices must be integers, not 'str'",
+        RaiseSite::AssetName,
+    )
 }
 
 /// `x["name"]`.
-fn name_of(asset: &PyValue) -> Result<PyValue, Raised> {
+fn name_of(asset: &Record) -> Result<&Record, Raised> {
     let site = RaiseSite::AssetName;
     match asset {
-        PyValue::Dict(members) => match members.get("name") {
-            Some(name) => Ok(name.clone()),
+        Record::Object(_) => match asset.get("name") {
+            Some(name) => Ok(name),
             None => {
                 let mut error = plain("KeyError", "'name'");
-                error.args = vec![ErrorValue::Plain(PyValue::str("name"))];
+                error.args = vec![ErrorValue::text("name")];
                 Err(Raised {
                     error: Box::new(error),
                     site,
                 })
             }
         },
-        PyValue::Str(_) => Err(raised(
-            "TypeError",
-            "string indices must be integers, not 'str'",
-            site,
-        )),
-        PyValue::List(_) => Err(raised(
+        Record::String(_) => Err(string_asset_error()),
+        Record::Array(_) => Err(raised(
             "TypeError",
             "list indices must be integers or slices, not str",
             site,
         )),
-        PyValue::Tuple(_) => Err(raised(
-            "TypeError",
-            "tuple indices must be integers or slices, not str",
-            site,
-        )),
         other => Err(raised(
             "TypeError",
-            &format!("'{}' object is not subscriptable", type_name(other)),
+            &format!("'{}' object is not subscriptable", other.type_name()),
             site,
         )),
     }
 }
 
+fn asset_name_refs(release: &Record) -> Result<Vec<&Record>, Raised> {
+    match assets_value(release)? {
+        None => Ok(Vec::new()),
+        Some(Record::Array(items)) => items.iter().map(name_of).collect(),
+        // Dictionary keys and string characters would reach x["name"] as strings.
+        Some(Record::Object(members)) if members.is_empty() => Ok(Vec::new()),
+        Some(Record::String(text)) if text.as_str() == Some("") => Ok(Vec::new()),
+        Some(Record::Object(_) | Record::String(_)) => Err(string_asset_error()),
+        Some(other) => Err(raised(
+            "TypeError",
+            &format!("'{}' object is not iterable", other.type_name()),
+            RaiseSite::AssetsIteration,
+        )),
+    }
+}
+
 /// The names of `[x["name"] for x in rel.get("assets", [])]`, as the comprehension builds them (values of any type).
-pub fn asset_names(release: &PyValue) -> Result<Vec<PyValue>, Raised> {
-    let listed = assets_value(release)?;
-    iterate(&listed)?.iter().map(name_of).collect()
+pub fn asset_names(release: &Record) -> Result<Vec<Record>, Raised> {
+    asset_name_refs(release).map(|names| names.into_iter().cloned().collect())
 }
 
 /// The literal and digit steps of the two patterns over one name.
@@ -233,7 +235,7 @@ impl NameScan<'_> {
         while self
             .name
             .get(self.at)
-            .is_some_and(|&point| is_decimal_digit(point))
+            .is_some_and(|&point| char::from_u32(point).is_some_and(decimal::is_decimal))
         {
             self.at += 1;
         }
@@ -313,39 +315,56 @@ impl WheelPatterns {
     }
 }
 
-fn slice_text(name: &[u32], range: &Range) -> PyStr {
-    PyStr::from_code_points(name[range.clone()].to_vec())
+fn slice_text(name: &[u32], range: &Range) -> String {
+    name[range.clone()]
+        .iter()
+        .copied()
+        .filter_map(char::from_u32)
+        .collect()
+}
+
+fn asset_name<'a>(
+    text: &'a agent_runtime_support::json::wire::Text<'_>,
+) -> Result<&'a str, Raised> {
+    text.as_str().ok_or_else(|| {
+        raised(
+            "ValueError",
+            "wheel asset name must be UTF-8",
+            RaiseSite::NameMatch,
+        )
+    })
 }
 
 /// The loop of lines 44-52: the `+cu` candidates and the default-variant candidates, in the order of the names.
 fn classify(
-    names: &[PyValue],
+    names: &[&Record],
     patterns: &WheelPatterns,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), Raised> {
     let (mut candidates, mut defaults) = (Vec::new(), Vec::new());
     for entry in names {
-        let PyValue::Str(name) = entry else {
+        let Record::String(name) = entry else {
             let message = format!(
                 "expected string or bytes-like object, got '{}'",
-                type_name(entry)
+                entry.type_name()
             );
             return Err(raised("TypeError", &message, RaiseSite::NameMatch));
         };
-        let text = name.code_points();
-        if let Some(found) = patterns.match_with_cuda(text) {
+        let name = asset_name(name)?;
+        let text = name.chars().map(u32::from).collect::<Vec<_>>();
+        if let Some(found) = patterns.match_with_cuda(&text) {
             candidates.push(Candidate {
-                name: name.clone(),
-                cuda: found.cuda.as_ref().map(|range| slice_text(text, range)),
-                manylinux: slice_text(text, &found.manylinux),
+                name: name.to_owned(),
+                cuda: found.cuda.as_ref().map(|range| slice_text(&text, range)),
+                manylinux: slice_text(&text, &found.manylinux),
                 variant: None,
             });
             continue;
         }
-        if let Some(found) = patterns.match_default(text) {
+        if let Some(found) = patterns.match_default(&text) {
             defaults.push(Candidate {
-                name: name.clone(),
+                name: name.to_owned(),
                 cuda: None,
-                manylinux: slice_text(text, &found.manylinux),
+                manylinux: slice_text(&text, &found.manylinux),
                 variant: Some(DEFAULT_VARIANT_LABEL),
             });
         }
@@ -353,62 +372,26 @@ fn classify(
     Ok((candidates, defaults))
 }
 
-/// `str.isdigit()`: a decimal digit, or a character whose numeric type is "digit" (superscripts, circled and parenthesized numbers, ...).
-///
-/// The extra ranges are the characters of Unicode 15.0 with the property Numeric_Type=Digit that are not decimal digits (category Nd is
-/// [`is_decimal_digit`]). They were written from that property listing, not generated from the reference interpreter's tables.
-pub fn is_python_digit(point: u32) -> bool {
-    const NON_DECIMAL_DIGITS: [(u32, u32); 20] = [
-        (0xB2, 0xB3),
-        (0xB9, 0xB9),
-        (0x1369, 0x1371),
-        (0x19DA, 0x19DA),
-        (0x2070, 0x2070),
-        (0x2074, 0x2079),
-        (0x2080, 0x2089),
-        (0x2460, 0x2468),
-        (0x2474, 0x247C),
-        (0x2488, 0x2490),
-        (0x24EA, 0x24EA),
-        (0x24F5, 0x24FD),
-        (0x24FF, 0x24FF),
-        (0x2776, 0x277E),
-        (0x2780, 0x2788),
-        (0x278A, 0x2792),
-        (0x10A40, 0x10A43),
-        (0x10E60, 0x10E68),
-        (0x11052, 0x1105A),
-        (0x1F100, 0x1F10A),
-    ];
-    is_decimal_digit(point)
-        || NON_DECIMAL_DIGITS
-            .iter()
-            .any(|&(first, last)| (first..=last).contains(&point))
-}
+/// The wheel CLI accepts Unicode decimal digits and digit-only characters.
+pub use crate::pytext::is_digit as is_python_digit;
 
-fn is_digit_text(text: &PyStr) -> bool {
-    !text.is_empty()
-        && text
-            .code_points()
-            .iter()
-            .all(|&point| is_python_digit(point))
+fn is_digit_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().map(u32::from).all(is_python_digit)
 }
 
 /// `int(text)` of a slice of a CUDA text: an unusable digit or too many digits is the `ValueError` of the call at `site`.
-fn int_of(text: &PyStr, site: RaiseSite) -> Result<BigInt, Raised> {
-    int_from_str(text).map_err(|failure| raised("ValueError", &failure.message, site))
+fn int_of(text: &str, site: RaiseSite) -> Result<BigInt, Raised> {
+    int_from_points(&text.chars().map(u32::from).collect::<Vec<_>>())
+        .map_err(|failure| raised("ValueError", &failure.message, site))
 }
 
-fn text_part(text: &PyStr, range: std::ops::Range<usize>) -> PyStr {
-    PyStr::from_code_points(text.code_points()[range].to_vec())
+fn text_part(text: &str, range: std::ops::Range<usize>) -> String {
+    text.chars().skip(range.start).take(range.len()).collect()
 }
 
 /// The explicit request had no exact match: the stable list of same-major candidates by distance of the minor digit.
-fn nearest_candidates(
-    requested: &PyStr,
-    candidates: &[Candidate],
-) -> Result<Vec<Candidate>, Raised> {
-    let length = requested.len();
+fn nearest_candidates(requested: &str, candidates: &[Candidate]) -> Result<Vec<Candidate>, Raised> {
+    let length = requested.chars().count();
     if !(is_digit_text(requested) && length >= 2) {
         return Ok(Vec::new());
     }
@@ -427,9 +410,9 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         if is_digit_text(cuda)
-            && cuda.len() >= 2
+            && cuda.chars().count() >= 2
             && int_of(
-                &text_part(cuda, 0..cuda.len() - 1),
+                &text_part(cuda, 0..cuda.chars().count() - 1),
                 RaiseSite::NearestGenerator,
             )? == requested_major
         {
@@ -444,7 +427,7 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         let minor = int_of(
-            &text_part(cuda, cuda.len() - 1..cuda.len()),
+            &text_part(cuda, cuda.chars().count() - 1..cuda.chars().count()),
             RaiseSite::NearestGenerator,
         )?;
         keyed.push(((minor - &requested_minor).abs(), candidate));
@@ -470,41 +453,41 @@ fn highest_cuda(candidates: &[Candidate]) -> Result<Candidate, Raised> {
 
 /// Lines 33-85 after `fetch_json`: `release` is the parsed release document, `cuda` the `--cuda` text (an empty text counts as not given).
 pub fn select(
-    release: &PyValue,
-    version: &PyStr,
-    arch: &PyStr,
-    cuda: Option<&PyStr>,
+    release: &Record,
+    version: &str,
+    arch: &str,
+    cuda: Option<&str>,
 ) -> Result<Selection, Raised> {
-    let names = asset_names(release)?;
+    let names = asset_name_refs(release)?;
     let patterns = WheelPatterns {
-        version: version.code_points().to_vec(),
-        arch: arch.code_points().to_vec(),
+        version: version.chars().map(u32::from).collect(),
+        arch: arch.chars().map(u32::from).collect(),
     };
     let (candidates, default_variants) = classify(&names, &patterns)?;
     if candidates.is_empty() && default_variants.is_empty() {
         let assets = names
             .iter()
             .map(|name| {
-                if let PyValue::Str(text) = name {
-                    text.clone()
+                if let Record::String(text) = name {
+                    asset_name(text).map(str::to_owned)
                 } else {
                     unreachable!("a non-text name already raised")
                 }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         return Ok(Selection::NoWheelAssets { assets });
     }
     let requested = cuda.filter(|text| !text.is_empty());
     let chosen = match requested {
         Some(requested) => match candidates
             .iter()
-            .find(|candidate| candidate.cuda.as_ref() == Some(requested))
+            .find(|candidate| candidate.cuda.as_deref() == Some(requested))
         {
             Some(exact) => exact.clone(),
             None => {
                 let nearest = nearest_candidates(requested, &candidates)?;
                 return Ok(Selection::NoExactCuda {
-                    requested: requested.clone(),
+                    requested: requested.to_owned(),
                     available: candidates,
                     default_variants,
                     nearest,
@@ -522,42 +505,35 @@ pub fn select(
 }
 
 /// A list of candidates as the list of dictionaries the original dumps.
-pub fn candidate_values(candidates: &[Candidate]) -> PyValue {
-    PyValue::List(candidates.iter().map(Candidate::to_value).collect())
+pub fn candidate_values(candidates: &[Candidate]) -> Argument {
+    Argument::List(candidates.iter().map(Candidate::to_value).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn release(names: &[&str]) -> PyValue {
-        let assets = names
+    fn fixture(json: &str) -> Record {
+        let parsed = agent_runtime_support::json::wire::from_str(json).unwrap();
+        Record::decode(parsed.root())
+    }
+
+    fn release(names: &[&str]) -> Record {
+        let assets: Vec<_> = names
             .iter()
-            .map(|name| {
-                let mut asset = PyDict::new();
-                asset.set("name", PyValue::str(name));
-                PyValue::Dict(asset)
-            })
+            .map(|name| agent_runtime_support::serde_json::json!({"name": name}))
             .collect();
-        let mut document = PyDict::new();
-        document.set("assets", PyValue::List(assets));
-        PyValue::Dict(document)
+        fixture(&agent_runtime_support::serde_json::json!({"assets": assets}).to_string())
     }
 
     fn pick(names: &[&str], arch: &str, cuda: Option<&str>) -> Selection {
-        let cuda = cuda.map(PyStr::new);
-        select(
-            &release(names),
-            &PyStr::new("0.32.0"),
-            &PyStr::new(arch),
-            cuda.as_ref(),
-        )
-        .expect("selected")
+        let cuda = cuda.map(str::to_owned);
+        select(&release(names), "0.32.0", arch, cuda.as_deref()).expect("selected")
     }
 
     fn chosen_name(selection: &Selection) -> String {
         match selection {
-            Selection::Chosen { chosen, .. } => chosen.name.to_utf8().unwrap(),
+            Selection::Chosen { chosen, .. } => chosen.name.to_owned(),
             other => panic!("not chosen: {other:?}"),
         }
     }
@@ -630,7 +606,7 @@ mod tests {
         };
         let order: Vec<String> = nearest
             .iter()
-            .map(|c| c.cuda.as_ref().unwrap().to_utf8().unwrap())
+            .map(|c| c.cuda.as_ref().unwrap().to_owned())
             .collect();
         // distance 1 (131), distance 1 (133), in input order, then the other major is absent
         assert_eq!(order, ["131", "133"]);
@@ -643,25 +619,15 @@ mod tests {
 
     #[test]
     fn isdigit_accepts_what_int_refuses() {
-        let Err(raised) = select(
-            &release(&[CU129]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
-            Some(&PyStr::new("²3")),
-        ) else {
+        let Err(raised) = select(&release(&[CU129]), "0.32.0", "aarch64", Some("²3")) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMajor);
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.to_owned(),
             "invalid literal for int() with base 10: '²'"
         );
-        let Err(raised) = select(
-            &release(&[CU129]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
-            Some(&PyStr::new("1²")),
-        ) else {
+        let Err(raised) = select(&release(&[CU129]), "0.32.0", "aarch64", Some("1²")) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMinor);
@@ -679,8 +645,8 @@ mod tests {
         let Selection::Chosen { chosen, .. } = pick(&[arabic], "aarch64", None) else {
             panic!("chosen")
         };
-        assert_eq!(chosen.cuda, Some(PyStr::new("١٢٩")));
-        assert_eq!(chosen.manylinux, PyStr::new("manylinux_٢_٣٤"));
+        assert_eq!(chosen.cuda, Some(("١٢٩").to_owned()));
+        assert_eq!(chosen.manylinux, ("manylinux_٢_٣٤").to_owned());
         let with_feed = format!("{CU129}\n");
         assert_eq!(
             chosen_name(&pick(&[with_feed.as_str()], "aarch64", None)),
@@ -700,17 +666,12 @@ mod tests {
     #[test]
     fn version_and_arch_are_literal_text() {
         let names = ["vllm-0.32.0+dev(1)+cu129-cp38-abi3-manylinux_2_34_arch.+().whl"];
-        let selection = select(
-            &release(&names),
-            &PyStr::new("0.32.0+dev(1)"),
-            &PyStr::new("arch.+()"),
-            None,
-        );
+        let selection = select(&release(&names), "0.32.0+dev(1)", "arch.+()", None);
         assert!(matches!(selection, Ok(Selection::Chosen { .. })));
         let selection = select(
             &release(&["vllm-0X32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl"]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
+            "0.32.0",
+            "aarch64",
             None,
         );
         assert!(matches!(selection, Ok(Selection::NoWheelAssets { .. })));
@@ -718,16 +679,14 @@ mod tests {
 
     #[test]
     fn the_comprehension_and_the_match_raise_what_python_raises() {
-        let mut dict = PyDict::new();
-        dict.set("assets", PyValue::None);
-        let cases: Vec<(PyValue, RaiseSite, &str)> = vec![
+        let cases = [
             (
-                PyValue::Dict(dict),
+                fixture(r#"{"assets":null}"#),
                 RaiseSite::AssetsIteration,
                 "'NoneType' object is not iterable",
             ),
             (
-                PyValue::List(Vec::new()),
+                fixture("[]"),
                 RaiseSite::ReleaseGet,
                 "'list' object has no attribute 'get'",
             ),
@@ -737,49 +696,33 @@ mod tests {
                 panic!("{message}")
             };
             assert_eq!(
-                (
-                    raised.site,
-                    raised.error.message.to_utf8().unwrap().as_str()
-                ),
+                (raised.site, raised.error.message.to_owned().as_str()),
                 (site, message)
             );
         }
-        let mut with_text = PyDict::new();
-        with_text.set("assets", PyValue::str("ab"));
-        let Err(raised) = asset_names(&PyValue::Dict(with_text)) else {
+        let Err(raised) = asset_names(&fixture(r#"{"assets":"ab"}"#)) else {
             panic!("TypeError")
         };
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.to_owned(),
             "string indices must be integers, not 'str'"
         );
-        let mut nameless = PyDict::new();
-        nameless.set("assets", PyValue::List(vec![PyValue::Dict(PyDict::new())]));
-        let Err(raised) = asset_names(&PyValue::Dict(nameless)) else {
+        let Err(raised) = asset_names(&fixture(r#"{"assets":[{}]}"#)) else {
             panic!("KeyError")
         };
         assert_eq!(
             (
-                raised.error.class,
-                raised.error.message.to_utf8().unwrap().as_str()
+                raised.error.class(),
+                raised.error.message.to_owned().as_str()
             ),
             ("KeyError", "'name'")
         );
-        let mut numbered = PyDict::new();
-        let mut asset = PyDict::new();
-        asset.set("name", PyValue::int(7));
-        numbered.set("assets", PyValue::List(vec![PyValue::Dict(asset)]));
-        let Err(raised) = select(
-            &PyValue::Dict(numbered),
-            &PyStr::new("1"),
-            &PyStr::new("a"),
-            None,
-        ) else {
+        let Err(raised) = select(&fixture(r#"{"assets":[{"name":7}]}"#), "1", "a", None) else {
             panic!("TypeError")
         };
         assert_eq!(raised.site, RaiseSite::NameMatch);
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.to_owned(),
             "expected string or bytes-like object, got 'int'"
         );
     }
@@ -790,16 +733,11 @@ mod tests {
             "vllm-0.32.0+cu{}-cp38-abi3-manylinux_2_34_aarch64.whl",
             "7".repeat(4301)
         );
-        let Err(raised) = select(
-            &release(&[long.as_str()]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
-            None,
-        ) else {
+        let Err(raised) = select(&release(&[long.as_str()]), "0.32.0", "aarch64", None) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::HighestKey);
-        assert!(raised.error.message.to_utf8().unwrap().starts_with(
+        assert!(raised.error.message.to_owned().starts_with(
             "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits"
         ));
     }

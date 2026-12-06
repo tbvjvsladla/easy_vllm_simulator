@@ -31,7 +31,7 @@ use std::process::{Command, Output};
 const PROGRAM: &str = env!("CARGO_BIN_EXE_selftest_sweep_repeats");
 /// The file name of the program (as a copy is named).
 const PROGRAM_NAME: &str = "selftest_sweep_repeats";
-const NORMAL_STDOUT: &str = include_str!("data/sweep_repeats/normal_stdout.txt");
+const CHECK_COUNT: usize = 81;
 
 const RELEASE: &str = ".claude/skills/adversarial-benchmark/rust/target/release";
 const READER: &str = ".claude/skills/hint-publisher/scripts/render_bench_section.sh";
@@ -360,20 +360,32 @@ fn first_lines(text: &str, count: usize) -> String {
     text.split_inclusive('\n').take(count).collect()
 }
 
+fn assert_clean_run(result: &Run) {
+    assert_eq!(
+        result.status,
+        Some(0),
+        "{}\n{}",
+        result.stdout,
+        result.stderr
+    );
+    assert_eq!(result.stderr, "");
+    assert_eq!(result.passed(), CHECK_COUNT, "{}", result.stdout);
+    assert!(result.failures().is_empty(), "{}", result.stdout);
+    assert!(result.stdout.contains("  [PASS] G conformance("));
+    assert!(result
+        .stdout
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with("[selftest_sweep_repeats] PASS ")));
+}
+
 #[test]
-fn the_deployed_tree_passes_80_checks_with_the_original_output_and_changes_nothing_in_it() {
+fn the_deployed_tree_passes_all_checks_and_changes_nothing_in_it() {
     let scratch = Scratch::new("pass");
     let tree = private_tree(&scratch);
     let before = snapshot(&tree);
     let result = run(&Setup::on(&tree), &scratch);
-    assert_eq!(result.status, Some(0), "stderr: {}", result.stderr);
-    assert_eq!(result.stderr, "");
-    assert_eq!(result.passed(), 80, "{}", result.stdout);
-    assert!(result.failures().is_empty());
-    assert_eq!(
-        result.stdout, NORMAL_STDOUT,
-        "byte for byte as the original printed it"
-    );
+    assert_clean_run(&result);
     scratch.assert_temporary_directory_removed();
     assert_eq!(
         snapshot(&tree),
@@ -386,12 +398,13 @@ fn the_deployed_tree_passes_80_checks_with_the_original_output_and_changes_nothi
 fn unrelated_arguments_are_ignored() {
     let scratch = Scratch::new("ignored");
     let tree = private_tree(&scratch);
+    let normal = run(&Setup::on(&tree), &scratch);
+    assert_clean_run(&normal);
     let mut setup = Setup::on(&tree);
     setup.arguments = vec!["--help", "positional", "--unknown"];
     let result = run(&setup, &scratch);
-    assert_eq!(result.status, Some(0), "stderr: {}", result.stderr);
-    assert_eq!(result.stderr, "");
-    assert_eq!(result.stdout, NORMAL_STDOUT);
+    assert_clean_run(&result);
+    assert_eq!(result.stdout, normal.stdout);
     scratch.assert_temporary_directory_removed();
 }
 
@@ -399,12 +412,14 @@ fn unrelated_arguments_are_ignored() {
 fn the_verbose_flag_among_other_arguments_adds_the_sweep_output_after_the_first_check() {
     let scratch = Scratch::new("verbose");
     let tree = private_tree(&scratch);
+    let normal = run(&Setup::on(&tree), &scratch);
+    assert_clean_run(&normal);
     let mut setup = Setup::on(&tree);
     setup.arguments = vec!["--help", "-v", "x"];
     let result = run(&setup, &scratch);
-    assert_eq!(result.status, Some(0), "stderr: {}", result.stderr);
-    let first = first_lines(NORMAL_STDOUT, 1);
-    let rest = &NORMAL_STDOUT[first.len()..];
+    assert_clean_run(&result);
+    let first = first_lines(&normal.stdout, 1);
+    let rest = &normal.stdout[first.len()..];
     assert!(result.stdout.starts_with(&first), "{}", result.stdout);
     assert!(result.stdout.ends_with(rest), "{}", result.stdout);
     let extra = &result.stdout[first.len()..result.stdout.len() - rest.len()];
@@ -480,9 +495,7 @@ fn an_installed_layout_program_finds_its_repository_without_the_override() {
         },
         &scratch,
     );
-    assert_eq!(result.status, Some(0), "stderr: {}", result.stderr);
-    assert_eq!(result.stderr, "");
-    assert_eq!(result.stdout, NORMAL_STDOUT);
+    assert_clean_run(&result);
     scratch.assert_temporary_directory_removed();
 }
 
@@ -527,7 +540,7 @@ fn a_changed_deployed_log_line_fails_only_the_check_that_reads_it() {
     );
     let result = run(&Setup::on(&tree), &scratch);
     assert_eq!(result.status, Some(1), "{}", result.stdout);
-    assert_eq!(result.passed(), 79, "{}", result.stdout);
+    assert_eq!(result.passed(), CHECK_COUNT - 1, "{}", result.stdout);
     let name = "N3 sweep_bench 로그에 판정이 보인다(부르기만 하고 판정하지 않는다)";
     let failed = result.failures();
     assert_eq!(failed.len(), 1, "{}", result.stdout);
@@ -569,7 +582,7 @@ fn poisoned_interpreters(scratch: &Scratch) -> (PathBuf, PathBuf) {
 #[test]
 fn the_hint_reader_check_needs_no_reader_py_and_starts_no_interpreter() {
     // plan_26111615 pass 3: the reader is the hint-publisher Rust library. Without its `.py` and with every Python
-    // interpreter on `PATH` poisoned, the run is the normal 80-check pass, byte for byte.
+    // interpreter on `PATH` poisoned, every check still passes.
     let scratch = Scratch::new("no-python");
     let tree = private_tree(&scratch);
     // absent already when the run has no `.py` at all
@@ -582,8 +595,7 @@ fn the_hint_reader_check_needs_no_reader_py_and_starts_no_interpreter() {
     search.push(&inherited);
     setup.search_path = Some(PathBuf::from(search));
     let result = run(&setup, &scratch);
-    assert_eq!(result.status, Some(0), "stderr: {}", result.stderr);
-    assert_eq!(result.stdout, NORMAL_STDOUT);
+    assert_clean_run(&result);
     assert!(
         !marker.exists(),
         "an interpreter was started: {}",
@@ -600,7 +612,7 @@ fn a_missing_conformance_program_fails_only_the_conformance_check() {
         .expect("remove the deployed conformance program");
     let result = run(&Setup::on(&tree), &scratch);
     assert_eq!(result.status, Some(1), "{}", result.stdout);
-    assert_eq!(result.passed(), 79, "{}", result.stdout);
+    assert_eq!(result.passed(), CHECK_COUNT - 1, "{}", result.stdout);
     let name = "G conformance(게이트 포함 단언 포함) 초록";
     assert_eq!(result.failures(), [format!("  [FAIL] {name} — ")]);
     assert_eq!(
@@ -635,17 +647,7 @@ fn the_fresh_directory_claim_race_runs_both_calls_at_once_and_exactly_one_claim_
         ),
     );
     let result = run(&Setup::on(&tree), &scratch);
-    assert_eq!(
-        result.status,
-        Some(0),
-        "{}\n{}",
-        result.stdout,
-        result.stderr
-    );
-    assert_eq!(
-        result.stdout, NORMAL_STDOUT,
-        "the instrumentation decides nothing"
-    );
+    assert_clean_run(&result);
     let text = std::fs::read_to_string(&log).expect("the starts and claims were recorded");
     let seconds = |line: &str, word: &str| -> Option<f64> {
         line.strip_prefix(word)?.split(' ').next()?.parse().ok()

@@ -1,17 +1,12 @@
-//! The bridge between `classify_cell` and the native node-role library (`role-contract`, over the common package Q).
+//! The bridge between `classify_cell` and the native node-role library (`role-contract`).
 //!
-//! **Policy is not here.** `role-contract` is the single definition of the node contract; this module only maps its
-//! values and failures into the shapes `classify_cell` reads. The two value families differ (Q's `PyValue` against this
-//! crate's), so the conversion is explicit and *lazy*: a document that `load_yaml` returned stays one shared Q value
-//! ([`Arc`]) and a [`Descriptor`](crate::classify_cell_owner::Descriptor) container is a [`Node`] - the shared root and
-//! the path to the value - never a copy. Only what the classifier asks for is converted: a scalar when it is read, a
-//! tuple (a node role is judged by its content) when it is materialised. An unused 617-digit key, an unused
-//! self-referencing anchor and everything else the original's code never touched are never converted, so they cannot
-//! change a plan.
+//! `role-contract` owns the policy. Its YAML document and role evaluation stay in native values. Container
+//! descriptors hold the shared root and path, and only fields the classifier requests enter its compatibility
+//! descriptors. The check source can also supply historical values, including tuples and cycle markers.
 //!
 //! **Failures.** An exception the library raises keeps its Python class and text (`ValueError`, `ParserError`, ...); a
 //! situation outside the library's named profile, a query on a value that is not what it was asked to be, and a
-//! self-referencing value that is materialised on demand are the named [`BRIDGE_ERROR`], never a business error and
+//! self-referencing value that is materialised on demand are the named [`ErrorKind::RoleContractBridgeError`], never a business error and
 //! never a fallback to a Python owner.
 //!
 //! **Check-only seam.** [`RoleSource`] is the two operations the classifier needs (`load_yaml`, `evaluate_manifest`).
@@ -19,97 +14,69 @@
 //! the classifier crafted typed values; no production path does.
 
 use crate::classify_cell_owner::{Descriptor, Raised};
-use crate::guidellm::Failure;
-use crate::pystr::PyStr;
-use crate::pyvalue::{DictKey, Opaque, PyDict, PyValue};
-use agent_runtime_support::pystr::PyStr as QStr;
-use agent_runtime_support::pyvalue::PyValue as QValue;
+use crate::error::{ErrorKind, Failure};
+use crate::typed_wire::Argument;
+use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;
 use std::fmt::Debug;
+use std::path::Path;
 use std::sync::Arc;
 
-/// Exception class reported when the role bridge cannot answer: a situation outside the library's profile, a query on
-/// the wrong kind of value, a self-referencing value that is materialised.
-pub const BRIDGE_ERROR: &str = "RoleContractBridgeError";
-
-/// An exception of the role owner: its Python class name and `str`.
-#[derive(Clone, Debug)]
-pub struct RoleFailure {
-    pub class: &'static str,
-    pub message: PyStr,
-}
-
-impl RoleFailure {
-    pub fn new(class: &'static str, message: &str) -> Self {
-        RoleFailure {
-            class,
-            message: PyStr::new(message),
-        }
-    }
-}
+/// A typed failure of the role owner or its adapter.
+pub type RoleFailure = Failure;
 
 /// The two operations of the owner the classifier asks for. `load_yaml` answers the document, `evaluate_manifest` the
 /// result for a document and a topology (with the owner's default `role`).
 pub trait RoleSource: Send + Sync + Debug {
-    fn load_yaml(&self, path: &PyStr) -> Result<QValue, RoleFailure>;
-    fn evaluate_manifest(&self, document: &QValue, topology: &str) -> Result<QValue, RoleFailure>;
+    fn load_yaml(&self, path: &Path) -> Result<Argument, RoleFailure>;
+    fn evaluate_manifest(
+        &self,
+        document: &Argument,
+        topology: &str,
+    ) -> Result<Argument, RoleFailure>;
 }
 
 /// The production source: the `role-contract` library itself.
 #[derive(Debug)]
-pub struct FixedRoleContract;
+struct FixedRoleContract;
 
 fn bridge(message: &str) -> RoleFailure {
-    RoleFailure::new(BRIDGE_ERROR, message)
+    Failure::builtin(ErrorKind::RoleContractBridgeError, message)
 }
 
-fn errno_class(errno: i32) -> &'static str {
+fn errno_kind(errno: i32) -> ErrorKind {
     match errno {
-        2 => "FileNotFoundError",
-        13 => "PermissionError",
-        20 => "NotADirectoryError",
-        21 => "IsADirectoryError",
-        _ => "OSError",
+        2 => ErrorKind::FileNotFoundError,
+        13 => ErrorKind::PermissionError,
+        20 => ErrorKind::NotADirectoryError,
+        21 => ErrorKind::IsADirectoryError,
+        _ => ErrorKind::OsError,
     }
 }
 
-fn failure_of(failure: LoadFailure) -> RoleFailure {
+fn failure_of(failure: LoadFailure, path: &Path) -> RoleFailure {
     match failure {
-        LoadFailure::NotPathLike(name) => RoleFailure::new(
-            "TypeError",
-            &format!("expected str, bytes or os.PathLike object, not {name}"),
+        LoadFailure::EmbeddedNull => Failure::builtin(ErrorKind::ValueError, "embedded null byte"),
+        LoadFailure::Os { error, .. } => Failure::builtin(
+            errno_kind(error.raw_os_error().unwrap_or(0)),
+            &crate::cli::os_path_error(&error, path),
         ),
-        LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
-        LoadFailure::Os { error, filename } => RoleFailure {
-            class: errno_class(error.raw_os_error().unwrap_or(0)),
-            message: PyStr::new(&crate::cli::os_error_text(
-                &error,
-                &PyStr::from_code_points(filename.code_points().to_vec()),
-            )),
-        },
-        LoadFailure::Yaml(error) => RoleFailure {
-            class: error.class,
-            message: PyStr::from_code_points(error.message.code_points().to_vec()),
-        },
-        LoadFailure::Unsupported { boundary, detail } => bridge(&format!(
-            "outside the role-contract profile ({boundary}): {detail}"
-        )),
+        LoadFailure::Yaml(error) => Failure::builtin(ErrorKind::YamlError, &error.to_string()),
     }
 }
 
-impl RoleSource for FixedRoleContract {
-    fn load_yaml(&self, path: &PyStr) -> Result<QValue, RoleFailure> {
-        let path = QValue::Str(QStr::from_code_points(path.code_points().to_vec()));
-        role_contract::load::load_yaml(&path).map_err(failure_of)
+impl FixedRoleContract {
+    fn load(path: &Path) -> Result<Value, RoleFailure> {
+        role_contract::load::load_yaml_at(path).map_err(|failure| failure_of(failure, path))
     }
 
-    fn evaluate_manifest(&self, document: &QValue, topology: &str) -> Result<QValue, RoleFailure> {
-        Ok(role_contract::evaluate_manifest(
+    fn evaluate(document: &Value, topology: &str) -> Value {
+        role_contract::evaluate_manifest(
             document,
-            &QValue::str(topology),
-            &QValue::str(role_contract::SUB_ROLE),
+            &Value::from(topology),
+            &Value::from(role_contract::SUB_ROLE),
         )
-        .to_value())
+        .to_value()
     }
 }
 
@@ -120,24 +87,60 @@ enum Step {
     Index(usize),
 }
 
+#[derive(Debug)]
+enum RoleDocument {
+    Native(Value),
+    Fixture(Argument),
+}
+
 /// A value inside a document the role library holds: the shared root and the way down to it. Cloning a node clones the
 /// pointer and the path, never the document.
 #[derive(Clone, Debug)]
 pub struct Node {
-    root: Arc<QValue>,
+    root: Arc<RoleDocument>,
     path: Vec<Step>,
 }
 
+enum RoleField<'a> {
+    Native(&'a Value),
+    Fixture(&'a Argument),
+}
+
+impl<'a> RoleField<'a> {
+    fn key(&self, key: &str) -> Option<Self> {
+        match self {
+            Self::Native(Value::Object(fields)) => fields.get(key).map(Self::Native),
+            Self::Fixture(Argument::Dict(fields)) => fields.iter().find_map(|(field, value)| {
+                let same = field
+                    .text()
+                    .is_some_and(|points| points.iter().copied().eq(key.chars().map(u32::from)));
+                same.then(|| Self::Fixture(value.deref()))
+            }),
+            _ => None,
+        }
+    }
+
+    fn item(&self, at: usize) -> Option<Self> {
+        match self {
+            Self::Native(Value::Array(items)) => items.get(at).map(Self::Native),
+            Self::Fixture(Argument::List(items) | Argument::Tuple(items)) => {
+                items.get(at).map(|item| Self::Fixture(item.deref()))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Node {
-    fn value(&self) -> Option<&QValue> {
-        let mut current = self.root.peel();
+    fn value(&self) -> Option<RoleField<'_>> {
+        let mut current = match &*self.root {
+            RoleDocument::Native(value) => RoleField::Native(value),
+            RoleDocument::Fixture(value) => RoleField::Fixture(value.deref()),
+        };
         for step in &self.path {
-            current = match (step, current) {
-                (Step::Key(key), QValue::Dict(dict)) => dict.get(key)?.peel(),
-                (Step::Index(at), QValue::List(items) | QValue::Tuple(items)) => {
-                    items.get(*at)?.peel()
-                }
-                _ => return None,
+            current = match step {
+                Step::Key(key) => current.key(key)?,
+                Step::Index(at) => current.item(*at)?,
             };
         }
         Some(current)
@@ -153,142 +156,102 @@ impl Node {
     }
 }
 
-fn text(value: &QStr) -> PyStr {
-    PyStr::from_code_points(value.code_points().to_vec())
-}
-
-fn is_cycle_marker(opaque: &Opaque) -> bool {
-    matches!(
-        (opaque.type_name, opaque.repr.as_str()),
-        ("list", "[...]") | ("dict", "{...}")
-    )
-}
-
-fn opaque(value: &Opaque) -> PyValue {
-    // One nominal value type since plan_26111708 A2: the library value is this crate's value, kept whole.
-    PyValue::Opaque(value.clone())
-}
-
-/// A scalar of the library's value family as this crate's value (containers are handles, never passed here).
-fn scalar(value: &QValue) -> PyValue {
-    match value.peel() {
-        QValue::None => PyValue::None,
-        QValue::Bool(flag) => PyValue::Bool(*flag),
-        QValue::Int(number) => PyValue::Int(number.clone()),
-        QValue::Float(number) => PyValue::Float(*number),
-        QValue::Str(string) => PyValue::Str(text(string)),
-        QValue::Bytes(bytes) => PyValue::Bytes(bytes.clone()),
-        QValue::Opaque(inner) => opaque(inner),
-        // containers are described, not converted; an empty stand-in only keeps the function total
-        QValue::List(_) => PyValue::List(Vec::new()),
-        QValue::Tuple(_) => PyValue::Tuple(Vec::new()),
-        QValue::Dict(_) => PyValue::Dict(PyDict::new()),
-        QValue::Shared(inner) => scalar(inner),
+fn native_scalar(value: &Value) -> Argument {
+    match value {
+        Value::Null => Argument::Null,
+        Value::Bool(flag) => Argument::Bool(*flag),
+        Value::String(text) => Argument::Text(text.chars().map(u32::from).collect()),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(number), _) => Argument::Integer(number.into()),
+            (_, Some(number)) => Argument::Integer(number.into()),
+            _ => Argument::Float(number.as_f64().expect("native JSON number")),
+        },
+        Value::Object(_) | Value::Array(_) => {
+            unreachable!("container descriptors retain their path")
+        }
     }
 }
 
-/// The whole value, for the few places that need its content (a tuple used as a node role). A self-referencing value
-/// cannot be materialised and is reported on demand as a bridge failure.
-fn materialize_value(value: &QValue) -> Result<PyValue, RoleFailure> {
-    Ok(match value.peel() {
-        QValue::List(items) => PyValue::List(
-            items
-                .iter()
-                .map(materialize_value)
-                .collect::<Result<_, _>>()?,
-        ),
-        QValue::Tuple(items) => PyValue::Tuple(
-            items
-                .iter()
-                .map(materialize_value)
-                .collect::<Result<_, _>>()?,
-        ),
-        QValue::Dict(dict) => {
-            let mut out = PyDict::new();
-            for (other, key, item) in dict.keyed_entries() {
-                let item = materialize_value(item)?;
-                match other {
-                    None => out.insert(text(key), item),
-                    Some(other) => out.insert_key(
-                        DictKey::Other(other.clone()),
-                        item,
-                    ),
-                }
-            }
-            PyValue::Dict(out)
+/// A cycle is rejected when a requested tuple needs the referenced value.
+fn check_materializable(value: &Argument) -> Result<(), RoleFailure> {
+    match value.deref() {
+        Argument::List(items) | Argument::Tuple(items) | Argument::Set(items) => {
+            items.iter().try_for_each(check_materializable)
         }
-        QValue::Opaque(inner) if is_cycle_marker(inner) => {
-            return Err(bridge(
-                "a value that contains itself cannot be materialised (the owner's process held it; this bridge refuses on demand)",
-            ))
-        }
-        other => scalar(other),
-    })
+        Argument::Dict(fields) => fields.iter().try_for_each(|(_, value)| check_materializable(value)),
+        Argument::Cycle { .. } => Err(bridge(
+            "a value that contains itself cannot be materialised (the owner's process held it; this bridge refuses on demand)",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The descriptor of the value at `node`.
 fn describe(node: Node) -> Result<Descriptor, RoleFailure> {
+    use RoleField::{Fixture, Native};
+
     let Some(value) = node.value() else {
         return Err(bridge(
             "a path of the held document no longer leads to a value",
         ));
     };
-    Ok(match value {
-        QValue::List(items) => Descriptor::Container {
-            kind: "list",
-            len: items.len(),
-            node,
-        },
-        QValue::Tuple(items) => Descriptor::Container {
-            kind: "tuple",
-            len: items.len(),
-            node,
-        },
-        QValue::Dict(dict) => Descriptor::Container {
-            kind: "dict",
-            len: dict.len(),
-            node,
-        },
-        other => Descriptor::Value(scalar(other)),
-    })
+    let (kind, len) = match value {
+        Native(Value::Array(items)) => ("list", items.len()),
+        Native(Value::Object(fields)) => ("dict", fields.len()),
+        Fixture(Argument::List(items)) => ("list", items.len()),
+        Fixture(Argument::Tuple(items)) => ("tuple", items.len()),
+        Fixture(Argument::Dict(fields)) => ("dict", fields.len()),
+        Native(scalar) => return Ok(Descriptor::Value(native_scalar(scalar))),
+        Fixture(scalar) => return Ok(Descriptor::Value(scalar.clone())),
+    };
+    Ok(Descriptor::Container { kind, len, node })
 }
 
-fn root_descriptor(root: &Arc<QValue>) -> Result<Descriptor, RoleFailure> {
+fn root_descriptor(root: &Arc<RoleDocument>) -> Result<Descriptor, RoleFailure> {
     describe(Node {
         root: root.clone(),
         path: Vec::new(),
     })
 }
 
-fn failure(failure: RoleFailure) -> Failure {
-    Failure::with_message(failure.class, failure.message)
-}
-
 /// A loaded role owner: the queries of the original's code against `node_role_contract`. The outer `Err` of a method is
 /// a failure of the bridge; the inner `Err` of [`Raised`] is an exception the owner itself raised (class and `str`).
 pub struct NativeRole {
-    source: Arc<dyn RoleSource>,
-    document: Option<Arc<QValue>>,
+    source: Option<Arc<dyn RoleSource>>,
+    document: Option<Arc<RoleDocument>>,
 }
 
 impl NativeRole {
     pub fn new(source: Arc<dyn RoleSource>) -> Self {
         NativeRole {
-            source,
+            source: Some(source),
             document: None,
         }
     }
 
-    fn raised(result: Result<Arc<QValue>, RoleFailure>) -> Result<Raised<Descriptor>, Failure> {
+    pub(crate) fn fixed() -> Self {
+        NativeRole {
+            source: None,
+            document: None,
+        }
+    }
+
+    fn raised(
+        result: Result<Arc<RoleDocument>, RoleFailure>,
+    ) -> Result<Raised<Descriptor>, Failure> {
         match result {
-            Ok(root) => root_descriptor(&root).map(Ok).map_err(failure),
-            Err(owner) => Ok(Err(failure(owner))),
+            Ok(root) => root_descriptor(&root).map(Ok),
+            Err(owner) => Ok(Err(owner)),
         }
     }
 
     /// `contract.load_yaml(manifest_path)`: the document, held as one shared value.
-    pub fn load_yaml(&mut self, manifest_path: &PyStr) -> Result<Raised<Descriptor>, Failure> {
-        let loaded = self.source.load_yaml(manifest_path).map(Arc::new);
+    pub fn load_yaml(&mut self, manifest_path: &Path) -> Result<Raised<Descriptor>, Failure> {
+        let loaded = match &self.source {
+            Some(source) => source.load_yaml(manifest_path).map(RoleDocument::Fixture),
+            None => FixedRoleContract::load(manifest_path).map(RoleDocument::Native),
+        }
+        .map(Arc::new);
         if let Ok(root) = &loaded {
             self.document = Some(root.clone());
         }
@@ -297,77 +260,104 @@ impl NativeRole {
 
     /// `contract.evaluate_manifest(doc, topology=topology)` on the document the last `load_yaml` returned.
     pub fn evaluate_manifest(&mut self, topology: &str) -> Result<Raised<Descriptor>, Failure> {
-        let Some(document) = self.document.clone() else {
-            return Err(failure(bridge(
+        let Some(document) = self.document.as_deref() else {
+            return Err(bridge(
                 "evaluate_manifest asked before a document was loaded",
-            )));
+            ));
         };
-        Self::raised(
-            self.source
-                .evaluate_manifest(&document, topology)
-                .map(Arc::new),
-        )
+        let evaluated = match (document, &self.source) {
+            (RoleDocument::Native(value), None) => Ok(RoleDocument::Native(
+                FixedRoleContract::evaluate(value, topology),
+            )),
+            (RoleDocument::Fixture(value), Some(source)) => source
+                .evaluate_manifest(value, topology)
+                .map(RoleDocument::Fixture),
+            _ => unreachable!("the role source is fixed for a session"),
+        };
+        Self::raised(evaluated.map(Arc::new))
     }
 
     /// `value.get(key)` of a dict the owner holds (`None` when the key is absent).
     pub fn get(&mut self, value: &Descriptor, key: &str) -> Result<Option<Descriptor>, Failure> {
         let Descriptor::Container { node, kind, .. } = value else {
-            return Err(failure(bridge(
-                "get asked of a value that is not a container",
-            )));
+            return Err(bridge("get asked of a value that is not a container"));
         };
         if *kind != "dict" {
-            return Err(failure(bridge(&format!(
-                "get asked of a {kind}, not a dict"
-            ))));
+            return Err(bridge(&format!("get asked of a {kind}, not a dict")));
         }
-        let Some(QValue::Dict(dict)) = node.value() else {
-            return Err(failure(bridge("a held dict is no longer a dict")));
+        let Some(dict) = node.value() else {
+            return Err(bridge("a held dict is no longer a dict"));
         };
-        if dict.get(key).is_none() {
+        if dict.key(key).is_none() {
             return Ok(None);
         }
-        describe(node.child(Step::Key(key.to_string())))
-            .map(Some)
-            .map_err(failure)
+        describe(node.child(Step::Key(key.to_string()))).map(Some)
     }
 
     /// `for item in value`: a list's or tuple's elements, a dict's keys, as descriptors.
     pub fn items(&mut self, value: &Descriptor) -> Result<Vec<Descriptor>, Failure> {
+        let sequence = |node: &Node, count| {
+            (0..count)
+                .map(|at| describe(node.child(Step::Index(at))))
+                .collect()
+        };
         match value {
-            Descriptor::Value(scalar) => crate::pydyn::iterate(scalar)
-                .map(|items| items.into_iter().map(Descriptor::Value).collect()),
+            Descriptor::Value(scalar) => match scalar.deref() {
+                Argument::Text(points) => Ok(points
+                    .iter()
+                    .map(|&point| Descriptor::Value(Argument::Text(vec![point])))
+                    .collect()),
+                Argument::Bytes(bytes) => Ok(bytes
+                    .iter()
+                    .map(|&byte| Descriptor::Value(Argument::Integer(byte.into())))
+                    .collect()),
+                _ => Err(Failure::builtin(
+                    ErrorKind::TypeError,
+                    &format!("'{}' object is not iterable", scalar.type_name()),
+                )),
+            },
             Descriptor::Container { node, .. } => match node.value() {
-                Some(QValue::List(items) | QValue::Tuple(items)) => (0..items.len())
-                    .map(|at| describe(node.child(Step::Index(at))).map_err(failure))
-                    .collect(),
-                Some(QValue::Dict(dict)) => dict
-                    .keyed_entries()
-                    .map(|(other, key, _)| match other {
-                        None => Ok(Descriptor::Value(PyValue::Str(text(key)))),
-                        Some(other) => match other.value.as_deref() {
-                            Some(held) => Ok(Descriptor::Value(scalar(held))),
-                            None => Err(failure(bridge(
-                                "a dict key of a kind the document did not keep",
-                            ))),
-                        },
+                Some(RoleField::Native(Value::Array(items))) => sequence(node, items.len()),
+                Some(RoleField::Fixture(Argument::List(items) | Argument::Tuple(items))) => {
+                    sequence(node, items.len())
+                }
+                Some(RoleField::Native(Value::Object(fields))) => Ok(fields
+                    .keys()
+                    .map(|key| {
+                        Descriptor::Value(Argument::Text(key.chars().map(u32::from).collect()))
+                    })
+                    .collect()),
+                Some(RoleField::Fixture(Argument::Dict(fields))) => fields
+                    .iter()
+                    .map(|(key, _)| {
+                        if let Some(text) = key.text() {
+                            return Ok(Descriptor::Value(Argument::Text(text.to_vec())));
+                        }
+                        key.argument()
+                            .cloned()
+                            .map(Descriptor::Value)
+                            .ok_or_else(|| bridge("a dict key of a kind the document did not keep"))
                     })
                     .collect(),
-                _ => Err(failure(bridge("a held container is no longer a container"))),
+                _ => Err(bridge("a held container is no longer a container")),
             },
         }
     }
 
-    /// The whole value as a [`PyValue`], for the few places that need its content (a tuple used as a node role).
-    pub fn materialize(&mut self, value: &Descriptor) -> Result<PyValue, Failure> {
-        match value {
-            Descriptor::Value(scalar) => Ok(scalar.clone()),
-            Descriptor::Container { node, .. } => {
-                let Some(held) = node.value() else {
-                    return Err(failure(bridge("a held value is gone")));
-                };
-                materialize_value(held).map_err(failure)
-            }
-        }
+    /// Inspect the contents of a role tuple only when its hashability must be checked.
+    pub fn materialize_tuple(&self, value: &Descriptor) -> Result<Argument, Failure> {
+        let Descriptor::Container {
+            kind: "tuple",
+            node,
+            ..
+        } = value
+        else {
+            return Err(bridge("materialization requested for a non-tuple"));
+        };
+        let Some(RoleField::Fixture(tuple @ Argument::Tuple(_))) = node.value() else {
+            return Err(bridge("a held value is gone"));
+        };
+        check_materializable(tuple)?;
+        Ok(tuple.clone())
     }
 }

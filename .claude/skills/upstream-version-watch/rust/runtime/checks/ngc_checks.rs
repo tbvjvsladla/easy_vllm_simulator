@@ -5,7 +5,7 @@
 //! saved originals' typed values and exception texts, never a recomputation by another implementation. The saved capture is not replayed here.
 
 use std::cell::RefCell;
-use std::io::Write;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use upstream_runtime::ngc_inspect::{Docker, Finished, ProcessDocker};
 
 struct Scripted {
     answers: RefCell<Vec<Option<Finished>>>,
-    argvs: RefCell<Vec<Vec<Vec<u8>>>>,
+    argvs: RefCell<Vec<Vec<OsString>>>,
 }
 
 impl Scripted {
@@ -27,7 +27,7 @@ impl Scripted {
 }
 
 impl Docker for Scripted {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished> {
+    fn run(&self, argv: &[OsString]) -> Option<Finished> {
         self.argvs.borrow_mut().push(argv.to_vec());
         self.answers.borrow_mut().remove(0)
     }
@@ -266,7 +266,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
     // the command is exactly the original's argv
     let argv: Vec<String> = docker.argvs.borrow()[0]
         .iter()
-        .map(|word| String::from_utf8(word.clone()).unwrap())
+        .map(|word| word.to_str().unwrap().to_owned())
         .collect();
     assert_eq!(
         argv,
@@ -280,7 +280,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
             "{{json .Image}}"
         ]
     );
-    // api-inspect-002 (selected key, lone surrogate kept), -003 (empty selected object falls back)
+    // api-inspect-002 (selected platform key), -003 (empty selected object falls back)
     let selected = inspect(
         &json(
             r#"{"linux/arm64":{"config":{"Env":["PYTORCH_BUILD_VERSION=2.11.0"]}},"config":{"Env":["IGNORED=yes"]}}"#,
@@ -347,7 +347,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
     inspect(&bytes_tag, "i20", r#"["bytes", "32362e30312d707933"]"#);
     assert_eq!(
         bytes_tag.argvs.borrow()[0][4],
-        b"nvcr.io/nvidia/pytorch:b'26.01-py3'"
+        "nvcr.io/nvidia/pytorch:b'26.01-py3'"
     );
     // universal newlines are applied to stdout before the JSON is read
     assert!(
@@ -393,11 +393,9 @@ struct Ran {
 fn command(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Ran {
     let program = dir.join("resolve_ngc_tag.sh");
     if !program.exists() {
-        // a hard link, not a copy: a copy holds a writable descriptor that a parallel test's fork can inherit (`ETXTBSY` on exec)
+        // Preserve the CLI name in argv[0] without opening a writable executable.
         let built = env!("CARGO_BIN_EXE_resolve_ngc_tag");
-        std::fs::hard_link(built, &program)
-            .or_else(|_| std::fs::copy(built, &program).map(|_| ()))
-            .unwrap();
+        std::os::unix::fs::symlink(built, &program).unwrap();
     }
     let mut child = Command::new(&program);
     child
@@ -441,7 +439,7 @@ fn the_command_prints_the_first_exact_match_and_collects_prefix_matches() {
     );
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(ran.stderr.is_empty());
-    let expected = "{\n  \"torch_pin\": \"2.11.0\",\n  \"torch_prefix\": \"2.11.0\",\n  \"matched_tag\": \"t2\",\n  \"build_version\": \"2.11.0\",\n  \"cuda_version\": \"13.0\",\n  \"image\": \"nvcr.io/nvidia/pytorch:t2\",\n  \"arch\": \"arm64\",\n  \"probed\": [\n    {\n      \"tag\": \"t0\",\n      \"status\": \"unavailable\"\n    },\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"prefix\": \"2.11\"\n    },\n    {\n      \"tag\": \"t2\",\n      \"build_version\": \"2.11.0\",\n      \"prefix\": \"2.11.0\"\n    }\n  ],\n  \"prefix_candidates\": [\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"note\": \"prefix-match — 최종 중재=스모크\"\n    }\n  ]\n}\n";
+    let expected = "{\n  \"torch_pin\": \"2.11.0\",\n  \"torch_prefix\": \"2.11.0\",\n  \"matched_tag\": \"t2\",\n  \"build_version\": \"2.11.0\",\n  \"cuda_version\": \"13.0\",\n  \"image\": \"nvcr.io/nvidia/pytorch:t2\",\n  \"arch\": \"arm64\",\n  \"probed\": [\n    {\n      \"tag\": \"t0\",\n      \"status\": \"UNAVAILABLE\"\n    },\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"prefix\": \"2.11\"\n    },\n    {\n      \"tag\": \"t2\",\n      \"build_version\": \"2.11.0\",\n      \"prefix\": \"2.11.0\"\n    }\n  ],\n  \"prefix_candidates\": [\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"note\": \"prefix-match — 최종 중재=스모크\"\n    }\n  ]\n}\n";
     assert_eq!(ran.stdout, expected);
     let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
     assert_eq!(argv.lines().count(), 3);
@@ -613,41 +611,35 @@ fn a_strict_ascii_standard_output_fails_on_a_unicode_pin_after_the_scan() {
 
 #[test]
 fn the_child_lifecycle_ends_by_kill_at_the_timeout_without_an_orphan() {
-    // a generic short timeout at the parameterized boundary (the product value is 90 s and is not shortened or repeated here)
-    let dir = private_dir("timeout");
-    let pid_file = dir.join("pid");
-    let script = dir.join("slow");
-    let mut file = std::fs::File::create(&script).unwrap();
-    write!(
-        file,
-        "#!/bin/bash\necho $$ > '{}'\nexec sleep 30\n",
-        pid_file.display()
-    )
-    .unwrap();
-    drop(file);
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let docker = ProcessDocker {
-        timeout: Duration::from_millis(400),
-    };
+    let timeout = Duration::from_millis(400);
+    let docker = ProcessDocker { timeout };
     let started = Instant::now();
-    let outcome = docker.run(&[script.as_os_str().as_encoded_bytes().to_vec()]);
-    assert!(outcome.is_none() && started.elapsed() < Duration::from_secs(10));
-    let pid: i32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    let outcome = docker.run(&[OsString::from("/bin/sleep"), OsString::from("30")]);
+    let elapsed = started.elapsed();
+    assert!(outcome.is_none(), "{outcome:?}");
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists()
-            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .map_or(true, |stat| stat.contains(") Z")),
-        "the killed child is gone"
+        elapsed >= timeout && elapsed < Duration::from_secs(10),
+        "{elapsed:?}"
     );
+
+    // The kernel lists this thread's direct children from fork onward. Sleep
+    // creates no descendants, and other test threads' children are excluded.
+    let children = std::fs::read_to_string("/proc/thread-self/children").expect("read child PIDs");
+    for pid in children.split_whitespace() {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => assert!(
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, fields)| fields.starts_with("Z ")),
+                "child {pid} is still alive: {stat}"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot read child {pid}'s state: {error}"),
+        }
+    }
+
     // a missing program is a failed start, not a panic
     assert!(docker
-        .run(&[b"/nonexistent/ngc-check-docker".to_vec()])
+        .run(&[OsString::from("/nonexistent/ngc-check-docker")])
         .is_none());
 }
 
@@ -761,15 +753,15 @@ impl Drop for OwnedDescendants {
 
 fn helper_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let script = dir.join(name);
-    std::fs::write(&script, format!("#!/bin/bash\n{body}")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&script, body).unwrap();
     script
 }
 
 fn run_helper(docker: &ProcessDocker, script: &Path) -> (Option<Finished>, Duration) {
     let started = Instant::now();
-    let outcome = docker.run(&[script.as_os_str().as_encoded_bytes().to_vec()]);
+    // A simultaneous fork can briefly inherit a fixture's writable file
+    // descriptor. Open the script as data so exec cannot fail with ETXTBSY.
+    let outcome = docker.run(&[OsString::from("/bin/bash"), script.as_os_str().to_owned()]);
     (outcome, started.elapsed())
 }
 

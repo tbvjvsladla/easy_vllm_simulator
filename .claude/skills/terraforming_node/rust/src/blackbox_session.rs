@@ -18,14 +18,17 @@
 //! exit 3 once the declaration carries another label. Anything it cannot decide fails closed and leaves the live
 //! declaration untouched; with no live declaration of another label the path is byte-identical to before.
 
+use crate::agent_control::pyhelp::{dumps_sorted_pretty, dumps_sorted_unicode};
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
-use crate::bb::{self, repr, Fail, R};
+use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use std::io::Write;
+use agent_runtime_support::serde_json::{json, Map, Value};
+use std::fs::File;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 
 pub const BUDGET_FILE: &str = "serve_budget.env";
 pub const MAX_TTL_S: i64 = 86400;
@@ -37,6 +40,8 @@ const WD_CONST_SOURCE: &str = "derived:blackbox_eta.DEFAULTS";
 /// `renew-budget --expect-label` when the declaration now carries another label (a co-resident model stacked on it):
 /// a state, not an error — the superseded model's refresh loop (`budget_renew_loop.sh`) ends on it. plan_26111708 B L6.
 pub const RENEW_SUPERSEDED_RC: i32 = 3;
+/// Guarded clear found a valid declaration owned by another run.
+pub const CLEAR_SUPERSEDED_RC: i32 = 3;
 const MEMINFO_PATH: &str = "/proc/meminfo";
 /// The value written as `stack_source=` (watchdog value charset `[A-Za-z0-9._-]`).
 const MEMINFO_SOURCE: &str = "measured-proc-meminfo";
@@ -86,16 +91,26 @@ fn session_path(node_dir: &str, session_id: Option<&str>) -> R<String> {
             session_id.map_or("None".into(), repr)
         )));
     }
-    Ok(bb::join(&bb::join(node_dir, "sessions"), &format!("{sid}.json")))
+    Ok(bb::join(
+        &bb::join(node_dir, "sessions"),
+        &format!("{sid}.json"),
+    ))
 }
 
 /// `_append_event(node_dir, rec)`: `events/<YYYY-MM>.jsonl`, one sorted-key JSON object per line.
-fn append_event(node_dir: &str, rec: &PyValue) -> Result<String, Raised> {
-    let ts = py::get_str(rec, "ts").unwrap_or_default();
+fn append_event(node_dir: &str, rec: &Value) -> Result<String, Raised> {
+    append_event_line(
+        node_dir,
+        rec["ts"].as_str().unwrap_or(""),
+        &dumps_sorted_unicode(rec),
+    )
+}
+
+fn append_event_line(node_dir: &str, ts: &str, line: &str) -> Result<String, Raised> {
     let month: String = ts.chars().take(7).collect();
     let path = bb::join(&bb::join(node_dir, "events"), &format!("{month}.jsonl"));
     bb::makedirs_as_ancestor_owner(&bb::dirname(&path))?;
-    bb::append(&path, &(bb::dumps_sorted(rec) + "\n"))?;
+    bb::append(&path, &format!("{line}\n"))?;
     Ok(path)
 }
 
@@ -122,24 +137,13 @@ pub struct A {
     pub ttl_s: Option<i64>,
     pub expected_load_s: Option<i64>,
     pub label: Option<String>,
-    /// `renew-budget --expect-label` (plan_26111708 B L6).
+    pub exclusive: bool,
+    /// `--expect-label` for renewal or clear.
     pub expect_label: Option<String>,
     pub field: Option<String>,
     pub reason: Option<String>,
     pub stage: Option<String>,
     pub detail: Vec<String>,
-}
-
-fn os(v: &Option<String>) -> PyValue {
-    py::opt_str(v.as_deref())
-}
-fn oi(v: Option<i64>) -> PyValue {
-    v.map_or(PyValue::None, PyValue::int)
-}
-
-/// Writes the session document (`json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n"`).
-fn write_doc(path: &str, doc: &PyValue) -> Result<(), Raised> {
-    bb::write(path, &(bb::dumps_sorted_pretty(doc) + "\n"))
 }
 
 pub fn cmd_start(a: &A) -> R<i32> {
@@ -151,60 +155,49 @@ pub fn cmd_start(a: &A) -> R<i32> {
         )));
     }
     bb::makedirs_as_ancestor_owner(&bb::dirname(&path))?;
-    let doc = py::dict(vec![
-        ("session_id", os(&a.session_id)),
-        ("model", os(&a.model)),
-        ("model_path", os(&a.model_path)),
-        ("recipe", os(&a.recipe)),
-        ("topology", os(&a.topology)),
-        ("tensor_parallel_size", oi(a.tp)),
-        ("config_file", os(&a.config_file)),
-        ("image", os(&a.image)),
-        ("started_utc", py::s(&now)),
-        ("started_epoch", PyValue::int(epoch(&now)?)),
-        ("stopped_utc", PyValue::None),
-        ("stopped_epoch", PyValue::None),
-        ("verdict", PyValue::None),
-        (
-            "notes",
-            py::list_str(a.note.as_deref().filter(|n| !n.is_empty()).unwrap_or(&[])),
-        ),
-    ]);
-    write_doc(&path, &doc)?;
+    let doc = json!({
+        "session_id": a.session_id,
+        "model": a.model,
+        "model_path": a.model_path,
+        "recipe": a.recipe,
+        "topology": a.topology,
+        "tensor_parallel_size": a.tp,
+        "config_file": a.config_file,
+        "image": a.image,
+        "started_utc": now,
+        "started_epoch": epoch(&now)?,
+        "stopped_utc": null,
+        "stopped_epoch": null,
+        "verdict": null,
+        "notes": a.note.as_deref().unwrap_or(&[]),
+    });
+    bb::write(&path, &(dumps_sorted_pretty(&doc) + "\n"))?;
     let ev = append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("serve_start")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("session_id", os(&a.session_id)),
-            ("model", os(&a.model)),
-            ("topology", os(&a.topology)),
-            ("tensor_parallel_size", oi(a.tp)),
-        ]),
+        &json!({
+            "kind": "serve_start",
+            "ts": now,
+            "source": "blackbox_session",
+            "session_id": a.session_id,
+            "model": a.model,
+            "topology": a.topology,
+            "tensor_parallel_size": a.tp,
+        }),
     )?;
     println!("세션 시작: {path}");
     println!("이벤트   : {ev}");
     Ok(0)
 }
 
-fn type_err_sub(a: &PyValue, b: &PyValue) -> Raised {
+fn type_err_sub(b: JsonRef<'_>) -> Raised {
     Raised::new(
         "TypeError",
         &format!(
             "unsupported operand type(s) for -: '{}' and '{}'",
-            a.type_name(),
+            "int",
             b.type_name()
         ),
     )
-}
-
-fn as_i64(v: &PyValue) -> Option<i64> {
-    match v.peel() {
-        PyValue::Int(n) => i64::try_from(n.clone()).ok(),
-        PyValue::Bool(b) => Some(*b as i64),
-        _ => None,
-    }
 }
 
 pub fn cmd_stop(a: &A) -> R<i32> {
@@ -213,66 +206,73 @@ pub fn cmd_stop(a: &A) -> R<i32> {
     if !bb::is_file(&path) {
         return Err(exit(format!("세션 파일이 없다: {path}")));
     }
-    let mut doc = bb::load_json(&path)?;
-    let PyValue::Dict(d) = &mut doc else {
-        return Err(Fail::Raise(Raised::new(
+    let mut doc = OpenJson::read(&path)?;
+    if !doc.as_ref().is_object() {
+        return Err(Raised::new(
             "TypeError",
             &format!(
                 "'{}' object does not support item assignment",
-                doc.type_name()
+                doc.as_ref().type_name()
             ),
-        )));
-    };
+        )
+        .into());
+    }
     let stop_e = epoch(&now)?;
-    d.set("stopped_utc", py::s(&now));
-    d.set("stopped_epoch", PyValue::int(stop_e));
-    d.set("verdict", os(&a.verdict));
-    if let Some(notes) = a.note.as_ref().filter(|n| !n.is_empty()) {
-        let prev = d.get("notes").cloned().filter(|v| v.is_truthy());
-        let mut l = match prev.as_ref().map(|v| v.peel()) {
-            None => vec![],
-            Some(PyValue::List(l)) => l.clone(),
-            Some(other) => {
-                return Err(Fail::Raise(Raised::new(
+    doc.set("stopped_utc", OpenJson::Native(json!(now)));
+    doc.set("stopped_epoch", OpenJson::Native(json!(stop_e)));
+    doc.set("verdict", OpenJson::Native(json!(a.verdict)));
+    if let Some(notes) = a.note.as_ref().filter(|notes| !notes.is_empty()) {
+        let prev = doc.as_ref().get("notes").filter(|value| value.truthy());
+        let items = match prev {
+            None => Vec::new(),
+            Some(value) => value.items().ok_or_else(|| {
+                Raised::new(
                     "TypeError",
                     &format!(
                         "can only concatenate {} (not \"list\") to {}",
-                        other.type_name(),
-                        other.type_name()
+                        value.type_name(),
+                        value.type_name()
                     ),
-                )))
-            }
+                )
+            })?,
         };
-        l.extend(notes.iter().map(|x| py::s(x)));
-        d.set("notes", PyValue::List(l));
+        let notes = OpenJson::array(
+            items
+                .into_iter()
+                .map(JsonRef::to_owned)
+                .chain(notes.iter().map(|note| OpenJson::Native(json!(note)))),
+        );
+        doc.set("notes", notes);
     }
-    let started = d
-        .get("started_epoch")
-        .cloned()
-        .unwrap_or(PyValue::int(stop_e));
-    let dur = match as_i64(&started) {
-        Some(s) => stop_e - s,
-        None => return Err(Fail::Raise(type_err_sub(&PyValue::int(stop_e), &started))),
+    let duration = if let Some(started) = doc.as_ref().get("started_epoch") {
+        let started_epoch = match started.type_name() {
+            "int" | "bool" => started.integer_text()?.parse::<i64>().ok(),
+            _ => None,
+        };
+        stop_e - started_epoch.ok_or_else(|| type_err_sub(started))?
+    } else {
+        0
     };
-    d.set("duration_s", PyValue::int(dur));
-    let model = d.get("model").cloned().unwrap_or(PyValue::None);
-    write_doc(&path, &doc)?;
-    let ev = append_event(
-        &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("serve_stop")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("session_id", os(&a.session_id)),
-            ("model", model),
-            ("verdict", os(&a.verdict)),
-            ("duration_s", PyValue::int(dur)),
-        ]),
-    )?;
+    doc.set("duration_s", OpenJson::Native(json!(duration)));
+    bb::write(&path, &(doc.sorted_pretty() + "\n"))?;
+    let model = doc
+        .as_ref()
+        .get("model")
+        .map_or(OpenJson::Native(Value::Null), JsonRef::to_owned);
+    let record = OpenJson::object([
+        ("kind", OpenJson::Native(json!("serve_stop"))),
+        ("ts", OpenJson::Native(json!(now))),
+        ("source", OpenJson::Native(json!("blackbox_session"))),
+        ("session_id", OpenJson::Native(json!(a.session_id))),
+        ("model", model),
+        ("verdict", OpenJson::Native(json!(a.verdict))),
+        ("duration_s", OpenJson::Native(json!(duration))),
+    ]);
+    let ev = append_event_line(&a.node_dir, &now, &record.sorted_spaced())?;
     println!(
         "세션 종료: {} ({}s · verdict={})",
         path,
-        dur,
+        duration,
         a.verdict.as_deref().unwrap_or("None")
     );
     println!("이벤트   : {ev}");
@@ -333,10 +333,7 @@ pub fn watchdog_trip_mib() -> (Option<i64>, String) {
         .code()
         .unwrap_or_else(|| -status.signal().unwrap_or(0));
     if rc != 0 || py::strip(&stdout).is_empty() {
-        return (
-            None,
-            format!("유닛 {WD_UNIT} 를 조회하지 못했다(rc={rc})"),
-        );
+        return (None, format!("유닛 {WD_UNIT} 를 조회하지 못했다(rc={rc})"));
     }
     let re = Regex::new(r"easy-vllm-memwatch\s+(\S+)\s+(\d+)");
     let Some(m) = re.search(&stdout) else {
@@ -375,38 +372,67 @@ fn budget_path(node_dir: &str) -> String {
     bb::join(node_dir, BUDGET_FILE)
 }
 
+/// Lock the directory inode because the budget inode changes on every atomic replace.
+fn lock_budget_dir(node_dir: &str, create: bool) -> Result<Option<File>, Raised> {
+    let dir = if node_dir.is_empty() { "." } else { node_dir };
+    let open = || {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(dir)
+    };
+    let lock = match open() {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            bb::makedirs_as_ancestor_owner(dir)?;
+            open()
+        }
+        result => result,
+    }
+    .map_err(|e| Raised::os(&e, dir))?;
+    lock.lock().map_err(|e| Raised::os(&e, dir))?;
+    Ok(Some(lock))
+}
+
 /// `_read_budget(node_dir)`: the current declaration as an ordered dict (floor_mib, expires_epoch as ints), or None.
-pub fn read_budget(node_dir: &str) -> Result<Option<PyDict>, Raised> {
+pub fn read_budget(node_dir: &str) -> Result<Option<Map<String, Value>>, Raised> {
     let path = budget_path(node_dir);
     if !bb::is_file(&path) {
         return Ok(None);
     }
-    let text = bb::read_text(&path)?;
-    let re = Regex::new(r"^\s*([A-Za-z_]+)\s*=\s*([A-Za-z0-9._-]{1,64})\s*$");
-    let mut out = PyDict::new();
-    for line in bb::text_lines(&text) {
-        if let Some(m) = re.match_(line) {
-            out.set(m.group(1).unwrap(), py::s(m.group(2).unwrap()));
-        }
-    }
-    if !out.contains_key("floor_mib") || !out.contains_key("expires_epoch") {
-        return Ok(None);
-    }
-    let fl = bb::py_int_text(&bb::s(out.get("floor_mib").unwrap()));
-    let ex = bb::py_int_text(&bb::s(out.get("expires_epoch").unwrap()));
-    let (Some(fl), Some(ex)) = (fl, ex) else {
-        return Ok(None);
-    };
-    out.set("floor_mib", PyValue::int(fl));
-    out.set("expires_epoch", PyValue::int(ex));
-    Ok(Some(out))
+    Ok(parse_budget(&bb::read_text(&path)?, false))
 }
 
-fn write_budget(node_dir: &str, body: &str) -> Result<String, Raised> {
-    let path = budget_path(node_dir);
-    bb::makedirs_as_ancestor_owner(node_dir)?;
-    bb::write_atomic(&path, body)?;
-    Ok(path)
+fn parse_budget(text: &str, require_owner: bool) -> Option<Map<String, Value>> {
+    let re = Regex::new(r"^\s*([A-Za-z_]+)\s*=\s*([A-Za-z0-9._-]{1,64})\s*$");
+    let mut out = Map::new();
+    for line in bb::text_lines(text) {
+        let matched = re.match_(line);
+        if require_owner {
+            let key = line.split_once('=').map(|(key, _)| key.trim());
+            if let Some(key @ ("floor_mib" | "expires_epoch" | "label")) = key {
+                let value = matched.as_ref()?.group(2)?;
+                if out.contains_key(key)
+                    || (key != "label" && !value.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
+            }
+        }
+        if let Some(m) = matched {
+            out.insert(m.group(1).unwrap().to_owned(), json!(m.group(2).unwrap()));
+        }
+    }
+    let fl = bb::py_int_text(out.get("floor_mib")?.as_str()?)?;
+    let ex = bb::py_int_text(out.get("expires_epoch")?.as_str()?)?;
+    if require_owner && (fl <= 0 || !out.contains_key("label")) {
+        return None;
+    }
+    out.insert("floor_mib".into(), json!(fl));
+    out.insert("expires_epoch".into(), json!(ex));
+    Some(out)
 }
 
 /// The watchdog-threshold lookup `cmd_declare_budget` uses (the self-test swaps in fixtures, as the original does).
@@ -440,7 +466,8 @@ pub fn parse_meminfo(text: &str, source: &str) -> Result<Meminfo, String> {
 }
 
 pub fn read_meminfo() -> Result<Meminfo, String> {
-    let text = bb::read_text(MEMINFO_PATH).map_err(|e| format!("{MEMINFO_PATH} 판독 실패({})", e.0))?;
+    let text =
+        bb::read_text(MEMINFO_PATH).map_err(|e| format!("{MEMINFO_PATH} 판독 실패({})", e.0))?;
     parse_meminfo(&text, MEMINFO_SOURCE)
 }
 
@@ -471,25 +498,24 @@ fn safe_label_for_event(label: Option<&str>) -> String {
 }
 
 fn record_declare_rejection(a: &A, now: &str, reason: &str) {
-    let rec = py::dict(vec![
-        ("kind", py::s("budget_declare_rejected")),
-        ("ts", py::s(now)),
-        ("source", py::s("blackbox_session")),
-        ("reason", py::s(reason)),
-        ("label", py::s(&safe_label_for_event(a.label.as_deref()))),
-        ("mem_total_mib", oi(a.mem_total_mib)),
-        ("weights_mib", oi(a.weights_mib)),
-        ("kv_mib", oi(a.kv_mib)),
-        ("overhead_mib", oi(a.overhead_mib)),
-        ("ttl_s", oi(a.ttl_s)),
-        (
-            "expected_load_s",
-            PyValue::int(a.expected_load_s.unwrap_or(0)),
-        ),
-    ]);
+    let rec = json!({
+        "kind": "budget_declare_rejected",
+        "ts": now,
+        "source": "blackbox_session",
+        "reason": reason,
+        "label": safe_label_for_event(a.label.as_deref()),
+        "mem_total_mib": a.mem_total_mib,
+        "weights_mib": a.weights_mib,
+        "kv_mib": a.kv_mib,
+        "overhead_mib": a.overhead_mib,
+        "ttl_s": a.ttl_s,
+        "expected_load_s": a.expected_load_s.unwrap_or(0),
+    });
     if let Err(e) = append_event(&a.node_dir, &rec) {
         // the OSError text as `str(e)` (the class name is not part of it)
-        let msg = e.0.split_once(": ").map_or(e.0.clone(), |x| x.1.to_string());
+        let msg =
+            e.0.split_once(": ")
+                .map_or(e.0.clone(), |x| x.1.to_string());
         eprintln!("⚠ 거부 이벤트 기록 실패({msg}): {reason}");
     }
 }
@@ -503,6 +529,13 @@ struct Stack {
     mem: Meminfo,
 }
 
+fn unreadable_budget(path: &str, error: Raised) -> Fail {
+    exit(format!(
+        "기존 예산 선언을 읽지 못했다({}) — 워치독은 그 파일을 sed 로 읽으므로 다른 모델의 살아 있는 선언일 수 있다. 덮지 않는다(fail-closed): {path}",
+        error.0
+    ))
+}
+
 /// plan_26111708 B L6: is there a **live declaration of another model** on this node? Then the new one is stacked on it.
 ///
 /// Not stacked — the single-model path, byte-identical to before: no declaration file, one the consumer cannot interpret
@@ -514,7 +547,13 @@ struct Stack {
 /// Fail closed — the live declaration is left as it is: the declaration file cannot be read (the watchdog's `sed` may
 /// still honour it), the node memory cannot be read, MemAvailable is outside [0, MemTotal], or `--mem-total-mib` is not
 /// the measured MemTotal (facts of two different nodes or moments must not be combined).
-fn co_resident_stack(a: &A, now: &str, mt: i64, own_oh: i64, mem_fn: MeminfoFn) -> R<Option<Stack>> {
+fn co_resident_stack(
+    a: &A,
+    now: &str,
+    mt: i64,
+    own_oh: i64,
+    mem_fn: MeminfoFn,
+) -> R<Option<Stack>> {
     let label = a
         .label
         .as_deref()
@@ -524,30 +563,26 @@ fn co_resident_stack(a: &A, now: &str, mt: i64, own_oh: i64, mem_fn: MeminfoFn) 
         return Ok(None);
     }
     let path = budget_path(&a.node_dir);
-    let cur = read_budget(&a.node_dir).map_err(|e| {
-        exit(format!(
-            "기존 예산 선언을 읽지 못했다({}) — 워치독은 그 파일을 sed 로 읽으므로 다른 모델의 살아 있는 선언일 수 있다. 덮지 않는다(fail-closed): {path}",
-            e.0
-        ))
-    })?;
+    let cur = read_budget(&a.node_dir).map_err(|e| unreadable_budget(&path, e))?;
     let Some(cur) = cur else {
         return Ok(None);
     };
     let Ok(now_e) = epoch(now) else {
         return Ok(None);
     };
-    let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
+    let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
     if ex <= now_e {
         return Ok(None);
     }
     let on_label = cur
         .get("label")
-        .map(bb::s)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .unwrap_or_else(|| "unlabeled".into());
     if on_label == label {
         return Ok(None);
     }
-    let live_floor = as_i64(cur.get("floor_mib").unwrap()).unwrap();
+    let live_floor = cur.get("floor_mib").and_then(Value::as_i64).unwrap();
     let ctx = format!(
         "살아 있는 다른 모델의 선언(label={on_label} · floor {live_floor} MiB · 잔여 {}s) 위 공존 적층",
         ex - now_e
@@ -595,6 +630,25 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
             return Err(exit(format!("{name} 는 0 이상이어야 한다: {v}")));
         }
     }
+    let now_epoch = epoch(now);
+    let lock = lock_budget_dir(&a.node_dir, now_epoch.is_ok())?;
+    let path = budget_path(&a.node_dir);
+    if lock.is_some()
+        && exclusive_budget_present(&path, a.exclusive).map_err(|e| unreadable_budget(&path, e))?
+    {
+        return Err(exit(
+            "an existing declaration prevents exclusive serving budget acquisition".into(),
+        ));
+    }
+    if a.exclusive
+        && a.label
+            .as_deref()
+            .is_none_or(|label| label.is_empty() || label.len() > 64)
+    {
+        return Err(exit(
+            "an exclusive budget requires an explicit run label".into(),
+        ));
+    }
     // plan_26111708 B L6: another model's live declaration → the overhead also carries what is resident now. None = the
     // single-model path (oh stays the caller's value and every text below is unchanged).
     let stack = co_resident_stack(a, now, mt, oh, mem_fn)?;
@@ -638,9 +692,8 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
         ),
         Some(_) => {}
     }
-    let expires = epoch(now)? + ttl;
+    let expires = now_epoch? + ttl;
     let path = budget_path(&a.node_dir);
-    bb::makedirs_as_ancestor_owner(&a.node_dir)?;
     let label = a
         .label
         .clone()
@@ -655,6 +708,9 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     let mut body = format!(
         "# easy-vllm serve budget declaration — 워치독이 sed 로 읽는다(source 하지 않는다).\n# 산출: floor_mib = mem_total({mt}) - [weights({w}) + kv({kv}) + overhead({oh})]\n# 발행 {now} · TTL {ttl}s · 근거 testlog_26073123\nfloor_mib={floor}\nexpires_epoch={expires}\nlabel={label}\n"
     );
+    if a.exclusive {
+        body.push_str("exclusive=1\n");
+    }
     if let Some(s) = &stack {
         // plan_26111708 B L6 provenance. The watchdog reads only floor_mib/expires_epoch/label (first line each), so the
         // stack is still exactly one declaration it interprets; the `stack*` keys are for budget-status and the next
@@ -676,31 +732,29 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     }
     bb::write_atomic(&path, &body)?;
     let ceiling = floor - margin;
-    let mut ev = vec![
-        ("kind", py::s("budget_declare")),
-        ("ts", py::s(now)),
-        ("source", py::s("blackbox_session")),
-        ("label", py::s(&label)),
-        ("floor_mib", PyValue::int(floor)),
-        ("expires_epoch", PyValue::int(expires)),
-        ("weights_mib", PyValue::int(w)),
-        ("kv_mib", PyValue::int(kv)),
-        ("overhead_mib", PyValue::int(oh)),
-        ("mem_total_mib", PyValue::int(mt)),
-    ];
+    let mut event = json!({
+        "kind": "budget_declare",
+        "ts": now,
+        "source": "blackbox_session",
+        "label": label,
+        "floor_mib": floor,
+        "expires_epoch": expires,
+        "weights_mib": w,
+        "kv_mib": kv,
+        "overhead_mib": oh,
+        "mem_total_mib": mt,
+    });
     if let Some(s) = &stack {
-        // overhead_mib stays the one that reproduces floor (= mem_total − weights − kv − overhead); its parts follow.
-        ev.extend([
-            ("stacked_on", py::s(&s.on_label)),
-            ("stacked_on_floor_mib", PyValue::int(s.live_floor)),
-            ("own_overhead_mib", PyValue::int(s.own_overhead_mib)),
-            ("stack_used_mib", PyValue::int(s.used_mib)),
-            ("meminfo_total_mib", PyValue::int(s.mem.total_mib)),
-            ("meminfo_available_mib", PyValue::int(s.mem.avail_mib)),
-            ("stack_source", py::s(&s.mem.source)),
-        ]);
+        // Keep total overhead, then record its measured components.
+        event["stacked_on"] = json!(s.on_label);
+        event["stacked_on_floor_mib"] = json!(s.live_floor);
+        event["own_overhead_mib"] = json!(s.own_overhead_mib);
+        event["stack_used_mib"] = json!(s.used_mib);
+        event["meminfo_total_mib"] = json!(s.mem.total_mib);
+        event["meminfo_available_mib"] = json!(s.mem.avail_mib);
+        event["stack_source"] = json!(s.mem.source);
     }
-    append_event(&a.node_dir, &py::dict(ev))?;
+    append_event(&a.node_dir, &event)?;
     println!("선언 발행: {path}");
     println!(
         "  예상 상주 {resident} MiB → 예상 바닥 {floor} MiB · 만료 epoch {expires} (TTL {ttl}s)"
@@ -730,27 +784,29 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
 
 pub fn cmd_budget_status(a: &A) -> R<i32> {
     let cur = read_budget(&a.node_dir)?;
+    let path = budget_path(&a.node_dir);
     let Some(cur) = cur else {
-        let doc = py::dict(vec![
-            ("declared", PyValue::Bool(false)),
-            ("path", py::s(&budget_path(&a.node_dir))),
-        ]);
-        println!("{}", py::dumps_unicode(&doc));
+        println!(
+            "{}",
+            agent_runtime_support::json::python_default(&json!({
+                "declared": false, "path": path,
+            }))
+        );
         return Ok(3);
     };
     let now_epoch = match a.now.as_deref().filter(|n| !n.is_empty()) {
         Some(n) => Some(epoch(&parse_now(Some(n))?)?),
         None => None,
     };
-    let mut out = cur.clone();
-    out.set("declared", PyValue::Bool(true));
-    out.set("path", py::s(&budget_path(&a.node_dir)));
+    let mut out = Value::Object(cur);
+    out["declared"] = json!(true);
+    out["path"] = json!(path);
     if let Some(ne) = now_epoch {
-        let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
-        out.set("remaining_s", PyValue::int(ex - ne));
-        out.set("expired", PyValue::Bool(ex <= ne));
+        let ex = out["expires_epoch"].as_i64().unwrap();
+        out["remaining_s"] = json!(ex - ne);
+        out["expired"] = json!(ex <= ne);
     }
-    println!("{}", py::dumps_unicode(&PyValue::Dict(out)));
+    println!("{}", agent_runtime_support::json::python_default(&out));
     Ok(0)
 }
 
@@ -779,9 +835,7 @@ fn subn_expires(raw: &str, new_exp: i64) -> (String, usize) {
                 }
                 let prefix_end = j;
                 let mut k = j;
-                while k < chars.len()
-                    && agent_runtime_support::pystr::is_decimal_digit(chars[k] as u32)
-                {
+                while k < chars.len() && bb::decimal_digit(chars[k]).is_some() {
                     k += 1;
                 }
                 if k > j {
@@ -811,18 +865,34 @@ fn subn_expires(raw: &str, new_exp: i64) -> (String, usize) {
 }
 
 pub fn cmd_renew_budget(a: &A) -> R<i32> {
+    renew_budget_into(a, &mut std::io::stdout().lock())
+}
+
+/// `renew-budget` with its report lines written to `out` (the `renew-loop` sub-command prefixes them with its tag).
+pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let ttl = a.ttl_s.unwrap_or(DEFAULT_TTL_S);
     validate_ttl(ttl, a.expected_load_s.unwrap_or(0))?;
     let path = budget_path(&a.node_dir);
-    let Some(cur) = read_budget(&a.node_dir)? else {
+    let lock = lock_budget_dir(&a.node_dir, false)?;
+    let cur = if lock.is_some() {
+        read_budget(&a.node_dir)?
+    } else {
+        None
+    };
+    let Some(cur) = cur else {
         return Err(exit(format!(
             "갱신할 선언이 없다(또는 파싱 불가): {path} — 먼저 declare-budget 하라."
         )));
     };
+    if a.expect_label.is_none() && cur.get("exclusive").and_then(Value::as_str) == Some("1") {
+        return Err(exit(
+            "renewing an exclusive budget requires the owning run label".into(),
+        ));
+    }
     let now_epoch = epoch(&now)?;
-    let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
-    let floor = as_i64(cur.get("floor_mib").unwrap()).unwrap();
+    let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
+    let floor = cur.get("floor_mib").and_then(Value::as_i64).unwrap();
     // plan_26111708 B L6: a refresh loop renews only ITS declaration. Once a co-resident model stacked on top, the label
     // differs and renewing would tie the stacked floor to the wrong serving's lifetime (it would outlive the stacker).
     if let Some(want) = a.expect_label.as_deref() {
@@ -834,22 +904,24 @@ pub fn cmd_renew_budget(a: &A) -> R<i32> {
         }
         let have = cur
             .get("label")
-            .map(bb::s)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
             .unwrap_or_else(|| "unlabeled".into());
         if have != want {
             append_event(
                 &a.node_dir,
-                &py::dict(vec![
-                    ("kind", py::s("budget_renew_superseded")),
-                    ("ts", py::s(&now)),
-                    ("source", py::s("blackbox_session")),
-                    ("label", py::s(&have)),
-                    ("expected_label", py::s(want)),
-                    ("floor_mib", PyValue::int(floor)),
-                    ("expires_epoch", PyValue::int(ex)),
-                ]),
+                &json!({
+                    "kind": "budget_renew_superseded",
+                    "ts": now,
+                    "source": "blackbox_session",
+                    "label": &have,
+                    "expected_label": want,
+                    "floor_mib": floor,
+                    "expires_epoch": ex,
+                }),
             )?;
-            println!(
+            let _ = writeln!(
+                out,
                 "갱신 중단(대체됨): {path} 의 선언은 label={have} 다(기대 {want}) — 다른 모델이 공존 적층했다. 이 선언을 갱신하지 않는다(exit {RENEW_SUPERSEDED_RC})."
             );
             return Ok(RENEW_SUPERSEDED_RC);
@@ -871,27 +943,29 @@ pub fn cmd_renew_budget(a: &A) -> R<i32> {
     body.push_str(&format!(
         "# 갱신 {now} · TTL {ttl}s → expires_epoch={new_exp} (원 산출·floor 유지)\n"
     ));
-    write_budget(&a.node_dir, &body)?;
+    bb::write_atomic(&path, &body)?;
     let label = cur
         .get("label")
-        .cloned()
-        .unwrap_or_else(|| py::s("unlabeled"));
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| "unlabeled".into());
     append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_renew")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("label", label),
-            ("floor_mib", PyValue::int(floor)),
-            ("expires_epoch", PyValue::int(new_exp)),
-            ("prev_expires_epoch", PyValue::int(ex)),
-            ("remaining_before_s", PyValue::int(ex - now_epoch)),
-            ("ttl_s", PyValue::int(ttl)),
-        ]),
+        &json!({
+            "kind": "budget_renew",
+            "ts": now,
+            "source": "blackbox_session",
+            "label": label,
+            "floor_mib": floor,
+            "expires_epoch": new_exp,
+            "prev_expires_epoch": ex,
+            "remaining_before_s": ex - now_epoch,
+            "ttl_s": ttl,
+        }),
     )?;
-    println!("선언 갱신: {path}");
-    println!(
+    let _ = writeln!(out, "선언 갱신: {path}");
+    let _ = writeln!(
+        out,
         "  바닥 {floor} MiB 유지 · 만료 {ex} → {new_exp} (갱신 전 잔여 {}s · 새 TTL {ttl}s)",
         ex - now_epoch
     );
@@ -902,16 +976,13 @@ pub fn cmd_budget_skip(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_skipped")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("reason", os(&a.reason)),
-            (
-                "label",
-                py::s(a.label.as_deref().filter(|l| !l.is_empty()).unwrap_or("unlabeled")),
-            ),
-        ]),
+        &json!({
+            "kind": "budget_skipped",
+            "ts": now,
+            "source": "blackbox_session",
+            "reason": a.reason,
+            "label": a.label.as_deref().filter(|l| !l.is_empty()).unwrap_or("unlabeled"),
+        }),
     )?;
     println!(
         "무보호 진입 기록: reason={} (선언 없음 = 워치독 현행 규칙 그대로)",
@@ -937,90 +1008,173 @@ pub fn cmd_budget_block(a: &A) -> R<i32> {
             a.reason.as_deref().map_or("None".into(), repr)
         )));
     }
-    let mut rec = PyDict::new();
-    rec.set("kind", py::s("budget_blocked"));
-    rec.set("ts", py::s(&now));
-    rec.set("source", py::s("blackbox_session"));
-    rec.set("stage", py::s(&stage));
-    rec.set("reason", py::s(&reason));
-    rec.set("label", py::s(&safe_label_for_event(a.label.as_deref())));
+    let mut rec = json!({
+        "kind": "budget_blocked",
+        "ts": now,
+        "source": "blackbox_session",
+        "stage": stage,
+        "reason": reason,
+        "label": safe_label_for_event(a.label.as_deref()),
+    });
+    let mut oversized = Vec::new();
     let intre = Regex::new(r"^-?\d+$");
     for item in &a.detail {
         let (k, v) = match item.split_once('=') {
             Some((k, v)) => (k, Some(v)),
             None => (item.as_str(), None),
         };
-        let Some(v) = v.filter(|_| safe_id(k) && !rec.contains_key(k)) else {
+        let Some(v) = v.filter(|_| {
+            safe_id(k) && rec.get(k).is_none() && !oversized.iter().any(|(key, _)| *key == k)
+        }) else {
             return Err(exit(format!(
                 "--detail 은 예약키가 아닌 key=value 여야 한다(key 문자셋 [A-Za-z0-9._-]): {}",
                 repr(item)
             )));
         };
-        let val = if intre.match_(v).is_some() {
-            let n = agent_runtime_support::pynumber::int_from_str(
-                &agent_runtime_support::pystr::PyStr::new(v),
-            )
-            .map_err(|e| Fail::Raise(Raised::new(e.class, &e.message)))?;
-            PyValue::Int(n)
+        if intre.match_(v).is_some() {
+            let n = bb::parse_integer(v)?;
+            if let Ok(n) = n.parse::<i64>() {
+                rec[k] = json!(n);
+            } else if let Ok(n) = n.parse::<u64>() {
+                rec[k] = json!(n);
+            } else {
+                oversized.push((k, n));
+            }
         } else {
-            py::s(&v.chars().take(200).collect::<String>())
-        };
-        rec.set(k, val);
+            rec[k] = json!(v.chars().take(200).collect::<String>());
+        }
     }
-    let ev = append_event(&a.node_dir, &PyValue::Dict(rec))?;
+    let ev = if oversized.is_empty() {
+        append_event(&a.node_dir, &rec)?
+    } else {
+        // Budget details historically write exact integers wider than the native range.
+        let mut record = OpenJson::Native(rec);
+        for (key, digits) in oversized {
+            record.set(key, OpenJson::integer(digits));
+        }
+        append_event_line(&a.node_dir, &now, &record.sorted_spaced())?
+    };
     println!("진입 차단 기록: stage={stage} reason={reason} → {ev}");
     Ok(0)
 }
 
 pub fn cmd_budget_defaults(a: &A) -> R<i32> {
-    let doc = py::dict(vec![
-        ("ttl_s", PyValue::int(DEFAULT_TTL_S)),
-        ("max_ttl_s", PyValue::int(MAX_TTL_S)),
-        ("ttl_safety_mult", PyValue::int(TTL_SAFETY_MULT)),
-        ("source", py::s("single-owner:blackbox_session.sh")),
-    ]);
+    let doc = json!({
+        "ttl_s": DEFAULT_TTL_S,
+        "max_ttl_s": MAX_TTL_S,
+        "ttl_safety_mult": TTL_SAFETY_MULT,
+        "source": "single-owner:blackbox_session.sh",
+    });
     match a.field.as_deref().filter(|f| !f.is_empty()) {
-        Some(f) => println!("{}", bb::s(py::get(&doc, f).unwrap())),
-        None => {
-            let mut o = std::io::stdout().lock();
-            let _ = writeln!(o, "{}", py::dumps_pretty(&doc));
+        Some(f) => {
+            let value = doc.get(f).unwrap();
+            println!(
+                "{}",
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned)
+            );
         }
+        None => println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc)),
     }
     Ok(0)
+}
+
+// Must be called while holding D32's directory lock.
+fn exclusive_budget_present(path: &str, any: bool) -> Result<bool, Raised> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Raised::os(&e, path)),
+        Ok(_) if any => Ok(true),
+        Ok(meta) if meta.is_file() => Ok(bb::read_text(path)?
+            .lines()
+            .any(|line| line == "exclusive=1")),
+        // Preserve the historical legacy handling of entries such as a directory.
+        Ok(_) => Ok(false),
+    }
+}
+
+fn owned_budget_label(path: &str) -> R<Option<String>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Raised::os(&e, path).into()),
+    };
+    if meta.is_file() {
+        let text = bb::read_text(path)?;
+        if let Some(Value::String(label)) =
+            parse_budget(&text, true).and_then(|mut fields| fields.remove("label"))
+        {
+            return Ok(Some(label));
+        }
+    }
+    Err(exit(format!("선언 해제 보류(소유 확인 불가): {path}")))
 }
 
 pub fn cmd_clear_budget(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let path = budget_path(&a.node_dir);
-    let existed = bb::is_file(&path);
+    let want = a.expect_label.as_deref();
+    if let Some(want) = want {
+        if want.len() > 64 || !safe_id(want) {
+            return Err(exit(format!(
+                "--expect-label 은 [A-Za-z0-9._-] 1..64자여야 한다: {}",
+                repr(want)
+            )));
+        }
+    }
+    let lock = lock_budget_dir(&a.node_dir, false)?;
+    let existed = match (lock.as_ref(), want) {
+        (None, _) => false,
+        (Some(_), None) => {
+            if exclusive_budget_present(&path, false)? {
+                return Err(exit(
+                    "clearing an exclusive budget requires the owning run label".into(),
+                ));
+            }
+            bb::is_file(&path)
+        }
+        (Some(_), Some(want)) => match owned_budget_label(&path)? {
+            Some(have) if have == want => true,
+            Some(have) => {
+                println!(
+                    "선언 해제 건너뜀(대체됨): {path} 의 label={have} (기대 {want}) — 기존 선언 유지(exit {CLEAR_SUPERSEDED_RC})."
+                );
+                return Ok(CLEAR_SUPERSEDED_RC);
+            }
+            None => false,
+        },
+    };
     if existed {
         std::fs::remove_file(&path).map_err(|e| Fail::Raise(Raised::os(&e, &path)))?;
     }
-    append_event(
-        &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_clear")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("existed", PyValue::Bool(existed)),
-        ]),
-    )?;
+    if existed || want.is_none() {
+        append_event(
+            &a.node_dir,
+            &json!({
+                "kind": "budget_clear",
+                "ts": now,
+                "source": "blackbox_session",
+                "existed": existed,
+            }),
+        )?;
+    }
     println!(
         "선언 해제: {} ({})",
         path,
-        if existed { "제거함" } else { "원래 없음" }
+        if existed {
+            "제거함"
+        } else {
+            "원래 없음"
+        }
     );
     Ok(0)
 }
 
-fn get_or<'a>(d: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    py::get(d, k)
-}
-fn or_q(v: Option<&PyValue>) -> String {
-    match v {
-        Some(x) if x.is_truthy() => bb::s(x),
-        _ => "?".into(),
-    }
+fn or_q(value: Option<JsonRef<'_>>) -> String {
+    value
+        .filter(|value| value.truthy())
+        .map_or_else(|| "?".into(), JsonRef::display)
 }
 
 pub fn cmd_list(a: &A) -> R<i32> {
@@ -1034,7 +1188,7 @@ pub fn cmd_list(a: &A) -> R<i32> {
         if !f.ends_with(".json") {
             continue;
         }
-        rows.push(bb::load_json(&bb::join(&d, &f))?);
+        rows.push(OpenJson::read(&bb::join(&d, &f))?);
     }
     if rows.is_empty() {
         println!("(세션 없음)");
@@ -1065,14 +1219,17 @@ pub fn cmd_list(a: &A) -> R<i32> {
         ])
     );
     for r in &rows {
-        let sid = get_or(r, "session_id").map_or("?".into(), bb::s);
-        let model: String = or_q(get_or(r, "model")).chars().take(22).collect();
-        let dur = match get_or(r, "duration_s") {
-            Some(PyValue::None) | None => "(진행중)".into(),
-            Some(x) => bb::s(x),
-        };
-        let verdict = match get_or(r, "verdict") {
-            Some(x) if x.is_truthy() => bb::s(x),
+        let record = r.as_ref();
+        let sid = record
+            .get("session_id")
+            .map_or("?".into(), JsonRef::display);
+        let model: String = or_q(record.get("model")).chars().take(22).collect();
+        let dur = record
+            .get("duration_s")
+            .filter(|value| !value.is_null())
+            .map_or_else(|| "(진행중)".into(), JsonRef::display);
+        let verdict = match record.get("verdict") {
+            Some(x) if x.truthy() => x.display(),
             _ => "-".into(),
         };
         println!(
@@ -1080,9 +1237,9 @@ pub fn cmd_list(a: &A) -> R<i32> {
             line([
                 sid,
                 model,
-                or_q(get_or(r, "topology")),
-                or_q(get_or(r, "tensor_parallel_size")),
-                or_q(get_or(r, "started_utc")),
+                or_q(record.get("topology")),
+                or_q(record.get("tensor_parallel_size")),
+                or_q(record.get("started_utc")),
                 dur,
                 verdict
             ])
@@ -1096,17 +1253,21 @@ pub fn cmd_slice(a: &A) -> R<i32> {
     if !bb::is_file(&path) {
         return Err(exit(format!("세션 파일이 없다: {path}")));
     }
-    let doc = bb::load_json(&path)?;
-    let lo = py::get(&doc, "started_epoch").filter(|v| !matches!(v, PyValue::None));
-    let hi = py::get(&doc, "stopped_epoch").filter(|v| !matches!(v, PyValue::None));
+    let doc = OpenJson::read(&path)?;
+    let lo = doc
+        .as_ref()
+        .get("started_epoch")
+        .filter(|value| !value.is_null());
+    let hi = doc
+        .as_ref()
+        .get("stopped_epoch")
+        .filter(|value| !value.is_null());
     let Some(lo) = lo else {
-        return Err(exit(format!(
-            "started_epoch 이 없다(손상된 세션): {path}"
-        )));
+        return Err(exit(format!("started_epoch 이 없다(손상된 세션): {path}")));
     };
-    let lo = blackbox_eta::num(lo)?;
+    let lo = blackbox_eta::numeric_value(lo)?;
     let hi = match hi {
-        Some(h) => Some(blackbox_eta::num(h)?),
+        Some(h) => Some(blackbox_eta::numeric_value(h)?),
         None => None,
     };
     let sdir = bb::join(&a.node_dir, "samples");
@@ -1129,11 +1290,7 @@ pub fn cmd_slice(a: &A) -> R<i32> {
                 continue;
             }
             let ts = line.split(',').next().unwrap_or("");
-            if ts.is_empty()
-                || !ts
-                    .chars()
-                    .all(|c| agent_runtime_support::pystr::is_decimal_digit(c as u32))
-            {
+            if ts.is_empty() || !ts.chars().all(|c| bb::decimal_digit(c).is_some()) {
                 continue;
             }
             let Some(t) = bb::py_int_text(ts) else {
@@ -1154,20 +1311,24 @@ pub fn cmd_slice(a: &A) -> R<i32> {
             let _ = writeln!(o, "{l}");
         }
     }
-    let stopped = match py::get(&doc, "stopped_utc") {
-        Some(x) if x.is_truthy() => bb::s(x),
+    let stopped = match doc.as_ref().get("stopped_utc") {
+        Some(x) if x.truthy() => x.display(),
         _ => "진행중".into(),
     };
     eprintln!(
         "# {} 행 · 구간 [{}, {}]",
         out.len(),
-        py::display_opt(py::get(&doc, "started_utc")),
+        doc.as_ref()
+            .get("started_utc")
+            .map_or_else(|| "None".into(), JsonRef::display),
         stopped
     );
     Ok(0)
 }
 
 fn self_test() -> i32 {
+    use agent_runtime_support::serde_json;
+
     let mut ok: Vec<(String, bool)> = vec![];
     let mut c = |n: &str, b: bool| ok.push((n.to_string(), b));
     c(
@@ -1185,7 +1346,10 @@ fn self_test() -> i32 {
         for t in [100, 150, 200, 250, 300] {
             body.push_str(&format!("{t},{t}\n"));
         }
-        let _ = std::fs::write(bb::join(&bb::join(&node, "samples"), "2026-07-31.csv"), body);
+        let _ = std::fs::write(
+            bb::join(&bb::join(&node, "samples"), "2026-07-31.csv"),
+            body,
+        );
     }
     let base = A {
         node_dir: node.clone(),
@@ -1210,12 +1374,18 @@ fn self_test() -> i32 {
             Err(Fail::Raise(e)) => panic!("self-test raised {}", e.0),
         }
     };
+    let read_sidecar = |path: &str| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null)
+    };
     let _ = quiet(cmd_start(&base));
     let p = session_path(&node, Some("s1")).unwrap_or_default();
-    let doc = bb::load_json(&p).unwrap_or(PyValue::None);
+    let doc = read_sidecar(&p);
     c(
         "start 사이드카 생성",
-        bb::is_file(&p) && matches!(py::get(&doc, "stopped_utc"), Some(PyValue::None)),
+        bb::is_file(&p) && doc.get("stopped_utc").is_some_and(Value::is_null),
     );
     c(
         "start 이벤트 append",
@@ -1230,14 +1400,14 @@ fn self_test() -> i32 {
         ..Default::default()
     };
     let _ = quiet(cmd_stop(&stop));
-    let doc = bb::load_json(&p).unwrap_or(PyValue::None);
+    let doc = read_sidecar(&p);
     c(
         "stop duration 600s",
-        py::get(&doc, "duration_s") == Some(&PyValue::int(600)),
+        doc.get("duration_s").and_then(Value::as_i64) == Some(600),
     );
     c(
         "stop verdict 기록",
-        py::get_str(&doc, "verdict").as_deref() == Some("PASS"),
+        doc.get("verdict").and_then(Value::as_str) == Some("PASS"),
     );
     let bud = |f: &dyn Fn(&mut A)| -> A {
         let mut x = A {
@@ -1295,7 +1465,9 @@ fn self_test() -> i32 {
     };
     c(
         "★floor 가 트립선 이하면 선언을 거부한다",
-        raised.as_deref().is_some_and(|m| m.contains("워치독 트립 임계")),
+        raised
+            .as_deref()
+            .is_some_and(|m| m.contains("워치독 트립 임계")),
     );
     let ok2 = quiet(cmd_declare_budget_with(
         &bud(&|x| {
@@ -1390,45 +1562,65 @@ fn self_test() -> i32 {
     let _ = quiet(cmd_clear_budget(&clr("2026-07-31T00:31:00Z")));
     c("없는 선언 해제도 안전", !bb::is_file(&bp));
 
-    let events = || -> Vec<PyValue> {
+    let events = || -> Vec<OpenJson> {
         let p = bb::join(&bb::join(&node, "events"), "2026-07.jsonl");
         let t = std::fs::read_to_string(&p).unwrap_or_default();
         t.lines()
             .filter(|l| !py::strip(l).is_empty())
-            .filter_map(|l| agent_runtime_support::pyjson::loads(l).ok())
+            .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
-    let kind = |e: &PyValue| py::get_str(e, "kind").unwrap_or_default();
-    let rej: Vec<PyValue> = events()
+    let kind = |e: &OpenJson| {
+        e.as_ref()
+            .get("kind")
+            .and_then(JsonRef::text)
+            .unwrap_or_default()
+            .into_owned()
+    };
+    let rej: Vec<OpenJson> = events()
         .into_iter()
         .filter(|e| kind(e) == "budget_declare_rejected")
         .collect();
-    c("★ declare 거부가 events 에 남는다(7건 전부)", rej.len() == 7);
+    c(
+        "★ declare 거부가 events 에 남는다(7건 전부)",
+        rej.len() == 7,
+    );
     c(
         "거부 이벤트가 사유를 담는다",
-        rej.iter().all(|e| py::truthy(py::get(e, "reason"))),
+        rej.iter()
+            .all(|e| e.as_ref().get("reason").is_some_and(JsonRef::truthy)),
     );
     c(
         "거부 이벤트가 입력값을 담는다(재현 가능)",
-        rej.iter()
-            .all(|e| py::get(e, "mem_total_mib") == Some(&PyValue::int(124610))),
+        rej.iter().all(|e| {
+            e.as_ref()
+                .get("mem_total_mib")
+                .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(124610))))
+        }),
     );
     c(
         "TTL 하한 미달 거부가 식별 가능",
         rej.iter().any(|e| {
-            py::get_str(e, "reason")
+            e.as_ref()
+                .get("reason")
+                .and_then(JsonRef::text)
                 .unwrap_or_default()
                 .contains("로드 도중 만료")
         }),
     );
     c(
         "불량 라벨 거부가 그 라벨 원문을 남긴다",
-        rej.iter()
-            .any(|e| py::get_str(e, "label").as_deref() == Some("bad label$(id)")),
+        rej.iter().any(|e| {
+            e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("bad label$(id)")
+        }),
     );
     c(
         "수락된 선언은 거부로 세지 않는다",
-        events().iter().filter(|e| kind(e) == "budget_declare").count() >= 1,
+        events()
+            .iter()
+            .filter(|e| kind(e) == "budget_declare")
+            .count()
+            >= 1,
     );
     let blk = |f: &dyn Fn(&mut A)| -> A {
         let mut x = A {
@@ -1449,13 +1641,19 @@ fn self_test() -> i32 {
             x.detail = vec!["kv_mib=16384".into()];
         })));
     }
-    let blkev: Vec<PyValue> = events()
+    let blkev: Vec<OpenJson> = events()
         .into_iter()
         .filter(|e| kind(e) == "budget_blocked")
         .collect();
     let mut stages: Vec<String> = blkev
         .iter()
-        .map(|e| py::get_str(e, "stage").unwrap_or_default())
+        .map(|e| {
+            e.as_ref()
+                .get("stage")
+                .and_then(JsonRef::text)
+                .unwrap_or_default()
+                .into_owned()
+        })
         .collect();
     stages.sort();
     let mut want: Vec<String> = BLOCK_STAGES.iter().map(|s| s.to_string()).collect();
@@ -1463,23 +1661,37 @@ fn self_test() -> i32 {
     c("★ 진입 차단이 events 에 남는다(3단계)", stages == want);
     c(
         "차단 detail 이 정수로 기록",
-        blkev
-            .iter()
-            .all(|e| py::get(e, "kv_mib") == Some(&PyValue::int(16384))),
+        blkev.iter().all(|e| {
+            e.as_ref()
+                .get("kv_mib")
+                .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(16384))))
+        }),
     );
     c(
         "차단은 skipped 와 다른 kind",
         blkev.iter().all(|e| kind(e) != "budget_skipped"),
     );
-    #[allow(clippy::type_complexity)]
-    let bads: [(&dyn Fn(&mut A), &str); 4] = [
-        (&|x: &mut A| x.stage = Some("whatever".into()), "미등록 stage"),
-        (&|x: &mut A| x.reason = Some("공백 있는 사유".into()), "비-slug reason"),
-        (&|x: &mut A| x.detail = vec!["kind=x".into()], "예약키 detail"),
-        (&|x: &mut A| x.detail = vec!["novalue".into()], "형식 위반 detail"),
+    type InvalidBudgetBlock = (fn(&mut A), &'static str);
+    let bads: [InvalidBudgetBlock; 4] = [
+        (
+            |x: &mut A| x.stage = Some("whatever".into()),
+            "미등록 stage",
+        ),
+        (
+            |x: &mut A| x.reason = Some("공백 있는 사유".into()),
+            "비-slug reason",
+        ),
+        (
+            |x: &mut A| x.detail = vec!["kind=x".into()],
+            "예약키 detail",
+        ),
+        (
+            |x: &mut A| x.detail = vec!["novalue".into()],
+            "형식 위반 detail",
+        ),
     ];
     for (f, why) in bads {
-        let r = quiet(cmd_budget_block(&blk(f)));
+        let r = quiet(cmd_budget_block(&blk(&f)));
         c(&format!("차단 기록 {why} 거부"), !r);
     }
     let a2 = A {
@@ -1487,11 +1699,10 @@ fn self_test() -> i32 {
         ..base.clone()
     };
     let _ = quiet(cmd_start(&a2));
-    let doc2 = bb::load_json(&session_path(&node, Some("s2")).unwrap_or_default())
-        .unwrap_or(PyValue::None);
+    let doc2 = read_sidecar(&session_path(&node, Some("s2")).unwrap_or_default());
     c(
         "미종료 세션은 stopped_utc=None",
-        matches!(py::get(&doc2, "stopped_utc"), Some(PyValue::None)),
+        doc2.get("stopped_utc").is_some_and(Value::is_null),
     );
     let r = quiet(cmd_start(&a2));
     c("중복 start 거부", !r);
@@ -1513,13 +1724,22 @@ fn self_test() -> i32 {
         )
     }
     fn fix_mem_idle() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 127600640 kB\nMemAvailable: 120832000 kB\n", "fixture-idle")
+        parse_meminfo(
+            "MemTotal: 127600640 kB\nMemAvailable: 120832000 kB\n",
+            "fixture-idle",
+        )
     }
     fn fix_mem_big_up() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 127600640 kB\nMemAvailable: 40960000 kB\n", "fixture-big-settled")
+        parse_meminfo(
+            "MemTotal: 127600640 kB\nMemAvailable: 40960000 kB\n",
+            "fixture-big-settled",
+        )
     }
     fn fix_mem_other_node() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 130023424 kB\nMemAvailable: 88366080 kB\n", "fixture-other-node")
+        parse_meminfo(
+            "MemTotal: 130023424 kB\nMemAvailable: 88366080 kB\n",
+            "fixture-other-node",
+        )
     }
     fn fix_mem_no_avail() -> Result<Meminfo, String> {
         parse_meminfo("MemTotal: 127600640 kB\n", "fixture-no-avail")
@@ -1527,43 +1747,58 @@ fn self_test() -> i32 {
     fn fix_mem_unread() -> Result<Meminfo, String> {
         Err("fixture: 이 경로는 노드 메모리를 읽지 않아야 한다".into())
     }
-    let decl = |nd: &str, label: &str, wkvoh: (i64, i64, i64), mt: i64, now: &str, mem: MeminfoFn| {
-        cmd_declare_budget_with_sources(
-            &A {
-                node_dir: nd.to_string(),
-                mem_total_mib: Some(mt),
-                weights_mib: Some(wkvoh.0),
-                kv_mib: Some(wkvoh.1),
-                overhead_mib: Some(wkvoh.2),
-                ttl_s: Some(7200),
-                expected_load_s: Some(0),
-                label: Some(label.into()),
-                now: Some(now.into()),
-                ..Default::default()
-            },
-            fix_10240,
-            mem,
-        )
-    };
+    let decl =
+        |nd: &str, label: &str, wkvoh: (i64, i64, i64), mt: i64, now: &str, mem: MeminfoFn| {
+            cmd_declare_budget_with_sources(
+                &A {
+                    node_dir: nd.to_string(),
+                    mem_total_mib: Some(mt),
+                    weights_mib: Some(wkvoh.0),
+                    kv_mib: Some(wkvoh.1),
+                    overhead_mib: Some(wkvoh.2),
+                    ttl_s: Some(7200),
+                    expected_load_s: Some(0),
+                    label: Some(label.into()),
+                    now: Some(now.into()),
+                    ..Default::default()
+                },
+                fix_10240,
+                mem,
+            )
+        };
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-    let evs = |nd: &str| -> Vec<PyValue> {
+    let evs = |nd: &str| -> Vec<OpenJson> {
         let t = read(&bb::join(&bb::join(nd, "events"), "2026-07.jsonl"));
         t.lines()
             .filter(|l| !py::strip(l).is_empty())
-            .filter_map(|l| agent_runtime_support::pyjson::loads(l).ok())
+            .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
     let rejected = |r: &R<i32>, needle: &str| matches!(r, Err(Fail::Exit(m)) if m.contains(needle));
     let small = (13123, 8192, 12265); // 상주 33580 → 단독 바닥 91030
     let co = bb::join(td.path(), "node-co");
     let cbp = budget_path(&co);
-    let r = quiet(decl(&co, "model-a", small, 124610, "2026-07-31T00:00:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &co,
+        "model-a",
+        small,
+        124610,
+        "2026-07-31T00:00:00Z",
+        fix_mem_unread,
+    ));
     let txt = read(&cbp);
     c(
         "★ 단일 경로: 선언이 없으면 적층하지 않고 노드 메모리도 읽지 않는다",
         r && txt.contains("floor_mib=91030\n") && !txt.contains("stack"),
     );
-    let r = quiet(decl(&co, "model-a", small, 124610, "2026-07-31T00:05:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &co,
+        "model-a",
+        small,
+        124610,
+        "2026-07-31T00:05:00Z",
+        fix_mem_unread,
+    ));
     c(
         "★ 단일 경로: 같은 라벨 재선언(같은 모델)은 개정 전 바이트 그대로",
         r && read(&cbp)
@@ -1572,7 +1807,14 @@ fn self_test() -> i32 {
                 e0 + 300 + 7200
             ),
     );
-    let r = quiet(decl(&co, "model-b", small, 124610, "2026-07-31T00:10:00Z", fix_mem_a_up));
+    let r = quiet(decl(
+        &co,
+        "model-b",
+        small,
+        124610,
+        "2026-07-31T00:10:00Z",
+        fix_mem_a_up,
+    ));
     let txt = read(&cbp);
     c(
         "★ 공존 적층: 둘째 overhead = 자기 + (MemTotal − MemAvailable) → 바닥 = MemAvailable − 자기 상주",
@@ -1584,28 +1826,56 @@ fn self_test() -> i32 {
     );
     c(
         "적층 provenance(대상 라벨·상주·자기 overhead·출처)",
-        ["stacked_on=model-a\n", "stack_used_mib=38315\n", "stack_own_overhead_mib=12265\n", "stack_source=fixture-a-settled\n"]
-            .iter()
-            .all(|k| txt.contains(k)),
+        [
+            "stacked_on=model-a\n",
+            "stack_used_mib=38315\n",
+            "stack_own_overhead_mib=12265\n",
+            "stack_source=fixture-a-settled\n",
+        ]
+        .iter()
+        .all(|k| txt.contains(k)),
     );
     c(
         "★ 적층 선언도 워치독이 읽는 키가 각 1줄(head -1 오독 ✗)",
-        ["floor_mib=", "expires_epoch=", "label="]
-            .iter()
-            .all(|k| py::splitlines(&txt).iter().filter(|l| l.starts_with(k)).count() == 1),
+        ["floor_mib=", "expires_epoch=", "label="].iter().all(|k| {
+            py::splitlines(&txt)
+                .iter()
+                .filter(|l| l.starts_with(k))
+                .count()
+                == 1
+        }),
     );
     c("적층 선언 값도 워치독 문자셋 준수", vals_ok(&txt));
-    let ev_b = evs(&co)
-        .into_iter()
-        .rfind(|e| kind(e) == "budget_declare" && py::get_str(e, "label").as_deref() == Some("model-b"));
+    let ev_b = evs(&co).into_iter().rfind(|e| {
+        kind(e) == "budget_declare"
+            && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b")
+    });
     c(
         "적층 이벤트: overhead 는 바닥 재현값 · 구성(자기·상주·측정)은 따로",
         ev_b.as_ref().is_some_and(|e| {
-            [("overhead_mib", 50580), ("own_overhead_mib", 12265), ("stack_used_mib", 38315), ("meminfo_available_mib", 86295), ("stacked_on_floor_mib", 91030)]
-                .iter()
-                .all(|(k, v)| py::get(e, k) == Some(&PyValue::int(*v)))
-                && py::get_str(e, "stacked_on").as_deref() == Some("model-a")
-                && py::get_str(e, "stack_source").as_deref() == Some("fixture-a-settled")
+            [
+                ("overhead_mib", 50580),
+                ("own_overhead_mib", 12265),
+                ("stack_used_mib", 38315),
+                ("meminfo_available_mib", 86295),
+                ("stacked_on_floor_mib", 91030),
+            ]
+            .iter()
+            .all(|(k, v)| {
+                e.as_ref()
+                    .get(k)
+                    .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(*v))))
+            }) && e
+                .as_ref()
+                .get("stacked_on")
+                .and_then(JsonRef::text)
+                .as_deref()
+                == Some("model-a")
+                && e.as_ref()
+                    .get("stack_source")
+                    .and_then(JsonRef::text)
+                    .as_deref()
+                    == Some("fixture-a-settled")
         }),
     );
     c(
@@ -1613,7 +1883,7 @@ fn self_test() -> i32 {
         read_budget(&co)
             .ok()
             .flatten()
-            .is_some_and(|d| d.get("stacked_on").map(bb::s).as_deref() == Some("model-a")),
+            .is_some_and(|d| d.get("stacked_on").and_then(Value::as_str) == Some("model-a")),
     );
     let ren_x = |want: &str| A {
         node_dir: co.clone(),
@@ -1634,8 +1904,12 @@ fn self_test() -> i32 {
         "대체 거부가 events 에 남는다",
         evs(&co).iter().any(|e| {
             kind(e) == "budget_renew_superseded"
-                && py::get_str(e, "expected_label").as_deref() == Some("model-a")
-                && py::get_str(e, "label").as_deref() == Some("model-b")
+                && e.as_ref()
+                    .get("expected_label")
+                    .and_then(JsonRef::text)
+                    .as_deref()
+                    == Some("model-a")
+                && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b")
         }),
     );
     let r = cmd_renew_budget(&ren_x("model-b"));
@@ -1655,7 +1929,14 @@ fn self_test() -> i32 {
 
     let cf = bb::join(td.path(), "node-cf");
     let fbp = budget_path(&cf);
-    let _ = quiet(decl(&cf, "model-a", (59556, 16384, 12288), 124610, "2026-07-31T00:00:00Z", fix_mem_unread));
+    let _ = quiet(decl(
+        &cf,
+        "model-a",
+        (59556, 16384, 12288),
+        124610,
+        "2026-07-31T00:00:00Z",
+        fix_mem_unread,
+    ));
     let live = read(&fbp);
     let t10 = "2026-07-31T00:10:00Z";
     let r = decl(&cf, "model-b", small, 124610, t10, fix_mem_no_avail);
@@ -1668,7 +1949,14 @@ fn self_test() -> i32 {
         "★ --mem-total-mib ≠ 측정 MemTotal → 거부 · 불변",
         rejected(&r, "측정 MemTotal") && read(&fbp) == live,
     );
-    let r = decl(&cf, "model-b", (4000, 2048, 8192), 124610, t10, fix_mem_idle);
+    let r = decl(
+        &cf,
+        "model-b",
+        (4000, 2048, 8192),
+        124610,
+        t10,
+        fix_mem_idle,
+    );
     c(
         "★ 적층 바닥 ≥ 기존 바닥(기존 모델 로드 중·stale) → 거부 · 불변",
         rejected(&r, "기존 선언(label=model-a) 바닥 36382") && read(&fbp) == live,
@@ -1685,26 +1973,44 @@ fn self_test() -> i32 {
     );
     c(
         "적층 거부도 events 에 남는다(5건)",
-        evs(&cf).iter().filter(|e| kind(e) == "budget_declare_rejected").count() == 5,
+        evs(&cf)
+            .iter()
+            .filter(|e| kind(e) == "budget_declare_rejected")
+            .count()
+            == 5,
     );
-    let r = quiet(decl(&cf, "model-b", small, 124610, "2026-07-31T03:00:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &cf,
+        "model-b",
+        small,
+        124610,
+        "2026-07-31T03:00:00Z",
+        fix_mem_unread,
+    ));
     let txt = read(&fbp);
     c(
         "★ 만료된(stale) 다른 라벨 선언 위에는 적층하지 않는다(단일 경로 · 노드 메모리 미판독)",
-        r && txt.contains("floor_mib=91030\n") && txt.contains("label=model-b\n") && !txt.contains("stack"),
+        r && txt.contains("floor_mib=91030\n")
+            && txt.contains("label=model-b\n")
+            && !txt.contains("stack"),
     );
     let bin = bb::join(td.path(), "node-bin");
     let _ = std::fs::create_dir_all(&bin);
     let raw: Vec<u8> = [
         &b"# \xff\n"[..],
-        format!("floor_mib=40000\nexpires_epoch={}\nlabel=model-a\n", e0 + 7200).as_bytes(),
+        format!(
+            "floor_mib=40000\nexpires_epoch={}\nlabel=model-a\n",
+            e0 + 7200
+        )
+        .as_bytes(),
     ]
     .concat();
     let _ = std::fs::write(budget_path(&bin), &raw);
     let r = decl(&bin, "model-b", small, 124610, t10, fix_mem_a_up);
     c(
         "★ 읽지 못하는 기존 선언(워치독 sed 는 읽는다) → 거부 · 바이트 불변",
-        rejected(&r, "기존 예산 선언을 읽지 못했다") && std::fs::read(budget_path(&bin)).ok() == Some(raw),
+        rejected(&r, "기존 예산 선언을 읽지 못했다")
+            && std::fs::read(budget_path(&bin)).ok() == Some(raw),
     );
     drop(td);
     let mut o = std::io::stdout().lock();
@@ -1720,14 +2026,15 @@ fn self_test() -> i32 {
     }
 }
 
-// ------------------------------------------------------------------ command line
 static START_ARGS: [Arg; 12] = [
     HELP,
     store(&["--session-id"]).required(),
     store(&["--model"]).required(),
     store(&["--model-path"]),
     store(&["--recipe"]),
-    store(&["--topology"]).choices(&["single", "multi"]).required(),
+    store(&["--topology"])
+        .choices(&["single", "multi"])
+        .required(),
     store(&["--tp"]).int(),
     store(&["--config-file"]),
     store(&["--image"]),
@@ -1742,7 +2049,7 @@ static STOP_ARGS: [Arg; 5] = [
     store(&["--verdict"]).choices(&["PASS", "FAIL", "REFUTE", "ABORT"]),
     store(&["--note"]).append(),
 ];
-static DECLARE_ARGS: [Arg; 9] = [
+static DECLARE_ARGS: [Arg; 10] = [
     HELP,
     store(&["--mem-total-mib"]).int().required(),
     store(&["--weights-mib"]).int().required(),
@@ -1752,6 +2059,7 @@ static DECLARE_ARGS: [Arg; 9] = [
     store(&["--expected-load-s"]).int(),
     store(&["--label"]),
     store(&["--now"]).required(),
+    flag(&["--exclusive"]),
 ];
 static STATUS_ARGS: [Arg; 2] = [HELP, store(&["--now"])];
 static RENEW_ARGS: [Arg; 5] = [
@@ -1765,7 +2073,11 @@ static DEFAULTS_ARGS: [Arg; 2] = [
     HELP,
     store(&["--field"]).choices(&["ttl_s", "max_ttl_s", "ttl_safety_mult"]),
 ];
-static CLEAR_ARGS: [Arg; 2] = [HELP, store(&["--now"]).required()];
+static CLEAR_ARGS: [Arg; 3] = [
+    HELP,
+    store(&["--now"]).required(),
+    store(&["--expect-label"]),
+];
 static SKIP_ARGS: [Arg; 4] = [
     HELP,
     store(&["--reason"]).required(),
@@ -1798,13 +2110,48 @@ macro_rules! sub_spec {
 }
 sub_spec!(START, "blackbox_session.sh start", "start", START_ARGS);
 sub_spec!(STOP, "blackbox_session.sh stop", "stop", STOP_ARGS);
-sub_spec!(DECLARE, "blackbox_session.sh declare-budget", "declare-budget", DECLARE_ARGS);
-sub_spec!(STATUS, "blackbox_session.sh budget-status", "budget-status", STATUS_ARGS);
-sub_spec!(RENEW, "blackbox_session.sh renew-budget", "renew-budget", RENEW_ARGS);
-sub_spec!(DEFAULTS_S, "blackbox_session.sh budget-defaults", "budget-defaults", DEFAULTS_ARGS);
-sub_spec!(CLEAR, "blackbox_session.sh clear-budget", "clear-budget", CLEAR_ARGS);
-sub_spec!(SKIP, "blackbox_session.sh budget-skip", "budget-skip", SKIP_ARGS);
-sub_spec!(BLOCK, "blackbox_session.sh budget-block", "budget-block", BLOCK_ARGS);
+sub_spec!(
+    DECLARE,
+    "blackbox_session.sh declare-budget",
+    "declare-budget",
+    DECLARE_ARGS
+);
+sub_spec!(
+    STATUS,
+    "blackbox_session.sh budget-status",
+    "budget-status",
+    STATUS_ARGS
+);
+sub_spec!(
+    RENEW,
+    "blackbox_session.sh renew-budget",
+    "renew-budget",
+    RENEW_ARGS
+);
+sub_spec!(
+    DEFAULTS_S,
+    "blackbox_session.sh budget-defaults",
+    "budget-defaults",
+    DEFAULTS_ARGS
+);
+sub_spec!(
+    CLEAR,
+    "blackbox_session.sh clear-budget",
+    "clear-budget",
+    CLEAR_ARGS
+);
+sub_spec!(
+    SKIP,
+    "blackbox_session.sh budget-skip",
+    "budget-skip",
+    SKIP_ARGS
+);
+sub_spec!(
+    BLOCK,
+    "blackbox_session.sh budget-block",
+    "budget-block",
+    BLOCK_ARGS
+);
 sub_spec!(LIST, "blackbox_session.sh list", "list", LIST_ARGS);
 sub_spec!(SLICE, "blackbox_session.sh slice", "slice", SLICE_ARGS);
 
@@ -1876,6 +2223,7 @@ fn to_a(node_dir: String, name: &str, p: &Parsed) -> A {
             a.expected_load_s = Some(p.int(6).unwrap_or(0));
             a.label = t(7);
             a.now = t(8);
+            a.exclusive = p.flag(9);
         }
         "budget-status" => a.now = t(1),
         "renew-budget" => {
@@ -1885,7 +2233,10 @@ fn to_a(node_dir: String, name: &str, p: &Parsed) -> A {
             a.expect_label = t(4);
         }
         "budget-defaults" => a.field = t(1),
-        "clear-budget" => a.now = t(1),
+        "clear-budget" => {
+            a.now = t(1);
+            a.expect_label = t(2);
+        }
         "budget-skip" => {
             a.reason = t(1);
             a.label = t(2);
@@ -1913,9 +2264,7 @@ fn run(p: &Parsed) -> R<i32> {
         return Ok(2);
     };
     let Some(nd) = p.text(1).filter(|s| !s.is_empty()) else {
-        return Err(exit(
-            "--node-dir 이 필요하다(docs/logs/<node_id>)".into(),
-        ));
+        return Err(exit("--node-dir 이 필요하다(docs/logs/<node_id>)".into()));
     };
     let a = to_a(nd.to_string(), name, sp);
     match name.as_str() {
@@ -1934,6 +2283,11 @@ fn run(p: &Parsed) -> R<i32> {
 }
 
 pub fn main(argv: &[String]) -> i32 {
+    // `renew-loop` has its own command line (the one of `budget_renew_loop.sh`, `--node-dir` included) and is the only
+    // sub-command not routed through `SPEC`.
+    if argv.first().map(String::as_str) == Some("renew-loop") {
+        return crate::renew_loop::main(&argv[1..]);
+    }
     match argp::parse(&SPEC, argv) {
         Outcome::Exit(c) => c,
         Outcome::Ok(p) => bb::finish(run(&p)),

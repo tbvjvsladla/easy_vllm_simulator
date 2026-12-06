@@ -33,7 +33,7 @@ pub(crate) mod wire;
 
 pub mod jsonl;
 
-pub use failure::{ErrorValue, FetchFailure, Link, PyException, ScopeRefusal, TransportFailure};
+pub use failure::{ErrorScalar, ErrorValue, FetchFailure, Link, PyException, ScopeRefusal, TransportFailure};
 pub use proxy_scope::ProxyEnvironment;
 pub use transport::UreqDialer;
 pub use wire::{Dial, Wire};
@@ -60,7 +60,8 @@ pub(crate) fn decode_text(body: Vec<u8>) -> Result<String, FetchFailure> {
     String::from_utf8(body).map_err(|error| {
         FetchFailure::from(failure::utf8_decode_error(
             error.as_bytes(),
-            &error.utf8_error(),
+            &agent_runtime_support::encoding::decode_utf8(error.as_bytes())
+                .expect_err("invalid UTF-8"),
         ))
     })
 }

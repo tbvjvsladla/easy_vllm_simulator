@@ -12,7 +12,7 @@
 //! value is refused by name (status 70). The `-R` interpreter option and the other start-up options are not part of this program.
 
 use crate::cli::exit_status;
-use crate::fetch_https::{fetch_https_text_of, FetchEnvironment};
+use crate::fetch_https::{fetch_https_text_with, FetchEnvironment};
 use crate::host::Sink;
 use crate::http_direct::UreqDialer;
 use crate::live::LiveConsole;
@@ -20,43 +20,31 @@ use crate::pyhash::{os_entropy, parse_hash_seed, HashSecret};
 use crate::thrown::Thrown;
 use crate::torch_main::{main, Fetcher, Refusal, Stop, TorchWorld, PROGRAM, REFUSAL_STATUS};
 use crate::torch_traceback::{render, Site};
-use agent_runtime_support::pystr::PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// How a run ended, with what its report needs.
 pub struct Run {
     end: Result<(), Stop>,
     frames: Vec<Site>,
-    script: PyStr,
+    script: String,
 }
 
 /// The file name the script's own frames show: the caller's `argv[0]` when it names the script, else the canonical logical name.
-fn script_file(argv0: Option<&PyStr>) -> PyStr {
-    let Some(path) = argv0.filter(|path| crate::main_cmd::basename(path) == PROGRAM) else {
-        return PyStr::new(PROGRAM);
-    };
-    let is_relative = path.code_points().first() != Some(&u32::from('/'));
-    let has_directory = path.code_points().contains(&u32::from('/'));
-    match std::env::current_dir() {
-        Ok(cwd) if is_relative && has_directory => {
-            let mut absolute = PyStr::from_surrogateescape(cwd.as_os_str().as_bytes());
-            absolute.push_str("/");
-            absolute.push_py(path);
-            absolute
-        }
-        _ => path.clone(),
-    }
+fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    crate::gate_cli::script_path(argv0, PROGRAM, false)
 }
 
 /// Runs `main()` over `argv` (the whole `sys.argv`).
 pub fn run(
     host: &mut dyn Sink,
-    argv: &[PyStr],
+    argv: &[std::ffi::OsString],
     columns: Option<&str>,
     secret: &HashSecret,
     fetch: Fetcher<'_>,
 ) -> Run {
-    let script = script_file(argv.first());
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        argv.first().map(|arg| arg.as_os_str()),
+    )));
     let mut world = TorchWorld {
         host,
         argv,
@@ -97,12 +85,12 @@ fn report_uncaught(
     console: &mut LiveConsole,
     thrown: &Thrown,
     frames: &[Site],
-    script: &PyStr,
+    script: &str,
 ) -> i32 {
-    if thrown.raised.class == "SystemExit" {
+    if thrown.raised.exit_status().is_some() {
         return exit_status(thrown);
     }
-    let plain = thrown.raised.report();
+    let plain = thrown.raised.report().to_string();
     // a chained exception is not reachable through the known sites; it keeps the plain report
     let text = if frames.is_empty() || thrown.raised.cause.is_some() {
         plain
@@ -114,11 +102,11 @@ fn report_uncaught(
 }
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> PyStr {
-    PyStr::new(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// The hash secret of this process from `PYTHONHASHSEED` and the operating system's entropy (read once, before `main`).
@@ -138,7 +126,11 @@ pub fn hash_secret_for_process() -> Result<HashSecret, Refusal> {
 }
 
 /// The program as a process. `script` is the caller's `argv[0]`; `args` are the arguments after it.
-pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     let mut console = LiveConsole::for_streams();
     let secret = match hash_secret_for_process() {
         Ok(secret) => secret,
@@ -147,15 +139,12 @@ pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>
             return console.shutdown(REFUSAL_STATUS);
         }
     };
-    let program = match script {
-        Some(path) if crate::main_cmd::basename(path) == PROGRAM => script_file(Some(path)),
-        _ => PyStr::new(PROGRAM),
-    };
+    let program = script_file(script);
     let mut argv = vec![program];
     argv.extend(args.iter().cloned());
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::new();
-    let fetch = |url: &PyStr| fetch_https_text_of(url, &environment, &dialer);
+    let fetch = |url: &str| fetch_https_text_with(url, &environment, &dialer);
     let ran = run(&mut console, &argv, columns, &secret, &fetch);
     ran.conclude(&mut console)
 }

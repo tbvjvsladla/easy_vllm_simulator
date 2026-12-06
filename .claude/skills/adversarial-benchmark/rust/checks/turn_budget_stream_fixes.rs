@@ -15,31 +15,16 @@ fn elf() -> &'static str {
     env!("CARGO_BIN_EXE_turn_budget")
 }
 
-/// A minimal reader for the golden (the crate has no JSON dependency for checks: the golden is read through the program's own JSON reader).
-mod serde_like {
-    use agent_runtime_support::pyjson::loads_text;
-    use agent_runtime_support::pystr::PyStr;
-    use agent_runtime_support::pyvalue::PyValue;
-    pub struct Value(PyValue);
-    pub fn parse(text: &str) -> Value {
-        Value(loads_text(&PyStr::new(text)).expect("golden JSON"))
-    }
-    impl Value {
-        pub fn get(&self, key: &str) -> Value {
-            match self.0.peel() {
-                PyValue::Dict(map) => {
-                    Value(map.get(key).unwrap_or_else(|| panic!("no {key}")).clone())
-                }
-                _ => panic!("not an object"),
-            }
-        }
-        pub fn string(&self) -> String {
-            match self.0.peel() {
-                PyValue::Str(text) => text.to_utf8().expect("utf-8"),
-                _ => panic!("not a string"),
-            }
-        }
-    }
+#[path = "common.rs"]
+mod common;
+
+fn golden_text(case: &str, field: &str) -> String {
+    let golden = common::wire_record(GOLDEN);
+    common::wire_string(
+        golden.get("rows")
+            .and_then(|rows| rows.get(case))
+            .and_then(|row| row.get(field)),
+    )
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -113,11 +98,7 @@ fn start(
 }
 
 fn expect_c38(root: &Path) -> Vec<u8> {
-    let row = serde_like::parse(GOLDEN)
-        .get("rows")
-        .get("R49C38")
-        .get("stderr_text")
-        .string();
+    let row = golden_text("R49C38", "stderr_text");
     row.replace("$LAYOUT", root.to_str().expect("utf-8"))
         .into_bytes()
 }
@@ -205,11 +186,7 @@ fn closed_stdout_with_a_printing_only_command_is_silent_like_print_to_none() {
 fn self_test_failure_on_one_merged_pipe_flushes_stdout_before_the_traceback() {
     let (root, owner) = layout("c16", false);
     let output = start("2>&1", &root, Some(&owner), &[], &[elf(), "--self-test"]);
-    let want = serde_like::parse(GOLDEN)
-        .get("rows")
-        .get("R49C16")
-        .get("merged_text")
-        .string()
+    let want = golden_text("R49C16", "merged_text")
         .replace("$LAYOUT", root.to_str().expect("utf-8"));
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty(), "stderr is the merged pipe");
@@ -230,11 +207,7 @@ fn separate_pipes_keep_the_same_bytes_in_each_stream() {
     // with separate pipes the order is not observable; the streams carry the same two parts as the merged capture
     let (root, owner) = layout("c16-sep", false);
     let output = start("", &root, Some(&owner), &[], &[elf(), "--self-test"]);
-    let merged = serde_like::parse(GOLDEN)
-        .get("rows")
-        .get("R49C16")
-        .get("merged_text")
-        .string()
+    let merged = golden_text("R49C16", "merged_text")
         .replace("$LAYOUT", root.to_str().expect("utf-8"));
     let (out, err) = (
         String::from_utf8_lossy(&output.stdout).to_string(),

@@ -68,7 +68,7 @@ fn notice(rows: &[(&str, &str, &str)]) -> String {
     text
 }
 
-/// One of the 16 harness crates of the closed list (`src/crate_allow/harness.rs`), at its own path.
+/// One of the 15 harness crates of the closed list (`src/crate_allow/harness.rs`), at its own path.
 const LOCK_REL: &str = ".claude/rust/py-boundary-guard/Cargo.lock";
 const MANIFEST_REL: &str = ".claude/rust/py-boundary-guard/Cargo.toml";
 const HARNESS: (&str, &str, Option<&str>) = ("py-boundary-guard", "0.1.0", None);
@@ -209,8 +209,8 @@ fn a_path_package_must_be_one_of_the_listed_harness_crates() {
     );
     assert_violation(&check(&repo), "path-unknown", "v@1.0.0");
 
-    // A 17th crate with its own tracked manifest and lock (a vendored copy tracked with its lock looks the same).
-    let repo = clean_repo("path-17th");
+    // An unregistered crate with its own tracked manifest and lock (a vendored copy tracked with its lock looks the same).
+    let repo = clean_repo("path-unregistered");
     write(
         &repo.0,
         LOCK_REL,

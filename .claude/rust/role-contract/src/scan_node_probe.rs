@@ -1,5 +1,4 @@
-//! The second scan-node migration phase (P2): the hardware probes, the interconnect detection and the SSH/network collection of
-//! `scan_node.py`, over Python-compatible values ([`PyValue`]) exactly as the original's callers hand them in.
+//! The second scan-node migration phase (P2) covers hardware probes, interconnect detection, and SSH/network collection.
 //!
 //! **Purity.** This crate neither runs a process nor opens a socket. Every outside effect the original had - `shutil.which`,
 //! `subprocess.run`, `os.listdir`, `open()`, `socket.create_connection`, `socket.getaddrinfo`, `urllib` HEAD, `platform.machine()` and
@@ -18,18 +17,21 @@
 //! command element, a non-integer port, ...); a host name with a NUL or a non-ASCII character (CPython hands the truncated or
 //! IDNA-encoded name to the resolver: an unmeasured shape of that kind); the text encoding of a non-UTF-8 locale.
 
+use crate::pyprofile::trim_space;
 use crate::scan_node::{
-    as_str, dict_of, digits_only, list_of_texts, parse_gpu_memory_line, raise, sorted_values, text,
-    unsupported, Res,
+    decimal_integer, digits_only, parse_gpu_memory, raise, unsupported, ExactInteger,
+    GateReportValue, GpuMemory, Res,
 };
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pyops::{compare, Compare};
-use agent_runtime_support::pysort::py_eq;
-use agent_runtime_support::pystr::{
-    decimal_digit_value, is_decimal_digit, is_python_space, is_python_word, PyStr,
+use agent_runtime_support::decimal::{
+    digit_value, is_decimal, parse_integer, BigInt, MAX_INT_DIGITS,
 };
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::encoding::{decode_file_utf8, surrogateescaped};
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use agent_runtime_support::serde_json::{json, Value};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 /// How one captured process ended (`subprocess.run(..., capture_output=True)`): the three outcomes the original distinguishes.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,183 +67,100 @@ pub trait Host {
     /// `platform.machine()`.
     fn machine(&self) -> String;
     /// `print(text, file=sys.stderr)`: the text without its newline.
-    fn stderr_line(&self, text: &PyStr);
+    fn stderr_line(&self, text: &str);
     /// `PEER_SSH_LAST_ERROR[what] = cause`.
-    fn peer_error(&self, what: &str, cause: &PyStr);
+    fn peer_error(&self, what: &str, cause: &str);
 }
 
-// ── small text helpers (Unicode, as `str` behaves) ─────────────────────────────────────────
+// ── parsing decoded probe streams ──────────────────────────────────────────────
 
-fn pts(value: &PyStr) -> &[u32] {
-    value.code_points()
-}
-
-fn from(points: &[u32]) -> PyStr {
-    PyStr::from_code_points(points.to_vec())
-}
-
-fn ascii(text: &str) -> Vec<u32> {
-    text.chars().map(u32::from).collect()
-}
-
-fn starts_with(points: &[u32], prefix: &str) -> bool {
-    let prefix = ascii(prefix);
-    points.len() >= prefix.len() && points[..prefix.len()] == prefix[..]
-}
-
-fn contains(points: &[u32], needle: &str) -> bool {
-    let needle = ascii(needle);
-    needle.is_empty()
-        || points
-            .windows(needle.len())
-            .any(|window| window == &needle[..])
-}
-
-fn trim(points: &[u32]) -> &[u32] {
-    let start = points
-        .iter()
-        .position(|&p| !is_python_space(p))
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| !is_python_space(p))
-        .map_or(start, |at| at + 1);
-    &points[start..end]
-}
-
-/// `str.splitlines()` (the nine line boundaries of Python, `\r\n` as one).
-pub fn splitlines(points: &[u32]) -> Vec<Vec<u32>> {
+fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
-    let mut current = Vec::new();
-    let mut at = 0;
-    while at < points.len() {
-        let point = points[at];
-        let boundary = matches!(
-            point,
-            0x0A | 0x0B | 0x0C | 0x0D | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029
-        );
-        if boundary {
-            lines.push(std::mem::take(&mut current));
-            if point == 0x0D && points.get(at + 1) == Some(&0x0A) {
-                at += 1;
-            }
-        } else {
-            current.push(point);
+    let mut start = 0;
+    for (end, boundary) in text.match_indices([
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ]) {
+        if end < start {
+            continue;
         }
-        at += 1;
+        lines.push(&text[start..end]);
+        start = end + boundary.len();
+        if boundary == "\r" && text[start..].starts_with('\n') {
+            start += 1;
+        }
     }
-    if !current.is_empty() {
-        lines.push(current);
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     lines
 }
 
-/// `str.split()` on white space.
-pub fn split_ws(points: &[u32]) -> Vec<Vec<u32>> {
-    points
-        .split(|&p| is_python_space(p))
-        .filter(|piece| !piece.is_empty())
-        .map(<[u32]>::to_vec)
-        .collect()
+fn digits_prefix(text: &str) -> (&str, &str) {
+    let end = text.find(|c| !is_decimal(c)).unwrap_or(text.len());
+    text.split_at(end)
 }
 
-fn digits_run(points: &[u32], from_at: usize) -> usize {
-    points[from_at..]
-        .iter()
-        .take_while(|&&p| is_decimal_digit(p))
-        .count()
-}
-
-/// `re.search(r"release\s+(\d+)\.(\d+)", text)`: the two digit groups of the leftmost match.
-fn release_groups(points: &[u32]) -> Option<(Vec<u32>, Vec<u32>)> {
-    let word = ascii("release");
-    let mut at = 0;
-    while at + word.len() <= points.len() {
-        if points[at..at + word.len()] == word[..] {
-            let mut cursor = at + word.len();
-            let spaces = points[cursor..]
-                .iter()
-                .take_while(|&&p| is_python_space(p))
-                .count();
-            if spaces > 0 {
-                cursor += spaces;
-                let major = digits_run(points, cursor);
-                if major > 0 && points.get(cursor + major) == Some(&u32::from(b'.')) {
-                    let minor_at = cursor + major + 1;
-                    let minor = digits_run(points, minor_at);
-                    if minor > 0 {
-                        return Some((
-                            points[cursor..cursor + major].to_vec(),
-                            points[minor_at..minor_at + minor].to_vec(),
-                        ));
-                    }
-                }
+/// The first pair of decimal runs after a release label and whitespace.
+fn release_groups(text: &str) -> Option<(&str, &str)> {
+    for (at, word) in text.match_indices("release") {
+        let after = &text[at + word.len()..];
+        let numbers = after.trim_start_matches(trim_space);
+        if numbers.len() == after.len() {
+            continue;
+        }
+        let (major, tail) = digits_prefix(numbers);
+        if let Some(tail) = tail.strip_prefix('.') {
+            let (minor, _) = digits_prefix(tail);
+            if !major.is_empty() && !minor.is_empty() {
+                return Some((major, minor));
             }
         }
-        at += 1;
     }
     None
 }
 
-/// `re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", text)`: the address of the leftmost match.
-fn inet_address(points: &[u32]) -> Option<Vec<u32>> {
-    let word = ascii("inet");
-    let mut at = 0;
-    while at + word.len() <= points.len() {
-        let boundary = at == 0 || !is_python_word(points[at - 1]);
-        if boundary && points[at..at + word.len()] == word[..] {
-            let mut cursor = at + word.len();
-            let spaces = points[cursor..]
-                .iter()
-                .take_while(|&&p| is_python_space(p))
-                .count();
-            if spaces > 0 {
-                cursor += spaces;
-                let begin = cursor;
-                let mut ok = true;
-                for part in 0..4 {
-                    let run = digits_run(points, cursor);
-                    if run == 0 {
-                        ok = false;
-                        break;
-                    }
-                    cursor += run;
-                    if part < 3 {
-                        if points.get(cursor) != Some(&u32::from(b'.')) {
-                            ok = false;
-                            break;
-                        }
-                        cursor += 1;
-                    }
-                }
-                if ok && points.get(cursor) == Some(&u32::from(b'/')) {
-                    return Some(points[begin..cursor].to_vec());
-                }
-            }
+/// The first dotted decimal after an inet label, followed by a prefix slash.
+fn inet_address(text: &str) -> Option<&str> {
+    'labels: for (at, word) in text.match_indices("inet") {
+        if text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|character| character == '_' || character.is_alphanumeric())
+        {
+            continue;
         }
-        at += 1;
+        let after = &text[at + word.len()..];
+        let address = after.trim_start_matches(trim_space);
+        if address.len() == after.len() {
+            continue;
+        }
+        let mut parts = address;
+        for separator in ['.', '.', '.', '/'] {
+            let (digits, tail) = digits_prefix(parts);
+            let Some(tail) = tail.strip_prefix(separator).filter(|_| !digits.is_empty()) else {
+                continue 'labels;
+            };
+            parts = tail;
+        }
+        return Some(&address[..address.len() - parts.len() - 1]);
     }
     None
 }
 
-/// `IPV4_RE.match(token)`: `^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$` (a token has no line end, so `$` is the end).
-fn is_ipv4_token(token: &[u32]) -> bool {
-    let parts: Vec<&[u32]> = token.split(|&p| p == u32::from(b'.')).collect();
-    parts.len() == 4
-        && parts
-            .iter()
-            .all(|part| (1..=3).contains(&part.len()) && part.iter().all(|&p| is_decimal_digit(p)))
+fn is_ipv4_token(token: &str) -> bool {
+    let mut parts = token.split('.');
+    (0..4).all(|_| {
+        parts.next().is_some_and(|part| {
+            (1..=3).contains(&part.chars().count()) && part.chars().all(is_decimal)
+        })
+    }) && parts.next().is_none()
 }
 
-fn ipv4_key(address: &PyStr) -> [u32; 4] {
+fn ipv4_key(address: &str) -> [u32; 4] {
     let mut key = [0u32; 4];
-    for (slot, part) in pts(address)
-        .split(|&p| p == u32::from(b'.'))
-        .take(4)
-        .enumerate()
-    {
-        key[slot] = part.iter().fold(0u32, |acc, &p| {
-            acc * 10 + decimal_digit_value(p).unwrap_or(0)
+    for (slot, part) in key.iter_mut().zip(address.split('.')) {
+        *slot = part.chars().fold(0u32, |acc, digit| {
+            acc * 10 + u32::from(digit_value(digit).unwrap_or(0))
         });
     }
     key
@@ -249,55 +168,22 @@ fn ipv4_key(address: &PyStr) -> [u32; 4] {
 
 // ── strings and arguments of the original, as the callers pass them ─────────────────────────
 
-fn bytes_of(value: &PyStr) -> Res<Vec<u8>> {
-    value.to_surrogateescape_bytes().map_err(|_| {
-        unsupported(
-            "an argument with a lone surrogate that os.fsencode would refuse is not modelled",
-        )
-    })
-}
-
-fn utf8(text: &str) -> PyStr {
-    PyStr::new(text)
-}
-
-/// The number a `timeout=` argument carries: `None`, an `int` or a `float`. Anything else is not a measured shape.
-fn timeout_of(value: &PyValue, what: &str) -> Res<Option<f64>> {
-    match value.peel() {
-        PyValue::None => Ok(None),
-        PyValue::Int(number) => Ok(Some(big_to_f64(number))),
-        PyValue::Float(number) => Ok(Some(*number)),
-        PyValue::Bool(flag) => Ok(Some(f64::from(u8::from(*flag)))),
-        other => Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            other.type_name()
-        ))),
-    }
-}
-
-fn big_to_f64(number: &impl std::fmt::Display) -> f64 {
-    number.to_string().parse::<f64>().unwrap_or(f64::INFINITY)
-}
-
-fn strings_of(value: &PyValue, what: &str) -> Res<Vec<PyStr>> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items
-            .iter()
-            .map(|item| {
-                as_str(item).cloned().ok_or_else(|| {
-                    unsupported(&format!("{what} with a non-str element is not modelled"))
-                })
-            })
-            .collect(),
-        _ => Err(unsupported(&format!(
-            "{what} that is not a list of str is not modelled"
-        ))),
-    }
+fn bytes_of(value: &Text<'_>) -> Res<Vec<u8>> {
+    value
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| {
+            unsupported(
+                "an argument with a lone surrogate that os.fsencode would refuse is not modelled",
+            )
+        })
 }
 
 /// The text of a captured stream the way `text=True` returns it, or the `UnicodeDecodeError` text.
-fn decode(bytes: &[u8]) -> Result<PyStr, String> {
-    decode_file_text(bytes).map_err(|error| error.to_string())
+fn decode(bytes: &[u8]) -> Result<String, String> {
+    decode_file_utf8(bytes)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| error.to_string())
 }
 
 // ── subprocess.run as the original uses it ─────────────────────────────────────────────────
@@ -305,8 +191,8 @@ fn decode(bytes: &[u8]) -> Result<PyStr, String> {
 /// A finished probe: `returncode`, `stdout`, `stderr` as text.
 struct Ran {
     code: i32,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: String,
+    stderr: String,
 }
 
 /// What `subprocess.run(argv, ..., timeout)` raised, as `(class, message)` for the diagnostic and for the folding `except`s.
@@ -318,7 +204,7 @@ struct RunFailure {
 fn repr_command(argv: &[Vec<u8>]) -> String {
     let items: Vec<String> = argv
         .iter()
-        .map(|arg| PyStr::from_surrogateescape(arg).repr())
+        .map(|arg| repr_code_points(surrogateescaped(arg), arg.len()))
         .collect();
     format!("[{}]", items.join(", "))
 }
@@ -370,106 +256,100 @@ fn run_text(
 }
 
 /// `_run(cmd, timeout)` over already-typed arguments: stdout of a successful command, `""` for everything else.
-fn run_quiet(host: &dyn Host, argv: &[&str], timeout: f64) -> PyStr {
+fn run_quiet(host: &dyn Host, argv: &[&str], timeout: f64) -> String {
     let first = argv[0].as_bytes();
     if !host.which(first) {
-        return utf8("");
+        return String::new();
     }
     let vector: Vec<Vec<u8>> = argv.iter().map(|arg| arg.as_bytes().to_vec()).collect();
-    match run_text(host, &vector, None, Some(timeout)) {
+    quiet_stdout(host, &vector, Some(timeout))
+}
+
+fn quiet_stdout(host: &dyn Host, argv: &[Vec<u8>], timeout: Option<f64>) -> String {
+    match run_text(host, argv, None, timeout) {
         Ok(ran) if ran.code == 0 => ran.stdout,
-        _ => utf8(""),
+        _ => String::new(),
     }
 }
 
-/// `_run(cmd, timeout=10)` with the caller's own values (`str` or list of `str` for the command).
-pub fn run(host: &dyn Host, cmd: &PyValue, timeout: &PyValue) -> Res<PyValue> {
-    let (first, vector): (PyStr, Vec<PyStr>) = match cmd.peel() {
-        PyValue::Str(whole) => {
-            let Some(&head) = pts(whole).first() else {
-                return Err(raise("IndexError", "string index out of range"));
-            };
-            (PyStr::from_code_points(vec![head]), vec![whole.clone()])
-        }
-        PyValue::List(_) | PyValue::Tuple(_) => {
-            let items = strings_of(cmd, "a command")?;
-            let Some(first) = items.first() else {
-                let kind = if matches!(cmd.peel(), PyValue::List(_)) {
-                    "list"
-                } else {
-                    "tuple"
+/// A command supplied by the probe fixture. A single word uses its first
+/// code point for lookup and is passed whole to the process.
+pub enum ProbeCommand<'a> {
+    List(&'a [Text<'static>]),
+    Tuple(&'a [Text<'static>]),
+    Word(&'a Text<'a>),
+}
+
+/// Look up the executable before encoding the rest of argv or starting the process.
+pub fn run(host: &dyn Host, command: ProbeCommand<'_>, timeout: Option<f64>) -> Res<String> {
+    let (lookup, argv) = match command {
+        ProbeCommand::List(argv) | ProbeCommand::Tuple(argv) => {
+            let first = argv.first().ok_or_else(|| {
+                let kind = match command {
+                    ProbeCommand::List(_) => "list",
+                    ProbeCommand::Tuple(_) => "tuple",
+                    ProbeCommand::Word(_) => unreachable!(),
                 };
-                return Err(raise("IndexError", &format!("{kind} index out of range")));
-            };
-            (first.clone(), items)
+                raise("IndexError", &format!("{kind} index out of range"))
+            })?;
+            (bytes_of(first)?, argv)
         }
-        other => {
-            return Err(unsupported(&format!(
-                "a command of type {} is not modelled",
-                other.type_name()
-            )))
+        ProbeCommand::Word(word) => {
+            let first = word
+                .code_points()
+                .next()
+                .ok_or_else(|| raise("IndexError", "string index out of range"))?;
+            let lookup = bytes_of(&Text::from_code_points(vec![first]))?;
+            (lookup, std::slice::from_ref(word))
         }
     };
-    if !host.which(&bytes_of(&first)?) {
-        return Ok(text(""));
+    if !host.which(&lookup) {
+        return Ok(String::new());
     }
-    let timeout = timeout_of(timeout, "a timeout")?;
-    let argv: Vec<Vec<u8>> = vector.iter().map(bytes_of).collect::<Res<_>>()?;
-    match run_text(host, &argv, None, timeout) {
-        Ok(ran) if ran.code == 0 => Ok(PyValue::Str(ran.stdout)),
-        _ => Ok(text("")),
-    }
+    let argv: Vec<Vec<u8>> = argv.iter().map(bytes_of).collect::<Res<_>>()?;
+    Ok(quiet_stdout(host, &argv, timeout))
 }
 
 // ── the probes ──────────────────────────────────────────────────────────────────────────
 
-pub fn scan_cpu_arch(host: &dyn Host) -> PyValue {
-    PyValue::Str(utf8(&host.machine()))
+pub fn scan_cpu_arch(host: &dyn Host) -> String {
+    host.machine()
 }
 
-fn cuda_text(output: &PyStr) -> Option<(PyStr, PyStr)> {
-    release_groups(pts(output)).map(|(major, minor)| (from(&major), from(&minor)))
+pub fn scan_cuda_version(host: &dyn Host) -> Option<String> {
+    let output = run_quiet(host, &["nvcc", "--version"], 10.0);
+    let (major, minor) = release_groups(&output)?;
+    Some(format!("{major}{minor}"))
 }
 
-pub fn scan_cuda_version(host: &dyn Host) -> PyValue {
-    match cuda_text(&run_quiet(host, &["nvcc", "--version"], 10.0)) {
-        Some((major, minor)) => {
-            let mut joined = major;
-            joined.push_py(&minor);
-            PyValue::Str(joined)
-        }
-        None => PyValue::None,
-    }
-}
-
-pub fn scan_gpus_per_node(host: &dyn Host) -> PyValue {
+pub fn scan_gpus_per_node(host: &dyn Host) -> Option<usize> {
     let output = run_quiet(host, &["nvidia-smi", "-L"], 10.0);
     if output.is_empty() {
-        return PyValue::None;
+        return None;
     }
-    let count = splitlines(pts(&output))
+    let count = split_lines(&output)
         .iter()
-        .filter(|line| starts_with(trim(line), "GPU "))
+        .filter(|line| line.trim_matches(trim_space).starts_with("GPU "))
         .count();
-    PyValue::int(count as i64)
+    Some(count)
 }
 
-fn first_query_line(host: &dyn Host, query: &str) -> Option<PyStr> {
+fn first_query_line(host: &dyn Host, query: &str) -> Option<String> {
     let output = run_quiet(host, &["nvidia-smi", query, "--format=csv,noheader"], 10.0);
-    splitlines(trim(pts(&output)))
+    split_lines(output.trim_matches(trim_space))
         .first()
-        .map(|line| from(trim(line)))
+        .map(|line| line.trim_matches(trim_space).to_owned())
 }
 
-pub fn scan_gpu_model(host: &dyn Host) -> PyValue {
-    first_query_line(host, "--query-gpu=name").map_or(PyValue::None, PyValue::Str)
+pub fn scan_gpu_model(host: &dyn Host) -> Option<String> {
+    first_query_line(host, "--query-gpu=name")
 }
 
-pub fn scan_driver_version(host: &dyn Host) -> PyValue {
-    first_query_line(host, "--query-gpu=driver_version").map_or(PyValue::None, PyValue::Str)
+pub fn scan_driver_version(host: &dyn Host) -> Option<String> {
+    first_query_line(host, "--query-gpu=driver_version")
 }
 
-pub fn scan_gpu_memory(host: &dyn Host) -> Res<PyValue> {
+pub fn scan_gpu_memory(host: &dyn Host) -> Res<GpuMemory> {
     let output = run_quiet(
         host,
         &[
@@ -479,252 +359,413 @@ pub fn scan_gpu_memory(host: &dyn Host) -> Res<PyValue> {
         ],
         10.0,
     );
-    let line = splitlines(trim(pts(&output)))
-        .first()
-        .map_or_else(|| utf8(""), |line| from(line));
-    parse_gpu_memory_line(&PyValue::Str(line))
+    let lines = split_lines(output.trim_matches(trim_space));
+    parse_gpu_memory(lines.first().copied().unwrap_or_default())
 }
 
 /// One `show_gids` row of a RoCE v2 routable GID (`{hca, port, gid_index, ipv4, iface}`).
 struct GidRow {
-    hca: PyStr,
-    port: PyStr,
+    hca: String,
+    port: String,
     gid_index: GidIndex,
-    ipv4: PyStr,
-    iface: PyStr,
+    ipv4: String,
+    iface: String,
 }
 
 enum GidIndex {
-    Number(PyValue),
-    Text(PyStr),
+    Number(String),
+    Text(String),
 }
 
 fn gid_rows(host: &dyn Host) -> Res<Vec<GidRow>> {
     let output = run_quiet(host, &["show_gids"], 10.0);
     let mut rows = Vec::new();
-    for line in splitlines(pts(&output)) {
-        let tokens = split_ws(&line);
-        if tokens.len() < 5 || tokens[0] == ascii("DEV") || tokens[0] == ascii("---") {
+    for line in split_lines(&output) {
+        let tokens: Vec<_> = line
+            .split(trim_space)
+            .filter(|token| !token.is_empty())
+            .collect();
+        if tokens.len() < 5 || matches!(tokens[0], "DEV" | "---") {
             continue;
         }
-        if !tokens.iter().any(|token| *token == ascii("v2")) {
+        if !tokens.contains(&"v2") {
             continue;
         }
         let Some(ipv4) = tokens.iter().find(|token| is_ipv4_token(token)) else {
             continue;
         };
-        let index_text = from(&tokens[2]);
-        let gid_index = if digits_only(&index_text)? {
-            GidIndex::Number(PyValue::Int(int_from_str(&index_text)?))
+        let index_text = tokens[2];
+        let gid_index = if digits_only(index_text)? {
+            GidIndex::Number(decimal_integer(index_text)?.to_string())
         } else {
-            GidIndex::Text(index_text)
+            GidIndex::Text(index_text.to_owned())
         };
         rows.push(GidRow {
-            hca: from(&tokens[0]),
-            port: from(&tokens[1]),
+            hca: tokens[0].to_owned(),
+            port: tokens[1].to_owned(),
             gid_index,
-            ipv4: from(ipv4),
-            iface: from(&tokens[tokens.len() - 1]),
+            ipv4: (*ipv4).to_owned(),
+            iface: tokens[tokens.len() - 1].to_owned(),
         });
     }
     Ok(rows)
 }
 
-fn gid_value(index: &GidIndex) -> PyValue {
-    match index {
-        GidIndex::Number(number) => number.clone(),
-        GidIndex::Text(word) => PyValue::Str(word.clone()),
-    }
+fn decimal_report<R: GateReportValue>(decimal: &str) -> R {
+    R::integer(decimal.parse().expect("canonical decimal integer"))
 }
 
-fn gid_row_value(row: &GidRow) -> PyValue {
-    dict_of(vec![
-        ("hca", PyValue::Str(row.hca.clone())),
-        ("port", PyValue::Str(row.port.clone())),
-        ("gid_index", gid_value(&row.gid_index)),
-        ("ipv4", PyValue::Str(row.ipv4.clone())),
-        ("iface", PyValue::Str(row.iface.clone())),
+fn gid_row_value<R: GateReportValue>(row: &GidRow) -> R {
+    let index = match &row.gid_index {
+        GidIndex::Number(number) => decimal_report(number),
+        GidIndex::Text(word) => R::literal(word),
+    };
+    R::record(vec![
+        ("hca", R::literal(&row.hca)),
+        ("port", R::literal(&row.port)),
+        ("gid_index", index),
+        ("ipv4", R::literal(&row.ipv4)),
+        ("iface", R::literal(&row.iface)),
     ])
-}
-
-pub fn scan_roce_v2_gids(host: &dyn Host) -> Res<PyValue> {
-    Ok(PyValue::List(
-        gid_rows(host)?.iter().map(gid_row_value).collect(),
-    ))
 }
 
 /// `sorted(os.listdir("/sys/class/infiniband"))` (code point order of the names), `[]` for an `OSError`.
-fn infiniband_names(host: &dyn Host) -> Vec<PyStr> {
-    let mut names: Vec<PyStr> = host
-        .list_dir(b"/sys/class/infiniband")
-        .unwrap_or_default()
-        .iter()
-        .map(|name| PyStr::from_surrogateescape(name))
-        .collect();
-    names.sort_by(|a, b| pts(a).cmp(pts(b)));
+fn infiniband_names(host: &dyn Host) -> Vec<Vec<u8>> {
+    let mut names = host.list_dir(b"/sys/class/infiniband").unwrap_or_default();
+    names.sort_by(|a, b| surrogateescaped(a).cmp(surrogateescaped(b)));
     names
 }
 
-pub fn scan_infiniband_hcas(host: &dyn Host) -> PyValue {
-    list_of_texts(&infiniband_names(host))
-}
-
-/// `_read_iface_mtu(iface)` with the caller's own value: falsy -> `None`, a `str` -> the measured `mtu`, any other type is not modelled.
-pub fn read_iface_mtu_value(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
-    if !iface.is_truthy() {
-        return Ok(PyValue::None);
-    }
-    match as_str(iface) {
-        Some(name) => Ok(read_iface_mtu(host, name)),
-        None => Err(unsupported(&format!(
-            "an interface of type {} is not modelled",
-            iface.type_name()
-        ))),
-    }
-}
-
 /// `_read_iface_mtu(iface)`: the measured `mtu` of the interface, `None` when it cannot be read or parsed.
-fn read_iface_mtu(host: &dyn Host, iface: &PyStr) -> PyValue {
+fn read_iface_mtu(host: &dyn Host, iface: &str) -> Option<String> {
     if iface.is_empty() {
-        return PyValue::None;
+        return None;
     }
-    let mut path = PyStr::new("/sys/class/net/");
-    path.push_py(iface);
-    path.push_str("/mtu");
-    let Ok(bytes) = path.to_surrogateescape_bytes() else {
-        return PyValue::None;
-    };
-    let Some(content) = host.read_file(&bytes) else {
-        return PyValue::None;
-    };
-    let Ok(decoded) = decode_file_text(&content) else {
-        return PyValue::None;
-    };
-    match int_from_str(&decoded.strip()) {
-        Ok(number) => PyValue::Int(number),
-        Err(_) => PyValue::None,
+    let path = format!("/sys/class/net/{iface}/mtu");
+    let content = host.read_file(path.as_bytes())?;
+    let decoded = decode_file_utf8(&content).ok()?;
+    parse_integer(decoded.trim_matches(trim_space), MAX_INT_DIGITS).map(|number| number.to_string())
+}
+
+#[derive(Default)]
+enum InterconnectGid {
+    #[default]
+    Absent,
+    Single(String),
+    Multiple(Vec<String>),
+    Invalid,
+}
+
+impl InterconnectGid {
+    fn report_value<R: GateReportValue>(&self) -> R {
+        match self {
+            Self::Absent => R::NULL,
+            Self::Single(number) => decimal_report(number),
+            Self::Multiple(numbers) => R::list(
+                numbers
+                    .iter()
+                    .map(|number| decimal_report(number))
+                    .collect(),
+            ),
+            Self::Invalid => R::literal("invalid"),
+        }
     }
 }
 
-pub fn detect_interconnect(host: &dyn Host) -> Res<PyValue> {
-    let hcas_all = infiniband_names(host);
+/// Observed NCCL and interface facts. Decimal GID and MTU measurements retain their full range.
+#[derive(Default)]
+pub struct Interconnect {
+    pub(crate) hcas: Vec<String>,
+    gid: InterconnectGid,
+    pub(crate) socket_iface: Option<String>,
+    mtu: Option<String>,
+    sysfs_hcas: Vec<Vec<u8>>,
+    rows: Vec<GidRow>,
+}
+
+impl Interconnect {
+    pub(crate) fn from_scan_fields(
+        hcas: Vec<String>,
+        gid: Option<&str>,
+        socket_iface: Option<String>,
+        mtu: Option<String>,
+    ) -> Self {
+        Self {
+            hcas,
+            gid: gid.map_or(InterconnectGid::Absent, |index| {
+                InterconnectGid::Single(index.into())
+            }),
+            socket_iface,
+            mtu,
+            ..Self::default()
+        }
+    }
+
+    pub fn present(&self) -> bool {
+        self.socket_iface.is_some()
+    }
+
+    pub(crate) fn gid_is_valid(&self) -> bool {
+        matches!(
+            self.gid,
+            InterconnectGid::Single(_) | InterconnectGid::Multiple(_)
+        )
+    }
+
+    pub(crate) fn mtu_decimal(&self) -> Option<&str> {
+        self.mtu.as_deref()
+    }
+
+    pub fn socket_iface(&self) -> Option<&str> {
+        self.socket_iface.as_deref()
+    }
+
+    pub(crate) fn deployed_gid_text(&self) -> String {
+        match &self.gid {
+            InterconnectGid::Absent => "None".into(),
+            InterconnectGid::Single(number) => number.clone(),
+            InterconnectGid::Multiple(numbers) => format!("[{}]", numbers.join(", ")),
+            InterconnectGid::Invalid => "invalid".into(),
+        }
+    }
+
+    /// The public report keeps field order, exact integers and surrogate-escaped sysfs names.
+    pub fn report<R: GateReportValue>(
+        &self,
+        bandwidth_gbps: Option<f64>,
+    ) -> (R::Object, R::Object) {
+        let public = R::object(vec![
+            (
+                "type",
+                R::literal(if self.present() {
+                    "RoCE v2"
+                } else {
+                    "generic-ethernet"
+                }),
+            ),
+            (
+                "hca_devices",
+                R::list(self.hcas.iter().map(|hca| R::literal(hca)).collect()),
+            ),
+            ("gid_index", self.gid.report_value()),
+            (
+                "socket_iface",
+                self.socket_iface.as_deref().map_or(R::NULL, R::literal),
+            ),
+            ("mtu", self.mtu.as_deref().map_or(R::NULL, decimal_report)),
+            ("bandwidth_gbps", bandwidth_gbps.map_or(R::NULL, R::number)),
+            ("platform_preset", R::NULL),
+        ]);
+        let detail = R::object(vec![
+            (
+                "_sysfs_hcas",
+                R::list(
+                    self.sysfs_hcas
+                        .iter()
+                        .map(|name| R::wire_text(Text::from_os_bytes(name)))
+                        .collect(),
+                ),
+            ),
+            (
+                "_roce_v2_gids",
+                R::list(self.rows.iter().map(gid_row_value).collect()),
+            ),
+        ]);
+        (public, detail)
+    }
+}
+
+/// Probe the interconnect in original effect order. The first IPv4 by numeric sort is the bootstrap interface.
+pub fn detect_interconnect(host: &dyn Host) -> Res<Interconnect> {
+    let sysfs_hcas = infiniband_names(host);
     let rows = gid_rows(host)?;
     if rows.is_empty() {
-        return Ok(dict_of(vec![
-            ("type", text("generic-ethernet")),
-            ("hca_devices", PyValue::List(Vec::new())),
-            ("gid_index", PyValue::None),
-            ("socket_iface", PyValue::None),
-            ("mtu", PyValue::None),
-            ("bandwidth_gbps", PyValue::None),
-            ("platform_preset", PyValue::None),
-            ("_sysfs_hcas", list_of_texts(&hcas_all)),
-            ("_roce_v2_gids", PyValue::List(Vec::new())),
-        ]));
+        return Ok(Interconnect {
+            hcas: Vec::new(),
+            gid: InterconnectGid::Absent,
+            socket_iface: None,
+            mtu: None,
+            sysfs_hcas,
+            rows,
+        });
     }
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by_key(|&at| ipv4_key(&rows[at].ipv4));
-    let mut hca_devices: Vec<PyStr> = Vec::new();
+    let mut hcas = Vec::new();
     for &at in &order {
-        if !hca_devices
-            .iter()
-            .any(|known| pts(known) == pts(&rows[at].hca))
-        {
-            hca_devices.push(rows[at].hca.clone());
+        let hca = &rows[at].hca;
+        if !hcas.contains(hca) {
+            hcas.push(hca.clone());
         }
     }
-    let numbers: Option<Vec<PyValue>> = rows
+    let numbers: Option<Vec<&String>> = rows
         .iter()
         .map(|row| match &row.gid_index {
-            GidIndex::Number(number) => Some(number.clone()),
+            GidIndex::Number(number) => Some(number),
             GidIndex::Text(_) => None,
         })
         .collect();
-    let gid_index = match numbers {
-        Some(values) => {
-            let mut ordered: Vec<PyValue> = Vec::new();
-            for value in sorted_values(values)? {
-                if ordered.last().is_none_or(|last| !py_eq(last, &value)) {
-                    ordered.push(value);
-                }
-            }
-            if ordered.len() == 1 {
-                ordered.remove(0)
-            } else {
-                PyValue::List(ordered)
+    let gid = match numbers {
+        Some(mut numbers) => {
+            // A GID parsed from decimal digits is canonical and nonnegative.
+            numbers.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            numbers.dedup();
+            match numbers.as_slice() {
+                [number] => InterconnectGid::Single((*number).clone()),
+                _ => InterconnectGid::Multiple(numbers.into_iter().cloned().collect()),
             }
         }
-        None => text("invalid"),
+        None => InterconnectGid::Invalid,
     };
     let bootstrap = &rows[order[0]];
-    Ok(dict_of(vec![
-        ("type", text("RoCE v2")),
-        ("hca_devices", list_of_texts(&hca_devices)),
-        ("gid_index", gid_index),
-        ("socket_iface", PyValue::Str(bootstrap.iface.clone())),
-        ("mtu", read_iface_mtu(host, &bootstrap.iface)),
-        ("bandwidth_gbps", PyValue::None),
-        ("platform_preset", PyValue::None),
-        ("_sysfs_hcas", list_of_texts(&hcas_all)),
-        (
-            "_roce_v2_gids",
-            PyValue::List(rows.iter().map(gid_row_value).collect()),
-        ),
-    ]))
+    Ok(Interconnect {
+        hcas,
+        gid,
+        socket_iface: Some(bootstrap.iface.clone()),
+        mtu: read_iface_mtu(host, &bootstrap.iface),
+        sysfs_hcas,
+        rows,
+    })
 }
 
-pub fn collect_local_hw(host: &dyn Host) -> PyValue {
-    // the original evaluates the `nvcc` probe first, then the dictionary literal in key order
-    let cuda = release_groups(pts(&run_quiet(host, &["nvcc", "--version"], 10.0))).map_or(
-        PyValue::None,
-        |(major, minor)| {
-            let mut joined = from(&major);
-            joined.push_str(".");
-            joined.push_py(&from(&minor));
-            PyValue::Str(joined)
-        },
-    );
-    let cpu_arch = scan_cpu_arch(host);
-    let gpu_model = scan_gpu_model(host);
-    let gpus = scan_gpus_per_node(host);
-    let driver = scan_driver_version(host);
-    dict_of(vec![
-        ("cpu_arch", cpu_arch),
-        ("gpu_model", gpu_model),
-        ("gpus_per_node", gpus),
-        ("cuda", cuda),
-        ("driver", driver),
-    ])
+/// Local and remote hardware share the same exact integer and version fields.
+pub struct Hardware {
+    pub cpu_arch: Option<String>,
+    pub gpu_model: Option<String>,
+    pub gpus_per_node: Option<ExactInteger>,
+    pub cuda: Option<String>,
+    pub driver: Option<String>,
 }
 
-pub fn git_branch(host: &dyn Host) -> PyValue {
-    let output = run_quiet(host, &["git", "rev-parse", "--abbrev-ref", "HEAD"], 10.0);
-    let line = output.strip();
-    if line.is_empty() {
-        PyValue::None
-    } else {
-        PyValue::Str(line)
+impl Hardware {
+    pub fn report_fields<R: GateReportValue>(&self) -> [(&'static str, R); 5] {
+        [
+            (
+                "cpu_arch",
+                self.cpu_arch.as_deref().map_or(R::NULL, R::literal),
+            ),
+            (
+                "gpu_model",
+                self.gpu_model.as_deref().map_or(R::NULL, R::literal),
+            ),
+            (
+                "gpus_per_node",
+                self.gpus_per_node
+                    .as_ref()
+                    .map_or(R::NULL, ExactInteger::report_value),
+            ),
+            ("cuda", self.cuda.as_deref().map_or(R::NULL, R::literal)),
+            ("driver", self.driver.as_deref().map_or(R::NULL, R::literal)),
+        ]
     }
+
+    /// The local scan uses different field names and ordering than the peer report.
+    pub fn scan_report_fields<R: GateReportValue>(&self) -> [(&'static str, R); 5] {
+        let [cpu, model, count, cuda, driver] = self.report_fields();
+        [
+            cpu,
+            ("cuda_version", cuda.1),
+            count,
+            model,
+            ("driver_version", driver.1),
+        ]
+    }
+
+    /// Project the ordered facts needed by the native sub-manifest assembly.
+    pub fn assembly_report(&self, memory: &GpuMemory) -> Result<Value, String> {
+        fn integer(key: &str, value: Option<&ExactInteger>) -> Result<Value, String> {
+            let Some(value) = value else {
+                return Ok(Value::Null);
+            };
+            let decimal = value.as_decimal();
+            if let Ok(number) = decimal.parse::<i64>() {
+                Ok(number.into())
+            } else if let Ok(number) = decimal.parse::<u64>() {
+                Ok(number.into())
+            } else {
+                let digits = decimal.trim_start_matches('-').len();
+                Err(format!(
+                    "$.{key}: an integer of {digits} digits does not fit i64 or u64"
+                ))
+            }
+        }
+        Ok(json!({
+            "cpu_arch": self.cpu_arch,
+            "gpu_model": self.gpu_model,
+            "gpus_per_node": integer("gpus_per_node", self.gpus_per_node.as_ref())?,
+            "cuda": self.cuda,
+            "driver": self.driver,
+            "gpu_memory_model": memory.model,
+            "gpu_vram_mib": integer("gpu_vram_mib", memory.vram_mib.as_ref())?,
+            "compute_capability": memory.compute_capability,
+        }))
+    }
+}
+
+/// Local report queries keep their own probe order and compact CUDA version spelling.
+pub fn collect_scan_hardware(host: &dyn Host) -> Res<(Hardware, GpuMemory)> {
+    let cpu_arch = scan_cpu_arch(host);
+    let cuda = scan_cuda_version(host);
+    let gpus_per_node = scan_gpus_per_node(host).map(ExactInteger::from_count);
+    let gpu_model = scan_gpu_model(host);
+    let driver = scan_driver_version(host);
+    let memory = scan_gpu_memory(host)?;
+    Ok((
+        Hardware {
+            cpu_arch: Some(cpu_arch),
+            gpu_model,
+            gpus_per_node,
+            cuda,
+            driver,
+        },
+        memory,
+    ))
+}
+
+pub fn collect_local_hw(host: &dyn Host) -> Hardware {
+    // The nvcc probe precedes the rest of the hardware queries.
+    let output = run_quiet(host, &["nvcc", "--version"], 10.0);
+    let cuda = release_groups(&output).map(|(major, minor)| format!("{major}.{minor}"));
+    Hardware {
+        cpu_arch: Some(scan_cpu_arch(host)),
+        gpu_model: scan_gpu_model(host),
+        gpus_per_node: scan_gpus_per_node(host).map(ExactInteger::from_count),
+        cuda,
+        driver: scan_driver_version(host),
+    }
+}
+
+pub fn git_branch(host: &dyn Host) -> Option<String> {
+    let output = run_quiet(host, &["git", "rev-parse", "--abbrev-ref", "HEAD"], 10.0);
+    let line = output.trim_matches(trim_space);
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
 /// `_iface_ipv4(iface)`: the first IPv4 of an interface from `ip -o -4 addr show`, `None` for any failure the original folds.
-pub fn iface_ipv4(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
-    if !iface.is_truthy() {
-        return Ok(PyValue::None);
+pub fn iface_ipv4(host: &dyn Host, iface: Option<&Text<'_>>) -> Res<Option<String>> {
+    let name = iface
+        .filter(|name| !name.is_empty())
+        .map(bytes_of)
+        .transpose()?;
+    scan_iface_ipv4(host, name)
+}
+
+pub(crate) fn scan_iface_ipv4(host: &dyn Host, name: Option<Vec<u8>>) -> Res<Option<String>> {
+    match name {
+        Some(name) => read_iface_ipv4(host, name),
+        None => Ok(None),
     }
-    let Some(name) = as_str(iface) else {
-        return Err(unsupported(&format!(
-            "an interface of type {} is not modelled",
-            iface.type_name()
-        )));
-    };
+}
+
+/// Read the first IPv4 for the measured interface.
+pub fn read_iface_ipv4(host: &dyn Host, iface: Vec<u8>) -> Res<Option<String>> {
     let mut argv: Vec<Vec<u8>> = ["ip", "-o", "-4", "addr", "show"]
         .iter()
         .map(|part| part.as_bytes().to_vec())
         .collect();
-    argv.push(bytes_of(name)?);
+    argv.push(iface);
     match host.capture(&argv, None, Some(5.0)) {
-        Capture::TimedOut | Capture::Failed { .. } => Ok(PyValue::None),
+        Capture::TimedOut | Capture::Failed { .. } => Ok(None),
         Capture::Exited {
             code,
             stdout,
@@ -736,10 +777,9 @@ pub fn iface_ipv4(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
                 return Err(unsupported("an undecodable `ip` output (a UnicodeDecodeError the original does not fold) is not modelled"));
             };
             if code != 0 {
-                return Ok(PyValue::None);
+                return Ok(None);
             }
-            Ok(inet_address(pts(&out))
-                .map_or(PyValue::None, |address| PyValue::Str(from(&address))))
+            Ok(inet_address(&out).map(str::to_owned))
         }
     }
 }
@@ -757,22 +797,24 @@ const EGRESS_PEER_PROBE: [&str; 5] = [
 ];
 
 /// `_peer_ssh_diag(what, target, rc, stderr)`: the folded cause, kept in `PEER_SSH_LAST_ERROR` and printed with the stderr tail.
-fn peer_ssh_diag(host: &dyn Host, what: &str, rc: Option<i32>, stderr: &PyStr) {
-    let detail = stderr.strip();
-    let d = pts(&detail);
-    let cause = if contains(d, "Host key verification failed")
-        || contains(d, "REMOTE HOST IDENTIFICATION")
+fn peer_ssh_diag(host: &dyn Host, what: &str, rc: Option<i32>, stderr: &str) {
+    let detail = stderr.trim_matches(trim_space);
+    let cause = if detail.contains("Host key verification failed")
+        || detail.contains("REMOTE HOST IDENTIFICATION")
     {
         "host-key 미등록/불일치 — 메인 known_hosts 에 서브 키를 등록하라(ssh-keyscan)".to_string()
-    } else if contains(d, "Permission denied") {
+    } else if detail.contains("Permission denied") {
         "키 인증 거부 — 서브 authorized_keys 에 메인 공개키를 넣어라".to_string()
-    } else if contains(d, "Could not resolve hostname") || contains(d, "Name or service not known")
+    } else if detail.contains("Could not resolve hostname")
+        || detail.contains("Name or service not known")
     {
         "이름 해소 실패 — 주소/DNS 확인".to_string()
-    } else if contains(d, "Connection timed out") || contains(d, "No route to host") || rc.is_none()
+    } else if detail.contains("Connection timed out")
+        || detail.contains("No route to host")
+        || rc.is_none()
     {
         "네트워크 미도달/타임아웃".to_string()
-    } else if rc == Some(127) || contains(d, "command not found") {
+    } else if rc == Some(127) || detail.contains("command not found") {
         "원격 도구 부재(nvidia-smi/uname 등) — PATH 또는 미설치".to_string()
     } else {
         format!(
@@ -780,22 +822,16 @@ fn peer_ssh_diag(host: &dyn Host, what: &str, rc: Option<i32>, stderr: &PyStr) {
             rc.map_or("None".to_string(), |code| code.to_string())
         )
     };
-    host.peer_error(what, &utf8(&cause));
-    host.stderr_line(&utf8(&format!("[scan] 서브 {what} 프로브 실패: {cause}")));
-    if !d.is_empty() {
-        let tail = if d.len() > 500 {
-            &d[d.len() - 500..]
-        } else {
-            d
-        };
-        let mut line = PyStr::new("[scan]   ssh stderr: ");
-        line.push_py(&from(tail));
-        host.stderr_line(&line);
+    host.peer_error(what, &cause);
+    host.stderr_line(&format!("[scan] 서브 {what} 프로브 실패: {cause}"));
+    if !detail.is_empty() {
+        let start = detail.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
+        host.stderr_line(&format!("[scan]   ssh stderr: {}", &detail[start..]));
     }
 }
 
-fn failure_text(failure: &RunFailure) -> PyStr {
-    utf8(&format!("{}: {}", failure.class, failure.message))
+fn failure_text(failure: &RunFailure) -> String {
+    format!("{}: {}", failure.class, failure.message)
 }
 
 fn default_options() -> Vec<Vec<u8>> {
@@ -805,245 +841,277 @@ fn default_options() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// `ssh_opts or [...]`: the caller's list when it is a non-empty list of `str`, the defaults for every falsy value.
-fn ssh_options(value: &PyValue) -> Res<Vec<Vec<u8>>> {
-    if !value.is_truthy() {
-        return Ok(default_options());
+fn ssh_options(options: &[Text<'static>]) -> Res<Vec<Vec<u8>>> {
+    if options.is_empty() {
+        Ok(default_options())
+    } else {
+        options.iter().map(bytes_of).collect()
     }
-    strings_of(value, "ssh options")?
-        .iter()
-        .map(bytes_of)
-        .collect()
 }
 
-fn ssh_argv(options: &[Vec<u8>], target: &PyStr) -> Res<Vec<Vec<u8>>> {
+fn ssh_argv(options: &[Vec<u8>], target: Vec<u8>) -> Vec<Vec<u8>> {
     let mut argv = vec![b"ssh".to_vec()];
     argv.extend(options.iter().cloned());
-    argv.push(bytes_of(target)?);
+    argv.push(target);
     argv.push(b"bash".to_vec());
     argv.push(b"-ls".to_vec());
-    Ok(argv)
-}
-
-fn target_of(value: &PyValue) -> Res<PyStr> {
-    as_str(value).cloned().ok_or_else(|| {
-        unsupported(&format!(
-            "an ssh target of type {} is not modelled",
-            value.type_name()
-        ))
-    })
+    argv
 }
 
 /// One ssh round: stdout text of a successful run, `""` with the diagnostic for every failure (what the original does thrice).
-fn ssh_round(host: &dyn Host, what: &str, argv: &[Vec<u8>], input: &str, timeout: f64) -> PyStr {
+fn ssh_round(host: &dyn Host, what: &str, argv: &[Vec<u8>], input: &str, timeout: f64) -> String {
     match run_text(host, argv, Some(input), Some(timeout)) {
         Ok(ran) if ran.code == 0 => ran.stdout,
         Ok(ran) => {
             peer_ssh_diag(host, what, Some(ran.code), &ran.stderr);
-            utf8("")
+            String::new()
         }
         Err(failure) => {
             peer_ssh_diag(host, what, None, &failure_text(&failure));
-            utf8("")
+            String::new()
         }
     }
 }
 
-pub fn collect_peer_hw(host: &dyn Host, ssh_target: &PyValue, ssh_opts: &PyValue) -> Res<PyValue> {
+/// Collect the peer's report using the supplied SSH options or the scanner defaults.
+pub fn collect_peer_hw(
+    host: &dyn Host,
+    ssh_target: &Text<'_>,
+    ssh_opts: &[Text<'static>],
+) -> Res<Record> {
     let options = ssh_options(ssh_opts)?;
-    let target = target_of(ssh_target)?;
-    let argv = ssh_argv(&options, &target)?;
+    let observed = peer_hardware(host, bytes_of(ssh_target)?, &options)?;
+    Ok(peer_hardware_report::<Record>(observed.as_ref()))
+}
+
+/// Collect hardware through the resolved SSH target and the scanner defaults.
+pub fn scan_peer_hardware(host: &dyn Host, target: &OsStr) -> Res<Option<(Hardware, GpuMemory)>> {
+    peer_hardware(host, target.as_bytes().to_vec(), &default_options())
+}
+
+pub fn peer_hardware_report<R: GateReportValue>(
+    observed: Option<&(Hardware, GpuMemory)>,
+) -> R::Object {
+    R::object(observed.map_or_else(Vec::new, |(facts, memory)| {
+        facts
+            .report_fields()
+            .into_iter()
+            .chain(memory.report_fields())
+            .collect()
+    }))
+}
+
+fn peer_hardware(
+    host: &dyn Host,
+    target: Vec<u8>,
+    options: &[Vec<u8>],
+) -> Res<Option<(Hardware, GpuMemory)>> {
+    let argv = ssh_argv(options, target);
     let output = ssh_round(host, "HW", &argv, PEER_HW_PROBE, 25.0);
-    if trim(pts(&output)).is_empty() {
-        return Ok(PyValue::Dict(PyDict::new()));
+    if output.trim_matches(trim_space).is_empty() {
+        return Ok(None);
     }
-    let mut kv: Vec<(PyStr, PyStr)> = Vec::new();
-    for line in splitlines(pts(&output)) {
-        if let Some(at) = line.iter().position(|&p| p == u32::from(b'=')) {
-            let key = from(trim(&line[..at]));
-            let value = from(trim(&line[at + 1..]));
-            match kv.iter_mut().find(|(known, _)| pts(known) == pts(&key)) {
-                Some(slot) => slot.1 = value,
-                None => kv.push((key, value)),
-            }
+    let mut fields = std::collections::HashMap::new();
+    for line in split_lines(&output) {
+        if let Some((key, value)) = line.split_once('=') {
+            fields.insert(key.trim_matches(trim_space), value.trim_matches(trim_space));
         }
     }
-    let get = |name: &str| {
-        kv.iter()
-            .find(|(key, _)| pts(key) == &ascii(name)[..])
-            .map(|(_, value)| value.clone())
+    let get = |name: &str| fields.get(name).copied().unwrap_or_default();
+    let decoded = |name| {
+        let value = get(name);
+        (!value.is_empty()).then(|| value.to_owned())
     };
-    let empty_none = |value: Option<PyStr>| match value {
-        Some(found) if !found.is_empty() => PyValue::Str(found),
-        _ => PyValue::None,
-    };
-    let gpus_text = get("GPUS").unwrap_or_else(|| utf8(""));
-    let gpus = if digits_only(&gpus_text)? {
-        PyValue::Int(int_from_str(&gpus_text)?)
+    let gpus_text = get("GPUS");
+    let gpus_per_node = if digits_only(gpus_text)? {
+        Some(ExactInteger::parse(gpus_text)?)
     } else {
-        PyValue::None
+        None
     };
-    let mut result = PyDict::new();
-    result.set("cpu_arch", empty_none(get("ARCH")));
-    result.set("gpu_model", empty_none(get("MODEL")));
-    result.set("gpus_per_node", gpus);
-    result.set("cuda", empty_none(get("CUDA")));
-    result.set("driver", empty_none(get("DRIVER")));
-    let memory = parse_gpu_memory_line(&PyValue::Str(get("GPUMEM").unwrap_or_else(|| utf8(""))))?;
-    if let PyValue::Dict(memory) = memory {
-        for (key, value) in memory.iter() {
-            result.insert(key.clone(), value.clone());
-        }
-    }
-    Ok(PyValue::Dict(result))
+    let facts = Hardware {
+        cpu_arch: decoded("ARCH"),
+        gpu_model: decoded("MODEL"),
+        gpus_per_node,
+        cuda: decoded("CUDA"),
+        driver: decoded("DRIVER"),
+    };
+    let memory = parse_gpu_memory(get("GPUMEM"))?;
+    Ok(Some((facts, memory)))
 }
 
 /// `shlex.quote(text)`.
-fn shell_quote(word: &PyStr) -> PyStr {
-    let safe = |p: u32| {
-        char::from_u32(p).is_some_and(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
-    };
+fn shell_quote(word: &str) -> String {
     if word.is_empty() {
-        return utf8("''");
+        return "''".to_owned();
     }
-    if pts(word).iter().all(|&p| safe(p)) {
-        return word.clone();
+    if word
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
+    {
+        return word.to_owned();
     }
-    let mut out = PyStr::new("'");
-    for &p in pts(word) {
-        if p == u32::from(b'\'') {
-            out.push_str("'\"'\"'");
-        } else {
-            out.push_code_point(p);
+    format!("'{}'", word.replace('\'', "'\"'\"'"))
+}
+
+#[derive(Default)]
+pub struct PeerModelEnv {
+    pub nas_reachable: Option<bool>,
+    pub hf_token_present: Option<bool>,
+    pub probed: bool,
+}
+
+impl PeerModelEnv {
+    pub fn report(&self) -> Value {
+        let mut report = json!({
+            "nas_reachable": self.nas_reachable,
+            "hf_token_present": self.hf_token_present,
+            "probed": self.probed,
+        });
+        if self.probed {
+            report["source"] = "measured:peer-ssh".into();
         }
+        report
     }
-    out.push_str("'");
-    out
 }
 
-fn quoted_argument(value: &PyValue, what: &str) -> Res<Option<PyStr>> {
-    if !value.is_truthy() {
-        return Ok(None);
-    }
-    as_str(value)
-        .map(|word| Some(shell_quote(word)))
-        .ok_or_else(|| {
-            unsupported(&format!(
-                "{what} of type {} is not modelled",
-                value.type_name()
-            ))
+fn utf8_quoted_path(path: Option<&Path>, what: &str) -> Res<Option<String>> {
+    path.filter(|path| !path.as_os_str().is_empty())
+        .map(|path| {
+            path.to_str()
+                .map(shell_quote)
+                .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate")))
         })
+        .transpose()
 }
 
-/// `collect_peer_model_env(ssh_target, nas_path, sub_work_dir, ssh_opts)`: the sub's NAS reachability and whether the sub's own
-/// workspace file `<sub_work_dir>/envs/.env` gives `HF_TOKEN` a value (plan_26112012 #11: the fixed path, never a manifest pointer).
-/// Both answers are exit codes of the remote tests (`NAS=1/0`, `TOK=1/0`); no line of a file is ever sent back.
-pub fn collect_peer_model_env(
+pub fn scan_peer_model_env(
     host: &dyn Host,
-    ssh_target: &PyValue,
-    nas_path: &PyValue,
-    sub_work_dir: &PyValue,
-    ssh_opts: &PyValue,
-) -> Res<PyValue> {
+    target: &OsStr,
+    nas: Option<&Path>,
+    work_dir: Option<&Path>,
+) -> Res<PeerModelEnv> {
+    collect_peer_model_env(
+        host,
+        || Ok(target.as_bytes().to_vec()),
+        || utf8_quoted_path(nas, "a NAS path"),
+        || utf8_quoted_path(work_dir, "a sub work directory"),
+        &default_options(),
+    )
+}
+
+pub fn collect_peer_model_env_with_options(
+    host: &dyn Host,
+    ssh_target: &Text<'_>,
+    nas_path: Option<&Text<'_>>,
+    sub_work_dir: Option<&Text<'_>>,
+    ssh_opts: &[Text<'static>],
+) -> Res<PeerModelEnv> {
     let options = ssh_options(ssh_opts)?;
-    let mut checks: Vec<String> = Vec::new();
-    if let Some(quoted) = quoted_argument(nas_path, "a NAS path")? {
-        checks.push(format!(
-            "[ -d {} ] && echo NAS=1 || echo NAS=0",
-            quoted
-                .to_utf8()
-                .ok_or_else(|| unsupported("a NAS path with a lone surrogate"))?
-        ));
-    }
-    if let Some(quoted) = quoted_argument(sub_work_dir, "a sub work directory")? {
-        checks.push(crate::env_secret::remote_presence_test(
-            &quoted
-                .to_utf8()
-                .ok_or_else(|| unsupported("a sub work directory with a lone surrogate"))?,
-        ));
-    }
-    let unprobed = || {
-        dict_of(vec![
-            ("nas_reachable", PyValue::None),
-            ("hf_token_present", PyValue::None),
-            ("probed", PyValue::Bool(false)),
-        ])
+    let quote_path = |path: Option<&Text<'_>>, what: &str| {
+        path.filter(|word| !word.is_empty())
+            .map(|word| {
+                word.as_str()
+                    .map(shell_quote)
+                    .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate")))
+            })
+            .transpose()
     };
-    if checks.is_empty() {
-        return Ok(unprobed());
+    collect_peer_model_env(
+        host,
+        || bytes_of(ssh_target),
+        || quote_path(nas_path, "a NAS path"),
+        || quote_path(sub_work_dir, "a sub work directory"),
+        &options,
+    )
+}
+
+/// The remote NAS and workspace tests return presence flags without returning any file contents.
+fn collect_peer_model_env(
+    host: &dyn Host,
+    target: impl FnOnce() -> Res<Vec<u8>>,
+    nas: impl FnOnce() -> Res<Option<String>>,
+    work_dir: impl FnOnce() -> Res<Option<String>>,
+    options: &[Vec<u8>],
+) -> Res<PeerModelEnv> {
+    let mut checks = Vec::new();
+    if let Some(quoted) = nas()? {
+        checks.push(format!("[ -d {quoted} ] && echo NAS=1 || echo NAS=0"));
     }
-    let target = target_of(ssh_target)?;
-    let argv = ssh_argv(&options, &target)?;
+    if let Some(quoted) = work_dir()? {
+        checks.push(crate::env_secret::remote_presence_test(&quoted));
+    }
+    if checks.is_empty() {
+        return Ok(PeerModelEnv::default());
+    }
+    let argv = ssh_argv(options, target()?);
     let input = format!("{}\n", checks.join("\n"));
     let output = match run_text(host, &argv, Some(&input), Some(25.0)) {
         Ok(ran) if ran.code == 0 => ran.stdout,
         Ok(ran) => {
             peer_ssh_diag(host, "model-env", Some(ran.code), &ran.stderr);
-            return Ok(unprobed());
+            return Ok(PeerModelEnv::default());
         }
         Err(failure) => {
             peer_ssh_diag(host, "model-env", None, &failure_text(&failure));
-            return Ok(unprobed());
+            return Ok(PeerModelEnv::default());
         }
     };
-    let mut kv: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
-    for token in split_ws(pts(&output)) {
-        if let Some(at) = token.iter().position(|&p| p == u32::from(b'=')) {
-            let (key, value) = (token[..at].to_vec(), token[at + 1..].to_vec());
-            match kv.iter_mut().find(|(known, _)| *known == key) {
-                Some(slot) => slot.1 = value,
-                None => kv.push((key, value)),
-            }
+    let mut observed = PeerModelEnv {
+        probed: true,
+        ..PeerModelEnv::default()
+    };
+    for (key, value) in output
+        .split(trim_space)
+        .filter_map(|word| word.split_once('='))
+    {
+        match key {
+            "NAS" => observed.nas_reachable = Some(value == "1"),
+            "TOK" => observed.hf_token_present = Some(value == "1"),
+            _ => {}
         }
     }
-    let flag = |name: &str| {
-        kv.iter()
-            .find(|(key, _)| *key == ascii(name))
-            .map_or(PyValue::None, |(_, value)| {
-                PyValue::Bool(*value == ascii("1"))
-            })
-    };
-    Ok(dict_of(vec![
-        ("nas_reachable", flag("NAS")),
-        ("hf_token_present", flag("TOK")),
-        ("probed", PyValue::Bool(true)),
-        ("source", text("measured:peer-ssh")),
-    ]))
-}
-
-fn plain_text(value: &PyValue, what: &str) -> Res<String> {
-    match value.peel() {
-        PyValue::Str(word) => word
-            .to_utf8()
-            .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate is not modelled"))),
-        PyValue::Int(number) => Ok(number.to_string()),
-        other => Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            other.type_name()
-        ))),
-    }
+    Ok(observed)
 }
 
 pub fn collect_peer_egress(
     host: &dyn Host,
-    ssh_target: &PyValue,
-    hf_host: &PyValue,
-    gw_host: &PyValue,
-    gw_port: &PyValue,
-    timeout: &PyValue,
-    ssh_opts: &PyValue,
-) -> Res<PyValue> {
+    ssh_target: &Text<'_>,
+    hf_host: &str,
+    gw_host: &str,
+    gw_port: &BigInt,
+    timeout_seconds: &BigInt,
+    ssh_opts: &[Text<'static>],
+) -> Res<Egress> {
     let options = ssh_options(ssh_opts)?;
-    let (hf, gw, port, seconds) = (
-        plain_text(hf_host, "an HF host")?,
-        plain_text(gw_host, "a gateway host")?,
-        plain_text(gw_port, "a gateway port")?,
-        plain_text(timeout, "an egress timeout")?,
-    );
-    let limit = match timeout.peel() {
-        PyValue::Int(number) => big_to_f64(number) * 2.0 + 10.0,
-        _ => return Err(unsupported("a non-int egress timeout is not modelled")),
-    };
+    let port = gw_port.to_string();
+    let seconds = timeout_seconds.to_string();
+    let limit = seconds.parse::<f64>().expect("decimal timeout") * 2.0 + 10.0;
+    peer_egress(
+        host,
+        || bytes_of(ssh_target),
+        &options,
+        [hf_host, gw_host, &port, &seconds],
+        limit,
+    )
+}
+
+pub fn scan_peer_egress(host: &dyn Host, target: &OsStr) -> Res<Egress> {
+    peer_egress(
+        host,
+        || Ok(target.as_bytes().to_vec()),
+        &default_options(),
+        ["huggingface.co", "8.8.8.8", "443", "5"],
+        20.0,
+    )
+}
+
+fn peer_egress(
+    host: &dyn Host,
+    target: impl FnOnce() -> Res<Vec<u8>>,
+    options: &[Vec<u8>],
+    [hf, gw, port, seconds]: [&str; 4],
+    limit: f64,
+) -> Res<Egress> {
     let probe = format!(
         "{}{seconds}{}{hf}{}{seconds}{}{gw}/{port}{}",
         EGRESS_PEER_PROBE[0],
@@ -1052,128 +1120,93 @@ pub fn collect_peer_egress(
         EGRESS_PEER_PROBE[3],
         EGRESS_PEER_PROBE[4]
     );
-    let target = target_of(ssh_target)?;
-    let argv = ssh_argv(&options, &target)?;
+    let argv = ssh_argv(options, target()?);
     let output = ssh_round(host, "egress", &argv, &probe, limit);
-    let lines: Vec<Vec<u32>> = splitlines(pts(&output))
-        .iter()
-        .map(|line| trim(line).to_vec())
+    let lines: Vec<&str> = split_lines(&output)
+        .into_iter()
+        .map(|line| line.trim_matches(trim_space))
         .filter(|line| !line.is_empty())
         .collect();
-    let code = lines.first().cloned().unwrap_or_else(|| ascii("000"));
-    let code_text = from(&code);
-    let hf_ok = if digits_only(&code_text)? {
-        let value = PyValue::Int(int_from_str(&code_text)?);
-        compare(Compare::GreaterEqual, &value, &PyValue::int(200)).unwrap_or(false)
-            && compare(Compare::Less, &value, &PyValue::int(500)).unwrap_or(false)
+    let code = lines.first().copied().unwrap_or("000");
+    let hf_ok = if digits_only(code)? {
+        let value = decimal_integer(code)?;
+        value >= BigInt::from(200) && value < BigInt::from(500)
     } else {
         false
     };
-    let gw_ok = lines.get(1).is_some_and(|line| *line == ascii("OK"));
-    Ok(egress_value(hf_ok, gw_ok))
+    let gw_ok = lines.get(1) == Some(&"OK");
+    Ok(Egress { hf_ok, gw_ok })
 }
 
-fn egress_value(hf_ok: bool, gw_ok: bool) -> PyValue {
-    dict_of(vec![
-        (
-            "egress",
-            text(if hf_ok && gw_ok {
-                "online"
-            } else {
-                "restricted"
-            }),
-        ),
-        ("hf_reachable", PyValue::Bool(hf_ok)),
-        ("gateway_reachable", PyValue::Bool(gw_ok)),
-    ])
+pub struct Egress {
+    hf_ok: bool,
+    gw_ok: bool,
+}
+
+impl Egress {
+    pub fn status(&self) -> &'static str {
+        if self.hf_ok && self.gw_ok {
+            "online"
+        } else {
+            "restricted"
+        }
+    }
+
+    pub fn report(&self) -> Value {
+        json!({
+            "egress": self.status(),
+            "hf_reachable": self.hf_ok,
+            "gateway_reachable": self.gw_ok,
+        })
+    }
 }
 
 // ── network ────────────────────────────────────────────────────────────────────────────
 
-/// A host name or address the port hands to the resolver: ASCII without NUL (see the module documentation for what is not).
-fn resolver_name(value: &PyValue, what: &str) -> Res<String> {
-    let Some(word) = as_str(value) else {
-        return Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            value.type_name()
-        )));
-    };
-    if pts(word).contains(&0) {
-        return Err(unsupported(&format!("{what} with a NUL: CPython hands the truncated name to the C resolver (an unmeasured shape), not modelled")));
-    }
-    if pts(word).iter().any(|&p| p > 0x7f) {
-        return Err(unsupported(&format!("{what} with a non-ASCII character: CPython IDNA-encodes it for the resolver, not modelled")));
-    }
-    word.to_utf8()
-        .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate is not modelled")))
+fn resolver_nul(what: &str) -> crate::scan_node::Failure {
+    unsupported(&format!("{what} with a NUL: CPython hands the truncated name to the C resolver (an unmeasured shape), not modelled"))
 }
 
-fn socket_timeout(value: &PyValue) -> Res<Option<f64>> {
-    let timeout = timeout_of(value, "a timeout")?;
-    if timeout.is_some_and(|seconds| seconds.is_nan() || seconds < 0.0) {
-        return Err(unsupported(
-            "a negative or NaN socket timeout (ValueError in CPython) is not modelled",
-        ));
-    }
-    Ok(timeout)
+fn resolver_non_ascii(what: &str) -> crate::scan_node::Failure {
+    unsupported(&format!(
+        "{what} with a non-ASCII character: CPython IDNA-encodes it for the resolver, not modelled"
+    ))
 }
 
-fn port_of(value: &PyValue) -> Res<u16> {
-    match value.peel() {
-        PyValue::Int(number) => u16::try_from(number.clone()).map_err(|_| {
-            unsupported("a port outside 0-65535 (OverflowError in CPython) is not modelled")
-        }),
-        other => Err(unsupported(&format!(
-            "a port of type {} is not modelled",
-            other.type_name()
-        ))),
+fn resolver_bytes<'a>(word: &'a [u8], what: &str) -> Res<&'a str> {
+    if word.contains(&0) {
+        return Err(resolver_nul(what));
     }
+    if !word.is_ascii() {
+        return Err(resolver_non_ascii(what));
+    }
+    Ok(std::str::from_utf8(word).expect("ASCII is UTF-8"))
 }
 
-pub fn peer_reachable(
-    host: &dyn Host,
-    ip: &PyValue,
-    port: &PyValue,
-    timeout: &PyValue,
-) -> Res<PyValue> {
-    let name = resolver_name(ip, "a peer host")?;
+pub fn scan_local_egress(host: &dyn Host) -> Egress {
+    let hf_ok = host.https_head_ok("huggingface.co", Some(5.0));
+    let gw_ok = host.tcp_connect("8.8.8.8", 443, Some(5.0));
+    Egress { hf_ok, gw_ok }
+}
+
+pub fn scan_peer_reachable(host: &dyn Host, name: &OsStr, port: &BigInt) -> Res<bool> {
+    let name = resolver_bytes(name.as_bytes(), "a peer host")?;
+    let port = u16::try_from(port).map_err(|_| {
+        unsupported("a port outside 0-65535 (OverflowError in CPython) is not modelled")
+    })?;
+    Ok(host.tcp_connect(name, port, Some(5.0)))
+}
+
+pub fn scan_loopback_address(host: &dyn Host, name: &str) -> Res<Option<String>> {
     if name.is_empty() {
-        return Err(unsupported("an empty peer host is not modelled"));
+        return Ok(None);
     }
-    let port = port_of(port)?;
-    let timeout = socket_timeout(timeout)?;
-    Ok(PyValue::Bool(host.tcp_connect(&name, port, timeout)))
+    let name = resolver_bytes(name.as_bytes(), "a host name")?;
+    Ok(loopback_address(host, name))
 }
 
-pub fn scan_egress(
-    host: &dyn Host,
-    hf_host: &PyValue,
-    gw_host: &PyValue,
-    gw_port: &PyValue,
-    timeout: &PyValue,
-) -> Res<PyValue> {
-    let authority = resolver_name(hf_host, "an HF host")?;
-    let gateway = resolver_name(gw_host, "a gateway host")?;
-    if gateway.is_empty() {
-        return Err(unsupported("an empty gateway host is not modelled"));
-    }
-    let port = port_of(gw_port)?;
-    let timeout = socket_timeout(timeout)?;
-    let hf_ok = host.https_head_ok(&authority, timeout);
-    let gw_ok = host.tcp_connect(&gateway, port, timeout);
-    Ok(egress_value(hf_ok, gw_ok))
-}
-
-pub fn resolves_to_loopback(host: &dyn Host, name: &PyValue) -> Res<PyValue> {
-    if !name.is_truthy() {
-        return Ok(PyValue::None);
-    }
-    let word = resolver_name(name, "a host name")?;
-    let Some(addresses) = host.resolve(&word) else {
-        return Ok(PyValue::None);
-    };
-    Ok(addresses
+fn loopback_address(host: &dyn Host, name: &str) -> Option<String> {
+    host.resolve(name)?
         .into_iter()
         .find(|address| address.starts_with("127.") || address == "::1")
-        .map_or(PyValue::None, |address| PyValue::Str(utf8(&address))))
 }

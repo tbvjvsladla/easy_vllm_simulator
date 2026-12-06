@@ -75,7 +75,7 @@ fn report(out: &Output) -> Json {
 }
 
 /// The launcher is the file the documents name; `VERIFY_DISTRIBUTION_BIN` selects the executable; an absent one is
-/// exit 2 with nothing on stdout; `--help` is exit 0.
+/// exit 127 with nothing on stdout. An installed executable returns exit 0 for `--help`.
 #[test]
 fn launcher_override_and_absent_executable() {
     let launcher = root().join(LAUNCHER_REL);
@@ -89,8 +89,9 @@ fn launcher_override_and_absent_executable() {
         )
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
+    assert!(text(&out.stderr).contains("build_rust_packages.sh"));
     let s = checkout("launcher");
     let out = verify(&s, &["--help"]);
     assert_eq!(out.status.code(), Some(0));
@@ -196,16 +197,35 @@ fn sub_bootstrap_order_ends_at_the_origin_attestation() {
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     let source = std::fs::read_to_string(root().join(sync)).unwrap();
     std::fs::write(&dst, &source).unwrap();
-    assert_eq!(check(&s).at("ok"), &Json::Bool(true), "the checkout's sync_to_sub.sh");
+    assert_eq!(
+        check(&s).at("ok"),
+        &Json::Bool(true),
+        "the checkout's sync_to_sub.sh"
+    );
     let b0_call = "\n    assert_sub_origin_zero\n";
     let b1_call = "\n    assert_sub_origin_zero \"$t\"\n";
-    assert!(source.contains(b0_call) && source.contains(b1_call), "the B0 and B1 calls");
+    assert!(
+        source.contains(b0_call) && source.contains(b1_call),
+        "the B0 and B1 calls"
+    );
     let inline = "\n    REMOTES=\"$(sub_run 'git remote')\" || exit 7\n";
     std::fs::write(&dst, source.replacen(b0_call, inline, 1)).unwrap();
-    assert_eq!(check(&s).at("ok"), &Json::Bool(true), "the inline read of the older tree");
-    std::fs::write(&dst, source.replacen(b0_call, "\n", 1).replacen(b1_call, "\n", 1)).unwrap();
+    assert_eq!(
+        check(&s).at("ok"),
+        &Json::Bool(true),
+        "the inline read of the older tree"
+    );
+    std::fs::write(
+        &dst,
+        source.replacen(b0_call, "\n", 1).replacen(b1_call, "\n", 1),
+    )
+    .unwrap();
     let got = check(&s);
-    assert_eq!(got.at("ok"), &Json::Bool(false), "no attestation after the bootstrap delivery: {got:?}");
+    assert_eq!(
+        got.at("ok"),
+        &Json::Bool(false),
+        "no attestation after the bootstrap delivery: {got:?}"
+    );
 }
 
 #[test]
@@ -221,9 +241,6 @@ fn usage_errors_are_exit_2() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -258,12 +275,6 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
@@ -286,20 +297,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 

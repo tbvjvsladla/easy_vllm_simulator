@@ -143,7 +143,7 @@ fn launchers_overrides_and_skill_dir_export() {
             c.output().unwrap()
         };
         let out = run(Path::new("/nonexistent/evs-contract-bin"), None);
-        assert_eq!(out.status.code(), Some(2), "{launcher}");
+        assert_eq!(out.status.code(), Some(127), "{launcher}");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         let out = run(&probe, None);
         assert_eq!(out.status.code(), Some(0), "{launcher}");
@@ -901,7 +901,7 @@ fn gate_fixture(tag: &str) -> (Scratch, PathBuf, String) {
 /// --apply` ask the gate first — `completion_gate.sh authorize --manifest <repo>/<manifest_ref> --mode promotion --action
 /// hint_verify|hint_push --repo-root <repo>`; a refusal is the gate's JSON on stdout as it was printed, with the gate's
 /// exit code, and nothing is pushed. A gate output that is not JSON is `HINT_GATE_OUTPUT_UNREADABLE`: a refusal JSON
-/// (`allowed: false`, that reason code, the action) on stdout, exit 2.
+/// (`allowed: false`, that reason code, the action) on stdout, exit 1.
 #[test]
 fn gate_refusal_relayed_by_verify_and_push() {
     let (s, repo, name) = gate_fixture("gate");
@@ -968,7 +968,7 @@ fn gate_refusal_relayed_by_verify_and_push() {
         let out = run(&args, "not a JSON document", "0");
         assert_eq!(
             out.status.code(),
-            Some(2),
+            Some(1),
             "{sub}: {}{}",
             text(&out.stdout),
             text(&out.stderr)
@@ -1574,7 +1574,6 @@ fn resolved_json_keys_hint_binds_and_hint_missing_resolve() {
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
     // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {

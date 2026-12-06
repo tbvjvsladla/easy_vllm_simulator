@@ -16,26 +16,28 @@
 //! `--topology`), argparse reports the one met first while consuming the arguments left to right; this port reports the option-grammar error
 //! first. Each error alone, and a missing argument with any other single error, are the argparse texts.
 
-use crate::main_cmd::{basename, intern, split_usage};
-use agent_runtime_support::pystr::PyStr;
+use crate::main_cmd::{intern, split_usage};
+use crate::runtime_patch_traceback::Action;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{
-    format_help, format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_help, format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::PathBuf;
 
-pub const ACTION_CHOICES: &[&str] = &["stamp", "verify"];
 const POSITIONAL: &str = "{stamp,verify}";
 const TOPOLOGIES: &[&str] = &["multi", "single"];
 
 /// The arguments of a parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arguments {
-    pub action: PyStr,
-    pub patch: PyStr,
-    pub topology: PyStr,
-    pub config_dir: PyStr,
-    pub env_dir: PyStr,
-    pub resolution: PyStr,
+    pub action: Action,
+    pub patch: PathBuf,
+    pub topology: String,
+    pub config_dir: PathBuf,
+    pub env_dir: PathBuf,
+    pub resolution: PathBuf,
 }
 
 /// What `parse_args` ended with when it did not return the arguments.
@@ -43,10 +45,10 @@ pub struct Arguments {
 pub struct Exit {
     pub status: i32,
     /// The help text (written to standard output), empty for an error.
-    pub help: PyStr,
+    pub help: String,
     /// The usage and the one-line error (written to standard error), both empty for help.
-    pub usage: PyStr,
-    pub error: PyStr,
+    pub usage: String,
+    pub error: String,
 }
 
 /// `(flags, dest, is a choice)` in declaration order.
@@ -93,75 +95,58 @@ fn spec(program: &str, required: bool) -> Spec {
     }
 }
 
-fn replace_all(text: &PyStr, from: &str, to: &str) -> PyStr {
-    let from: Vec<u32> = from.chars().map(u32::from).collect();
-    let to: Vec<u32> = to.chars().map(u32::from).collect();
-    let points = text.code_points();
-    let mut fixed = Vec::with_capacity(points.len());
-    let mut at = 0;
-    while at < points.len() {
-        if points[at..].starts_with(&from) {
-            fixed.extend_from_slice(&to);
-            at += from.len();
-        } else {
-            fixed.push(points[at]);
-            at += 1;
-        }
-    }
-    PyStr::from_code_points(fixed)
-}
-
-fn without_brackets(text: &PyStr) -> PyStr {
-    replace_all(text, &format!("[{POSITIONAL}]"), POSITIONAL)
+fn without_brackets(text: &str) -> String {
+    text.replace(&format!("[{POSITIONAL}]"), POSITIONAL)
 }
 
 /// The usage argparse formats: the model's text without the positional's brackets; a text the model wrapped only because of those two characters
 /// is the single line.
-fn usage_text(spec: &Spec, width: usize) -> PyStr {
-    let one_line = without_brackets(&PyStr::new(&format_usage(spec, 100_000)));
-    let columns = one_line.len().saturating_sub(1);
+fn usage_text(spec: &Spec, width: usize) -> String {
+    let one_line = without_brackets(&format_usage(spec, 100_000).to_owned());
+    let columns = one_line.chars().count().saturating_sub(1);
     if columns <= width {
         return one_line;
     }
-    without_brackets(&PyStr::new(&format_usage(spec, width)))
+    without_brackets(&format_usage(spec, width).to_owned())
 }
 
 /// The common help formatter puts a description paragraph after the usage; this parser has none, so the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    replace_all(help, "\n\n\n\n", "\n\n")
+fn without_extra_blank_line(help: &str) -> String {
+    help.replace("\n\n\n\n", "\n\n")
 }
 
-fn text_of(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<PyStr> {
+fn text_of<'a>(values: &'a BTreeMap<&'static str, Value>, key: &str) -> Option<&'a OsStr> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(text),
+        Some(Value::Utf8(text)) => Some(OsStr::new(text)),
         _ => None,
     }
 }
 
 /// The message an unrecognized-arguments error lists, and the arguments in it.
-fn unrecognized_in(message: &PyStr) -> Vec<PyStr> {
-    let text = message.to_utf8().unwrap_or_default();
-    text.split_once("unrecognized arguments: ")
-        .map(|(_, list)| list.trim_end().split(' ').map(PyStr::new).collect())
+fn unrecognized_in(message: &str) -> Vec<&str> {
+    message
+        .split_once("unrecognized arguments: ")
+        .map(|(_, list)| list.trim_end().split(' ').collect())
         .unwrap_or_default()
 }
 
 /// The two checks only this program has, over a relaxed parse that returned values: an invalid `action`, then the missing required arguments.
 fn check(values: &BTreeMap<&'static str, Value>) -> Result<Arguments, String> {
-    let action = text_of(values, POSITIONAL);
-    if let Some(action) = &action {
-        if !ACTION_CHOICES.iter().any(|choice| action.equals(choice)) {
-            let shown: Vec<String> = ACTION_CHOICES
-                .iter()
-                .map(|choice| PyStr::new(choice).repr())
-                .collect();
+    let action = match text_of(values, POSITIONAL) {
+        Some(action) if action == "stamp" => Some(Action::Stamp),
+        Some(action) if action == "verify" => Some(Action::Verify),
+        Some(action) => {
+            let action = action
+                .to_str()
+                .ok_or("argument action: expected UTF-8 text")?;
+            let shown = agent_runtime_support::repr_text::exact::repr_str(action);
             return Err(format!(
-                "argument action: invalid choice: {} (choose from {})",
-                action.repr(),
-                shown.join(", ")
+                "argument action: invalid choice: {shown} (choose from 'stamp', 'verify')"
             ));
         }
-    }
+        None => None,
+    };
     let mut missing: Vec<&str> = Vec::new();
     if action.is_none() {
         missing.push("action");
@@ -180,39 +165,48 @@ fn check(values: &BTreeMap<&'static str, Value>) -> Result<Arguments, String> {
     let take = |key: &str| text_of(values, key).expect("checked present");
     Ok(Arguments {
         action: action.expect("checked present"),
-        patch: take("patch"),
-        topology: take("topology"),
-        config_dir: take("config_dir"),
-        env_dir: take("env_dir"),
-        resolution: take("resolution"),
+        patch: PathBuf::from(take("patch")),
+        topology: take("topology")
+            .to_str()
+            .expect("checked topology choice")
+            .to_owned(),
+        config_dir: PathBuf::from(take("config_dir")),
+        env_dir: PathBuf::from(take("env_dir")),
+        resolution: PathBuf::from(take("resolution")),
     })
 }
 
 /// `parser.parse_args(argv[1:])` for `argv[0]` = the program path (its basename is the program name argparse prints).
-pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Arguments, Exit> {
-    let program = argv.first().map(basename).unwrap_or_default();
+pub fn parse_arguments(
+    argv: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> Result<Arguments, Exit> {
+    let program = argv
+        .first()
+        .map(|program| crate::gate_cli::program_name(program))
+        .unwrap_or_default();
     let width = terminal_width(columns);
     let required = spec(&program, true);
     let relaxed = spec(&program, false);
     let usage = usage_text(&required, width);
     let error_exit = |message: &str| Exit {
         status: 2,
-        help: PyStr::default(),
+        help: String::default(),
         usage: usage.clone(),
-        error: PyStr::new(&format!("{program}: error: {message}\n")),
+        error: format!("{program}: error: {message}\n"),
     };
     let arguments = &argv[argv.len().min(1)..];
-    let relaxed_usage = PyStr::new(&format_usage(&relaxed, width));
+    let relaxed_usage = format_usage(&relaxed, width).to_owned();
     let outcome = match parse(&relaxed, arguments, columns) {
         Outcome::Exit {
             status: 2, stderr, ..
         } => {
-            let (_, rest) = split_usage(&relaxed_usage, &stderr);
+            let (_, rest) = split_usage(&relaxed_usage, &stderr.to_string());
             // argparse reports a missing argument and an invalid choice before `unrecognized arguments`
             let unrecognized = unrecognized_in(&rest);
-            let remaining: Vec<PyStr> = arguments
+            let remaining: Vec<std::ffi::OsString> = arguments
                 .iter()
-                .filter(|argument| !unrecognized.contains(argument))
+                .filter(|argument| !unrecognized.iter().any(|word| *argument == *word))
                 .cloned()
                 .collect();
             if !unrecognized.is_empty() {
@@ -229,7 +223,7 @@ pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Argument
             }
             return Err(Exit {
                 status: 2,
-                help: PyStr::default(),
+                help: String::default(),
                 usage,
                 error: rest,
             });
@@ -241,9 +235,11 @@ pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Argument
         Outcome::Exit { status, .. } => Err(Exit {
             status,
             // the relaxed pass printed its own help; the program's help is the required spec's
-            help: without_extra_blank_line(&without_brackets(&format_help(&required, width))),
-            usage: PyStr::default(),
-            error: PyStr::default(),
+            help: without_extra_blank_line(&without_brackets(
+                &format_help(&required, width).to_owned(),
+            )),
+            usage: String::default(),
+            error: String::default(),
         }),
     }
 }
@@ -252,8 +248,8 @@ pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Argument
 mod tests {
     use super::*;
 
-    fn argv(items: &[&str]) -> Vec<PyStr> {
-        items.iter().map(|item| PyStr::new(item)).collect()
+    fn argv(items: &[&str]) -> Vec<std::ffi::OsString> {
+        items.iter().map(std::ffi::OsString::from).collect()
     }
 
     const FULL: [&str; 11] = [
@@ -270,7 +266,7 @@ mod tests {
         "r",
     ];
 
-    fn program_and(items: &[&str]) -> Vec<PyStr> {
+    fn program_and(items: &[&str]) -> Vec<std::ffi::OsString> {
         let mut all = vec!["/x/validate_runtime_patch.sh"];
         all.extend_from_slice(items);
         argv(&all)
@@ -279,7 +275,7 @@ mod tests {
     #[test]
     fn a_full_command_line_parses_and_options_may_be_abbreviated_or_use_equals() {
         let parsed = parse_arguments(&program_and(&FULL), Some("80")).expect("values");
-        assert_eq!(parsed.action.to_utf8().as_deref(), Some("verify"));
+        assert_eq!(parsed.action, Action::Verify);
         let abbreviated = [
             "--env-d=e",
             "verify",
@@ -289,7 +285,7 @@ mod tests {
             "--res=r",
         ];
         let parsed = parse_arguments(&program_and(&abbreviated), Some("80")).expect("values");
-        assert_eq!(parsed.env_dir.to_utf8().as_deref(), Some("e"));
+        assert_eq!(parsed.env_dir, PathBuf::from("e"));
     }
 
     #[test]
@@ -297,11 +293,11 @@ mod tests {
         let exit = parse_arguments(&program_and(&[]), Some("80")).expect_err("exit");
         assert_eq!(exit.status, 2);
         assert_eq!(
-            exit.error.to_utf8().unwrap(),
+            exit.error.to_owned(),
             "validate_runtime_patch.sh: error: the following arguments are required: action, --patch, --topology, --config-dir, --env-dir, --resolution\n"
         );
         assert_eq!(
-            exit.usage.to_utf8().unwrap(),
+            exit.usage.to_owned(),
             "usage: validate_runtime_patch.sh [-h] --patch PATCH --topology {multi,single}\n                                 --config-dir CONFIG_DIR --env-dir ENV_DIR\n                                 --resolution RESOLUTION\n                                 {stamp,verify}\n"
         );
     }
@@ -311,7 +307,7 @@ mod tests {
         let exit = parse_arguments(&program_and(&["unknown", "--patch", "p"]), Some("80"))
             .expect_err("exit");
         assert_eq!(
-            exit.error.to_utf8().unwrap(),
+            exit.error.to_owned(),
             "validate_runtime_patch.sh: error: argument action: invalid choice: 'unknown' (choose from 'stamp', 'verify')\n"
         );
     }
@@ -323,14 +319,12 @@ mod tests {
         let exit = parse_arguments(&program_and(&items), Some("80")).expect_err("exit");
         assert!(exit
             .error
-            .to_utf8()
-            .unwrap()
+            .to_owned()
             .ends_with("unrecognized arguments: --unknown\n"));
         let exit = parse_arguments(&program_and(&["--unknown"]), Some("80")).expect_err("exit");
         assert!(exit
             .error
-            .to_utf8()
-            .unwrap()
+            .to_owned()
             .ends_with("the following arguments are required: action, --patch, --topology, --config-dir, --env-dir, --resolution\n"));
     }
 
@@ -338,7 +332,7 @@ mod tests {
     fn help_is_the_usage_a_blank_line_and_the_argument_sections() {
         let exit = parse_arguments(&program_and(&["-h"]), Some("80")).expect_err("exit");
         assert_eq!(exit.status, 0);
-        let help = exit.help.to_utf8().unwrap();
+        let help = exit.help.to_owned();
         assert!(help.starts_with("usage: validate_runtime_patch.sh [-h] --patch PATCH"));
         assert!(
             help.contains("\n\npositional arguments:\n  {stamp,verify}\n\noptions:\n  -h, --help")
@@ -348,6 +342,6 @@ mod tests {
     #[test]
     fn a_wide_terminal_prints_the_usage_on_one_line() {
         let exit = parse_arguments(&program_and(&[]), Some("400")).expect_err("exit");
-        assert_eq!(exit.usage.to_utf8().unwrap().matches('\n').count(), 1);
+        assert_eq!(exit.usage.to_owned().matches('\n').count(), 1);
     }
 }

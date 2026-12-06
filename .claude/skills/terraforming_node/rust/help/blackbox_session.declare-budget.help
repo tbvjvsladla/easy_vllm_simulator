@@ -21,3 +21,4 @@ options:
                         예약 방지 · plan_26081415 C4-3)
   --label LABEL
   --now NOW             YYYY-MM-DDTHH:MM:SSZ (벽시계 금지)
+  --exclusive           Require an empty budget slot and protect its run label

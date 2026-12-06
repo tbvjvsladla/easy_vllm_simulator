@@ -11,10 +11,9 @@ use common::*;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use sweep_stop::campaign_record::record_int;
 use sweep_stop::conformance::Context;
 use sweep_stop::conformance_native::LiteMetrics;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite_api");
 const CLI: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite");
@@ -56,7 +55,7 @@ fn overrides(command: &mut Command) {
 }
 
 /// One API process with `mains` consecutive `main` rows: the same process and the same context.
-fn api_mains(scripts: &Path, mains: usize) -> Vec<PyDict> {
+fn api_mains(scripts: &Path, mains: usize) -> Vec<Record> {
     let mut command = Command::new(API);
     overrides(&mut command);
     let mut child = command
@@ -86,18 +85,15 @@ fn api_mains(scripts: &Path, mains: usize) -> Vec<PyDict> {
         .expect("UTF-8")
         .lines()
         .map(|line| match loads(line).expect("JSON line") {
-            PyValue::Dict(map) => map,
+            map @ Record::Object(_) => map,
             other => panic!("not an object: {}", other.repr()),
         })
         .collect()
 }
 
-fn assert_whole_pass(record: &PyDict) {
-    assert_eq!(field(record, "value"), &PyValue::int(0));
-    assert_eq!(
-        text(field(record, "stdout")),
-        read_text("normal_stdout.txt")
-    );
+fn assert_whole_pass(record: &Record) {
+    assert_eq!(field(record, "value"), &record_int(0));
+    assert_eq!(text(field(record, "stdout")), current_normal_stdout());
 }
 
 #[test]
@@ -138,7 +134,7 @@ fn a_failed_import_is_not_remembered_and_the_next_main_imports_again() {
     install_counter(&scripts, true);
     let records = api_mains(&scripts, 3);
     // the first main: the import failed, a caught check, status 1, no further owner call
-    assert_eq!(field(&records[0], "value"), &PyValue::int(1));
+    assert_eq!(field(&records[0], "value"), &record_int(1));
     let first = text(field(&records[0], "stdout"));
     assert!(
         first.contains("FAIL E 판정기 적재·픽스처 판정  — ImportError('lite metrics native transport failed (3): constants unavailable')\n"),
@@ -178,7 +174,7 @@ fn the_command_line_main_imports_the_metrics_once() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        read_text("normal_stdout.txt")
+        current_normal_stdout()
     );
     assert_eq!(count(&events(&scripts), "constants"), 1);
 }
@@ -191,7 +187,7 @@ fn the_module_state_is_shared_by_clones_and_not_by_separate_contexts() {
     tree.write("lite_metrics_api.sh", b"");
     tree.write(
         "lite_metrics_api.sh",
-        b"printf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/events.txt\"\nprintf '%s\\n' '{\"LITE_VERDICTS\": [\"pass\"], \"LITE_EXIT\": {\"pass\": 0}}'\n",
+        b"printf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/events.txt\"\nprintf '%s\\n' '{\"LITE_VERDICTS\": [\"PASS\"], \"LITE_EXIT\": {\"PASS\": 0}}'\n",
     );
     let context: Context = tree.context();
     let first = LiteMetrics::beside_adapter(&context)

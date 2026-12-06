@@ -4,13 +4,11 @@
 
 #![allow(dead_code)]
 
+pub use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{self, Format};
 use std::collections::BTreeMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use sweep_stop::conformance::Context;
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -20,37 +18,53 @@ pub fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
-pub fn read_json(name: &str) -> PyValue {
+pub fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|doc| Record::decode(doc.root()))
+}
+
+pub fn dump(value: &Record) -> String {
+    value
+        .encode_text(Format::Ascii)
+        .expect("ASCII JSON")
+        .into_utf8()
+        .unwrap()
+}
+
+pub fn read_json(name: &str) -> Record {
     let bytes = std::fs::read(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
-    loads_text(&decode_file_text(&bytes).expect("UTF-8")).expect("JSON")
+    loads(&String::from_utf8(bytes).expect("UTF-8")).expect("JSON")
 }
 
 pub fn read_text(name: &str) -> String {
     std::fs::read_to_string(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"))
 }
 
-pub fn list(value: PyValue) -> Vec<PyValue> {
+pub fn current_normal_stdout() -> String {
+    read_text("normal_stdout.txt")
+}
+
+pub fn list(value: Record) -> Vec<Record> {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-pub fn dict(value: &PyValue) -> &PyDict {
+pub fn dict(value: &Record) -> &Record {
     match value {
-        PyValue::Dict(map) => map,
+        Record::Object(_) => value,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-pub fn text(value: &PyValue) -> String {
+pub fn text(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8"),
+        Record::String(text) => text.as_str().expect("UTF-8").to_owned(),
         other => panic!("not a string: {}", other.repr()),
     }
 }
 
-pub fn field<'a>(map: &'a PyDict, key: &str) -> &'a PyValue {
+pub fn field<'a>(map: &'a Record, key: &str) -> &'a Record {
     map.get(key).unwrap_or_else(|| panic!("no field {key}"))
 }
 
@@ -90,9 +104,9 @@ impl Tree {
     }
 
     /// The `before` map of a frozen case: `{name: {kind: file|directory|symlink, hex|target}}`.
-    pub fn materialize(&self, before: &PyDict) {
-        for (name, spec) in before.iter() {
-            let name = name.to_utf8().expect("name");
+    pub fn materialize(&self, before: &Record) {
+        for (name, spec) in before.members() {
+            let name = name.as_str().expect("name");
             let spec = dict(spec);
             match text(field(spec, "kind")).as_str() {
                 "file" => self.write(&name, &hex_bytes(&text(field(spec, "hex")))),
@@ -107,10 +121,7 @@ impl Tree {
     }
 
     pub fn context(&self) -> Context {
-        Context::from_path(&PyStr::from_surrogateescape(
-            self.root.as_os_str().as_bytes(),
-        ))
-        .expect("context")
+        Context::from_path(&self.root).expect("context")
     }
 }
 
@@ -120,12 +131,16 @@ impl Drop for Tree {
     }
 }
 
-/// The scripts directory of the installation whose sources the checks read (environment `CONFORMANCE_SCRIPTS_DIR`).
+#[path = "fixture_inputs.rs"]
+mod fixture_inputs;
+
+/// The scripts directory of the installation whose sources the checks read.
 pub fn installed_scripts_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var_os("CONFORMANCE_SCRIPTS_DIR").unwrap_or_else(|| {
-            panic!("NOT_RUN: CONFORMANCE_SCRIPTS_DIR names no installed scripts directory")
-        }),
+    fixture_inputs::required_path(
+        "CONFORMANCE_SCRIPTS_DIR",
+        std::env::var_os("CONFORMANCE_SCRIPTS_DIR"),
+        "../scripts",
+        Path::is_dir,
     )
 }
 
@@ -210,12 +225,12 @@ pub fn with_overrides(
 }
 
 /// A frozen case's materialised result as the checks compare it: kind, value or (type, message), stdout.
-pub fn expected_matches(record: &PyDict, expected: &PyDict) -> Result<(), String> {
+pub fn expected_matches(record: &Record, expected: &Record) -> Result<(), String> {
     let kind = text(field(expected, "kind"));
     if text(field(record, "kind")) != kind {
         return Err(format!(
             "kind: {} != {kind}",
-            record.get("kind").map_or("?".into(), PyValue::repr)
+            record.get("kind").map_or("?".into(), Record::repr)
         ));
     }
     if kind == "value" {
@@ -242,8 +257,8 @@ pub fn expected_matches(record: &PyDict, expected: &PyDict) -> Result<(), String
         (None, None) => Ok(()),
         (own, frozen) => Err(format!(
             "stdout {:?} != {:?}",
-            own.map(PyValue::repr),
-            frozen.map(PyValue::repr)
+            own.map(Record::repr),
+            frozen.map(Record::repr)
         )),
     }
 }

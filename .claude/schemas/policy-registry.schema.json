@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://easy-vllm-simulator.local/schemas/policy-registry.schema.json",
   "title": "policy-registry",
-  "description": "Phase 4 (plan_26072506 S4.6) SHAPE contract for .claude/policies/registry.yaml -- the single source of truth a duplicated rule collapses to (CLAUDE.md/workflow.md/docs.md/references.md cite a policy_id instead of restating it). Schema version 3 (user decision h20, 2026-11-19: the review-cycle fields `added_at`, `last_reproduced` and `review` are gone -- no verdict reads a date; version 2 was the review-cycle1 remediation, subagent-summary-0/1-20260725_203232): every policy is structurally canonical -- explicit `clauses` (stable clause_id + statement, one per distinct invariant/HITL/fail-closed/exception the policy carries) replace a single flat prose paragraph as the thing evidence binds to, and `evidence` entries are objects {path, supports:[clause_id...]} instead of bare path strings, so a claim of support is machine-checkable against a specific clause rather than merely 'this path exists'. `registry.yaml` itself is now plain JSON text (a valid YAML 1.2 subset) -- this schema, and every consumer, parses it with the stdlib `json` module only; PyYAML is not a dependency anywhere in this project. Validated here by the same small generic Draft-07-subset engine .claude/policies/runtime/completion_gate.py already implements (validate_against_schema) -- there is no second, hand-duplicated copy of these constraints. Cross-field/regex-shaped rules this validator's keyword subset cannot express (policy_id/clause_id pattern; exactly one of origin_failure/universal_invariant; remove_when substantive content; retired requires retirement_reason or a non-dangling superseded_by; superseded_by has no cycle; active/candidate cannot carry retirement metadata; every clause_id is supported by at least one evidence entry, and every evidence path is tracked, exists, and its supports[] entries all resolve to real clause_ids; removal eligibility requires removal_evidence.status == contract_e2e_green with a resolving path) are Python-level checks in .claude/policies/runtime/policy_registry.py (the shared validator/auditor CLI) and the production policy predicates, not schema keywords -- deliberately, since this validator implements only $ref/type/required/properties/additionalProperties/enum/const/minLength/minimum/minItems/items/allOf/if-then-else (no pattern, no oneOf/anyOf).",
+  "description": "Phase 4 (plan_26072506 S4.6) SHAPE contract for .claude/policies/registry.yaml -- the single source of truth a duplicated rule collapses to (CLAUDE.md/workflow.md/docs.md/references.md cite a policy_id instead of restating it). Schema version 4 (decision 27a, 2026-11-22: a clause declares the evidence kinds it admits (`allowed_evidence_kinds`) and a shape-checked `protected` mark, and an evidence entry may be a non-file record {kind, ref, supports} for evidence that is not a file -- an approval or an end-to-end step; version 3 removed the review-cycle fields `added_at`, `last_reproduced` and `review` -- no verdict reads a date; version 2 was the review-cycle1 remediation): every policy is structurally canonical -- explicit `clauses` (stable clause_id + statement, one per distinct invariant/HITL/fail-closed/exception the policy carries) are the thing evidence binds to, and `evidence` entries name the clause_id(s) they support, so a claim of support is machine-checkable against a specific clause rather than merely 'this path exists'. A file entry is {path, supports, assertion_ids}; a non-file entry is {kind, ref, supports} with kind approval or e2e_step. This schema checks only the shape of an entry; the verdict that a ref exists and means what it claims belongs to the verification gate, not to this repository's validator. `registry.yaml` itself is plain JSON text (a valid YAML 1.2 subset) -- this schema, and every consumer, parses it as JSON only. Validated by the small generic Draft-07-subset engine in .claude/rust/runtime-support/src/schema.rs (validate_against_schema) -- there is no second, hand-duplicated copy of these constraints. Cross-field/regex-shaped rules this validator's keyword subset cannot express (policy_id/clause_id pattern; exactly one of origin_failure/universal_invariant; remove_when substantive content; retired requires retirement_reason or a non-dangling superseded_by; superseded_by has no cycle; active/candidate cannot carry retirement metadata; every clause_id is supported by at least one evidence entry; a file entry's path is tracked, exists and its supports[] entries all resolve to real clause_ids; a non-file entry's ref grammar per kind; every entry is of a kind its clause admits; a clause that admits `predicate` has its dedicated predicate; removal eligibility requires removal_evidence.status == contract_e2e_green with a resolving path) are checks in .claude/rust/policy-audit/src/registry.rs (the shared validator/auditor CLI) and the production policy predicates, not schema keywords -- deliberately, since this validator implements only $ref/type/required/properties/additionalProperties/enum/const/minLength/minimum/minItems/items/allOf/if-then-else (no pattern, no oneOf/anyOf).",
   "type": "object",
   "required": [
     "schema_version",
@@ -12,7 +12,7 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 3
+      "const": 4
     },
     "policies": {
       "type": "array",
@@ -24,7 +24,7 @@
   "definitions": {
     "policy": {
       "type": "object",
-      "description": "One registry entry. Exactly one of origin_failure/universal_invariant must be present for an active or candidate entry (Python-level, see module description) -- both are declared optional here so the schema can accept either shape. `statement` is a short (one-line) human label/summary; the substantive, individually-evidenced content lives in `clauses`.",
+      "description": "One registry entry. Exactly one of origin_failure/universal_invariant must be present for an active or candidate entry (a validator check, see the schema description) -- both are declared optional here so the schema can accept either shape. `statement` is a short (one-line) human label/summary; the substantive, individually-evidenced content lives in `clauses`.",
       "required": [
         "policy_id",
         "owner",
@@ -108,9 +108,11 @@
     },
     "clause": {
       "type": "object",
-      "description": "One distinct invariant/HITL boundary/fail-closed rule/exception this policy carries. clause_id is stable (Python-level pattern: `<POLICY_ID>.C<n>`) so evidence entries and the baseline contract fixture can reference it durably even if the statement prose is later reworded.",
+      "description": "One distinct invariant/HITL boundary/fail-closed rule/exception this policy carries. clause_id is stable (validator-checked pattern: `<POLICY_ID>.C<n>`) so evidence entries and the baseline contract fixture can reference it durably even if the statement prose is later reworded.",
       "required": [
         "clause_id",
+        "allowed_evidence_kinds",
+        "protected",
         "statement"
       ],
       "additionalProperties": false,
@@ -118,6 +120,24 @@
         "clause_id": {
           "type": "string",
           "minLength": 1
+        },
+        "allowed_evidence_kinds": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The evidence kinds this clause admits (closed set). file = a tracked file entry; predicate = the clause's dedicated predicate in the claim-predicate sources (a file entry too -- its presence is required of a clause that admits predicate); approval = a non-file entry {kind: approval, ref: <campaign-id>:h<n>}, for a clause whose content is itself a human decision; e2e_step = a non-file entry {kind: e2e_step, ref: <single|multi>:<step>:<commit | hint tag>}. The registry cap on which clause may rest on an approval is exactly this list (decision 29).",
+          "items": {
+            "type": "string",
+            "enum": [
+              "file",
+              "predicate",
+              "approval",
+              "e2e_step"
+            ]
+          }
+        },
+        "protected": {
+          "type": "boolean",
+          "description": "The clause is on the user-approved protection list (approval evs-rust-261122:h6). A mark only: no validator rule keys on it, and its meaning is held by the review gate."
         },
         "statement": {
           "type": "string",
@@ -127,14 +147,43 @@
     },
     "evidence_entry": {
       "type": "object",
-      "description": "A truthful, tracked, repo-relative implementation/test path plus the specific clause_id(s) it actually demonstrates, plus the exact executable assertion_ids within that path that back the claim -- an evidence entry that does not name which clause it supports, whose path is unrelated to the clause it claims, or whose assertion_ids are not real identifiers found in that exact path, is not admissible (Python-level, .claude/policies/runtime/policy_registry.py: supports[] and assertion_ids[] must both be nonempty; every supports[] entry must resolve to a real clause_id on this same policy; every assertion_ids[] entry must be an exact AST-derived unittest method/function name (.py), anchored shell function/variable/long-option name (.sh), anchored YAML mapping key (.yaml/.yml), or exact heading text (.md) found in the evidence path's own content -- never a substring match; the path itself must resolve against Git itself -- tracked in the repo's own index, byte-identical to the staged blob, and with no symlink at any path component).",
+      "description": "Either a FILE entry or a NON-FILE entry. A file entry (no `kind`) is a truthful, tracked, repo-relative implementation/test path plus the specific clause_id(s) it actually demonstrates, plus the exact executable assertion_ids within that path that back the claim -- an entry that does not name which clause it supports, whose path is unrelated to the clause it claims, or whose assertion_ids are not real identifiers found in that exact path, is not admissible (checked in .claude/rust/policy-audit/src/registry.rs: supports[] and assertion_ids[] must both be nonempty; every supports[] entry must resolve to a real clause_id on this same policy; every assertion_ids[] entry must be an exact function/variable/key/heading name found in the evidence path's own content -- never a substring match; the path itself must resolve against Git itself -- tracked in the repo's own index, byte-identical to the staged blob, and with no symlink at any path component). A non-file entry carries `kind` (approval | e2e_step) and `ref` instead of path/assertion_ids (the validator refuses the file fields on it, and `ref` on a file entry): only the grammar of ref and the clause's admitted kinds are checked here -- whether the ref exists is the verification gate's judgement.",
       "required": [
-        "path",
-        "supports",
-        "assertion_ids"
+        "supports"
       ],
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "ref"
+            ]
+          },
+          "else": {
+            "required": [
+              "path",
+              "assertion_ids"
+            ]
+          }
+        }
+      ],
       "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "approval",
+            "e2e_step"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
         "path": {
           "type": "string",
           "minLength": 1
@@ -157,7 +206,7 @@
     },
     "removal_evidence": {
       "type": "object",
-      "description": "Optional. Only meaningful for a `retired` policy that a future cycle wants to actually delete from this file -- removal is eligible only when status == contract_e2e_green with a path that resolves (Python-level, .claude/policies/runtime/policy_registry.py check-removal).",
+      "description": "Optional. Only meaningful for a `retired` policy that a future cycle wants to actually delete from this file -- removal is eligible only when status == contract_e2e_green with a path that resolves (checked in .claude/rust/policy-audit/src/registry.rs, check-removal; the artifact carries policy_id and a PASS result, nothing else is read).",
       "required": [
         "status"
       ],

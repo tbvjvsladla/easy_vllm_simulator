@@ -24,7 +24,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_DUP.C1"
           ],
@@ -60,7 +60,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_DUP.C1"
           ],
@@ -96,7 +96,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "test_bad.C1"
           ],
@@ -132,7 +132,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_OTHER.C1"
           ],
@@ -168,7 +168,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_PROV.C1"
           ],
@@ -204,7 +204,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_PROV0.C1"
           ],
@@ -240,7 +240,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_LAZY.C1"
           ],
@@ -276,7 +276,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_LAZY2.C1"
           ],
@@ -312,7 +312,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_REVSHAPE.C1"
           ],
@@ -348,7 +348,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_REVREASON.C1"
           ],
@@ -384,7 +384,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_ARITH.C1"
           ],
@@ -420,7 +420,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_NEVER.C1"
           ],
@@ -456,7 +456,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_BADADD.C1"
           ],
@@ -492,7 +492,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_FUTURE.C1"
           ],
@@ -528,7 +528,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_ORDER.C1"
           ],
@@ -564,7 +564,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_STALE.C1"
           ],
@@ -600,7 +600,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_STALE_OK.C1"
           ],
@@ -636,7 +636,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_DUEWIN.C1"
           ],
@@ -672,7 +672,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_DUEEDGE.C1"
           ],
@@ -709,7 +709,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_OVER.C1"
           ],
@@ -746,7 +746,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_OVER_OK.C1"
           ],
@@ -783,7 +783,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_LIVEMETA.C1"
           ],
@@ -821,7 +821,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_DANGLE.C1"
           ],
@@ -858,7 +858,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_CYA.C1"
           ],
@@ -895,7 +895,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_CYB.C1"
           ],
@@ -932,7 +932,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_NOREASON.C1"
           ],
@@ -969,7 +969,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "TEST_REASON.C1"
           ],

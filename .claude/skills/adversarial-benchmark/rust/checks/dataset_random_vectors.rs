@@ -5,10 +5,9 @@
 #[path = "dataset_common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Record;
 use common::*;
 use sweep_stop::dataset_random::PythonRandom;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
 
 #[test]
 fn seeded_draws_equal_the_standard_library() {
@@ -18,18 +17,18 @@ fn seeded_draws_equal_the_standard_library() {
     for vector in &vectors {
         let vector = dict(vector);
         let seed = text(field(vector, "seed"));
-        let PyValue::Int(bound) = field(vector, "bound") else {
+        let Record::Integer(bound) = field(vector, "bound") else {
             panic!("bound is an integer")
         };
-        let bound = u64::try_from(bound.clone()).expect("bound fits 64 bits");
-        let mut generator = PythonRandom::from_text(&PyStr::new(&seed)).expect("encodable seed");
+        let bound = bound.parse::<u64>().expect("bound fits 64 bits");
+        let mut generator = PythonRandom::from_text(&seed);
         let drawn: Vec<String> = (0..40)
             .map(|_| generator.randbelow(bound).to_string())
             .collect();
         let wanted: Vec<String> = list(field(vector, "draws").clone())
             .iter()
             .map(|draw| match draw {
-                PyValue::Int(number) => number.to_string(),
+                Record::Integer(number) => number.to_string(),
                 other => panic!("draw {}", other.repr()),
             })
             .collect();
@@ -38,15 +37,4 @@ fn seeded_draws_equal_the_standard_library() {
         }
     }
     assert!(failures.is_empty(), "differing sequences {failures:?}");
-}
-
-#[test]
-fn a_seed_with_a_lone_surrogate_cannot_be_encoded() {
-    let seed =
-        PyStr::from_code_points(vec![u32::from('a'), 0xD800, u32::from(':'), u32::from('1')]);
-    let failure = PythonRandom::from_text(&seed).err().expect("refused");
-    assert_eq!(
-        failure.message(),
-        "'utf-8' codec can't encode character '\\ud800' in position 1: surrogates not allowed"
-    );
 }

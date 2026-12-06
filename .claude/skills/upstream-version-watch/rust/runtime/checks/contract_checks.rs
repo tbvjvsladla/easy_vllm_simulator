@@ -266,8 +266,8 @@ fn scripts(name: &str) -> String {
     format!(".claude/skills/upstream-version-watch/scripts/{name}")
 }
 
-/// Every launcher exists; an empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` and a root without the executable are exit 2 with
-/// nothing on stdout; a root holding the build starts the bin. policy-distribution's `--help` loop needs exit 0.
+/// An empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` is exit 2 and a missing executable is exit 127.
+/// Both leave stdout empty. A root holding the build starts the binary.
 #[test]
 fn launchers_and_the_runtime_root_override() {
     let s = scratch("launch");
@@ -276,11 +276,11 @@ fn launchers_and_the_runtime_root_override() {
     std::fs::create_dir_all(&empty_root).unwrap();
     for (launcher, _) in LAUNCHERS {
         assert!(root().join(launcher).is_file(), "{launcher}");
-        for bad in [Path::new(""), empty_root.as_path()] {
+        for (bad, expected) in [(Path::new(""), 2), (empty_root.as_path(), 127)] {
             let out = launch(bad, &s.0, launcher, &["--help"]);
             assert_eq!(
                 out.status.code(),
-                Some(2),
+                Some(expected),
                 "{launcher} with runtime root {bad:?}"
             );
             assert_eq!(text(&out.stdout), "", "{launcher}");
@@ -744,7 +744,7 @@ fn inline_json_lines_for_the_shell_consumers() {
             "cfg",
             "1",
             "200",
-            "pass",
+            "PASS",
             "chat.content",
             "5",
             "",
@@ -2077,7 +2077,7 @@ fn line_set(out: &str) -> Vec<String> {
 ///   top entries, not below the subdirectories of a POST top directory); nothing when every name is clean; exit 0.
 /// - `retirement-scan STALE`, stdin the active surface (paths relative to the work tree, one per line): stdout first line
 ///   the number of regular files it classified, then one `<path>:<line number>:<line>` per reference to STALE that is not
-///   the owner path `.claude/skills/upstream-version-watch/<STALE>` (Rust `checks/` files and the parity fixtures are
+///   the owner path `.claude/skills/upstream-version-watch/<STALE>` (Rust `checks/` fixtures are
 ///   counted, not read); an empty list or a symbolic link in it is exit 1.
 /// - a wrong argument count is exit 2. policy-distribution `checks.rs:735-739` matches three tokens of the source.
 #[test]
@@ -2211,17 +2211,13 @@ fn sub_runner_delivered_subcommands() {
         &work.join(".claude/rust/policy-gate/checks/t.rs"),
         "// scripts/old_tool.sh\n",
     );
-    write(
-        &work.join(".claude/rust/parity/cases/c.json"),
-        "\"scripts/old_tool.sh\"\n",
-    );
     std::fs::create_dir_all(work.join("docs/dir")).unwrap();
-    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\n.claude/rust/parity/cases/c.json\ndocs/absent.md\ndocs/dir\n";
+    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\ndocs/absent.md\ndocs/dir\n";
     let out = sr(&["retirement-scan", stale], Some(list));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let so = text(&out.stdout);
     let mut lines = so.lines();
-    assert_eq!(lines.next(), Some("6"), "{so:?}");
+    assert_eq!(lines.next(), Some("5"), "{so:?}");
     let mut hits: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     hits.sort();
     assert_eq!(

@@ -28,12 +28,12 @@ use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use sweep_stop::guidellm_release::{fetch_latest, ReleaseRequest, ReleaseTransport};
+use agent_runtime_support::json::wire::Record;
 use sweep_stop::guidellm_release_http::{
     load_trust_roots, select_trust_sources, HttpEnvironment, HttpsTransport, PlatformTrust,
     TrustSources,
 };
 use sweep_stop::openssl_ca_directory::subject_name_hash;
-use sweep_stop::pyvalue::PyValue;
 
 fn environment(
     file: Option<&str>,
@@ -156,7 +156,7 @@ fn lookup(server: &Authority, mut environment: HttpEnvironment) -> bool {
     let handle = serve_once(listener, server_config(server), reply);
     environment.https_proxy = Some(format!("http://127.0.0.1:{port}"));
     let transport = HttpsTransport::with_environment(environment);
-    let outcome = fetch_latest(&PyValue::str("vllm-project/guidellm"), &transport);
+    let outcome = fetch_latest(&Record::String("vllm-project/guidellm".to_owned().into()), &transport);
     let served = handle.join().expect("server thread");
     match outcome {
         Ok(_) => {
@@ -164,7 +164,7 @@ fn lookup(server: &Authority, mut environment: HttpEnvironment) -> bool {
             true
         }
         Err(failure) => {
-            assert_eq!(failure.class, "URLError", "{failure:?}");
+            assert_eq!(failure.class(), "URLError", "{failure:?}");
             assert!(
                 served.is_err(),
                 "an untrusted peer must never be sent the request"
@@ -287,7 +287,7 @@ fn the_transport_is_usable_as_a_release_transport_object() {
     fn takes(_: &dyn ReleaseTransport, _: &ReleaseRequest) {}
     let transport = HttpsTransport::with_environment(HttpEnvironment::default());
     let request =
-        sweep_stop::guidellm_release::latest_request(&PyValue::str("a/b")).expect("request");
+        sweep_stop::guidellm_release::latest_request(&Record::String("a/b".to_owned().into())).expect("request");
     takes(&transport, &request);
 }
 

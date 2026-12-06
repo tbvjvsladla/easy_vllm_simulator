@@ -2,19 +2,16 @@
 //! `read_declaration`, `campaigns_dir`, `active_campaign_id`, `derive_path` and the constants and the exception they need.
 //! No writer, relay or campaign action is ported.
 //!
-//! **Scope (contract C3).** This is the *fixed current source* of that module. The original predicate loaded the checkout's
-//! `campaign_init.py` with Python's import system and called it; a checkout whose copy is some other program (top-level
-//! raise, syntax error, empty module, `sys.exit`) is a different contract that cannot be reproduced without running Python.
-//! Callers that need to tell the two apart ask [`crate::topology::Predicate`] to gate on a registered source identity
-//! (see `ROOT_ABI_PROPOSAL.json`); nothing here pretends that an arbitrary file is the current source.
+//! The topology predicate uses this read side when the checkout carries the native campaign launcher.
 //!
 //! Values keep Python's types where the original's callers can observe them: the declaration is a JSON document
-//! ([`PyValue`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
+//! ([`Record`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
-use crate::topology::{Crash, Detail, Frame, Where};
-use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text, utf8_error_text, LoadError};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::pyprofile::{path_from_str, repr_path, trim_space};
+use crate::topology::{path_encode_crash, Crash, Detail, Frame, Where};
+use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
+use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -29,7 +26,7 @@ pub const LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/campaig
 
 /// `PurgeGateRefusal`: the exception `derive_path` raises (its text is the message).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PurgeGateRefusal(pub PyStr);
+pub struct PurgeGateRefusal(pub String);
 
 /// `str(PurePosixPath(text))` over any code unit (bytes of an OS path, or the code points of a Python `str`): repeated slashes
 /// collapse (exactly two leading slashes stay), `.` components go, `..` stays. One rule for both so that path *text* can keep
@@ -87,10 +84,10 @@ pub fn join(base: &[u8], part: &[u8]) -> Vec<u8> {
 
 /// `str(Path(base) / part)` for Python text, kept as code points (lone surrogates and NUL are legal path text; only the file
 /// system rejects them).
-pub fn join_text(base: &PyStr, part: &PyStr) -> PyStr {
-    PyStr::from_code_points(join_units(
-        base.code_points(),
-        part.code_points(),
+fn join_text(base: &Text<'_>, part: &Text<'_>) -> Text<'static> {
+    Text::from_code_points(join_units(
+        &base.code_points().collect::<Vec<_>>(),
+        &part.code_points().collect::<Vec<_>>(),
         u32::from(b'/'),
         u32::from(b'.'),
     ))
@@ -124,16 +121,13 @@ fn stat_kind(path: &[u8]) -> Result<Option<bool>, std::io::Error> {
     }
 }
 
-/// `strerror(errno)` as Python's `OSError` text: `[Errno N] message: 'path'`.
-pub fn os_error_text(error: &std::io::Error, path: &[u8]) -> PyStr {
+pub(crate) fn os_error_message(error: &std::io::Error, path: &[u8]) -> String {
     let number = error.raw_os_error().unwrap_or(0);
     let full = error.to_string();
     let message = full
         .strip_suffix(&format!(" (os error {number})"))
         .unwrap_or(&full);
-    let mut text = PyStr::new(&format!("[Errno {number}] {message}: "));
-    text.push_str(&crate::pyprofile::fs_decode(path).repr());
-    text
+    format!("[Errno {number}] {message}: {}", repr_path(path))
 }
 
 /// `Path.read_text(encoding="utf-8")`: `Err(Ok(error))` is an `OSError` (what `open` raises), `Err(Err(message))` the
@@ -167,40 +161,37 @@ pub fn os_detail(error: &std::io::Error, path: &[u8]) -> Detail {
     }
 }
 
-pub fn read_text(path: &[u8]) -> Result<PyStr, ReadFailure> {
+pub fn read_text(path: &[u8]) -> Result<String, ReadFailure> {
     let mut file = std::fs::File::open(os_path(path)).map_err(ReadFailure::Os)?;
     if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
         return Err(ReadFailure::Os(std::io::Error::from_raw_os_error(21)));
     }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes).map_err(ReadFailure::Os)?;
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(PyStr::new(&text.replace("\r\n", "\n").replace('\r', "\n"))),
-        Err(error) => {
-            let (start, end, reason) =
-                agent_runtime_support::pyjson::utf8_error_parts(&bytes, &error);
-            Err(ReadFailure::Decode(DecodeInfo {
-                message: utf8_error_text(&bytes, &error),
-                object: bytes.clone(),
-                start,
-                end,
-                reason: reason.to_string(),
-            }))
-        }
+    match decode_file_utf8(&bytes) {
+        Ok(text) => Ok(text.into_owned()),
+        Err(error) => Err(ReadFailure::Decode(DecodeInfo {
+            message: error.to_string(),
+            object: bytes,
+            start: error.range.start,
+            // This diagnostic field historically carries the length of the undecodable run.
+            end: error.range.len(),
+            reason: error.reason.to_string(),
+        })),
     }
 }
 
 /// `_read_json(path)`: the decoded document, or `None` for an `OSError` or a `ValueError` (invalid JSON or invalid UTF-8).
 /// A document nested past the recursion limit is the `RecursionError` the original lets through.
-pub fn read_json(path: &[u8]) -> Result<Option<PyValue>, Crash> {
+pub fn read_json(path: &[u8]) -> Result<Option<Record>, Crash> {
     let Ok(text) = read_text(path) else {
         return Ok(None);
     };
-    match loads_text(&text) {
-        Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => Err(Crash::new(
+    match wire::from_str(&text) {
+        Ok(document) => Ok(Some(Record::decode(document.root()))),
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::from_message(
             "RecursionError",
-            &PyStr::new(&format!("{error}")),
+            &error.to_string(),
             Where::Opaque,
         )),
         Err(_) => Ok(None),
@@ -208,11 +199,34 @@ pub fn read_json(path: &[u8]) -> Result<Option<PyValue>, Crash> {
 }
 
 /// `read_declaration(base)`: the declaration if it is a JSON object, else `{}`.
-pub fn read_declaration(base: &[u8]) -> Result<PyDict, Crash> {
-    Ok(match read_json(&join(base, b"campaign.yaml"))? {
-        Some(PyValue::Dict(dict)) => dict,
-        _ => PyDict::new(),
+pub fn read_declaration(base: &[u8]) -> Result<Record, Crash> {
+    with_declaration_fields(base, |fields| {
+        Ok(Record::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
+                .collect(),
+        ))
     })
+}
+
+/// Read just the fields needed by an open declaration consumer.
+pub fn with_declaration_fields<T>(
+    base: &[u8],
+    read: impl FnOnce(wire::Fields<'_>) -> Result<T, Crash>,
+) -> Result<T, Crash> {
+    let Ok(text) = read_text(&join(base, b"campaign.yaml")) else {
+        return read(wire::Fields::default());
+    };
+    match wire::from_str(&text) {
+        Ok(document) => read(document.root().as_object().unwrap_or_default()),
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::from_message(
+            "RecursionError",
+            &error.to_string(),
+            Where::Opaque,
+        )),
+        Err(_) => read(wire::Fields::default()),
+    }
 }
 
 /// `campaigns_dir(repo_root)`: `repo_root` or the module's own root (`module_root`) joined with `campaigns`.
@@ -230,11 +244,11 @@ pub fn active_campaign_id(
     repo_root: Option<&[u8]>,
     module_root: &[u8],
     module_file: &[u8],
-) -> Result<PyStr, Crash> {
+) -> Result<String, Crash> {
     let base = campaigns_dir(repo_root, module_root);
     let pointer = join(&base, b"ACTIVE");
-    let site = |frames: Vec<Frame>, class: &'static str, message: PyStr, detail: Detail| {
-        Crash::new(
+    let site = |frames: Vec<Frame>, class: &'static str, message: String, detail: Detail| {
+        Crash::from_message(
             class,
             &message,
             Where::Campaign {
@@ -248,7 +262,7 @@ pub fn active_campaign_id(
         site(
             Vec::new(),
             os_class(&error),
-            os_error_text(&error, &pointer),
+            os_error_message(&error, &pointer),
             os_detail(&error, &pointer),
         )
     })?;
@@ -260,7 +274,7 @@ pub fn active_campaign_id(
                 return Err(site(
                     Frame::pathlib_open(),
                     class,
-                    os_error_text(&error, &pointer),
+                    os_error_message(&error, &pointer),
                     os_detail(&error, &pointer),
                 ));
             }
@@ -268,7 +282,7 @@ pub fn active_campaign_id(
                 return Err(site(
                     Frame::pathlib_read(),
                     "UnicodeDecodeError",
-                    PyStr::new(&info.message),
+                    info.message,
                     Detail::Decode {
                         encoding: "utf-8",
                         object: info.object,
@@ -279,26 +293,27 @@ pub fn active_campaign_id(
                 ));
             }
         };
-        let name = text.strip();
-        if !name.code_points().is_empty() {
-            let bytes = match crate::pyprofile::fs_encode(&name) {
-                Ok(bytes) => bytes,
-                Err(_) => return Ok(PyStr::new(BOOTSTRAP)),
+        let name = text.trim_matches(trim_space);
+        if !name.is_empty() {
+            let path = match path_from_str(name) {
+                Ok(path) => path,
+                Err(_) => return Ok(BOOTSTRAP.to_owned()),
             };
-            let directory = is_dir(&join(&base, &bytes)).map_err(|error| {
+            let path = join(&base, path.as_os_str().as_bytes());
+            let directory = is_dir(&path).map_err(|error| {
                 site(
                     Vec::new(),
                     os_class(&error),
-                    os_error_text(&error, &join(&base, &bytes)),
-                    os_detail(&error, &join(&base, &bytes)),
+                    os_error_message(&error, &path),
+                    os_detail(&error, &path),
                 )
             })?;
             if directory {
-                return Ok(name);
+                return Ok(name.to_owned());
             }
         }
     }
-    Ok(PyStr::new(BOOTSTRAP))
+    Ok(BOOTSTRAP.to_owned())
 }
 
 /// The `OSError` subclass Python raises for the errno.
@@ -328,25 +343,42 @@ pub struct ModuleSite<'a> {
     pub file: &'a [u8],
 }
 
+/// Derive a campaign path from a UTF-8 ID or from the active pointer.
 pub fn derive_path(
     kind: &str,
     cell: Option<&str>,
     sweep: Option<&str>,
     context: Option<&str>,
-    camp_id: Option<&PyStr>,
+    camp_id: Option<&str>,
     repo_root: Option<&[u8]>,
     site: ModuleSite<'_>,
 ) -> Result<Derived, Crash> {
-    let (module_root, module_file) = (site.root, site.file);
-    let camp = match camp_id.filter(|id| !id.code_points().is_empty()) {
-        Some(id) => id.clone(),
-        None => active_campaign_id(repo_root, module_root, module_file)?,
+    let active;
+    let camp_id = match camp_id.filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => {
+            active = active_campaign_id(repo_root, site.root, site.file)?;
+            &active
+        }
     };
-    let camp_bytes = crate::pyprofile::fs_encode(&camp)
-        .map_err(|failure| crate::topology::encode_crash(&camp, &failure))?;
-    let base = join(&campaigns_dir(repo_root, module_root), &camp_bytes);
-    let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(PyStr::new(&text)));
-    Ok(match kind {
+    let camp_path =
+        path_from_str(camp_id).map_err(|failure| path_encode_crash(camp_id, &failure))?;
+    let base = join(
+        &campaigns_dir(repo_root, site.root),
+        camp_path.as_os_str().as_bytes(),
+    );
+    Ok(derive_at(base, kind, cell, sweep, context))
+}
+
+fn derive_at(
+    base: Vec<u8>,
+    kind: &str,
+    cell: Option<&str>,
+    sweep: Option<&str>,
+    context: Option<&str>,
+) -> Derived {
+    let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(text));
+    match kind {
         "root" => Derived::Path(base),
         "config" | "lockset" | "cell-status" => match cell.filter(|c| !c.is_empty()) {
             None => refuse(format!(
@@ -382,19 +414,15 @@ pub fn derive_path(
         "pending-hitl" => Derived::Path(join(&join(&base, b"relay"), b"pending_hitl.json")),
         "evidence" => Derived::Path(join(&base, b"evidence_pointers.json")),
         "phases" => Derived::Path(join(&base, b"phases")),
-        other => refuse(format!(
-            "알 수 없는 파생 종류: {}",
-            PyStr::new(other).repr()
-        )),
-    })
+        other => refuse(format!("알 수 없는 파생 종류: {}", repr_str(other))),
+    }
 }
 
 /// Strict UTF-8 decode helper shared with the predicate (`bytes.decode("utf-8")`).
-pub fn decode(bytes: &[u8]) -> Result<PyStr, String> {
-    decode_utf8_strict(bytes).map_err(|_| match std::str::from_utf8(bytes) {
-        Err(error) => utf8_error_text(bytes, &error),
-        Ok(_) => String::new(),
-    })
+pub fn decode(bytes: &[u8]) -> Result<String, String> {
+    decode_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|error| error.to_string())
 }
 
 // ── the loaded module's own location, and the typed `derive_path("root", camp_id=...)` the repeat callers ask ──────────────
@@ -427,9 +455,9 @@ pub fn module_site(module: &[u8]) -> Result<OwnedModuleSite, Crash> {
         .filter(|part| !part.is_empty())
         .collect();
     if parts.len() < 5 {
-        return Err(Crash::new(
+        return Err(Crash::from_message(
             "IndexError",
-            &PyStr::new("4"),
+            "4",
             Where::Campaign {
                 module: module.to_vec(),
                 frames: Vec::new(),
@@ -450,29 +478,44 @@ pub fn module_site(module: &[u8]) -> Result<OwnedModuleSite, Crash> {
     })
 }
 
-/// `str(derive_path("root", camp_id=camp_id))` as the repeat callers use it, with any JSON value as `camp_id`: a falsy value
-/// means the active campaign (`camp_id or active_campaign_id()`), a text is a path component (an absolute one replaces the
-/// campaigns directory, `..` stays lexical), any other truthy type is the `TypeError` of `Path / value`. The result stays
-/// path *text* - nothing is encoded for the file system here.
-pub fn derive_root_path(camp_id: &PyValue, site: ModuleSite<'_>) -> Result<PyStr, Crash> {
-    let camp = if camp_id.is_truthy() {
-        camp_id.clone()
-    } else {
-        PyValue::Str(active_campaign_id(None, site.root, site.file)?)
-    };
-    let PyValue::Str(name) = camp.peel() else {
-        return Err(Crash::new(
-            "TypeError",
-            &PyStr::new(&format!(
-                "unsupported operand type(s) for /: 'PosixPath' and '{}'",
-                camp.type_name()
-            )),
-            Where::Campaign {
-                module: site.file.to_vec(),
-                frames: Vec::new(),
-            },
-        ));
+/// The campaign selector observed by the root derivation.
+pub enum RootCampaign {
+    Active,
+    Named(Text<'static>),
+    Invalid(&'static str),
+}
+
+impl From<&Record> for RootCampaign {
+    fn from(value: &Record) -> Self {
+        if !value.is_truthy() {
+            Self::Active
+        } else if let Some(name) = value.text() {
+            Self::Named(name.clone())
+        } else {
+            Self::Invalid(value.type_name())
+        }
+    }
+}
+
+/// Derive the root path as text, preserving lexical components and code points.
+pub fn derive_root_path(
+    camp_id: RootCampaign,
+    site: ModuleSite<'_>,
+) -> Result<Text<'static>, Crash> {
+    let name = match camp_id {
+        RootCampaign::Active => Text::from(active_campaign_id(None, site.root, site.file)?),
+        RootCampaign::Named(name) => name,
+        RootCampaign::Invalid(kind) => {
+            return Err(Crash::from_message(
+                "TypeError",
+                &format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'"),
+                Where::Campaign {
+                    module: site.file.to_vec(),
+                    frames: Vec::new(),
+                },
+            ));
+        }
     };
     let campaigns = crate::pyprofile::fs_decode(&campaigns_dir(None, site.root));
-    Ok(join_text(&campaigns, name))
+    Ok(join_text(&campaigns, &name))
 }

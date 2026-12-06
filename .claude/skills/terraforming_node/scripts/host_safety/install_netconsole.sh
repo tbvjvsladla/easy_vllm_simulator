@@ -11,7 +11,7 @@
 #   환경값 = manifest(output/multi/manifest.yaml nodes[])에서 읽는다(인터페이스는 `ip route get` 으로 결정론 해소).
 #   실행 주체 = 사람(HITL sudo): sudo bash install_netconsole.sh --apply
 #   기본 = dry-run(무엇을 설치할지 표시만). 멱등 — 재실행 안전. 양 노드 각각 실행.
-# 종료코드: 0=성공(또는 dry-run) · 1=전제 실패 · 2=설치/검증 실패.
+# 종료코드는 --help 에서 확인한다.
 set -uo pipefail
 
 APPLY=0; MANIFEST=""
@@ -19,7 +19,11 @@ for a in "$@"; do
   case "$a" in
     --apply) APPLY=1 ;;
     --manifest=*) MANIFEST="${a#*=}" ;;
-    *) echo "알 수 없는 인자: $a (사용: $0 [--apply] [--manifest=PATH])" >&2; exit 1 ;;
+    -h|--help)
+      printf '사용: %s [--apply] [--manifest=PATH]\n' "$0"
+      printf '종료: 0 성공/dry-run/도움말 · 1 전제·설치·검증 실패 · 2 인자 오류\n'
+      exit 0 ;;
+    *) echo "알 수 없는 인자: $a (사용: $0 [--apply] [--manifest=PATH])" >&2; exit 2 ;;
   esac
 done
 
@@ -110,7 +114,7 @@ modprobe -r netconsole 2>/dev/null || true
 modprobe netconsole
 # SIGPIPE 안전 확인: pipefail 하 `lsmod | grep -q` 는 grep -q 조기종료로 lsmod 에 SIGPIPE(141) 를 내는
 # 경쟁이 있다(모듈은 로드됐는데 FAIL 오판 — 2026-07-30 실전 교훈). 파이프 없이 /proc/modules 를 본다.
-grep -q '^netconsole ' /proc/modules || { echo "FAIL: netconsole not loaded" >&2; exit 2; }
+grep -q '^netconsole ' /proc/modules || { echo "FAIL: netconsole not loaded" >&2; exit 1; }
 
 echo "[netconsole] OK: $SELF_IP -> $PEER_IP:514 (수신 로그: /var/log/remote-kmsg-${PEER_IP}.log)"
 echo "[netconsole] 자체시험: echo \"netconsole-selftest\" | sudo tee /dev/kmsg → 상대 노드 파일에 도착해야 함"

@@ -9,15 +9,14 @@
 use crate::argv::{self, resolve_topology_args as arg, Outcome, RESOLVE_TOPOLOGY};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
-use crate::dataset_prep_cli::{exit_status, StreamsConsole};
+use crate::dataset_prep_cli::StreamsConsole;
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
 use crate::resolve_topology::{
-    resolve, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
+    resolve_repository, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
 };
 use crate::resolve_topology_selftest::{self_test, SelfTestSources};
 use crate::terminal;
+use std::ffi::OsString;
 
 /// What the command line needs besides its arguments: the interpreter of the parity owner and the sources of the
 /// self-test (both come from the environment of the process; checks build their own).
@@ -37,20 +36,21 @@ impl Runtime {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_with(args, &Runtime::from_environment(), io)
 }
 
 /// [`run`] with an explicit runtime.
-pub fn run_with(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run_with(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, runtime, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&failure.line());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
@@ -58,19 +58,9 @@ pub fn run_with(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 
     io.finish(status)
 }
 
-/// `Class: message` as the interpreter prints the last traceback line.
-fn traceback_line(failure: &Failure) -> PyStr {
-    let mut text = PyStr::new(failure.class);
-    if !failure.message.is_empty() {
-        text.push_str(": ");
-        text.push_py(&failure.message);
-    }
-    text
-}
-
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
 pub fn main_with(
-    args: &[PyStr],
+    args: &[OsString],
     runtime: &Runtime,
     console: &mut dyn Console,
 ) -> Result<i32, Failure> {
@@ -78,46 +68,47 @@ pub fn main_with(
         Outcome::Run(matches) => matches,
         Outcome::Help => {
             console.help(RESOLVE_TOPOLOGY.help(terminal::columns()));
-            return Err(Failure::new("SystemExit", "0"));
+            return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(RESOLVE_TOPOLOGY.usage(terminal::columns()));
+            let mut text = RESOLVE_TOPOLOGY.usage(terminal::columns()).to_owned();
             text.push_str(RESOLVE_TOPOLOGY.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
-            text.push_str("\n");
+            text.push_str(&message);
+            text.push('\n');
             console.error(&text);
-            return Err(Failure::new("SystemExit", "2"));
+            return Err(Failure::Exit(2));
         }
     };
     if matches.flag(arg::SELF_TEST) {
         return self_test(console, &runtime.resolve, &runtime.sources);
     }
-    let repo = match matches.value(arg::REPO) {
-        Some(repo) if !repo.is_empty() => repo.clone(),
+    let repo = match matches.path(arg::REPO) {
+        Some(repo) if !repo.as_os_str().is_empty() => repo.to_path_buf(),
         _ => {
-            console.error(&PyStr::new(&format!("{TAG} ERROR --repo 가 필요하다\n")));
+            console.error(&format!("{TAG} ERROR --repo 가 필요하다\n"));
             return Ok(EXIT_USAGE);
         }
     };
-    let outcome = resolve(&PyValue::Str(repo), &PyValue::None, &runtime.resolve)?;
+    let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
     if outcome.code == EXIT_OK {
-        let mut origin = PyStr::new(&format!("{TAG} topology="));
-        origin.push_py(&outcome.topology.display_text());
+        let topology = outcome.topology.value().display_text();
+        let mut origin = format!("{TAG} topology=");
+        origin.push_str(&topology);
         origin.push_str(" ← ");
-        origin.push_py(&outcome.why);
-        origin.push_str("\n");
+        origin.push_str(&outcome.why);
+        origin.push('\n');
         console.error(&origin);
-        console.print(&outcome.topology.display_text())?;
+        console.print(&topology)?;
     } else {
         let label = if outcome.code == EXIT_UNTERRAFORMED {
             "미테라포밍"
         } else {
             "해소 불가"
         };
-        let mut refusal = PyStr::new(&format!("{TAG} {label} — "));
-        refusal.push_py(&outcome.why);
-        refusal.push_str("\n");
+        let mut refusal = format!("{TAG} {label} — ");
+        refusal.push_str(&outcome.why);
+        refusal.push('\n');
         console.error(&refusal);
     }
     Ok(outcome.code)

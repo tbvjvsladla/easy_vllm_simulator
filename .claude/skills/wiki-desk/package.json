@@ -7,8 +7,8 @@
   "scripts": {
     "test": "node --test",
     "check": "node --test checks/*.check.ts",
-    "sanitize": "node scripts/sanitize-check.ts",
-    "manifest": "node scripts/package-manifest.ts --check"
+    "sanitize": "bash rust/launch.sh sanitize-check",
+    "manifest": "bash rust/launch.sh package-manifest --check"
   },
   "engines": {
     "node": ">=24"

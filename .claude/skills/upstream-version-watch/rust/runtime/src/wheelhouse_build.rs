@@ -14,6 +14,15 @@ pub const TOOL: &str = "native_wheelhouse.py/v1";
 pub const SITE_DEFAULT: &str = "/usr/local/lib/python3.12/dist-packages";
 pub const SITES_DEFAULT: [&str; 3] = [SITE_DEFAULT, "/usr/lib/python3/dist-packages", "/usr/lib/python3.12/dist-packages"];
 pub const CUDA_LINK_DEFAULT: &str = "/usr/local/cuda";
+pub(super) const STAGED_CUDA_DIR: &str = "runtime-lib/cuda";
+pub(super) const STAGED_CUDA_ENV: [(&str, &str, &str); 2] = [
+    ("CUDA_HOME", "{OUT}/runtime-lib/cuda", STAGED_CUDA_DIR),
+    (
+        "TRITON_PTXAS_PATH",
+        "{OUT}/runtime-lib/cuda/bin/ptxas",
+        "runtime-lib/cuda/bin/ptxas",
+    ),
+];
 const DEFLATE_LEVEL: u8 = 1;
 const EXCLUDE_PIP: &str = "설치기 자신 — venv 부트스트랩(ensurepip)이 소유한다. 설치 도중 실행 중인 설치기를 교체하지 않는다.";
 const INSTALL_MARKERS: [&str; 3] = ["INSTALLER", "REQUESTED", "direct_url.json"];
@@ -165,6 +174,16 @@ pub struct AcceptMeta {
     pub image_tag: Option<String>,
     pub image_ids: Vec<String>,
 }
+impl AcceptMeta {
+    pub(crate) fn approved_image_ids(&self) -> &[String] {
+        if self.image_ids.is_empty() {
+            std::slice::from_ref(&self.image_id)
+        } else {
+            &self.image_ids
+        }
+    }
+}
+
 pub type Accept = BTreeMap<String, (String, String)>;
 
 pub fn is_utc(s: &str) -> bool {
@@ -196,16 +215,19 @@ pub fn parse_accept(items: &[String]) -> Result<Accept, Err> {
     Ok(out)
 }
 
-pub fn load_accept_file(path: &Path) -> Result<(Accept, AcceptMeta), Err> {
-    let raw = std::fs::read(path).map_err(|e| Err::Crash(format!("OSError: {e}")))?;
-    let Ok(doc) = loads(&raw) else { return wh(format!("승인 파일 JSON 오류: {}", path.display())) };
+fn acceptance_images(doc: &J) -> &[J] {
+    match (doc.get("images"), doc.get("image")) {
+        (Some(J::Arr(images)), _) => images,
+        (_, Some(image @ J::Obj(_))) => std::slice::from_ref(image),
+        _ => &[],
+    }
+}
+
+pub(super) fn parse_accept_document(raw: &[u8], path: &Path) -> Result<(J, Accept), Err> {
+    let Ok(doc) = loads(raw) else { return wh(format!("승인 파일 JSON 오류: {}", path.display())) };
     let need = ["schema_version", "approved_by", "approved_utc", "accepted_mismatches", "image_inherent_conflicts"];
     let mut miss: Vec<&str> = need.iter().copied().filter(|k| doc.get(k).is_none()).collect();
-    let imgs: Vec<J> = match (doc.get("images"), doc.get("image")) {
-        (Some(J::Arr(a)), _) => a.clone(),
-        (_, Some(o @ J::Obj(_))) => vec![o.clone()],
-        _ => vec![],
-    };
+    let imgs = acceptance_images(&doc);
     if imgs.is_empty() {
         miss.push("images");
     }
@@ -228,11 +250,18 @@ pub fn load_accept_file(path: &Path) -> Result<(Accept, AcceptMeta), Err> {
             return wh("image_inherent_conflicts 항목에 pip_check_line 필수");
         }
     }
+    Ok((doc, acc))
+}
+
+pub fn load_accept_file(path: &Path) -> Result<(Accept, AcceptMeta), Err> {
+    let raw = std::fs::read(path).map_err(|e| Err::Crash(format!("OSError: {e}")))?;
+    let (doc, acc) = parse_accept_document(&raw, path)?;
+    let imgs = acceptance_images(&doc);
     let img = &imgs[0];
     let meta = AcceptMeta {
         sha256: sha256_hex(&raw),
-        approved_by,
-        approved_utc,
+        approved_by: doc.get("approved_by").and_then(J::str).unwrap_or("").trim().to_string(),
+        approved_utc: doc.get("approved_utc").and_then(J::str).unwrap_or("").to_string(),
         image_id: img.get("id").and_then(|x| x.str()).unwrap_or("").to_string(),
         image_tag: img.get("tag").and_then(|x| x.str()).map(String::from),
         image_ids: imgs.iter().filter_map(|i| i.get("id").and_then(|x| x.str()).map(String::from)).collect(),
@@ -364,7 +393,7 @@ fn ld_conf_dirs(src: &Source) -> Result<Vec<String>, Err> {
                     return Err(Err::Crash("IndexError: list index out of range".into()));
                 };
                 let pat = if pat.starts_with('/') { pat } else { join(&dirname(path), &pat) };
-                let hits: Vec<String> = src.index.keys().filter(|p| fnmatch(p, &pat)).cloned().collect();
+                let hits: Vec<String> = matching_names(src.index.keys(), &pat);
                 for p in hits {
                     parse(src, &p, depth + 1, out)?;
                 }
@@ -599,9 +628,36 @@ pub fn build(
     staging: Option<&Path>,
     accept_meta: Option<&AcceptMeta>,
 ) -> Result<J, Err> {
+    build_closure(
+        src,
+        out,
+        sites,
+        cuda_link,
+        generated_utc,
+        accept,
+        jobs,
+        staging,
+        accept_meta,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_closure(
+    src: &mut Source,
+    out: &Path,
+    sites: &[String],
+    cuda_link: &str,
+    generated_utc: &str,
+    accept: &Accept,
+    jobs: usize,
+    staging: Option<&Path>,
+    accept_meta: Option<&AcceptMeta>,
+    include_pip: bool,
+) -> Result<J, Err> {
     let t0 = std::time::Instant::now();
     if let Some(am) = accept_meta {
-        let ids: Vec<String> = if am.image_ids.is_empty() { vec![am.image_id.clone()] } else { am.image_ids.clone() };
+        let ids = am.approved_image_ids();
         if !ids.contains(&src.meta.id) {
             return wh(format!("승인 파일의 이미지 {ids:?} ∌ 재포장 대상 {} — 다른 이미지의 승인은 쓰지 않는다", src.meta.id));
         }
@@ -830,7 +886,7 @@ pub fn build(
 
     for d in &dists {
         let c = canon(&d.name);
-        if c == "pip" {
+        if c == "pip" && !include_pip {
             excluded.push(obj(vec![
                 ("name", J::s(&d.name)),
                 ("version", J::s(&d.version)),
@@ -1067,6 +1123,19 @@ pub fn build(
     }
     drop(jobs_list);
 
+    if include_pip
+        && records
+            .iter()
+            .filter(|r| canon(&r.name) == "pip" && r.wheel.is_some())
+            .count()
+            != 1
+    {
+        failures.push(failure(vec![(
+            "kind",
+            s_of("expected-one-staged-pip-wheel"),
+        )]));
+    }
+
     // 4) runtime-lib: the CUDA tree (compat included) + DT_NEEDED closure + dlopen families
     let mut cuda_real = src_ro.resolve(cuda_link);
     if cuda_real.as_ref().map_or(true, |c| src_ro.index.get(c).map_or(true, |e| e.0 != 'd')) {
@@ -1247,6 +1316,14 @@ pub fn build(
         }
     }
 
+    if include_pip {
+        env_map.retain(|(name, value)| {
+            STAGED_CUDA_ENV
+                .iter()
+                .any(|(key, expected, _)| name == key && value.str() == Some(*expected))
+        });
+    }
+
     let mut unowned: Vec<String> = Vec::new();
     let listed: HashSet<String> = dists.iter().flat_map(|d| d.rows.iter().map(move |(rel, _)| normpath(&join(&d.site, rel)))).collect();
     for (sd, loc) in &staged {
@@ -1293,16 +1370,7 @@ pub fn build(
         ("status", s_of(status)),
         ("failures", J::Arr(failures.clone())),
         ("warnings", J::Arr(warnings)),
-        (
-            "image",
-            obj(vec![
-                ("tag", J::opt(&meta.tag)),
-                ("id", J::s(&meta.id)),
-                ("repo_digests", J::strs(&meta.repo_digests)),
-                ("architecture", J::opt(&meta.architecture)),
-                ("os", J::opt(&meta.os)),
-            ]),
-        ),
+        ("image", meta.closure_image()),
         ("image_env", J::strs(&meta.env)),
         ("site_packages", J::Arr(sites_note)),
         ("python_tag", J::s(&py_tag)),
@@ -1358,7 +1426,7 @@ pub fn build(
                 ("covered_needed_edges", obj(vec![("wheel", J::Int(covered_wheel)), ("cuda-tree", J::Int(covered_cuda))])),
                 ("ld_library_path_template", J::Arr(template.into_iter().map(|(_, j)| j).collect())),
                 ("env_template", J::Obj(env_map)),
-                ("path_prepend_template", if cuda_real.is_some() { J::strs(["{OUT}/runtime-lib/cuda/bin"]) } else { J::Arr(vec![]) }),
+                ("path_prepend_template", if !include_pip && cuda_real.is_some() { J::strs(["{OUT}/runtime-lib/cuda/bin"]) } else { J::Arr(vec![]) }),
             ]),
         ),
         ("sizes", obj(vec![("wheelhouse_bytes", J::Int(du(&wh_dir))), ("runtime_lib_bytes", J::Int(du(&rl)))])),

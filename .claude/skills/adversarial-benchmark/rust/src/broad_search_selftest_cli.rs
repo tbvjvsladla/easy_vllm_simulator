@@ -17,25 +17,25 @@ use crate::conformance::Raised;
 use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::pystr::PyStr;
 use crate::verify_fixture::resolve_repo_root;
+use std::ffi::OsString;
 use std::path::Path;
 
 /// The deployed files `selftest_broad_search_cell_args` copies into its checkout, as repository-relative paths.
-pub const CELL_ARGS_DEPLOYED_FILES: [&str; 27] = cell_args::COPIES;
+pub const CELL_ARGS_DEPLOYED_FILES: [&str; 28] = cell_args::COPIES;
 
 /// The deployed files `selftest_broad_search_precheck` copies into its checkout, as repository-relative paths.
-pub const PRECHECK_DEPLOYED_FILES: [&str; 27] = precheck::COPIES;
+pub const PRECHECK_DEPLOYED_FILES: [&str; 28] = precheck::COPIES;
 
 type Verifier = fn(Option<&Path>, &mut dyn Console) -> Result<i32, Raised>;
 
 /// `selftest_broad_search_cell_args`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_cell_args(_args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_cell_args(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(cell_args::main, io)
 }
 
 /// `selftest_broad_search_precheck`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_precheck(_args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_precheck(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(precheck::main, io)
 }
 
@@ -47,15 +47,15 @@ fn run_verifier(verifier: Verifier, io: &mut Streams<'_>) -> i32 {
         // `SystemExit(reason)` with a string reason: the interpreter prints the string and a newline to standard
         // error, without a traceback, and exits 1.
         Err(raised) if raised.is_system_exit() => {
-            let mut text = raised.failure().message.clone();
-            text.push_str("\n");
+            let mut text = raised.failure().message().clone();
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
         Err(raised) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&raised));
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(traceback_line(&raised).to_string().as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }

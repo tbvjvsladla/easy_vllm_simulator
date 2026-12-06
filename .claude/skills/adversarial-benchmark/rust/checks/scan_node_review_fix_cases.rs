@@ -273,15 +273,13 @@ fn a_removed_working_directory_ends_like_the_originals_uncaught_oserror_with_no_
     assert!(!run.stderr.contains("work_dir") && !run.stdout.contains("null"));
 }
 
-fn unsupported_text(result: Result<role_contract_pystr::PyStr, Failure>) -> String {
+fn unsupported_text(result: Result<std::ffi::OsString, Failure>) -> String {
     match result {
         Err(Failure::Unsupported(reason)) => reason,
         Err(Failure::Raised(raised)) => panic!("raised {}", raised.class),
-        Ok(value) => panic!("unexpected user {:?}", value.to_utf8()),
+        Ok(value) => panic!("unexpected user {:?}", value.to_str()),
     }
 }
-
-use agent_runtime_support::pystr as role_contract_pystr;
 
 #[test]
 fn getuser_follows_the_originals_order_and_a_miss_is_an_explicit_boundary_never_a_null() {
@@ -301,14 +299,14 @@ fn getuser_follows_the_originals_order_and_a_miss_is_an_explicit_boundary_never_
     assert_eq!(
         user_from(env, passwd, 4242)
             .expect("env")
-            .to_utf8()
+            .to_str()
             .expect("utf-8"),
         "from-env"
     );
     assert_eq!(
         user_from(no_env, passwd, 4242)
             .expect("passwd")
-            .to_utf8()
+            .to_str()
             .expect("utf-8"),
         "alice"
     );
@@ -411,4 +409,3 @@ fn probe_children_see_the_callers_environment_not_the_plumbing_the_adapter_and_l
         "OWN=/user/own3 VAL=0 BR=<unset> CE=<unset> CO=<unset> CV=<unset> CB=<unset>"
     );
 }
-

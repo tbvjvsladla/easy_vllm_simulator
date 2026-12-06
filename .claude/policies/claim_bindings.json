@@ -225,12 +225,20 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C1"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
-        "assertion_ids": ["FILTER", "THRESH_MIB", "targets"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
       },
       {
         "path": ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
@@ -255,8 +263,12 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C2"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["without_apply_nothing_is_written_and_nothing_is_run", "apply_refuses_without_privilege"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C3": [
@@ -289,8 +301,16 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C5"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C6": [
@@ -299,16 +319,32 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C6"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
-        "assertion_ids": ["FILTER", "THRESH_MIB", "targets"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
-        "assertion_ids": ["SUDOERS_F", "TARGET_USER"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/common.rs",
+        "assertion_ids": ["place_sudoers"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["a_failing_visudo_leaves_no_fragment_and_exits_2", "the_sources_never_run_pkill_or_pgrep"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C7": [
@@ -317,12 +353,16 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C7"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
-        "assertion_ids": ["APPLY", "CKS_NOW", "LEVEL", "_KL", "_PP_BAD", "_PS_EN", "run", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/install.rs",
+        "assertion_ids": ["run", "l3", "GRUB_DROPIN_BODY"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
-        "assertion_ids": ["CONFIRM", "MODE", "PEER_IP", "bad", "ok"]
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["l3_apply_is_judged_by_kernel_facts", "with_kdump_is_refused", "the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer", "check_carries_a_previous_proof_and_never_creates_one"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/verify.rs",
+        "assertion_ids": ["crash_test", "carried_proof", "post_crash", "record"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C8": [
@@ -337,16 +377,16 @@
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C9": [
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/purge_host_safety.sh",
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/purge.rs",
+        "assertion_ids": ["GRUB_BAK", "gone", "run", "verify_pkg_absent", "verify_sysctl", "wd_pids"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
         "assertion_ids": [
-          "APPLY",
-          "GRUB_BAK",
-          "REQUIRE_SEED",
-          "_gone",
-          "run",
-          "verify_pkg_absent",
-          "verify_sysctl",
-          "wd_pids"
+          "a_purge_dry_run_changes_nothing",
+          "the_seed_gate_refuses_before_any_step_and_apply_needs_privilege",
+          "a_stale_backup_with_a_failed_copy_never_regenerates_grub",
+          "purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy"
         ]
       },
       {
@@ -400,8 +440,8 @@
         "assertion_ids": ["push_tag"]
       },
       {
-        "path": ".claude/rust/policy-predicates/src/claims_text.rs",
-        "assertion_ids": ["predicate_LAST_GOOD_ROLLBACK_ANCHOR_C1"]
+        "path": ".claude/rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_GIT_SINGLE_AUTHORITY_C1"]
       }
     ],
     "LAST_GOOD_ROLLBACK_ANCHOR.C2": [
@@ -688,8 +728,8 @@
     ],
     "TERRAFORM_FLAG_GATE.C4": [
       {
-        "path": ".claude/skills/wiki-desk/src/cli.ts",
-        "assertion_ids": ["runLocal"]
+        "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
       },
       {
         "path": ".claude/rust/policy-predicates/src/claims_owner.rs",
@@ -850,8 +890,8 @@
         "assertion_ids": ["cmd_finalize"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/cli.ts",
-        "assertion_ids": ["runLocal"]
+        "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
       }
     ],
     "LIBRARY_GROUNDING_FAIL_CLOSED.C5": [
@@ -860,12 +900,12 @@
         "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/accessor.ts",
-        "assertion_ids": ["resolveAccessor"]
+        "path": ".claude/skills/wiki-desk/rust/src/accessor.rs",
+        "assertion_ids": ["resolve"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/gateway.ts",
-        "assertion_ids": ["vet", "ALLOWED"]
+        "path": ".claude/skills/wiki-desk/rust/src/gateway.rs",
+        "assertion_ids": ["vet", "wiki_args"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/library_access.rs",
@@ -878,8 +918,20 @@
         "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/concurrency.ts",
-        "assertion_ids": ["reexecUnderLock", "recoverJournal", "readLedger", "ownerOf"]
+        "path": ".claude/skills/wiki-desk/rust/src/shelf.rs",
+        "assertion_ids": ["lock"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/sources.rs",
+        "assertion_ids": ["owner_of"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/requests.rs",
+        "assertion_ids": ["replay"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/transaction.rs",
+        "assertion_ids": ["recover"]
       }
     ],
     "BRANCH_CONSTITUTION_LAYERING.C1": [
@@ -997,12 +1049,6 @@
       {
         "path": ".claude/rust/policy-predicates/src/claims_hint.rs",
         "assertion_ids": ["predicate_ENV_SECRET_KEY_LEDGER_C3"]
-      }
-    ],
-    "ENV_SECRET_KEY_LEDGER.C4": [
-      {
-        "path": ".claude/rust/policy-predicates/src/claims_tf.rs",
-        "assertion_ids": ["predicate_ENV_SECRET_KEY_LEDGER_C4"]
       }
     ]
   }

@@ -8,9 +8,12 @@
 //! `native_wheelhouse` (main: its launcher · sub: the main node's ELF put on the run root) — no `native_wheelhouse.py` on either node.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::cliparse::{Kind, Opt, Spec};
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::json::wire::{Format, Record};
+use agent_runtime_support::serde_json::{json, Map, Value};
+use recipe_runtime::cliparse::{Kind, Opt, Spec, Value as ArgValue};
+use recipe_runtime::operation_record::{integer, string, Layout};
+use role_contract::build_method::{self, BuildMethod};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -20,16 +23,18 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub mod pii;
-pub mod up;
-mod self_test;
 mod remote;
+mod self_test;
+mod state;
+pub mod up;
 /// The `native_remote` executable (the fixed runner the `Ssh` runner executes on the Sub).
 pub use remote::main as remote_main;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
-pub const EXIT_FAIL: i32 = 3;
+pub const EXIT_FAIL: i32 = 1;
 pub const EXIT_UNKNOWN: i32 = 4;
+const NATIVE_START_BLOCKED: &str = "Native multi serving requires an approved distributed package closure and verified per-node run scopes (HOST_SAFETY C1).";
 pub const MARKER: &str = ".native-multinode-owned.json";
 pub const CREATED_BY: &str = "native_multinode_serve.py/v1";
 pub const TOPOLOGY: &str = "multi";
@@ -42,16 +47,20 @@ pub const WATCHDOG_INTERVAL_S: u64 = 2;
 pub const STOP_WAIT_S: u64 = 30;
 pub const NATIVE_LAUNCH_FILE: &str = "native-launch.md";
 pub const CLIENT_REL: &str = "bin/vllm-client";
-pub const WHEEL_ACCEPT_REL: &str = ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json";
+pub const WHEEL_ACCEPT_REL: &str =
+    ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json";
 /// The main node runs the wheelhouse tool through its Rust launcher (repo-relative · `build` and `verify`).
-pub const WHEEL_LAUNCHER_REL: &str = ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh";
+pub const WHEEL_LAUNCHER_REL: &str =
+    ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh";
 /// The node-built ELF the launcher starts; its bytes are what the main node puts on the sub run root (no Python on either node).
-pub const WHEEL_ELF_REL: &str = ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_wheelhouse";
+pub const WHEEL_ELF_REL: &str =
+    ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_wheelhouse";
 /// Where the sub runs the put ELF, under its run root.
 pub const SUB_WHEEL_TOOL: &str = "tools/native_wheelhouse";
-const RAY_SESSION_SOCKET_TAIL: &str = "/session_2026-09-23_12-30-45_123456_1234567/sockets/plasma_store";
+const RAY_SESSION_SOCKET_TAIL: &str =
+    "/session_2026-09-23_12-30-45_123456_1234567/sockets/plasma_store";
 
-/// `ServeError` (status 3) and its subclass `UnknownState` (status 4).
+/// `ServeError` (status 1) and its subclass `UnknownState` (status 4).
 #[derive(Debug, Clone)]
 pub enum Err {
     Serve(String),
@@ -76,25 +85,46 @@ fn unknown<T>(m: impl Into<String>) -> R<T> {
 
 fn is_run_id(s: &str) -> bool {
     let b = s.as_bytes();
-    !b.is_empty() && b.len() <= 64 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 fn is_host(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'@' | b':' | b'-'))
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'@' | b':' | b'-'))
 }
 pub fn shlex_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".into();
     }
-    if s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')) {
+    if s.bytes().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+            )
+    }) {
         return s.into();
     }
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 pub fn shlex_join(v: &[String]) -> String {
-    v.iter().map(|s| shlex_quote(s)).collect::<Vec<_>>().join(" ")
+    v.iter()
+        .map(|s| shlex_quote(s))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn py_list_repr(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|s| PyStr::new(s).repr()).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|s| agent_runtime_support::repr_text::exact::repr_str(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 fn tail_chars(s: &str, n: usize) -> String {
     let c: Vec<char> = s.chars().collect();
@@ -104,95 +134,89 @@ fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for ch in data.chunks(3) {
-        let n = (u32::from(ch[0]) << 16) | (u32::from(*ch.get(1).unwrap_or(&0)) << 8) | u32::from(*ch.get(2).unwrap_or(&0));
+        let n = (u32::from(ch[0]) << 16)
+            | (u32::from(*ch.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*ch.get(2).unwrap_or(&0));
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if ch.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if ch.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
-fn vs(s: &str) -> PyValue {
-    PyValue::str(s)
+fn vs(s: &str) -> Record {
+    string(s)
 }
-fn vi(n: i64) -> PyValue {
-    PyValue::int(n)
+fn vi(n: i64) -> Record {
+    integer(n)
 }
-fn dict(items: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in items {
-        d.set(k, v);
+fn dict(items: Vec<(&str, Record)>) -> Record {
+    let mut record = Record::Object(Vec::with_capacity(items.len()));
+    for (key, value) in items {
+        record.set(key, value);
     }
-    PyValue::Dict(d)
+    record
 }
-/// Recursively sorted keys (`sort_keys=True`).
-fn sorted(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut e: Vec<(PyStr, PyValue)> = d.iter().map(|(k, x)| (k.clone(), sorted(x))).collect();
-            e.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut out = PyDict::new();
-            for (k, x) in e {
-                out.insert(k, x);
-            }
-            PyValue::Dict(out)
-        }
-        PyValue::List(l) => PyValue::List(l.iter().map(sorted).collect()),
-        o => o.clone(),
-    }
+fn dumps_pretty(value: &Record) -> String {
+    value
+        .encode_text(Format::PrettySorted)
+        .ok()
+        .and_then(|text| text.as_str().map(str::to_owned))
+        .unwrap_or_default()
+        + "\n"
 }
-fn dumps_pretty(v: &PyValue) -> String {
-    sorted(v).dumps_pretty().ok().and_then(|s| s.to_utf8()).unwrap_or_default() + "\n"
+
+fn dumps_tight(value: &Record) -> String {
+    let sorted = crate::protocol_record::sorted(value);
+    crate::protocol_record::ascii(&sorted, Layout::Tight).unwrap_or_default()
 }
-fn dumps_tight(v: &PyValue) -> String {
-    sorted(v).dumps_ascii_tight().unwrap_or_default()
+
+fn dget<'a>(value: &'a Record, key: &str) -> Option<&'a Record> {
+    value.get(key)
 }
-fn dget<'a>(v: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k).map(PyValue::peel),
-        _ => None,
-    }
-}
-fn dpath<'a>(v: &'a PyValue, ks: &[&str]) -> Option<&'a PyValue> {
+
+fn dpath<'a>(v: &'a Record, ks: &[&str]) -> Option<&'a Record> {
     let mut cur = v;
     for k in ks {
         cur = dget(cur, k)?;
     }
     Some(cur)
 }
-fn as_str(v: Option<&PyValue>) -> Option<String> {
-    match v?.peel() {
-        PyValue::Str(s) => s.to_utf8(),
+fn as_str(v: Option<&Record>) -> Option<String> {
+    match v? {
+        Record::String(s) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
-fn py_str(v: Option<&PyValue>) -> String {
+fn py_str(v: Option<&Record>) -> String {
     match v {
         None => "None".into(),
-        Some(x) => x.display_text().to_utf8().unwrap_or_default(),
+        Some(Record::String(text)) => text.as_str().unwrap_or_default().to_owned(),
+        Some(value) => value.repr(),
     }
 }
-fn as_i64(v: Option<&PyValue>) -> Option<i64> {
-    match v?.peel() {
-        PyValue::Int(n) => num_traits::ToPrimitive::to_i64(n),
-        PyValue::Float(f) => Some(*f as i64),
-        PyValue::Str(s) => s.to_utf8()?.trim().parse().ok(),
-        _ => None,
-    }
+fn truthy(v: Option<&Record>) -> bool {
+    v.is_some_and(Record::is_truthy)
 }
-fn truthy(v: Option<&PyValue>) -> bool {
-    v.is_some_and(PyValue::is_truthy)
-}
-fn list_items(v: Option<&PyValue>) -> Vec<&PyValue> {
-    match v.map(PyValue::peel) {
-        Some(PyValue::List(l)) => l.iter().map(PyValue::peel).collect(),
+fn list_items(v: Option<&Record>) -> Vec<&Record> {
+    match v {
+        Some(Record::Array(l)) => l.iter().collect(),
         _ => Vec::new(),
     }
 }
-fn load_yaml(path: &Path) -> R<PyValue> {
+fn load_yaml(path: &Path) -> R<Value> {
     let bytes = std::fs::read(path).map_err(|e| Err::Serve(format!("{}: {e}", path.display())))?;
-    agent_runtime_support::pyyaml::safe_load(&bytes, &PyStr::new(&path.to_string_lossy())).map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", path.display())))
+    agent_runtime_support::yaml::from_slice(&bytes)
+        .map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", path.display())))
 }
 pub fn utc(t: f64) -> String {
     let secs = t as i64;
@@ -207,7 +231,12 @@ pub fn utc(t: f64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 pub trait Clock {
@@ -218,7 +247,9 @@ pub trait Clock {
 pub struct RealClock;
 impl Clock for RealClock {
     fn now(&self) -> f64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
     }
     fn mono(&self) -> f64 {
         static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -232,7 +263,11 @@ impl Clock for RealClock {
 // ── paths and the marker-owned tree ────────────────────────────────────────────────────────────────
 
 fn resolve_nonstrict(p: &Path, depth: u32) -> PathBuf {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
     let mut cur = PathBuf::from("/");
     for comp in abs.components() {
         use std::path::Component::*;
@@ -267,18 +302,32 @@ pub fn beneath(root: &Path, path: &Path) -> R<PathBuf> {
 }
 pub fn validate_remote_root(root: &str, run_id: &str) -> R<String> {
     let p = Path::new(root);
-    let bad_part = p.components().any(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir));
-    if !p.is_absolute() || p.file_name().and_then(|n| n.to_str()) != Some(run_id) || bad_part || root.contains("/./") || root.contains("/../") {
+    let bad_part = p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::CurDir | std::path::Component::ParentDir
+        )
+    });
+    if !p.is_absolute()
+        || p.file_name().and_then(|n| n.to_str()) != Some(run_id)
+        || bad_part
+        || root.contains("/./")
+        || root.contains("/../")
+    {
         return serve("remote root must be absolute, traversal-free, and basename == run-id");
     }
     Ok(root.to_string())
 }
 pub fn marker_bytes(run_id: &str) -> Vec<u8> {
-    let d = dict(vec![("run_id", vs(run_id)), ("created_by", vs(CREATED_BY))]);
-    (dumps_tight(&d) + "\n").into_bytes()
+    remote::marker(run_id, CREATED_BY)
 }
 fn ismount(p: &Path) -> bool {
-    let (Ok(a), Ok(b)) = (std::fs::symlink_metadata(p), std::fs::symlink_metadata(p.join(".."))) else { return false };
+    let (Ok(a), Ok(b)) = (
+        std::fs::symlink_metadata(p),
+        std::fs::symlink_metadata(p.join("..")),
+    ) else {
+        return false;
+    };
     a.dev() != b.dev() || a.ino() == b.ino()
 }
 fn is_symlink(p: &Path) -> bool {
@@ -289,7 +338,9 @@ fn lexists(p: &Path) -> bool {
 }
 
 pub fn safe_remove_owned_tree(root: &Path, expected_run_id: &str) -> R<()> {
-    if root.file_name().and_then(|n| n.to_str()) != Some(expected_run_id) || !is_run_id(expected_run_id) {
+    if root.file_name().and_then(|n| n.to_str()) != Some(expected_run_id)
+        || !is_run_id(expected_run_id)
+    {
         return serve("owned-tree basename/run-id mismatch");
     }
     if is_symlink(root) || !root.is_dir() {
@@ -307,18 +358,26 @@ pub fn safe_remove_owned_tree(root: &Path, expected_run_id: &str) -> R<()> {
     fn remove(canonical: &Path, directory: &Path) -> R<()> {
         let directory = beneath(canonical, directory)?;
         if is_symlink(&directory) || ismount(&directory) {
-            return serve(format!("owned-tree entry is symlink/mount point: {}", directory.display()));
+            return serve(format!(
+                "owned-tree entry is symlink/mount point: {}",
+                directory.display()
+            ));
         }
-        let entries: Vec<_> = std::fs::read_dir(&directory).map_err(|e| Err::Serve(e.to_string()))?.filter_map(Result::ok).collect();
+        let entries: Vec<_> = std::fs::read_dir(&directory)
+            .map_err(|e| Err::Serve(e.to_string()))?
+            .filter_map(Result::ok)
+            .collect();
         for entry in entries {
             let name = entry.file_name();
             if directory == canonical && name == MARKER {
                 continue;
             }
-            let info = std::fs::symlink_metadata(entry.path()).map_err(|e| Err::Serve(e.to_string()))?;
+            let info =
+                std::fs::symlink_metadata(entry.path()).map_err(|e| Err::Serve(e.to_string()))?;
             let ft = info.file_type();
             if ft.is_symlink() {
-                std::fs::remove_file(directory.join(&name)).map_err(|e| Err::Serve(e.to_string()))?;
+                std::fs::remove_file(directory.join(&name))
+                    .map_err(|e| Err::Serve(e.to_string()))?;
                 continue;
             }
             let child = beneath(canonical, &directory.join(&name))?;
@@ -327,7 +386,10 @@ pub fn safe_remove_owned_tree(root: &Path, expected_run_id: &str) -> R<()> {
             } else if ft.is_file() || ft.is_socket() || ft.is_fifo() {
                 std::fs::remove_file(&child).map_err(|e| Err::Serve(e.to_string()))?;
             } else {
-                return serve(format!("owned-tree special file rejected: {}", child.display()));
+                return serve(format!(
+                    "owned-tree special file rejected: {}",
+                    child.display()
+                ));
             }
         }
         if directory == canonical {
@@ -353,13 +415,19 @@ pub struct ProcRow {
     pub argv: String,
 }
 impl ProcRow {
-    fn value(&self) -> PyValue {
-        dict(vec![("pid", vi(self.pid)), ("ppid", vi(self.ppid)), ("pgid", vi(self.pgid)), ("starttime", vs(&self.starttime)), ("argv", vs(&self.argv))])
+    fn frame(&self) -> Value {
+        json!({"pid": self.pid, "ppid": self.ppid, "pgid": self.pgid, "starttime": self.starttime, "argv": self.argv})
     }
 }
 fn stat_tail(pid: &str) -> Option<Vec<String>> {
     let text = String::from_utf8(std::fs::read(format!("/proc/{pid}/stat")).ok()?).ok()?;
-    Some(text.rsplit_once(')')?.1.split_whitespace().map(String::from).collect())
+    Some(
+        text.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+    )
 }
 pub fn starttime(pid: i64) -> Option<String> {
     let t = stat_tail(&pid.to_string())?;
@@ -370,7 +438,9 @@ pub fn starttime(pid: i64) -> Option<String> {
 }
 fn procs() -> BTreeMap<i64, ProcRow> {
     let mut out = BTreeMap::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return out;
+    };
     for e in rd.filter_map(Result::ok) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_digit()) {
@@ -384,8 +454,19 @@ fn procs() -> BTreeMap<i64, ProcRow> {
             let s = String::from_utf8_lossy(&b).replace('\0', " ");
             s.trim().chars().take(300).collect()
         });
-        let (Ok(pid), Ok(ppid), Ok(pgid)) = (name.parse(), t[1].parse(), t[2].parse()) else { continue };
-        out.insert(pid, ProcRow { pid, ppid, pgid, starttime: t[19].clone(), argv });
+        let (Ok(pid), Ok(ppid), Ok(pgid)) = (name.parse(), t[1].parse(), t[2].parse()) else {
+            continue;
+        };
+        out.insert(
+            pid,
+            ProcRow {
+                pid,
+                ppid,
+                pgid,
+                starttime: t[19].clone(),
+                argv,
+            },
+        );
     }
     out
 }
@@ -396,7 +477,11 @@ pub fn tree(pids: &[i64], pgids: &[i64]) -> Vec<ProcRow> {
         kids.entry(p.ppid).or_default().push(p.pid);
     }
     let mut seen = BTreeSet::new();
-    let mut todo: Vec<i64> = pids.iter().copied().filter(|p| ps.contains_key(p)).collect();
+    let mut todo: Vec<i64> = pids
+        .iter()
+        .copied()
+        .filter(|p| ps.contains_key(p))
+        .collect();
     while let Some(x) = todo.pop() {
         if !seen.insert(x) {
             continue;
@@ -408,7 +493,9 @@ pub fn tree(pids: &[i64], pgids: &[i64]) -> Vec<ProcRow> {
             seen.insert(p.pid);
         }
     }
-    seen.into_iter().filter_map(|x| ps.get(&x).cloned()).collect()
+    seen.into_iter()
+        .filter_map(|x| ps.get(&x).cloned())
+        .collect()
 }
 enum Cmd {
     Done(i32, String, String),
@@ -418,7 +505,14 @@ enum Cmd {
 }
 fn run_cmd(argv: &[String], timeout_s: u64, input: Option<&str>) -> Cmd {
     let mut c = Command::new(&argv[0]);
-    c.args(&argv[1..]).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(&argv[1..])
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Cmd::NotFound,
@@ -447,7 +541,11 @@ fn run_cmd(argv: &[String], timeout_s: u64, input: Option<&str>) -> Cmd {
         match child.try_wait() {
             Ok(Some(st)) => {
                 let (o, e) = (ho.join().unwrap_or_default(), he.join().unwrap_or_default());
-                return Cmd::Done(st.code().unwrap_or(-1), String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned());
+                return Cmd::Done(
+                    st.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o).into_owned(),
+                    String::from_utf8_lossy(&e).into_owned(),
+                );
             }
             Ok(None) if Instant::now() >= end => {
                 let _ = child.kill();
@@ -460,9 +558,20 @@ fn run_cmd(argv: &[String], timeout_s: u64, input: Option<&str>) -> Cmd {
     }
 }
 fn gpu_query() -> Result<Vec<String>, String> {
-    let argv: Vec<String> = ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"].map(String::from).to_vec();
+    let argv: Vec<String> = [
+        "nvidia-smi",
+        "--query-compute-apps=pid,process_name,used_memory",
+        "--format=csv,noheader,nounits",
+    ]
+    .map(String::from)
+    .to_vec();
     match run_cmd(&argv, 20, None) {
-        Cmd::Done(0, o, _) => Ok(o.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()),
+        Cmd::Done(0, o, _) => Ok(o
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()),
         Cmd::Done(rc, ..) => Err(format!("gpu-query rc={rc}")),
         Cmd::Timeout => Err("gpu-query timeout".into()),
         Cmd::NotFound => Err("nvidia-smi not found".into()),
@@ -491,8 +600,16 @@ fn ports_query() -> Result<Vec<i64>, String> {
     }
 }
 /// `stop(pid, pgid, start, wait, pid_only)`: same-starttime TERM then KILL; `Err` = the original's RuntimeError text.
-pub fn stop_process(pid: i64, pgid: i64, start: &str, wait: u64, pid_only: bool) -> Result<&'static str, String> {
-    let Some(got) = starttime(pid) else { return Ok("already-gone") };
+pub fn stop_process(
+    pid: i64,
+    pgid: i64,
+    start: &str,
+    wait: u64,
+    pid_only: bool,
+) -> Result<&'static str, String> {
+    let Some(got) = starttime(pid) else {
+        return Ok("already-gone");
+    };
     if got != start {
         return Err("pid-reuse-before-term".into());
     }
@@ -533,7 +650,8 @@ pub fn stop_process(pid: i64, pgid: i64, start: &str, wait: u64, pid_only: bool)
 // the same repository-relative place (`sync_to_sub.sh` `SUB_ELF_NAMES`, or the Sub's own `build_rust_packages.sh`).
 
 /// `<sub work_dir>/<this>` is the fixed runner the `Ssh` runner executes on the Sub.
-pub const SUB_REMOTE_REL: &str = ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_remote";
+pub const SUB_REMOTE_REL: &str =
+    ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_remote";
 
 // ── identity · runners ─────────────────────────────────────────────────────────────────────────────
 
@@ -547,21 +665,34 @@ pub struct Identity {
     pub log_rel: String,
 }
 impl Identity {
-    pub fn row(&self) -> PyValue {
-        dict(vec![
-            ("node", vs(&self.node)),
-            ("role", vs(&self.role)),
-            ("pid", vi(self.pid)),
-            ("pgid", vi(self.pgid)),
-            ("starttime", vs(&self.starttime)),
-            ("log_rel", vs(&self.log_rel)),
-        ])
+    pub fn row(&self) -> Record {
+        self.frame().into()
     }
-    fn from_row(row: &PyValue) -> R<Identity> {
-        let g = |k: &str| dget(row, k);
-        match (as_str(g("node")), as_str(g("role")), as_i64(g("pid")), as_i64(g("pgid")), g("starttime"), as_str(g("log_rel"))) {
+    fn frame(&self) -> Value {
+        json!({
+            "node": self.node, "role": self.role, "pid": self.pid, "pgid": self.pgid,
+            "starttime": self.starttime, "log_rel": self.log_rel,
+        })
+    }
+    fn from_frame(row: Field<'_>) -> R<Identity> {
+        let g = |k: &str| remote::member(row, k);
+        match (
+            remote::string(g("node")),
+            remote::string(g("role")),
+            remote::integer(g("pid")),
+            remote::integer(g("pgid")),
+            g("starttime"),
+            remote::string(g("log_rel")),
+        ) {
             (Some(node), Some(role), Some(pid), Some(pgid), Some(st), Some(log_rel)) => {
-                Ok(Identity { node, role, pid, pgid, starttime: py_str(Some(st)), log_rel })
+                Ok(Identity {
+                    node,
+                    role,
+                    pid,
+                    pgid,
+                    starttime: remote::display(Some(st)),
+                    log_rel,
+                })
             }
             _ => serve("state identity row is incomplete"),
         }
@@ -580,7 +711,7 @@ pub trait Runner {
     fn put(&self, rel: &str, data: &[u8], mode: u32) -> R<()>;
     fn run(&self, argv: &[String], timeout: u64, check: bool) -> R<CmdResult>;
     fn start(&self, argv: &[String], log_rel: &str, role: &str) -> R<Identity>;
-    fn stop(&self, ident: &Identity, wait: u64, pid_only: bool) -> R<PyValue>;
+    fn stop(&self, ident: &Identity, wait: u64, pid_only: bool) -> R<ShellJson>;
     fn text(&self, rel: &str) -> R<String>;
     fn tree(&self, pids: &[i64], pgids: &[i64]) -> R<Vec<ProcRow>>;
     fn gpu(&self) -> R<Vec<String>>;
@@ -596,7 +727,12 @@ fn check_argv(argv: &[String]) -> R<()> {
 }
 fn finish(node: &str, argv: &[String], r: CmdResult, check: bool) -> R<CmdResult> {
     if check && r.rc != 0 {
-        return serve(format!("{node}: rc={}: {}: {}", r.rc, py_list_repr(&argv[..argv.len().min(4)]), tail_chars(&r.err, 800)));
+        return serve(format!(
+            "{node}: rc={}: {}: {}",
+            r.rc,
+            py_list_repr(&argv[..argv.len().min(4)]),
+            tail_chars(&r.err, 800)
+        ));
     }
     Ok(r)
 }
@@ -607,7 +743,10 @@ pub struct Local {
 }
 impl Local {
     pub fn new(root: &str, node: &str) -> Local {
-        Local { root: root.into(), node: node.into() }
+        Local {
+            root: root.into(),
+            node: node.into(),
+        }
     }
     fn p(&self, rel: &str) -> R<PathBuf> {
         if rel.is_empty() || rel.starts_with('/') {
@@ -660,7 +799,11 @@ impl Runner for Local {
     fn run(&self, argv: &[String], timeout: u64, check: bool) -> R<CmdResult> {
         check_argv(argv)?;
         match run_cmd(argv, timeout, None) {
-            Cmd::Timeout => unknown(format!("{}: bounded command timed out: {}", self.node, py_list_repr(&argv[..argv.len().min(3)]))),
+            Cmd::Timeout => unknown(format!(
+                "{}: bounded command timed out: {}",
+                self.node,
+                py_list_repr(&argv[..argv.len().min(3)])
+            )),
             Cmd::NotFound => serve(format!("{}: executable not found: {}", self.node, argv[0])),
             Cmd::Other(e) => serve(format!("{}: {e}", self.node)),
             Cmd::Done(rc, out, err) => finish(&self.node, argv, CmdResult { rc, out, err }, check),
@@ -672,10 +815,17 @@ impl Runner for Local {
         if let Some(par) = log.parent() {
             mkdir_mode(par, 0o700, true).map_err(|e| Err::Serve(e.to_string()))?;
         }
-        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&log).map_err(|e| Err::Serve(e.to_string()))?;
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&log)
+            .map_err(|e| Err::Serve(e.to_string()))?;
         let f2 = f.try_clone().map_err(|e| Err::Serve(e.to_string()))?;
         let mut c = Command::new(&argv[0]);
-        c.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::from(f)).stderr(Stdio::from(f2));
+        c.args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(f))
+            .stderr(Stdio::from(f2));
         // SAFETY: setsid in the forked child before exec — `start_new_session=True` of the original.
         unsafe {
             c.pre_exec(|| {
@@ -683,22 +833,41 @@ impl Runner for Local {
                 Ok(())
             });
         }
-        let child = c.spawn().map_err(|e| Err::Serve(format!("{}: {e}", self.node)))?;
+        let child = c
+            .spawn()
+            .map_err(|e| Err::Serve(format!("{}: {e}", self.node)))?;
         let pid = i64::from(child.id());
-        let Some(st) = starttime(pid) else { return serve(format!("{}: {role} exited at start (see {log_rel})", self.node)) };
+        let Some(st) = starttime(pid) else {
+            return serve(format!(
+                "{}: {role} exited at start (see {log_rel})",
+                self.node
+            ));
+        };
         // SAFETY: getpgid on a child we just spawned.
         let pgid = i64::from(unsafe { libc::getpgid(pid as i32) });
-        Ok(Identity { node: self.node.clone(), role: role.into(), pid, pgid, starttime: st, log_rel: log_rel.into() })
+        Ok(Identity {
+            node: self.node.clone(),
+            role: role.into(),
+            pid,
+            pgid,
+            starttime: st,
+            log_rel: log_rel.into(),
+        })
     }
-    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<PyValue> {
+    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<ShellJson> {
         match stop_process(i.pid, i.pgid, &i.starttime, wait, pid_only) {
-            Ok(status) => Ok(dict(vec![("node", vs(&self.node)), ("role", vs(&i.role)), ("pid", vi(i.pid)), ("term_status", vs(status)), ("starttime_match", PyValue::Bool(true))])),
+            Ok(status) => Ok(ShellJson::Native(json!({
+                "node": self.node, "role": i.role, "pid": i.pid,
+                "term_status": status, "starttime_match": true,
+            }))),
             Err(e) => unknown(format!("{}: {}: {e}", self.node, i.role)),
         }
     }
     fn text(&self, rel: &str) -> R<String> {
         let p = self.p(rel)?;
-        std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| Err::Serve(format!("{}: {e}", p.display())))
+        std::fs::read(&p)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| Err::Serve(format!("{}: {e}", p.display())))
     }
     fn tree(&self, pids: &[i64], pgids: &[i64]) -> R<Vec<ProcRow>> {
         Ok(tree(pids, pgids))
@@ -707,7 +876,8 @@ impl Runner for Local {
         gpu_query().map_err(|e| Err::Unknown(format!("{}: fresh GPU query failed: {e}", self.node)))
     }
     fn ports(&self) -> R<Vec<i64>> {
-        ports_query().map_err(|e| Err::Unknown(format!("{}: fresh port query failed: {e}", self.node)))
+        ports_query()
+            .map_err(|e| Err::Unknown(format!("{}: fresh port query failed: {e}", self.node)))
     }
     fn exists(&self) -> R<bool> {
         Ok(lexists(Path::new(&self.root)))
@@ -732,36 +902,98 @@ impl Ssh {
         if !sub_work_dir.starts_with('/') {
             return serve("manifest nodes[sub].work_dir 가 절대경로가 아니다");
         }
-        let transport = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host].map(String::from).to_vec();
+        let transport = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host]
+            .map(String::from)
+            .to_vec();
         let remote = format!("{}/{SUB_REMOTE_REL}", sub_work_dir.trim_end_matches('/'));
-        Ok(Ssh { root: root.into(), node: node.into(), transport, remote })
+        Ok(Ssh {
+            root: root.into(),
+            node: node.into(),
+            transport,
+            remote,
+        })
     }
-    fn call(&self, op: &str, bound_s: u64, extra: Vec<(&str, PyValue)>) -> R<PyValue> {
-        const ALLOWED: [&str; 11] = ["init", "put", "run", "start", "stop", "text", "tree", "gpu", "ports", "exists", "remove_owned_tree"];
+    fn call(
+        &self,
+        op: &str,
+        bound_s: u64,
+        extra: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> R<ShellJson> {
+        const ALLOWED: [&str; 11] = [
+            "init",
+            "put",
+            "run",
+            "start",
+            "stop",
+            "text",
+            "tree",
+            "gpu",
+            "ports",
+            "exists",
+            "remove_owned_tree",
+        ];
         if !ALLOWED.contains(&op) {
-            return serve(format!("sub fixed runner operation outside allowlist: {op}"));
+            return serve(format!(
+                "sub fixed runner operation outside allowlist: {op}"
+            ));
         }
-        let run_id = Path::new(&self.root).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        let mut items = extra;
-        items.extend([("op", vs(op)), ("root", vs(&self.root)), ("run_id", vs(&run_id)), ("marker", vs(MARKER)), ("created_by", vs(CREATED_BY))]);
-        let payload = b64(dumps_tight(&dict(items)).as_bytes());
+        let run_id = Path::new(&self.root)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let mut fields: Map<_, _> = extra
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        for (key, value) in [
+            ("op", op),
+            ("root", &self.root),
+            ("run_id", &run_id),
+            ("marker", MARKER),
+            ("created_by", CREATED_BY),
+        ] {
+            fields.insert(key.to_owned(), Value::from(value));
+        }
+        let payload = remote::request_payload(Value::Object(fields));
         let inner: Vec<String> = vec![self.remote.clone(), "-".into()];
         let mut argv = self.transport.clone();
         argv.push(shlex_join(&inner));
         match run_cmd(&argv, bound_s + 13, Some(&payload)) {
-            Cmd::Timeout => unknown(format!("{}: fixed runner bounded timeout ({op})", self.node)),
-            Cmd::NotFound | Cmd::Other(_) => unknown(format!("{}: fixed runner rejected {op}: transport unavailable", self.node)),
+            Cmd::Timeout => unknown(format!(
+                "{}: fixed runner bounded timeout ({op})",
+                self.node
+            )),
+            Cmd::NotFound | Cmd::Other(_) => unknown(format!(
+                "{}: fixed runner rejected {op}: transport unavailable",
+                self.node
+            )),
             Cmd::Done(rc, out, err) => {
                 if rc != 0 {
-                    return unknown(format!("{}: fixed runner rejected {op}: {}", self.node, tail_chars(err.trim(), 500)));
+                    return unknown(format!(
+                        "{}: fixed runner rejected {op}: {}",
+                        self.node,
+                        tail_chars(err.trim(), 500)
+                    ));
                 }
-                agent_runtime_support::pyjson::loads(&out).map_err(|_| Err::Unknown(format!("{}: fixed runner non-JSON result ({op})", self.node)))
+                remote::read_frame(&out).map_err(|_| {
+                    Err::Unknown(format!(
+                        "{}: fixed runner non-JSON result ({op})",
+                        self.node
+                    ))
+                })
             }
         }
     }
-    fn ok(&self, op: &str, bound: u64, extra: Vec<(&str, PyValue)>, what: &str) -> R<()> {
+    fn ok(
+        &self,
+        op: &str,
+        bound: u64,
+        extra: impl IntoIterator<Item = (&'static str, Value)>,
+        what: &str,
+    ) -> R<()> {
         let r = self.call(op, bound, extra)?;
-        if matches!(dget(&r, "ok"), Some(PyValue::Bool(true))) {
+        if r.root().get("ok").and_then(Field::boolean) == Some(true) {
             Ok(())
         } else {
             unknown(format!("{}: {what}", self.node))
@@ -776,16 +1008,41 @@ impl Runner for Ssh {
         &self.root
     }
     fn init_root(&self, ensure_parent: bool) -> R<()> {
-        self.ok("init", 30, vec![("ensure_parent", PyValue::Bool(ensure_parent))], "init non-pass")
+        self.ok(
+            "init",
+            30,
+            [("ensure_parent", json!(ensure_parent))],
+            "init non-pass",
+        )
     }
     fn put(&self, rel: &str, data: &[u8], mode: u32) -> R<()> {
-        self.ok("put", 60, vec![("rel", vs(rel)), ("data", vs(&b64(data))), ("mode", vi(i64::from(mode)))], "put non-pass")
+        self.ok(
+            "put",
+            60,
+            [
+                ("rel", json!(rel)),
+                ("data", json!(b64(data))),
+                ("mode", json!(mode)),
+            ],
+            "put non-pass",
+        )
     }
     fn run(&self, argv: &[String], timeout: u64, check: bool) -> R<CmdResult> {
         check_argv(argv)?;
-        let r = self.call("run", timeout, vec![("argv", PyValue::List(argv.iter().map(|a| vs(a)).collect())), ("timeout", vi(timeout as i64))])?;
-        let rc = as_i64(dget(&r, "rc")).ok_or_else(|| Err::Unknown(format!("{}: fixed runner non-JSON result (run)", self.node)))? as i32;
-        let res = CmdResult { rc, out: as_str(dget(&r, "out")).unwrap_or_default(), err: as_str(dget(&r, "err")).unwrap_or_default() };
+        let r = self.call(
+            "run",
+            timeout,
+            [("argv", json!(argv)), ("timeout", json!(timeout as i64))],
+        )?;
+        let get = |key| remote::member(r.root(), key);
+        let rc = remote::integer(get("rc")).ok_or_else(|| {
+            Err::Unknown(format!("{}: fixed runner non-JSON result (run)", self.node))
+        })? as i32;
+        let res = CmdResult {
+            rc,
+            out: remote::string(get("out")).unwrap_or_default(),
+            err: remote::string(get("err")).unwrap_or_default(),
+        };
         finish(&self.node, argv, res, check)
     }
     fn start(&self, argv: &[String], log_rel: &str, role: &str) -> R<Identity> {
@@ -793,49 +1050,71 @@ impl Runner for Ssh {
         let r = self.call(
             "start",
             30,
-            vec![("argv", PyValue::List(argv.iter().map(|a| vs(a)).collect())), ("log_rel", vs(log_rel)), ("role", vs(role)), ("node", vs(&self.node))],
+            [
+                ("argv", json!(argv)),
+                ("log_rel", json!(log_rel)),
+                ("role", json!(role)),
+                ("node", json!(self.node)),
+            ],
         )?;
-        Identity::from_row(&r)
+        Identity::from_frame(r.root())
     }
-    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<PyValue> {
-        self.call("stop", wait + 15, vec![("identity", i.row()), ("wait", vi(wait as i64)), ("pid_only", PyValue::Bool(pid_only))])
+    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<ShellJson> {
+        self.call(
+            "stop",
+            wait + 15,
+            [
+                ("identity", i.frame()),
+                ("wait", json!(wait as i64)),
+                ("pid_only", json!(pid_only)),
+            ],
+        )
     }
     fn text(&self, rel: &str) -> R<String> {
-        let r = self.call("text", 30, vec![("rel", vs(rel))])?;
-        as_str(dget(&r, "text")).ok_or_else(|| Err::Unknown(format!("{}: fixed runner non-JSON result (text)", self.node)))
+        let r = self.call("text", 30, [("rel", json!(rel))])?;
+        remote::string(remote::member(r.root(), "text")).ok_or_else(|| {
+            Err::Unknown(format!(
+                "{}: fixed runner non-JSON result (text)",
+                self.node
+            ))
+        })
     }
     fn tree(&self, pids: &[i64], pgids: &[i64]) -> R<Vec<ProcRow>> {
-        let r = self.call("tree", 30, vec![("pids", PyValue::List(pids.iter().map(|p| vi(*p)).collect())), ("pgids", PyValue::List(pgids.iter().map(|p| vi(*p)).collect()))])?;
-        Ok(list_items(dget(&r, "processes"))
-            .into_iter()
+        let r = self.call("tree", 30, [("pids", json!(pids)), ("pgids", json!(pgids))])?;
+        Ok(remote::items(remote::member(r.root(), "processes"))
             .filter_map(|row| {
+                let get = |key| remote::member(row, key);
                 Some(ProcRow {
-                    pid: as_i64(dget(row, "pid"))?,
-                    ppid: as_i64(dget(row, "ppid"))?,
-                    pgid: as_i64(dget(row, "pgid"))?,
-                    starttime: py_str(dget(row, "starttime")),
-                    argv: as_str(dget(row, "argv")).unwrap_or_default(),
+                    pid: remote::integer(get("pid"))?,
+                    ppid: remote::integer(get("ppid"))?,
+                    pgid: remote::integer(get("pgid"))?,
+                    starttime: remote::display(get("starttime")),
+                    argv: remote::string(get("argv")).unwrap_or_default(),
                 })
             })
             .collect())
     }
     fn gpu(&self) -> R<Vec<String>> {
-        let r = self.call("gpu", 25, vec![])?;
-        Ok(list_items(dget(&r, "processes")).into_iter().filter_map(|v| as_str(Some(v))).collect())
+        let r = self.call("gpu", 25, [])?;
+        Ok(remote::items(remote::member(r.root(), "processes"))
+            .filter_map(|v| remote::string(Some(v)))
+            .collect())
     }
     fn ports(&self) -> R<Vec<i64>> {
-        let r = self.call("ports", 25, vec![])?;
-        Ok(list_items(dget(&r, "ports")).into_iter().filter_map(|v| as_i64(Some(v))).collect())
+        let r = self.call("ports", 25, [])?;
+        Ok(remote::items(remote::member(r.root(), "ports"))
+            .filter_map(|v| remote::integer(Some(v)))
+            .collect())
     }
     fn exists(&self) -> R<bool> {
-        let r = self.call("exists", 20, vec![])?;
-        Ok(truthy(dget(&r, "exists")))
+        let r = self.call("exists", 20, [])?;
+        Ok(remote::member(r.root(), "exists").is_some_and(Field::truthy))
     }
     fn remove_owned_tree(&self, run_id: &str) -> R<()> {
         if Path::new(&self.root).file_name().and_then(|n| n.to_str()) != Some(run_id) {
             return serve("owned-tree basename/run-id mismatch");
         }
-        self.ok("remove_owned_tree", 120, vec![], "owned-tree removal non-pass")
+        self.ok("remove_owned_tree", 120, [], "owned-tree removal non-pass")
     }
 }
 
@@ -856,21 +1135,25 @@ pub struct NodeSpec {
     pub wheel_accept: String,
 }
 impl NodeSpec {
-    pub fn row(&self) -> PyValue {
-        dict(vec![
-            ("name", vs(&self.name)),
-            ("node_id", vs(&self.name)),
-            ("host_ip", vs(&self.host_ip)),
-            ("work_dir", vs(&self.work_dir)),
-            ("root", vs(&self.root)),
-            ("short", vs(&self.short)),
-            ("session_py", vs(&self.session_py)),
-            ("renew_sh", vs(&self.renew_sh)),
-            ("watchdog_sh", vs(&self.watchdog_sh)),
-            ("node_dir", vs(&self.node_dir)),
-            ("wheel_tool", vs(&self.wheel_tool)),
-            ("wheel_accept", vs(&self.wheel_accept)),
-        ])
+    pub fn row(&self) -> Record {
+        self.frame().into()
+    }
+
+    fn frame(&self) -> Value {
+        json!({
+            "name": self.name,
+            "node_id": self.name,
+            "host_ip": self.host_ip,
+            "work_dir": self.work_dir,
+            "root": self.root,
+            "short": self.short,
+            "session_py": self.session_py,
+            "renew_sh": self.renew_sh,
+            "watchdog_sh": self.watchdog_sh,
+            "node_dir": self.node_dir,
+            "wheel_tool": self.wheel_tool,
+            "wheel_accept": self.wheel_accept,
+        })
     }
 }
 
@@ -921,37 +1204,64 @@ fn read_env(path: &Path) -> R<Env> {
     Ok(crate::native_triplet::read_env_first(path))
 }
 
-pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>, ready_max_s: Option<i64>, simlog_topic: &str) -> R<Ctx> {
+fn yaml_integer(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(number) if number.is_f64() => number.as_f64().map(|value| value as i64),
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn load_ctx(
+    repo: &Path,
+    cell: &str,
+    run_id: &str,
+    source_cell: Option<&str>,
+    ready_max_s: Option<i64>,
+    simlog_topic: &str,
+) -> R<Ctx> {
     let repo = resolve_nonstrict(repo, 0);
     if !is_run_id(run_id) {
         return serve("unsafe run-id");
     }
     let active_p = repo.join("campaigns").join("ACTIVE");
-    let active = if active_p.is_file() { String::from_utf8_lossy(&std::fs::read(&active_p).unwrap_or_default()).trim().to_string() } else { String::new() };
+    let active = if active_p.is_file() {
+        String::from_utf8_lossy(&std::fs::read(&active_p).unwrap_or_default())
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
     if active.is_empty() || active == "_bootstrap" {
         return serve("활성 캠페인이 없다(campaigns/ACTIVE) — native 선언을 읽을 곳이 없다");
     }
     let camp = load_yaml(&repo.join("campaigns").join(&active).join("campaign.yaml"))?;
-    let sec = dpath(&camp, &["topology_sections", TOPOLOGY]);
-    let native_cells: Vec<String> = list_items(sec.and_then(|s| dget(s, "native_cells"))).into_iter().filter_map(|v| as_str(Some(v))).collect();
-    if !native_cells.iter().any(|c| c == cell) {
-        return serve(format!("{cell} 는 캠페인 {active} 의 native_cells 가 아니다"));
+    let sec = camp
+        .get("topology_sections")
+        .and_then(|sections| sections.get(TOPOLOGY));
+    let g = |key: &str| sec.and_then(|section| section.get(key));
+    let native_cells = g("native_cells").and_then(Value::as_array);
+    if !native_cells.is_some_and(|cells| cells.iter().any(|name| name.as_str() == Some(cell))) {
+        return serve(format!(
+            "{cell} 는 캠페인 {active} 의 native_cells 가 아니다"
+        ));
     }
-    let g = |k: &str| sec.and_then(|s| dget(s, k));
-    let base = as_str(g("native_run_root_base")).filter(|b| b.starts_with('/'));
-    let max_gib = match g("native_run_root_max_gib_per_node") {
-        Some(PyValue::Int(n)) => num_traits::ToPrimitive::to_f64(n),
-        Some(PyValue::Float(f)) => Some(*f),
-        _ => None,
-    }
-    .filter(|m| *m > 0.0);
-    let sub_host = as_str(g("native_sub_host"));
+    let base = g("native_run_root_base")
+        .and_then(Value::as_str)
+        .filter(|base| base.starts_with('/'));
+    let max_gib = g("native_run_root_max_gib_per_node")
+        .and_then(Value::as_f64)
+        .filter(|size| *size > 0.0);
+    let sub_host = g("native_sub_host").and_then(Value::as_str);
     let (Some(base), Some(max_gib), Some(sub_host)) = (base, max_gib, sub_host) else {
         return serve("캠페인 topology_sections.multi 의 native_run_root_base/_max_gib_per_node/native_sub_host 선언이 불완전하다");
     };
-    let budgets = dget(&camp, "budgets");
-    let rmax = ready_max_s.unwrap_or_else(|| as_i64(budgets.and_then(|b| dget(b, "ready_max_seconds"))).unwrap_or(0));
-    let overhead = as_i64(budgets.and_then(|b| dget(b, "smoke_budget_overhead_mib"))).unwrap_or(0);
+    let budget = |key: &str| {
+        yaml_integer(camp.get("budgets").and_then(|values| values.get(key))).unwrap_or(0)
+    };
+    let rmax = ready_max_s.unwrap_or_else(|| budget("ready_max_seconds"));
+    let overhead = budget("smoke_budget_overhead_mib");
     if rmax <= 0 || overhead <= 0 {
         return serve("budgets.ready_max_seconds·smoke_budget_overhead_mib 선언이 없다(기본값 ✗)");
     }
@@ -962,47 +1272,81 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
     if source.is_empty() {
         return serve("원본 Docker 셀을 파생할 수 없다(--source-cell 또는 `<셀>-native` 이름)");
     }
-    let rendered = crate::native_triplet::render(&repo, TOPOLOGY, &source, cell).map_err(|f| match f {
-        crate::native_triplet::Failure::Render(m) => Err::Serve(format!("native 트리플렛 렌더 거부: {m}")),
-        crate::native_triplet::Failure::Forward(m) => Err::Serve(m),
-    })?;
+    let rendered =
+        crate::native_triplet::render(&repo, TOPOLOGY, &source, cell).map_err(|f| match f {
+            crate::native_triplet::Failure::Render(m) => {
+                Err::Serve(format!("native 트리플렛 렌더 거부: {m}"))
+            }
+            crate::native_triplet::Failure::Forward(m) => Err::Serve(m),
+        })?;
     let drift = crate::native_triplet::check(&repo, &rendered);
     if !drift.is_empty() {
         return serve(format!("native 트리플렛이 렌더와 다르다(손편집·원본 변경) — render_native_triplet.sh --apply: {}", drift.join("; ")));
     }
     let out = repo.join("output").join(TOPOLOGY);
-    let triplet: BTreeMap<&'static str, String> = crate::native_triplet::triplet_rel(TOPOLOGY, cell).into_iter().collect();
+    let triplet: BTreeMap<&'static str, String> =
+        crate::native_triplet::triplet_rel(TOPOLOGY, cell)
+            .into_iter()
+            .collect();
     let cell_env = read_env(&repo.join(&triplet["env"]))?;
     let src_env = read_env(&out.join("envs").join(format!(".env.{source}")))?;
     let cluster_env = read_env(&out.join("envs").join(".env.cluster"))?;
     let ic_env = read_env(&out.join("envs").join(".env.interconnect"))?;
-    let compose = out.join("docker-compose.yaml").to_string_lossy().into_owned();
-    let cluster_p = out.join("envs").join(".env.cluster").to_string_lossy().into_owned();
-    let groups = crate::slave_forward::candidates(&compose, Some(&cluster_p)).map_err(|e| Err::Serve(e.message))?;
-    let serve_env_keys: Vec<String> = groups.into_iter().find(|(g, _)| *g == "serve_env").map(|(_, k)| k).unwrap_or_default();
-    let image = src_env.get("IMAGE_TAG").map(|s| s.trim().to_string()).unwrap_or_default();
+    let compose = out
+        .join("docker-compose.yaml")
+        .to_string_lossy()
+        .into_owned();
+    let cluster_p = out
+        .join("envs")
+        .join(".env.cluster")
+        .to_string_lossy()
+        .into_owned();
+    let groups = crate::slave_forward::candidates(&compose, Some(&cluster_p))
+        .map_err(|e| Err::Serve(e.message))?;
+    let serve_env_keys: Vec<String> = groups
+        .into_iter()
+        .find(|(g, _)| *g == "serve_env")
+        .map(|(_, k)| k)
+        .unwrap_or_default();
+    let image = src_env
+        .get("IMAGE_TAG")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     if image.is_empty() {
         return serve("원본 셀 env 에 IMAGE_TAG 가 없다 — wheelhouse 의 원천 이미지를 알 수 없다");
     }
     let man = load_yaml(&out.join("manifest.yaml"))?;
-    let mut nodes_m: BTreeMap<String, &PyValue> = BTreeMap::new();
-    for n in list_items(dget(&man, "nodes")) {
-        if matches!(n, PyValue::Dict(_)) {
-            nodes_m.insert(py_str(dget(n, "role")), n);
-        }
-    }
-    let (Some(msub), Some(mmain)) = (nodes_m.get("sub").copied(), nodes_m.get("main").copied()) else {
+    let node = |role: &str| {
+        man.get("nodes")
+            .and_then(Value::as_array)?
+            .iter()
+            .rfind(|node| node.get("role").and_then(Value::as_str) == Some(role))
+    };
+    let (Some(msub), Some(mmain)) = (node("sub"), node("main")) else {
         return serve("manifest nodes[] 에 main·sub 가 없다");
     };
-    if format!("{}@{}", py_str(dget(msub, "ssh_user")), py_str(dget(msub, "host"))) != sub_host {
+    let display = |node: &Value, key: &str| remote::display(node.get(key).map(Field::Native));
+    if format!("{}@{}", display(msub, "ssh_user"), display(msub, "host")) != sub_host {
         return serve("캠페인 native_sub_host 가 manifest nodes[sub] 와 다르다");
     }
-    if !is_host(&sub_host) {
+    if !is_host(sub_host) {
         return serve("unsafe sub host");
     }
-    let sv = |n: &PyValue, k: &str| if truthy(dget(n, k)) { py_str(dget(n, k)) } else { String::new() };
+    let sv = |node: &Value, key: &str| {
+        node.get(key)
+            .map(Field::Native)
+            .filter(|field| field.truthy())
+            .map(Field::display)
+            .unwrap_or_default()
+    };
     let (main_ip, sub_ip) = (sv(mmain, "host"), sv(msub, "host"));
-    if cluster_env.get("MASTER_HOST_IP").is_some_and(|v| *v != main_ip) || cluster_env.get("SLAVE_HOST_IP").is_some_and(|v| *v != sub_ip) {
+    if cluster_env
+        .get("MASTER_HOST_IP")
+        .is_some_and(|v| *v != main_ip)
+        || cluster_env
+            .get("SLAVE_HOST_IP")
+            .is_some_and(|v| *v != sub_ip)
+    {
         return serve(".env.cluster 의 MASTER/SLAVE_HOST_IP 가 manifest nodes[] 와 다르다");
     }
     let sub_wd = sv(msub, "work_dir");
@@ -1012,7 +1356,9 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
     let root = validate_remote_root(&format!("{}/{run_id}", base.trim_end_matches('/')), run_id)?;
     let short = validate_remote_root(&format!("{SHORT_BASE}/{run_id}"), run_id)?;
     if short.chars().count() + "/ray".len() + RAY_SESSION_SOCKET_TAIL.len() > AF_UNIX_BUDGET {
-        return serve(format!("run-id 가 길어 Ray 소켓 경로가 AF_UNIX {AF_UNIX_BUDGET}B 를 넘는다 — 더 짧은 --run-id"));
+        return serve(format!(
+            "run-id 가 길어 Ray 소켓 경로가 AF_UNIX {AF_UNIX_BUDGET}B 를 넘는다 — 더 짧은 --run-id"
+        ));
     }
     let nb = ".claude/skills/terraforming_node/scripts";
     let rp = repo.to_string_lossy().into_owned();
@@ -1046,28 +1392,39 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
     let envn = |e: &Env, k: &str, d: i64| -> R<i64> {
         match e.get(k).filter(|v| !v.is_empty()) {
             None => Ok(d),
-            Some(v) => v.trim().parse().map_err(|_| Err::Serve(format!("{k} 가 정수가 아니다: {v}"))),
+            Some(v) => v
+                .trim()
+                .parse()
+                .map_err(|_| Err::Serve(format!("{k} 가 정수가 아니다: {v}"))),
         }
     };
     let port = envn(&cell_env, "SERVING_PORT", 0)?;
-    let yport = if truthy(dget(&y, "port")) { as_i64(dget(&y, "port")).unwrap_or(0) } else { 0 };
+    let yport = yaml_integer(y.get("port")).unwrap_or(0);
     if port <= 0 || yport != port {
         return serve("셀 SERVING_PORT 와 yaml port 가 다르다");
     }
     let ray_port = envn(&cluster_env, "RAY_PORT", 6379)?;
-    let nz = |e: &Env, k: &str, d: &str| e.get(k).filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| d.into());
+    let nz = |e: &Env, k: &str, d: &str| {
+        e.get(k)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| d.into())
+    };
     Ok(Ctx {
         proof_rel: format!("output/{TOPOLOGY}/benchlog/serve_proof_{cell}.json"),
-        model_name: cell_env.get("SERVING_MODEL_NAME").cloned().unwrap_or_default(),
+        model_name: cell_env
+            .get("SERVING_MODEL_NAME")
+            .cloned()
+            .unwrap_or_default(),
         object_store: nz(&cluster_env, "RAY_OBJECT_STORE_MEMORY", "2000000000"),
         repo,
         cell: cell.into(),
         source_cell: source,
         run_id: run_id.into(),
         campaign_id: active,
-        base,
+        base: base.into(),
         max_bytes: (max_gib * f64::from(1u32 << 30)) as u64,
-        sub_host,
+        sub_host: sub_host.into(),
         ready_max_s: rmax,
         overhead_mib: overhead,
         serve_port: port,
@@ -1097,14 +1454,47 @@ pub fn wh_dir(root: &str) -> String {
 pub fn venv_dir(root: &str) -> String {
     format!("{root}/venv")
 }
-pub fn wheelhouse_build_argv(tool: &str, image: &str, root: &str, generated_utc: &str, accept: &str) -> Vec<String> {
+pub fn wheelhouse_build_argv(
+    tool: &str,
+    image: &str,
+    root: &str,
+    generated_utc: &str,
+    accept: &str,
+) -> Vec<String> {
     let w = wh_dir(root);
-    sv(&[tool, "build", "--image", image, "--out", &w, "--generated-utc", generated_utc, "--accept-file", accept])
+    sv(&[
+        tool,
+        "build",
+        "--image",
+        image,
+        "--out",
+        &w,
+        "--generated-utc",
+        generated_utc,
+        "--accept-file",
+        accept,
+    ])
 }
 /// `tool` = the main node's Rust launcher (`native_wheelhouse.sh`) or the ELF the main node put on the sub run root.
-pub fn wheelhouse_verify_argv(tool: &str, root: &str, generated_utc: &str, accept: &str) -> Vec<String> {
+pub fn wheelhouse_verify_argv(
+    tool: &str,
+    root: &str,
+    generated_utc: &str,
+    accept: &str,
+) -> Vec<String> {
     let (w, v) = (wh_dir(root), venv_dir(root));
-    sv(&[tool, "verify", "--wheelhouse-dir", &w, "--venv", &v, "--generated-utc", generated_utc, "--accept-file", accept])
+    sv(&[
+        tool,
+        "verify",
+        "--wheelhouse-dir",
+        &w,
+        "--venv",
+        &v,
+        "--generated-utc",
+        generated_utc,
+        "--accept-file",
+        accept,
+    ])
 }
 /// The ELF the main node's launcher starts (same root rule as the launcher: a set `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` wins).
 pub fn wheel_elf_path(repo: &std::path::Path) -> std::path::PathBuf {
@@ -1114,13 +1504,41 @@ pub fn wheel_elf_path(repo: &std::path::Path) -> std::path::PathBuf {
     }
 }
 pub fn pip_freeze_argv(root: &str) -> Vec<String> {
-    vec![format!("{}/bin/python", venv_dir(root)), "-m".into(), "pip".into(), "freeze".into(), "--all".into()]
+    vec![
+        format!("{}/bin/python", venv_dir(root)),
+        "-m".into(),
+        "pip".into(),
+        "freeze".into(),
+        "--all".into(),
+    ]
 }
 pub fn watchdog_argv(spec: &NodeSpec, pgid: &str, starttime: &str) -> Vec<String> {
-    sv(&["bash", &spec.watchdog_sh, "--pgid", pgid, "--starttime", starttime, "--thresh-mib", &WATCHDOG_THRESH_MIB.to_string(), "--interval-s", &WATCHDOG_INTERVAL_S.to_string()])
+    sv(&[
+        "bash",
+        &spec.watchdog_sh,
+        "--pgid",
+        pgid,
+        "--starttime",
+        starttime,
+        "--thresh-mib",
+        &WATCHDOG_THRESH_MIB.to_string(),
+        "--interval-s",
+        &WATCHDOG_INTERVAL_S.to_string(),
+    ])
 }
 pub fn renew_argv(spec: &NodeSpec, pgid: &str, starttime: &str, ttl_s: i64) -> Vec<String> {
-    sv(&["bash", &spec.renew_sh, "--node-dir", &spec.node_dir, "--pgid", pgid, "--starttime", starttime, "--ttl-s", &ttl_s.to_string()])
+    sv(&[
+        "bash",
+        &spec.renew_sh,
+        "--node-dir",
+        &spec.node_dir,
+        "--pgid",
+        pgid,
+        "--starttime",
+        starttime,
+        "--ttl-s",
+        &ttl_s.to_string(),
+    ])
 }
 pub const CACHE_DIRS: [(&str, &str); 10] = [
     ("XDG_CACHE_HOME", "cache/xdg"),
@@ -1154,7 +1572,14 @@ pub fn runtime_env(ctx: &Ctx, spec: &NodeSpec, verify_env: &Env) -> Env {
     }
     let venv_bin = format!("{}/bin", venv_dir(&spec.root));
     let prefix = format!("{}/", spec.root);
-    let owned: Vec<String> = verify_env.get("PATH").map(String::as_str).unwrap_or("").split(':').filter(|p| p.starts_with(&prefix) && *p != venv_bin).map(String::from).collect();
+    let owned: Vec<String> = verify_env
+        .get("PATH")
+        .map(String::as_str)
+        .unwrap_or("")
+        .split(':')
+        .filter(|p| p.starts_with(&prefix) && *p != venv_bin)
+        .map(String::from)
+        .collect();
     for (k, v) in CACHE_DIRS {
         env.insert(k.into(), format!("{}/{v}", spec.root));
     }
@@ -1184,7 +1609,11 @@ pub fn env_argv(env: &Env, argv: &[String]) -> Vec<String> {
     out
 }
 pub fn client_wrapper_text(env: &Env, spec: &NodeSpec) -> String {
-    let body = env.iter().map(|(k, v)| shlex_quote(&format!("{k}={v}"))).collect::<Vec<_>>().join(" ");
+    let body = env
+        .iter()
+        .map(|(k, v)| shlex_quote(&format!("{k}={v}")))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
         "#!/bin/sh\n# native 벤치 클라이언트 래퍼 — native_multinode_serve.sh 가 설치 직후 생성(run root 와 함께 삭제)\nexec env -i {body} {} \"$@\"\n",
         shlex_quote(&format!("{}/bin/vllm", venv_dir(&spec.root)))
@@ -1194,7 +1623,11 @@ pub fn mkdirs_argv(spec: &NodeSpec) -> Vec<String> {
     let dirs: BTreeSet<&str> = CACHE_DIRS.iter().map(|(_, v)| *v).collect();
     let mut out = sv(&["mkdir", "-p"]);
     out.extend(dirs.into_iter().map(|v| format!("{}/{v}", spec.root)));
-    out.extend([format!("{}/logs", spec.root), format!("{}/tmp", spec.short), format!("{}/ray", spec.short)]);
+    out.extend([
+        format!("{}/logs", spec.root),
+        format!("{}/tmp", spec.short),
+        format!("{}/ray", spec.short),
+    ]);
     out
 }
 pub fn ray_head_argv(ctx: &Ctx, spec: &NodeSpec) -> Vec<String> {
@@ -1229,88 +1662,255 @@ pub fn ray_worker_argv(ctx: &Ctx, spec: &NodeSpec) -> Vec<String> {
     ]
 }
 pub fn ray_status_argv(ctx: &Ctx, spec: &NodeSpec) -> Vec<String> {
-    vec![format!("{}/bin/ray", venv_dir(&spec.root)), "status".into(), "--address".into(), format!("{}:{}", spec.host_ip, ctx.ray_port)]
+    vec![
+        format!("{}/bin/ray", venv_dir(&spec.root)),
+        "status".into(),
+        "--address".into(),
+        format!("{}:{}", spec.host_ip, ctx.ray_port),
+    ]
 }
 pub fn serve_argv(ctx: &Ctx) -> Vec<String> {
-    vec!["bash".into(), ctx.repo.join(&ctx.triplet["sh"]).to_string_lossy().into_owned()]
+    vec![
+        "bash".into(),
+        ctx.repo
+            .join(&ctx.triplet["sh"])
+            .to_string_lossy()
+            .into_owned(),
+    ]
 }
 
 /// The dry-run plan of `up` (no side effects). `here` = the scripts directory (where the `.sh` launchers of the gate programs sit).
 pub fn plan(c: &Ctx, here: &Path) -> Vec<String> {
     let ph = |role: &str| (format!("<pgid:{role}>"), format!("<starttime:{role}>"));
-    let fake_ld: Env = [("LD_LIBRARY_PATH".to_string(), "<verify.env.LD_LIBRARY_PATH>".to_string())].into();
+    let fake_ld: Env = [(
+        "LD_LIBRARY_PATH".to_string(),
+        "<verify.env.LD_LIBRARY_PATH>".to_string(),
+    )]
+    .into();
     let rp = c.repo.to_string_lossy().into_owned();
     let (m, s) = (&c.main, &c.sub);
     let mut lines = vec![
-        format!("# native up 계획(dry-run · 부수효과 0) cell={} run={} source={} campaign={}", c.cell, c.run_id, c.source_cell, c.campaign_id),
-        format!("#   run root={} (양 노드 · 상한 {}GiB/노드) · 짧은 루트={}", m.root, c.max_bytes >> 30, m.short),
-        format!("#   ready_max_s={} overhead_mib={} serve_port={} ray_port={} image={}", c.ready_max_s, c.overhead_mib, c.serve_port, c.ray_port, c.image),
+        format!(
+            "# native up 계획(dry-run · 부수효과 0) cell={} run={} source={} campaign={}",
+            c.cell, c.run_id, c.source_cell, c.campaign_id
+        ),
+        format!(
+            "#   run root={} (양 노드 · 상한 {}GiB/노드) · 짧은 루트={}",
+            m.root,
+            c.max_bytes >> 30,
+            m.short
+        ),
+        format!(
+            "#   ready_max_s={} overhead_mib={} serve_port={} ray_port={} image={}",
+            c.ready_max_s, c.overhead_mib, c.serve_port, c.ray_port, c.image
+        ),
     ];
     let add = |lines: &mut Vec<String>, node: &str, argv: Vec<String>, note: &str| {
-        lines.push(format!("[{node}] {}", shlex_join(&argv)) + &if note.is_empty() { String::new() } else { format!("   # {note}") });
+        lines.push(
+            format!("[{node}] {}", shlex_join(&argv))
+                + &if note.is_empty() {
+                    String::new()
+                } else {
+                    format!("   # {note}")
+                },
+        );
     };
     for (n, spec) in [("main", m), ("sub", s)] {
         for p in [&spec.session_py, &spec.renew_sh, &spec.watchdog_sh] {
             add(&mut lines, n, sv(&["test", "-f", p]), "도구 실재");
         }
         for p in [&spec.renew_sh, &spec.watchdog_sh] {
-            add(&mut lines, n, sv(&["grep", "-q", "--", "--pgid", p]), "pgid 모드 배달");
+            add(
+                &mut lines,
+                n,
+                sv(&["grep", "-q", "--", "--pgid", p]),
+                "pgid 모드 배달",
+            );
         }
     }
     let h = here.to_string_lossy();
-    let yaml_p = c.repo.join(&c.triplet["yaml"]).to_string_lossy().into_owned();
+    let yaml_p = c
+        .repo
+        .join(&c.triplet["yaml"])
+        .to_string_lossy()
+        .into_owned();
     add(
         &mut lines,
         "main",
-        sv(&[&format!("{h}/check_smoke_model.sh"), &c.source_cell, "--repo", &rp, "--topology", TOPOLOGY, "--emit-gate-params"]),
+        sv(&[
+            &format!("{h}/check_smoke_model.sh"),
+            &c.source_cell,
+            "--repo",
+            &rp,
+            "--topology",
+            TOPOLOGY,
+            "--emit-gate-params",
+        ]),
         "RAM 게이트(원본 Docker 셀 = 같은 모델·TP·KV)",
     );
-    add(&mut lines, "sub", sv(&["cat", "/proc/meminfo"]), "동일 문턱 RAM 게이트(부족 시 vllm-drop-caches 1회)");
+    add(
+        &mut lines,
+        "sub",
+        sv(&["cat", "/proc/meminfo"]),
+        "동일 문턱 RAM 게이트(부족 시 vllm-drop-caches 1회)",
+    );
     add(
         &mut lines,
         "main",
-        sv(&[&format!("{h}/budget_preflight.sh"), "--json", "--declared-gmu-yaml", &yaml_p, "--mem-total-mib", "<MemTotal>", "--weights-mib", "<(ckpt−ple)÷tp>", "--kv-mib", "<kv_mib>", "--overhead-mib", &c.overhead_mib.to_string()]),
+        sv(&[
+            &format!("{h}/budget_preflight.sh"),
+            "--json",
+            "--declared-gmu-yaml",
+            &yaml_p,
+            "--mem-total-mib",
+            "<MemTotal>",
+            "--weights-mib",
+            "<(ckpt−ple)÷tp>",
+            "--kv-mib",
+            "<kv_mib>",
+            "--overhead-mib",
+            &c.overhead_mib.to_string(),
+        ]),
         "선판정",
     );
     for (n, spec) in [("main", m), ("sub", s)] {
         add(
             &mut lines,
             n,
-            sv(&[session_interpreter(&spec.session_py), &spec.session_py, "--node-dir", &spec.node_dir, "declare-budget", "--mem-total-mib", "<MemTotal>", "--weights-mib", "<w>", "--kv-mib", "<kv>", "--overhead-mib", &c.overhead_mib.to_string(), "--ttl-s", "<max(3×ready,floor)>", "--expected-load-s", &c.ready_max_s.to_string(), "--label", &format!("smoke-{}", c.cell), "--now", "<UTC>"]),
+            sv(&[
+                session_interpreter(&spec.session_py),
+                &spec.session_py,
+                "--node-dir",
+                &spec.node_dir,
+                "declare-budget",
+                "--mem-total-mib",
+                "<MemTotal>",
+                "--weights-mib",
+                "<w>",
+                "--kv-mib",
+                "<kv>",
+                "--overhead-mib",
+                &c.overhead_mib.to_string(),
+                "--ttl-s",
+                "<max(3×ready,floor)>",
+                "--expected-load-s",
+                &c.ready_max_s.to_string(),
+                "--label",
+                &format!("smoke-{}", c.cell),
+                "--now",
+                "<UTC>",
+            ]),
             "clear→declare→budget_honored 관측",
         );
     }
     for (n, spec) in [("main", m), ("sub", s)] {
-        lines.push(format!("[{n}] <init marker-owned root> {} · {}", spec.root, spec.short));
+        lines.push(format!(
+            "[{n}] <init marker-owned root> {} · {}",
+            spec.root, spec.short
+        ));
         add(&mut lines, n, mkdirs_argv(spec), "");
     }
-    lines.push(format!("[sub] <put> {} ← {} (메인 ELF · sha256 기록)", s.wheel_tool, WHEEL_ELF_REL));
-    lines.push(format!("[sub] <put> {} ← {} (sha256 기록)", s.wheel_accept, c.wheel_accept_rel));
+    lines.push(format!(
+        "[sub] <put> {} ← {} (메인 ELF · sha256 기록)",
+        s.wheel_tool, WHEEL_ELF_REL
+    ));
+    lines.push(format!(
+        "[sub] <put> {} ← {} (sha256 기록)",
+        s.wheel_accept, c.wheel_accept_rel
+    ));
     for (n, spec) in [("main", m), ("sub", s)] {
-        add(&mut lines, n, wheelhouse_build_argv(&spec.wheel_tool, &c.image, &spec.root, "<generated-utc>", &spec.wheel_accept), "자기 이미지에서 재포장 · 승인 선언 적용");
+        add(
+            &mut lines,
+            n,
+            wheelhouse_build_argv(
+                &spec.wheel_tool,
+                &c.image,
+                &spec.root,
+                "<generated-utc>",
+                &spec.wheel_accept,
+            ),
+            "자기 이미지에서 재포장 · 승인 선언 적용",
+        );
         add(&mut lines, n, sv(&["du", "-sxb", &spec.root]), "상한 검사");
-        add(&mut lines, n, wheelhouse_verify_argv(&spec.wheel_tool, &spec.root, "<generated-utc>", &spec.wheel_accept), "venv·pip --no-index --no-deps·이미지 동등성·ldd·import+CUDA → env 레시피");
+        add(
+            &mut lines,
+            n,
+            wheelhouse_verify_argv(
+                &spec.wheel_tool,
+                &spec.root,
+                "<generated-utc>",
+                &spec.wheel_accept,
+            ),
+            "venv·pip --no-index --no-deps·이미지 동등성·ldd·import+CUDA → env 레시피",
+        );
         add(&mut lines, n, sv(&["du", "-sxb", &spec.root]), "상한 검사");
-        add(&mut lines, n, pip_freeze_argv(&spec.root), &format!("→ docs/simlog/<YYMMDDHH>_{}/pip-freeze-{n}.txt", c.simlog_topic));
+        add(
+            &mut lines,
+            n,
+            pip_freeze_argv(&spec.root),
+            &format!(
+                "→ docs/simlog/<YYMMDDHH>_{}/pip-freeze-{n}.txt",
+                c.simlog_topic
+            ),
+        );
     }
     let (hp, hs) = ph("ray-head");
-    add(&mut lines, "main", env_argv(&runtime_env(c, m, &fake_ld), &ray_head_argv(c, m)), "start(새 세션) → identity");
+    add(
+        &mut lines,
+        "main",
+        env_argv(&runtime_env(c, m, &fake_ld), &ray_head_argv(c, m)),
+        "start(새 세션) → identity",
+    );
     add(&mut lines, "main", watchdog_argv(m, &hp, &hs), "start");
     let (wp, ws) = ph("ray-worker");
-    add(&mut lines, "sub", env_argv(&runtime_env(c, s, &fake_ld), &ray_worker_argv(c, s)), "start(새 세션) → identity");
+    add(
+        &mut lines,
+        "sub",
+        env_argv(&runtime_env(c, s, &fake_ld), &ray_worker_argv(c, s)),
+        "start(새 세션) → identity",
+    );
     add(&mut lines, "sub", watchdog_argv(s, &wp, &ws), "start");
-    add(&mut lines, "main", ray_status_argv(c, m), &format!("GPU 2 합류 대기 ≤{RAY_JOIN_MAX_S}s"));
+    add(
+        &mut lines,
+        "main",
+        ray_status_argv(c, m),
+        &format!("GPU 2 합류 대기 ≤{RAY_JOIN_MAX_S}s"),
+    );
     let mut env = runtime_env(c, m, &fake_ld);
-    env.insert("RAY_ADDRESS".into(), format!("{}:{}", m.host_ip, c.ray_port));
-    add(&mut lines, "main", env_argv(&env, &serve_argv(c)), "start → identity");
+    env.insert(
+        "RAY_ADDRESS".into(),
+        format!("{}:{}", m.host_ip, c.ray_port),
+    );
+    add(
+        &mut lines,
+        "main",
+        env_argv(&env, &serve_argv(c)),
+        "start → identity",
+    );
     let (sp, ss) = ph("vllm-serve");
     add(&mut lines, "main", watchdog_argv(m, &sp, &ss), "start");
     lines.push(format!("[main] GET http://127.0.0.1:{}/health 매 {HEALTH_INTERVAL_S}s ≤ {}s → POST /v1/chat/completions 1회", c.serve_port, c.ready_max_s));
     lines.push(format!("[main] → docs/simlog/<YYMMDDHH>_{}/{NATIVE_LAUNCH_FILE} (기동 기록 · 실행 argv·env 치환본 → proof native_launch_path)", c.simlog_topic));
-    lines.push(format!("[main] → {} (native_multinode_serve_proof)", c.proof_rel));
-    add(&mut lines, "main", renew_argv(m, &sp, &ss, 0), "start · ttl=<ttl>");
-    add(&mut lines, "sub", renew_argv(s, &wp, &ws, 0), "start · ttl=<ttl>");
-    lines.push(format!("[main] → {}/state.json · exit 0(서빙 유지) · 실패 시 자동 down", m.root));
+    lines.push(format!(
+        "[main] → {} (native_multinode_serve_proof)",
+        c.proof_rel
+    ));
+    add(
+        &mut lines,
+        "main",
+        renew_argv(m, &sp, &ss, 0),
+        "start · ttl=<ttl>",
+    );
+    add(
+        &mut lines,
+        "sub",
+        renew_argv(s, &wp, &ws, 0),
+        "start · ttl=<ttl>",
+    );
+    lines.push(format!(
+        "[main] → {}/state.json · exit 0(서빙 유지) · 실패 시 자동 down",
+        m.root
+    ));
     lines
 }
 
@@ -1329,14 +1929,6 @@ impl Runners {
         }
     }
 }
-fn write_atomic(p: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = p.with_file_name(format!("{}.tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("x")));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, p)
-}
-fn str_list(v: &[String]) -> PyValue {
-    PyValue::List(v.iter().map(|s| vs(s)).collect())
-}
 
 #[derive(Default)]
 struct NodeOut {
@@ -1346,47 +1938,72 @@ struct NodeOut {
     unknown: Vec<String>,
 }
 
-pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> PyValue {
-    let run_id = as_str(dget(state, "run_id")).unwrap_or_default();
-    let cell = as_str(dget(state, "cell")).unwrap_or_default();
+pub fn down_from_state(
+    state: Field<'_>,
+    repo: &Path,
+    r: &Runners,
+    rs: &Runners,
+    clock: &dyn Clock,
+    log: &dyn Fn(&str),
+) -> ShellJson {
+    let run_id = remote::string(remote::member(state, "run_id")).unwrap_or_default();
+    let cell = remote::string(remote::member(state, "cell")).unwrap_or_default();
     let mut errors: Vec<String> = Vec::new();
-    let mut nodes: BTreeMap<&str, NodeOut> = [("main", NodeOut::default()), ("sub", NodeOut::default())].into();
+    let mut nodes: BTreeMap<&str, NodeOut> =
+        [("main", NodeOut::default()), ("sub", NodeOut::default())].into();
     let mut idents: Vec<(String, Identity)> = Vec::new();
-    for row in list_items(dget(state, "identities")) {
-        match Identity::from_row(row) {
-            Ok(i) => idents.push((as_str(dget(row, "kind")).unwrap_or_default(), i)),
+    for row in state::items(remote::member(state, "identities")) {
+        match Identity::from_frame(row) {
+            Ok(i) => idents.push((
+                remote::string(remote::member(row, "kind")).unwrap_or_default(),
+                i,
+            )),
             Err(e) => errors.push(e.msg().into()),
         }
     }
-    let mut cleanup: Vec<PyValue> = Vec::new();
+    let mut cleanup = Vec::new();
     // ① disarm
     for (kind, i) in &idents {
         if kind == "watchdog" || kind == "renew" {
             match r.get(&i.node).stop(i, 10, false) {
                 Ok(v) => cleanup.push(v),
                 Err(e) => {
-                    nodes.get_mut(i.node.as_str()).map(|n| n.unknown.push(format!("{}: {}", i.role, e.msg())));
+                    if let Some(n) = nodes.get_mut(i.node.as_str()) {
+                        n.unknown.push(format!("{}: {}", i.role, e.msg()))
+                    }
                     errors.push(e.msg().into());
                 }
             }
         }
     }
-    let serve_ids: Vec<&Identity> = idents.iter().filter(|(k, _)| k == "serve").map(|(_, i)| i).collect();
+    let serve_ids: Vec<&Identity> = idents
+        .iter()
+        .filter(|(k, _)| k == "serve")
+        .map(|(_, i)| i)
+        .collect();
     // ② snapshot
-    let mut snap: BTreeMap<&str, BTreeMap<i64, String>> = [("main", BTreeMap::new()), ("sub", BTreeMap::new())].into();
+    let mut snap: BTreeMap<&str, BTreeMap<i64, String>> =
+        [("main", BTreeMap::new()), ("sub", BTreeMap::new())].into();
     for n in ["main", "sub"] {
         let mine: Vec<&&Identity> = serve_ids.iter().filter(|i| i.node == n).collect();
         if mine.is_empty() {
             continue;
         }
-        match r.get(n).tree(&mine.iter().map(|i| i.pid).collect::<Vec<_>>(), &mine.iter().map(|i| i.pgid).collect::<Vec<_>>()) {
+        match r.get(n).tree(
+            &mine.iter().map(|i| i.pid).collect::<Vec<_>>(),
+            &mine.iter().map(|i| i.pgid).collect::<Vec<_>>(),
+        ) {
             Ok(rows) => {
                 for row in rows {
                     snap.get_mut(n).unwrap().insert(row.pid, row.starttime);
                 }
             }
             Err(e) => {
-                nodes.get_mut(n).unwrap().unknown.push(format!("스냅숏 조회 실패: {}", e.msg()));
+                nodes
+                    .get_mut(n)
+                    .unwrap()
+                    .unknown
+                    .push(format!("스냅숏 조회 실패: {}", e.msg()));
                 errors.push(e.msg().into());
             }
         }
@@ -1405,7 +2022,11 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
     }
     // ④ descendants outside the group
     for n in ["main", "sub"] {
-        let leaders: BTreeSet<i64> = serve_ids.iter().filter(|i| i.node == n).map(|i| i.pid).collect();
+        let leaders: BTreeSet<i64> = serve_ids
+            .iter()
+            .filter(|i| i.node == n)
+            .map(|i| i.pid)
+            .collect();
         for (pid, st) in snap[n].clone() {
             if leaders.contains(&pid) {
                 continue;
@@ -1413,20 +2034,31 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             let res = (|| -> R<()> {
                 let alive = r.get(n).tree(&[pid], &[])?;
                 if alive.iter().any(|x| x.pid == pid && x.starttime == st) {
-                    let d = Identity { node: n.into(), role: format!("descendant-{pid}"), pid, pgid: pid, starttime: st.clone(), log_rel: String::new() };
+                    let d = Identity {
+                        node: n.into(),
+                        role: format!("descendant-{pid}"),
+                        pid,
+                        pgid: pid,
+                        starttime: st.clone(),
+                        log_rel: String::new(),
+                    };
                     cleanup.push(r.get(n).stop(&d, 10, true)?);
                 }
                 Ok(())
             })();
             if let Err(e) = res {
-                nodes.get_mut(n).unwrap().unknown.push(format!("자손 {pid}: {}", e.msg()));
+                nodes
+                    .get_mut(n)
+                    .unwrap()
+                    .unknown
+                    .push(format!("자손 {pid}: {}", e.msg()));
                 errors.push(e.msg().into());
             }
         }
     }
     // ⑤ preserve evidence before deleting
     let mut preserved = true;
-    let preserve_rel = as_str(dget(state, "preserve_rel")).unwrap_or_default();
+    let preserve_rel = remote::string(remote::member(state, "preserve_rel")).unwrap_or_default();
     let pdir = repo.join(&preserve_rel);
     let pres = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&pdir)?;
@@ -1436,11 +2068,17 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             k += 1;
         }
         std::fs::create_dir(pdir.join(&sub))?;
-        std::fs::write(pdir.join(&sub).join("state.json"), dumps_pretty(state))?;
+        std::fs::write(
+            pdir.join(&sub).join("state.json"),
+            state::preserved_text(state),
+        )?;
         for (_, i) in &idents {
             match r.get(&i.node).text(&i.log_rel) {
                 Ok(text) => {
-                    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(pdir.join(&sub).join(format!("{}-{}.log", i.node, i.role)))?;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(pdir.join(&sub).join(format!("{}-{}.log", i.node, i.role)))?;
                     f.write_all(text.as_bytes())?;
                 }
                 Err(e) => {
@@ -1449,10 +2087,11 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
                 }
             }
         }
-        let mut rels: Vec<String> = ["native_install_rel", "native_launch_rel"].iter().filter_map(|k| as_str(dget(state, k))).collect();
-        if let Some(PyValue::Dict(d)) = dget(state, "pip_freeze_rel") {
-            rels.extend(d.iter().filter_map(|(_, v)| as_str(Some(v))));
-        }
+        let mut rels: Vec<String> = ["native_install_rel", "native_launch_rel"]
+            .iter()
+            .filter_map(|k| remote::string(remote::member(state, k)))
+            .collect();
+        rels.extend(state::freeze_paths(state));
         for rel in rels {
             if !rel.is_empty() && !repo.join(&rel).is_file() {
                 preserved = false;
@@ -1469,30 +2108,57 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
     for n in ["main", "sub"] {
         let mine: Vec<&&Identity> = serve_ids.iter().filter(|i| i.node == n).collect();
         let pgids: BTreeSet<i64> = mine.iter().map(|i| i.pgid).collect();
-        let rows = if mine.is_empty() { Ok(vec![]) } else { r.get(n).tree(&mine.iter().map(|i| i.pid).collect::<Vec<_>>(), &mine.iter().map(|i| i.pgid).collect::<Vec<_>>()) };
+        let rows = if mine.is_empty() {
+            Ok(vec![])
+        } else {
+            r.get(n).tree(
+                &mine.iter().map(|i| i.pid).collect::<Vec<_>>(),
+                &mine.iter().map(|i| i.pgid).collect::<Vec<_>>(),
+            )
+        };
         match rows {
             Ok(rows) => {
-                let owned: Vec<ProcRow> = rows.into_iter().filter(|x| snap[n].get(&x.pid) == Some(&x.starttime) || pgids.contains(&x.pgid)).collect();
+                let owned: Vec<ProcRow> = rows
+                    .into_iter()
+                    .filter(|x| {
+                        snap[n].get(&x.pid) == Some(&x.starttime) || pgids.contains(&x.pgid)
+                    })
+                    .collect();
                 if !owned.is_empty() {
-                    errors.push(format!("{n}: owned process residue {:?}", owned.iter().map(|x| x.pid).collect::<Vec<_>>()));
+                    errors.push(format!(
+                        "{n}: owned process residue {:?}",
+                        owned.iter().map(|x| x.pid).collect::<Vec<_>>()
+                    ));
                 }
                 nodes.get_mut(n).unwrap().owned_processes = owned;
             }
             Err(e) => {
-                nodes.get_mut(n).unwrap().unknown.push(format!("잔재 조회 실패: {}", e.msg()));
+                nodes
+                    .get_mut(n)
+                    .unwrap()
+                    .unknown
+                    .push(format!("잔재 조회 실패: {}", e.msg()));
                 errors.push(e.msg().into());
             }
         }
         match r.get(n).gpu() {
             Ok(gpu) => {
-                let pids: BTreeSet<i64> = snap[n].keys().copied().chain(mine.iter().map(|i| i.pid)).collect();
+                let pids: BTreeSet<i64> = snap[n]
+                    .keys()
+                    .copied()
+                    .chain(mine.iter().map(|i| i.pid))
+                    .collect();
                 let no = nodes.get_mut(n).unwrap();
                 for line in gpu {
                     let head = line.split(',').next().unwrap_or("").trim().to_string();
-                    if !head.is_empty() && head.bytes().all(|c| c.is_ascii_digit()) && head.parse().is_ok_and(|p| pids.contains(&p)) {
+                    if !head.is_empty()
+                        && head.bytes().all(|c| c.is_ascii_digit())
+                        && head.parse().is_ok_and(|p| pids.contains(&p))
+                    {
                         no.owned_gpu.push(line);
                     } else {
-                        no.unknown.push(format!("귀속 불명 GPU compute app: {line}"));
+                        no.unknown
+                            .push(format!("귀속 불명 GPU compute app: {line}"));
                     }
                 }
                 if !no.owned_gpu.is_empty() {
@@ -1500,7 +2166,11 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
                 }
             }
             Err(e) => {
-                nodes.get_mut(n).unwrap().unknown.push(format!("GPU 조회 실패: {}", e.msg()));
+                nodes
+                    .get_mut(n)
+                    .unwrap()
+                    .unknown
+                    .push(format!("GPU 조회 실패: {}", e.msg()));
                 errors.push(e.msg().into());
             }
         }
@@ -1508,15 +2178,23 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             match r.get(n).ports() {
                 Ok(listening) => {
                     for label in ["serve", "ray"] {
-                        if let Some(p) = as_i64(dpath(state, &["ports", label])) {
+                        if let Some(p) = remote::integer(state::path(state, &["ports", label])) {
                             if listening.contains(&p) {
-                                nodes.get_mut(n).unwrap().unknown.push(format!("포트 {p}({label}) 가 아직 listen"));
+                                nodes
+                                    .get_mut(n)
+                                    .unwrap()
+                                    .unknown
+                                    .push(format!("포트 {p}({label}) 가 아직 listen"));
                             }
                         }
                     }
                 }
                 Err(e) => {
-                    nodes.get_mut(n).unwrap().unknown.push(format!("포트 조회 실패: {}", e.msg()));
+                    nodes
+                        .get_mut(n)
+                        .unwrap()
+                        .unknown
+                        .push(format!("포트 조회 실패: {}", e.msg()));
                     errors.push(e.msg().into());
                 }
             }
@@ -1529,10 +2207,14 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             no.owned_processes.is_empty() && no.owned_gpu.is_empty() && no.unknown.is_empty()
         };
         if !clean || !preserved {
-            errors.push(format!("{n}: 잔재·미확정·증거 미보존 — 소유 루트를 남긴다(재시도: down)"));
+            errors.push(format!(
+                "{n}: 잔재·미확정·증거 미보존 — 소유 루트를 남긴다(재시도: down)"
+            ));
             continue;
         }
-        let created: Vec<String> = list_items(dpath(state, &["roots_created", n])).into_iter().filter_map(|v| as_str(Some(v))).collect();
+        let created: Vec<String> = state::items(state::path(state, &["roots_created", n]))
+            .filter_map(|v| remote::string(Some(v)))
+            .collect();
         let res = (|| -> R<()> {
             for (kind, runner) in [("short", rs.get(n)), ("run", r.get(n))] {
                 if created.iter().any(|c| c == kind) && runner.exists()? {
@@ -1547,74 +2229,121 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             Ok(())
         })();
         if let Err(e) = res {
-            nodes.get_mut(n).unwrap().unknown.push(format!("루트 삭제 실패: {}", e.msg()));
+            nodes
+                .get_mut(n)
+                .unwrap()
+                .unknown
+                .push(format!("루트 삭제 실패: {}", e.msg()));
             errors.push(e.msg().into());
         }
     }
     // ⑧ budget declaration and page cache
     for n in ["main", "sub"] {
-        if truthy(dpath(state, &["budget_declared", n])) {
-            let sp = as_str(dpath(state, &["nodes", n, "session_py"])).unwrap_or_default();
-            let nd = as_str(dpath(state, &["nodes", n, "node_dir"])).unwrap_or_default();
-            if let Err(e) = r.get(n).run(&[session_interpreter(&sp).into(), session_launcher(&sp), "--node-dir".into(), nd, "clear-budget".into(), "--now".into(), utc(clock.now())], 30, true) {
+        if state::path(state, &["budget_declared", n]).is_some_and(Field::truthy) {
+            let sp =
+                remote::string(state::path(state, &["nodes", n, "session_py"])).unwrap_or_default();
+            let nd =
+                remote::string(state::path(state, &["nodes", n, "node_dir"])).unwrap_or_default();
+            if let Err(e) = r.get(n).run(
+                &[
+                    session_interpreter(&sp).into(),
+                    session_launcher(&sp),
+                    "--node-dir".into(),
+                    nd,
+                    "clear-budget".into(),
+                    "--now".into(),
+                    utc(clock.now()),
+                ],
+                30,
+                true,
+            ) {
                 errors.push(format!("{n}: clear-budget 실패: {}", e.msg()));
             }
         }
         let dc = "/usr/local/sbin/vllm-drop-caches".to_string();
-        if r.get(n).run(&["test".into(), "-x".into(), dc.clone()], 15, false).is_ok_and(|x| x.rc == 0) {
+        if r.get(n)
+            .run(&["test".into(), "-x".into(), dc.clone()], 15, false)
+            .is_ok_and(|x| x.rc == 0)
+        {
             let _ = r.get(n).run(&["sudo".into(), "-n".into(), dc], 60, false);
         }
     }
-    let ok = errors.is_empty() && preserved && nodes.values().all(|v| v.root_absent && v.owned_processes.is_empty() && v.owned_gpu.is_empty() && v.unknown.is_empty());
-    let node_vals: Vec<(&str, PyValue)> = nodes
+    let ok = errors.is_empty()
+        && preserved
+        && nodes.values().all(|v| {
+            v.root_absent
+                && v.owned_processes.is_empty()
+                && v.owned_gpu.is_empty()
+                && v.unknown.is_empty()
+        });
+    let node_vals: Map<String, Value> = nodes
         .iter()
-        .map(|(k, v)| {
-            (
-                *k,
-                dict(vec![
-                    ("root_absent", PyValue::Bool(v.root_absent)),
-                    ("owned_processes", PyValue::List(v.owned_processes.iter().map(ProcRow::value).collect())),
-                    ("owned_gpu_processes", str_list(&v.owned_gpu)),
-                    ("unknown", str_list(&v.unknown)),
-                ]),
-            )
+        .map(|(name, node)| {
+            (name.to_string(), json!({
+                "root_absent": node.root_absent,
+                "owned_processes": node.owned_processes.iter().map(ProcRow::frame).collect::<Vec<_>>(),
+                "owned_gpu_processes": node.owned_gpu,
+                "unknown": node.unknown,
+            }))
         })
         .collect();
     let status = if ok { "PASS" } else { "FAIL_CLOSED" };
-    let att = dict(vec![
-        ("schema_version", vi(1)),
-        ("kind", vs("native_multinode_cleanup_attestation")),
-        ("plane", vs("native")),
-        ("run_id", vs(&run_id)),
-        ("cell", vs(&cell)),
-        ("status", vs(status)),
-        ("nodes", dict(node_vals)),
-        ("cleanup", PyValue::List(cleanup)),
-        ("errors", str_list(&errors)),
-        ("evidence_preserved", PyValue::Bool(preserved)),
-        ("preserved", dict(vec![("evidence_root", vs(&preserve_rel))])),
-        ("attested_utc", vs(&utc(clock.now()))),
-        ("provenance", vs("measured(PID+starttime 정지 · 신선한 tree/GPU/port 조회 · 루트 부재 조회)")),
-    ]);
-    let att_rel = as_str(dget(state, "attestation_rel")).unwrap_or_default();
+    let mut att = ShellJson::Native(json!({
+        "schema_version": 1,
+        "kind": "native_multinode_cleanup_attestation",
+        "plane": "native",
+        "run_id": run_id,
+        "cell": cell,
+        "status": status,
+        "nodes": node_vals,
+        "cleanup": null,
+        "errors": errors,
+        "evidence_preserved": preserved,
+        "preserved": {"evidence_root": preserve_rel},
+        "attested_utc": utc(clock.now()),
+        "provenance": "measured(PID+starttime 정지 · 신선한 tree/GPU/port 조회 · 루트 부재 조회)",
+    }));
+    att.insert("cleanup", ShellJson::array(cleanup));
+    let att_rel = remote::string(remote::member(state, "attestation_rel")).unwrap_or_default();
     let p = repo.join(&att_rel);
     if let Some(par) = p.parent() {
         let _ = std::fs::create_dir_all(par);
     }
-    if let Err(e) = write_atomic(&p, &dumps_pretty(&att)) {
+    if let Err(e) = state::atomic_write(&p, state::preserved_text(att.root())) {
         errors.push(format!("attestation 쓰기 실패: {e}"));
     }
-    log(&format!("[native] cleanup attestation → {att_rel} ({status}{})", if errors.is_empty() { String::new() } else { format!(" · errors={}", errors.len()) }));
+    log(&format!(
+        "[native] cleanup attestation → {att_rel} ({status}{})",
+        if errors.is_empty() {
+            String::new()
+        } else {
+            format!(" · errors={}", errors.len())
+        }
+    ));
     att
 }
 
-pub fn runners_for(state: &PyValue, sub_host: &str) -> R<(Runners, Runners)> {
-    let root = |n: &str, k: &str| as_str(dpath(state, &["nodes", n, k])).ok_or_else(|| Err::Serve(format!("state.nodes.{n}.{k} 가 없다")));
-    let (mr, ms, sr, ss) = (root("main", "root")?, root("main", "short")?, root("sub", "root")?, root("sub", "short")?);
+pub fn runners_for(state: Field<'_>, sub_host: &str) -> R<(Runners, Runners)> {
+    let root = |n: &str, k: &str| {
+        remote::string(state::path(state, &["nodes", n, k]))
+            .ok_or_else(|| Err::Serve(format!("state.nodes.{n}.{k} 가 없다")))
+    };
+    let (mr, ms, sr, ss) = (
+        root("main", "root")?,
+        root("main", "short")?,
+        root("sub", "root")?,
+        root("sub", "short")?,
+    );
     let sub_wd = root("sub", "work_dir")?;
     Ok((
-        Runners { main: Box::new(Local::new(&mr, "main")), sub: Box::new(Ssh::new(sub_host, &sr, "sub", &sub_wd)?) },
-        Runners { main: Box::new(Local::new(&ms, "main")), sub: Box::new(Ssh::new(sub_host, &ss, "sub", &sub_wd)?) },
+        Runners {
+            main: Box::new(Local::new(&mr, "main")),
+            sub: Box::new(Ssh::new(sub_host, &sr, "sub", &sub_wd)?),
+        },
+        Runners {
+            main: Box::new(Local::new(&ms, "main")),
+            sub: Box::new(Ssh::new(sub_host, &ss, "sub", &sub_wd)?),
+        },
     ))
 }
 
@@ -1634,9 +2363,19 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
         Some(b) => b.to_string(),
         None => {
             let res = (|| -> R<Option<String>> {
-                let active = String::from_utf8_lossy(&std::fs::read(repo.join("campaigns/ACTIVE")).map_err(|e| Err::Serve(e.to_string()))?).trim().to_string();
+                let active = String::from_utf8_lossy(
+                    &std::fs::read(repo.join("campaigns/ACTIVE"))
+                        .map_err(|e| Err::Serve(e.to_string()))?,
+                )
+                .trim()
+                .to_string();
                 let camp = load_yaml(&repo.join("campaigns").join(&active).join("campaign.yaml"))?;
-                Ok(as_str(dpath(&camp, &["topology_sections", TOPOLOGY, "native_run_root_base"])))
+                Ok(camp
+                    .get("topology_sections")
+                    .and_then(|sections| sections.get(TOPOLOGY))
+                    .and_then(|section| section.get("native_run_root_base"))
+                    .and_then(Value::as_str)
+                    .map(String::from))
             })();
             match res {
                 Ok(Some(b)) => b,
@@ -1648,72 +2387,93 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
             }
         }
     };
-    let root = match validate_remote_root(&format!("{}/{run_id}", base.trim_end_matches('/')), run_id) {
-        Ok(r) => r,
-        Err(e) => {
-            say_err(&format!("FAIL: {}", e.msg()));
-            return EXIT_FAIL;
-        }
-    };
+    let root =
+        match validate_remote_root(&format!("{}/{run_id}", base.trim_end_matches('/')), run_id) {
+            Ok(r) => r,
+            Err(e) => {
+                say_err(&format!("FAIL: {}", e.msg()));
+                return EXIT_FAIL;
+            }
+        };
     let state_path = Path::new(&root).join("state.json");
     if !state_path.is_file() {
-        let proof = repo.join(format!("output/{TOPOLOGY}/benchlog/serve_proof_{cell}.json"));
+        let proof = repo.join(format!(
+            "output/{TOPOLOGY}/benchlog/serve_proof_{cell}.json"
+        ));
         let done = (|| -> Option<bool> {
-            let doc = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&std::fs::read(&proof).ok()?)).ok()?;
-            let att_rel = as_str(dget(&doc, "cleanup_attestation_path"))?;
-            let att = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&std::fs::read(repo.join(att_rel)).ok()?)).ok()?;
-            Some(as_str(dget(&doc, "run_id")).as_deref() == Some(run_id) && as_str(dget(&att, "run_id")).as_deref() == Some(run_id) && as_str(dget(&att, "status")).as_deref() == Some("PASS"))
+            let doc = state::read(&std::fs::read(&proof).ok()?).ok()?;
+            let att_rel = remote::string(remote::member(doc.root(), "cleanup_attestation_path"))?;
+            let att = state::read(&std::fs::read(repo.join(att_rel)).ok()?).ok()?;
+            let string = |doc: &ShellJson, key| remote::string(remote::member(doc.root(), key));
+            Some(
+                string(&doc, "run_id").as_deref() == Some(run_id)
+                    && string(&att, "run_id").as_deref() == Some(run_id)
+                    && string(&att, "status").as_deref() == Some("PASS"),
+            )
         })();
         if done == Some(true) {
-            say(&format!("[native] down: run {run_id} 은 이미 정리됐다(attestation PASS) — no-op"));
+            say(&format!(
+                "[native] down: run {run_id} 은 이미 정리됐다(attestation PASS) — no-op"
+            ));
             return EXIT_OK;
         }
-        say_err(&format!("FAIL_CLOSED_UNKNOWN: {} 없음 — 소유 정체를 모르면 아무것도 정지·삭제하지 않는다", state_path.display()));
+        say_err(&format!(
+            "FAIL_CLOSED_UNKNOWN: {} 없음 — 소유 정체를 모르면 아무것도 정지·삭제하지 않는다",
+            state_path.display()
+        ));
         return EXIT_UNKNOWN;
     }
-    let state = match std::fs::read(&state_path).ok().and_then(|b| agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&b)).ok()) {
+    let state = match std::fs::read(&state_path)
+        .ok()
+        .and_then(|b| state::read(&b).ok())
+    {
         Some(s) => s,
         None => {
             say_err("FAIL: state.json 을 읽을 수 없다");
             return EXIT_FAIL;
         }
     };
-    if as_str(dget(&state, "run_id")).as_deref() != Some(run_id) || as_str(dget(&state, "cell")).as_deref() != Some(cell) {
+    let state = state.root();
+    if remote::string(remote::member(state, "run_id")).as_deref() != Some(run_id)
+        || remote::string(remote::member(state, "cell")).as_deref() != Some(cell)
+    {
         say_err("FAIL: state.json 의 run_id/cell 이 인자와 다르다");
         return EXIT_FAIL;
     }
     if !apply {
-        say(&format!("[native] down 계획(dry-run) run={run_id} cell={cell}"));
-        for row in list_items(dget(&state, "identities")) {
+        say(&format!(
+            "[native] down 계획(dry-run) run={run_id} cell={cell}"
+        ));
+        for row in state::items(remote::member(state, "identities")) {
             say(&format!(
                 "[{}] stop pid={} pgid={} starttime={} role={} kind={}",
-                py_str(dget(row, "node")),
-                py_str(dget(row, "pid")),
-                py_str(dget(row, "pgid")),
-                py_str(dget(row, "starttime")),
-                py_str(dget(row, "role")),
-                py_str(dget(row, "kind"))
+                remote::display(remote::member(row, "node")),
+                remote::display(remote::member(row, "pid")),
+                remote::display(remote::member(row, "pgid")),
+                remote::display(remote::member(row, "starttime")),
+                remote::display(remote::member(row, "role")),
+                remote::display(remote::member(row, "kind"))
             ));
         }
         say(&format!(
             "[*] 보존 → {}/logs · 잔재 조회 → 루트 삭제 {} · {} (양 노드) · 예산 회수 · attestation → {}",
-            py_str(dget(&state, "preserve_rel")),
-            py_str(dpath(&state, &["nodes", "main", "root"])),
-            py_str(dpath(&state, &["nodes", "main", "short"])),
-            py_str(dget(&state, "attestation_rel"))
+            remote::display(remote::member(state, "preserve_rel")),
+            remote::display(state::path(state, &["nodes", "main", "root"])),
+            remote::display(state::path(state, &["nodes", "main", "short"])),
+            remote::display(remote::member(state, "attestation_rel"))
         ));
         return EXIT_OK;
     }
-    let sub_host = as_str(dget(&state, "sub_host")).unwrap_or_default();
-    let (r, rs) = match runners_for(&state, &sub_host) {
+    let sub_host = remote::string(remote::member(state, "sub_host")).unwrap_or_default();
+    let (r, rs) = match runners_for(state, &sub_host) {
         Ok(x) => x,
         Err(e) => {
             say_err(&format!("FAIL: {}", e.msg()));
             return EXIT_FAIL;
         }
     };
-    let att = down_from_state(&state, repo, &r, &rs, &RealClock, &|m| say(m));
-    if as_str(dget(&att, "status")).as_deref() == Some("PASS") {
+    let att = down_from_state(state, repo, &r, &rs, &RealClock, &|m| say(m));
+    if att.root().get("status").and_then(Field::string).as_deref() == Some("PASS") {
         EXIT_OK
     } else {
         EXIT_UNKNOWN
@@ -1723,7 +2483,14 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
 // ── command line ───────────────────────────────────────────────────────────────────────────────────
 
 fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, required: bool) -> Opt {
-    Opt { flags, dest, kind, help: None, required, group: None }
+    Opt {
+        flags,
+        dest,
+        kind,
+        help: None,
+        required,
+        group: None,
+    }
 }
 fn spec_for(op: &'static str) -> Spec {
     let prog: &'static str = match op {
@@ -1733,25 +2500,67 @@ fn spec_for(op: &'static str) -> Spec {
     };
     let mut options = vec![
         opt(&["-h", "--help"], "help", Kind::Help, false),
-        opt(&["--cell"], "cell", Kind::Text, true),
-        opt(&["--run-id"], "run_id", Kind::Text, true),
+        opt(&["--cell"], "cell", Kind::Utf8, true),
+        opt(&["--run-id"], "run_id", Kind::Utf8, true),
         opt(&["--apply"], "apply", Kind::Flag, false),
         opt(&["--repo"], "repo", Kind::Text, false),
     ];
     match op {
         "up" => options.extend([
-            opt(&["--source-cell"], "source_cell", Kind::Text, false),
-            opt(&["--ready-max-seconds"], "ready_max_seconds", Kind::Int, false),
-            opt(&["--simlog-topic"], "simlog_topic", Kind::Text, false),
+            opt(&["--source-cell"], "source_cell", Kind::Utf8, false),
+            opt(
+                &["--ready-max-seconds"],
+                "ready_max_seconds",
+                Kind::Int,
+                false,
+            ),
+            opt(&["--simlog-topic"], "simlog_topic", Kind::Utf8, false),
+            Opt {
+                help: Some("docker or native (default for --apply: installed main manifest)"),
+                ..opt(&["--build-method"], "build_method", Kind::Utf8Append, false)
+            },
         ]),
-        "client" => options.push(opt(&["--source-cell"], "source_cell", Kind::Text, false)),
-        _ => options.push(opt(&["--run-root-base"], "run_root_base", Kind::Text, false)),
+        "client" => options.push(opt(&["--source-cell"], "source_cell", Kind::Utf8, false)),
+        _ => options.push(opt(
+            &["--run-root-base"],
+            "run_root_base",
+            Kind::Utf8,
+            false,
+        )),
     }
-    Spec { prog, description: "native 2노드 Ray/vLLM 서빙 정문(up/down)", options, group_required: false, positional: None }
+    Spec {
+        prog,
+        description: "native 2노드 Ray/vLLM 서빙 정문(up/down)",
+        options,
+        group_required: false,
+        positional: None,
+    }
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8).unwrap_or_default();
+fn resolve_up_method(repo: &Path, values: &Values) -> Result<BuildMethod, String> {
+    let requested = match values.get("build_method") {
+        Some(ArgValue::Utf8s(methods)) => {
+            let [method] = methods.as_slice() else {
+                return Err("invalid or repeated option --build-method".into());
+            };
+            Some(
+                method
+                    .parse::<BuildMethod>()
+                    .map_err(|error| error.to_string())?,
+            )
+        }
+        _ => None,
+    };
+    build_method::read_installed(repo, TOPOLOGY)
+        .and_then(|policy| policy.resolve(requested, None))
+        .map_err(|error| error.to_string())
+}
+
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
+    let first = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .unwrap_or_default();
     if first == "--self-test" {
         return self_test::self_test(&gate_cli::scripts_dir(script, "native_multinode_serve"));
     }
@@ -1760,7 +2569,7 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
         gate_cli::write_out(include_str!("help/native_multinode_serve.txt"));
         return 0;
     }
-    let op: &'static str = match first.as_str() {
+    let op: &'static str = match first {
         "up" => "up",
         "down" => "down",
         "client" => "client",
@@ -1774,26 +2583,41 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
         Err(status) => return status,
     };
     let here = gate_cli::scripts_dir(script, "native_multinode_serve");
-    let repo: PathBuf = match gate_cli::text(&values, "repo") {
+    let repo: PathBuf = match gate_cli::path(&values, "repo") {
         Some(r) => resolve_nonstrict(Path::new(&r), 0),
-        None => here.ancestors().nth(4).map(Path::to_path_buf).unwrap_or_else(|| here.clone()),
+        None => here
+            .ancestors()
+            .nth(4)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| here.clone()),
     };
     let cell = gate_cli::text(&values, "cell").unwrap_or_default();
     let run_id = gate_cli::text(&values, "run_id").unwrap_or_default();
     let apply = gate_cli::flag(&values, "apply");
     let res: R<i32> = (|| {
         if op == "down" {
-            return Ok(down_cli(&repo, &cell, &run_id, apply, gate_cli::text(&values, "run_root_base").as_deref()));
+            return Ok(down_cli(
+                &repo,
+                &cell,
+                &run_id,
+                apply,
+                gate_cli::text(&values, "run_root_base").as_deref(),
+            ));
         }
         if op == "client" {
-            let ctx = load_ctx(&repo, &cell, &run_id, gate_cli::text(&values, "source_cell").as_deref(), None, "native_N1")?;
-            let st_text = std::fs::read(Path::new(&ctx.main.root).join("state.json")).map_err(|e| Err::Serve(e.to_string()))?;
-            let st = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&st_text)).map_err(|_| Err::Serve("state.json 을 읽을 수 없다".into()))?;
-            let lds = dpath(&st, &["runtime_env_recipe", "main"]);
-            let recipe: Env = match lds.map(PyValue::peel) {
-                Some(PyValue::Dict(d)) => d.iter().map(|(k, v)| (k.to_utf8().unwrap_or_default(), py_str(Some(v)))).collect(),
-                _ => Env::new(),
-            };
+            let ctx = load_ctx(
+                &repo,
+                &cell,
+                &run_id,
+                gate_cli::text(&values, "source_cell").as_deref(),
+                None,
+                "native_N1",
+            )?;
+            let st_text = std::fs::read(Path::new(&ctx.main.root).join("state.json"))
+                .map_err(|e| Err::Serve(e.to_string()))?;
+            let record = state::read(&st_text)
+                .map_err(|_| Err::Serve("state.json 을 읽을 수 없다".into()))?;
+            let recipe = state::client_recipe(record.root());
             if !recipe.get("LD_LIBRARY_PATH").is_some_and(|v| !v.is_empty()) {
                 return serve("state.json 에 main 런타임 레시피가 없다");
             }
@@ -1805,23 +2629,45 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
             if let Some(par) = dst.parent() {
                 std::fs::create_dir_all(par).map_err(|e| Err::Serve(e.to_string()))?;
             }
-            std::fs::write(&dst, client_wrapper_text(&runtime_env(&ctx, &ctx.main, &recipe), &ctx.main)).map_err(|e| Err::Serve(e.to_string()))?;
-            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).map_err(|e| Err::Serve(e.to_string()))?;
+            std::fs::write(
+                &dst,
+                client_wrapper_text(&runtime_env(&ctx, &ctx.main, &recipe), &ctx.main),
+            )
+            .map_err(|e| Err::Serve(e.to_string()))?;
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| Err::Serve(e.to_string()))?;
             say(&dst.to_string_lossy());
             return Ok(EXIT_OK);
         }
-        let ctx = load_ctx(&repo, &cell, &run_id, gate_cli::text(&values, "source_cell").as_deref(), gate_cli::int(&values, "ready_max_seconds"), &gate_cli::text(&values, "simlog_topic").unwrap_or_else(|| "native_N1".into()))?;
-        if !apply {
-            say(&plan(&ctx, &here).join("\n"));
-            return Ok(EXIT_OK);
+        if apply || values.contains_key("build_method") {
+            match resolve_up_method(&repo, &values) {
+                Ok(BuildMethod::Native) if apply => return unknown(NATIVE_START_BLOCKED),
+                Ok(BuildMethod::Native) => {}
+                Ok(BuildMethod::Docker) => {
+                    say_err("FAIL: Docker multi serving uses multinode_serve_smoke.sh.");
+                    return Ok(EXIT_USAGE);
+                }
+                Err(error) => {
+                    say_err(&format!("FAIL: {error}"));
+                    return Ok(EXIT_USAGE);
+                }
+            }
         }
-        let (r, rs) = (
-            Runners { main: Box::new(Local::new(&ctx.main.root, "main")), sub: Box::new(Ssh::new(&ctx.sub_host, &ctx.sub.root, "sub", &ctx.sub.work_dir)?) },
-            Runners { main: Box::new(Local::new(&ctx.main.short, "main")), sub: Box::new(Ssh::new(&ctx.sub_host, &ctx.sub.short, "sub", &ctx.sub.work_dir)?) },
-        );
-        let log = |m: &str| say(m);
-        let mut ns = up::NativeServe::new(&ctx, &r, &rs, &up::real_http, &RealClock, &log, here.clone());
-        Ok(ns.up(&utc(RealClock.now())))
+        let ctx = load_ctx(
+            &repo,
+            &cell,
+            &run_id,
+            gate_cli::text(&values, "source_cell").as_deref(),
+            gate_cli::int(&values, "ready_max_seconds"),
+            &gate_cli::text(&values, "simlog_topic").unwrap_or_else(|| "native_N1".into()),
+        )?;
+        say(&format!(
+            "# Historical Docker-backed dry-run evidence. {NATIVE_START_BLOCKED}"
+        ));
+        for line in plan(&ctx, &here).join("\n").split('\n') {
+            say(&format!("# {line}"));
+        }
+        Ok(EXIT_OK)
     })();
     match res {
         Ok(s) => s,

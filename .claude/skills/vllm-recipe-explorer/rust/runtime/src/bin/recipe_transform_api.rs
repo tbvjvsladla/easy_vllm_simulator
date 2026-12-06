@@ -15,7 +15,7 @@ fn deliver(bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line();
             let _ = writeln!(
                 std::io::stderr(),
                 "recipe_transform_api: cannot write standard output: {line}"
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "constants" if rest.is_empty() => match render(&constants()) {
             Ok(text) => deliver(format!("{text}\n").as_bytes()),
-            Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+            Err(failure) => failed(&failure.line()),
         },
         "evaluate-jsonl" => {
             let descriptor = match input_fd_option(rest) {
@@ -65,12 +65,12 @@ fn main() -> ExitCode {
                 None => std::io::stdin().lock().read_to_end(&mut bytes),
             };
             if let Err(error) = read {
-                let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                let line = os_failure(&error).line();
                 return failed(&format!("cannot read the requests: {line}"));
             }
             match evaluate_jsonl(&bytes) {
                 Ok(out) => deliver(&out),
-                Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => failed(&failure.line()),
             }
         }
         _ => usage("unknown command or arguments"),

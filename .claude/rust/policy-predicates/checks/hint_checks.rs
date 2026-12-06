@@ -6,6 +6,7 @@
 //!     against (approval moved below the side effect, approval deleted, entry point without approval);
 //!   * negative controls: each mutation below, applied to a copy of the tracked tree, fails the targeted clause with
 //!     exactly the expected failure (every occurrence of the anchor replaced; an exact message, or a stated prefix where the message lists findings).
+//!
 //! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO` and the hint sandbox
 //! scopes the process environment.
 use policy_predicates::claims::{self, Impl};
@@ -26,11 +27,17 @@ const CLAUSES: [&str; 9] = [
 ];
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn run_clause(clause: &str) -> Option<String> {
-    let e = claims::predicates().into_iter().find(|e| e.clause_id == clause).unwrap();
+    let e = claims::predicates()
+        .into_iter()
+        .find(|e| e.clause_id == clause)
+        .unwrap();
     match e.imp {
         Impl::Ported(f) => f().err().map(|x| format!("{}: {}", x.kind, x.message)),
         Impl::NotPorted(_) => panic!("{clause} is not ported"),
@@ -38,8 +45,17 @@ fn run_clause(clause: &str) -> Option<String> {
 }
 
 fn tracked_copy(dst: &Path) {
-    let out = Command::new("git").arg("-C").arg(repo()).args(["ls-files", "-z"]).output().unwrap();
-    for rel in String::from_utf8(out.stdout).unwrap().split('\0').filter(|r| !r.is_empty()) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo())
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    for rel in String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|r| !r.is_empty())
+    {
         let src = repo().join(rel);
         let meta = match std::fs::symlink_metadata(&src) {
             Ok(m) => m,
@@ -54,19 +70,27 @@ fn tracked_copy(dst: &Path) {
     }
     // the renderer of C4 asks `git ls-files` for the tracked list: the copy is an index-only git tree
     for args in [&["init", "-q"][..], &["add", "-A"][..]] {
-        let st = Command::new("git").arg("-C").arg(dst).args(args).output().unwrap();
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dst)
+            .args(args)
+            .output()
+            .unwrap();
         assert!(st.status.success(), "fixture git {args:?}");
     }
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "pp-hint-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&p).unwrap();
-    p
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("pp-hint-{tag}-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => return p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    }
 }
 
 /// (id, file, old, new, clause, expected failure, exact?)
@@ -92,8 +116,8 @@ const MUTATIONS: &[(&str, &str, &str, &str, &str, &str, bool)] = &[
      "pub fn _ssh_argv() -> [&'static str; 2] { [\"ssh\", \"host\"] }\npub fn _rollback_created_tag(", "HINT_TAG_ACTIVATION_GATE.C4",
      "PredicateFailure: .claude/skills/hint-publisher/rust/src/tag.rs must never build a remote-shell argv ('ssh') -- publication is local", true),
     ("H08-verify-scans-last-good", ".claude/skills/hint-publisher/rust/src/tag.rs",
-     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, mut infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {",
-     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, mut infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {\n    // origin last-good scan",
+     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {",
+     "pub fn verify_local(repo: &Path, tag: &str, lint_fn: Option<LintFn<'_>>, infos: Option<&mut Vec<J>>, source_repo: Option<&Path>) -> HR<Vec<String>> {\n    // origin last-good scan",
      "HINT_TAG_ACTIVATION_GATE.C5", "PredicateFailure: verify must not re-introduce an origin-side last-good-* scan (F-6c)", true),
     ("H09-push-widening", ".claude/skills/hint-publisher/rust/src/tag.rs", "    let mut args: Vec<&str> = vec![\"push\"];",
      "    let mut args: Vec<&str> = vec![\"push\", \"--follow-tags\"];", "HINT_TAG_ACTIVATION_GATE.C5",
@@ -151,22 +175,45 @@ const SYNC: &str = ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh
 fn lexer_checks() {
     let src = "/// doc \"relay.py\"\nfn a() { let x = [\"ssh\", r#\"raw\"#]; b(1); m!(c(2)); /* \"hidden\" */ 'x'; }\nfn d<'a>(remote: &'a str, n: Option<&str>) {}\n";
     let toks = h::lex(src);
-    let strs: Vec<String> = toks.iter().filter(|t| t.k == h::Tk::Str).map(|t| t.s.clone()).collect();
-    assert_eq!(strs, vec!["ssh".to_string(), "raw".to_string()], "comments never count; raw strings decode");
+    let strs: Vec<String> = toks
+        .iter()
+        .filter(|t| t.k == h::Tk::Str)
+        .map(|t| t.s.clone())
+        .collect();
+    assert_eq!(
+        strs,
+        vec!["ssh".to_string(), "raw".to_string()],
+        "comments never count; raw strings decode"
+    );
     let fns = h::functions(&toks);
-    assert_eq!(fns.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["a", "d"]);
+    assert_eq!(
+        fns.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        vec!["a", "d"]
+    );
 }
 
 fn order_checks() {
     let guarded = "fn cmd_continue() { _approval();\n    finish();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(h::approval_order_problems(&[guarded.to_string()]).is_empty(), "a guarded CLI is green");
+    assert!(
+        h::approval_order_problems(&[guarded.to_string()]).is_empty(),
+        "a guarded CLI is green"
+    );
     let moved = "fn cmd_continue() { finish();\n    _approval();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(!h::approval_order_problems(&[moved.to_string()]).is_empty(), "approval below the side effect is RED");
+    assert!(
+        !h::approval_order_problems(&[moved.to_string()]).is_empty(),
+        "approval below the side effect is RED"
+    );
     let deleted = "fn cmd_continue() { finish();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
-    assert!(!h::approval_order_problems(&[deleted.to_string()]).is_empty(), "approval deleted is RED");
+    assert!(
+        !h::approval_order_problems(&[deleted.to_string()]).is_empty(),
+        "approval deleted is RED"
+    );
     let entry = "fn cmd_continue() { _approval();\n    finish();\n    }\nfn _approval() { evidence::approval_for();\n    }\nfn finish() { branch::commit_payload();\n    tag::seal();\n    }\nfn cmd_other() { tag::seal();\n    }\nfn main() { cmd_continue();\n    }\n";
     let p = h::approval_order_problems(&[entry.to_string()]);
-    assert!(p.iter().any(|x| x.starts_with("cmd_other: an entry point")), "an ungated entry point is RED: {p:?}");
+    assert!(
+        p.iter().any(|x| x.starts_with("cmd_other: an entry point")),
+        "an ungated entry point is RED: {p:?}"
+    );
 }
 
 #[test]

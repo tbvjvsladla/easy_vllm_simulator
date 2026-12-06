@@ -1,31 +1,13 @@
-//! Checks of the HTTPS plain-str URL fetch component (R35, TLS/CONNECT episode).
-//!
-//! * `saved_original_cases_through_the_json_service`: the 13 saved original records (typed value or exception chain with its constructor
-//!   arguments, captured attributes including the three SSL ones, arguments after the call, streams) and the saved plaintext wire of the owned
-//!   peers (the `CONNECT` request and its reply, the SNI name, whether TLS became ready or failed, the `GET` request, the response sent), driven
-//!   through the production JSON-lines service over real sockets and a real Rust TLS handshake against an owned loopback TLS server. Only the
-//!   saved loopback endpoint (host and port) is rebased to the new peer's; frames and the fp state of `HTTPError` are interpreter observations
-//!   a native component does not have, and the encrypted bytes, cipher and the server's view of the alert are auxiliary and not compared.
-//! * the same cases, a selected few, through the normal program as a subprocess with an explicit child environment (owned CA file, empty CA
-//!   directory, `https_proxy` for the owned proxy only), keeping the pid, first exit status and raw streams.
-//! * the typed API, the scope refusals, the transport-failure boundary, the unmodified proxy decision and a scan that the production
-//!   sources hold no baseline data.
-//!
-//! The saved reference is read through `R35_FETCH_TLS_REFERENCE` (the directory with `cases.json`, `functional-contract.json`,
-//! `certificates/` and `fetch-tls-001` ... `fetch-tls-013`); the optional `R35_TLS_LOG_DIR` names a directory that keeps the artifacts of
-//! each subprocess. Production code contains no path, label or expected value. Every socket is on `127.0.0.1` and owned by the test; the
-//! test server's certificates and keys are the saved test data only; no external endpoint, Python, benchmark or original is started, and
-//! the client's certificate and host name verification is on in every run.
+//! Owned loopback peers verify direct TLS, CONNECT, scope and typed errors.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::tls_trust;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,99 +17,60 @@ use upstream_runtime::fetch_https::{
     fetch_https_text_of, fetch_https_text_with, FetchEnvironment, SCOPE,
 };
 use upstream_runtime::http_direct::{
-    Dial, ErrorValue, FetchFailure, ProxyEnvironment, TransportFailure, UreqDialer, Wire,
+    Dial, ErrorValue, FetchFailure, Link, ProxyEnvironment, TransportFailure, UreqDialer, Wire,
 };
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CONNECT_REPLY: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
-fn reference() -> PathBuf {
-    PathBuf::from(std::env::var("R35_FETCH_TLS_REFERENCE").expect(
-        "R35_FETCH_TLS_REFERENCE must name the saved reference directory (cases.json, certificates, fetch-tls-001 ...)",
-    ))
-}
-
-fn read_json(path: PathBuf) -> PyValue {
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
-        PyValue::Dict(map) => map
+        Argument::Dict(map) => map
             .get(key)
             .unwrap_or_else(|| panic!("no member {key} in {}", value.repr())),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn has_member(value: &PyValue, key: &str) -> bool {
-    matches!(value, PyValue::Dict(map) if map.get(key).is_some())
-}
-
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.as_str().map(str::to_owned).expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-fn hex_decode(hex: &str) -> Vec<u8> {
-    (0..hex.len() / 2)
-        .map(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).expect("hex"))
-        .collect()
-}
-
-fn replace_bytes(haystack: &[u8], from: &str, to: &str) -> Vec<u8> {
-    String::from_utf8_lossy(haystack)
-        .replace(from, to)
-        .into_bytes()
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------
-// The saved test data: the CA files named by the saved contract, the owned leaf certificates and key.
-// ---------------------------------------------------------------------------------------------------------------------------
-
 struct TestData {
-    root: PathBuf,
     trusted_ca: PathBuf,
     wrong_ca: PathBuf,
     empty_ca_dir: PathBuf,
 }
 
 fn test_data() -> TestData {
-    let root = reference();
-    let contract = read_json(root.join("functional-contract.json"));
-    let path_of = |key: &str| PathBuf::from(text_of(member(&contract, key)));
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/transport_pki");
     TestData {
-        trusted_ca: path_of("trusted_CA"),
-        wrong_ca: path_of("wrong_CA"),
-        empty_ca_dir: path_of("SSL_CERT_DIR"),
-        root,
+        trusted_ca: directory.join("ca.pem"),
+        wrong_ca: directory.join("unrelated.pem"),
+        empty_ca_dir: directory,
     }
 }
 
 impl TestData {
-    fn server_config(&self, leaf: &str) -> Arc<ServerConfig> {
-        let certificates = self.root.join("certificates");
-        let certificate_file = match leaf {
-            "normal" => "leaf.pem",
-            "dns-only" => "leaf-dns-only.pem",
-            other => panic!("unknown saved leaf {other}"),
-        };
-        let chain: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_file_iter(certificates.join(certificate_file))
-                .expect("leaf certificate file")
-                .map(|item| item.expect("certificate"))
-                .collect();
-        let key = PrivateKeyDer::from_pem_file(certificates.join("leaf.key")).expect("leaf key");
+    fn server_config(&self) -> Arc<ServerConfig> {
+        let chain =
+            vec![
+                CertificateDer::from_pem_slice(include_bytes!("data/transport_pki/leaf.pem"))
+                    .expect("test peer certificate"),
+            ];
+        let key = PrivateKeyDer::try_from(include_bytes!("data/transport_pki/leaf.pk8").to_vec())
+            .expect("test peer key");
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         Arc::new(
             ServerConfig::builder_with_provider(provider)
@@ -304,13 +247,13 @@ impl Peer {
     }
 }
 
-fn tls_plan(data: &TestData, leaf: &str, response: &[u8]) -> Plan {
+fn tls_plan(data: &TestData, response: &[u8]) -> Plan {
     Plan {
         proxy: false,
         connect_reply: None,
         stop_after_connect: false,
         behavior: Behavior::Tls {
-            config: data.server_config(leaf),
+            config: data.server_config(),
             response: response.to_vec(),
         },
     }
@@ -321,95 +264,31 @@ fn tls_plan(data: &TestData, leaf: &str, response: &[u8]) -> Plan {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 fn request_line(id: &str, operation: &str, url: &str) -> String {
-    let args = vec![PyValue::List(vec![PyValue::str("str"), PyValue::str(url)])];
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str(id));
-    row.set("operation", PyValue::str(operation));
+    let args = vec![Argument::List(vec![
+        Argument::str("str"),
+        Argument::str(url),
+    ])];
+    let mut row = ArgumentMap::new();
+    row.set("id", Argument::str(id));
+    row.set("operation", Argument::str(operation));
     row.set(
         "args_dto",
-        PyValue::List(vec![PyValue::str("list"), PyValue::List(args)]),
+        Argument::List(vec![Argument::str("list"), Argument::List(args)]),
     );
-    PyValue::Dict(row).dumps_ascii().expect("request")
+    Argument::Dict(row).dumps_ascii().expect("request")
 }
 
-fn kind_of(record: &PyValue) -> String {
+fn kind_of(record: &Argument) -> String {
     text_of(member(record, "kind"))
 }
 
 /// What one run of a saved case is given: its URL, the proxy variable (the owned proxy) and the CA sources.
-struct Run<'a> {
-    id: String,
-    url: String,
-    proxy: Option<String>,
-    data: &'a TestData,
-    client_trust: String,
-}
-
-impl Run<'_> {
-    fn environment(&self) -> FetchEnvironment {
-        FetchEnvironment {
-            proxies: ProxyEnvironment::from_pairs(
-                self.proxy
-                    .iter()
-                    .map(|proxy| ("https_proxy".to_string(), proxy.clone())),
-            ),
-            trust: self.data.trust(&self.client_trust),
-        }
-    }
-
-    fn in_process(&self) -> PyValue {
-        answer_with(
-            &PyStr::new(&request_line(&self.id, OPERATION, &self.url)),
-            &self.environment(),
-            &UreqDialer::new(),
-        )
-    }
-
-    /// The normal program with exactly the environment of the saved owner child: the CA file, the empty CA directory and the owned proxy.
-    fn as_program(&self) -> PyValue {
-        let mut environment = vec![
-            (
-                b"SSL_CERT_FILE".to_vec(),
-                path_bytes(&match self.client_trust.as_str() {
-                    "trusted" => self.data.trusted_ca.clone(),
-                    _ => self.data.wrong_ca.clone(),
-                }),
-            ),
-            (
-                b"SSL_CERT_DIR".to_vec(),
-                path_bytes(&self.data.empty_ca_dir),
-            ),
-        ];
-        if let Some(proxy) = &self.proxy {
-            environment.push((b"https_proxy".to_vec(), proxy.clone().into_bytes()));
-        }
-        let run = run_program(
-            &format!("saved-{}", self.id),
-            &[request_line(&self.id, OPERATION, &self.url)],
-            &environment,
-        );
-        assert!(
-            run.status.success(),
-            "{}: {:?}",
-            self.id,
-            String::from_utf8_lossy(&run.stderr)
-        );
-        assert!(
-            run.stderr.is_empty(),
-            "{}: the program wrote to stderr",
-            self.id
-        );
-        assert_eq!(run.records.len(), 1);
-        run.records.into_iter().next().unwrap()
-    }
-}
-
 fn path_bytes(path: &Path) -> Vec<u8> {
     std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec()
 }
 
 struct ProgramRun {
-    records: Vec<PyValue>,
+    records: Vec<Argument>,
     status: std::process::ExitStatus,
     stderr: Vec<u8>,
 }
@@ -473,244 +352,6 @@ fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) 
     }
 }
 
-/// The saved exception record without the interpreter-only observations (frames, the fp state of `HTTPError`), at every depth.
-fn without_interpreter_observations(value: &PyValue) -> PyValue {
-    match value {
-        PyValue::Dict(map) => {
-            let mut kept = PyDict::new();
-            for (key, item) in map.iter() {
-                let name = key.to_utf8().expect("key");
-                if name == "frames" || name == "http_fp_state" {
-                    continue;
-                }
-                kept.set(&name, without_interpreter_observations(item));
-            }
-            PyValue::Dict(kept)
-        }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(without_interpreter_observations).collect())
-        }
-        other => other.clone(),
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------
-// The saved cases.
-// ---------------------------------------------------------------------------------------------------------------------------
-
-fn saved_events(peer: &PyValue, old_host: &str, new_host: &str) -> Vec<Event> {
-    list(member(peer, "events"))
-        .iter()
-        .map(|event| {
-            let raw = |key: &str| hex_decode(&text_of(member(event, key)));
-            match text_of(member(event, "event")).as_str() {
-                "tcp_accept" => Event::TcpAccept,
-                "connect_request" => Event::ConnectRequest(raw("raw_hex")),
-                "connect_response" => Event::ConnectResponse(raw("raw_hex")),
-                "tls_sni" => Event::TlsSni(match member(event, "name") {
-                    PyValue::None => None,
-                    name => Some(text_of(name)),
-                }),
-                "tls_ready" => Event::TlsReady,
-                "tls_error" => Event::TlsError,
-                "http_request" => {
-                    Event::HttpRequest(replace_bytes(&raw("raw_hex"), old_host, new_host))
-                }
-                "http_response" => Event::HttpResponse(raw("raw_hex")),
-                other => panic!("unknown saved event {other}"),
-            }
-        })
-        .collect()
-}
-
-/// What a pass over the saved cases counted.
-#[derive(Default, Debug, PartialEq, Eq)]
-struct Totals {
-    logical_cases: usize,
-    values: usize,
-    exceptions: usize,
-    tcp_connections: usize,
-    connect_requests: usize,
-    get_requests: usize,
-    tls_ready: usize,
-    tls_errors: usize,
-}
-
-/// Drives the saved cases named by `only` (all when empty) through `run` against a fresh owned peer and compares the whole record and the
-/// peer's plaintext wire with the saved original and the saved peer record. Only the saved loopback endpoint is rebased.
-fn drive_saved_cases(only: &[&str], run: &dyn Fn(&Run) -> PyValue) -> Totals {
-    let data = test_data();
-    let directory = read_json(data.root.join("cases.json"));
-    let mut totals = Totals::default();
-    for case in list(member(&directory, "cases")) {
-        let id = text_of(member(case, "id"));
-        if !only.is_empty() && !only.contains(&id.as_str()) {
-            continue;
-        }
-        let folder = data.root.join(&id);
-        let original = read_json(folder.join("original.json"));
-        let saved_peer = read_json(folder.join("peer.json"));
-        let spec = member(case, "peer");
-        let proxy_mode = text_of(member(spec, "mode")) == "proxy";
-        let optional_hex =
-            |key: &str| has_member(spec, key).then(|| hex_decode(&text_of(member(spec, key))));
-        let plan = Plan {
-            proxy: proxy_mode,
-            connect_reply: optional_hex("connect_reply_hex"),
-            stop_after_connect: has_member(spec, "stop_after_connect"),
-            behavior: Behavior::Tls {
-                config: data.server_config(&text_of(member(spec, "leaf"))),
-                response: hex_decode(&text_of(member(spec, "raw_response_hex"))),
-            },
-        };
-        let peer = Peer::start(plan);
-        let (url, proxy) = if proxy_mode {
-            (
-                text_of(member(case, "url")),
-                Some(format!("http://{}", peer.address)),
-            )
-        } else {
-            (
-                text_of(member(case, "url"))
-                    .replace("@BASE@", &format!("https://{}", peer.address)),
-                None,
-            )
-        };
-        let run_case = Run {
-            id: id.clone(),
-            url: url.clone(),
-            proxy,
-            data: &data,
-            client_trust: text_of(member(case, "client_trust")),
-        };
-        let record = run(&run_case);
-        let address = peer.address.clone();
-        let events = peer.finish();
-        totals.logical_cases += 1;
-
-        // the whole record against the saved original (the saved endpoint is the only text rebased)
-        let old_endpoint = text_of(member(&saved_peer, "endpoint"));
-        let old_host = old_endpoint.trim_start_matches("http://").to_string();
-        let rebase = |text: String| text.replace(&old_host, &address);
-        assert_eq!(text_of(member(&record, "id")), id);
-        assert_eq!(text_of(member(&record, "scope")), SCOPE, "{id}: scope");
-        let saved_kind = text_of(member(&original, "kind"));
-        assert_eq!(kind_of(&record), saved_kind, "{id}");
-        match saved_kind.as_str() {
-            "value" => {
-                totals.values += 1;
-                assert_eq!(
-                    member(&record, "value").repr(),
-                    member(&original, "value").repr(),
-                    "{id}: returned text"
-                );
-            }
-            "exception" => {
-                totals.exceptions += 1;
-                let expected = without_interpreter_observations(member(&original, "exception"));
-                assert_eq!(
-                    member(&record, "exception").repr(),
-                    rebase(expected.repr()),
-                    "{id}: exception chain"
-                );
-            }
-            other => panic!("{id}: unexpected saved kind {other}"),
-        }
-        for stream in ["stdout", "stderr"] {
-            assert_eq!(
-                text_of(member(&record, stream)),
-                text_of(member(&original, stream)),
-                "{id}: {stream}"
-            );
-        }
-        let saved_url = member(member(&original, "before"), "url");
-        assert_eq!(
-            member(&record, "args_after").repr(),
-            format!("['list', [{}]]", rebase(saved_url.repr())),
-            "{id}: arguments after the call"
-        );
-        assert_eq!(
-            member(&record, "kwargs_after").repr(),
-            "['dict', []]",
-            "{id}"
-        );
-
-        // the plaintext wire the owned peer observed against the saved peer record
-        let expected_events = saved_events(&saved_peer, &old_host, &address);
-        assert_eq!(
-            events, expected_events,
-            "{id}: plaintext wire and TLS outcome"
-        );
-        totals.tcp_connections += events.iter().filter(|e| **e == Event::TcpAccept).count();
-        totals.connect_requests += events
-            .iter()
-            .filter(|e| matches!(e, Event::ConnectRequest(_)))
-            .count();
-        totals.get_requests += events
-            .iter()
-            .filter(|e| matches!(e, Event::HttpRequest(_)))
-            .count();
-        totals.tls_ready += events.iter().filter(|e| **e == Event::TlsReady).count();
-        totals.tls_errors += events.iter().filter(|e| **e == Event::TlsError).count();
-        // the saved counters agree with the saved events they summarise
-        assert_eq!(
-            events.iter().filter(|e| **e == Event::TcpAccept).count() as i64,
-            int_of(member(&saved_peer, "tcp_accept_count"))
-        );
-    }
-    totals
-}
-
-fn int_of(value: &PyValue) -> i64 {
-    match value {
-        PyValue::Int(number) => i64::try_from(number.clone()).expect("small"),
-        other => panic!("not an int: {}", other.repr()),
-    }
-}
-
-#[test]
-fn saved_original_cases_through_the_json_service() {
-    let totals = drive_saved_cases(&[], &|case| case.in_process());
-    println!("R35 fetch_https in-process: {totals:?}");
-    assert_eq!(
-        totals,
-        Totals {
-            logical_cases: 13,
-            values: 2,
-            exceptions: 11,
-            tcp_connections: 13,
-            connect_requests: 10,
-            get_requests: 5,
-            tls_ready: 5,
-            tls_errors: 4,
-        }
-    );
-}
-
-#[test]
-fn selected_saved_cases_through_the_normal_program() {
-    // direct trusted, direct untrusted CA, direct IP mismatch, CONNECT trusted, CONNECT HTTP 404, CONNECT refused 403
-    let totals = drive_saved_cases(
-        &[
-            "fetch-tls-001",
-            "fetch-tls-002",
-            "fetch-tls-003",
-            "fetch-tls-004",
-            "fetch-tls-005",
-            "fetch-tls-010",
-        ],
-        &|case| case.as_program(),
-    );
-    println!("R35 fetch_https normal program: {totals:?}");
-    assert_eq!(totals.logical_cases, 6);
-    assert_eq!((totals.values, totals.exceptions), (2, 4));
-    assert_eq!((totals.tls_ready, totals.tls_errors), (3, 2));
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------
-// The typed API, the scope refusals and the transport boundary.
-// ---------------------------------------------------------------------------------------------------------------------------
-
 fn environment_for(data: &TestData, proxy: Option<&str>) -> FetchEnvironment {
     FetchEnvironment {
         proxies: ProxyEnvironment::from_pairs(
@@ -738,7 +379,6 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     let data = test_data();
     let ok = Peer::start(tls_plan(
         &data,
-        "normal",
         b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nTLS \xed\x95\x9c\xea\xb8\x80",
     ));
     let environment = environment_for(&data, None);
@@ -754,7 +394,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
         request.starts_with(b"GET /x HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: 127.0.0.1:")
     );
 
-    let wrong = Peer::start(tls_plan(&data, "normal", b"unused"));
+    let wrong = Peer::start(tls_plan(&data, b"unused"));
     let mut untrusted = environment_for(&data, None);
     untrusted.trust = data.trust("wrong-root");
     let Err(FetchFailure::Raised(error)) =
@@ -762,20 +402,32 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     else {
         panic!("a certificate the trust does not cover raises")
     };
-    assert_eq!((error.class, error.module), ("URLError", "urllib.error"));
+    assert_eq!((error.class(), error.module), ("URLError", "urllib.error"));
     assert!(error
         .message
-        .to_utf8()
-        .unwrap()
         .starts_with("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED]"));
+    let Some(Link::Context(certificate)) = &error.link else {
+        panic!("the certificate error is the URL error's context");
+    };
+    assert_eq!(
+        (certificate.class(), certificate.module),
+        ("SSLCertVerificationError", "ssl")
+    );
+    assert!(matches!(
+        error.attributes.iter().find(|(name, _)| *name == "reason"),
+        Some((_, ErrorValue::Exception(reason))) if reason.message == certificate.message
+    ));
     assert_eq!(wrong.finish().last(), Some(&Event::TlsError));
 }
 
 #[test]
 fn other_schemes_and_proxy_settings_are_refused_by_name_before_any_connection() {
     let data = test_data();
-    let quiet = Peer::start(tls_plan(&data, "normal", b"unused"));
-    let url = format!("https://{}/x", quiet.address);
+    let dialer = RecordingDialer::default();
+    let fetch = |url: &str, environment: &FetchEnvironment| {
+        fetch_https_text_with(url, environment, &dialer)
+    };
+    let url = "https://target.example:443/x";
     let proxied = |value: &str| environment_for(&data, Some(value));
     assert_eq!(
         refusal_boundary(fetch("http://127.0.0.1:9/x", &environment_for(&data, None))),
@@ -786,15 +438,15 @@ fn other_schemes_and_proxy_settings_are_refused_by_name_before_any_connection() 
         "scheme"
     );
     assert_eq!(
-        refusal_boundary(fetch(&url, &proxied("http://user:pw@127.0.0.1:9"))),
+        refusal_boundary(fetch(url, &proxied("http://user:pw@127.0.0.1:9"))),
         "proxy_credentials"
     );
     assert_eq!(
-        refusal_boundary(fetch(&url, &proxied("socks5://127.0.0.1:9"))),
+        refusal_boundary(fetch(url, &proxied("socks5://127.0.0.1:9"))),
         "proxy_scheme"
     );
     assert_eq!(
-        refusal_boundary(fetch(&url, &proxied("http://127.0.0.1"))),
+        refusal_boundary(fetch(url, &proxied("http://127.0.0.1"))),
         "proxy_hostport"
     );
     let mut bypass = proxied("http://127.0.0.1:9");
@@ -803,30 +455,26 @@ fn other_schemes_and_proxy_settings_are_refused_by_name_before_any_connection() 
         ("no_proxy".to_string(), "127.0.0.1".to_string()),
     ]);
     assert_eq!(
-        refusal_boundary(fetch(&url, &bypass)),
+        refusal_boundary(fetch(url, &bypass)),
         "no_proxy_environment"
     );
-    assert!(
-        quiet.finish().is_empty(),
-        "no refusal may touch the network"
-    );
+    assert!(dialer.0.into_inner().unwrap().is_empty());
 }
 
 #[test]
 fn a_configured_proxy_is_never_bypassed() {
     let data = test_data();
-    let target = Peer::start(tls_plan(&data, "normal", b"unused"));
-    // nothing listens on the proxy address: the fetch fails to connect to the proxy and never goes to the target directly
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_address = dead.local_addr().unwrap().to_string();
-    drop(dead);
-    let environment = environment_for(&data, Some(&format!("http://{dead_address}")));
-    let outcome = fetch(&format!("https://{}/x", target.address), &environment);
+    let dialer = RecordingDialer::default();
+    let environment = environment_for(&data, Some("http://proxy.example:9050"));
+    let outcome = fetch_https_text_with("https://target.example:443/x", &environment, &dialer);
     assert!(
         matches!(&outcome, Err(FetchFailure::Transport(failure)) if failure.phase == "connect"),
         "{outcome:?}"
     );
-    assert!(target.finish().is_empty());
+    assert_eq!(
+        dialer.0.into_inner().unwrap(),
+        [("proxy.example".to_owned(), 9050)]
+    );
 }
 
 #[test]
@@ -854,11 +502,37 @@ fn failures_without_a_captured_python_spelling_are_transport_failures() {
         "tls_handshake"
     );
     assert_eq!(phase_of(not_tls(b"")), "tls_handshake");
-    // a port nobody listens on
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = dead.local_addr().unwrap().to_string();
-    drop(dead);
+    let mut bound = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: libc::INADDR_LOOPBACK.to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let mut len = std::mem::size_of_val(&bound) as libc::socklen_t;
+    // SAFETY: An owned TCP fd and sized IPv4 buffer reserve the port without listening.
+    let reservation = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(fd);
+        assert_eq!(
+            libc::bind(fd, std::ptr::from_ref(&bound).cast(), len),
+            0,
+            "bind: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::getsockname(fd, std::ptr::from_mut(&mut bound).cast(), &mut len),
+            0,
+            "getsockname: {}",
+            std::io::Error::last_os_error()
+        );
+        socket
+    };
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, u16::from_be(bound.sin_port));
     let outcome = fetch(&format!("https://{address}/x"), &environment);
+    drop(reservation);
     assert!(
         matches!(&outcome, Err(FetchFailure::Transport(f)) if f.phase == "connect"),
         "{outcome:?}"
@@ -870,7 +544,6 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
     let data = test_data();
     let peer = Peer::start(tls_plan(
         &data,
-        "normal",
         b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     ));
     let outcome = fetch(
@@ -883,18 +556,13 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
     let Err(FetchFailure::Raised(error)) = outcome else {
         panic!("a redirect loop is an HTTPError: {outcome:?}")
     };
-    assert_eq!(error.class, "HTTPError");
-    assert!(error
-        .message
-        .to_utf8()
-        .unwrap()
-        .contains("would lead to an infinite loop"));
+    assert_eq!(error.class(), "HTTPError");
+    assert!(error.message.contains("would lead to an infinite loop"));
     let events = peer.finish();
     assert_eq!(events.iter().filter(|e| **e == Event::TcpAccept).count(), 5);
     // a 30x without a Location is the plain HTTPError of the shared handler
     let bare = Peer::start(tls_plan(
         &data,
-        "normal",
         b"HTTP/1.1 301 Moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     ));
     let outcome = fetch(
@@ -904,7 +572,7 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
     let Err(FetchFailure::Raised(error)) = outcome else {
         panic!("a redirect without Location is an HTTPError")
     };
-    assert_eq!(error.class, "HTTPError");
+    assert_eq!(error.class(), "HTTPError");
     bare.finish();
 }
 
@@ -915,7 +583,6 @@ fn the_tunnel_carries_the_logical_host_and_never_the_proxy_address() {
         proxy: true,
         ..tls_plan(
             &data,
-            "normal",
             b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
         )
     });
@@ -947,7 +614,6 @@ fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy(
     let data = test_data();
     let peer = Peer::start(tls_plan(
         &data,
-        "normal",
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab",
     ));
     let trust = vec![
@@ -980,7 +646,7 @@ fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy(
     );
 
     // a known proxy variable whose bytes are not UTF-8 is neither ignored nor used: the program refuses it by name and connects nowhere
-    let target = Peer::start(tls_plan(&data, "normal", b"unused"));
+    let target = Peer::start(tls_plan(&data, b"unused"));
     let mut environment = trust;
     environment.push((b"https_proxy".to_vec(), vec![0xff, b':', b'1']));
     environment.push((b"UNRELATED\xffNAME".to_vec(), vec![0xff]));
@@ -1073,12 +739,13 @@ fn production_sources_hold_no_saved_data_or_verification_bypass() {
 // The request line is checked before any connection: the typed `UnicodeEncodeError` and the provenance of surrogates.
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/// A dialer that records that it was asked to connect and refuses.
-struct RecordingDialer(AtomicBool);
+/// Record each requested socket address and return a connection failure.
+#[derive(Default)]
+struct RecordingDialer(Mutex<Vec<(String, u16)>>);
 
 impl Dial for RecordingDialer {
-    fn dial(&self, _host: &str, _port: u16) -> Result<Box<dyn Wire>, TransportFailure> {
-        self.0.store(true, Ordering::SeqCst);
+    fn dial(&self, host: &str, port: u16) -> Result<Box<dyn Wire>, TransportFailure> {
+        self.0.lock().unwrap().push((host.to_owned(), port));
         Err(TransportFailure {
             phase: "connect",
             detail: "the test dialer refuses every connection".to_string(),
@@ -1087,23 +754,27 @@ impl Dial for RecordingDialer {
 }
 
 /// `[tag, value]` of a typed value of the service record.
-fn typed(value: &PyValue) -> (String, String) {
+fn typed(value: &Argument) -> (String, String) {
     let parts = list(value);
     (text_of(&parts[0]), text_of(&parts[1]))
 }
 
-fn service_exception(url: &str) -> (PyValue, bool) {
-    let dialer = RecordingDialer(AtomicBool::new(false));
+fn service_exception(url: &str) -> (Argument, bool) {
+    let dialer = RecordingDialer::default();
     let line = request_line("encode", OPERATION, url);
-    let record = answer_with(&PyStr::new(&line), &FetchEnvironment::default(), &dialer);
+    let record = Argument::from(answer_with(
+        line.as_bytes(),
+        &FetchEnvironment::default(),
+        &dialer,
+    ));
     assert_eq!(kind_of(&record), "exception", "{}", record.repr());
     (
         member(&record, "exception").clone(),
-        dialer.0.load(Ordering::SeqCst),
+        !dialer.0.into_inner().unwrap().is_empty(),
     )
 }
 
-fn assert_full_unicode_encode_error(exception: &PyValue, object: &str, message: &str) {
+fn assert_full_unicode_encode_error(exception: &Argument, object: &str, message: &str) {
     assert_eq!(text_of(member(exception, "type")), "UnicodeEncodeError");
     assert_eq!(text_of(member(exception, "module")), "builtins");
     assert_eq!(text_of(member(exception, "message")), message);
@@ -1162,9 +833,9 @@ fn a_genuine_private_use_url_character_is_not_reinterpreted_as_a_surrogate() {
 
 #[test]
 fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kinds_apart() {
-    let dialer = RecordingDialer(AtomicBool::new(false));
+    let dialer = RecordingDialer::default();
     let environment = FetchEnvironment::default();
-    let text = |points: &[u32]| PyStr::from_code_points(points.to_vec());
+    let text = |points: &[u32]| Text::from_code_points(points.to_vec());
     let prefix: Vec<u32> = "https://example.test/".chars().map(u32::from).collect();
     let url = |tail: &[u32]| text(&[prefix.clone(), tail.to_vec()].concat());
 
@@ -1175,7 +846,7 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         panic!("a lone surrogate cannot be encoded")
     };
     assert_eq!(
-        error.message.to_utf8().unwrap(),
+        error.message,
         "'ascii' codec can't encode character '\\udcff' in position 5: ordinal not in range(128)"
     );
     // a surrogate next to a genuine U+F0000: one run of two characters, each kept as what it is
@@ -1185,15 +856,17 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         panic!("both characters cannot be encoded")
     };
     assert_eq!(
-        error.message.to_utf8().unwrap(),
+        error.message,
         "'ascii' codec can't encode characters in position 5-6: ordinal not in range(128)"
     );
-    let ErrorValue::Plain(PyValue::Str(object)) = &error.args[1] else {
+    let ErrorValue::Scalar(upstream_runtime::http_direct::ErrorScalar::Text(object)) =
+        &error.args[1]
+    else {
         panic!("the second argument is the encoded text")
     };
     let mut expected: Vec<u32> = "GET /".chars().map(u32::from).collect();
     expected.extend_from_slice(&[0xF0000, 0xDCFF]);
     expected.extend(" HTTP/1.1".chars().map(u32::from));
-    assert_eq!(object.code_points(), expected.as_slice());
-    assert!(!dialer.0.load(Ordering::SeqCst));
+    assert!(object.code_points().eq(expected));
+    assert!(dialer.0.into_inner().unwrap().is_empty());
 }

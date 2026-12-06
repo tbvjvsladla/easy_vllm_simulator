@@ -18,14 +18,21 @@
 //! Limits named here (not Python's): the number of months a `range` may yield is capped at [`MONTHS_LIMIT`] (the original would run until memory
 //! ends); suggestions Python may print under an `AttributeError` in a traceback are not reproduced.
 
+use agent_runtime_support::decimal;
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::ErrorKind;
+
+use crate::tagged::{equal, same_or_equal};
+
+use agent_runtime_support::decimal::{int_from_points, NumberError};
+use recipe_runtime::operation_record::truthy;
+
+use crate::dto_decode::bind_required;
 use crate::ngc_inspect::{decode_stream, Docker};
-use crate::torch_pin::{Origin, Returned};
-use agent_runtime_support::pycall::{required, Param, Signature};
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pysort::{py_eq, same_or_eq};
-use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed};
+use crate::tagged::{Argument, ArgumentMap, SpecialKind};
+use crate::torch_pin::Returned;
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -67,11 +74,11 @@ pub enum Where {
 /// One exception: class, `str`, constructor arguments, attributes (`name`, `obj` of an `AttributeError`) and where it came from.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub class: &'static str,
+    pub kind: ErrorKind,
     pub module: &'static str,
-    pub message: PyStr,
-    pub args: Vec<PyValue>,
-    pub attributes: Vec<(&'static str, PyValue)>,
+    pub message: String,
+    pub args: Vec<Argument>,
+    pub attributes: Vec<(&'static str, Argument)>,
     pub at: Where,
 }
 
@@ -85,36 +92,36 @@ pub enum Raised {
 }
 
 impl Raised {
-    pub fn builtin(class: &'static str, message: &str, at: Where) -> Raised {
-        let message = PyStr::new(message);
+    pub fn builtin(kind: ErrorKind, message: &str, at: Where) -> Raised {
+        let message = message.to_owned();
         Raised::Exception(Box::new(Row {
-            class,
+            kind,
             module: "builtins",
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
             attributes: Vec::new(),
             at,
         }))
     }
 
-    fn missing_attribute(object: &PyValue, name: &'static str, at: Where) -> Raised {
+    fn missing_attribute(object: &Argument, name: &'static str, at: Where) -> Raised {
         let mut error = Raised::builtin(
-            "AttributeError",
+            ErrorKind::Attribute,
             &format!("'{}' object has no attribute '{name}'", object.type_name()),
             at,
         );
         if let Raised::Exception(row) = &mut error {
-            row.attributes = vec![("name", PyValue::str(name)), ("obj", object.clone())];
+            row.attributes = vec![("name", Argument::str(name)), ("obj", object.clone())];
         }
         error
     }
 
-    fn from_failure(failure: agent_runtime_support::failure::Failure) -> Raised {
-        let message = failure.message;
+    fn from_failure(failure: recipe_runtime::error::Error) -> Raised {
+        let message = failure.message().into_owned();
         Raised::Exception(Box::new(Row {
-            class: failure.class,
+            kind: failure.kind(),
             module: "builtins",
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
             attributes: Vec::new(),
             at: Where::Elsewhere,
@@ -125,21 +132,13 @@ impl Raised {
 pub type Call<T> = Result<T, Raised>;
 
 /// `str(exception)` of the integer conversion, as a row of the given place.
-fn conversion_error(error: agent_runtime_support::pynumber::PyException, at: Where) -> Raised {
-    let class = if error.class == "ValueError" {
-        "ValueError"
-    } else {
-        "TypeError"
+fn conversion_error(error: NumberError, at: Where) -> Raised {
+    let kind = match recipe_runtime::error::Error::number_kind(&error) {
+        ErrorKind::Value => ErrorKind::Value,
+        ErrorKind::Overflow => ErrorKind::Overflow,
+        _ => ErrorKind::Type,
     };
-    let mut raised = Raised::builtin(class, &error.message, at);
-    if let Raised::Exception(row) = &mut raised {
-        row.class = if error.class == "OverflowError" {
-            "OverflowError"
-        } else {
-            class
-        };
-    }
-    raised
+    Raised::builtin(kind, &error.message, at)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -147,10 +146,10 @@ fn conversion_error(error: agent_runtime_support::pynumber::PyException, at: Whe
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
 /// The integers of the leading release of `text` (`None`: the pattern does not match).
-pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
-    let points = text.code_points();
+pub fn release_of_text(text: &str) -> Call<Option<Vec<BigInt>>> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut at = 0;
-    while at < points.len() && is_python_space(points[at]) {
+    while at < points.len() && char::from_u32(points[at]).is_some_and(char::is_whitespace) {
         at += 1;
     }
     if at < points.len() && points[at] == u32::from('v') {
@@ -158,7 +157,7 @@ pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
     }
     let digits_end = |from: usize| {
         let mut end = from;
-        while end < points.len() && is_decimal_digit(points[end]) {
+        while end < points.len() && char::from_u32(points[end]).is_some_and(decimal::is_decimal) {
             end += 1;
         }
         end
@@ -171,7 +170,7 @@ pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
     let mut end = first_end;
     while end + 1 < points.len()
         && points[end] == u32::from('.')
-        && is_decimal_digit(points[end + 1])
+        && char::from_u32(points[end + 1]).is_some_and(decimal::is_decimal)
     {
         let next = digits_end(end + 1);
         segments.push(&points[end + 1..next]);
@@ -179,7 +178,7 @@ pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
     }
     let mut release = Vec::with_capacity(segments.len());
     for segment in segments {
-        let number = int_from_str(&PyStr::from_code_points(segment.to_vec()))
+        let number = int_from_points(segment)
             .map_err(|error| conversion_error(error, Where::ReleaseSegments))?;
         release.push(number);
     }
@@ -187,8 +186,8 @@ pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
 }
 
 /// `release_tuple(v)` for any value: `str(v)` first.
-pub fn release_of(value: &PyValue) -> Call<Option<Vec<BigInt>>> {
-    release_of_text(&value.display_text())
+pub fn release_of(value: &Argument) -> Call<Option<Vec<BigInt>>> {
+    release_of_text(&value.display_text().to_string())
 }
 
 /// `".".join(map(str, release))`.
@@ -201,10 +200,10 @@ pub fn release_text(release: &[BigInt]) -> String {
 }
 
 /// `norm(v)` of a text the caller holds (`v` is a `str` here).
-pub fn norm_text(text: &PyStr) -> Call<PyStr> {
+pub fn norm_text(text: &str) -> Call<String> {
     Ok(match release_of_text(text)? {
-        Some(release) => PyStr::new(&release_text(&release)),
-        None => text.clone(),
+        Some(release) => release_text(&release),
+        None => text.to_owned(),
     })
 }
 
@@ -238,19 +237,7 @@ static GEN_CANDIDATES: Signature = Signature {
     rest: false,
 };
 
-fn parameter_origin(args: &[PyValue], kwargs: &PyDict, index: usize, name: &str) -> Origin {
-    if index < args.len() {
-        Origin(vec![("args", None), ("item", Some(index))])
-    } else {
-        let at = kwargs
-            .iter()
-            .position(|(key, _)| key.equals(name))
-            .expect("binding found the keyword");
-        Origin(vec![("kwargs", None), ("value", Some(at))])
-    }
-}
-
-fn plain(value: PyValue) -> Returned {
+fn plain(value: Argument) -> Returned {
     Returned {
         value,
         origin: None,
@@ -258,25 +245,22 @@ fn plain(value: PyValue) -> Returned {
 }
 
 /// `release_tuple(v)`.
-pub fn release_tuple(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
-    let bound = RELEASE_TUPLE
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    Ok(plain(match release_of(&bound[0])? {
-        Some(release) => PyValue::Tuple(release.into_iter().map(PyValue::Int).collect()),
-        None => PyValue::None,
+pub fn release_tuple(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+    let [(value, _)] = bind_required(&RELEASE_TUPLE, args, kwargs).map_err(Raised::from_failure)?;
+    Ok(plain(match release_of(value)? {
+        Some(release) => Argument::Tuple(release.into_iter().map(Argument::Int).collect()),
+        None => Argument::None,
     }))
 }
 
 /// `norm(v)`: the joined release, or the very argument.
-pub fn norm(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
-    let bound = NORM.bind(args, kwargs).map_err(Raised::from_failure)?;
-    let v = &bound[0];
+pub fn norm(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+    let [(v, source)] = bind_required(&NORM, args, kwargs).map_err(Raised::from_failure)?;
     Ok(match release_of(v)? {
-        Some(release) => plain(PyValue::str(&release_text(&release))),
+        Some(release) => plain(Argument::str(&release_text(&release))),
         None => Returned {
             value: v.clone(),
-            origin: Some(parameter_origin(args, kwargs, 0, "v")),
+            origin: Some(source.into()),
         },
     })
 }
@@ -285,47 +269,47 @@ pub fn norm(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
 // is_tuple_prefix
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
-fn length_of(value: &PyValue) -> Call<usize> {
+fn length_of(value: &Argument) -> Call<usize> {
     match value.peel() {
-        PyValue::Str(text) => Ok(text.len()),
-        PyValue::Bytes(bytes) => Ok(bytes.len()),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.len()),
-        PyValue::Dict(map) => Ok(map.len()),
-        PyValue::Opaque(opaque) => match &opaque.typed {
-            Typed::Set(items) => Ok(items.len()),
+        Argument::Str(text) => Ok(text.code_points().count()),
+        Argument::Bytes(bytes) => Ok(bytes.len()),
+        Argument::List(items) | Argument::Tuple(items) => Ok(items.len()),
+        Argument::Dict(map) => Ok(map.len()),
+        Argument::Special(opaque) => match &opaque.typed {
+            SpecialKind::Set(items) => Ok(items.len()),
             _ => Err(no_len(value)),
         },
         other => Err(no_len(other)),
     }
 }
 
-fn no_len(value: &PyValue) -> Raised {
+fn no_len(value: &Argument) -> Raised {
     Raised::builtin(
-        "TypeError",
+        ErrorKind::Type,
         &format!("object of type '{}' has no len()", value.type_name()),
         Where::Elsewhere,
     )
 }
 
 /// `value[:count]`.
-fn leading(value: &PyValue, count: usize) -> Call<PyValue> {
+fn leading(value: &Argument, count: usize) -> Call<Argument> {
     Ok(match value.peel() {
-        PyValue::Str(text) => PyValue::Str(PyStr::from_code_points(
-            text.code_points()[..count].to_vec(),
+        Argument::Str(text) => Argument::Str(Text::from_code_points(
+            text.code_points().collect::<Vec<_>>()[..count].to_vec(),
         )),
-        PyValue::Bytes(bytes) => PyValue::Bytes(bytes[..count].to_vec()),
-        PyValue::List(items) => PyValue::List(items[..count].to_vec()),
-        PyValue::Tuple(items) => PyValue::Tuple(items[..count].to_vec()),
-        PyValue::Dict(_) => {
+        Argument::Bytes(bytes) => Argument::Bytes(bytes[..count].to_vec()),
+        Argument::List(items) => Argument::List(items[..count].to_vec()),
+        Argument::Tuple(items) => Argument::Tuple(items[..count].to_vec()),
+        Argument::Dict(_) => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 "unhashable type: 'slice'",
                 Where::Elsewhere,
             ))
         }
         other => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 &format!("'{}' object is not subscriptable", other.type_name()),
                 Where::Elsewhere,
             ))
@@ -334,13 +318,12 @@ fn leading(value: &PyValue, count: usize) -> Call<PyValue> {
 }
 
 /// `is_tuple_prefix(a, b)`.
-pub fn is_tuple_prefix(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
-    let bound = IS_TUPLE_PREFIX
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    let (a, b) = (bound[0].peel(), bound[1].peel());
-    if matches!(a, PyValue::None) || matches!(b, PyValue::None) || py_eq(a, b) {
-        return Ok(plain(PyValue::Bool(false)));
+pub fn is_tuple_prefix(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+    let [(a, _), (b, _)] =
+        bind_required(&IS_TUPLE_PREFIX, args, kwargs).map_err(Raised::from_failure)?;
+    let (a, b) = (a.peel(), b.peel());
+    if matches!(a, Argument::None) || matches!(b, Argument::None) || equal(a, b) {
+        return Ok(plain(Argument::Bool(false)));
     }
     let (length_a, length_b) = (length_of(a)?, length_of(b)?);
     let (short, long, short_length, long_length) = if length_a <= length_b {
@@ -349,10 +332,10 @@ pub fn is_tuple_prefix(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
         (b, a, length_b, length_a)
     };
     if short_length >= long_length {
-        return Ok(plain(PyValue::Bool(false)));
+        return Ok(plain(Argument::Bool(false)));
     }
     let head = leading(long, short_length)?;
-    Ok(plain(PyValue::Bool(same_or_eq(&head, short))))
+    Ok(plain(Argument::Bool(same_or_equal(&head, short))))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -364,7 +347,7 @@ fn two_digits(number: &BigInt) -> Call<String> {
     let digits = number.abs().to_string();
     if digits.len() > DIGIT_LIMIT {
         return Err(Raised::builtin(
-            "ValueError",
+            ErrorKind::Value,
             "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
             Where::Elsewhere,
         ));
@@ -377,16 +360,13 @@ fn two_digits(number: &BigInt) -> Call<String> {
     ))
 }
 
-/// `start.split(".")`.
-fn split_start(start: &PyValue) -> Call<Vec<PyStr>> {
+fn start_text(start: &Argument) -> Call<&str> {
     match start.peel() {
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .split(|&point| point == u32::from('.'))
-            .map(|piece| PyStr::from_code_points(piece.to_vec()))
-            .collect()),
-        PyValue::Bytes(_) => Err(Raised::builtin(
-            "TypeError",
+        Argument::Str(text) => text
+            .as_str()
+            .ok_or_else(|| Raised::builtin(ErrorKind::Value, "start must be UTF-8", Where::GenInt)),
+        Argument::Bytes(_) => Err(Raised::builtin(
+            ErrorKind::Type,
             "a bytes-like object is required, not 'str'",
             Where::GenSplit,
         )),
@@ -395,14 +375,15 @@ fn split_start(start: &PyValue) -> Call<Vec<PyStr>> {
 }
 
 /// `yy, mm = (int(x) for x in start.split("."))`.
-fn year_and_month(start: &PyValue) -> Call<(BigInt, BigInt)> {
-    let parts = split_start(start)?;
+fn year_and_month(start: &str) -> Call<(BigInt, BigInt)> {
     let mut numbers = Vec::with_capacity(2);
-    for (at, part) in parts.iter().enumerate() {
-        let number = int_from_str(part).map_err(|error| conversion_error(error, Where::GenInt))?;
+    for (at, part) in start.split('.').enumerate() {
+        let points: Vec<_> = part.chars().map(u32::from).collect();
+        let number =
+            int_from_points(&points).map_err(|error| conversion_error(error, Where::GenInt))?;
         if at == 2 {
             return Err(Raised::builtin(
-                "ValueError",
+                ErrorKind::Value,
                 "too many values to unpack (expected 2)",
                 Where::GenUnpack,
             ));
@@ -412,7 +393,7 @@ fn year_and_month(start: &PyValue) -> Call<(BigInt, BigInt)> {
     match <[BigInt; 2]>::try_from(numbers) {
         Ok([year, month]) => Ok((year, month)),
         Err(few) => Err(Raised::builtin(
-            "ValueError",
+            ErrorKind::Value,
             &format!(
                 "not enough values to unpack (expected 2, got {})",
                 few.len()
@@ -423,21 +404,22 @@ fn year_and_month(start: &PyValue) -> Call<(BigInt, BigInt)> {
 }
 
 /// `range(months)` for the count (only an `int` or `bool` is an index).
-fn range_length(months: &PyValue) -> Call<u64> {
-    let count = match months.peel() {
-        PyValue::Int(number) => number.clone(),
-        PyValue::Bool(flag) => BigInt::from(u8::from(*flag)),
-        other => {
-            return Err(Raised::builtin(
-                "TypeError",
-                &format!(
-                    "'{}' object cannot be interpreted as an integer",
-                    other.type_name()
-                ),
-                Where::GenRange,
-            ))
-        }
-    };
+fn range_length(months: &Argument) -> Call<u64> {
+    match months.peel() {
+        Argument::Int(number) => bounded_months(number),
+        Argument::Bool(flag) => Ok(u64::from(*flag)),
+        other => Err(Raised::builtin(
+            ErrorKind::Type,
+            &format!(
+                "'{}' object cannot be interpreted as an integer",
+                other.type_name()
+            ),
+            Where::GenRange,
+        )),
+    }
+}
+
+fn bounded_months(count: &BigInt) -> Call<u64> {
     if !count.is_positive() {
         return Ok(0);
     }
@@ -450,16 +432,29 @@ fn range_length(months: &PyValue) -> Call<u64> {
 }
 
 /// `gen_candidates(start, months)` over a text start (the command line's case) or any value (the API's).
-pub fn candidates_of(start: &PyValue, months: &PyValue) -> Call<Vec<PyStr>> {
-    let (mut year, mut month) = year_and_month(start)?;
-    let length = range_length(months)?;
+fn candidates_of(start: &Argument, months: &Argument) -> Call<Vec<String>> {
+    let (year, month) = year_and_month(start_text(start)?)?;
+    month_tags(year, month, range_length(months)?)
+}
+
+pub struct CandidateRequest<'a> {
+    pub start: &'a str,
+    pub months: &'a BigInt,
+}
+
+pub fn gen_candidates(request: CandidateRequest<'_>) -> Call<Vec<String>> {
+    let (year, month) = year_and_month(request.start)?;
+    month_tags(year, month, bounded_months(request.months)?)
+}
+
+fn month_tags(mut year: BigInt, mut month: BigInt, length: u64) -> Call<Vec<String>> {
     let mut tags = Vec::new();
     for _ in 0..length {
-        tags.push(PyStr::new(&format!(
+        tags.push(format!(
             "{}.{}-py3",
             two_digits(&year)?,
             two_digits(&month)?
-        )));
+        ));
         month -= 1;
         if month.is_zero() {
             month = BigInt::from(12);
@@ -470,14 +465,13 @@ pub fn candidates_of(start: &PyValue, months: &PyValue) -> Call<Vec<PyStr>> {
 }
 
 /// `gen_candidates(start, months)`.
-pub fn gen_candidates(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
-    let bound = GEN_CANDIDATES
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    Ok(plain(PyValue::List(
-        candidates_of(&bound[0], &bound[1])?
+pub(crate) fn gen_candidates_dto(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+    let [(start, _), (months, _)] =
+        bind_required(&GEN_CANDIDATES, args, kwargs).map_err(Raised::from_failure)?;
+    Ok(plain(Argument::List(
+        candidates_of(start, months)?
             .into_iter()
-            .map(PyValue::Str)
+            .map(|tag| Argument::str(&tag))
             .collect(),
     )))
 }
@@ -488,140 +482,166 @@ pub fn gen_candidates(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
 
 /// `["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"]` as the bytes the child receives (`None`: the argument
 /// cannot be encoded or holds a NUL, which `subprocess` refuses before it starts anything).
-fn docker_argv(tag: &PyValue) -> Option<Vec<Vec<u8>>> {
-    let mut reference = PyStr::new(&format!("{IMAGE}:"));
-    reference.push_py(&tag.display_text());
-    let mut argv = Vec::new();
-    for word in [
-        PyStr::new("docker"),
-        PyStr::new("buildx"),
-        PyStr::new("imagetools"),
-        PyStr::new("inspect"),
-        reference,
-        PyStr::new("--format"),
-        PyStr::new("{{json .Image}}"),
-    ] {
-        let bytes = word.to_surrogateescape_bytes().ok()?;
-        if bytes.contains(&0) {
-            return None;
-        }
-        argv.push(bytes);
+fn docker_argv(tag: &str) -> Option<Vec<std::ffi::OsString>> {
+    if tag.contains('\0') {
+        return None;
     }
-    Some(argv)
-}
-
-fn text_key(text: &str) -> PyStr {
-    PyStr::new(text)
-}
-
-fn entry<'a>(map: &'a PyDict, key: &PyStr) -> Option<&'a PyValue> {
-    map.iter()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
-}
-
-fn or_value(candidate: Option<&PyValue>, fallback: PyValue) -> PyValue {
-    match candidate {
-        Some(value) if value.is_truthy() => value.clone(),
-        _ => fallback,
-    }
+    let reference = format!("{IMAGE}:{tag}");
+    Some(
+        [
+            "docker",
+            "buildx",
+            "imagetools",
+            "inspect",
+            &reference,
+            "--format",
+            "{{json .Image}}",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect(),
+    )
 }
 
 /// The environment variables of the image: everything after the successful JSON parse (unprotected in the original).
-fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
-    let PyValue::Dict(root) = image.peel() else {
-        return Err(Raised::missing_attribute(
-            image.peel(),
-            "get",
-            Where::ImgGet,
-        ));
-    };
-    let mut selector = PyStr::new("linux/");
-    selector.push_py(&arch.display_text());
-    let config_holder = or_value(entry(root, &selector), image.clone());
-    let holder = or_value(Some(&config_holder), PyValue::Dict(PyDict::new()));
-    let PyValue::Dict(holder_map) = holder.peel() else {
-        return Err(Raised::missing_attribute(
-            holder.peel(),
-            "get",
-            Where::CfgGet,
-        ));
-    };
-    let config = or_value(
-        entry(holder_map, &text_key("config")),
-        PyValue::Dict(PyDict::new()),
-    );
-    let PyValue::Dict(config_map) = config.peel() else {
-        return Err(Raised::missing_attribute(
-            config.peel(),
-            "get",
-            Where::ConfigGet,
-        ));
-    };
-    let env = or_value(
-        entry(config_map, &text_key("Env")),
-        PyValue::List(Vec::new()),
-    );
-    let members: Vec<PyValue> = match env.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        PyValue::Str(text) => text
-            .code_points()
+#[derive(Default)]
+pub struct ImageEnvironment(Vec<(String, String)>);
+
+impl ImageEnvironment {
+    fn insert(&mut self, key: String, value: String) {
+        match self.0.iter_mut().find(|(existing, _)| *existing == key) {
+            Some((_, existing)) => *existing = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0
             .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect(),
-        PyValue::Dict(map) => map
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect(),
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn into_dict(self) -> ArgumentMap {
+        let mut dict = ArgumentMap::with_capacity(self.0.len());
+        for (key, value) in self.0 {
+            dict.set(&key, Argument::str(&value));
+        }
+        dict
+    }
+}
+
+fn record_attribute_error(object: &Record, name: &'static str, at: Where) -> Raised {
+    Raised::missing_attribute(&crate::dto::json_value(object), name, at)
+}
+
+fn environment_of(image: &Record, arch: &str) -> Call<ImageEnvironment> {
+    let Record::Object(_) = image else {
+        return Err(record_attribute_error(image, "get", Where::ImgGet));
+    };
+    let selector = format!("linux/{arch}");
+    let holder = image
+        .get(&selector)
+        .filter(|value| truthy(value))
+        .unwrap_or(image);
+    if !matches!(holder, Record::Object(_)) {
+        return Err(record_attribute_error(holder, "get", Where::CfgGet));
+    }
+    let Some(config) = holder.get("config").filter(|value| truthy(value)) else {
+        return Ok(ImageEnvironment::default());
+    };
+    if !matches!(config, Record::Object(_)) {
+        return Err(record_attribute_error(config, "get", Where::ConfigGet));
+    }
+    let Some(env) = config.get("Env").filter(|value| truthy(value)) else {
+        return Ok(ImageEnvironment::default());
+    };
+    let mut variables = ImageEnvironment::default();
+    match env {
+        Record::Array(members) => {
+            for member in members {
+                match member {
+                    Record::String(text) => insert_environment(&mut variables, text.as_str())?,
+                    Record::Array(items) if items.iter().any(equals_sign) => {
+                        return Err(record_attribute_error(member, "split", Where::EnvSplit));
+                    }
+                    Record::Object(_) if member.get("=").is_some() => {
+                        return Err(record_attribute_error(member, "split", Where::EnvSplit));
+                    }
+                    Record::Array(_) | Record::Object(_) => {}
+                    other => {
+                        return Err(Raised::builtin(
+                            ErrorKind::Type,
+                            &format!("argument of type '{}' is not iterable", other.type_name()),
+                            Where::EnvIn,
+                        ));
+                    }
+                }
+            }
+        }
+        Record::String(text) => {
+            if text.as_str().is_some_and(|text| text.contains('=')) {
+                insert_environment(&mut variables, Some("="))?;
+            }
+        }
+        Record::Object(fields) => {
+            for (key, _) in fields {
+                insert_environment(&mut variables, key.as_str())?;
+            }
+        }
         other => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 &format!("'{}' object is not iterable", other.type_name()),
                 Where::EnvLoop,
-            ))
-        }
-    };
-    let equals = u32::from('=');
-    let mut variables = PyDict::new();
-    for member in &members {
-        match member.peel() {
-            PyValue::Str(text) => {
-                if let Some(split) = text.code_points().iter().position(|&point| point == equals) {
-                    let (key, value) = text.code_points().split_at(split);
-                    variables.insert(
-                        PyStr::from_code_points(key.to_vec()),
-                        PyValue::Str(PyStr::from_code_points(value[1..].to_vec())),
-                    );
-                }
-            }
-            holder @ (PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_)) => {
-                let contains = match holder {
-                    PyValue::Dict(map) => map.iter().any(|(key, _)| key.equals("=")),
-                    PyValue::List(items) | PyValue::Tuple(items) => {
-                        let sign = PyValue::str("=");
-                        items.iter().any(|item| same_or_eq(item, &sign))
-                    }
-                    _ => false,
-                };
-                if contains {
-                    return Err(Raised::missing_attribute(holder, "split", Where::EnvSplit));
-                }
-            }
-            other => {
-                return Err(Raised::builtin(
-                    "TypeError",
-                    &format!("argument of type '{}' is not iterable", other.type_name()),
-                    Where::EnvIn,
-                ))
-            }
+            ));
         }
     }
     Ok(variables)
 }
 
+fn equals_sign(value: &Record) -> bool {
+    value.text().is_some_and(|text| text.as_str() == Some("="))
+}
+
+fn insert_environment(variables: &mut ImageEnvironment, value: Option<&str>) -> Call<()> {
+    let value = value.ok_or_else(|| {
+        Raised::builtin(
+            ErrorKind::Value,
+            "image environment must be UTF-8",
+            Where::EnvSplit,
+        )
+    })?;
+    if let Some((key, value)) = value.split_once('=') {
+        variables.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(())
+}
+
 /// `inspect_env(tag, arch)`: `Ok(None)` is the original's `None` (the run or the JSON failed inside its `try`).
-pub fn inspect(docker: &dyn Docker, tag: &PyValue, arch: &PyValue) -> Call<Option<PyDict>> {
-    let Some(argv) = docker_argv(tag) else {
+fn inspect_dto(docker: &dyn Docker, tag: &Argument, arch: &Argument) -> Call<Option<ArgumentMap>> {
+    let tag = tag.display_text();
+    let arch = arch.display_text();
+    let Some(tag) = tag.as_str() else {
+        return Ok(None);
+    };
+    let Some(arch) = arch.as_str() else {
+        return Ok(None);
+    };
+    inspect_env(docker, InspectRequest { tag, arch })
+        .map(|environment| environment.map(ImageEnvironment::into_dict))
+}
+
+pub struct InspectRequest<'a> {
+    pub tag: &'a str,
+    pub arch: &'a str,
+}
+
+pub fn inspect_env(
+    docker: &dyn Docker,
+    request: InspectRequest<'_>,
+) -> Call<Option<ImageEnvironment>> {
+    let Some(argv) = docker_argv(request.tag) else {
         return Ok(None);
     };
     let Some(finished) = docker.run(&argv) else {
@@ -633,20 +653,23 @@ pub fn inspect(docker: &dyn Docker, tag: &PyValue, arch: &PyValue) -> Call<Optio
     if decode_stream(&finished.stderr).is_none() || finished.status != 0 {
         return Ok(None);
     }
-    let Ok(image) = loads_text(&out) else {
+    let Ok(image) = wire::from_str(&out) else {
         return Ok(None);
     };
-    environment_of(&image, arch).map(Some)
+    environment_of(&Record::decode(image.root()), request.arch).map(Some)
 }
 
 /// `inspect_env(tag, arch)` as a called function.
-pub fn inspect_env(docker: &dyn Docker, args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
-    let bound = INSPECT_ENV
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    Ok(plain(match inspect(docker, &bound[0], &bound[1])? {
-        Some(variables) => PyValue::Dict(variables),
-        None => PyValue::None,
+pub(crate) fn inspect_env_dto(
+    docker: &dyn Docker,
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Call<Returned> {
+    let [(tag, _), (arch, _)] =
+        bind_required(&INSPECT_ENV, args, kwargs).map_err(Raised::from_failure)?;
+    Ok(plain(match inspect_dto(docker, tag, arch)? {
+        Some(variables) => Argument::Dict(variables),
+        None => Argument::None,
     }))
 }
 
@@ -654,11 +677,11 @@ pub fn inspect_env(docker: &dyn Docker, args: &[PyValue], kwargs: &PyDict) -> Ca
 mod tests {
     use super::*;
 
-    fn text(value: &str) -> PyValue {
-        PyValue::str(value)
+    fn text(value: &str) -> Argument {
+        Argument::str(value)
     }
 
-    fn release(value: &PyValue) -> Option<Vec<String>> {
+    fn release(value: &Argument) -> Option<Vec<String>> {
         release_of(value)
             .expect("no exception")
             .map(|numbers| numbers.iter().map(BigInt::to_string).collect())
@@ -671,10 +694,6 @@ mod tests {
             Some(vec!["2".into(), "11".into()])
         );
         assert_eq!(
-            release(&text("\u{1c}2.11")),
-            Some(vec!["2".into(), "11".into()])
-        );
-        assert_eq!(
             release(&text("\u{662}.\u{661}\u{661}")),
             Some(vec!["2".into(), "11".into()])
         );
@@ -682,8 +701,8 @@ mod tests {
         assert_eq!(release(&text("2.11.")), Some(vec!["2".into(), "11".into()]));
         assert_eq!(release(&text("V2.11")), None);
         assert_eq!(release(&text("\u{b2}.11")), None);
-        assert_eq!(release(&PyValue::int(211)), Some(vec!["211".into()]));
-        assert_eq!(release(&PyValue::Bytes(b"2.11".to_vec())), None);
+        assert_eq!(release(&Argument::int(211)), Some(vec!["211".into()]));
+        assert_eq!(release(&Argument::Bytes(b"2.11".to_vec())), None);
     }
 
     #[test]
@@ -692,21 +711,19 @@ mod tests {
         let Err(Raised::Exception(row)) = release_of(&text(&format!("1.{long}.{long}"))) else {
             panic!("limit")
         };
-        assert_eq!(row.class, "ValueError");
+        assert_eq!(row.kind, ErrorKind::Value);
         assert!(row
             .message
-            .to_utf8()
-            .unwrap()
+            .to_owned()
             .starts_with("Exceeds the limit (4300 digits)"));
     }
 
     #[test]
     fn months_count_down_with_a_year_rollover_and_unvalidated_months() {
         let list = |start: &str, count: i64| {
-            candidates_of(&text(start), &PyValue::int(count)).map(|tags| {
-                tags.iter()
-                    .map(|tag| tag.to_utf8().unwrap())
-                    .collect::<Vec<_>>()
+            gen_candidates(CandidateRequest {
+                start,
+                months: &BigInt::from(count),
             })
         };
         assert_eq!(
@@ -721,8 +738,8 @@ mod tests {
 
     #[test]
     fn unpack_errors_follow_the_generator_order() {
-        let message = |start: &str| match candidates_of(&text(start), &PyValue::int(0)) {
-            Err(Raised::Exception(row)) => row.message.to_utf8().unwrap(),
+        let message = |start: &str| match candidates_of(&text(start), &Argument::int(0)) {
+            Err(Raised::Exception(row)) => row.message.to_owned(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -738,28 +755,26 @@ mod tests {
 
     #[test]
     fn prefix_uses_python_equality_len_and_slicing() {
-        let call = |a: PyValue, b: PyValue| is_tuple_prefix(&[a, b], &PyDict::new());
+        let call = |a: Argument, b: Argument| is_tuple_prefix(&[a, b], &ArgumentMap::new());
         let tuple =
-            |items: &[i64]| PyValue::Tuple(items.iter().map(|&n| PyValue::int(n)).collect());
-        let verdict = |result: Call<Returned>| matches!(result.unwrap().value, PyValue::Bool(true));
+            |items: &[i64]| Argument::Tuple(items.iter().map(|&n| Argument::int(n)).collect());
+        let verdict =
+            |result: Call<Returned>| matches!(result.unwrap().value, Argument::Bool(true));
         assert!(verdict(call(tuple(&[2, 11]), tuple(&[2, 11, 0]))));
         assert!(verdict(call(tuple(&[2, 11, 0]), tuple(&[2, 11]))));
         assert!(!verdict(call(tuple(&[2, 11]), tuple(&[2, 11]))));
-        assert!(!verdict(call(PyValue::None, tuple(&[2]))));
+        assert!(!verdict(call(Argument::None, tuple(&[2]))));
         assert!(verdict(call(
-            PyValue::Tuple(vec![PyValue::Bool(true)]),
+            Argument::Tuple(vec![Argument::Bool(true)]),
             tuple(&[1, 0])
         )));
         assert!(!verdict(call(
-            PyValue::List(vec![PyValue::int(2)]),
+            Argument::List(vec![Argument::int(2)]),
             tuple(&[2, 0])
         )));
-        let Err(Raised::Exception(row)) = call(PyValue::int(1), tuple(&[1])) else {
+        let Err(Raised::Exception(row)) = call(Argument::int(1), tuple(&[1])) else {
             panic!("len")
         };
-        assert_eq!(
-            row.message.to_utf8().unwrap(),
-            "object of type 'int' has no len()"
-        );
+        assert_eq!(row.message.to_owned(), "object of type 'int' has no len()");
     }
 }

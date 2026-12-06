@@ -1,13 +1,12 @@
-//! Native topology predicate and campaign read side (`role_contract::{topology, campaign}`): the facts of their original
-//! sources that are cheap to pin without a saved observation (path normalization, pointer rules, header window and 8192-byte
-//! chunking, derive kinds). Saved-observation replays are in the B package check `topology_parity_native`.
+//! Topology predicate and campaign reader tests with local Git trees and file fixtures.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::serde_json::{self, json, Value};
 use role_contract::campaign::{
     active_campaign_id, derive_path, join, normalize, read_declaration, Derived, ModuleSite,
     BOOTSTRAP,
 };
 use role_contract::topology::read_layer_header;
+use role_contract::topology_cli::{self, CliOutput, Environment};
 use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> PathBuf {
@@ -30,6 +29,249 @@ fn bytes(path: &Path) -> Vec<u8> {
     path.to_str().expect("UTF-8").as_bytes().to_vec()
 }
 
+fn topo_git(root: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+}
+
+fn topology_json(root: &Path, expect: &str, exit: i32) -> Value {
+    let CliOutput {
+        status,
+        stdout,
+        stderr,
+    } = topology_output(root, expect);
+    assert_eq!(status, exit, "{stderr:?}");
+    assert!(stderr.is_empty(), "{stderr:?}");
+    serde_json::from_slice(&stdout).expect("topology JSON")
+}
+
+fn topology_output(root: &Path, expect: &str) -> CliOutput {
+    topology_cli::run(
+        &[
+            b"evaluate".to_vec(),
+            b"--repo".to_vec(),
+            bytes(root),
+            b"--expect".to_vec(),
+            expect.as_bytes().to_vec(),
+            b"--format=json".to_vec(),
+        ],
+        &Environment {
+            profile: profile_of(&[("LC_ALL", "C.UTF-8")]).expect("UTF-8 profile"),
+            source_owner: b"topology_parity.sh".to_vec(),
+            tmpdir: None,
+        },
+    )
+}
+
+#[test]
+fn topology_json_preserves_the_six_retired_parity_contracts() {
+    let cases = [
+        (
+            "agree-single",
+            "single-node",
+            "single",
+            Some("single"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "agree-multi",
+            "multi-node",
+            "multi",
+            Some("multi"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "branch-vs-manifest",
+            "single-node",
+            "single",
+            Some("multi"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "branch-unknown",
+            "feature-x",
+            "single",
+            Some("single"),
+            &["BRANCH_UNKNOWN", "LAYER_ABSENT"][..],
+        ),
+        (
+            "manifest-absent",
+            "single-node",
+            "single",
+            None,
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "layer-file-untracked",
+            "multi-node",
+            "single",
+            Some("multi"),
+            &["LAYER_ABSENT", "EXPECT_MISMATCH"][..],
+        ),
+    ];
+    for (case, branch, expect, manifest, reasons) in cases {
+        let root = scratch(case);
+        topo_git(&root, &["init", "-q", "--initial-branch", branch]);
+        put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+        if let Some(manifest) = manifest {
+            put(
+                &root,
+                &format!("output/{manifest}/manifest.yaml"),
+                format!("topology: {manifest}\nterraforming:\n  complete: true\n").as_bytes(),
+            );
+        }
+        if case == "layer-file-untracked" {
+            put(&root, "TOPO.topology.md", b"**topology: single**\n");
+        }
+
+        let report = topology_json(&root, expect, 5);
+        let topology = branch.strip_suffix("-node");
+        let channel = topology.unwrap_or(expect);
+        let legs = &report["legs"];
+        assert_eq!(report["verdict"], "FAIL", "{case}");
+        assert_eq!(report["topology"], json!(topology), "{case}");
+        assert_eq!(report["reason_codes"], json!(reasons), "{case}");
+        assert_eq!(legs["branch"]["raw"], branch, "{case}");
+        assert_eq!(
+            legs["branch"]["status"],
+            if topology.is_some() { "ok" } else { "FAIL" },
+            "{case}"
+        );
+        assert_eq!(legs["layer"]["status"], "FAIL", "{case}");
+        assert_eq!(legs["layer"]["files"], json!([]), "{case}");
+        assert_eq!(legs["layer"]["count"], 0, "{case}");
+        assert_eq!(legs["campaign"]["status"], "not_applicable", "{case}");
+        assert_eq!(legs["campaign"]["campaign_id"], BOOTSTRAP, "{case}");
+        assert!(legs["campaign"]["value"].is_null(), "{case}");
+        assert_eq!(
+            legs["manifest"]["path"],
+            format!("output/{channel}/manifest.yaml"),
+            "{case}"
+        );
+        let mut judged = vec!["branch", "layer"];
+        if manifest == Some(channel) {
+            assert_eq!(legs["manifest"]["status"], "ok", "{case}");
+            assert_eq!(legs["manifest"]["value"], channel, "{case}");
+            assert_eq!(legs["manifest"]["terraforming_complete"], true, "{case}");
+            assert_eq!(legs["manifest"]["branch_verified"], false, "{case}");
+            judged.push("manifest");
+        } else {
+            assert_eq!(legs["manifest"]["status"], "absent", "{case}");
+            assert!(legs["manifest"]["value"].is_null(), "{case}");
+        }
+        assert_eq!(report["legs_judged"], json!(judged), "{case}");
+        assert_eq!(report["legs_checked"], judged.len(), "{case}");
+    }
+}
+
+#[test]
+fn topology_json_uses_fail_for_manifest_and_campaign_mismatches() {
+    let root = scratch("status_failures");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
+    put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+    let manifest = "output/single/manifest.yaml";
+    put(&root, manifest, b"topology: multi\n");
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["legs"]["manifest"]["status"], "FAIL");
+    assert_eq!(report["reason_codes"], json!(["MANIFEST_MISMATCH"]));
+
+    put(&root, manifest, b"topology: single\n");
+    let report = topology_json(&root, "single", 0);
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["legs"]["campaign"]["status"], "not_applicable");
+    assert_eq!(report["legs_checked"], 3);
+
+    put(&root, "campaigns/ACTIVE", b"camp-x\n");
+    let declaration = "campaigns/camp-x/campaign.yaml";
+    for (body, reason) in [
+        (r#"{}"#, "CAMPAIGN_TOPOLOGY_UNDECLARED"),
+        (
+            r#"{"control_variables":{"topology":"multi"}}"#,
+            "CAMPAIGN_MISMATCH",
+        ),
+        (
+            r#"{"control_variables":{"topology":"single"},"nodes":[{"node_id":"n","topology":"multi"}]}"#,
+            "CAMPAIGN_NODE_MISMATCH",
+        ),
+    ] {
+        put(&root, declaration, body.as_bytes());
+        let report = topology_json(&root, "single", 5);
+        assert_eq!(report["legs"]["campaign"]["status"], "FAIL", "{reason}");
+        assert_eq!(report["legs"]["campaign"]["campaign_id"], "camp-x");
+        assert_eq!(report["reason_codes"], json!([reason]));
+        assert_eq!(
+            report["legs_judged"],
+            json!(["branch", "campaign", "layer", "manifest"])
+        );
+        assert_eq!(report["legs_checked"], 4);
+    }
+}
+
+#[test]
+fn topology_rejects_an_unreadable_manifest() {
+    let root = scratch("unreadable_manifest");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
+    put(&root, "output/single/manifest.yaml", b"topology: [\n");
+
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["verdict"], "FAIL");
+    assert_eq!(report["reason_codes"], json!(["MANIFEST_UNREADABLE"]));
+    assert_eq!(report["legs"]["manifest"]["status"], "FAIL");
+    assert!(report["legs"]["manifest"]["value"].is_null());
+    assert!(report["reasons"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("MANIFEST_UNREADABLE: output/single/manifest.yaml"));
+}
+
+#[test]
+fn topology_rejects_malformed_mismatched_and_split_layer_headers() {
+    let root = scratch("layer_header_failures");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "output/single/manifest.yaml", b"topology: single\n");
+    let layer = "a.topology.md";
+    put(&root, layer, b"**topology: unknown**\n");
+    topo_git(&root, &["add", "--", layer]);
+
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["reason_codes"], json!(["LAYER_HEADER_MALFORMED"]));
+    let leg = &report["legs"]["layer"];
+    assert_eq!(leg["status"], "FAIL");
+    assert_eq!(leg["files"][0]["path"], layer);
+    assert!(leg["files"][0]["topology"].is_null());
+
+    put(&root, layer, b"**topology: multi**\n");
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["reason_codes"], json!(["LAYER_HEADER_MISMATCH"]));
+    assert_eq!(report["legs"]["layer"]["status"], "FAIL");
+    assert_eq!(report["legs"]["layer"]["value"], "multi");
+
+    put(&root, "b.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "b.topology.md"]);
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(
+        report["reason_codes"],
+        json!(["LAYER_HEADER_MISMATCH", "LAYER_HEADER_SPLIT"])
+    );
+    let leg = &report["legs"]["layer"];
+    assert_eq!(leg["status"], "FAIL");
+    assert!(leg["value"].is_null());
+    assert_eq!(leg["count"], 2);
+    assert_eq!(leg["files"][0]["topology"], "multi");
+    assert_eq!(leg["files"][1]["topology"], "single");
+}
+
 #[test]
 fn paths_normalize_like_pathlib() {
     assert_eq!(normalize(b""), b".");
@@ -46,14 +288,14 @@ fn paths_normalize_like_pathlib() {
 fn the_active_pointer_names_an_existing_directory_else_bootstrap() {
     let root = scratch("active");
     let module = b"/m/campaign_init.py".as_slice();
-    let id = |repo: &Path| {
-        active_campaign_id(Some(&bytes(repo)), &bytes(repo), module)
-            .expect("active")
-            .to_utf8()
-            .expect("text")
-    };
+    let id =
+        |repo: &Path| active_campaign_id(Some(&bytes(repo)), &bytes(repo), module).expect("active");
     assert_eq!(id(&root), BOOTSTRAP);
-    put(&root, "campaigns/ACTIVE", b"camp-x\r\n");
+    put(
+        &root,
+        "campaigns/ACTIVE",
+        "\u{1c}\u{85}camp-x\r\n".as_bytes(),
+    );
     assert_eq!(id(&root), BOOTSTRAP, "named directory is missing");
     std::fs::create_dir_all(root.join("campaigns/camp-x")).expect("dir");
     assert_eq!(
@@ -84,8 +326,6 @@ fn the_active_pointer_names_an_existing_directory_else_bootstrap() {
     assert_eq!(crash.class, "UnicodeDecodeError");
     assert!(crash
         .message
-        .to_utf8()
-        .expect("text")
         .contains("can't decode byte 0xff in position 0"));
 }
 
@@ -100,6 +340,10 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     );
     let decl = read_declaration(&base).expect("declaration");
     assert!(decl.get("control_variables").is_some());
+    assert_eq!(
+        decl.get("n").expect("integer").repr(),
+        "123456789012345678901234567890"
+    );
     for body in [
         &b"[1,2]"[..],
         b"topology: multi\n",
@@ -108,26 +352,71 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     ] {
         put(&root, "campaign.yaml", body);
         assert!(
-            read_declaration(&base).expect("declaration").is_empty(),
+            read_declaration(&base)
+                .expect("declaration")
+                .members()
+                .is_empty(),
             "{body:?}"
         );
     }
     std::fs::remove_file(root.join("campaign.yaml")).expect("remove");
-    assert!(read_declaration(&base).expect("declaration").is_empty());
+    assert!(read_declaration(&base)
+        .expect("declaration")
+        .members()
+        .is_empty());
+}
+
+#[test]
+fn the_native_report_preserves_json_and_names_the_exact_wire_value_it_cannot_project() {
+    use role_contract::topology::Predicate;
+
+    let root = scratch("report_value");
+    let repo = bytes(&root);
+    put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+    put(&root, "campaigns/ACTIVE", b"camp-x\n");
+    let declaration = "campaigns/camp-x/campaign.yaml";
+    put(
+        &root,
+        declaration,
+        br#"{"control_variables":{"topology":"multi","topology":"single"}}"#,
+    );
+    let report = Predicate
+        .report(&repo, Some("single"))
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert_eq!(report["legs"]["campaign"]["value"], "single");
+    let wire = evaluate(&repo, Some("single")).unwrap();
+    assert_eq!(report, wire.project_checked().unwrap());
+
+    let number = "123456789012345678901234567890";
+    let body = format!(
+        r#"{{"control_variables":{{"topology":"single"}},"nodes":[{{"node_id":{number}}}]}}"#
+    );
+    put(&root, declaration, body.as_bytes());
+    let wire = evaluate(&repo, Some("single")).unwrap();
+    assert!(wire.repr().contains(number));
+    let error = Predicate
+        .report(&repo, Some("single"))
+        .unwrap()
+        .into_value()
+        .unwrap_err();
+    assert_eq!(error.path, "$.legs.campaign.nodes[0][0]");
+    assert_eq!(error, wire.project_checked().unwrap_err());
 }
 
 #[test]
 fn derive_path_follows_the_original_kinds_and_refusals() {
     let root = scratch("derive");
     let repo = bytes(&root);
-    let camp = PyStr::new("zz");
+    let camp = "zz";
     let path = |kind: &str, cell: Option<&str>, sweep: Option<&str>, context: Option<&str>| {
         derive_path(
             kind,
             cell,
             sweep,
             context,
-            Some(&camp),
+            Some(camp),
             Some(&repo),
             ModuleSite {
                 root: &repo,
@@ -177,16 +466,13 @@ fn derive_path_follows_the_original_kinds_and_refusals() {
         panic!("refusal")
     };
     assert_eq!(
-        refusal.0.to_utf8().expect("text"),
+        refusal.0,
         "--derive config 는 --cell 이 필요하다(셀 없는 셀 입력은 없다)"
     );
     let Derived::Refusal(refusal) = path("bogus", None, None, None) else {
         panic!("refusal")
     };
-    assert_eq!(
-        refusal.0.to_utf8().expect("text"),
-        "알 수 없는 파생 종류: 'bogus'"
-    );
+    assert_eq!(refusal.0, "알 수 없는 파생 종류: 'bogus'");
 }
 
 #[test]
@@ -194,8 +480,7 @@ fn the_header_window_the_closed_form_and_the_decoding_chunk() {
     let root = scratch("header");
     let read = |body: &[u8]| {
         let path = put(&root, "x.topology.md", body);
-        let (value, why) = read_layer_header(&path);
-        (value, why.to_utf8().expect("text"))
+        read_layer_header(&path)
     };
     assert_eq!(
         read(b"# t\n\n**topology: multi** \xc2\xb7 layer\n").0,
@@ -249,7 +534,7 @@ fn a_missing_file_and_a_directory_are_read_failures_with_the_oserror_text() {
     let (value, why) = read_layer_header(&missing);
     assert_eq!(value, None);
     assert_eq!(
-        why.to_utf8().expect("text"),
+        why,
         format!(
             "읽기 실패: [Errno 2] No such file or directory: '{}'",
             root.join("nope.topology.md").display()
@@ -257,13 +542,10 @@ fn a_missing_file_and_a_directory_are_read_failures_with_the_oserror_text() {
     );
     std::fs::create_dir_all(root.join("dir.topology.md")).expect("dir");
     let (_, why) = read_layer_header(&bytes(&root.join("dir.topology.md")));
-    assert!(why
-        .to_utf8()
-        .expect("text")
-        .contains("[Errno 21] Is a directory"));
+    assert!(why.contains("[Errno 21] Is a directory"));
 }
 
-// ---- text profile, git decode, realpath (H2 repair) ---------------------------------------------------------------
+// text profile, git decode, realpath (H2 repair)
 
 use role_contract::pyprofile::{
     decode_preferred, encode_stream, with_profile, Encoding, Errors, TextProfile,
@@ -391,7 +673,7 @@ fn other_combinations_follow_the_startup_rules_and_unsupported_ones_are_named() 
 
 #[test]
 fn stdout_encoding_follows_the_profile_and_stderr_never_fails() {
-    let text = agent_runtime_support::pystr::PyStr::new("é를");
+    let text = agent_runtime_support::json::wire::Text::from("é를");
     assert_eq!(
         encode_stream(&text, Encoding::Utf8, Errors::Strict).expect("utf-8"),
         "é를".as_bytes()
@@ -440,11 +722,9 @@ fn git_output_is_decoded_with_the_preferred_encoding_of_the_profile() {
     assert!(
         crash
             .message
-            .to_utf8()
-            .expect("text")
             .starts_with("'ascii' codec can't decode byte 0xc3 in position"),
         "{}",
-        crash.message.to_utf8().unwrap_or_default()
+        crash.message
     );
     let utf8 = profile_of(&[("LC_ALL", "C.UTF-8")]).expect("C.UTF-8");
     let files = with_profile(&utf8, || layer_files(&repo)).expect("utf-8 decodes it");
@@ -471,16 +751,12 @@ fn a_symlink_loop_is_the_runtime_error_of_pathlib_resolve_and_chains_are_followe
     std::os::unix::fs::symlink("loop1", root.join("loop2")).expect("loop");
     let crash = resolve_checked(&bytes(&root.join("loop1"))).expect_err("loop");
     assert_eq!(crash.class, "RuntimeError");
-    assert!(crash
-        .message
-        .to_utf8()
-        .expect("text")
-        .starts_with("Symlink loop from '"));
+    assert!(crash.message.starts_with("Symlink loop from '"));
     // evaluate refuses nothing about a missing tail: a nonexistent repo resolves lexically
     assert!(evaluate(&bytes(&root.join("absent")), None).is_ok());
 }
 
-// ---- H3: typed details, route Unmet, invalid PYTHONUTF8, abspath -------------------------------------------------
+// H3: typed details, route Unmet, invalid PYTHONUTF8, abspath
 
 use role_contract::campaign::derive_path as derive;
 use role_contract::source_identity::{route, Route};
@@ -502,23 +778,51 @@ fn an_invalid_pythonutf8_is_a_concrete_startup_profile_failure_not_zero() {
 }
 
 #[test]
-fn a_named_owner_that_does_not_exist_is_unmet_while_a_missing_campaign_module_stays_the_absent_leg()
-{
+fn legacy_campaign_owner_is_refused_and_the_native_launcher_selects_the_campaign_leg() {
     let root = scratch("route");
+    let repo = bytes(&root);
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
     assert!(matches!(
         route(Some(&bytes(&root.join("no_such_owner.py"))), None),
         Route::Unmet { .. }
     ));
-    assert_eq!(
-        route(None, Some(&bytes(&root))),
-        Route::NativeCurrentSource,
-        "no campaign module: the original's absent leg"
-    );
-    let owner = put(&root, "owner.py", b"print('a different owner')\n");
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
+    let owner = put(&root, "owner.py", b"# retired owner\n");
     assert!(matches!(
         route(Some(&owner), None),
         Route::LegacySourceVariant { .. }
     ));
+    assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
+    assert_eq!(
+        topology_json(&root, "single", 0)["legs"]["campaign"]["status"],
+        "absent"
+    );
+
+    put(
+        &root,
+        role_contract::campaign::MODULE_REL,
+        b"# retired campaign owner\n",
+    );
+    assert!(matches!(
+        route(None, Some(&repo)),
+        Route::LegacySourceVariant { .. }
+    ));
+    let output = topology_output(&root, "single");
+    assert_eq!(output.status, 2);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("campaign_init.sh is required"));
+
+    put(
+        &root,
+        role_contract::campaign::LAUNCHER_REL,
+        b"#!/bin/bash\n",
+    );
+    assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
+    assert_eq!(
+        topology_json(&root, "single", 0)["legs"]["campaign"]["status"],
+        "not_applicable"
+    );
 }
 
 #[test]
@@ -531,14 +835,14 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
         ("PYTHONCOERCECLOCALE", "0"),
     ])
     .expect("strict C");
-    let camp = agent_runtime_support::pystr::PyStr::new("é");
+    let camp = "é";
     let crash = with_profile(&ascii, || {
         derive(
             "root",
             None,
             None,
             None,
-            Some(&camp),
+            Some(camp),
             Some(&repo),
             ModuleSite {
                 root: &repo,
@@ -560,7 +864,7 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
                 (*encoding, *start, *end, reason.as_str()),
                 ("ascii", 0, 1, "ordinal not in range(128)")
             );
-            assert_eq!(object.to_utf8().expect("text"), "é");
+            assert_eq!(object.as_str().expect("text"), "é");
         }
         other => panic!("{other:?}"),
     }
@@ -575,11 +879,10 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
     assert_eq!(abspath(b"/x//y/./z/.."), b"/x/y");
 }
 
-// ---- R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask ----------------
-
 mod owner_queries {
-    use agent_runtime_support::pystr::PyStr;
-    use agent_runtime_support::pyvalue::{PyDict, PyValue};
+    //! R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask
+
+    use agent_runtime_support::json::wire::{Record, Text};
     use role_contract::campaign::{derive_root_path, module_site, ModuleSite};
     use std::path::PathBuf;
 
@@ -590,26 +893,21 @@ mod owner_queries {
         )
     }
 
-    fn derive(camp: &PyValue) -> Result<String, (String, String)> {
+    fn derive(camp: &Record) -> Result<String, (String, String)> {
         let (root, file) = site();
         derive_root_path(
-            camp,
+            camp.into(),
             ModuleSite {
                 root: &root,
                 file: &file,
             },
         )
-        .map(|path| path.to_utf8().expect("text"))
-        .map_err(|crash| {
-            (
-                crash.class.to_string(),
-                crash.message.to_utf8().expect("text"),
-            )
-        })
+        .map(|path| path.into_utf8().expect("text"))
+        .map_err(|crash| (crash.class.to_string(), crash.message))
     }
 
-    fn text(code_points: &[u32]) -> PyValue {
-        PyValue::Str(PyStr::from_code_points(code_points.to_vec()))
+    fn text(code_points: &[u32]) -> Record {
+        Record::String(Text::from_code_points(code_points.to_vec()))
     }
 
     fn scratch(label: &str) -> PathBuf {
@@ -644,10 +942,7 @@ mod owner_queries {
     fn a_shallow_path_is_index_error_4_and_a_symlink_loop_is_the_resolve_runtime_error() {
         for shallow in [&b"/a"[..], b"/a/b/c", b"/a/b/c/d"] {
             let crash = module_site(shallow).expect_err("shallow");
-            assert_eq!(
-                (crash.class, crash.message.to_utf8().as_deref()),
-                ("IndexError", Some("4"))
-            );
+            assert_eq!((crash.class, crash.message.as_str()), ("IndexError", "4"));
         }
         let dir = scratch("loop");
         let (a, b) = (dir.join("a"), dir.join("b"));
@@ -656,11 +951,7 @@ mod owner_queries {
         let crash =
             module_site(std::os::unix::ffi::OsStrExt::as_bytes(a.as_os_str())).expect_err("loop");
         assert_eq!(crash.class, "RuntimeError");
-        assert!(crash
-            .message
-            .to_utf8()
-            .expect("text")
-            .starts_with("Symlink loop from "));
+        assert!(crash.message.starts_with("Symlink loop from "));
     }
 
     #[test]
@@ -690,28 +981,25 @@ mod owner_queries {
     fn a_truthy_value_that_is_not_text_is_the_type_error_of_the_path_division() {
         let message =
             |kind: &str| format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'");
-        let mut dict = PyDict::new();
-        dict.set("k", PyValue::None);
+        let mut dict = Record::Object(Vec::new());
+        dict.set("k", Record::Null);
         assert_eq!(
-            derive(&PyValue::Int(5.into())),
+            derive(&Record::Integer("5".into())),
             Err(("TypeError".into(), message("int")))
         );
         assert_eq!(
-            derive(&PyValue::Bool(true)),
+            derive(&Record::Bool(true)),
             Err(("TypeError".into(), message("bool")))
         );
         assert_eq!(
-            derive(&PyValue::Float(1.5)),
+            derive(&Record::Float(1.5)),
             Err(("TypeError".into(), message("float")))
         );
         assert_eq!(
-            derive(&PyValue::List(vec![PyValue::None])),
+            derive(&Record::Array(vec![Record::Null])),
             Err(("TypeError".into(), message("list")))
         );
-        assert_eq!(
-            derive(&PyValue::Dict(dict)),
-            Err(("TypeError".into(), message("dict")))
-        );
+        assert_eq!(derive(&dict), Err(("TypeError".into(), message("dict"))));
     }
 
     #[test]
@@ -719,13 +1007,13 @@ mod owner_queries {
         // /mod/root does not exist: no ACTIVE pointer, the reserved bootstrap id
         let want = Ok("/mod/root/campaigns/_bootstrap".to_string());
         for falsy in [
-            PyValue::None,
-            PyValue::Int(0.into()),
-            PyValue::Bool(false),
-            PyValue::Float(0.0),
-            PyValue::Str(PyStr::new("")),
-            PyValue::List(Vec::new()),
-            PyValue::Dict(PyDict::new()),
+            Record::Null,
+            Record::Integer("0".into()),
+            Record::Bool(false),
+            Record::Float(0.0),
+            Record::String(String::new().into()),
+            Record::Array(Vec::new()),
+            Record::Object(Vec::new()),
         ] {
             assert_eq!(derive(&falsy), want);
         }
@@ -733,7 +1021,7 @@ mod owner_queries {
 
     #[test]
     fn path_text_keeps_unicode_nul_and_surrogates_and_follows_pathlib_joining() {
-        let case = |camp: PyValue| derive(&camp);
+        let case = |camp: Record| derive(&camp);
         assert_eq!(
             case(text(&[0x63, 0x61, 0x6d, 0x70, 0x2d, 0x78])),
             Ok("/mod/root/campaigns/camp-x".into())
@@ -769,7 +1057,7 @@ mod owner_queries {
         let lone = |unit: u32| {
             let (root, file) = site();
             derive_root_path(
-                &text(&[unit]),
+                (&text(&[unit])).into(),
                 ModuleSite {
                     root: &root,
                     file: &file,
@@ -777,7 +1065,7 @@ mod owner_queries {
             )
             .expect("a lone surrogate is path text")
             .code_points()
-            .to_vec()
+            .collect::<Vec<_>>()
         };
         let tail = |unit: u32| {
             let mut points: Vec<u32> = "/mod/root/campaigns/".chars().map(u32::from).collect();

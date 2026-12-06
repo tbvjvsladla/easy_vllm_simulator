@@ -4,17 +4,16 @@
 use crate::live::LiveConsole;
 use crate::role_main::{main, RoleWorld, PROGRAM};
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::pystr::PyStr;
 
-pub fn refusal_report(refusal: &Refusal) -> PyStr {
-    PyStr::new(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console`.
-pub fn run(console: &mut LiveConsole, argv: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run(console: &mut LiveConsole, argv: &[std::ffi::OsString], columns: Option<&str>) -> i32 {
     let end = {
         let mut world = RoleWorld {
             host: console,
@@ -34,9 +33,16 @@ pub fn run(console: &mut LiveConsole, argv: &[PyStr], columns: Option<&str>) -> 
 }
 
 /// The program as a process. `script` is the caller's `argv[0]`; `args` are the arguments after it.
-pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     let mut console = LiveConsole::for_streams();
-    let mut argv = vec![script.cloned().unwrap_or_else(|| PyStr::new(PROGRAM))];
+    let mut argv = vec![script.map_or_else(
+        || std::ffi::OsString::from(PROGRAM),
+        std::ffi::OsStr::to_owned,
+    )];
     argv.extend(args.iter().cloned());
     run(&mut console, &argv, columns)
 }

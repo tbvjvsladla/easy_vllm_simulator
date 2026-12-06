@@ -5,11 +5,13 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{dict, list, load_json_file, oracle_dir, text_of};
+use agent_runtime_support::json::wire::Format;
+use common::{json_str, oracle_dir, wire_file, wire_integer, wire_record};
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::PyValue;
 
 const NOW: &str = "2026-09-04T09:30:00Z";
 
@@ -58,17 +60,16 @@ fn state_json(cells: &str, remaining: &str) -> String {
 #[test]
 fn stdin_runs_reproduce_the_recorded_python_cli_output() {
     let dir = oracle_dir();
-    let reference = list(load_json_file(&dir.join("cli-reference.json")));
-    let cases = list(load_json_file(&dir.join("cases.json")));
+    let reference = wire_file(&dir.join("cli-reference.json"));
+    let rows = reference.items().expect("reference rows");
+    let cases = wire_file(&dir.join("cases.json"));
     let mut compared = 0;
-    for entry in &reference {
-        let entry = dict(entry);
-        let name = text_of(entry.get("case"));
+    for entry in rows {
+        let name = json_str(entry.get("case"));
         let want_code: i32 = entry
             .get("exit_code")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
-            .to_string()
             .parse()
             .unwrap();
         if name == "existing-self-test" {
@@ -76,31 +77,42 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
             assert_eq!(got.code, want_code, "self-test exit");
             assert_eq!(
                 got.stdout,
-                text_of(entry.get("stdout")),
+                json_str(entry.get("stdout")),
                 "self-test transcript is the original's, line for line"
             );
-            assert_eq!(got.stderr, text_of(entry.get("stderr")), "self-test stderr");
+            assert_eq!(
+                got.stderr,
+                json_str(entry.get("stderr")),
+                "self-test stderr"
+            );
             compared += 1;
             continue;
         }
         let case = cases
+            .items()
+            .expect("input rows")
             .iter()
-            .map(dict)
-            .find(|case| text_of(case.get("id")) == name)
+            .find(|case| json_str(case.get("id")) == name)
             .expect("case exists");
-        let now = text_of(case.get("now_utc"));
-        let state = case.get("state").unwrap().dumps_ascii().unwrap();
-        let got = run(&["--state", "-", "--now-utc", &now], &state);
+        let now = json_str(case.get("now_utc"));
+        let state = case
+            .get("state")
+            .unwrap()
+            .encode_text(Format::Ascii)
+            .unwrap()
+            .into_utf8()
+            .unwrap();
+        let got = run(&["--state", "-", "--now-utc", now], &state);
         assert_eq!(got.code, want_code, "{name}: exit code");
         assert_eq!(
             got.stdout,
-            text_of(entry.get("stdout")),
+            json_str(entry.get("stdout")),
             "{name}: stdout bytes"
         );
-        assert_eq!(got.stderr, text_of(entry.get("stderr")), "{name}: stderr");
+        assert_eq!(got.stderr, json_str(entry.get("stderr")), "{name}: stderr");
         compared += 1;
     }
-    assert_eq!(compared, reference.len());
+    assert_eq!(compared, rows.len());
     assert!(
         compared >= 5,
         "reference holds four evaluations and the self-test"
@@ -127,6 +139,71 @@ fn file_input_matches_stdin_and_is_left_untouched() {
         text,
         "the state file is read only"
     );
+}
+
+#[test]
+fn a_non_utf8_declaration_is_a_usage_error() {
+    let state = state_json("[]", "[\"pending\"]").replace("fixture", r"\ud800");
+    let output = run(&["--state", "-", "--now-utc", NOW], &state);
+    assert_eq!(output.code, 2);
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "[sweep_stop] ERROR declared_budget.basis 는 UTF-8 텍스트여야 한다\n"
+    );
+}
+
+#[test]
+fn state_path_can_contain_non_utf8_bytes() {
+    let text = state_json("[]", "[\"pending\"]");
+    let path = scratch("native-path-placeholder").with_file_name(OsString::from_vec(
+        format!("native-path-{}-", std::process::id())
+            .into_bytes()
+            .into_iter()
+            .chain([0xff])
+            .chain(b".json".iter().copied())
+            .collect(),
+    ));
+    std::fs::write(&path, &text).expect("write state");
+    let binary = env!("CARGO_BIN_EXE_sweep_stop");
+    let output = Command::new(binary)
+        .arg("--state")
+        .arg(&path)
+        .args(["--now-utc", NOW])
+        .output()
+        .expect("read state through native path");
+    std::fs::remove_file(&path).expect("remove state");
+    let from_stdin = run(&["--state", "-", "--now-utc", NOW], &text);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, from_stdin.stdout.as_bytes());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn non_utf8_text_values_and_options_are_usage_errors() {
+    let binary = env!("CARGO_BIN_EXE_sweep_stop");
+    for (args, diagnostic) in [
+        (
+            vec![
+                "--state".into(),
+                "-".into(),
+                "--now-utc".into(),
+                OsString::from_vec(b"2026-09-04\xff09:30:00Z".to_vec()),
+            ],
+            "argument --now-utc: value is not valid UTF-8",
+        ),
+        (
+            vec![OsString::from_vec(b"--bad\xff".to_vec())],
+            "unrecognized argument is not valid UTF-8",
+        ),
+    ] {
+        let output = Command::new(binary).args(args).output().expect("run CLI");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .ends_with(&format!("{diagnostic}\n")));
+    }
 }
 
 #[test]
@@ -184,17 +261,29 @@ fn options_follow_argparse_conventions() {
         let got = run(&args, &text);
         assert_eq!(got.code, 0, "{args:?}: {}", got.stderr);
     }
-    assert_eq!(
-        run(&["--s", "-"], &text).code,
-        2,
-        "--s is ambiguous between --state and --self-test"
-    );
-    assert_eq!(run(&["--state"], &text).code, 2, "a value is required");
-    assert_eq!(
-        run(&["extra", "--state", "-", "--now-utc", NOW], &text).code,
-        2,
-        "positionals are rejected"
-    );
+    // Argument errors can close stdin before the parent writes to the pipe.
+    for (args, diagnostic) in [
+        (
+            vec!["--s", "-"],
+            "ambiguous option: --s could match --state, --self-test",
+        ),
+        (vec!["--state"], "argument --state: expected one argument"),
+        (
+            vec!["extra", "--state", "-", "--now-utc", NOW],
+            "unrecognized arguments: extra",
+        ),
+    ] {
+        let rejected = run(&args, "");
+        assert_eq!(rejected.code, 2, "{args:?}");
+        assert!(rejected.stdout.is_empty(), "{args:?}");
+        assert!(
+            rejected
+                .stderr
+                .ends_with(&format!("sweep_stop.sh: error: {diagnostic}\n")),
+            "{args:?}: {}",
+            rejected.stderr
+        );
+    }
     assert_eq!(
         run(&["--self-test", "--state", "-"], "").code,
         0,
@@ -277,13 +366,12 @@ fn jsonl_transport_answers_every_line() {
         lines[0].starts_with("{\"id\": 1, \"kind\": \"value\", \"value\": {\"schema_version\": 1")
     );
     assert!(lines[0].ends_with("\"exit_code\": 0}"));
-    let second = sweep_stop::pyjson::loads(lines[1]).expect("answers are JSON");
-    let second = dict(&second);
-    assert_eq!(text_of(second.get("id")), "bad-now");
-    assert_eq!(text_of(second.get("kind")), "exception");
-    assert_eq!(text_of(second.get("type")), "StopEvalError");
+    let second = wire_record(lines[1]);
+    assert_eq!(json_str(second.get("id")), "bad-now");
+    assert_eq!(json_str(second.get("kind")), "exception");
+    assert_eq!(json_str(second.get("type")), "StopEvalError");
     assert_eq!(
-        text_of(second.get("message")),
+        json_str(second.get("message")),
         "--now-utc 는 ISO-8601 UTC 문자열이어야 한다(받은 값: None)"
     );
     assert!(lines[2].contains("\"kind\": \"invalid_input\""));

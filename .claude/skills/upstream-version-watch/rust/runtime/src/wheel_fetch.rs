@@ -18,6 +18,9 @@
 //! proxies other than the captured `https` tunnel form, and socket failures whose Python spelling was not captured. The one socket failure that
 //! was captured is the 20-second read timeout while the response head is awaited (`TimeoutError: timed out`).
 
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::ErrorKind;
+
 use crate::fetch_https::exchange_with;
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::failure::{ErrorValue, FetchFailure, ScopeRefusal, TransportFailure};
@@ -25,9 +28,10 @@ use crate::http_direct::opener::{drive, PlainHttp};
 use crate::http_direct::request::{RequestHeaders, SurrogateCarrier};
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
+use crate::tagged::Argument;
 use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+
+use agent_runtime_support::json::wire::Record;
 
 /// The headers of the `Request`, in the original's order.
 pub const API_HEADERS: [(&str, &str); 2] = [
@@ -96,13 +100,13 @@ impl From<JsonFailure> for FetchError {
 /// `OSError` raised with a message only (`errno`, `strerror`, `filename`, `filename2` are all `None`), here `TimeoutError("timed out")`.
 fn timeout_error() -> PyException {
     PyException {
-        class: "TimeoutError",
+        kind: ErrorKind::Timeout,
         module: "builtins",
-        message: PyStr::new("timed out"),
-        args: vec![PyValue::str("timed out").into()],
+        message: ("timed out").to_owned(),
+        args: vec![ErrorValue::text("timed out")],
         attributes: ["errno", "strerror", "filename", "filename2"]
             .into_iter()
-            .map(|name| (name, PyValue::None.into()))
+            .map(|name| (name, ErrorValue::null()))
             .collect(),
         http_headers: None,
         link: None,
@@ -124,16 +128,16 @@ fn read_timeout_or_transport(transport: TransportFailure) -> FetchError {
 /// `URLError(reason)` for a reason that is text: no exception was being handled, so there is no context.
 fn url_error_of_text(reason: &str) -> PyException {
     PyException {
-        class: "URLError",
+        kind: ErrorKind::Url,
         module: "urllib.error",
-        message: PyStr::new(&format!("<urlopen error {reason}>")),
-        args: vec![ErrorValue::Plain(PyValue::str(reason))],
+        message: format!("<urlopen error {reason}>"),
+        args: vec![ErrorValue::text(reason)],
         attributes: vec![
-            ("errno", PyValue::None.into()),
-            ("strerror", PyValue::None.into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
-            ("reason", PyValue::str(reason).into()),
+            ("errno", ErrorValue::null()),
+            ("strerror", ErrorValue::null()),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
+            ("reason", ErrorValue::text(reason)),
         ],
         http_headers: None,
         link: None,
@@ -168,24 +172,27 @@ fn unquote(text: &str) -> String {
 
 /// `OSError` of a file as the interpreter spells it: the subclass for the `errno`, `strerror`, and the `filename`.
 fn file_error(errno: i32, path: &str) -> Option<PyException> {
-    let (class, strerror) = match errno {
-        2 => ("FileNotFoundError", "No such file or directory"),
-        13 => ("PermissionError", "Permission denied"),
-        20 => ("NotADirectoryError", "Not a directory"),
-        21 => ("IsADirectoryError", "Is a directory"),
+    let (kind, strerror) = match errno {
+        2 => (ErrorKind::FileNotFound, "No such file or directory"),
+        13 => (ErrorKind::PermissionDenied, "Permission denied"),
+        20 => (ErrorKind::NotDirectory, "Not a directory"),
+        21 => (ErrorKind::IsDirectory, "Is a directory"),
         _ => return None,
     };
-    let message = format!("[Errno {errno}] {strerror}: {}", PyStr::new(path).repr());
+    let message = format!(
+        "[Errno {errno}] {strerror}: {}",
+        agent_runtime_support::repr_text::exact::repr_str(path)
+    );
     Some(PyException {
-        class,
+        kind,
         module: "builtins",
-        message: PyStr::new(&message),
-        args: vec![PyValue::int(errno).into(), PyValue::str(strerror).into()],
+        message: message.to_owned(),
+        args: vec![ErrorValue::integer(errno), ErrorValue::text(strerror)],
         attributes: vec![
-            ("errno", PyValue::int(errno).into()),
-            ("strerror", PyValue::str(strerror).into()),
-            ("filename", PyValue::str(path).into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(errno)),
+            ("strerror", ErrorValue::text(strerror)),
+            ("filename", ErrorValue::text(path)),
+            ("filename2", ErrorValue::null()),
         ],
         http_headers: None,
         link: None,
@@ -211,7 +218,7 @@ fn open_file(request: &RequestUrl) -> Result<Vec<u8>, FetchError> {
     let read = std::fs::metadata(&path).and_then(|_| std::fs::read(&path));
     read.map_err(|failure| match failure.raw_os_error().and_then(|errno| file_error(errno, &path)) {
         Some(reason) => {
-            let shown = reason.message.to_utf8().unwrap_or_default();
+            let shown = reason.message.to_owned();
             let mut wrapped = url_error_of_text(&shown);
             wrapped.args = vec![ErrorValue::Exception(Box::new(reason.clone()))];
             wrapped.attributes.pop();
@@ -231,22 +238,32 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> ScopeRefusal {
 }
 
 /// `str(url)` as `Request.full_url` takes it.
-fn url_text(url: &PyValue) -> PyStr {
+pub(crate) fn url_text(url: &Argument) -> Text<'static> {
     match url {
-        PyValue::Str(text) => text.clone(),
+        Argument::Str(text) => text.clone(),
         other => other.display_text(),
     }
 }
 
 /// `urllib.request.urlopen(Request(url, headers=...), timeout=20)` up to the response body: the raw bytes of a 2xx answer.
 pub fn open_url(
-    url: &PyValue,
+    url: &Argument,
     headers: &RequestHeaders,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<Vec<u8>, FetchError> {
     let text = url_text(url);
-    let Some((carried, carrier)) = SurrogateCarrier::carry(text.code_points()) else {
+    open_url_text(&text, headers, environment, dialer)
+}
+
+pub(crate) fn open_url_text(
+    text: &Text<'static>,
+    headers: &RequestHeaders,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+) -> Result<Vec<u8>, FetchError> {
+    let Some((carried, carrier)) = SurrogateCarrier::carry(&text.code_points().collect::<Vec<_>>())
+    else {
         return Err(FetchError::OutOfScope(refusal(
             "url_text",
             "the URL holds more lone surrogates than there are unused private-use characters to carry them",
@@ -276,18 +293,18 @@ pub fn open_url(
 
 /// `fetch_json(url)` with the original's two headers.
 pub fn fetch_json(
-    url: &PyValue,
+    url: &Text<'static>,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
-) -> Result<PyValue, FetchError> {
+) -> Result<Record, FetchError> {
     let headers =
         RequestHeaders::new(&API_HEADERS).expect("the two headers are plain ASCII tokens");
-    let body = open_url(url, &headers, environment, dialer)?;
+    let body = open_url_text(url, &headers, environment, dialer)?;
     loads_bytes(&body).map_err(FetchError::from)
 }
 
 /// [`fetch_json`] for a URL that is already text, over this process's environment and real connections.
-pub fn fetch_json_process(url: &PyValue) -> Result<PyValue, FetchError> {
+pub fn fetch_json_process(url: &Text<'static>) -> Result<Record, FetchError> {
     fetch_json(
         url,
         &FetchEnvironment::from_process(),
@@ -313,15 +330,15 @@ mod tests {
         let Err(FetchError::Raised { error, .. }) = open_file(&request) else {
             panic!("raised")
         };
-        assert_eq!(error.class, "URLError");
+        assert_eq!(error.class(), "URLError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.to_owned(),
             "<urlopen error [Errno 2] No such file or directory: '/definitely/absent/doc.json'>"
         );
         let Some(crate::http_direct::Link::Context(reason)) = &error.link else {
             panic!("context")
         };
-        assert_eq!(reason.class, "FileNotFoundError");
+        assert_eq!(reason.class(), "FileNotFoundError");
         assert_eq!(reason.args.len(), 2);
     }
 
@@ -330,23 +347,23 @@ mod tests {
         let environment = FetchEnvironment::default();
         let dialer = crate::http_direct::UreqDialer::new();
         let headers = RequestHeaders::default();
-        let url = PyValue::Bytes(b"http://127.0.0.1:1/json".to_vec());
+        let url = Argument::Bytes(b"http://127.0.0.1:1/json".to_vec());
         let Err(FetchError::Raised { error, .. }) = open_url(&url, &headers, &environment, &dialer)
         else {
             panic!("raised")
         };
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.to_owned(),
             "<urlopen error unknown url type: b'http>"
         );
         assert!(error.link.is_none());
         let Err(FetchError::Raised { error, .. }) =
-            open_url(&PyValue::None, &headers, &environment, &dialer)
+            open_url(&Argument::None, &headers, &environment, &dialer)
         else {
             panic!("raised")
         };
         assert_eq!(
-            (error.class, error.message.to_utf8().unwrap().as_str()),
+            (error.class(), error.message.to_owned().as_str()),
             ("ValueError", "unknown url type: 'None'")
         );
     }

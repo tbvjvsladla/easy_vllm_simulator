@@ -96,10 +96,8 @@ ASSEMBLE_SWEEP_META_BIN="$CRATE/target/release/assemble_sweep_meta" bash "$SDIR/
 
 BENCH_SHELL_BIN="$CRATE/target/release/bench_shell" bash "$SDIR/bench_shell.sh" --self-test
 
-# scan_node P1 (the private bridge of the Python adapter): the native self-check of the 16 P1 names against the embedded saved-raw rows.
-# It checks the Rust P1 only; the legacy `scan_node_original.py --self-test` runs the original Python and is no evidence for it.
+# Scan-node replays the embedded P1 rows against the native functions.
 SCAN_NODE_BIN="$CRATE/target/release/scan_node" bash "$REPO/.claude/skills/terraforming_node/scripts/scan_node.sh" --p1-self-check
 
-# R48 O2: minimal NATIVE startup probes of the manifest_contract / turn_budget bridges (scan_node's own check is the line above). Which probes ran is printed;
-# this build does NOT start all 57 native bins (see native_health_probes.sh header for the exact set).
+# Start the public manifest-contract and turn-budget probes and report which ran.
 /bin/bash "$SDIR/native_health_probes.sh" "$CRATE"

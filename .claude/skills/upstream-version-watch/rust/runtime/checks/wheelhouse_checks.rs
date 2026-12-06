@@ -17,7 +17,12 @@ fn digests_and_paths() {
     assert_eq!(normpath("/a/./b/../c//d"), "/a/c/d");
     assert_eq!(relpath("/a/b/c", "/a/x"), "../b/c");
     assert_eq!(dirname("/a/b"), "/a");
-    assert!(fnmatch("/etc/ld.so.conf.d/x.conf", "/etc/ld.so.conf.d/*.conf"));
+    let names = ["/etc/ld.so.conf.d/x.conf".to_string(), "/etc/ld.so.conf.d/x.txt".to_string()];
+    assert_eq!(
+        matching_names(names.iter(), "/etc/ld.so.conf.d/*.conf"),
+        ["/etc/ld.so.conf.d/x.conf"]
+    );
+    assert!(matching_names(names.iter(), "/etc/[").is_empty());
     let rows = vec![vec!["a,b".to_string(), "sha256=x".to_string(), "3".to_string()]];
     assert_eq!(csv_rows(&csv_write(&rows)), rows);
 }
@@ -67,7 +72,7 @@ fn verify_stops_at_a_failed_closure_without_installing() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert_eq!(upstream_runtime::wheelhouse_cli::run(&args), 3);
+    assert_eq!(upstream_runtime::wheelhouse_cli::run(&args), 1);
     let res = loads(&std::fs::read(td.join("verify.json")).unwrap()).unwrap();
     assert_eq!(res.get("verdict").and_then(|v| v.str()), Some("FAIL"));
     assert_eq!(res.get("gates").and_then(|g| g.get("closure")).and_then(|c| c.get("result")).and_then(|r| r.str()), Some("FAIL"));

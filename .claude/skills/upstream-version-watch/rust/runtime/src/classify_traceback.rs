@@ -9,7 +9,6 @@
 
 use crate::http_direct::PyException;
 use crate::wheel_traceback::{exception_block, script, stdlib, traceback, Frame, Underline};
-use agent_runtime_support::pystr::PyStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
@@ -156,13 +155,13 @@ fn frames_of(site: Site) -> Vec<Frame> {
 }
 
 /// The report of `error` raised at `site`.
-pub fn report(error: &PyException, site: Site, script_path: &PyStr) -> PyStr {
+pub fn report(error: &PyException, site: Site, script_path: &str) -> String {
     block_report(&exception_block(error), site, script_path)
 }
 
 /// The report for an exception block already rendered (a failed `print`).
-pub fn block_report(block: &PyStr, site: Site, script_path: &PyStr) -> PyStr {
-    let mut out = PyStr::default();
+pub fn block_report(block: &str, site: Site, script_path: &str) -> String {
+    let mut out = String::default();
     traceback(&frames_of(site), script_path, block, &mut out);
     out
 }

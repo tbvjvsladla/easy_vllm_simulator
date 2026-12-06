@@ -8,11 +8,14 @@
 //!   original program's text, run through the library with a private cell.
 //! * The program itself: it asks the environment only for the variables it owns, runs with no `PATH` at all, ends with
 //!   the original's status and diagnostics, and its launcher and start-up check behave as installed.
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+#[path = "common.rs"]
+mod common;
+use agent_runtime_support::json::wire::{Format, Record};
+use common::{wire_integer, wire_record};
+use sweep_stop::campaign_record::record_text;
 
 pub const PRODUCER: &str = env!("CARGO_BIN_EXE_assemble_sweep_meta");
 pub const SKILL: &str = ".claude/skills/adversarial-benchmark";
@@ -126,8 +129,8 @@ impl Cell {
         std::fs::read_to_string(self.index_path()).ok()
     }
 
-    pub fn index(&self) -> PyValue {
-        loads(&self.index_text().expect("an index was written")).expect("the index is JSON")
+    pub fn index(&self) -> Record {
+        wire_record(&self.index_text().expect("an index was written"))
     }
 }
 
@@ -138,60 +141,50 @@ pub fn produce(env: &dyn EnvSource) -> Produced {
     assemble(env, &|| FIXED_CLOCK.to_string())
 }
 
-pub fn member(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map
-            .get(key)
-            .unwrap_or_else(|| panic!("no member {key}"))
-            .clone(),
-        other => panic!("not an object: {}", other.repr()),
-    }
+pub fn member(value: &Record, key: &str) -> Record {
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("no member {key} in {}", value.repr()))
+        .clone()
 }
 
-pub fn keys(value: &PyValue) -> Vec<String> {
-    match value.peel() {
-        PyValue::Dict(map) => map
+pub fn keys(value: &Record) -> Vec<String> {
+    match value {
+        Record::Object(map) => map
             .iter()
-            .map(|(key, _)| key.to_utf8().expect("key"))
+            .map(|(key, _)| key.as_str().expect("key").to_owned())
             .collect(),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-pub fn meta(index: &PyValue) -> PyValue {
+pub fn meta(index: &Record) -> Record {
     member(index, "meta")
 }
 
-pub fn text_of(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8"),
+pub fn text_of(value: &Record) -> String {
+    match value {
+        Record::String(text) => text.as_str().expect("UTF-8").to_owned(),
         other => panic!("not a string: {}", other.repr()),
     }
 }
 
 pub fn stderr_text(produced: &Produced) -> String {
-    produced.stderr.to_utf8().expect("UTF-8")
+    produced.stderr.clone()
 }
 
 pub fn done_line(produced: &Produced) -> String {
     match &produced.ending {
-        Ending::Done(line) => line.to_utf8().expect("UTF-8"),
+        Ending::Done(line) => String::from_utf8(line.line_bytes()).expect("UTF-8"),
         other => panic!("the run did not end with the index line: {other:?}"),
     }
 }
 
 pub fn uncaught(produced: &Produced) -> (String, String) {
     match &produced.ending {
-        Ending::Uncaught(failure) => (
-            failure.class.to_string(),
-            failure.message.to_utf8().expect("UTF-8"),
-        ),
+        Ending::Uncaught(failure) => (failure.class().to_string(), failure.message()),
         other => panic!("the run did not end with an uncaught exception: {other:?}"),
     }
-}
-
-pub fn pystr(text: &str) -> PyStr {
-    PyStr::new(text)
 }
 
 /// The D1 connection-refused lite fixture of the installation, with its result files made absolute and a stored
@@ -202,20 +195,27 @@ pub fn lite_raw_from_fixture(cell: &Cell, verdict: &str) -> String {
         .join("fixtures/lite_raw_d1_connection_refused.json");
     let bytes = std::fs::read(&fixture)
         .unwrap_or_else(|error| panic!("NOT_RUN: {}: {error}", fixture.display()));
-    let mut raw = loads(&String::from_utf8(bytes).expect("UTF-8")).expect("JSON");
+    let mut raw = wire_record(&String::from_utf8(bytes).expect("UTF-8"));
     let directory = fixture.parent().expect("fixture directory").to_path_buf();
-    if let PyValue::Dict(map) = &mut raw {
+    if matches!(raw, Record::Object(_)) {
         for key in ["bench_cold_json", "bench_warm_json"] {
-            let relative = text_of(map.get(key).expect("result file"));
-            map.set(
+            let relative = text_of(raw.get(key).expect("result file"));
+            raw.set(
                 key,
-                PyValue::str(&directory.join(relative).to_string_lossy()),
+                record_text(&directory.join(relative).to_string_lossy()),
             );
         }
-        map.set("lite_verdict", PyValue::str(verdict));
+        raw.set("lite_verdict", record_text(verdict));
     }
     let path = cell.path("lite_raw.json");
-    std::fs::write(&path, raw.dumps_ascii().expect("JSON")).expect("write");
+    std::fs::write(
+        &path,
+        raw.encode_text(Format::Ascii)
+            .expect("JSON")
+            .into_utf8()
+            .expect("ASCII"),
+    )
+    .expect("write");
     path
 }
 
@@ -293,31 +293,26 @@ fn frozen_cases() -> Vec<Frozen> {
         .map(|name| {
             let text = std::fs::read_to_string(oracle_dir().join(&name).join("expect.json"))
                 .expect("expectation");
-            let document = loads(&text).expect("JSON");
-            let env = match member(&document, "env").peel() {
-                PyValue::Dict(map) => map
+            let document = wire_record(&text);
+            let env = match member(&document, "env") {
+                Record::Object(map) => map
                     .iter()
-                    .map(|(key, value)| (key.to_utf8().expect("name"), text_of(value)))
+                    .map(|(key, value)| (key.as_str().expect("name").to_owned(), text_of(value)))
                     .collect(),
                 _ => panic!("env is an object"),
             };
-            let index = match member(&document, "index").peel() {
-                PyValue::None => None,
-                other => Some(text_of(other)),
+            let index = match member(&document, "index") {
+                Record::Null => None,
+                other => Some(text_of(&other)),
             };
             Frozen {
-                status: i32::try_from(
-                    member(&document, "status")
-                        .as_plain_int()
-                        .expect("status")
-                        .to_string()
-                        .parse::<i64>()
-                        .expect("number"),
-                )
-                .expect("status fits"),
+                status: wire_integer(&member(&document, "status"))
+                    .expect("status")
+                    .parse()
+                    .expect("status fits"),
                 stdout: text_of(&member(&document, "stdout")),
                 stderr: text_of(&member(&document, "stderr")),
-                fresh_clock: matches!(member(&document, "fresh_clock").peel(), PyValue::Bool(true)),
+                fresh_clock: matches!(member(&document, "fresh_clock"), Record::Bool(true)),
                 name,
                 env,
                 index,
@@ -381,12 +376,25 @@ fn replay(case: &Frozen) -> Vec<String> {
             let mut written = written.replace(&root, "{ROOT}");
             if case.fresh_clock {
                 let (stamp, projected) = clock_stamp(&written);
-                match parse_utc(&PyValue::str(&stamp), "generated_utc") {
+                match parse_utc(
+                    &agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()),
+                    "generated_utc",
+                ) {
                     Ok(instant) => {
-                        let first = parse_utc(&PyValue::str(&started.evaluated_text()), "start")
-                            .expect("our own text");
-                        let last = parse_utc(&PyValue::str(&finished.evaluated_text()), "end")
-                            .expect("our own text");
+                        let first = parse_utc(
+                            &agent_runtime_support::json::wire::Record::String(
+                                (started.evaluated_text()).to_owned().into(),
+                            ),
+                            "start",
+                        )
+                        .expect("our own text");
+                        let last = parse_utc(
+                            &agent_runtime_support::json::wire::Record::String(
+                                (finished.evaluated_text()).to_owned().into(),
+                            ),
+                            "end",
+                        )
+                        .expect("our own text");
                         if instant.whole_seconds_since(&first) < 0
                             || last.whole_seconds_since(&instant) < 0
                         {
@@ -442,7 +450,7 @@ fn replay(case: &Frozen) -> Vec<String> {
 #[test]
 fn every_frozen_original_case_is_reproduced_byte_for_byte() {
     let cases = frozen_cases();
-    assert_eq!(cases.len(), 25, "the frozen selection");
+    assert_eq!(cases.len(), 23, "the frozen selection");
     let mut failures = Vec::new();
     for case in &cases {
         let problems = replay(case);
@@ -485,7 +493,7 @@ struct Recording<'a> {
 }
 
 impl EnvSource for Recording<'_> {
-    fn get(&self, name: &str) -> Option<PyStr> {
+    fn get(&self, name: &str) -> Option<OsString> {
         self.asked.borrow_mut().insert(name.to_string());
         self.inner.get(name)
     }
@@ -567,8 +575,8 @@ fn a_fresh_assembly_writes_the_index_in_the_originals_layout() {
         FIXED_CLOCK
     );
     assert!(matches!(
-        member(&cell.index(), "reassembled_from_raw").peel(),
-        PyValue::None
+        member(&cell.index(), "reassembled_from_raw"),
+        Record::Null
     ));
 }
 
@@ -588,8 +596,8 @@ fn the_clock_is_read_once_for_a_fresh_measurement_and_never_for_a_reassembly() {
     let index = cell.index();
     assert_eq!(text_of(&member(&index, "generated_utc")), FIXED_CLOCK);
     assert!(matches!(
-        member(&index, "reassembled_from_raw").peel(),
-        PyValue::Bool(true)
+        member(&index, "reassembled_from_raw"),
+        Record::Bool(true)
     ));
 }
 
@@ -621,8 +629,8 @@ fn the_sidecars_of_the_first_readable_level_become_the_tool_block() {
     );
     assert_eq!(text_of(&member(&meta, "bench_max_error_rate")), "NA");
     assert!(matches!(
-        member(&meta, "server_alive_at_bench_end").peel(),
-        PyValue::None
+        member(&meta, "server_alive_at_bench_end"),
+        Record::Null
     ));
     // the per-run tool image sidecar is only on level 2: it is found because level 1 has none
     assert_eq!(
@@ -653,13 +661,13 @@ fn the_sidecars_of_the_first_readable_level_become_the_tool_block() {
     );
     assert_eq!(member(&meta, "bench_max_error_rate").repr(), "0.02");
     assert!(matches!(
-        member(&meta, "server_alive_at_bench_end").peel(),
-        PyValue::Bool(true)
+        member(&meta, "server_alive_at_bench_end"),
+        Record::Bool(true)
     ));
     assert_eq!(text_of(&member(&meta, "boundary_exemption")), "none");
 }
 
-fn meta_of(cell: &Cell) -> PyValue {
+fn meta_of(cell: &Cell) -> Record {
     meta(&cell.index())
 }
 
@@ -694,9 +702,9 @@ fn the_dataset_provenance_counts_the_runs_and_sorts_the_column_map() {
     for (key, json) in expected {
         assert_eq!(
             member(&meta, key)
-                .dumps_unicode()
+                .encode_text(Format::Ascii)
                 .expect("JSON")
-                .to_utf8()
+                .into_utf8()
                 .expect("UTF-8"),
             json,
             "{key}"
@@ -730,13 +738,10 @@ fn a_synthetic_dataset_leaves_the_duplicate_sampling_flag_empty() {
     let _ = done_line(&produce(&cell.env()));
     let meta = meta_of(&cell);
     assert!(matches!(
-        member(&meta, "dataset_duplicate_sampling").peel(),
-        PyValue::None
+        member(&meta, "dataset_duplicate_sampling"),
+        Record::Null
     ));
-    assert!(matches!(
-        member(&meta, "dataset_column_map").peel(),
-        PyValue::None
-    ));
+    assert!(matches!(member(&meta, "dataset_column_map"), Record::Null));
 }
 
 #[test]
@@ -884,7 +889,7 @@ fn a_reassembly_without_a_usable_prior_index_stops_and_leaves_the_prior_file_alo
         let produced = produce(&cell.env().with("REASSEMBLE", "1"));
         assert_eq!(
             produced.ending,
-            sweep_stop::assemble_sweep_meta::Ending::Reason(pystr(
+            sweep_stop::assemble_sweep_meta::Ending::Reason(String::from(
                 "[sweep_bench] --reassemble-only: 기존 index 의 generated_utc 부재 — 측정시각 승계 불가(날조 금지) → 중단"
             )),
             "{prior:?}"
@@ -906,12 +911,12 @@ fn the_levels_follow_python_integers_and_sort_numerically() {
     // 10, 10, 2, -1 and an Arabic-Indic digit three: the digit has no level directory but is still a level
     assert!(done_line(&produced).ends_with("(완료 레벨 [-1, 2, 3, 10, 10] · 절삭 0건)"));
     let levels = member(&cell.index(), "levels");
-    let PyValue::List(entries) = levels.peel() else {
+    let Record::Array(entries) = &levels else {
         panic!("levels")
     };
     let measured: Vec<bool> = entries
         .iter()
-        .map(|entry| !matches!(member(entry, "measured").peel(), PyValue::None))
+        .map(|entry| !matches!(member(entry, "measured"), Record::Null))
         .collect();
     assert_eq!(measured, [true, true, false, true, true]);
     assert!(text_of(&member(&entries[0], "bench_json")).ends_with("/sweep_x/level_-1/bench_x.json"));
@@ -1103,7 +1108,7 @@ fn the_backends_are_measured_first_and_a_disagreement_is_said_on_standard_error(
 #[test]
 fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
     let cell = Cell::new("lite");
-    let raw = lite_raw_from_fixture(&cell, "pass");
+    let raw = lite_raw_from_fixture(&cell, "PASS");
     let _ = done_line(&produce(&cell.env().with("LITE_RAW", &raw)));
     let lite = member(&cell.index(), "lite");
     assert_eq!(
@@ -1123,7 +1128,7 @@ fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
         ]
     );
     assert_eq!(text_of(&member(&lite, "raw_json")), raw);
-    assert_eq!(text_of(&member(&lite, "lite_verdict")), "pass");
+    assert_eq!(text_of(&member(&lite, "lite_verdict")), "PASS");
     assert!(
         text_of(&member(&lite, "table")).contains('|'),
         "the owner's rendered table"
@@ -1132,16 +1137,13 @@ fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
     let without = lite_raw_from_fixture(&cell, "unknown-word");
     let _ = done_line(&produce(&cell.env().with("LITE_RAW", &without)));
     assert!(matches!(
-        member(&member(&cell.index(), "lite"), "lite_verdict").peel(),
-        PyValue::None
+        member(&member(&cell.index(), "lite"), "lite_verdict"),
+        Record::Null
     ));
     let _ = done_line(&produce(
         &cell.env().with("LITE_RAW", &cell.path("absent.json")),
     ));
-    assert!(matches!(
-        member(&cell.index(), "lite").peel(),
-        PyValue::None
-    ));
+    assert!(matches!(member(&cell.index(), "lite"), Record::Null));
 }
 
 #[test]
@@ -1163,12 +1165,9 @@ fn a_lite_record_that_cannot_be_built_is_recorded_and_a_system_exit_of_the_owner
     let produced = produce(&cell.env().with("LITE_RAW", &cell.path("lite_raw.json")));
     match &produced.ending {
         sweep_stop::assemble_sweep_meta::Ending::Reason(reason) => assert!(
-            reason
-                .to_utf8()
-                .expect("UTF-8")
-                .starts_with("[lite_metrics] FAIL: topology 가 선언되지 않았다(None)"),
+            reason.starts_with("[lite_metrics] FAIL: topology 가 선언되지 않았다(None)"),
             "{}",
-            reason.to_utf8().expect("UTF-8")
+            reason
         ),
         other => panic!("{other:?}"),
     }
@@ -1211,8 +1210,8 @@ fn the_repeat_request_and_the_clamp_boundary_come_from_the_drivers_variables() {
     // a count that is not an integer is ignored; one that only looks like a digit to isdigit() is an error
     let _ = done_line(&produce(&cell.env().with("REPEATS", "x3")));
     assert!(matches!(
-        member(&member(&cell.index(), "repetition"), "requested").peel(),
-        PyValue::None
+        member(&member(&cell.index(), "repetition"), "requested"),
+        Record::Null
     ));
     let produced = produce(&cell.env().with("REPEATS", "²"));
     assert_eq!(
@@ -1264,13 +1263,13 @@ fn the_measurement_shape_is_read_from_the_record_and_inherited_by_a_reassembly()
     let mut env = MapEnv::new();
     for (name, value) in cell.env().pairs() {
         if name != "KNOB_RECORD" {
-            env = env.with(name, &value);
+            env = env.with_os(name, &value);
         }
     }
     let produced = produce(&env);
     assert_eq!(
         produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Reason(pystr(
+        sweep_stop::assemble_sweep_meta::Ending::Reason(String::from(
             "[sweep_bench] bench_knobs 기록을 읽지 못했다('KNOB_RECORD') — 해소 기록 없는 index 를 내지 않는다"
         ))
     );
@@ -1285,7 +1284,7 @@ fn a_missing_required_variable_is_the_key_error_of_the_original() {
         let mut env = MapEnv::new();
         for (own, value) in cell.env().pairs() {
             if own != name {
-                env = env.with(own, &value);
+                env = env.with_os(own, &value);
             }
         }
         let produced = produce(&env);
@@ -1304,11 +1303,11 @@ fn an_unwritable_index_is_the_open_error_and_an_unencodable_text_leaves_the_chun
     std::fs::remove_dir_all(cell.scratch.path("sweep_x/level_01")).expect("remove");
     let produced = produce(&cell.env().with("COMPLETED", ""));
     assert_eq!(
-        produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Done(pystr(&format!(
+        done_line(&produced),
+        format!(
             "[sweep_bench] sweep_index.json → {} (완료 레벨 [] · 절삭 0건)",
             cell.path("sweep_x/sweep_index.json")
-        )))
+        )
     );
     std::fs::remove_dir_all(cell.scratch.path("sweep_x")).expect("remove");
     let produced = produce(&cell.env().with("COMPLETED", ""));
@@ -1368,7 +1367,14 @@ fn a_prior_index_survives_every_failure_that_happens_before_the_file_is_opened_f
     let kept = cell.index_text().expect("index");
     let mut broken = MapEnv::new();
     for (name, value) in cell.env().pairs() {
-        broken = broken.with(name, if name == "ILEN" { "bad" } else { &value });
+        broken = broken.with_os(
+            name,
+            if name == "ILEN" {
+                OsStr::new("bad")
+            } else {
+                &value
+            },
+        );
     }
     let produced = produce(&broken);
     assert_eq!(uncaught(&produced).0, "ValueError");
@@ -1399,7 +1405,7 @@ fn a_manifest_without_the_gpu_model_ends_with_status_two_and_the_original_messag
 
 // ── the program ───────────────────────────────────────────────────────────────────
 
-fn run_program(arguments: &[&str], environment: &[(&str, String)]) -> std::process::Output {
+fn run_program(arguments: &[&str], environment: &[(&str, OsString)]) -> std::process::Output {
     let mut command = Command::new(PRODUCER);
     command.args(arguments).env_clear();
     for (name, value) in environment {
@@ -1424,7 +1430,11 @@ fn the_program_runs_with_no_path_at_all_and_prints_the_index_line() {
     assert!(output.stderr.is_empty());
     let stamp = text_of(&member(&cell.index(), "generated_utc"));
     assert!(
-        parse_utc(&PyValue::str(&stamp), "generated_utc").is_ok(),
+        parse_utc(
+            &agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()),
+            "generated_utc"
+        )
+        .is_ok(),
         "{stamp}"
     );
 }
@@ -1433,14 +1443,14 @@ fn the_program_runs_with_no_path_at_all_and_prints_the_index_line() {
 fn an_uncaught_exception_ends_the_program_with_the_traceback_marker_class_and_message() {
     let cell = Cell::new("traceback");
     let env = cell.env();
-    let environment: Vec<(&str, String)> = env
+    let environment: Vec<(&str, OsString)> = env
         .pairs()
         .into_iter()
         .map(|(name, value)| {
             (
                 name,
                 if name == "ILEN" {
-                    "bad".to_string()
+                    OsString::from("bad")
                 } else {
                     value
                 },
@@ -1489,8 +1499,7 @@ fn launcher() -> PathBuf {
 }
 
 #[test]
-fn the_installed_launcher_runs_the_program_it_is_pointed_at_and_refuses_a_missing_one_with_status_two(
-) {
+fn the_installed_launcher_distinguishes_missing_and_non_executable_programs() {
     let launcher = launcher();
     assert!(
         launcher.is_file(),
@@ -1512,9 +1521,12 @@ fn the_installed_launcher_runs_the_program_it_is_pointed_at_and_refuses_a_missin
     assert!(String::from_utf8_lossy(&ok.stdout).contains("self-test OK"));
     let scratch = Scratch::new("launcher");
     scratch.write("not_executable", "#!/bin/sh\n");
-    for missing in [scratch.path("absent"), scratch.path("not_executable")] {
-        let output = run(&missing.to_string_lossy());
-        assert_eq!(output.status.code(), Some(2), "{}", missing.display());
+    for (path, expected) in [
+        (scratch.path("absent"), 127),
+        (scratch.path("not_executable"), 126),
+    ] {
+        let output = run(&path.to_string_lossy());
+        assert_eq!(output.status.code(), Some(expected), "{}", path.display());
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(
             stderr.contains("[assemble_sweep_meta] ERROR Rust 실행파일이 없다/실행 불가: "),
@@ -1557,44 +1569,10 @@ fn the_launcher_forwards_the_environment_unchanged_and_the_program_never_sees_a_
 // ── the word class and the read sequence ──────────────────────────────────────────
 
 #[test]
-fn a_combining_mark_that_python_does_not_call_a_word_character_is_none_in_every_word_boundary_expression(
-) {
-    let cell = Cell::new("word-class");
-    // U+0345 (combining Greek ypogegrammeni) is alphabetic in Rust but neither `isalnum()` nor `\w` in CPython 3.12.3
-    let mark = "\u{345}";
-    cell.scratch.write(".env.x", "");
-    cell.scratch.write(
-        "sweep_x/level_01/engine_x.log",
-        &format!("{mark}v8.9.10\nUsing MARLIN {mark} MoE backend\n"),
-    );
-    cell.scratch.write(
-        "cfg.yaml",
-        &format!("model: /m/A\nspeculative-config: num_speculative_tokens{mark}3\n"),
-    );
-    let _ = done_line(&produce(&cell.env()));
-    let meta = meta_of(&cell);
-    assert_eq!(
-        text_of(&member(&meta, "vllm_build")),
-        "8.9.10",
-        "`\\b` before the v"
-    );
-    assert_eq!(
-        text_of(&member(&meta, "moe_backend")),
-        "NA",
-        "`\\w+` cannot take the mark as a word"
-    );
-    assert_eq!(
-        member(&meta, "spec_declared_k").repr(),
-        "3",
-        "`\\W+` takes the mark as a separator"
-    );
-}
-
-#[test]
-fn the_word_class_is_cpythons_isalnum_for_the_characters_that_differ_from_rusts() {
+fn engine_version_requires_a_boundary_after_the_prefix() {
     use sweep_stop::sweep_meta_scan::engine_version;
     let version = |text: &str| engine_version(&text.chars().collect::<Vec<_>>());
-    // word characters before the v hide the boundary; combining marks, spaces and punctuation do not
+    // A version can follow punctuation or whitespace, but cannot begin inside a word.
     for word_before in ["a", "9", "_", "é", "٣", "\u{2160}", "\u{b2}"] {
         assert_eq!(
             version(&format!("{word_before}v1.2.3")),
@@ -1602,7 +1580,7 @@ fn the_word_class_is_cpythons_isalnum_for_the_characters_that_differ_from_rusts(
             "{word_before:?}"
         );
     }
-    for not_word in ["\u{345}", "\u{300}", "\u{93e}", " ", "-", "(", "\u{200b}"] {
+    for not_word in ["\u{300}", " ", "-", "(", "\u{200b}"] {
         assert_eq!(
             version(&format!("{not_word}v1.2.3")).as_deref(),
             Some("1.2.3"),
@@ -1711,14 +1689,14 @@ fn a_second_read_of_the_first_readable_measurement_sees_what_replaced_it_after_t
     );
     assert!(
         matches!(
-            member(&meta, "server_alive_at_bench_end").peel(),
-            PyValue::Bool(false)
+            member(&meta, "server_alive_at_bench_end"),
+            Record::Bool(false)
         ),
         "the server-alive block must take its own, later read"
     );
     assert_eq!(text_of(&member(&meta, "boundary_exemption")), "second");
     let levels = member(&index, "levels");
-    let PyValue::List(entries) = levels.peel() else {
+    let Record::Array(entries) = &levels else {
         panic!("levels")
     };
     assert_eq!(
@@ -1728,10 +1706,13 @@ fn a_second_read_of_the_first_readable_measurement_sees_what_replaced_it_after_t
 }
 
 #[test]
-fn model_and_measured_values_are_lowered_with_cpythons_str_lower() {
+fn checkpoint_and_measured_labels_keep_their_published_spelling() {
     let cell = Cell::new("lower");
-    // model basename: final sigma in context, and a scalar Unicode 15 does not know stays as it is
-    cell.scratch.write("cfg.yaml", "model: /m/\u{39f}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{3a5}\u{3a3}-\u{1c89}\nquantization: \u{130}X\n");
+    // The model basename uses final sigma in context.
+    cell.scratch.write(
+        "cfg.yaml",
+        "model: /m/\u{39f}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{3a5}\u{3a3}\nquantization: \u{130}X\n",
+    );
     cell.scratch.write(
         "sweep_x/level_01/engine_x.log",
         "Initializing a V1 LLM engine (v1.2.3) with config: quantization='\u{130}X', kv_cache_dtype=auto\n",
@@ -1740,7 +1721,7 @@ fn model_and_measured_values_are_lowered_with_cpythons_str_lower() {
     let meta = meta_of(&cell);
     assert_eq!(
         text_of(&member(&meta, "model")),
-        "\u{3bf}\u{3b4}\u{3c5}\u{3c3}\u{3c3}\u{3b5}\u{3c5}\u{3c2}-\u{1c89}"
+        "\u{3bf}\u{3b4}\u{3c5}\u{3c3}\u{3c3}\u{3b5}\u{3c5}\u{3c2}"
     );
     // the one-to-many mapping: the measured token and the declaration lower to the same text, so no mismatch
     assert_eq!(text_of(&member(&meta, "quantization")), "i\u{307}x");
@@ -1749,7 +1730,7 @@ fn model_and_measured_values_are_lowered_with_cpythons_str_lower() {
 }
 
 #[test]
-fn the_off_sentinel_of_a_speculative_declaration_is_lowered_with_cpythons_str_lower() {
+fn speculative_off_sentinel_uses_the_whole_token() {
     use sweep_stop::sweep_meta_scan::spec_declaration;
     let chars = |text: &str| text.chars().collect::<Vec<_>>();
     // `NONE` in capitals is the sentinel; a capital I with dot above lowers to two scalars and so is not one

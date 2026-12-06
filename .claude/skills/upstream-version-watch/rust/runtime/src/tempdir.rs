@@ -8,10 +8,12 @@
 //!
 //! Names come from operating-system entropy (`/dev/urandom`) by rejection sampling; they are not meant to equal any earlier run's names.
 
+use recipe_runtime::error::ErrorKind;
+
+use crate::http_direct::ErrorValue;
 use crate::http_direct::PyException;
 use crate::py_errors::{os_error_with_filename, with_message};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -124,19 +126,19 @@ impl TempBase {
             }
         }
         let listed =
-            PyValue::List(candidates.iter().map(|item| PyValue::str(item)).collect()).repr();
+            Argument::List(candidates.iter().map(|item| Argument::str(item)).collect()).repr();
         let message = format!("No usable temporary directory found in {listed}");
         let mut error = with_message(
-            "FileNotFoundError",
+            ErrorKind::FileNotFound,
             "builtins",
             &format!("[Errno 2] {message}"),
         );
-        error.args = vec![PyValue::int(2).into(), PyValue::str(&message).into()];
+        error.args = vec![ErrorValue::integer(2), ErrorValue::text(&message)];
         error.attributes = vec![
-            ("errno", PyValue::int(2).into()),
-            ("strerror", PyValue::str(&message).into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(2)),
+            ("strerror", ErrorValue::text(&message)),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
         ];
         Err(Box::new(error))
     }
@@ -155,30 +157,30 @@ impl TempBase {
 fn make_directory(base: &TempBase) -> Result<PathBuf, Box<PyException>> {
     for _ in 0..MAX_NAME_TRIES {
         let name = random_name().map_err(|failure| {
-            os_error_with_filename(&failure, &PyStr::new("/dev/urandom"))
-                .unwrap_or_else(|| with_message("OSError", "builtins", "no entropy"))
+            os_error_with_filename(&failure, std::path::Path::new("/dev/urandom"))
+                .unwrap_or_else(|| with_message(ErrorKind::Io, "builtins", "no entropy"))
         })?;
         let path = base.directory.join(format!("{PREFIX}{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.raw_os_error() == Some(17) => continue,
             Err(error) => {
-                let shown = PyStr::new(&path.to_string_lossy());
                 return Err(Box::new(
-                    os_error_with_filename(&error, &shown)
-                        .unwrap_or_else(|| with_message("OSError", "builtins", &error.to_string())),
+                    os_error_with_filename(&error, &path).unwrap_or_else(|| {
+                        with_message(ErrorKind::Io, "builtins", &error.to_string())
+                    }),
                 ));
             }
         }
     }
     let mut error = with_message(
-        "FileExistsError",
+        ErrorKind::FileExists,
         "builtins",
         "[Errno 17] No usable temporary directory name found",
     );
     error.args = vec![
-        PyValue::int(17).into(),
-        PyValue::str("No usable temporary directory name found").into(),
+        ErrorValue::integer(17),
+        ErrorValue::text("No usable temporary directory name found"),
     ];
     Err(Box::new(error))
 }
@@ -204,9 +206,8 @@ pub fn with_temporary_directory<T, E: From<Box<PyException>>>(
     match (outcome, removal) {
         (Ok(value), Ok(())) => Ok(value),
         (Ok(_), Err(error)) => {
-            let shown = PyStr::new(&directory.to_string_lossy());
-            let raised = os_error_with_filename(&error, &shown)
-                .unwrap_or_else(|| with_message("OSError", "builtins", &error.to_string()));
+            let raised = os_error_with_filename(&error, &directory)
+                .unwrap_or_else(|| with_message(ErrorKind::Io, "builtins", &error.to_string()));
             Err(Box::new(raised).into())
         }
         (Err(error), _) => Err(error),
@@ -279,15 +280,12 @@ mod tests {
             with_temporary_directory(&base, &mut provenance, |directory, _| {
                 std::fs::write(directory.join("partial"), b"half").unwrap();
                 Err(Box::new(with_message(
-                    "RuntimeError",
+                    ErrorKind::Runtime,
                     "builtins",
                     "body failed",
                 )))
             });
-        assert_eq!(
-            result.unwrap_err().message.to_utf8().unwrap(),
-            "body failed"
-        );
+        assert_eq!(result.unwrap_err().message.to_owned(), "body failed");
         assert!(!Path::new(&provenance.temp_producers[0].path).exists());
         assert!(provenance.temp_producers[0].cleanup_complete);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
@@ -305,9 +303,9 @@ mod tests {
         assert_eq!(base.directory(), root.as_path());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         let error = TempBase::probe(&["/definitely/not/here".to_string()]).unwrap_err();
-        assert_eq!(error.class, "FileNotFoundError");
+        assert_eq!(error.class(), "FileNotFoundError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.to_owned(),
             "[Errno 2] No usable temporary directory found in ['/definitely/not/here']"
         );
         std::fs::remove_dir_all(root).unwrap();

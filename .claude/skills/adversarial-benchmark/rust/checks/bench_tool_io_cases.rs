@@ -25,23 +25,25 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
             .map(|t| text(&rebase(t, "@ROOT@", &scratch.text())))
             .unwrap_or_default();
         let mut streams = Recorder::default();
-        let got = evaluate_operation(&text(field(case, "operation")), &arguments, &mut streams);
+        let got = evaluate_operation(
+            &text(field(case, "operation")),
+            arguments.members(),
+            &mut streams,
+        );
         let agrees = match (got, text(field(want, "kind")).as_str()) {
             (Ok(value), "value") => {
                 key(&value) == key(&rebase(field(want, "value"), "@ROOT@", &scratch.text()))
             }
             (Err(failure), "exception") => {
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
-                        == Some(text(&rebase(
-                            field(want, "message"),
-                            "@ROOT@",
-                            &scratch.text(),
-                        )))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
+                    && failure.message()
+                        == text(&rebase(field(want, "message"), "@ROOT@", &scratch.text()))
             }
             _ => false,
         };
-        let stderr_ok = streams.stderr.to_utf8().unwrap_or_default() == want_stderr;
+        let stderr_ok = streams.stderr == want_stderr;
         if !(agrees && stderr_ok) || scratch.snapshot() != after_tree(case) {
             failures.push(id);
         }

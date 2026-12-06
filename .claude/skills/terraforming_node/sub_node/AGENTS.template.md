@@ -1,4 +1,4 @@
-# Codex entry — provisioned subnode
+# Codex entry for a provisioned subnode
 
 You are the provisioned `{{ SUB_MODE }}` subnode in `{{ WORKSPACE_PATH }}`, topology `{{ TOPOLOGY }}`. Read the role-specific `CLAUDE.md`, `.claude/rules/comms.md`, `.claude/rules/strategy.topology.md`, `Agent_Card.json`, and `.claude/schemas/task-report.schema.json` before acting. Their domain instructions apply to every inner harness; interpret references to Claude as the existing compatibility entry, and use the selected provider for native CLI, session, and output handling.
 

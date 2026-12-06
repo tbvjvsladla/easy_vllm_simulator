@@ -1,4 +1,4 @@
-# workflow.md — 런타임 전파 계약
+# 런타임 전파 계약
 
 > 목표: 사람의 업데이트/서빙 지시를 검증 가능한 상태 전이로 바꾸고, 실패를 정확한 owner로 돌린다.
 > 항상 참인 경계는 `CLAUDE.md`; 세부 실행은 아래 owner 스킬·스크립트가 소유한다.
@@ -9,12 +9,12 @@
 |---|---|---|---|---|---|
 | init | `terraforming_node` | 인터뷰 답·노드 사실 | manifest·완수 Flag | plan HITL→스캔→attestation | 스킬 §0.5·`manifest_contract.sh` |
 | S1 resolve | `upstream-version-watch` | 목표 vLLM·manifest | torch/NGC/CUDA/build-track/deps 해소값 | HITL ① | 스킬 `references/resolve-and-render.md` |
-| S1.5 judge | `upstream-version-watch` | from/to ref·resolved·(이식 트랙이면)PROVENANCE | `resolved.json#upstream_delta` 3축 attestation | HITL ①.5 | `judge_version_delta.sh`(비-0 = 수집 실패) |
+| S1.5 judge | `upstream-version-watch` | from/to ref·resolved·(이식 트랙이면)PROVENANCE | `resolved.json#upstream_delta` 3축 attestation | HITL ①.5 | `judge_version_delta.sh`(종료 코드의 뜻은 `.claude/rules/codes.tsv`) |
 | S2 patch | `upstream-version-watch` | S1 해소값·이 체크아웃 topology | 렌더된 이미지/serve 입력 | diff HITL ② | 스킬 §2·renderer |
 | S2.5 sync | `upstream-version-watch` | manifest·렌더 산출물 | 검증된 메인→서브 배달 | dry-run→apply·checksum | `sync_to_sub.sh`(어느 평면이 열리는지는 특화헌법) |
 | S3 smoke | upstream + recipe | 렌더 산출물·모델·HW | 기능 스모크·분류·risk memo | 아래 HITL ③ | `classify_failure.sh`·owner reference |
 | S4 commit | 사람 + upstream | S3 PASS 증거 | 로컬 last-good·문서·선택적 전파 | 최종 HITL ④ | `policy:LAST_GOOD_ROLLBACK_ANCHOR` |
-| benchmark | `adversarial-benchmark` | 성공 recipe·manifest | lite 판정(pass→lite 등급 인증서 가능) 또는 full report/certificate | lite = full 의 진입 게이트 · full 수동 게이트 | lite exit 6/7 → §실패 라우팅 · 해당 skill references/scripts |
+| benchmark | `adversarial-benchmark` | 성공 recipe·manifest | lite 판정(PASS→lite 등급 인증서 가능) 또는 full report/certificate | lite = full 의 진입 게이트 · full 수동 게이트 | lite exit 6/7 → §실패 라우팅 · 해당 skill references/scripts |
 | docs | `wiki-desk` + publisher | plan/raw/narrative | 규약 문서·evidence record | `.claude/rules/docs.md` | publisher stable rejection |
 
 스킬 의존순서는 `terraforming_node` → `upstream-version-watch` → `vllm-recipe-explorer` → `adversarial-benchmark`; `wiki-desk`는 discovery/failure/publication sidecar이며 상태를 전이하지 않는다.
@@ -51,7 +51,7 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 
 - S2 runtime patch는 `validate_runtime_patch.sh`→materialize/arm→S3 순서이며 `policy:RUNTIME_PATCH_NO_CARRY_FORWARD`; 모델 triplet은 `policy:MODEL_TRIPLET_NO_SUB_PROPAGATION`; variant image/serve 입력은 `policy:VARIANT_IMAGE_BUILD_VS_SERVE_PLANE`을 따른다.
 - S3 모델 부재는 `policy:MODEL_ACQUISITION_TERNARY_GATE`; 모든 load/build/cleanup은 `policy:HOST_SAFETY_LAYERED_DEFENSE`; KV 산출은 `policy:KV_ABSOLUTE_CLAMP_PORTABILITY`. 실제 명령·health 판정·cleanup은 각 skill script가 소유한다.
-- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `.claude/skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(그 셀의 서빙·측정·문서 완료 후 · 제안 Y/N)이며 `policy:HINT_TAG_ACTIVATION_GATE`와 `.claude/skills/hint-publisher/scripts/hint.sh`(Rust)의 publish(기본 이름으로 스캐폴드 후 정지)→서사·이름 꼬리 저작→독립 사실 검증→continue(승인→이름 확정→린트→사실 검증 게이트→커밋(부모 = hint 브랜치 안내 커밋 · 브랜치 불이동)→봉인→이 태그 검증→태그 1개 push→카탈로그 파생·커밋) 순서만 허용한다(match 는 읽기 전용 · hint 브랜치 push 는 발행이 아니라 사람 승인 형식 전환 `branch-transition` 뿐).
+- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `.claude/skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(그 셀의 서빙·측정·문서 완료 후 · 제안 Y/N)이며 `policy:HINT_TAG_ACTIVATION_GATE`를 따른다. 발행 순서는 hint-publisher 스킬(`.claude/skills/hint-publisher/scripts/hint.sh`)이 소유하고 그 순서만 허용한다.
 
 ## 실패 라우팅
 
@@ -62,8 +62,8 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 | NGC base mismatch | `resolve_ngc_tag.sh` + source-build owner | 후보 헤더/로그 증거→HITL→해소값 override→S3 |
 | stock-구조적-불가 | upstream arch variant owner | 아래 사다리·증거·승인 후 S3 |
 | 토폴로지 전용 실패(분산 런타임 등) | 특화헌법 §실패 라우팅이 owner 를 정한다 | 증거 보존→Model-C |
-| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · lite/sweep exit 6 — 요청이 서버에 닿지 못함 · 측정기가 값을 못 냄) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함 — 재빌드 ✗ · loop cap 차감 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict`(2026-09-29 · `plan_26092923`) |
-| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · lite/sweep exit 7 — 5xx·빈 출력·타임아웃·측정 중 서버 사망) | upstream(재빌드)·explorer(서빙전략) 재발동 — **제안까지 기계, 실행은 사람** | 실사용 불가 — 셀 기록 사유 `lite_server_failed`(classify_cell ← 이번 셀 lite raw) · 캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `reconciliation.charges[]` 1건(멱등 · 키 = raw measured_utc)과 `reentry: proposed` 를 적고 `--resume-brief` 가 "재발동 대기" 로 올린다 · explorer 는 같은 셀에서 cap = `--cap` − 차감 수(소진 = 트라이얼 없이 Model-C) · 사람 결정은 `--reentry-decide` 로 기록(진행 차단 ✗). cap 값의 소유는 explorer 뿐이다(셀 상태는 몇 번 썼나만 든다). α 서빙 직후 자동 핸드오프는 기록·보고만(헌법 트리거 절) · 2026-09-29 `plan_26092923_58_27` |
+| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · exit 6) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함, 재빌드 ✗ · loop cap 차감 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict` |
+| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · exit 7) | upstream(재빌드)·explorer(서빙전략) 재발동, **제안까지 기계, 실행은 사람** | 실사용 불가, 셀 기록 사유 `lite_server_failed` · 캠페인 셀의 cap 차감과 재발동 제안 기록 절차는 adversarial-benchmark `references/lite-and-publication.md` §1 · cap 값의 소유는 explorer 뿐이다 |
 | **러너 평면 실패**(백엔드 한도·인증·미도달·바이너리 부재) | `terraforming_node` SKILL.md §2.7.11 | 회전 ≠ 예산 사건 · 판정은 `terminal_reason` 구조 신호 · 한 바퀴 소진 = 차단성 HITL |
 | unknown | 사람 | `{proposed_class,evidence}`만 제시; 승인 전 무행동 |
 | recipe 중 구조적 불가 발견 | recipe §5.5→upstream §3.6 | 공식 bump / 포크 SHA pin / 음성정직; cap 뒤 Model-C |
@@ -72,12 +72,11 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 ### 변종 좌표의 거처 (2026-08-13 신설 · 신규 변종부터 적용)
 
-포크 좌표(`VLLM_REPO`·`VLLM_REF`·변종 `IMAGE_TAG`)는 이름이 모델별일 뿐 성질은 **빌드 평면**이다. 그런데 `.env.<model>` 은 Band3(모델 트리플렛)라 `policy:MODEL_TRIPLET_NO_SUB_PROPAGATION` 이 서브 전달을 막는다 — 그 결과 스모크가 서브에 값을 몰래 보간하는 **그림자 배달 경로**가 자라났다(2026-08-13 발견).
+포크 좌표(`VLLM_REPO`·`VLLM_REF`·변종 `IMAGE_TAG`)는 이름이 모델별일 뿐 성질은 **빌드 평면**이다. 그런데 `.env.<model>` 은 Band3(모델 트리플렛)라 `policy:MODEL_TRIPLET_NO_SUB_PROPAGATION` 이 서브 전달을 막는다. 그 결과 스모크가 서브에 값을 몰래 보간하는 **그림자 배달 경로**가 자라났다(2026-08-13 발견).
 
 - **좌표는 `.claude/policies/arch_variant_ledger.json`(tracked·Band2)에 등재한다.** 스키마는 기존 `source_build_variants` 항목(`variant_id`·`vllm_repo`·`vllm_ref`·`image_tag`·`evidence`·`status`)을 따른다.
-- **`.env.<model>` 에는 `VARIANT=<variant_id>` 한 줄만** 둔다. 줄이 **없으면 stock** 이다 — 부재가 기본값이므로 "까다로운 절차를 벗겨낸 상태"가 값 수정이 아니라 줄 삭제로 표현되고, 오설정이 구조적으로 어려워진다.
+- **`.env.<model>` 에는 `VARIANT=<variant_id>` 한 줄만** 둔다. 줄이 **없으면 stock** 이다. 부재가 기본값이므로 "까다로운 절차를 벗겨낸 상태"가 값 수정이 아니라 줄 삭제로 표현되고, 오설정이 구조적으로 어려워진다.
 - 이득: 좌표가 Band2 로 전달되므로 서브가 **트리플렛 전파 금지를 깨지 않고** 변종을 재현한다. 이미지:모델은 N:M 이며 N≪M 이다(2026-08-13 실측: 모델 env 25종 → 이미지 9종, 변종 접미사는 4종뿐).
-- ⚠ **과잉 후보**: 변종 생성 빈도가 낮으면 등재 절차가 이득을 못 낼 수 있다. 변종 하나 만드는 손이 이전보다 늘면 이 규약을 버리고 build-arg 직접 지정으로 복귀한다(`plan_26081310` §철회 조건).
 
 ## 3+1+1 슬롯 판정 (2026-08-02 명문화)
 
@@ -93,48 +92,42 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 > **owner 단일화(2026-08-15 · `plan_26081514` Q3/Step 4)**: 이전 표는 트리플렛 owner 가 `recipe/upstream`
 > 으로 모호했고 런타임 패치 owner 자리에 **정책 ID**가 적혀 있어(정책은 owner 가 아니다) 소유 주체가
-> 없었다. 판정 기준은 **성립 시점**이다 — serve 시점 성립분은 explorer, 빌드 시점 성립분은 upstream.
+> 없었다. 판정 기준은 **성립 시점**이다. serve 시점 성립분은 explorer, 빌드 시점 성립분은 upstream.
 >
 > **발견 ≠ 소유 경로**: explorer 가 "이 모델은 포크/빌드패치가 필요하다"를 **발견**하면
 > (`vllm-recipe-explorer` §5.5 발견 술어 2개 동시 충족) → 사용자 명시 승인 → `upstream-version-watch`
 > §escalation 으로 **핸드오프**한다. explorer 는 버전핀 변경·이미지 빌드를 **하지 않는다**. 왕복은
 > 발견 1회 → 소유 1회이며, 핑퐁이 생기면 그것은 owner 표가 아니라 증거가 부족한 것이다.
 
-- **위상 오배정의 실증**: 동일 게이트 완화를 런타임 `.pth`로 시도했으나 **vllm/ray 워커가 site-init을 안 타 불발**했고(발화 0회), 소스 패치는 전 프로세스에 균일하게 먹었다(`build_patches/30-mxfp4-triton-sm121.sh` 헤더). **런타임 슬롯은 "먹었는지"를 반드시 로그로 실증**하라.
+- **런타임 슬롯은 "먹었는지"를 반드시 로그로 실증**한다. 위상을 틀리면 조용히 무효화된다(실증 사례는 upstream `references/source-build.md` §4.2).
 - **native lib 은 `patch.py` ✗**(Python 몽키패치 불가) · **소스 수정은 post 슬롯 ✗**(컴파일이 이미 끝났다).
-- ⚠ **`build_patches_src/` 는 미검증 슬롯이다** — 배관(Dockerfile 스탠자·순서·fail-loud 게이트)은 실제로 동작함이 확인됐으나(적용 92파일·무결성 검증 통과), **그 위에서 서빙에 성공한 사례가 아직 없다**(첫 사용 = `testlog_26080223`, 이식 3회 실패). 쓰는 사람이 **첫 검증자**이며, 실패해도 슬롯 탓인지 이식 내용 탓인지 먼저 갈라야 한다. 성공 사례가 나오면 이 표기를 지운다.
+- **`build_patches_src/` 는 미검증 슬롯이다**. 서빙 성공 사례가 아직 없고, 쓰는 사람이 첫 검증자다(근거와 갈라 보는 법은 같은 절).
 
-## 자체 이식 칸 — 착수 전 선판정
+## 자체 이식 칸의 착수 전 판정
 
-포크 전체를 핀하기 전에 **참조 포크를 분석해 우리 빌드 패치안을 만든다**. 단 아래 신호에 걸리면 **착수하지 말고 포크 핀으로 간다**(2026-08-02 실증 — `testlog_26080223`):
+포크 전체를 핀하기 전에 참조 포크를 분석해 우리 빌드 패치안을 만든다. 상위 스택 리팩터 전제·되돌림 비율·merge-base 거리 세 신호 중 하나에 걸리면 착수하지 말고 포크 핀으로 간다. 신호 정의와 착수 시 검증 순서는 upstream `references/source-build.md` §5.1이 소유한다.
 
-1. **PR 이 상위 스택 리팩터를 전제**하는가 — PR 델타 **밖** 파일이 PR 변경의 호출자/피호출자면 스택 경계가 갈라진다
-2. **되돌림 비율** — "드리프트 위에 얹힘"으로 제외해야 하는 파일이 많을수록 그 브랜치 상태에 깊이 묶여 있다
-3. **merge-base 거리** — 목표 태그↔merge-base 드리프트가 PR 델타보다 크게 우세하면 불리하다
-
-착수 시 검증 순서(비용 절감용이며 **가능성 판정은 못 한다**): merge-base 분리 → 버킷 분류 → 3-way → 이식후 심볼 triage → **pyflakes 기준선 대비 증분** → 부재 모듈 검사 → AST 시그니처 대조 → import 시험 → **서빙 스모크(유일한 중재자)**.
-
-## 메인↔서브 노드 제어 — 정본은 `terraforming_node` SKILL.md §2.7
+## 메인↔서브 노드 제어. 정본은 `terraforming_node` SKILL.md §2.7
 
 메인↔서브 노드 제어의 *어떻게*(B0–B3 · 평면 A/B · 3범주 · 권위 평면 · sync 평면 분리 · node-identity · A2A 제어명령)는
 `terraforming_node` SKILL.md §2.7(본문 `references/orchestration/`)이 소유하고, 이 문서는 S2.5 와 §공통 진입 게이트의 *언제*만 갖는다.
 
 ### 결정론 규율 — 출처 표시와 4종 안티패턴 (2026-08-13 신설 · `plan_26081314`)
 
-**규율**: 결정론으로 계산한 값과 그렇지 않은 값은 **데이터에서 구분되어야 한다.** 구분이 없으면 하류 판정·인증서가 무엇을 근거로 삼았는지 알 수 없고, 헌법의 `합성 금지`·`측정 > 공식`이 집행 불가가 된다. (근거 규율은 `seed/Chain of Code…pdf` Fig.1 — 인터프리터 실행분과 LM 에뮬레이션분을 program state 에서 가른다. **기법이 아니라 이 구분 규율만** 이식한다.)
+**규율**: 결정론으로 계산한 값과 그렇지 않은 값은 **데이터에서 구분되어야 한다.** 구분이 없으면 하류 판정·인증서가 무엇을 근거로 삼았는지 알 수 없고, 헌법의 `합성 금지`·`측정 > 공식`이 집행 불가가 된다.
 
 - 산출물은 출처를 스스로 밝힌다: `provenance`(`measured`/`mock`/`dry-run`) · `tp_source` · `bandwidth_source` 처럼 **값 옆에 출처 필드**를 둔다.
-- 금지가 아니라 **표시**가 처방이다 — mock 모드 자체는 배선 점검에 필요하다. 문제는 그것이 *실측인 척하는 것*이다.
+- 금지가 아니라 **표시**가 처방이다. mock 모드 자체는 배선 점검에 필요하다. 문제는 그것이 *실측인 척하는 것*이다.
 
-**4종 안티패턴 판정표** — 뭉뚱그리면 교정이 과잉이 된다.
+**4종 안티패턴 판정표**로 서로 다른 조건을 구분하면 과잉 교정을 막을 수 있다.
 
 > **양태는 `금지`가 아니라 `자제`다**(2026-08-14 사용자 결정). 네 패턴 모두 **상황에 따라 허용**되며,
 > 아래 표의 **정당** 칸이 그 허용 범위다. 따라서 "이건 폴백이니까 안 됨" 같은 **패턴 이름만으로 하는
 > 기각은 무효**이고, 기각하려면 **결함 칸의 어느 조건에 걸리는지**를 지목해야 한다. 반대로 정당 칸에
-> 해당하면 그대로 쓰되 §결정론 규율의 **출처 표시**(`provenance`·`*_source`)를 붙인다 — 처방은
+> 해당하면 그대로 쓰되 §결정론 규율의 **출처 표시**(`provenance`·`*_source`)를 붙인다. 처방은
 > 제거가 아니라 표시다. 이 완화는 4종 안티패턴에만 적용되며, 독립 근거를 가진 도메인 규칙
 > (예: `check_smoke_model.sh` 의 루트경로 폴백 금지 = fail-loud 게이트, manifest 포인터 원칙)은
-> **그대로 금지로 남는다** — 그것들은 안티패턴이라서가 아니라 **안전·정합 근거로** 금지된 것이다.
+> **그대로 금지로 남는다**. 그것들은 안티패턴이라서가 아니라 **안전·정합 근거로** 금지된 것이다.
 
 | 패턴 | **정당** | **결함** |
 |---|---|---|
@@ -143,10 +136,10 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 | 하드코딩 | tripwire(변경 시 리뷰를 강제하는 닫힌 목록) | **파생 가능한데 손으로 적은 것** |
 | 매직넘버 | 그 파일에서만 쓰는 국소 상수 | **같은 개념이 두 곳 이상에 손으로 적힌 값** |
 
-- **단일 소유가 불가능하면 교차검증이 차선이다** — 정적 파일끼리는 한쪽이 다른 쪽을 생성할 수 없다. `assert_band2_top_gitignore_parity()`(BAND2_TOP ↔ `.gitignore`)가 그 예이며, 두 목록이 갈라져 생긴 침묵 누락이 실증 근거다.
-- **개념 중복은 값 스캔으로 찾지 못한다** — 같은 값이 여러 파일에 있어도 대개 무관하다(`0.9` = ratio 허용범위 vs bw-floor 계수). 발견 계기는 **술어/검증 실패**이며, 신호가 온 것만 단일 소유로 승격한다.
+- **단일 소유가 불가능하면 교차검증이 차선이다**. 정적 파일끼리는 한쪽이 다른 쪽을 생성할 수 없다. `assert_band2_top_gitignore_parity()`(BAND2_TOP ↔ `.gitignore`)가 그 예이며, 두 목록이 갈라져 생긴 침묵 누락이 실증 근거다.
+- **개념 중복은 값 스캔으로 찾지 못한다**. 같은 값이 여러 파일에 있어도 대개 무관하다(`0.9` = ratio 허용범위 vs bw-floor 계수). 발견 계기는 **술어/검증 실패**이며, 신호가 온 것만 단일 소유로 승격한다.
 
-### 막힘 3분류 — 대응이 다르다
+### 막힘 3분류와 대응
 
 | 분류 | 정체 | 대응 |
 |---|---|---|
@@ -154,7 +147,7 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 | **침묵 누락** | 배선 부재로 조용히 안 감 | 배선을 만든다(예: `build_patches_src` 3곳 누락) |
 | **오배달** | 권위 평면 오해로 엉뚱한 것을 보냄 | 위 계약 표로 평면을 확인한다 |
 
-구분하지 않으면 사람도 에이전트도 우회를 택한다. D5 는 안내(`ALLOW_DELETE=<n>`)를 그대로 따르면 파괴가 완성되는 형태였다 — **안내문이 분류를 잘못 말하면 가드가 있어도 사고가 난다.**
+구분하지 않으면 사람도 에이전트도 우회를 택한다. D5 는 안내(`ALLOW_DELETE=<n>`)를 그대로 따르면 파괴가 완성되는 형태였다. **안내문이 분류를 잘못 말하면 가드가 있어도 사고가 난다.**
 
 ### git 단일 권위 — 2문항 판정표와 백업 4형태 (2026-09-03 신설 · `policy:GIT_SINGLE_AUTHORITY`)
 
@@ -189,8 +182,8 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 ### scratch 평면 승격 심사 (2026-10-26 신설 · `plan_26102609`)
 
-`temp`·`tmp`·`test`·`tests`(깊이 무관)는 에이전트 임시 작업·유닛테스트 잔재의 자리다 — **추적 제외**
-(`.gitignore`) · **입고 제외**(wiki-desk `remote.ts` 반입 필터) · **사서 색인 제외**(wiki-desk `contract.ts`
+`temp`·`tmp`·`test`·`tests`(깊이 무관)는 에이전트 임시 작업과 유닛테스트 잔재를 두는 디렉터리다. **추적 제외**
+(`.gitignore`) · **입고 제외**(wiki-desk `rust/src/remote/intake.rs` 반입 필터) · **사서 색인 제외**(wiki-desk `rust/src/contract.rs`
 `SCRATCH_PARTS`)가 기본값이고, 배포 검사 `verify_distribution.sh`(crate `.claude/rust/policy-distribution`) `scratch_dirs_untracked` 가 추적물에서
 그 이름을 0건으로 집행한다. scratch 안의 무엇을 자산으로 올리려면 아래 3문항을 심사해 plan 으로 발행하고
 **사람 HITL** 뒤에만 편입한다(심사자 = 에이전트 · 승인자 = 사람 · 편입 실행자 = 에이전트).
@@ -201,21 +194,15 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 | Q2 층위 | 두 토폴로지에서 같은 사실을 검증하는가 · 한 토폴로지에서만 참인가 | 브랜치 간 바이트 diff · 검증 대상 불변식의 층 | 공통층 → 브랜치 싱크 대상 · 특화층 → 그 브랜치에만 |
 | Q3 편입 형식 | scratch 이름 밖 자리로 옮기고(의존 픽스처 포함) 참조·`base_skill_edges.json` 원장을 갱신했는가 | 이동 후 술어·배포 검사 초록 | 옮긴 자리가 곧 자산의 거처다 |
 
-- 승격 없이 하네스가 scratch 를 참조하면 fresh clone 에서 그 검사가 깨진다 — 이것은 정상 차단이며 우회가
+- 승격 없이 하네스가 scratch 를 참조하면 fresh clone 에서 그 검사가 깨진다. 이것은 정상 차단이며 우회가
   아니라 심사로 해소한다(§막힘 3분류).
-- 첫 사례: wiki-desk `concurrency.test.ts` → `checks/concurrency.check.ts`(C5·C6 유일 실행 증명 · 공통층) ·
-  `tests/test_resolve_render_input.sh` 퇴역(`verify_distribution` 와 중복층).
 
-## 캠페인 아티팩트 체인 — `campaigns/` (`policy:ROOT_SURFACE_REGISTRY`)
+## 캠페인 아티팩트 체인 `campaigns/` (`policy:ROOT_SURFACE_REGISTRY`)
 
-워커 한 번의 활동 예산은 캠페인의 호출 횟수 예산이 아니다. 정상 예산 소진 뒤 체크포인트에서
-다음 워커를 호출하며 누적 호출 횟수만으로 중단하거나 사람의 증액 승인을 요구하지 않는다.
-부모 오케스트레이터·메인·서브의 어느 계층에서도 같다. 각 실행의 제한과 호출 이력은 보존하고,
-기존 승인·정체성·중복 실행 방지·안전한 상태 회수를 확인한 뒤 이어간다.
-다음 실행 예산은 남은 작업과 단계, 실제 사용량·소진 여부, 서브의 근거 있는 제안으로 다시
-편성한다. 고정 등급표나 노드 전체의 누적 대기 시간을 해당 작업의 필요 예산으로 간주하지 않는다.
+실행 예산과 캠페인 수명의 계약 정본은 `CLAUDE.md` 불변식의 워커 실행 예산 항목이다. 캠페인은 그 계약을
+따라 체크포인트에서 다음 워커를 호출하며, 각 실행의 제한과 호출 이력은 보존한다.
 
-단계 간 정보는 대화 기억이 아니라 아티팩트가 나른다 — 절차 정본은 `terraforming_node` `references/campaign/`
+단계 간 정보는 대화 기억이 아니라 아티팩트가 나른다. 절차 정본은 `terraforming_node` `references/campaign/`
 (배치 `layout.md` · phase `phases.md` · 쓰는 손 `writers.md` · 배정·감독 `assignment_supervision.md` · purge `purge.md`).
 
 ### 배치와 수명
@@ -224,13 +211,13 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 두지 않는다(`policy:GIT_SINGLE_AUTHORITY` Q1).
 
 - phase 의 `proof.ok` 는 그 판정을 낸 `source` 와 함께만 적고, phase 가 실패해도 status 파일은 쓴다(부재 ≠ 실패).
-- 캠페인 산출물의 경로는 `campaigns/ACTIVE` 선언에서 파생한다 — 루트 기본값 ✗(부재 = `_bootstrap`).
-- 캠페인 상태의 바이트를 쓰는 문은 `campaign_init.sh` 하나다(포맷 owner 1 · 호출부 N) — `ACTIVE=_bootstrap` 이면 writer 는 no-op.
+- 캠페인 산출물의 경로는 `campaigns/ACTIVE` 선언에서 파생한다. 루트 기본값 ✗(부재 = `_bootstrap`).
+- 캠페인 상태는 포맷을 소유하는 `campaign_init.sh` 하나만 갱신하며 여러 호출부가 이를 사용한다. `ACTIVE=_bootstrap`이면 갱신을 생략한다.
 - 캠페인 수명(active·suspended·resume_pending·closed{사유}·orphan·unknown)은 journey 이벤트가 단일 권위이고 상태는 fold 로 파생한다. 다른 캠페인으로의 전환은 단일 정문(`--init --suspend-current`) 하나이며 처분 없는 덮어쓰기는 거부한다. 재질의 계기는 파생 자식 종결과 무관 개설 둘뿐이다. 메인 종결은 서브로 전하고 purge 게이트가 그 수렴을 묻는다(정본 `terraforming_node` `references/campaign/purge.md` §수명 전이).
 - 재개의 읽는 눈은 `--resume-brief` 이고, 합격 기준은 그 출력만으로 다음 셀에 착수하며 반증된 축을 재시도하지 않는 것이다.
-- 배정의 단일 권위는 `assignments` 이며(노드별 리스트는 동시에 돈다 · 변경의 문은 `--assign-set` · pending 셀만) 무인 자동 태깅은 없다 — 발행은 선언 확인 때 받은 셀별 사전 승인으로만 연다.
+- 배정의 단일 권위는 `assignments` 이며(노드별 리스트는 동시에 돈다 · 변경의 문은 `--assign-set` · pending 셀만) 무인 자동 태깅은 없다. 발행은 선언 확인 때 받은 셀별 사전 승인으로만 연다.
 - 착수 순서와 셀의 단위는 특화층 `terraforming_node` `references/orchestration.topology.md` 가 정한다.
-- 진행을 막는 자리는 셋뿐이다 — 선언 확인 팝업 · purge 게이트 · 발행 게이트. 나머지 결손은 기재하고 진행한다. 셀 하나의 측정 진입은 lockset 출처 표시가 막는다(다른 층).
+- 진행을 막는 자리는 셋뿐이다. 선언 확인 팝업 · purge 게이트 · 발행 게이트. 나머지 결손은 기재하고 진행한다. 셀 하나의 측정 진입은 lockset 출처 표시가 막는다(다른 층).
 
 ### purge 게이트 — 지우기 전에 증거가 docs 평면에 도착했는가
 
@@ -243,17 +230,17 @@ P1~P3 초록이 모두 참일 때만 열리며, 실행자는 메인 · 게이트
 
 컨테이너 변경은 S3 PASS 전 done이 아니다. 실패는 partial apply 없이 last-good로 복구하고(`policy:LAST_GOOD_ROLLBACK_ANCHOR`), build/검증 증거는 `docs/testlog/`, 전파 서사는 `docs/devlog/`에 남긴다. bump·full benchmark·모델 다운로드는 명시된 사람 승인 없이는 실행하지 않는다.
 
-**작업 단위가 끝나면 미커밋 0 이다** — 워킹트리에 남은 변경은 백업 사본이 자라는 자리이고, 다음
+**작업 단위가 끝나면 미커밋 0 이다**. 워킹트리에 남은 변경은 백업 사본이 자라는 자리이고, 다음
 작업자에게는 "누가 언제 왜" 가 없는 상태로 보인다. 끝내지 못한 작업은 커밋하거나 되돌리며, 둘 다
 아닌 채로 넘기지 않는다(`policy:GIT_SINGLE_AUTHORITY`).
 
 S2.5 가 서브에 배달한 내용은 메인의 S4 커밋 전까지 **미검증 후보**다. S3 실패로 메인이 커밋 없이
-last-good 로 복구하면, 서브의 `[sync]` 커밋은 이력으로만 남기고 내용은 메인 정본에 수렴시켜야 한다
-— 서브는 미검증 후보를 last-good 앵커 커밋으로 승격하지 않으며, 되돌림은 다음 B1 전파가 index 권위로
+last-good 로 복구하면, 서브의 `[sync]` 커밋은 이력으로만 남기고 내용은 메인 정본에 수렴시켜야 한다.
+서브는 미검증 후보를 last-good 앵커 커밋으로 승격하지 않으며, 되돌림은 다음 B1 전파가 index 권위로
 수행한다(2026-07-30 하드다운 때 현실화: 서브만 메인 미커밋 내용의 커밋을 보유). 이 전이가 **어느
-토폴로지에서 열리는가**는 특화헌법이 정한다 — 배달 평면이 dormant 인 쪽에서는 이 문단이 성립하지 않는다.
+토폴로지에서 열리는가**는 특화헌법이 정한다. 배달 평면이 dormant 인 쪽에서는 이 문단이 성립하지 않는다.
 
 > **last-good 는 커밋이지 태그·ref 가 아니다**(2026-09-03 정정 · `policy:LAST_GOOD_ROLLBACK_ANCHOR`).
-> 앵커는 스모크를 통과한 **마지막 로컬 커밋**이며, 이를 가리키는 별도의 태그나 브랜치를 만들지 않는다
-> — 만들면 그 순간 같은 사실이 두 자리에 적힌다(`policy:GIT_SINGLE_AUTHORITY`). 메인의 운영 refs 는
+> 앵커는 스모크를 통과한 **마지막 로컬 커밋**이며, 이를 가리키는 별도의 태그나 브랜치를 만들지 않는다.
+> 별도의 참조를 만들면 그 순간 같은 사실이 두 자리에 적힌다(`policy:GIT_SINGLE_AUTHORITY`). 메인의 운영 refs 는
 > 브랜치 `single-node`·`multi-node`·`hint` 와 `hint/*` 태그뿐이다.

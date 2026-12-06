@@ -11,10 +11,7 @@
 //! minimal scenario; it carries no performance verdict and is the ground for publishing a hint, never for claiming
 //! performance. Nothing here judges: every verdict and mode is read from the owners that decide them.
 
-use crate::pydyn::{as_get_target, iterate, join_values};
-use crate::pystr::{lit, PyStr};
-use crate::pyvalue::{PyDict, PyValue};
-use crate::report_support::{display, py, yaml_scalar, Res};
+use crate::report_support::{join_report_items, join_text, ReportValue, Res};
 
 pub const ENTRY_LITE_ONLY: &str = "beta_lite_only_cell";
 pub const ENTRY_DEMOTED: &str = "gamma_demoted_lite";
@@ -74,233 +71,213 @@ const FULL_SOFT_KEYS: [&str; 32] = [
     "dataset_provenance",
 ];
 
-fn get(source: &PyValue, key: &str) -> Res<PyValue> {
-    Ok(as_get_target(source)?
-        .get(key)
-        .cloned()
-        .unwrap_or(PyValue::None))
+fn get<'a, V: ReportValue>(source: &'a V, key: &str) -> Res<&'a V> {
+    source.get_or_null(key)
 }
 
-fn get_or_else(source: &PyValue, key: &str, fallback: PyValue) -> Res<PyValue> {
-    let value = get(source, key)?;
-    Ok(if value.is_truthy() { value } else { fallback })
-}
-
-struct Record(Vec<PyStr>);
+struct Record(Vec<String>);
 
 impl Record {
-    fn add(&mut self, line: PyStr) {
-        self.0.push(line);
+    fn add(&mut self, line: &str) {
+        self.0.push(line.to_owned());
     }
 
-    fn field(&mut self, key: &str, value: &PyValue) {
-        let scalar = yaml_scalar(value);
-        let mut points = Vec::with_capacity(key.len() + 2 + scalar.len());
-        points.extend(key.chars().map(u32::from));
-        points.extend([u32::from(':'), u32::from(' ')]);
-        points.extend_from_slice(scalar.code_points());
-        self.0.push(PyStr::from_code_points(points));
+    fn field(&mut self, key: &str, value: &impl ReportValue) {
+        self.field_text(key, &value.yaml_scalar());
     }
 
     fn field_text(&mut self, key: &str, value: &str) {
-        let mut text = py(key);
-        text.push_str(": ");
-        text.push_str(value);
-        self.0.push(text);
+        self.0.push(format!("{key}: {value}"));
     }
 
-    fn into_text(self) -> Res<PyStr> {
-        let values: Vec<PyValue> = self.0.into_iter().map(PyValue::Str).collect();
-        let mut text = join_values("\n", &values)?;
-        text.push_str("\n");
-        Ok(text)
+    fn into_text(self) -> String {
+        let mut text = self.0.join("\n");
+        text.push('\n');
+        text
     }
 }
 
 /// `(lite.get("capacity") or {}).get("main") or {}`.
-fn main_capacity(lite: &PyValue) -> Res<PyValue> {
-    let capacity = get_or_else(lite, "capacity", PyValue::Dict(PyDict::new()))?;
-    get_or_else(&capacity, "main", PyValue::Dict(PyDict::new()))
+fn main_capacity<V: ReportValue>(lite: &V) -> Res<&V> {
+    let capacity = get(lite, "capacity")?;
+    let capacity = if capacity.truthy() {
+        capacity
+    } else {
+        V::empty_object()
+    };
+    let main = get(capacity, "main")?;
+    Ok(if main.truthy() {
+        main
+    } else {
+        V::empty_object()
+    })
 }
 
 /// The full certificate of a passing sweep, from the sweep index and the verdict.
-pub fn build_yaml(index: &PyValue, verdict: &PyValue) -> Res<PyStr> {
-    let meta = as_get_target(index)?
-        .get("meta")
-        .cloned()
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let rubric = get_or_else(verdict, "rubric", PyValue::Dict(PyDict::new()))?;
-    let levels = as_get_target(index)?
-        .get("levels")
-        .cloned()
-        .unwrap_or_else(|| PyValue::List(Vec::new()));
-    let mut completed: Vec<PyValue> = Vec::new();
-    for level in iterate(&levels)? {
-        if matches!(get(&level, "status")?.peel(), PyValue::Str(text) if text.equals("ok")) {
-            completed.push(get(&level, "level")?);
+pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<String> {
+    let meta = index
+        .checked_field("meta")?
+        .unwrap_or_else(|| V::empty_object());
+    let rubric = get(verdict, "rubric")?;
+    let rubric = if rubric.truthy() {
+        rubric
+    } else {
+        V::empty_object()
+    };
+    let levels = index
+        .checked_field("levels")?
+        .unwrap_or_else(|| V::empty_array());
+    let mut completed = Vec::new();
+    for level in levels.items()?.iter() {
+        if get(level, "status")?.text_is("ok") {
+            completed.push(get(level, "level")?.display());
         }
     }
-    let truncated = as_get_target(index)?
-        .get("truncated")
-        .cloned()
-        .unwrap_or_else(|| PyValue::List(Vec::new()));
+    let truncated = index
+        .checked_field("truncated")?
+        .unwrap_or_else(|| V::empty_array());
     let mut out = Record(Vec::new());
-    out.add(lit!("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
-    out.add(lit!(
-        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
-    ));
-    out.add(lit!("#   model = 체크포인트에서 파생한 **모델 축**(소문자). 운영 조합명은 serving_config 축에 따로 산다."));
-    out.add(lit!("#   소프트 지문(driver/cuda/image/max-len/kv-bytes/gmu/moe): 불일치 시 stale — 재측정 권고."));
-    out.add(lit!("#   발행 = full 모드 verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."));
-    out.add(lit!("schema_version: 1"));
-    out.add(lit!("record_type: benchmark_certificate"));
-    out.add(lit!("verdict: PASS"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 강한 일치 키 (정확일치 필요) ---"));
+    out.add("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라.");
+    out.add("#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효.");
+    out.add("#   model = 체크포인트에서 파생한 **모델 축**(소문자). 운영 조합명은 serving_config 축에 따로 산다.");
+    out.add("#   소프트 지문(driver/cuda/image/max-len/kv-bytes/gmu/moe): 불일치 시 stale — 재측정 권고.");
+    out.add("#   발행 = full 모드 verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record).");
+    out.add("schema_version: 1");
+    out.add("record_type: benchmark_certificate");
+    out.add("verdict: PASS");
+    out.add("");
+    out.add("# --- 강한 일치 키 (정확일치 필요) ---");
     for key in STRONG_KEYS {
-        out.field(key, &get(&meta, key)?);
+        out.field(key, get(meta, key)?);
     }
-    out.add(lit!(""));
-    out.add(lit!("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
-    out.field("serving_config", &get(&meta, "serving_config")?);
-    out.field("model_source", &get(&meta, "model_source")?);
-    out.add(lit!(""));
-    out.add(lit!("# --- 소프트 지문 (불일치 시 stale 경고) ---"));
+    out.add("");
+    out.add("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---");
+    out.field("serving_config", get(meta, "serving_config")?);
+    out.field("model_source", get(meta, "model_source")?);
+    out.add("");
+    out.add("# --- 소프트 지문 (불일치 시 stale 경고) ---");
     for key in FULL_SOFT_KEYS {
-        out.field(key, &get(&meta, key)?);
+        out.field(key, get(meta, key)?);
     }
-    out.field("ngc_base_tag", &get(&meta, "ngc_base_tag")?);
-    out.add(lit!(""));
-    out.add(lit!("# --- 검증 결과(인증서 본문) ---"));
-    out.add(lit!("benchmark_mode: full"));
-    out.field("decode_tps_conc1", &get(verdict, "measured_decode_tps")?);
-    out.field("rubric_authority", &get(&rubric, "authority")?);
-    out.field("primary_source", &get(&rubric, "source")?);
-    out.field("primary_tps", &get(&rubric, "primary")?);
-    out.field("floor_tps", &get(&rubric, "floor")?);
-    out.field("tolerance", &get(&rubric, "tolerance")?);
-    out.field(
-        "ratio_M_over_primary",
-        &get(&rubric, "ratio_M_over_primary")?,
-    );
-    out.field("e_search", &get(verdict, "e_search")?);
-    out.field("spec_on", &get(verdict, "measured_spec_on")?);
-    out.field("accept_len", &get(verdict, "measured_accept_len")?);
+    out.field("ngc_base_tag", get(meta, "ngc_base_tag")?);
+    out.add("");
+    out.add("# --- 검증 결과(인증서 본문) ---");
+    out.add("benchmark_mode: full");
+    out.field("decode_tps_conc1", get(verdict, "measured_decode_tps")?);
+    out.field("rubric_authority", get(rubric, "authority")?);
+    out.field("primary_source", get(rubric, "source")?);
+    out.field("primary_tps", get(rubric, "primary")?);
+    out.field("floor_tps", get(rubric, "floor")?);
+    out.field("tolerance", get(rubric, "tolerance")?);
+    out.field("ratio_M_over_primary", get(rubric, "ratio_M_over_primary")?);
+    out.field("e_search", get(verdict, "e_search")?);
+    out.field("spec_on", get(verdict, "measured_spec_on")?);
+    out.field("accept_len", get(verdict, "measured_accept_len")?);
     let levels_text = if completed.is_empty() {
-        PyValue::None
+        V::null().clone()
     } else {
-        let shown: Vec<PyValue> = completed
-            .iter()
-            .map(|level| PyValue::Str(display(level)))
-            .collect();
-        PyValue::Str(join_values(",", &shown)?)
+        V::from_text(join_text(",", completed))
     };
     out.field("sweep_levels", &levels_text);
-    let truncated_text = if truncated.is_truthy() {
-        PyValue::Str(crate::pydyn::join("; ", &truncated)?)
+    let truncated_text = if truncated.truthy() {
+        V::from_text(join_report_items("; ", truncated)?)
     } else {
-        PyValue::None
+        V::null().clone()
     };
     out.field("sweep_truncated", &truncated_text);
-    let lite_value = get(index, "lite")?;
-    let lite = if matches!(lite_value.peel(), PyValue::Dict(_)) {
-        lite_value
+    let lite = get(index, "lite")?;
+    let lite = if lite.is_object() {
+        lite
     } else {
-        PyValue::Dict(PyDict::new())
+        V::empty_object()
     };
-    let capacity = main_capacity(&lite)?;
+    let capacity = main_capacity(lite)?;
     out.field_text(
         "lite_included",
-        if get(&lite, "table")?.is_truthy() {
+        if get(lite, "table")?.truthy() {
             "true"
         } else {
             "false"
         },
     );
-    out.field("lite_gen_tps_warm", &get(&lite, "gen_tps")?);
-    out.field("lite_gen_src", &get(&lite, "gen_src")?);
-    out.field("lite_cold_ttft_ms", &get(&lite, "cold_ttft_ms")?);
-    out.field("lite_kv_gib", &get(&lite, "kv_gib")?);
-    out.field("lite_gpu_occupancy", &get(&capacity, "gpu")?);
-    out.field("lite_ram_occupancy", &get(&capacity, "ram")?);
-    out.field("lite_accept_len", &get(&lite, "accept_len")?);
-    out.field("lite_accept_len_src", &get(&lite, "accept_len_src")?);
+    out.field("lite_gen_tps_warm", get(lite, "gen_tps")?);
+    out.field("lite_gen_src", get(lite, "gen_src")?);
+    out.field("lite_cold_ttft_ms", get(lite, "cold_ttft_ms")?);
+    out.field("lite_kv_gib", get(lite, "kv_gib")?);
+    out.field("lite_gpu_occupancy", get(capacity, "gpu")?);
+    out.field("lite_ram_occupancy", get(capacity, "ram")?);
+    out.field("lite_accept_len", get(lite, "accept_len")?);
+    out.field("lite_accept_len_src", get(lite, "accept_len_src")?);
     let balance = get(verdict, "balance")?;
-    if balance.is_truthy() {
-        out.field("node_vram_balance_dev", &get(&balance, "balance_dev")?);
-        out.field("node_vram_balance_pass", &get(&balance, "pass")?);
+    if balance.truthy() {
+        out.field("node_vram_balance_dev", get(balance, "balance_dev")?);
+        out.field("node_vram_balance_pass", get(balance, "pass")?);
     }
-    out.field("measured_utc", &get(index, "generated_utc")?);
-    out.field("measured_node", &get(&meta, "measured_node")?);
-    out.field("measured_node_source", &get(&meta, "measured_node_source")?);
+    out.field("measured_utc", get(index, "generated_utc")?);
+    out.field("measured_node", get(meta, "measured_node")?);
+    out.field("measured_node_source", get(meta, "measured_node_source")?);
     out.field(
         "server_alive_at_bench_end",
-        &get(&meta, "server_alive_at_bench_end")?,
+        get(meta, "server_alive_at_bench_end")?,
     );
-    out.field("boundary_exemption", &get(&meta, "boundary_exemption")?);
-    out.into_text()
+    out.field("boundary_exemption", get(meta, "boundary_exemption")?);
+    Ok(out.into_text())
 }
 
 /// The lite-grade certificate: strong identity, soft fingerprints, the lite metrics and how the cell got here
 /// (`entry_path`). `lite` is the lite metrics (or the lite block of a sweep index).
-pub fn build_lite_yaml(
-    meta: &PyValue,
-    lite: &PyValue,
-    measured_utc: &PyValue,
-    entry_path: &PyValue,
-    verdict_source: &PyValue,
-) -> Res<PyStr> {
+pub(crate) fn build_lite_yaml<V: ReportValue>(
+    meta: &V,
+    lite: &V,
+    measured_utc: &V,
+    entry_path: &V,
+    verdict_source: &V,
+) -> Res<String> {
     let mut out = Record(Vec::new());
-    out.add(lit!("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
-    out.add(lit!(
-        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
-    ));
-    out.add(lit!("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다."));
-    out.add(lit!("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다."));
-    out.add(lit!(
-        "#   발행 = lite_verdict==pass 시만(결정론 publish_benchmark_record.sh · inform-record)."
-    ));
-    out.add(lit!("schema_version: 1"));
-    out.add(lit!("record_type: benchmark_certificate"));
-    out.add(lit!("verdict: not_applicable"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 강한 일치 키 (정확일치 필요) ---"));
+    out.add("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라.");
+    out.add("#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효.");
+    out.add("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다.");
+    out.add("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다.");
+    out.add(
+        "#   발행 = lite_verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record).",
+    );
+    out.add("schema_version: 1");
+    out.add("record_type: benchmark_certificate");
+    out.add("verdict: not_applicable");
+    out.add("");
+    out.add("# --- 강한 일치 키 (정확일치 필요) ---");
     for key in STRONG_KEYS {
-        out.field(key, &get(meta, key)?);
+        out.field(key, get(meta, key)?);
     }
-    out.add(lit!(""));
-    out.add(lit!("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
-    out.field("serving_config", &get(meta, "serving_config")?);
-    out.field("model_source", &get(meta, "model_source")?);
-    out.field("quantization_source", &get(meta, "quantization_source")?);
-    out.add(lit!(""));
-    out.add(lit!(
-        "# --- 소프트 지문 (불일치 시 stale 경고 · 결측 N/A) ---"
-    ));
+    out.add("");
+    out.add("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---");
+    out.field("serving_config", get(meta, "serving_config")?);
+    out.field("model_source", get(meta, "model_source")?);
+    out.field("quantization_source", get(meta, "quantization_source")?);
+    out.add("");
+    out.add("# --- 소프트 지문 (불일치 시 stale 경고 · 결측 N/A) ---");
     for key in LITE_CERT_SOFT_KEYS {
-        out.field(key, &get(meta, key)?);
+        out.field(key, get(meta, key)?);
     }
-    out.add(lit!("bench_tool: vllm-bench-serve"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 등급(인증서 본문) ---"));
-    out.add(lit!("benchmark_mode: lite"));
-    out.add(lit!("lite_verdict: pass"));
+    out.add("bench_tool: vllm-bench-serve");
+    out.add("");
+    out.add("# --- 등급(인증서 본문) ---");
+    out.add("benchmark_mode: lite");
+    out.add("lite_verdict: PASS");
     out.field("lite_verdict_source", verdict_source);
-    let mut entry = lit!("entry_path: ");
-    entry.push_py(&display(entry_path));
-    out.0.push(entry);
+    out.field_text("entry_path", &entry_path.display());
     let capacity = main_capacity(lite)?;
-    out.add(lit!("lite_included: true"));
-    out.field("lite_gen_tps_warm", &get(lite, "gen_tps")?);
-    out.field("lite_gen_src", &get(lite, "gen_src")?);
-    out.field("lite_cold_ttft_ms", &get(lite, "cold_ttft_ms")?);
-    out.field("lite_kv_gib", &get(lite, "kv_gib")?);
-    out.field("lite_gpu_occupancy", &get(&capacity, "gpu")?);
-    out.field("lite_ram_occupancy", &get(&capacity, "ram")?);
-    out.field("lite_accept_len", &get(lite, "accept_len")?);
-    out.field("lite_accept_len_src", &get(lite, "accept_len_src")?);
+    out.add("lite_included: true");
+    out.field("lite_gen_tps_warm", get(lite, "gen_tps")?);
+    out.field("lite_gen_src", get(lite, "gen_src")?);
+    out.field("lite_cold_ttft_ms", get(lite, "cold_ttft_ms")?);
+    out.field("lite_kv_gib", get(lite, "kv_gib")?);
+    out.field("lite_gpu_occupancy", get(capacity, "gpu")?);
+    out.field("lite_ram_occupancy", get(capacity, "ram")?);
+    out.field("lite_accept_len", get(lite, "accept_len")?);
+    out.field("lite_accept_len_src", get(lite, "accept_len_src")?);
     out.field("measured_utc", measured_utc);
-    out.field("measured_node", &get(meta, "measured_node")?);
-    out.field("measured_node_source", &get(meta, "measured_node_source")?);
-    out.into_text()
+    out.field("measured_node", get(meta, "measured_node")?);
+    out.field("measured_node_source", get(meta, "measured_node_source")?);
+    Ok(out.into_text())
 }

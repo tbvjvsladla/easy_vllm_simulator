@@ -1,19 +1,22 @@
 //! `bench_shell`: the native replacement of the small Python programs the benchmark shell scripts started inline
-//! (`python3 -c ...` and `python3 - <<'PY'`). Each former program is one named, typed operation with the arguments,
-//! environment variables and standard input the script handed it; none of them is a query language.
+//! (`python3 -c ...` and `python3 - <<'PY'`). The former Python programs are named, typed operations with the arguments,
+//! environment variables and standard input their scripts provided.
 //!
-//! An operation reads what the original read, in the original's order, and its observable result is the original's:
+//! A ported operation reads what the original read, in the original's order, and its observable result is the original's:
 //! the printed lines, the files it writes (including the part of a file an interrupted `json.dump` leaves), the exit
 //! status and, for an exception nothing catches, `Class: message` after the traceback marker. Values keep Python's
-//! truthiness, `str()` and `int()` rules through [`PyValue`], so an odd document gives the answer Python gave.
+//! truthiness, `str()` and `int()` rules through native records, so an odd document gives the answer Python gave.
 //!
 //! The operations that apply a rule another native owner already holds call that owner (the bench-mode record
 //! reader, the events-scan summary, the lite-verdict reader, the GPU key, the dataset argument builders); no rule is
 //! restated here.
+use crate::error::ErrorKind;
 
 mod broad;
 mod document;
 mod envelope;
+mod native_attachment;
+mod native_resource;
 mod projection;
 mod run_metrics;
 mod selftest;
@@ -22,12 +25,16 @@ mod sweep_path;
 use crate::assemble_sweep_meta::{current_utc_text, EnvSource, ProcessEnv};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::repr_text::exact::repr_str;
+use role_contract::build_method::{read_installed, BuildMethod, Error};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 pub(crate) const PROGRAM: &str = "bench_shell";
 const USAGE: &str = "usage: bench_shell OPERATION [ARGUMENT ...] | --self-test\n";
 
-/// The named operations of the program, each one a former inline Python program of the shell scripts.
+/// The named operations used by the benchmark shell scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     BroadInit,
@@ -54,6 +61,9 @@ pub enum Operation {
     DatasetKind,
     ImageRef,
     ToolSidecar,
+    NativeToolVersion,
+    NativeToolRun,
+    NativeToolSidecar,
     WarmFraction,
     FloorMib,
     ColumnMapper,
@@ -66,9 +76,17 @@ pub enum Operation {
     ReadLiteVerdict,
     BenchModeLog,
     DataArg,
+    ResolveBuildMethod,
+    NativeAttachment,
+    NativeResourceCheck,
+    NativeResourceReply,
+    NativeResourceLite,
+    NativeResourceLiteAdmission,
+    NativeResourceSuccessor,
+    NativeToolInstallation,
 }
 
-const OPERATIONS: [(&str, Operation); 35] = [
+const OPERATIONS: &[(&str, Operation)] = &[
     ("broad-init", Operation::BroadInit),
     ("broad-cell", Operation::BroadCell),
     ("campaign-cell-record", Operation::CampaignCellRecord),
@@ -92,6 +110,9 @@ const OPERATIONS: [(&str, Operation); 35] = [
     ("dataset-kind", Operation::DatasetKind),
     ("image-ref", Operation::ImageRef),
     ("tool-sidecar", Operation::ToolSidecar),
+    ("native-tool-version", Operation::NativeToolVersion),
+    ("native-tool-run", Operation::NativeToolRun),
+    ("native-tool-sidecar", Operation::NativeToolSidecar),
     ("warm-fraction", Operation::WarmFraction),
     ("floor-mib", Operation::FloorMib),
     ("column-mapper", Operation::ColumnMapper),
@@ -104,6 +125,23 @@ const OPERATIONS: [(&str, Operation); 35] = [
     ("read-lite-verdict", Operation::ReadLiteVerdict),
     ("bench-mode-log", Operation::BenchModeLog),
     ("data-arg", Operation::DataArg),
+    ("resolve-build-method", Operation::ResolveBuildMethod),
+    ("native-attachment", Operation::NativeAttachment),
+    ("native-resource-check", Operation::NativeResourceCheck),
+    ("native-resource-reply", Operation::NativeResourceReply),
+    ("native-resource-lite", Operation::NativeResourceLite),
+    (
+        "native-resource-lite-admit",
+        Operation::NativeResourceLiteAdmission,
+    ),
+    (
+        "native-resource-successor",
+        Operation::NativeResourceSuccessor,
+    ),
+    (
+        "native-tool-installation",
+        Operation::NativeToolInstallation,
+    ),
 ];
 
 /// The names of every operation, in the order the program documents them.
@@ -112,10 +150,10 @@ pub fn operation_names() -> impl Iterator<Item = &'static str> {
 }
 
 impl Operation {
-    pub fn named(name: &PyStr) -> Option<Operation> {
+    pub fn named(name: &str) -> Option<Operation> {
         OPERATIONS
             .iter()
-            .find(|(own, _)| name.equals(own))
+            .find(|(own, _)| name == *own)
             .map(|&(_, operation)| operation)
     }
 
@@ -125,6 +163,43 @@ impl Operation {
             .find(|&&(_, own)| own == self)
             .map(|&(name, _)| name)
             .expect("every operation is listed")
+    }
+
+    /// Which positional arguments are paths or opaque arguments forwarded to the native runner.
+    fn os_argument(self, index: usize) -> bool {
+        match self {
+            Self::SweepPath => matches!(index, 0 | 2),
+            Self::NativeToolInstallation | Self::ExtractDataset => matches!(index, 0 | 1),
+            Self::NativeResourceCheck => matches!(index, 0 | 7 | 8),
+            Self::NativeResourceLite => matches!(index, 0 | 6),
+            Self::NativeToolRun => index == 0 || index >= 8,
+            Self::DataArg => index == 1,
+            Self::BroadInit
+            | Self::BroadCell
+            | Self::CampaignCellRecord
+            | Self::MeasurementOk
+            | Self::BroadMeasurementOk
+            | Self::CellOutcome
+            | Self::NodeId
+            | Self::JudgeModelTp
+            | Self::JudgeLog
+            | Self::Verdict
+            | Self::Authority
+            | Self::LiteVerdict
+            | Self::DatasetKind
+            | Self::NativeToolSidecar
+            | Self::ColumnMapper
+            | Self::PrefixRecord
+            | Self::DryKnobs
+            | Self::PriorLevels
+            | Self::ReadLiteVerdict
+            | Self::ResolveBuildMethod
+            | Self::NativeAttachment
+            | Self::NativeResourceReply
+            | Self::NativeResourceLiteAdmission
+            | Self::NativeResourceSuccessor => index == 0,
+            _ => false,
+        }
     }
 
     /// Whether the original read standard input.
@@ -161,61 +236,120 @@ impl From<Failure> for Stop {
 
 pub(crate) type Done = Result<(), Stop>;
 
-/// What an operation has printed so far: standard output as lines (`print`), standard error as text.
+/// Output from a shell operation. Filesystem lines keep native path bytes, and serialized
+/// open JSON retains the encoding rules of its stream.
+enum Line {
+    Text(String),
+    Json(Text<'static>),
+    Filesystem(Vec<u8>),
+}
+
 #[derive(Default)]
 pub struct Console {
-    lines: Vec<PyStr>,
-    errors: PyStr,
+    lines: Vec<Line>,
+    errors: String,
 }
 
 impl Console {
-    /// `print(text)`.
-    pub(crate) fn print(&mut self, text: PyStr) {
-        self.lines.push(text);
+    pub(crate) fn print(&mut self, text: impl Into<String>) {
+        self.lines.push(Line::Text(text.into()));
     }
 
-    /// `sys.stderr.write(text)`.
+    pub(crate) fn print_json(&mut self, text: Text<'static>) {
+        self.lines.push(Line::Json(text));
+    }
+
+    pub(crate) fn print_json_with_prefix(&mut self, prefix: String, document: &Text<'_>) {
+        let mut line = Text::from(prefix);
+        line.push_text(document);
+        self.print_json(line);
+    }
+
+    pub(crate) fn print_path(&mut self, prefix: &str, path: &Path, suffix: &str) {
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        bytes.extend_from_slice(suffix.as_bytes());
+        self.lines.push(Line::Filesystem(bytes));
+    }
+
+    pub(crate) fn print_paths(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+        let mut bytes = Vec::new();
+        for (index, path) in paths.into_iter().enumerate() {
+            if index != 0 {
+                bytes.push(b'\n');
+            }
+            bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        }
+        self.lines.push(Line::Filesystem(bytes));
+    }
+
     pub(crate) fn warn(&mut self, text: &str) {
         self.errors.push_str(text);
     }
-
-    pub fn stdout_lines(&self) -> &[PyStr] {
-        &self.lines
-    }
-
-    pub fn stderr_text(&self) -> &PyStr {
-        &self.errors
-    }
 }
 
-/// Everything an operation may look at: its arguments (after the operation name), the environment, the decoded
-/// standard input (empty for an operation that does not read it) and the clock.
+/// The operation's native arguments, environment, raw standard input and clock.
 pub struct Context<'a> {
-    pub args: &'a [PyStr],
+    pub args: &'a [OsString],
     pub env: &'a dyn EnvSource,
-    pub stdin: PyStr,
+    pub stdin: Vec<u8>,
     pub clock: &'a dyn Fn() -> String,
 }
 
+pub(crate) fn argument_text(value: &OsStr) -> Result<&str, &'static str> {
+    value.to_str().ok_or("text argument is not valid UTF-8")
+}
+
 impl Context<'_> {
-    /// `sys.argv[position + 1]`.
-    pub(crate) fn argument(&self, position: usize) -> Result<&PyStr, Failure> {
+    fn os_argument(&self, position: usize) -> Result<&OsStr, Failure> {
         self.args
             .get(position)
-            .ok_or_else(|| Failure::new("IndexError", "list index out of range"))
+            .map(OsString::as_os_str)
+            .ok_or_else(|| Failure::builtin(ErrorKind::IndexError, "list index out of range"))
     }
 
-    /// `os.environ[name]`.
-    pub(crate) fn required(&self, name: &str) -> Result<PyStr, Failure> {
+    pub(crate) fn argument(&self, position: usize) -> Result<&str, Failure> {
+        argument_text(self.os_argument(position)?)
+            .map_err(|message| Failure::builtin(ErrorKind::UnicodeError, message))
+    }
+
+    pub(crate) fn path(&self, position: usize) -> Result<&Path, Failure> {
+        self.os_argument(position).map(Path::new)
+    }
+
+    fn required_os(&self, name: &str) -> Result<OsString, Failure> {
         self.env
             .get(name)
-            .ok_or_else(|| Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr())))
+            .ok_or_else(|| Failure::Builtin(ErrorKind::KeyError, repr_str(name)))
     }
 
-    /// `os.environ.get(name) or None`: unset and empty are both nothing.
-    pub(crate) fn non_empty(&self, name: &str) -> Option<PyStr> {
-        self.env.get(name).filter(|value| !value.is_empty())
+    pub(crate) fn required(&self, name: &str) -> Result<String, Failure> {
+        env_text(name, self.required_os(name)?)
     }
+
+    pub(crate) fn required_path(&self, name: &str) -> Result<std::path::PathBuf, Failure> {
+        self.required_os(name).map(Into::into)
+    }
+
+    pub(crate) fn variable(&self, name: &str) -> Result<Option<String>, Failure> {
+        self.env
+            .get(name)
+            .map(|value| env_text(name, value))
+            .transpose()
+    }
+
+    pub(crate) fn non_empty(&self, name: &str) -> Result<Option<String>, Failure> {
+        Ok(self.variable(name)?.filter(|value| !value.is_empty()))
+    }
+}
+
+fn env_text(name: &str, value: OsString) -> Result<String, Failure> {
+    value.into_string().map_err(|_| {
+        Failure::Builtin(
+            ErrorKind::UnicodeError,
+            format!("environment variable {name} is not valid UTF-8"),
+        )
+    })
 }
 
 /// How a whole operation ended.
@@ -265,6 +399,9 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::DatasetKind => projection::dataset_kind(context, console),
         Operation::ImageRef => projection::stdin_required(context, console, "image_ref"),
         Operation::ToolSidecar => projection::tool_sidecar(context),
+        Operation::NativeToolVersion => projection::native_tool_version(context, console),
+        Operation::NativeToolRun => native_resource::measure(context, console),
+        Operation::NativeToolSidecar => projection::native_tool_sidecar(context),
         Operation::WarmFraction => run_metrics::warm_fraction(context, console),
         Operation::FloorMib => projection::stdin_required(context, console, "floor_mib"),
         Operation::ColumnMapper => projection::column_mapper(context, console),
@@ -277,6 +414,60 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::ReadLiteVerdict => projection::read_lite_verdict(context, console),
         Operation::BenchModeLog => projection::bench_mode_log(context, console),
         Operation::DataArg => projection::data_arg(context, console),
+        Operation::NativeAttachment => native_attachment::read(context, console),
+        Operation::NativeResourceCheck => native_resource::check(context, console),
+        Operation::NativeResourceReply => native_resource::reply(context, console),
+        Operation::NativeResourceLite => native_resource::lite(context, console),
+        Operation::NativeResourceLiteAdmission => native_resource::lite_admit(context, console),
+        Operation::NativeResourceSuccessor => native_resource::successor(context, console),
+        Operation::NativeToolInstallation => projection::native_tool_installation(context, console),
+        Operation::ResolveBuildMethod => resolve_build_method(context.args, console),
+    }
+}
+
+fn resolve_build_method(args: &[OsString], console: &mut Console) -> Done {
+    fn resolve(args: &[OsString]) -> Result<BuildMethod, String> {
+        let (repo, topology, requested) = match args {
+            [repo, topology] => (repo, topology, None),
+            [repo, topology, requested] => (repo, topology, Some(requested)),
+            _ => {
+                return Err(
+                    "usage: bench_shell resolve-build-method REPO single|multi [docker|native]"
+                        .into(),
+                );
+            }
+        };
+        if repo.is_empty() {
+            return Err("repository path must be nonempty".into());
+        }
+        let topology = topology
+            .to_str()
+            .ok_or("topology must be single or multi")?;
+        let requested = requested
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok_or(Error::InvalidMethod)?
+                    .parse::<BuildMethod>()
+            })
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let policy =
+            read_installed(Path::new(repo), topology).map_err(|error| error.to_string())?;
+        policy
+            .resolve(requested, None)
+            .map_err(|error| error.to_string())
+    }
+
+    match resolve(args) {
+        Ok(method) => {
+            console.print(method.as_str());
+            Ok(())
+        }
+        Err(error) => {
+            console.warn(&format!("[{PROGRAM}] resolve-build-method: {error}\n"));
+            Err(Stop::Exit(role_contract::EXIT_USAGE))
+        }
     }
 }
 
@@ -289,29 +480,47 @@ fn traceback_class(class: &str) -> String {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let Some(first) = args.first() else {
-        write_stderr(io, &PyStr::new(USAGE));
+        write_stderr(io, USAGE);
         return 2;
     };
-    if first.equals("--self-test") && args.len() == 1 {
-        return selftest::run(io);
-    }
-    let Some(operation) = Operation::named(first) else {
-        let shown = first.to_utf8().unwrap_or_default();
+    let Ok(first) = argument_text(first) else {
         write_stderr(
             io,
-            &PyStr::new(&format!(
-                "{USAGE}[{PROGRAM}] ERROR 알 수 없는 연산: {shown}\n"
-            )),
+            &format!("{USAGE}[{PROGRAM}] ERROR operation name is not valid UTF-8\n"),
         );
         return 2;
     };
+    if first == "--self-test" && args.len() == 1 {
+        return selftest::run(io);
+    }
+    let Some(operation) = Operation::named(first) else {
+        write_stderr(
+            io,
+            &format!("{USAGE}[{PROGRAM}] ERROR 알 수 없는 연산: {first}\n"),
+        );
+        return 2;
+    };
+    if let Some((index, _)) = args[1..]
+        .iter()
+        .enumerate()
+        .find(|(index, value)| !operation.os_argument(*index) && value.to_str().is_none())
+    {
+        write_stderr(
+            io,
+            &format!(
+                "{USAGE}[{PROGRAM}] ERROR argument {} is not valid UTF-8\n",
+                index + 1
+            ),
+        );
+        return 2;
+    }
     let stdin = if operation.reads_stdin() {
         match read_stdin(&mut *io.stdin) {
             Ok(text) => text,
@@ -320,7 +529,7 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             Err(failure) => return emit(io, &Console::default(), Ending::Raised(failure)),
         }
     } else {
-        PyStr::default()
+        Vec::new()
     };
     let context = Context {
         args: &args[1..],
@@ -333,14 +542,11 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     emit(io, &console, ended)
 }
 
-/// `sys.stdin.read()`: everything to the end, decoded as UTF-8 with `surrogateescape` and no newline translation
-/// (CPython opens `sys.stdin` with `newline="\n"` on POSIX). A read that fails, whatever was read before it, raises the
-/// operating-system error as Python words it (`IsADirectoryError: [Errno 21] Is a directory`); the bytes read so far are
-/// dropped, as the interpreter drops them.
-fn read_stdin(reader: &mut dyn std::io::Read) -> Result<PyStr, Failure> {
+/// Read standard input once and preserve its bytes until the operation decodes it.
+fn read_stdin(reader: &mut dyn std::io::Read) -> Result<Vec<u8>, Failure> {
     let mut bytes = Vec::new();
     match reader.read_to_end(&mut bytes) {
-        Ok(_) => Ok(PyStr::from_surrogateescape(&bytes)),
+        Ok(_) => Ok(bytes),
         Err(error) => Err(crate::json_stream::stream_failure(&error)),
     }
 }
@@ -349,7 +555,12 @@ fn read_stdin(reader: &mut dyn std::io::Read) -> Result<PyStr, Failure> {
 pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i32 {
     let mut stderr_so_far = console.errors.clone();
     for line in &console.lines {
-        if let Err(failure) = io.print(line) {
+        let printed = match line {
+            Line::Text(text) => io.print(text),
+            Line::Json(document) => io.print_wire(document),
+            Line::Filesystem(bytes) => io.print_encoded(bytes),
+        };
+        if let Err(failure) = printed {
             stderr_so_far.push_str(TRACEBACK_HEADER);
             stderr_so_far.push_str(&format!("{}\n", failure.line()));
             write_stderr(io, &stderr_so_far);
@@ -361,12 +572,12 @@ pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i3
         Ending::Exit(status) => status,
         Ending::Raised(failure) => {
             stderr_so_far.push_str(TRACEBACK_HEADER);
-            stderr_so_far.push_str(&traceback_class(failure.class));
-            if !failure.message.is_empty() {
+            stderr_so_far.push_str(&traceback_class(failure.class()));
+            if !failure.message().is_empty() {
                 stderr_so_far.push_str(": ");
-                stderr_so_far.push_py(&failure.message);
+                stderr_so_far.push_str(&failure.message());
             }
-            stderr_so_far.push_str("\n");
+            stderr_so_far.push('\n');
             1
         }
     };
@@ -397,17 +608,14 @@ mod tests {
     #[test]
     fn a_read_error_after_some_bytes_is_the_python_error_and_the_bytes_are_dropped() {
         let failure = read_stdin(&mut FailsAfter(b"partial\n")).expect_err("the read fails");
-        assert_eq!(failure.class, "IsADirectoryError");
-        assert_eq!(
-            failure.message.to_utf8().unwrap(),
-            "[Errno 21] Is a directory"
-        );
+        assert_eq!(failure.class(), "IsADirectoryError");
+        assert_eq!(failure.message(), "[Errno 21] Is a directory");
     }
 
     #[test]
     fn a_complete_read_keeps_carriage_returns_and_undecodable_bytes() {
         let text = read_stdin(&mut &b"a\r\n\xff"[..]).expect("reads");
-        assert_eq!(text.code_points(), [0x61, 0x0D, 0x0A, 0xDCFF]);
+        assert_eq!(text, b"a\r\n\xff");
     }
 
     #[test]
@@ -420,7 +628,7 @@ mod tests {
         }
         let failure = read_stdin(&mut Fails(5)).expect_err("EIO");
         assert_eq!(
-            (failure.class, failure.message.to_utf8().unwrap()),
+            (failure.class(), failure.message()),
             ("OSError", "[Errno 5] Input/output error".to_string())
         );
     }

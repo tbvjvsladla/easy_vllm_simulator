@@ -18,7 +18,10 @@ use publisher::{bare_error, emit, Ctx, Exit};
 /// Library surface for the verifiers that used to import the publisher (`selftest_lite_report`):
 /// `report_measurement_config(text)` -> (table | None, state), `_BENCH_SRC_NAME_RE[kind].match(name) is not None`,
 /// and the `LITE_BENCH_MODE` contract constant.
-pub use publisher::{bench_src_matches as bench_src_name_matches, measurement_config as report_measurement_config, LITE_BENCH_MODE};
+pub use publisher::{
+    bench_src_matches as bench_src_name_matches, measurement_config as report_measurement_config,
+    LITE_BENCH_MODE,
+};
 use std::path::{Path, PathBuf};
 
 pub const SCRIPT_NAME: &str = "evidence_publisher.sh";
@@ -47,31 +50,40 @@ pub fn context(argv0: &str) -> Ctx {
     Ctx { script, repo }
 }
 
-fn help_text(sub: Option<&str>) -> &'static str {
-    match sub {
-        None => include_str!("help/root.txt"),
-        Some("init") => include_str!("help/init.txt"),
-        Some("append-raw") => include_str!("help/append-raw.txt"),
-        Some("set-narrative") => include_str!("help/set-narrative.txt"),
-        Some("record-capacity-rejection") => include_str!("help/record-capacity-rejection.txt"),
-        Some("publish-benchmark") => include_str!("help/publish-benchmark.txt"),
-        Some("publish-lite-report") => include_str!("help/publish-lite-report.txt"),
-        Some("set-promotion-target") => include_str!("help/set-promotion-target.txt"),
-        _ => include_str!("help/finalize.txt"),
-    }
-}
-
 fn subs() -> Vec<cli::Sub> {
     use cli::{Opt, Sub};
-    let o = |flag: &'static str, required: bool| Opt { flag, required, choices: None };
-    let c = |flag: &'static str, required: bool, choices: Vec<String>| Opt { flag, required, choices: Some(choices) };
+    let o = |flag: &'static str, required: bool| Opt {
+        flag,
+        required,
+        choices: None,
+        help: None,
+    };
+    let h = |flag: &'static str, required: bool, help: &'static str| Opt {
+        flag,
+        required,
+        choices: None,
+        help: Some(help),
+    };
+    let c = |flag: &'static str, required: bool, choices: Vec<String>| Opt {
+        flag,
+        required,
+        choices: Some(choices),
+        help: None,
+    };
     let task_classes = gate::schema_enum(&["properties", "task_class", "enum"], false);
-    let modes = gate::schema_enum(&["properties", "benchmark", "properties", "mode", "enum"], true);
-    let verdicts = gate::schema_enum(&["properties", "benchmark", "properties", "verdict", "enum"], true);
+    let modes = gate::schema_enum(
+        &["properties", "benchmark", "properties", "mode", "enum"],
+        true,
+    );
+    let verdicts = gate::schema_enum(
+        &["properties", "benchmark", "properties", "verdict", "enum"],
+        true,
+    );
     let strs = |x: &[&str]| x.iter().map(|y| y.to_string()).collect::<Vec<_>>();
     vec![
         Sub {
             name: "init",
+            about: "scaffold required evidence + publication record for a topic",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
@@ -82,12 +94,19 @@ fn subs() -> Vec<cli::Sub> {
                 c("--benchmark-mode", false, modes),
                 c("--benchmark-verdict", false, verdicts.clone()),
                 o("--report-slug", false),
-                c("--downgrade-from", false, strs(&publisher::DOWNGRADE_FROM_CLASSES)),
-                o("--downgrade-reason", false),
+                Opt {
+                    help: Some(
+                        "정식 재분류: 반복 불성립으로 강등된 셀의 full_benchmark 토픽을 hint_map_only 로 다시 init 한다\
+                         (--task-class hint_map_only · --downgrade-reason 필수 · 되돌림 ✗ · plan_26091407 §4.5)",
+                    ),
+                    ..c("--downgrade-from", false, strs(&publisher::DOWNGRADE_FROM_CLASSES))
+                },
+                h("--downgrade-reason", false, "강등 사유 — adversarial-benchmark classify_cell 의 DOWNGRADE_REASONS 어휘(run_failed|blackbox_kill)"),
             ],
         },
         Sub {
             name: "append-raw",
+            about: "accumulate one raw-evidence source (append-only, atomic)",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
@@ -99,6 +118,7 @@ fn subs() -> Vec<cli::Sub> {
         },
         Sub {
             name: "set-narrative",
+            about: "inject agent-authored narrative (explicit external input only)",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
@@ -110,10 +130,12 @@ fn subs() -> Vec<cli::Sub> {
         },
         Sub {
             name: "record-capacity-rejection",
+            about: "record the raw gate_evidence pointer for a capacity_rejection topic",
             opts: vec![o("--repo-root", false), o("--topic", true), o("--gate-evidence-src", true), o("--reason", true), o("--recorded-utc", true)],
         },
         Sub {
             name: "publish-benchmark",
+            about: "publish bench_report (always) and certificate (PASS-only, from a supplied artifact)",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
@@ -121,26 +143,47 @@ fn subs() -> Vec<cli::Sub> {
                 o("--generated-utc", true),
                 o("--bench-report-src", true),
                 o("--certificate-src", false),
-                o("--verdict-json-src", false),
+                h(
+                    "--verdict-json-src",
+                    false,
+                    "verdict_rule.sh 산출물(JSON, repo-relative). rubric authority/floor/ratio/primary_source 를 record.benchmark 로 \
+                     옮겨 REFUTE 런에서도 승격 판정기가 루브릭 권한을 읽게 한다(인증서는 PASS 전용이라 REFUTE 의 carrier 가 못 된다 — \
+                     plan_26082405).",
+                ),
             ],
         },
         Sub {
             name: "publish-lite-report",
-            opts: vec![o("--repo-root", false), o("--topic", true), o("--generated-utc", true), o("--bench-report-src", true), o("--certificate-src", false)],
-        },
-        Sub {
-            name: "set-promotion-target",
+            about: "hint_map_only 토픽에 경량(lite) bench_report 를 바인딩한다(복사 ✗ · 측정 구성 표 bench_mode=lite 필수)",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
-                o("--tag", true),
-                o("--topology", true),
-                o("--anchor", true),
+                o("--generated-utc", true),
+                o("--bench-report-src", true),
+                h(
+                    "--certificate-src",
+                    false,
+                    "같은 측정의 lite 등급 인증서(benchmark_mode: lite · verdict: not_applicable · lite_verdict: PASS) — hint 발행 \
+                     자격의 근거(2026-09-29 plan_26092923)",
+                ),
+            ],
+        },
+        Sub {
+            name: "set-promotion-target",
+            about: "record the ONE hint tag this publication's promotion authorization binds to (emitted into the \
+                    work-manifest by the next `finalize` · X6 · plan_26092119)",
+            opts: vec![
+                o("--repo-root", false),
+                o("--topic", true),
+                h("--tag", true, "정확한 태그 이름 1개(hint/…)"),
+                h("--topology", true, "파생 라벨(예: 'multi TP=2(Ray)') — hint 발행기가 파생한다"),
+                h("--anchor", true, "hint 페이로드 커밋 40자 SHA"),
                 o("--generated-utc", true),
             ],
         },
         Sub {
             name: "finalize",
+            about: "build a work-manifest from the publication record and delegate to completion_gate.sh verify",
             opts: vec![
                 o("--repo-root", false),
                 o("--topic", true),
@@ -156,11 +199,28 @@ fn subs() -> Vec<cli::Sub> {
 pub fn run(ctx: &Ctx, argv: &[String]) -> Exit {
     let parsed = match cli::parse(argv, &subs()) {
         Ok(p) => p,
-        Err(m) => return emit(&bare_error("CLI_USAGE_ERROR", &format!("invalid command-line invocation: {m}")), 2),
+        Err(m) => {
+            return emit(
+                &bare_error(
+                    "CLI_USAGE_ERROR",
+                    &format!("invalid command-line invocation: {m}"),
+                ),
+                2,
+            )
+        }
     };
     let (self_test, cmd, values) = match parsed {
-        cli::Parsed::Help(sub) => return Exit { code: 0, stdout: help_text(sub).to_string() },
-        cli::Parsed::Ok { self_test, cmd, values } => (self_test, cmd, values),
+        cli::Parsed::Help(text) => {
+            return Exit {
+                code: 0,
+                stdout: text,
+            }
+        }
+        cli::Parsed::Ok {
+            self_test,
+            cmd,
+            values,
+        } => (self_test, cmd, values),
     };
     if self_test {
         return selftest::self_test(ctx);

@@ -8,10 +8,9 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
-fn evaluate(rows: &[String]) -> Vec<PyValue> {
+fn evaluate(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_resolve_guidellm_api"))
         .arg("evaluate-jsonl")
         .stdin(Stdio::piped())
@@ -32,7 +31,7 @@ fn evaluate(rows: &[String]) -> Vec<PyValue> {
         .collect()
 }
 
-fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
+fn same_answer(answer: &Record, want: &Record, id: &str) {
     let answer = dict(answer);
     assert_eq!(text(field(answer, "id")), id);
     assert_eq!(
@@ -60,14 +59,14 @@ fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
     }
 }
 
-fn row_text(row: &PyDict, keys: &[&str]) -> String {
-    let mut out = PyDict::new();
+fn row_text(row: &Record, keys: &[&str]) -> String {
+    let mut out = Record::Object(Vec::new());
     for name in keys {
         if let Some(value) = row.get(name) {
             out.set(name, value.clone());
         }
     }
-    PyValue::Dict(out).dumps_ascii().expect("row")
+    key(&out)
 }
 
 #[test]
@@ -91,7 +90,7 @@ fn frozen_pure_rows_through_the_binary_agree_with_the_original() {
 #[test]
 fn frozen_fetch_rows_through_the_binary_agree_and_carry_the_request() {
     let rows = list(read_json("fetch_cases.json"));
-    let rows: Vec<&PyDict> = rows.iter().map(dict).collect::<Vec<_>>();
+    let rows: Vec<&Record> = rows.iter().map(dict).collect::<Vec<_>>();
     let lines: Vec<String> = rows
         .iter()
         .map(|r| row_text(r, &["id", "operation", "arguments", "fetch_fixture"]))

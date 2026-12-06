@@ -1,7 +1,7 @@
 //! The engine-log patterns of `lite_metrics.py`: the KV-cache, weight and non-torch figures of a serve log.
 //!
-//! The original runs `re.search` with these `str` patterns (Unicode rules: `\d` is a decimal digit, `\s` is
-//! `str.isspace`; no flags, so literals are exact):
+//! The matcher follows these patterns: `\d` is a Unicode decimal digit, `\s` uses Rust's
+//! `char::is_whitespace`, and literals are exact.
 //!
 //! ```text
 //! KV priority 1  kv[_ ]cache[_ ]memory[_ ]?bytes['"]?\s*[=:]\s*([\d,]+)
@@ -15,8 +15,8 @@
 //! non-torch     non[_-]?torch[^\n]*?([\d.]+)\s*GiB
 //! ```
 //!
-//! Like [`crate::engine_log`] this is a hand-written matcher of the same language, not a regular-expression
-//! engine. Every pattern is deterministic after its literal prefix except the lazy `[^\n]*?` of priority 6 and of
+//! Like [`crate::engine_log`], this uses a hand-written matcher. Every pattern is deterministic after its
+//! literal prefix except the lazy `[^\n]*?` of priority 6 and of
 //! the non-torch pattern, which [`lazy_figure_then_gib`] resolves with the backtracking order of `re`: the
 //! earliest position from which `([\d.]+)\s*GiB` matches wins, and `[\d.]+` is greedy. (A shorter run of
 //! digits can never be followed by `\s*GiB`, because the next character would be a digit or a dot, so the maximal
@@ -25,7 +25,8 @@
 //! The decoding of the file (`open(path, encoding="utf-8", errors="replace")` with universal newlines) is
 //! [`decode_log_text`].
 
-use crate::pystr::{is_decimal_digit, is_python_space};
+use agent_runtime_support::decimal;
+use crate::engine_log::is_field_separator;
 
 type Text<'a> = &'a [char];
 /// Range of the capture group in the text, `start..end` in characters.
@@ -89,12 +90,9 @@ fn search(text: Text<'_>, pattern: impl Fn(Text<'_>, usize) -> Option<Group>) ->
     (0..text.len()).find_map(|start| pattern(text, start))
 }
 
-fn is_space(character: char) -> bool {
-    is_python_space(u32::from(character))
-}
 
 fn is_digit(character: char) -> bool {
-    is_decimal_digit(u32::from(character))
+    decimal::is_decimal(character)
 }
 
 fn is_digit_or_comma(character: char) -> bool {
@@ -143,7 +141,7 @@ fn run_one_or_more(text: Text<'_>, at: usize, keep: impl Fn(char) -> bool) -> Op
 
 /// `\s*GiB` at `at`; the end of the match.
 fn spaces_then_gib(text: Text<'_>, at: usize) -> Option<usize> {
-    literal(text, run(text, at, is_space), "GiB")
+    literal(text, run(text, at, is_field_separator), "GiB")
 }
 
 /// `([\d.]+)\s*GiB` at `at`: the group.
@@ -188,9 +186,9 @@ fn match_kv_memory_bytes(text: Text<'_>, start: usize) -> Option<Group> {
     at = one_of(text, at, &['_', ' ']).unwrap_or(at);
     at = literal(text, at, "bytes")?;
     at = one_of(text, at, &['\'', '"']).unwrap_or(at);
-    at = run(text, at, is_space);
+    at = run(text, at, is_field_separator);
     at = one_of(text, at, &['=', ':'])?;
-    at = run(text, at, is_space);
+    at = run(text, at, is_field_separator);
     let end = run_one_or_more(text, at, is_digit_or_comma)?;
     Some((at, end))
 }
@@ -215,16 +213,16 @@ fn match_reserved_for_kv_cache(text: Text<'_>, start: usize) -> Option<Group> {
 /// `reserved\s+([\d.]+)\s*GiB\s+memory\s+for\s+KV\s+[Cc]ache`
 fn match_reserved_gib_memory_for_kv(text: Text<'_>, start: usize) -> Option<Group> {
     let mut at = literal(text, start, "reserved")?;
-    at = run_one_or_more(text, at, is_space)?;
+    at = run_one_or_more(text, at, is_field_separator)?;
     let group = figure_then_gib(text, at)?;
     at = spaces_then_gib(text, group.1)?;
-    at = run_one_or_more(text, at, is_space)?;
+    at = run_one_or_more(text, at, is_field_separator)?;
     at = literal(text, at, "memory")?;
-    at = run_one_or_more(text, at, is_space)?;
+    at = run_one_or_more(text, at, is_field_separator)?;
     at = literal(text, at, "for")?;
-    at = run_one_or_more(text, at, is_space)?;
+    at = run_one_or_more(text, at, is_field_separator)?;
     at = literal(text, at, "KV")?;
-    at = run_one_or_more(text, at, is_space)?;
+    at = run_one_or_more(text, at, is_field_separator)?;
     at = one_of(text, at, &['C', 'c'])?;
     literal(text, at, "ache")?;
     Some(group)
@@ -251,7 +249,7 @@ fn match_kv_tokens(text: Text<'_>, start: usize) -> Option<Group> {
     let mut at = literal(text, start, "GPU KV cache size")?;
     at = run_one_or_more(text, at, is_separator)?;
     let end = run_one_or_more(text, at, is_digit_or_comma)?;
-    literal(text, run(text, end, is_space), "tokens")?;
+    literal(text, run(text, end, is_field_separator), "tokens")?;
     Some((at, end))
 }
 

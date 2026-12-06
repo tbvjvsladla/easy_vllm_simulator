@@ -2,10 +2,12 @@
 //! flag or a dtype name to bytes per weight. The tables keep the original's keys, values and order; `None` stands for the
 //! original's `None` entries of `VLLM_QUANT_BYTES` (the weight is then the caller's `serve_bpw`).
 
-use crate::pyexpr::{stripped_lower, text, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::error::{Error, ErrorKind};
+use crate::model_dyn::json_type_name;
+use crate::operation_record::{object, string, stripped_lower, Members};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::{json, Value};
 
 /// `QUANT_BYTES_PER_WEIGHT`: the GGUF table (reference only).
 pub const QUANT_BYTES_PER_WEIGHT: [(&str, f64); 30] = [
@@ -111,28 +113,32 @@ pub const DTYPE_BPW: [(&str, f64); 12] = [
 pub const MIXED_PRECISION_QUANT: [&str; 1] = ["modelopt_mixed"];
 
 /// Whether `quant` is one of [`MIXED_PRECISION_QUANT`] (after `str().strip().lower()`; `None` is not).
-pub fn is_mixed_precision_quant(quant: &PyValue) -> Res<bool> {
-    if matches!(quant.peel(), PyValue::None) {
+pub fn is_mixed_precision_quant(quant: &Record) -> Res<bool> {
+    if matches!(quant, Record::Null) {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
-    Ok(MIXED_PRECISION_QUANT.iter().any(|name| key.equals(name)))
+    Ok(key
+        .as_deref()
+        .is_some_and(|key| MIXED_PRECISION_QUANT.contains(&key)))
 }
 
-fn table_entry(key: &PyStr) -> Option<Option<f64>> {
+fn table_entry(key: &str) -> Option<Option<f64>> {
     VLLM_QUANT_BYTES
         .iter()
-        .find(|(name, _)| key.equals(name))
+        .find(|(name, _)| key == *name)
         .map(|&(_, value)| value)
 }
 
 /// `is_offline_only_quant(quant)`.
-pub fn is_offline_only_quant(quant: &PyValue) -> Res<bool> {
-    if matches!(quant.peel(), PyValue::None) {
+pub fn is_offline_only_quant(quant: &Record) -> Res<bool> {
+    if matches!(quant, Record::Null) {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
-    Ok(OFFLINE_ONLY_QUANT.iter().any(|name| key.equals(name)))
+    Ok(key
+        .as_deref()
+        .is_some_and(|key| OFFLINE_ONLY_QUANT.contains(&key)))
 }
 
 /// The sorted known flags of the error message (`sorted(k for k in VLLM_QUANT_BYTES if k)`), as a list repr.
@@ -143,109 +149,182 @@ fn known_flags() -> String {
         .filter(|name| !name.is_empty())
         .collect();
     names.sort_unstable();
-    let shown: Vec<String> = names.iter().map(|name| PyStr::new(name).repr()).collect();
+    let shown: Vec<String> = names
+        .iter()
+        .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
+        .collect();
     format!("[{}]", shown.join(", "))
 }
 
 /// `vllm_quant_bpw(quant, serve_bpw)`: the flag's bytes per weight, or `serve_bpw` (returned as it is, whatever it is)
 /// for no flag and for the `none`/`null`/empty flags; an unknown flag is a `ValueError`.
-pub fn vllm_quant_bpw(quant: &PyValue, serve_bpw: &PyValue) -> Res<PyValue> {
-    if matches!(quant.peel(), PyValue::None) {
-        return Ok(serve_bpw.clone());
-    }
-    let key = stripped_lower(quant)?;
-    if key.is_empty() || key.equals("none") {
-        return Ok(serve_bpw.clone());
-    }
-    match table_entry(&key) {
+pub fn vllm_quant_bpw(quant: &Record, serve_bpw: &Record) -> Res<Record> {
+    match quant_entry(quant)? {
         None => {
             let shown = quant.repr();
-            Err(Failure::new(
-                "ValueError",
-                &format!(
+            Err(Error::new(
+                ErrorKind::Value,
+                format!(
                     "unknown vLLM quantization flag: {shown} (known: {})",
                     known_flags()
                 ),
             ))
         }
         Some(None) => Ok(serve_bpw.clone()),
-        Some(Some(bpw)) => Ok(PyValue::Float(bpw)),
+        Some(Some(bpw)) => Ok(Record::Float(bpw)),
     }
+}
+
+fn quant_entry(quant: &Record) -> Res<Option<Option<f64>>> {
+    if matches!(quant, Record::Null) {
+        return Ok(Some(None));
+    }
+    let key = stripped_lower(quant)?;
+    Ok(match key.as_deref() {
+        Some("" | "none") => Some(None),
+        Some(key) => table_entry(key),
+        None => None,
+    })
+}
+
+pub(crate) fn estimate_bpw(quant: &Record, serve_bpw: f64) -> Res<Option<f64>> {
+    Ok(quant_entry(quant)?.map(|entry| entry.unwrap_or(serve_bpw)))
+}
+
+fn tuple_result(bpw: Record, warning: Option<String>) -> Record {
+    object([(
+        "__tuple__",
+        Record::Array(vec![
+            bpw,
+            warning.map_or(Record::Null, |warning| string(&warning)),
+        ]),
+    )])
 }
 
 /// `vllm_quant_bpw_or_none(quant, serve_bpw)`: `(bpw, None)` or, for an unknown flag, `(None, warning)`; the
 /// non-`ValueError` failures (a quant that is not a string) still propagate.
-pub fn vllm_quant_bpw_or_none(quant: &PyValue, serve_bpw: &PyValue) -> Res<PyValue> {
+pub fn vllm_quant_bpw_or_none(quant: &Record, serve_bpw: &Record) -> Res<Record> {
+    let (bpw, warning) = quant_bpw_or_warn(quant, serve_bpw)?;
+    Ok(tuple_result(bpw, warning))
+}
+
+pub(crate) fn quant_bpw_or_warn(
+    quant: &Record,
+    serve_bpw: &Record,
+) -> Res<(Record, Option<String>)> {
     match vllm_quant_bpw(quant, serve_bpw) {
-        Ok(bpw) => Ok(PyValue::Tuple(vec![bpw, PyValue::None])),
-        Err(failure) if failure.is_value_error() => Ok(PyValue::Tuple(vec![
-            PyValue::None,
-            text(&format!(
+        Ok(bpw) => Ok((bpw, None)),
+        Err(failure) if failure.is_value_error() => Ok((
+            Record::Null,
+            Some(format!(
                 "unknown quant_method {} (테이블 미등록) → vllm_quant_bpw 산출 불가, 폴백 필요",
                 quant.repr()
             )),
-        ])),
+        )),
         Err(failure) => Err(failure),
     }
 }
 
 /// `dtype_bpw(dtype)`: `(bytes per weight, warning or None)`; unknown, empty and missing dtypes give 2.0 and a warning.
-pub fn dtype_bpw(dtype: &PyValue) -> Res<PyValue> {
-    let pair = |bpw: f64, warning: Option<String>| {
-        PyValue::Tuple(vec![
-            PyValue::Float(bpw),
-            warning.map_or(PyValue::None, |w| text(&w)),
-        ])
+pub fn dtype_bpw(dtype: &Record) -> Res<Record> {
+    let (bpw, warning) = dtype_bpw_parts(dtype)?;
+    Ok(tuple_result(Record::Float(bpw), warning))
+}
+
+pub(crate) fn dtype_bpw_parts(dtype: &Record) -> Res<(f64, Option<String>)> {
+    if matches!(dtype, Record::Null) {
+        return Ok(resolve_dtype(None, || dtype.repr()));
+    }
+    let normalized = stripped_lower(dtype)?;
+    // An argv surrogate cannot match a known dtype.
+    Ok(match normalized.as_deref() {
+        Some(key) => resolve_dtype(Some(key), || dtype.repr()),
+        None => unknown_dtype(dtype.repr()),
+    })
+}
+
+pub(crate) fn dtype_bpw_field(
+    dtype: crate::model_files::ModelValue<'_>,
+) -> Res<(f64, Option<String>)> {
+    use crate::model_files::ModelValue;
+    match dtype {
+        ModelValue::Native(value) => dtype_bpw_value(value),
+        ModelValue::Wire(value) => {
+            if dtype.is_null() {
+                return Ok(resolve_dtype(None, || value.repr()));
+            }
+            let text = dtype.text().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Attribute,
+                    format!("'{}' object has no attribute 'strip'", dtype.type_name()),
+                )
+            })?;
+            let key = text.as_str().map(|text| text.trim().to_lowercase());
+            Ok(match key.as_deref() {
+                Some(key) => resolve_dtype(Some(key), || value.repr()),
+                None => unknown_dtype(value.repr()),
+            })
+        }
+    }
+}
+
+pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
+    let key = match dtype {
+        Value::Null => None,
+        Value::String(text) => Some(text.trim().to_lowercase()),
+        _ => {
+            return Err(Error::new(
+                ErrorKind::Attribute,
+                format!(
+                    "'{}' object has no attribute 'strip'",
+                    json_type_name(dtype)
+                ),
+            ));
+        }
     };
-    if matches!(dtype.peel(), PyValue::None) {
-        return Ok(pair(
-            2.0,
-            Some("dtype is None; defaulting bpw=2.0".to_string()),
-        ));
+    Ok(resolve_dtype(key.as_deref(), || {
+        Record::from(dtype.clone()).repr()
+    }))
+}
+
+fn resolve_dtype(key: Option<&str>, repr: impl FnOnce() -> String) -> (f64, Option<String>) {
+    match key {
+        None => (2.0, Some("dtype is None; defaulting bpw=2.0".to_string())),
+        Some("") => (2.0, Some("dtype is empty; defaulting bpw=2.0".to_string())),
+        Some(key) => match DTYPE_BPW.iter().find(|(name, _)| key == *name) {
+            Some(&(_, bpw)) => (bpw, None),
+            None => unknown_dtype(repr()),
+        },
     }
-    let key = stripped_lower(dtype)?;
-    if key.is_empty() {
-        return Ok(pair(
-            2.0,
-            Some("dtype is empty; defaulting bpw=2.0".to_string()),
-        ));
-    }
-    if let Some(&(_, bpw)) = DTYPE_BPW.iter().find(|(name, _)| key.equals(name)) {
-        return Ok(pair(bpw, None));
-    }
-    Ok(pair(
+}
+
+fn unknown_dtype(repr: String) -> (f64, Option<String>) {
+    (
         2.0,
-        Some(format!(
-            "unknown dtype {}; defaulting bpw=2.0",
-            dtype.repr()
-        )),
-    ))
+        Some(format!("unknown dtype {repr}; defaulting bpw=2.0")),
+    )
 }
 
 /// The constants as the original module exposes them (names, values, key order); `OFFLINE_ONLY_QUANT` as a sorted array.
-pub fn constants() -> PyDict {
+pub fn constants() -> Members {
     let table = |rows: &[(&str, f64)]| {
-        let mut dict = PyDict::new();
-        for &(name, value) in rows {
-            dict.set(name, PyValue::Float(value));
-        }
-        PyValue::Dict(dict)
+        rows.iter()
+            .map(|&(name, value)| (name.into(), Value::from(value)))
+            .collect()
     };
-    let mut vllm = PyDict::new();
-    for &(name, value) in VLLM_QUANT_BYTES.iter() {
-        vllm.set(name, value.map_or(PyValue::None, PyValue::Float));
+    let vllm = VLLM_QUANT_BYTES
+        .iter()
+        .map(|&(name, value)| (name.into(), json!(value)))
+        .collect();
+    let all = json!({
+        "QUANT_BYTES_PER_WEIGHT": Value::Object(table(&QUANT_BYTES_PER_WEIGHT)),
+        "VLLM_QUANT_BYTES": Value::Object(vllm),
+        "DTYPE_BPW": Value::Object(table(&DTYPE_BPW)),
+        "FRAMEWORK_OVERHEAD_BYTES": FRAMEWORK_OVERHEAD_BYTES,
+        "OFFLINE_ONLY_QUANT": OFFLINE_ONLY_QUANT,
+    });
+    match Record::from(all) {
+        Record::Object(all) => all,
+        _ => unreachable!("quant constants are an object"),
     }
-    let mut all = PyDict::new();
-    all.set("QUANT_BYTES_PER_WEIGHT", table(&QUANT_BYTES_PER_WEIGHT));
-    all.set("VLLM_QUANT_BYTES", PyValue::Dict(vllm));
-    all.set("DTYPE_BPW", table(&DTYPE_BPW));
-    all.set(
-        "FRAMEWORK_OVERHEAD_BYTES",
-        PyValue::int(FRAMEWORK_OVERHEAD_BYTES),
-    );
-    all.set(
-        "OFFLINE_ONLY_QUANT",
-        PyValue::List(OFFLINE_ONLY_QUANT.iter().map(|name| text(name)).collect()),
-    );
-    all
 }

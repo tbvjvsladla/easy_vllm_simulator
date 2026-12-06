@@ -2,7 +2,7 @@
 name = "hint-publisher"
 version = "0.1.0"
 edition = "2021"
-description = "hint-publisher in Rust: the hintlib modules, the single hint CLI and the bench-section reader (port of scripts/hint.py, scripts/hintlib/*.py, scripts/render_bench_section.py)"
+description = "Publish and verify hint tags and render benchmark report sections"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -11,18 +11,18 @@ autotests = false
 name = "hintlib"
 path = "src/lib.rs"
 
-# The single CLI (`hint.py`). Launcher: scripts/hint.sh.
+# Hint publication CLI, launched by scripts/hint.sh.
 [[bin]]
 name = "hint"
 path = "src/bin/hint.rs"
 
-# The bench-section reader/renderer (`render_bench_section.py`). Launcher: scripts/render_bench_section.sh.
+# Benchmark report section renderer, launched by scripts/render_bench_section.sh.
 [[bin]]
 name = "render_bench_section"
 path = "src/bin/render_bench_section.rs"
 
-# JSON-lines library bridge for golden comparison of module functions (`hint_api <module>`; stdin one call per line).
-# Launcher: scripts/hint_api.sh. Its Python counterpart is the capture shim `.claude/rust/parity/cases/shims/hint_api.py`.
+# JSON Lines bridge for module contract checks and golden comparisons.
+# scripts/hint_api.sh takes a module name and reads one call per line from stdin.
 [[bin]]
 name = "hint_api"
 path = "src/bin/hint_api.rs"
@@ -33,14 +33,13 @@ path = "checks/value_cases.rs"
 
 
 [dependencies]
-# Python-compatible JSON/YAML readers, str repr and float repr (path dependency, read-only).
+# Native value layer (serde_json `Value`, repr text) and the YAML reader still owned by the YAML cell (path dependency).
 agent-runtime-support = { path = "../../../rust/runtime-support" }
-num-bigint = "0.4"
-num-traits = "0.2"
-# Backtracking regex with look-around/backreferences: the closest match to Python `re` (exact pin already in the tree).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
+# Hint patterns use look-around and backreferences.
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
-# SHA-256 (`hashlib.sha256`): the same exact pin the other owner packages use.
 ring = "=0.17.14"
+wiki-desk = { path = "../../wiki-desk/rust" }
 
 [[test]]
 name = "naming_cases"
@@ -90,3 +89,11 @@ path = "checks/cli_cases.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+[[test]]
+name = "cli_usage_contract"
+path = "checks/cli_usage_contract.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"

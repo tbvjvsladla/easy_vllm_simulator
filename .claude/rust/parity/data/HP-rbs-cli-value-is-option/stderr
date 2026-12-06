@@ -1,4 +1,0 @@
-usage: render_bench_section.sh [-h] [--report REPORT]
-                               [--sweep-index SWEEP_INDEX] [--section SECTION]
-                               [--out OUT] [--verify] [--selftest]
-render_bench_section.sh: error: argument --report: expected one argument

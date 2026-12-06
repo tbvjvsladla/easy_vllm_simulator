@@ -9,8 +9,15 @@ fn opt(c: &Call, i: usize, name: &str) -> Option<String> {
 
 pub fn call(c: &Call) -> Option<Res> {
     Some(match c.func.as_str() {
-        "_factcheck_problems" => cli::_factcheck_problems(&c.j(0, "doc"), &c.j(1, "st")).map(J::from),
-        "_one_line_utterance" => cli::_one_line_utterance(opt(c, 0, "text").as_deref(), &c.str(1, "code"), &c.str(2, "what")).map(J::from),
+        "_factcheck_problems" => {
+            cli::_factcheck_problems(&c.j(0, "doc"), &c.j(1, "st")).map(J::from)
+        }
+        "_one_line_utterance" => cli::_one_line_utterance(
+            opt(c, 0, "text").as_deref(),
+            &c.str(1, "code"),
+            &c.str(2, "what"),
+        )
+        .map(J::from),
         "_with_bench_command" => Ok(cli::_with_bench_command(&c.j(0, "steps"), &c.j(1, "bc"))),
         "_build_doc" => Ok(cli::_build_doc(&c.j(0, "ev"), &c.j(1, "art"))),
         "_applied_summary" => Ok(cli::_applied_summary(&c.j(0, "aset"))),
@@ -22,7 +29,9 @@ pub fn call(c: &Call) -> Option<Res> {
             c.bool_or(99, "require_replay", false),
         )
         .map(|_| J::Null),
-        "_require_central" => cli::_require_central(&c.path(0, "repo"), &c.str(1, "action")).map(|_| J::Null),
+        "_require_central" => {
+            cli::_require_central(&c.path(0, "repo"), &c.str(1, "action")).map(|_| J::Null)
+        }
         "_read_tail" => cli::_read_tail(&c.path(0, "draft")),
         "_tail_issues" => cli::_tail_issues(&c.path(0, "draft")).map(J::List),
         "_lineage_full" => cli::_lineage_full(&c.path(0, "draft"), &c.path(1, "payload")),

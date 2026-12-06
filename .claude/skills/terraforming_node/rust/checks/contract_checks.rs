@@ -1,7 +1,7 @@
 //! Contract checks of the terraforming bins (plan 26111805 「보존 계약」, cell c21b): what their consumers read
 //! (runtime-support/contract/consumers.tsv L1·L2 rows of this crate) —
 //! - every consumer starts a bin through its launcher (`scripts/*.sh`, `scripts/node_blackbox/*.sh`); the launchers honour
-//!   `TERRAFORMING_BIN_DIR`, export `TERRAFORMING_OWNER_PATH` (their own path) and refuse an absent executable with exit 2;
+//!   `TERRAFORMING_BIN_DIR`, export `TERRAFORMING_OWNER_PATH` (their own path) and refuse an absent executable with exit 127;
 //!   the skill documents name subcommands and long options;
 //! - policy-distribution `checks.rs`, policy-selftest `suite.rs` and `verify_node_blackbox.sh` run the self-tests and the
 //!   self-test drivers and need exit 0;
@@ -18,7 +18,7 @@
 //! - build_rust_packages.sh: `rust_package_check METADATA_JSON CRATE_DIR` exit 0 / 1 and its summary line;
 //! - install_node_blackbox.sh·verify_node_blackbox.sh: the installed daemon copies (`/usr/local/sbin/easy-vllm-bb-*`) run
 //!   without a launcher — the units' argv, cwd `/`, no owner path — and their `--self-test`;
-//! - wiki-desk `accessor.ts`·`gateway.ts`: `library_access --revoke` rewrites the manifest's `library` block lines and drops
+//! - wiki-desk `accessor.rs`·`gateway.rs`: `library_access --revoke` rewrites the manifest's `library` block lines and drops
 //!   the `wiki-desk-gateway:<id>` line of authorized_keys;
 //! - relay's ledgers keep the keys relay does not own when it rewrites them (`--supervise-step`), and relay keeps refusing
 //!   a sub report with a key outside `task-report.schema.json`;
@@ -144,7 +144,7 @@ fn env_program() -> PathBuf {
         .expect("env on PATH")
 }
 
-/// Every launcher exists; a `TERRAFORMING_BIN_DIR` without the executable is exit 2 with nothing on stdout; the launcher
+/// Every launcher exists; a `TERRAFORMING_BIN_DIR` without the executable is exit 127 with nothing on stdout; the launcher
 /// exports `TERRAFORMING_OWNER_PATH` = its own path to the program it starts; with this build the bin starts (`--help`).
 #[test]
 fn launchers_bin_dir_override_and_owner_path() {
@@ -157,7 +157,7 @@ fn launchers_bin_dir_override_and_owner_path() {
         let path = skill().join("scripts").join(launcher);
         assert!(path.is_file(), "{launcher}");
         let out = launch_with(&empty, &s.0, launcher, &["--help"]);
-        assert_eq!(out.status.code(), Some(2), "{launcher}: no executable");
+        assert_eq!(out.status.code(), Some(127), "{launcher}: no executable");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         std::os::unix::fs::symlink(env_program(), probe.join(stem(launcher))).unwrap();
         let out = launch_with(&probe, &s.0, launcher, &[]);
@@ -454,6 +454,35 @@ fn documented_subcommands_and_long_options() {
     );
 }
 
+/// harness_permission_probe reads `services.*.build` out of a compose file whose services get it from `<<: *gpu-common`
+/// (the shape of `output/<topology>/docker-compose.yaml`): the reader's merge keeps that read.
+#[test]
+fn compose_build_comes_through_the_merge_key() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "terraforming-compose-merge-{}-{n}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    write(
+        &dir.join("output/single/docker-compose.yaml"),
+        "x-gpu-common: &gpu-common\n  build:\n    context: .\n    dockerfile: Dockerfile.source-build\n  runtime: nvidia\nservices:\n  vllm:\n    <<: *gpu-common\n    container_name: v\n",
+    );
+    let files = terraforming_runtime::harness_permission_probe::build_files(&dir, "single")
+        .ok()
+        .flatten();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        files,
+        Some(vec![
+            "docker-compose.yaml".to_string(),
+            "requirements.txt".to_string(),
+            "Dockerfile.source-build".to_string()
+        ])
+    );
+}
+
 /// The check lines of a self-test's merged output: (`[PASS] …` or `PASS …` lines, `[FAIL] …` or `FAIL …` lines).
 fn check_lines(out: &str) -> (usize, usize) {
     let starts = |l: &str, word: &str| {
@@ -516,6 +545,46 @@ fn consumer_self_tests_pass() {
     ] {
         assert_self_test(driver, &launch(&s.0, driver, &[]), min_checks);
     }
+}
+
+#[test]
+fn blackbox_session_refuses_unreadable_budget_without_rewriting_it() {
+    let s = scratch("unreadable-budget");
+    let budget = s.0.join("serve_budget.env");
+    let original = b"# \xff\nfloor_mib=40000\nexpires_epoch=1785463200\nlabel=model-a\n";
+    std::fs::write(&budget, original).unwrap();
+    let out = launch(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[
+            "--node-dir",
+            s.0.to_str().unwrap(),
+            "declare-budget",
+            "--mem-total-mib",
+            "124610",
+            "--weights-mib",
+            "13123",
+            "--kv-mib",
+            "8192",
+            "--overhead-mib",
+            "12265",
+            "--ttl-s",
+            "7200",
+            "--label",
+            "model-b",
+            "--now",
+            "2026-07-31T00:10:00Z",
+        ],
+    );
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(out.stdout.is_empty());
+    assert!(err.starts_with("기존 예산 선언을 읽지 못했다"), "{err}");
+    assert_eq!(std::fs::read(budget).unwrap(), original);
+    let event = std::fs::read_to_string(s.0.join("events/2026-07.jsonl")).unwrap();
+    let event = Json::parse(event.trim_end()).unwrap();
+    assert_eq!(event.at("kind").str(), Some("budget_declare_rejected"));
+    assert_eq!(event.at("reason").str(), Some(err.trim_end()));
 }
 
 /// The `"label": *"…"` sed of budget_renew_loop.sh:145 (label charset `[A-Za-z0-9._-]{1,64}`).
@@ -1002,7 +1071,11 @@ fn bb_capture_proven_carry_forward() {
     let s = scratch("proven");
     let run = |body: Option<&str>| {
         let f = s.0.join("capture_verified.json");
-        let _ = std::fs::remove_file(&f);
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("remove capture fixture {}: {e}", f.display()),
+        }
         if let Some(b) = body {
             write(&f, b);
         }
@@ -1100,17 +1173,11 @@ fn euid() -> u32 {
     line.split_whitespace().nth(2).unwrap().parse().unwrap()
 }
 
-/// Lines with their runs of blanks made one space.
-fn squeezed(body: &str) -> Vec<String> {
-    body.lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect()
-}
-
-/// install_node_blackbox.sh copies the daemons' ELFs into its `$BIN` (`install -m 0755 … $BIN/easy-vllm-bb-<name>`,
-/// :255-263) and its systemd units start the copies with no launcher (:332, :383, :406-407); verify_node_blackbox.sh
-/// :232-245 runs each installed copy's `--self-test` from `/` (exit 0 = deployed). The installer's lines are fixed as it
-/// writes them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
+/// `bb_host install` (launcher install_node_blackbox.sh) copies the daemons' ELFs into `/usr/local/sbin`
+/// (`units::BLACKBOX_ASSETS`) and its systemd units (`units::blackbox_units`) start the copies with no launcher;
+/// `bb_host verify` (launcher verify_node_blackbox.sh) runs each installed copy of `verify::DEPLOYED_EXEC` with
+/// `--self-test` from `/` (exit 0 = deployed). The asset table, the units' `ExecStart` values and that list are fixed as
+/// the Rust sources hold them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
 /// argv[0] the installed path, neither `TERRAFORMING_OWNER_PATH` nor `TERRAFORMING_BIN_DIR` — the copy's place does not
 /// lead to the repository — and a scratch node directory as the installer prepares it (`samples`·`events`·`rollup`).
 /// `PATH` holds only `date` (the lifecycle units' `$(date -u …)`): the host's container, GPU and journal tools are not
@@ -1120,34 +1187,52 @@ fn squeezed(body: &str) -> Vec<String> {
 #[test]
 fn blackbox_daemons_run_as_installed() {
     let s = scratch("installed");
-    let installer = squeezed(
-        &std::fs::read_to_string(skill().join("scripts/node_blackbox/install_node_blackbox.sh"))
-            .unwrap(),
-    );
-    let has = |line: &str| installer.iter().any(|l| l == line);
-    for line in [
-        r#"LIFECYCLE_BIN="$RUST_REL/logs_lifecycle""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_collect" "$BIN/easy-vllm-bb-collect""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_eta" "$BIN/easy-vllm-bb-eta""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_events" "$BIN/easy-vllm-bb-events""#,
-        r#"run install -m 0755 "$LIFECYCLE_BIN" "$BIN/easy-vllm-bb-lifecycle""#,
-        r#"run install -m 0755 "$RUST_REL/regen_envelope" "$BIN/easy-vllm-bb-regen-envelope""#,
-        "ExecStart=$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
-        "ExecStart=$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
-        r#"ExecStart=/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "\$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
-        r#"ExecStart=/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "\$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
+    // The installer is `bb_host install`; its asset table and unit texts are read from the Rust source of truth.
+    use terraforming_runtime::hostsafety::units;
+    for (name, exe) in [
+        ("easy-vllm-bb-collect", "blackbox_collect"),
+        ("easy-vllm-bb-eta", "blackbox_eta"),
+        ("easy-vllm-bb-events", "blackbox_events"),
+        ("easy-vllm-bb-lifecycle", "logs_lifecycle"),
+        ("easy-vllm-bb-regen-envelope", "regen_envelope"),
+        ("easy-vllm-bb-watchdog", "blackbox_watchdog"),
+        ("easy-vllm-bb-tp-watchdog", "blackbox_watchdog"),
+        ("vllm-drop-caches", "vllm_drop_caches"),
     ] {
-        assert!(has(line), "install_node_blackbox.sh lacks: {line}");
+        assert!(
+            units::BLACKBOX_ASSETS.contains(&(name, exe)),
+            "bb_host install lacks the copy {exe} -> {name}"
+        );
     }
-    let verifier = squeezed(
-        &std::fs::read_to_string(skill().join("scripts/node_blackbox/verify_node_blackbox.sh"))
-            .unwrap(),
-    )
-    .join("\n");
-    assert!(verifier.contains("for _b in easy-vllm-bb-eta easy-vllm-bb-collect easy-vllm-bb-events \\\neasy-vllm-bb-lifecycle easy-vllm-bb-regen-envelope; do"), "verify_node_blackbox.sh: the installed copies");
-    assert!(
-        verifier.contains(r#"( cd / && "$_d" --self-test >/dev/null 2>&1 )"#),
-        "verify_node_blackbox.sh: the self-test from /"
+    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR");
+    let execs: Vec<&str> = unit_texts
+        .iter()
+        .flat_map(|(_, u)| units::exec_starts(u))
+        .collect();
+    for exec in [
+        "$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
+        "$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
+        "$BIN/easy-vllm-bb-watchdog mem @vllm 1",
+        "$BIN/easy-vllm-bb-tp-watchdog thermal @vllm 1",
+        r#"/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
+        r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
+    ] {
+        assert!(
+            execs.contains(&exec),
+            "bb_host install units lack ExecStart={exec}: {execs:?}"
+        );
+    }
+    // The verifier (`bb_host verify`, launcher verify_node_blackbox.sh) runs these installed copies' self-tests from `/`.
+    assert_eq!(
+        terraforming_runtime::hostsafety::verify::DEPLOYED_EXEC,
+        [
+            "easy-vllm-bb-eta",
+            "easy-vllm-bb-collect",
+            "easy-vllm-bb-events",
+            "easy-vllm-bb-lifecycle",
+            "easy-vllm-bb-regen-envelope"
+        ],
+        "bb_host verify: the installed copies"
     );
 
     let sbin = s.0.join("sbin");
@@ -1312,7 +1397,7 @@ fn blackbox_daemons_run_as_installed() {
 /// `library_access --revoke --approved-by WHO --node ID --topology T` (the main withdraws a sub's library access point,
 /// SKILL.md §2.7.8): drops the line of the main's `~/.ssh/authorized_keys` that ends with the marker
 /// `wiki-desk-gateway:<id>` (other lines stay) and rewrites the manifest's top-level `library` block — the lines wiki-desk
-/// `accessor.ts` reads with its own YAML subset parser: two-space keys, path values as JSON strings, `access_points.<id>`
+/// `accessor.rs` reads with its own YAML subset parser: two-space keys, path values as JSON strings, `access_points.<id>`
 /// with `identity_file`·`known_hosts` — after the rest of the manifest, which stays; stdout `{"mode": "revoke",
 /// "node_id", "approved_by"}`. Without `--approved-by` it stops (exit 3) and changes nothing. The tree is a copy of the
 /// launcher (the repository is found from it); `HOME` is a scratch directory.
@@ -1326,8 +1411,8 @@ fn library_access_revoke_rewrites_the_block_and_the_marked_line() {
     let home = s.0.join("home");
     let keys = home.join(".ssh/authorized_keys");
     let kept_key = "ssh-ed25519 AAAAkeep me@main";
-    let other_gateway = r#"command="node /w/repo/.claude/skills/wiki-desk/src/gateway.ts --node sub2",restrict ssh-ed25519 AAAAsub2 wiki-desk-gateway:sub2"#;
-    let gateway = r#"command="node /w/repo/.claude/skills/wiki-desk/src/gateway.ts --node sub",restrict ssh-ed25519 AAAAsub wiki-desk-gateway:sub"#;
+    let other_gateway = r#"command="/w/repo/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node sub2",restrict ssh-ed25519 AAAAsub2 wiki-desk-gateway:sub2"#;
+    let gateway = r#"command="/w/repo/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node sub",restrict ssh-ed25519 AAAAsub wiki-desk-gateway:sub"#;
     write(&keys, &format!("{kept_key}\n{gateway}\n{other_gateway}\n"));
     let rest = "# manifest fixture\ntopology: single\ngpus_per_node: 1\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: u\n    work_dir: /w/repo\n  - role: sub\n    host: sub.invalid\n    ssh_user: u\n    work_dir: /w/sub\n    node_id: sub\n";
     let block = "library:\n  transport: local\n  wiki_dir: __llm-wiki\n  repo_root: \"/w/repo\"\n  access_points:\n    sub:\n      identity_file: \"/h/.ssh/k\"\n      known_hosts: \"/h/.ssh/kh\"\n    sub2:\n      identity_file: \"/h/.ssh/k2\"\n      known_hosts: \"/h/.ssh/kh2\"\n";
@@ -1696,32 +1781,11 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
         looks.iter().any(|(n, _)| *n > 0 && *n < total),
         "the rows came one at a time, each flushed: {looks:?}"
     );
-    // thermal_watchdog.sh's reader, the function itself: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
-    let script =
-        std::fs::read_to_string(skill().join("scripts/node_blackbox/thermal_watchdog.sh")).unwrap();
-    let lines: Vec<&str> = script.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.starts_with("tp_read_gpu(){"))
-        .expect("tp_read_gpu in thermal_watchdog.sh");
-    let end = (start..lines.len()).find(|&i| lines[i] == "}").unwrap();
-    let watchdog = Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            "ABSENT=-1\n{}\ntp_read_gpu \"$1\"\nprintf '%s %s\\n' \"$GPU_TS\" \"$GPU_PWR_DW\"\n",
-            lines[start..=end].join("\n")
-        ))
-        .arg("thermal-watchdog")
-        .arg(files.last().unwrap())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(
-        text(&watchdog.stdout),
-        format!("{} 873\n", last[0]),
-        "{}",
-        text(&watchdog.stderr)
+    // the thermal watchdog's reader: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
+    let (ts, pwr_dw) = terraforming_runtime::hostsafety::thermal_watchdog::read_gpu(
+        files.last().unwrap().to_str().unwrap(),
     );
+    assert_eq!((ts.to_string(), pwr_dw), (last[0].clone(), 873));
 }
 
 /// The topology this checkout's constitution declares (`.claude/rules/strategy.topology.md`, `**topology: <t>**`) — the
@@ -1738,6 +1802,190 @@ fn render_main_manifest(topology: &str) -> String {
     format!("topology: {topology}\ncpu_arch: \"aarch64\"\ncuda_version: \"132\"\ngpus_per_node: 1\ngpu_model: \"TEST-GPU\"\nnas_model_path: /srv/test-models\nmodel_source: nas\ninterconnect:\n  type: RoCE v2\n  hca_devices: [testhca0, testhca1]\n  gid_index: 3\n  socket_iface: testif0\n  mtu: 9000\n  bandwidth_gbps: 200\n  platform_preset: test-preset\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n  - role: sub\n    host: sub.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n")
 }
 
+/// evs-rust-261122 b0a-sub-manifest-fix: the single bootstrap render. Without a sub manifest the render succeeds, delivers the main values
+/// file (`output/single/sub_main_values.yaml`: the main facts the sub cannot measure, no secret) but never the main manifest, and writes
+/// no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
+#[test]
+fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
+    let t = rules_topology();
+    if t != "single"
+        || skill()
+            .join("../../../output/single/sub_manifest.yaml")
+            .exists()
+    {
+        return;
+    }
+    let s = scratch("bootstrap");
+    let main = s.0.join("manifest.yaml");
+    write(&main, &render_main_manifest(&t));
+    let o = s.0.join("out");
+    let out = launch(
+        &s.0,
+        "render_sub_env.sh",
+        &[
+            "--topology",
+            &t,
+            "--manifest",
+            main.to_str().unwrap(),
+            "--out",
+            o.to_str().unwrap(),
+            "--no-runtime-block",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();
+    assert!(
+        values.contains("nas_model_path: /srv/test-models"),
+        "{values}"
+    );
+    assert!(values.contains("role: sub"), "{values}");
+    assert!(
+        !values.contains("gpu_model"),
+        "main hardware facts are not in the values file: {values}"
+    );
+    assert!(
+        !o.join("output/single/manifest.yaml").exists(),
+        "the main manifest is not delivered, and no sub manifest exists yet"
+    );
+    let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
+    assert!(
+        !identity.contains("TEST-GPU"),
+        "the main's GPU model is not written into the sub identity"
+    );
+    assert!(identity.contains("자기 manifest 참조"));
+}
+
+/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 1 and named;
+/// a missing input is usage (exit 2). The confirmation time is an input.
+#[test]
+fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
+    let s = scratch("verify");
+    let main = s.0.join("manifest.yaml");
+    write(
+        &main,
+        &render_main_manifest("single").replace(
+            "    host: sub.invalid
+",
+            "    host: sub.invalid
+    hw_verified: true
+",
+        ),
+    );
+    let report = s.0.join("report.json");
+    let peer = s.0.join("peer.json");
+    let summary_body = |driver: &str| {
+        format!("{{\"self_role\":\"sub\",\"topology\":\"single\",\"gpus_per_node\":1,\"gpu_model\":\"SUB-GPU\",\"driver_version\":\"{driver}\",\"cuda_version\":\"132\",\"terraforming\":{{\"complete\":true,\"branch_verified\":true,\"issued_by\":\"sub\"}}}}")
+    };
+    let relay_report = |extra: &str| {
+        format!("{{\"task_id\":\"t1\",\"context_id\":\"c1\",\"turn\":1,\"phase\":\"inspect\",\"status\":\"completed\",\"node_id\":\"sub\",\"self_verification\":{{\"checks_run\":[\"identity\"]}}{extra}}}")
+    };
+    // The relay stores each attempt as {attempt, control, raw_output, report}; --verify-sub-assembly takes that stored file as it is.
+    let stored = |report: &str| {
+        format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}")
+    };
+    let summary = |driver: &str| {
+        stored(&relay_report(&format!(
+            ",\"assembly_summary\":{}",
+            summary_body(driver)
+        )))
+    };
+    write(&peer, "{\"homogeneity\":{\"peer\":{\"gpu_model\":\"SUB-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}}}");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--verify-sub-assembly",
+            report.to_str().unwrap(),
+            "--manifest",
+            main.to_str().unwrap(),
+            "--peer-facts",
+            peer.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        launch(&s.0, "render_sub_env.sh", &args)
+    };
+    write(&report, &summary("580.0.1"));
+    let relay_schema = terraforming_runtime::agent_control::load_schema(
+        &skill().join("sub_node/task-report.schema.json"),
+    )
+    .unwrap();
+    let stored_file: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    let parsed = stored_file
+        .get("report")
+        .expect("stored attempt has a report");
+    assert_eq!(
+        terraforming_runtime::agent_control::schema_violations(parsed, &relay_schema, "$"),
+        Vec::<String>::new(),
+        "the verify input is a report the relay's own schema validation accepts"
+    );
+    let ok = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    let record = text(&ok.stdout);
+    assert!(
+        record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"),
+        "{record}"
+    );
+    write(&report, &summary("999.9.9"));
+    let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
+    assert!(
+        text(&bad.stderr).contains("driver_version"),
+        "{}",
+        text(&bad.stderr)
+    );
+    assert_eq!(
+        text(&bad.stdout),
+        "",
+        "a mismatch produces no confirmation record"
+    );
+    write(&report, &summary_body("580.0.1"));
+    let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(
+        bare.status.code(),
+        Some(2),
+        "a bare summary is not a stored relay attempt: {}",
+        text(&bare.stderr)
+    );
+    assert_eq!(
+        text(&bare.stdout),
+        "",
+        "no confirmation record for an input outside the stored shape"
+    );
+    write(
+        &report,
+        &stored(&format!(
+            "{{\"assembly_summary\":{},\"task_id\":\"t1\"}}",
+            summary_body("580.0.1")
+        )),
+    );
+    let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(
+        off_schema.status.code(),
+        Some(2),
+        "a report missing the schema's required fields is not confirmed: {}",
+        text(&off_schema.stderr)
+    );
+    assert_eq!(text(&off_schema.stdout), "");
+    write(&report, &stored(&relay_report("")));
+    let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
+    assert!(
+        text(&missing.stderr).contains("assembly_summary"),
+        "{}",
+        text(&missing.stderr)
+    );
+    assert_eq!(
+        text(&missing.stdout),
+        "",
+        "no confirmation record without the summary"
+    );
+    write(&report, &summary("580.0.1"));
+    assert_eq!(
+        run(&[]).status.code(),
+        Some(2),
+        "the confirmation time is required"
+    );
+}
+
 /// The sub's manifest reaches the sub through render_sub_env (consumers.md 「영속 데이터」 manifest 줄 모양): `--topology T
 /// --manifest M --sub-manifest S --out O --no-runtime-block` (the overlay only) refuses a sub manifest whose `self_role`
 /// is not `sub` and writes S unchanged to `O/output/T/manifest.yaml`. Its top-level `self_role: sub` line is what
@@ -1750,7 +1998,7 @@ fn render_sub_env_delivers_the_sub_manifest_self_role_line() {
     let t = rules_topology();
     let main = s.0.join("manifest.yaml");
     write(&main, &render_main_manifest(&t));
-    let sub_text = format!("self_role: sub\ntopology: {t}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: main\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n");
+    let sub_text = format!("self_role: sub\ntopology: {t}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n");
     let render = |sub: &Path, out: &Path| {
         launch(
             &s.0,
@@ -2061,7 +2309,6 @@ fn consumer_options_are_taken_by_the_parser() {
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
     // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {

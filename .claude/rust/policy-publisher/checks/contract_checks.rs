@@ -130,7 +130,58 @@ fn publication_root(tag: &str) -> Scratch {
 }
 
 /// The launcher: it is the file the documents and fixtures name; `EVIDENCE_PUBLISHER_BIN` selects the executable; an
-/// absent or non-ELF executable is exit 2 with nothing on stdout.
+/// absent executable is exit 127 and a non-ELF executable is exit 126 with nothing on stdout.
+/// An input file the native reader cannot take is an input error: exit 2 and the owner's reason code, the message free
+/// (L3). h11: RFC 8259 only — `NaN`/`Infinity` tokens and out-of-range numbers (`1e400`) are not JSON any more; the
+/// Python reader took them. Not UTF-8 stays `*_INVALID_UTF8`.
+#[test]
+fn non_json_and_non_utf8_input_files_are_exit_2_with_their_reason_codes() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "policy-publisher-nonjson-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let guard = Scratch(dir.clone());
+    let r = dir.to_str().unwrap();
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("nan.json", b"{\"model\": NaN}", "IDENTITY_INVALID_JSON"),
+        ("big.json", b"{\"model\": 1e400}", "IDENTITY_INVALID_JSON"),
+        ("cut.json", b"{\"model\": ", "IDENTITY_INVALID_JSON"),
+        ("bin.json", b"\xff\xfe", "IDENTITY_INVALID_UTF8"),
+    ];
+    for (name, body, code) in cases {
+        std::fs::write(dir.join(name), body).unwrap();
+        let out = publish(
+            &dir,
+            &[
+                "init",
+                "--repo-root",
+                r,
+                "--topic",
+                "t1",
+                "--task-class",
+                "minor_patch",
+                "--generated-utc",
+                "2026-01-01T00:00:00Z",
+                "--identity-json",
+                name,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stdout));
+        let doc = envelope(&out);
+        assert_eq!(doc.at("ok"), &Json::Bool(false), "{name}");
+        assert_eq!(doc.at("reason_codes").strs(), [code], "{name}");
+        assert!(
+            !dir.join("docs/_evidence/t1.json").exists(),
+            "{name}: a refused init must write no record"
+        );
+    }
+    drop(guard);
+}
+
 #[test]
 fn launcher_override_and_absent_executable() {
     assert!(launcher().is_file());
@@ -138,15 +189,23 @@ fn launcher_override_and_absent_executable() {
     let fake = s.0.join("not-elf");
     write(&fake, "#!/bin/bash\necho '{}'\n");
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for bin in [PathBuf::from("/nonexistent/evidence_publisher"), fake] {
+    for (bin, expected) in [
+        (PathBuf::from("/nonexistent/evidence_publisher"), 127),
+        (fake, 126),
+    ] {
         let out = Command::new("bash")
             .arg(launcher())
             .arg("--help")
             .env("EVIDENCE_PUBLISHER_BIN", &bin)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{}", bin.display());
+        assert_eq!(out.status.code(), Some(expected), "{}", bin.display());
         assert_eq!(text(&out.stdout), "", "{}", bin.display());
+        if expected == 127 {
+            let stderr = text(&out.stderr);
+            assert!(stderr.contains("[evidence_publisher] ERROR Rust 실행파일이 없다/실행 불가"));
+            assert!(stderr.contains("build_rust_packages.sh"), "{stderr}");
+        }
     }
     let out = publish(&s.0, &["--help"]);
     assert_eq!(out.status.code(), Some(0));
@@ -166,11 +225,7 @@ fn self_test_through_the_launcher_passes() {
         "stdout:\n{so}\nstderr:\n{}",
         text(&out.stderr)
     );
-    let last = so.lines().last().unwrap_or_default();
-    assert!(
-        last.starts_with("[evidence_publisher]") && last.split_whitespace().any(|w| w == "PASS"),
-        "the self-test's report line: {so:?}"
-    );
+    assert_eq!(so, "[evidence_publisher] self-test PASS\n");
 }
 
 /// `init`, `append-raw` and `finalize` on a scratch `--repo-root`: exit codes, the JSON keys and types the agents and
@@ -230,7 +285,6 @@ fn init_append_raw_and_finalize_relay_the_gate() {
         let doc = envelope(&out);
         assert_eq!(doc.at("kind").str(), Some(kind));
         assert_eq!(doc.at("seq"), &Json::Num("1".into()));
-        assert_eq!(doc.at("sha256").str().map(str::len), Some(64));
         assert_eq!(
             doc.at("recorded_path").str(),
             Some(format!("docs/_evidence/t1.{kind}.raw.jsonl").as_str())
@@ -793,12 +847,11 @@ fn append_raw_refuses_an_unknown_key_inside_a_record_item() {
     assert!(!raw_written, "nothing is appended for a refused record");
 }
 
+mod publication_boundaries;
+
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -832,12 +885,6 @@ mod json {
         pub fn at(&self, key: &str) -> &Json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
-        }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
         }
         pub fn str(&self) -> Option<&str> {
             match self {

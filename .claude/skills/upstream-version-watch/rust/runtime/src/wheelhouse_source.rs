@@ -20,6 +20,16 @@ pub struct Meta {
 }
 
 impl Meta {
+    pub(crate) fn closure_image(&self) -> J {
+        obj(vec![
+            ("tag", J::opt(&self.tag)),
+            ("id", J::s(&self.id)),
+            ("repo_digests", J::strs(&self.repo_digests)),
+            ("architecture", J::opt(&self.architecture)),
+            ("os", J::opt(&self.os)),
+        ])
+    }
+
     pub fn from_json(j: &J) -> Result<Meta, Err> {
         let id = j.get("id").and_then(|x| x.str()).ok_or_else(|| Err::Crash("KeyError: 'id'".into()))?.to_string();
         let strs = |k: &str| -> Vec<String> { j.get(k).map(|a| a.arr().iter().filter_map(|x| x.str().map(String::from)).collect()).unwrap_or_default() };

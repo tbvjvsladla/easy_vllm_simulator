@@ -1,10 +1,10 @@
-//! The harness's own packages: a closed list of the 16 harness crates (the campaign's `crates.tsv`), each with the
+//! The harness's own packages: a closed list of the 15 harness crates (the campaign's `crates.tsv`), each with the
 //! tracked `Cargo.toml` that declares it and the `[package]` name and version that manifest declares now.
 //!
 //! A source-less package in a lock is exempt from the crates.io rules only when its name and version are one of
 //! these entries **and** the tracked manifest at that entry's path declares exactly that name and version. Any other
-//! source-less package is a `path-unknown` finding: a vendored copy (with or without a tracked lock of its own), a
-//! 17th crate, a harness crate whose version moved without this list, a harness manifest that is not tracked.
+//! source-less package is a `path-unknown` finding: a vendored copy (with or without a tracked lock of its own), an
+//! unregistered crate, a harness crate whose version moved without this list, a harness manifest that is not tracked.
 //!
 //! The list is a tripwire (a closed list that forces a review on change, `.claude/rules/workflow.md` §결정론 규율):
 //! adding a harness crate or raising one's version changes `HARNESS_CRATES` in the same commit, or the check fails.
@@ -14,9 +14,8 @@ use std::path::Path;
 
 use crate::lockfile::string_field;
 
-/// `(tracked manifest, [package] name, [package] version)` of the 16 harness crates.
-pub const HARNESS_CRATES: [(&str, &str, &str); 16] = [
-    (".claude/rust/parity/Cargo.toml", "parity", "0.1.0"),
+/// `(tracked manifest, [package] name, [package] version)` of the 15 harness crates.
+pub const HARNESS_CRATES: [(&str, &str, &str); 15] = [
     (
         ".claude/rust/policy-audit/Cargo.toml",
         "policy-audit",
@@ -89,7 +88,7 @@ pub const HARNESS_CRATES: [(&str, &str, &str); 16] = [
     ),
     (
         ".claude/skills/wiki-desk/rust/Cargo.toml",
-        "wiki-desk-oracle",
+        "wiki-desk",
         "0.1.0",
     ),
 ];
@@ -158,10 +157,10 @@ mod tests {
 
     #[test]
     fn package_name_and_version_only() {
-        let toml = "[package]\nname = \"parity\"\nversion = \"0.1.0\"\n\n[dependencies]\nsyn = { version = \"3\" }\n";
+        let toml = "[package]\nname = \"policy-gate\"\nversion = \"0.1.0\"\n\n[dependencies]\nsyn = { version = \"3\" }\n";
         assert_eq!(
             name_and_version(toml).unwrap(),
-            ("parity".to_string(), "0.1.0".to_string())
+            ("policy-gate".to_string(), "0.1.0".to_string())
         );
         assert!(name_and_version("[package]\nname = \"x\"\nversion.workspace = true\n").is_err());
         assert!(
@@ -174,7 +173,7 @@ mod tests {
     fn the_list_has_sixteen_distinct_crates() {
         let paths: BTreeSet<&str> = HARNESS_CRATES.iter().map(|(m, _, _)| *m).collect();
         let names: BTreeSet<&str> = HARNESS_CRATES.iter().map(|(_, n, _)| *n).collect();
-        assert_eq!((paths.len(), names.len()), (16, 16));
+        assert_eq!((paths.len(), names.len()), (15, 15));
         assert!(paths.iter().all(|m| m.ends_with("/Cargo.toml")));
     }
 

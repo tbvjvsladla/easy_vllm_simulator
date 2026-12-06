@@ -1,10 +1,26 @@
 //! Python `str` text helpers the originals rely on: `splitlines()`, `strip()`, code-point slicing, `re` wrappers.
+use agent_runtime_support::serde_json::Value;
 use fancy_regex::Regex;
 
 /// `str.isspace()` for one code point (Python's whitespace set, wider than Rust's for the 0x1c..0x1f separators).
 pub fn py_isspace(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\x1c' | '\x1d' | '\x1e' | '\x1f' | ' ' | '\u{85}' | '\u{a0}'
-        | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\x0b'
+            | '\x0c'
+            | '\r'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\x1f'
+            | ' '
+            | '\u{85}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
 }
 
 pub fn py_strip(s: &str) -> &str {
@@ -12,7 +28,18 @@ pub fn py_strip(s: &str) -> &str {
 }
 
 fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// `str.splitlines()` (no keepends).
@@ -78,7 +105,11 @@ pub fn findall(rx: &Regex, s: &str) -> Vec<String> {
 
 /// Python `repr(str)` (the quote choice and escapes of CPython).
 pub fn py_repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(quote);
     for c in s.chars() {
@@ -91,7 +122,9 @@ pub fn py_repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c if !is_printable(c) => {
                 let v = c as u32;
                 if v <= 0xff {
@@ -125,7 +158,70 @@ fn is_printable(c: char) -> bool {
 
 /// Python `repr(list_of_str)`.
 pub fn py_repr_list(items: &[String]) -> String {
-    format!("[{}]", items.iter().map(|s| py_repr_str(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| py_repr_str(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// Python `repr(value)` of a JSON value (message text only; a float's exponent spelling is Rust's).
+pub fn repr_value(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) if n.is_f64() => {
+            agent_runtime_support::repr_text::repr_float(n.as_f64().unwrap_or(0.0))
+        }
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => py_repr_str(s),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(repr_value).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, x)| format!("{}: {}", py_repr_str(k), repr_value(x)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// `value.repr()` spelling of [`repr_value`] (failure messages read it off the value).
+pub trait ReprExt {
+    fn repr(&self) -> String;
+}
+
+impl ReprExt for Value {
+    fn repr(&self) -> String {
+        repr_value(self)
+    }
+}
+
+/// `str(value)` of a JSON value.
+pub fn str_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => repr_value(other),
+    }
+}
+
+/// Python truthiness of a JSON value.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
 }
 
 /// `os.path.normpath` for relative POSIX paths.
@@ -136,7 +232,7 @@ pub fn normpath(p: &str) -> String {
         match seg {
             "" | "." => {}
             ".." => {
-                if parts.last().map_or(false, |l| *l != "..") {
+                if parts.last().is_some_and(|l| *l != "..") {
                     parts.pop();
                 } else if !abs {
                     parts.push("..");

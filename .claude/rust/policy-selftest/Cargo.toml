@@ -2,7 +2,7 @@
 name = "policy-selftest"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of the policies runtime self-checks: runtime_selftest.py (pre-commit tripwires and the regression suite), antipattern_scan.py and constitution_lint.py"
+description = "The policies runtime self-checks: runtime_selftest.sh (pre-commit tripwires and the regression suite), antipattern_scan.sh and constitution_lint.sh"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -28,10 +28,6 @@ name = "golden_checks"
 path = "checks/golden_checks.rs"
 
 [[test]]
-name = "pyast_cases"
-path = "checks/pyast_cases.rs"
-
-[[test]]
 name = "hint_suite_cases"
 path = "checks/hint_suite_cases.rs"
 
@@ -40,7 +36,16 @@ path = "checks/hint_suite_cases.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What the pre-commit hook and harness_verify read from the launchers (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
+# The command lines of the three programs (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
+# Name patterns of the tombstone and index lists.
+glob = "=0.3.4"
 # Python json.dumps writers, str semantics and the topology parity library (path dependencies, read-only).
 agent-runtime-support = { path = "../runtime-support" }
 role-contract = { path = "../role-contract" }
@@ -52,9 +57,8 @@ policy-distribution = { path = "../policy-distribution" }
 # The hint-publisher tests: fixture assemblers (`hintlib::cli::fixtures`) and unit judges in-process (the CLI under test is
 # its deployed launcher, a subprocess).
 hint-publisher = { path = "../../skills/hint-publisher/rust" }
-# Python `re`-like engine (lookaround) and SHA-256 of tracked blobs (hashlib.sha256 of the original).
+# Regex with lookaround, and SHA-256 of tracked blobs (tripwire ② digests).
 fancy-regex = "=0.19.2"
 regex-automata = "=0.4.18"
 sha2 = "=0.10.9"
-num-bigint = "=0.4.8"
 libc = "=0.2.191"

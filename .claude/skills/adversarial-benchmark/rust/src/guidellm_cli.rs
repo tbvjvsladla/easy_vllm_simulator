@@ -22,62 +22,69 @@
 //! nested document and the `ValueError` of a malformed engine-log number) ends the program with status 1 and a
 //! traceback, of which only the text before it and the final `Class: message` line are reproduced; warnings
 //! already written stay. Engine-log read problems are warnings.
+use crate::error::ErrorKind;
+use crate::pyfs::os_error_kind;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
-use crate::cli::{
-    on_large_stack, os_error_text, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER,
-};
+use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord, RecordNumber};
+use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::engine_log::{decode_replacing, generation_throughputs};
 use crate::guidellm::{
-    build, carry_prefix_cache, classify_errors, inherit_accept_len, BuildRequest, Failure,
+    build_record, classify_errors, inherit_result, prefix_cache_record, BuildRequest, Failure,
     SpecAxis, BENCH_TOOL,
 };
 use crate::guidellm_selftest::run_self_test;
-use crate::pyjson::{decode_file_text, loads, loads_text, LoadError};
-use crate::pynumber::{float_from_str, round_to_two_places};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::wire_load_failure;
+use crate::repeat_api_cli::{
+    record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow,
+};
 use crate::terminal;
+use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
+use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
-use std::os::unix::ffi::OsStringExt;
 
 const NATIVE_HELP: &str = "parse_guidellm Rust-only commands (the legacy options are unchanged; see -h):\n  parse_guidellm evaluate-jsonl                JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  parse_guidellm spec-source --lite-raw PATH   the _spec_axis_args helper of sweep_bench.sh (prints the warm JSON path)\n  parse_guidellm bench-tool                    the BENCH_TOOL token written into every measurement\n  parse_guidellm native-help                   this text\n";
 const SPEC_SOURCE_USAGE: &str = "usage: parse_guidellm spec-source --lite-raw PATH\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8);
-    match (first.as_deref(), args.len()) {
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(|arg| arg.to_str());
+    match (first, args.len()) {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-source"), _) => run_spec_source(&args[1..], io),
         (Some("bench-tool"), 1) => print_text(io, BENCH_TOOL),
-        (Some("native-help"), 1) => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
-            Err(failure) => print_failed(io, &failure, &PyStr::default()),
+            Err(failure) => print_failed(io, &failure, ""),
         },
         _ => run_legacy(args, io),
     }
 }
 
 fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
-    match io.print(&PyStr::new(text)) {
+    match io.print(text) {
         Ok(()) => 0,
-        Err(failure) => print_failed(io, &failure, &PyStr::default()),
+        Err(failure) => print_failed(io, &failure, ""),
     }
 }
 
 /// The program dies on a failed `print`: the warnings already written, the traceback, status 1.
-fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &PyStr) -> i32 {
-    let mut text = stderr_so_far.clone();
+fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &str) -> i32 {
+    let mut text = stderr_so_far.to_owned();
     text.push_str(TRACEBACK_HEADER);
     text.push_str(&failure.line());
-    text.push_str("\n");
+    text.push('\n');
     write_stderr(io, &text);
     1
 }
@@ -87,7 +94,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &Py
 /// Why the program stops before it prints its result.
 pub(crate) enum Termination {
     /// A diagnosed problem: the line to write to stderr, status 2.
-    Handled(PyStr),
+    Handled(String),
     /// An exception no handler of the original catches: traceback, status 1.
     Uncaught(Failure),
 }
@@ -98,81 +105,39 @@ impl From<Failure> for Termination {
     }
 }
 
-fn error_line(label: &str, detail: &PyStr) -> PyStr {
-    let mut text = PyStr::new(&format!("[parse_guidellm] ERROR {label}: "));
-    text.push_py(detail);
-    text.push_str("\n");
-    text
+fn error_line(label: &str, detail: &str) -> String {
+    format!("[parse_guidellm] ERROR {label}: {detail}\n")
 }
 
 /// `ValueError`s of the library become diagnosed errors (status 2); everything else escapes.
 fn diagnosed(failure: Failure) -> Termination {
     if failure.is_value_error() {
-        let mut text = PyStr::new("[parse_guidellm] ERROR ");
-        text.push_py(&failure.message);
-        text.push_str("\n");
-        Termination::Handled(text)
+        Termination::Handled(format!("[parse_guidellm] ERROR {}\n", failure.message()))
     } else {
         Termination::Uncaught(failure)
     }
 }
 
-/// The exception `json.load` raises for a document, as the class the original would show.
-fn load_failure(error: &LoadError) -> Failure {
-    match error {
-        LoadError::TooDeep { .. } => {
-            let text = error.to_string();
-            Failure::new(
-                "RecursionError",
-                text.strip_prefix("RecursionError: ").unwrap_or(&text),
-            )
-        }
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-        LoadError::Encoding(_) => Failure::new("UnicodeDecodeError", &error.to_string()),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-    }
-}
-
-/// The `OSError` subclass Python raises for an operating-system error number (Linux numbering).
-fn os_error_class(error: &std::io::Error) -> &'static str {
-    match error.raw_os_error() {
-        Some(1 | 13) => "PermissionError",
-        Some(2) => "FileNotFoundError",
-        Some(3) => "ProcessLookupError",
-        Some(4) => "InterruptedError",
-        Some(10) => "ChildProcessError",
-        Some(11) => "BlockingIOError",
-        Some(17) => "FileExistsError",
-        Some(20) => "NotADirectoryError",
-        Some(21) => "IsADirectoryError",
-        Some(32 | 108) => "BrokenPipeError",
-        Some(103) => "ConnectionAbortedError",
-        Some(104) => "ConnectionResetError",
-        Some(110) => "TimeoutError",
-        Some(111) => "ConnectionRefusedError",
-        _ => "OSError",
-    }
-}
-
 /// `open(path, ...).read()`: the bytes, or the `OSError` class and `str(exception)`.
-fn read_file(path: &PyStr) -> Result<Vec<u8>, (&'static str, String)> {
-    let bytes = path
-        .to_surrogateescape_bytes()
-        .map_err(|failure| ("UnicodeEncodeError", failure.message()))?;
-    std::fs::read(std::ffi::OsString::from_vec(bytes))
-        .map_err(|error| (os_error_class(&error), os_error_text(&error, path)))
+fn read_file(path: &Path) -> Result<Vec<u8>, (ErrorKind, String)> {
+    std::fs::read(path).map_err(|error| {
+        (
+            os_error_kind(&error),
+            crate::cli::os_path_error(&error, path),
+        )
+    })
 }
 
 /// `_load`: the JSON document of a file, or the reason the original stops (status 2 with the label).
-fn load_json(path: &PyStr, label: &str) -> Result<PyValue, Termination> {
+fn load_json(path: &Path, label: &str) -> Result<JsonRecord, Termination> {
     let bytes = read_file(path)
-        .map_err(|(_, message)| Termination::Handled(error_line(label, &PyStr::new(&message))))?;
-    let parsed = decode_file_text(&bytes).and_then(|text| loads_text(&text));
+        .map_err(|(_, message)| Termination::Handled(error_line(label, &message)))?;
+    let parsed = JsonRecord::parse_file(&bytes);
     parsed.map_err(|error| {
         if error.is_value_error() {
-            Termination::Handled(error_line(label, &PyStr::new(&error.to_string())))
+            Termination::Handled(error_line(label, &error.to_string()))
         } else {
-            Termination::Uncaught(load_failure(&error))
+            Termination::Uncaught(wire_load_failure(&error))
         }
     })
 }
@@ -183,7 +148,7 @@ fn load_json(path: &PyStr, label: &str) -> Result<PyValue, Termination> {
 ///
 /// Only `OSError` is handled (a warning); a figure that is not a number (the pattern also matches a lone comma)
 /// ends the program, unlike `parse_bench`.
-fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Termination> {
+fn engine_max(path: &Path, stderr: &mut String) -> Result<Option<f64>, Termination> {
     let bytes = match read_file(path) {
         Ok(bytes) => bytes,
         Err((_, message)) => {
@@ -194,7 +159,7 @@ fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Terminati
     let text = decode_replacing(&bytes);
     let mut best: Option<f64> = None;
     for found in generation_throughputs(&text) {
-        let number = float_from_str(&PyStr::new(&found.replace(',', "")))
+        let number = float_from_text(&found.replace(',', ""))
             .map_err(|error| Termination::Uncaught(error.into()))?;
         if best.is_none_or(|current| number > current) {
             best = Some(number);
@@ -205,43 +170,47 @@ fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Terminati
 
 /// `prefix_cache_run`: the observation of the run's prefix-cache counters, carried into the output.
 pub(crate) fn prefix_cache_run(
-    path: Option<&PyStr>,
-    stderr: &mut PyStr,
-) -> Result<PyValue, Termination> {
-    let Some(path) = path.filter(|path| !path.is_empty()) else {
-        return Ok(PyValue::None);
+    path: Option<&Path>,
+    stderr: &mut String,
+) -> Result<Record, Termination> {
+    load_prefix_cache(path, stderr).map(JsonRecord::into_open)
+}
+
+fn load_prefix_cache(path: Option<&Path>, stderr: &mut String) -> Result<JsonRecord, Termination> {
+    let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) else {
+        return Ok(JsonRecord::Native(Value::Null));
     };
     let observation = load_json(path, "--prefix-cache-json")?;
-    let carry = carry_prefix_cache(&observation)?;
-    if let Some(warning) = carry.warning {
-        stderr.push_py(&warning);
+    let (record, warning) = prefix_cache_record(observation.value())?;
+    if let Some(warning) = warning {
+        stderr.push_str(&warning);
     }
-    Ok(carry.record)
+    Ok(record)
 }
 
 // ── legacy interface ────────────────────────────────────────────────────────────
 
 /// The parsed, truthiness-normalised options (an empty path counts as not given).
 struct Options {
-    benchmarks_json: PyStr,
-    engine_log: Option<PyStr>,
+    benchmarks_json: PathBuf,
+    engine_log: Option<PathBuf>,
     benchmark_index: BigInt,
-    accept_len_src: Option<PyStr>,
-    post_health_json: Option<PyStr>,
-    prefix_cache_json: Option<PyStr>,
+    accept_len_src: Option<PathBuf>,
+    post_health_json: Option<PathBuf>,
+    prefix_cache_json: Option<PathBuf>,
     max_error_rate: f64,
 }
 
 /// What the heavy part of a run hands back to the thread that owns the streams.
 struct Finished {
     exit_code: i32,
-    stdout: Option<PyStr>,
-    stderr: PyStr,
+    stdout: Option<agent_runtime_support::json::wire::Text<'static>>,
+    stderr: String,
 }
 
 const SPEC_AXIS_REQUIRED: &str = "[parse_guidellm] ERROR spec 축을 정하라 — --accept-len-src(lite 레그 승계) 또는 --spec-axis-absent(부재 명시) 중 **정확히 하나**.\n  GuideLLM 은 수용길이를 보고하지 않는데 verdict_rule 은 spec_on 으로 물리 상한을\n  R_token/R_fp 중에서 고른다. 조용히 False 를 적으면 spec 이 켜진 모델의 상한이 낮게\n  잡혀 거짓 판정이 된다 — 부재와 결측을 가른다.\n";
 
-fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&PARSE_GUIDELLM, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -249,41 +218,38 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 PARSE_GUIDELLM.usage(terminal::columns()),
                 PARSE_GUIDELLM.prog
-            ));
-            text.push_py(&message);
-            text.push_str("\n");
+            );
+            text.push_str(&message);
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
     };
     if matches.flag(arg::SELF_TEST) {
         let report = run_self_test();
-        if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
-            return print_failed(io, &failure, &PyStr::default());
+        if let Err(failure) = io.print_lines(&report.stdout) {
+            return print_failed(io, &failure, "");
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     let given = |action: usize| {
         matches
-            .value(action)
-            .filter(|path| !path.is_empty())
-            .cloned()
+            .path(action)
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
     };
     let Some(benchmarks_json) = given(arg::BENCHMARKS_JSON) else {
-        write_stderr(
-            io,
-            &PyStr::new("[parse_guidellm] ERROR --benchmarks-json 은 필수다\n"),
-        );
+        write_stderr(io, "[parse_guidellm] ERROR --benchmarks-json 은 필수다\n");
         return 2;
     };
     let accept_len_src = given(arg::ACCEPT_LEN_SRC);
     if accept_len_src.is_some() == matches.flag(arg::SPEC_AXIS_ABSENT) {
-        write_stderr(io, &PyStr::new(SPEC_AXIS_REQUIRED));
+        write_stderr(io, SPEC_AXIS_REQUIRED);
         return 2;
     }
     let options = Options {
@@ -300,7 +266,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     };
     let finished = on_large_stack(move || execute(&options));
     if let Some(output) = &finished.stdout {
-        if let Err(failure) = io.print_body(output) {
+        if let Err(failure) = io.print_json_body(output) {
             return print_failed(io, &failure, &finished.stderr);
         }
     }
@@ -310,7 +276,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 /// Everything of the original's `main` after the argument checks.
 fn execute(options: &Options) -> Finished {
-    let mut stderr = PyStr::default();
+    let mut stderr = String::new();
     match produce(options, &mut stderr) {
         Ok(output) => Finished {
             exit_code: 0,
@@ -318,7 +284,7 @@ fn execute(options: &Options) -> Finished {
             stderr,
         },
         Err(Termination::Handled(line)) => {
-            stderr.push_py(&line);
+            stderr.push_str(&line);
             Finished {
                 exit_code: 2,
                 stdout: None,
@@ -327,8 +293,8 @@ fn execute(options: &Options) -> Finished {
         }
         Err(Termination::Uncaught(failure)) => {
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_py(&failure.line());
-            stderr.push_str("\n");
+            stderr.push_str(&failure.line());
+            stderr.push('\n');
             Finished {
                 exit_code: 1,
                 stdout: None,
@@ -338,11 +304,14 @@ fn execute(options: &Options) -> Finished {
     }
 }
 
-fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> {
+fn produce(
+    options: &Options,
+    stderr: &mut String,
+) -> Result<agent_runtime_support::json::wire::Text<'static>, Termination> {
     let mut spec = SpecAxis::declared_absent();
     if let Some(path) = &options.accept_len_src {
         let source = load_json(path, "--accept-len-src")?;
-        spec = inherit_accept_len(&source, &PyValue::Str(path.clone())).map_err(diagnosed)?;
+        spec = crate::guidellm::inherit_file_result(source.value(), path).map_err(diagnosed)?;
     }
     let engine_max = match &options.engine_log {
         Some(path) => engine_max(path, stderr)?,
@@ -353,274 +322,134 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
     let mut server_alive_at_bench_end = None;
     if let Some(path) = &options.post_health_json {
         let health = load_json(path, "--post-health-json")?;
-        let value = match &health {
-            PyValue::Dict(map) => map.get("server_alive_at_bench_end"),
-            _ => None,
-        };
-        match value {
-            Some(PyValue::Bool(alive)) => server_alive_at_bench_end = Some(*alive),
-            other => {
-                let shown = other.map_or_else(|| "None".to_string(), PyValue::repr);
-                return Err(Termination::Handled(PyStr::new(&format!(
+        let value = health.value().get("server_alive_at_bench_end");
+        server_alive_at_bench_end = value.and_then(|value| value.boolean());
+        if server_alive_at_bench_end.is_none() {
+            let shown = value.map_or_else(|| "None".to_string(), CampaignField::repr);
+            return Err(Termination::Handled(format!(
                     "[parse_guidellm] ERROR --post-health-json 에 server_alive_at_bench_end(boolean) 가 없다: {shown}\n"
-                ))));
-            }
+            )));
         }
     }
     let document = load_json(&options.benchmarks_json, "--benchmarks-json")?;
+    let index = JsonRecord::from_integer(options.benchmark_index.clone());
+    let engine = engine_max.map_or(JsonRecord::NULL, JsonRecord::from_float);
+    let spec = JsonRecord::Open(spec.to_value());
+    let rate = JsonRecord::from_float(options.max_error_rate);
+    let liveness = JsonRecord::Native(server_alive_at_bench_end.into());
     let request = BuildRequest {
-        benchmark_index: PyValue::Int(options.benchmark_index.clone()),
-        engine_max: engine_max.map_or(PyValue::None, PyValue::Float),
-        spec: spec.to_value(),
-        max_error_rate: PyValue::Float(options.max_error_rate),
-        server_alive_at_bench_end: server_alive_at_bench_end.map_or(PyValue::None, PyValue::Bool),
+        benchmark_index: index.value(),
+        engine_max: engine.value(),
+        spec: spec.value(),
+        max_error_rate: rate.value(),
+        server_alive_at_bench_end: liveness.value(),
     };
-    let PyValue::Dict(mut measurement) = build(&document, &request).map_err(diagnosed)? else {
-        unreachable!("build returns an object")
-    };
-    let prefix = prefix_cache_run(options.prefix_cache_json.as_ref(), stderr)?;
-    measurement.set("prefix_cache_run", prefix);
-    let mut json = PyValue::Dict(measurement)
-        .dumps_pretty()
-        .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
+    let mut measurement = build_record(document.value(), &request).map_err(diagnosed)?;
+    let prefix = load_prefix_cache(options.prefix_cache_json.as_deref(), stderr)?;
+    measurement.set_record("prefix_cache_run", prefix);
+    let mut json = measurement.dumps_pretty().map_err(|error| {
+        crate::campaign_record::record_encode_failure(error)
+            .with_diagnostic(crate::campaign_record::encode_error_text(error))
+    })?;
     json.push_str("\n");
     Ok(json)
 }
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-/// The wire encoding of the opt-in JSON transport (`result_json`); a bridge checks it to fail loudly against a
-/// native binary that predates the transport.
-const JSON_VALUES_ENCODING: &str = "json-values-v1";
-
-/// How a row's result is put on the wire.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Wire {
-    /// `{id, kind: value, value}` / `{id, kind: exception, type, message}`: the result is a nested JSON value.
-    Values,
-    /// `result_json: true`: `{id, encoding, kind: value, value_json}`: the whole result as compact ASCII JSON text,
-    /// so the record around it never adds depth to the result.
-    JsonText,
-}
-
-fn exception_record(id: PyValue, failure: &Failure, wire: Wire) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("id", id);
-    if wire == Wire::JsonText {
-        map.set("encoding", PyValue::str(JSON_VALUES_ENCODING));
-    }
-    map.set("kind", PyValue::str("exception"));
-    map.set("type", PyValue::str(failure.class));
-    map.set("message", PyValue::Str(failure.message.clone()));
-    PyValue::Dict(map)
-}
-
-fn value_record(id: PyValue, value: PyValue, wire: Wire) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("id", id.clone());
-    match wire {
-        Wire::Values => {
-            map.set("kind", PyValue::str("value"));
-            map.set("value", value);
-        }
-        Wire::JsonText => match value.dumps_ascii() {
-            Ok(text) => {
-                map.set("encoding", PyValue::str(JSON_VALUES_ENCODING));
-                map.set("kind", PyValue::str("value"));
-                map.set("value_json", PyValue::str(&text));
-            }
-            Err(error) => {
-                return exception_record(
-                    id,
-                    &Failure::new(error.python_type(), &error.to_string()),
-                    wire,
-                )
-            }
-        },
-    }
-    PyValue::Dict(map)
-}
-
-fn transport_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
-}
-
 fn key_error(name: &str) -> Failure {
-    Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr()))
+    Failure::Builtin(ErrorKind::KeyError, repr_str(name))
 }
 
-/// The arguments of one operation row, as the Python function would receive them. Nothing is checked here: a
-/// value of any JSON type reaches the library, which uses it, stores it or fails at the operation that needs it
-/// (and an absent one is the original signature's default).
-struct Arguments(PyDict);
-
-impl Arguments {
-    fn required(&self, name: &str) -> Result<&PyValue, Failure> {
-        self.0.get(name).ok_or_else(|| key_error(name))
-    }
-
-    fn optional(&self, name: &str, default: PyValue) -> PyValue {
-        self.0.get(name).cloned().unwrap_or(default)
-    }
-}
-
-fn evaluate_operation(operation: &str, arguments: &Arguments) -> Result<PyValue, Failure> {
+fn evaluate_operation(
+    operation: &str,
+    arguments: PreparedArguments<'_>,
+) -> Result<Record, Failure> {
     let defaults = BuildRequest::default();
+    let optional = |name, default| {
+        arguments
+            .record(name)
+            .map(JsonRecord::into_open)
+            .unwrap_or(default)
+    };
+    let record = |name| arguments.record(name).ok_or_else(|| key_error(name));
     match operation {
         "build" => {
+            let supplied = |key, default| arguments.record(key).unwrap_or(default);
+            let index = supplied("benchmark_index", JsonRecord::Native(0.into()));
+            let engine = supplied("engine_max", JsonRecord::NULL);
+            let spec = supplied("spec", JsonRecord::NULL);
+            let rate = supplied("max_error_rate", JsonRecord::from_float(0.0));
+            let liveness = supplied("server_alive_at_bench_end", JsonRecord::NULL);
             let request = BuildRequest {
-                benchmark_index: arguments.optional("benchmark_index", defaults.benchmark_index),
-                engine_max: arguments.optional("engine_max", defaults.engine_max),
-                spec: arguments.optional("spec", defaults.spec),
-                max_error_rate: arguments.optional("max_error_rate", defaults.max_error_rate),
-                server_alive_at_bench_end: arguments.optional(
-                    "server_alive_at_bench_end",
-                    defaults.server_alive_at_bench_end,
-                ),
+                benchmark_index: index.value(),
+                engine_max: engine.value(),
+                spec: spec.value(),
+                max_error_rate: rate.value(),
+                server_alive_at_bench_end: liveness.value(),
             };
-            build(arguments.required("doc")?, &request)
+            let document = record("doc")?;
+            build_record(document.value(), &request).map(JsonRecord::into_open)
         }
         "inherit_accept_len" => {
-            let spec = inherit_accept_len(arguments.required("src")?, arguments.required("path")?)?;
-            let mut out = PyDict::with_capacity(2);
-            out.set("accept_len", spec.accept_len);
-            out.set("source", spec.source);
-            Ok(PyValue::Dict(out))
+            let spec = inherit_result(
+                record("src")?.value(),
+                &record("path")?.value().display_text(),
+            )?;
+            Ok(spec.to_value())
         }
         "classify_errors" => {
             let split = classify_errors(
-                arguments.required("run")?,
-                &arguments.optional("benchmark_index", defaults.benchmark_index),
-                &arguments.optional(
+                &record("run")?.into_open(),
+                &optional("benchmark_index", defaults.benchmark_index),
+                &optional(
                     "server_alive_at_bench_end",
                     defaults.server_alive_at_bench_end,
                 ),
             )?;
-            Ok(split.map_or(PyValue::None, |split| split.to_value()))
+            Ok(split.map_or(Record::Null, |split| split.to_value()))
         }
-        other => Err(Failure::new(
-            "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
+            &format!("unknown operation {}", repr_str(other)),
         )),
     }
 }
 
-/// The arguments of a row: `arguments` (nested JSON, the standard form) or `arguments_json` (each argument a raw
-/// JSON text decoded on its own, so a document near the nesting limit is not nested one level deeper by the
-/// request around it). The two are mutually exclusive.
-fn row_arguments(row: &PyDict) -> Result<Arguments, Failure> {
-    match (row.get("arguments"), row.get("arguments_json")) {
-        (Some(_), Some(_)) => Err(transport_error(
-            "arguments and arguments_json are mutually exclusive",
-        )),
-        (Some(PyValue::Dict(arguments)), None) => Ok(Arguments(arguments.clone())),
-        (Some(other), None) => Err(transport_error(&format!(
-            "arguments must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, Some(PyValue::Dict(texts))) => {
-            let mut decoded = PyDict::new();
-            for (name, text) in texts.iter() {
-                let PyValue::Str(text) = text else {
-                    return Err(transport_error(&format!(
-                        "arguments_json values must be JSON texts, got {}",
-                        text.type_name()
-                    )));
-                };
-                let value = loads_text(text).map_err(|error| load_failure(&error))?;
-                decoded.insert(name.clone(), value);
-            }
-            Ok(Arguments(decoded))
-        }
-        (None, Some(other)) => Err(transport_error(&format!(
-            "arguments_json must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, None) => Err(key_error("arguments")),
-    }
-}
-
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &transport_error("operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>) -> Record {
+    let id = row.id_record();
+    let output = row.output();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(key_error("operation")),
-        };
-        evaluate_operation(&operation, &row_arguments(map)?)
+        let operation = row.operation()?;
+        if !row.has_arguments() {
+            return Err(key_error("arguments"));
+        }
+        evaluate_operation(&operation, row.arguments()?)
     })();
     match outcome {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, output),
+        Err(failure) => record_exception(id, &failure, output),
     }
 }
 
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &PyStr::new(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[parse_guidellm] ERROR stdin: {error}\n"));
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &PyStr::new(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[parse_guidellm] ERROR stdin: {error}\n"));
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads(line) {
-                Ok(row) => evaluate_row(&row),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), &error.to_string()),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
-    match io.print_lines(&PyStr::new(&output)) {
+    let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
+    match io.print_lines(&output) {
         Ok(()) => 0,
-        Err(failure) => print_failed(io, &failure, &PyStr::default()),
+        Err(failure) => print_failed(io, &failure, ""),
     }
 }
 
@@ -629,7 +458,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
 /// What a lite raw document's `bench_warm_json` names to `os.stat` and `open`: a path, or - for a JSON integer
 /// or boolean - an open file descriptor of this process (`os.stat(3)` and `open(3)` take the number as one).
 enum WarmTarget {
-    Path(PyStr),
+    Path(PathBuf),
     Descriptor(i32),
 }
 
@@ -637,27 +466,31 @@ impl WarmTarget {
     /// `os.stat`'s conversion of the value: a string is a path, an integer is a descriptor number (`bool` is an
     /// integer), anything else is a `TypeError`, and a number outside a C `int` is an `OverflowError`; neither
     /// is caught by `os.path.isfile`.
-    fn of(warm: &PyValue) -> Result<Self, Failure> {
-        let number = match warm {
-            PyValue::Str(path) => return Ok(WarmTarget::Path(path.clone())),
-            PyValue::Int(number) => number.clone(),
-            PyValue::Bool(flag) => BigInt::from(u8::from(*flag)),
-            other => {
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!(
-                        "stat: path should be string, bytes, os.PathLike or integer, not {}",
-                        other.type_name()
-                    ),
-                ))
-            }
+    fn of(warm: CampaignField<'_>) -> Result<Self, Failure> {
+        if warm.type_name() == "str" {
+            let path = warm.path()?;
+            crate::pyfs::check_path(&path).map_err(crate::pyfs::FsFailure::into_failure)?;
+            return Ok(WarmTarget::Path(path));
+        }
+        let Some(RecordNumber::Int(number)) = warm.number() else {
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
+                    "stat: path should be string, bytes, os.PathLike or integer, not {}",
+                    warm.type_name()
+                ),
+            ));
         };
         match number.to_i32() {
             Some(descriptor) => Ok(WarmTarget::Descriptor(descriptor)),
-            None if number > BigInt::zero() => {
-                Err(Failure::new("OverflowError", "fd is greater than maximum"))
-            }
-            None => Err(Failure::new("OverflowError", "fd is less than minimum")),
+            None if number > BigInt::zero() => Err(Failure::builtin(
+                ErrorKind::OverflowError,
+                "fd is greater than maximum",
+            )),
+            None => Err(Failure::builtin(
+                ErrorKind::OverflowError,
+                "fd is less than minimum",
+            )),
         }
     }
 
@@ -666,10 +499,7 @@ impl WarmTarget {
     /// kernel's `fstat` of that descriptor); a descriptor that is not open, or a negative number, is `None`.
     fn status(&self) -> Option<std::fs::Metadata> {
         match self {
-            WarmTarget::Path(path) => {
-                let bytes = path.to_surrogateescape_bytes().ok()?;
-                std::fs::metadata(std::ffi::OsString::from_vec(bytes)).ok()
-            }
+            WarmTarget::Path(path) => std::fs::metadata(path).ok(),
             WarmTarget::Descriptor(number) if *number >= 0 => {
                 std::fs::metadata(format!("/proc/self/fd/{number}")).ok()
             }
@@ -684,7 +514,7 @@ impl WarmTarget {
     }
 
     /// `json.load(open(target, encoding="utf-8"))`'s read: the bytes, or the `OSError` class and message.
-    fn read(&self) -> Result<Vec<u8>, (&'static str, String)> {
+    fn read(&self) -> Result<Vec<u8>, (ErrorKind, String)> {
         match self {
             WarmTarget::Path(path) => read_file(path),
             WarmTarget::Descriptor(number) => read_descriptor(*number),
@@ -701,7 +531,7 @@ impl WarmTarget {
 /// this process (`WarmTarget::status`), the process runs this on a single worker while the rest of the program
 /// holds no other handle to it (only the standard streams, which the standard library never closes), and the
 /// descriptor is consumed exactly once here - so ownership moves to the `File`, which closes it on drop.
-fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_descriptor(number: i32) -> Result<Vec<u8>, (ErrorKind, String)> {
     use std::io::Read;
     use std::os::fd::{FromRawFd, RawFd};
     // SAFETY: see the function documentation; `number` was verified open and is not used again afterwards.
@@ -719,43 +549,44 @@ fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
             Some(errno) => format!("[Errno {errno}] {message}"),
             None => message,
         };
-        (os_error_class(&error), message)
+        (os_error_kind(&error), message)
     })?;
     Ok(bytes)
 }
 
 /// The inline body of `_spec_axis_args`: `Ok(warm)` is what it prints, `Err` is `sys.exit(f"{Class}: {msg}")`
 /// (status 1) or an exception the body does not handle.
-fn spec_source(raw: &PyStr) -> Result<PyValue, SpecSourceStop> {
+fn spec_source(raw: &Path) -> Result<Vec<u8>, SpecSourceStop> {
     let document = read_json_file(raw)?;
-    let warm = match &document {
-        PyValue::Dict(map) => map.get("bench_warm_json").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    if !warm.is_truthy() {
-        return Err(SpecSourceStop::Exit(Failure::new(
-            "ValueError",
+    let warm = document
+        .value()
+        .get("bench_warm_json")
+        .unwrap_or(CampaignField::NULL);
+    if !warm.truthy() {
+        return Err(SpecSourceStop::Exit(Failure::builtin(
+            ErrorKind::ValueError,
             "lite raw 에 bench_warm_json 이 없다",
         )));
     }
-    let target = WarmTarget::of(&warm).map_err(SpecSourceStop::Crash)?;
+    let target = WarmTarget::of(warm).map_err(SpecSourceStop::Crash)?;
     if !target.is_usable() {
-        let mut message = PyStr::new("bench_warm_json 부재/빈 파일: ");
-        message.push_py(&warm.display_text());
-        return Err(SpecSourceStop::Exit(Failure::with_message(
-            "ValueError",
-            message,
+        return Err(SpecSourceStop::Exit(Failure::Builtin(
+            ErrorKind::ValueError,
+            format!("bench_warm_json 부재/빈 파일: {}", warm.display_text()),
         )));
     }
     let source = read_json_bytes(target.read())?;
-    inherit_accept_len(&source, &warm).map_err(|failure| {
+    inherit_result(source.value(), &warm.display_text()).map_err(|failure| {
         if failure.is_value_error() {
             SpecSourceStop::Exit(failure)
         } else {
             SpecSourceStop::Crash(failure)
         }
     })?;
-    Ok(warm)
+    Ok(match target {
+        WarmTarget::Path(path) => path.as_os_str().as_encoded_bytes().to_vec(),
+        WarmTarget::Descriptor(_) => warm.display_text().into_bytes(),
+    })
 }
 
 enum SpecSourceStop {
@@ -766,52 +597,50 @@ enum SpecSourceStop {
 }
 
 /// `json.load(open(path, encoding="utf-8"))` with the handler of the helper around it.
-fn read_json_file(path: &PyStr) -> Result<PyValue, SpecSourceStop> {
+fn read_json_file(path: &Path) -> Result<JsonRecord, SpecSourceStop> {
     read_json_bytes(read_file(path))
 }
 
 /// The decode and parse of what `open(...)` read, under the helper's `except (OSError, ValueError)`.
 fn read_json_bytes(
-    read: Result<Vec<u8>, (&'static str, String)>,
-) -> Result<PyValue, SpecSourceStop> {
+    read: Result<Vec<u8>, (ErrorKind, String)>,
+) -> Result<JsonRecord, SpecSourceStop> {
     let bytes =
-        read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::new(class, &message)))?;
-    decode_file_text(&bytes)
-        .and_then(|text| loads_text(&text))
-        .map_err(|error| {
-            if error.is_value_error() {
-                SpecSourceStop::Exit(load_failure(&error))
-            } else {
-                SpecSourceStop::Crash(load_failure(&error))
-            }
-        })
+        read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::builtin(class, &message)))?;
+    JsonRecord::parse_file(&bytes).map_err(|error| {
+        if error.is_value_error() {
+            SpecSourceStop::Exit(wire_load_failure(&error))
+        } else {
+            SpecSourceStop::Crash(wire_load_failure(&error))
+        }
+    })
 }
 
-fn run_spec_source(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_spec_source(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
-        write_stderr(io, &PyStr::new(SPEC_SOURCE_USAGE));
+        write_stderr(io, SPEC_SOURCE_USAGE);
         return 2;
     };
-    if !flag.equals("--lite-raw") {
-        write_stderr(io, &PyStr::new(SPEC_SOURCE_USAGE));
+    if flag != "--lite-raw" {
+        write_stderr(io, SPEC_SOURCE_USAGE);
         return 2;
     }
-    let path = path.clone();
+    let path = PathBuf::from(path);
     match on_large_stack(move || spec_source(&path)) {
-        Ok(warm) => match io.print(&warm.display_text()) {
+        Ok(warm) => match io.print_encoded(&warm) {
             Ok(()) => 0,
-            Err(failure) => print_failed(io, &failure, &PyStr::default()),
+            Err(failure) => print_failed(io, &failure, ""),
         },
         Err(SpecSourceStop::Exit(failure)) => {
             let mut text = failure.line();
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             1
         }
         Err(SpecSourceStop::Crash(failure)) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&failure.line());
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&failure.line());
+            text.push('\n');
             write_stderr(io, &text);
             1
         }

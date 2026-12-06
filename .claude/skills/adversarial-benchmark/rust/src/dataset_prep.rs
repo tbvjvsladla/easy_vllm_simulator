@@ -7,19 +7,25 @@
 //! `1`), `c == target` accepts a float equal to an integer, and every failing operation raises the exception
 //! (class and message) CPython raises. Paths are `pathlib` paths: their text is normalised and an `OSError` names the
 //! normalised text.
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{
+    CampaignField as JsonField, CampaignRecord as JsonRecord, RecordNumber,
+};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text_objects, LoadError};
-use crate::pyops::{compare, subtract, Compare};
-use crate::pysort::py_eq;
-use crate::pystr::PyStr;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
-use crate::repeat_api_cli::load_failure;
+use crate::repeat_api_cli::wire_load_failure;
+use crate::repeat_text::native_text as cat;
+use crate::report_support::{json_text, JsonText, ReportValue};
+use agent_runtime_support::encoding::decode_utf8;
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use ring::digest::{Context, SHA256};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The prepared dataset and its key record inside a cache folder.
 pub const PREP_NAME: &str = "prepared.jsonl";
@@ -30,25 +36,40 @@ pub const OUTPUT_COUNT_COL: &str = "output_tokens_count";
 /// A target length farther than this from the requested one means the preprocessing missed it.
 const TARGET_TOLERANCE: i64 = 8;
 
-/// Where the original program writes `sys.stdout` and `sys.stderr` while a command runs.
+/// Text streams available to a benchmark command or self-test.
 pub trait Console {
-    /// `print(line)`: the text is encoded for the stream first, so a lone surrogate is a `UnicodeEncodeError`.
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure>;
-    /// `sys.stdout.write(text)`: the text as it is, no newline added (a partial line stays partial).
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure>;
-    /// `sys.stdout.flush()`.
+    /// Print one line, including its trailing newline.
+    fn print(&mut self, line: &str) -> Result<(), Failure>;
+    /// Write text without adding a newline.
+    fn write(&mut self, text: &str) -> Result<(), Failure>;
+    /// Flush stdout.
     fn flush(&mut self) -> Result<(), Failure>;
-    /// `parser.print_help()`: one write of the whole text.
+    /// Print the complete help text in one write.
     fn help(&mut self, text: &str);
-    /// `sys.stderr.write(text)`.
-    fn error(&mut self, text: &PyStr);
+    /// Write a diagnostic as UTF-8.
+    fn error(&mut self, text: &str);
+
+    /// Write a serialized open JSON value followed by a newline.
+    fn print_wire(&mut self, line: &wire::Text<'_>) -> Result<(), Failure> {
+        let line = line.as_str().ok_or_else(|| invalid_wire_output(line))?;
+        self.print(line)
+    }
 }
 
-/// A console that keeps what was written (the transport and the self-test use it).
+fn invalid_wire_output(text: &wire::Text<'_>) -> Failure {
+    Failure::Builtin(
+        ErrorKind::UnicodeEncodeError,
+        crate::pyfs::strict_utf8(text)
+            .expect_err("non-scalar wire text")
+            .to_string(),
+    )
+}
+
+/// A console that records its UTF-8 output for the JSON API and self-tests.
 #[derive(Default)]
 pub struct Recorder {
-    pub stdout: PyStr,
-    pub stderr: PyStr,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl Console for Recorder {
@@ -56,20 +77,14 @@ impl Console for Recorder {
         Ok(())
     }
 
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure> {
-        if let Err(failure) = text.to_surrogateescape_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.message()));
-        }
-        self.stdout.push_py(text);
+    fn write(&mut self, text: &str) -> Result<(), Failure> {
+        self.stdout.push_str(text);
         Ok(())
     }
 
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure> {
-        if let Err(failure) = line.to_surrogateescape_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.message()));
-        }
-        self.stdout.push_py(line);
-        self.stdout.push_str("\n");
+    fn print(&mut self, line: &str) -> Result<(), Failure> {
+        self.stdout.push_str(line);
+        self.stdout.push('\n');
         Ok(())
     }
 
@@ -77,145 +92,110 @@ impl Console for Recorder {
         self.stdout.push_str(text);
     }
 
-    fn error(&mut self, text: &PyStr) {
-        self.stderr.push_py(text);
+    fn error(&mut self, text: &str) {
+        self.stderr.push_str(text);
     }
 }
 
 // ── Python plumbing shared by the commands ──────────────────────────────────────
 
 /// `_die(rc, msg)`: the message on standard error, then `SystemExit(rc)`.
-pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &PyStr) -> Failure {
-    let mut text = PyStr::new("[dataset_prep] ");
-    text.push_py(message);
-    text.push_str("\n");
-    console.error(&text);
-    Failure::new("SystemExit", &rc.to_string())
+pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &str) -> Failure {
+    console.error(&format!("[dataset_prep] {message}\n"));
+    Failure::Exit(rc)
 }
 
-/// `Path(value)` rendered as `str(path)`: only a string (or path-like) is accepted, and the text is normalised.
-pub(crate) fn path_text(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(pyfs::normalize(text)),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
-                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
-                PyStr::new(other.type_name()).repr()
-            ),
-        )),
+/// Decode a dataset path from an open JSON record.
+pub(crate) fn path_from_field(value: JsonField<'_>) -> Result<PathBuf, Failure> {
+    if value.type_name() == "str" {
+        return value.path().map(|path| pyfs::normalize(&path));
     }
+    Err(Failure::Builtin(
+        ErrorKind::TypeError,
+        format!(
+        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
+        repr_str(value.type_name()),
+    ),
+    ))
 }
 
-/// `Path.name`.
-pub(crate) fn path_name(path: &PyStr) -> PyStr {
-    let points = path.code_points();
-    if points == [u32::from('.')] {
-        return PyStr::default();
-    }
-    let start = points
-        .iter()
-        .rposition(|&point| point == u32::from('/'))
-        .map_or(0, |at| at + 1);
-    PyStr::from_code_points(points[start..].to_vec())
-}
+pub(crate) use crate::campaign_record::record_encode_failure as dump_failure;
 
-/// `Path / name` for a name that holds no separator.
-pub(crate) fn child_path(base: &PyStr, name: &PyStr) -> PyStr {
-    pyfs::join_text(base, name)
-}
-
-pub(crate) fn dump_failure(error: DumpError) -> Failure {
-    let text = error.to_string();
-    let prefix = format!("{}: ", error.python_type());
-    Failure::new(
-        error.python_type(),
-        text.strip_prefix(&prefix).unwrap_or(&text),
-    )
-}
-
-/// `json.dumps(value, ensure_ascii=False, indent=2) + "\n"`.
-pub(crate) fn pretty_document(value: &PyValue) -> Result<PyStr, Failure> {
+pub(crate) fn pretty_document(value: &JsonRecord) -> Result<wire::Text<'static>, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
     Ok(text)
 }
 
-/// `Path.read_text(encoding="utf-8")`.
-pub(crate) fn read_text(path: &PyStr) -> Result<PyStr, Failure> {
+/// A named UTF-8 JSON file.
+pub(crate) fn read_json(path: &Path) -> Result<JsonRecord, Failure> {
     let bytes = pyfs::read_bytes(path)?;
-    decode_file_text(&bytes).map_err(|error| load_failure(&error))
+    JsonRecord::parse_file(&bytes).map_err(|error| wire_load_failure(&error))
 }
 
-/// `json.loads(path.read_text(encoding="utf-8"))`; the literal `NaN` is the decoder's shared object.
-pub(crate) fn read_json(path: &PyStr) -> Result<PyValue, Failure> {
-    let text = read_text(path)?;
-    loads_text_objects(&text).map_err(|error: LoadError| load_failure(&error))
+/// The count in one prepared row, after the line reader has validated UTF-8.
+pub(crate) fn prepared_count(line: &str) -> Result<Record, Failure> {
+    let doc = wire::from_str(line).map_err(|error| wire_load_failure(&error))?;
+    let row = Record::decode(doc.root());
+    Ok(row.get_or_null(PROMPT_COUNT_COL)?.clone())
 }
 
 /// `except (OSError, ValueError)`: the exception classes that clause catches (`UnicodeError` and `JSONDecodeError`
 /// are `ValueError`s).
-pub(crate) fn is_os_or_value_error(class: &str) -> bool {
+pub(crate) fn is_os_or_value_error(failure: &Failure) -> bool {
     matches!(
-        class,
-        "ValueError"
-            | "UnicodeDecodeError"
-            | "UnicodeEncodeError"
-            | "JSONDecodeError"
-            | "OSError"
-            | "PermissionError"
-            | "FileNotFoundError"
-            | "ProcessLookupError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "BlockingIOError"
-            | "FileExistsError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BrokenPipeError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "TimeoutError"
-            | "ConnectionRefusedError"
+        failure.kind(),
+        Some(
+            ErrorKind::ValueError
+                | ErrorKind::UnicodeDecodeError
+                | ErrorKind::UnicodeEncodeError
+                | ErrorKind::JsonDecodeError
+                | ErrorKind::OsError
+                | ErrorKind::PermissionError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::FileExistsError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::TimeoutError
+                | ErrorKind::ConnectionRefusedError
+        )
     )
-}
-
-/// `value.get(key)`: a dictionary answers, anything else has no such method.
-pub(crate) fn dict_get(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(PyValue::None)),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
 }
 
 // ── _load_spec ──────────────────────────────────────────────────────────────────
 
 /// `_load_spec(path)`: the dataset resolution document, which must be an object that has `dataset_kind`. An unreadable
 /// or undecodable file and a document without the key end the program with `SystemExit(2)` and a message.
-pub fn load_spec(path: &PyValue, console: &mut dyn Console) -> Result<PyValue, Failure> {
-    let normalised = path_text(path)?;
+pub(crate) fn load_spec(
+    path: JsonField<'_>,
+    console: &mut dyn Console,
+) -> Result<JsonRecord, Failure> {
+    let normalised = path_from_field(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
-        Err(failure) if is_os_or_value_error(failure.class) => {
-            let message = crate::pydyn::Text::new()
-                .lit("데이터셋 해소값(")
-                .val(path)
-                .lit(")을 읽지 못했다: ")
-                .str(&failure.message)
-                .done();
+        Err(failure) if is_os_or_value_error(&failure) => {
+            let message = cat!(
+                "데이터셋 해소값(",
+                path.display_text(),
+                ")을 읽지 못했다: ",
+                failure.message()
+            );
             return Err(die(console, 2, &message));
         }
         Err(failure) => return Err(failure),
     };
-    let has_kind = matches!(spec.peel(), PyValue::Dict(map) if map.contains_key("dataset_kind"));
-    if !has_kind {
-        let message = crate::pydyn::Text::new()
-            .lit("데이터셋 해소값에 dataset_kind 가 없다: ")
-            .val(path)
-            .done();
+    if spec.value().get("dataset_kind").is_none() {
+        let message = cat!(
+            "데이터셋 해소값에 dataset_kind 가 없다: ",
+            path.display_text()
+        );
         return Err(die(console, 2, &message));
     }
     Ok(spec)
@@ -230,28 +210,46 @@ fn hex(bytes: &[u8]) -> String {
 /// `_dir_digest(d)`: SHA-256 over, for each regular file directly inside the folder in name order (code point order),
 /// the file name and the SHA-256 digest of the whole file. `d` is a `pathlib.Path` (a string on the wire); anything
 /// else has no `iterdir`.
-pub fn dir_digest(folder: &PyValue) -> Result<String, Failure> {
-    let PyValue::Str(text) = folder.peel() else {
-        return Err(Failure::new(
-            "AttributeError",
-            &format!(
-                "'{}' object has no attribute 'iterdir'",
-                folder.peel().type_name()
-            ),
+pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
+    if folder.type_name() != "str" {
+        return Err(Failure::Builtin(
+            ErrorKind::AttributeError,
+            format!("'{}' object has no attribute 'iterdir'", folder.type_name(),),
         ));
-    };
-    let base = pyfs::normalize(text);
+    }
+    let base = folder.path()?;
+    digest_directory(&base)
+}
+
+pub(crate) fn digest_directory(base: &Path) -> Result<String, Failure> {
+    let base = pyfs::normalize(base);
     let mut names = pyfs::list_dir(&base)?;
-    names.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+    names.sort_by(|a, b| crate::ospath::compare_os_names(a, b));
     let mut outer = Context::new(&SHA256);
     for name in &names {
-        let path = child_path(&base, name);
+        let path = base.join(name);
         if !pyfs::is_file(&path)? {
             continue;
         }
-        let encoded = pyfs::strict_utf8(name)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
-        outer.update(&encoded);
+        let bytes = name.as_encoded_bytes();
+        if std::str::from_utf8(bytes).is_err() {
+            // Tokenizer digests include UTF-8 filenames. Keep the codec's character positions.
+            let mut points = agent_runtime_support::encoding::surrogateescaped(bytes).enumerate();
+            let (start, first) = points
+                .find(|&(_, point)| char::from_u32(point).is_none())
+                .expect("invalid byte has an escaped code point");
+            let end = start
+                + 1
+                + points
+                    .take_while(|&(_, point)| char::from_u32(point).is_none())
+                    .count();
+            let failure = agent_runtime_support::encoding::EncodeError { start, end, first };
+            return Err(Failure::Builtin(
+                ErrorKind::UnicodeEncodeError,
+                failure.to_string(),
+            ));
+        }
+        outer.update(bytes);
         let mut inner = Context::new(&SHA256);
         pyfs::read_in_blocks(&path, |block| inner.update(block))?;
         outer.update(inner.finish().as_ref());
@@ -262,105 +260,207 @@ pub fn dir_digest(folder: &PyValue) -> Result<String, Failure> {
 // ── argument builders ───────────────────────────────────────────────────────────
 
 /// `json.dumps(value, separators=(",", ":"))` (ASCII output).
-fn tight_dumps(value: PyValue) -> Result<PyStr, Failure> {
-    value
-        .dumps_ascii_tight()
-        .map(|text| PyStr::new(&text))
-        .map_err(dump_failure)
+pub(crate) fn tight_dumps(value: JsonRecord) -> Result<String, Failure> {
+    match value {
+        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
+        JsonRecord::Open(value) => JsonRecord::open_ascii(&value, true)
+            .map(|text| text.into_utf8().expect("ASCII serialization"))
+            .map_err(dump_failure),
+    }
 }
 
 /// `column_mapper_arg(spec, with_counts)`: the GuideLLM column mapper as one JSON object. Giving
 /// `column_mappings` replaces GuideLLM's whole default mapping, so the measuring form names all three columns.
-pub fn column_mapper_arg(spec: &PyValue, with_counts: &PyValue) -> Result<PyStr, Failure> {
-    let column_map = crate::pydyn::subscript(spec, "column_map")?;
-    let text_column = crate::pydyn::subscript(column_map, "text_column")?;
-    let mut mappings = PyDict::new();
-    mappings.set("text_column", text_column.clone());
-    if with_counts.is_truthy() {
-        mappings.set("prompt_tokens_count_column", PyValue::str(PROMPT_COUNT_COL));
-        mappings.set("output_tokens_count_column", PyValue::str(OUTPUT_COUNT_COL));
+pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<String, Failure> {
+    let text_column = spec.required("column_map")?.required("text_column")?;
+    let mut mappings = JsonRecord::object();
+    mappings.set_record("text_column", text_column.to_record());
+    if with_counts {
+        mappings.set("prompt_tokens_count_column", PROMPT_COUNT_COL.into());
+        mappings.set("output_tokens_count_column", OUTPUT_COUNT_COL.into());
     }
-    let mut mapper = PyDict::new();
-    mapper.set("kind", PyValue::str("generative_column_mapper"));
-    mapper.set("column_mappings", PyValue::Dict(mappings));
-    tight_dumps(PyValue::Dict(mapper))
+    let mut mapper = JsonRecord::object();
+    mapper.set("kind", "generative_column_mapper".into());
+    mapper.set_record("column_mappings", mappings);
+    tight_dumps(mapper)
 }
 
 /// `data_arg(kind, path)`: the `--data` argument as one JSON object; a single file is read as a `Dataset`
 /// (`split=train`).
-pub fn data_arg(kind: &PyValue, path: &PyValue) -> Result<PyStr, Failure> {
-    let mut split = PyDict::new();
-    split.set("split", PyValue::str("train"));
-    let mut data = PyDict::new();
-    data.set("kind", kind.clone());
-    data.set("path", path.clone());
-    data.set("load_kwargs", PyValue::Dict(split));
-    tight_dumps(PyValue::Dict(data))
+pub(crate) fn dataset_argument(
+    kind: JsonField<'_>,
+    path: JsonField<'_>,
+) -> Result<String, Failure> {
+    let mut split = JsonRecord::object();
+    split.set("split", "train".into());
+    let mut data = JsonRecord::object();
+    data.set_record("kind", kind.to_record());
+    data.set_record("path", path.to_record());
+    data.set_record("load_kwargs", split);
+    tight_dumps(data)
 }
 
 // ── target_rows ─────────────────────────────────────────────────────────────────
 
-/// `(target, pool)`: the target length (the most frequent integer count, or `None`) and the lines of that length.
+/// The most frequent integer count and its matching payloads in input order.
 #[derive(Clone, Debug)]
 pub struct TargetRows {
-    pub target: PyValue,
-    pub pool: Vec<PyValue>,
+    pub target: Value,
+    pub pool: Vec<Value>,
 }
 
 impl TargetRows {
-    /// The Python tuple `(target, pool)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![self.target.clone(), PyValue::List(self.pool.clone())])
+    /// The wire return value `[target, pool]`. With no integer count, the target is null.
+    pub fn into_value(self) -> Value {
+        Value::Array(vec![self.target, Value::Array(self.pool)])
     }
 }
 
-/// A value that is either borrowed from the caller's rows or built while unpacking (a string or dictionary row).
-enum Item<'a> {
-    Borrowed(&'a PyValue),
-    Owned(PyValue),
-}
-
-impl Item<'_> {
-    fn get(&self) -> &PyValue {
-        match self {
-            Item::Borrowed(value) => value,
-            Item::Owned(value) => value,
-        }
+fn json_integer(value: &Value) -> Option<i128> {
+    match value {
+        Value::Bool(flag) => Some(i128::from(*flag)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        _ => None,
     }
 }
 
-/// `for c, ln in rows`: the two items of one row, unpacked the way Python unpacks any iterable. A two-item list or
-/// tuple (the only shape the callers produce) is borrowed, not copied.
-fn unpack_pair(row: &PyValue) -> Result<(Item<'_>, Item<'_>), Failure> {
-    if let PyValue::List(items) | PyValue::Tuple(items) = row.peel() {
-        if let [first, second] = items.as_slice() {
-            return Ok((Item::Borrowed(first), Item::Borrowed(second)));
-        }
+fn json_items(value: &Value) -> Option<Cow<'_, [Value]>> {
+    match value {
+        Value::Array(items) => Some(Cow::Borrowed(items)),
+        Value::Object(map) => Some(Cow::Owned(map.keys().cloned().map(Value::String).collect())),
+        Value::String(text) => Some(Cow::Owned(
+            text.chars()
+                .map(|ch| Value::String(ch.to_string()))
+                .collect(),
+        )),
+        _ => None,
     }
-    let items: Vec<PyValue> = match row.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => crate::pydyn::iterate(row)?,
-        other => {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("cannot unpack non-iterable {} object", other.type_name()),
-            ))
-        }
+}
+
+fn unpack_error(len: usize) -> Failure {
+    let message = if len < 2 {
+        format!("not enough values to unpack (expected 2, got {len})")
+    } else {
+        "too many values to unpack (expected 2)".to_string()
     };
-    match <[PyValue; 2]>::try_from(items) {
-        Ok([first, second]) => Ok((Item::Owned(first), Item::Owned(second))),
-        Err(items) if items.len() < 2 => Err(Failure::new(
-            "ValueError",
-            &format!(
-                "not enough values to unpack (expected 2, got {})",
-                items.len()
-            ),
-        )),
-        Err(_) => Err(Failure::new(
-            "ValueError",
-            "too many values to unpack (expected 2)",
-        )),
+    Failure::builtin(ErrorKind::ValueError, &message)
+}
+
+fn non_iterable_row(type_name: &str) -> Failure {
+    Failure::builtin(
+        ErrorKind::TypeError,
+        &format!("cannot unpack non-iterable {type_name} object"),
+    )
+}
+
+fn unpack_pair<T: Clone>(items: Cow<'_, [T]>) -> Result<[Cow<'_, T>; 2], Failure> {
+    match items {
+        Cow::Borrowed([count, payload]) => Ok([Cow::Borrowed(count), Cow::Borrowed(payload)]),
+        Cow::Borrowed(items) => Err(unpack_error(items.len())),
+        Cow::Owned(items) => match <[_; 2]>::try_from(items) {
+            Ok([count, payload]) => Ok([Cow::Owned(count), Cow::Owned(payload)]),
+            Err(items) => Err(unpack_error(items.len())),
+        },
     }
+}
+
+/// Selects the most frequent integer count, with the smallest count winning a tie.
+/// The pool is empty when the chosen count is more than eight tokens from the requested length.
+pub fn target_rows(rows: &Value, input_len: &Value) -> Result<TargetRows, Failure> {
+    let items = json_items(rows).ok_or_else(|| {
+        Failure::builtin(
+            ErrorKind::TypeError,
+            &format!(
+                "'{}' object is not iterable",
+                policy_publisher::json::type_name(rows)
+            ),
+        )
+    })?;
+    let pairs = items
+        .iter()
+        .map(|row| {
+            let items = json_items(row)
+                .ok_or_else(|| non_iterable_row(policy_publisher::json::type_name(row)))?;
+            unpack_pair(items)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let selected = select_native_counts(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
+    Ok(TargetRows {
+        target: selected.target,
+        pool: selected
+            .indices
+            .into_iter()
+            .map(|index| pairs[index][1].as_ref().clone())
+            .collect(),
+    })
+}
+
+/// The selected rows refer to the original input so a prepared line can be emitted byte for byte.
+pub(crate) struct RowSelection<T> {
+    pub(crate) target: T,
+    pub(crate) indices: Vec<usize>,
+}
+
+fn select_native_counts<'a>(
+    counts: impl Iterator<Item = &'a Value> + Clone,
+    input_len: &Value,
+) -> Result<RowSelection<Value>, Failure> {
+    let Some((index, count)) = modal_count(
+        counts
+            .clone()
+            .enumerate()
+            .filter_map(|(index, count)| json_integer(count).map(|count| (index, count))),
+    ) else {
+        return Ok(RowSelection {
+            target: Value::Null,
+            indices: Vec::new(),
+        });
+    };
+    let target = counts
+        .clone()
+        .nth(index)
+        .expect("the mode refers to an input row");
+    let outside_tolerance = match json_integer(input_len) {
+        Some(length) => count.abs_diff(length) > TARGET_TOLERANCE as u128,
+        None => match input_len.as_f64() {
+            Some(length) => (count as f64 - length).abs() > TARGET_TOLERANCE as f64,
+            None => {
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
+                    &format!(
+                        "unsupported operand type(s) for -: '{}' and '{}'",
+                        policy_publisher::json::type_name(target),
+                        policy_publisher::json::type_name(input_len)
+                    ),
+                ))
+            }
+        },
+    };
+    let indices = if outside_tolerance {
+        Vec::new()
+    } else {
+        counts
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                let matches = match json_integer(candidate) {
+                    Some(candidate) => candidate == count,
+                    None => candidate.as_f64().is_some_and(|candidate| {
+                        // The target fits i64/u64. Casting a whole float to i128 keeps the
+                        // comparison exact even when the target would round as f64.
+                        candidate.fract() == 0.0 && candidate as i128 == count
+                    }),
+                };
+                matches.then_some(index)
+            })
+            .collect()
+    };
+    Ok(RowSelection {
+        target: target.clone(),
+        indices,
+    })
 }
 
 /// The key of `counts[c]` for an `int` or `bool` count: equal values are one key (`True` is `1`).
@@ -371,22 +471,15 @@ enum CountKey {
 }
 
 impl CountKey {
-    fn of(count: &PyValue) -> Option<CountKey> {
-        match count.peel() {
-            PyValue::Int(number) => Some(
-                number
-                    .to_i128()
-                    .map_or_else(|| CountKey::Large(number.clone()), CountKey::Small),
-            ),
-            PyValue::Bool(flag) => Some(CountKey::Small(i128::from(*flag))),
+    fn of(count: &Record) -> Option<CountKey> {
+        match count {
+            Record::Integer(number) => number
+                .parse()
+                .ok()
+                .map(CountKey::Small)
+                .or_else(|| number.parse().ok().map(CountKey::Large)),
+            Record::Bool(flag) => Some(CountKey::Small(i128::from(*flag))),
             _ => None,
-        }
-    }
-
-    fn order(&self, other: &CountKey) -> std::cmp::Ordering {
-        match (self, other) {
-            (CountKey::Small(left), CountKey::Small(right)) => left.cmp(right),
-            _ => self.big().cmp(&other.big()),
         }
     }
 
@@ -398,33 +491,31 @@ impl CountKey {
     }
 }
 
+impl Ord for CountKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Small(left), Self::Small(right)) => left.cmp(right),
+            _ => self.big().cmp(&other.big()),
+        }
+    }
+}
+
+impl PartialOrd for CountKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// How many distinct counts a row list may show before the lookup switches from a scan to a hash table.
 const SCAN_LIMIT: usize = 8;
 
-/// `target_rows(rows, input_len)`: `rows` holds `(prompt_tokens_count, line)` pairs. The target is the most frequent
-/// integer count (the smallest one on a tie), because the preprocessing makes nearly every row that length and
-/// tokenizers that count a special token shift it; a target more than 8 from `input_len` means the preprocessing
-/// missed the length, so the pool is empty and the caller fails closed.
-pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Failure> {
-    let owned: Vec<PyValue>;
-    let list: &[PyValue] = match rows.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items,
-        _ => {
-            owned = crate::pydyn::iterate(rows)?;
-            &owned
-        }
-    };
-    let pairs: Vec<(Item<'_>, Item<'_>)> =
-        list.iter().map(unpack_pair).collect::<Result<_, _>>()?;
-    // `counts[c] = counts.get(c, 0) + 1` for every `int` (a `bool` is one): equal keys are one entry and the
-    // first spelling stays (`True` and `1`).
-    let mut counts: Vec<(CountKey, &PyValue, usize)> = Vec::new();
-    let mut position: Option<HashMap<CountKey, usize>> = None;
-    for (count, _) in &pairs {
-        let count = count.get();
-        let Some(key) = CountKey::of(count) else {
-            continue;
-        };
+/// Keep the index of the first spelling of each count (for example, `true` and `1`).
+fn modal_count<K: Clone + Ord + std::hash::Hash>(
+    keys: impl Iterator<Item = (usize, K)>,
+) -> Option<(usize, K)> {
+    let mut counts: Vec<(K, usize, usize)> = Vec::new();
+    let mut position: Option<HashMap<K, usize>> = None;
+    for (row_index, key) in keys {
         let found = match &position {
             Some(table) => table.get(&key).copied(),
             None => counts.iter().position(|entry| entry.0 == key),
@@ -436,7 +527,7 @@ pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Fa
                 if let Some(table) = position.as_mut() {
                     table.insert(key.clone(), at);
                 }
-                counts.push((key, count, 1));
+                counts.push((key, row_index, 1));
                 if position.is_none() && counts.len() > SCAN_LIMIT {
                     position = Some(
                         counts
@@ -449,38 +540,96 @@ pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Fa
             }
         }
     }
-    if counts.is_empty() {
-        return Ok(TargetRows {
-            target: PyValue::None,
-            pool: Vec::new(),
-        });
+    counts
+        .into_iter()
+        .max_by(|left, right| left.2.cmp(&right.2).then_with(|| right.0.cmp(&left.0)))
+        .map(|(key, row_index, _)| (row_index, key))
+}
+
+/// Select rows while preserving wider integers and nonfinite numbers.
+pub(crate) fn target_record_rows(rows: &Record, input_len: &Record) -> Result<Record, Failure> {
+    if let (Some(rows), Some(input_len)) = (rows.project(), input_len.project()) {
+        return target_rows(&rows, &input_len).map(|selected| selected.into_value().into());
     }
-    // `max(sorted(counts), key=counts.get)`: the first of the largest counts in ascending key order.
-    counts.sort_by(|left, right| left.0.order(&right.0));
-    let mut best = 0;
-    for (index, entry) in counts.iter().enumerate() {
-        if entry.2 > counts[best].2 {
-            best = index;
-        }
-    }
-    let target = counts[best].1.peel().clone();
-    let distance = match subtract(&target, input_len.peel())? {
-        PyValue::Int(number) => PyValue::Int(num_traits::Signed::abs(&number)),
-        PyValue::Float(number) => PyValue::Float(number.abs()),
-        other => other,
-    };
-    if compare(Compare::Greater, &distance, &PyValue::int(TARGET_TOLERANCE))? {
-        return Ok(TargetRows {
-            target,
-            pool: Vec::new(),
-        });
-    }
-    let pool = pairs
+    let items = ReportValue::items(rows)?;
+    let pairs = items
         .iter()
-        .filter(|(count, _)| py_eq(count.get(), &target))
-        .map(|(_, line)| line.get().clone())
+        .map(|row| {
+            let items = ReportValue::items(row).map_err(|_| non_iterable_row(row.type_name()))?;
+            unpack_pair(items)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let selected = select_prepared_rows(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
+    let pool = selected
+        .indices
+        .into_iter()
+        .map(|index| pairs[index][1].as_ref().clone())
         .collect();
-    Ok(TargetRows { target, pool })
+    Ok(Record::Array(vec![selected.target, Record::Array(pool)]))
+}
+
+/// Select the original prepared lines by index.
+pub(crate) fn select_prepared_rows<'a>(
+    counts: impl Iterator<Item = &'a Record> + Clone,
+    input_len: &Record,
+) -> Result<RowSelection<Record>, Failure> {
+    let Some((index, count)) = modal_count(
+        counts
+            .clone()
+            .enumerate()
+            .filter_map(|(index, count)| CountKey::of(count).map(|count| (index, count))),
+    ) else {
+        return Ok(RowSelection {
+            target: Record::Null,
+            indices: Vec::new(),
+        });
+    };
+    let target = counts
+        .clone()
+        .nth(index)
+        .expect("the mode refers to an input row");
+    let count = count.big();
+    let outside_tolerance = match JsonField::Open(input_len).number() {
+        Some(RecordNumber::Int(length)) => {
+            num_traits::Signed::abs(&(&count - length)) > BigInt::from(TARGET_TOLERANCE)
+        }
+        Some(RecordNumber::Float(length)) => {
+            (agent_runtime_support::decimal::float_from_int(&count)? - length).abs()
+                > TARGET_TOLERANCE as f64
+        }
+        None => {
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
+                    "unsupported operand type(s) for -: '{}' and '{}'",
+                    target.type_name(),
+                    input_len.type_name(),
+                ),
+            ))
+        }
+    };
+    let indices = if outside_tolerance {
+        Vec::new()
+    } else {
+        counts
+            .enumerate()
+            .filter_map(|(index, value)| count_equals(value, &count).then_some(index))
+            .collect()
+    };
+    Ok(RowSelection {
+        target: target.clone(),
+        indices,
+    })
+}
+
+pub(crate) fn count_equals(value: &Record, count: &BigInt) -> bool {
+    match JsonField::Open(value).number() {
+        Some(RecordNumber::Int(value)) => value == *count,
+        Some(RecordNumber::Float(value)) if value.fract() == 0.0 => {
+            agent_runtime_support::decimal::int_from_float(value).is_ok_and(|value| value == *count)
+        }
+        _ => false,
+    }
 }
 
 // ── line reading ────────────────────────────────────────────────────────────────
@@ -495,12 +644,12 @@ const READ_CHUNK: usize = 8192;
 /// start of the pending bytes of that chunk. Universal newlines turn `\r\n` and `\r` into `\n`; a `\r` that ends a
 /// chunk waits for the next chunk.
 pub struct TextLines {
-    pub lines: Vec<PyStr>,
+    pub lines: Vec<String>,
     pub failure: Option<Failure>,
 }
 
 /// `path.open(encoding="utf-8")` read to its end; the open itself can fail (`FileNotFoundError`, ...).
-pub fn text_lines(path: &PyStr) -> Result<TextLines, Failure> {
+pub fn text_lines(path: &Path) -> Result<TextLines, Failure> {
     let bytes = pyfs::read_bytes(path)?;
     Ok(decode_lines(&bytes))
 }
@@ -530,35 +679,30 @@ pub(crate) const TEXT_READ_CHUNK: usize = READ_CHUNK;
 /// reader that needs only the first lines can stop feeding once it has them, as the interpreter's iteration does.
 #[derive(Default)]
 pub(crate) struct LineDecoder {
-    pub(crate) lines: Vec<PyStr>,
-    current: Vec<u32>,
+    pub(crate) lines: Vec<String>,
+    current: String,
     pending: Vec<u8>,
     held_return: bool,
 }
 
 impl LineDecoder {
     fn push_text(&mut self, text: &str) {
-        let newline = u32::from('\n');
-        let carriage_return = u32::from('\r');
         for character in text.chars() {
-            let point = u32::from(character);
             if self.held_return {
                 self.held_return = false;
-                self.current.push(newline);
-                self.lines
-                    .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
-                if point == newline {
+                self.current.push('\n');
+                self.lines.push(std::mem::take(&mut self.current));
+                if character == '\n' {
                     continue;
                 }
             }
-            if point == carriage_return {
+            if character == '\r' {
                 self.held_return = true;
-            } else if point == newline {
-                self.current.push(newline);
-                self.lines
-                    .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+            } else if character == '\n' {
+                self.current.push('\n');
+                self.lines.push(std::mem::take(&mut self.current));
             } else {
-                self.current.push(point);
+                self.current.push(character);
             }
         }
     }
@@ -572,12 +716,7 @@ impl LineDecoder {
         let valid_to = match std::str::from_utf8(&buffer) {
             Ok(_) => buffer.len(),
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Err(error) => {
-                return Err(Failure::new(
-                    "UnicodeDecodeError",
-                    &crate::pyjson::utf8_error_text(&buffer, &error),
-                ));
-            }
+            Err(_) => return Err(invalid_utf8(&buffer)),
         };
         let text = std::str::from_utf8(&buffer[..valid_to]).expect("validated prefix");
         self.push_text(text);
@@ -589,26 +728,25 @@ impl LineDecoder {
     /// line without a newline is a line.
     pub(crate) fn finish(&mut self) -> Result<(), Failure> {
         if !self.pending.is_empty() {
-            let error = std::str::from_utf8(&self.pending).expect_err("an incomplete sequence");
-            return Err(Failure::new(
-                "UnicodeDecodeError",
-                &crate::pyjson::utf8_error_text(&self.pending, &error),
-            ));
+            return Err(invalid_utf8(&self.pending));
         }
         if self.held_return {
-            self.current.push(u32::from('\n'));
-            self.lines
-                .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+            self.current.push('\n');
+            self.lines.push(std::mem::take(&mut self.current));
         }
         if !self.current.is_empty() {
-            self.lines
-                .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+            self.lines.push(std::mem::take(&mut self.current));
         }
         Ok(())
     }
 }
 
 /// `line.endswith("\n")`.
-pub(crate) fn ends_with_newline(line: &PyStr) -> bool {
-    line.ends_with_code_point(u32::from('\n'))
+fn invalid_utf8(bytes: &[u8]) -> Failure {
+    let error = decode_utf8(bytes).expect_err("invalid UTF-8 already detected");
+    Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string())
+}
+
+pub(crate) fn ends_with_newline(line: &str) -> bool {
+    line.ends_with('\n')
 }

@@ -1,15 +1,10 @@
-use agent_runtime_support::pystr::PyStr;
 use recipe_runtime::anchor::process_skill_root;
 use recipe_runtime::cli::emit;
 use recipe_runtime::recipe_cmd::recipe_main;
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<PyStr> = std::env::args_os()
-        .skip(1)
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()))
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let skill_root = process_skill_root().unwrap_or_default();

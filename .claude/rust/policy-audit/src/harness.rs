@@ -1,35 +1,49 @@
-//! `harness_verify.py`: run (1) the policy registry audit, (2) the runtime
+//! `harness_verify.sh`: run (1) the policy registry audit, (2) the runtime
 //! regression probe, (3) the production predicate suite, stopping at the first failure. Each stage is the Rust launcher
-//! of its owner (no Python): `.claude/policies/runtime/policy_registry.sh verify`, `.claude/policies/runtime/runtime_selftest.sh`,
-//! `.claude/policies/predicates/claim_predicates.sh`, then the companion launchers `.claude/policies/predicates/*_predicate.sh`
-//! (the original ran `unittest discover -p '*_predicate.py'`). A launcher that does not exist fails its stage closed.
+//! of its owner: `.claude/policies/runtime/policy_registry.sh verify`, `.claude/policies/runtime/runtime_selftest.sh`,
+//! `.claude/policies/predicates/claim_predicates.sh`, then the companion launchers `.claude/policies/predicates/*_predicate.sh`.
+//! A launcher that does not exist fails its stage closed.
+//!
+//! The command line is a `clap` command with the four passthrough options of stage 1 (`--opt value` and `--opt=value`,
+//! the last of a repeated option wins, no abbreviations). `-h`/`--help` print clap's help on stdout (exit 0); a usage
+//! error is clap's message on stderr with exit 2 and no stage run.
 //!
 //! stdout keeps the original's buffering: on a terminal every line is written at once; otherwise (a pipe or file, where
 //! CPython block-buffers `print`) the harness lines are written when the process ends, after the children's output.
 
-use crate::argparse::{Exit, Opt, Parser};
+use clap::{Arg, Command as Cli};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const DOC: &str = include_str!("harness_verify_doc.txt");
 
+/// The program name clap shows; the repository is found from argv[0] ([`repo_from`]), never from this.
+const PROG: &str = "harness_verify.sh";
+
 pub const PREDICATE_LAUNCHERS: &[&str] = &["companion_predicate.sh", "runtime_patch_predicate.sh"];
 
-pub fn parser(prog: &str) -> Parser {
-    Parser {
-        prog: prog.to_string(),
-        description: Some(DOC),
-        raw_description: true,
-        options: vec![
-            Opt::help_flag(),
-            Opt::value("--registry", "registry", false, Some("passthrough to policy_registry.sh verify --registry")),
-            Opt::value("--schema", "schema", false, Some("passthrough to policy_registry.sh verify --schema")),
-            Opt::value("--claim-bindings", "claim_bindings", false, Some("passthrough to policy_registry.sh verify --claim-bindings")),
-            Opt::value("--repo-root", "repo_root", false, Some("passthrough to policy_registry.sh verify --repo-root")),
-        ],
-        subcommands: vec![],
-    }
+/// The stage-1 passthrough options (argument id, long name), in the order stage 1 receives them.
+const PASSTHROUGH: [(&str, &str); 4] = [
+    ("registry", "registry"),
+    ("schema", "schema"),
+    ("claim_bindings", "claim-bindings"),
+    ("repo_root", "repo-root"),
+];
+
+pub fn command() -> Cli {
+    let cmd = Cli::new(PROG)
+        .about("three-stage completion gate: policy audit, runtime regression probe, production predicates")
+        .long_about(DOC)
+        .args_override_self(true);
+    PASSTHROUGH.into_iter().fold(cmd, |cmd, (id, long)| {
+        cmd.arg(
+            Arg::new(id)
+                .long(long)
+                .value_name("PATH")
+                .help(format!("passthrough to policy_registry.sh verify --{long}")),
+        )
+    })
 }
 
 /// CPython's `sys.stdout` for `print`: line-buffered on a terminal, otherwise flushed at exit (or past 8 KiB).
@@ -40,7 +54,10 @@ struct Out {
 
 impl Out {
     fn new() -> Self {
-        Out { tty: std::io::stdout().is_terminal(), pending: Vec::new() }
+        Out {
+            tty: std::io::stdout().is_terminal(),
+            pending: Vec::new(),
+        }
     }
     fn line(&mut self, text: &str) {
         self.pending.extend_from_slice(text.as_bytes());
@@ -64,13 +81,21 @@ fn err_line(text: &str) {
 }
 
 /// Run a launcher with bash in `repo` (stdio inherited); the returncode as Python reports it (negative = signal).
-fn run_stage(repo: &Path, launcher: &Path, args: &[String], out: &mut Out) -> i32 {
+/// Pending harness lines stay buffered while the child runs, as in CPython.
+fn run_stage(repo: &Path, launcher: &Path, args: &[String]) -> i32 {
     if !launcher.is_file() {
-        err_line(&format!("[harness_verify] ERROR stage launcher is missing (no Python fallback): {}", launcher.display()));
+        err_line(&format!(
+            "[harness_verify] ERROR stage launcher is missing (no Python fallback): {}",
+            launcher.display()
+        ));
         return 2;
     }
-    let _ = out; // pending harness lines stay buffered, like CPython's
-    match Command::new("bash").arg(launcher).args(args).current_dir(repo).status() {
+    match Command::new("bash")
+        .arg(launcher)
+        .args(args)
+        .current_dir(repo)
+        .status()
+    {
         Ok(st) => {
             use std::os::unix::process::ExitStatusExt;
             match st.code() {
@@ -79,37 +104,39 @@ fn run_stage(repo: &Path, launcher: &Path, args: &[String], out: &mut Out) -> i3
             }
         }
         Err(e) => {
-            err_line(&format!("[harness_verify] ERROR cannot start bash for {}: {e}", launcher.display()));
+            err_line(&format!(
+                "[harness_verify] ERROR cannot start bash for {}: {e}",
+                launcher.display()
+            ));
             2
         }
     }
 }
 
-pub fn main_with(args: &[String], repo: &Path, prog: &str) -> i32 {
-    let p = parser(prog);
-    let parsed = match p.parse(args) {
-        Ok(x) => x,
-        Err(Exit::Help(text)) => {
+pub fn main_with(args: &[String], repo: &Path) -> i32 {
+    let parsed = match command()
+        .try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str)))
+    {
+        Ok(m) => m,
+        Err(e) if !e.use_stderr() => {
             let mut o = std::io::stdout().lock();
-            let _ = o.write_all(text.as_bytes());
+            let _ = write!(o, "{}", e.render());
             let _ = o.flush();
             return 0;
         }
-        Err(Exit::Error { message, usage, prog }) => {
-            let mut e = std::io::stderr().lock();
-            // print_usage(): the formatter's help text = usage stripped of '\n' plus one
-            let _ = writeln!(e, "{}", usage.trim_matches('\n'));
-            let _ = writeln!(e, "{prog}: error: {message}");
-            let _ = e.flush();
+        Err(e) => {
+            let mut o = std::io::stderr().lock();
+            let _ = write!(o, "{}", e.render());
+            let _ = o.flush();
             return 2;
         }
     };
     let mut out = Out::new();
     out.line("[harness_verify] stage 1/3: policy_registry.sh verify");
     let mut audit_args: Vec<String> = vec!["verify".into()];
-    for (flag, dest) in [("--registry", "registry"), ("--schema", "schema"), ("--claim-bindings", "claim_bindings"), ("--repo-root", "repo_root")] {
-        if let Some(v) = parsed.value(dest).filter(|v| !v.is_empty()) {
-            audit_args.push(flag.into());
+    for (id, long) in PASSTHROUGH {
+        if let Some(v) = parsed.get_one::<String>(id).filter(|v| !v.is_empty()) {
+            audit_args.push(format!("--{long}"));
             audit_args.push(v.to_string());
         }
     }
@@ -119,32 +146,38 @@ pub fn main_with(args: &[String], repo: &Path, prog: &str) -> i32 {
         out.flush();
         code
     };
-    let audit = run_stage(repo, &runtime.join("policy_registry.sh"), &audit_args, &mut out);
+    let audit = run_stage(repo, &runtime.join("policy_registry.sh"), &audit_args);
     if audit != 0 {
         err_line(&format!("[harness_verify] BLOCKED: policy audit exited {audit} -- correction-cycle completion refused before runtime/predicate probes run."));
         return finish(&mut out, audit);
     }
     out.line("[harness_verify] stage 2/3: constitution-owned runtime regression probe");
-    let rt = run_stage(repo, &runtime.join("runtime_selftest.sh"), &[], &mut out);
+    let rt = run_stage(repo, &runtime.join("runtime_selftest.sh"), &[]);
     if rt != 0 {
-        err_line(&format!("[harness_verify] BLOCKED: runtime regression probe exited {rt}."));
+        err_line(&format!(
+            "[harness_verify] BLOCKED: runtime regression probe exited {rt}."
+        ));
         return finish(&mut out, 4);
     }
     out.line("[harness_verify] stage 3/3: constitution-owned production predicates");
-    let mut pred = run_stage(repo, &predicates.join("claim_predicates.sh"), &[], &mut out);
+    let mut pred = run_stage(repo, &predicates.join("claim_predicates.sh"), &[]);
     if pred == 0 {
         for name in PREDICATE_LAUNCHERS {
-            let rc = run_stage(repo, &predicates.join(name), &[], &mut out);
+            let rc = run_stage(repo, &predicates.join(name), &[]);
             if rc != 0 && pred == 0 {
                 pred = rc;
             }
         }
     }
     if pred != 0 {
-        err_line(&format!("[harness_verify] BLOCKED: production predicate suite exited {pred}."));
+        err_line(&format!(
+            "[harness_verify] BLOCKED: production predicate suite exited {pred}."
+        ));
         return finish(&mut out, 3);
     }
-    out.line("[harness_verify] PASS: policy audit, runtime regression, and production predicates green.");
+    out.line(
+        "[harness_verify] PASS: policy audit, runtime regression, and production predicates green.",
+    );
     finish(&mut out, 0)
 }
 

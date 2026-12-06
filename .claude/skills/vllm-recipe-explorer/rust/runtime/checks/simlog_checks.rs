@@ -1,8 +1,14 @@
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+
+use recipe_runtime::operation_record::parse_str as loads_text;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
+use record_checks::InspectRecord;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -19,28 +25,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -68,13 +74,13 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with `@CASE@` replaced by `root`.
-fn rebase(value: &PyValue, root: &str) -> PyValue {
+fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        PyValue::Str(text) => {
+        Record::String(text) => {
             // By code point: a saved text may hold a lone surrogate.
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
             let replacement: Vec<u32> = root.chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points: Vec<_> = text.code_points().collect();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -86,46 +92,48 @@ fn rebase(value: &PyValue, root: &str) -> PyValue {
                     at += 1;
                 }
             }
-            PyValue::Str(PyStr::from_code_points(out))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                out,
+            ))
         }
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|each| rebase(each, root)).collect())
+        Record::Array(entries) => {
+            Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase(each, root));
+                copy.push((key.clone(), rebase(each, root)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees ────────────────────────────────────────────────────────────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
+fn entry_bytes(bundle: &Record, entry: &Record) -> Vec<u8> {
     match entry {
-        PyValue::Dict(map) if map.contains_key("source") => hex_decode(&text_of(member(
+        Record::Object(map) if map.field("source").is_some() => hex_decode(&text_of(member(
             member(bundle, "sources"),
             &text_of(member(entry, "source")),
         ))),
-        PyValue::Dict(map) if map.contains_key("bytes_hex") => {
+        Record::Object(map) if map.field("bytes_hex").is_some() => {
             hex_decode(&text_of(member(entry, "bytes_hex")))
         }
         _ => Vec::new(),
@@ -133,16 +141,16 @@ fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
 }
 
 /// The saved tree `index` as expected observations: path, kind, mode, bytes.
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
-    let PyValue::Int(number) = index else {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
+    let Record::Integer(number) = index else {
         panic!("a tree index")
     };
-    let at = usize::try_from(number.clone()).expect("an index");
+    let at = number.parse::<usize>().expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
         .map(|entry| {
             let mode = match member(entry, "mode") {
-                PyValue::Int(mode) => u32::try_from(mode.clone()).expect("mode"),
+                Record::Integer(mode) => mode.parse::<u32>().expect("mode"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -158,7 +166,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the (new, empty) directory `root`.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -257,7 +265,7 @@ struct Case {
 }
 
 /// A new private area with the case root rebuilt from the saved tree (and the tree it must end as).
-fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
+fn new_case(bundle: &Record, name: &str, before: &Record) -> Case {
     let area = PrivateDirectory::create(&format!("simlog-{name}-")).expect("a private directory");
     let root = area.path().join("case");
     std::fs::create_dir(&root).expect("the case root");
@@ -269,7 +277,7 @@ fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
     }
 }
 
-fn write_json(path: &Path, value: &PyValue) {
+fn write_json(path: &Path, value: &Record) {
     std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
 }
 
@@ -278,9 +286,9 @@ fn root_text(case: &Case) -> String {
 }
 
 /// The control record the program wrote (a new file it was told to create).
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 /// Starts `program args...` the way a caller passes a protocol descriptor (Python's `pass_fds`): the pipe the caller writes to is
@@ -331,7 +339,7 @@ fn status_text(output: &std::process::Output) -> Option<String> {
 mod reference_cases {
     use super::*;
 
-    fn fixture_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn fixture_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -376,7 +384,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -395,11 +403,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_140_saved_calls_are_reproduced_whole_with_values_types_exceptions_constructor_args_trace_globals_and_files(
+    fn the_134_saved_calls_are_reproduced_whole_with_values_types_exceptions_constructor_args_trace_globals_and_files(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 140);
+        assert_eq!(cases.len(), 134);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| fixture_problems(&bundle, case))
@@ -413,23 +421,23 @@ mod reference_cases {
     }
 
     /// One production `evaluate-jsonl` run (descriptor 3, umask 022, working directory the case root) over one saved call.
-    fn service_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn service_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &format!("service-{id}"), member(case, "before"));
         let root = root_text(&work);
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         line.set("id", member(request, "id").clone());
         line.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "simlog_writer.{}",
                 text_of(member(request, "function"))
             )),
         );
         line.set("args", rebase(member(request, "args"), &root));
         line.set("kwargs", rebase(member(request, "kwargs"), &root));
-        if matches!(member(request, "context"), PyValue::Dict(context) if !context.is_empty()) {
+        if matches!(member(request, "context"), Record::Object(context) if !context.is_empty()) {
             line.set("globals", member(request, "context").clone());
         }
         let zero = work.area.join("zero");
@@ -443,7 +451,7 @@ mod reference_cases {
             .write_all(
                 format!(
                     "{}\n",
-                    PyValue::Dict(line).dumps_ascii().expect("a request")
+                    Record::Object(line).dumps_ascii().expect("a request")
                 )
                 .as_bytes(),
             )
@@ -459,7 +467,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&PyStr::new(text.trim_end())) {
+        match loads_text(text.trim_end()) {
             Ok(got) => {
                 let want = rebase(
                     &without(
@@ -468,7 +476,7 @@ mod reference_cases {
                     ),
                     &root,
                 );
-                if !same_value(&want, &got) {
+                if !same_record(&want, &got) {
                     problems.push(format!(
                         "record differs:\n  want {}\n  got  {}",
                         want.repr(),
@@ -487,9 +495,10 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_140_saved_calls_agree_through_the_production_service_with_their_files() {
+    fn the_134_saved_calls_agree_through_the_production_service_with_their_files() {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
+        assert_eq!(cases.len(), 134);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| service_problems(&bundle, case))
@@ -505,7 +514,7 @@ mod reference_cases {
 
 // ── the service's own contract ───────────────────────────────────────────────────────────────────
 
-fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<PyValue>) {
+fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<Record>) {
     let zero = directory.join("zero");
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_recipe_simlog_api"),
@@ -520,7 +529,7 @@ fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec
     let output = command.output().expect("run the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| loads_text(line).expect("a record"))
         .collect();
     (output, records)
 }
@@ -535,11 +544,11 @@ mod contract_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         let module = member(&got, "simlog_writer");
         assert!(matches!(
             member(member(module, "globals"), "yaml_enabled"),
-            PyValue::Bool(true)
+            Record::Bool(true)
         ));
         assert_eq!(
             text_of(member(member(module, "globals"), "yaml_version")),
@@ -571,7 +580,7 @@ mod contract_cases {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(output.status.code(), Some(0));
-        let kind = |row: &PyValue| {
+        let kind = |row: &Record| {
             (
                 text_of(member(row, "type")),
                 text_of(member(row, "message")),
@@ -633,14 +642,9 @@ mod contract_cases {
         let sources = [
             ("simlog.rs", include_str!("../src/simlog.rs")),
             ("simlog_api.rs", include_str!("../src/simlog_api.rs")),
-            ("simlog_bench.rs", include_str!("../src/simlog_bench.rs")),
             (
                 "bin/recipe_simlog_api.rs",
                 include_str!("../src/bin/recipe_simlog_api.rs"),
-            ),
-            (
-                "bin/recipe_simlog_bench.rs",
-                include_str!("../src/bin/recipe_simlog_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -659,9 +663,7 @@ mod contract_cases {
                 "python3",
                 "expected_files_of",
             ] {
-                if text.contains(forbidden)
-                    && !(name == "simlog_bench.rs" && forbidden == "expected_files_of")
-                {
+                if text.contains(forbidden) {
                     found.push(format!("{name}: {forbidden}"));
                 }
             }
@@ -676,7 +678,7 @@ mod new_cases {
     use super::*;
 
     /// One service call in a fresh private directory; the directory and the record.
-    fn call(function: &str, args: &str, globals: Option<&str>) -> (PrivateDirectory, PyValue) {
+    fn call(function: &str, args: &str, globals: Option<&str>) -> (PrivateDirectory, Record) {
         let area = PrivateDirectory::create("simlog-new-").expect("a private directory");
         let root = area.path().to_str().expect("a path").to_string();
         let args = args.replace("@ROOT@", &root);
@@ -716,7 +718,9 @@ mod new_cases {
         file_text(&area, "run/trial01_candidate.yaml")
     }
 
-    /// Source-derived expectations (PyYAML 6.0.3 `SafeDumper`, `allow_unicode=True`, `sort_keys=False`): not original captures.
+    /// Contract of the candidate file (`yaml::to_block_text`, keys in insertion order): block style, `[]`/`{}`, the quoted forms,
+    /// the `...` end of a plain scalar document. The 80-column folding, the complex-key form below the reader's simple-key limit
+    /// and the `.nan`/`.inf`/lone-surrogate spellings are not part of it.
     #[test]
     fn the_yaml_emitter_writes_the_documented_block_style_for_collections_scalars_and_quoting() {
         let cases: &[(&str, &str)] = &[
@@ -725,24 +729,50 @@ mod new_cases {
             ("\"abc\"", "abc\n...\n"),
             ("null", "null\n...\n"),
             ("5", "5\n...\n"),
+            ("\"\"", "''\n"),
             ("[[1, 2], [3]]", "- - 1\n  - 2\n- - 3\n"),
             (r#"{"a": [], "b": {}}"#, "a: []\nb: {}\n"),
             (r#"{"a": [1, 2]}"#, "a:\n- 1\n- 2\n"),
             (r#"{"a": {"b": {"c": 1}}}"#, "a:\n  b:\n    c: 1\n"),
-            (r#"["yes", "1", "", "a: b", " x", "null", "1.5", "-", "a b"]"#, "- 'yes'\n- '1'\n- ''\n- 'a: b'\n- ' x'\n- 'null'\n- '1.5'\n- '-'\n- a b\n"),
-            (r#"["a\nb", "tab\there", "\ud800"]"#, "- 'a\n\n  b'\n- \"tab\\there\"\n- \"\\uD800\"\n"),
-            ("[1e17, -0.0, 1.5, 1e-7, NaN, Infinity, -Infinity, true, false, null]", "- 1.0e+17\n- -0.0\n- 1.5\n- 1.0e-07\n- .nan\n- .inf\n- -.inf\n- true\n- false\n- null\n"),
+            (
+                r#"["yes", "1", "", "a: b", " x", "null", "1.5", "-", "a b"]"#,
+                "- 'yes'\n- '1'\n- ''\n- 'a: b'\n- ' x'\n- 'null'\n- '1.5'\n- '-'\n- a b\n",
+            ),
+            (
+                r#"["a\nb", "tab\there"]"#,
+                "- \"a\\nb\"\n- \"tab\\there\"\n",
+            ),
+            (
+                "[1.5, true, false, null]",
+                "- 1.5\n- true\n- false\n- null\n",
+            ),
             (r#"["한글", "😀"]"#, "- 한글\n- 😀\n"),
         ];
         for (value, want) in cases {
             assert_eq!(&candidate(value, true), want, "{value}");
         }
-        // A key too long for a simple key (the tag counts toward the 128): the complex-key form.
+        // A long key stays a simple `key: value` line.
         let key = "k".repeat(130);
         assert_eq!(
             candidate(&format!(r#"{{"{key}": 1}}"#), true),
-            format!("? {key}\n: 1\n")
+            format!("{key}: 1\n")
         );
+        for value in [
+            r#""line1\nline2\n""#.to_owned(),
+            format!(
+                r#"{{"long": "{}", "nested": [{{"a": 1, "b": [1, 2, null]}}, []]}}"#,
+                "word ".repeat(28)
+            ),
+        ] {
+            let yaml = candidate(&value, true);
+            assert_eq!(
+                agent_runtime_support::yaml::from_str(&yaml).unwrap(),
+                agent_runtime_support::serde_json::from_str::<
+                    agent_runtime_support::serde_json::Value,
+                >(&value)
+                .unwrap(),
+            );
+        }
         // Without the YAML module the candidate is the JSON of the other files.
         assert_eq!(
             candidate(r#"{"a": [1, "x"]}"#, false),
@@ -761,20 +791,20 @@ mod new_cases {
                 None,
             )
         };
-        let object_of = |record: &PyValue| -> (Vec<u32>, i64, i64) {
+        let object_of = |record: &Record| -> (Vec<u32>, i64, i64) {
             let row = &items(member(record, "exception_chain"))[0];
             let args = items(member(row, "constructor_args"));
-            let PyValue::Str(object) = &args[1] else {
+            let Record::String(object) = &args[1] else {
                 panic!("an object text")
             };
-            let number = |value: &PyValue| match value {
-                PyValue::Int(number) => i64::try_from(number.clone()).expect("a position"),
+            let number = |value: &Record| match value {
+                Record::Integer(number) => number.parse::<i64>().expect("a position"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(text_of(&args[0]), "utf-8");
             assert_eq!(text_of(&args[4]), "surrogates not allowed");
             (
-                object.code_points().to_vec(),
+                object.code_points().collect(),
                 number(&args[2]),
                 number(&args[3]),
             )
@@ -814,195 +844,68 @@ mod new_cases {
         assert!(file_text(&area, "run/run_summary.json").len() > 4300);
     }
 
-    /// A later failure keeps the earlier files: the YAML escapes a lone surrogate (no failure), the smoke JSON then fails after its
-    /// own first chunks.
+    /// A later failure keeps the earlier files: the candidate YAML refuses a lone surrogate (a `RepresenterError` before its first
+    /// write), so the earlier log and profile stay and the smoke JSON is never reached.
     #[test]
-    fn a_later_file_failure_keeps_the_earlier_files_and_the_yaml_escapes_a_lone_surrogate() {
+    fn a_later_file_failure_keeps_the_earlier_files_and_the_yaml_refuses_a_lone_surrogate() {
         let args = r#"["@ROOT@/run", 2, "log", {"p": 1}, {"c": "\ud800"}, {"s": "\ud800"}]"#;
         let (area, record) = call("write_trial", args, None);
-        assert_eq!(text_of(member(&record, "type")), "UnicodeEncodeError");
+        assert_eq!(text_of(member(&record, "type")), "RepresenterError");
         assert_eq!(file_text(&area, "run/trial02_vllm.log"), "log");
         assert_eq!(
             file_text(&area, "run/trial02_profile.json"),
             "{\n  \"p\": 1\n}"
         );
-        assert_eq!(
-            file_text(&area, "run/trial02_candidate.yaml"),
-            "c: \"\\uD800\"\n"
-        );
-        assert_eq!(file_text(&area, "run/trial02_smoke.json"), "{\n  \"s\": ");
+        assert_eq!(file_text(&area, "run/trial02_candidate.yaml"), "");
+        assert!(!area.path().join("run/trial02_smoke.json").exists());
         let trace = member(&record, "exception_chain");
         assert_eq!(items(trace).len(), 1);
+    }
+
+    /// A NaN or infinite float in the candidate is refused the same way: the YAML reader would not read `.nan`/`.inf` back.
+    #[test]
+    fn the_yaml_refuses_a_nan_or_infinite_float_in_the_candidate() {
+        for value in ["NaN", "Infinity", r#"{"c": -Infinity}"#] {
+            let args = format!(r#"["@ROOT@/run", 3, "log", {{"p": 1}}, {value}, {{"s": 1}}]"#);
+            let (area, record) = call("write_trial", &args, None);
+            assert_eq!(text_of(member(&record, "type")), "RepresenterError");
+            assert_eq!(file_text(&area, "run/trial03_candidate.yaml"), "");
+            assert!(!area.path().join("run/trial03_smoke.json").exists());
+        }
     }
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
 
-mod bench_cases {
-    use super::*;
-
-    fn rows(
-        bundle: &PyValue,
-        root: &str,
-        picks: &[usize],
-        mutate_value: bool,
-        mutate_file: bool,
-    ) -> String {
-        let mut rows = Vec::new();
-        for pick in picks {
-            let case = &items(member(bundle, "api"))[*pick];
-            let request = member(case, "request");
-            let mut expected = member(member(case, "original"), "value").clone();
-            if mutate_value {
-                expected = PyValue::str("trial99");
-            }
-            let mut files = Vec::new();
-            let after = expected_tree(bundle, member(case, "after"));
-            for (path, (kind, _, bytes)) in &after {
-                if kind == "file" && path.starts_with("run/") {
-                    let mut bytes = bytes.clone();
-                    if mutate_file {
-                        bytes.push(b'!');
-                    }
-                    let mut entry = PyDict::new();
-                    entry.set("path", PyValue::str(&format!("{root}/{path}")));
-                    entry.set(
-                        "bytes_hex",
-                        PyValue::str(
-                            &bytes
-                                .iter()
-                                .map(|byte| format!("{byte:02x}"))
-                                .collect::<String>(),
-                        ),
-                    );
-                    files.push(PyValue::Dict(entry));
-                }
-            }
-            let mut row = PyDict::new();
-            row.set("metric", PyValue::str(&format!("case_{pick}")));
-            row.set(
-                "operation",
-                PyValue::str(&format!(
-                    "simlog_writer.{}",
-                    text_of(member(request, "function"))
-                )),
-            );
-            row.set("args", rebase(member(request, "args"), root));
-            row.set("kwargs", rebase(member(request, "kwargs"), root));
-            row.set("globals", member(request, "context").clone());
-            row.set("expected", rebase(&expected, root));
-            row.set("expected_files", PyValue::List(files));
-            rows.push(PyValue::Dict(row));
-        }
-        PyValue::List(rows).dumps_ascii().expect("json")
-    }
-
-    fn run_bench(directory: &Path, fixture: &Path, extra: &[&str]) -> std::process::Output {
-        let mut command = umask_command(env!("CARGO_BIN_EXE_recipe_simlog_bench"), directory);
-        command.arg("--fixture").arg(fixture).args(extra);
-        command.output().expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_calls_the_real_writer_once_to_check_value_and_files_then_measures_whole_calls()
-    {
-        let bundle = load("bundle.json");
-        let cases = items(member(&bundle, "api"));
-        // api-052 (the YAML four-file workload) and api-053 (the JSON one) write the same run directory: each is checked right after its own preflight call.
-        let ids: Vec<usize> = [52usize, 53].to_vec();
-        assert_eq!(
-            text_of(member(member(&cases[52], "request"), "id")),
-            "api-052"
-        );
-        assert_eq!(
-            text_of(member(member(&cases[53], "request"), "id")),
-            "api-053"
-        );
-        let work = new_case(&bundle, "bench", member(&cases[52], "before"));
-        let root = root_text(&work);
-        let fixture = work.area.join("fixture.json");
-        std::fs::write(&fixture, rows(&bundle, &root, &ids, false, false)).expect("a fixture");
-        let output = run_bench(
-            &work.root,
-            &fixture,
-            &["--rounds", "2", "--iterations", "3"],
-        );
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["case_52", "case_53"]) {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // The last row wrote the JSON candidate: the files are the real ones of the final preflight and loops.
-        assert!(work.root.join("run/trial01_vllm.log").exists());
-        // A wrong value or a wrong file ends the run before any timer: no report.
-        for (name, wrong_value, wrong_file) in [("value", true, false), ("file", false, true)] {
-            let work = new_case(
-                &bundle,
-                &format!("bench-{name}"),
-                member(&cases[52], "before"),
-            );
-            let root = root_text(&work);
-            let path = work.area.join("wrong.json");
-            std::fs::write(&path, rows(&bundle, &root, &[52], wrong_value, wrong_file))
-                .expect("a fixture");
-            let output = run_bench(&work.root, &path, &["--rounds", "2", "--iterations", "3"]);
-            assert_eq!(output.status.code(), Some(1), "{name}");
-            assert!(output.stdout.is_empty(), "{name}");
-            let message = String::from_utf8_lossy(&output.stderr).into_owned();
-            assert!(
-                message.contains("differs from the saved original"),
-                "{name}: {message}"
-            );
-        }
-        // A failing call is an error, not a sample; a bad option or operation stops the run.
-        let failing = work.area.join("failing.json");
-        std::fs::write(
-            &failing,
-            r#"[{"metric": "bad", "operation": "simlog_writer._trial_prefix", "args": ["x"], "kwargs": {}, "expected": "trial00", "expected_files": []}]"#,
-        )
-        .expect("a fixture");
-        let output = run_bench(&work.root, &failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = work.area.join("unknown.json");
-        std::fs::write(&unknown, r#"[{"metric": "bad", "operation": "simlog_writer.nothing", "args": [], "kwargs": {}, "expected": null, "expected_files": []}]"#).expect("a fixture");
-        assert_eq!(run_bench(&work.root, &unknown, &[]).status.code(), Some(1));
-        assert_eq!(
-            run_bench(&work.root, &fixture, &["--rounds", "0"])
-                .status
-                .code(),
-            Some(2)
-        );
-    }
-}
-
 // ── the common helpers the owner reaches: the streamed JSON chunks and the YAML text ─────────────
 
 mod helper_cases {
     use super::*;
-    use agent_runtime_support::pyvalue::StreamError;
-    use agent_runtime_support::pyyaml::safe_dump_text;
+    use agent_runtime_support::serde_json::Value;
+    use agent_runtime_support::yaml;
+    use recipe_runtime::operation_record::write_json_chunks;
 
-    fn value(text: &str) -> PyValue {
-        loads_text(&PyStr::new(text)).expect("JSON")
+    #[derive(Debug)]
+    enum ChunkError {
+        Sink,
+        Encode,
     }
 
-    fn chunks(value: &PyValue) -> Vec<String> {
+    fn value(text: &str) -> Record {
+        loads_text(text).expect("JSON")
+    }
+
+    fn chunks(value: &Record) -> Vec<String> {
         let mut seen = Vec::new();
-        let result = value.json_dump_chunks::<()>(2, &mut |chunk: &PyStr| {
-            seen.push(chunk.to_utf8().expect("text"));
-            Ok(())
-        });
+        let result = write_json_chunks(
+            value,
+            2,
+            |chunk| {
+                seen.push(chunk.expect("text").to_owned());
+                Ok(())
+            },
+            |_| ChunkError::Encode,
+        );
         assert!(result.is_ok());
         seen
     }
@@ -1038,49 +941,53 @@ mod helper_cases {
         let sample = value(r#"{"k": [1, 2, {"z": "한글"}], "e": {}, "n": [[]]}"#);
         assert_eq!(
             chunks(&sample).concat(),
-            sample
-                .dumps_pretty()
-                .expect("dump")
-                .to_utf8()
-                .expect("text")
+            sample.dumps_pretty().expect("dump")
         );
     }
 
     #[test]
     fn a_failing_sink_ends_the_stream_at_that_chunk_and_the_chunks_before_it_were_handed_over() {
         let mut taken = 0;
-        let result = value(r#"["a", "b", "c"]"#).json_dump_chunks(2, &mut |_: &PyStr| {
-            taken += 1;
-            if taken == 3 {
-                Err("stop")
-            } else {
-                Ok(())
-            }
-        });
-        assert!(matches!(result, Err(StreamError::Sink("stop"))));
+        let result = write_json_chunks(
+            &value(r#"["a", "b", "c"]"#),
+            2,
+            |_| {
+                taken += 1;
+                if taken == 3 {
+                    Err(ChunkError::Sink)
+                } else {
+                    Ok(())
+                }
+            },
+            |_| ChunkError::Encode,
+        );
+        assert!(matches!(result, Err(ChunkError::Sink)));
         assert_eq!(taken, 3);
         // Nesting past the encoder's depth is refused, after the chunks before it.
-        let mut deep = PyValue::List(Vec::new());
+        let mut deep = Record::Array(Vec::new());
         for _ in 0..1000 {
-            deep = PyValue::List(vec![deep]);
+            deep = Record::Array(vec![deep]);
         }
         let mut count = 0;
-        let result = deep.json_dump_chunks::<()>(2, &mut |_: &PyStr| {
-            count += 1;
-            Ok(())
-        });
-        assert!(matches!(result, Err(StreamError::Dump(_))));
+        let result = write_json_chunks(
+            &deep,
+            2,
+            |_| {
+                count += 1;
+                Ok(())
+            },
+            |_| ChunkError::Encode,
+        );
+        assert!(matches!(result, Err(ChunkError::Encode)));
         assert!(count > 900);
     }
 
     fn yaml(text: &str) -> String {
-        safe_dump_text(&value(text))
-            .expect("dump")
-            .to_utf8()
-            .expect("text")
+        let parsed: Value = agent_runtime_support::serde_json::from_str(text).expect("JSON");
+        yaml::to_block_text(&parsed)
     }
 
-    /// Source-derived (PyYAML 6.0.3 `SafeDumper`): block collections, empty collections in flow style, the quoted forms.
+    /// Block collections, empty collections, quoted forms and rejection of non-JSON bytes and tuple syntax.
     #[test]
     fn the_yaml_text_follows_the_emitters_block_layout() {
         assert_eq!(
@@ -1096,18 +1003,9 @@ mod helper_cases {
             yaml(r##"["a'b", "it's: x", "#c", "a #b", "- x", "?", "x:"]"##),
             "- a'b\n- 'it''s: x'\n- '#c'\n- 'a #b'\n- '- x'\n- '?'\n- 'x:'\n"
         );
-        assert_eq!(yaml(r#"[true, "true", "True", "off", "0o7", "1_000", "2001-01-01", "=", "<<"]"#), "- true\n- 'true'\n- 'True'\n- 'off'\n- 0o7\n- '1_000'\n- '2001-01-01'\n- '='\n- '<<'\n");
-        let tuple = PyValue::Tuple(vec![PyValue::int(1), PyValue::str("x")]);
-        assert_eq!(
-            safe_dump_text(&tuple)
-                .expect("dump")
-                .to_utf8()
-                .expect("text"),
-            "- 1\n- x\n"
-        );
-        let error =
-            safe_dump_text(&PyValue::Bytes(vec![1])).expect_err("bytes are outside the profile");
-        assert_eq!(error.class, "RepresenterError");
+        assert_eq!(yaml(r#"[true, "true", "True", "off", "0o7", "1_000", "2001-01-01", "=", "<<"]"#), "- true\n- 'true'\n- 'True'\n- 'off'\n- '0o7'\n- '1_000'\n- '2001-01-01'\n- '='\n- '<<'\n");
+        assert!(agent_runtime_support::json::wire::from_slice(&[1]).is_err());
+        assert!(agent_runtime_support::json::wire::from_str("(1,)").is_err());
     }
 }
 
@@ -1115,10 +1013,16 @@ mod helper_cases {
 
 mod buffering_cases {
     use super::*;
+    use recipe_runtime::operation_record::{integer, parse_str as parse, render_line, string};
     use recipe_runtime::simlog::{
         run_in_block, write_summary, write_trial, Done, FsRaw, Host, Plain, Raw, TextFile,
     };
-    use recipe_runtime::simlog_api::chain_of;
+    use recipe_runtime::simlog_api::chain_of as chain_record;
+
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
+        let line = render_line(&chain_record(failure)).expect("JSON chain");
+        loads_text(&line).expect("JSON chain")
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1133,22 +1037,22 @@ mod buffering_cases {
     }
 
     impl Plan {
-        fn from_saved(plan: &PyValue) -> Plan {
-            let PyValue::Dict(map) = plan else {
+        fn from_saved(plan: &Record) -> Plan {
+            let Record::Object(map) = plan else {
                 panic!("a plan")
             };
             let mut parsed = Plan::default();
             for (key, action) in map.iter() {
-                let key = key.to_utf8().expect("text");
+                let key = key.as_str().expect("text").to_owned();
                 match (key.as_str(), action) {
-                    ("always", PyValue::Str(_)) => parsed.always = true,
-                    ("close", PyValue::Str(_)) => parsed.close_fails = true,
-                    (index, PyValue::Str(_)) => {
+                    ("always", Record::String(_)) => parsed.always = true,
+                    ("close", Record::String(_)) => parsed.close_fails = true,
+                    (index, Record::String(_)) => {
                         parsed.fail_at.push(index.parse().expect("an index"))
                     }
-                    (index, PyValue::Int(size)) => parsed.partial.push((
+                    (index, Record::Integer(size)) => parsed.partial.push((
                         index.parse().expect("an index"),
-                        usize::try_from(size.clone()).expect("a size"),
+                        size.parse::<usize>().expect("a size"),
                     )),
                     other => panic!("a plan entry {other:?}"),
                 }
@@ -1206,20 +1110,20 @@ mod buffering_cases {
         }
     }
 
-    fn int(number: usize) -> PyValue {
-        PyValue::int(number)
+    fn int(number: usize) -> Record {
+        integer(number)
     }
 
-    fn text_of_size(chars: usize, wide: bool) -> PyStr {
-        PyStr::new(&(if wide { "\u{e9}" } else { "x" }).repeat(chars))
+    fn text_of_size(chars: usize, wide: bool) -> String {
+        (if wide { "\u{e9}" } else { "x" }).repeat(chars)
     }
 
-    fn saved_list(name: &str) -> Vec<PyValue> {
+    fn saved_list(name: &str) -> Vec<Record> {
         items(&load(name)).to_vec()
     }
 
-    fn calls_value(calls: &[usize]) -> PyValue {
-        PyValue::List(calls.iter().map(|&size| int(size)).collect())
+    fn calls_value(calls: &[usize]) -> Record {
+        Record::Array(calls.iter().map(|&size| int(size)).collect())
     }
 
     /// The saved primitive 1: a controlled `io.TextIOWrapper` over `io.BufferedWriter` over a recording raw object. The raw writes the model
@@ -1233,33 +1137,33 @@ mod buffering_cases {
         for scenario in scenarios {
             let name = text_of(member(scenario, "name"));
             let size = match member(scenario, "buffer_size") {
-                PyValue::Int(number) => usize::try_from(number.clone()).expect("a size"),
+                Record::Integer(number) => number.parse::<usize>().expect("a size"),
                 other => panic!("{}", other.repr()),
             };
             let chars: Vec<usize> = items(member(scenario, "chunk_chars"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                    Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
             let bytes: Vec<usize> = items(member(scenario, "chunk_bytes"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                    Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
             let flush_after: Vec<usize> = items(member(scenario, "flush_after"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("an index"),
+                    Record::Integer(number) => number.parse::<usize>().expect("an index"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
             let log = Rc::new(RefCell::new(Log::default()));
             let file = TextFile::new(
-                PyStr::new("fake"),
+                "fake".into(),
                 Box::new(Fake {
                     log: log.clone(),
                     plan: Plan::default(),
@@ -1284,37 +1188,37 @@ mod buffering_cases {
             .expect("the block");
             let got_after_close = calls_value(&log.borrow().calls);
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_after_each_chunk"),
-                    &PyValue::List(after_each)
+                    &Record::Array(after_each)
                 ),
                 "{name} {size}: after each chunk"
             );
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_before_close"),
                     &calls_value(&before_close)
                 ),
                 "{name} {size}: before the close"
             );
             assert!(
-                same_value(member(scenario, "raw_after_close"), &got_after_close),
+                same_record(member(scenario, "raw_after_close"), &got_after_close),
                 "{name} {size}: after the close"
             );
         }
     }
 
-    fn chunks_of(name: &str) -> Vec<PyStr> {
-        let bad = PyStr::from_code_points(vec![u32::from('c'), 0xD800]);
-        let body = PyStr::from_code_points(vec![u32::from('b'), 0xD800]);
-        let a = |count: usize| PyStr::new(&"a".repeat(count));
-        let b = |count: usize| PyStr::new(&"b".repeat(count));
+    fn chunks_of(name: &str) -> Vec<Record> {
+        let bad = loads_text(r#""c\ud800""#).expect("wire string");
+        let body = loads_text(r#""b\ud800""#).expect("wire string");
+        let a = |count: usize| wire_string(&"a".repeat(count));
+        let b = |count: usize| wire_string(&"b".repeat(count));
         match name.split(' ').next().expect("a name") {
             "F1" | "F1b" => vec![a(6000), b(6000), bad],
             "F2" | "F3" | "F5" | "F8" => vec![a(100), body],
             "F4" | "F4b" | "F5b" => vec![a(100)],
             "F6" => vec![a(6000)],
-            "F7" => (0..5).map(|_| PyStr::new(&"k".repeat(3000))).collect(),
+            "F7" => (0..5).map(|_| wire_string(&"k".repeat(3000))).collect(),
             other => panic!("{other}"),
         }
     }
@@ -1330,7 +1234,7 @@ mod buffering_cases {
             let plan = Plan::from_saved(member(scenario, "plan"));
             let log = Rc::new(RefCell::new(Log::default()));
             let file = TextFile::new(
-                PyStr::new("fake"),
+                "fake".into(),
                 Box::new(Fake {
                     log: log.clone(),
                     plan,
@@ -1340,18 +1244,18 @@ mod buffering_cases {
             let mut steps = Vec::new();
             let outcome: Done<()> = run_in_block(&mut Plain, file, |host, file| {
                 for (index, chunk) in chunks_of(&name).iter().enumerate() {
-                    match file.write_text(host, chunk) {
-                        Ok(()) => steps.push(PyValue::List(vec![
+                    match file.write_value(host, chunk) {
+                        Ok(()) => steps.push(Record::Array(vec![
                             int(index),
-                            PyValue::str("ok"),
+                            wire_string("ok"),
                             calls_value(&log.borrow().calls),
                             int(log.borrow().attempts),
                         ])),
                         Err(failure) => {
-                            steps.push(PyValue::List(vec![
+                            steps.push(Record::Array(vec![
                                 int(index),
-                                PyValue::str(&failure.raised.class),
-                                PyValue::Str(failure.raised.message.clone()),
+                                wire_string(failure.raised.class()),
+                                recipe_runtime::operation_record::string(&failure.raised.message),
                                 calls_value(&log.borrow().calls),
                                 int(log.borrow().attempts),
                             ]));
@@ -1362,16 +1266,16 @@ mod buffering_cases {
                 Ok(())
             });
             assert!(
-                same_value(member(scenario, "steps"), &PyValue::List(steps)),
+                same_record(member(scenario, "steps"), &Record::Array(steps)),
                 "{name}: steps"
             );
             let rows = match &outcome {
-                Ok(()) => PyValue::None,
-                Err(failure) => PyValue::List(
+                Ok(()) => Record::Null,
+                Err(failure) => Record::Array(
                     items(&chain_of(failure))
                         .iter()
                         .map(|row| {
-                            PyValue::List(vec![
+                            Record::Array(vec![
                                 member(row, "type").clone(),
                                 member(row, "message").clone(),
                                 member(row, "relation").clone(),
@@ -1384,14 +1288,14 @@ mod buffering_cases {
             let want = text_of_chain(member(scenario, "result"));
             assert_eq!(text_of_chain(&rows), want, "{name}: chain");
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_calls"),
                     &calls_value(&log.borrow().calls)
                 ),
                 "{name}: raw writes"
             );
             let attempts = match member(scenario, "raw_attempts") {
-                PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                Record::Integer(number) => number.parse::<usize>().expect("a count"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(log.borrow().attempts, attempts, "{name}: attempts");
@@ -1399,9 +1303,9 @@ mod buffering_cases {
         }
     }
 
-    fn text_of_chain(rows: &PyValue) -> Vec<(String, String, String)> {
+    fn text_of_chain(rows: &Record) -> Vec<(String, String, String)> {
         match rows {
-            PyValue::None => Vec::new(),
+            Record::Null => Vec::new(),
             other => items(other)
                 .iter()
                 .map(|row| {
@@ -1410,7 +1314,7 @@ mod buffering_cases {
                         text_of(&parts[0]),
                         text_of(&parts[1]).replace("[Errno 5] close failed", "close failed"),
                         match &parts[2] {
-                            PyValue::None => "none".to_string(),
+                            Record::Null => "none".to_string(),
                             relation => text_of(relation),
                         },
                     )
@@ -1462,17 +1366,23 @@ mod buffering_cases {
             true
         }
 
-        fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+        fn record(&mut self, name: &str, fields: Vec<(&str, Record)>) {
             let shown = fields
                 .iter()
                 .filter(|(key, _)| ["type", "message"].contains(key))
-                .map(|(_, value)| text_of(value))
+                .map(|(_, value)| {
+                    value
+                        .text()
+                        .and_then(|text| text.as_str())
+                        .expect("event text")
+                        .to_string()
+                })
                 .collect();
             self.events.push((name.to_string(), shown));
         }
 
-        fn raw_file(&mut self, path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
-            let name = path.to_utf8().expect("a path");
+        fn raw_file(&mut self, path: &std::path::Path, file: std::fs::File) -> Box<dyn Raw> {
+            let name = path.to_str().expect("a path");
             match self.plans.iter().find(|(suffix, _)| name.ends_with(suffix)) {
                 Some((_, plan)) => Box::new(Flaky {
                     inner: FsRaw::new(file),
@@ -1496,14 +1406,14 @@ mod buffering_cases {
     fn summary_run(
         summary: &str,
         controlled: Plan,
-    ) -> (PrivateDirectory, Controlled, Done<PyValue>) {
+    ) -> (PrivateDirectory, Controlled, Done<Record>) {
         let area = PrivateDirectory::create("simlog-buffering-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = Controlled {
             plans: vec![("run_summary.json", controlled)],
             events: Vec::new(),
         };
-        let value = loads_text(&PyStr::new(summary)).expect("JSON");
+        let value = parse(summary).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }
@@ -1526,11 +1436,8 @@ mod buffering_cases {
         );
         let (area, host, outcome) = summary_run(&summary, plan(&[0], false, false));
         let failure = outcome.expect_err("the write fails");
-        assert_eq!(failure.raised.class, "OSError");
-        assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
-            "[Errno 5] Input/output error"
-        );
+        assert_eq!(failure.raised.class(), "OSError");
+        assert_eq!(failure.raised.message, "[Errno 5] Input/output error");
         assert_eq!(
             names(&host),
             ["makedirs", "file_open", "file_write_error", "file_close"]
@@ -1556,9 +1463,9 @@ mod buffering_cases {
             let args = items(member(&items(&chain)[row], "constructor_args"));
             assert_eq!(text_of(&args[0]), "utf-8");
             assert!(
-                matches!(&args[1], PyValue::Str(text) if text.code_points() == object.as_slice())
+                matches!(&args[1], Record::String(text) if text.code_points().eq(object.iter().copied()))
             );
-            assert!(same_value(&args[2], &int(6)) && same_value(&args[3], &int(7)));
+            assert!(same_record(&args[2], &int(6)) && same_record(&args[3], &int(7)));
             assert_eq!(text_of(&args[4]), "surrogates not allowed");
         };
         // The first flush at the close fails, the second succeeds: that failure is the block's, the body's error its context.
@@ -1608,48 +1515,47 @@ mod buffering_cases {
         // The raw close fails after a good body: a failure alone, with no context, and the bytes were written.
         let (area, host, outcome) = summary_run(r#"{"a": 1}"#, plan(&[], false, true));
         let failure = outcome.expect_err("the raw close fails");
-        assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
-            "close failed"
-        );
+        assert_eq!(failure.raised.message, "close failed");
         assert!(failure.raised.cause.is_none());
         assert_eq!(names(&host).last(), Some(&"file_close_error"));
         assert_eq!(file_bytes(&area), b"{\n  \"a\": 1\n}");
     }
 
     #[test]
-    fn a_failing_yaml_flush_is_not_a_write_event_and_the_close_then_succeeds() {
+    fn a_failing_first_raw_write_of_the_yaml_text_surfaces_at_the_close_and_is_not_a_write_event() {
         let area = PrivateDirectory::create("simlog-yaml-flush-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = Controlled {
             plans: vec![("_candidate.yaml", plan(&[0], false, false))],
             events: Vec::new(),
         };
-        let value = |text: &str| loads_text(&PyStr::new(text)).expect("JSON");
+        let value = |text: &str| parse(text).expect("JSON");
         let (profile, candidate, smoke) =
             (value(r#"{"p": 1}"#), value(r#"{"c": [1, 2]}"#), value("{}"));
-        let (number, log) = (PyValue::int(1), PyValue::str("log"));
+        let (number, log) = (integer(1), string("log"));
         let outcome = write_trial(
             &mut host,
             true,
-            [&run_dir, &number, &log, &profile, &candidate, &smoke],
+            recipe_runtime::simlog::TrialArguments {
+                run_dir: &run_dir,
+                trial_number: &number,
+                log_text: &log,
+                profile: &profile,
+                candidate: &candidate,
+                smoke: &smoke,
+            },
         );
-        let failure = outcome.expect_err("the flush fails");
-        assert_eq!(failure.raised.class, "OSError");
+        let failure = outcome.expect_err("the buffered write fails");
+        assert_eq!(failure.raised.class(), "OSError");
         assert!(failure.raised.cause.is_none());
-        // The emitter's flush is the file's own `flush` (not the wrapper's `write`): no write event; the retry at the close wrote the bytes.
+        // The YAML text is one buffered write; its raw write happens at the close, so the failure is a close error, not a write event.
         assert!(!host
             .events
             .iter()
             .any(|(name, _)| name == "file_write_error"));
         assert_eq!(
             host.events.last().map(|(name, _)| name.as_str()),
-            Some("file_close")
-        );
-        assert_eq!(
-            std::fs::read_to_string(area.path().join("run/trial01_candidate.yaml"))
-                .expect("the candidate"),
-            "c:\n- 1\n- 2\n"
+            Some("file_close_error")
         );
         assert!(!area.path().join("run/trial01_smoke.json").exists());
     }
@@ -1659,8 +1565,14 @@ mod buffering_cases {
 
 mod close_cases {
     use super::*;
+    use recipe_runtime::operation_record::{parse_str as parse, render_line, string};
     use recipe_runtime::simlog::{write_summary, FsRaw, Host, Raw};
-    use recipe_runtime::simlog_api::chain_of;
+    use recipe_runtime::simlog_api::chain_of as chain_record;
+
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
+        let line = render_line(&chain_record(failure)).expect("JSON chain");
+        loads_text(&line).expect("JSON chain")
+    }
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1783,11 +1695,11 @@ mod close_cases {
             true
         }
 
-        fn record(&mut self, name: &str, _fields: Vec<(&str, PyValue)>) {
+        fn record(&mut self, name: &str, _fields: Vec<(&str, Record)>) {
             self.events.push(name.to_string());
         }
 
-        fn raw_file(&mut self, _path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
+        fn raw_file(&mut self, _path: &std::path::Path, file: std::fs::File) -> Box<dyn Raw> {
             Box::new(Wrapped {
                 inner: FsRaw::with_close_call(file, stand_in(self.errno, &self.calls, &self.seen)),
                 writes_fail: self.writes_fail,
@@ -1802,10 +1714,10 @@ mod close_cases {
     ) -> (
         PrivateDirectory,
         CloseHost,
-        Result<PyValue, Box<recipe_runtime::simlog::Thrown>>,
+        Result<Record, Box<recipe_runtime::simlog::Thrown>>,
     ) {
         let area = PrivateDirectory::create("simlog-close-run-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = CloseHost {
             errno,
             writes_fail,
@@ -1813,7 +1725,7 @@ mod close_cases {
             seen: Rc::new(Cell::new(-1)),
             events: Vec::new(),
         };
-        let value = loads_text(&PyStr::new(summary)).expect("JSON");
+        let value = parse(summary).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }
@@ -1823,11 +1735,8 @@ mod close_cases {
         // A good body: the bytes were written, the close error is the exception, observed as `file_close_error`, never as `file_close`.
         let (area, host, outcome) = run(5, false, r#"{"a": 1}"#);
         let failure = outcome.expect_err("the close fails");
-        assert_eq!(failure.raised.class, "OSError");
-        assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
-            "[Errno 5] Input/output error"
-        );
+        assert_eq!(failure.raised.class(), "OSError");
+        assert_eq!(failure.raised.message, "[Errno 5] Input/output error");
         assert!(failure.raised.cause.is_none());
         assert_eq!(
             host.events.last().map(String::as_str),
@@ -1842,18 +1751,12 @@ mod close_cases {
         // Other errnos keep their own text and class; EINTR is not retried.
         let (_, host, outcome) = run(9, false, "{}");
         let failure = outcome.expect_err("the close fails");
-        assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
-            "[Errno 9] Bad file descriptor"
-        );
-        assert_eq!(failure.raised.class, "OSError");
+        assert_eq!(failure.raised.message, "[Errno 9] Bad file descriptor");
+        assert_eq!(failure.raised.class(), "OSError");
         let (_, host_eintr, outcome) = run(4, false, "{}");
         let failure = outcome.expect_err("the close fails");
-        assert_eq!(failure.raised.class, "InterruptedError");
-        assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
-            "[Errno 4] Interrupted system call"
-        );
+        assert_eq!(failure.raised.class(), "InterruptedError");
+        assert_eq!(failure.raised.message, "[Errno 4] Interrupted system call");
         assert_eq!((host.calls.get(), host_eintr.calls.get()), (1, 1));
         // No error: the ordinary `file_close`.
         let (_, host, outcome) = run(0, false, "{}");

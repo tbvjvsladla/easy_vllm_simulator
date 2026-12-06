@@ -1,44 +1,47 @@
-//! The file-system and text-file behaviour of Python that the two model scripts rely on: `os.path` joins and tests, `glob.glob`
-//! in directory order, `open(...)` for text and bytes, universal newlines, the `OSError` hierarchy by errno, `json.loads(bytes)`
+//! The file-system and text-file behaviour of Python that the two model scripts rely on: `os.path` joins and tests, the files of a
+//! directory by name tail in directory order, `open(...)` for text and bytes, universal newlines, the `OSError` hierarchy by errno, `json.loads(bytes)`
 //! with its encoding detection, and `str.splitlines`. Every function returns the exception (class and message) CPython raises.
 //! Nothing here decides a rule of the model scripts.
 
+use crate::error::{Error, ErrorKind};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::{
-    decode_file_text, loads_text_objects, loads_text_unique, LoadError, UniqueError,
-};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json;
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_value;
+use agent_runtime_support::serde_json::{self, Map, Value};
+use num_bigint::BigInt;
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The class of an `OSError` by errno, as Python's `OSError.__new__` maps it.
-fn os_error_class(errno: Option<i32>) -> &'static str {
+fn os_error_kind(errno: Option<i32>) -> ErrorKind {
     match errno {
-        Some(1 | 13) => "PermissionError",
-        Some(2) => "FileNotFoundError",
-        Some(3) => "ProcessLookupError",
-        Some(4) => "InterruptedError",
-        Some(10) => "ChildProcessError",
-        Some(11 | 114 | 115) => "BlockingIOError",
-        Some(17) => "FileExistsError",
-        Some(20) => "NotADirectoryError",
-        Some(21) => "IsADirectoryError",
-        Some(32 | 108) => "BrokenPipeError",
-        Some(103) => "ConnectionAbortedError",
-        Some(104) => "ConnectionResetError",
-        Some(110) => "TimeoutError",
-        Some(111) => "ConnectionRefusedError",
-        _ => "OSError",
+        Some(1 | 13) => ErrorKind::PermissionDenied,
+        Some(2) => ErrorKind::FileNotFound,
+        Some(3) => ErrorKind::ProcessLookup,
+        Some(4) => ErrorKind::Interrupted,
+        Some(10) => ErrorKind::ChildProcess,
+        Some(11 | 114 | 115) => ErrorKind::WouldBlock,
+        Some(17) => ErrorKind::FileExists,
+        Some(20) => ErrorKind::NotDirectory,
+        Some(21) => ErrorKind::IsDirectory,
+        Some(32 | 108) => ErrorKind::BrokenPipe,
+        Some(103) => ErrorKind::ConnectionAborted,
+        Some(104) => ErrorKind::ConnectionReset,
+        Some(110) => ErrorKind::Timeout,
+        Some(111) => ErrorKind::ConnectionRefused,
+        _ => ErrorKind::Io,
     }
 }
 
 /// `str(OSError)` for an operating-system failure, with the file name when there is one: `[Errno 2] No such file or
 /// directory: 'path'`.
-pub fn os_failure(error: &std::io::Error, path: Option<&PyStr>) -> Failure {
-    let class = os_error_class(error.raw_os_error());
+pub fn os_failure(error: &std::io::Error, path: Option<&Path>) -> Error {
+    let class = os_error_kind(error.raw_os_error());
     let detail = error.to_string();
     let strerror = detail
         .split(" (os error")
@@ -51,392 +54,646 @@ pub fn os_failure(error: &std::io::Error, path: Option<&PyStr>) -> Failure {
     };
     if let Some(path) = path {
         message.push_str(": ");
-        message.push_str(&path.repr());
+        message.push_str(&path_repr(path));
     }
-    Failure::new(class, &message)
+    Error::new(class, &message)
 }
 
-/// The bytes Python hands to the operating system for a `str` path (`os.fsencode`: UTF-8 with `surrogateescape`).
-pub fn path_bytes(path: &PyStr) -> Res<Vec<u8>> {
-    path.to_surrogateescape_bytes()
-        .map_err(|error| Failure::new("UnicodeEncodeError", &error.message()))
-}
-
-/// The path as the operating system sees it. An embedded NUL is the `ValueError` of the system call wrappers.
-fn os_path(path: &PyStr) -> Res<PathBuf> {
-    let bytes = path_bytes(path)?;
-    if bytes.contains(&0) {
-        return Err(Failure::new("ValueError", "embedded null byte"));
+/// Check the path passed to a system call before Rust translates the OS error.
+pub(crate) fn checked_path(path: &Path) -> Res<&Path> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(Error::new(ErrorKind::Value, "embedded null byte"));
     }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+    Ok(path)
 }
 
-/// `os.fspath(value)` for the places that take a path: only `str` is a path here (JSON has no `bytes` or path objects).
-pub fn fspath(value: &PyValue, joining: bool) -> Res<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
-        other => Err(Failure::new(
-            "TypeError",
-            &if joining {
-                format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    other.type_name()
-                )
-            } else {
-                format!(
-                    "expected str, bytes or os.PathLike object, not {}",
-                    other.type_name()
-                )
-            },
-        )),
+fn path_repr(path: &Path) -> String {
+    let points = agent_runtime_support::encoding::surrogateescaped(path.as_os_str().as_bytes());
+    agent_runtime_support::repr_text::exact::repr_code_points(points, path.as_os_str().len())
+}
+
+/// Display a path in a diagnostic, escaping only the bytes that are outside UTF-8.
+pub(crate) fn os_display(value: &OsStr) -> Cow<'_, str> {
+    if let Some(text) = value.to_str() {
+        return Cow::Borrowed(text);
     }
-}
-
-fn point(c: char) -> u32 {
-    u32::from(c)
-}
-
-/// `posixpath.join(a, b)`.
-pub fn join(first: &PyStr, second: &PyStr) -> PyStr {
-    let slash = point('/');
-    let mut path = first.clone();
-    if second.code_points().first() == Some(&slash) {
-        return second.clone();
+    let mut text = String::new();
+    for point in agent_runtime_support::encoding::surrogateescaped(value.as_bytes()) {
+        if let Some(ch) = char::from_u32(point) {
+            text.push(ch);
+        } else {
+            write!(text, "\\u{point:04x}").expect("writing to a string cannot fail");
+        }
     }
-    if path.is_empty() || path.code_points().last() == Some(&slash) {
-        path.push_py(second);
+    Cow::Owned(text)
+}
+
+/// Decode an open JSON path operand to an OS path.
+pub fn record_path(value: &Record, joining: bool) -> Res<PathBuf> {
+    crate::operation_record::os_operand(value)?
+        .map(PathBuf::from)
+        .ok_or_else(|| path_type_failure(value.type_name(), joining))
+}
+
+fn path_type_failure(kind: &str, joining: bool) -> Error {
+    let message = if joining {
+        format!("join() argument must be str, bytes, or os.PathLike object, not '{kind}'")
     } else {
-        path.push_str("/");
-        path.push_py(second);
+        format!("expected str, bytes or os.PathLike object, not {kind}")
+    };
+    Error::new(ErrorKind::Type, message)
+}
+
+pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<PathBuf> {
+    if let Some(text) = value.text().and_then(ModelString::as_str) {
+        return Ok(PathBuf::from(text));
     }
-    path
+    record_path(&value.to_record(), joining)
 }
 
-/// `os.path.join(a, b)` for values of any type (the `TypeError` is raised for the first one that is not a path).
-pub fn join_values(first: &PyValue, second: &PyValue) -> Res<PyStr> {
-    let a = fspath(first, true)?;
-    let b = fspath(second, true)?;
-    Ok(join(a, b))
+/// `posixpath.join(a, b)`, including the trailing separator for an empty second operand.
+pub fn join(first: &Path, second: impl AsRef<Path>) -> PathBuf {
+    let second = second.as_ref();
+    if !second.as_os_str().is_empty() || first.as_os_str().is_empty() {
+        return first.join(second);
+    }
+    let mut path = first.as_os_str().to_owned();
+    if !path.as_bytes().ends_with(b"/") {
+        path.push("/");
+    }
+    PathBuf::from(path)
 }
 
-/// `os.path.basename(path)`: the text after the last `/`.
-pub fn basename(path: &PyStr) -> PyStr {
-    let points = path.code_points();
-    let start = points
-        .iter()
-        .rposition(|&c| c == point('/'))
-        .map_or(0, |at| at + 1);
-    PyStr::from_code_points(points[start..].to_vec())
+/// `os.path.join(a, b)` for open JSON values.
+pub fn join_values(first: &Record, second: &Record) -> Res<PathBuf> {
+    let a = record_path(first, true)?;
+    let b = record_path(second, true)?;
+    Ok(join(&a, &b))
 }
 
-/// `os.path.isfile(path)`: follows links, false on any error.
-pub fn is_file(path: &PyStr) -> bool {
-    os_path(path)
-        .ok()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_file())
+/// `os.path.basename(path)`: the bytes after the last separator.
+pub fn basename(path: &Path) -> &std::ffi::OsStr {
+    let bytes = path.as_os_str().as_bytes();
+    std::ffi::OsStr::from_bytes(
+        bytes
+            .rsplit(|&byte| byte == b'/')
+            .next()
+            .unwrap_or_default(),
+    )
 }
 
-/// `os.path.isdir(path)`.
-pub fn is_dir(path: &PyStr) -> bool {
-    os_path(path)
-        .ok()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_dir())
+pub fn is_file(path: &Path) -> bool {
+    path.is_file()
 }
 
-/// `os.path.exists(path)` (follows links).
-pub fn exists(path: &PyStr) -> bool {
-    os_path(path)
-        .ok()
-        .is_some_and(|path| std::fs::metadata(path).is_ok())
+pub fn is_dir(path: &Path) -> bool {
+    path.is_dir()
 }
 
-/// `os.path.lexists(path)` (does not follow a final link).
-fn lexists(path: &PyStr) -> bool {
-    os_path(path)
-        .ok()
-        .is_some_and(|path| std::fs::symlink_metadata(path).is_ok())
+pub fn exists(path: &Path) -> bool {
+    path.exists()
 }
 
-/// `os.path.getsize(path)`.
-pub fn file_size(path: &PyStr) -> Res<u64> {
-    let native = os_path(path)?;
-    std::fs::metadata(native)
+pub fn file_size(path: &Path) -> Res<u64> {
+    std::fs::metadata(checked_path(path)?)
         .map(|metadata| metadata.len())
         .map_err(|error| os_failure(&error, Some(path)))
 }
 
 /// The whole file as bytes (`open(path, "rb").read()`).
-pub fn read_bytes(path: &PyStr) -> Res<Vec<u8>> {
-    let native = os_path(path)?;
-    std::fs::read(native).map_err(|error| os_failure(&error, Some(path)))
+pub fn read_bytes(path: &Path) -> Res<Vec<u8>> {
+    std::fs::read(checked_path(path)?).map_err(|error| os_failure(&error, Some(path)))
 }
 
 /// `open(path, "r", encoding="utf-8").read()`: strict UTF-8 and universal newlines.
-pub fn read_text(path: &PyStr) -> Res<PyStr> {
+pub fn read_text(path: &Path) -> Res<String> {
     let bytes = read_bytes(path)?;
-    decode_file_text(&bytes).map_err(load_failure)
+    decode_file_text(&bytes)
+}
+
+pub(crate) fn decode_file_text(bytes: &[u8]) -> Res<String> {
+    agent_runtime_support::encoding::decode_file_utf8(bytes)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| Error::new(ErrorKind::TextDecode, error.to_string()))
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: undecodable bytes become U+FFFD, then universal newlines.
-pub fn read_text_replacing(path: &PyStr) -> Res<PyStr> {
+pub fn read_text_replacing(path: &Path) -> Res<String> {
     let bytes = read_bytes(path)?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut points: Vec<u32> = Vec::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            points.push(point('\n'));
-        } else {
-            points.push(point(c));
-        }
-    }
-    Ok(PyStr::from_code_points(points))
-}
-
-/// The failure of the common JSON reader or text decoder as the Python exception it stands for.
-pub fn load_failure(error: LoadError) -> Failure {
-    match error {
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-        LoadError::Encoding(message) => Failure::new("UnicodeDecodeError", &message),
-        LoadError::TooDeep { container } => Failure::new(
-            "RecursionError",
-            &format!(
-                "maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"
-            ),
-        ),
-    }
+    Ok(if bytes.contains(&b'\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.into_owned()
+    })
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
-pub fn load_json_file(path: &PyStr) -> Res<PyValue> {
-    let text = read_text(path)?;
-    loads_text_objects(&text).map_err(load_failure)
+pub fn load_json_file(path: &Path) -> Res<Record> {
+    crate::operation_record::parse_str(&read_text(path)?)
 }
 
-/// The exception a repeated key raises in the model scripts' `unique_keys` hook.
-pub const DUPLICATE_KEY_PREFIX: &str = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: ";
+/// Locksets accept the original ordered JSON values, with nonfinite tokens
+/// refused before the trial can create files.
+pub(crate) fn load_lockset_json(path: &Path) -> Res<ModelJson> {
+    let bytes = read_bytes(path)?;
+    let text = utf8_text(&bytes)?;
+    let native = serde_json::from_str(text);
+    if native.is_ok() && native_numbers_are_exact(text) {
+        return native.map(ModelJson::Native).map_err(json_syntax_failure);
+    }
 
-fn unique_failure(error: UniqueError) -> Failure {
-    match error {
-        UniqueError::Load(error) => load_failure(error),
-        UniqueError::DuplicateKey(key) => {
-            let mut message = PyStr::new(DUPLICATE_KEY_PREFIX);
-            message.push_py(&key);
-            Failure::with_message("ValueError", message)
+    let exact = ModelJsonKind::Open.read(utf8_text(&bytes)?)?;
+    // Inspect tokens as well as the settled object. A duplicate can overwrite
+    // a forbidden value, and serde may stop at an earlier surrogate escape.
+    if json_value_tokens(text).any(is_nonfinite_token) {
+        return Err(native.err().map_or_else(
+            || Error::new(ErrorKind::JsonDecode, "nonfinite number in candidate"),
+            json_syntax_failure,
+        ));
+    }
+    Ok(exact)
+}
+
+pub(crate) fn json_syntax_failure(error: serde_json::Error) -> Error {
+    Error::new(ErrorKind::JsonDecode, error.to_string())
+}
+
+/// Model documents use ordered native JSON where it represents the
+/// original values exactly. Some old checkpoint/config inputs require the
+/// model protocol's numbers, code points or decoder diagnostics.
+#[derive(Clone)]
+pub(crate) enum ModelJson {
+    Native(Value),
+    Wire(Record),
+}
+
+impl ModelJson {
+    pub(crate) fn value(&self) -> ModelValue<'_> {
+        match self {
+            Self::Native(value) => ModelValue::Native(value),
+            Self::Wire(value) => ModelValue::Wire(value),
+        }
+    }
+
+    pub(crate) fn into_field(self, key: &str) -> Option<Self> {
+        match self {
+            Self::Native(mut value) => value
+                .get_mut(key)
+                .map(|field| Self::Native(std::mem::take(field))),
+            Self::Wire(Record::Object(fields)) => fields
+                .into_iter()
+                .find(|(name, _)| name.as_str() == Some(key))
+                .map(|(_, field)| Self::Wire(field)),
+            Self::Wire(_) => None,
+        }
+    }
+
+    pub(crate) fn set_field(&mut self, key: &str, value: Value) {
+        match self {
+            Self::Native(Value::Object(fields)) => {
+                fields.insert(key.into(), value);
+            }
+            Self::Wire(Record::Object(fields)) => {
+                set_record_field(fields, key, Record::from(value))
+            }
+            _ => unreachable!("field updates require a JSON object"),
+        }
+    }
+
+    pub(crate) fn from_integer(number: BigInt) -> Self {
+        match crate::model_dyn::json_int(&number) {
+            Ok(value) => Self::Native(value),
+            Err(_) => Self::Wire(Record::Integer(number.to_string())),
+        }
+    }
+
+    pub(crate) fn into_record(self) -> Record {
+        match self {
+            Self::Native(value) => value.into(),
+            Self::Wire(value) => value,
         }
     }
 }
 
-/// `json.load(open(path, encoding="utf-8"), object_pairs_hook=unique_keys)`.
-pub fn load_json_file_unique(path: &PyStr) -> Res<PyValue> {
-    let text = read_text(path)?;
-    loads_text_unique(&text).map_err(unique_failure)
-}
-
-/// The text `bytes.decode(encoding, "surrogatepass")` gives, or the `UnicodeDecodeError` message.
-fn decode_surrogatepass(bytes: &[u8], encoding: &str) -> Result<PyStr, String> {
-    match encoding {
-        "utf-8" => decode_utf8_surrogatepass(bytes, 0),
-        "utf-8-sig" => decode_utf8_surrogatepass(&bytes[3..], 0),
-        "utf-16" | "utf-16-le" | "utf-16-be" => decode_utf16(bytes, encoding),
-        _ => decode_utf32(bytes, encoding),
+pub(crate) fn set_record_field(
+    fields: &mut crate::operation_record::Members,
+    key: &str,
+    value: Record,
+) {
+    if let Some((_, field)) = fields
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == Some(key))
+    {
+        *field = value;
+    } else {
+        fields.push((key.to_owned().into(), value));
     }
 }
 
-fn decode_utf8_surrogatepass(bytes: &[u8], _offset: usize) -> Result<PyStr, String> {
-    let mut points: Vec<u32> = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        match std::str::from_utf8(&bytes[at..]) {
-            Ok(rest) => {
-                points.extend(rest.chars().map(u32::from));
-                break;
-            }
-            Err(error) => {
-                let good = at + error.valid_up_to();
-                // SAFETY-free: the prefix was validated by `from_utf8`.
-                if let Ok(prefix) = std::str::from_utf8(&bytes[at..good]) {
-                    points.extend(prefix.chars().map(u32::from));
-                }
-                let b = &bytes[good..];
-                if b.len() >= 3
-                    && b[0] == 0xED
-                    && (0xA0..=0xBF).contains(&b[1])
-                    && (0x80..=0xBF).contains(&b[2])
-                {
-                    points.push(0xD000 | (u32::from(b[1] & 0x3F) << 6) | u32::from(b[2] & 0x3F));
-                    at = good + 3;
-                    continue;
-                }
-                let (length, reason) = match error.error_len() {
-                    None => (bytes.len() - good, "unexpected end of data"),
-                    Some(length) if (0xC2..=0xF4).contains(&bytes[good]) => {
-                        (length, "invalid continuation byte")
-                    }
-                    Some(length) => (length, "invalid start byte"),
-                };
-                let subject = if length == 1 {
-                    format!("byte 0x{:02x} in position {good}", bytes[good])
-                } else {
-                    format!("bytes in position {good}-{}", good + length - 1)
-                };
-                return Err(format!("'utf-8' codec can't decode {subject}: {reason}"));
-            }
+fn is_nonfinite_token(token: &str) -> bool {
+    match token {
+        "NaN" | "Infinity" | "-Infinity" => true,
+        _ => {
+            is_number_token(token)
+                && token.contains(['.', 'e', 'E'])
+                && token.parse::<f64>().is_ok_and(|number| !number.is_finite())
         }
     }
-    Ok(PyStr::from_code_points(points))
 }
 
-fn decode_utf16(bytes: &[u8], encoding: &str) -> Result<PyStr, String> {
-    // With a byte-order mark the codec picks the order from it (and names itself `utf-16-le` / `utf-16-be`).
-    let (little, data) = match encoding {
-        "utf-16-le" => (true, bytes),
-        "utf-16-be" => (false, bytes),
-        _ => (bytes.starts_with(&[0xFF, 0xFE]), &bytes[2..]),
-    };
-    let name = if little { "utf-16-le" } else { "utf-16-be" };
-    let mut points = Vec::with_capacity(data.len() / 2);
-    let units: Vec<u32> = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            if little {
-                u32::from(pair[0]) | (u32::from(pair[1]) << 8)
+fn is_number_token(token: &str) -> bool {
+    matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelValue<'a> {
+    Native(&'a Value),
+    Wire(&'a Record),
+}
+
+impl<'a> ModelValue<'a> {
+    pub(crate) const NULL: Self = Self::Native(&Value::Null);
+
+    pub(crate) fn get(self, key: &str) -> Res<Self> {
+        Ok(self.mapping("get")?.get(key).unwrap_or(Self::NULL))
+    }
+
+    pub(crate) fn object(self) -> Option<ModelObject<'a>> {
+        match self {
+            Self::Native(value) => value.as_object().map(ModelObject::Native),
+            Self::Wire(Record::Object(fields)) => Some(ModelObject::Wire(fields)),
+            Self::Wire(_) => None,
+        }
+    }
+
+    pub(crate) fn mapping(self, method: &str) -> Res<ModelObject<'a>> {
+        self.object().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Attribute,
+                format!("'{}' object has no attribute '{method}'", self.type_name()),
+            )
+        })
+    }
+
+    pub(crate) fn array(self) -> Option<impl ExactSizeIterator<Item = Self> + 'a> {
+        let (native, wire): (&[Value], &[Record]) = match self {
+            Self::Native(Value::Array(items)) => (items, &[]),
+            Self::Wire(Record::Array(items)) => (&[], items),
+            _ => return None,
+        };
+        // Only one of the slices has elements.
+        Some((0..native.len() + wire.len()).map(move |index| {
+            if let Some(item) = native.get(index) {
+                Self::Native(item)
             } else {
-                u32::from(pair[1]) | (u32::from(pair[0]) << 8)
+                Self::Wire(&wire[index])
+            }
+        }))
+    }
+
+    pub(crate) fn is_null(self) -> bool {
+        match self {
+            Self::Native(value) => value.is_null(),
+            Self::Wire(value) => matches!(value, Record::Null),
+        }
+    }
+
+    pub(crate) fn is_truthy(self) -> bool {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_truthy(value),
+            Self::Wire(value) => match value {
+                Record::Null => false,
+                Record::Bool(flag) => *flag,
+                Record::Integer(number) => number != "0",
+                Record::Float(number) => *number != 0.0,
+                Record::String(text) => text.code_points().next().is_some(),
+                Record::Array(items) => !items.is_empty(),
+                Record::Object(fields) => !fields.is_empty(),
+            },
+        }
+    }
+
+    pub(crate) fn type_name(self) -> &'static str {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_type_name(value),
+            Self::Wire(value) => value.type_name(),
+        }
+    }
+
+    pub(crate) fn text(self) -> Option<ModelString<'a>> {
+        match self {
+            Self::Native(value) => value.as_str().map(ModelString::Native),
+            Self::Wire(value) => value.text().map(ModelString::Wire),
+        }
+    }
+
+    pub(crate) fn integer(self) -> Option<BigInt> {
+        match self {
+            Self::Native(Value::Bool(flag)) => Some(BigInt::from(u8::from(*flag))),
+            Self::Native(value) => crate::model_dyn::json_integer(value),
+            Self::Wire(Record::Bool(flag)) => Some(BigInt::from(u8::from(*flag))),
+            Self::Wire(_) => self.strict_integer(),
+        }
+    }
+
+    pub(crate) fn strict_integer(self) -> Option<BigInt> {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_integer(value),
+            Self::Wire(Record::Integer(number)) => Some(number.parse().expect("validated integer")),
+            Self::Wire(_) => None,
+        }
+    }
+
+    pub(crate) fn floating(self) -> Option<f64> {
+        match self {
+            Self::Native(Value::Number(number)) if number.is_f64() => number.as_f64(),
+            Self::Wire(Record::Float(number)) => Some(*number),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn int(self) -> Res<BigInt> {
+        use agent_runtime_support::decimal::{int_from_float, int_from_points};
+        if let Some(integer) = self.integer() {
+            return Ok(integer);
+        }
+        if let Some(number) = self.floating() {
+            return int_from_float(number).map_err(Into::into);
+        }
+        if let Some(text) = self.text() {
+            return int_from_points(&text.points()).map_err(Into::into);
+        }
+        Err(Error::new(
+            ErrorKind::Type,
+            format!(
+                "int() argument must be a string, a bytes-like object or a real number, not '{}'",
+                self.type_name()
+            ),
+        ))
+    }
+
+    pub(crate) fn float(self) -> Res<f64> {
+        use agent_runtime_support::decimal::{float_from_int, float_from_points};
+        match self {
+            Self::Native(value) => crate::model_dyn::json_to_float(value),
+            Self::Wire(_) => {
+                if let Some(number) = self.floating() {
+                    return Ok(number);
+                }
+                if let Some(integer) = self.integer() {
+                    return float_from_int(&integer).map_err(Into::into);
+                }
+                if let Some(text) = self.text() {
+                    return float_from_points(&text.points()).map_err(Into::into);
+                }
+                Err(Error::new(
+                    ErrorKind::Type,
+                    format!(
+                        "float() argument must be a string or a real number, not '{}'",
+                        self.type_name()
+                    ),
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn display_text(self) -> String {
+        if let Some(text) = self.text() {
+            return text.to_string();
+        }
+        match self {
+            Self::Native(value) => repr_value(value),
+            Self::Wire(value) => value.repr(),
+        }
+    }
+
+    pub(crate) fn to_owned(self) -> ModelJson {
+        match self {
+            Self::Native(value) => ModelJson::Native(value.clone()),
+            Self::Wire(value) => ModelJson::Wire(value.clone()),
+        }
+    }
+
+    pub(crate) fn to_record(self) -> Record {
+        match self {
+            Self::Native(value) => Record::from(value.clone()),
+            Self::Wire(value) => value.clone(),
+        }
+    }
+}
+
+pub(crate) use crate::operation_record::ModelString;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelObject<'a> {
+    Native(&'a Map<String, Value>),
+    Wire(&'a crate::operation_record::Members),
+}
+
+impl<'a> ModelObject<'a> {
+    pub(crate) fn field(self, key: &str) -> ModelValue<'a> {
+        self.get(key).unwrap_or(ModelValue::NULL)
+    }
+
+    pub(crate) fn get(self, key: &str) -> Option<ModelValue<'a>> {
+        match self {
+            Self::Native(map) => map.get(key).map(ModelValue::Native),
+            Self::Wire(fields) => fields
+                .iter()
+                .find(|(name, _)| name.as_str() == Some(key))
+                .map(|(_, field)| ModelValue::Wire(field)),
+        }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Native(map) => map.len(),
+            Self::Wire(fields) => fields.len(),
+        }
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = (ModelString<'a>, ModelValue<'a>)> {
+        let (native, wire) = match self {
+            Self::Native(map) => (Some(map), &[][..]),
+            Self::Wire(fields) => (None, fields.as_slice()),
+        };
+        native
+            .into_iter()
+            .flat_map(Map::iter)
+            .map(|(key, value)| (ModelString::Native(key), ModelValue::Native(value)))
+            .chain(
+                wire.iter()
+                    .map(|(key, value)| (ModelString::Wire(key), ModelValue::Wire(value))),
+            )
+    }
+}
+
+/// Check native JSON numbers against the original decoder. A quoted number has no effect
+/// here. The ordinary serde number parser can round a float differently,
+/// widen an integer to a float, or read integer -0 as a signed float.
+fn native_numbers_are_exact(text: &str) -> bool {
+    json_value_tokens(text)
+        .filter(|token| is_number_token(token))
+        .all(|token| {
+            if token.contains(['.', 'e', 'E']) {
+                match (token.parse::<f64>(), serde_json::from_str::<f64>(token)) {
+                    (Ok(exact), Ok(native)) => exact.to_bits() == native.to_bits(),
+                    _ => false,
+                }
+            } else if token.starts_with('-') {
+                token != "-0" && token.parse::<i64>().is_ok()
+            } else {
+                token.parse::<u64>().is_ok()
             }
         })
-        .collect();
-    let mut index = 0;
-    while index < units.len() {
-        let unit = units[index];
-        if (0xD800..0xDC00).contains(&unit)
-            && index + 1 < units.len()
-            && (0xDC00..0xE000).contains(&units[index + 1])
-        {
-            points.push(0x10000 + ((unit - 0xD800) << 10) + (units[index + 1] - 0xDC00));
-            index += 2;
-        } else {
-            points.push(unit);
-            index += 1;
+}
+
+// The caller has parsed the document. Skip quoted strings (including escaped
+// quotes) and yield the raw scalar tokens, even those hidden by duplicate keys.
+fn json_value_tokens(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    let separator = |byte: u8| byte.is_ascii_whitespace() || b"{}[]:,".contains(&byte);
+    std::iter::from_fn(move || {
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() {
+                        match bytes[at] {
+                            b'"' => break,
+                            b'\\' => at += 2,
+                            _ => at += 1,
+                        }
+                    }
+                    at += 1;
+                }
+                byte if separator(byte) => at += 1,
+                _ => {
+                    let start = at;
+                    while at < bytes.len() && !separator(bytes[at]) {
+                        at += 1;
+                    }
+                    return Some(&text[start..at]);
+                }
+            }
         }
+        None
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ModelJsonKind {
+    Open,
+    Unique,
+}
+
+impl ModelJsonKind {
+    fn native(self, text: &str) -> Option<ModelJson> {
+        let value = match self {
+            Self::Open => serde_json::from_str(text).ok()?,
+            Self::Unique => json::from_str_unique(text).ok()?,
+        };
+        native_numbers_are_exact(text).then_some(ModelJson::Native(value))
     }
-    if !data.len().is_multiple_of(2) {
-        let position = bytes.len() - 1;
-        return Err(format!(
-            "'{name}' codec can't decode byte 0x{:02x} in position {position}: truncated data",
-            bytes[position]
+
+    fn read(self, text: &str) -> Res<ModelJson> {
+        if let Some(value) = self.native(text) {
+            return Ok(value);
+        }
+        self.read_wire(text)
+    }
+
+    fn read_wire(self, text: &str) -> Res<ModelJson> {
+        let document = match self {
+            Self::Open => wire::from_str(text),
+            Self::Unique => wire::from_str_unique(text),
+        }
+        .map_err(wire_failure)?;
+        Ok(ModelJson::Wire(Record::decode(document.root())))
+    }
+}
+
+pub(crate) fn read_model_json(path: &Path) -> Res<ModelJson> {
+    read_model_json_file(path, ModelJsonKind::Open)
+}
+
+pub(crate) fn read_unique_model_json(path: &Path) -> Res<ModelJson> {
+    read_model_json_file(path, ModelJsonKind::Unique)
+}
+
+fn read_model_json_file(path: &Path, kind: ModelJsonKind) -> Res<ModelJson> {
+    let bytes = read_bytes(path)?;
+    let text = utf8_text(&bytes)?;
+    if let Some(value) = kind.native(text) {
+        return Ok(value);
+    }
+    let normalized =
+        agent_runtime_support::encoding::decode_file_utf8(&bytes).expect("validated UTF-8");
+    kind.read_wire(&normalized)
+}
+
+pub(crate) fn model_json_from_utf8(bytes: &[u8]) -> Res<ModelJson> {
+    let text = utf8_text(bytes)?;
+    ModelJsonKind::Open.read(text)
+}
+
+/// Decode text already read by the caller, preserving its I/O and error ordering.
+pub(crate) fn model_json_from_text(text: &str) -> Res<ModelJson> {
+    ModelJsonKind::Open.read(text)
+}
+
+fn model_json_from_header(bytes: &[u8], kind: ModelJsonKind) -> Res<ModelJson> {
+    crate::operation_record::decode_json_document(
+        bytes,
+        matches!(kind, ModelJsonKind::Unique),
+        |text| kind.read(text),
+    )
+}
+
+/// The card and mmap readers accept the original unbounded header format.
+/// The config shape reader separately checks the length against the file.
+pub(crate) fn read_unbounded_header(path: &Path) -> Res<ModelJson> {
+    let mut file = open_binary(path)?;
+    let length = read_up_to(&mut file, 8)?;
+    if length.len() != 8 {
+        return Err(Error::new(
+            ErrorKind::BinaryLayout,
+            "unpack requires a buffer of 8 bytes",
         ));
     }
-    Ok(PyStr::from_code_points(points))
-}
-
-fn decode_utf32(bytes: &[u8], encoding: &str) -> Result<PyStr, String> {
-    let (little, skip) = match encoding {
-        "utf-32-le" => (true, 0),
-        "utf-32-be" => (false, 0),
-        _ => (bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]), 4),
-    };
-    let name = if little { "utf-32-le" } else { "utf-32-be" };
-    let data = &bytes[skip..];
-    let mut points = Vec::with_capacity(data.len() / 4);
-    for (index, quad) in data.as_chunks::<4>().0.iter().enumerate() {
-        let value = if little {
-            u32::from_le_bytes(*quad)
-        } else {
-            u32::from_be_bytes(*quad)
-        };
-        if value > 0x10FFFF {
-            let start = skip + index * 4;
-            return Err(format!(
-                "'{name}' codec can't decode bytes in position {start}-{}: code point not in range(0x110000)",
-                start + 3
-            ));
-        }
-        points.push(value);
-    }
-    if !data.len().is_multiple_of(4) {
-        let start = skip + data.len() / 4 * 4;
-        let end = bytes.len() - 1;
-        let subject = if start == end {
-            format!("byte 0x{:02x} in position {start}", bytes[start])
-        } else {
-            format!("bytes in position {start}-{end}")
-        };
-        return Err(format!(
-            "'{name}' codec can't decode {subject}: truncated data"
+    let length = u64::from_le_bytes(length.as_slice().try_into().expect("8 bytes"));
+    if length > i64::MAX as u64 {
+        return Err(Error::new(
+            ErrorKind::Overflow,
+            "cannot fit 'int' into an index-sized integer",
         ));
     }
-    Ok(PyStr::from_code_points(points))
+    model_json_from_header(&read_up_to(&mut file, length)?, ModelJsonKind::Open)
 }
 
-/// `json.detect_encoding(bytes)`.
-fn detect_encoding(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
-    {
-        return "utf-32";
-    }
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return "utf-16";
-    }
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return "utf-8-sig";
-    }
-    if bytes.len() >= 4 {
-        if bytes[0] == 0 {
-            return if bytes[1] != 0 {
-                "utf-16-be"
-            } else {
-                "utf-32-be"
-            };
-        }
-        if bytes[1] == 0 {
-            return if bytes[2] != 0 || bytes[3] != 0 {
-                "utf-16-le"
-            } else {
-                "utf-32-le"
-            };
-        }
-    } else if bytes.len() == 2 {
-        if bytes[0] == 0 {
-            return "utf-16-be";
-        }
-        if bytes[1] == 0 {
-            return "utf-16-le";
-        }
-    }
-    "utf-8"
+pub(crate) use crate::operation_record::wire_failure;
+pub use crate::operation_record::{loads_bytes, DUPLICATE_KEY_PREFIX};
+
+/// Closed safetensors metadata. Keep the header's existing BOM and UTF-16/32
+/// handling at the byte boundary before the native JSON parser.
+pub(crate) fn loads_header_unique(bytes: &[u8]) -> Res<ModelJson> {
+    model_json_from_header(bytes, ModelJsonKind::Unique)
 }
 
-/// `json.loads(bytes)` (encoding detected, decoded with `surrogatepass`).
-pub fn loads_bytes(bytes: &[u8]) -> Res<PyValue> {
-    let text = decode_surrogatepass(bytes, detect_encoding(bytes))
-        .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
-    loads_text_objects(&text).map_err(load_failure)
-}
-
-/// `json.loads(bytes, object_pairs_hook=unique_keys)`.
-pub fn loads_bytes_unique(bytes: &[u8]) -> Res<PyValue> {
-    let text = decode_surrogatepass(bytes, detect_encoding(bytes))
-        .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
-    loads_text_unique(&text).map_err(unique_failure)
+pub(crate) fn utf8_text(bytes: &[u8]) -> Res<&str> {
+    agent_runtime_support::encoding::decode_utf8(bytes)
+        .map_err(|error| Error::new(ErrorKind::TextDecode, error.to_string()))
 }
 
 /// `bytes.decode("utf-8")`: strict, no `surrogatepass`.
-pub fn decode_utf8(bytes: &[u8]) -> Res<PyStr> {
-    agent_runtime_support::pyjson::decode_utf8_strict(bytes).map_err(load_failure)
-}
-
-/// `json.loads(text)`.
-pub fn loads_str(text: &PyStr) -> Res<PyValue> {
-    loads_text_objects(text).map_err(load_failure)
+pub fn decode_utf8(bytes: &[u8]) -> Res<&str> {
+    utf8_text(bytes)
 }
 
 /// The size of the file behind an open handle (`os.fstat(f.fileno()).st_size`).
@@ -447,8 +704,8 @@ pub fn handle_size(file: &std::fs::File) -> Res<u64> {
 }
 
 /// `open(path, "rb")`.
-pub fn open_binary(path: &PyStr) -> Res<std::fs::File> {
-    let native = os_path(path)?;
+pub fn open_binary(path: &Path) -> Res<std::fs::File> {
+    let native = checked_path(path)?;
     std::fs::File::open(native).map_err(|error| os_failure(&error, Some(path)))
 }
 
@@ -524,342 +781,52 @@ impl Drop for PrivateDirectory {
     }
 }
 
-// ── glob ─────────────────────────────────────────────────────────────────────────────────────────
+// ── directory listing ────────────────────────────────────────────────────────────────────────────
 
-fn has_magic(text: &PyStr) -> bool {
-    text.code_points()
-        .iter()
-        .any(|&c| c == point('*') || c == point('?') || c == point('['))
-}
-
-/// `os.path.split(path)` for the head/tail `glob` uses.
-fn split(path: &PyStr) -> (PyStr, PyStr) {
-    let points = path.code_points();
-    let slash = point('/');
-    let cut = points
-        .iter()
-        .rposition(|&c| c == slash)
-        .map_or(0, |at| at + 1);
-    let (mut head, tail) = (points[..cut].to_vec(), points[cut..].to_vec());
-    if !head.is_empty() && head.iter().any(|&c| c != slash) {
-        while head.last() == Some(&slash) {
-            head.pop();
-        }
-    }
-    (PyStr::from_code_points(head), PyStr::from_code_points(tail))
-}
-
-/// One element of a translated `fnmatch` pattern (`fnmatch.translate`).
-enum Token {
-    /// `*`
-    Star,
-    /// `?` (any character, a line break included)
-    Any,
-    Literal(u32),
-    /// `[...]`: the ranges of the set and whether it is negated
-    Set {
-        negate: bool,
-        ranges: Vec<(u32, u32)>,
-    },
-    /// `[]`-like set that can never match (`(?!)`)
-    Never,
-}
-
-/// The characters and ranges of a regular-expression set body as `fnmatch.translate` writes it: `\x` is the character `x`, a plain
-/// `-` between two items is a range.
-fn parse_set(body: &[u32]) -> Vec<(u32, u32)> {
-    let mut ranges = Vec::new();
-    let mut at = 0;
-    let item = |at: &mut usize| -> Option<(u32, bool)> {
-        let &first = body.get(*at)?;
-        if first == point('\\') && *at + 1 < body.len() {
-            *at += 2;
-            Some((body[*at - 1], true))
-        } else {
-            *at += 1;
-            Some((first, false))
-        }
-    };
-    while let Some((low, _)) = item(&mut at) {
-        if body.get(at) == Some(&point('-')) && at + 1 < body.len() {
-            at += 1;
-            if let Some((high, _)) = item(&mut at) {
-                ranges.push((low, high));
-                continue;
-            }
-        }
-        ranges.push((low, low));
-    }
-    ranges
-}
-
-/// `fnmatch.translate(pattern)` as tokens (the character-set logic is a transcription of the standard library's: the
-/// treatment of `]` first in a set, `!` negation, ranges split at `-`, empty ranges removed, a lone `[` as itself).
-fn translate(pattern: &[u32]) -> Vec<Token> {
-    let n = pattern.len();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < n {
-        let c = pattern[i];
-        i += 1;
-        if c == point('*') {
-            if !matches!(tokens.last(), Some(Token::Star)) {
-                tokens.push(Token::Star);
-            }
-        } else if c == point('?') {
-            tokens.push(Token::Any);
-        } else if c == point('[') {
-            let mut j = i;
-            if j < n && pattern[j] == point('!') {
-                j += 1;
-            }
-            if j < n && pattern[j] == point(']') {
-                j += 1;
-            }
-            while j < n && pattern[j] != point(']') {
-                j += 1;
-            }
-            if j >= n {
-                tokens.push(Token::Literal(point('[')));
-                continue;
-            }
-            let escape = |text: &[u32]| -> Vec<u32> {
-                let mut out = Vec::new();
-                for &c in text {
-                    if c == point('\\') || c == point('-') {
-                        out.push(point('\\'));
-                    }
-                    out.push(c);
-                }
-                out
-            };
-            let mut stuff: Vec<u32> = if !pattern[i..j].contains(&point('-')) {
-                let mut out = Vec::new();
-                for &c in &pattern[i..j] {
-                    if c == point('\\') {
-                        out.push(point('\\'));
-                    }
-                    out.push(c);
-                }
-                out
-            } else {
-                let mut chunks: Vec<Vec<u32>> = Vec::new();
-                let mut start = i;
-                let mut k = if pattern[i] == point('!') {
-                    i + 2
-                } else {
-                    i + 1
-                };
-                while let Some(found) = pattern[k.min(j)..j].iter().position(|&c| c == point('-')) {
-                    let hyphen = k.min(j) + found;
-                    chunks.push(pattern[start..hyphen].to_vec());
-                    start = hyphen + 1;
-                    k = hyphen + 3;
-                }
-                let chunk = pattern[start..j].to_vec();
-                if !chunk.is_empty() {
-                    chunks.push(chunk);
-                } else if let Some(last) = chunks.last_mut() {
-                    last.push(point('-'));
-                }
-                // Remove empty ranges: they are invalid in a regular expression.
-                let mut index = chunks.len();
-                while index > 1 {
-                    index -= 1;
-                    let (before, after) = (
-                        chunks[index - 1].last().copied(),
-                        chunks[index].first().copied(),
-                    );
-                    if let (Some(before), Some(after)) = (before, after) {
-                        if before > after {
-                            let mut merged = chunks[index - 1].clone();
-                            merged.pop();
-                            merged.extend_from_slice(&chunks[index][1..]);
-                            chunks[index - 1] = merged;
-                            chunks.remove(index);
-                        }
-                    }
-                }
-                let mut out = Vec::new();
-                for (position, chunk) in chunks.iter().enumerate() {
-                    if position > 0 {
-                        out.push(point('-'));
-                    }
-                    out.extend(escape(chunk));
-                }
-                out
-            };
-            // Escape set operations (`&&`, `~~` and `||`).
-            let mut escaped = Vec::new();
-            for &c in &stuff {
-                if c == point('&') || c == point('~') || c == point('|') {
-                    escaped.push(point('\\'));
-                }
-                escaped.push(c);
-            }
-            stuff = escaped;
-            i = j + 1;
-            if stuff.is_empty() {
-                tokens.push(Token::Never);
-            } else if stuff == [point('!')] {
-                tokens.push(Token::Any);
-            } else {
-                let negate = stuff[0] == point('!');
-                if negate {
-                    stuff.remove(0);
-                } else if stuff[0] == point('^') || stuff[0] == point('[') {
-                    stuff.insert(0, point('\\'));
-                }
-                tokens.push(Token::Set {
-                    negate,
-                    ranges: parse_set(&stuff),
-                });
-            }
-        } else {
-            tokens.push(Token::Literal(c));
-        }
-    }
-    tokens
-}
-
-/// `fnmatch.fnmatchcase(name, pattern)` (what `glob` applies on POSIX).
-pub fn fnmatch(name: &[u32], pattern: &[u32]) -> bool {
-    let tokens = translate(pattern);
-    // reachable[t]: the first `t` tokens can match the characters consumed so far.
-    let mut reachable = vec![false; tokens.len() + 1];
-    reachable[0] = true;
-    let close_stars = |reachable: &mut Vec<bool>| {
-        for t in 0..tokens.len() {
-            if matches!(tokens[t], Token::Star) && reachable[t] {
-                reachable[t + 1] = true;
-            }
-        }
-    };
-    close_stars(&mut reachable);
-    for &c in name {
-        let mut next = vec![false; tokens.len() + 1];
-        for t in 0..tokens.len() {
-            if !reachable[t] {
-                continue;
-            }
-            let hit = match &tokens[t] {
-                Token::Star => {
-                    next[t] = true;
-                    false
-                }
-                Token::Any => true,
-                Token::Literal(expected) => *expected == c,
-                Token::Set { negate, ranges } => {
-                    ranges.iter().any(|&(low, high)| low <= c && c <= high) != *negate
-                }
-                Token::Never => false,
-            };
-            if hit {
-                next[t + 1] = true;
-            }
-        }
-        close_stars(&mut next);
-        reachable = next;
-    }
-    reachable[tokens.len()]
-}
-
-/// The entry names of a directory in the order the operating system lists them (`os.scandir`), as text; an unreadable
-/// directory is empty, as `glob` treats it.
-fn list_directory(directory: &PyStr) -> Vec<PyStr> {
-    let path = if directory.is_empty() {
-        PathBuf::from(".")
-    } else if let Ok(path) = os_path(directory) {
-        path
+/// The entries of `directory` whose names end with `suffix` and do not start with a dot,
+/// in directory order. A missing or unreadable directory has no entries.
+pub fn entries_ending_with(directory: &Path, suffix: &str) -> Vec<PathBuf> {
+    let path = if directory.as_os_str().is_empty() {
+        Path::new(".")
     } else {
-        return Vec::new();
+        directory
     };
     let Ok(entries) = std::fs::read_dir(path) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
-        .map(|entry| PyStr::from_surrogateescape(entry.file_name().as_bytes()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let bytes = name.as_bytes();
+            (!bytes.starts_with(b".") && bytes.ends_with(suffix.as_bytes()))
+                .then(|| join(directory, Path::new(&name)))
+        })
         .collect()
 }
 
-fn is_hidden(name: &PyStr) -> bool {
-    name.code_points().first() == Some(&point('.'))
-}
-
-/// `glob.glob(pathname)`: the matches in directory order (what `os.scandir` lists), joined to the directory part.
-pub fn glob(pathname: &PyStr) -> Vec<PyStr> {
-    if !has_magic(pathname) {
-        return if lexists(pathname) {
-            vec![pathname.clone()]
-        } else {
-            Vec::new()
-        };
-    }
-    let (directory, basename) = split(pathname);
-    if directory.is_empty() {
-        return glob_in(&directory, &basename);
-    }
-    let directories = if directory != *pathname && has_magic(&directory) {
-        glob(&directory)
-    } else {
-        vec![directory]
-    };
-    let mut results = Vec::new();
-    for directory in directories {
-        for name in glob_in(&directory, &basename) {
-            results.push(join(&directory, &name));
-        }
-    }
-    results
-}
-
-fn glob_in(directory: &PyStr, basename: &PyStr) -> Vec<PyStr> {
-    if has_magic(basename) {
-        let hidden_allowed = is_hidden(basename);
-        list_directory(directory)
-            .into_iter()
-            .filter(|name| hidden_allowed || !is_hidden(name))
-            .filter(|name| fnmatch(name.code_points(), basename.code_points()))
-            .collect()
-    } else if lexists(&join(directory, basename)) {
-        vec![basename.clone()]
-    } else {
-        Vec::new()
-    }
-}
-
-// ── str.splitlines ───────────────────────────────────────────────────────────────────────────────
-
-/// `text.splitlines()`: split at `\n`, `\r`, `\r\n`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, ` `, ` `.
-pub fn splitlines(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
+/// `str.splitlines()`, including Unicode line separators and CRLF.
+pub fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut index = 0;
-    let is_break = |c: u32| {
+    let is_break = |c| {
         matches!(
             c,
-            0x0A | 0x0B | 0x0C | 0x0D | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029
+            '\n' | '\x0b' | '\x0c' | '\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
         )
     };
-    while index < points.len() {
-        if is_break(points[index]) {
-            lines.push(PyStr::from_code_points(points[start..index].to_vec()));
-            if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
-                index += 1;
-            }
-            start = index + 1;
+    for (index, character) in text.char_indices().filter(|&(_, c)| is_break(c)) {
+        if index < start {
+            continue;
         }
-        index += 1;
+        lines.push(&text[start..index]);
+        start = index + character.len_utf8();
+        if character == '\r' && text[start..].starts_with('\n') {
+            start += 1;
+        }
     }
-    if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     lines
-}
-
-/// `text.lower()` (the common Unicode 15 mapping).
-pub fn lower(text: &PyStr) -> PyStr {
-    crate::pyexpr::lower(text)
 }

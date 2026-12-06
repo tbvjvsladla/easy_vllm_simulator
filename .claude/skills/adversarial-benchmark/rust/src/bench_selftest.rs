@@ -5,10 +5,8 @@
 //! mistaken for (or substituted by) measured serving evidence.
 
 use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
-use crate::parse_bench::{measure, Measurement};
-use crate::pyjson::loads;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
+use crate::campaign_record::CampaignRecord;
+use crate::parse_bench::{measure_record, Measurement};
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 
@@ -32,35 +30,35 @@ impl Recorder {
     }
 }
 
-fn document(json: &str) -> PyValue {
-    loads(json).expect("fixture JSON is valid")
+fn document(json: &str) -> CampaignRecord {
+    CampaignRecord::parse(json).expect("fixture JSON is valid")
 }
 
-fn measured(json: &str, log: Option<&'static [u8]>) -> Option<Measurement> {
+fn measured(json: &str, log: Option<&'static [u8]>) -> Option<Measurement<CampaignRecord>> {
     let document = document(json);
     match log {
-        None => measure(&document, None).result.ok(),
+        None => measure_record(document.value(), None).result.ok(),
         Some(bytes) => {
             let source = move || Ok(bytes.to_vec());
-            measure(&document, Some(&source)).result.ok()
+            measure_record(document.value(), Some(&source)).result.ok()
         }
     }
 }
 
 fn error_text(json: &str) -> String {
-    match measure(&document(json), None).result {
+    match measure_record(document(json).value(), None).result {
         Ok(_) => "no error".to_string(),
         Err(error) => error.to_string(),
     }
 }
 
-fn args(items: &[&str]) -> Vec<PyStr> {
-    items.iter().map(|item| PyStr::new(item)).collect()
+fn args(items: &[&str]) -> Vec<std::ffi::OsString> {
+    items.iter().map(std::ffi::OsString::from).collect()
 }
 
 fn parse_error(items: &[&str]) -> String {
     match argv::parse_with(&PARSE_BENCH, &args(items)) {
-        Parse::Error(message) => message.to_utf8().unwrap_or_default(),
+        Parse::Error(message) => message,
         Parse::Help => "help".to_string(),
         Parse::Run(_) => "run".to_string(),
     }
@@ -133,8 +131,8 @@ pub fn run_self_test() -> SelfTestReport {
         )
         .is_some_and(|m| m.engine_gen_throughput_max == Some(1200.12)),
     );
-    let failing = measure(
-        &document(base),
+    let failing = measure_record(
+        document(base).value(),
         Some(&|| Ok(b"generation throughput: , tokens/s\n".to_vec())),
     );
     rec.check(
@@ -147,9 +145,9 @@ pub fn run_self_test() -> SelfTestReport {
     );
     let ordered = normal
         .map(|m| {
-            m.to_value()
-                .dumps_pretty()
-                .map(|text| text.to_utf8().unwrap_or_default())
+            m.into_record()
+                .dumps_cli_pretty()
+                .map(|text| text.into_utf8().unwrap_or_default())
         })
         .and_then(Result::ok)
         .unwrap_or_default();
@@ -165,8 +163,8 @@ pub fn run_self_test() -> SelfTestReport {
             && parse_error(&["--bench-json", "x", "--json=true"]) == "argument --json: ignored explicit argument 'true'"
             && matches!(
                 argv::parse_with(&PARSE_BENCH, &args(&["--bench", "a.json", "--e", "b.log", "--j"])),
-                Parse::Run(matches) if matches.value(BENCH_JSON).is_some_and(|v| v.equals("a.json"))
-                    && matches.value(ENGINE_LOG).is_some_and(|v| v.equals("b.log")) && matches.flag(argv::JSON_FLAG)
+                Parse::Run(matches) if matches.path(BENCH_JSON) == Some(std::path::Path::new("a.json"))
+                    && matches.path(ENGINE_LOG) == Some(std::path::Path::new("b.log")) && matches.flag(argv::JSON_FLAG)
             ),
     );
     rec.check(
@@ -195,7 +193,7 @@ pub fn run_self_test() -> SelfTestReport {
     }
     let names: Vec<String> = failures
         .iter()
-        .map(|name| PyStr::new(name).repr())
+        .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
         .collect();
     SelfTestReport {
         stdout,

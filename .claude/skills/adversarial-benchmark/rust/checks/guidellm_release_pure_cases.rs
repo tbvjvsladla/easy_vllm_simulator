@@ -8,7 +8,6 @@ mod common;
 use common::*;
 use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm_release_api::{evaluate_operation, RefusedTransport};
-use sweep_stop::pyvalue::PyValue;
 
 #[test]
 fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
@@ -34,12 +33,14 @@ fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
             }
             (Err(failure), "exception") => {
                 exceptions += 1;
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8() == Some(text(field(want, "message")))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
+                    && failure.message() == text(field(want, "message"))
             }
             _ => false,
         };
-        let untouched = key(&PyValue::Dict(arguments)) == key(field(row, "arguments_after"));
+        let untouched = key(&arguments) == key(field(row, "arguments_after"));
         if !(agrees && untouched && streams.stderr.is_empty() && streams.stdout.is_empty()) {
             failures.push(id);
         }

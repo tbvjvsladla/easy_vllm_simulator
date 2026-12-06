@@ -11,10 +11,10 @@
 //! The two pipes are drained on the calling thread with `poll(2)`, so a deadline leaves no reader thread blocked on a pipe; only the direct child
 //! is ever signalled (no process group, no descendant), and both pipe ends of this process close when the call returns.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ pub struct Finished {
 
 /// Runs the inspect command. `None`: the run raised (the program is missing or not executable, the timeout expired, ...).
 pub trait Docker {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished>;
+    fn run(&self, argv: &[OsString]) -> Option<Finished>;
 }
 
 /// The real child process.
@@ -53,6 +53,8 @@ extern "C" {
     fn close_range(first: u32, last: u32, flags: i32) -> i32;
     fn poll(descriptors: *mut PollDescriptor, count: std::ffi::c_ulong, timeout_ms: i32) -> i32;
 }
+
+const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
 
 /// `struct pollfd` of `poll(2)`.
 #[repr(C)]
@@ -167,19 +169,19 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
 }
 
 impl Docker for ProcessDocker {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished> {
+    fn run(&self, argv: &[OsString]) -> Option<Finished> {
         let (program, rest) = argv.split_first()?;
-        let mut command = Command::new(std::ffi::OsStr::from_bytes(program));
+        let mut command = Command::new(program);
         command
-            .args(rest.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
+            .args(rest)
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // SAFETY: the closure runs between fork and exec and only calls `close_range`, an async-signal-safe system call wrapper that
-        // allocates nothing and touches no Rust state; its failure (no such call in an old kernel) leaves the descriptors as they were.
+        // SAFETY: close_range is the only operation in the closure. Marking the descriptors
+        // close-on-exec keeps Command's error pipe open until exec reports success or failure.
         unsafe {
             command.pre_exec(|| {
-                close_range(3, u32::MAX, 0);
+                close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC);
                 Ok(())
             });
         }
@@ -215,9 +217,6 @@ impl Docker for ProcessDocker {
 
 /// `data.decode(locale encoding, strict)` of the UTF-8 locale and the universal-newline translation of `text=True` (`\r\n` and `\r` become
 /// `\n`). `None`: the bytes are not valid UTF-8 (the `UnicodeDecodeError` the original catches).
-pub fn decode_stream(bytes: &[u8]) -> Option<agent_runtime_support::pystr::PyStr> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    Some(agent_runtime_support::pystr::PyStr::new(
-        &text.replace("\r\n", "\n").replace('\r', "\n"),
-    ))
+pub fn decode_stream(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    agent_runtime_support::encoding::decode_file_utf8(bytes).ok()
 }

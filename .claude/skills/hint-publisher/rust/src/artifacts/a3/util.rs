@@ -1,9 +1,8 @@
 //! Private Python-compat helpers of artifacts part 3 (not re-exported: `pub(super)` only reaches `a3`).
-#![allow(dead_code)]
 use std::path::{Component, Path};
 
 use crate::core::{HintError, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::value::J;
 
 /// `str.isspace()` of one character.
@@ -25,7 +24,18 @@ pub(crate) fn py_splitlines(s: &str) -> Vec<&str> {
     let mut start = 0;
     let mut it = s.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        let brk = matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        let brk = matches!(
+            c,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
         if brk {
             out.push(&s[start..i]);
             let mut end = i + c.len_utf8();
@@ -83,7 +93,9 @@ pub(crate) fn shq(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }
-    let safe = s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    let safe = s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
     if safe {
         s.to_string()
     } else {
@@ -100,7 +112,11 @@ pub(crate) fn fmt_g(x: f64) -> String {
         return if x > 0.0 { "inf".into() } else { "-inf".into() };
     }
     if x == 0.0 {
-        return if x.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if x.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let e = format!("{:.5e}", x);
     let (mant, exp) = e.split_once('e').unwrap();
@@ -154,10 +170,6 @@ fn join_parts(parts: &[String]) -> String {
     }
     parts.join("/")
 }
-/// `str(PurePath(p))`.
-pub(crate) fn pure_str(p: &str) -> String {
-    join_parts(&pure_parts(p))
-}
 /// `str(PurePath(p).parent)`.
 pub(crate) fn pure_parent(p: &str) -> String {
     let parts = pure_parts(p);
@@ -202,10 +214,14 @@ pub(crate) fn rel_posix(base: &Path, p: &Path) -> HR<String> {
     if q.len() < b.len() || q[..b.len()] != b[..] {
         return Err(HintError::py(
             "ValueError",
-            format!("{} is not in the subpath of {}", crate::value::py_repr(&crate::core::posix(p)), crate::value::py_repr(&crate::core::posix(base))),
+            format!(
+                "{} is not in the subpath of {}",
+                crate::value::py_repr(&crate::core::posix(p)),
+                crate::value::py_repr(&crate::core::posix(base))
+            ),
         ));
     }
-    Ok(join_parts(&q[b.len()..].to_vec()))
+    Ok(join_parts(&q[b.len()..]))
 }
 /// Python `Path.__lt__` key (list of parts).
 pub(crate) fn path_key(p: &Path) -> Vec<String> {
@@ -235,13 +251,21 @@ pub(crate) fn rglob_suffix(root: &Path, suffix: &str) -> Vec<std::path::PathBuf>
     out
 }
 
-pub(crate) fn re_cached(cell: &'static std::sync::OnceLock<Re>, pat: &str, flags: u32) -> &'static Re {
-    cell.get_or_init(|| Re::new(pat, flags))
+pub(crate) fn re_cached(cell: &'static std::sync::OnceLock<Re>, pat: &str) -> &'static Re {
+    cell.get_or_init(|| Re::new(pat))
 }
 
 /// `datetime(y, m, d, h, mi, s)` validity (Python raises ValueError otherwise).
 pub(crate) fn valid_dt(y: i64, mo: i64, d: i64, h: i64, mi: i64, se: i64) -> bool {
-    if !(1..=9999).contains(&y) || !(1..=12).contains(&mo) || h > 23 || mi > 59 || se > 59 || h < 0 || mi < 0 || se < 0 {
+    if !(1..=9999).contains(&y)
+        || !(1..=12).contains(&mo)
+        || h > 23
+        || mi > 59
+        || se > 59
+        || h < 0
+        || mi < 0
+        || se < 0
+    {
         return false;
     }
     let dim = match mo {
@@ -255,7 +279,9 @@ pub(crate) fn valid_dt(y: i64, mo: i64, d: i64, h: i64, mi: i64, se: i64) -> boo
 
 /// Read a file as text with `errors="replace"`.
 pub(crate) fn read_lossy(p: &Path) -> HR<String> {
-    std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| crate::core::io_err(&e, p))
+    std::fs::read(p)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| crate::core::io_err(&e, p))
 }
 /// `path.read_text(encoding="utf-8")` (strict).
 pub(crate) fn read_strict(p: &Path) -> HR<String> {

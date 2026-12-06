@@ -9,12 +9,27 @@
 
 - `target_vllm_version`: 대상 vLLM 버전(채팅 지시로 덮어쓸 수 있음). cuda/manylinux는 미지정 — ③이 자동 도출.
 - `smoke.single_node.config_name` / `smoke.multi_node.config_name`: 서빙 **트리플릿 키**.
-  스모크 = `docker compose --env-file envs/.env.<config_name> --profile serve up`.
+  Docker 스모크는 아래 [Docker 빌드와 스모크](#docker-빌드와-스모크)의 진입점을 사용한다.
   모델 경로는 `configs/<config_name>.yaml`의 `model:`(/app/models/<벤더>/<모델>)에 있고, docker-compose가 NAS를 /app/models로 마운트.
 - `ngc_probe_start`: NGC 태그 프로빙 시작 YY.MM.
 - `reconciliation_cap`: 실패 재조정 상한(기본 3).
 
 **하드 제약**: `configs/<config_name>.yaml`의 모델이 NAS 경로에 없으면 **다운로드하지 말고 중단·보고**.
+
+### Docker 빌드와 스모크
+
+단일노드의 Docker 이미지 빌드는 저장소 루트에서 아래 한 명령으로 실행한다. resolver가 성공해야 Compose가 실행된다.
+
+```bash
+build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+  --resolve-build-method --topology single --build-method docker)" \
+  && [ "$build_method" = docker ] \
+  && (cd output/single && docker compose --profile serve build)
+```
+
+단일 Docker 서빙은 `scripts/single_serve_up.sh <config_name> --build-method docker` 로 기동한다.
+멀티 Docker 빌드와 서빙은 메인에서 `scripts/multinode_serve_smoke.sh <config_name> --build` 로 시작한다.
+이미지만 빌드하려면 멀티에서 `--build-only` 를 사용한다.
 
 ## 0.5 Phase 분기 (torch 세대에 따른 빌드 경로 — Step 3 교훈)
 
@@ -61,6 +76,8 @@ bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --topology <single|m
 - ①torch 핀: vLLM `pyproject.toml` `[build-system].requires` 에서 추출.
 - ②NGC 태그: `docker buildx imagetools inspect` 로 후보 태그의 `PYTORCH_BUILD_VERSION` 접두어를
   읽어 torch 핀과 매칭(skopeo 불필요). **접두어 매칭은 필요조건이지 충분조건 아님** — 스모크가 최종 중재자.
+  접두어 일치는 prebuilt wheel 트랙의 요건이다(wheel `_C` 의 ABI). source-build 트랙은 렌더가 torch 핀을 걷어내
+  NGC 베이스의 torch 를 그대로 쓰므로 이 불변식이 적용되지 않는다. 빌드트랙 판정과 세대 경계·보강 원칙은 ⑦이 소유한다.
 - ③wheel: 실제 Release 자산명에서 `cuXXX`·`manylinux_X_YY`·arch를 읽어 URL 구성(추측 금지).
 - ④deps: **wheel METADATA Requires-Dist가 정본**(requirements/common.txt엔 서버 deps·extra가 없어 누락 — 예 `fastapi[standard]`→uvloop). extra는 그대로 두어 pip가 transitive 해소(Option A).
   - **known-incompat 천장(불변식)**: regen 은 `KNOWN_INCOMPAT` 천장 테이블 적용 **후**가 정본 — 시간드리프트(upstream `>=` 가 최신으로 해소되며 깨진 고정 회귀)를 영속 차단한다(예 `fastapi<0.137.0` / vLLM #45596: 0.137 include_router 리팩터 × prometheus-instrumentator → /health 500). regen 마다 적용 override 를 **stdout·헤더에 표면화**해 게이트서 재평가/만료를 강제(전역-영속 핀의 역-드리프트 방지). `failure_patterns.yaml` 분류기가 사후 탐지하면 regen 이 예방으로 닫는다.

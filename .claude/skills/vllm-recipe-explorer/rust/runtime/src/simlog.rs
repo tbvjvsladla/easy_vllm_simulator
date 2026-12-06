@@ -11,26 +11,27 @@
 //!
 //! The behaviour is the original's, including what it does not do: no atomic write, no rollback, no lock, no bounds on the trial
 //! number; an earlier file or the beginning of a failed one stays. `json.dump` writes the chunks of the pure-Python encoder one by one
-//! (see `PyValue::json_dump_chunks`), so what a file holds when a chunk cannot be encoded as UTF-8 (a lone surrogate) is every chunk
+//! (see `operation_record::write_json_chunks`), so what a file holds when a chunk cannot be encoded as UTF-8 (a lone surrogate) is every chunk
 //! before it; a text file's `write` encodes its chunk first, so the failing chunk is not written and the bytes of the earlier ones are
-//! flushed when the file is closed. `yaml.safe_dump` fails (if at all) before its first write, and the YAML it writes never needs the
-//! encoding to fail (every character it cannot write is escaped), so its text is written as one piece.
+//! flushed when the file is closed. The candidate YAML is rendered whole by `yaml::to_block_text` before any write, and the text it
+//! writes never needs the encoding to fail (every character it cannot write is escaped), so it is written as one piece.
 //!
 //! Observation: every file-system step is the real one; a [`Host`] may be told about them (the checks' control record), and production
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
 
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::model_files::{exists, fspath, is_dir, join, os_failure};
-use crate::pyexpr::int_of;
+use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
+use crate::operation_record::{self, bind, int_of, string, Members, ObjectFields};
 use crate::recipe_set::split_path;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue, StreamError};
-use agent_runtime_support::pyyaml::{safe_dump_pieces, Piece};
+use agent_runtime_support::encoding::EncodeError;
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::yaml;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MODULE: &str = "simlog_writer";
 
@@ -45,9 +46,9 @@ pub trait Host {
     }
     /// One file-system step, in order: `makedirs`, `makedirs_error`, `file_open`, `file_open_error`, `file_write_error`,
     /// `file_close_error`, `file_close`.
-    fn record(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn record(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// The raw end of a file just opened. A production host keeps the real file; the checks' host may wrap it in a controlled one.
-    fn raw_file(&mut self, _path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
+    fn raw_file(&mut self, _path: &Path, file: std::fs::File) -> Box<dyn Raw> {
         Box::new(FsRaw::new(file))
     }
 }
@@ -60,7 +61,7 @@ impl Host for Plain {}
 /// The five arguments of a `UnicodeEncodeError` (`encoding` is always `utf-8`, the reason `surrogates not allowed`).
 #[derive(Clone, Debug)]
 pub struct EncodeArgs {
-    pub object: PyStr,
+    pub object: Record,
     pub start: usize,
     pub end: usize,
 }
@@ -105,15 +106,15 @@ fn thrown(raised: Raised) -> Box<Thrown> {
     Thrown::plain(raised)
 }
 
-fn from_failure(failure: Failure) -> Box<Thrown> {
+fn from_failure(failure: Error) -> Box<Thrown> {
     thrown(Raised::from(failure))
 }
 
-fn encode_error(object: &PyStr, failure: EncodeFailure) -> Box<Thrown> {
+fn encode_error(object: Record, failure: EncodeError) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::plain("UnicodeEncodeError", &failure.message()),
+        raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         row_args: vec![Some(EncodeArgs {
-            object: object.clone(),
+            object,
             start: failure.start,
             end: failure.end,
         })],
@@ -121,9 +122,9 @@ fn encode_error(object: &PyStr, failure: EncodeFailure) -> Box<Thrown> {
 }
 
 /// What `json` raised, as the message Python prints (without the class name the display adds).
-fn dump_error(error: DumpError) -> Box<Thrown> {
-    let class = error.python_type();
-    let shown = error.to_string();
+fn dump_error(error: Error) -> Box<Thrown> {
+    let class = error.class();
+    let shown = error.message();
     let message = shown
         .strip_prefix(&format!("{class}: "))
         .unwrap_or(&shown)
@@ -137,26 +138,26 @@ fn type_error(message: String) -> Box<Thrown> {
 
 // ── paths ────────────────────────────────────────────────────────────────────────────────────────
 
-/// The path as the operating system sees it: `os.fsencode` (a lone surrogate that is not an escaped byte is the
-/// `UnicodeEncodeError` for the whole path text), an embedded NUL is the `ValueError` of the system call.
-fn fs_path(path: &PyStr) -> Done<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path
-        .to_surrogateescape_bytes()
-        .map_err(|failure| encode_error(path, failure))?;
-    if bytes.contains(&0) {
-        return Err(from_failure(Failure::new(
-            "ValueError",
-            "embedded null byte",
-        )));
-    }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+fn fs_path(path: &Path) -> Done<&Path> {
+    crate::model_files::checked_path(path).map_err(from_failure)
+}
+
+fn path_operand(value: &Record) -> Done<PathBuf> {
+    crate::operation_record::os_operand_raw(value)
+        .map_err(|failure| encode_error(value.clone(), failure))?
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            type_error(format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                value.type_name()
+            ))
+        })
 }
 
 /// `os.mkdir(name, 0o777)` as `os.makedirs(..., exist_ok=True)` treats it: an existing directory is fine, any other `OSError` is raised.
-fn mkdir(name: &PyStr) -> Done<()> {
+fn mkdir(name: &Path) -> Done<()> {
     let native = fs_path(name)?;
-    match std::fs::DirBuilder::new().mode(0o777).create(&native) {
+    match std::fs::DirBuilder::new().mode(0o777).create(native) {
         Ok(()) => Ok(()),
         Err(error) => {
             if is_dir(name) {
@@ -169,18 +170,18 @@ fn mkdir(name: &PyStr) -> Done<()> {
 }
 
 /// `os.makedirs(name, exist_ok=True)` (default mode, the process umask): the missing parents first, as the original does.
-fn makedirs_text(name: &PyStr) -> Done<()> {
+fn makedirs_text(name: &Path) -> Done<()> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
-        (head, tail) = split_path(&head);
+        (head, tail) = split_path(head);
     }
-    if !head.is_empty() && !tail.is_empty() && !exists(&head) {
-        match makedirs_text(&head) {
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !exists(head) {
+        match makedirs_text(head) {
             Ok(()) => {}
-            Err(failure) if failure.raised.class == "FileExistsError" => {}
+            Err(failure) if failure.raised.kind() == Some(ErrorKind::FileExists) => {}
             Err(failure) => return Err(failure),
         }
-        if tail.equals(".") {
+        if tail == "." {
             return Ok(());
         }
     }
@@ -188,46 +189,35 @@ fn makedirs_text(name: &PyStr) -> Done<()> {
 }
 
 /// `os.makedirs(path, exist_ok=True)` of the module's own `os` (the call the checks observe at the top level only).
-fn makedirs(host: &mut dyn Host, path: &PyValue) -> Done<()> {
+fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
     if host.enabled() {
-        let mut keywords = PyDict::new();
-        keywords.set("exist_ok", PyValue::Bool(true));
+        let mut keywords = Members::new();
+        keywords.set("exist_ok", Record::Bool(true));
         host.record(
             "makedirs",
             vec![
                 ("path", path.clone()),
-                ("args", PyValue::List(Vec::new())),
-                ("kwargs", PyValue::Dict(keywords)),
+                ("args", Record::Array(Vec::new())),
+                ("kwargs", Record::Object(keywords)),
             ],
         );
     }
-    let outcome = match path.peel() {
-        PyValue::Str(text) => makedirs_text(text),
-        other => Err(type_error(format!(
-            "expected str, bytes or os.PathLike object, not {}",
-            other.type_name()
-        ))),
-    };
+    let outcome = path_operand(path).and_then(|path| makedirs_text(&path));
     if let Err(failure) = &outcome {
         if host.enabled() {
             host.record(
                 "makedirs_error",
                 vec![
-                    ("type", PyValue::str(&failure.raised.class)),
-                    ("message", PyValue::Str(failure.raised.message.clone())),
+                    ("type", string(failure.raised.class())),
+                    (
+                        "message",
+                        crate::operation_record::string(&failure.raised.message),
+                    ),
                 ],
             );
         }
     }
     outcome
-}
-
-/// `os.path.join(a, b)` for the run directory (a `str` by then: `makedirs` accepted it) and a file name.
-fn join_name(run_dir: &PyValue, name: &PyStr) -> PyStr {
-    match run_dir.peel() {
-        PyValue::Str(dir) => join(dir, name),
-        _ => unreachable!("a run directory that is not text failed in makedirs"),
-    }
 }
 
 // ── text files ───────────────────────────────────────────────────────────────────────────────────
@@ -350,7 +340,7 @@ const TEXT_CHUNK: usize = 8192;
 /// are handed to the buffered writer when they reach 8192; the buffered writer copies what fits, otherwise flushes its buffer and
 /// writes directly whatever is larger than its buffer. Nothing is flushed by `Drop`: a file the caller does not close keeps its bytes.
 pub struct TextFile {
-    path: PyStr,
+    path: PathBuf,
     raw: Box<dyn Raw>,
     buffer_size: usize,
     buffer: Vec<u8>,
@@ -367,7 +357,7 @@ fn io_error(error: &std::io::Error, handled: Option<&Thrown>) -> Box<Thrown> {
 }
 
 impl TextFile {
-    pub fn new(path: PyStr, raw: Box<dyn Raw>) -> TextFile {
+    pub fn new(path: PathBuf, raw: Box<dyn Raw>) -> TextFile {
         let buffer_size = raw.buffer_size();
         TextFile {
             path,
@@ -449,41 +439,46 @@ impl TextFile {
             host.record(
                 "file_write_error",
                 vec![
-                    ("path", PyValue::Str(self.path.clone())),
-                    ("type", PyValue::str(&failure.raised.class)),
-                    ("message", PyValue::Str(failure.raised.message.clone())),
+                    ("path", operation_record::path_value(&self.path)),
+                    ("type", string(failure.raised.class())),
+                    ("message", string(&failure.raised.message)),
                 ],
             );
         }
     }
 
-    /// `fh.write(chunk)` for text: the chunk is encoded first (a lone surrogate fails the whole chunk), then it is written through the
-    /// buffers; any failure is a `file_write_error` of the observed file.
-    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &PyStr) -> Done<()> {
-        let outcome = encode_chunk(chunk).and_then(|bytes| self.write_bytes(&bytes));
+    /// Write one UTF-8 text chunk through the file's buffers.
+    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &str) -> Done<()> {
+        self.write_chunk(host, Ok(chunk))
+    }
+
+    fn write_chunk(
+        &mut self,
+        host: &mut dyn Host,
+        chunk: operation_record::Utf8Chunk<'_>,
+    ) -> Done<()> {
+        let outcome = chunk
+            .map_err(|(value, failure)| encode_error(value, failure))
+            .and_then(|text| self.write_bytes(text.as_bytes()));
         if let Err(failure) = &outcome {
             self.record_failed_write(host, failure);
         }
         outcome
     }
 
-    /// `fh.write(value)` for a value of any type: only text is accepted.
-    pub fn write_value(&mut self, host: &mut dyn Host, value: &PyValue) -> Done<()> {
-        match value.peel() {
-            PyValue::Str(text) => self.write_text(host, text),
-            other => {
-                let failure = type_error(format!(
-                    "write() argument must be str, not {}",
-                    other.type_name()
-                ));
-                self.record_failed_write(host, &failure);
-                Err(failure)
-            }
+    /// `fh.write(value)` for an open record: only strings are accepted.
+    pub fn write_value(&mut self, host: &mut dyn Host, value: &Record) -> Done<()> {
+        if let Some(chunk) = operation_record::record_utf8(value) {
+            return self.write_chunk(host, chunk);
         }
+        let failure = type_error(format!(
+            "write() argument must be str, not {}",
+            value.type_name()
+        ));
+        self.record_failed_write(host, &failure);
+        Err(failure)
     }
 
-    /// `fh.flush()`: the pending bytes, then the buffer, reach the raw file. The collector's file wrapper forwards `flush` untouched, so a
-    /// failure here is not a `file_write_error` event.
     pub fn flush(&mut self) -> Done<()> {
         self.write_flush(None)?;
         self.buffered_flush(None)
@@ -524,14 +519,17 @@ impl TextFile {
             match &outcome {
                 Ok(()) => host.record(
                     "file_close",
-                    vec![("path", PyValue::Str(self.path.clone()))],
+                    vec![("path", operation_record::path_value(&self.path))],
                 ),
                 Err(failure) => host.record(
                     "file_close_error",
                     vec![
-                        ("path", PyValue::Str(self.path.clone())),
-                        ("type", PyValue::str(&failure.raised.class)),
-                        ("message", PyValue::Str(failure.raised.message.clone())),
+                        ("path", operation_record::path_value(&self.path)),
+                        ("type", string(failure.raised.class())),
+                        (
+                            "message",
+                            crate::operation_record::string(&failure.raised.message),
+                        ),
                     ],
                 ),
             }
@@ -540,19 +538,19 @@ impl TextFile {
     }
 }
 
-fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> {
+fn open_text(host: &mut dyn Host, path: &Path, append: bool) -> Done<TextFile> {
     if host.enabled() {
-        let mut keywords = PyDict::new();
-        keywords.set("encoding", PyValue::str("utf-8"));
+        let mut keywords = Members::new();
+        keywords.set("encoding", string("utf-8"));
         host.record(
             "file_open",
             vec![
-                ("path", PyValue::Str(path.clone())),
+                ("path", operation_record::path_value(path)),
                 (
                     "args",
-                    PyValue::List(vec![PyValue::str(if append { "a" } else { "w" })]),
+                    Record::Array(vec![string(if append { "a" } else { "w" })]),
                 ),
-                ("kwargs", PyValue::Dict(keywords)),
+                ("kwargs", Record::Object(keywords)),
             ],
         );
     }
@@ -565,22 +563,25 @@ fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> 
             options.truncate(true);
         }
         options
-            .open(&native)
+            .open(native)
             .map_err(|error| from_failure(os_failure(&error, Some(path))))
     });
     match opened {
         Ok(file) => {
             let raw = host.raw_file(path, file);
-            Ok(TextFile::new(path.clone(), raw))
+            Ok(TextFile::new(path.to_owned(), raw))
         }
         Err(failure) => {
             if host.enabled() {
                 host.record(
                     "file_open_error",
                     vec![
-                        ("path", PyValue::Str(path.clone())),
-                        ("type", PyValue::str(&failure.raised.class)),
-                        ("message", PyValue::Str(failure.raised.message.clone())),
+                        ("path", operation_record::path_value(path)),
+                        ("type", string(failure.raised.class())),
+                        (
+                            "message",
+                            crate::operation_record::string(&failure.raised.message),
+                        ),
                     ],
                 );
             }
@@ -589,35 +590,12 @@ fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> 
     }
 }
 
-/// `text.encode("utf-8")` as `TextIOWrapper.write` does it: a lone surrogate is a `UnicodeEncodeError` (the whole chunk is the object,
-/// the first run of surrogates the positions), and nothing of the chunk is accepted.
-fn encode_chunk(chunk: &PyStr) -> Done<Vec<u8>> {
-    let points = chunk.code_points();
-    let surrogate = |point: u32| (0xD800..=0xDFFF).contains(&point);
-    if let Some(start) = points.iter().position(|&point| surrogate(point)) {
-        let end = start
-            + points[start..]
-                .iter()
-                .take_while(|&&point| surrogate(point))
-                .count();
-        return Err(encode_error(
-            chunk,
-            EncodeFailure {
-                start,
-                end,
-                first: points[start],
-            },
-        ));
-    }
-    Ok(chunk.to_utf8().expect("no surrogate").into_bytes())
-}
-
 /// `with open(path, mode, encoding="utf-8") as fh: body(fh)`: the file is closed whether or not the body raised. A body that raised and
 /// a close that fails both end the block with the close failure, the body's exception as its context (as `__exit__` raising inside the
 /// handler does); a close failure alone has no context; the body's exception alone is the body's.
 fn with_text<T>(
     host: &mut dyn Host,
-    path: &PyStr,
+    path: &Path,
     append: bool,
     body: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<T>,
 ) -> Done<T> {
@@ -642,48 +620,44 @@ pub fn run_in_block<T>(
 }
 
 /// `json.dump(value, fh, ensure_ascii=False, indent=2)`: the encoder's chunks go to the file one by one.
-fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &PyValue) -> Done<()> {
-    match value.json_dump_chunks(2, &mut |chunk: &PyStr| file.write_text(host, chunk)) {
-        Ok(()) => Ok(()),
-        Err(StreamError::Sink(failure)) => Err(failure),
-        Err(StreamError::Dump(error)) => Err(dump_error(error)),
-    }
+fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &Record) -> Done<()> {
+    operation_record::write_json_chunks(value, 2, |chunk| file.write_chunk(host, chunk), dump_error)
 }
 
 // ── the five functions ───────────────────────────────────────────────────────────────────────────
 
 /// `os.path.join(repo_root, "docs", "simlog", run_id)`: a `repo_root` that is not a path fails first (`os.fspath`), then the first
 /// component that is not (`join() argument must be ...`, raised `from None`).
-fn join_run(repo_root: &PyValue, run_id: &PyValue) -> Done<PyStr> {
-    let root = fspath(repo_root, false).map_err(from_failure)?;
-    let id = match run_id.peel() {
-        PyValue::Str(text) => text,
-        other => {
-            let mut failure = Raised::plain(
-                "TypeError",
-                &format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    other.type_name()
-                ),
-            );
-            failure.suppress_context = true;
-            return Err(thrown(failure));
-        }
-    };
-    let docs = join(root, &PyStr::new("docs"));
-    let simlog = join(&docs, &PyStr::new("simlog"));
-    Ok(join(&simlog, id))
+fn join_run(repo_root: &Record, run_id: &Record) -> Done<PathBuf> {
+    let root = path_operand(repo_root)?;
+    if !matches!(run_id, Record::String(_)) {
+        let mut failure = Raised::plain(
+            "TypeError",
+            &format!(
+                "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+                run_id.type_name()
+            ),
+        );
+        failure.suppress_context = true;
+        return Err(thrown(failure));
+    }
+    Ok(run_path(&root, path_operand(run_id)?))
 }
 
-pub fn new_run_dir(host: &mut dyn Host, repo_root: &PyValue, run_id: &PyValue) -> Done<PyValue> {
-    let run_dir = PyValue::Str(join_run(repo_root, run_id)?);
+fn run_path(root: &Path, id: impl AsRef<Path>) -> PathBuf {
+    let docs = join(root, "docs");
+    join(&join(&docs, "simlog"), id)
+}
+
+pub fn new_run_dir(host: &mut dyn Host, repo_root: &Record, run_id: &Record) -> Done<Record> {
+    let run_dir = operation_record::path_value(&join_run(repo_root, run_id)?);
     makedirs(host, &run_dir)?;
     Ok(run_dir)
 }
 
 /// `"trial%02d" % int(trial_number)`.
-pub fn trial_prefix(trial_number: &PyValue) -> Done<PyStr> {
-    let number = int_of(trial_number.peel()).map_err(from_failure)?;
+pub fn trial_prefix(trial_number: &Record) -> Done<String> {
+    let number = int_of(trial_number).map_err(from_failure)?;
     let digits = number.to_string();
     let magnitude = digits.trim_start_matches('-');
     if magnitude.len() > 4300 {
@@ -697,90 +671,211 @@ pub fn trial_prefix(trial_number: &PyValue) -> Done<PyStr> {
     } else {
         format!("0{magnitude}")
     };
-    Ok(PyStr::new(&format!("trial{shown}")))
+    Ok(format!("trial{shown}"))
 }
 
-/// The candidate's serialization: YAML when the module's `_yaml` is set, else the JSON the other files use.
+/// Request fields retained until each trial file is opened and written.
+pub struct TrialArguments<'a> {
+    pub run_dir: &'a Record,
+    pub trial_number: &'a Record,
+    pub log_text: &'a Record,
+    pub profile: &'a Record,
+    pub candidate: &'a Record,
+    pub smoke: &'a Record,
+}
+
+/// Writes the candidate as YAML when enabled, and JSON otherwise.
 pub fn write_trial(
     host: &mut dyn Host,
     yaml_enabled: bool,
-    arguments: [&PyValue; 6],
-) -> Done<PyValue> {
-    let [run_dir, trial_number, log_text, profile, candidate, smoke] = arguments;
+    arguments: TrialArguments<'_>,
+) -> Done<Record> {
+    let TrialArguments {
+        run_dir,
+        trial_number,
+        log_text,
+        profile,
+        candidate,
+        smoke,
+    } = arguments;
     makedirs(host, run_dir)?;
     let prefix = trial_prefix(trial_number)?;
+    write_trial_files(
+        host,
+        &path_operand(run_dir)?,
+        &prefix,
+        |host, file| {
+            if matches!(log_text, Record::Null) {
+                file.write_text(host, "")
+            } else {
+                file.write_value(host, log_text)
+            }
+        },
+        |host, file| dump_json(host, file, profile),
+        |host, file| {
+            if yaml_enabled {
+                dump_candidate_yaml(host, file, ModelValue::Wire(candidate))
+            } else {
+                dump_json(host, file, candidate)
+            }
+        },
+        |host, file| dump_json(host, file, smoke),
+    )
+    .map(|()| crate::operation_record::string(&prefix))
+}
+
+fn dump_candidate_yaml(
+    host: &mut dyn Host,
+    file: &mut TextFile,
+    candidate: ModelValue<'_>,
+) -> Done<()> {
+    let native;
+    let value = match candidate {
+        ModelValue::Native(value) => value,
+        other => {
+            native = operation_record::project(&other.to_record()).map_err(|error| {
+                thrown(Raised::new(
+                    "RepresenterError",
+                    "yaml.representer",
+                    error.to_string(),
+                ))
+            })?;
+            &native
+        }
+    };
+    file.write_text(host, &yaml::to_block_text(value).to_string())
+}
+
+fn write_trial_files(
+    host: &mut dyn Host,
+    run_dir: &Path,
+    prefix: &str,
+    write_log: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_profile: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_candidate: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_smoke: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+) -> Done<()> {
     let named = |suffix: &str| {
-        let mut name = prefix.clone();
+        let mut name = prefix.to_owned();
         name.push_str(suffix);
-        join_name(run_dir, &name)
+        join(run_dir, &name)
     };
 
     let log_path = named("_vllm.log");
-    with_text(host, &log_path, false, |host, file| {
-        if matches!(log_text.peel(), PyValue::None) {
-            file.write_text(host, &PyStr::default())
-        } else {
-            file.write_value(host, log_text)
-        }
-    })?;
+    with_text(host, &log_path, false, write_log)?;
 
     let profile_path = named("_profile.json");
-    with_text(host, &profile_path, false, |host, file| {
-        dump_json(host, file, profile)
-    })?;
+    with_text(host, &profile_path, false, write_profile)?;
 
     let candidate_path = named("_candidate.yaml");
-    with_text(host, &candidate_path, false, |host, file| {
-        if yaml_enabled {
-            let pieces = safe_dump_pieces(candidate).map_err(|error| {
-                let module = match error.class {
-                    "RepresenterError" => "yaml.representer",
-                    _ => "builtins",
-                };
-                thrown(Raised::new(error.class, module, error.message))
-            })?;
-            for piece in pieces {
-                match piece {
-                    Piece::Write(text) => file.write_text(host, &text)?,
-                    Piece::Flush => file.flush()?,
-                }
-            }
-            Ok(())
-        } else {
-            dump_json(host, file, candidate)
-        }
-    })?;
+    with_text(host, &candidate_path, false, write_candidate)?;
 
     let smoke_path = named("_smoke.json");
-    with_text(host, &smoke_path, false, |host, file| {
-        dump_json(host, file, smoke)
-    })?;
-
-    Ok(PyValue::Str(prefix))
+    with_text(host, &smoke_path, false, write_smoke)
 }
 
-pub fn append_correction(
-    host: &mut dyn Host,
-    run_dir: &PyValue,
-    record: &PyValue,
-) -> Done<PyValue> {
+pub fn append_correction(host: &mut dyn Host, run_dir: &Record, record: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    let path = join_name(run_dir, &PyStr::new("correction_history.jsonl"));
-    let mut line = record.dumps_unicode().map_err(dump_error)?;
+    append_correction_at(host, &path_operand(run_dir)?, record)
+        .map(|path| operation_record::path_value(&path))
+}
+
+fn append_correction_at(host: &mut dyn Host, run_dir: &Path, record: &Record) -> Done<PathBuf> {
+    let path = join(run_dir, String::from("correction_history.jsonl"));
     with_text(host, &path, true, |host, file| {
-        line.push_str("\n");
-        file.write_text(host, &line)
+        operation_record::write_json_line(record, |chunk| file.write_chunk(host, chunk), dump_error)
     })?;
-    Ok(PyValue::Str(path))
+    Ok(path)
 }
 
-pub fn write_summary(host: &mut dyn Host, run_dir: &PyValue, summary: &PyValue) -> Done<PyValue> {
+pub fn write_summary(host: &mut dyn Host, run_dir: &Record, summary: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    let path = join_name(run_dir, &PyStr::new("run_summary.json"));
+    write_summary_at(host, &path_operand(run_dir)?, summary)
+        .map(|path| operation_record::path_value(&path))
+}
+
+fn write_summary_at(host: &mut dyn Host, run_dir: &Path, summary: &Record) -> Done<PathBuf> {
+    let path = join(run_dir, String::from("run_summary.json"));
     with_text(host, &path, false, |host, file| {
         dump_json(host, file, summary)
     })?;
-    Ok(PyValue::Str(path))
+    Ok(path)
+}
+
+pub(crate) struct TrialLog<'a> {
+    pub number: i64,
+    pub engine_log: &'a str,
+    pub profile: ModelValue<'a>,
+    pub candidate: ModelValue<'a>,
+    pub smoke: ModelValue<'a>,
+}
+
+pub(crate) struct RunLog {
+    directory: PathBuf,
+}
+
+impl RunLog {
+    pub(crate) fn create(root: &Path, run_id: &str) -> Done<Self> {
+        let directory = run_path(root, run_id);
+        makedirs_text(&directory)?;
+        Ok(Self { directory })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.directory
+    }
+
+    pub(crate) fn write_trial(&self, trial: TrialLog<'_>) -> Done<()> {
+        let TrialLog {
+            number: trial_number,
+            engine_log: log_text,
+            profile,
+            candidate,
+            smoke,
+        } = trial;
+        makedirs_text(&self.directory)?;
+        let prefix = format!("trial{trial_number:02}");
+        write_trial_files(
+            &mut Plain,
+            &self.directory,
+            &prefix,
+            |host, file| file.write_text(host, log_text),
+            |host, file| dump_json(host, file, &profile.to_record()),
+            |host, file| dump_candidate_yaml(host, file, candidate),
+            |host, file| dump_json(host, file, &smoke.to_record()),
+        )
+    }
+
+    pub(crate) fn append_correction(&self, record: &Value) -> Done<()> {
+        makedirs_text(&self.directory)?;
+        append_correction_at(&mut Plain, &self.directory, &Record::from(record.clone())).map(|_| ())
+    }
+
+    pub(crate) fn write_summary(&self, summary: &Record) -> Done<()> {
+        makedirs_text(&self.directory)?;
+        // Keep the Python float spelling and the existing streamed write boundaries.
+        write_summary_at(&mut Plain, &self.directory, summary).map(|_| ())
+    }
+
+    /// Writes the refusal report with the gate's exact integer measurements.
+    pub(crate) fn write_ram_gate_summary(
+        &self,
+        fields: impl IntoIterator<Item = (&'static str, Record)>,
+        gate: crate::memory::GateReport<Option<num_bigint::BigInt>>,
+        history: &[Value],
+    ) -> Done<()> {
+        let mut summary = Members::new();
+        for (name, value) in fields {
+            summary.set(name, value);
+        }
+        summary.set("ram_gate", Record::Object(gate.into_wire_integers()));
+        summary.set(
+            "correction_history",
+            Record::Array(history.iter().cloned().map(Record::from).collect()),
+        );
+        makedirs_text(&self.directory)?;
+        write_summary_at(&mut Plain, &self.directory, &Record::Object(summary)).map(|_| ())
+    }
 }
 
 // ── binding ──────────────────────────────────────────────────────────────────────────────────────
@@ -857,20 +952,27 @@ pub fn call(
     function: Function,
     host: &mut dyn Host,
     yaml_enabled: bool,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> Done<PyValue> {
+    args: &[Record],
+    kwargs: &Members,
+) -> Done<Record> {
     let signature = function.signature();
-    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
+    let bound = bind(&signature, args, kwargs).map_err(from_failure)?;
     match function {
         Function::NewRunDir => new_run_dir(host, &bound[0], &bound[1]),
-        Function::TrialPrefix => trial_prefix(&bound[0]).map(PyValue::Str),
+        Function::TrialPrefix => {
+            trial_prefix(&bound[0]).map(|prefix| crate::operation_record::string(&prefix))
+        }
         Function::WriteTrial => write_trial(
             host,
             yaml_enabled,
-            [
-                &bound[0], &bound[1], &bound[2], &bound[3], &bound[4], &bound[5],
-            ],
+            TrialArguments {
+                run_dir: &bound[0],
+                trial_number: &bound[1],
+                log_text: &bound[2],
+                profile: &bound[3],
+                candidate: &bound[4],
+                smoke: &bound[5],
+            },
         ),
         Function::AppendCorrection => append_correction(host, &bound[0], &bound[1]),
         Function::WriteSummary => write_summary(host, &bound[0], &bound[1]),
@@ -878,18 +980,18 @@ pub fn call(
 }
 
 /// `yaml_version` of the profile: the module's `_yaml.__version__`, or `None` for `_yaml = None`.
-pub fn yaml_version(yaml_enabled: bool) -> PyValue {
+pub fn yaml_version(yaml_enabled: bool) -> Record {
     if yaml_enabled {
-        PyValue::str(YAML_VERSION)
+        string(YAML_VERSION)
     } else {
-        PyValue::None
+        Record::Null
     }
 }
 
 /// The module global as a value: `{"yaml_enabled", "yaml_version"}`.
-pub fn profile_value(yaml_enabled: bool) -> PyValue {
-    let mut profile = PyDict::new();
-    profile.set("yaml_enabled", PyValue::Bool(yaml_enabled));
+pub fn profile_value(yaml_enabled: bool) -> Record {
+    let mut profile = Members::new();
+    profile.set("yaml_enabled", Record::Bool(yaml_enabled));
     profile.set("yaml_version", yaml_version(yaml_enabled));
-    PyValue::Dict(profile)
+    Record::Object(profile)
 }

@@ -2,10 +2,11 @@
 //! of the same [`Program`] the normal-path groups run in. See [`crate::selftest_sweep_repeats`] for the shape of the
 //! whole program; this file keeps the original's order: B1 init, B6, B1/B2 cell (from the broad wiring), O1–O6
 //! (new output paths, including the concurrent claim), then B3, B8, B4, B5, B7 and finally M1, M2.
+use crate::error::ErrorKind;
 
-use crate::bench_verify_support::{dict_of, float, int, st};
-use crate::conformance::{iterate_values, Raised};
-use crate::pyvalue::{PyDict, PyValue};
+use crate::bench_verify_support::{dict_of, float, int, st, tuple_text};
+use crate::campaign_record::field_mut;
+use crate::conformance::{record_items, Raised};
 use crate::selftest_sweep_repeats::{
     contained_in_or_empty, empty_object, get_default, get_obj, is_int_at, is_none_at, is_text_at,
     json_line, level_calls, load_object, status, str_at_starts, tl, tup, Outcome, Program,
@@ -15,6 +16,7 @@ use crate::sweep_repeats_fixture::{Sandbox, CAMPAIGN, KNOB_REASONS, LEVEL_REASON
 use crate::verify_fixture::{
     contains, exists, get, is_file, or_default, read_bytes, read_text, write_str, TextRun,
 };
+use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -155,12 +157,13 @@ fn collect_files(
     Ok(())
 }
 
-fn rows_text(rows: &[TextRun]) -> PyValue {
-    PyValue::List(
-        rows.iter()
-            .map(|run| tup(vec![status(run), tl(&run.stderr, 200)]))
-            .collect(),
-    )
+fn rows_text(rows: &[TextRun]) -> Record {
+    let details = rows
+        .iter()
+        .map(|run| tuple_text(vec![status(run), tl(&run.stderr, 200)]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    st(&format!("[{details}]"))
 }
 
 impl Program<'_, '_> {
@@ -168,7 +171,7 @@ impl Program<'_, '_> {
         self.sb.campaign_dir().join("sweeps").join("bs.json")
     }
 
-    fn broad(&self, words: Vec<OsString>, plan: Option<&PyValue>) -> Result<TextRun, Raised> {
+    fn broad(&self, words: Vec<OsString>, plan: Option<&Record>) -> Result<TextRun, Raised> {
         let mut command = vec![OsString::from("bash"), self.sb.script("broad_search.sh")];
         command.extend(words);
         self.sb.run(command, plan)
@@ -178,7 +181,7 @@ impl Program<'_, '_> {
         &self,
         key: &str,
         config: &str,
-        plan: &PyValue,
+        plan: &Record,
         extra: &[OsString],
     ) -> Result<TextRun, Raised> {
         self.sb.config(config, "single")?;
@@ -187,11 +190,11 @@ impl Program<'_, '_> {
         self.broad(words, Some(plan))
     }
 
-    fn record(&self, key: &str, path: &Path) -> Result<PyValue, Raised> {
+    fn record(&self, key: &str, path: &Path) -> Result<Record, Raised> {
         let document = load_object(path);
-        let cells = or_default(get(&document, "cells")?, PyValue::List(Vec::new()));
+        let cells = or_default(get(&document, "cells")?, Record::Array(Vec::new()));
         let mut found = empty_object();
-        for row in iterate_values(&cells)? {
+        for row in record_items(&cells)? {
             if is_text_at(&row, "cell_key", key)? {
                 found = row;
             }
@@ -264,11 +267,11 @@ impl Program<'_, '_> {
         let record_side = self.side("cfg-ba");
         let cond = is_text_at(&record, "cell_outcome", "measured")?
             && is_text_at(&record, "bench_mode", "full")?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &get(&record, "bench_mode_source")?,
                 &get(&record_side, "bench_mode_source")?,
             )
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &get(&record, "downgrade_correlation")?,
                 &get(&self.side("cfg-ba"), "downgrade_correlation")?,
             )
@@ -284,9 +287,9 @@ impl Program<'_, '_> {
             ]),
         )?;
         let cond = is_int_at(&stop, "runs_attempted", 3)?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &get(&stop, "repeats_mismatch")?,
-                &PyValue::List(Vec::new()),
+                &Record::Array(Vec::new()),
             )
             && is_int_at(&get_obj(&stop, "declared_budget")?, "repeats", 3)?;
         self.ck(
@@ -411,7 +414,7 @@ impl Program<'_, '_> {
             && is_file(&fresh.join("roofline.json"))?
             && is_file(&fresh.join("level_01/run_03/measured.json"))?
             && is_text_at(&get_obj(&fresh_index, "meta")?, "config_name", "cfg-ba")?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &get(&fresh_mode, "sweep_index_generated_utc")?,
                 &get(&fresh_index, "generated_utc")?,
             );
@@ -426,8 +429,8 @@ impl Program<'_, '_> {
         )?;
         let generated = get(&fresh_index, "generated_utc")?;
         let cond =
-            crate::conformance::py_equals(&get(&fresh_record, "sweep_dir")?, &st(&relative_fresh))
-                && crate::conformance::py_equals(
+            crate::conformance::record_eq(&get(&fresh_record, "sweep_dir")?, &st(&relative_fresh))
+                && crate::conformance::record_eq(
                     &get(&fresh_record, "sweep_generated_utc")?,
                     &generated,
                 )
@@ -446,7 +449,7 @@ impl Program<'_, '_> {
         old_dir: &Path,
         old_tree: &BTreeMap<String, (Vec<u8>, i128)>,
         fresh: &Path,
-        fresh_generated: &PyValue,
+        fresh_generated: &Record,
     ) -> Outcome {
         let fresh_tree = tree_bytes(fresh)?;
         let state = self.bs_state();
@@ -498,7 +501,7 @@ impl Program<'_, '_> {
         }
         let link = fresh.with_file_name("sweep_link");
         std::os::unix::fs::symlink(old_dir, &link)
-            .map_err(|error| Raised::os_error(&error, &crate::verify_fixture::path_text(&link)))?;
+            .map_err(|error| Raised::os_error(&error, &link))?;
         let run = self.bash(
             "sweep_bench.sh",
             with_path(
@@ -530,7 +533,7 @@ impl Program<'_, '_> {
         let cond = run.status == 0
             && self.sb.calls()?.is_empty()
             && tree_bytes(old_dir)? == *old_tree
-            && crate::conformance::py_equals(&reassembled, fresh_generated);
+            && crate::conformance::record_eq(&reassembled, fresh_generated);
         self.ck(
             "O5 명시 경로 재조립은 부하0·측정시각 승계·기존 다른 경로 불변",
             cond,
@@ -613,7 +616,7 @@ impl Program<'_, '_> {
             Some(document) => document,
             None => {
                 return Err(Raised::new(
-                    "AttributeError",
+                    ErrorKind::AttributeError,
                     "'NoneType' object has no attribute 'update'",
                 ))
             }
@@ -621,8 +624,8 @@ impl Program<'_, '_> {
         update_keys(
             &mut document,
             vec![
-                ("cells", PyValue::List(Vec::new())),
-                ("cells_remaining", PyValue::List(vec![st("cell-a")])),
+                ("cells", Record::Array(Vec::new())),
+                ("cells_remaining", Record::Array(vec![st("cell-a")])),
             ],
         )?;
         write_str(&b8, &json_line(&document)?)?;
@@ -681,12 +684,16 @@ impl Program<'_, '_> {
 
     fn legacy_state_without_repeats(&mut self, state: &Path) -> Outcome {
         let legacy = self.sb.campaign_dir().join("sweeps").join("legacy.json");
-        let mut document = Sandbox::load(state)
-            .ok_or_else(|| Raised::new("TypeError", "'NoneType' object is not subscriptable"))?;
+        let mut document = Sandbox::load(state).ok_or_else(|| {
+            Raised::new(
+                ErrorKind::TypeError,
+                "'NoneType' object is not subscriptable",
+            )
+        })?;
         remove_from_declared_budget(&mut document, &["repeats", "repeats_source"])?;
         update_keys(
             &mut document,
-            vec![("cells_remaining", PyValue::List(vec![st("cell-a")]))],
+            vec![("cells_remaining", Record::Array(vec![st("cell-a")]))],
         )?;
         write_str(&legacy, &json_line(&document)?)?;
         self.sb.reset_calls()?;
@@ -713,7 +720,7 @@ impl Program<'_, '_> {
             ),
             None,
         )?;
-        let parsed = crate::pyjson::loads_text(&crate::pystr::PyStr::new(&status_run.stdout)).ok();
+        let parsed = crate::conformance::read_record(&status_run.stdout).ok();
         let out_md = self.sb.temporary().join("legacy_map.md");
         let mut map_words = with_path(
             arguments(&["map", "--state"]),
@@ -823,12 +830,12 @@ impl Program<'_, '_> {
             && is_text_at(&get_obj(&index, "meta")?, "measured_node", "cluster")?
             && is_text_at(&record, "bench_mode", "full")?
             && is_text_at(&record, "downgrade_correlation", "not_scanned")?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &get(&get_obj(&scan, "plan")?, "nodes")?,
-                &PyValue::List(vec![st("main"), st("sub")]),
+                &Record::Array(vec![st("main"), st("sub")]),
             )
             && is_text_at(&get_obj(&scan, "plan")?, "self_node", "main")?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &node_field(&record, "sub", "status")?,
                 &st("not_scanned"),
             );
@@ -897,11 +904,11 @@ impl Program<'_, '_> {
             && is_text_at(&stop, "kind", "clamp")?
             && is_text_at(&record, "bench_mode", "full")?
             && is_text_at(&record, "downgrade_correlation", "unavailable")?
-            && crate::conformance::py_equals(
+            && crate::conformance::record_eq(
                 &node_field(&record, "sub", "status")?,
                 &st("skew_undeclared"),
             )
-            && crate::conformance::py_equals(&node_field(&record, "main", "status")?, &st("miss"));
+            && crate::conformance::record_eq(&node_field(&record, "main", "status")?, &st("miss"));
         self.ck(
             "M1★ 회수 미러가 창을 덮고 허용오차 미선언 → full ∧ unavailable · sub=skew_undeclared(창 끝+10s 사살을 넓혀 잡지 않는다)",
             cond,
@@ -1032,7 +1039,13 @@ impl Program<'_, '_> {
                 .join(".claude/skills/terraforming_node/scripts/campaign_init.sh")
                 .into_os_string(),
         ];
-        command.extend(arguments(&["--cell-set", key, "--outcome", outcome, "--sweep-state"]));
+        command.extend(arguments(&[
+            "--cell-set",
+            key,
+            "--outcome",
+            outcome,
+            "--sweep-state",
+        ]));
         command.push(state.as_os_str().to_os_string());
         command.extend(arguments(&["--utc", injected_now_utc()]));
         self.sb.run(command, None)
@@ -1066,11 +1079,19 @@ impl Program<'_, '_> {
             &load_object(&self.sb.campaign_dir().join("cells/cell-a/cell.status.json")),
             "measurement",
         )?;
-        let source = format!("sweep:campaigns/{CAMPAIGN}/sweeps/sweep_cell-a.json#cells[cell_key=cell-a]");
+        let source =
+            format!("sweep:campaigns/{CAMPAIGN}/sweeps/sweep_cell-a.json#cells[cell_key=cell-a]");
         let cond = set.status == 0
-            && crate::conformance::py_equals(&get(&measurement, "measurement_ok")?, &PyValue::Bool(true))
+            && crate::conformance::record_eq(
+                &get(&measurement, "measurement_ok")?,
+                &Record::Bool(true),
+            )
             && str_at_starts(&measurement, "source", &source)?
-            && is_text_at(&measurement, "sweep_dir", "output/single/benchlog/sweep_cell-a")?;
+            && is_text_at(
+                &measurement,
+                "sweep_dir",
+                "output/single/benchlog/sweep_cell-a",
+            )?;
         self.ck(
             "C1 --cell-set --sweep-state 가 그 기록을 받는다(측정값·출력 경로가 손 없이 셀 상태로)",
             cond,
@@ -1081,8 +1102,12 @@ impl Program<'_, '_> {
         let run = self.sweep("cell-b", &["--campaign-cell", "cell-b"], Some(&plan), "1");
         write_str(&active, &format!("{CAMPAIGN}\n"))?;
         let run = run?;
-        let wrote = exists(&self.sb.root().join("campaigns/_bootstrap/sweeps/sweep_cell-b.json"))?
-            || exists(&sweeps.join("sweep_cell-b.json"))?;
+        let wrote = exists(
+            &self
+                .sb
+                .root()
+                .join("campaigns/_bootstrap/sweeps/sweep_cell-b.json"),
+        )? || exists(&sweeps.join("sweep_cell-b.json"))?;
         let cond = run.status == 0 && !wrote && run.stdout.contains("캠페인 밖(ACTIVE=_bootstrap)");
         self.ck(
             "C2★ 음성대조: ACTIVE=_bootstrap 이면 sweep 기록을 쓰지 않는다(writer no-op · 측정은 그대로)",
@@ -1091,7 +1116,12 @@ impl Program<'_, '_> {
         )?;
         self.sb.reset_calls()?;
         let failing = dict_of(vec![("fail", dict_of(vec![("1:1", st("measurement"))]))]);
-        let run = self.sweep("cell-b", &["--campaign-cell", "cell-b"], Some(&failing), "1")?;
+        let run = self.sweep(
+            "cell-b",
+            &["--campaign-cell", "cell-b"],
+            Some(&failing),
+            "1",
+        )?;
         let record = self.record("cell-b", &sweeps.join("sweep_cell-b.json"))?;
         let phase = load_object(&self.sb.campaign_dir().join("phases/main/bench.status.json"));
         let cond = run.status != 0
@@ -1105,7 +1135,10 @@ impl Program<'_, '_> {
             &tup(vec![status(&run), pick(&record, &["cell_outcome", "void_reason", "sweep_dir"])?, tl(&run.stderr, 400)]),
         )?;
         let declaration = self.sb.campaign_dir().join("campaign.yaml");
-        write_str(&declaration, &read_text(&declaration)?.replace("\"single\"", "\"multi\""))?;
+        write_str(
+            &declaration,
+            &read_text(&declaration)?.replace("\"single\"", "\"multi\""),
+        )?;
         self.sb.config("cell-b", "multi")?;
         let mut words = arguments(&[
             "cell-b",
@@ -1142,7 +1175,11 @@ impl Program<'_, '_> {
             && is_text_at(&record, "cell_outcome", "measured")?
             && is_text_at(&load_object(&state), "topology", "multi")?
             && set.status == 0
-            && is_text_at(&measurement, "sweep_dir", "output/multi/benchlog/sweep_cell-b_multi")?;
+            && is_text_at(
+                &measurement,
+                "sweep_dir",
+                "output/multi/benchlog/sweep_cell-b_multi",
+            )?;
         self.ck(
             "C4 multi 도 같은 자리(campaigns/ACTIVE 파생)에 기록하고 --cell-set 이 받는다(--sweep-dir 명시 경로)",
             cond,
@@ -1151,12 +1188,12 @@ impl Program<'_, '_> {
     }
 }
 
-fn tpot_plan(values: &[f64]) -> PyValue {
+fn tpot_plan(values: &[f64]) -> Record {
     dict_of(vec![(
         "tpot",
         dict_of(vec![(
             "1",
-            PyValue::List(values.iter().map(|value| float(*value)).collect()),
+            Record::Array(values.iter().map(|value| float(*value)).collect()),
         )]),
     )])
 }
@@ -1168,38 +1205,38 @@ fn relative_text(root: &Path, path: &Path) -> String {
         .into_owned()
 }
 
-fn pick(record: &PyValue, keys: &[&str]) -> Result<PyValue, Raised> {
-    let mut picked = PyDict::new();
+fn pick(record: &Record, keys: &[&str]) -> Result<Record, Raised> {
+    let mut picked = Record::Object(Vec::new());
     for key in keys {
         picked.set(key, get(record, key)?);
     }
-    Ok(PyValue::Dict(picked))
+    Ok(picked)
 }
 
-fn update_keys(document: &mut PyValue, entries: Vec<(&str, PyValue)>) -> Result<(), Raised> {
+fn update_keys(document: &mut Record, entries: Vec<(&str, Record)>) -> Result<(), Raised> {
     match document {
-        PyValue::Dict(map) => {
+        map @ Record::Object(_) => {
             for (key, value) in entries {
                 map.set(key, value);
             }
             Ok(())
         }
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'update'", other.type_name()),
         )),
     }
 }
 
-fn remove_from_declared_budget(document: &mut PyValue, keys: &[&str]) -> Result<(), Raised> {
-    let PyValue::Dict(map) = document else {
+fn remove_from_declared_budget(document: &mut Record, keys: &[&str]) -> Result<(), Raised> {
+    let map @ Record::Object(_) = document else {
         return Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not subscriptable", document.type_name()),
         ));
     };
-    let Some(budget) = map.get_mut("declared_budget") else {
-        return Err(Raised::new("KeyError", "'declared_budget'"));
+    let Some(budget) = field_mut(map, "declared_budget") else {
+        return Err(Raised::new(ErrorKind::KeyError, "'declared_budget'"));
     };
     for key in keys {
         *budget = pop_required(budget, key)?;
@@ -1207,28 +1244,28 @@ fn remove_from_declared_budget(document: &mut PyValue, keys: &[&str]) -> Result<
     Ok(())
 }
 
-fn pop_required(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) if map.contains_key(key) => {
+fn pop_required(value: &Record, key: &str) -> Result<Record, Raised> {
+    match value {
+        Record::Object(_) if value.get(key).is_some() => {
             crate::verify_fixture::without_key(value.clone(), key)
         }
-        PyValue::Dict(_) => Err(Raised::new(
-            "KeyError",
-            &crate::pystr::PyStr::new(key).repr(),
+        Record::Object(_) => Err(Raised::new(
+            ErrorKind::KeyError,
+            &agent_runtime_support::repr_text::exact::repr_str(key),
         )),
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'pop'", other.type_name()),
         )),
     }
 }
 
-fn node_entry(record: &PyValue, node: &str) -> Result<PyValue, Raised> {
+fn node_entry(record: &Record, node: &str) -> Result<Record, Raised> {
     let nodes = or_default(
         get(&get_obj(record, "events_scan")?, "nodes")?,
-        PyValue::List(Vec::new()),
+        Record::Array(Vec::new()),
     );
-    for entry in iterate_values(&nodes)? {
+    for entry in record_items(&nodes)? {
         if is_text_at(&entry, "node", node)? {
             return Ok(entry);
         }
@@ -1236,15 +1273,15 @@ fn node_entry(record: &PyValue, node: &str) -> Result<PyValue, Raised> {
     Ok(empty_object())
 }
 
-fn node_field(record: &PyValue, node: &str, field: &str) -> Result<PyValue, Raised> {
+fn node_field(record: &Record, node: &str, field: &str) -> Result<Record, Raised> {
     let nodes = or_default(
         get(&get_obj(record, "events_scan")?, "nodes")?,
-        PyValue::List(Vec::new()),
+        Record::Array(Vec::new()),
     );
-    for entry in iterate_values(&nodes)? {
+    for entry in record_items(&nodes)? {
         if is_text_at(&entry, "node", node)? {
             return get(&entry, field);
         }
     }
-    Ok(PyValue::None)
+    Ok(Record::Null)
 }

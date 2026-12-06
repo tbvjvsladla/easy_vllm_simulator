@@ -11,10 +11,11 @@
 //! given here, never typed as numbers, so a span cannot drift from the text. An exception raised somewhere this module has no site for (for
 //! example a failed tunnel) is reported by its `Class: message` block alone, and the `AttributeError` suggestion line is not reproduced.
 
+use recipe_runtime::error::ErrorKind;
+
 use crate::http_direct::PyException;
 use crate::wheel_fetch::Origin;
 use crate::wheel_json::JsonSite;
-use agent_runtime_support::pystr::PyStr;
 
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
 
@@ -437,8 +438,8 @@ fn json_frames(site: JsonSite) -> Vec<Frame> {
 
 /// The frames from `urlopen` down to where the exception was raised, innermost first; `None` for a failure with no site here.
 fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
-    match error.class {
-        "HTTPError" => Some(vec![
+    match error.kind {
+        ErrorKind::HttpStatus => Some(vec![
             HTTP_ERROR_DEFAULT,
             CALL_CHAIN,
             PARENT_ERROR,
@@ -446,7 +447,7 @@ fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
             OPENER_OPEN_RESPONSE,
             URLOPEN,
         ]),
-        "URLError" => Some(vec![
+        ErrorKind::Url => Some(vec![
             DO_OPEN_RAISE,
             HTTPS_OPEN,
             CALL_CHAIN,
@@ -454,7 +455,7 @@ fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
             OPENER_OPEN,
             URLOPEN,
         ]),
-        "UnicodeEncodeError" => Some(vec![
+        ErrorKind::TextEncode => Some(vec![
             ENCODE_REQUEST,
             PUTREQUEST,
             CLIENT_SEND_REQUEST_PUT,
@@ -572,10 +573,10 @@ fn caret_line(frame: &Frame, stripped: &str, indent: usize) -> Option<String> {
     Some(line)
 }
 
-fn frame_lines(frame: &Frame, script: &PyStr, out: &mut PyStr) {
+fn frame_lines(frame: &Frame, script: &str, out: &mut String) {
     out.push_str("  File \"");
     match frame.file {
-        FrameFile::Script => out.push_py(script),
+        FrameFile::Script => out.push_str(script),
         FrameFile::Stdlib(relative) => out.push_str(&format!("{STDLIB_PREFIX}/{relative}")),
     }
     out.push_str(&format!("\", line {}, in {}\n", frame.line, frame.function));
@@ -583,49 +584,49 @@ fn frame_lines(frame: &Frame, script: &PyStr, out: &mut PyStr) {
     let indent = frame.text.len() - stripped.len();
     out.push_str("    ");
     out.push_str(stripped);
-    out.push_str("\n");
+    out.push('\n');
     if let Some(carets) = caret_line(frame, stripped, indent) {
         out.push_str(&carets);
-        out.push_str("\n");
+        out.push('\n');
     }
 }
 
 /// `Class: message` of `traceback.format_exception_only` (the module is shown for every class outside `builtins`), with its line end.
-pub fn exception_block(error: &PyException) -> PyStr {
-    let mut block = PyStr::new(&if error.module == "builtins" {
-        error.class.to_string()
+pub fn exception_block(error: &PyException) -> String {
+    let mut block = if error.module == "builtins" {
+        error.class().to_string()
     } else {
-        format!("{}.{}", error.module, error.class)
-    });
+        format!("{}.{}", error.module, error.class())
+    };
     if !error.message.is_empty() {
         block.push_str(": ");
-        block.push_py(&error.message);
+        block.push_str(&error.message);
     }
-    block.push_str("\n");
+    block.push('\n');
     block
 }
 
-pub(crate) fn traceback(frames: &[Frame], script: &PyStr, block: &PyStr, out: &mut PyStr) {
+pub(crate) fn traceback(frames: &[Frame], script: &str, block: &str, out: &mut String) {
     out.push_str("Traceback (most recent call last):\n");
     for frame in frames.iter().rev() {
         frame_lines(frame, script, out);
     }
-    out.push_py(block);
+    out.push_str(block);
 }
 
 /// The whole report of an exception raised by `fetch_json`, or only its `Class: message` block when no site is known for it. An exception that
 /// was raised while a certificate failure was handled is preceded by the first traceback and the interpreter's linking sentence.
-pub fn fetch_report(error: &PyException, origin: Origin, script: &PyStr) -> PyStr {
+pub fn fetch_report(error: &PyException, origin: Origin, script: &str) -> String {
     let frames = fetch_frames(error, origin);
-    let mut report = PyStr::default();
+    let mut report = String::default();
     if frames.is_empty() {
-        report.push_py(&exception_block(error));
+        report.push_str(&exception_block(error));
         return report;
     }
-    if let (Origin::UrlOpen, "URLError", Some(crate::http_direct::Link::Context(reason))) =
-        (origin, error.class, &error.link)
+    if let (Origin::UrlOpen, ErrorKind::Url, Some(crate::http_direct::Link::Context(reason))) =
+        (origin, error.kind, &error.link)
     {
-        if reason.class == "SSLCertVerificationError" {
+        if reason.kind == ErrorKind::Certificate {
             traceback(
                 &handshake_frames(),
                 script,
@@ -642,17 +643,17 @@ pub fn fetch_report(error: &PyException, origin: Origin, script: &PyStr) -> PySt
 }
 
 /// The report of an exception raised by the script's own code: `inner` are the frames below `main` (innermost first, `main`'s own included).
-pub fn script_report(error: &PyException, inner: &[Frame], script: &PyStr) -> PyStr {
+pub fn script_report(error: &PyException, inner: &[Frame], script: &str) -> String {
     let mut frames = inner.to_vec();
     frames.push(MODULE_ENTRY);
-    let mut report = PyStr::default();
+    let mut report = String::default();
     traceback(&frames, script, &exception_block(error), &mut report);
     report
 }
 
 /// The report of a failed `print` of the result or of an error report: the frame of the `print`, the entry and the exception's block.
-pub fn print_report(print_frame: Frame, block: &PyStr, script: &PyStr) -> PyStr {
-    let mut report = PyStr::default();
+pub fn print_report(print_frame: Frame, block: &str, script: &str) -> String {
+    let mut report = String::default();
     traceback(&[print_frame, MODULE_ENTRY], script, block, &mut report);
     report
 }
@@ -660,19 +661,19 @@ pub fn print_report(print_frame: Frame, block: &PyStr, script: &PyStr) -> PyStr 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text(report: String) -> String {
+        report
+    }
     use crate::http_direct::failure::http_error;
     use crate::wheel_json::json_decode_error;
 
     const SCRIPT: &str = "/x/resolve_wheel.py";
 
-    fn text(report: PyStr) -> String {
-        report.to_utf8().unwrap()
-    }
-
     #[test]
     fn a_subscript_is_marked_with_tilde_under_the_value_and_carets_under_the_brackets() {
         let error = crate::http_direct::failure::value_error("m");
-        let report = text(script_report(&error, &[MAIN_NAME], &PyStr::new(SCRIPT)));
+        let report = text(script_report(&error, &[MAIN_NAME], SCRIPT));
         let lines: Vec<&str> = report.lines().collect();
         assert_eq!(
             lines[4],
@@ -684,11 +685,7 @@ mod tests {
     #[test]
     fn spans_follow_the_source_line_and_wide_characters_take_two_columns() {
         let error = crate::http_direct::failure::value_error("m");
-        let report = text(script_report(
-            &error,
-            &[HIGHEST_KEY, MAIN_HIGHEST],
-            &PyStr::new(SCRIPT),
-        ));
+        let report = text(script_report(&error, &[HIGHEST_KEY, MAIN_HIGHEST], SCRIPT));
         let lines: Vec<&str> = report.lines().collect();
         // under the 43-character `sorted(...)` call of line 83, then the 14-character `int(c["cuda"])` of the lambda
         assert_eq!(
@@ -708,7 +705,7 @@ mod tests {
         let report = text(print_report(
             MAIN_PRINT_RESULT,
             &exception_block(&error),
-            &PyStr::new(SCRIPT),
+            SCRIPT,
         ));
         assert_eq!(
             report,
@@ -719,7 +716,7 @@ mod tests {
     #[test]
     fn the_report_of_an_http_status_names_the_urllib_chain_of_the_saved_original() {
         let error = http_error("https://x/y", 404, "Not Found", &[]);
-        let report = text(fetch_report(&error, Origin::UrlOpen, &PyStr::new(SCRIPT)));
+        let report = text(fetch_report(&error, Origin::UrlOpen, SCRIPT));
         let frames: Vec<&str> = report
             .lines()
             .filter(|line| line.starts_with("  File"))
@@ -741,15 +738,15 @@ mod tests {
 
     #[test]
     fn a_json_error_raised_from_none_shows_only_its_own_traceback() {
-        let doc = PyStr::new("{\"assets\":[");
-        let error = json_decode_error("Expecting value", &doc, 11, 1, 12);
+        let doc = ("{\"assets\":[").to_owned();
+        let error = json_decode_error("Expecting value", &doc.into(), 11, 1, 12);
         let report = text(fetch_report(
             &error,
             Origin::Json {
                 site: JsonSite::ExpectingValue,
                 from_none: true,
             },
-            &PyStr::new(SCRIPT),
+            SCRIPT,
         ));
         assert!(report.contains("  File \"/usr/lib/python3.12/json/decoder.py\", line 355, in raw_decode\n    raise JSONDecodeError(\"Expecting value\", s, err.value) from None\n"));
         assert!(report.ends_with(
@@ -763,7 +760,7 @@ mod tests {
         let error =
             crate::http_direct::failure::os_error("Tunnel connection failed: 403 Forbidden");
         assert_eq!(
-            text(fetch_report(&error, Origin::UrlOpen, &PyStr::new(SCRIPT))),
+            text(fetch_report(&error, Origin::UrlOpen, SCRIPT)),
             "OSError: Tunnel connection failed: 403 Forbidden\n"
         );
     }

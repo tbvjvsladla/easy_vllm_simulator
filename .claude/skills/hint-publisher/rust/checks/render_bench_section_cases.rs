@@ -1,5 +1,4 @@
-//! `render_bench_section` checks (owner: the render_bench_section port). Byte parity with the original Python is the
-//! parity stage `hp_rbs` (goldens under `.claude/rust/parity/data/HP-rbs-*`); these checks never run Python.
+//! Benchmark section rendering contracts.
 use hintlib::render_bench_section as r;
 use hintlib::value::J;
 use hintlib::{jd, jl};
@@ -62,18 +61,30 @@ fn report_parse_and_render() {
     assert!(body.contains("| 2 | 40.50 | 0.12 | N/A | 0.38 | N/A | 32/0 |"));
     assert!(body.contains("- level 4 truncated"));
     let doc = format!("앞\n\n{body}\n## 뒤\n");
-    assert_eq!(r::extract_section(&doc, r::SECTION_TITLE).unwrap().unwrap().trim(), body.trim());
-    assert!(r::extract_section("없음\n", r::SECTION_TITLE).unwrap().is_none());
+    assert_eq!(
+        r::extract_section(&doc, r::SECTION_TITLE)
+            .unwrap()
+            .unwrap()
+            .trim(),
+        body.trim()
+    );
+    assert!(r::extract_section("없음\n", r::SECTION_TITLE)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
 fn measurement_config_and_lite_predicates() {
     let text = full_report();
     let mc = r::parse_measurement_config(&text).unwrap().unwrap();
-    assert_eq!(mc, jd! {"bench_mode" => "full", "bench_tool" => "guidellm", "repeats" => 3, "repeats_completed" => J::Null,
-        "dataset_column_map" => "a | b"});
+    assert_eq!(
+        mc,
+        jd! {"bench_mode" => "full", "bench_tool" => "guidellm", "repeats" => 3, "repeats_completed" => J::Null,
+        "dataset_column_map" => "a | b"}
+    );
     assert!(r::parse_measurement_config("# 없음\n").unwrap().is_none());
-    let bad = r::parse_measurement_config(&text.replace("| repeats | 3 |", "| surprise | 3 |")).unwrap_err();
+    let bad = r::parse_measurement_config(&text.replace("| repeats | 3 |", "| surprise | 3 |"))
+        .unwrap_err();
     assert_eq!(bad.code, "py:BenchSectionFailure");
     assert!(r::lite_metrics_present(&text).unwrap());
     assert!(!r::lite_metrics_present(&text.replace("18.81 t/s", "N/A")).unwrap());
@@ -85,9 +96,9 @@ fn measurement_config_and_lite_predicates() {
 #[test]
 fn sweep_index_tail_columns() {
     let idx = jd! {"verdict_point_level" => 2, "levels" => jl![
-        jd!{"level" => 1, "measured" => jd!{"decode_tps" => 10.0, "ttft_ms_p99" => 5.125, "completed" => 4, "failed" => 0}},
-        jd!{"level" => 2.0, "measured" => J::Null}],
-        "truncated" => jl![]};
+    jd!{"level" => 1, "measured" => jd!{"decode_tps" => 10.0, "ttft_ms_p99" => 5.125, "completed" => 4, "failed" => 0}},
+    jd!{"level" => 2.0, "measured" => J::Null}],
+    "truncated" => jl![]};
     let p = r::parse_sweep_index(&idx).unwrap();
     assert_eq!(p["levels"].items()[1]["verdict_point"], J::Bool(true));
     let body = r::render(&p, "sweep_index.json").unwrap();
@@ -104,7 +115,10 @@ fn fmt_and_num() {
     assert_eq!(r::_fmt(&J::Float(16.0), 2).unwrap(), "16");
     assert_eq!(r::_fmt(&J::Float(2.675), 2).unwrap(), "2.67");
     assert_eq!(r::_fmt(&J::Str("12.345".into()), 2).unwrap(), "12.35");
-    assert_eq!(r::_fmt(&J::Str("x".into()), 2).unwrap_err().code, "py:ValueError");
+    assert_eq!(
+        r::_fmt(&J::Str("x".into()), 2).unwrap_err().code,
+        "py:ValueError"
+    );
     assert_eq!(r::_num(" N/A ").unwrap(), J::Null);
     assert_eq!(r::_num("1_000").unwrap(), J::Float(1000.0));
     assert_eq!(r::_num("1__0").unwrap(), J::Null);
@@ -118,14 +132,33 @@ fn cli_verify_round_trip() {
     std::fs::write(&rep, full_report()).unwrap();
     let out = dir.join("sec.md");
     let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let (code, _, _) = hintlib::io::capture(|| r::main(&["--report".into(), s(&rep), "--out".into(), s(&out)]));
+    let (code, _, _) =
+        hintlib::io::capture(|| r::main(&["--report".into(), s(&rep), "--out".into(), s(&out)]));
     assert_eq!(code, 0);
-    let (code, o, _) = hintlib::io::capture(|| r::main(&["--verify".into(), "--section".into(), s(&out), "--report".into(), s(&rep)]));
+    let (code, o, _) = hintlib::io::capture(|| {
+        r::main(&[
+            "--verify".into(),
+            "--section".into(),
+            s(&out),
+            "--report".into(),
+            s(&rep),
+        ])
+    });
     assert_eq!(code, 0);
     assert!(o.contains("VERIFY PASS diff=0 (bench_report_x.md)"));
-    let tampered = std::fs::read_to_string(&out).unwrap().replace("22.26", "99.99");
+    let tampered = std::fs::read_to_string(&out)
+        .unwrap()
+        .replace("22.26", "99.99");
     std::fs::write(&out, tampered).unwrap();
-    let (code, _, e) = hintlib::io::capture(|| r::main(&["--verify".into(), "--section".into(), s(&out), "--report".into(), s(&rep)]));
+    let (code, _, e) = hintlib::io::capture(|| {
+        r::main(&[
+            "--verify".into(),
+            "--section".into(),
+            s(&out),
+            "--report".into(),
+            s(&rep),
+        ])
+    });
     assert_eq!(code, 1);
     assert!(e.contains("-| 1 ★판정점 | 22.26 |") && e.contains("+| 1 ★판정점 | 99.99 |"));
     let (code, _, e) = hintlib::io::capture(|| r::main(&["--verify".into(), "--all".into()]));

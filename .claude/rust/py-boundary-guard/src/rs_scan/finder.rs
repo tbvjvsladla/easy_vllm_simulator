@@ -300,8 +300,6 @@ fn parse_expression_list(mac: &Macro) -> syn::Result<Punctuated<Expr, Token![,]>
     mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
 }
 
-// ------------------------------------------------------------------------------------------------- prelude passes
-
 /// Names `Command` goes by in this file: `Command` and every `use … Command as X`.
 struct CommandAliases {
     names: HashSet<String>,
@@ -480,8 +478,6 @@ impl<'ast> Visit<'ast> for PreludeCollector<'_> {
         visit::visit_expr(self, expr);
     }
 }
-
-// ---------------------------------------------------------------------------------------------------- values
 
 /// The static texts an expression can take, and its elements when it is a list.
 #[derive(Clone, Debug, Default)]

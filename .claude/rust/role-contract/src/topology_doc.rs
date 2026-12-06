@@ -34,12 +34,12 @@ pub const DESCRIPTION: &str = r##"topology_parity.sh -- 브랜치 ↔ 특화헌�
 세면 미테라포밍 클론이 커밋조차 못 하고 종료 시퀀스가 자기 커밋을 막는다. 절단선은 이렇다:
 
 > **존재는 `policy:TERRAFORM_FLAG_GATE` 의 몫이고, 일치는 이 정책의 몫이다.**
-> 추적 입력(특화 파일)의 부재는 RED. 비추적 입력의 부재는 `absent` 로 **표시**하되 위반이 아니다.
-> 있는데 어긋나면 RED.
+> 추적 입력(특화 파일)의 부재는 FAIL. 비추적 입력의 부재는 `absent` 로 **표시**하되 위반이 아니다.
+> 있는데 어긋나면 FAIL.
 
 표시는 침묵이 아니다 -- 출력이 몇 개의 다리로 판정했는지(`legs_checked`)를 항상 밝히므로,
 3자로 판정한 것이 4자로 판정한 것처럼 읽히지 않는다.
 
-종료코드: 0 = PASS · 2 = usage · 5 = 계약 위반(RED). `node_role_contract.sh` 규약과 같다.
+종료코드: 0 = PASS · 2 = usage · 5 = 계약 위반(FAIL). `node_role_contract.sh` 규약과 같다.
 stdout 은 JSON(또는 `--format value` 의 한 줄) 전용이고 진단은 stderr 다 -- 셸 소비자가 stdout 을 파싱한다.
 "##;

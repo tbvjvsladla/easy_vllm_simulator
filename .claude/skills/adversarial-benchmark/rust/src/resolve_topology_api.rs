@@ -12,40 +12,43 @@
 //!   compact ASCII JSON text in `value_json`). There is no network access and no dispatch to any other name.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, row_arguments, Signature, Wire,
+    ascii_record, print_failed, record_exception, record_operation_lines, record_result,
+    RecordArguments, RequestRow, Signature,
 };
 use crate::resolve_topology::{
-    manifest_topology_line, manifests, resolve, run as run_command, ResolveContext, DEFAULT_PYTHON,
-    EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL, PYTHON_ENV, TAG,
+    manifest_topology_field, manifests_of, resolve_fields, run as run_command, ResolveContext,
+    DEFAULT_PYTHON, EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL,
+    PYTHON_ENV, TAG,
 };
+use agent_runtime_support::json::wire::{Record, Text};
 
 const NATIVE_HELP: &str = "resolve_topology_api Rust-only commands:\n  resolve_topology_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_topology_api constants        the module constants as one JSON object\n  resolve_topology_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     run_with(args, &ResolveContext::from_environment(), io)
 }
 
 /// [`run`] with an explicit context (the interpreter of the owner when a call names none).
-pub fn run_with(args: &[PyStr], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run_with(args: &[String], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
-            crate::repeat_api_cli::print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -53,49 +56,24 @@ pub fn run_with(args: &[PyStr], context: &ResolveContext, io: &mut Streams<'_>) 
 }
 
 /// The constants of the original module, from this crate (the two environment names are this port's).
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("EXIT_OK", PyValue::int(EXIT_OK));
-    map.set("EXIT_USAGE", PyValue::int(EXIT_USAGE));
-    map.set("EXIT_UNTERRAFORMED", PyValue::int(EXIT_UNTERRAFORMED));
-    map.set("EXIT_UNRESOLVED", PyValue::int(EXIT_UNRESOLVED));
-    map.set("PARITY_REL", PyValue::str(PARITY_REL));
-    map.set("TAG", PyValue::str(TAG));
-    map.set("PYTHON_ENV", PyValue::str(PYTHON_ENV));
-    map.set("DEFAULT_PYTHON", PyValue::str(DEFAULT_PYTHON));
-    PyValue::Dict(map)
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("EXIT_OK", record_int(EXIT_OK));
+    map.set("EXIT_USAGE", record_int(EXIT_USAGE));
+    map.set("EXIT_UNTERRAFORMED", record_int(EXIT_UNTERRAFORMED));
+    map.set("EXIT_UNRESOLVED", record_int(EXIT_UNRESOLVED));
+    map.set("PARITY_REL", record_text(PARITY_REL));
+    map.set("TAG", record_text(TAG));
+    map.set("PYTHON_ENV", record_text(PYTHON_ENV));
+    map.set("DEFAULT_PYTHON", record_text(DEFAULT_PYTHON));
+    map
 }
 
-const MANIFESTS: Signature = Signature {
-    function: "_manifests",
-    positional: &["repo"],
-    keyword_only: &[],
-    optional: &[],
-};
-const MANIFEST_TOPOLOGY_LINE: Signature = Signature {
-    function: "_manifest_topology_line",
-    positional: &["path"],
-    keyword_only: &[],
-    optional: &[],
-};
-const RUN: Signature = Signature {
-    function: "_run",
-    positional: &["argv", "timeout"],
-    keyword_only: &[],
-    optional: &["timeout"],
-};
-const RESOLVE: Signature = Signature {
-    function: "resolve",
-    positional: &["repo", "python"],
-    keyword_only: &[],
-    optional: &["python"],
-};
-const CONSTANTS: Signature = Signature {
-    function: "constants",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const MANIFESTS: Signature = owner_signature!("_manifests"; ["repo"], []);
+const MANIFEST_TOPOLOGY_LINE: Signature = owner_signature!("_manifest_topology_line"; ["path"], []);
+const RUN: Signature = owner_signature!("_run"; ["argv", "timeout": optional], []);
+const RESOLVE: Signature = owner_signature!("resolve"; ["repo", "python": optional], []);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// The default of `_run`'s `timeout` parameter.
 const DEFAULT_TIMEOUT_SECONDS: i64 = 60;
@@ -103,68 +81,76 @@ const DEFAULT_TIMEOUT_SECONDS: i64 = 60;
 /// One operation of the original module.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &[(Text<'static>, Record)],
     context: &ResolveContext,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
+    dispatch(operation, RecordArguments::Records(arguments), context)
+}
+
+fn dispatch(
+    operation: &str,
+    arguments: RecordArguments<'_>,
+    context: &ResolveContext,
+) -> Result<Record, Failure> {
     match operation {
         "_manifests" => {
-            let call = MANIFESTS.bind(arguments)?;
-            let found = manifests(call.get_ref("repo"))?;
-            Ok(PyValue::List(found.into_iter().map(PyValue::Str).collect()))
+            let call = MANIFESTS.bind_records(arguments)?;
+            let found = manifests_of(&CampaignField::Open(&call.get("repo")).path()?);
+            Ok(Record::Array(
+                found.iter().map(|path| record_path(path)).collect(),
+            ))
         }
         "_manifest_topology_line" => {
-            let call = MANIFEST_TOPOLOGY_LINE.bind(arguments)?;
-            Ok(manifest_topology_line(call.get_ref("path"))?.map_or(PyValue::None, PyValue::Str))
+            let call = MANIFEST_TOPOLOGY_LINE.bind_records(arguments)?;
+            Ok(
+                manifest_topology_field(CampaignField::Open(&call.get("path")))?
+                    .map_or(Record::Null, |text| record_text(&text)),
+            )
         }
         "_run" => {
-            let call = RUN.bind(arguments)?;
-            let default = PyValue::int(DEFAULT_TIMEOUT_SECONDS);
-            let timeout = call.get_or_ref("timeout", &default);
-            Ok(run_command(call.get_ref("argv"), timeout)?.to_value())
+            let call = RUN.bind_records(arguments)?;
+            let default = record_int(DEFAULT_TIMEOUT_SECONDS);
+            let timeout = call.get_or("timeout", default);
+            Ok(run_command(&call.get("argv"), &timeout)?.to_value())
         }
         "resolve" => {
-            let call = RESOLVE.bind(arguments)?;
-            Ok(resolve(call.get_ref("repo"), call.get_ref("python"), context)?.to_value())
+            let call = RESOLVE.bind_records(arguments)?;
+            let resolved = resolve_fields(
+                CampaignField::Open(&call.get("repo")),
+                CampaignField::Open(&call.get("python")),
+                context,
+            )?;
+            Ok(Record::Array(vec![
+                record_int(resolved.code),
+                resolved.topology.into_open(),
+                record_text(&resolved.why),
+            ]))
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }
 
-fn row_operation(row: &PyDict) -> Result<String, Failure> {
-    match row.get("operation") {
-        Some(PyValue::Str(name)) => Ok(name.to_utf8().unwrap_or_default()),
-        Some(other) => Ok(other.repr()),
-        None => Err(Failure::new("KeyError", "'operation'")),
-    }
-}
-
-fn evaluate_row(row: &PyValue, context: &ResolveContext) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>, context: &ResolveContext) -> Record {
+    let id = row.id_record();
+    let wire = row.output();
     let outcome = (|| {
-        let operation = row_operation(map)?;
-        evaluate_operation(&operation, &row_arguments(map, true)?, context)
+        let operation = row.operation()?;
+        let arguments = row.arguments()?;
+        dispatch(&operation, RecordArguments::Wire(&arguments), context)
     })();
     match outcome {
-        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     }
 }
 
@@ -173,57 +159,23 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
+            &format!("[resolve_topology_api] ERROR stdin: {error}\n"),
         );
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
+                &format!("[resolve_topology_api] ERROR stdin: {error}\n"),
             );
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, context),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
-    match io.print_lines(&PyStr::new(&output)) {
+    let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

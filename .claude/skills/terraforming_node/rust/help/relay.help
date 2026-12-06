@@ -22,6 +22,8 @@ usage: relay.sh [-h] [--topology {single,multi}] [--manifest MANIFEST]
                 [--cost-cap-attempts COST_CAP_ATTEMPTS] [--utc UTC]
                 [--campaign-control {suspend,resume,close,abandon,reslice}]
                 [--orphan-sweep] [--reason REASON] [--self-test]
+                [--capture-native-events] [--allow-command PATTERN]
+                [--c22-live-evidence]
 
 메인↔서브 턴제 릴레이
 
@@ -100,3 +102,15 @@ options:
                         묶음 정리(--campaign-id a,b,… · 부재 선언 · --reason 필수)
   --reason REASON       --campaign-control abandon 의 포기 사유(생략 = 메인 종결 줄의 note)
   --self-test
+  --capture-native-events
+                        증거용 위임: 워커의 native 이벤트를 결과 raw_events 로 받는다(Claude 전용 ·
+                        결정 27b)
+  --allow-command PATTERN
+                        증거용 위임에서 허용할 Bash 호출(반복 · Bash(...) 괄호 안 패턴, 예 'git
+                        status:*') — 있으면 Bash 전체 대신 이 호출들만 연다(Claude 전용 · 이어받기에
+                        묶이지 않는다)
+  --c22-live-evidence   Run one approved live boundary probe on the provisioned SSH sub.
+                        Requires a new context, --resume new, --permission-profile
+                        c22-b-sub, and one Codex gpt-6.2-sol runner with high effort.
+                        Incompatible with --emit-only, continuation, supervision,
+                        reconciliation, and capacity retries.

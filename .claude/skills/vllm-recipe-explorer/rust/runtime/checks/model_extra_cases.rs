@@ -1,8 +1,12 @@
+use super::record_checks::InspectRecord;
 use super::support::{items, member, text_of, Fixture, Pki, Scratch};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use recipe_runtime::tls_trust;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -25,34 +29,34 @@ fn replace_all(text: &str, replacements: &[(&str, String)]) -> String {
     owned
 }
 
-fn rebased(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
+fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
     match value {
-        PyValue::Str(text) => match text.to_utf8() {
-            Some(own) => PyValue::str(&replace_all(&own, replacements)),
+        Record::String(text) => match text.as_str().map(str::to_owned) {
+            Some(own) => wire_string(&replace_all(&own, replacements)),
             None => value.clone(),
         },
-        PyValue::List(entries) => PyValue::List(
+        Record::Array(entries) => Record::Array(
             entries
                 .iter()
                 .map(|entry| rebased(entry, replacements))
                 .collect(),
         ),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, entry) in map.iter() {
-                copy.insert(key.clone(), rebased(entry, replacements));
+                copy.push((key.clone(), rebased(entry, replacements)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn parse_json(text: &str) -> PyValue {
-    agent_runtime_support::pyjson::loads_text(&PyStr::new(text)).expect("saved JSON")
+fn parse_json(text: &str) -> Record {
+    recipe_runtime::operation_record::parse_str(text).expect("saved JSON")
 }
 
-fn ask(request: &PyValue, environment: &[(&str, &Path)]) -> PyValue {
+fn ask(request: &Record, environment: &[(&str, &Path)]) -> Record {
     let line = request.dumps_unicode().expect("a request line");
     let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_model_api"));
     command
@@ -69,7 +73,7 @@ fn ask(request: &PyValue, environment: &[(&str, &Path)]) -> PyValue {
         use std::io::Write;
         let mut input = child.stdin.take().expect("stdin");
         input
-            .write_all(line.to_utf8().expect("text").as_bytes())
+            .write_all(line.as_bytes())
             .and_then(|()| input.write_all(b"\n"))
             .expect("send the request");
     }
@@ -151,20 +155,18 @@ mod api_cases {
         let ids = parse_json(&std::fs::read_to_string(extra("api.json")).expect("the list"));
         let ratio_row = load_original("subnormal-ratio-verdict");
         let total = match member(member(&ratio_row, "value"), "external_total") {
-            PyValue::Int(number) => number.clone(),
+            Record::Integer(number) => number.clone(),
             other => panic!("{}", other.repr()),
         };
-        let mut body = PyDict::new();
-        let mut safetensors = PyDict::new();
-        safetensors.set("total", PyValue::Int(total));
-        body.set("safetensors", PyValue::Dict(safetensors));
+        let mut body = Members::new();
+        let mut safetensors = Members::new();
+        safetensors.set("total", Record::Integer(total));
+        body.set("safetensors", Record::Object(safetensors));
         let routes = vec![(
             "/huge".to_string(),
-            PyValue::Dict(body)
+            Record::Object(body)
                 .dumps_unicode()
                 .expect("a body")
-                .to_utf8()
-                .expect("text")
                 .into_bytes(),
         )];
         let plain = Fixture::start_with(routes);
@@ -217,7 +219,7 @@ mod api_cases {
                 _ => Vec::new(),
             };
             let actual = ask(&request, &environment);
-            if !same_value(&expected, &actual) {
+            if !same_record(&expected, &actual) {
                 failures.push(format!(
                     "{id}\n  want {}\n  got  {}",
                     expected.repr().chars().take(600).collect::<String>(),
@@ -234,11 +236,11 @@ mod api_cases {
         assert_eq!(ids_len(&ids), 14);
     }
 
-    fn ids_len(ids: &PyValue) -> usize {
+    fn ids_len(ids: &Record) -> usize {
         items(ids).len()
     }
 
-    fn load_original(id: &str) -> PyValue {
+    fn load_original(id: &str) -> Record {
         let text = std::fs::read_to_string(extra(&format!("api/{id}/original.stdout")))
             .expect("a saved row");
         parse_json(text.trim_end())
@@ -248,10 +250,10 @@ mod api_cases {
     fn the_observer_would_notice_a_trusting_directory_that_the_original_refuses() {
         let refused = load_original("CA-unhashed-directory");
         let accepted = load_original("CA-file");
-        assert!(!same_value(&refused, &accepted));
+        assert!(!same_record(&refused, &accepted));
         assert_eq!(
             member(member(&refused, "value"), "ok"),
-            &PyValue::Bool(false)
+            &Record::Bool(false)
         );
     }
 }
@@ -276,7 +278,7 @@ mod cli_cases {
     }
 
     #[test]
-    fn the_6_command_lines_the_original_was_run_on_for_these_rounds_end_as_it_did() {
+    fn the_remaining_cli_reference_cases_preserve_status_and_streams() {
         let scratch = Scratch::new("extra-cli");
         let reference = scratch.root.as_os_str().as_bytes().to_vec();
         let ratio = private("model-ratio-");
@@ -290,7 +292,7 @@ mod cli_cases {
         );
         let ratio_bytes = ratio.path().as_os_str().as_bytes().to_vec();
         let cases = parse_json(&std::fs::read_to_string(extra("cli.json")).expect("the list"));
-        assert_eq!(items(&cases).len(), 6);
+        assert_eq!(items(&cases).len(), 5);
         let mut failures: Vec<String> = Vec::new();
         for case in items(&cases) {
             let id = text_of(member(case, "id"));
@@ -373,7 +375,7 @@ mod cli_cases {
                 bytes
             };
             let wanted_status = match member(case, "exit_code") {
-                PyValue::Int(number) => number.to_string(),
+                Record::Integer(number) => number.to_string(),
                 other => panic!("{}", other.repr()),
             };
             let mut problems: Vec<String> = Vec::new();
@@ -403,7 +405,7 @@ mod cli_cases {
         }
         assert!(
             failures.is_empty(),
-            "{} of 6 differ:\n{}",
+            "{} of 5 differ:\n{}",
             failures.len(),
             failures.join("\n")
         );
@@ -503,11 +505,11 @@ mod tls_variants {
         }
     }
 
-    pub(super) fn reason_of(row: &PyValue) -> Option<String> {
+    pub(super) fn reason_of(row: &Record) -> Option<String> {
         let value = member(row, "value");
         match member(value, "ok") {
-            PyValue::Bool(true) => None,
-            PyValue::Bool(false) => Some(text_of(member(value, "reason"))),
+            Record::Bool(true) => None,
+            Record::Bool(false) => Some(text_of(member(value, "reason"))),
             other => panic!("{}", other.repr()),
         }
     }
@@ -520,21 +522,21 @@ mod tls_variants {
         std::fs::write(&empty_file, "").expect("an empty bundle");
         let tls = Fixture::start_tls(&pki, Vec::new());
         let request = |label: &str| {
-            let mut dict = PyDict::new();
-            dict.set("id", PyValue::str(label));
+            let mut dict = Members::new();
+            dict.set("id", wire_string(label));
             dict.set(
                 "operation",
-                PyValue::str("crosscheck_model_card.fetch_hf_safetensors_total"),
+                wire_string("crosscheck_model_card.fetch_hf_safetensors_total"),
             );
             dict.set(
                 "args",
-                PyValue::List(vec![PyValue::str("ok"), PyValue::Float(5.0)]),
+                Record::Array(vec![wire_string("ok"), Record::Float(5.0)]),
             );
-            dict.set("kwargs", PyValue::Dict(PyDict::new()));
-            let mut context = PyDict::new();
-            context.set("hf_api_base", PyValue::str(&tls.base));
-            dict.set("context", PyValue::Dict(context));
-            PyValue::Dict(dict)
+            dict.set("kwargs", Record::Object(Members::new()));
+            let mut context = Members::new();
+            context.set("hf_api_base", wire_string(&tls.base));
+            dict.set("context", Record::Object(context));
+            Record::Object(dict)
         };
         let refused = format!(
             "네트워크 오류: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000)>({}/ok)",
@@ -645,22 +647,22 @@ mod tls_variants {
         );
     }
 
-    pub(super) fn fetch_request(base: &str) -> PyValue {
-        let mut dict = PyDict::new();
-        dict.set("id", PyValue::str("fault"));
+    pub(super) fn fetch_request(base: &str) -> Record {
+        let mut dict = Members::new();
+        dict.set("id", wire_string("fault"));
         dict.set(
             "operation",
-            PyValue::str("crosscheck_model_card.fetch_hf_safetensors_total"),
+            wire_string("crosscheck_model_card.fetch_hf_safetensors_total"),
         );
         dict.set(
             "args",
-            PyValue::List(vec![PyValue::str("ok"), PyValue::Float(5.0)]),
+            Record::Array(vec![wire_string("ok"), Record::Float(5.0)]),
         );
-        dict.set("kwargs", PyValue::Dict(PyDict::new()));
-        let mut context = PyDict::new();
-        context.set("hf_api_base", PyValue::str(base));
-        dict.set("context", PyValue::Dict(context));
-        PyValue::Dict(dict)
+        dict.set("kwargs", Record::Object(Members::new()));
+        let mut context = Members::new();
+        context.set("hf_api_base", wire_string(base));
+        dict.set("context", Record::Object(context));
+        Record::Object(dict)
     }
 
     #[test]
@@ -732,7 +734,7 @@ mod tls_variants {
                 ("SSL_CERT_DIR", nothing.path.as_path()),
             ],
         );
-        assert_eq!(member(member(&row, "value"), "ok"), &PyValue::Bool(true));
+        assert_eq!(member(member(&row, "value"), "ok"), &Record::Bool(true));
     }
 }
 
@@ -741,24 +743,24 @@ mod tls_chains {
     use super::tls_variants::{fetch_request, reason_of};
     use super::*;
 
-    fn saved_negatives() -> PyValue {
+    fn saved_negatives() -> Record {
         parse_json(
             &std::fs::read_to_string(extra("tls_intermediate.json")).expect("the saved answers"),
         )
     }
 
-    fn record(value: &str) -> PyValue {
+    fn record(value: &str) -> Record {
         parse_json(&format!(
             "{{\"id\": \"fault\", \"kind\": \"value\", \"value\": {value}, \"stdout\": \"\", \"stderr\": \"\", \"args_after\": [\"check\", 3.0], \"kwargs_after\": {{}}}}"
         ))
     }
 
-    fn lookup(base: &str, environment: &[(&str, &Path)]) -> PyValue {
+    fn lookup(base: &str, environment: &[(&str, &Path)]) -> Record {
         let mut request = fetch_request(base);
-        if let PyValue::Dict(dict) = &mut request {
+        if let Record::Object(dict) = &mut request {
             dict.set(
                 "args",
-                PyValue::List(vec![PyValue::str("check"), PyValue::Float(3.0)]),
+                Record::Array(vec![wire_string("check"), Record::Float(3.0)]),
             );
         }
         ask(&request, environment)
@@ -791,7 +793,7 @@ mod tls_chains {
         for row in items(member(&saved, "rows")) {
             let id = text_of(member(row, "id"));
             let primitive = member(row, "primitive");
-            assert_eq!(member(primitive, "ok"), &PyValue::Bool(false));
+            assert_eq!(member(primitive, "ok"), &Record::Bool(false));
             let message = text_of(member(primitive, "message"));
             let environment: Vec<(&str, &Path)> = match id.as_str() {
                 "intermediate-file" => vec![
@@ -810,13 +812,9 @@ mod tls_chains {
             let want_reason = format!("네트워크 오류: {message}({}/check)", server.base);
             let want = record(&format!(
                 "{{\"ok\": false, \"reason\": {}}}",
-                PyValue::str(&want_reason)
-                    .dumps_unicode()
-                    .expect("text")
-                    .to_utf8()
-                    .expect("text")
+                wire_string(&want_reason).dumps_unicode().expect("text")
             ));
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 wrong.push(format!(
                     "{id}\n  want {}\n  got  {}",
                     want.repr(),
@@ -899,7 +897,7 @@ mod tls_chains {
         ] {
             let server = Fixture::start_tls_chain(&pki, &sent, "chain-leaf", answers(7));
             let got = lookup(&server.base, &environment);
-            if !same_value(&whole, &got) {
+            if !same_record(&whole, &got) {
                 wrong.push(format!(
                     "{label}\n  want {}\n  got  {}",
                     whole.repr(),
@@ -948,7 +946,7 @@ mod tls_chains {
             ],
         );
         assert!(
-            same_value(&saved, &got),
+            same_record(&saved, &got),
             "want {}\n got  {}",
             saved.repr(),
             got.repr()

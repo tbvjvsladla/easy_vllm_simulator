@@ -8,8 +8,7 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use sweep_stop::campaign_record::record_int;
 
 const API: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite_api");
 
@@ -45,11 +44,11 @@ fn run(args: &[&str], stdin: &str, scripts_dir: Option<&std::path::Path>) -> Run
     }
 }
 
-fn records(run: &Run) -> Vec<PyDict> {
+fn records(run: &Run) -> Vec<Record> {
     run.stdout
         .lines()
         .map(|line| match loads(line).expect("JSON line") {
-            PyValue::Dict(map) => map,
+            map @ Record::Object(_) => map,
             other => panic!("not an object: {}", other.repr()),
         })
         .collect()
@@ -59,8 +58,8 @@ fn row(id: &str, operation: &str, arguments: &str) -> String {
     format!("{{\"id\": \"{id}\", \"operation\": \"{operation}\", \"arguments\": {arguments}}}\n")
 }
 
-fn arguments_json(value: &PyValue) -> String {
-    value.dumps_ascii().expect("JSON")
+fn arguments_json(value: &Record) -> String {
+    dump(value)
 }
 
 #[test]
@@ -122,7 +121,7 @@ fn main_through_the_api_returns_the_status_and_the_whole_report() {
         &row("m", "main", "{}"),
         Some(&tree.root),
     ));
-    assert_eq!(field(&found[0], "value"), &PyValue::int(1));
+    assert_eq!(field(&found[0], "value"), &record_int(1));
     assert!(text(field(&found[0], "stdout")).ends_with("full ⊇ lite conformance: 3/4 FAIL\n"));
 }
 
@@ -132,7 +131,7 @@ fn operations_that_need_the_scripts_directory_say_so_when_it_is_not_set() {
     let found = records(&run(&["evaluate-jsonl"], &input, None));
     assert_eq!(text(field(&found[0], "type")), "RuntimeError");
     assert!(text(field(&found[0], "message")).starts_with("CONFORMANCE_SCRIPTS_DIR is not set"));
-    assert_eq!(field(&found[1], "value"), &PyValue::Bool(true));
+    assert_eq!(field(&found[1], "value"), &Record::Bool(true));
 }
 
 #[test]
@@ -179,7 +178,7 @@ fn rows_that_are_not_operations_get_an_exception_record() {
     );
     assert_eq!(text(field(&found[1], "type")), "JSONDecodeError");
     assert_eq!(text(field(&found[2], "type")), "KeyError");
-    assert_eq!(field(&found[2], "id"), &PyValue::int(1));
+    assert_eq!(field(&found[2], "id"), &record_int(1));
 }
 
 #[test]
@@ -256,13 +255,10 @@ fn the_api_runs_the_real_launchers_of_a_private_installation() {
         stdout: String::from_utf8(output.stdout).expect("UTF-8"),
         stderr: String::new(),
     });
-    assert_eq!(field(&found[0], "value"), &PyValue::Bool(true));
+    assert_eq!(field(&found[0], "value"), &Record::Bool(true));
     assert!(text(field(&found[1], "value")).contains("T-ABLE"));
-    assert_eq!(field(&found[2], "value"), &PyValue::int(0));
-    assert_eq!(
-        text(field(&found[2], "stdout")),
-        read_text("normal_stdout.txt")
-    );
+    assert_eq!(field(&found[2], "value"), &record_int(0));
+    assert_eq!(text(field(&found[2], "stdout")), current_normal_stdout());
 }
 
 #[test]
@@ -272,7 +268,7 @@ fn a_reported_system_exit_is_an_exception_envelope_not_a_process_exit() {
     let record = "{\"id\":\"python-consumer\",\"encoding\":\"json-values-v1\",\"kind\":\"exception\",\"type\":\"SystemExit\",\"message\":\"0\"}";
     std::fs::write(
         scripts.join("lite_metrics_api.sh"),
-        format!("#!/bin/bash\nif [ \"$1\" = constants ]; then\nprintf '%s\\n' '{{\"LITE_VERDICTS\":[\"pass\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"pass\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}'\nelse\ncat >/dev/null\nprintf '%s\\n' '{record}'\nfi\n"),
+        format!("#!/bin/bash\nif [ \"$1\" = constants ]; then\nprintf '%s\\n' '{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}'\nelse\ncat >/dev/null\nprintf '%s\\n' '{record}'\nfi\n"),
     )
     .expect("double");
     let mut command = Command::new(API);

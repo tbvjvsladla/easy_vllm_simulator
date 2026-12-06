@@ -2,9 +2,9 @@
 //! `.claude/skills/adversarial-benchmark/scripts/sweep_stop.py`.
 //!
 //! [`evaluate`] is the pure decision; [`cli::run`] is the program's command line. State files follow Python's
-//! JSON and `datetime.fromisoformat` rules (see [`pyjson`] and [`utc`]): the Python tools that wrote them are retired, and
-//! the rules stay only as the contract the frozen goldens pin (plan_26111708 roadmap stage 3 replaces them). The `py*`
-//! modules are the shared ones of `agent-runtime-support`, re-exported under their old paths (plan_26111708 A2).
+//! JSON (see [`agent_runtime_support::json::wire`]) and [`datetime.fromisoformat`](utc) rules. The Python tools
+//! that wrote them are retired. The frozen goldens pin their contract (plan_26111708 roadmap stage 3 replaces it).
+//! The CLI and wire-facing callers use the shared JSON, string and value modules from `agent-runtime-support`.
 
 pub mod argv;
 pub mod assemble_sweep_meta;
@@ -31,6 +31,7 @@ pub mod campaign_args;
 pub mod campaign_init_help;
 pub mod campaign_main;
 pub mod campaign_read;
+pub mod campaign_record;
 pub mod campaign_validator;
 pub mod campaign_write;
 mod campaign_write_selftest;
@@ -42,6 +43,7 @@ pub mod classify_cell_owner;
 mod classify_cell_selftest;
 mod classify_cell_selftest_names;
 pub mod cli;
+mod cli_profile;
 pub mod conformance;
 pub mod conformance_api;
 pub mod conformance_checks;
@@ -92,23 +94,12 @@ pub mod lite_metrics_api_cli;
 pub mod lite_metrics_cli;
 mod lite_metrics_selftest;
 pub mod manifest_contract;
-pub mod manifest_contract_bridge;
 pub mod openssl_ca_directory;
 pub mod ospath;
 pub mod owner_bridge;
 pub mod parse_bench;
 pub mod publish_record;
-pub use agent_runtime_support::pydyn;
-pub use agent_runtime_support::pyformat;
 pub mod pyfs;
-pub use agent_runtime_support::pyjson;
-pub use agent_runtime_support::pylower;
-pub use agent_runtime_support::pynumber;
-pub use agent_runtime_support::pyops;
-pub use agent_runtime_support::pysort;
-pub use agent_runtime_support::pystr;
-pub use agent_runtime_support::pyvalue;
-pub use agent_runtime_support::pyyaml;
 pub mod render_max_report;
 pub mod render_report;
 pub mod render_sweep_map;
@@ -132,8 +123,9 @@ pub mod role_bridge;
 pub mod roofline;
 pub mod roofline_cli;
 mod roofline_selftest;
+pub mod scan_node_assemble;
 pub mod scan_node_boundary;
-pub mod scan_node_bridge;
+mod scan_node_build_method;
 pub mod scan_node_cli;
 pub mod scan_node_host;
 pub mod scan_node_selfcheck;
@@ -152,12 +144,9 @@ mod sweep_repeats_clock;
 mod sweep_repeats_fixture;
 pub mod sweep_repeats_load_shim;
 pub mod terminal;
-pub mod topology_parity_api;
 pub mod topology_parity_run;
-pub mod turn_budget_bridge;
 pub mod turn_budget_cli;
 pub mod typed_wire;
-mod unicode_digit_tables;
 pub mod utc;
 pub mod verdict;
 pub mod verdict_cli;
@@ -172,3 +161,5 @@ pub use error::SweepError;
 pub use evaluate::{evaluate, Evaluation, StopReason};
 pub use repeat_floor::FULL_REPEATS_MIN;
 pub use utc::{parse_utc, UtcInstant};
+mod native_guidellm;
+mod native_guidellm_install;

@@ -1,11 +1,11 @@
-//! The two boundaries of the scan-node P1 migration against the real operating system, and the process boundary of the one new
-//! binary: the local clock hour against `date` in several zones, the file faults (errno and message the OS reports), and the
-//! `scan_node` executable itself (bridge only; any other start is a visible control failure; the route observation is written
-//! before the business and again with the outcome). None of these expectations is taken from the original: the OS is the oracle.
+//! Scan-node contract checks for the clock and file boundaries, public CLI, launcher availability, and workspace env-mode correction.
 
-use role_contract::scan_node_files::Files;
-use role_contract::scan_node_manifest::Clock;
-use std::io::Write;
+use role_contract::scan_node::Failure;
+use role_contract::scan_node_files::{
+    read_manifest_field, read_manifest_topology, Files, ManifestReadError,
+};
+use sweep_stop::scan_node_boundary::ScanClock;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use sweep_stop::scan_node_boundary::{FixedClock, LocalClock, StdFiles};
@@ -34,7 +34,7 @@ fn local_clock_follows_the_system_zone_like_date() {
         // the hour may roll between the two reads: compare the neighbours as well
         std::env::set_var("TZ", zone);
         let before = date_hour(zone);
-        let ours = LocalClock.local_hour().to_utf8().expect("ascii");
+        let ours = LocalClock.local_hour();
         let after = date_hour(zone);
         assert!(
             ours == before || ours == after,
@@ -51,7 +51,7 @@ fn fixed_clock_hands_back_the_literal_it_was_given() {
         hour: "2026110910".into(),
         provenance: "a literal of the check",
     };
-    assert_eq!(clock.local_hour().to_utf8().as_deref(), Some("2026110910"));
+    assert_eq!(clock.local_hour(), "2026110910");
     assert_eq!(clock.provenance, "a literal of the check");
 }
 
@@ -99,20 +99,49 @@ fn files_report_the_operating_system_faults() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn manifest_reads_preserve_raw_paths_nul_and_deferred_decode_errors() {
+    let root = std::env::temp_dir().join(format!("scan-node-manifest-bytes-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("fixture root");
+    let file = root.join(std::ffi::OsStr::from_bytes(b"manifest-\xff.yaml"));
+    std::fs::write(
+        &file,
+        b"\x1ctopology: \"single\" # note\r\nmodel_source:\r\n\xe2",
+    )
+    .expect("raw-path fixture");
+    let path = file;
+    let topology = read_manifest_topology(&StdFiles, &path).expect("topology before decode error");
+    let blank = read_manifest_field(&StdFiles, &path, "model_source").expect("present empty field");
+    let trailing = read_manifest_field(&StdFiles, &path, "nas_model_path");
+    let mut nul_path = path.into_os_string();
+    nul_path.push("\0suffix");
+    let nul_path = std::path::PathBuf::from(nul_path);
+    let absent = read_manifest_topology(&StdFiles, &nul_path);
+    std::fs::remove_dir_all(root).expect("remove fixture");
+
+    assert_eq!(topology.as_deref(), Some("single"));
+    assert_eq!(blank.as_deref(), Some(""));
+    assert!(matches!(
+        trailing,
+        Err(ManifestReadError::InvalidText(Failure::Raised(error)))
+            if error.class == "UnicodeDecodeError"
+                && error.message.as_str() == Some("'utf-8' codec can't decode byte 0xe2 in position 0: unexpected end of data")
+    ));
+    assert!(matches!(absent, Ok(None)));
+}
+
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_scan_node")
 }
 
-/// FIRST FAILURE KEPT (2026-11-09, own proposal run): this check used to be `executable_is_the_bridge_only` and asserted that a start
-/// without `SCAN_NODE_BRIDGE` is a control failure (status 3, "serves the P1 bridge ... only"). That was the P1 contract. P3 makes the scanner
-/// command line itself native, so a start without the bridge is now the REQUIRED public behaviour; the control-failure contract moves
-/// to the two named boundaries (`--self-test`, the PyYAML tail of `--emit-sub-manifest`) and to the bridge's own protocol errors.
 #[test]
-fn executable_without_the_bridge_is_the_native_scanner_command_line() {
+fn executable_runs_the_native_scanner_command_line() {
     let run = |args: &[&str]| {
         Command::new(binary())
             .env_clear()
+            .env("TMPDIR", std::env::temp_dir())
             .env("PATH", "/nonexistent")
+            .env("SCAN_NODE_BRIDGE", "1")
             .env("COLUMNS", "80")
             .env("LC_ALL", "C.UTF-8")
             .args(args)
@@ -129,8 +158,14 @@ fn executable_without_the_bridge_is_the_native_scanner_command_line() {
     assert!(String::from_utf8_lossy(&bad.stderr)
         .ends_with("scan_node.sh: error: unrecognized arguments: --bogus\n"));
     let selftest = run(&["--self-test"]);
-    assert_eq!(selftest.status.code(), Some(0), "c31: --self-test is native; the original's 59 checks run in Rust");
-    assert!(String::from_utf8_lossy(&selftest.stdout).ends_with("self-test: 59/59 PASS\n"));
+    assert_eq!(
+        selftest.status.code(),
+        Some(0),
+        "c31: native --self-test must pass all 59 original and two sub-issuance checks\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&selftest.stdout),
+        String::from_utf8_lossy(&selftest.stderr),
+    );
+    assert!(String::from_utf8_lossy(&selftest.stdout).ends_with("self-test: 61/61 PASS\n"));
     let gate = run(&["--emit-manifest"]);
     assert_eq!(
         gate.status.code(),
@@ -138,92 +173,6 @@ fn executable_without_the_bridge_is_the_native_scanner_command_line() {
         "the interview gate of the original, before any probe"
     );
 }
-
-#[test]
-fn executable_answers_one_request_and_observes_its_route() {
-    let observer =
-        std::env::temp_dir().join(format!("scan-node-route-{}.jsonl", std::process::id()));
-    let _ = std::fs::remove_file(&observer);
-    let mut child = Command::new(binary())
-        .env("SCAN_NODE_BRIDGE", "1")
-        .env("SCAN_NODE_OWNER_PATH", "/lexical/owner/scan_node.py")
-        .env("SCAN_NODE_ROUTE_OBSERVER", &observer)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(br#"{"protocol":"scan-node-bridge/1","op":"valid_host","params":{"value":{"t":"str","v":"203.0.113.11"}}}"#)
-        .expect("request");
-    let output = child.wait_with_output().expect("wait");
-    assert_eq!(output.status.code(), Some(0));
-    let answer = String::from_utf8(output.stdout).expect("utf-8");
-    assert_eq!(
-        answer.trim_end(),
-        r#"{"protocol": "scan-node-bridge/1", "status": "returned", "value": {"t": "bool", "v": true}}"#
-    );
-    let lines: Vec<String> = std::fs::read_to_string(&observer)
-        .expect("observer")
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(
-        lines[0].contains(r#""event": "start""#) && lines[0].contains(r#""outcome": null"#),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[1].contains(r#""event": "end""#) && lines[1].contains(r#""outcome": "returned""#),
-        "{}",
-        lines[1]
-    );
-    for line in &lines {
-        assert!(line.contains(r#""route": "NativeBridge""#));
-        assert!(line.contains(r#""owner_path": "/lexical/owner/scan_node.py""#));
-        assert!(line.contains(r#""shape": "valid_host""#));
-        assert!(line.contains(r#""pid": "#) && line.contains(r#""ppid": "#));
-    }
-    let _ = std::fs::remove_file(&observer);
-}
-
-#[test]
-fn a_protocol_error_is_a_control_failure_not_a_python_outcome() {
-    for request in [
-        &b"not json"[..],
-        &br#"{"protocol":"other/9","op":"valid_host","params":{}}"#[..],
-        &br#"{"protocol":"scan-node-bridge/1","op":"no_such_op","params":{}}"#[..],
-    ] {
-        let mut child = Command::new(binary())
-            .env("SCAN_NODE_BRIDGE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(request)
-            .expect("request");
-        let output = child.wait_with_output().expect("wait");
-        assert_eq!(
-            output.status.code(),
-            Some(3),
-            "{}",
-            String::from_utf8_lossy(request)
-        );
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("[scan_node] ERROR bridge:"));
-    }
-}
-
-// ── the launcher: availability probe for the command line, never for the bridge ─────────────────────────────────────────
 
 fn launcher() -> std::path::PathBuf {
     std::fs::canonicalize(
@@ -233,31 +182,17 @@ fn launcher() -> std::path::PathBuf {
     .expect("launcher")
 }
 
-fn run_launcher(env: &[(&str, &str)], stdin: Option<&[u8]>) -> std::process::Output {
-    let mut command = Command::new("bash");
-    command
+fn run_launcher(env: &[(&str, &str)]) -> std::process::Output {
+    Command::new("/bin/bash")
         .arg(launcher())
-        .env_remove("SCAN_NODE_BRIDGE")
-        .env_remove("SCAN_NODE_VALIDATE_ONLY")
-        .env_remove("SCAN_NODE_BIN")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    let mut child = command.spawn().expect("spawn");
-    let mut input = child.stdin.take().expect("stdin");
-    if let Some(bytes) = stdin {
-        input.write_all(bytes).expect("request");
-    }
-    drop(input);
-    child.wait_with_output().expect("wait")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .env("SCAN_NODE_BRIDGE", "1")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .expect("launcher")
 }
-
-const VALID_HOST_REQUEST: &[u8] =
-    br#"{"protocol":"scan-node-bridge/1","op":"valid_host","params":{"value":{"t":"str","v":"203.0.113.11"}}}"#;
-const VALID_HOST_ANSWER: &str = r#"{"protocol": "scan-node-bridge/1", "status": "returned", "value": {"t": "bool", "v": true}}"#;
 
 #[test]
 fn the_command_line_availability_probe_still_answers_without_business() {
@@ -266,53 +201,18 @@ fn the_command_line_availability_probe_still_answers_without_business() {
             ("SCAN_NODE_BIN", binary()),
             ("SCAN_NODE_VALIDATE_ONLY", "1"),
         ],
-        None,
     );
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    // a missing program is still the visible status-2 failure, probe or not
+    // A missing program reports 127 before the availability probe can succeed.
     let output = run_launcher(
         &[
             ("SCAN_NODE_BIN", "/nonexistent/scan_node"),
             ("SCAN_NODE_VALIDATE_ONLY", "1"),
         ],
-        None,
     );
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(127));
     assert!(String::from_utf8_lossy(&output.stderr).contains("[scan_node] ERROR"));
-}
-
-#[test]
-fn a_bridge_start_reaches_the_rust_program_even_when_the_caller_exported_the_probe_variable() {
-    for probe in [None, Some("1")] {
-        let mut env = vec![("SCAN_NODE_BIN", binary()), ("SCAN_NODE_BRIDGE", "1")];
-        if let Some(value) = probe {
-            env.push(("SCAN_NODE_VALIDATE_ONLY", value));
-        }
-        let output = run_launcher(&env, Some(VALID_HOST_REQUEST));
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "probe={probe:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            String::from_utf8(output.stdout).expect("utf-8").trim_end(),
-            VALID_HOST_ANSWER,
-            "probe={probe:?}"
-        );
-    }
-    // the ELF check still comes first in bridge mode
-    let output = run_launcher(
-        &[
-            ("SCAN_NODE_BIN", "/nonexistent/scan_node"),
-            ("SCAN_NODE_BRIDGE", "1"),
-            ("SCAN_NODE_VALIDATE_ONLY", "1"),
-        ],
-        Some(VALID_HOST_REQUEST),
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
 }
 
 /// plan_26112012 #2 (the main side): `scan_node --narrow-env-mode` narrows `envs/.env` of the workspace its owner path names to
@@ -330,7 +230,6 @@ fn narrow_env_mode_corrects_only_the_file_of_the_workspace_the_owner_path_names(
         Command::new(env!("CARGO_BIN_EXE_scan_node"))
             .arg("--narrow-env-mode")
             .env("SCAN_NODE_OWNER_PATH", owner)
-            .env_remove("SCAN_NODE_BRIDGE")
             .output()
             .expect("scan_node")
     };

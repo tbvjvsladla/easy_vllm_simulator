@@ -7,8 +7,8 @@
 
 use super::failure::{out_of_scope, value_error, Fetched, PyException};
 use super::py_int::{parse_int, IntOperand};
-use super::text::{is_space, strip};
-use agent_runtime_support::pystr::PyStr;
+use super::text::strip;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const USES_PARAMS: [&str; 4] = ["", "ftp", "http", "https"];
 const USES_NETLOC: [&str; 4] = ["", "ftp", "http", "https"];
@@ -292,10 +292,7 @@ fn full_url_of(without_fragment: &str, fragment: Option<&str>) -> String {
 }
 
 fn unknown_url_type(full_url: &str) -> PyException {
-    value_error(&format!(
-        "unknown url type: {}",
-        PyStr::new(full_url).repr()
-    ))
+    value_error(&format!("unknown url type: {}", repr_str(full_url)))
 }
 
 /// `urllib.request.unwrap`.
@@ -424,7 +421,7 @@ impl HttpTarget {
 }
 
 fn is_space_only(text: &str) -> bool {
-    text.chars().all(is_space)
+    text.chars().all(char::is_whitespace)
 }
 
 #[cfg(test)]
@@ -450,8 +447,8 @@ mod tests {
         else {
             panic!("expected the ValueError");
         };
-        assert_eq!(error.class, "ValueError");
-        assert_eq!(error.message.to_utf8().unwrap(), "unknown url type: 'x/y'");
+        assert_eq!(error.class(), "ValueError");
+        assert_eq!(error.message.to_owned(), "unknown url type: 'x/y'");
     }
 
     #[test]

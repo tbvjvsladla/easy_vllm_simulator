@@ -42,11 +42,14 @@
 #       broad_search.sh cell --state PATH --cell-key K --config NAME --axis-citation TEXT
 #                            --next-intent TEXT [--ack-uncalibrated-thermal]
 #                            --backend openai|openai-chat   (부하 경로 필수 · 값역은 sweep_bench 소유)
+#                            [--serve-plane docker|native]
 #                            [--reference-tps E] [--e-search hit|empty|no] [--target-tps X]  (판정기 노브 · 주어질 때만 전달)
 #                            ※ 루브릭 권한은 init 의 --authority 가 상태 파일(rubric_authority)에 적은 것이 유일한 원천이다 —
 #                              cell 은 --authority 를 받지 않는다(plan_26100113 D1).
 #                            [--serve-failed REASON --serve-started-utc T] [--symptom KIND]...
 #                            --bench-budget-mib N --now-utc T --confirm-risk [--topology t]
+#                            [--serve-plane docker|native] [--native-run-id ID]
+#                            [--client-guidellm PATH --native-guidellm-runner PATH]
 #                            [--sweep-dir output/<topo>/benchlog/sweep_<unique-run>] (기존 원시 경로 보존)
 #                            [--cross-node-tolerance-s N --cross-node-tolerance-source TEXT]  (multi 원격 노드 사살 대조 · 선언으로만)
 #                            [--preset NAME|PATH] --knob-reason backend=<code> --knob-reason bench_budget_mib=<code>
@@ -61,12 +64,15 @@
 set -euo pipefail
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git -C "$SDIR" rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
 CMD="${1:?서브커맨드 필요: init|cell|status|map}"; shift || true
 
 STATE=""; NOW=""; SWEEP_ID=""; CELLS=""; CTRL=""; AUTHORITY=""; NODE=""
 MAX_CELLS=""; WALL=""; FAILLIMIT=""; DECLARED_BY=""; BASIS=""
 CELL_KEY=""; CONFIG=""; CITATION=""; BENCH_BUDGET=""; TOPO=""; CONFIRM=0
+SERVE_PLANE_REQUEST=""; NATIVE_RUN_ID=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""
+CLIENT_GUIDELLM=""; NATIVE_GUIDELLM_RUNNER=""
+NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
 SWEEP_DIR_ARG=""
 # 여정 한 줄(2026-09-07 · plan_26090715 §4.3 · 인터뷰 Q4). 새 절차를 만들지 않고 **이미 도는
 # 자동쓰기**(이 셀 트랜잭션)에 인자 하나를 얹는다. 감수하지 말아야 할 유실은 여정 하나이며,
@@ -86,7 +92,7 @@ ACK_UNCAL=0
 BACKEND=""
 # 판정기(verdict_rule)가 소유한 노브 — **주어졌을 때만** judge_bench 에 넘긴다(기본값 복제 ✗ · judge_bench 와 같은 규칙).
 JUDGE_KNOBS=()
-OUT_MD=""; OUT_JSON=""; REASSEMBLE=0; SERVE_FAILED_REASON=""; MAX_ERROR_RATE=""
+SERVE_PLANE=""; OUT_MD=""; OUT_JSON=""; REASSEMBLE=0; SERVE_FAILED_REASON=""; MAX_ERROR_RATE=""
 SERVE_STARTED_UTC=""; SYMPTOMS=()
 # 부하 레벨 목록. 빈 값이면 프리셋 기본(sweep_bench → bench_preset · plan_26101011)을 그대로 쓴다 — 여기서 기본을
 #   다시 적으면 같은 개념이 두 파일에 손으로 적히고 갈라진다(4종 안티패턴 · 매직넘버).
@@ -146,7 +152,20 @@ while [ $# -gt 0 ]; do case "$1" in
   --knob-reason) KNOB_REASON_ARGS+=(--knob-reason "$2"); shift 2;;
   --approved-by) APPROVED_BY="$2"; shift 2;;
   --topology) TOPO="$2"; shift 2;;
+  --native-run-id|--client-guidellm|--native-guidellm-runner)
+    [ "$CMD" = cell ] && [ -n "${2:-}" ] || { echo "[broad_search] $1 requires a value on cell" >&2; exit 2; }
+    case "$1" in
+      --native-run-id) NATIVE_RUN_ID="$2";;
+      --client-guidellm) CLIENT_GUIDELLM="$2";;
+      --native-guidellm-runner) NATIVE_GUIDELLM_RUNNER="$2";;
+    esac
+    shift 2;;
   --backend) BACKEND="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE_REQUEST:${2:-}" in
+      :docker|:native) SERVE_PLANE_REQUEST="$2"; shift 2 ;;
+      *) echo "[broad_search] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
   --reference-tps|--e-search|--target-tps) JUDGE_KNOBS+=("$1" "$2"); shift 2;;
   --confirm-risk) CONFIRM=1; shift;;
   # 측정하지 않고 **기존 산출물에서 셀 기록만 다시 조립**한다. 라벨·파생키 계약이 바뀌었을 때
@@ -319,8 +338,22 @@ cell)
 MSG
     exit 5
   fi
-  # ── 열 임계 미교정 게이트(유예 결함 ③). 무부하 호출은 열을 만들지 않으므로 대상이 아니다.
+  # 캠페인 읽기 런타임(Rust campaign_read)은 첫 캠페인 읽기·부작용 전에 한 번 확인한다. 호출부는 stderr 를 버리므로(아래
+  # `--active`·`--derive`) 실행파일 부재 안내가 가려지고 대체값이 쓰일 수 있었다 — 여기서 안내를 보이고 상태를 전파한다.
+  # 가용성 확인일 뿐 건강 증명이 아니며, 런타임이 있으면 이후 오류·대체 처리는 종전과 같다.
+  _CIV="$REPO/.claude/skills/terraforming_node/scripts/campaign_init.sh"
+  if [ -f "$_CIV" ]; then
+    CAMPAIGN_READ_VALIDATE_ONLY=1 bash "$_CIV" || {
+      _CIV_RC=$?
+      echo "[broad_search] ERROR 캠페인 읽기 런타임을 쓸 수 없다 — 서빙·측정·기록 어느 것도 시작하지 않는다(위 안내로 빌드한 뒤 다시)." >&2
+      exit "$_CIV_RC"
+    }
+  fi
   if [ "$NO_LOAD" != 1 ]; then
+    _resolve_topo
+    source "$SDIR/bench_serve.sh"
+    bench_select_serve_plane || exit 2
+    # ── 열 임계 미교정 게이트(유예 결함 ③). 무부하 호출은 열을 만들지 않으므로 대상이 아니다.
     # Python 을 띄우지 않는다: Rust `blackbox_thermal --print-uncalibrated` 가 PARAM_PROVENANCE 에서 값이
     #   `external_report:` 로 시작하는 키(UNCALIBRATED 의 정의)를 C 정렬·쉼표 결합으로 낸다(런처 부재 = 빈 값).
     #   런처는 있는데 실행파일이 없거나 실패하면 **판정 불가**다 — 미교정 게이트를 조용히 열지 않는다.
@@ -382,18 +415,27 @@ MSG
     fi
     echo "[broad_search] 루브릭 권한 = $CELL_AUTHORITY (← 상태 파일 rubric_authority · init 선언)"
   fi
-  # 캠페인 읽기 런타임(Rust campaign_read)은 첫 캠페인 읽기·부작용 전에 한 번 확인한다. 호출부는 stderr 를 버리므로(아래
-  # `--active`·`--derive`) 실행파일 부재 안내가 가려지고 대체값이 쓰일 수 있었다 — 여기서 안내를 보이고 상태를 전파한다.
-  # 가용성 확인일 뿐 건강 증명이 아니며, 런타임이 있으면 이후 오류·대체 처리는 종전과 같다.
-  _CIV="$REPO/.claude/skills/terraforming_node/scripts/campaign_init.sh"
-  if [ -f "$_CIV" ]; then
-    CAMPAIGN_READ_VALIDATE_ONLY=1 bash "$_CIV" || {
-      _CIV_RC=$?
-      echo "[broad_search] ERROR 캠페인 읽기 런타임을 쓸 수 없다 — 서빙·측정·기록 어느 것도 시작하지 않는다(위 안내로 빌드한 뒤 다시)." >&2
-      exit "$_CIV_RC"
-    }
-  fi
   _resolve_topo
+
+  SB_SERVE_ARGS=()
+  if [ "$NO_LOAD" != 1 ]; then
+    if [ "$SERVE_PLANE" = native ]; then
+      bench_require_native_flag || exit 2
+      bench_require_native_guidellm || exit 2
+    fi
+    bench_validate_measurement_serve "$CELL_KEY" "$(_state_campaign "$STATE")" || exit 2
+    if [ "$SERVE_PLANE" = native ]; then
+      SB_SERVE_ARGS=(--serve-plane native "${BENCH_NATIVE_ARGS[@]}"
+                     --engine-log "$NATIVE_ELOG"
+                     --client-guidellm "$CLIENT_GUIDELLM" --native-guidellm-runner "$NATIVE_GUIDELLM_RUNNER")
+    elif [ -n "$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+      echo "[broad_search] Native GuideLLM inputs require Native mode" >&2; exit 2
+    else
+      SB_SERVE_ARGS=(--serve-plane "$SERVE_PLANE")
+    fi
+  elif [ -n "$NATIVE_RUN_ID$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+    echo "[broad_search] serve inputs require a measuring cell invocation" >&2; exit 2
+  fi
 
   SWEEPDIR="$REPO/output/$TOPO/benchlog/sweep_${CONFIG}"
   if [ -n "$SWEEP_DIR_ARG" ]; then
@@ -466,7 +508,7 @@ MSG
   #     X 가 `_bootstrap` 이 아니면 X 의 셀을 판정한다(`--campaign-id X`). 포인터가 없거나 무효(오타·
   #     purge 잔존)라는 이유로 캠페인 셀의 게이트가 열리면 그것이 조용한 우회다. 그 밖(상태 파일이
   #     캠페인 밖)이면 ACTIVE 가 정한다.
-  #   · 판정자 rc·JSON 을 **분류**한다: `refused`(rc 2 ∧ JSON status=refused)만 "출처 표시 없음" 이고,
+  #   · 판정자 rc·JSON 을 **분류**한다: `refused`(rc 1 ∧ JSON status=refused)만 "출처 표시 없음" 이고,
   #     그 밖의 비0·파싱 불가는 **판정 불가**(배선 결함)다. 둘에 같은 안내를 내면 운영자는 lockset 에
   #     거짓 `hand-authored` 를 덮어쓰고도 여전히 막힌다(workflow.md §막힘 3분류 — 안내문이 분류를
   #     잘못 말하면 가드가 있어도 사고가 난다).
@@ -494,14 +536,14 @@ MSG
   _PCRC=$?
   set -e
   _PC_STATUS="$(printf '%s' "$CELL_PROV" | bash "$SDIR/bench_shell.sh" provenance-status 2>/dev/null || true)"
-  if [ "$_PCRC" = "2" ] && [ "$_PC_STATUS" = "refused" ]; then
+  if [ "$_PCRC" = "1" ] && [ "$_PC_STATUS" = "refused" ]; then
     echo "[broad_search] ERROR 셀 출처 precheck 거부(위 사유 참조) — 셀 '$CELL_KEY' 의 lockset.json 이 없거나" >&2
     echo "[broad_search]   provenance(explorer-phase2|hand-authored) 표시가 없다/목록 밖이다. 셀 materialize 는 explorer 소관이다" >&2
     echo "[broad_search]   (vllm-recipe-explorer Phase-2 가 잠근 lockset 을 쓰거나, 손으로 적었다면 hand-authored 로 표시하라." >&2
     echo "[broad_search]    셀 키는 campaign.yaml assignments 의 셀 id 와 같은 이름이어야 한다)." >&2
-    exit 2
+    exit 1
   fi
-  if [ "$_PCRC" != "0" ] || { [ "$_PC_STATUS" != "passed" ] && [ "$_PC_STATUS" != "not_applicable" ]; }; then
+  if [ "$_PCRC" != "0" ] || { [ "$_PC_STATUS" != "PASS" ] && [ "$_PC_STATUS" != "not_applicable" ]; }; then
     echo "[broad_search] ERROR 셀 출처 precheck 판정 불가(rc=$_PCRC · status='${_PC_STATUS:-없음}') — 판정자가" >&2
     echo "[broad_search]   판정하지 못했다(배선 결함: 검증기 부재·인스턴스 부재·인자 오류·예외). 출처 표시 문제가 아니므로" >&2
     echo "[broad_search]   lockset 라벨을 고치지 말고 위 사유를 해소하라(fail-closed)." >&2
@@ -513,6 +555,8 @@ MSG
   PORT="$(sed -n 's/^SERVING_PORT=//p' "$EF" | head -1)"
   [ -n "$PORT" ] || { echo "[broad_search] ERROR SERVING_PORT 미정($EF)" >&2; exit 2; }
 
+  SERVE_CURL_ARGS=()
+  [ "$SERVE_PLANE" != native ] || SERVE_CURL_ARGS=(--noproxy '*')
   STARTED="$NOW"
   SERVE_RC=0
   if [ "$REASSEMBLE" = "1" ]; then
@@ -524,11 +568,11 @@ MSG
       MEASURE_RC=1
     fi
     echo "[broad_search] 재조립 — 측정하지 않는다(기존 산출물에서 셀 기록만 다시 만든다)"
-  elif [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://localhost:$PORT/health" 2>/dev/null)" != "200" ]; then
+  elif [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "${HOST_ENDPOINT:-http://localhost:$PORT}/health" 2>/dev/null)" != "200" ]; then
     # 이 오퍼레이션은 serve 를 기동하지 않는다(위 §경계). 미가동은 **정직하게** serve_failed 로
     # 기록하고 멈춘다 — 여기서 몰래 띄우면 무보호 기동이 굳는다.
     SERVE_RC=3
-    echo "[broad_search] serve 미가동(:$PORT/health≠200) — materialize 는 vllm-recipe-explorer 소관이다" >&2
+    echo "[broad_search] serve 미가동(${HOST_ENDPOINT:-:$PORT}/health≠200) — materialize 는 vllm-recipe-explorer 소관이다" >&2
   fi
 
   # 2026-09-05(G-B13): 기본 0 삭제 — "측정 안 함"과 "측정 성공"이 같은 값이 되면 재조립 경로가
@@ -536,7 +580,7 @@ MSG
   MEASURE_RC="${MEASURE_RC:-absent}"
   if [ "$SERVE_RC" = "0" ] && [ "$REASSEMBLE" != "1" ]; then
     set +e
-    SB_ARGS=("$CONFIG" --topology "$TOPO" --tool guidellm --bench-budget-mib "$BENCH_BUDGET")
+    SB_ARGS=("$CONFIG" --topology "$TOPO" --tool guidellm --bench-budget-mib "$BENCH_BUDGET" "${SB_SERVE_ARGS[@]}")
     [ -n "$SWEEP_DIR_ARG" ] && SB_ARGS+=(--sweep-dir "$SWEEPDIR")
     [ -n "$BACKEND" ] && SB_ARGS+=(--backend "$BACKEND")
     [ -n "$MAX_ERROR_RATE" ] && SB_ARGS+=(--max-error-rate "$MAX_ERROR_RATE")
@@ -556,6 +600,9 @@ MSG
     SB_ARGS+=(--repeats "$_DECL_REP" --repeats-source "sweep state declared_budget.repeats ← $_DECL_REP_SRC")
     bash "$SDIR/sweep_bench.sh" "${SB_ARGS[@]}"
     MEASURE_RC=$?
+    if [ "$SERVE_PLANE" = native ] && [ "$MEASURE_RC" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+      exit 8
+    fi
     if [ "$MEASURE_RC" = "2" ]; then
       # sweep_bench 의 rc 2 = 인자/전제 오류 — **측정 진입 전** 거부다(그 스크립트 종료 표). 측정 결과가 아니므로
       #   셀로 기록하지 않고 셀 예산도 쓰지 않는다. 고친 인자로 같은 셀을 다시 부르면 된다(F3 · plan_26100113).

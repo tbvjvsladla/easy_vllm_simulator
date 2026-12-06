@@ -11,13 +11,13 @@
 //! Copies are made with [`crate::verify_fixture::IsolatedCheckout::copy_from`], which writes each file as a new inode
 //! (`copy2` refuses a destination that is the source file); nothing is hard-linked or written through an alias.
 
+use crate::campaign_record::record_int;
 use crate::conformance::{splitlines, Raised};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -41,7 +41,7 @@ pub const LEVEL_REASON: [&str; 2] = ["--knob-reason", "levels=serving_concurrenc
 /// The deployed files the sandbox copies, in the original's order (`COPIES`). `classify_cell` / `classify_cell_api` ask the
 /// private native helper `node_identity_resolve` for the node identity (one normal sibling in the same release directory), so
 /// the helper is copied with them: a mirrored caller without its helper fails loud, by design.
-const COPIES: [&str; 55] = [
+const COPIES: [&str; 56] = [
     // The native stand-in the run_bench.sh / lite_bench.sh shims call (no program in the sandbox runs Python).
     ".claude/skills/adversarial-benchmark/rust/target/release/selftest_load_shim",
     ".claude/skills/adversarial-benchmark/scripts/render_report.sh",
@@ -64,6 +64,7 @@ const COPIES: [&str; 55] = [
     ".claude/skills/adversarial-benchmark/scripts/sweep_bench.sh",
     ".claude/skills/adversarial-benchmark/scripts/assemble_sweep_meta.sh",
     ".claude/skills/adversarial-benchmark/scripts/bench_shell.sh",
+    ".claude/skills/adversarial-benchmark/scripts/bench_serve.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/assemble_sweep_meta",
     ".claude/skills/adversarial-benchmark/rust/target/release/bench_shell",
     ".claude/skills/adversarial-benchmark/rust/src/bench_shell/broad.rs",
@@ -127,7 +128,7 @@ echo "$CONFIG lite" >> "$ROOT/SHIM_CALLS"
 cat > "$OUT/lite_warm_$CONFIG.json" <<JSON
 {"completed": 3, "failed": 0, "median_tpot_ms": 25.0, "spec_decode_acceptance_length": 2.0, "_shim": "selftest"}
 JSON
-# SHIM_PLAN.lite = {"verdict": <lite_verdict 또는 "absent">, "rc": <종료코드>} — lite 게이트 시험용(기본 pass · rc 0).
+# SHIM_PLAN.lite = {"verdict": <lite_verdict 또는 "absent">, "rc": <종료코드>} — lite 게이트 시험용(기본 PASS · rc 0).
 { read -r LV; read -r LRC; } < <("$ROOT/.claude/skills/adversarial-benchmark/rust/target/release/selftest_load_shim" lite-plan)
 if [ "$LV" = "absent" ]; then
   rm -f "$OUT/lite_raw_$CONFIG.json"
@@ -140,8 +141,8 @@ exit "$LRC"
 "##;
 
 /// What `json.dumps(value)` writes (ASCII-escaped, default separators), as text.
-fn json_text(value: &PyValue) -> Result<String, Raised> {
-    Ok(dumps(value)?.to_utf8().unwrap_or_default())
+fn json_text(value: &Record) -> Result<String, Raised> {
+    Ok(dumps(value)?.into_utf8().unwrap_or_default())
 }
 
 fn path_string(path: &Path) -> String {
@@ -192,18 +193,18 @@ impl Sandbox {
         write_str(
             &model.join("config.json"),
             &json_text(&object(vec![
-                ("hidden_size", PyValue::int(64)),
-                ("num_hidden_layers", PyValue::int(2)),
+                ("hidden_size", record_int(64)),
+                ("num_hidden_layers", record_int(2)),
             ]))?,
         )?;
         let header = json_text(&object(vec![(
             "w",
             object(vec![
                 ("dtype", text("F16")),
-                ("shape", list(vec![PyValue::int(1_365_000_000_i64)])),
+                ("shape", list(vec![record_int(1_365_000_000_i64)])),
                 (
                     "data_offsets",
-                    list(vec![PyValue::int(0), PyValue::int(2_730_000_000_i64)]),
+                    list(vec![record_int(0), record_int(2_730_000_000_i64)]),
                 ),
             ]),
         )]))?;
@@ -266,11 +267,11 @@ impl Sandbox {
     }
 
     fn declare_cells(&self, repeats: Option<i64>, cells: &[&str]) -> Result<(), Raised> {
-        let mut budgets = PyDict::new();
-        budgets.set("smoke_budget_overhead_mib", PyValue::int(1));
-        budgets.set("ready_max_seconds", PyValue::int(1));
+        let mut budgets = Record::Object(Vec::new());
+        budgets.set("smoke_budget_overhead_mib", record_int(1));
+        budgets.set("ready_max_seconds", record_int(1));
         if let Some(repeats) = repeats {
-            budgets.set("repeats", PyValue::int(repeats));
+            budgets.set("repeats", record_int(repeats));
         }
         let assignments = object(vec![(
             "main",
@@ -282,7 +283,7 @@ impl Sandbox {
             ),
         )]);
         let declaration = object(vec![
-            ("schema_version", PyValue::int(1)),
+            ("schema_version", record_int(1)),
             ("id", text(CAMPAIGN)),
             ("plan_ref", text("docs/plan/fixture.md")),
             (
@@ -294,7 +295,7 @@ impl Sandbox {
                 ])]),
             ),
             ("assignments", assignments),
-            ("budgets", PyValue::Dict(budgets)),
+            ("budgets", budgets),
             (
                 "control_variables",
                 object(vec![
@@ -354,9 +355,9 @@ impl Sandbox {
         if !is_file(&path)? {
             return Ok(Vec::new());
         }
-        Ok(splitlines(&PyStr::new(&read_text(&path)?))
-            .iter()
-            .map(|line| line.to_utf8().unwrap_or_default())
+        Ok(splitlines(&read_text(&path)?)
+            .into_iter()
+            .map(str::to_owned)
             .collect())
     }
 
@@ -371,7 +372,7 @@ impl Sandbox {
 
     /// `sb.run(argv, plan=..)`: the command in the checkout with the shimmed `PATH`, the shim plan as `SHIM_PLAN`
     /// (a plan that is an empty object is still set), under the 170 second limit.
-    pub fn run(&self, words: Vec<OsString>, plan: Option<&PyValue>) -> Result<TextRun, Raised> {
+    pub fn run(&self, words: Vec<OsString>, plan: Option<&Record>) -> Result<TextRun, Raised> {
         let mut environment = vec![
             (OsString::from("PATH"), self.search_path.clone()),
             (
@@ -398,7 +399,7 @@ impl Sandbox {
         &self,
         config: &str,
         extra: &[&str],
-        plan: Option<&PyValue>,
+        plan: Option<&Record>,
         levels: &str,
     ) -> Result<TextRun, Raised> {
         self.config(config, "single")?;
@@ -429,7 +430,7 @@ impl Sandbox {
     }
 
     /// `Sandbox.load(path)`: the parsed JSON file, or `None` when it cannot be read or parsed.
-    pub fn load(path: &Path) -> Option<PyValue> {
+    pub fn load(path: &Path) -> Option<Record> {
         load_json(path).ok()
     }
 }

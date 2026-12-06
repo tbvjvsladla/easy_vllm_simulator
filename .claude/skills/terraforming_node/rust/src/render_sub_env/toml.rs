@@ -83,7 +83,9 @@ impl<'a> P<'a> {
                 self.i += 2;
                 Ok(())
             }
-            Some(ch) => Err(format!("Expected newline or end of document after a statement (found {ch:?})")),
+            Some(ch) => Err(format!(
+                "Expected newline or end of document after a statement (found {ch:?})"
+            )),
         }
     }
     fn key_part(&mut self) -> R<String> {
@@ -93,7 +95,8 @@ impl<'a> P<'a> {
             Some('\'') => self.literal_string(),
             _ => {
                 let s = self.i;
-                while matches!(self.peek(), Some(ch) if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') {
+                while matches!(self.peek(), Some(ch) if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                {
                     self.i += 1;
                 }
                 if s == self.i {
@@ -132,7 +135,10 @@ impl<'a> P<'a> {
                     Some('\\') => {
                         if matches!(self.c.get(self.i + 1), Some('\n') | Some(' ') | Some('\t')) {
                             self.i += 1;
-                            while matches!(self.peek(), Some('\n') | Some(' ') | Some('\t') | Some('\r')) {
+                            while matches!(
+                                self.peek(),
+                                Some('\n') | Some(' ') | Some('\t') | Some('\r')
+                            ) {
                                 self.i += 1;
                             }
                         } else {
@@ -177,7 +183,12 @@ impl<'a> P<'a> {
             '\\' => '\\',
             'u' | 'U' => {
                 let n = if ch == 'u' { 4 } else { 8 };
-                let hex: String = self.c.get(self.i..self.i + n).ok_or("Unescaped")?.iter().collect();
+                let hex: String = self
+                    .c
+                    .get(self.i..self.i + n)
+                    .ok_or("Unescaped")?
+                    .iter()
+                    .collect();
                 self.i += n;
                 char::from_u32(u32::from_str_radix(&hex, 16).map_err(|_| "Invalid hex value")?)
                     .ok_or("Escaped character is not a Unicode scalar value")?
@@ -275,7 +286,7 @@ impl<'a> P<'a> {
             Some(_) => {
                 let s = self.i;
                 while matches!(self.peek(), Some(ch) if ch.is_ascii_alphanumeric() || "+-_.:".contains(ch)
-                    || (ch == ' ' && self.c.get(self.i + 1).map_or(false, |d| d.is_ascii_digit())
+                    || (ch == ' ' && self.c.get(self.i + 1).is_some_and(|d| d.is_ascii_digit())
                         && self.i > s && self.c[self.i - 1].is_ascii_digit()))
                 {
                     self.i += 1;
@@ -292,7 +303,15 @@ impl<'a> P<'a> {
 }
 
 fn valid_scalar(t: &str) -> bool {
-    if t == "true" || t == "false" || t == "inf" || t == "nan" || t == "+inf" || t == "-inf" || t == "+nan" || t == "-nan" {
+    if t == "true"
+        || t == "false"
+        || t == "inf"
+        || t == "nan"
+        || t == "+inf"
+        || t == "-inf"
+        || t == "+nan"
+        || t == "-nan"
+    {
         return true;
     }
     let first = t.chars().next().unwrap();
@@ -335,7 +354,11 @@ fn descend<'t>(t: &'t mut Toml, k: &[String], array_last: bool) -> R<&'t mut Tom
 
 /// `tomllib.loads(text)`; `Err` = a decode-error message.
 pub fn loads(text: &str) -> R<Toml> {
-    let mut p = P { c: text.chars().collect(), i: 0, _s: text };
+    let mut p = P {
+        c: text.chars().collect(),
+        i: 0,
+        _s: text,
+    };
     let mut root = Toml::Table(vec![]);
     let mut header: Vec<String> = vec![];
     loop {
@@ -397,8 +420,14 @@ mod tests {
     fn cargo_like() {
         let t = loads("[package]\nname = \"x\"\n[dependencies]\na = { path = \"../a\" }\nb = \"1\"\n[dependencies.c]\npath = '../c'\n[[bin]]\nname = \"q\"\n[[bin]]\nname = \"r\"\narr = [1, 2,\n 3, ]\n").unwrap();
         let deps = t.get("dependencies").unwrap();
-        assert_eq!(deps.get("a").unwrap().get("path"), Some(&Toml::Str("../a".into())));
-        assert_eq!(deps.get("c").unwrap().get("path"), Some(&Toml::Str("../c".into())));
+        assert_eq!(
+            deps.get("a").unwrap().get("path"),
+            Some(&Toml::Str("../a".into()))
+        );
+        assert_eq!(
+            deps.get("c").unwrap().get("path"),
+            Some(&Toml::Str("../c".into()))
+        );
         assert!(loads("a = \n").is_err());
         assert!(loads("a = 1\na = 2\n").is_err());
     }

@@ -9,29 +9,19 @@ use common::*;
 use sweep_stop::bench_tool_api::evaluate_operation;
 use sweep_stop::bench_tool_pin::accepted_digests;
 use sweep_stop::dataset_prep::Recorder;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
 fn load(row_json: &str) -> Result<String, (String, String)> {
     let scratch = Scratch::new("row");
     let record =
         format!(r#"{{"tools":{{"t":{{"default_version":"1","versions":{{"1":{row_json}}}}}}}}}"#);
     std::fs::write(scratch.root.join("pin.json"), record).expect("record");
-    let mut arguments = PyDict::new();
-    arguments.set(
-        "path",
-        PyValue::str(&format!("{}/pin.json", scratch.text())),
-    );
-    arguments.set("tool", PyValue::str("t"));
+    let mut arguments = Record::Object(Vec::new());
+    arguments.set("path", record_text(&format!("{}/pin.json", scratch.text())));
+    arguments.set("tool", record_text("t"));
     let mut streams = Recorder::default();
-    evaluate_operation("load_pin", &arguments, &mut streams)
+    evaluate_operation("load_pin", arguments.members(), &mut streams)
         .map(|value| key(&value))
-        .map_err(|failure| {
-            (
-                failure.class.to_string(),
-                failure.message.to_utf8().unwrap_or_default(),
-            )
-        })
+        .map_err(|failure| (failure.class().to_string(), failure.message()))
 }
 
 fn raised(class: &str, message: &str) -> Result<String, (String, String)> {
@@ -109,7 +99,7 @@ fn the_digest_set_holds_the_index_and_the_non_empty_platform_strings_only() {
     )
     .expect("json");
     let known = accepted_digests(&entry).expect("set");
-    let texts: Vec<String> = known.texts().filter_map(|t| t.to_utf8()).collect();
+    let texts: Vec<String> = known.texts().map(str::to_owned).collect();
     assert_eq!(texts, ["sha256:a", "sha256:b"]);
     assert!(!known.is_empty());
     let numeric = accepted_digests(&loads(r#"{"index_digest":123}"#).expect("json")).expect("set");

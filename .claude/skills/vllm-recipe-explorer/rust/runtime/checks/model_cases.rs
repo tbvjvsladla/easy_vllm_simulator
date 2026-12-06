@@ -5,41 +5,47 @@
 //! keys at every nesting level, floor division across number types, Python's argument-binding order, and the write-in-place of
 //! warnings lists supplied as arguments.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use super::record_checks::InspectRecord;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+
 use recipe_runtime::model_api::answer;
 use recipe_runtime::model_files::PrivateDirectory;
 use std::path::PathBuf;
 
 use super::support::{member, Fixture};
 
-fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+fn text(value: &str) -> Record {
+    wire_string(value)
 }
 
-fn int(value: i64) -> PyValue {
-    PyValue::int(value)
+fn int(value: i64) -> Record {
+    integer(value)
 }
 
-fn list(items: Vec<PyValue>) -> PyValue {
-    PyValue::List(items)
+fn list(items: Vec<Record>) -> Record {
+    Record::Array(items)
 }
 
-fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
+fn object(entries: Vec<(&str, Record)>) -> Record {
+    let mut dict = Members::new();
     for (key, value) in entries {
         dict.set(key, value);
     }
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
 /// One request through the JSON-lines service, answered as a record.
 fn ask(
     operation: &str,
-    args: Vec<PyValue>,
-    kwargs: Vec<(&str, PyValue)>,
+    args: Vec<Record>,
+    kwargs: Vec<(&str, Record)>,
     base: Option<&str>,
-) -> PyValue {
+) -> Record {
     let mut request = vec![
         ("id", text("t")),
         ("operation", text(operation)),
@@ -50,15 +56,17 @@ fn ask(
         request.push(("context", object(vec![("hf_api_base", text(base))])));
     }
     let line = object(request).dumps_unicode().expect("a request line");
-    answer(&line)
+    let row = recipe_runtime::operation_record::render_line(&answer(line.as_bytes()))
+        .expect("JSON reply");
+    loads(&row).expect("JSON reply")
 }
 
-fn value_of(record: &PyValue) -> PyValue {
+fn value_of(record: &Record) -> Record {
     assert_eq!(member(record, "kind"), &text("value"), "{}", record.repr());
     member(record, "value").clone()
 }
 
-fn exception_of(record: &PyValue) -> (String, String) {
+fn exception_of(record: &Record) -> (String, String) {
     assert_eq!(
         member(record, "kind"),
         &text("exception"),
@@ -66,7 +74,7 @@ fn exception_of(record: &PyValue) -> (String, String) {
         record.repr()
     );
     let show = |key: &str| match member(record, key) {
-        PyValue::Str(own) => own.to_utf8().expect("text"),
+        Record::String(own) => own.as_str().expect("text").to_owned(),
         other => panic!("{}", other.repr()),
     };
     (show("type"), show("message"))
@@ -95,20 +103,34 @@ impl Dir {
         self
     }
 
-    fn path(&self) -> PyValue {
+    fn path(&self) -> Record {
         text(self.root.to_str().expect("a text path"))
     }
 
-    fn file(&self, name: &str) -> PyValue {
+    fn file(&self, name: &str) -> Record {
         text(self.root.join(name).to_str().expect("a text path"))
     }
 }
 
-fn texts(items: &[&str]) -> PyValue {
+fn texts(items: &[&str]) -> Record {
     list(items.iter().map(|item| text(item)).collect())
 }
 
 // ── regular expressions with Unicode and IGNORECASE ───────────────────────────────────────────
+
+#[test]
+fn model_card_matching_keeps_established_label_case_equivalences() {
+    use recipe_runtime::model_card::card_has_precision_evidence;
+
+    assert!(card_has_precision_evidence(
+        "| DeepSeek-V4-Flash | FP8 |",
+        "Org/DEEPSEEK-V4-FLASH"
+    ));
+    assert!(card_has_precision_evidence(
+        "| ΜΟΝΤΕΛΟ | FP8 |",
+        "Org/μοντελο"
+    ));
+}
 
 #[test]
 fn card_precision_follows_python_re_ignorecase_for_unicode_letters() {
@@ -164,7 +186,7 @@ fn card_precision_follows_python_re_ignorecase_for_unicode_letters() {
         match note {
             Some(note) => assert_eq!(member(&found, "mixed_note"), &text(note), "{card:?}"),
             None => assert!(
-                matches!(&found, PyValue::Dict(map) if map.get("mixed_note").is_none()),
+                matches!(&found, Record::Object(map) if map.field("mixed_note").is_none()),
                 "{card:?}"
             ),
         }
@@ -178,26 +200,118 @@ fn card_precision_follows_python_re_ignorecase_for_unicode_letters() {
         None,
     ));
     match member(&found, "mixed_note") {
-        PyValue::Str(note) => assert_eq!(note.len(), 200),
+        Record::String(note) => assert_eq!(note.code_points().count(), 200),
         other => panic!("{}", other.repr()),
     }
 }
 
-/// `crosscheck` of a directory holding only a `config.json` and the given README; returns the `checks` list.
-fn checks_for_readme(readme: &str) -> Vec<PyValue> {
+fn report_for_readme(readme: &str) -> Record {
     let dir = Dir::new("readme");
     dir.write("config.json", b"{}")
         .write("README.md", readme.as_bytes());
-    let report = value_of(&ask(
+    value_of(&ask(
         "crosscheck_model_card.crosscheck",
         vec![dir.path()],
         vec![],
         None,
-    ));
+    ))
+}
+
+fn checks_for_readme(readme: &str) -> Vec<Record> {
+    let report = report_for_readme(readme);
     match member(&report, "checks") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{}", other.repr()),
     }
+}
+
+#[test]
+fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
+    let report = report_for_readme("");
+    assert_eq!(member(&report, "verdict"), &text("OK"));
+    let Record::Array(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let names = [
+        "precision",
+        "special_deps",
+        "context",
+        "arch",
+        "reasoning",
+        "external_vram",
+    ];
+    assert_eq!(checks.len(), names.len());
+    for (check, name) in checks.iter().zip(names) {
+        assert_eq!(member(check, "name"), &text(name));
+        assert_eq!(member(check, "verdict"), &text("INFO"), "{name}");
+    }
+    let report_text = report.dumps_unicode().expect("JSON report");
+    let native = recipe_runtime::operation_record::parse_str(&report_text).expect("JSON report");
+    let rendered = recipe_runtime::model_card::human(&native).unwrap();
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line == "  · external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn crosscheck_keeps_the_local_parse_failure_as_an_external_vram_mismatch() {
+    let dir = Dir::new("external-vram");
+    dir.write("config.json", b"{}");
+    let report = value_of(&ask(
+        "crosscheck_model_card.crosscheck",
+        vec![
+            dir.path(),
+            text("example/model"),
+            Record::Null,
+            text("parse failed"),
+        ],
+        vec![],
+        None,
+    ));
+    assert_eq!(member(&report, "verdict"), &text("MISMATCH"));
+    let Record::Array(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let external = checks
+        .iter()
+        .find(|check| member(check, "name") == &text("external_vram"))
+        .unwrap();
+    assert_eq!(member(external, "verdict"), &text("MISMATCH"));
+    assert_eq!(member(external, "reason"), &text("local_parse_failed"));
+    assert_eq!(member(external, "note"), &text("parse failed"));
+}
+
+#[test]
+fn crosscheck_reports_a_matching_external_total_in_the_model_record() {
+    let fixture = Fixture::start();
+    let dir = Dir::new("external-vram-match");
+    dir.write("config.json", b"{}");
+    let report = value_of(&ask(
+        "crosscheck_model_card.crosscheck",
+        vec![dir.path(), text("ok"), int(100)],
+        vec![],
+        Some(&fixture.base),
+    ));
+    assert_eq!(member(&report, "verdict"), &text("OK"));
+    let Record::Array(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let external = checks
+        .iter()
+        .find(|check| member(check, "name") == &text("external_vram"))
+        .unwrap();
+    assert_eq!(member(external, "verdict"), &text("OK"));
+    assert_eq!(member(external, "mode"), &text("managed-doublecheck"));
+    assert_eq!(member(external, "local_num_params"), &int(100));
+    assert_eq!(member(external, "external_total"), &int(100));
+    assert_eq!(member(external, "relative_diff"), &Record::Float(0.0));
+    assert_eq!(
+        fixture.received(),
+        vec![("/ok".to_owned(), Some("application/json".to_owned()))]
+    );
 }
 
 #[test]
@@ -205,10 +319,10 @@ fn special_dependencies_in_a_card_use_word_boundaries_and_case_folding() {
     let flagged = |readme: &str| -> Vec<String> {
         let checks = checks_for_readme(readme);
         match member(&checks[1], "flagged") {
-            PyValue::List(entries) => entries
+            Record::Array(entries) => entries
                 .iter()
                 .map(|entry| match member(entry, "pkg") {
-                    PyValue::Str(pkg) => pkg.to_utf8().expect("text"),
+                    Record::String(pkg) => pkg.as_str().expect("text").to_owned(),
                     other => panic!("{}", other.repr()),
                 })
                 .collect(),
@@ -247,7 +361,7 @@ fn the_context_and_reasoning_mentions_of_a_card() {
         ("1 Mi", false),
         ("0 1M", true),
     ] {
-        let expected = if wanted { text("1M") } else { PyValue::None };
+        let expected = if wanted { text("1M") } else { Record::Null };
         assert_eq!(context(readme), expected, "{readme:?}");
     }
     for (readme, wanted) in [
@@ -257,7 +371,7 @@ fn the_context_and_reasoning_mentions_of_a_card() {
         ("reasoning  mode", false),
         ("reason mode", false),
     ] {
-        assert_eq!(reasoning(readme), PyValue::Bool(wanted), "{readme:?}");
+        assert_eq!(reasoning(readme), Record::Bool(wanted), "{readme:?}");
     }
 }
 
@@ -292,7 +406,9 @@ fn a_header_is_decoded_as_json_loads_decodes_bytes() {
     assert_eq!(value_of(&read("utf16.st")), object(vec![("a", int(1))]));
     assert_eq!(value_of(&read("sig.st")), object(vec![("a", int(1))]));
     // An encoded surrogate survives (`surrogatepass`), as a lone surrogate in the string.
-    let lone = PyValue::Str(PyStr::from_code_points(vec![0xD800]));
+    let lone = Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+        vec![0xD800],
+    ));
     assert_eq!(value_of(&read("pass.st")), object(vec![("a", lone)]));
     assert_eq!(value_of(&read("utf32.st")), object(vec![]));
     assert_eq!(
@@ -330,18 +446,96 @@ fn a_repeated_key_is_refused_at_every_nesting_level_and_only_inside_one_object()
     );
 }
 
+#[test]
+fn open_model_documents_keep_exact_values_and_shape_counts() {
+    let dir = Dir::new("exact-values");
+    dir.write(
+        "config.json",
+        br#"{"hidden_size": 1, "num_attention_heads": 2, "hidden_size": 18446744073709551618,
+        "architectures": [{"second": "\ud800", "first": 0.12345678901234567}], "vocab_size": -0,
+        "full_attention_interval": Infinity}"#,
+    );
+    dir.write(
+        "model.safetensors",
+        &safetensors_with(
+            br#"{"__metadata__": {"ignored": NaN}, "weight": {"dtype": "F32", "dtype": "BF16",
+            "shape": [18446744073709551617, 2], "data_offsets": [18446744073709551617, 18446744074783293441]}}"#,
+        ),
+    );
+    let parsed = value_of(&ask(
+        "parse_model_config.parse",
+        vec![dir.path()],
+        vec![],
+        None,
+    ));
+    assert_eq!(
+        member(&parsed, "hidden_size").repr(),
+        "18446744073709551618"
+    );
+    assert_eq!(member(&parsed, "head_dim").repr(), "9223372036854775809");
+    assert_eq!(member(&parsed, "num_params").repr(), "36893488147419103234");
+    assert_eq!(member(&parsed, "disk_dtype"), &text("BF16"));
+    assert_eq!(member(&parsed, "vocab_size"), &int(0));
+    let rendered = recipe_runtime::operation_record::render_line(&parsed).expect("model report");
+    assert!(rendered
+        .contains(r#""architectures": [{"second": "\ud800", "first": 0.12345678901234566}]"#));
+    assert!(rendered.contains(r#""full_attention_interval": Infinity"#));
+
+    let scan = value_of(&ask(
+        "crosscheck_model_card.scan_dtypes",
+        vec![dir.path()],
+        vec![],
+        None,
+    ));
+    assert_eq!(
+        member(&scan, "tensor_counts"),
+        &object(vec![("BF16", int(1))])
+    );
+    assert_eq!(member(&scan, "total_gib"), &Record::Float(1.0));
+}
+
+#[test]
+fn packed_layout_checks_keep_legacy_header_values_and_duplicate_error_order() {
+    let dir = Dir::new("closed-values");
+    let mut file = safetensors_with(
+        br#"{"__metadata__": {"opaque": NaN, "name": "\ud800"},
+        "expert_blocks": {"dtype": "U8", "shape": [1, 16], "data_offsets": [-0, 16]},
+        "expert_scales": {"dtype": "U8", "shape": [1], "data_offsets": [16, 17]}}"#,
+    );
+    file.extend([0; 17]);
+    dir.write("model.safetensors", &file);
+    let count = || {
+        ask(
+            "parse_model_config.count_mxfp4_params",
+            vec![dir.path()],
+            vec![],
+            None,
+        )
+    };
+    let counted = value_of(&count());
+    assert_eq!(member(&counted, "logical_params"), &int(32));
+    assert_eq!(member(&counted, "packed_expert_tensor_count"), &int(1));
+
+    dir.write(
+        "model.safetensors.index.json",
+        br#"{"metadata": {"x": 1, "x": {"nested": 1, "nested": 2}}, "weight_map": {}}"#,
+    );
+    assert_eq!(exception_of(&count()).1,
+        "MXFP4_HEADER_LAYOUT_UNSUPPORTED: index 읽기 실패: MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: nested");
+}
+
 // ── HTTP ───────────────────────────────────────────────────────────────────────────────────────
 
-fn reason_of(record: &PyValue) -> String {
+fn reason_of(record: &Record) -> String {
     let value = value_of(record);
     assert_eq!(
         member(&value, "ok"),
-        &PyValue::Bool(false),
+        &Record::Bool(false),
         "{}",
         value.repr()
     );
     match member(&value, "reason") {
-        PyValue::Str(reason) => reason.to_utf8().expect("text"),
+        Record::String(reason) => reason.as_str().expect("text").to_owned(),
         other => panic!("{}", other.repr()),
     }
 }
@@ -352,7 +546,7 @@ fn http_failures_read_as_urllib_reports_them() {
     let lookup = |repo: &str, base: &str, timeout: f64| {
         ask(
             "crosscheck_model_card.fetch_hf_safetensors_total",
-            vec![text(repo), PyValue::Float(timeout)],
+            vec![text(repo), Record::Float(timeout)],
             vec![],
             Some(base),
         )
@@ -397,7 +591,7 @@ fn http_failures_read_as_urllib_reports_them() {
     let fetch = |base: &str| {
         reason_of(&ask(
             "crosscheck_model_card.fetch_hf_safetensors_total",
-            vec![text("x"), PyValue::Float(1.0)],
+            vec![text("x"), Record::Float(1.0)],
             vec![],
             Some(base),
         ))
@@ -437,20 +631,20 @@ fn http_failures_read_as_urllib_reports_them() {
 #[test]
 fn the_external_note_groups_digits_and_formats_percentages_like_python() {
     let fixture = Fixture::start();
-    let check = |local: PyValue| {
+    let check = |local: Record| {
         value_of(&ask(
             "crosscheck_model_card.crosscheck_external_vram",
-            vec![local, PyValue::None, text("ok")],
+            vec![local, Record::Null, text("ok")],
             vec![],
             Some(&fixture.base),
         ))
     };
-    let float = check(PyValue::Float(1234.5));
+    let float = check(Record::Float(1234.5));
     assert_eq!(
         member(&float, "note"),
         &text("로컬 실측(1,234.5) vs 외부(100) 오차 1134.5% 허용범위 초과 — 로컬 파일 재확인 필요")
     );
-    assert_eq!(member(&float, "relative_diff"), &PyValue::Float(11.345));
+    assert_eq!(member(&float, "relative_diff"), &Record::Float(11.345));
     assert_eq!(member(&float, "verdict"), &text("MISMATCH"));
     let edge = check(int(105));
     assert_eq!(
@@ -463,7 +657,7 @@ fn the_external_note_groups_digits_and_formats_percentages_like_python() {
     // A text is not a count: the subtraction fails first.
     let record = ask(
         "crosscheck_model_card.crosscheck_external_vram",
-        vec![text("many"), PyValue::None, text("ok")],
+        vec![text("many"), Record::Null, text("ok")],
         vec![],
         Some(&fixture.base),
     );
@@ -489,7 +683,7 @@ fn head_dim_floors_across_number_types_and_refuses_the_rest() {
     let value = value_of(&parse(
         r#"{"hidden_size": 10.5, "num_attention_heads": 4, "num_hidden_layers": 2}"#,
     ));
-    assert_eq!(member(&value, "head_dim"), &PyValue::Float(2.0));
+    assert_eq!(member(&value, "head_dim"), &Record::Float(2.0));
     let value = value_of(&parse(
         r#"{"hidden_size": true, "num_attention_heads": 1, "num_hidden_layers": 2}"#,
     ));
@@ -520,7 +714,7 @@ fn head_dim_floors_across_number_types_and_refuses_the_rest() {
 
 #[test]
 fn binding_errors_precede_the_body_in_cpythons_order() {
-    let message = |operation: &str, args: Vec<PyValue>, kwargs: Vec<(&str, PyValue)>| {
+    let message = |operation: &str, args: Vec<Record>, kwargs: Vec<(&str, Record)>| {
         let (class, message) = exception_of(&ask(operation, args, kwargs, None));
         assert_eq!(class, "TypeError");
         message
@@ -588,9 +782,9 @@ fn a_warnings_list_is_written_in_place_wherever_it_was_supplied() {
         vec![],
         None,
     );
-    assert_eq!(value_of(&positional), PyValue::None);
+    assert_eq!(value_of(&positional), Record::Null);
     let after = match member(&positional, "args_after") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{}", other.repr()),
     };
     assert_eq!(
@@ -673,7 +867,7 @@ fn help_and_usage_follow_the_terminal_width_as_argparse_lays_them_out() {
                     .expect("run the program")
             };
             let wanted = |what: &str| match member(&oracle, &format!("{key}-{what}-{width}")) {
-                PyValue::Str(own) => own.to_utf8().expect("text"),
+                Record::String(own) => own.as_str().expect("text").to_owned(),
                 other => panic!("{}", other.repr()),
             };
             let help = run(&["--help"]);

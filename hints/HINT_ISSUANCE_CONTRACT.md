@@ -563,7 +563,7 @@ verify 에서 막혔고, 브랜치를 push 하면 원격 첫 화면이 마지막
 - **형식 전환은 메인 · ssh 키만**(plan_26112012 #1 · 규칙의 권위 `ENV_SECRET_KEY_LEDGER` C3 — 여기는 집행만 적는다): 승인 확인 · 원격 조회 ·
   ref 쓰기 전에 두 판정을 한다(부수효과 0). ① 전송 — 선언 URL(insteadOf 전개 전)의 push 쪽(pushurl → url)과 조회 쪽(url)이 모두
   ssh · scp형 · 로컬 경로여야 하고, https · http(그 밖의 스킴 포함)가 하나라도 있으면 `HINT_BRANCH_TRANSITION_SSH_ONLY` — 조회도 https 면
-  토큰을 싣기 때문이다. 로컬 경로는 GitHub 에 닿지 않고 자체검사 · parity 의 격리 저장소가 쓰므로 통과다. ② 메인 — 카탈로그 권위 선언
+  토큰을 싣기 때문이다. 로컬 경로는 GitHub 에 닿지 않고 자체검사가 격리 저장소에서 쓰므로 통과다. ② 메인 — 카탈로그 권위 선언
   `hints/.central_authority`(§6.4)가 없으면 `HINT_BRANCH_TRANSITION_MAIN_ONLY`(push 역할 선언 `hints/.push_authority` 로는 통과하지 않는다).
   집행 자리 = `branch.rs` 의 `_require_branch_push_ssh` · `_require_branch_push_main`(`branch_transition` 머리).
 - 페이로드 커밋은 **배관만** 쓴다(임시 인덱스 · commit-tree). 메인 워킹트리 · 인덱스 · HEAD · 모든 ref 는 움직이지 않는다. **hint 브랜치를
@@ -943,8 +943,9 @@ artifacts 헤더에만 기록된 필요조건을 inherited 로 강등했다. 00 
 - **publish 의 PII 입력 재사용**: 캠페인 셀의 `continue` 는 promotion_target 을 적으며 finalize 를 다시 돌릴 때 publish 때 도구가 쓴
   `inputs/pii.json` 을 그대로 쓴다 — publish 뒤 편집된 서사 증거 문서(plan · devlog · testlog)는 다시 스캔되지 않는다. 배포되는
   바이트(페이로드 트리 · 커밋 메시지 · annotation)는 커밋·봉인·검증이 매번 다시 스캔한다.
-- **발행 호스트의 PyYAML**: manifest · 셀 config · 서빙 yaml 은 소유 로더(terraforming `manifest_contract`)로 읽으므로 발행(메인)에는
-  PyYAML 이 필요하다. hintlib 자체와 수신자 `match` 는 stdlib 만 쓴다.
+- **발행 호스트의 YAML 리더**: manifest · 셀 config · 서빙 yaml 은 공용 YAML 리더(`agent_runtime_support::yaml`, YAML 1.2 core, 네이티브 하네스에 내장)로
+  읽으므로 발행(메인)에 PyYAML 이 필요하지 않다. 이 리더는 YAML 1.1 의미(타임스탬프, `!!binary`·`!!set`·`!!omap`, `.nan`·`.inf`, 중복 키)를 받지 않고
+  입력 오류로 끝낸다. hintlib 자체와 수신자 `match` 는 stdlib 만 쓴다.
 - **PROVENANCE.source_anchor** 는 publish 때의 HEAD 이며 워킹트리가 dirty 여도 표시하지 않는다(스키마에 dirty 칸 없음) — 01 의 recipe-vs-image
   경고만 그 사실을 말한다.
 - `PAYLOAD.naming` 에 naming facts 원문은 싣지 않는다 — 로컬 검증의 이름 재대조는 축 · 꼬리 · timestamp 에서 이름을 다시 조립하는 검사까지만 한다.

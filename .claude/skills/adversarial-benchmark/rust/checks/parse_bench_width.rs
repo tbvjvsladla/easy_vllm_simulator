@@ -5,9 +5,9 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, load_jsonl, run_on_pty, text_of, Attach};
+use common::{wire_integer, command, wire_lines, run_on_pty, wire_string, Attach};
 use std::process::Stdio;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 
@@ -20,26 +20,25 @@ struct Golden {
 }
 
 fn goldens() -> Vec<Golden> {
-    load_jsonl("parse_bench/help_width_goldens.jsonl")
+    wire_lines("parse_bench/help_width_goldens.jsonl")
         .into_iter()
-        .map(|record: PyDict| Golden {
+        .map(|record| Golden {
             env: match record.get("env") {
-                Some(PyValue::Str(_)) => Some(text_of(record.get("env"))),
+                Some(Record::String(_)) => Some(wire_string(record.get("env"))),
                 _ => None,
             },
             argv: match record.get("argv") {
-                Some(PyValue::List(list)) => list.iter().map(|a| text_of(Some(a))).collect(),
+                Some(Record::Array(list)) => list.iter().map(|a| wire_string(Some(a))).collect(),
                 other => panic!("argv must be a list, got {other:?}"),
             },
             rc: record
                 .get("rc")
-                .and_then(PyValue::as_plain_int)
+                .and_then(wire_integer)
                 .unwrap()
-                .to_string()
                 .parse()
                 .unwrap(),
-            stdout: text_of(record.get("stdout")),
-            stderr: text_of(record.get("stderr")),
+            stdout: wire_string(record.get("stdout")),
+            stderr: wire_string(record.get("stderr")),
         })
         .collect()
 }

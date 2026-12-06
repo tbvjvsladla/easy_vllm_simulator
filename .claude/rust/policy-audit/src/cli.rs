@@ -1,68 +1,102 @@
-//! The `policy_registry.py` command line: `verify`, `check-removal`, `--self-test`; one stable JSON envelope on stdout
-//! and the envelope's own exit code for every outcome (usage errors included); `-h` prints argparse help.
+//! The `policy_registry.sh` command line, a `clap` command: `verify`, `check-removal --policy-id <ID>` (both with
+//! `--registry`, `--schema`, `--claim-bindings`, `--repo-root`) and the program option `--self-test`. `--opt value` and
+//! `--opt=value`, the last of a repeated option wins, no abbreviations. Every outcome but help is one stable JSON
+//! envelope on stdout with the envelope's own exit code; a usage error is the `CLI_USAGE_ERROR` envelope with exit 2.
+//! `-h`/`--help` print clap's help on stdout (exit 0).
 
-use crate::argparse::{Exit, Opt, Parser};
 use crate::pathutil;
 use crate::registry::*;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use num_bigint::BigInt;
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{Map, Value};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const DOC: &str = include_str!("policy_registry_doc.txt");
 
-/// The repository root the original derives from its own file (`Path(__file__).resolve().parents[3]`): the launcher
-/// execs this program with argv0 = `<repo>/.claude/policies/runtime/policy_registry.py`; a direct start falls back to the
-/// executable's place in `<repo>/.claude/rust/policy-audit/target/<profile>/`.
+/// The program name clap shows; the repository is found from argv[0] ([`repo_root_from`]), never from this.
+const PROG: &str = "policy_registry.sh";
+
+/// The repository root: the launcher execs this program with argv0 = `<repo>/.claude/policies/runtime/<script>`; a
+/// direct start falls back to the executable's place in `<repo>/.claude/rust/policy-audit/target/<profile>/`.
 pub fn repo_root_from(argv0: &str, script: &str) -> PathBuf {
     let p = Path::new(argv0);
-    if p.file_name().map_or(false, |n| n == script) {
+    if p.file_name().is_some_and(|n| n == script) {
         let resolved = pathutil::resolve(p);
         if let Some(root) = resolved.ancestors().nth(4) {
             return root.to_path_buf();
         }
     }
-    let exe = std::env::current_exe().map(|e| pathutil::resolve(&e)).unwrap_or_default();
-    exe.ancestors().nth(6).map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+    let exe = std::env::current_exe()
+        .map(|e| pathutil::resolve(&e))
+        .unwrap_or_default();
+    exe.ancestors()
+        .nth(6)
+        .map(|x| x.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn sub_options(removal: bool) -> Vec<Opt> {
-    let mut v = vec![Opt::help_flag()];
-    if removal {
-        v.push(Opt::value("--policy-id", "policy_id", true, None));
-    }
-    v.push(Opt::value("--registry", "registry", false, None));
-    v.push(Opt::value("--schema", "schema", false, None));
-    v.push(Opt::value("--claim-bindings", "claim_bindings", false, Some("default: <repo-root>/.claude/policies/claim_bindings.json")));
-    v.push(Opt::value("--repo-root", "repo_root", false, None));
-    v
+fn input_args(cmd: Command) -> Command {
+    cmd.arg(Arg::new("registry").long("registry").value_name("REGISTRY").help("registry document [default: <checkout>/.claude/policies/registry.yaml]"))
+        .arg(Arg::new("schema").long("schema").value_name("SCHEMA").help("registry schema [default: <checkout>/.claude/schemas/policy-registry.schema.json]"))
+        .arg(
+            Arg::new("claim_bindings")
+                .long("claim-bindings")
+                .value_name("CLAIM_BINDINGS")
+                .help("clause-to-predicate ledger [default: <repo-root>/.claude/policies/claim_bindings.json]"),
+        )
+        .arg(Arg::new("repo_root").long("repo-root").value_name("REPO_ROOT").help("repository the evidence paths are resolved in [default: <checkout>]"))
 }
 
-pub fn parser(prog: &str) -> Parser {
-    Parser {
-        prog: prog.to_string(),
-        description: Some(DOC),
-        raw_description: false,
-        options: vec![Opt::help_flag(), Opt::flag("--self-test", None)],
-        subcommands: vec![
-            ("verify", Parser { prog: format!("{prog} verify"), description: None, raw_description: false, options: sub_options(false), subcommands: vec![] }),
-            (
-                "check-removal",
-                Parser { prog: format!("{prog} check-removal"), description: None, raw_description: false, options: sub_options(true), subcommands: vec![] },
-            ),
-        ],
-    }
+pub fn command() -> Command {
+    Command::new(PROG)
+        .about("validator/auditor for .claude/policies/registry.yaml")
+        .long_about(DOC)
+        .disable_help_subcommand(true)
+        .args_override_self(true)
+        .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue).help("run the built-in fixture self-test (before any subcommand)"))
+        .subcommand(input_args(Command::new("verify").about("schema-shape, lifecycle, evidence and claim-binding check of the whole registry")))
+        .subcommand(input_args(
+            Command::new("check-removal")
+                .about("whether one retired policy may be removed (the whole registry is verified first)")
+                .arg(Arg::new("policy_id").long("policy-id").value_name("POLICY_ID").required(true).help("policy to judge")),
+        ))
 }
 
+/// The first paragraph of a clap error on one line, without its `error: ` prefix (the usage and the `--help` hint stay
+/// out of the envelope message). Same shape as policy-gate's `cli::usage_message`, which this package does not depend on.
+pub fn usage_message(e: &clap::Error) -> String {
+    let rendered = e.render().to_string();
+    let first = rendered.split("\n\n").next().unwrap_or_default();
+    let line = first
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    line.strip_prefix("error: ")
+        .map(str::to_string)
+        .unwrap_or(line)
+}
+
+fn usage_error(message: String) -> i32 {
+    emit(&[Violation::new("CLI_USAGE_ERROR", message)], 2)
+}
+
+/// The stable envelope, indent 2, keys in this (sorted) order. Non-ASCII text is written as UTF-8.
 pub fn envelope(violations: &[Violation], exit_code: i64) -> String {
-    let mut d = PyDict::new();
-    d.insert(PyStr::new("exit_code"), PyValue::Int(BigInt::from(exit_code)));
-    d.insert(PyStr::new("schema_version"), PyValue::Int(BigInt::from(ENVELOPE_SCHEMA_VERSION)));
-    d.insert(PyStr::new("violation_count"), PyValue::Int(BigInt::from(violations.len())));
-    d.insert(PyStr::new("violations"), PyValue::List(violations.iter().map(|v| v.to_dict()).collect()));
-    let text = PyValue::Dict(d).dumps_indented(2).unwrap_or_default();
-    text.to_utf8().unwrap_or_else(|| String::from_utf8_lossy(&text.to_surrogateescape_bytes().unwrap_or_default()).into_owned())
+    let mut d = Map::new();
+    d.insert("exit_code".into(), Value::from(exit_code));
+    d.insert(
+        "schema_version".into(),
+        Value::from(ENVELOPE_SCHEMA_VERSION),
+    );
+    d.insert("violation_count".into(), Value::from(violations.len()));
+    d.insert(
+        "violations".into(),
+        Value::Array(violations.iter().map(|v| v.to_dict()).collect()),
+    );
+    json::pretty(&Value::Object(d))
 }
 
 fn emit(violations: &[Violation], exit_code: i64) -> i32 {
@@ -73,47 +107,60 @@ fn emit(violations: &[Violation], exit_code: i64) -> i32 {
 }
 
 fn resolve_arg(v: Option<&str>) -> Option<PathBuf> {
-    v.filter(|x| !x.is_empty()).map(|x| pathutil::resolve(Path::new(x)))
+    v.filter(|x| !x.is_empty())
+        .map(|x| pathutil::resolve(Path::new(x)))
 }
 
 struct Inputs {
     repo_root: PathBuf,
-    doc: PyValue,
-    schema: PyValue,
-    claim_bindings: PyValue,
+    doc: Value,
+    schema: Value,
+    claim_bindings: Value,
 }
 
-fn load_inputs(sub: &crate::argparse::Parsed, repo: &Path) -> Result<Inputs, i32> {
-    let repo_root = resolve_arg(sub.value("repo_root")).unwrap_or_else(|| repo.to_path_buf());
-    let registry = resolve_arg(sub.value("registry")).unwrap_or_else(|| repo.join(".claude/policies/registry.yaml"));
-    let schema = resolve_arg(sub.value("schema")).unwrap_or_else(|| repo.join(".claude/schemas/policy-registry.schema.json"));
-    let cb = resolve_arg(sub.value("claim_bindings")).unwrap_or_else(|| repo_root.join(CLAIM_BINDINGS_REL));
+fn load_inputs(sub: &ArgMatches, repo: &Path) -> Result<Inputs, i32> {
+    let value = |id: &str| sub.get_one::<String>(id).map(String::as_str);
+    let repo_root = resolve_arg(value("repo_root")).unwrap_or_else(|| repo.to_path_buf());
+    let registry = resolve_arg(value("registry"))
+        .unwrap_or_else(|| repo.join(".claude/policies/registry.yaml"));
+    let schema = resolve_arg(value("schema"))
+        .unwrap_or_else(|| repo.join(".claude/schemas/policy-registry.schema.json"));
+    let cb =
+        resolve_arg(value("claim_bindings")).unwrap_or_else(|| repo_root.join(CLAIM_BINDINGS_REL));
     let doc = safe_load_json_object(&registry, "REGISTRY").map_err(|e| emit(&[e], 2))?;
     let schema = safe_load_json_object(&schema, "SCHEMA").map_err(|e| emit(&[e], 2))?;
     let claim_bindings = safe_load_json_object(&cb, "CLAIM_BINDINGS").map_err(|e| emit(&[e], 2))?;
-    Ok(Inputs { repo_root, doc, schema, claim_bindings })
+    Ok(Inputs {
+        repo_root,
+        doc,
+        schema,
+        claim_bindings,
+    })
 }
 
-pub fn main_with(args: &[String], repo: &Path, prog: &str) -> i32 {
-    let p = parser(prog);
-    let parsed = match p.parse(args) {
-        Ok(x) => x,
-        Err(Exit::Help(text)) => {
+pub fn main_with(args: &[String], repo: &Path) -> i32 {
+    let matches = match command()
+        .try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str)))
+    {
+        Ok(m) => m,
+        Err(e) if !e.use_stderr() => {
             let mut out = std::io::stdout().lock();
-            let _ = out.write_all(text.as_bytes());
+            let _ = write!(out, "{}", e.render());
             let _ = out.flush();
             return 0;
         }
-        Err(Exit::Error { message, .. }) => {
-            return emit(&[Violation::new("CLI_USAGE_ERROR", format!("invalid command-line invocation: {message}"))], 2);
+        Err(e) => {
+            return usage_error(format!(
+                "invalid command-line invocation: {}",
+                usage_message(&e)
+            ))
         }
     };
-    if parsed.flag("--self-test") {
+    if matches.get_flag("self_test") {
         return crate::selftest::self_test(repo);
     }
-    match parsed.command {
-        Some("verify") => {
-            let sub = parsed.sub.as_ref().unwrap();
+    match matches.subcommand() {
+        Some(("verify", sub)) => {
             let inp = match load_inputs(sub, repo) {
                 Ok(i) => i,
                 Err(code) => return code,
@@ -126,25 +173,28 @@ pub fn main_with(args: &[String], repo: &Path, prog: &str) -> i32 {
             let code = if lifecycle.is_empty() { 0 } else { 1 };
             emit(&lifecycle, code)
         }
-        Some("check-removal") => {
-            let sub = parsed.sub.as_ref().unwrap();
+        Some(("check-removal", sub)) => {
             let inp = match load_inputs(sub, repo) {
                 Ok(i) => i,
                 Err(code) => return code,
             };
-            let pid = sub.value("policy_id").unwrap_or("");
-            let v = check_removal_full(&inp.doc, pid, &inp.schema, &inp.repo_root, &inp.claim_bindings);
+            let pid = sub
+                .get_one::<String>("policy_id")
+                .map(String::as_str)
+                .unwrap_or_default();
+            let v = check_removal_full(
+                &inp.doc,
+                pid,
+                &inp.schema,
+                &inp.repo_root,
+                &inp.claim_bindings,
+            );
             if v.iter().any(|x| x.reason_code == "UNKNOWN_POLICY_ID") {
                 return emit(&v, 2);
             }
             let code = if v.is_empty() { 0 } else { 1 };
             emit(&v, code)
         }
-        _ => emit(&[Violation::new("CLI_USAGE_ERROR", "no subcommand given -- expected 'verify' or 'check-removal'")], 2),
+        _ => usage_error("no subcommand given -- expected 'verify' or 'check-removal'".to_string()),
     }
-}
-
-/// argv0 base name as `sys.argv[0]` would give it to argparse (`prog`).
-pub fn prog_name(argv0: &str, default: &str) -> String {
-    Path::new(argv0).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| default.to_string())
 }

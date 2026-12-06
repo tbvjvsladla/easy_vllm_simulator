@@ -17,12 +17,15 @@ fi
 binary="$runtime_root/target/release/inline_json"
 if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
   printf '[inline_json] ERROR normal Rust ELF missing/non-executable: %s\n' "$binary" >&2
-  exit 2
+  if [ ! -e "$binary" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$binary" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[inline_json] ERROR normal Rust ELF invalid: %s\n' "$binary" >&2
-  exit 2
+  exit 126
 fi
 exec "$binary" "$@"

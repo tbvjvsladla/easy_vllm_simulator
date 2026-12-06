@@ -1,19 +1,19 @@
 //! The command line of `topology_parity.py` (`main`, its `argparse` parser, `--self-test`) over [`crate::topology`].
 //!
-//! The parser is the project's own model of the two `argparse` parsers the original builds (a main parser with
-//! `--self-test` and a required-by-use subcommand `evaluate`, whose options are `--repo`, `--expect {single,multi}` and
-//! `--format {json,value}`): unique-prefix abbreviations, `--opt=value`, the `error:` texts and exit status 2, `-h` output.
-//! The terminal width of `argparse` help is the 80-column default (a `COLUMNS` override is not modelled).
+//! The parser is a `clap` command (a main command with `--self-test` and the subcommand `evaluate`, whose options are `--repo`,
+//! `--expect {single,multi}` and `--format {json,value}`): `--opt=value`, a refused option-like value, exit status 2 for a usage
+//! error and 0 for `-h`. The help and error texts are clap's.
 //!
 //! stdout is encoded by the codec the locale names (UTF-8 or ASCII with strict errors, so a non-ASCII report under the
 //! plain C locale is the original's `UnicodeEncodeError` crash); stderr always uses `backslashreplace`, as Python does.
 //! A [`Crash`] prints as a Python traceback made of logical frames (source metadata, never a native stack).
 
-use crate::pyprofile::{encode_stream, fs_decode, with_profile, Errors, TextProfile};
+use crate::pyprofile::{
+    encode_str, encode_wire, encode_wire_line, path_points, with_profile, Errors, TextProfile,
+};
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -39,29 +39,51 @@ pub struct Environment {
     pub tmpdir: Option<Vec<u8>>,
 }
 
-// ── argparse model ──────────────────────────────────────────────────────────────
+// ── command line ────────────────────────────────────────────────────────────────
 
 const MAIN_USAGE: &str = "usage: topology_parity.sh [-h] [--self-test] {evaluate} ...\n";
-const EVAL_USAGE: &str = "usage: topology_parity.sh evaluate [-h] [--repo REPO]\n                                   [--expect {single,multi}]\n                                   [--format {json,value}]\n";
-const EVAL_HELP_TAIL: &str = "\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --expect {single,multi}\n                        호출부가 기대하는 토폴로지(어긋나면 RED)\n  --format {json,value}\n";
 
-fn main_help() -> String {
-    format!(
-        "{MAIN_USAGE}\n{DESCRIPTION}\npositional arguments:\n  {{evaluate}}\n    evaluate   4자일치 판정\n\noptions:\n  -h, --help   show this help message and exit\n  --self-test  헤더 파서 자체검사\n"
-    )
-}
-
-fn eval_help() -> String {
-    format!("{EVAL_USAGE}{EVAL_HELP_TAIL}")
+/// The command line: `--self-test`, or the subcommand `evaluate` with `--repo`, `--expect {single,multi}` and `--format {json,value}`
+/// (`--opt value` and `--opt=value`, a value that looks like an option is refused, no abbreviations). A usage error is status 2.
+fn command() -> clap::Command {
+    use clap::builder::PossibleValuesParser;
+    use clap::{Arg, ArgAction, Command};
+    use std::ffi::OsString;
+    Command::new(PROG)
+        .about(DESCRIPTION)
+        .disable_help_subcommand(true)
+        .arg(
+            Arg::new("self_test")
+                .long("self-test")
+                .action(ArgAction::SetTrue)
+                .help("헤더 파서 자체검사"),
+        )
+        .subcommand(
+            Command::new("evaluate")
+                .about("4자일치 판정")
+                .arg(
+                    Arg::new("repo")
+                        .long("repo")
+                        .value_name("REPO")
+                        .value_parser(clap::value_parser!(OsString)),
+                )
+                .arg(
+                    Arg::new("expect")
+                        .long("expect")
+                        .value_parser(PossibleValuesParser::new(["single", "multi"]))
+                        .help("호출부가 기대하는 토폴로지(어긋나면 FAIL)"),
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .value_parser(PossibleValuesParser::new(["json", "value"])),
+                ),
+        )
 }
 
 enum Parsed {
     Help(String),
-    Error {
-        usage: &'static str,
-        prog: &'static str,
-        message: String,
-    },
+    Usage(String),
     Run {
         self_test: bool,
         command: Option<String>,
@@ -71,238 +93,87 @@ enum Parsed {
     },
 }
 
-fn text(bytes: &[u8]) -> PyStr {
-    fs_decode(bytes)
-}
-
-fn repr(bytes: &[u8]) -> String {
-    text(bytes).repr()
-}
-
-fn negative_number(arg: &[u8]) -> bool {
-    arg.len() > 1
-        && arg[0] == b'-'
-        && arg[1..].iter().all(|b| b.is_ascii_digit() || *b == b'.')
-        && arg[1..].iter().any(u8::is_ascii_digit)
-}
-
-/// argparse's "looks like an option" (`O`) test for a value position.
-fn option_like(arg: &[u8]) -> bool {
-    arg.len() > 1 && arg[0] == b'-' && !negative_number(arg) && !arg.contains(&b' ')
-}
-
-/// A unique match of `arg` (a `--long` option, abbreviated or not, without `=value`) among `candidates`.
-fn match_long<'a>(arg: &[u8], candidates: &[&'a str]) -> Option<&'a str> {
-    if arg.starts_with(b"--") {
-        let exact: Vec<&&str> = candidates.iter().filter(|c| c.as_bytes() == arg).collect();
-        if exact.len() == 1 {
-            return Some(exact[0]);
-        }
-        let prefixed: Vec<&&str> = candidates
-            .iter()
-            .filter(|c| c.as_bytes().starts_with(arg))
-            .collect();
-        if prefixed.len() == 1 {
-            return Some(prefixed[0]);
-        }
-        return None;
-    }
-    candidates.iter().find(|c| c.as_bytes() == arg).copied()
-}
-
 fn parse(args: &[Vec<u8>]) -> Parsed {
-    let mut self_test = false;
-    let mut extras: Vec<Vec<u8>> = Vec::new();
-    let mut index = 0;
-    let mut command: Option<String> = None;
-    let mut sub_args: &[Vec<u8>] = &[];
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == b"--" {
-            index += 1;
-            if let Some(next) = args.get(index) {
-                if next != b"evaluate" {
-                    return Parsed::Error {
-                        usage: MAIN_USAGE,
-                        prog: PROG,
-                        message: format!(
-                            "argument cmd: invalid choice: {} (choose from 'evaluate')",
-                            repr(next)
-                        ),
-                    };
-                }
-                command = Some("evaluate".to_string());
-                sub_args = &args[index + 1..];
-            }
-            break;
-        }
-        if option_like(arg) {
-            match match_long(arg, &["-h", "--help", "--self-test"]) {
-                Some("-h") | Some("--help") => return Parsed::Help(main_help()),
-                Some("--self-test") => self_test = true,
-                _ => extras.push(arg.clone()),
-            }
-            index += 1;
-            continue;
-        }
-        if arg != b"evaluate" {
-            return Parsed::Error {
-                usage: MAIN_USAGE,
-                prog: PROG,
-                message: format!(
-                    "argument cmd: invalid choice: {} (choose from 'evaluate')",
-                    repr(arg)
-                ),
-            };
-        }
-        command = Some("evaluate".to_string());
-        sub_args = &args[index + 1..];
-        break;
-    }
-    let (mut repo, mut expect, mut value_format) = (b".".to_vec(), None, false);
-    if command.is_some() {
-        let long = ["--help", "--repo", "--expect", "--format"];
-        let mut i = 0;
-        while i < sub_args.len() {
-            let arg = &sub_args[i];
-            if arg == b"--" {
-                extras.extend(sub_args[i + 1..].iter().cloned());
-                break;
-            }
-            if !option_like(arg) {
-                extras.push(arg.clone());
-                i += 1;
-                continue;
-            }
-            let (name_part, inline): (&[u8], Option<&[u8]>) =
-                match arg.iter().position(|b| *b == b'=') {
-                    Some(at) if arg.starts_with(b"--") => (&arg[..at], Some(&arg[at + 1..])),
-                    _ => (&arg[..], None),
-                };
-            let matched = if name_part == b"-h" {
-                Some("--help")
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let argv = std::iter::once(OsString::from(PROG))
+        .chain(args.iter().map(|arg| OsString::from_vec(arg.clone())));
+    let matches = match command().try_get_matches_from(argv) {
+        Ok(matches) => matches,
+        Err(error) => {
+            let shown = error.render().to_string();
+            return if error.use_stderr() {
+                Parsed::Usage(shown)
             } else {
-                match_long(name_part, &long)
+                Parsed::Help(shown)
             };
-            let Some(option) = matched else {
-                extras.push(arg.clone());
-                i += 1;
-                continue;
-            };
-            if option == "--help" {
-                return Parsed::Help(eval_help());
-            }
-            let value: Vec<u8> = match inline {
-                Some(value) => value.to_vec(),
-                None => match sub_args.get(i + 1) {
-                    Some(next) if !option_like(next) && next != b"--" => {
-                        i += 1;
-                        next.clone()
-                    }
-                    _ => {
-                        return Parsed::Error {
-                            usage: EVAL_USAGE,
-                            prog: "topology_parity.sh evaluate",
-                            message: format!("argument {option}: expected one argument"),
-                        };
-                    }
-                },
-            };
-            match option {
-                "--repo" => repo = value,
-                "--expect" => {
-                    if value != b"single" && value != b"multi" {
-                        return Parsed::Error { usage: EVAL_USAGE, prog: "topology_parity.sh evaluate", message: format!("argument --expect: invalid choice: {} (choose from 'single', 'multi')", repr(&value)) };
-                    }
-                    expect = Some(String::from_utf8_lossy(&value).to_string());
-                }
-                _ => {
-                    if value != b"json" && value != b"value" {
-                        return Parsed::Error { usage: EVAL_USAGE, prog: "topology_parity.sh evaluate", message: format!("argument --format: invalid choice: {} (choose from 'json', 'value')", repr(&value)) };
-                    }
-                    value_format = value == b"value";
-                }
-            }
-            i += 1;
         }
-    }
-    if !extras.is_empty() {
-        let shown: Vec<String> = extras
-            .iter()
-            .map(|e| text(e).to_utf8().unwrap_or_else(|| text(e).repr()))
-            .collect();
-        return Parsed::Error {
-            usage: MAIN_USAGE,
-            prog: PROG,
-            message: format!("unrecognized arguments: {}", shown.join(" ")),
-        };
-    }
+    };
+    let evaluate = matches.subcommand_matches("evaluate");
     Parsed::Run {
-        self_test,
-        command,
-        repo,
-        expect,
-        value_format,
+        self_test: matches.get_flag("self_test"),
+        command: evaluate.map(|_| "evaluate".to_string()),
+        repo: evaluate
+            .and_then(|found| found.get_one::<OsString>("repo"))
+            .map_or_else(|| b".".to_vec(), |repo| repo.as_bytes().to_vec()),
+        expect: evaluate.and_then(|found| found.get_one::<String>("expect").cloned()),
+        value_format: evaluate
+            .and_then(|found| found.get_one::<String>("format"))
+            .is_some_and(|format| format == "value"),
     }
 }
 
 // ── encodings ───────────────────────────────────────────────────────────────────
 
 /// `print(text)` to stdout: the profile's codec and error handler; an unencodable character is the original's crash.
-fn encode_stdout(out: &PyStr, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
-    encode_stream(out, profile.stdout, profile.stdout_errors).map_err(|failure| {
-        Crash::new(
-            "UnicodeEncodeError",
-            &PyStr::new(&failure.message),
-            Where::Print,
+fn encode_stdout(out: &Text<'_>, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
+    encode_wire_line(out, profile.stdout, profile.stdout_errors).map_err(|failure| {
+        Crash::from_message("UnicodeEncodeError", &failure.message, Where::Print).with_detail(
+            Detail::Encode {
+                encoding: failure.encoding,
+                object: {
+                    let mut object = out.clone().into_owned();
+                    object.push_str("\n");
+                    object
+                },
+                start: failure.start,
+                end: failure.end,
+                reason: failure.reason,
+            },
         )
-        .with_detail(Detail::Encode {
-            encoding: failure.encoding,
-            object: out.clone(),
-            start: failure.start,
-            end: failure.end,
-            reason: failure.reason.clone(),
-        })
     })
 }
 
 /// stderr: the stdout encoding with `backslashreplace` (never fails).
-fn encode_stderr(out: &PyStr, profile: &TextProfile) -> Vec<u8> {
-    encode_stream(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default()
+fn encode_stderr(out: &str, profile: &TextProfile) -> Vec<u8> {
+    encode_str(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default()
 }
 
 // ── traceback ───────────────────────────────────────────────────────────────────
 
 /// One traceback frame as Python 3.12 prints it: the `File` line, the stripped source line and, when the marked expression is
 /// only part of that line, the caret line. (Exposed unchanged for other Python-compatible command lines.)
-pub fn push_frame(out: &mut PyStr, frame: &Frame) {
-    out.push_py(&PyStr::new("  File \""));
-    out.push_py(&text(&frame.file));
-    out.push_py(&PyStr::new(&format!(
-        "\", line {}, in {}\n",
-        frame.line, frame.function
-    )));
+pub fn push_frame(out: &mut Text<'_>, frame: &Frame) {
+    out.push_str("  File \"");
+    out.extend_code_points(path_points(&frame.file));
+    out.push_str(&format!("\", line {}, in {}\n", frame.line, frame.function));
     if frame.code.is_empty() {
         return;
     }
-    out.push_py(&PyStr::new(&format!("    {}\n", frame.code)));
+    out.push_str(&format!("    {}\n", frame.code));
     if frame.expr.is_empty() || frame.expr == frame.code {
         return;
     }
     if let Some(at) = frame.code.find(frame.expr) {
         let start = frame.code[..at].chars().count();
         let width = frame.expr.chars().count();
-        out.push_py(&PyStr::new(&format!(
-            "    {}{}\n",
-            " ".repeat(start),
-            "^".repeat(width)
-        )));
+        out.push_str(&format!("    {}{}\n", " ".repeat(start), "^".repeat(width)));
     }
 }
 
 /// The traceback text of a crash: logical frames, then `Class: message`.
-pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+pub fn format_traceback(crash: &Crash, env: &Environment) -> Text<'static> {
+    let mut out = Text::from("Traceback (most recent call last):\n");
     let owner = |line, function, code, expr| Frame {
         file: env.source_owner.clone(),
         line,
@@ -320,9 +191,7 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
     let mut frames: Vec<Frame> = Vec::new();
     match &crash.site {
         Where::Opaque => {
-            out.push_py(&PyStr::new(
-                "  (native: Python stack frames are not reproduced)\n",
-            ));
+            out.push_str("  (native: Python stack frames are not reproduced)\n");
         }
         Where::Print => frames.extend([
             module,
@@ -359,9 +228,7 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
             frames: below,
         } => {
             if below.is_empty() {
-                out.push_py(&PyStr::new(
-                    "  (native: Python stack frames are not reproduced)\n",
-                ));
+                out.push_str("  (native: Python stack frames are not reproduced)\n");
             } else {
                 frames.extend([
                     module,
@@ -387,53 +254,19 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
     for frame in &frames {
         push_frame(&mut out, frame);
     }
-    out.push_py(&PyStr::new(&format!("{}: ", crash.class)));
-    out.push_py(&crash.message);
+    out.push_str(crash.class);
+    out.push_str(": ");
+    out.push_str(&crash.message);
     out.push_str("\n");
     out
 }
 
 // ── JSON ────────────────────────────────────────────────────────────────────────
 
-/// `sort_keys=True`: dict keys in code-point order, recursively. A dict whose keys are not all strings has no JSON key order
-/// here (the original's `TypeError` for mixed keys): a named boundary.
-fn sort_keys(value: &PyValue) -> Result<PyValue, String> {
-    Ok(match value.peel() {
-        PyValue::Dict(dict) => {
-            if dict
-                .keyed_entries()
-                .any(|(non_string, _, _)| non_string.is_some())
-            {
-                return Err("a dict with non-string keys in the report is outside the modelled JSON key order".to_string());
-            }
-            let mut entries: Vec<&(PyStr, PyValue)> = dict.iter().collect();
-            entries.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut sorted = PyDict::new();
-            for (key, inner) in entries {
-                sorted.insert(key.clone(), sort_keys(inner)?);
-            }
-            PyValue::Dict(sorted)
-        }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(sort_keys).collect::<Result<_, _>>()?)
-        }
-        PyValue::Tuple(items) => {
-            PyValue::Tuple(items.iter().map(sort_keys).collect::<Result<_, _>>()?)
-        }
-        other => other.clone(),
-    })
-}
-
-fn report_text(report: &PyValue) -> Result<PyStr, Crash> {
-    let sorted = sort_keys(report)
-        .map_err(|why| Crash::new("TypeError", &PyStr::new(&why), Where::Opaque))?;
-    sorted.dumps_pretty().map_err(|error| {
-        Crash::new(
-            "TypeError",
-            &PyStr::new(&format!("{error:?}")),
-            Where::Opaque,
-        )
-    })
+fn report_text(report: &Record) -> Result<Text<'static>, Crash> {
+    report
+        .encode_text(Format::PrettySorted)
+        .map_err(|error| Crash::from_message("TypeError", &format!("{error:?}"), Where::Opaque))
 }
 
 // ── self test ───────────────────────────────────────────────────────────────────
@@ -506,7 +339,7 @@ fn self_test(env: &Environment) -> Result<(), String> {
         let dup_res = topology::read_layer_header(&dup);
         check(
             "음성: 선언 2개는 모호하므로 거부",
-            dup_res.0.is_none() && dup_res.1.to_utf8().unwrap_or_default().contains("2개"),
+            dup_res.0.is_none() && dup_res.1.contains("2개"),
         )?;
         let late = file(
             "late.topology.md",
@@ -545,14 +378,6 @@ fn self_test(env: &Environment) -> Result<(), String> {
 
 // ── main ────────────────────────────────────────────────────────────────────────
 
-fn error_output(usage: &str, prog: &str, message: &str) -> CliOutput {
-    CliOutput {
-        status: EXIT_USAGE,
-        stdout: Vec::new(),
-        stderr: format!("{usage}{prog}: error: {message}\n").into_bytes(),
-    }
-}
-
 /// `main(argv)`: exactly the owner CLI's streams and status for `args` (the arguments after the program name).
 pub fn run(args: &[Vec<u8>], env: &Environment) -> CliOutput {
     with_profile(&env.profile, || run_in_profile(args, env))
@@ -566,10 +391,10 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 status: 2,
                 stdout: Vec::new(),
                 stderr: encode_stderr(
-                    &PyStr::new(&format!(
+                    &format!(
                         "topology_parity: source version compatibility is required ({})\n",
-                        crash.message.to_utf8().unwrap_or_default()
-                    )),
+                        crash.message
+                    ),
                     &env.profile,
                 ),
             };
@@ -577,7 +402,12 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
         CliOutput {
             status: 1,
             stdout: Vec::new(),
-            stderr: encode_stderr(&format_traceback(&crash, env), &env.profile),
+            stderr: encode_wire(
+                &format_traceback(&crash, env),
+                env.profile.stdout,
+                Errors::BackslashReplace,
+            )
+            .unwrap_or_default(),
         }
     };
     let (self_test_flag, command, repo, expect, value_format) = match parse(args) {
@@ -588,11 +418,13 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 stderr: Vec::new(),
             }
         }
-        Parsed::Error {
-            usage,
-            prog,
-            message,
-        } => return error_output(usage, prog, &message),
+        Parsed::Usage(text) => {
+            return CliOutput {
+                status: EXIT_USAGE,
+                stdout: Vec::new(),
+                stderr: text.into_bytes(),
+            }
+        }
         Parsed::Run {
             self_test,
             command,
@@ -607,14 +439,14 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 status: EXIT_OK,
                 stdout: Vec::new(),
                 stderr: encode_stderr(
-                    &PyStr::new("[topology_parity] self-test PASS (6 헤더 케이스 + 열거 1)\n"),
+                    "[topology_parity] self-test PASS (6 헤더 케이스 + 열거 1)\n",
                     &env.profile,
                 ),
             },
             Err(message) => CliOutput {
                 status: 1,
                 stdout: Vec::new(),
-                stderr: encode_stderr(&PyStr::new(&format!("{message}\n")), &env.profile),
+                stderr: encode_stderr(&format!("{message}\n"), &env.profile),
             },
         };
     }
@@ -625,34 +457,29 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             stderr: MAIN_USAGE.as_bytes().to_vec(),
         };
     }
-    let report = match topology::evaluate(&repo, expect.as_deref()) {
+    let report = match topology::Predicate.report(&repo, expect.as_deref()) {
         Ok(report) => report,
         Err(crash) => return crash_output(crash),
     };
-    let field = |name: &str| match report.peel() {
-        PyValue::Dict(d) => d.get(name).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    let passed = matches!(field("verdict").peel(), PyValue::Str(t) if t.equals("PASS"));
+    let passed = report.passed();
     if value_format {
-        let topology_value = field("topology");
-        if !passed || !topology_value.is_truthy() {
-            let mut err = PyStr::default();
-            if let PyValue::List(reasons) = field("reasons").peel() {
-                for reason in reasons {
-                    err.push_str("[topology_parity] ");
-                    err.push_py(&reason.display_text());
-                    err.push_str("\n");
-                }
+        let Some(topology) = report
+            .topology()
+            .filter(|value| passed && !value.is_empty())
+        else {
+            let mut err = String::new();
+            for reason in report.reasons() {
+                err.push_str("[topology_parity] ");
+                err.push_str(reason);
+                err.push('\n');
             }
             return CliOutput {
                 status: EXIT_CONTRACT_VIOLATION,
                 stdout: Vec::new(),
                 stderr: encode_stderr(&err, &env.profile),
             };
-        }
-        let mut line = topology_value.display_text();
-        line.push_str("\n");
+        };
+        let line = Text::from(topology);
         return match encode_stdout(&line, &env.profile) {
             Ok(stdout) => CliOutput {
                 status: EXIT_OK,
@@ -662,11 +489,10 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             Err(crash) => crash_output(crash),
         };
     }
-    let mut body = match report_text(&report) {
+    let body = match report_text(&report.into_cli_value()) {
         Ok(body) => body,
         Err(crash) => return crash_output(crash),
     };
-    body.push_str("\n");
     match encode_stdout(&body, &env.profile) {
         Ok(stdout) => CliOutput {
             status: if passed {
@@ -692,5 +518,75 @@ pub fn evaluate_target(args: &[Vec<u8>]) -> Option<Vec<u8>> {
             ..
         } => Some(repo),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<Vec<u8>> {
+        list.iter().map(|a| a.as_bytes().to_vec()).collect()
+    }
+
+    /// What the shell callers of `topology_parity.sh evaluate` rely on: `--opt value` and `--opt=value`, a refused option-like
+    /// value, exit status 2 for a usage error, a help text for `-h`.
+    #[test]
+    fn the_evaluate_command_line_reads_both_value_forms_and_refuses_the_rest_with_status_2() {
+        assert_eq!(
+            evaluate_target(&args(&["evaluate", "--repo", "/r", "--expect", "single"])),
+            Some(b"/r".to_vec())
+        );
+        assert_eq!(
+            evaluate_target(&args(&[
+                "evaluate",
+                "--repo=/r",
+                "--expect=multi",
+                "--format=value"
+            ])),
+            Some(b"/r".to_vec())
+        );
+        assert_eq!(evaluate_target(&args(&["evaluate"])), Some(b".".to_vec()));
+        for refused in [
+            vec!["evaluate", "--expect", "other"],
+            vec!["evaluate", "--format", "xml"],
+            vec!["evaluate", "--repo"],
+            vec!["evaluate", "--repo", "--expect", "single"],
+            vec!["evaluate", "--bogus"],
+            vec!["evaluate", "extra"],
+            vec!["other"],
+        ] {
+            assert!(
+                matches!(parse(&args(&refused)), Parsed::Usage(_)),
+                "{refused:?}"
+            );
+        }
+        assert!(matches!(parse(&args(&["-h"])), Parsed::Help(_)));
+        assert!(matches!(parse(&args(&["evaluate", "-h"])), Parsed::Help(_)));
+        assert!(matches!(
+            parse(&args(&["--self-test"])),
+            Parsed::Run {
+                self_test: true,
+                ..
+            }
+        ));
+    }
+
+    /// `--self-test` is a top-level option: it is read before the subcommand, and after `evaluate` it is a usage error (status 2).
+    #[test]
+    fn the_self_test_option_is_read_before_the_subcommand_and_refused_after_it() {
+        match parse(&args(&["--self-test", "evaluate"])) {
+            Parsed::Run {
+                self_test, command, ..
+            } => {
+                assert!(self_test);
+                assert_eq!(command.as_deref(), Some("evaluate"));
+            }
+            _ => panic!("--self-test before evaluate must run"),
+        }
+        assert!(matches!(
+            parse(&args(&["evaluate", "--self-test"])),
+            Parsed::Usage(_)
+        ));
     }
 }

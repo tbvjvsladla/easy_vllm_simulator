@@ -25,7 +25,6 @@ q="$REPO/.claude/rust/runtime-support"
 t="$REPO/.claude/rust/role-contract"
 p="$REPO/.claude/skills/vllm-recipe-explorer/rust/runtime"
 u="$REPO/.claude/skills/upstream-version-watch/rust/runtime"
-x="$REPO/.claude/rust/parity"
 # terraforming_node programs ported to Rust (R): built first, its `rust_package_check` verifies every crate after its build.
 r="$REPO/.claude/skills/terraforming_node/rust"
 # py 경계 가드(plan_26111615 D5 · bin 전용).
@@ -39,7 +38,7 @@ pd="$REPO/.claude/rust/policy-distribution"
 pf="$REPO/.claude/rust/policy-predicates"
 # hint-publisher Rust port (plan_26111615 · Q path dependency) — built where the skill is delivered.
 h="$REPO/.claude/skills/hint-publisher/rust"
-# wiki-desk 검사 오라클(plan_26111707 · std 전용 · bin 전용) — checks/frontmatter.check.ts 가 부른다.
+# Native wiki-desk.
 wd="$REPO/.claude/skills/wiki-desk/rust"
 # Every role consumer must carry its library and Q path dependency.
 for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u"; do
@@ -56,6 +55,11 @@ for skill in vllm-recipe-explorer upstream-version-watch; do
     }
   fi
 done
+if [ -f "$wd/launch.sh" ]; then
+  [ -f "$wd/Cargo.toml" ] && [ -f "$q/Cargo.toml" ] || {
+    echo "Delivered wiki-desk/Q path dependency missing" >&2; exit 2;
+  }
+fi
 # mktemp (임시 metadata 디렉터리)는 이 helper 가 실제로 쓰는 호스트 도구다 — 없으면 원인을 말하고 멈춘다(Python 은 쓰지 않는다).
 for tool in mktemp; do
   command -v "$tool" >/dev/null 2>&1 || { printf '[build_rust_packages] ERROR 필요한 도구가 PATH 에 없다: %s (임시 디렉터리에 사용)\n' "$tool" >&2; exit 4; }
@@ -63,7 +67,7 @@ done
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rust-packages.XXXXXX")"
 trap 'rm -f -- "$tmp/metadata.json"; rmdir -- "$tmp"' EXIT
 applicable=0
-for crate in "$r" "$q" "$t" "$p" "$u" "$x" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
+for crate in "$r" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
   [ -f "$crate/Cargo.toml" ] || continue
   applicable=$((applicable+1))
   [ -f "$crate/Cargo.lock" ] || { echo "Missing lock: $crate" >&2; exit 2; }
@@ -73,8 +77,6 @@ for crate in "$r" "$q" "$t" "$p" "$u" "$x" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$
     "${cargo_args[@]}" > "$tmp/metadata.json"
   target_args=(--lib --bins)
   if [ "$crate" = "$q" ] || [ "$crate" = "$t" ]; then target_args=(--lib); fi
-  # bin 전용 패키지(parity)는 lib 대상이 없다 — `--lib` 를 요구하면 "no library targets" 로 101.
-  if [ "$crate" = "$x" ] || [ "$crate" = "$bg" ] || [ "$crate" = "$wd" ]; then target_args=(--bins); fi
   env -u EASY_VLLM_SOURCE_ROOT bash "$BOOTSTRAP" exec "${runtime_args[@]}" -- cargo build \
     --release --locked "${target_args[@]}" --manifest-path "$crate/Cargo.toml" \
     --target-dir "$crate/target" "${cargo_args[@]}"
@@ -95,7 +97,16 @@ if [ -f "$h/Cargo.toml" ]; then
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$h/target/release/hint" --help >/dev/null
 fi
 if [ -f "$wd/Cargo.toml" ]; then
-  env -i PATH= LC_ALL=C.UTF-8 "$wd/target/release/yaml11_oracle" --self-test >/dev/null || { echo "yaml11_oracle --self-test smoke failed" >&2; exit 1; }
+  status=0
+  env -i PATH= LC_ALL=C.UTF-8 "$wd/launch.sh" wiki-desk 2>"$tmp/metadata.json" || status=$?
+  [ "$status" -eq 1 ] && [[ $(<"$tmp/metadata.json") == *"<명령>"* ]] || {
+    echo "wiki-desk missing-command smoke failed (rc=$status)" >&2; exit 1;
+  }
+  status=0
+  env -i PATH= LC_ALL=C.UTF-8 "$wd/launch.sh" wiki-desk-gateway --node smoke 2>"$tmp/metadata.json" || status=$?
+  [ "$status" -eq 126 ] && [[ $(<"$tmp/metadata.json") == *"SSH_ORIGINAL_COMMAND 없음"* ]] || {
+    echo "wiki-desk-gateway missing-command smoke failed (rc=$status)" >&2; exit 1;
+  }
 fi
 if [ -f "$u/Cargo.toml" ]; then
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/node_role_contract" --help
@@ -111,6 +122,13 @@ if [ -f "$r/Cargo.toml" ]; then
   for prog in audit_session_ssh agent_card_contract library_access logs_lifecycle adversarial_stress seed_from_journal; do
     env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" "$r/target/release/$prog" --self-test >/dev/null || {
       echo "$prog --self-test smoke failed" >&2; exit 1; }
+  done
+  # the watchdog daemons: the kill-target table and the verdict anchors (no docker, no host state)
+  env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 "$r/target/release/mem_watchdog" --self-test >/dev/null || {
+    echo "mem_watchdog --self-test smoke failed" >&2; exit 1; }
+  for sub in mem thermal; do
+    env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 "$r/target/release/blackbox_watchdog" "$sub" --self-test >/dev/null || {
+      echo "blackbox_watchdog $sub --self-test smoke failed" >&2; exit 1; }
   done
 fi
 echo '[build_rust_packages] PASS: delivered normal Q/T/P/U build and applicable native startup smokes'

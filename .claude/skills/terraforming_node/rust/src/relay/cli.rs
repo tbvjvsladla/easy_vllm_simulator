@@ -3,6 +3,7 @@
 use super::core::*;
 use super::dispatch::*;
 use super::pv::{self, g, has, is, items, py_str, s, set, truthy, V};
+use super::stored::{StoredJson, CONTROLS as CONTROL_VALUES};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
 use std::path::Path;
@@ -52,20 +53,26 @@ pub struct Args {
     pub orphan_sweep: bool,
     pub reason: Option<String>,
     pub self_test: bool,
+    /// The delegation asks for the worker's native events (`capture_native_events` of the request, decision 27b).
+    pub capture_native_events: bool,
+    /// `--allow-command` (repeated): the request's `allowed_commands`, the only Bash calls the worker may run.
+    pub allow_command: Vec<String>,
+    pub c22_live_evidence: bool,
     // ── attributes set while running
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
     pub manifest_path: String,
-    pub control_variables: Option<V>,
-    pub historical: Option<V>,
+    pub historical: Option<StoredJson>,
     pub continuation_source_attempt: Option<i64>,
     pub capacity_resume_policy: Option<V>,
     pub prepared_capacity_policy: Option<V>,
     pub sweep_ids: Vec<String>,
-    pub control_slice: Option<V>,
+    pub control_slice: Option<StoredJson>,
 }
 
-const EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORTS: &[&str] = &[
+    "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
 const CONTROLS: &[&str] = &["suspend", "resume", "close", "abandon", "reslice"];
 
 fn spec(backends: &'static [&'static str]) -> &'static Spec {
@@ -78,7 +85,9 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         store(&["--provider"]).choices(&["claude_code", "codex_cli"]),
         store(&["--max-dispatches"]).int(),
         store(&["--permission-profile"]).group(1),
-        store(&["--sandbox-mode"]).choices(&["read-only", "workspace-write"]).group(1),
+        store(&["--sandbox-mode"])
+            .choices(&["read-only", "workspace-write"])
+            .group(1),
         store(&["--timeout-seconds"]).int(),
         store(&["--budget-source"]),
         store(&["--backend"]).choices(backends),
@@ -113,6 +122,9 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         flag(&["--orphan-sweep"]),
         store(&["--reason"]),
         flag(&["--self-test"]),
+        flag(&["--capture-native-events"]),
+        store(&["--allow-command"]).append(),
+        flag(&["--c22-live-evidence"]),
     ];
     Box::leak(Box::new(Spec {
         prog: "relay.sh",
@@ -125,7 +137,13 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
 
 fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
     let backends = crate::bootstrap_canary::backend_choices()?;
-    let backends: &'static [&'static str] = Box::leak(backends.into_iter().map(|b| &*Box::leak(b.into_boxed_str())).collect::<Vec<&'static str>>().into_boxed_slice());
+    let backends: &'static [&'static str] = Box::leak(
+        backends
+            .into_iter()
+            .map(|b| &*Box::leak(b.into_boxed_str()))
+            .collect::<Vec<&'static str>>()
+            .into_boxed_slice(),
+    );
     let sp = spec(backends);
     let p = match argp::parse(sp, argv) {
         Outcome::Ok(p) => p,
@@ -175,6 +193,9 @@ fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
         orphan_sweep: p.flag(40),
         reason: t(41),
         self_test: p.flag(42),
+        capture_native_events: p.flag(43),
+        allow_command: p.many(44).to_vec(),
+        c22_live_evidence: p.flag(45),
         ..Default::default()
     };
     Ok(Ok((a, sp)))
@@ -192,7 +213,8 @@ fn read_task_file(path: &str) -> Res<String> {
 /// `context_id` must be one safe filename component (`[A-Za-z0-9][A-Za-z0-9_.-]*`).
 fn safe_component(c: &str) -> bool {
     let mut it = c.chars();
-    matches!(it.next(), Some(x) if x.is_ascii_alphanumeric()) && it.all(|x| x.is_ascii_alphanumeric() || "_.-".contains(x))
+    matches!(it.next(), Some(x) if x.is_ascii_alphanumeric())
+        && it.all(|x| x.is_ascii_alphanumeric() || "_.-".contains(x))
 }
 
 pub fn real_main(argv: &[String]) -> Res<i32> {
@@ -200,33 +222,87 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         Ok(x) => x,
         Err(c) => return Ok(c),
     };
+    if a.c22_live_evidence {
+        if a.emit_only
+            || a.continue_
+            || a.reconcile_inflight
+            || a.reconcile_result.is_some()
+            || a.supervise_step.is_some()
+            || a.campaign_control.is_some()
+            || a.orphan_sweep
+            || a.self_test
+            || a.handoff_issue.is_some()
+        {
+            return Ok(argp::error(
+                sp,
+                "--c22-live-evidence requires a fresh task dispatch",
+            ));
+        }
+        if a.resume.as_deref() != Some("new")
+            || a.permission_profile.as_deref() != Some(crate::c22_permissions::SUB)
+        {
+            return Ok(argp::error(
+                sp,
+                "--c22-live-evidence requires --resume new and --permission-profile c22-b-sub",
+            ));
+        }
+    }
     if a.self_test {
         return super::selftest::self_test();
     }
     if nonempty(&a.task) && nonempty(&a.task_file) {
-        return Ok(argp::error(sp, "--task and --task-file are mutually exclusive"));
+        return Ok(argp::error(
+            sp,
+            "--task and --task-file are mutually exclusive",
+        ));
     }
     if a.continue_ && nonempty(&a.task) {
-        return Ok(argp::error(sp, "--continue accepts --task-file, not --task"));
+        return Ok(argp::error(
+            sp,
+            "--continue accepts --task-file, not --task",
+        ));
     }
     if let Some(h) = &a.handoff_issue {
         if h.trim().is_empty() || !(nonempty(&a.task) || nonempty(&a.task_file)) {
-            return Ok(argp::error(sp, "--handoff-issue requires an observed issue and an explicit correction task"));
+            return Ok(argp::error(
+                sp,
+                "--handoff-issue requires an observed issue and an explicit correction task",
+            ));
         }
     }
     if nonempty(&a.supervise_step) && (nonempty(&a.task) || nonempty(&a.task_file)) {
-        return Ok(argp::error(sp, "--supervise-step does not accept task input"));
+        return Ok(argp::error(
+            sp,
+            "--supervise-step does not accept task input",
+        ));
     }
     if nonempty(&a.reconcile_result) && !a.reconcile_inflight {
-        return Err(Exit::msg("[relay] --reconcile-result requires --reconcile-inflight"));
+        return Err(Exit::msg(
+            "[relay] --reconcile-result requires --reconcile-inflight",
+        ));
     }
-    if a.reconcile_inflight && (a.continue_ || nonempty(&a.task) || nonempty(&a.task_file) || nonempty(&a.supervise_step) || nonempty(&a.campaign_control)) {
-        return Err(Exit::msg("[relay] reconciliation cannot be combined with a dispatch or supervision action"));
+    if a.reconcile_inflight
+        && (a.continue_
+            || nonempty(&a.task)
+            || nonempty(&a.task_file)
+            || nonempty(&a.supervise_step)
+            || nonempty(&a.campaign_control))
+    {
+        return Err(Exit::msg(
+            "[relay] reconciliation cannot be combined with a dispatch or supervision action",
+        ));
     }
-    if nonempty(&a.runners) && (nonempty(&a.backend) || nonempty(&a.model) || nonempty(&a.provider)) {
+    if nonempty(&a.runners) && (nonempty(&a.backend) || nonempty(&a.model) || nonempty(&a.provider))
+    {
         return Err(Exit::msg("[relay] STOP: --runners 와 --backend/--model 은 같은 것을 정하는 두 창구다 — 하나만 선언하라(사다리를 쓸 거면 --runners)."));
     }
-    a.ladder = resolve_ladder(&a.repo_root, a.runners.as_deref(), a.backend.as_deref(), a.model.as_deref(), a.provider.as_deref())?;
+    a.ladder = resolve_ladder(
+        &a.repo_root,
+        a.runners.as_deref(),
+        a.backend.as_deref(),
+        a.model.as_deref(),
+        a.provider.as_deref(),
+    )?;
     if nonempty(&a.supervise_step) {
         return supervise_step(&a);
     }
@@ -234,17 +310,29 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         return Err(Exit::msg("[relay] --context-id 필수"));
     };
     if !safe_component(&ctx) {
-        return Err(Exit::msg("[relay] STOP: context-id must be a single safe filename component"));
+        return Err(Exit::msg(
+            "[relay] STOP: context-id must be a single safe filename component",
+        ));
     }
     if a.reconcile_inflight && nonempty(&a.campaign_id) {
         set_relay_campaign(a.campaign_id.clone());
     }
     let mut lp = ledger_path(&a.repo_root, &ctx)?;
     let mut doc = load_ledger(&lp)?;
+    if a.c22_live_evidence && (!attempts(&doc).is_empty() || truthy(g(&doc, "inflight"))) {
+        return Err(Exit::msg(
+            "[relay] STOP: --c22-live-evidence requires an unused context ID",
+        ));
+    }
     if a.reconcile_inflight {
         return reconcile_inflight(&a, &mut doc, &lp);
     }
-    bind_campaign_context(&mut doc, a.node.as_deref(), a.context_kind.as_deref(), a.cell.as_deref())?;
+    bind_campaign_context(
+        &mut doc,
+        a.node.as_deref(),
+        a.context_kind.as_deref(),
+        a.cell.as_deref(),
+    )?;
     if nonempty(&a.runners) {
         let names: Vec<String> = a.ladder.iter().map(|r| py_str(g(r, "name"))).collect();
         set(&mut doc, "runner_ladder", s(&names.join(",")));
@@ -254,41 +342,64 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     let (camp, cv) = resolve_campaign_axis(&a)?;
     a.campaign_id = camp;
-    a.control_variables = Some(cv);
-    let old_axis = g(&doc, "control_variables").clone();
-    if a.continue_ && !attempts(&doc).is_empty() && truthy(&a.cv()) && pv::ne(&old_axis, &a.cv()) {
+    let old_axis = doc.subtree(CONTROL_VALUES);
+    if a.continue_ && !attempts(&doc).is_empty() && cv.truthy() && !old_axis.equals(&cv) {
         if !nonempty(&a.task_file) {
-            return Err(Exit::msg("[relay] STOP: revised campaign controls require a complete explicit --task-file"));
+            return Err(Exit::msg(
+                "[relay] STOP: revised campaign controls require a complete explicit --task-file",
+            ));
         }
-        require_official_axis_revision(&a.repo_root, a.campaign_id.as_deref().unwrap_or(""), &old_axis, &a.cv())?;
+        require_official_axis_revision(
+            &a.repo_root,
+            a.campaign_id.as_deref().unwrap_or(""),
+            &old_axis,
+            &cv,
+        )?;
         let Some(previous) = last_reached(&doc) else {
-            return Err(Exit::msg("[relay] STOP: revised controls have no prior reached checkpoint"));
+            return Err(Exit::msg(
+                "[relay] STOP: revised controls have no prior reached checkpoint",
+            ));
         };
         let issued = instruction_request(&a.repo_root, &doc, &previous)?;
-        if pv::ne(g(&issued, "control_variables"), &old_axis) || pv::ne(g(&issued, "campaign_id"), &pv::opt_s(a.campaign_id.as_deref())) {
-            return Err(Exit::msg("[relay] STOP: prior checkpoint request does not bind its historical campaign axis"));
+        if !issued.subtree(CONTROL_VALUES).equals(&old_axis)
+            || pv::ne(
+                g(&issued, "campaign_id"),
+                &pv::opt_s(a.campaign_id.as_deref()),
+            )
+        {
+            return Err(Exit::msg(
+                "[relay] STOP: prior checkpoint request does not bind its historical campaign axis",
+            ));
         }
-        a.historical = Some(if truthy(&old_axis) { old_axis.clone() } else { pv::empty() });
+        a.historical = Some(old_axis);
     }
     if let Some(c) = a.campaign_id.clone().filter(|c| !c.is_empty()) {
         set(&mut doc, "campaign_id", s(&c));
     }
-    if truthy(&a.cv()) {
-        set(&mut doc, "control_variables", a.cv());
+    if cv.truthy() {
+        doc.set_controls(&cv);
     }
-    if (a.continue_ || nonempty(&a.task) || nonempty(&a.task_file)) && reuse_completed_handoff(&a, &mut doc, &lp)? {
+    if (a.continue_ || nonempty(&a.task) || nonempty(&a.task_file))
+        && reuse_completed_handoff(&a, &mut doc, &lp)?
+    {
         return Ok(0);
     }
 
     if a.continue_ {
         if attempts(&doc).is_empty() {
-            return Err(Exit::msg(format!("[relay] STOP: 이어갈 원장이 없다 — {lp}. 첫 위임은 `--task` 로 연다.")));
+            return Err(Exit::msg(format!(
+                "[relay] STOP: 이어갈 원장이 없다 — {lp}. 첫 위임은 `--task` 로 연다."
+            )));
         }
         ensure_recovery_pending(&a.repo_root, &doc)?;
         if !nonempty(&a.topology) {
             a.topology = pv::st(g(&doc, "topology"));
         }
-        if !(nonempty(&a.runners) || nonempty(&a.backend) || nonempty(&a.model) || nonempty(&a.provider)) {
+        if !(nonempty(&a.runners)
+            || nonempty(&a.backend)
+            || nonempty(&a.model)
+            || nonempty(&a.provider))
+        {
             if let Some(spec) = ledger_runner_spec(&doc) {
                 a.ladder = resolve_ladder(&a.repo_root, Some(&spec), None, None, None)?;
             }
@@ -301,23 +412,45 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
             apply_permission_selection(&mut a, &doc);
         }
         if !nonempty(&a.topology) {
-            return Err(Exit::msg("[relay] STOP: 원장에 topology 가 없다(구버전 원장) — 명시하라."));
+            return Err(Exit::msg(
+                "[relay] STOP: 원장에 topology 가 없다(구버전 원장) — 명시하라.",
+            ));
         }
-        a.manifest_path = match a.manifest.clone().filter(|m| !m.is_empty()).or_else(|| pv::st(g(&doc, "manifest")).filter(|m| !m.is_empty())) {
+        a.manifest_path = match a
+            .manifest
+            .clone()
+            .filter(|m| !m.is_empty())
+            .or_else(|| pv::st(g(&doc, "manifest")).filter(|m| !m.is_empty()))
+        {
             Some(m) => m,
-            None => join(&repo(), &format!("output/{}/manifest.yaml", a.topology.clone().unwrap_or_default())),
+            None => join(
+                &repo(),
+                &format!(
+                    "output/{}/manifest.yaml",
+                    a.topology.clone().unwrap_or_default()
+                ),
+            ),
         };
         let stalled = stalled_attempts(&doc);
-        let last = attempts(&doc).iter().rev().find(|x| reached_sub(x)).cloned();
+        let last_index = attempts(&doc).iter().rposition(reached_sub);
+        let last = last_index.map(|index| attempts(&doc)[index].clone());
         if let Some(l) = &last {
-            if is(g(l, "status"), "completed") && codex_recovery_requirement(l).is_none() && a.handoff_issue.is_none() && !a.historical.as_ref().is_some_and(truthy) {
+            if is(g(l, "status"), "completed")
+                && codex_recovery_requirement(l).is_none()
+                && a.handoff_issue.is_none()
+                && !a.historical.as_ref().is_some_and(StoredJson::truthy)
+            {
                 return Err(Exit::msg("[relay] STOP: 직전 attempt 가 completed 다 — 이을 중단점이 없다.\n  → 새 과업이면 새 --context-id 로 `--task` 를 연다."));
             }
         }
-        if let Some(l) = &last {
+        if let (Some(l), Some(index)) = (&last, last_index) {
             let svcs = g(l, "running_services");
             if pv::is_list(svcs) && !items(svcs).is_empty() {
-                let names: Vec<String> = items(svcs).iter().filter(|x| pv::is_dict(x)).map(|x| py_str(g(x, "name"))).collect();
+                let names: Vec<String> = items(svcs)
+                    .iter()
+                    .filter(|x| pv::is_dict(x))
+                    .map(|x| py_str(g(x, "name")))
+                    .collect();
                 return Err(Exit::msg(format!(
                     "[relay] STOP: 직전 턴이 서비스를 남긴 채 끝났다 — {}\n  그 상태로 다음 턴을 열면 두 서빙이 같은 호스트 메모리를 두고 다툰다.\n  → 서브에 정리를 지시하거나(A2A 제어명령), 의도적 상주면 그 사실을\n    `--task` 본문에 적고 **새 context** 로 열어라(우회로 잇지 않는다).",
                     names.join(", ")
@@ -330,11 +463,8 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 Some(c) => s(&c),
                 None => g(&doc, "campaign_id").clone(),
             };
-            let cv = match &a.historical {
-                Some(h) => h.clone(),
-                None => g(&doc, "control_variables").clone(),
-            };
-            let stop = echo_stop_reasons(l, &s(&ctx), &camp, &cv);
+            let stop =
+                ledger_echo_stop_reasons(&doc, index, &s(&ctx), &camp, a.historical.as_ref());
             if !stop.is_empty() {
                 let lines: String = stop.iter().map(|r| format!("  - {r}\n")).collect();
                 return Err(Exit::msg(format!(
@@ -360,18 +490,25 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 return Err(Exit::msg("[relay] STOP: --task-file is empty"));
             }
         } else {
-            a.continuation_source_attempt = pv::int(g(&continuation_instruction(&a.repo_root, &doc)?, "attempt"));
+            a.continuation_source_attempt =
+                pv::int(g(&continuation_instruction(&a.repo_root, &doc)?, "attempt"));
             task = assemble_continuation(&a.repo_root, &doc, &pend)?;
         }
         if let Some(h) = &a.handoff_issue {
             task = format!("[실제 인계 문제의 정정·설명 요청] {h}\n{task}");
         }
-        let last_out = last.as_ref().map(|l| g(l, "budget_outcome").clone()).unwrap_or(V::None);
+        let last_out = last
+            .as_ref()
+            .map(|l| g(l, "budget_outcome").clone())
+            .unwrap_or(V::Null);
         if !a.apply {
             say(&format!("[relay] --continue DRY-RUN · context={ctx}"));
             let slot = a.ladder[next_runner_index(&doc, &a.ladder)].clone();
             let (effort, source) = runner_effort(&a, &slot);
-            say(&format!("[relay] 추론 강도 선언: runner={} effort={effort} source={source}", py_str(g(&slot, "name"))));
+            say(&format!(
+                "[relay] 추론 강도 선언: runner={} effort={effort} source={source}",
+                py_str(g(&slot, "name"))
+            ));
             let sid = g(&lks, "session_id");
             say(&format!(
                 "[relay] 마지막 알려진 세션: {} (attempt {} · sub_status={} · budget={}) → `--resume <id|new>` 로 선언하라",
@@ -380,7 +517,8 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 py_str(g(&lks, "status")),
                 py_str(g(&lks, "budget_outcome"))
             ));
-            let (text, flags) = continuation_budget_preview(&doc, &a.ladder, last.as_ref(), a.timeout_seconds)?;
+            let (text, flags) =
+                continuation_budget_preview(&doc, &a.ladder, last.as_ref(), a.timeout_seconds)?;
             say(&format!(
                 "[relay] 예산 사실: {text} · 직전 결과 {} · 대기 요청 {}건 · 전진 없는 연속 attempt {stalled}회",
                 py_str(&last_out),
@@ -393,10 +531,16 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
             say(&rule);
             say_raw(&task);
             say(&rule);
-            say(&format!("[relay] 위 본문으로 위임하려면 {flags} 을 선언해 --apply 하라."));
+            say(&format!(
+                "[relay] 위 본문으로 위임하려면 {flags} 을 선언해 --apply 하라."
+            ));
             return Ok(0);
         }
-        let bud = declared_budget(&a, a.timeout_seconds, a.budget_source.as_deref().unwrap_or(""))?;
+        let bud = declared_budget(
+            &a,
+            a.timeout_seconds,
+            a.budget_source.as_deref().unwrap_or(""),
+        )?;
         let resume = require_resume(a.resume.as_deref(), &lks)?;
         return run_attempt(&mut a, &mut doc, &lp, &task, &bud, &resume);
     }
@@ -406,7 +550,10 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     let mut task = a.task.clone().unwrap_or_default();
     if let Some(control) = a.campaign_control.clone() {
-        let (Some(camp), Some(node)) = (a.campaign_id.clone().filter(|c| !c.is_empty()), a.node.clone().filter(|n| !n.is_empty())) else {
+        let (Some(camp), Some(node)) = (
+            a.campaign_id.clone().filter(|c| !c.is_empty()),
+            a.node.clone().filter(|n| !n.is_empty()),
+        ) else {
             return Err(Exit::msg("[relay] STOP: --campaign-control 은 --campaign-id 와 --node 가 필요하다(이름 추론 ✗)"));
         };
         if !task.is_empty() || nonempty(&a.task_file) {
@@ -417,10 +564,21 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         let life;
         if a.orphan_sweep {
             if control != "abandon" {
-                return Err(Exit::msg("[relay] STOP: --orphan-sweep 은 --campaign-control abandon 하고만 쓴다"));
+                return Err(Exit::msg(
+                    "[relay] STOP: --orphan-sweep 은 --campaign-control abandon 하고만 쓴다",
+                ));
             }
-            a.sweep_ids = camp.split(',').map(strip).filter(|c| !c.is_empty()).collect();
-            let present: Vec<String> = a.sweep_ids.iter().filter(|c| Path::new(&a.repo_root).join("campaigns").join(c).exists()).cloned().collect();
+            a.sweep_ids = camp
+                .split(',')
+                .map(strip)
+                .filter(|c| !c.is_empty())
+                .collect();
+            let present: Vec<String> = a
+                .sweep_ids
+                .iter()
+                .filter(|c| Path::new(&a.repo_root).join("campaigns").join(c).exists())
+                .cloned()
+                .collect();
             if !present.is_empty() {
                 return Err(Exit::msg(format!(
                     "[relay] STOP: 메인에 campaigns/{} 이 있다 — orphan sweep 이 아니라 메인 `--abandon` 뒤 전파로 간다(정식 경로)",
@@ -460,10 +618,22 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                         py_str(g(&life, "close_reason"))
                     )));
                 }
-                let closed = read_journey(&mbase).into_iter().rev().find(|e| pv::is_dict(e) && is(g(e, "kind"), "campaign_closed")).unwrap_or_else(pv::empty);
-                reason = a.reason.clone().filter(|r| !r.is_empty()).or_else(|| pv::st(g(&closed, "note")).filter(|n| !n.is_empty()));
+                let closed = read_journey(&mbase)
+                    .into_iter()
+                    .rev()
+                    .find(|e| pv::is_dict(e) && is(g(e, "kind"), "campaign_closed"))
+                    .unwrap_or_else(pv::empty);
+                reason = a
+                    .reason
+                    .clone()
+                    .filter(|r| !r.is_empty())
+                    .or_else(|| pv::st(g(&closed, "note")).filter(|n| !n.is_empty()));
             } else {
-                let want = if control == "suspend" { "suspended" } else { "active" };
+                let want = if control == "suspend" {
+                    "suspended"
+                } else {
+                    "active"
+                };
                 if state != want && state != "resume_pending" {
                     return Err(Exit::msg(format!(
                         "[relay] STOP: 메인 {camp} 은 {state} 다 — {control} 를 서브에 전할 상태가 아니다(메인 전이가 먼저)"
@@ -471,20 +641,39 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 }
             }
         }
-        let slice = if control == "reslice" { Some(emit_slice(&a.repo_root, &camp, &node)?) } else { None };
+        let slice = if control == "reslice" {
+            Some(emit_slice(&a.repo_root, &camp, &node)?)
+        } else {
+            None
+        };
         a.control_slice = slice.clone();
         task = if a.orphan_sweep {
             orphan_sweep_task(&a.sweep_ids, reason.as_deref().unwrap_or(""))
         } else {
-            campaign_control_task(&camp, &control, truthy(g(&life, "interrupted_cells")), reason.as_deref(), slice.as_ref().unwrap_or(&V::None))?
+            campaign_control_task(
+                &camp,
+                &control,
+                truthy(g(&life, "interrupted_cells")),
+                reason.as_deref(),
+                slice.as_ref(),
+            )?
         };
-        set_relay_campaign(if a.orphan_sweep { None } else { Some(camp.clone()) });
+        set_relay_campaign(if a.orphan_sweep {
+            None
+        } else {
+            Some(camp.clone())
+        });
         lp = ledger_path(&a.repo_root, &ctx)?;
         doc = load_ledger(&lp)?;
-        bind_campaign_context(&mut doc, a.node.as_deref(), a.context_kind.as_deref(), a.cell.as_deref())?;
+        bind_campaign_context(
+            &mut doc,
+            a.node.as_deref(),
+            a.context_kind.as_deref(),
+            a.cell.as_deref(),
+        )?;
         set(&mut doc, "campaign_id", s(&camp));
-        if truthy(&a.cv()) {
-            set(&mut doc, "control_variables", a.cv());
+        if cv.truthy() {
+            doc.set_controls(&cv);
         }
         if nonempty(&a.runners) {
             let names: Vec<String> = a.ladder.iter().map(|r| py_str(g(r, "name"))).collect();
@@ -500,16 +689,37 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     if let Some(h) = &a.handoff_issue {
         task = format!("[실제 인계 문제의 정정·설명 요청] {h}\n{task}");
     }
-    a.manifest_path = a.manifest.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| join(&repo(), &format!("output/{}/manifest.yaml", a.topology.clone().unwrap_or_default())));
+    a.manifest_path = a
+        .manifest
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| {
+            join(
+                &repo(),
+                &format!(
+                    "output/{}/manifest.yaml",
+                    a.topology.clone().unwrap_or_default()
+                ),
+            )
+        });
     let mut timeout = a.timeout_seconds;
     let mut src = a.budget_source.clone().unwrap_or_default();
     if a.budget_from_phase && timeout.is_none() {
-        let (t, why) = derive_timeout(&a.repo_root, a.campaign_id.as_deref(), a.node.as_deref(), 1.5)?;
+        let (t, why) = derive_timeout(
+            &a.repo_root,
+            a.campaign_id.as_deref(),
+            a.node.as_deref(),
+            1.5,
+        )?;
         timeout = Some(match t {
             Some(x) if x != 0 => x,
             _ => schema_cap("timeout_seconds")?,
         });
-        src = if src.is_empty() { format!("시간 예산 파생: {why}") } else { format!("{src} · 시간 예산 파생: {why}") };
+        src = if src.is_empty() {
+            format!("시간 예산 파생: {why}")
+        } else {
+            format!("{src} · 시간 예산 파생: {why}")
+        };
     }
     let bud = declared_budget(&a, timeout, &src)?;
     let resume = require_resume(a.resume.as_deref(), &last_known_session(&doc))?;
@@ -519,7 +729,9 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
 /// `campaign_init.read_journey(base)`: the JSON lines of `journey.jsonl` (an unparsable line becomes `{"_unparsed": line}`).
 pub fn read_journey(base: &str) -> Vec<V> {
     let path = Path::new(base).join("journey.jsonl");
-    let Ok(t) = std::fs::read_to_string(&path) else { return vec![] };
+    let Ok(t) = std::fs::read_to_string(&path) else {
+        return vec![];
+    };
     crate::py::splitlines(&t)
         .into_iter()
         .map(|l| strip(&l))
@@ -529,7 +741,10 @@ pub fn read_journey(base: &str) -> Vec<V> {
 }
 
 pub fn main(argv: &[String]) -> Res<i32> {
-    if argv.iter().any(|x| x == "--help" || x == "-h" || x == "--self-test") {
+    if argv
+        .iter()
+        .any(|x| x == "--help" || x == "-h" || x == "--self-test")
+    {
         return real_main(argv);
     }
     let mut repo_root = repo();
@@ -543,14 +758,17 @@ pub fn main(argv: &[String]) -> Res<i32> {
         }
         i += 1;
     }
-    let abs = if repo_root.starts_with('/') { norm_path(&repo_root) } else { norm_path(&join(&std::env::current_dir().unwrap_or_default().display().to_string(), &repo_root)) };
+    let abs = if repo_root.starts_with('/') {
+        norm_path(&repo_root)
+    } else {
+        norm_path(&join(
+            &std::env::current_dir()
+                .unwrap_or_default()
+                .display()
+                .to_string(),
+            &repo_root,
+        ))
+    };
     let _lock = state_lock(&format!("{abs}/output/.relay-dispatch"), false)?;
     real_main(argv)
-}
-
-impl Args {
-    /// `a.control_variables` (None when unset).
-    pub fn cv(&self) -> V {
-        self.control_variables.clone().unwrap_or(V::None)
-    }
 }

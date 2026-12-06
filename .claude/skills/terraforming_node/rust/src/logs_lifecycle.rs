@@ -7,11 +7,12 @@
 //! Exit: 0 success · 1 argument/input error · 2 self-test failure (argparse usage errors are 2).
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
+use crate::bb;
 use crate::py;
 use crate::pytime::{strptime, DateTime};
-use agent_runtime_support::pynumber::{float_from_str, round_to_places};
-use agent_runtime_support::pystr::{decimal_digit_value, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::python_default;
+use agent_runtime_support::serde_json::{json, Number, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -23,7 +24,7 @@ pub fn parse_now(text: &str) -> Result<DateTime, String> {
     strptime(text, "%Y-%m-%dT%H:%M:%SZ").ok_or_else(|| {
         format!(
             "logs_lifecycle: --now must be 'YYYY-MM-DDTHH:MM:SSZ', got {}",
-            PyStr::new(text).repr()
+            bb::repr(text)
         )
     })
 }
@@ -31,10 +32,7 @@ pub fn parse_now(text: &str) -> Result<DateTime, String> {
 /// `_DAY_RE.match(name)`: `^(\d{4}-\d{2}-\d{2})\.csv(\.(gz|zst))?$` -> (day, compressed).
 fn day_of(name: &str) -> Option<(String, bool)> {
     let c: Vec<char> = name.chars().collect();
-    let d = |i: usize| {
-        c.get(i)
-            .is_some_and(|&x| decimal_digit_value(x as u32).is_some())
-    };
+    let d = |i: usize| c.get(i).is_some_and(|&x| bb::decimal_digit(x).is_some());
     let ok = (0..4).all(d)
         && c.get(4) == Some(&'-')
         && d(5)
@@ -96,7 +94,7 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
 }
 
 fn num(t: &str) -> Option<f64> {
-    float_from_str(&PyStr::new(t)).ok()
+    bb::parse_float(t).ok()
 }
 
 fn sorted(v: &[f64]) -> Vec<f64> {
@@ -105,29 +103,20 @@ fn sorted(v: &[f64]) -> Vec<f64> {
     s
 }
 
-fn pct(vals: &[f64], q: f64) -> PyValue {
+fn pct(vals: &[f64], q: f64) -> Option<f64> {
     if vals.is_empty() {
-        return PyValue::None;
+        return None;
     }
     let s = sorted(vals);
     let r = (q * (s.len() as f64 - 1.0)).round_ties_even() as i64;
     let i = (s.len() as i64 - 1).min(r.max(0)) as usize;
-    PyValue::Float(round_to_places(s[i], 3))
+    Some(bb::round_decimal(s[i], 3))
 }
-fn fmin(v: &[f64]) -> PyValue {
-    v.iter()
-        .copied()
-        .reduce(|a, b| if b < a { b } else { a })
-        .map_or(PyValue::None, PyValue::Float)
+fn fmin(v: &[f64]) -> Option<f64> {
+    v.iter().copied().reduce(|a, b| if b < a { b } else { a })
 }
-fn fmax(v: &[f64]) -> PyValue {
-    v.iter()
-        .copied()
-        .reduce(|a, b| if b > a { b } else { a })
-        .map_or(PyValue::None, PyValue::Float)
-}
-fn int(n: usize) -> PyValue {
-    PyValue::int(n as i64)
+fn fmax(v: &[f64]) -> Option<f64> {
+    v.iter().copied().reduce(|a, b| if b > a { b } else { a })
 }
 
 fn read_lines(path: &Path) -> Option<Vec<String>> {
@@ -155,7 +144,7 @@ fn read_lines(path: &Path) -> Option<Vec<String>> {
 }
 
 /// Raw CSV -> daily envelope statistics (compressed copies are read too).
-pub fn build_rollup(csv_path: &Path, day: &str) -> Option<PyValue> {
+fn build_rollup(csv_path: &Path, day: &str) -> Option<String> {
     let lines = read_lines(csv_path)?;
     if lines.is_empty() {
         return None;
@@ -211,67 +200,103 @@ pub fn build_rollup(csv_path: &Path, day: &str) -> Option<PyValue> {
             pwr.push(x);
         }
     }
-    let d = |pairs: Vec<(&str, PyValue)>| py::dict(pairs);
-    Some(d(vec![
-        ("schema_version", PyValue::int(SCHEMA_VERSION)),
-        ("day", py::s(day)),
-        ("samples", int(n)),
+    let stats = |values: &[(&'static str, Option<f64>)]| {
+        values
+            .iter()
+            .map(|(key, value)| (*key, Statistic::Reading(*value)))
+            .collect()
+    };
+    let mut descent: BTreeMap<_, _> = stats(&[
+        ("p50", pct(&falling, 0.50)),
+        ("p90", pct(&falling, 0.90)),
+        ("p99", pct(&falling, 0.99)),
+        ("max", fmax(&falling)),
+    ]);
+    descent.insert("falling_samples", Statistic::Count(falling.len()));
+    let mut soc_stats: BTreeMap<_, _> = stats(&[
+        ("p50", pct(&soc, 0.50)),
+        ("p95", pct(&soc, 0.95)),
+        ("p99", pct(&soc, 0.99)),
+        ("max", fmax(&soc)),
+    ]);
+    soc_stats.insert("samples", Statistic::Count(soc.len()));
+    soc_stats.insert("column_present", Statistic::Flag(isoc.is_some()));
+
+    let sections = [
+        ("descent_rate_mib_s", descent),
+        (
+            "gpu_power_w",
+            stats(&[("p50", pct(&pwr, 0.50)), ("max", fmax(&pwr))]),
+        ),
+        (
+            "gpu_temp_c",
+            stats(&[("p50", pct(&temp, 0.50)), ("max", fmax(&temp))]),
+        ),
         (
             "mem_avail_mib",
-            d(vec![
+            stats(&[
                 ("min", fmin(&mem)),
                 ("p01", pct(&mem, 0.01)),
                 ("p50", pct(&mem, 0.50)),
                 ("max", fmax(&mem)),
             ]),
         ),
-        (
-            "descent_rate_mib_s",
-            d(vec![
-                ("falling_samples", int(falling.len())),
-                ("p50", pct(&falling, 0.50)),
-                ("p90", pct(&falling, 0.90)),
-                ("p99", pct(&falling, 0.99)),
-                ("max", fmax(&falling)),
-            ]),
-        ),
-        (
-            "gpu_temp_c",
-            d(vec![("p50", pct(&temp, 0.50)), ("max", fmax(&temp))]),
-        ),
-        (
-            "gpu_power_w",
-            d(vec![("p50", pct(&pwr, 0.50)), ("max", fmax(&pwr))]),
-        ),
-        (
-            "soc_temp_c",
-            d(vec![
-                ("samples", int(soc.len())),
-                ("p50", pct(&soc, 0.50)),
-                ("p95", pct(&soc, 0.95)),
-                ("p99", pct(&soc, 0.99)),
-                ("max", fmax(&soc)),
-                ("column_present", PyValue::Bool(isoc.is_some())),
-            ]),
-        ),
-    ]))
+        ("soc_temp_c", soc_stats),
+    ];
+    let mut text = encode_rollup(day, n, &sections);
+    text.push('\n');
+    Some(text)
 }
 
-/// `sort_keys=True` applied to every mapping.
-pub fn sort_keys(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut items: Vec<(PyStr, PyValue)> =
-                d.iter().map(|(k, x)| (k.clone(), sort_keys(x))).collect();
-            items.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut o = PyDict::new();
-            for (k, x) in items {
-                o.insert(k, x);
-            }
-            PyValue::Dict(o)
-        }
-        PyValue::List(l) => PyValue::List(l.iter().map(sort_keys).collect()),
-        other => other.clone(),
+#[derive(Clone, Copy)]
+enum Statistic {
+    Reading(Option<f64>),
+    Count(usize),
+    Flag(bool),
+}
+
+type Section = (&'static str, BTreeMap<&'static str, Statistic>);
+
+fn encode_rollup(day: &str, count: usize, sections: &[Section]) -> String {
+    let mut nonfinite = false;
+    let mut record = json!({"day": day, "samples": count, "schema_version": SCHEMA_VERSION});
+    for (name, stats) in sections {
+        record[*name] = Value::Object(
+            stats
+                .iter()
+                .map(|(&key, &stat)| {
+                    let value = match stat {
+                        Statistic::Reading(Some(x)) => {
+                            Number::from_f64(x).map(Value::Number).unwrap_or_else(|| {
+                                nonfinite = true;
+                                let token = if x.is_nan() {
+                                    "NaN"
+                                } else if x.is_sign_negative() {
+                                    "-Infinity"
+                                } else {
+                                    "Infinity"
+                                };
+                                Value::from(token)
+                            })
+                        }
+                        Statistic::Reading(None) => Value::Null,
+                        Statistic::Count(n) => json!(n),
+                        Statistic::Flag(flag) => json!(flag),
+                    };
+                    (key.to_owned(), value)
+                })
+                .collect(),
+        );
+    }
+    let text = crate::agent_control::pyhelp::dumps_sorted_pretty(&record);
+    if nonfinite {
+        // The validated day is the only string field. The statistic strings
+        // above mark the unquoted tokens accepted by historical readers.
+        text.replace(": \"NaN\"", ": NaN")
+            .replace(": \"-Infinity\"", ": -Infinity")
+            .replace(": \"Infinity\"", ": Infinity")
+    } else {
+        text
     }
 }
 
@@ -279,21 +304,20 @@ fn io(e: std::io::Error, p: &Path) -> String {
     crate::pathfmt::os_error(&e, &p.display().to_string())
 }
 
-pub fn append_event(
+fn append_event(
     node_dir: &Path,
     now: &DateTime,
     kind: &str,
-    extra: Vec<(&str, PyValue)>,
+    extra: impl IntoIterator<Item = (&'static str, Value)>,
 ) -> Result<(), String> {
     let ev = node_dir.join("events");
     std::fs::create_dir_all(&ev).map_err(|e| io(e, &ev))?;
-    let mut rec = vec![
-        ("ts", py::s(&now.iso_z())),
-        ("kind", py::s(kind)),
-        ("source", py::s("logs_lifecycle")),
-    ];
-    rec.extend(extra);
-    let line = py::dumps_unicode(&sort_keys(&py::dict(rec)));
+    let mut record = json!({"ts": now.iso_z(), "kind": kind, "source": "logs_lifecycle"});
+    for (key, value) in extra {
+        record[key] = value;
+    }
+    record.sort_all_objects();
+    let line = python_default(&record);
     let p = ev.join(format!("{}-{:02}.jsonl", now.year, now.month));
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
@@ -387,13 +411,12 @@ pub fn enforce(
         if target.exists() || day == today_iso {
             continue;
         }
-        let Some(stats) = build_rollup(&path, &day) else {
+        let Some(text) = build_rollup(&path, &day) else {
             continue;
         };
         a.rolled_up.push(day.clone());
         if apply {
-            let text = py::dumps_pretty(&sort_keys(&stats));
-            std::fs::write(&target, format!("{text}\n")).map_err(|e| io(e, &target))?;
+            std::fs::write(&target, text).map_err(|e| io(e, &target))?;
         }
     }
     for (day, path, comp) in list_sample_files(&samples) {
@@ -411,10 +434,10 @@ pub fn enforce(
                     node_dir,
                     now,
                     "log_compressed",
-                    vec![
-                        ("day", py::s(&day)),
-                        ("age_days", PyValue::int(age)),
-                        ("method", py::s(method)),
+                    [
+                        ("day", Value::from(day)),
+                        ("age_days", Value::from(age)),
+                        ("method", Value::from(method)),
                     ],
                 )?;
             }
@@ -442,11 +465,11 @@ pub fn enforce(
                     node_dir,
                     now,
                     "log_evicted",
-                    vec![
-                        ("day", py::s(&day)),
-                        ("reason", py::s("age")),
-                        ("age_days", PyValue::int(age)),
-                        ("bytes", PyValue::int(size)),
+                    [
+                        ("day", Value::from(day)),
+                        ("reason", Value::from("age")),
+                        ("age_days", Value::from(age)),
+                        ("bytes", Value::from(size)),
                     ],
                 )?;
             }
@@ -477,11 +500,11 @@ pub fn enforce(
                     node_dir,
                     now,
                     "log_evicted",
-                    vec![
-                        ("day", py::s(&day)),
-                        ("reason", py::s("capacity")),
-                        ("bytes", PyValue::int(size)),
-                        ("cap_mib", PyValue::int(lim.cap_mib)),
+                    [
+                        ("day", Value::from(day)),
+                        ("reason", Value::from("capacity")),
+                        ("bytes", Value::from(size)),
+                        ("cap_mib", Value::from(lim.cap_mib)),
                     ],
                 )?;
             }
@@ -540,6 +563,7 @@ fn temp_dir() -> PathBuf {
 }
 
 fn self_test() -> i32 {
+    use agent_runtime_support::serde_json::Value;
     let mut checks: Vec<(String, bool)> = vec![];
     let mut ck = |n: &str, c: bool| checks.push((n.to_string(), c));
     let now = parse_now("2026-07-31T00:00:00Z").expect("fixed time");
@@ -584,66 +608,59 @@ fn self_test() -> i32 {
             117000,
             Some(&[46, 47, 91, 92, 93, 47, 46, 46, 47, 95]),
         );
-        let r_soc =
-            build_rollup(&sd2.join("2026-07-30.csv"), "2026-07-30").unwrap_or(PyValue::None);
-        let sc = py::get(&r_soc, "soc_temp_c")
-            .cloned()
-            .unwrap_or(PyValue::None);
+        let r_soc = build_rollup(&sd2.join("2026-07-30.csv"), "2026-07-30")
+            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .unwrap_or(Value::Null);
+        let sc = r_soc.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
             "SoC 열 rollup: 열 존재 표기",
-            matches!(py::get(&sc, "column_present"), Some(PyValue::Bool(true))),
+            matches!(sc.get("column_present"), Some(Value::Bool(true))),
         );
         ck(
             "SoC 열 rollup: 최대값",
-            matches!(py::get(&sc, "max"), Some(PyValue::Float(x)) if *x == 95.0),
+            matches!(sc.get("max"), Some(Value::Number(x)) if x.is_f64() && x.as_f64() == Some(95.0)),
         );
         ck(
             "SoC 열 rollup: 표본수",
-            py::get(&sc, "samples") == Some(&PyValue::int(10)),
+            sc.get("samples") == Some(&Value::from(10)),
         );
         ck(
             "SoC 열 rollup: 꼬리 분위(교정 입력)",
-            !matches!(py::get(&sc, "p95"), Some(PyValue::None))
-                && !matches!(py::get(&sc, "p99"), Some(PyValue::None)),
+            !matches!(sc.get("p95"), Some(Value::Null))
+                && !matches!(sc.get("p99"), Some(Value::Null)),
         );
-        let r_old = build_rollup(&sd.join("2026-07-30.csv"), "2026-07-30").unwrap_or(PyValue::None);
-        let so = py::get(&r_old, "soc_temp_c")
-            .cloned()
-            .unwrap_or(PyValue::None);
+        let r_old = build_rollup(&sd.join("2026-07-30.csv"), "2026-07-30")
+            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .unwrap_or(Value::Null);
+        let so = r_old.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 열 부재를 정직 표기",
-            matches!(py::get(&so, "column_present"), Some(PyValue::Bool(false)))
-                && matches!(py::get(&so, "max"), Some(PyValue::None))
-                && py::get(&so, "samples") == Some(&PyValue::int(0)),
+            matches!(so.get("column_present"), Some(Value::Bool(false)))
+                && matches!(so.get("max"), Some(Value::Null))
+                && so.get("samples") == Some(&Value::from(0)),
         );
-        let gp = py::get(&r_old, "gpu_power_w")
-            .cloned()
-            .unwrap_or(PyValue::None);
-        let mm = py::get(&r_old, "mem_avail_mib")
-            .cloned()
-            .unwrap_or(PyValue::None);
+        let gp = r_old.get("gpu_power_w").cloned().unwrap_or(Value::Null);
+        let mm = r_old.get("mem_avail_mib").cloned().unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 부재가 기존 통계를 버리지 않는다(회귀 고정)",
-            !matches!(py::get(&gp, "max"), Some(PyValue::None))
-                && !matches!(py::get(&mm, "min"), Some(PyValue::None)),
+            !matches!(gp.get("max"), Some(Value::Null))
+                && !matches!(mm.get("min"), Some(Value::Null)),
         );
         enforce(&nd, &now, &lim(DEFAULT_CAP_MIB), true)?;
         ck(
             "rollup 파일 생성",
             nd.join("rollup").join("2026-07-30.json").exists(),
         );
-        let r = agent_runtime_support::pyjson::loads(
+        let r = crate::agent_control::pyhelp::load_wire(
             &std::fs::read_to_string(nd.join("rollup").join("2026-07-30.json"))
                 .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let dr = py::get(&r, "descent_rate_mib_s")
-            .cloned()
-            .unwrap_or(PyValue::None);
+        let dr = r.get("descent_rate_mib_s").cloned().unwrap_or(Value::Null);
         ck(
             "rollup 통계 내용",
-            py::get(&r, "samples") == Some(&PyValue::int(5))
-                && matches!(py::get(&dr, "max"), Some(PyValue::Float(x)) if *x == 100.0),
+            r.get("samples") == Some(&Value::from(5))
+                && matches!(dr.get("max"), Some(Value::Number(x)) if x.is_f64() && x.as_f64() == Some(100.0)),
         );
         ck(
             "rollup 이 압축보다 먼저(원시 잃어도 통계 남음)",
@@ -722,7 +739,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 
@@ -793,8 +810,8 @@ pub fn main(args: &[String]) -> i32 {
     let mib = |b: f64| b / 1048576.0;
     println!(
         "[lifecycle] 총량 {} MiB / 상한 {} MiB{}",
-        agent_runtime_support::pynumber::format_fixed(mib(res.total_bytes_after as f64), 1),
-        agent_runtime_support::pynumber::format_fixed(mib(res.cap_bytes as f64), 0),
+        bb::fixed(mib(res.total_bytes_after as f64), 1),
+        bb::fixed(mib(res.cap_bytes as f64), 0),
         if res.over_cap {
             "  ★상한 초과 지속"
         } else {

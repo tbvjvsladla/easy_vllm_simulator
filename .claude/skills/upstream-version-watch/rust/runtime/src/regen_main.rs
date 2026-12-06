@@ -16,30 +16,32 @@
 //! The self-test is the source's own checks run on the native pieces: its mocks of `importlib.metadata` and `urlretrieve` become inputs of the
 //! shared helpers (`identity_of`, `wheel_metadata_via` with a file copy), so the temporary directories it creates really exist and are removed.
 
+use recipe_runtime::error::ErrorKind;
+
 use crate::fetch_https::FetchEnvironment;
 use crate::host::Sink;
 use crate::http_direct::{Dial, PyException};
 use crate::installed_dist::InstalledProfile;
-use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::regen_flow::{
-    identity_of, installed_metadata, wheel_metadata, wheel_metadata_via, FlowError, Stage,
+    identity_of, read_installed_metadata, read_wheel_metadata_text, wheel_metadata_via, FlowError,
+    Stage,
 };
 use crate::regen_traceback::{report, PrintSite, Scheme, Site};
-use crate::requirements_rules::{parse_requirement_texts, Parsed};
+use crate::requirements_rules::{
+    mentions_transformers, parse_utf8_requirements, Metadata, Parsed, EXEMPT_VERSION,
+};
 use crate::runtime_patch::StdioProfile;
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use crate::zip_archive::write_stored_archive;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use recipe_runtime::cliparse::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 
 pub const PROGRAM: &str = "regen_requirements.sh";
 const INSTALLED_SOURCE: &str = "importlib.metadata.distribution('vllm').metadata (container)";
@@ -60,7 +62,7 @@ pub enum BaseChoice {
 /// What a run is on.
 pub struct RegenWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     pub environment: &'a FetchEnvironment,
@@ -76,7 +78,7 @@ impl<'a> RegenWorld<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: &'a mut dyn Sink,
-        argv: &'a [PyStr],
+        argv: &'a [std::ffi::OsString],
         columns: Option<&'a str>,
         profile: StdioProfile,
         environment: &'a FetchEnvironment,
@@ -118,12 +120,12 @@ pub enum Stop {
         site: Site,
     },
     /// A report already in its final text (a failed `print`, a failed write of argparse's output).
-    Rendered(PyStr),
+    Rendered(String),
     Refused(Refusal),
 }
 
 impl Stop {
-    pub fn report(&self, script: &PyStr) -> Option<PyStr> {
+    pub fn report(&self, script: &str) -> Option<String> {
         match self {
             Stop::Raised { error, site } => Some(report(error, site, script)),
             Stop::Rendered(text) => Some(text.clone()),
@@ -171,7 +173,7 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--from-wheel-url"],
                 "from_wheel_url",
-                Kind::Text,
+                Kind::Utf8,
                 Some("wheel URL (호스트, 빌드 전 1차 생성)"),
                 Some(0),
             ),
@@ -198,49 +200,38 @@ pub fn spec(prog: &str) -> Spec {
 
 /// The parsed command line.
 struct Arguments {
-    from_wheel_url: Option<PyStr>,
-    use_installed: bool,
-    self_test: bool,
-    out: PyStr,
+    mode: Mode,
+    out: std::path::PathBuf,
+}
+
+enum Mode {
+    Wheel(String),
+    Installed,
+    SelfTest,
 }
 
 fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
-    let text = |dest: &str| match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
-        _ => None,
+    let text = |dest| crate::gate_cli::text(values, dest);
+    let mode = if values.contains_key("self_test") {
+        Mode::SelfTest
+    } else if values.contains_key("use_installed") {
+        Mode::Installed
+    } else {
+        Mode::Wheel(text("from_wheel_url").expect("the mode group is required"))
     };
     Arguments {
-        from_wheel_url: text("from_wheel_url"),
-        use_installed: values.contains_key("use_installed"),
-        self_test: values.contains_key("self_test"),
-        out: text("out").unwrap_or_else(|| PyStr::new("requirements.txt")),
-    }
-}
-
-/// The common help formatter puts a description paragraph after the usage; this parser has none: the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
+        mode,
+        out: crate::gate_cli::path(values, "out").unwrap_or_else(|| "requirements.txt".into()),
     }
 }
 
 fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
-    let program = world
-        .argv
-        .first()
-        .map_or_else(|| PROGRAM.to_string(), basename);
+    let program = world.argv.first().map_or_else(
+        || PROGRAM.to_string(),
+        |path| crate::gate_cli::program_name(path),
+    );
     let spec = spec(&program);
-    let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+    let usage = format_usage(&spec, terminal_width(world.columns)).to_owned();
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
         Outcome::Values(values) => return Ok(arguments_of(&values)),
         Outcome::Exit {
@@ -248,13 +239,15 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
+            let stdout = crate::gate_cli::compact_help(&stdout);
+            let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -262,39 +255,24 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
     }
     if let Some(mut failure) = world.host.take_parser_failure() {
         if failure.raised.cause.is_none() {
-            if let Some(context) = message.as_ref().and_then(argument_error) {
+            if let Some(context) = message.as_deref().and_then(argument_error) {
                 failure.raised.cause = Some(Box::new(context));
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(failure.raised.report()));
+        return Err(Stop::Rendered(failure.raised.report().to_string()));
     }
     Err(Stop::Exit(status))
 }
 
 /// The path the traceback frames name for the script: `argv[0]` when it ends in the script's name (made absolute against the working directory
 /// when it is relative and has a directory part), else the canonical name.
-pub fn script_file(argv0: Option<&PyStr>) -> PyStr {
-    let Some(path) = argv0.filter(|path| basename(path) == PROGRAM) else {
-        return PyStr::new(PROGRAM);
-    };
-    let points = path.code_points();
-    let is_relative = points.first() != Some(&u32::from('/'));
-    let has_directory = points.contains(&u32::from('/'));
-    match std::env::current_dir() {
-        Ok(cwd) if is_relative && has_directory => {
-            use std::os::unix::ffi::OsStrExt;
-            let mut absolute = PyStr::from_surrogateescape(cwd.as_os_str().as_bytes());
-            absolute.push_str("/");
-            absolute.push_py(path);
-            absolute
-        }
-        _ => path.clone(),
-    }
+pub(crate) fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    crate::gate_cli::script_path(argv0, PROGRAM, false)
 }
 
-fn scheme_of(url: &PyStr) -> Scheme {
-    let text = url.to_utf8().unwrap_or_default().to_ascii_lowercase();
+fn scheme_of(url: &str) -> Scheme {
+    let text = url.to_ascii_lowercase();
     match text.split_once(':').map(|(scheme, _)| scheme) {
         Some("http") => Scheme::Http,
         Some("https") => Scheme::Https,
@@ -324,73 +302,65 @@ fn flow_failure(error: FlowError, site: impl Fn(Stage) -> Site) -> Stop {
 }
 
 /// `print(text)` for one report line of the run.
-fn print_line(
+fn print_line(world: &mut RegenWorld<'_>, text: &str, site: PrintSite, script: &str) -> Flow<()> {
+    print_line_bytes(world, text.as_bytes(), site, script)
+}
+
+fn print_line_bytes(
     world: &mut RegenWorld<'_>,
-    text: &PyStr,
+    text: &[u8],
     site: PrintSite,
-    script: &PyStr,
+    script: &str,
 ) -> Flow<()> {
     use crate::regen_traceback::print_report;
     if world.profile == StdioProfile::AsciiStrict {
-        if let Some(block) = ascii_encode_error(text) {
+        if let Some(block) =
+            ascii_encode_error(agent_runtime_support::encoding::surrogateescaped(text))
+        {
             return Err(Stop::Rendered(print_report(site, &block, script)));
         }
     }
     let written: Done<()> = world
         .host
-        .out(text)
-        .and_then(|()| world.host.out(&PyStr::new("\n")));
-    written.map_err(|failure| Stop::Rendered(print_report(site, &failure.raised.report(), script)))
-}
-
-/// Whether any requirement text starts (up to `< > = ! [`, a space or `;`) with the package `transformers`, after `strip().lower()`.
-fn mentions_transformers(requirements: &[PyStr]) -> bool {
-    requirements.iter().any(|requirement| {
-        let points = requirement.code_points();
-        let end = points
-            .iter()
-            .position(|&code| "<>=![ ;".chars().any(|ch| u32::from(ch) == code))
-            .unwrap_or(points.len());
-        let name = PyStr::from_code_points(points[..end].to_vec()).strip();
-        name.to_utf8().is_some_and(|name| {
-            agent_runtime_support::pylower::python_lower(&name) == "transformers"
-        })
+        .out_bytes(text)
+        .and_then(|()| world.host.out("\n"));
+    written.map_err(|failure| {
+        Stop::Rendered(print_report(
+            site,
+            &failure.raised.report().to_string(),
+            script,
+        ))
     })
 }
 
-/// The header text and the report lines of a finished read.
+/// The header text and report lines of a finished read.
 struct Report {
-    header: PyStr,
+    header: String,
     exemption_printed: bool,
 }
 
-fn build_header(
-    source: &PyStr,
-    version: &PyStr,
-    requirements: &[PyStr],
-    parsed: &Parsed,
-) -> Report {
-    let mut header = PyStr::new(
-        "# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ",
-    );
-    header.push_py(source);
+fn build_header(source: &str, version: &str, requirements: &[String], parsed: &Parsed) -> Report {
+    let mut header =
+        ("# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ")
+            .to_owned();
+    header.push_str(source);
     header.push_str("\n# distribution METADATA Version: ");
-    header.push_py(version);
+    header.push_str(version);
     header.push_str(
         "\n# base 제공분(torch/torchvision/torchaudio/setuptools)은 제외(--no-deps 보호).\n# extra(fastapi[standard] 등)는 그대로 — pip 가 빌드 시 transitive(uvicorn→uvloop) 해소.\n",
     );
     if !parsed.applied.is_empty() {
         header.push_str("# ⚠ KNOWN_INCOMPAT 천장 적용(시간드리프트 회귀 차단; upstream 수정 시 regen_requirements.sh KNOWN_INCOMPAT 에서 제거): ");
-        header.push_str(&joined(&parsed.applied, "; "));
-        header.push_str("\n");
+        header.push_str(&parsed.applied.join("; "));
+        header.push('\n');
     }
-    let exact_version = version.equals(crate::requirements_rules::EXEMPT_VERSION);
+    let exact_version = version == EXEMPT_VERSION;
     if exact_version && mentions_transformers(requirements) {
         header.push_str(&format!("# {EXEMPTION_NOTE}\n"));
     }
     // line 180 of the original asks the RENDERED header, not the condition that wrote the note: any header text that carries the marker counts,
     // the `# source:` line included
-    let exemption_printed = exact_version && contains_text(&header, EXEMPTION_MARKER);
+    let exemption_printed = exact_version && header.contains(EXEMPTION_MARKER);
     Report {
         header,
         exemption_printed,
@@ -398,45 +368,23 @@ fn build_header(
 }
 
 /// `needle in text` for code points.
-fn contains_text(text: &PyStr, needle: &str) -> bool {
-    let needle: Vec<u32> = needle.chars().map(u32::from).collect();
-    text.code_points()
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
-fn joined(items: &[PyStr], separator: &str) -> String {
-    items
-        .iter()
-        .map(|item| item.to_utf8().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join(separator)
-}
-
 /// `open(a.out, "w", encoding="utf-8")` and the one write of `text`: the file is created or truncated in place (links followed).
-fn write_output(out: &PyStr, text: &PyStr) -> Flow<()> {
+fn write_output(out: &std::path::Path, text: &str) -> Flow<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let site = Site::OpenOutput;
-    let name = out.to_surrogateescape_bytes().map_err(|_| {
-        refusal(
-            "output_name",
-            "the output name cannot be encoded for the file system",
-        )
-    })?;
-    if name.contains(&0) {
+    if out.as_os_str().as_bytes().contains(&0) {
         return Err(Stop::Raised {
-            error: Box::new(builtin("ValueError", "embedded null byte")),
+            error: Box::new(builtin(ErrorKind::Value, "embedded null byte")),
             site,
         });
     }
-    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(name));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o666)
-        .open(&path)
+        .open(out)
         .map_err(|error| match os_error_with_filename(&error, out) {
             Some(raised) => Stop::Raised {
                 error: Box::new(raised),
@@ -444,13 +392,7 @@ fn write_output(out: &PyStr, text: &PyStr) -> Flow<()> {
             },
             None => refusal("output_open", error.to_string()),
         })?;
-    let Some(encoded) = text.to_utf8() else {
-        return Err(refusal(
-            "utf8_output",
-            "the text holds a lone surrogate, which a strict UTF-8 write refuses; not modelled",
-        ));
-    };
-    file.write_all(encoded.as_bytes())
+    file.write_all(text.as_bytes())
         .map_err(|error| refusal("output_write", error.to_string()))
 }
 
@@ -461,60 +403,40 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
             Ok(())
         } else {
             Err(Stop::Raised {
-                error: Box::new(builtin("AssertionError", label)),
+                error: Box::new(builtin(ErrorKind::Assertion, label)),
                 site: Site::OpenOutput,
             })
         }
     }
-    let texts =
-        |items: &[&str]| -> Vec<PyStr> { items.iter().map(|item| PyStr::new(item)).collect() };
-    let requirements = texts(&["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"]);
-    for version in [
-        PyValue::None,
-        PyValue::str("0.31.0"),
-        PyValue::str("0.32.1"),
-        PyValue::str("0.32.0+local"),
-    ] {
-        let parsed = parse_requirement_texts(
-            &requirements,
-            crate::requirements_rules::is_exempt_version(&version),
-        );
-        let guarded = parsed
-            .lines
-            .iter()
-            .any(|line| line.to_utf8().is_some_and(|line| line.contains("<5.15.0")));
+    let inputs = ["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"];
+    let requirements = inputs.map(str::to_owned);
+    for version in [None, Some("0.31.0"), Some("0.32.1"), Some("0.32.0+local")] {
+        let parsed = parse_utf8_requirements(&requirements, version.unwrap_or_default());
+        let guarded = parsed.lines.iter().any(|line| line.contains("<5.15.0"));
         check(
             guarded
                 && parsed
                     .applied
                     .iter()
-                    .any(|note| note.equals("transformers<5.15.0")),
-            &format!(
-                "older/unknown guard: {}",
-                version.display_text().to_utf8().unwrap_or_default()
-            ),
+                    .any(|note| note == "transformers<5.15.0"),
+            &format!("older/unknown guard: {}", version.unwrap_or("None")),
         )?;
     }
-    let parsed = parse_requirement_texts(&requirements, true);
+    let parsed = parse_utf8_requirements(&requirements, EXEMPT_VERSION);
     check(
-        joined(&parsed.lines, "|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.16.1,<5.20.0",
+        parsed.lines.join("|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.16.1,<5.20.0",
         "exact-version requirements",
     )?;
     check(
-        joined(&parsed.applied, "|") == "fastapi<0.137.0",
+        parsed.applied.join("|") == "fastapi<0.137.0",
         "fastapi ceiling",
     )?;
-    let metadata = PyStr::new(
-        "Metadata-Version: 2.3\nName: vllm\nVersion: 0.32.0\nRequires-Dist: transformers>=5.16.1,<5.20.0\nRequires-Dist: fastapi>=0.133.0\n\n",
-    );
-    let installed_ok = matches!(identity_of(&metadata), Ok((requires, version)) if requires == requirements && version.equals("0.32.0"))
-        && matches!(identity_of(&metadata), Ok((requires, _)) if requires == requirements);
+    let metadata = "Metadata-Version: 2.3\nName: vllm\nVersion: 0.32.0\nRequires-Dist: transformers>=5.16.1,<5.20.0\nRequires-Dist: fastapi>=0.133.0\n\n";
+    let installed_ok = matches!(identity_of(metadata), Ok((requires, version)) if requires == requirements && version == "0.32.0")
+        && matches!(identity_of(metadata), Ok((requires, _)) if requires == requirements);
     check(installed_ok, "installed metadata")?;
     let base = world.temp_base()?;
-    let archive = write_stored_archive(&[(
-        "vllm-0.32.0.dist-info/METADATA",
-        metadata.to_utf8().unwrap_or_default().as_bytes(),
-    )]);
+    let archive = write_stored_archive(&[("vllm-0.32.0.dist-info/METADATA", metadata.as_bytes())]);
     let mut provenance = std::mem::take(&mut world.provenance);
     let outcome = with_temporary_directory(
         &base,
@@ -527,8 +449,7 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
                 std::fs::copy(&source, destination)
                     .map(|_| ())
                     .map_err(|error| {
-                        let shown = PyStr::new(&destination.to_string_lossy());
-                        os_error_with_filename(&error, &shown)
+                        os_error_with_filename(&error, destination)
                             .map(PyException::into)
                             .unwrap_or(FlowError::OutOfScope {
                                 boundary: "self_test_copy".to_string(),
@@ -537,7 +458,7 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
                     })
             };
             let first = wheel_metadata_via(&base, provenance, copy);
-            let wheel_ok = matches!(&first, Ok((requires, version)) if *requires == requirements && version.equals("0.32.0"))
+            let wheel_ok = matches!(&first, Ok((requires, version)) if *requires == requirements && version == "0.32.0")
                 && matches!(wheel_metadata_via(&base, provenance, copy), Ok((requires, _)) if requires == requirements);
             check(wheel_ok, "wheel metadata")
         },
@@ -550,80 +471,71 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
         "Name: other\nVersion: 0.32.0\n\n",
         "Name: vllm\nVersion: bad version\n\n",
     ] {
-        check(
-            identity_of(&PyStr::new(bad)).is_err(),
-            "invalid metadata accepted",
-        )?;
+        check(identity_of(bad).is_err(), "invalid metadata accepted")?;
     }
-    let script = script_file(world.argv.first());
-    print_line(
-        world,
-        &PyStr::new(SELF_TEST_PASS),
-        PrintSite::Written,
-        &script,
-    )
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        world.argv.first().map(|arg| arg.as_os_str()),
+    )));
+    print_line(world, SELF_TEST_PASS, PrintSite::Written, &script)
 }
 
 pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
-    let script = script_file(world.argv.first());
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        world.argv.first().map(|arg| arg.as_os_str()),
+    )));
     let arguments = parse_arguments(world)?;
-    if arguments.self_test {
-        return self_test(world);
-    }
-    let (requirements, version, source) = if arguments.use_installed {
-        let profile = InstalledProfile::from_pythonpath(world.pythonpath.as_deref())
-            .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
-        let (requires, version) = installed_metadata(&profile, &mut world.provenance)
-            .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
-        (requires, version, PyStr::new(INSTALLED_SOURCE))
-    } else {
-        let url = arguments
-            .from_wheel_url
-            .clone()
-            .expect("the mode group is required: a wheel URL or another mode");
-        let scheme = scheme_of(&url);
-        let base = world.temp_base()?;
-        let environment = world.environment;
-        let dialer = world.dialer;
-        let (requires, version) = wheel_metadata(
-            &PyValue::Str(url.clone()),
-            environment,
-            dialer,
-            &base,
-            &mut world.provenance,
-        )
-        .map_err(|error| flow_failure(error, |stage| Site::Wheel { stage, scheme }))?;
-        (requires, version, url)
+    let (metadata, source) = match arguments.mode {
+        Mode::SelfTest => return self_test(world),
+        Mode::Installed => {
+            let profile = InstalledProfile::from_pythonpath(world.pythonpath.as_deref())
+                .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
+            let metadata = read_installed_metadata(&profile, &mut world.provenance)
+                .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
+            (metadata, (INSTALLED_SOURCE).to_owned())
+        }
+        Mode::Wheel(url) => {
+            let scheme = scheme_of(&url);
+            let base = world.temp_base()?;
+            let metadata = read_wheel_metadata_text(
+                &url,
+                world.environment,
+                world.dialer,
+                &base,
+                &mut world.provenance,
+            )
+            .map_err(|error| flow_failure(error, |stage| Site::Wheel { stage, scheme }))?;
+            (metadata, url)
+        }
     };
-    let parsed = parse_requirement_texts(
-        &requirements,
-        version.equals(crate::requirements_rules::EXEMPT_VERSION),
-    );
-    let report = build_header(&source, &version, &requirements, &parsed);
-    let mut body = report.header.clone();
-    body.push_str(&joined(&parsed.lines, "\n"));
-    body.push_str("\n");
+    let Metadata {
+        requirements,
+        version,
+    } = metadata;
+    let parsed = parse_utf8_requirements(&requirements, &version);
+    let Report {
+        header: mut body,
+        exemption_printed,
+    } = build_header(&source, &version, &requirements, &parsed);
+    body.push_str(&parsed.lines.join("\n"));
+    body.push('\n');
     write_output(&arguments.out, &body)?;
-    let mut written = PyStr::new("[regen] ");
-    written.push_py(&arguments.out);
-    written.push_str(&format!(" : {} packages (source: ", parsed.lines.len()));
-    written.push_py(&source);
-    written.push_str(")");
-    print_line(world, &written, PrintSite::Written, &script)?;
-    let mut shown_version = PyStr::new("[regen] distribution METADATA Version: ");
-    shown_version.push_py(&version);
+    let suffix = format!(" : {} packages (source: {source})", parsed.lines.len());
+    let written = [
+        b"[regen] ".as_slice(),
+        arguments.out.as_os_str().as_bytes(),
+        suffix.as_bytes(),
+    ]
+    .concat();
+    print_line_bytes(world, &written, PrintSite::Written, &script)?;
+    let mut shown_version = ("[regen] distribution METADATA Version: ").to_owned();
+    shown_version.push_str(&version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
-    if report.exemption_printed {
-        print_line(
-            world,
-            &PyStr::new(EXEMPTION_PRINT),
-            PrintSite::Exemption,
-            &script,
-        )?;
+    if exemption_printed {
+        print_line(world, EXEMPTION_PRINT, PrintSite::Exemption, &script)?;
     }
     if !parsed.applied.is_empty() {
-        let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", joined(&parsed.applied, ", "));
-        print_line(world, &PyStr::new(&text), PrintSite::Ceilings, &script)?;
+        let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", parsed.applied.join(", "));
+        print_line(world, &text.to_owned(), PrintSite::Ceilings, &script)?;
     }
     Ok(())
 }
@@ -632,17 +544,12 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
 mod header_tests {
     use super::*;
 
-    fn texts(items: &[&str]) -> Vec<PyStr> {
-        items.iter().map(|item| PyStr::new(item)).collect()
-    }
-
     /// The header of a finished read and whether the exemption line is printed, for a source text, a METADATA version and requirement lines.
     fn render(source: &str, version: &str, requirements: &[&str]) -> (String, bool) {
-        let requirements = texts(requirements);
-        let version = PyStr::new(version);
-        let parsed = parse_requirement_texts(&requirements, version.equals("0.32.0"));
-        let report = build_header(&PyStr::new(source), &version, &requirements, &parsed);
-        (report.header.to_utf8().unwrap(), report.exemption_printed)
+        let requirements: Vec<_> = requirements.iter().map(|item| (*item).to_owned()).collect();
+        let parsed = parse_utf8_requirements(&requirements, version);
+        let report = build_header(source, version, &requirements, &parsed);
+        (report.header.to_owned(), report.exemption_printed)
     }
 
     const NOTE_LINE: &str = "# KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact METADATA Version 0.32.0; compatibility and smoke unverified.\n";

@@ -1,7 +1,7 @@
-# docs.md — 문서 발행 계약
+# 문서 발행 계약
 
 > 목표: 계획·작업·검증·계측·공지를 역할별로 분리하고 재현 가능한 이름과 evidence chain으로 남긴다.
-> 상세 생성/검증은 owner 스킬의 `.claude/skills/wiki-desk/src/doc_naming.ts`(Rust 런처 `.claude/policies/runtime/doc_naming.sh` · crate `.claude/rust/policy-gate`)와 헌법 runtime의 `.claude/policies/runtime/evidence_publisher.sh`(crate `.claude/rust/policy-publisher`)가 소유한다.
+> 상세 생성/검증은 owner 스킬의 `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh` · crate `.claude/rust/policy-gate`)와 헌법 runtime의 `.claude/policies/runtime/evidence_publisher.sh`(crate `.claude/rust/policy-publisher`)가 소유한다.
 
 ## 명명 SSOT
 
@@ -9,25 +9,25 @@
 - **충돌 시에만 `_MM_SS`**를 붙인다. 같은 type/hour의 기본형과 해당 충돌형이 점유되면 새 형식/덮어쓰기 없이 `NamingCollisionExhausted`로 fail-closed한다.
 - 주제는 간결한 한국어 `_` slug. 평면 `docs/파일.md`, 상대날짜, `_seq_`는 금지한다.
 - simlog: `docs/simlog/<YYMMDDHH>[_<MM>_<SS>]_<주제>/` (run 디렉터리).
-- benchmark: `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`는 항상, `docs/benchmark/benchmark_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.yaml`은 explicit PASS 때만 발행한다(루브릭 권한 `explicit` ∧ `PASS` · weak·explore 는 PASS 여도 report 만). 인증서는 **등급 키 `benchmark_mode`** 를 싣는다 — `full`(키 부재도 full · 소급 ✗)은 위 조건, **`lite` 등급 인증서**(`verdict: not_applicable` · `lite_verdict: pass`)는 lite 통과 셀에서만 나온다: lite-only 셀은 `lite_bench.sh --publish-report`, 강등(γ) 셀은 sweep 경로(`publish_benchmark_record.sh`)가 발행한다. lite 등급 인증서는 hint 발행 자격의 근거이지 성능 완료의 근거가 아니다(2026-09-29 · `plan_26092923` · lite ⊂ full). report prefix 정본은 `bench_report_`; timestamp/collision은 `.claude/skills/wiki-desk/src/doc_naming.ts`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`). lite 만 잰 셀의 **경량 리포트**(헤더 `mode: lite` · lite 판정 절 · 측정 구성 표 + lite 지표 · 성능 판정 없음)도 같은 접두사·같은 명명으로 발행하되 `lite_bench.sh --publish-report` 로 **명시할 때만**이다 — 서빙 직후 자동 lite 핸드오프와 full 스윕의 lite 레그는 발행하지 않는다(2026-09-14 · `plan_26091407` §4.5).
-- **sweep map(광의의 탐색 지도)**: `docs/benchmark/sweep_map_<YYMMDDHH>[_MM_SS]_<주제>.md`(+ 동명 `.json`). 2026-09-04 신설(`plan_26090415` §4.5·M5). 인증서는 **셀 단위**로 나가고 이 문서는 그 셀들의 **지도**다 — 판정(testlog)도 단일 계측(certificate)도 아니므로 세 번째 이름을 쓴다. `docs/benchmark/` 에 두는 이유: 같은 evidence chain 안에 있고 **비추적·비배포**라 운영자 경로가 배포 평면으로 새지 않는다(`docs/report/` 로 올리면 4종 PII 강도가 걸린다). 미완이어도 발행하며 `sweep_status: incomplete` 로 표시한다 — 숨기면 "돌다 말았다"와 "돌지 않았다"가 구분되지 않는다. **순위 필드 금지**는 `render_sweep_map.sh` 가 결정론으로 집행한다.
+- benchmark: `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`는 항상, `docs/benchmark/benchmark_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.yaml`은 explicit PASS 때만 발행한다(weak·explore 는 PASS 여도 report 만). 인증서의 등급 키 `benchmark_mode`(`full` · `lite`)와 lite-only 셀의 경량 리포트 발행 조건은 adversarial-benchmark `references/lite-and-publication.md`가 소유하며, lite 등급 인증서는 hint 발행 자격의 근거이지 성능 완료의 근거가 아니다. report prefix 정본은 `bench_report_`; timestamp/collision은 `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`).
+- **sweep map(광의의 탐색 지도)**: `docs/benchmark/sweep_map_<YYMMDDHH>[_MM_SS]_<주제>.md`(+ 동명 `.json`). 2026-09-04 신설(`plan_26090415` §4.5·M5). 인증서는 **셀 단위**로 나가고 이 문서는 그 셀들의 **지도**다. 판정(testlog)도 단일 계측(certificate)도 아니므로 세 번째 이름을 쓴다. `docs/benchmark/` 에 두는 이유: 같은 evidence chain 안에 있고 **비추적·비배포**라 운영자 경로가 배포 평면으로 새지 않는다(`docs/report/` 로 올리면 4종 PII 강도가 걸린다). 미완이어도 발행하며 `sweep_status: incomplete` 로 표시한다. 숨기면 "돌다 말았다"와 "돌지 않았다"가 구분되지 않는다. **순위 필드 금지**는 `render_sweep_map.sh` 가 결정론으로 집행한다.
 - outbound report: `docs/report/<분류>_<YYMMDDHH>[_MM_SS]_<한글제목>.<html|md>`; 분류는 짧은 영문 키워드
   (`perf|harness|audit|example` 등), 한글제목은 간결한 한국어 `_` slug. 발행 시점이 고정된다(최신본 갱신이
-  아니다 — 같은 주제를 다시 발행하면 새 문서를 낸다). 2026-08-24 개정: 기존 kebab-case 무날짜 규약 폐기.
+  아니다. 같은 주제를 다시 발행하면 새 문서를 낸다). 2026-08-24 개정: 기존 kebab-case 무날짜 규약 폐기.
 - **request(수행지시서)**: `docs/request/request_<YYMMDDHH>[_MM_SS]_<주제>.md`. 기본형과 동일한 날짜 규약을
-  쓴다 — report 와 달리 "최신본 갱신"이 아니라 **발행 시점이 고정된 작업지시**이기 때문이다(같은 과업을
+  쓴다. report 와 달리 "최신본 갱신"이 아니라 **발행 시점이 고정된 작업지시**이기 때문이다(같은 과업을
   다시 지시하면 새 문서를 낸다). 발행 대상은 **에이전트가 닿을 수 없는 평면에서 사람이 직접 수행할 절차**다.
-- **`docs/logs/` 는 이 명명 SSOT의 명시 예외다** — 문서가 아니라 기계판독 데이터 평면이므로
+- **`docs/logs/` 는 이 명명 SSOT의 명시 예외다**. 문서가 아니라 기계판독 데이터 평면이므로
   `<type>_<YYMMDDHH>_<주제>` 규약·산문 규약을 적용하지 않는다(아래 §기계판독 데이터 평면).
 
 ## 캠페인 워크스페이스 — `campaigns/` (9번째, 두 번째 비-문서)
 
-> 소유 `terraforming_node`(`references/campaign/` — 경로·수명 표는 `layout.md`) · 정책 `policy:ROOT_SURFACE_REGISTRY`.
-> **`docs/logs/` 와 같은 성격의 예외다** — 산문이 아니라 **단계 사이에서 정보를 나르는 기계판독
+> `terraforming_node`가 소유한다. `references/campaign/`의 `layout.md`에 경로와 수명 표가 있다. 정책은 `policy:ROOT_SURFACE_REGISTRY`다.
+> **`docs/logs/` 와 같은 성격의 예외다**. 산문이 아니라 **단계 사이에서 정보를 나르는 기계판독
 > 아티팩트**이므로 §명명 SSOT·§공통 발행 계약·evidence chain 규약을 적용하지 않는다.
 
 - 증거는 `docs/` 평면에서 태어나고 이 워크스페이스는 포인터와 진행 상태만 든다(workflow.md §purge 게이트).
-- **사람 가독성을 요구하지 않는다** — 열람이 필요하면 testlog/devlog 로 요약을 저작한다(원장 원문이 아니라 요약이 문서 평면의 시민이다).
+- **사람 가독성을 요구하지 않는다**. 열람이 필요하면 testlog/devlog 로 요약을 저작한다(원장 원문이 아니라 요약이 문서 평면의 시민이다).
 - **PII 스캔**: 인스턴스는 비추적·비배포이므로 아래 표의 *기계생성 원시 평면* 과 같은 처방을 받는다
   (판정 대상 밖 · 소멸은 정정이 아니라 purge). 뼈대는 추적 배포물이므로 **4종 전부**가 걸린다.
 
@@ -55,10 +55,10 @@ request 는 "당신이 무엇을 어떻게 해야 하는가"다.
 - **금지**: 추측 명령(실행해 보지 않은 절차를 검증된 것처럼 적기), 회수물 없는 지시(수행 결과가
   에이전트로 돌아오지 못하면 미완결). 둘 다 문서의 **정직성·완결성**에 걸린 것이라 상황 예외가 없다.
 - **자제**: 환경 구체값 하드코딩(주소·경로는 플레이스홀더 + 획득 방법을 적는 것이 기본). 다만 이는
-  4종 안티패턴이므로 **금지가 아니라 자제**다(§결정론 규율 판정표) — 수행자가 실제로 그 값을 못 얻는
+  4종 안티패턴이므로 **금지가 아니라 자제**다(§결정론 규율 판정표). 수행자가 실제로 그 값을 못 얻는
   상황이면 구체값을 적고 **출처와 유효 범위를 함께** 밝히는 편이 낫다. 플레이스홀더 원칙을 지키느라
   실행 불가능한 지시서를 내는 것이 더 큰 결함이다.
-- **evidence chain 밖이다** — request 는 판정도 계측도 아니므로 `evidence_publisher` 의 완료 게이트를
+- **evidence chain 밖이다**. request 는 판정도 계측도 아니므로 `evidence_publisher` 의 완료 게이트를
   타지 않는다. 수행 결과가 돌아오면 그때 testlog/devlog 로 chain 에 편입한다.
 - **비추적**(아래 §보관·전파 matrix). 운영자 환경 절차라 배포 대상이 아니다.
 
@@ -70,7 +70,7 @@ request 는 "당신이 무엇을 어떻게 해야 하는가"다.
 
 - 에이전트가 폴링마다 읽는 것은 `envelope.json` 하나다.
 - 메인이 서브 진행을 읽는 유일한 자리는 `docs/logs/<node_id>/campaign_brief.json` 이다(ssh 직접 관측 ✗).
-- **침묵 삭제 금지**: 모든 삭제·압축은 `events` 에 `log_evicted`/`log_compressed` 로 남긴다 —
+- **침묵 삭제 금지**: 모든 삭제·압축은 `events` 에 `log_evicted`/`log_compressed` 로 남긴다.
   조용한 삭제는 "기록이 원래 없었던 것"과 구분되지 않는다.
 
 ## PII 스캔 적용 범위 (2026-07-31 확정)
@@ -89,10 +89,6 @@ request 는 "당신이 무엇을 어떻게 해야 하는가"다.
 | **비배포 산문** — gitignored `docs/{plan,devlog,testlog,benchmark,request}` (사람 저작분) | **판정** | `private-ipv4`·`email`·`spark-host` **3종** | 로컬 전용. `/mnt`·`/home` 경로는 재현에 필요한 정보이며 배포되지 않는다 |
 | **기계생성 원시 평면** — `docs/simlog/*`(trial vault)·`docs/logs/*`(블랙박스 데이터)·`campaigns/<camp-id>/*`(캠페인 인스턴스) | **판정 대상 밖** | — | **편집 불가가 계약**이다(§compact document matrix `simlog`=raw trial vault · §기계판독 데이터 평면). 소멸은 정정이 아니라 **수명주기 삭제**로만 일어난다 |
 
-- **판정 대상 축소의 근거**(2026-08-15 실측 · `testlog_26081516` §4.1): `spark-host` 전수 251,982건 중
-  **99.97%가 `docs/simlog`·`docs/logs`** 였다. 이 둘을 포함한 채로 "0건"을 기준으로 삼으면 그 기준은
-  **정의상 달성 불가**하며, 달성하려면 원시 vault 편집 금지 계약을 깨야 한다. 아래 Docker 브리지
-  예외가 이미 같은 논리를 폈다 — *로그를 고치는 대신 판정에 예외를 둔다.*
 - 판정 대상 밖이라고 **유출 위험이 없다는 뜻은 아니다** — 그 평면은 애초에 비추적·비배포이고
   (`.gitignore` `docs/*/*`), 상향 회수도 문서기반이라 제3자에게 도달하는 경로가 없다. 위험이 없는 것이
   아니라 **처방이 정정이 아니라 격리·수명주기**인 것이다.
@@ -146,9 +142,9 @@ simlog·benchmark에 폴더별 ignore 예외를 더하지 않는다. report는 t
 | command | 입력→출력 | fail-closed gate |
 |---|---|---|
 | `init` | task class→deterministic scaffold/publication record · `--downgrade-from full_benchmark --downgrade-reason <run_failed\|blackbox_kill>` = 반복 불성립 셀의 **유일한** 클래스 재분류(→ `hint_map_only` · `benchmark.mode=lite` · verdict·바인딩 보존 · `reclassification` 기록 · 사유는 바인딩된 리포트 측정 구성 표와 **대조**) | 기존 narrative/raw 비덮어쓰기 · 그 밖의 클래스 전환·되돌림·사유 없음·어휘 밖 사유·인증서 바인딩된 record·리포트 미바인딩·표가 강등(같은 사유)을 말하지 않는 record 는 거부 |
-| `append-raw` | repo-relative regular UTF-8 evidence→append-only entry (`simlog` 만 **복사** — `output/*` 는 다음 런이 덮어쓰는 휘발 소스라 보존이 정당) | absolute/escape/symlink/FIFO/empty/wrong type 거부 |
+| `append-raw` | repo-relative regular UTF-8 evidence→append-only entry (`simlog` 만 **복사**, `output/*` 는 다음 런이 덮어쓰는 휘발 소스라 보존이 정당) | absolute/escape/symlink/FIFO/empty/wrong type 거부 |
 | `set-narrative` | 명시 narrative file→provenance-bound marker | publisher 산문 합성 금지 |
-| `publish-benchmark` | 벤치 스킬이 `docs/benchmark/` 에 발행한 report/certificate **원본에 바인딩**(복사 ✗ · 2026-09-04 plan_26090410) · 인증서는 측정 키(강한 6키+`measured_utc`)로 되찾아 정확히 1건일 때만 · PASS→FAIL 전이는 unbind(unlink ✗) | 규약 위치·이름 밖 src 거부 · 같은 측정 2건+ `AMBIGUOUS` · FAIL certificate·누락 certificate 합성 금지 · 인증서는 발행되는 판정(explicit ∧ PASS)에서만 요구 — weak/explore PASS·REFUTE 는 bench_report 판정 표(`verdict`·`루브릭 권한` 행)가 요구 증거(`completion_gate` 가 manifest rubric 계약과 교차검증 · 2026-09-29) |
+| `publish-benchmark` | 벤치 스킬이 `docs/benchmark/` 에 발행한 report/certificate **원본에 바인딩**(복사 ✗ · 2026-09-04 plan_26090410) · 인증서는 측정 키(강한 6키+`measured_utc`)로 되찾아 정확히 1건일 때만 · PASS→FAIL 전이는 unbind(unlink ✗) | 규약 위치·이름 밖 src 거부 · 같은 측정 2건+ `AMBIGUOUS` · FAIL certificate·누락 certificate 합성 금지 · 인증서는 발행되는 판정(explicit ∧ PASS)에서만 요구, weak/explore PASS·REFUTE 는 bench_report 판정 표(`verdict`·`루브릭 권한` 행)가 요구 증거(`completion_gate` 가 manifest rubric 계약과 교차검증 · 2026-09-29) |
 | `publish-lite-report` | `hint_map_only` 토픽에 벤치 스킬이 발행한 경량 bench_report **원본에 바인딩**(복사 ✗ · 2026-09-14) · `benchmark.mode=lite` · `--certificate-src` = 같은 측정의 lite 등급 인증서 바인딩(hint 자격 · 2026-09-29) | 규약 위치·이름 밖 src 거부 · 측정 구성 표를 **파싱해** `bench_mode=lite` 가 아니면 거부(표 밖 줄 매치 ✗) · 다른 클래스 토픽 거부 |
 | `record-capacity-rejection` | 검증된 gate pointer→record | fabricated evidence 금지 |
 | `set-promotion-target` | hint 태그 1건(`tag`·`topology`·`anchor` = 페이로드 커밋)→**발행 기록**의 `promotion_target`(다음 `finalize` 가 manifest 로 방출 · 2026-09-21 `plan_26092119` X6) | 기록 부재·모양 위반(`hint/` 이름공간·40자 앵커) 거부 · manifest 직접 쓰기 ✗(writer 1) · 재바인딩은 `rebound_from` 으로 표면화 |

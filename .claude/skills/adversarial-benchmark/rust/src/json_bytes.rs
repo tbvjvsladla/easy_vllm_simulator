@@ -1,14 +1,15 @@
 //! `json.loads(bytes)` / `json.load(binary_file)`: JSON from raw bytes, decoded the way CPython 3.12 does it.
 //!
-//! A file opened as text is strict UTF-8 ([`crate::pyjson::decode_file_text`]). An HTTP response is read as bytes, and
+//! A file opened as text is strict UTF-8 ([`agent_runtime_support::encoding::decode_file_utf8`]). An HTTP response is read as bytes, and
 //! `json.loads` then guesses the encoding from the first bytes (`json.detect_encoding`) and decodes with the
 //! `surrogatepass` error handler - so a byte-order mark, UTF-16 and UTF-32 bodies are accepted, a lone surrogate
 //! survives into the text, and everything else that cannot be decoded is a `UnicodeDecodeError` with CPython's text.
 //! The decoded text is then parsed by the same decoder as every other JSON text of this crate.
+use crate::error::ErrorKind;
 
-use crate::pyjson::{loads_text_objects, LoadError};
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
+use crate::guidellm::Failure;
+use crate::repeat_api_cli::wire_load_failure;
+use agent_runtime_support::json::wire::{self, Record, Text};
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -66,14 +67,20 @@ fn detect_encoding(bytes: &[u8]) -> Encoding {
 }
 
 /// `json.loads(data)` for `bytes`: detect the encoding, decode with `surrogatepass`, parse. Failures are
-/// [`LoadError::Encoding`] (the `UnicodeDecodeError` text) or the parse errors of the JSON decoder.
-pub fn loads_bytes(bytes: &[u8]) -> Result<PyValue, LoadError> {
-    let text = decode_bytes(bytes).map_err(LoadError::Encoding)?;
-    loads_text_objects(&text)
+/// a `UnicodeDecodeError` or a parse error of the JSON decoder.
+pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
+    let text = decode_bytes(bytes)
+        .map_err(|message| Failure::builtin(ErrorKind::UnicodeDecodeError, &message))?;
+    let document = if let Some(utf8) = text.as_str() {
+        wire::from_str(utf8).map(|document| Record::decode(document.root()))
+    } else {
+        wire::from_code_points(text.code_points(), false)
+    };
+    document.map_err(|error| wire_load_failure(&error))
 }
 
 /// `data.decode(detect_encoding(data), "surrogatepass")`.
-pub fn decode_bytes(bytes: &[u8]) -> Result<PyStr, String> {
+pub fn decode_bytes(bytes: &[u8]) -> Result<Text<'static>, String> {
     let points = match detect_encoding(bytes) {
         Encoding::Utf8 => decode_utf8(bytes)?,
         Encoding::Utf8Signature => decode_utf8(&bytes[BOM_UTF8.len()..])?,
@@ -90,7 +97,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<PyStr, String> {
         Encoding::Utf32LittleEndian => decode_utf32(bytes, 0, false)?,
         Encoding::Utf32BigEndian => decode_utf32(bytes, 0, true)?,
     };
-    Ok(PyStr::from_code_points(points))
+    Ok(Text::from_code_points(points))
 }
 
 /// `str(UnicodeDecodeError)`: one byte is named, a longer range is given by its first and last position.
@@ -256,7 +263,7 @@ mod tests {
     fn text(bytes: &[u8]) -> String {
         decode_bytes(bytes)
             .expect("decodes")
-            .to_utf8()
+            .into_utf8()
             .expect("no surrogates")
     }
 
@@ -296,9 +303,9 @@ mod tests {
     #[test]
     fn surrogatepass_keeps_lone_surrogates() {
         let decoded = decode_bytes(b"\xED\xA0\x80").expect("surrogatepass");
-        assert_eq!(decoded.code_points(), &[0xD800]);
+        assert!(decoded.code_points().eq([0xD800]));
         let decoded = decode_bytes(b"\xFF\xFE\x00\xD8").expect("a lone high surrogate");
-        assert_eq!(decoded.code_points(), &[0xD800]);
+        assert!(decoded.code_points().eq([0xD800]));
     }
 
     #[test]
@@ -332,7 +339,14 @@ mod tests {
     #[test]
     fn json_is_read_from_bytes() {
         let value = loads_bytes(b"\xEF\xBB\xBF{\"tag_name\":\"v1.2.3\"}").expect("BOM JSON");
-        assert_eq!(value.dumps_ascii().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
+        assert_eq!(
+            value
+                .encode_text(wire::Format::Ascii)
+                .unwrap()
+                .into_utf8()
+                .unwrap(),
+            "{\"tag_name\": \"v1.2.3\"}"
+        );
         assert!(loads_bytes(b"").is_err());
     }
 }

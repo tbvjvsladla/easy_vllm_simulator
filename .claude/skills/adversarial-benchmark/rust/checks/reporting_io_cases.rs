@@ -5,14 +5,14 @@
 #[path = "reporting_common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Record;
 use common::*;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use sweep_stop::pyvalue::PyValue;
 use sweep_stop::report_support::Diagnostics;
 
 #[test]
 fn readers_identity_and_scan_match_the_original_with_whole_trees() {
-    let PyValue::List(cases) = read_json("io_cases.json") else {
+    let Record::Array(cases) = read_json("io_cases.json") else {
         panic!("cases are a list")
     };
     assert_eq!(cases.len(), 39);
@@ -39,15 +39,12 @@ fn readers_identity_and_scan_match_the_original_with_whole_trees() {
                 let expected_stderr = want
                     .get("stderr")
                     .map(|t| text(&rebase(t, "@ROOT@", &scratch.text())));
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
-                        == Some(text(&rebase(
-                            field(want, "message"),
-                            "@ROOT@",
-                            &scratch.text(),
-                        )))
-                    && diagnostics.text().to_utf8().unwrap_or_default()
-                        == expected_stderr.unwrap_or_default()
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
+                    && failure.message()
+                        == text(&rebase(field(want, "message"), "@ROOT@", &scratch.text()))
+                    && diagnostics.text() == expected_stderr.unwrap_or_default()
             }
             _ => false,
         };

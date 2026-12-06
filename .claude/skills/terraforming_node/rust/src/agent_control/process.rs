@@ -15,10 +15,18 @@ pub struct Completed {
     pub stderr: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsErrorKind {
+    NotFound,
+    PermissionDenied,
+    NotADirectory,
+    Io,
+}
+
 /// An `OSError` the original would see: class name, errno, strerror and `filename`.
 #[derive(Debug, Clone)]
 pub struct OsErr {
-    pub class: &'static str,
+    kind: OsErrorKind,
     pub errno: i32,
     pub strerror: String,
     pub filename: String,
@@ -26,33 +34,62 @@ pub struct OsErr {
 
 impl OsErr {
     pub fn new(errno: i32, filename: &str) -> Self {
-        let (class, strerror) = match errno {
-            2 => ("FileNotFoundError", "No such file or directory"),
-            13 => ("PermissionError", "Permission denied"),
-            20 => ("NotADirectoryError", "Not a directory"),
-            8 => ("OSError", "Exec format error"),
-            _ => ("OSError", "Unknown error"),
+        let (kind, strerror) = match errno {
+            2 => (OsErrorKind::NotFound, "No such file or directory"),
+            13 => (OsErrorKind::PermissionDenied, "Permission denied"),
+            20 => (OsErrorKind::NotADirectory, "Not a directory"),
+            8 => (OsErrorKind::Io, "Exec format error"),
+            _ => (OsErrorKind::Io, "Unknown error"),
         };
-        OsErr { class, errno, strerror: strerror.into(), filename: filename.into() }
+        OsErr {
+            kind,
+            errno,
+            strerror: strerror.into(),
+            filename: filename.into(),
+        }
     }
+
+    pub fn kind(&self) -> OsErrorKind {
+        self.kind
+    }
+
+    pub fn class(&self) -> &'static str {
+        match self.kind {
+            OsErrorKind::NotFound => "FileNotFoundError",
+            OsErrorKind::PermissionDenied => "PermissionError",
+            OsErrorKind::NotADirectory => "NotADirectoryError",
+            OsErrorKind::Io => "OSError",
+        }
+    }
+
     /// `str(exc)`: `[Errno N] strerror: 'filename'`.
     pub fn text(&self) -> String {
-        format!("[Errno {}] {}: {}", self.errno, self.strerror, crate::agent_control::pyhelp::repr_str(&self.filename))
+        format!(
+            "[Errno {}] {}: {}",
+            self.errno,
+            self.strerror,
+            crate::agent_control::pyhelp::repr_str(&self.filename)
+        )
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum RunError {
     /// `subprocess.TimeoutExpired` (the output read after the kill).
-    Timeout { stdout: Vec<u8> },
+    Timeout {
+        stdout: Vec<u8>,
+    },
     Os(OsErr),
 }
 
 /// The injectable `subprocess.run`: `(argv, cwd, timeout_seconds)`.
-pub type RunFn<'a> = &'a dyn Fn(&[String], Option<&str>, Option<f64>) -> Result<Completed, RunError>;
+pub type RunFn<'a> =
+    &'a dyn Fn(&[String], Option<&str>, Option<f64>) -> Result<Completed, RunError>;
 
 fn is_exec(p: &Path) -> bool {
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// Where `execvp` (after `chdir(cwd)`) would find `prog`; `Err(errno)` as the original's child reports it.
@@ -61,7 +98,11 @@ pub fn resolve(prog: &str, cwd: Option<&str>) -> Result<PathBuf, i32> {
         Some(c) => PathBuf::from(c),
         None => std::env::current_dir().unwrap_or_default(),
     };
-    let base = if base.is_absolute() { base } else { std::env::current_dir().unwrap_or_default().join(base) };
+    let base = if base.is_absolute() {
+        base
+    } else {
+        std::env::current_dir().unwrap_or_default().join(base)
+    };
     if prog.contains('/') {
         let p = base.join(prog);
         return if is_exec(&p) {
@@ -75,7 +116,11 @@ pub fn resolve(prog: &str, cwd: Option<&str>) -> Result<PathBuf, i32> {
     let path = std::env::var("PATH").unwrap_or_else(|_| "/bin:/usr/bin".into());
     let mut denied = false;
     for dir in path.split(':') {
-        let d = if dir.is_empty() { Path::new(".") } else { Path::new(dir) };
+        let d = if dir.is_empty() {
+            Path::new(".")
+        } else {
+            Path::new(dir)
+        };
         let p = base.join(d).join(prog);
         if is_exec(&p) {
             return Ok(p);
@@ -112,22 +157,24 @@ pub fn spawn(argv: &[String], cwd: Option<&str>, new_session: bool) -> Result<Ch
     check_cwd(cwd)?;
     let exe = resolve(&argv[0], cwd).map_err(|e| OsErr::new(e, &argv[0]))?;
     let mut cmd = Command::new(&exe);
-    cmd.arg0(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg0(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
     if new_session {
         unsafe {
             cmd.pre_exec(|| {
-                extern "C" {
-                    fn setsid() -> i32;
-                }
-                setsid();
+                libc::setsid();
                 Ok(())
             });
         }
     }
-    cmd.spawn().map_err(|e| OsErr::new(e.raw_os_error().unwrap_or(2), &argv[0]))
+    cmd.spawn()
+        .map_err(|e| OsErr::new(e.raw_os_error().unwrap_or(2), &argv[0]))
 }
 
 /// Exit status as `Popen.returncode` (`-signal` for a signal death).
@@ -140,7 +187,11 @@ pub fn returncode(st: std::process::ExitStatus) -> i32 {
 }
 
 /// The real `subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=DEVNULL)`.
-pub fn subprocess_run(argv: &[String], cwd: Option<&str>, timeout: Option<f64>) -> Result<Completed, RunError> {
+pub fn subprocess_run(
+    argv: &[String],
+    cwd: Option<&str>,
+    timeout: Option<f64>,
+) -> Result<Completed, RunError> {
     let mut child = spawn(argv, cwd, false).map_err(RunError::Os)?;
     let out = reader(child.stdout.take().unwrap());
     let err = reader(child.stderr.take().unwrap());

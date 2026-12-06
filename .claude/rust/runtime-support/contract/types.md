@@ -51,7 +51,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | 기계 텍스트(JSON·YAML 값, reason code, 메시지, manifest 값) | `String`·`&str` | 경계에서 오류(입력 오류 → 종료 2). surrogateescape로 숨겨 나르지 않는다 |
 | 식별자(node_id, topology, campaign·cell id, 모델 이름, 태그 이름, 브랜치 이름) | `String`, 경계에서 닫힌 문자 집합 검사(지금 각 bin의 정규식) | 입력 오류(종료 2). 경로 조각으로 쓸 때만 `Path::new(&id)` |
 | 파일 경로·파일명 | `PathBuf`·`&Path`(`OsString` 기반) | 그대로 나른다. `String`으로 바꾸지 않는다 |
-| 경로를 기계 출력(JSON 값·키, L1 줄)에 쓸 때 | `path.to_str()` | `None`이면 오류(입력 오류 → 종료 2). `to_string_lossy`로 U+FFFD를 섞어 내지 않는다 |
+| 경로를 기계 출력(JSON 값·키, L1 줄)에 쓸 때 | `path.to_str()` | `None`이면 오류(입력 오류 → 종료 2). `to_string_lossy`로 U+FFFD를 섞어 내지 않는다. 아래 recipe JSON 예외 적용 |
 | 경로를 사람용 메시지에 쓸 때 | `path.display()` | 손실 표시 허용(L3) |
 | argv | `std::env::args_os()` → clap(`value_parser!(PathBuf)`는 경로, `String`은 텍스트) | 텍스트 인자의 비UTF-8은 clap 사용법 오류(종료 2). `std::env::args()`는 쓰지 않는다(비UTF-8에서 panic) |
 | 환경 변수(경로) | `std::env::var_os` | 그대로 `PathBuf` |
@@ -60,8 +60,14 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | 바이트 스트림 경로(stdin→stdout 원문 전달, 파일 목록을 줄로 나르는 파이프, 해시·복사 대상) | `std::io::Read`/`Write`·`Vec<u8>`, 줄 나눔은 `split(b'\n')` | 텍스트로 디코딩하지 않는다. 원문 바이트를 그대로 나른다 |
 | 로그·진단에 외부 텍스트를 담을 때(자식 프로세스 stderr 꼬리 등) | `String::from_utf8_lossy` | 허용(L3). 단 그 줄을 소비자가 기계로 읽으면(L1) 손실 변환을 쓰지 않는다 |
 
+Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-261122:h89`).
+`crosscheck_model_card`의 `model`·`model_dir`,
+`parse_model_config`의 `model_path_container`·`model_path_host`·`model_id`, `escalation_predicate`의 `evidence_source`,
+`parse_vllm_log`의 `attention_backend_used`·`raw_matched.attention_backend_used`,
+`run_trial`의 `log_path`(실제 세션·mock)는 비UTF-8 원시 바이트를 출력에 그대로 쓴다.
+
 - 지금은 세 관례가 섞여 있다: surrogateescape `PyStr`(sweep-stop 41·recipe 17·upstream 10 파일), `to_string_lossy`(policy-gate·policy-selftest·terraforming),
-  `std::env::args()`(policy-audit·distribution·publisher·predicates·hint-publisher·parity와 `*_api`·`*_bench` bin들). 이전한 크레이트는 위 표 하나로 맞춘다.
+  `std::env::args()`(policy-audit·distribution·publisher·predicates·hint-publisher와 `*_api`·`*_bench` bin들). 이전한 크레이트는 위 표 하나로 맞춘다.
   py-boundary-guard `crate_allow`는 3회차에 `args_os`로 바꿨다(비UTF-8 인자·추적 lock 경로 → 종료 2).
 - `PyStr`이 담던 홀 서로게이트(U+D800..DFFF)는 `String`에 없다. 저장소의 입력(manifest·원장·캠페인 상태·argv)에서 홀 서로게이트를 일부러 나르는 계약은 찾지 못했다.
 - 계약 시험이 지금 고정한 비UTF-8 사례(`<크레이트> <시험 바이너리> :: <시험 이름>`, 4회차에 `**/checks/*.rs`를 `\xff`·`from_bytes`로 훑어 확인):
@@ -79,28 +85,14 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
   - 경로 인자가 있으면 비UTF-8 파일명 사례(경로로 나르고, 기계 출력에는 쓰지 않거나 종료 2).
   - 이 사례는 빼거나 약하게 하지 않는다. 빼면 `test_delta.tsv` 대상이다. gate 규칙 4는 시험 이름이 사라지는 것만 막는다(이름만 보호). 단언을 약하게 하는 것은 검토가 본다.
   - c30은 소비 크레이트에서 `std::env::args()`·`to_string_lossy`가 기계 출력에 닿는 자리를 찾는 정적 검사를 둘지 정한다(제안).
-- 대소문자·공백 판정은 Rust 표준(`char::is_whitespace`, `to_lowercase`)을 쓴다. CPython 3.12 Unicode 15 표(`pylower`, `unicode_*_table.rs`)는 버린다.
+- 대소문자·공백 판정은 Rust 표준(`char::is_whitespace`, `to_lowercase`)을 쓴다. CPython 3.12 Unicode 15 문자 표는 C18에서 퇴역했다.
   비교 결과가 달라지는 자리는 divergence `output`·`cpython-semantics`다.
   - 공백의 차이: Python `str.isspace()`·`str.split()`은 U+001C–U+001F(정보 구분자)를 공백으로 보지만, Rust `char::is_whitespace`와 regex 크레이트의 `\s`(Unicode White_Space)는 보지 않는다.
   - L1 구분자 U+001F(`bench_preset`·`repeat_axis`·`verdict_rule`·`sweep_stop` 출력, `consumers.md` 「고정 표면」)는 `split('\u{1f}')`로 명시해 나눈다. 인자 없는 `split()` 흉내로 나누지 않는다.
 
 ## 3. 오류와 종료 코드
 
-- `main`은 `std::process::ExitCode`를 돌려준다. 종료 코드는 `u8` 범위의 값으로만 만든다. `SystemExit` 흉내(`& 0xff` 대 `i32::try_from`의 갈림)는 버리고,
-  bin마다 실제로 쓰는 코드 집합을 계약 시험이 고정한다(`consumers.md` 「종료 코드」).
-- 공통 의미(지금 관례 그대로): 0 통과·성공, 1 검사 실패·위반, 2 사용법 또는 입력 오류(파싱 불가, 읽을 수 없는 파일, 비UTF-8 텍스트). 그 밖의 코드(예: lite/sweep 6·7)는 bin별 고정 표면이다.
-- 여러 실패가 한 실행에 겹칠 때 어느 코드를 내는지(우선순위)는 bin별 고정 표면이다. 지금 코드의 검사 순서를 그대로 옮긴다. 순서를 바꾸면 소비자가 구분하는 코드(`consumers.md` 「종료 코드」)가 달라지는지 보고, 달라지면 `surface-change`다.
-- 자식 프로세스가 신호로 끝난 것을 보고하는 표기는 지금 bin마다 다르다(Python `returncode` 음수 흉내, `128+N`, 문구 등 — 검토 T-N1).
-  - 소비자가 그 값을 기계로 읽는 자리만 L1이다. 이전 cell은 `ExitStatusExt::signal()`로 받아 그 bin의 지금 표기로 낸다.
-  - 소비자가 없으면 L3이다.
-- panic은 종료 101이다. 어느 bin의 계약 코드도 아니므로 소비자에게는 "정하지 못함"(비0)으로 읽힌다. 입력에서 닿는 panic(`unwrap`, 범위 밖 첨자)은 결함이며 입력 오류(종료 2)로 바꾼다.
-- stdout이 닫힌 파이프(EPIPE)일 때 `println!`은 panic한다. 셸 소비자가 `| head`·`| sed … | head -1`로 읽는 bin(`consumers.tsv` `invocation`)은 쓰기 오류를 받아 조용히 끝낸다.
-  끝내는 종료 코드는 그 bin의 정상 코드다. 정상 코드는 쓰기가 성공했다면 그 실행이 냈을 코드다(판정은 출력 전에 끝난다). 출력하면서 판정하는 bin은 끊긴 때까지의 판정 코드다.
-  Python 판의 BrokenPipeError 동작은 보존 대상이 아니다(L3).
-- 오류 값은 크레이트마다 `enum`(+ `std::error::Error`·`Display`)으로 둔다. 문구는 L3다. 소비자가 오류 **분류**를 기계로 읽는 자리(reason code, `CODE: …` 접두)는 L1이다.
-- Python Traceback 흉내(`Traceback (most recent call last):` 31개 파일)는 없앤다. tripwire·소비자가 그 줄을 읽는 자리가 있으면 `consumers.md`가 L1로 적는다.
-  manifest_contract 골든의 Traceback 행(Python 충돌, 종료 1)은 5절 처분을 따른다.
-- `agent_runtime_support::failure::Failure { class, message }`의 `class`가 소비자에게 기계로 쓰이는 자리는 열거형 이름(문자열)을 L1로 남기고, 나머지는 크레이트 오류 타입으로 옮긴다.
+> 종료 코드·판정·상태값의 뜻은 `.claude/rules/codes.tsv`(지침 `.claude/rules/codes.md`)가 유일한 정본이다. 이 절은 뜻을 적지 않는다.
 
 ## 4. JSON 값 모델 (PyValue·pyjson 대체)
 
@@ -202,7 +194,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 
 | 자리 | 근거 | 지금 | 처분 cell |
 |---|---|---|---|
-| terraforming `logs_lifecycle --apply`의 rollup | `logs_lifecycle.rs:158` `build_rollup` → `:395` `dumps_pretty`. parity 골든 `S5-04-apply`·`S5-04-apply-cap0`의 `files/n/rollup/2026-07-27.json`에 각 5토큰(`gpu_temp_c.max` = `Infinity`, `mem_avail_mib.{max,min,p01,p50}` = `NaN`) | 표본 CSV의 비유한 값이 통계로 나간다. 읽는 쪽은 `regen_envelope`(`days_from_rollup`) | c40-terraforming(읽는 쪽과 같은 cell, parity 재기준선은 `parity`) |
+| terraforming `logs_lifecycle --apply`의 rollup | `logs_lifecycle.rs`의 `build_rollup` 및 `dumps_pretty` | 표본 CSV의 비유한 값이 통계로 나간다. `regen_envelope`의 `days_from_rollup`가 읽는다 | c40-terraforming |
 | terraforming의 손구현 JSON 직렬화 | `harness_permission_probe.rs:506-507`, `agent_control/pyhelp.rs:72-74` | 비유한 수를 `NaN`·`Infinity` 토큰으로 쓴다 | c40-terraforming |
 | adversarial-benchmark `*_api` evaluate-jsonl 사례 데이터 | `checks/data` 23파일·1149토큰(guidellm 10파일, repeat_axis 3, roofline_verdict 2, lite_metrics 2, reporting 2, preset 2, dataset_prep 1, resolve_guidellm 1) | 와이어(`json-values-v1`)가 비유한 수를 나른다 | c44·c44b·c44c |
 | recipe-runtime 사례 데이터 | `checks/data` 15파일·115토큰 | 같음 | c34-recipe-runtime |
@@ -212,11 +204,17 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 ### 출력 형식
 
 - **출력 형식**: 들여쓰기 2칸 pretty(`serde_json::to_writer_pretty`)는 Python `indent=2`와 같은 배치다. 기본 `json.dumps`(`", "`·`": "` 구분자)와
-  `ensure_ascii=True`(비ASCII `\uXXXX`)는 바이트가 달라진다 — L2이므로 허용하고, 바이트 골든은 재기준선한다. 셸 소비자가 grep·sed하는 JSON 줄(L1, `consumers.md` 「텍스트로 읽는 JSON」)은 키와 값을 한 줄에 둔다.
+  `ensure_ascii=True`(비ASCII `\uXXXX`)는 바이트가 달라진다. L2이므로 허용하고, 바이트 골든은 재기준선한다. 셸 소비자가 grep·sed하는 JSON 줄(L1, `consumers.md` 「텍스트로 읽는 JSON」)은 키와 값을 한 줄에 둔다.
 - **float 표기**: Python `repr` 최단 왕복과 `serde_json`(ryu) 최단 왕복은 값이 같고 지수 표기만 다르다(`1e-05` 대 `1e-5`). L2.
 - 지금 쓰기 함수 사용 수(소비 크레이트, `checks/` 밖): `dumps_ascii` 176, `dumps_pretty` 91, `dumps_unicode` 79, `dumps_indented` 13, `dumps_ascii_tight` 9, `json_dump_chunks` 4.
 
-## 5. YAML 1.2 값 모델 (pyyaml·yaml11_oracle 대체)
+## 5. YAML 1.2 값 모델
+
+> **현재 상태(c12, h10·h29)**: 구현은 `src/yaml.rs`(`agent_runtime_support::yaml`)이고 계약 시험은 `checks/yaml_cases.rs`다. 이 절의 표는 설계
+> 때의 yaml-rust2 대 PyYAML 비교 근거이며, 어댑터가 실제로 지키는 규칙(YAML 1.2 core, 정수 i64→u64→f64, `.nan`·`.inf` 오류, 코어 태그 7종만,
+> 문자열 키만, 중복 키 오류, PyYAML `flatten_mapping` 순서의 plain `<<` 병합, 자기 참조·모르는 별칭 오류, 다중 문서 오류, 깊이 512(별칭은 앵커 값의
+> 깊이로 잰다)·노드 1,000,000 상한, 쓰기의 따옴표 판정 = 문법·이 리더·YAML 1.1 리더 셋 다 같은 문자열로 읽을 때만 평문)은 `yaml.rs` 머리 문서가 정본이다.
+> 아래 표가 `Yaml→값 변환`이나 "base(PyYAML)"를 말하는 곳은 설계 시점의 서술이다. 현재 로더는 `yaml` 이며, 이전 PyYAML 이식본은 Git 이력에서 확인할 수 있다.
 
 - 파서: `yaml-rust2 = { version = "=0.13.0", default-features = false }`(기준 목록 h9 승인, D9 YAML 크레이트 선택). 결과는 아래 「Yaml→값 변환」(c30 한 곳)으로 4절의 JSON 값
   모델로 옮긴다. 하네스가 YAML 로더로 읽는 것은 manifest·토폴로지·캠페인·서빙 설정·bench preset, 그리고 compose(`output/<topo>/docker-compose.yaml`)다.
@@ -236,13 +234,13 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | `!!float nan`(점 없는 `nan`) | **`BadValue`**(`parse_f64`가 숫자 없는 `nan`을 받지 않는다 `:62-72`). base(PyYAML)는 NaN | 태그 붙은 스칼라는 그 태그의 core 해소로 판정하고(「Yaml→값 변환」 7), `nan`은 core float 모양이 아니므로 입력 오류 | strictness. Y07·LM24 |
 | 타임스탬프(`2026-01-01`) | 문자열 | 그대로 | date 타입(`Opaque`)을 버린다. 날짜 비교가 필요한 소비자는 문자열을 명시적으로 파싱한다 |
 | 병합 키 `<<` | 일반 문자열 키(병합 없음). 한 매핑의 두 번째 `<<`는 중복 키 오류(`:217-228`) | **h15: 변환층이 병합한다**(「Yaml→값 변환」 8). 둘째 `<<`도 병합이고 중복 검사에서 뺀다. YAML 1.2 밖의 명시적 확장이다 | 지금 로더와 같은 값. compose 두 파일·LM09 |
-| 중복 키 | `ScanError` "duplicated key in mapping"(`:217-227`) | 거부 그대로 | PyYAML은 뒤 값이 이긴다. 입력 오류(종료 2) — strictness. YT13 |
+| 중복 키 | `ScanError` "duplicated key in mapping"(`:217-227`) | 거부 그대로 | PyYAML은 뒤 값이 이긴다. 입력 오류(종료 2), strictness. YT13 |
 | 태그 | 스칼라는 다음과 같다. plain 스칼라의 `tag:yaml.org,2002:` `bool`·`int`·`float`·`null`만 해석하고 맞지 않는 값은 `BadValue`다. 그 밖의 접미(`binary`·`timestamp`·`python/…`)와 다른 핸들은 **문자열로 두고 태그를 버린다**(`:150-185`). plain이 아닌 스칼라는 태그와 상관없이 문자열이다(`:151`). 컬렉션 태그는 버린다(`:136-142`). 비특정 `!`(handle 빈 값·suffix `!`)와 verbatim `!<…>`(handle 빈 값)도 core 핸들이 아니므로 문자열이 된다(`scanner.rs:1136-1155`) | 「Yaml→값 변환」 4·5·7: 받는 태그는 core 7과 키 태그 둘(`<<`의 `!!merge`, `=`의 `!!value`)이다. verbatim core 태그는 shorthand와 같다. 비특정 `!` 스칼라, 그 밖의 태그, 태그와 노드 종류의 불일치는 입력 오류다. 태그 붙은 스칼라는 스타일과 상관없이 그 태그의 core 해소로 판정한다. `Yaml`에는 태그가 남지 않으므로 c30은 `yaml_rust2::parser::MarkedEventReceiver`를 직접 구현한다 | strictness(`!!binary`·`!!set`·`!!omap`·`!!timestamp`·`!!pairs`, 비특정 `!` 스칼라, base만 받던 태그 스칼라 텍스트). python 태그는 지금도 거부라 보존된다(IO09·LM13). `!!binary`·`!!set`·`!!omap`은 퇴역 |
 | 별칭·순환 | 별칭은 앵커 값의 복사본이다(`:189-196`). 앵커는 노드가 끝날 때 등록된다(`:202-205`). 그래서 자기 안을 가리키는 별칭은 `BadValue`다. 정의되지 않은 앵커는 파서 오류다(`parser.rs:674-681`) | 「Yaml→값 변환」 9: 열린 노드를 가리키는 별칭(순환)은 입력 오류 | PyYAML은 순환 구조를 만든다. strictness. YT15·YT16·R48K07·X10·LM22 |
 | 앵커 재정의(같은 이름 두 번) | 받는다. 파서가 새 id를 주고 뒤 별칭은 새 값을 가리킨다(`parser.rs:657-667`). `Event`에 이름이 없다 | 「Yaml→값 변환」 2: Scanner 선행 훑기로 거부 | base가 거부한다(`compose.rs:136-148`). 거부 보존. 입력 0건 |
 | 값 자리 plain `=` | 문자열 `"="` | 「Yaml→값 변환」 6: 입력 오류. 키 자리는 문자열 키 `"="` | base가 값 자리에서 거부한다(`compose.rs:775-783`). 거부 보존. 입력 0건 |
 | 부호 두 번·부호 붙은 16진·8진(`+-5`, `++5`, `0x-1`, `0o+7`) | 정수(`from_str` `:690-704`: `+`를 벗긴 뒤 `parse::<i64>`, `from_str_radix`가 부호를 받는다) | 「Yaml→값 변환」 6: core 정규식으로 직접 해소하므로 문자열 | base(1.1)도 문자열. 보존. 입력 0건 |
-| 1.1 문자열 → 1.2 실수(`1e5`, `1.0e5`, `1E5` — 1.1 float 정규식은 점과 부호 있는 지수가 필요하다) | Real(`parse_f64`가 Rust `f64` 파싱을 쓴다 `:62-72`) | core float → `f64` | 값이 문자열에서 수로 바뀐다. `yaml-1.2`. 하네스 로더 입력 0건(`runs/r4-sweep/yaml_tag_scan.out`) |
+| 1.1 문자열 → 1.2 실수(`1e5`, `1.0e5`, `1E5`, 1.1 float 정규식은 점과 부호 있는 지수가 필요하다) | Real(`parse_f64`가 Rust `f64` 파싱을 쓴다 `:62-72`) | core float → `f64` | 값이 문자열에서 수로 바뀐다. `yaml-1.2`. 하네스 로더 입력 0건(`runs/r4-sweep/yaml_tag_scan.out`) |
 | 문서 수 | `load_from_str` → `Vec<Yaml>`. 빈 입력·주석만은 문서 0개, `---`만은 `[Null]`, 여럿은 여럿이다 | 0개 → Null(PyYAML `safe_load`의 None), 1개 → 그 값, 2개 이상 → 입력 오류(PyYAML `ComposerError`와 같다) | 보존. IO06·IO07·LM03·LM04, LM10 |
 | BOM | 맨 앞 U+FEFF를 벗기지 않는다(`scanner.rs:828` TODO). BOM 처리는 `encoding` 기능의 `YamlDecoder` 몫인데(`yaml.rs:392`) `default-features = false`라 없다 | 입력 맨 앞 U+FEFF 하나를 벗긴다(PyYAML 스캐너와 같다) | 보존. IO12·LM15 |
 | 출력 불가 문자 | 스캐너가 c-printable을 검사하지 않는다(`char_traits.rs:114-122`는 emitter 쪽) | PyYAML Reader의 printable 집합 밖 문자는 입력 오류다. 대상은 탭·LF·CR을 뺀 C0, DEL, NEL을 뺀 C1, U+FFFE·U+FFFF다 | 보존. LM29 |
@@ -253,7 +251,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 ### Yaml→값 변환 (c30 한 곳)
 
 runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다. 소비 크레이트는 `yaml_rust2`를 직접 쓰지 않는다. 어느 단계든 걸리면 입력 오류(11)다.
-- "base"는 지금 로더(`runtime-support/src/pyyaml/`, PyYAML 6.0.3 SafeLoader 이식)다. 줄 번호는 `compose.rs`·`parser.rs`(지금 로더), `yaml-rust2-0.13.0/src/{parser,scanner,yaml}.rs`(새 파서) 기준이다.
+- "base"는 이전 PyYAML 6.0.3 SafeLoader 이식본이다. 당시 줄 번호는 원본 이식본(Git 이력), `yaml-rust2-0.13.0/src/{parser,scanner,yaml}.rs`(새 파서) 기준이다.
 - base와 다른 판정은 모두 divergence 행이다. 전에 받던 입력을 거부하면 `output`/`strictness`, 같은 입력의 값이 바뀌면 `output`/`yaml-1.2`다.
 - 현재 하네스 YAML 로더 입력(`yaml_inputs.tsv` `yaml_loader` yes, 추적 284·비추적 216)에서 이 절의 판정이 base와 갈리는 구성은 퇴역 픽스처(아래 「처분」 표)에만 있다.
   비특정 `!`·verbatim 태그·앵커 재정의·plain `=`·`from_str` 모양 차이·둘째 `<<`·태그 붙은 블록 스칼라·1.1 문자열 → 1.2 수는 0건이다(c20 cell 폴더 `runs/r4-sweep/yaml_tag_scan.{py,out}`).
@@ -341,14 +339,14 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 
 | 처분 | 픽스처(base 기대) | 이유 |
 |---|---|---|
-| 손대지 않음 — 변환층 보존 | IO06·IO07(종료 4), LM03·LM04(`{}`) | 문서 0개 → Null, 소비자의 `or {}` |
-| 손대지 않음 — 변환층 보존 | IO12(종료 0), LM15(값) | BOM 하나를 벗긴다 |
-| 손대지 않음 — 변환층 보존 | LM09(병합된 값) | h15 병합. 1회차의 퇴역에서 뺐다 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO09(종료 2), LM13(`RAISED`) | core 밖 태그(python) 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | LM10(`RAISED`) | 문서 2개 이상 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | LM29(`RAISED`) | printable 집합 밖 문자(`"\x01"`) 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO11·X13·X14(종료 2), LM14·LM27(`RAISED`) | 비UTF-8 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO08·IO10·QYa·QYb·R48K01(종료 2), LM11·LM12(`RAISED`) | 문법 오류. c31이 실행으로 확인 |
+| 손대지 않음, 변환층 보존 | IO06·IO07(종료 4), LM03·LM04(`{}`) | 문서 0개 → Null, 소비자의 `or {}` |
+| 손대지 않음, 변환층 보존 | IO12(종료 0), LM15(값) | BOM 하나를 벗긴다 |
+| 손대지 않음, 변환층 보존 | LM09(병합된 값) | h15 병합. 1회차의 퇴역에서 뺐다 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO09(종료 2), LM13(`RAISED`) | core 밖 태그(python) 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | LM10(`RAISED`) | 문서 2개 이상 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | LM29(`RAISED`) | printable 집합 밖 문자(`"\x01"`) 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO11·X13·X14(종료 2), LM14·LM27(`RAISED`) | 비UTF-8 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO08·IO10·QYa·QYb·R48K01(종료 2), LM11·LM12(`RAISED`) | 문법 오류. c31이 실행으로 확인 |
 | 퇴역 | Y03·Y04·Y06·YT20·R48K05(종료 1, Traceback), Y05(종료 0) | `!!binary` 거부 → 종료 2 |
 | 퇴역 | YT21(종료 1), YT22(종료 0) | `!!set`·`!!omap` 거부 |
 | 퇴역 | G31(종료 1), G32(종료 5), Y07(종료 0), LM24(값 → `RAISED`) | 비유한 실수 거부(`.nan`·`.inf`, `!!float nan`) |
@@ -369,9 +367,9 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 
 - YAML 쓰기(지금 `pyyaml::dump`는 recipe `simlog.rs:735`의 `trialNN_candidate.yaml` 하나뿐)는 `yaml_rust2::YamlEmitter`로 옮긴다. 그 파일은 사람용 산출물이며
   하네스가 다시 읽지 않는다(`recipe_cmd/simulate_body.rs:194`). 바이트 차이는 `golden`.
-- `wiki-desk/rust`의 `yaml11_oracle`(PyYAML 6.0.1 해소 손 재현)은 c45가 "하네스 YAML 파서로 문자열 왕복" 검사로 바꾼다(plan c45). frontmatter.check.ts의 기대값도 그때 고친다.
-  wiki-desk `checks/contract_checks.rs`(c21 a)는 YAML 1.1과 1.2가 같게 해소하는 스칼라만 고정한다(`:62-66` `plain_scalars_show_their_resolution`). 1.1 전용 해소(`yes`·앞자리 0 8진·타임스탬프·중복 키)는 고정하지 않으므로 c45가 오라클을 바꿔도 그 시험은 그대로 돈다.
-- 오류: `ScanError`의 위치(줄·열)는 사람용 메시지(L3)로만 쓴다. PyYAML 문구·Traceback·`RecursionError` 흉내(`pyyaml/frames.rs`, `sites.rs`)는 버린다.
+- wiki-desk의 native frontmatter 파서는 `rust/src/frontmatter.rs`에 있으며 YAML 스칼라 동작은 `format_checks`가 검사한다.
+  wiki-desk `checks/contract_checks.rs`(c21 a)는 YAML 1.1과 1.2가 같게 해소하는 스칼라만 고정한다(`:62-66` `plain_scalars_show_their_resolution`). 이 시험과 오라클 빌드/스모크는 A19까지 보존한다.
+- 오류: `ScanError`의 위치(줄·열)는 사람용 메시지(L3)로만 쓴다. PyYAML 문구·Traceback·`RecursionError` 흉내(이전 PyYAML 이식본의 프레임·호출 위치 표)는 버린다.
 
 ### yaml_inputs.tsv (YAML 1.1 의존 입력 인벤토리)
 
@@ -383,7 +381,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 - 셈 방법: 1.1 쪽은 PyYAML SafeLoader 토크나이저·해소기, 1.2 쪽은 core schema 정규식(yaml-rust2의 해소와 같은 규칙)으로 각 plain scalar를 해석해 비교했다. 따옴표 친 값은 세지 않는다.
 - 결과:
   - 메인 비추적 817개 중 하네스 YAML 로더가 읽는 216개(manifest 4, 캠페인 54, 서빙 설정 157, bench preset 1)에 1.1 의존 토큰이 **0**이다.
-  - 16토큰이 있는 75개는 인증서 30(flat 파서, 4절 위), 외부 크레이트 CI 설정 43, parity 원시 1, 서브 회수 미러 1이다.
+  - 16토큰이 있는 74개는 인증서 30(flat 파서, 4절 위), 외부 크레이트 CI 설정 43, 서브 회수 미러 1이다.
   - 따라서 메인의 이전 대상은 없다. h11로 결정됐다: wd-yaml 메인 몫은 이전 0이고, 하네스가 YAML로 읽는 216개가 구·신 파서에서 같은 값인지 `yaml_compat compare3`로 대조만 한다. 서브 몫은 plan대로다.
   - **wd-yaml 서브 몫 메모:** 서브 파일은 1.1 bool 토큰 대조에 더해 변환층 거부 부류에 걸리는지도 센다. 부류는 core 밖 태그, 비특정 `!` 스칼라, 비유한 실수, 범위 밖 정수, 중복 키, 순환 별칭, 앵커 재정의, 비문자열 키, 값 자리 `=`, 2개 이상 문서다.
     걸리는 서브 파일이 있으면 서브 로더가 바뀌기 전에 사람에게 넘긴다. 메인 216개는 이 부류 0건이다(`runs/r3-sweep`·`runs/r4-sweep`).
@@ -391,19 +389,19 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 
 ## 6. py* 계층 대체 대응표
 
-| 지금 (runtime-support) | 줄 수 | 대체 | 시점 |
+| 과거 구현 (runtime-support) | 줄 수 | 대체 | 시점 |
 |---|---:|---|---|
-| `pystr::PyStr`(u32 코드 포인트, surrogateescape) | 549 | `String`·`&str`, 경로는 `PathBuf` (2절) | c30에서 네이티브 계층 추가, 소비자 이전 cell에서 교체 |
+| 옛 코드 포인트 문자열(surrogateescape) | 549 | `String`·`&str`, 경로는 `PathBuf` (2절) | c30에서 네이티브 계층 추가, 소비자 이전 cell에서 교체 |
 | `pyvalue::{PyValue, PyDict, DictKey, Opaque}` + JSON 쓰기 | 1836 | `serde_json::Value`(+ `preserve_order`) 또는 serde 구조체 | 같음 |
 | `pyjson`(CPython `_json.c` 이식 읽기) | 1236 | `serde_json::from_str`·`from_slice` (4절) | 같음 |
-| `pyyaml/*`(PyYAML SafeLoader·dump 이식, `sites.rs` 생성 표 포함) | 12193 | `yaml-rust2` (5절) | c30 추가, c22 대조 도구, 소비자 이전 cell에서 교체 |
+| PyYAML SafeLoader·dumper 이식 | 12193 | `yaml-rust2` 위의 `yaml`(5절) | c12에서 소비자 이전, C18에서 소스 삭제 |
 | `pynumber`(int/float/round, BigInt) | 762 | `i64`/`u64`/`f64`, 표준 `parse`, 반올림은 필요한 자리에서 명시 | 소비자 이전 cell |
 | `pyformat`(`str % float`) | 357 | `format!` | 같음 |
 | `pysort`(powersort 비교 순서 재현) | 734 | `slice::sort_by`(안정 정렬)·`Ord` 구현 | 같음 |
 | `pyops`(bool/int/float 혼합 산술) | 217 | 타입이 정해진 산술 | 같음 |
 | `pycall`(Python 호출 바인딩) | 199 | 함수 시그니처 | 같음 |
 | `pydyn`(동적 첨자·반복·join) | 447 | 타입이 정해진 접근(`Value::get`, 구조체 필드) | 같음 |
-| `pylower`·`unicode_*_table.rs`(Unicode 15 동결 표) | 113+3611 | 표준 `char` 메서드 | 같음 |
+| 과거 소문자 함수와 Unicode 15 표 | 113+3611 | 표준 `char` 메서드 | 같음 |
 | `failure::Failure` | 46 | 크레이트별 오류 enum (3절) | 같음 |
 | `schema`(Draft-07 부분 검증기, PyValue 위) | 280 | 같은 검증을 `serde_json::Value` 위로 옮긴다(새 크레이트 없이) | c32(policy-gate) |
 
@@ -420,7 +418,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
     - Dict에 문자열이 아닌 키(`DictKey::Other`).
     - `Bytes`·`Tuple`·`Opaque`, 그리고 순환하는 `Shared`. Tuple은 `!!omap`·`!!pairs`만 만들고 변환층이 거부한다.
   - 실패는 그 소비자의 입력 오류로 보고한다(종료 2. 오류 분류가 L1인 자리는 지금 reason code). 문자열화, `null`, `to_string_lossy`, f64 반올림으로 대신하지 않는다. runtime-support `#[test]` 85개 + `checks/pycall_cases.rs` 6개는 모두 py* 쪽이므로 c60 `test_delta.tsv` 대상이다.
-- 상수 문자열 매크로 `lit!`(호출 자리마다 버퍼 하나를 누수)은 `&'static str`로 바꾼다.
+- 옛 상수 문자열 매크로(호출 자리마다 버퍼 하나를 누수)은 `&'static str`로 바꾼다.
 
 ## 7. 손구현 사본 → 커뮤니티 크레이트
 
@@ -430,8 +428,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 | argparse 사본 | policy-audit `src/argparse.rs` 555 · policy-gate `src/argp.rs` 247 · policy-selftest `src/argp.rs` 178 · hint-publisher `src/cli/argparse.rs` 892 · terraforming `src/argp.rs` 609 | — | clap | c50·c32·c51·c33·c40 |
 | argv 파서 | adversarial-benchmark `src/argv.rs` 1794 · upstream `src/runtime_patch_args.rs` 353 | — | clap | c44·c43 |
 | fnmatch/glob | recipe `src/model_files.rs` 865 · policy-distribution `src/fsglob.rs` 79 · adversarial-benchmark `src/ospath.rs` 587 · policy-selftest `src/tripwires.rs:513` · adversarial-benchmark `src/campaign_write.rs:3532` | — | globset(+ walkdir 또는 표준 `read_dir` 재귀) | c34·c42·c44·c51 |
-| Python `re` 엔진 | recipe `src/vllm_log.rs` 688 · upstream `src/py_regex_engine.rs`+`py_regex_parse.rs` 2526 · upstream `src/requirement/pyre.rs` 673 · terraforming `src/pyre.rs` 406 · hint-publisher `src/pyre.rs` 207 | — | regex(lookaround가 꼭 필요한 패턴만 fancy-regex 유지) | c34·c43·c40·c33 |
-| YAML 1.1 해소 | wiki-desk `rust/src/main.rs`(`yaml11_oracle`) | 352 | yaml-rust2 왕복 검사 | c45 |
+| Python `re` 엔진 | recipe `src/vllm_log.rs` 688 · upstream `src/requirement/pyre.rs` 673 · terraforming `src/pyre.rs` 406 · hint-publisher `src/pyre.rs` 207 | — | regex(lookaround가 꼭 필요한 패턴만 fancy-regex 유지) | c34·c43·c40·c33 |
 
 - clap·globset·regex·walkdir·indexmap은 기준 허용 목록에 넣지 않았다. 이 노드의 오프라인 캐시(M·W 모두)에 없어 정확한 판을 정할 수 없기 때문이다.
   쓰는 cell이 cell별 추가안으로 판을 올리고 사람 승인(D9)을 받는다. regex 퍼사드는 이미 고정된 `regex-automata 0.4.18`·`regex-syntax 0.8.11`과 맞는 판을 고른다.
@@ -447,7 +444,7 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 
 | 층 | 크레이트 | 묶음 |
 |---|---|---|
-| L0 | runtime-support (독립: parity, py-boundary-guard, wiki-desk-oracle) | g-rs c30·c22 |
+| L0 | runtime-support (독립: py-boundary-guard) | g-rs c30·c22 |
 | L1 | role-contract, policy-gate, hint-publisher, recipe-runtime | g-t1 c31~c34 |
 | L2 | terraforming(← role-contract), policy-publisher(← policy-gate), policy-distribution(← hint-publisher), upstream-runtime(← role-contract·recipe·hint) | g-t2 c40~c43 |
 | L3 | adversarial-benchmark(← role-contract·policy-gate·**policy-publisher**·hint·recipe), policy-audit(← upstream-runtime) | g-t2 c44, g-t3 c50 |
@@ -457,7 +454,7 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 - g-t2 안에서 c44(adversarial-benchmark)는 policy-publisher(c41)에 path로 의존한다. c41이 공개 API의 py 타입을 바꾸면 c44가 뒤에 와야 한다(같은 묶음 needs).
 - py 타입이 크레이트 경계를 넘는 자리(이전 때 같이 끊는다):
   upstream-runtime → `recipe_runtime::cliparse`(34 파일)·`recipe_runtime::model_files`(`layout_files.rs:26`, `manifest.rs:13`),
-  adversarial-benchmark의 재수출 `pub use agent_runtime_support::{pydyn,…,pyyaml}`(`src/lib.rs:101-111`)과 그것을 쓰는 policy-predicates(`claims_hint.rs:1244`, `claims_tf.rs:157`),
+  adversarial-benchmark의 재수출 `pub use agent_runtime_support::{pydyn,…}`(`src/lib.rs:101-111`, c12에서 `pyyaml` 재수출은 뺐다)과 그것을 쓰는 policy-predicates(`claims_hint.rs:1244`, `claims_tf.rs:157`),
   policy-distribution의 `pub use PyDict, PyValue`(`src/lib.rs:14`), policy-gate의 `schema::validate_against_schema` 재수출(`src/completion_gate.rs:16`).
 - 한 묶음 안에서 하위 크레이트의 공개 API를 네이티브 타입으로 바꾸면, 상위 소비자는 브리지(6절)로 잠시 잇는다. 브리지는 c60에서 사라진다.
 - 소비 크레이트별 py* 사용 파일 수(`.rs`, src+checks): sweep-stop 322 중 PyStr 192·PyValue 202, upstream 210 중 117·90, recipe 150 중 110·92, terraforming 86 중 27·33,
@@ -466,8 +463,6 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 
 ## 9. 알려진 불일치
 
-- runtime-support `README.md`는 "47 unit tests"라고 적지만 `#[test]`는 85개다(+ `checks/` 6개).
 - `upstream-version-watch/rust/runtime/src/native_multinode/up.rs:4`의 모듈 문서는 "`blackbox_session.py` … Python that remains"라고 적지만, 세션 도구는 이미 Rust 런처다(`consumers.md` 「세션 도구」). 문서 줄만 낡았다.
-- `pyyaml/mod.rs:1`은 PyYAML 6.0.3, `pyyaml/sites.rs:1`과 wiki-desk 오라클은 6.0.1이라고 적는다.
 - `docs/benchmark/benchmark_*.yaml`(메인 92개, 그중 30개에 `e_search: no`, 3개에 `*_backend_mismatch: no`)은 YAML 로더가 아니라 flat 문자열 파서(`completion_gate.rs:499`)가 읽는다.
   YAML 1.1 bool 의존 입력이 아니다(`yaml_inputs.tsv`).

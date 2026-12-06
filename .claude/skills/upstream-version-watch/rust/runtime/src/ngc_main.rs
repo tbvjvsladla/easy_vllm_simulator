@@ -11,19 +11,23 @@
 //! message on a strict ASCII standard error, and what the other CLI modules of this package already refuse.
 
 use crate::host::Sink;
-use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::ngc_inspect::Docker;
-use crate::ngc_tag::{inspect, norm_text, release_of_text, Raised, IMAGE};
+use crate::ngc_tag::{
+    gen_candidates, inspect_env, norm_text, release_of_text, CandidateRequest, InspectRequest,
+    Raised, IMAGE,
+};
 use crate::ngc_traceback::{frames, print_match, Entry};
+use crate::resolver_json::Report;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::torch_traceback::Site;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::{json, serde_json};
 use num_bigint::BigInt;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
 
 pub const PROGRAM: &str = "resolve_ngc_tag.sh";
@@ -35,12 +39,12 @@ const NO_MATCH: &str = "매칭 NGC 태그 없음(완전일치) — 매칭 베이
 /// What a run is on: the console, `sys.argv`, the terminal width, the stream profile, the Docker boundary and `platform.machine()`.
 pub struct NgcWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     pub docker: &'a dyn Docker,
     /// `platform.machine()` (`uname -m`).
-    pub machine: PyStr,
+    pub machine: String,
     /// The frames an uncaught exception shows, innermost first.
     pub frames: Vec<Site>,
 }
@@ -50,16 +54,15 @@ pub enum Stop {
     /// `sys.exit(code)` or the `SystemExit` of argparse.
     Exit(i32),
     /// An exception nothing handles, as its `Class: message` block.
-    Uncaught(PyStr),
+    Uncaught(String),
     Refused(Refusal),
 }
 
 type Flow<T> = Result<T, Stop>;
 
 /// The architecture `platform.machine()` selects by default (`None`: no entry for it).
-pub fn host_architecture(machine: &PyStr) -> Option<&'static str> {
-    let text = machine.to_utf8()?;
-    Some(match text.as_str() {
+pub fn host_architecture(machine: &str) -> Option<&'static str> {
+    Some(match machine {
         "aarch64" | "arm64" => "arm64",
         "x86_64" | "amd64" => "amd64",
         _ => return None,
@@ -83,11 +86,11 @@ pub fn spec(prog: &str, host: Option<&str>) -> Spec {
         description: "",
         options: vec![
             option(&["-h", "--help"], "help", Kind::Help, None),
-            option(&["--arch"], "arch", Kind::Text, Some(arch_help)),
+            option(&["--arch"], "arch", Kind::Utf8, Some(arch_help)),
             option(
                 &["--start"],
                 "start",
-                Kind::Text,
+                Kind::Utf8,
                 Some("YY.MM (가장 최신 후보). newest→oldest 프로빙"),
             ),
             option(
@@ -99,7 +102,7 @@ pub fn spec(prog: &str, host: Option<&str>) -> Spec {
             option(
                 &["--candidates"],
                 "candidates",
-                Kind::Text,
+                Kind::Utf8,
                 Some("명시 태그 목록(쉼표, newest-first)"),
             ),
         ],
@@ -113,18 +116,11 @@ pub fn spec(prog: &str, host: Option<&str>) -> Spec {
 
 /// The parsed command line.
 struct Arguments {
-    torch_pin: PyStr,
-    arch: Option<PyStr>,
-    start: Option<PyStr>,
+    torch_pin: String,
+    arch: Option<String>,
+    start: Option<String>,
     months: BigInt,
-    candidates: Option<PyStr>,
-}
-
-fn text_of(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
-    match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
-        _ => None,
-    }
+    candidates: Option<String>,
 }
 
 fn arguments_of(
@@ -136,80 +132,50 @@ fn arguments_of(
         _ => BigInt::from(18),
     };
     Some(Arguments {
-        torch_pin: text_of(values, "torch_pin")?,
-        arch: text_of(values, "arch").or_else(|| host.map(PyStr::new)),
-        start: text_of(values, "start"),
+        torch_pin: crate::gate_cli::text(values, "torch_pin")?,
+        arch: crate::gate_cli::text(values, "arch").or_else(|| host.map(str::to_owned)),
+        start: crate::gate_cli::text(values, "start"),
         months,
-        candidates: text_of(values, "candidates"),
+        candidates: crate::gate_cli::text(values, "candidates"),
     })
 }
 
 /// The usage and help name the required positional `torch_pin`; the recipe package's `cliparse` can only model an optional one (`[torch_pin]`),
 /// whose brackets are removed from every text it formats (the same adaptation the `resolve_torch_pin` command makes).
-fn requiring_positional(text: &PyStr) -> PyStr {
-    let from: Vec<u32> = "[torch_pin]".chars().map(u32::from).collect();
-    let to: Vec<u32> = "torch_pin".chars().map(u32::from).collect();
-    let points = text.code_points();
-    let mut fixed = Vec::with_capacity(points.len());
-    let mut at = 0;
-    while at < points.len() {
-        if points[at..].starts_with(&from) {
-            fixed.extend_from_slice(&to);
-            at += from.len();
-        } else {
-            fixed.push(points[at]);
-            at += 1;
-        }
-    }
-    PyStr::from_code_points(fixed)
-}
-
-/// The common help formatter puts a description paragraph after the usage; this parser has none: the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
+fn requiring_positional(text: &str) -> String {
+    text.replace("[torch_pin]", "torch_pin")
 }
 
 /// The arguments the parser's own `unrecognized arguments:` message lists (argparse reports a missing required argument before them).
-fn unrecognized_in(message: &PyStr) -> Vec<PyStr> {
-    let text = message.to_utf8().unwrap_or_default();
-    text.split_once("unrecognized arguments: ")
-        .map(|(_, list)| list.trim_end().split(' ').map(PyStr::new).collect())
+fn unrecognized_in(message: &str) -> Vec<&str> {
+    message
+        .split_once("unrecognized arguments: ")
+        .map(|(_, list)| list.trim_end().split(' ').collect())
         .unwrap_or_default()
 }
 
 fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
-    let program = world
-        .argv
-        .first()
-        .map_or_else(|| PROGRAM.to_string(), basename);
+    let program = world.argv.first().map_or_else(
+        || PROGRAM.to_string(),
+        |path| crate::gate_cli::program_name(path),
+    );
     let host = host_architecture(&world.machine);
     let spec = spec(&program, host);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&PyStr::new(&format_usage(&spec, width)));
-    let required_error = || {
-        PyStr::new(&format!(
-            "{program}: error: the following arguments are required: torch_pin\n"
-        ))
-    };
-    let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
+    let usage = requiring_positional(&format_usage(&spec, width).to_owned());
+    let required_error =
+        || format!("{program}: error: the following arguments are required: torch_pin\n");
+    let (status, stdout, stderr, head, rest) = match crate::gate_cli::validate_text_positional(
+        parse(&spec, &world.argv[1..], world.columns),
+        &spec,
+        world.columns,
+    ) {
         Outcome::Values(values) => match arguments_of(&values, host) {
             Some(arguments) => return Ok(arguments),
             None => (
                 2,
-                PyStr::default(),
-                PyStr::default(),
+                String::default(),
+                String::default(),
                 usage.clone(),
                 required_error(),
             ),
@@ -219,11 +185,13 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
+            let stdout = crate::gate_cli::compact_help(&stdout);
+            let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
-            let remaining: Vec<PyStr> = world.argv[1..]
+            let remaining: Vec<std::ffi::OsString> = world.argv[1..]
                 .iter()
-                .filter(|argument| !unrecognized.contains(argument))
+                .filter(|argument| !unrecognized.iter().any(|word| *argument == *word))
                 .cloned()
                 .collect();
             let missing = !unrecognized.is_empty()
@@ -232,8 +200,8 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             if missing {
                 (
                     2,
-                    PyStr::default(),
-                    PyStr::default(),
+                    String::default(),
+                    String::default(),
                     usage.clone(),
                     required_error(),
                 )
@@ -244,7 +212,7 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -252,19 +220,19 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
     }
     if let Some(mut failure) = world.host.take_parser_failure() {
         if failure.raised.cause.is_none() {
-            if let Some(context) = message.as_ref().and_then(argument_error) {
+            if let Some(context) = message.as_deref().and_then(argument_error) {
                 failure.raised.cause = Some(Box::new(context));
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Uncaught(failure.raised.report()));
+        return Err(Stop::Uncaught(failure.raised.report().to_string()));
     }
     Err(Stop::Exit(status))
 }
 
 /// The position and characters of the first non-ASCII run in `text` as `UnicodeEncodeError('ascii', ...)` words them.
-fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
-    let points = text.code_points();
+fn ascii_encode_error(text: &str) -> Option<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let start = points.iter().position(|point| *point > 127)?;
     let end = start
         + points[start..]
@@ -281,18 +249,18 @@ fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
     } else {
         format!("characters in position {start}-{}", end - 1)
     };
-    Some(PyStr::new(&format!(
+    Some(format!(
         "UnicodeEncodeError: 'ascii' codec can't encode {subject}: ordinal not in range(128)\n"
-    )))
+    ))
 }
 
 fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> Stop {
     match error {
         Raised::Exception(row) => {
             world.frames = frames(entry, row.at);
-            let mut report = PyStr::new(&format!("{}: ", row.class));
-            report.push_py(&row.message);
-            report.push_str("\n");
+            let mut report = format!("{}: ", row.kind.class());
+            report.push_str(&row.message);
+            report.push('\n');
             Stop::Uncaught(report)
         }
         Raised::Limit(detail) => Stop::Refused(Refusal {
@@ -303,25 +271,22 @@ fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> St
 }
 
 /// `print(text)` on standard output: the text, then the line end.
-fn print(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
+fn print(world: &mut NgcWorld<'_>, text: &str) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(report) = ascii_encode_error(text) {
             world.frames = print_match();
             return Err(Stop::Uncaught(report));
         }
     }
-    let written: Done<()> = world
-        .host
-        .out(text)
-        .and_then(|()| world.host.out(&PyStr::new("\n")));
+    let written: Done<()> = world.host.out(text).and_then(|()| world.host.out("\n"));
     written.map_err(|failure| {
         world.frames = print_match();
-        Stop::Uncaught(failure.raised.report())
+        Stop::Uncaught(failure.raised.report().to_string())
     })
 }
 
 /// `print(..., file=sys.stderr)`.
-fn print_error(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
+fn print_error(world: &mut NgcWorld<'_>, text: &str) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict && ascii_encode_error(text).is_some() {
         return Err(Stop::Refused(Refusal {
             boundary: "ascii_stream_message",
@@ -333,8 +298,8 @@ fn print_error(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
     world
         .host
         .err(text)
-        .and_then(|()| world.host.err(&PyStr::new("\n")))
-        .map_err(|failure| Stop::Uncaught(failure.raised.report()))
+        .and_then(|()| world.host.err("\n"))
+        .map_err(|failure| Stop::Uncaught(failure.raised.report().to_string()))
 }
 
 fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {
@@ -348,125 +313,120 @@ fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {
     short.len() < long.len() && long[..short.len()] == *short
 }
 
-fn dict_of(members: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
-    for (key, value) in members {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
-}
-
 pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let arguments = parse_arguments(world)?;
-    let architecture = match &arguments.arch {
-        Some(arch) if ARCHITECTURES.iter().any(|known| arch.equals(known)) => arch.clone(),
-        _ => {
-            let mut message = PyStr::new("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ");
-            message.push_str(&world.machine.repr());
-            message.push_str(") — arm64 | amd64 를 명시하라");
-            print_error(world, &message)?;
-            return Err(Stop::Exit(1));
-        }
+    let architecture = arguments.arch.as_ref().and_then(|arch| {
+        ARCHITECTURES
+            .into_iter()
+            .find(|known| arch == known)
+            .map(|name| (arch, name))
+    });
+    let Some((architecture, architecture_name)) = architecture else {
+        let mut message = ("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ").to_owned();
+        message.push_str(&agent_runtime_support::repr_text::exact::repr_str(
+            &world.machine,
+        ));
+        message.push_str(") — arm64 | amd64 를 명시하라");
+        print_error(world, &message)?;
+        return Err(Stop::Exit(1));
     };
     let target = norm_text(&arguments.torch_pin)
         .map_err(|error| exception_report(error, Entry::Target, world))?;
-    let candidates: Vec<PyStr> = match (&arguments.candidates, &arguments.start) {
+    let candidates: Vec<String> = match (&arguments.candidates, &arguments.start) {
         (Some(list), _) if !list.is_empty() => list
-            .code_points()
-            .split(|&point| point == u32::from(','))
-            .map(|piece| PyStr::from_code_points(piece.to_vec()).strip())
+            .split(',')
+            .map(str::trim)
             .filter(|tag| !tag.is_empty())
+            .map(str::to_owned)
             .collect(),
-        // `candidates_of` validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
+        // The candidate generator validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
         // a malformed start ends in the original's immediate `ValueError` however large `--months` is.
-        (_, Some(start)) if !start.is_empty() => crate::ngc_tag::candidates_of(
-            &PyValue::Str(start.clone()),
-            &PyValue::Int(arguments.months.clone()),
-        )
+        (_, Some(start)) if !start.is_empty() => gen_candidates(CandidateRequest {
+            start,
+            months: &arguments.months,
+        })
         .map_err(|error| exception_report(error, Entry::Candidates, world))?,
         _ => {
-            let report = dict_of(vec![("error", PyValue::str(NO_CANDIDATES))]);
-            let text = report.dumps_unicode().map_err(|_| Stop::Exit(1))?;
-            print_error(world, &text)?;
+            let report = serde_json::json!({ "error": NO_CANDIDATES });
+            print_error(world, &json::python_default(&report).to_owned())?;
             return Err(Stop::Exit(2));
         }
     };
     let target_tuple = release_of_text(&arguments.torch_pin).ok().flatten();
-    let mut probed: Vec<PyValue> = Vec::new();
-    let mut prefix_candidates: Vec<PyValue> = Vec::new();
+    let mut probed = Vec::new();
+    let mut prefix_candidates = Vec::new();
     for tag in candidates {
-        let probe = inspect(
+        let probe = inspect_env(
             world.docker,
-            &PyValue::Str(tag.clone()),
-            &PyValue::Str(architecture.clone()),
+            InspectRequest {
+                tag: &tag,
+                arch: architecture,
+            },
         )
         .map_err(|error| exception_report(error, Entry::Probe, world))?;
         let Some(env) = probe else {
-            probed.push(dict_of(vec![
-                ("tag", PyValue::Str(tag)),
-                ("status", PyValue::str("unavailable")),
+            probed.push(Report::Object(vec![
+                ("tag", Report::Text(tag)),
+                ("status", Report::Utf8("UNAVAILABLE")),
             ]));
             continue;
         };
-        let build_version = match env.get("PYTORCH_BUILD_VERSION") {
-            Some(value) if value.is_truthy() => Some(value.clone()),
-            _ => env.get("PYTORCH_VERSION").cloned(),
-        };
-        let build_text = build_version
-            .as_ref()
-            .filter(|value| value.is_truthy())
-            .map(PyValue::display_text);
-        let prefix = match &build_text {
+        let build_version = env
+            .get("PYTORCH_BUILD_VERSION")
+            .filter(|value| !value.is_empty())
+            .or_else(|| env.get("PYTORCH_VERSION"));
+        let build_text = build_version.filter(|value| !value.is_empty());
+        let prefix = match build_text {
             Some(text) => Some(
                 norm_text(text).map_err(|error| exception_report(error, Entry::Prefix, world))?,
             ),
             None => None,
         };
-        let shown_build = build_version.clone().unwrap_or(PyValue::None);
-        probed.push(dict_of(vec![
-            ("tag", PyValue::Str(tag.clone())),
-            ("build_version", shown_build.clone()),
-            ("prefix", prefix.clone().map_or(PyValue::None, PyValue::Str)),
+        let shown_build = || Report::optional(build_version.map(str::to_owned));
+        probed.push(Report::Object(vec![
+            ("tag", Report::Text(tag.clone())),
+            ("build_version", shown_build()),
+            ("prefix", Report::optional(prefix.clone())),
         ]));
         if prefix.as_ref() == Some(&target) {
-            let mut image = PyStr::new(&format!("{IMAGE}:"));
-            image.push_py(&tag);
-            let report = dict_of(vec![
-                ("torch_pin", PyValue::Str(arguments.torch_pin.clone())),
-                ("torch_prefix", PyValue::Str(target.clone())),
-                ("matched_tag", PyValue::Str(tag)),
-                ("build_version", shown_build),
+            let mut image = format!("{IMAGE}:");
+            image.push_str(&tag);
+            let report = Report::Object(vec![
+                ("torch_pin", Report::Text(arguments.torch_pin)),
+                ("torch_prefix", Report::Text(target)),
+                ("matched_tag", Report::Text(tag)),
+                ("build_version", shown_build()),
                 (
                     "cuda_version",
-                    env.get("CUDA_VERSION").cloned().unwrap_or(PyValue::None),
+                    Report::optional(env.get("CUDA_VERSION").map(str::to_owned)),
                 ),
-                ("image", PyValue::Str(image)),
-                ("arch", PyValue::Str(architecture)),
-                ("probed", PyValue::List(probed)),
-                ("prefix_candidates", PyValue::List(prefix_candidates)),
+                ("image", Report::Text(image)),
+                ("arch", Report::Utf8(architecture_name)),
+                ("probed", Report::Array(probed)),
+                ("prefix_candidates", Report::Array(prefix_candidates)),
             ]);
-            let text = report.dumps_pretty().map_err(|_| Stop::Exit(1))?;
+            let text = report.pretty();
             return print(world, &text);
         }
-        let build_release = match &build_text {
+        let build_release = match build_text {
             Some(text) => release_of_text(text).ok().flatten(),
             None => None,
         };
         if tuple_is_prefix(target_tuple.as_deref(), build_release.as_deref()) {
-            prefix_candidates.push(dict_of(vec![
-                ("tag", PyValue::Str(tag)),
-                ("build_version", shown_build),
-                ("note", PyValue::str(PREFIX_NOTE)),
+            prefix_candidates.push(Report::Object(vec![
+                ("tag", Report::Text(tag)),
+                ("build_version", shown_build()),
+                ("note", Report::Utf8(PREFIX_NOTE)),
             ]));
         }
     }
-    let report = dict_of(vec![
-        ("error", PyValue::str(NO_MATCH)),
-        ("torch_prefix", PyValue::Str(target)),
-        ("prefix_candidates", PyValue::List(prefix_candidates)),
-        ("probed", PyValue::List(probed)),
+    let report = Report::Object(vec![
+        ("error", Report::Utf8(NO_MATCH)),
+        ("torch_prefix", Report::Text(target)),
+        ("prefix_candidates", Report::Array(prefix_candidates)),
+        ("probed", Report::Array(probed)),
     ]);
-    let text = report.dumps_pretty().map_err(|_| Stop::Exit(1))?;
+    let text = report.pretty();
     print_error(world, &text)?;
     Err(Stop::Exit(4))
 }

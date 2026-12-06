@@ -12,18 +12,24 @@
 //! Python is never run (only the fixed, approved launcher protocol is). The launcher's own environment choices
 //! (`CLASSIFY_CELL_API_BIN` and the others) are inherited from the process, as they are in the original.
 
+use crate::error::ErrorKind;
 use crate::escalation::{Dependency, Loaded, Raised, CLASSIFIER_MODULE};
 use crate::feedback::normpath;
+use crate::model_dyn::json_int;
+use crate::model_files::decode_file_text;
 use crate::model_files::{
-    is_file, join, load_failure, loads_str, open_binary, os_failure, splitlines,
+    is_file, join, model_json_from_text, open_binary, os_failure, splitlines, ModelJson,
+    ModelObject,
 };
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pystr::{is_python_space, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use std::path::{Path, PathBuf};
+
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use agent_runtime_support::json::python_default;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::json;
 use num_bigint::BigInt;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
+
 use std::process::{Command, Stdio};
 
 const ASSET_NAME: &str = "classify_cell_native.py";
@@ -33,95 +39,202 @@ const REQUEST_ID: &str = "python-consumer";
 const ENCODING: &str = "json-values-v1";
 
 /// Exception classes a classifier record may name besides `ClassifyError` (the builtin ones the original's `_raise` can build).
-const BUILTIN_ERRORS: [&str; 22] = [
-    "Exception",
-    "ArithmeticError",
-    "AssertionError",
-    "AttributeError",
-    "ImportError",
-    "IndexError",
-    "KeyError",
-    "LookupError",
-    "NotImplementedError",
-    "OSError",
-    "FileNotFoundError",
-    "PermissionError",
-    "IsADirectoryError",
-    "NotADirectoryError",
-    "OverflowError",
-    "RecursionError",
-    "RuntimeError",
-    "SystemExit",
-    "TypeError",
-    "UnicodeDecodeError",
-    "ValueError",
-    "ZeroDivisionError",
+const BUILTIN_ERRORS: [ErrorKind; 21] = [
+    ErrorKind::Exception,
+    ErrorKind::Arithmetic,
+    ErrorKind::Assertion,
+    ErrorKind::Attribute,
+    ErrorKind::Import,
+    ErrorKind::Index,
+    ErrorKind::MissingKey,
+    ErrorKind::Lookup,
+    ErrorKind::NotImplemented,
+    ErrorKind::Io,
+    ErrorKind::FileNotFound,
+    ErrorKind::PermissionDenied,
+    ErrorKind::IsDirectory,
+    ErrorKind::NotDirectory,
+    ErrorKind::Overflow,
+    ErrorKind::RecursionLimit,
+    ErrorKind::Runtime,
+    ErrorKind::Type,
+    ErrorKind::TextDecode,
+    ErrorKind::Value,
+    ErrorKind::DivisionByZero,
 ];
 
 /// Where the original's asset is, from the root of the skill this program belongs to (`<skills>/adversarial-benchmark/scripts/...`):
 /// `classify_cell_native.py`, the file the saved reference cases vary (absent, a directory, unreadable). Only the reference fixture
 /// ([`Bridge::original_layout`]) reads it; the production programs locate the Rust owner's launcher instead ([`owner_path`]).
-pub fn asset_path(skill_root: &PyStr) -> PyStr {
+pub fn asset_path(skill_root: &Path) -> PathBuf {
     let relative = format!("../adversarial-benchmark/scripts/{ASSET_NAME}");
-    normpath(&join(skill_root, &PyStr::new(&relative)))
+    normpath(&join(skill_root, relative))
 }
 
 /// The canonical classifier of a production run: the Rust classifier owner's launcher `classify_cell_api.sh`, the program every
 /// call goes through (intentional change, plan_26111615: the original located the `.py` adapter beside it only to reach this
 /// launcher, so a checkout without harness `.py` would have refused although its owner is present). Its absence or an unreadable
 /// file is the same refusal the original gave for the adapter, naming this path.
-pub fn owner_path(skill_root: &PyStr) -> PyStr {
+pub fn owner_path(skill_root: &Path) -> PathBuf {
     let relative = format!("../adversarial-benchmark/scripts/{LAUNCHER_NAME}");
-    normpath(&join(skill_root, &PyStr::new(&relative)))
+    normpath(&join(skill_root, relative))
 }
 
 /// The launcher that belongs to an asset: its neighbour, with symbolic links resolved as `Path.resolve()` resolves them.
-fn launcher_of(asset: &PyStr) -> PyStr {
-    let bytes = asset.to_surrogateescape_bytes().unwrap_or_default();
-    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes));
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let neighbour = resolved.with_file_name(LAUNCHER_NAME);
-    PyStr::from_surrogateescape(neighbour.as_os_str().as_bytes())
+fn launcher_of(asset: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(asset).unwrap_or_else(|_| asset.to_owned());
+    resolved.with_file_name(LAUNCHER_NAME)
 }
 
 /// The outcome of one launcher run, as `subprocess.run(..., capture_output=True, text=True)` returns it.
 struct Finished {
     code: i64,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: String,
+    stderr: String,
+}
+
+enum Evaluation<'a> {
+    Utc {
+        value: &'a str,
+        field: &'a str,
+    },
+    KillWindow {
+        lines: &'a [String],
+        started: &'a Record,
+        ended: &'a Record,
+        tolerance_s: &'a BigInt,
+    },
+}
+
+impl Evaluation<'_> {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Utc { .. } => "_utc",
+            Self::KillWindow { .. } => "kill_events_in_window",
+        }
+    }
+
+    fn payload(&self) -> Result<String, Raised> {
+        let arguments = match self {
+            Self::Utc { value, field } => json!({
+                "value": ascii_string(value),
+                "field": ascii_string(field),
+            }),
+            Self::KillWindow {
+                lines,
+                started,
+                ended,
+                tolerance_s,
+            } => {
+                // The UTC calls supply these values. An external launcher may
+                // return arbitrary JSON here, including Python-only values.
+                let started = encode_argument(started)?;
+                let ended = encode_argument(ended)?;
+                let tolerance = match json_int(tolerance_s) {
+                    Ok(number) => number.to_string(),
+                    Err(_) => encode_argument(&integer(tolerance_s))?,
+                };
+                json!({
+                    "event_lines": ascii_strings(lines),
+                    "started": started,
+                    "ended": ended,
+                    "tolerance_s": tolerance,
+                })
+            }
+        };
+        // The argument documents are already ASCII, so the outer record only
+        // needs the original separators and normal JSON string escaping.
+        let request = json!({
+            "id": REQUEST_ID,
+            "operation": self.operation(),
+            "arguments_json": arguments,
+            "result_json": true,
+        });
+        Ok(python_default(&request) + "\n")
+    }
+}
+
+fn ascii_string(text: &str) -> String {
+    let mut encoded = String::new();
+    agent_runtime_support::json::wire::push_json_str(&mut encoded, text, true);
+    encoded
+}
+
+fn ascii_strings(lines: &[String]) -> String {
+    let mut encoded = String::from("[");
+    for (index, line) in lines.iter().enumerate() {
+        if index != 0 {
+            encoded.push_str(", ");
+        }
+        agent_runtime_support::json::wire::push_json_str(&mut encoded, line, true);
+    }
+    encoded.push(']');
+    encoded
+}
+
+fn encode_argument(value: &Record) -> Result<String, Raised> {
+    operation_record::render_line(value).map_err(Raised::from)
+}
+
+enum ClassifierRequest<'a> {
+    Constants,
+    Evaluate { operation: &'a str, line: &'a str },
+}
+
+impl ClassifierRequest<'_> {
+    fn command(&self) -> &'static str {
+        match self {
+            Self::Constants => "constants",
+            Self::Evaluate { .. } => "evaluate-jsonl",
+        }
+    }
+
+    fn operation(&self) -> &str {
+        match self {
+            Self::Constants => self.command(),
+            Self::Evaluate { operation, .. } => operation,
+        }
+    }
+
+    fn input(&self) -> Option<&str> {
+        match self {
+            Self::Constants => None,
+            Self::Evaluate { line, .. } => Some(line),
+        }
+    }
 }
 
 /// The canonical classifier, reached through its launcher.
 pub struct Bridge {
-    asset: PyStr,
+    asset: PathBuf,
     recording: bool,
-    trace: Vec<PyValue>,
-    rpc: Vec<PyValue>,
+    trace: Vec<Record>,
+    rpc: Vec<Record>,
     runs: u64,
     succeeded: u64,
-    stderr: Vec<PyStr>,
+    stderr: Vec<String>,
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
+fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
+    let mut row = Members::new();
+    row.set("event", string(name));
     for (key, value) in fields {
         row.set(key, value);
     }
-    PyValue::Dict(row)
+    Record::Object(row)
 }
 
 impl Bridge {
     /// The bridge of the installed layout of the program whose skill root is `skill_root`: the Rust owner's launcher
     /// ([`owner_path`]); no `.py` is required.
-    pub fn installed(skill_root: &PyStr) -> Bridge {
+    pub fn installed(skill_root: &std::path::Path) -> Bridge {
         Bridge::for_asset(owner_path(skill_root))
     }
 
     /// The bridge of the original's layout (`classify_cell_native.py` beside the launcher, [`asset_path`]): only the reference
     /// fixture uses it, over trees built from the committed reference bundle, so the saved cases that vary that file keep
     /// their meaning. Production programs use [`Bridge::installed`].
-    pub fn original_layout(skill_root: &PyStr) -> Bridge {
+    pub fn original_layout(skill_root: &Path) -> Bridge {
         Bridge {
             asset: asset_path(skill_root),
             recording: false,
@@ -134,7 +247,7 @@ impl Bridge {
     }
 
     /// The bridge of an explicitly named asset (a validation input of a check or a benchmark row; the programs use [`Bridge::installed`]).
-    pub fn for_asset(asset: PyStr) -> Bridge {
+    pub fn for_asset(asset: PathBuf) -> Bridge {
         Bridge {
             asset,
             recording: false,
@@ -152,15 +265,15 @@ impl Bridge {
         self
     }
 
-    pub fn asset(&self) -> &PyStr {
+    pub fn asset(&self) -> &Path {
         &self.asset
     }
 
-    pub fn trace(&self) -> &[PyValue] {
+    pub fn trace(&self) -> &[Record] {
         &self.trace
     }
 
-    pub fn rpc(&self) -> &[PyValue] {
+    pub fn rpc(&self) -> &[Record] {
         &self.rpc
     }
 
@@ -171,44 +284,27 @@ impl Bridge {
     }
 
     /// Records a trace event of the caller (an event file open, ...), when recording.
-    pub fn note(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    pub fn note(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         if self.recording {
             self.trace.push(event(name, fields));
         }
     }
 
-    /// `bash <launcher> <argv>` with the payload as standard input (standard input is inherited without one).
-    fn run(
-        &mut self,
-        launcher: &PyStr,
-        argv: &[&str],
-        payload: Option<&str>,
-    ) -> Result<Finished, Raised> {
-        let operation = payload
-            .and_then(|text| loads_str(&PyStr::new(text.lines().next().unwrap_or(""))).ok())
-            .and_then(|request| match request {
-                PyValue::Dict(map) => map.get("operation").cloned(),
-                _ => None,
-            })
-            .and_then(|value| match value {
-                PyValue::Str(text) => text.to_utf8(),
-                _ => None,
-            })
-            .unwrap_or_else(|| argv.first().copied().unwrap_or("").to_string());
+    /// `bash <launcher> <command>`, with a request line on stdin for evaluate-jsonl.
+    fn run(&mut self, launcher: &Path, request: ClassifierRequest<'_>) -> Result<Finished, Raised> {
+        let operation = request.operation();
+        let subcommand = request.command();
+        let payload = request.input();
         let index = usize::try_from(self.runs).unwrap_or(usize::MAX);
         self.runs += 1;
         self.note(
             "rpc",
-            vec![
-                ("index", PyValue::int(index)),
-                ("operation", PyValue::str(&operation)),
-            ],
+            vec![("index", integer(index)), ("operation", string(operation))],
         );
-        let launcher_bytes = launcher.to_surrogateescape_bytes().unwrap_or_default();
         let mut command = Command::new("bash");
         command
-            .arg(std::ffi::OsStr::from_bytes(&launcher_bytes))
-            .args(argv)
+            .arg(launcher)
+            .arg(subcommand)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command.stdin(if payload.is_some() {
@@ -218,7 +314,7 @@ impl Bridge {
         });
         let mut child = command
             .spawn()
-            .map_err(|error| Raised::from(os_failure(&error, Some(&PyStr::new("bash")))))?;
+            .map_err(|error| Raised::from(os_failure(&error, Some(Path::new("bash")))))?;
         let feeder = payload.map(|text| {
             let mut input = child.stdin.take().expect("a piped standard input");
             let bytes = text.as_bytes().to_vec();
@@ -232,9 +328,7 @@ impl Bridge {
         if let Some(thread) = feeder {
             let _ = thread.join();
         }
-        let decode = |bytes: &[u8]| {
-            decode_file_text(bytes).map_err(|error| Raised::from(load_failure(error)))
-        };
+        let decode = |bytes: &[u8]| decode_file_text(bytes).map_err(Raised::from);
         let code = {
             use std::os::unix::process::ExitStatusExt;
             match (output.status.code(), output.status.signal()) {
@@ -245,23 +339,23 @@ impl Bridge {
         };
         let (stdout, stderr) = (decode(&output.stdout)?, decode(&output.stderr)?);
         if self.recording {
-            let mut argv_row = vec![PyValue::str("bash"), PyValue::Str(launcher.clone())];
-            argv_row.extend(argv.iter().map(|part| PyValue::str(part)));
-            let mut row = PyDict::new();
-            row.set("index", PyValue::int(index));
-            row.set("argv", PyValue::List(argv_row));
-            row.set("operation", PyValue::str(&operation));
-            row.set("input", payload.map_or(PyValue::None, PyValue::str));
-            row.set("exit_code", PyValue::int(code));
-            row.set("stdout", PyValue::Str(stdout.clone()));
-            row.set("stderr", PyValue::Str(stderr.clone()));
-            self.rpc.push(PyValue::Dict(row));
+            let argv_row = vec![
+                string("bash"),
+                crate::operation_record::path_value(launcher),
+                string(subcommand),
+            ];
+            let mut row = Members::new();
+            row.set("index", integer(index));
+            row.set("argv", Record::Array(argv_row));
+            row.set("operation", string(operation));
+            row.set("input", payload.map_or(Record::Null, string));
+            row.set("exit_code", integer(code));
+            row.set("stdout", string(&stdout));
+            row.set("stderr", string(&stderr));
+            self.rpc.push(Record::Object(row));
             self.trace.push(event(
                 "rpc_return",
-                vec![
-                    ("index", PyValue::int(index)),
-                    ("exit_code", PyValue::int(code)),
-                ],
+                vec![("index", integer(index)), ("exit_code", integer(code))],
             ));
         }
         if code == 0 && stderr.is_empty() {
@@ -277,51 +371,33 @@ impl Bridge {
     /// `_run(argv, payload)` of the module: a failed or noisy run is `RuntimeError`.
     fn transport(
         &mut self,
-        launcher: &PyStr,
-        argv: &[&str],
-        payload: Option<&str>,
-    ) -> Result<PyStr, Raised> {
-        let finished = self.run(launcher, argv, payload)?;
+        launcher: &Path,
+        request: ClassifierRequest<'_>,
+    ) -> Result<String, Raised> {
+        let finished = self.run(launcher, request)?;
         if finished.code != 0 || !finished.stderr.is_empty() {
-            let mut message = PyStr::new(&format!(
-                "classifier native transport failed ({}): ",
-                finished.code
-            ));
-            let shown = finished.stderr.code_points();
+            let mut message = format!("classifier native transport failed ({}): ", finished.code);
+            let shown = finished.stderr.chars().map(u32::from).collect::<Vec<_>>();
             let end = shown
                 .iter()
-                .rposition(|&point| !is_python_space(point))
+                .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
                 .map_or(0, |at| at + 1);
-            message.push_py(&PyStr::from_code_points(shown[..end].to_vec()));
+            message.push_str(&crate::pyexpr::points_to_text(shown[..end].to_vec()));
             return Err(Raised::plain("RuntimeError", "").with_message(message));
         }
         Ok(finished.stdout)
     }
 
-    /// One `evaluate-jsonl` call of the module's `_call(operation, arguments)`.
-    fn call(
-        &mut self,
-        operation: &str,
-        arguments: Vec<(&str, PyValue)>,
-    ) -> Result<PyValue, Raised> {
-        let mut encoded = PyDict::new();
-        for (name, value) in arguments {
-            let text = value.dumps_ascii().map_err(|error| {
-                Raised::from(Failure::new(error.python_type(), &error.to_string()))
-            })?;
-            encoded.set(name, PyValue::str(&text));
-        }
-        let mut request = PyDict::new();
-        request.set("id", PyValue::str(REQUEST_ID));
-        request.set("operation", PyValue::str(operation));
-        request.set("arguments_json", PyValue::Dict(encoded));
-        request.set("result_json", PyValue::Bool(true));
-        let payload = PyValue::Dict(request)
-            .dumps_ascii()
-            .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?
-            + "\n";
+    fn evaluate(&mut self, evaluation: Evaluation<'_>) -> Result<ModelJson, Raised> {
+        let payload = evaluation.payload()?;
         let launcher = launcher_of(&self.asset);
-        let stdout = self.transport(&launcher, &["evaluate-jsonl"], Some(&payload))?;
+        let stdout = self.transport(
+            &launcher,
+            ClassifierRequest::Evaluate {
+                operation: evaluation.operation(),
+                line: &payload,
+            },
+        )?;
         let lines = splitlines(&stdout);
         if lines.len() != 1 {
             return Err(Raised::plain(
@@ -329,68 +405,71 @@ impl Bridge {
                 "classifier native transport did not return one record",
             ));
         }
-        let record = loads_str(&lines[0]).map_err(Raised::from)?;
-        let PyValue::Dict(record) = record else {
-            return Err(Raised::plain(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'get'", record.type_name()),
-            ));
+        let record = model_json_from_text(lines[0]).map_err(Raised::from)?;
+        let record = record.value().mapping("get").map_err(Raised::from)?;
+        let is_text = |key, want| {
+            record
+                .field(key)
+                .text()
+                .is_some_and(|text| text.as_str().eq(&Some(want)))
         };
-        let is_text = |key: &str, want: &str| matches!(record.get(key), Some(PyValue::Str(text)) if text.equals(want));
         if !is_text("id", REQUEST_ID) || !is_text("encoding", ENCODING) {
             return Err(Raised::plain(
                 "RuntimeError",
                 "classifier native binary lacks the required JSON transport; rebuild it",
             ));
         }
-        if let Some(PyValue::Str(text)) = record.get("stderr") {
+        if let Some(text) = record.field("stderr").text() {
+            let text = String::from(text);
             if !text.is_empty() {
-                self.stderr.push(text.clone());
+                self.stderr.push(text);
             }
         }
-        match record.get("kind") {
-            Some(PyValue::Str(kind)) if kind.equals("value") => match record.get("value_json") {
-                Some(PyValue::Str(text)) => loads_str(text).map_err(Raised::from),
-                _ => Err(Raised::plain("KeyError", "'value_json'")),
-            },
-            Some(PyValue::Str(kind)) if kind.equals("exception") => Err(reported(&record)),
-            _ => Err(Raised::plain(
-                "RuntimeError",
-                "classifier native transport returned an unknown record kind",
-            )),
+        if is_text("kind", "value") {
+            let text = record
+                .field("value_json")
+                .text()
+                .ok_or_else(|| Raised::plain("KeyError", "'value_json'"))?;
+            return model_json_from_text(&String::from(text)).map_err(Raised::from);
         }
+        if is_text("kind", "exception") {
+            return Err(reported(record));
+        }
+        Err(Raised::plain(
+            "RuntimeError",
+            "classifier native transport returned an unknown record kind",
+        ))
     }
 }
 
 impl Raised {
-    fn with_message(mut self, message: PyStr) -> Raised {
+    fn with_message(mut self, message: String) -> Raised {
         self.message = message;
         self
     }
 }
 
 /// `_raise(record)`: the exception the classifier owner reported, as the module raises it.
-fn reported(record: &PyDict) -> Raised {
-    let text = |key: &str| match record.get(key) {
-        Some(PyValue::Str(text)) => text.clone(),
-        _ => PyStr::default(),
+fn reported(record: ModelObject<'_>) -> Raised {
+    let text = |key| {
+        record
+            .field(key)
+            .text()
+            .map(String::from)
+            .unwrap_or_default()
     };
-    let (name, message) = (text("type").to_utf8().unwrap_or_default(), text("message"));
-    if name == "ClassifyError" {
-        return Raised::new("ClassifyError", CLASSIFIER_MODULE, message);
+    let (name, message) = (text("type"), text("message"));
+    let error = Raised::new(&name, "builtins", message);
+    if error.exit_status().is_some() {
+        return Raised::system_exit(error.message);
     }
-    match BUILTIN_ERRORS.iter().find(|known| **known == name) {
-        Some(known) => {
-            let mut raised = Raised::new(known, "builtins", message.clone());
-            if *known == "SystemExit" {
-                raised.code = Some(Box::new(PyValue::Str(message)));
-            }
-            raised
-        }
-        None => {
-            let mut line = PyStr::new(&format!("classifier native owner reported {name}: "));
-            line.push_py(&message);
-            Raised::new("RuntimeError", "builtins", line)
+    match error.kind() {
+        Some(ErrorKind::Classify) => Raised::new(&name, CLASSIFIER_MODULE, error.message),
+        Some(kind) if BUILTIN_ERRORS.contains(&kind) => error,
+        _ => {
+            let mut line = format!("classifier native owner reported {name}: ");
+            line.push_str(&error.message);
+            Raised::plain_kind(ErrorKind::Runtime, "builtins", line)
         }
     }
 }
@@ -399,64 +478,54 @@ impl Dependency for Bridge {
     fn load(&mut self) -> Result<Loaded, Raised> {
         self.note(
             "classifier_load",
-            vec![("path", PyValue::Str(self.asset.clone()))],
+            vec![("path", crate::operation_record::path_value(&self.asset))],
         );
         let outcome = self.load_inner();
         match &outcome {
             Ok(_) => self.note(
                 "classifier_loaded",
                 vec![
-                    ("name", PyValue::str(CLASSIFIER_MODULE)),
-                    ("file", PyValue::Str(self.asset.clone())),
+                    ("name", string(CLASSIFIER_MODULE)),
+                    ("file", crate::operation_record::path_value(&self.asset)),
                 ],
             ),
             Err(raised) => self.note(
                 "classifier_load_error",
                 vec![
-                    ("type", PyValue::str(&raised.class)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("type", string(raised.class())),
+                    ("message", crate::operation_record::string(&raised.message)),
                 ],
             ),
         }
         outcome
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised> {
-        self.call(
-            "_utc",
-            vec![
-                ("value", PyValue::Str(value.clone())),
-                ("field", PyValue::str(field)),
-            ],
-        )
+    fn utc(&mut self, value: &str, field: &str) -> Result<Record, Raised> {
+        self.evaluate(Evaluation::Utc { value, field })
+            .map(ModelJson::into_record)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[PyStr],
-        started: &PyValue,
-        ended: &PyValue,
+        lines: &[String],
+        started: &Record,
+        ended: &Record,
         tolerance_s: &BigInt,
-    ) -> Result<PyValue, Raised> {
-        self.call(
-            "kill_events_in_window",
-            vec![
-                (
-                    "event_lines",
-                    PyValue::List(lines.iter().cloned().map(PyValue::Str).collect()),
-                ),
-                ("started", started.clone()),
-                ("ended", ended.clone()),
-                ("tolerance_s", PyValue::Int(tolerance_s.clone())),
-            ],
-        )
+    ) -> Result<Record, Raised> {
+        self.evaluate(Evaluation::KillWindow {
+            lines,
+            started,
+            ended,
+            tolerance_s,
+        })
+        .map(ModelJson::into_record)
     }
 
-    fn take_stderr(&mut self) -> Vec<PyStr> {
+    fn take_stderr(&mut self) -> Vec<String> {
         std::mem::take(&mut self.stderr)
     }
 
-    fn record_event(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn record_event(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         self.note(name, fields);
     }
 }
@@ -465,8 +534,8 @@ impl Bridge {
     /// `_load_classifier()` without the trace.
     fn load_inner(&mut self) -> Result<Loaded, Raised> {
         if !is_file(&self.asset) {
-            let mut message = PyStr::new("[escalation] FAIL: 사살 어휘의 정본을 찾지 못했다 — ");
-            message.push_py(&self.asset);
+            let mut message = String::from("[escalation] FAIL: 사살 어휘의 정본을 찾지 못했다 — ");
+            message.push_str(&crate::model_files::os_display(self.asset.as_os_str()));
             message.push_str(
                 "\n  여기에 사본을 두지 않는다(거울 금지). adversarial-benchmark 배달을 확인하라.",
             );
@@ -478,30 +547,25 @@ impl Bridge {
         let wrapped = |cause: Raised| {
             Raised::new("ImportError", "builtins", cause.message.clone()).from_cause(cause)
         };
-        let stdout = match self.transport(&launcher, &["constants"], None) {
+        let stdout = match self.transport(&launcher, ClassifierRequest::Constants) {
             Ok(stdout) => stdout,
             // `except (RuntimeError, ValueError, KeyError, TypeError)`: the import fails with the cause kept.
             Err(raised)
-                if matches!(raised.class.as_str(), "RuntimeError" | "UnicodeDecodeError") =>
+                if matches!(
+                    raised.kind(),
+                    Some(ErrorKind::Runtime | ErrorKind::TextDecode)
+                ) =>
             {
                 return Err(wrapped(raised))
             }
             Err(raised) => return Err(raised),
         };
-        let bindings = match loads_str(&stdout) {
-            Ok(value) => value,
-            Err(failure) => return Err(wrapped(Raised::from(failure))),
-        };
-        let PyValue::Dict(bindings) = bindings else {
-            return Err(Raised::plain(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'items'", bindings.type_name()),
-            ));
-        };
-        let kinds = match bindings.get("KILL_EVENT_KINDS") {
-            Some(PyValue::List(items)) | Some(PyValue::Tuple(items)) => Some(items.clone()),
-            _ => None,
-        };
+        let bindings = model_json_from_text(&stdout).map_err(|failure| wrapped(failure.into()))?;
+        let bindings = bindings.value().mapping("items").map_err(Raised::from)?;
+        let kinds = bindings
+            .field("KILL_EVENT_KINDS")
+            .array()
+            .map(|items| items.map(|item| item.to_record()).collect());
         Ok(Loaded {
             kill_event_kinds: kinds,
         })

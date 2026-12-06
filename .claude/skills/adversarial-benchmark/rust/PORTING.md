@@ -5,6 +5,18 @@
 이번 정지 판정 경계의 정본 호출/배치·독립 검증·전체 배포126검사를 통과했다.
 좁은 화면의 도움말은 COLUMNS와 실제 stdout 터미널 폭을 반영한다.
 
+## YAML (c12, 결정 h10·h29)
+
+이 패키지는 YAML 을 공용 층 `agent_runtime_support::yaml`(YAML 1.2 core, yaml-rust2 0.13.0 위의 어댑터와 줄 단위 블록 쓰기)로만 읽고 쓴다.
+PyYAML 6.0.3 이식(`pyyaml`)과 그 재수출은 빌드에서 빠졌다. 아래 기록 중 PyYAML·`pyyaml::` 을 말하는 서술(R3-I1, I3, 키 종류, NaN 객체 동일성,
+원본 190건과 API 87행의 YAML 줄)은 그 이식과 그 녹화에 대한 이행 시점의 기록이며 지금 동작이 아니다.
+
+- 잃은 것(h11 수용): YAML 1.1 의미(타임스탬프, `!!binary`·`!!set`·`!!omap`·python 태그, 큰 16진 정수, `.nan`·`.inf`, 중복 키 덮어쓰기), PyYAML 오류 문구와 Mark,
+  `RecursionError` 프레임 수. 받지 않는 입력은 모두 `YAMLError`(줄·열 포함)이고 manifest 게이트는 종료 2 `manifest 파싱 실패` 로 끝난다.
+- 계약 시험: `checks/yaml_reader.rs`(`yaml-load`), `checks/yaml_depth.rs`(깊이 512·노드 1,000,000 상한), `checks/preset_nan_identity.rs`(`.nan` 거부),
+  `checks/manifest_contract_cli.rs`(`a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2`, `a_date_is_text_for_the_gate_and_for_json`).
+- 브리지: `date`/`datetime` 와이어 값은 새 층에 timestamp 가 없어 `unsupported`(`typed_timestamp`) 로 답한다. 프리셋 로더의 호출 스택 기준선(`CallDepth`)은 없어졌다.
+
 ## 기동과 빌드
 
 Terraform `references/install/rust_runtime.md`의 노드별 install/check 후 owner의
@@ -24,7 +36,7 @@ bash .claude/skills/terraforming_node/scripts/rust_bootstrap.sh exec -- \
 
 ## API와 보존 경계
 
-`evaluate(&PyValue, &UtcInstant)`는 typed `Evaluation` 또는 `SweepError`를 반환한다.
+`evaluate(&Record, &UtcInstant)`는 typed `Evaluation` 또는 `SweepError`를 반환한다.
 `Evaluation::to_value()`는 원본과 같은 순서의 전체 출력 객체를 구성한다.
 `parse_utc`는 주입 시각만 읽는다. 반복 하한은 build.rs가 실제 campaign schema에서 읽는다.
 
@@ -57,7 +69,6 @@ Cargo 검사는 `checks/`에 두며 자동 `tests/` 발견을 끈다. R1 시점�
 자체검사와 독립 검증·전체 과업의 수용은 별개다. 전체 근거/실패/진행 상태는 같은 과업의
 운영 devlog/testlog와 상위 과업의 `harness2-work-policy-261104110714` 문서에 연결한다.
 
-`sweep_stop_bench`는 typed evaluate, 전체 ordered value 구성, parse/evaluate/render를 분리한다.
 전체 결과를 black_box로 소비하며 Python dict 반환과의 주 비교는 `evaluate_to_value`다.
 기존 bool만 소비한 벤치 수치는 폐기했다. 동일100셀·11×200회 비교의 중앙값은
 Python 전체 결과 구성21.61μs/Rust6.56μs(약3.30배), 실제 셸 런처를 포함한 CLI20.18ms/4.24ms(약4.76배)였다.
@@ -99,7 +110,8 @@ Python 전체 결과 구성21.61μs/Rust6.56μs(약3.30배), 실제 셸 런처�
 roofline --model-path PATH [--manifest M --tp N --accept-len L --accept-len-source S ...]   # 원본 옵션·약어·종료 0/2/1
 roofline self-test                                  # Rust 전용: selftest_roofline.py 이식 9시나리오(R1~R9) — 합성 헤더 fixture, 측정 아님
 roofline aggregate-moe --model-dir D --num-experts N --experts-per-token K    # _active_bytes_moe 를 JSON 으로 (Python 시험의 얇은 진입)
-roofline yaml-load PATH                             # manifest 리더 전송로: yaml.safe_load 결과의 repr 또는 Class: message
+roofline yaml-load PATH                             # 공용 YAML 리더(`yaml::from_slice`)의 결과를 compact JSON 으로, 실패는 `YAMLError: message`(종료 1) — c12 이후
+roofline yaml-depth PATH                            # 공용 리더의 깊이 상한 판정 JSON {limit, within_limit, message} — c12 이후(퇴역 후보)
 verdict_rule --measured M --roofline R [--authority ... --reference-tps ...]                # 원본 CLI · --self-test(T1~T23)
 verdict_rule evaluate-jsonl                         # Rust 전용: 각 줄 {id, operation, ...} → {id, kind: value|exception, ...}
 verdict_rule spec-row --index P --measured P --human-value T --level-rel T   # judge_bench SPEC_ROW (US 구분 4필드)
@@ -268,7 +280,7 @@ parse_guidellm native-help
 | `src/guidellm_cli.rs` | argparse 면 + 입력 읽기 순서(accept-len-src → engine log → post-health → benchmarks → prefix-cache) · 종료 분류(`Termination::Handled` exit 2 / `Uncaught` exit 1+traceback) · `evaluate-jsonl` · `spec-source` |
 | `src/guidellm_selftest.rs` | G1~G29. G11/G29는 **실행 시** 실제 owner 표본을 읽는다 |
 | `src/help_layouts_parse_guidellm.rs` | 원본 argparse 출력의 폭별 표(COLUMNS 1..480 관측, 319 이상 상수) — 생성 데이터 |
-| `src/bin/parse_guidellm.rs`, `src/bin/parse_guidellm_bench.rs` | 실행파일, 전체 결과 생성 시간 측정기(측정 전용) |
+| `src/bin/parse_guidellm.rs` | 실행파일 |
 
 재사용: `PyValue/PyStr/PyDict/lit!`(정적 리터럴), `argv`(Spec 표만 추가), `PyException`·`float_from_int/str`·`round_to_two_places`·`format_fixed`,
 `pyjson`(strict UTF-8·깊이 9997·`LoadError`), `engine_log`(정규식 동치 매처), `Streams`/stdout 모델. 기존 R1/R2/R3 동작·데이터는 바꾸지 않았다(공유 파일 변경은 `argv.rs`의 PARSE_GUIDELLM 표 추가, `lib.rs` 모듈 등록, `Cargo.toml` bin/test 등록뿐).
@@ -397,7 +409,7 @@ native 두 묶음은 같은 session 53e74e77-0636-425d-8e65-fcee80c91764, 관측
 | `repeat_selftest` | 실제 A1·B·P·R·G·H 실행(원본 출력 재생이 아님) | `_self_test` |
 | `repeat_api_cli` / 실행파일 `repeat_axis_api` | `evaluate-jsonl`(모든 공개 연산·`arguments_json`/`result_json` 전송), `constants`, `native-help` | 없음(Rust 전용) |
 | `pyfs` · `pysort` | pathlib/`open()` · `list.sort` 비교 일정 전체(run 탐색·minrun·이진 삽입·powersort 병합·merge_lo/hi·galloping)와 `==`/`<` 의미 | CPython 3.12.3 `listobject.c` |
-| 실행파일 `repeat_axis`, `repeat_axis_bench` | 원본 CLI와 같은 표면 / 순수 API 시간 측정 | |
+| 실행파일 `repeat_axis` | CLI | |
 
 Rust 전용 명령은 원본이 쓰는 위치(하위 명령 단어)와 충돌하므로 `repeat_axis` 가 아니라 별도 실행파일 `repeat_axis_api` 에 둔다. `repeat_axis` 는 원본이 거부하는 단어를 그대로 거부한다.
 반복 하한 `FULL_REPEATS_MIN` 은 build.rs가 실제 캠페인 스키마에서 읽은 값이며 숫자는 코드에 없다. 자체검사 A1은 실행 시점의 스키마와 이 상수를 비교하고, 스키마가 없으면 FAIL이다.
@@ -436,7 +448,6 @@ Rust 전용 명령은 원본이 쓰는 위치(하위 명령 단어)와 충돌하
 
 ### 성능 측정 경계
 
-`repeat_axis_bench` 는 케이스 파일의 인자를 시간 밖에서 연산별로 바인딩하고, 시간 안에서 전체 타입 결과와 순서 있는 값을 만들어 `black_box` 로 소비한 뒤 해제한다. 측정 전에 모든 케이스를 `expected` 와 대조하고 어긋나면 측정을 거부한다. 후보 시점 실행은 동작 확인용 한 번이며 속도 향상을 주장하지 않는다(정본 비교는 루트가 별도로 수행).
 
 ### R5 보정 1 — 모든 길이의 `list.sort` 비교 일정 이식
 
@@ -505,7 +516,6 @@ Git index363파일(Rust348과 실제 소유 의존15)만 새 공백 경로로 �
 | `_cmd_resolve`·`main` | `bench_preset_cli` (`bench_preset` 실행파일) | argparse 사용법/도움말/오류는 원본 출력으로 캡처한 표(`help_layouts_bench_preset.rs`, COLUMNS 1..480, `resolve`는 1..1500) |
 | `--self-test` / `selftest_bench_preset.py` | `bench_preset_selftest` | K1~K4·V1~V15·R*·D1~D11을 실제 설치된 config·캠페인 스키마·소유자 복사본으로 평가한다(통과 출력을 찍지 않는다) |
 | (Rust 전용) | `bench_preset_api` (`evaluate-jsonl` · `constants` · `native-help`) | R5와 같은 전송. `arguments_json`·`result_json` 옵트인 깊이 보존 |
-| (Rust 전용) | `bench_preset_bench` | 인자 준비는 타이머 밖, 함수 본문·파일 I/O·해시·소유자 질의는 타이머 안, 결과는 `black_box` 뒤 해제. 특정 사례를 모른다 |
 
 ### 바인딩과 환경 계약
 
@@ -626,7 +636,7 @@ JSON 디코더와 YAML 읽기는 각각 위 출처의 NaN을 만든다(공유 �
 
 **1. 출력 경로.** `r7-candidate/`: 새 소스 `src/lite_metrics.rs`(계산·읽기·렌더·판정) · `src/lite_engine_log.rs`(엔진 로그 패턴) · `src/lite_metrics_cli.rs`(옛 CLI) ·
 `src/lite_metrics_api_cli.rs`(API 전송/상수/native-help/self-test) · `src/lite_metrics_selftest.rs` · `src/help_layouts_lite_metrics.rs`(원본에서 캡처한 생성 데이터) ·
-`src/bin/{lite_metrics,lite_metrics_api,lite_metrics_bench}.rs`, 검사 `checks/lite_metrics_{cases,files}.rs`와 `checks/data/lite_metrics/`. 의존성은 늘리지 않았다
+`src/bin/{lite_metrics,lite_metrics_api}.rs`, 검사 `checks/lite_metrics_{cases,files}.rs`와 `checks/data/lite_metrics/`. 의존성은 늘리지 않았다
 (`Cargo.lock` 불변, `--locked` 빌드).
 
 **2. 원본 → Rust 대응.**
@@ -665,7 +675,6 @@ JSON 직렬화를 쓰는 R1~R6 전부). (b) `pynumber::format_fixed`/`round_to_p
 `{id,kind:value,value}` 또는 `{id,kind:exception,type,message}`, `SystemExit`은 별도 `type`, 선택 `arguments_json`·`result_json`), 연산 15개
 (`gen_tps_from_bench accept_len_from_bench cold_ttft_ms parse_engine_log node_capacity render_single render_multi build judge_lite read_lite_verdict _load_json _num _requests_ok _verdict constants`),
 `constants`, `native-help`, `self-test`(핵심 연산 실평가 + 소유자 D1 픽스처 `LITE_METRICS_FIXTURE` 필수, 부재/형제 파일 부재는 실패, 건너뛰기 없음). 출처 라벨 `lite_metrics.judge_lite(raw)`는 그대로다.
-`lite_metrics_bench`는 인자만 타이머 밖에서 준비하고 전체 결과를 `black_box`·drop 하는 일반 하네스이며(케이스 인식 없음) 이 후보는 성능을 주장하지 않는다(스모크만).
 
 **6. 연결되지 않은 경계(root).** 런처 `lite_metrics.sh`/`lite_metrics_api.sh`, `lite_metrics_native.py` 브리지, `lite_bench.sh`·Python 소비자·인라인 호출부·검증 스크립트의 실제 배선, 여덟 번째 자체검사,
 통합 초안 12경로 적용은 이 후보에 없다. 브리지 프로토타입도 만들지 않았다.
@@ -687,7 +696,6 @@ JSON 직렬화를 쓰는 R1~R6 전부). (b) `pynumber::format_fixed`/`round_to_p
 | 차분 탐침(원본 in-process 관측기 ↔ API): 임의 형 입력 3910/5874/5880/5854행, 임의 엔진 로그 24 000개 | 불일치 0 (`parity_probe.py`, `engine_fuzz.py`; 탐침 자체가 `built` 예외 행을 건너뛰어야 했던 하네스 결함 1건은 수정·기록) |
 | CLI argv 차분 33줄(약어·`=`·`--`·빈 경로·디렉터리·반복 옵션 등) | 32 일치 + 1건(`--js` = `--json` 약어)은 원본의 `engine` 집합 순서 비결정만 다름(파싱 비교로 일치) (`cli_probe.py`) |
 | `lite_metrics_api self-test`(`LITE_METRICS_FIXTURE`=소유자 D1) | PASS 15 항목, 환경변수 미설정이면 FAIL 항목 + 비-0 (로그 `self-test-with-fixture`; 미설정 `self-test-without-fixture` 비-0; 형제 파일 부재 `self-test-missing-sibling` 비-0) |
-| 성능 | NOT_RUN (root가 사전 선언된 세 경계로 측정, `lite_metrics_bench`는 스모크 실행만) |
 
 **8. 알려진 한계와 미해결.**
 (1) [정정됨, 아래 R7.9] 정수 경로 기술자 읽기는 처음에 `/proc/self/fd/N`을 다시 열어 오프셋 0에서 읽고 기술자를 닫지 않았다 — 원본 `open(fd)`와 달랐다.
@@ -748,7 +756,7 @@ libtest 배너가 리디렉션된 stdout을 오염시키지 않는다. 자식은
 | `main`(argparse 17옵션 · 두 모드) | `classify_cell_cli::run` + `argv::CLASSIFY_CELL`(폭별 148 레이아웃 캡처 `help_layouts_classify_cell.rs`) |
 | `_self_test`(83 검사) | `classify_cell_selftest`(원본 점검을 **실제 연산으로** 이식 · 이름은 원본 AST 에서 추출한 `classify_cell_selftest_names`) |
 
-외부 표면: 옛 `classify_cell`(원본 CLI 만) · `classify_cell_api`(`evaluate-jsonl` · `constants` · `self-test` · `native-help`; 행 `{id,operation,arguments}`, 선택 `arguments_json`·`result_json`; 경고가 있으면 행에 `"stderr"`; **datetime 은 `{"datetime_utc": ISO}`** 로 전송) · `classify_cell_bench`(인자 준비만 타이머 밖, 함수 본문·파일 읽기/쓰기/정리·소유자 질의·반환/해제가 안; 캐시·사례 인식 없음).
+외부 표면: 옛 `classify_cell`(원본 CLI 만) · `classify_cell_api`(`evaluate-jsonl` · `constants` · `self-test` · `native-help`; 행 `{id,operation,arguments}`, 선택 `arguments_json`·`result_json`; 경고가 있으면 행에 `"stderr"`; **datetime 은 `{"datetime_utc": ISO}`** 로 전송)(인자 준비만 타이머 밖, 함수 본문·파일 읽기/쓰기/정리·소유자 질의·반환/해제가 안; 캐시·사례 인식 없음).
 
 ### R8.2 소유자 경계(OPEN_S3) — 규칙 복제 없음
 
@@ -779,7 +787,6 @@ libtest 배너가 리디렉션된 stdout을 오염시키지 않는다. 자식은
 | 원본 `--self-test` 대 native `--self-test` | exit 0 · 83 PASS · 전사 바이트 동일 · SKIP 0 (`selftest-release-final.*`); 소유자 없는 scripts 경로는 FAIL 7 + SKIP·exit 1 로 침묵하지 않음(`selftest-negative-empty-owners.*`) |
 | 역할 전송 원본 2행(root 검토 기록) | 초기 FAIL 2 보존 → 수정 후 PASS 2/2 |
 | 표적 차분(자체 증거, 기준 변경 아님): 비정상형·값 API 1462행, CLI 155건(argv 약어·허용오차·시각·파일 형태·링크·권한·glob·역할 계획), 도움말 144(폭 18×8) | 불일치 0 · 파일 시스템 전/후 동일 (`odd-run-final`, `cli-odd-final`) |
-| 성능 | NOT_RUN (`classify_cell_bench` 스모크만: 20행 2×3 실행, 수치 주장 없음) |
 
 ### R8.6 알려진 한계·미연결(root)
 
@@ -789,7 +796,6 @@ libtest 배너가 리디렉션된 stdout을 오염시키지 않는다. 자식은
 
 배경: root 의 사전 선언 경계 `pure 127 값 × 200 × 11` 교차 측정에서 Python 1526.8 ns / Rust 1799.1 ns (Rust 17.8% 느림, 0.8487×)였다(`r8-benchmark-results-v3`, 첫 측정은 보존). 이 절은 **순수 계산 경로만** 고친다. 전체 IO 22·CLI `bench-multi` 의 소유자 질의 비용(OPEN_S3)은 건드리지 않았고 숨기지도 않았다.
 
-**관찰(자체, 선택 근거).** `classify_cell_bench` 를 id 별로 돌려 연산별 비용을 쟀다: 교정 전 `classify`(86행) 102.5 µs/패스(행당 ≈1.2 µs, Python ≈0.43 µs 로 가장 큰 격차), `classify_bench_mode`(22행) 135 µs, `events_scan_summary` 4.6 µs. 원인은 호출 경로의 일반 비용이었다: (1) 바인딩된 인자마다 값 전체 복제(`Bound::get`; `kill_hits` 목록 등), (2) `classify` 의 목록 복제 순회, (3) 고정 문구·사전 키를 호출마다 `str → 코드포인트` 변환·할당(`Text::lit`·`PyDict::set(PyStr::new)`), (4) 키마다 선형 중복 검사하는 사전 조립, (5) `classify_bench_mode` 안의 불필요한 `clone`(선언·`stop`·`hits`).
 
 **변경(정확한 델타, 동작 불변).**
 
@@ -807,20 +813,6 @@ libtest 배너가 리디렉션된 stdout을 오염시키지 않는다. 자식은
 **검증(교정 후 소스).** `cargo fmt -- --check` PASS · `clippy --all-targets -D warnings` PASS · `build --release --bins` PASS · `cargo test --release` 전체 53 suite · 226 테스트 · 실패 0 · 고정 원본 API 121+45(+레코드 8)·CLI 17+3 PASS · 역할 소유자 원본 3행(미사용 키·순환·5000자리 값) PASS · `--self-test` 83 PASS 전사 동일 · 표적 차분 API 1462·CLI 155 불일치 0.
 
 **한계.** 전체 IO 22 와 `bench-multi` 의 열세는 소유자 질의(어댑터·`node_identity.sh` 프로세스) 비용이라 이 교정 범위 밖이며 OPEN_S3 로 남는다(소유자 이행 뒤 같은 입력으로 재측정). 어떤 수치도 서빙·LLM·통계적 우월성 주장이 아니다.
-
-## R8 성능 측정기(`classify_cell_bench`) 관측 검증 보강 (후보 · 정본 적용 전)
-
-배경: 독립 소스 검토 F1 — 이전 측정기는 `evaluate_operation` 의 `Result`/`Diagnostics` 를 검사 없이 버려, 시간이 잰 호출이 성공했는지·기대한 값을 돌려줬는지 연결이 없었다. 이는 **관측기 공백**이며 v3 의 실제 호출이 실패했다는 증거가 아니다. v3 원시 파일은 그대로 보존된다. 이 절 이전의 모든 기록(R8.1~R8.6 · 성능 교정)은 그대로다. 변경 전 측정기 소스는 작업 폴더 `perf/classify_cell_bench.rs.before-observer` 에 보존했다.
-
-변경(측정기 한 파일 + 점검): `src/bin/classify_cell_bench.rs` 만. 생산 코드는 `expected_json` 을 모른다.
-
-* 행 `{id, operation, arguments[, expected_json]}`. `expected_json` 은 문자열(`json.dumps(value, ensure_ascii=True, separators=(',', ':'))`)이며 문자열이 아니면(숫자·null·객체 등) 행 준비에서 거부한다.
-* **시간 밖의 같은 한 번의 워밍 호출**(추가 호출 없음)이 `Ok` 이고 stderr 진단이 비어야 하며, `expected_json` 이 있으면 반환 **전체 값**을 같은 컴팩트 ASCII JSON 으로 직렬화해 정확히 비교한다(없으면 `Ok`·무진단만 요구). 불일치·`Err`·진단은 종료 코드 1, 타이밍 JSON 없음.
-* **시간 안의 호출**은 여전히 디스패치·인자 바인딩·함수 본문·파일/소유자·전체 반환값의 `black_box`·해제를 모두 포함한다. 각 호출은 `Err` 이거나 진단이 있으면 "깨끗하지 않음"을 세고(플래그 두 개 읽기뿐), 하나라도 있으면 프로세스가 종료 코드 1 로 실패하며 **성공 타이밍 JSON 을 내지 않는다**.
-* 문서 정정: 이전 머리말의 "바인딩된 인자" 표현은 부정확했다 — 바인딩·디스패치(`Signature::bind`)는 타이머 **안**이다. 소유자 질의 비용은 현재 런타임 비용에 **포함**되며 OPEN_S3 이다.
-
-점검(`checks/classify_cell_bench.rs` + 측정기 단위 시험): 원본 고정 값 10행의 전체 `expected_json` 수용(`data/classify_cell/bench_expected.jsonl`), 행마다 한 글자 바꾼 기대값 거부(무타이밍), 잘못된 `expected_json` 타입 5종 거부, 알 수 없는 연산·인자 누락 거부, `Ok` 이지만 진단을 쓰는 호출(`_read_events` 없는 경로) 거부, 기대값 없는 깨끗한 행 수용; 단위 시험은 세 번째 호출에서만 실패하는 주입 호출이 전체 실행을 실패시키고(모든 timed 호출은 그대로 수행) 타이밍을 돌려주지 않음과, 실제 호출이 알 수 없는 연산을 "깨끗하지 않음"으로 센다는 것을 확인한다. 일회성 확인: 사전 선언 pure 127행 전부의 원본 기대값(컴팩트 JSON)이 워밍 검증을 통과(`logs`의 인자 파일 `perf/pure-expected-calls.jsonl`, 1×1 실행, 시간 주장 아님). 이 측정기 보강은 생산 경로를 바꾸지 않는다(검사 후 자체 확인 ≈1058~1062 ns/값(3회, `logs/perf-own-pure-after-observer.txt`), root 의 11회 중앙값이 기준).
-
 
 ## R8 root integration and measured boundaries
 
@@ -847,7 +839,6 @@ Regressions stay OPEN_S3: actual owner/file/atomic-write 22 calls gave 2.459533 
 | CLI 5 | `render_report` · `render_sweep_map`(+`--self-test` R1~R18) · `render_max_report` · `publish_benchmark_record` — 원본 argparse(prog 이름·약어·도움말/사용법 폭 1..700 캡처·오류 문구)·출력·종료코드(0/2/3/1)·실패 시점을 그대로 재현. `bench_doc_naming` — 원본 `doc_naming` 의 인자 없는 자체검사를 **어떤 인자가 와도** 실행(원본 동작). |
 | 라이브러리 | `bench_naming`(명명 소유자) · `render_report` · `render_sweep_map` · `render_max_report` · `publish_record` · 공용 `report_support`(`na`·`fnum`·`_cell`·`scalar`·읽기/로드/키 조회)·`pyformat`(Python `str % float`)·`report_cli`(실행 결과 수집·종료 규약)·`reporting_cli`·`reporting_selftest`. |
 | 범용 API | `bench_reporting_api evaluate-jsonl` — 행 `{id, operation, arguments}`; `operation` 은 `<owner>.<function>`(예 `render_report.build_md`, `doc_naming.bench_filename`) 또는 맨 함수명 + `owner` 필드. 결과 `{id,kind,value}` / `{id,kind:exception,type,message}` + (표준오류를 썼을 때) `stderr`. 튜플은 JSON 배열, 누락·미지·타입 오류는 Python 호출 오류와 같은 TypeError. 소유자: `render_report` `render_sweep_map` `render_max_report` `publish_benchmark_record` `doc_naming`. `arguments_json`/`result_json` 옵션은 다른 API 와 같다. |
-| 시간 측정 | `bench_reporting_bench ROWS.jsonl ROUNDS ITERATIONS [ID...]` — 같은 연산 디스패치, 사례 지식 없음; 준비(행 파싱)는 밖, 디스패치·바인딩·본문·파일·전체 값 생성/해제는 안; 시간 밖 워밍 1회가 `Ok`·무진단·`expected_json`(컴팩트 ASCII) 전체 일치를 요구하고 시간 안의 `Err`/진단은 종료 1 · 타이밍 없음. |
 | 공유 런타임 편집(가산·가시성) | `pyvalue.rs` `dumps_unicode`(= `json.dumps(ensure_ascii=False)`) 추가 · `pyjson.rs` `translate_newlines` 와 `lite_metrics_cli.rs` `unencodable_chunk` 를 `pub(crate)` · `argv.rs` 에 4개 `Spec` + 인덱스 모듈 · `lib.rs` 모듈 등록 · `Cargo.toml` bin 7 + `[[test]]` 3 · 생성 데이터 `help_layouts_*`(4) · `unicode_digit_tables`(`str.isdigit` 용 보조 표). 의존성 추가 없음(기존 lock 그대로). |
 
 ### 원본 → Rust 대응
@@ -938,7 +929,6 @@ Python 사용0건을 주장하지 않는다. repo_root의 self-parent 무한대�
 | CLI | `dataset_prep` — 원본 argparse(prog `dataset_prep.py` / `dataset_prep.py <서브명령>`, 서브명령 `prepare` `slice` `synthetic-sidecar`, 약어·`--opt=값`·`--`·오류 문구·도움말/사용법 폭 1..400 캡처·`--self-test` 는 단독 인자일 때만)·출력·종료코드(0/2/3, 처리되지 않은 예외 1)·실패 시점을 그대로 재현. 서브명령 단어 앞의 최상위 옵션, 서브명령 뒤의 미인식 인자(최상위 오류), 필수 누락이 미인식보다 먼저 보고되는 순서까지 원본과 같다. |
 | 라이브러리 | `dataset_prep`(상수·`load_spec`·`dir_digest`·`column_mapper_arg`·`data_arg`·`target_rows`·줄 읽기) · `dataset_commands`(`cmd_*`, Namespace = 동적 타입 속성) · `dataset_random`(MT19937 + CPython `str` 시드) · `dataset_prep_cli` · `dataset_prep_selftest` · `dataset_prep_api` · 생성 데이터 `help_layouts_dataset_prep`. |
 | 범용 API | `dataset_prep_api evaluate-jsonl` — 행 `{id, operation, arguments}`, `operation` 은 원본 함수명(`_load_spec` `_dir_digest` `column_mapper_arg` `data_arg` `target_rows` `cmd_prepare` `cmd_slice` `cmd_synthetic_sidecar` `main` `_self_test` `_die` `constants`). 결과 `{id,kind:value,value}` / `{id,kind:exception,type,message}` + (표준오류/표준출력을 썼을 때) `stderr`/`stdout`. `_load_spec` 의 거부는 `SystemExit` + `stderr`. `cmd_*` 는 `argparse.Namespace` 를 속성 객체로 받는다. `_dir_digest` 의 `d` 는 `pathlib.Path` 의 전송 표현(문자열)만 받는다(그 밖의 타입은 원본처럼 `iterdir` 없음 AttributeError). `arguments_json`/`result_json` 옵션과 `constants`(상수는 Rust 소유)·`native-help`. |
-| 시간 측정 | `dataset_prep_bench ROWS.jsonl ROUNDS ITERATIONS [ID...]` — 같은 `evaluate_operation` 디스패치, 사례 지식 없음. 준비(행 파싱)는 밖; 디스패치·바인딩·본문·파일 읽기·해시·전체 값 생성/해제는 안; 시간 밖 워밍 1회가 `Ok`·무진단·`expected_json`(컴팩트 ASCII) 전체 일치를 요구하고 시간 안의 `Err`/진단은 종료 1 · 타이밍 없음. |
 | 공유 런타임 편집(가산·가시성) | `pyvalue.rs` `dumps_ascii_tight`(`separators=(",",":")`) · `cli.rs` `on_large_stack` 공개 + `Streams::flush_if_terminal`(터미널일 때만 줄 단위 flush) · `argv.rs` 에 `Spec::with_layouts`·`parse_known_with`/`Known`/`unrecognized`/`is_option_like`(서브명령 분배용; `parse_with` 는 이를 감싸 동작 불변)와 `DATASET_*` 4개 `Spec` · `pyfs.rs` `read_in_blocks` · `lib.rs` 모듈 등록 · `Cargo.toml` bin 3 + `[[test]]` 7 + `rustix` 기능 `process`(getuid/getgid; 새 크레이트 없음, lock 불변) · `notices/`(MT19937 표기, 두 행 추가). |
 
 ### 원본 → Rust 대응
@@ -971,7 +961,6 @@ Python 사용0건을 주장하지 않는다. repo_root의 self-parent 무한대�
 | PRNG 기준열 285 (CPython `random.Random(str).randrange` 의 40 추출 × 시드 15 × 경계 19: 비-ASCII·선행 NUL·300자·`seed:index`·경계 1~2^64−1) | PASS (`dataset_random_vectors`) |
 | 터미널 출력(PTY): 배너가 자식 출력보다 먼저 | PASS (`dataset_terminal_cases`; 원본도 PTY 에서 같은 순서임을 직접 관측) |
 | 소스 자체검사 T1~T7 를 실제 바이너리로 | stdout 이 원본 재실행·고정 원본과 바이트 동일, 종료 0 (`--self-test`) |
-| 전송·측정기 검사 | `dataset_api_transport` 2 · `dataset_bench_harness` 3 · 측정기 단위 3 |
 | **원본 대조 차분(자체 증거, 기준 변경 아님)** — 원본 `dataset_prep.py` 를 자식 프로세스로 실행해 종료·stdout·stderr(추적 투영)·전체 트리를 비교 | 최종 실행: slice+synthetic 600 · prepare 220(가짜 docker 9모드·캐시 적중/불일치/깨짐·타임아웃 0/−1/1/2/5) · 비-UTF-8 인자+COLUMNS 변이+argv 400; 개발 중 실행: 150 · 120 · 160 · 300 · 300(성공 70) · 220 — 전부 불일치 0 |
 | 동적 타입 차분 — `cmd_synthetic_sidecar`/`cmd_slice` 를 원본 `argparse.Namespace`(인-프로세스)와 `dataset_prep_api` 에 같은 속성으로 호출 | 2000 + 500: 불일치 0 |
 | 순수 함수 무작위 차분(`target_rows`·`data_arg`·`column_mapper_arg`, 임의 JSON 타입·NaN·큰 정수·문자열/딕셔너리 행) | 8000 × 7 시드 + 큰 입력 60: 불일치 0 |
@@ -990,7 +979,6 @@ Python 사용0건을 주장하지 않는다. repo_root의 self-parent 무한대�
 
 ### 소스 → 시험 대응
 
-`target_rows`·`data_arg`·`column_mapper_arg` → `dataset_pure_cases`·`dataset_api_transport` · `_load_spec`·`_dir_digest` → `dataset_io_cases` · `cmd_*`·`main`·argparse·`_die` → `dataset_cli_cases` · `dataset_random` → `dataset_random_vectors` · 줄 읽기/터미널 → `dataset_cli_cases`(깨진 UTF-8·chunk 사례)·`dataset_terminal_cases` · 측정기 → `dataset_bench_harness` · `_self_test` → `--self-test` 바이트 대조.
 
 ### R10 인수 정정 (종결 호출 · 소스 불변)
 
@@ -1051,7 +1039,7 @@ Native첫SDK120턴예산은121관측턴error_max_turns였다. 같은세션문서
 | `src/bench_tool_cli.rs`, `src/bench_tool_selftest.rs` | argparse `main`(원본 사용법·오류·종료 코드), P1~P9 자체검사 |
 | `src/bench_tool_api.rs` | Rust 전용 전송 `evaluate-jsonl` / `constants` / `native-help` |
 | `src/help_layouts_resolve_bench_tool.rs`, `src/argv.rs`(`BENCH_TOOL`) | 터미널 폭 1..700의 사용법·도움말 배치(원본 파서 출력 캡처), 파서 표 |
-| `src/bin/resolve_bench_tool.rs` · `_api.rs` · `_bench.rs` | 원본 CLI · 전송 · 일반 전체호출 시간측정기 |
+| `src/bin/resolve_bench_tool.rs` · `_api.rs` | CLI · 전송 |
 | `checks/bench_tool_*.rs`, `checks/data/resolve_bench_tool/` | 자체검사 7개 대상(아래)과 고정 기준 데이터 |
 | 기존 R10 파일의 가시성만 변경 | `dataset_commands::{exec_argument, spawn_failure}`, `dataset_prep_cli::{StreamsConsole, exit_status}` 를 `pub(crate)` 로(동작 불변, R1~R10 검사 전부 재통과) |
 
@@ -1102,7 +1090,6 @@ Native첫SDK120턴예산은121관측턴error_max_turns였다. 같은세션문서
 | 전송 | `bench_tool_api_transport` | PASS — 순수 96·파일 25가 바이너리 `evaluate-jsonl` 로 동일, 답 모양 6종, 네이티브 명령 |
 | 행 모양 | `bench_tool_row_shapes` | PASS — `dict(row)` 12 모양, 디지스트 집합 |
 | 폭 | `bench_tool_width_cases` | PASS — 배치 변화 지점 + 80·700 (65폭) / 개발 시 700폭 전수 대조 0 차이 |
-| 측정기 | `bench_tool_bench_harness` | PASS — 3 (기대값 불일치·실패·진단·`expected_json` 오류는 시간 JSON 없이 종료 1) |
 | 런처(임시 노드 트리) | 얇은 런처로 self-test·기본 핀·`--pin` 우선·바이너리 부재 | PASS — 부재 시 종료 2, 자동 빌드 없음, 엔진 호출은 inspect 만 |
 
 고정 기준 데이터: 원본에서만 수집된 참조(순수 96 · 파일 25 · CLI 45)를 `checks/data/resolve_bench_tool/` 로 옮겼다. 값·메시지·종료 코드는
@@ -1149,7 +1136,7 @@ Native첫SDK120턴예산은121관측턴error_max_turns였다. 같은세션문서
 
 **실제 명령과 결과**(오프라인·`--locked`·외부 target·관리 도구체인):
 `cargo fmt -- --check` PASS · `cargo build --release` PASS · `cargo clippy --release --all-targets -- -D warnings` PASS ·
-`cargo test --release --lib --test bench_tool_{pure_cases,io_cases,cli_cases,api_transport,row_shapes,width_cases,bench_harness}` PASS
+`cargo test --release --lib --test bench_tool_{pure_cases,io_cases,cli_cases,api_transport,row_shapes,width_cases}` PASS
 (lib 100 통과 — 신규 5 포함, 고정 기준 96/25/45 및 전송·폭·측정기 전부 재통과, 실패 0).
 같은 증인에 교정된 릴리스: **종료 1 · 빈 stdout · 120.04초 · 마지막 줄이 원본 raw 와 바이트 동일**
 (`subprocess.TimeoutExpired: Command '['docker', 'image', 'inspect', 'fixture/image:0.7.3', '--format', '{{json .RepoDigests}}']' timed out after 120 seconds`), 홀더는 헬퍼가 정리, 실제 Docker·네트워크 0.
@@ -1175,7 +1162,7 @@ Native첫SDK120턴예산은121관측턴error_max_turns였다. 같은세션문서
 기존 양성 대조(30만 바이트 완전 stdout/stderr·종료 3·시그널 −9·파이프 없는 자손)와 세 가지 기한 시나리오는 그대로이며 통과한다.
 
 **명령과 결과**(오프라인·`--locked`·외부 target): `cargo fmt -- --check` PASS · `cargo build --release` PASS · `cargo clippy --release --all-targets -- -D warnings` PASS ·
-`cargo test --release --lib --test bench_tool_{pure_cases,io_cases,cli_cases,api_transport,row_shapes,width_cases,bench_harness}` PASS (lib 102 통과 — 캡처 7 포함; 고정 96/25/45·전송·폭·측정기 재통과, 실패 0).
+`cargo test --release --lib --test bench_tool_{pure_cases,io_cases,cli_cases,api_transport,row_shapes,width_cases}` PASS (lib 102 통과 — 캡처 7 포함; 고정 96/25/45·전송·폭·측정기 재통과, 실패 0).
 전체 스위트·121/45 재생·호출자 4·독립 해독 델타는 루트 소관이며 돌리지 않았다.
 
 **한계.** 흐름 시나리오(1)의 생산자는 이 기계에서 판독기보다 느려, 구(舊) 무제한 드레인에서도 통과했을 수 있다 — 구조적 경계를 확정하는 것은 (2)이고 (1)은 기한·정리 동작의 실행 확인이다(구 구현에 대한 돌연변이 시험은 하지 않았다).
@@ -1267,7 +1254,6 @@ HTTP: 원본이 `ValueError` 로 잡는 `JSONDecodeError`/`UnicodeDecodeError` �
 | 3 원본 실제 CLI 36(exit 0×20·1×11·2×5) | `guidellm_release_cli_cases`(+selftest golden·record-path 우선/빈값·약어·빈 `--version`→최신 분기를 닫힌 루프백 프록시로 확인) | 36 |
 | 4 주입 fetch 30(값18·예외12) | `guidellm_release_fetch_cases`(요청 url/method/headers/timeout20 + 본문 종료 1회 프로브: 값·JSON 실패·디코드 실패·읽기 실패) · 이진 경유 `guidellm_release_api_transport` | 30 |
 | 5 실제 TLS CLI 6 | 비공개: 위 TLS6 / 배포용: `guidellm_release_tls_cases`(실행 시점 임시 CA·rustls 서버·CONNECT 터널·child env 전용 신뢰: 정상·UTF-16 BOM·11MiB 본문·404·미신뢰 인증서=소거 불가 실패) | 6 / 4 |
-| 계측 계약 | `guidellm_release_bench_harness`(전체 기대값 warm 1회·오류/진단 거부·네트워크 거부·merge 실파일) | 4 |
 | 단위 | `json_bytes`(5)·`guidellm_release`(3)·`guidellm_release_http`(1)·계측기(3) | 12 |
 
 ### 실패·수정 이력
@@ -1309,7 +1295,7 @@ HTTP: 원본이 `ValueError` 로 잡는 `JSONDecodeError`/`UnicodeDecodeError` �
 | `cargo fmt -- --check` | PASS (`fmt-check-02`) |
 | `cargo build --release` | PASS (`build-corr-final`) · 이진 sha256 `logs/release-binaries-sha256-corr.txt` |
 | `cargo clippy --release --all-targets -- -D warnings` | PASS (`clippy-03`) |
-| 직접 영향 회귀(`--lib --bins` + pure·io·fetch·cli·api_transport·bench_harness·tls·trust_sources·package_paths) | PASS: 158 통과·0 실패(`test-corr-04`; lib 111) |
+| 직접 영향 회귀(`--lib --bins` + pure·io·fetch·cli·api_transport·tls·trust_sources·package_paths) | PASS: 158 통과·0 실패(`test-corr-04`; lib 111) |
 | 신규/수정 검사의 첫 실행 | `trust_sources` 의 파일+디렉터리 합산 단위가 FAIL(같은 인증서를 두 곳에 둔 *검사* 가정이 틀림: 로더가 중복을 한 루트로 센다) → 검사만 수정(서로 다른 CA 사용), 제품 코드 변경 없음 (`test-corr-01`→`-03`) |
 | 전체 스위트 | 재실행하지 않음(Root 전체 정본 검사 소관). 영향 없는 검사의 이전 유효 결과(전체 334 통과 · 정본 외부 97/42 · 설치 7 · 독립 2)는 변경되지 않은 경로에 한해 유효 |
 
@@ -1340,7 +1326,7 @@ HTTP: 원본이 `ValueError` 로 잡는 `JSONDecodeError`/`UnicodeDecodeError` �
 | Root 가 기록한 외부 통제 3종에 생산 로더 적용(`--ignored`, 경로는 환경변수) | `unhashed` 0 루트 · `wrong-hash(00000000.0)` 0 루트 · `matching-hash(6a449899.0)` 1 루트이며 `openssl x509 -hash` 가 `6a449899` — 서버 키가 통제에 없어 이 항목의 TLS 판정 자체는 Root 가 최종 재대조 |
 | 단위 | `openssl_ca_directory` 3(항목 이름·정규형·깨진 입력) |
 | fmt / build / Clippy | PASS(`fmt-check-04`, `build-dir-final2`, `clippy-05`). 첫 Clippy 가 `manual_is_multiple_of` 2건으로 FAIL → 코드만 수정, 억제 없음 (`clippy-04`→`-05`) |
-| 직접 영향 회귀(`--lib --bins` + pure·io·fetch·cli·api_transport·bench_harness·tls(6)·trust_sources(6)·package_paths) | PASS 163·0 실패 (`test-dir-05`) |
+| 직접 영향 회귀(`--lib --bins` + pure·io·fetch·cli·api_transport·tls(6)·trust_sources(6)·package_paths) | PASS 163·0 실패 (`test-dir-05`) |
 | 이전 교정 유지 확인 | 잘린 본문 비공개 증인(`truncated-private-02`: 종료 1·원본과 같은 마지막 줄·기록 불변)과 동결 TLS6(`tls-private-03`: 6/6) 교정 최종 이진에서 재통과 |
 | 이진 | `logs/release-binaries-sha256-dir2.txt`(최종). `…-dir.txt` 는 Clippy 수정 직전 빌드, `…-corr.txt` 는 교정 1 빌드 |
 
@@ -1539,7 +1525,6 @@ The remaining S1-S7, harness, six-profile and actual Long E2E work is still inco
 | `src/conformance_checks.rs` | 원본 `main` 의 점검 41개를 같은 순서·같은 문자열로. 단계별 `try/except Exception` 경계(게이트·렌더 단계, 판정기 적재·D1 단계)와 그 밖의 전파를 보존 |
 | `src/conformance_cli.rs` · `src/bin/conformance_full_superset_lite.rs` | CLI: **인자를 읽지 않는다**(`--help` 포함, 새 플래그·selftest 없음). 종료 0/1, 미처리 예외는 `Traceback…`+`Class: message` 마지막 줄·종료 1. 컨텍스트 없음 = 종료 2(이 포팅 고유) |
 | `src/conformance_api.rs` · `src/bin/conformance_full_superset_lite_api.rs` | `evaluate-jsonl`(연산 `read`·`_emit`·`native_value`·`native_lite_certificate_gates`·`main`) · `constants`(LITE_METRIC_KEYS·CERT_LITE_FIELDS) · `native-help`. 출력하는 연산(`_emit`·`main`)은 **예외로 끝나도** 그때까지 찍은 `stdout` 필드를 싣는다. 이웃 `Signature`/`PyValue` 전송 재사용, 임의 exec 없음 |
-| `src/bin/conformance_full_superset_lite_bench.rs` | 범용 계측기 `ROWS.jsonl ROUNDS ITERATIONS [ID...]`(R13 과 같은 출력 `{cases, iterations, rounds_ns}`). 행 준비·기대값 파싱은 타이머 밖, 전체 호출(바인딩·읽기·자식 프로세스·출력 생성·반환·해제)은 안. 워밍 호출이 `expected_json`(값)·`expected_stdout`(출력 전체)을 검증하고, 예외·불일치는 타이밍 없이 종료 1 |
 | `src/captured_process.rs`(공유, 최소 변경) | `ChildSettings.input`(`subprocess.run(input=…)`): stdin 을 비차단 파이프로 **하나의 통신 루프 안에서** 출력 두 스트림과 함께 `PIPE_BUF` 단위로 쓰고 닫는다(자식이 일찍 닫으면 EPIPE 는 조용히 종료). 루프는 **대기 중 입력이 있는 동안 계속**된다(출력이 둘 다 EOF 가 된 뒤에도 — 아래 교정). 기한 없는 호출용 `run_captured_unbounded`(같은 루프·마지막 종료 대기는 블로킹 `wait`, 폴링·지연·분리 스레드 없음). 기존 유한 호출자(120초/60초)는 그대로. `resolve_topology_selftest.rs` 의 리터럴 1곳에 `input: None` 추가 |
 | `checks/conformance_*.rs` · `checks/data/conformance/` | 등록 검사 4파일(+공용 헬퍼)과 동결 데이터(헬퍼 24 · 전송 10 · 정상 출력 41줄) |
 
@@ -1570,7 +1555,6 @@ The remaining S1-S7, harness, six-profile and actual Long E2E work is still inco
 | 등록 검사 `conformance_helper_cases` | PASS 9 | 동결 헬퍼 24(`_emit` 14 · `read` 10) · 전송 10 · 디코딩 8 · 절대경로·권한·엄격 읽기·`main` 조기 종료·시작 불가 런처 |
 | 등록 검사 `conformance_api_transport` | PASS 9 | 동결 34 의 봉투 · 예외 시 stdout 접두 보존 · 바인딩 TypeError 5종 · JSON 형식 · constants/help/usage · 실제 런처 사본 설치 |
 | 등록 검사 `conformance_cli_cases` | PASS 10 | 정상 41/41 바이트 동일 · 무시 인자 4종 · 누락 소스 · 늦은 게이트 · 항상 발행 · 깨진 프로토콜 · D1 hostdead(TypeError) · 컨텍스트 없음 종료 2 · 설치 배치 도출 · 디코딩 불가 소스 |
-| 등록 검사 `conformance_bench_harness` | PASS 5 | 검증된 워밍 뒤 타이밍 · 전체 검증기 계측(실제 자식 프로세스) · 기대 불일치/예외 거부 · 사용법 |
 | 동결 원본 재생(`logs/frozen_replay_final.log`) | PASS | CLI 7/7(stdout 바이트·종료·마지막 stderr 줄) · API 34/34(값·예외 class/message·stdout) · 불일치 0 |
 | 원본 문자열 상수 대조(비공개 프로브) | PASS | 150 상수 중 12 불일치 = 전부 `%` 서식 템플릿(Rust 서식으로 재표현) |
 공유 모듈(`captured_process`) 영향 검사: `bench_tool_*`·`resolve_topology_*`·R11 포획 단위 전부 위 전체 수트에 포함되어 통과.
@@ -2676,11 +2660,11 @@ inline/interop work, the other stages, six main/sub profiles and actual single/m
 
 **계보(관측).** 현재 정본(598453b)에는 `bench_shell`, R20 `report_unicode`, R21 `stdin_newline` 이 없다(git 이력에도 없음). 분리된 후속 계보(r19-source-v3 · r21-source-v1 · r35-source-v2)에는 있다. 세 계보의 `bench_shell` 14파일과 `json_stream.rs` 는 바이트 동일하고 `pyjson.rs`/`render_report.rs` 만 다르다(R20/R21 공유 수정). 이 후보는 v3 의 14파일만 가져오며 R20/R21 공유 수정과 옛 831 복사는 쓰지 않았다. R21 에서는 **시험 전용** 고정 시계(`checks/bench_verifier_cases.rs`)만 옮겼다: `date -u +%FT%TZ`/`%Y%m%dT%H%M%SZ` 두 형태만 대리하고, 고정 시계 FAIL 3/PASS 25 와 1초 전진 시계 FAIL 10/PASS 18 을 각각 단언한다. 제품 시계·명명 규칙은 그대로다.
 
-**범위.** 새 `[[bin]] bench_shell`(일반 bin 52→53), `src/bench_shell.rs`+`src/bench_shell/*.rs`(7), 검사 3(`bench_shell_original_cases`·`bench_shell_edges`·`bench_shell_wiring`), 동결 자료 2 + 새 값 계약 자료 1, 등록 목록 병합(CHILD_OVERRIDES 13→14 등 현재 R43/R44 항목 보존), 필요한 픽스처 의존 목록과 `json_stream`/`assemble_sweep_meta` 보조. 호출부·런처·`build_rust.sh`·SKILL 은 Root 소유다.
+**범위.** 새 `[[bin]] bench_shell`(일반 bin 52→53), `src/bench_shell.rs`+`src/bench_shell/*.rs`(7), 현행 검사 `bench_shell_edges`·`bench_shell_wiring`·`contract_checks`와 값 계약 자료, 등록 목록 병합(CHILD_OVERRIDES 13→14 등 현재 R43/R44 항목 보존), 필요한 픽스처 의존 목록과 `json_stream`/`assemble_sweep_meta` 보조. 호출부·런처·`build_rust.sh`·SKILL 은 Root 소유다.
 
 **값 계약(사용자 승인, Root 확정).** `warm-fraction`: 정확히 두 인자, 각각 ASCII `[+-]?[0-9]+`(선행 0은 10진, 선택적 `+` 허용, 임의 정밀도). 계산은 기존 그대로(정수 정확 나눗셈, `max(total,1)`, `round(…,4)`, float repr, `OverflowError`). 그 밖의 입력(빈 값·공백·유니코드 숫자·16진·부동소수·지수·밑줄·이름·식·부호 중복·인자 개수 불일치)은 stdout 비어 있고 stderr 정확히 `[bench_shell] ERROR warm-fraction 은 10진 정수 둘(WARMUPS TOTAL_REQ)만 계산한다`, 종료 2, 평가·파이썬 폴백 없음. 기존 호출부의 Bash `TOTAL_REQ` 산술은 별개 경계이며 이 도우미가 정규화한다고 주장하지 않는다. `broad-measurement-ok PATH`: PATH 는 리터럴 argv 이고 기존 `measurement_ok` 와 같은 loader·JSON·형·진리값·오류 경로를 그대로 쓴다(소스 리터럴 분류와 SyntaxError 흉내 제거). NUL 은 실제 CLI argv 로 불가능하므로 라이브러리 문맥의 loader 오류만 시험한다.
 
-**의도된 변경(이력, 동치 아님).** `WARMUPS=01`: 원본 SyntaxError → 값. 정당한 작은따옴표/개행 경로: 원본 SyntaxError → 리터럴 파일 읽기. 백슬래시 이스케이프: 원본이 다른 경로로 재해석 → 리터럴 경로. 선언 문법 밖의 임의 파이썬 소스: 평가 대신 거부. 저장된 원본 181행과 보충 원본 2건·원시 기록은 불변이며, 이 변경된 출력은 어떤 차분 PASS 로도 세지 않는다. 적용 가능한 181행은 모두 기대값 그대로 재생된다(warm/measurement 연산을 건너뛰지 않음). 새 값 계약 행은 `checks/data/bench_shell/value_contract.json` 에 따로 있다(후보 출력이 아니라 산술에서 유도한 기대값).
+**의도된 변경(이력, 동치 아님).** `WARMUPS=01`: 원본 SyntaxError → 값. 정당한 작은따옴표/개행 경로: 원본 SyntaxError → 리터럴 파일 읽기. 백슬래시 이스케이프: 원본이 다른 경로로 재해석 → 리터럴 경로. 선언 문법 밖의 임의 파이썬 소스: 평가 대신 거부. 저장된 포팅 당시 181개 실행과 보충 기록은 Git 이력에서 확인할 수 있으며, 이 변경된 출력은 어떤 차분 PASS 로도 세지 않는다. 적용 가능한 181행은 모두 기대값 그대로 재생된다(warm/measurement 연산을 건너뛰지 않음). 새 값 계약 행은 `checks/data/bench_shell/value_contract.json` 에 따로 있다(후보 출력이 아니라 산술에서 유도한 기대값).
 
 **호출 지점 37.** 현재 여섯 스크립트의 heredoc 인식 grep 은 39곳이다. 컨테이너 안 `lite_bench.sh` 의 `docker exec … python3 -c` 와 열 소유자를 import 하는 `broad_search.sh` 의 열 프로브 2곳을 제외하면 37 = 인라인 36 + 기존 Rust 소유자 interop 1(`run_bench.sh` 데이터 인자)이다. 카탈로그의 `original_line` 앵커는 물리 줄이 아닐 수 있어 연산 순서로 대응한다.
 
@@ -2708,7 +2692,7 @@ inline/interop work, the other stages, six main/sub profiles and actual single/m
 
 **범위.** T(`role-contract`)에 `manifest_gate.rs`(순수 `evaluate_contract`/`manifest_tp`/`effective_model_source`/`resolve_topology`/
 `branch_topology_conflict`, 주입 가능한 `BranchProbe`)와 `manifest_gate_cli.rs`(정확한 문법·`main` 흐름·출력·JSON/인쇄 실패 traceback·`GitBranch`),
-`source_identity::REVIEWED_MANIFEST_CONTRACT`; B에 새 `[[bin]] manifest_contract`(일반 bin 54→55, 개수는 Cargo metadata에서 동적으로 센다),
+B에 추가한 `[[bin]] manifest_contract`(일반 bin 54→55, 개수는 Cargo metadata에서 동적으로 센다),
 `src/manifest_contract.rs`, `src/bin/manifest_contract.rs`, 검사 `checks/manifest_contract_cli.rs`와 동결 자료 `checks/data/manifest_contract/`;
 런처 `terraforming_node/scripts/manifest_contract.sh`; 호출부 2곳(`run_bench.sh`·`lite_bench.sh`). `manifest_contract.py`(원본 바이트)는
 건드리지 않았고 프로세스 안 import 사용자 전부와 `verify_distribution` 호출은 Python으로 남는다.
@@ -2881,7 +2865,7 @@ classify_cell 계열은 이전 통과를 재사용한다. C2 독립 리뷰 PASS,
 
 **상태: 부분 완료(INCOMPLETE).** 구현·자체 검사는 아래이며, Root 소유 미래 실행(candidate API87 · 공개 CLI 7 · R49 candidate140 · 쌍 캡처)과 U2/U3는 열려 있다.
 
-**구조.** T `manifest_gate.rs`: topology/explicit 이 임의 값(`evaluate_contract_value`·`manifest_tp` 가 `&PyValue`), 예외에 `name`/`obj` 경로(`Step`), `manifest_gate_api.rs`(결과 **계획** · `manifest_tp_answer`·`effective_model_source_which`·`resolve_topology_answer`·`load_manifest_answer`). Q: YAML 순환은 `Typed::Cycle(up)` 마커(조상까지 컨테이너 단계 수; `!!omap` 항목은 튜플이라 +2)이고 공유 노드 재사용은 상대 거리가 같을 때만. B: `manifest_contract` 실행파일에 비공개 브리지 모드(`MANIFEST_CONTRACT_BRIDGE`, 새 bin 없음 · 56 유지) + `typed_wire.rs`(관측기와 같은 타입 그래프 wire: 별칭·순환은 `ref`). Python: `manifest_contract.py` 는 얇은 import 어댑터(원본 `__doc__`·서명·상수; `VALID_MODES` 리터럴; `_load_manifest` 는 호출 시점 `import yaml`), 원본 바이트(e84fa13c…)는 `manifest_contract_compat_owner.py` 에 그대로(사전 분류된 레거시 경로 전용 · `REVIEWED_MANIFEST_CONTRACT` 가 이 파일에 묶임 · CLI 레거시 경로는 공개 이름으로 실행해 usage 가 같다).
+**구조.** T `manifest_gate.rs`: topology/explicit 이 임의 값(`evaluate_contract_value`·`manifest_tp` 가 `&PyValue`), 예외에 `name`/`obj` 경로(`Step`), `manifest_gate_api.rs`(결과 **계획** · `manifest_tp_answer`·`effective_model_source_which`·`resolve_topology_answer`·`load_manifest_answer`). Q: YAML 순환은 `Typed::Cycle(up)` 마커(조상까지 컨테이너 단계 수; `!!omap` 항목은 튜플이라 +2)이고 공유 노드 재사용은 상대 거리가 같을 때만. B: `manifest_contract` 실행파일에 비공개 브리지 모드(`MANIFEST_CONTRACT_BRIDGE`, 새 bin 없음 · 56 유지) + `typed_wire.rs`(관측기와 같은 타입 그래프 wire: 별칭·순환은 `ref`). Python: `manifest_contract.py` 는 얇은 import 어댑터(원본 `__doc__`·서명·상수; `VALID_MODES` 리터럴; `_load_manifest` 는 호출 시점 `import yaml`), 현행 런처는 Rust 진입점을 직접 호출한다.
 
 **점검(출처).** 87행 golden(`checks/data/manifest_contract_api/api87.json` = 수락된 raw 의 literal 복사)을 브리지에 통과시켜 raw 와 비교(81 값/예외 · 4 main 분류 · 2 정적). 정적 어댑터 검사(`ast` 만)와 합성 입력 smoke 는 B48 `api-impl-checks/`. 해석기 PyYAML 은 **실제 6.0.3**(이전 6.0.1 표기는 UNVERIFIED; c11 이 핵심 순수 Python 모듈 16개가 6.0.1/6.0.3 바이트 동일(`__init__` 버전 줄만 다름)임을 대조 → 프레임 지도는 반박되지 않음). 옛 raw·golden·provenance 는 다시 쓰지 않았다.
 

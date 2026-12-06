@@ -23,24 +23,26 @@
 //! | `_run(argv, timeout=60)` | [`run`] |
 //! | `resolve(repo, python=None)` | [`resolve`] |
 //!
-//! Values that come from a caller or from the owner's JSON keep Python's dynamic typing ([`PyValue`]) because the
-//! original accepts any shape and fails with the exception Python raises for it (`.get` on a list, `str.join` over an
-//! integer).
+//! The owner's JSON verdict is read as an ordered record. The legacy API and its diagnostic projections
+//! also accept extended wire values and report type failures at the original operation.
+use crate::error::ErrorKind;
 
-use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
+use crate::campaign_record::{record_int, record_text};
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::captured_process::{
+    captured_text, run_captured_in_with_display, Captured, ChildSettings,
+};
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{LineDecoder, TEXT_READ_CHUNK};
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pydyn::{as_get_target, join, or_none, Text};
-use crate::pyjson::{loads_text, LoadError};
-use crate::pystr::PyStr;
-use crate::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_traits::ToPrimitive;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Resolved.
@@ -64,8 +66,6 @@ pub const DEFAULT_PYTHON: &str = "python3";
 pub const RUN_TIMEOUT_SECONDS: u32 = 60;
 /// How many trailing characters of the owner's error text a refusal quotes (`[-300:]`).
 const QUOTED_TAIL: usize = 300;
-/// The class of an input outside what this port models (the original accepts any Python object).
-pub const UNSUPPORTED_INPUT: &str = "UnsupportedInput";
 
 // ── context ─────────────────────────────────────────────────────────────────────
 
@@ -75,14 +75,11 @@ pub const UNSUPPORTED_INPUT: &str = "UnsupportedInput";
 pub struct ResolveContext {
     helper: Option<PathBuf>,
     /// The non-empty [`PYTHON_ENV`] value the context was built from (a configuration error at resolution time).
-    retired_interpreter: Option<PyStr>,
+    retired_interpreter: Option<OsString>,
     /// The resolver's limit of the helper run, in milliseconds ([`RUN_TIMEOUT_SECONDS`]).
     outer_ms: u64,
 }
 
-/// Exception class of a configuration failure of this module (the native helper is not installed, or the retired
-/// interpreter route was asked for).
-pub const CONFIGURATION_ERROR: &str = "ResolveTopologyConfigurationError";
 /// File name of the private native helper that runs the parity predicate.
 pub const HELPER_NAME: &str = "topology_parity";
 /// Environment variable naming the helper program explicitly (a launcher or check names the installed binary; a missing
@@ -105,9 +102,8 @@ impl ResolveContext {
     /// configuration error it is (the route it asked for is retired).
     pub fn from_environment() -> Self {
         let mut context = ResolveContext::native();
-        context.retired_interpreter = std::env::var_os(PYTHON_ENV)
-            .filter(|value| !value.is_empty())
-            .map(|value| PyStr::from_surrogateescape(OsStrExt::as_bytes(value.as_os_str())));
+        context.retired_interpreter =
+            std::env::var_os(PYTHON_ENV).filter(|value| !value.is_empty());
         context
     }
 
@@ -138,14 +134,11 @@ impl ResolveContext {
 }
 
 /// The configuration error of a request for the retired Python owner route.
-fn retired_route(named: &PyStr) -> Failure {
-    Failure::new(
-        CONFIGURATION_ERROR,
-        &format!(
+fn retired_route(named: &str) -> Failure {
+    Failure::ResolveTopologyConfiguration(format!(
             "the Python owner route is retired (plan_26111615): the parity predicate is the native helper `{HELPER_NAME}`; an interpreter ({}) is not used - unset {PYTHON_ENV} / pass no `python`",
-            named.repr()
-        ),
-    )
+            named
+        ))
 }
 
 /// The helper next to the running program (`.../target/<profile>/topology_parity`; a test or bench binary under `deps/`
@@ -165,59 +158,29 @@ fn installed_helper() -> Option<PathBuf> {
 
 // ── _manifests ──────────────────────────────────────────────────────────────────
 
-/// `sorted(p for p in glob.glob(os.path.join(repo, "output", "*", "manifest.yaml")) if os.path.isfile(p))`.
-///
-/// The repository path is part of the glob pattern, so `*`, `?` and `[` in it are patterns, as in the original.
-pub fn manifests_of(repo: &PyStr) -> Vec<PyStr> {
-    let pattern = ospath::join_all(repo, &["output", "*", "manifest.yaml"]);
-    let mut found: Vec<PyStr> = ospath::glob(&pattern)
+/// The `manifest.yaml` files one level below `<repo>/output/`, sorted by path: each non-hidden entry of `output` that holds a regular
+/// file `manifest.yaml`.
+pub fn manifests_of(repo: &Path) -> Vec<PathBuf> {
+    let output = ospath::join_all(repo, &["output"]);
+    let mut found: Vec<PathBuf> = ospath::entries_ending_with(&output, "")
         .into_iter()
-        .filter(ospath::isfile)
+        .map(|topology| ospath::join_all(&topology, &["manifest.yaml"]))
+        .filter(|path| ospath::isfile(path))
         .collect();
-    found.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+    found.sort_by(|a, b| ospath::compare_os_names(a.as_os_str(), b.as_os_str()));
     found
 }
 
-/// `_manifests(repo)` for a caller-supplied value: only a string is a path (`os.fspath`).
-pub fn manifests(repo: &PyValue) -> Result<Vec<PyStr>, Failure> {
-    Ok(manifests_of(&ospath::fspath(repo)?))
+/// `_manifests(repo)` for a caller-supplied path in an open JSON record.
+pub fn manifests(repo: &Record) -> Result<Vec<PathBuf>, Failure> {
+    Ok(manifests_of(&CampaignField::Open(repo).path()?))
 }
 
-// ── _manifest_topology_line ─────────────────────────────────────────────────────
-
-/// The value of a line that starts with `topology:`: what follows the first colon up to the first `#`, stripped of
-/// white space and then of quote characters; `None` when nothing is left.
-fn topology_value(line: &PyStr) -> Option<PyStr> {
-    let colon = line
-        .code_points()
-        .iter()
-        .position(|&point| point == u32::from(':'))?;
-    let rest = &line.code_points()[colon + 1..];
-    let end = rest
-        .iter()
-        .position(|&point| point == u32::from('#'))
-        .unwrap_or(rest.len());
-    let stripped = PyStr::from_code_points(rest[..end].to_vec()).strip();
-    let is_quote = |point: &u32| *point == u32::from('\'') || *point == u32::from('"');
-    let points = stripped.code_points();
-    let from = points.iter().position(|point| !is_quote(point));
-    let value = match from {
-        None => Vec::new(),
-        Some(from) => {
-            let to = points
-                .iter()
-                .rposition(|point| !is_quote(point))
-                .expect("one is not a quote")
-                + 1;
-            points[from..to].to_vec()
-        }
-    };
-    (!value.is_empty()).then(|| PyStr::from_code_points(value))
-}
-
-fn starts_with_topology_key(line: &PyStr) -> bool {
-    let key: Vec<u32> = "topology:".chars().map(u32::from).collect();
-    line.code_points().starts_with(&key)
+/// Read the value after the first colon, excluding any comment.
+fn topology_value(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once(':')?;
+    let value = rest.split('#').next()?.trim().trim_matches(['\'', '"']);
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// The first `topology:` line of the file, read the way `for line in open(path, encoding="utf-8")` reads it: one raw
@@ -225,9 +188,14 @@ fn starts_with_topology_key(line: &PyStr) -> bool {
 /// byte fails the read that holds it, so a first match in an earlier read is returned before the bad byte is seen,
 /// while a bad byte in the same read as the match is an error. Any `OSError` (missing file, a directory, no
 /// permission, a failing read) means no value.
-fn first_topology_line(path: &PyStr) -> Result<Option<PyStr>, Failure> {
-    let os_path = crate::pyfs::os_string(path).map_err(crate::pyfs::FsFailure::into_failure)?;
-    let Ok(mut file) = std::fs::File::open(&os_path) else {
+fn first_topology_line(path: &Path) -> Result<Option<String>, Failure> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
+            "embedded null byte",
+        ));
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
         return Ok(None);
     };
     let mut decoder = LineDecoder::default();
@@ -247,7 +215,7 @@ fn first_topology_line(path: &PyStr) -> Result<Option<PyStr>, Failure> {
         // `for line in handle` discards a line once it is examined: only the lines this read completed are held, so
         // memory follows the read block and the unfinished line, never the lines already passed.
         for line in std::mem::take(&mut decoder.lines) {
-            if starts_with_topology_key(&line) {
+            if line.starts_with("topology:") {
                 return Ok(topology_value(&line));
             }
         }
@@ -259,13 +227,17 @@ fn first_topology_line(path: &PyStr) -> Result<Option<PyStr>, Failure> {
 
 /// `_manifest_topology_line(path)` for a caller-supplied value. A string is a path; an integer would be a file
 /// descriptor to `open()` and is outside what this port models; any other type is the `TypeError` of `open()`.
-pub fn manifest_topology_line(path: &PyValue) -> Result<Option<PyStr>, Failure> {
-    match path.peel() {
-        PyValue::Int(_) | PyValue::Bool(_) => Err(Failure::new(
-            UNSUPPORTED_INPUT,
+pub fn manifest_topology_line(path: &Record) -> Result<Option<String>, Failure> {
+    manifest_topology_field(CampaignField::Open(path))
+}
+
+pub(crate) fn manifest_topology_field(path: CampaignField<'_>) -> Result<Option<String>, Failure> {
+    match path.type_name() {
+        "int" | "bool" => Err(Failure::builtin(
+            ErrorKind::UnsupportedInput,
             "an integer is a file descriptor to open(); only a path string is modelled",
         )),
-        other => first_topology_line(&ospath::fspath(other)?),
+        _ => first_topology_line(&path.path()?),
     }
 }
 
@@ -275,24 +247,24 @@ pub fn manifest_topology_line(path: &PyValue) -> Result<Option<PyStr>, Failure> 
 #[derive(Clone, Debug)]
 pub struct RunOutput {
     pub code: Option<i64>,
-    pub stdout: PyStr,
-    pub stderr: PyStr,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl RunOutput {
     /// The tuple as a JSON-like array.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::List(vec![
-            self.code.map_or(PyValue::None, PyValue::int),
-            PyValue::Str(self.stdout.clone()),
-            PyValue::Str(self.stderr.clone()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            self.code.map_or(Record::Null, record_int),
+            record_text(&self.stdout),
+            record_text(&self.stderr),
         ])
     }
 
-    fn not_run(reason: PyStr) -> RunOutput {
+    fn not_run(reason: String) -> RunOutput {
         RunOutput {
             code: None,
-            stdout: PyStr::default(),
+            stdout: String::default(),
             stderr: reason,
         }
     }
@@ -315,11 +287,18 @@ impl RunLimit {
 
     /// The limit a caller's `timeout` value means. An `int` or a finite `float`; zero and negative values are an
     /// already expired deadline (the child starts, is killed and `TimeoutExpired` follows, as in the original).
-    pub fn from_value(timeout: &PyValue) -> Result<RunLimit, Failure> {
-        let unsupported = |message: &str| Failure::new(UNSUPPORTED_INPUT, message);
-        let (seconds, text) = match timeout.peel() {
-            PyValue::Int(number) => (number.to_f64().unwrap_or(f64::INFINITY), number.to_string()),
-            PyValue::Float(number) => (*number, float_repr(*number)),
+    pub fn from_value(timeout: &Record) -> Result<RunLimit, Failure> {
+        let unsupported = |message: &str| Failure::builtin(ErrorKind::UnsupportedInput, message);
+        let (seconds, text) = match timeout {
+            Record::Integer(number) => (
+                number
+                    .parse::<num_bigint::BigInt>()
+                    .expect("validated integer")
+                    .to_f64()
+                    .unwrap_or(f64::INFINITY),
+                number.clone(),
+            ),
+            Record::Float(number) => (*number, float_repr(*number)),
             _ => return Err(unsupported(
                 "timeout must be an int or a float (no deadline and other types are not modelled)",
             )),
@@ -358,40 +337,43 @@ impl RunLimit {
 /// The words of a command line: each as the operating system gets it, and as `repr` shows it.
 struct CommandLine {
     words: Vec<OsString>,
-    shown: Vec<PyValue>,
+    shown: Vec<Record>,
 }
 
-fn command_line(argv: &PyValue) -> Result<CommandLine, Failure> {
-    let PyValue::List(items) = argv.peel() else {
-        return Err(Failure::new(
-            UNSUPPORTED_INPUT,
+fn command_line(argv: &Record) -> Result<CommandLine, Failure> {
+    let Record::Array(items) = argv else {
+        return Err(Failure::builtin(
+            ErrorKind::UnsupportedInput,
             "argv must be a list (a string command line and other types are not modelled)",
         ));
     };
     let words = items
         .iter()
-        .map(exec_argument)
+        .map(|argument| exec_argument(crate::campaign_record::CampaignField::Open(argument)))
         .collect::<Result<Vec<_>, _>>()?;
     if words.is_empty() {
-        return Err(Failure::new("IndexError", "list index out of range"));
+        return Err(Failure::builtin(
+            ErrorKind::IndexError,
+            "list index out of range",
+        ));
     }
     Ok(CommandLine {
         words,
-        shown: items.iter().map(|item| item.peel().clone()).collect(),
+        shown: items.clone(),
     })
 }
 
 /// `subprocess.run(argv, capture_output=True, text=True, timeout=...)` with every failure raised: the output is
 /// decoded as strict UTF-8 with universal newlines, stdout first.
 pub fn capture_text(
-    argv: &PyValue,
+    argv: &Record,
     limit: &RunLimit,
     settings: &ChildSettings,
 ) -> Result<RunOutput, Failure> {
     let line = command_line(argv)?;
-    let captured = run_captured_in(
+    let captured = run_captured_in_with_display(
         &line.words,
-        &line.shown,
+        || Record::Array(line.shown).repr(),
         limit.span(),
         limit.text(),
         settings,
@@ -412,51 +394,55 @@ fn decode(captured: Captured) -> Result<RunOutput, Failure> {
 /// `except (OSError, subprocess.SubprocessError)`: the failures `_run` turns into a value.
 fn is_caught_by_run(failure: &Failure) -> bool {
     matches!(
-        failure.class,
-        "TimeoutExpired"
-            | "OSError"
-            | "PermissionError"
-            | "FileNotFoundError"
-            | "ProcessLookupError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "BlockingIOError"
-            | "FileExistsError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BrokenPipeError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "TimeoutError"
-            | "ConnectionRefusedError"
+        failure.kind(),
+        Some(
+            ErrorKind::TimeoutExpired
+                | ErrorKind::OsError
+                | ErrorKind::PermissionError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::FileExistsError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::TimeoutError
+                | ErrorKind::ConnectionRefusedError
+        )
     )
 }
 
 /// `_run(argv, timeout)`: a process that cannot start or runs past the limit is `(None, "", str(exception))`; a
 /// decoding failure of its output and a malformed command line are not caught.
-pub fn run(argv: &PyValue, timeout: &PyValue) -> Result<RunOutput, Failure> {
+pub fn run(argv: &Record, timeout: &Record) -> Result<RunOutput, Failure> {
     let limit = RunLimit::from_value(timeout)?;
-    run_limited(argv, &limit)
+    let line = command_line(argv)?;
+    run_limited(
+        &line.words,
+        || Record::Array(line.shown).repr(),
+        &limit,
+        false,
+    )
 }
 
-fn run_limited(argv: &PyValue, limit: &RunLimit) -> Result<RunOutput, Failure> {
-    run_limited_in(argv, limit, false)
-}
-
-/// [`run_limited`] with the child optionally in a process group of its own (the whole group is killed at the deadline).
-fn run_limited_in(
-    argv: &PyValue,
+/// Runs a child with the resolver's error mapping and optional group cleanup at the deadline.
+fn run_limited(
+    command: &[OsString],
+    display_command: impl FnOnce() -> String,
     limit: &RunLimit,
     own_process_group: bool,
 ) -> Result<RunOutput, Failure> {
-    let line = command_line(argv)?;
     let settings = ChildSettings {
         own_process_group,
         ..ChildSettings::default()
     };
-    match run_captured_in(
-        &line.words,
-        &line.shown,
+    match run_captured_in_with_display(
+        command,
+        display_command,
         limit.span(),
         limit.text(),
         &settings,
@@ -464,7 +450,7 @@ fn run_limited_in(
     .map(decode)
     {
         Ok(decoded) => decoded,
-        Err(failure) if is_caught_by_run(&failure) => Ok(RunOutput::not_run(failure.message)),
+        Err(failure) if is_caught_by_run(&failure) => Ok(RunOutput::not_run(failure.message())),
         Err(failure) => Err(failure),
     }
 }
@@ -475,103 +461,141 @@ fn run_limited_in(
 #[derive(Clone, Debug)]
 pub struct Resolution {
     pub code: i32,
-    pub topology: PyValue,
-    pub why: PyStr,
+    pub topology: Record,
+    pub why: String,
 }
 
 impl Resolution {
-    fn without_topology(code: i32, why: PyStr) -> Resolution {
-        Resolution {
-            code,
-            topology: PyValue::None,
-            why,
-        }
-    }
-
     /// The tuple as a JSON-like array.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::List(vec![
-            PyValue::int(self.code),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            record_int(self.code),
             self.topology.clone(),
-            PyValue::Str(self.why.clone()),
+            record_text(&self.why),
         ])
     }
 }
 
-/// The last `QUOTED_TAIL` characters of the stripped text (`text.strip()[-300:]`).
-fn quoted_tail(text: &PyStr) -> PyStr {
-    let points = text.strip();
-    let points = points.code_points();
-    let from = points.len().saturating_sub(QUOTED_TAIL);
-    PyStr::from_code_points(points[from..].to_vec())
+pub(crate) struct TopologyResolution {
+    pub(crate) code: i32,
+    pub(crate) topology: CampaignRecord,
+    pub(crate) why: String,
 }
 
-/// `json.loads(out) if out.strip() else None`, where a text that is not JSON is `None` and a document nested beyond
+impl TopologyResolution {
+    fn without_topology(code: i32, why: String) -> Self {
+        Self {
+            code,
+            topology: CampaignRecord::NULL,
+            why,
+        }
+    }
+}
+
+/// The last `QUOTED_TAIL` characters of the stripped text (`text.strip()[-300:]`).
+fn quoted_tail(text: &str) -> &str {
+    let trimmed = text.trim();
+    let start = trimmed
+        .char_indices()
+        .rev()
+        .nth(QUOTED_TAIL - 1)
+        .map_or(0, |(index, _)| index);
+    &trimmed[start..]
+}
+
+/// `json.loads(out) if out.trim() else None`, where a text that is not JSON is `None` and a document nested beyond
 /// the interpreter's recursion limit is the `RecursionError` it raises.
-fn owner_verdict(out: &PyStr) -> Result<Option<PyValue>, Failure> {
-    if out.strip().is_empty() {
+fn owner_verdict(out: &str) -> Result<Option<CampaignRecord>, Failure> {
+    if out.trim().is_empty() {
         return Ok(None);
     }
-    match loads_text(out) {
+    match CampaignRecord::parse(out) {
         Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => Err(crate::repeat_api_cli::load_failure(&error)),
+        Err(error @ wire::Error::TooDeep { .. }) => {
+            Err(crate::repeat_api_cli::wire_load_failure(&error))
+        }
         Err(_) => Ok(None),
     }
 }
 
-fn unterraformed(why: PyStr) -> Resolution {
-    Resolution::without_topology(EXIT_UNTERRAFORMED, why)
+fn unterraformed(why: String) -> TopologyResolution {
+    TopologyResolution::without_topology(EXIT_UNTERRAFORMED, why)
 }
 
-fn unresolved(why: PyStr) -> Resolution {
-    Resolution::without_topology(EXIT_UNRESOLVED, why)
+fn unresolved(why: String) -> TopologyResolution {
+    TopologyResolution::without_topology(EXIT_UNRESOLVED, why)
 }
 /// `resolve(repo, python=None)`: the topology of the checkout `repo`, from the parity predicate's verdict.
 ///
 /// No manifest at all is "not terraformed" (3); a predicate that cannot judge, a RED verdict or one without a topology
 /// is "unresolved" (5); a verdict whose manifest leg is not `ok` is "not terraformed" (3). Reads only. The predicate is
 /// the native helper whether or not the checkout holds `topology_parity.py`. A truthy `python` (or a context built from
-/// a non-empty [`PYTHON_ENV`]) asks for the retired interpreter route and is a [`CONFIGURATION_ERROR`].
+/// a non-empty [`PYTHON_ENV`]) asks for the retired interpreter route and is a [`Failure::ResolveTopologyConfiguration`].
 pub fn resolve(
-    repo: &PyValue,
-    python: &PyValue,
+    repo: &Record,
+    python: &Record,
     context: &ResolveContext,
 ) -> Result<Resolution, Failure> {
-    if python.is_truthy() {
-        let named = match python.peel() {
-            PyValue::Str(text) => text.clone(),
-            other => PyStr::new(&other.repr()),
-        };
-        return Err(retired_route(&named));
+    let outcome = resolve_fields(
+        CampaignField::Open(repo),
+        CampaignField::Open(python),
+        context,
+    )?;
+    Ok(Resolution {
+        code: outcome.code,
+        topology: outcome.topology.into_open(),
+        why: outcome.why,
+    })
+}
+
+pub(crate) fn resolve_fields(
+    repo: CampaignField<'_>,
+    python: CampaignField<'_>,
+    context: &ResolveContext,
+) -> Result<TopologyResolution, Failure> {
+    if python.truthy() {
+        return Err(retired_route(&repr_str(&python.display_text())));
     }
+    resolve_repository(context, || repo.path())
+}
+
+// Bind the repository argument after checking for the retired route.
+pub(crate) fn resolve_repository(
+    context: &ResolveContext,
+    repo: impl FnOnce() -> Result<PathBuf, Failure>,
+) -> Result<TopologyResolution, Failure> {
     if let Some(named) = &context.retired_interpreter {
-        return Err(retired_route(named));
+        return Err(retired_route(&crate::cli::path_repr(Path::new(named))));
     }
-    let repo = ospath::abspath(&ospath::fspath(repo)?)?;
+    let repo = ospath::abspath(&repo()?)?;
     if manifests_of(&repo).is_empty() {
-        return Ok(unterraformed(PyStr::new(
+        return Ok(unterraformed(
             "output/*/manifest.yaml 이 한 장도 없다(토폴로지 사실 부재 · 존재는 policy:TERRAFORM_FLAG_GATE 의 몫). \
-             terraforming_node 로 manifest 를 채우거나 --topology 를 명시하라",
-        )));
+             terraforming_node 로 manifest 를 채우거나 --topology 를 명시하라".to_owned(),
+        ));
     }
     let Some(helper) = context.helper_path() else {
-        return Err(Failure::new(
-            CONFIGURATION_ERROR,
-            &format!(
+        return Err(Failure::ResolveTopologyConfiguration(format!(
                 "the native topology helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it is the Rust owner of `topology_parity.sh`; nothing else is tried)"
-            ),
-        ));
+            )));
     };
-    let argv = PyValue::List(vec![
-        PyValue::Str(PyStr::from_surrogateescape(helper.as_os_str().as_bytes())),
-        PyValue::str("evaluate"),
-        PyValue::str("--repo"),
-        PyValue::Str(repo),
-        PyValue::str("--format"),
-        PyValue::str("json"),
-    ]);
-    let owner = run_limited_in(
-        &argv,
+    let command = [
+        helper.into_os_string(),
+        "evaluate".into(),
+        "--repo".into(),
+        repo.into_os_string(),
+        "--format".into(),
+        "json".into(),
+    ];
+    let owner = run_limited(
+        &command,
+        || {
+            let words: Vec<_> = command
+                .iter()
+                .map(|word| crate::cli::path_repr(Path::new(word)))
+                .collect();
+            format!("[{}]", words.join(", "))
+        },
         &if context.outer_ms == u64::from(RUN_TIMEOUT_SECONDS) * 1000 {
             RunLimit::seconds(RUN_TIMEOUT_SECONDS)
         } else {
@@ -582,77 +606,55 @@ pub fn resolve(
     let verdict = owner_verdict(&owner.stdout)?;
     let code = owner.code;
     let usable = matches!(code, Some(0 | 5));
-    let Some(PyValue::Dict(verdict)) = verdict.filter(|_| usable) else {
+    let Some(verdict) = verdict
+        .as_ref()
+        .map(CampaignRecord::value)
+        .filter(|v| usable && v.is_object())
+    else {
         let evidence = if owner.stderr.is_empty() {
             &owner.stdout
         } else {
             &owner.stderr
         };
-        let shown_code = code.map_or(PyStr::new("None"), |code| PyStr::new(&code.to_string()));
-        return Ok(unresolved(
-            Text::new()
-                .lit("4자일치 판정자가 판정하지 못했다(rc=")
-                .str(&shown_code)
-                .lit("): ")
-                .str(&quoted_tail(evidence))
-                .done(),
-        ));
+        let shown_code = code.map_or_else(|| "None".to_owned(), |code| code.to_string());
+        return Ok(unresolved(format!(
+            "4자일치 판정자가 판정하지 못했다(rc={shown_code}): {}",
+            quoted_tail(evidence),
+        )));
     };
-    let passed = matches!(verdict.get("verdict"), Some(PyValue::Str(text)) if text.equals("PASS"));
-    let topology = or_none(verdict.get("topology"));
-    if !passed || !topology.is_truthy() {
+    let passed = verdict.get_or_null("verdict")?.text_is("PASS");
+    let topology = verdict.get_or_null("topology")?;
+    if !passed || !topology.truthy() {
         let reasons = match verdict.get("reasons") {
-            Some(reasons) if reasons.is_truthy() => join(" / ", reasons)?,
-            _ => PyStr::new("사유 없음"),
+            Some(reasons) if reasons.truthy() => reasons.join_text(" / ")?,
+            _ => "사유 없음".to_owned(),
         };
-        return Ok(unresolved(
-            Text::new()
-                .lit("4자일치 RED — ")
-                .str(&reasons)
-                .lit(" (자동 교정하지 않는다 · 체크아웃 전환인지 선언 수정인지는 사람이 정한다 · 급하면 --topology 명시)")
-                .done(),
-        ));
+        return Ok(unresolved(format!(
+            "4자일치 RED — {reasons} (자동 교정하지 않는다 · 체크아웃 전환인지 선언 수정인지는 사람이 정한다 · 급하면 --topology 명시)",
+        )));
     }
-    let legs = or_none(verdict.get("legs"));
-    let legs = if legs.is_truthy() {
-        legs
-    } else {
-        PyValue::Dict(PyDict::new())
-    };
-    let leg = or_none(as_get_target(&legs)?.get("manifest"));
-    let leg = if leg.is_truthy() {
-        leg
-    } else {
-        PyValue::Dict(PyDict::new())
-    };
-    let leg = as_get_target(&leg)?;
-    let status = or_none(leg.get("status"));
-    if !matches!(&status, PyValue::Str(text) if text.equals("ok")) {
-        return Ok(unterraformed(
-            Text::new()
-                .lit("체크아웃 통로 output/")
-                .val(&topology)
-                .lit(" 의 manifest 다리가 ")
-                .fixed(&PyStr::new(&status.repr()))
-                .lit(" 다 — 브랜치 필터만으로는 토폴로지를 고르지 않는다(사실 권위 부재). terraforming_node 로 채우거나 --topology 를 명시하라")
-                .done(),
-        ));
+    let legs = verdict.get_or_null("legs")?;
+    let leg = legs.optional_member("manifest")?;
+    let status = leg.optional_member("status")?;
+    if !status.text_is("ok") {
+        return Ok(unterraformed(format!(
+            "체크아웃 통로 output/{} 의 manifest 다리가 {} 다 — 브랜치 필터만으로는 토폴로지를 고르지 않는다(사실 권위 부재). terraforming_node 로 채우거나 --topology 를 명시하라",
+            topology.display_text(),
+            status.repr(),
+        )));
     }
-    let judged = or_none(verdict.get("legs_judged"));
-    let judged = if judged.is_truthy() {
-        join(",", &judged)?
+    let judged = verdict.get_or_null("legs_judged")?;
+    let judged = if judged.truthy() {
+        judged.join_text(",")?
     } else {
-        PyStr::default()
+        String::new()
     };
-    Ok(Resolution {
+    Ok(TopologyResolution {
         code: EXIT_OK,
-        topology: topology.clone(),
-        why: Text::new()
-            .lit("topology_parity(4자일치 PASS · 판정 다리 ")
-            .str(&judged)
-            .lit(" · manifest=")
-            .val(&or_none(leg.get("path")))
-            .lit(")")
-            .done(),
+        topology: topology.to_record(),
+        why: format!(
+            "topology_parity(4자일치 PASS · 판정 다리 {judged} · manifest={})",
+            leg.get_or_null("path")?.display_text()
+        ),
     })
 }

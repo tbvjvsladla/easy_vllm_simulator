@@ -1,11 +1,13 @@
 //! `sweep-path`: the one place a sweep's output directory is chosen, checked and (for a fresh measurement) claimed.
+use crate::error::ErrorKind;
 
 use super::{Console, Context, Done, Stop};
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pyfs::{is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize, os_string, FsFailure};
-use crate::pystr::PyStr;
-use std::path::Path;
+use crate::pyfs::FsFailure;
+use crate::pyfs::{check_path, is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
 
 /// `print("[sweep_bench] ERROR --sweep-dir: " + reason, file=sys.stderr)` and `SystemExit(2)`.
 fn refuse(console: &mut Console, reason: &str) -> Stop {
@@ -13,47 +15,33 @@ fn refuse(console: &mut Console, reason: &str) -> Stop {
     Stop::Exit(2)
 }
 
-/// The components of `PurePosixPath(text).parts` without the root.
-fn components(text: &PyStr) -> Vec<PyStr> {
-    let slash = u32::from('/');
-    text.code_points()
-        .split(|&point| point == slash)
-        .filter(|part| !part.is_empty() && *part != [u32::from('.')])
-        .map(|part| PyStr::from_code_points(part.to_vec()))
-        .collect()
-}
-
 /// `Path.is_symlink()`: errors that mean "no such file" are `False`, any other is raised.
-fn is_symlink(path: &PyStr) -> Result<bool, Failure> {
-    let os = match os_string(path) {
-        Ok(os) => os,
-        Err(_) => return Ok(false),
-    };
-    match std::fs::symlink_metadata(Path::new(&os)) {
+fn is_symlink(path: &Path) -> Result<bool, Failure> {
+    if check_path(path).is_err() {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(path) {
         Ok(data) => Ok(data.file_type().is_symlink()),
         Err(error) if matches!(error.raw_os_error(), Some(2 | 20 | 9 | 40)) => Ok(false),
         Err(error) => Err(FsFailure::Os {
             error,
-            path: path.clone(),
+            path: path.to_path_buf(),
         }
         .into_failure()),
     }
 }
 
 /// `Path.resolve()` (non-strict): symbolic links of the existing part followed, the rest kept and normalised.
-fn resolve(path: &PyStr) -> Result<PyStr, Failure> {
+fn resolve(path: &Path) -> Result<PathBuf, Failure> {
     let absolute = ospath::abspath(path)?;
     let mut existing = absolute.clone();
-    let mut rest: Vec<PyStr> = Vec::new();
+    let mut rest: Vec<OsString> = Vec::new();
     loop {
-        let os = os_string(&existing).map_err(FsFailure::into_failure)?;
-        match std::fs::canonicalize(Path::new(&os)) {
-            Ok(real) => {
-                let mut resolved = PyStr::from_surrogateescape(
-                    std::os::unix::ffi::OsStrExt::as_bytes(real.as_os_str()),
-                );
+        check_path(&existing).map_err(FsFailure::into_failure)?;
+        match std::fs::canonicalize(&existing) {
+            Ok(mut resolved) => {
                 for part in rest.iter().rev() {
-                    resolved = ospath::join(&resolved, &[part]);
+                    resolved.push(part);
                 }
                 return Ok(ospath::normpath(&resolved));
             }
@@ -69,8 +57,8 @@ fn resolve(path: &PyStr) -> Result<PyStr, Failure> {
     }
 }
 
-fn is_sweep_name(name: &PyStr) -> bool {
-    let Some(text) = name.to_utf8() else {
+fn is_sweep_name(name: &OsStr) -> bool {
+    let Some(text) = name.to_str() else {
         return false;
     };
     let Some(tail) = text.strip_prefix("sweep_") else {
@@ -85,8 +73,8 @@ fn is_sweep_name(name: &PyStr) -> bool {
 pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
     if context.args.len() != 5 {
         let count = context.args.len();
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             &if count > 5 {
                 "too many values to unpack (expected 5)".to_string()
             } else {
@@ -95,31 +83,27 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
         )
         .into());
     }
-    let (repo_text, topology, raw, reassemble, action) = (
-        &context.args[0],
-        &context.args[1],
-        &context.args[2],
-        &context.args[3],
-        &context.args[4],
+    let (repo, topology, raw, reassemble, action) = (
+        context.path(0)?,
+        context.argument(1)?,
+        context.path(2)?,
+        context.argument(3)?,
+        context.argument(4)?,
     );
-    if !(topology.equals("single") || topology.equals("multi")) || raw.is_empty() {
+    if !matches!(topology, "single" | "multi") || raw.as_os_str().is_empty() {
         return Err(refuse(
             console,
             "explicit topology single|multi and a nonempty path are required",
         ));
     }
-    let repo = resolve(repo_text)?;
-    if components(raw).iter().any(|part| part.equals("..")) {
+    let repo = resolve(repo)?;
+    if raw.components().any(|part| part == Component::ParentDir) {
         return Err(refuse(console, "parent traversal is not allowed"));
     }
-    let path = if raw.code_points().first() == Some(&u32::from('/')) {
-        normalize(raw)
-    } else {
-        normalize(&ospath::join(&repo, &[raw]))
-    };
-    let output = ospath::join_all(&repo, &["output"]);
-    let topology_dir = ospath::join(&output, &[topology]);
-    let parent = ospath::join_all(&topology_dir, &["benchlog"]);
+    let path = normalize(&repo.join(raw));
+    let output = repo.join("output");
+    let topology_dir = output.join(topology);
+    let parent = topology_dir.join("benchlog");
     let (path_parent, name) = ospath::split(&path);
     if normalize(&path_parent) != normalize(&parent) || !is_sweep_name(&name) {
         return Err(refuse(
@@ -132,7 +116,7 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
             return Err(refuse(console, "symlink paths are not allowed"));
         }
     }
-    let reassembling = reassemble.equals("1");
+    let reassembling = reassemble == "1";
     if reassembling {
         if !is_dir(&path)? {
             return Err(refuse(console, "reassembly requires an existing directory"));
@@ -143,7 +127,7 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
             "fresh measurement requires an absent directory; existing evidence is preserved",
         ));
     }
-    if action.equals("claim") && !reassembling {
+    if action == "claim" && !reassembling {
         let claimed = (|| -> Result<(), Result<Failure, ()>> {
             mkdir_parents_exist_ok(&parent).map_err(Ok)?;
             if resolve(&parent).map_err(Ok)? != parent {
@@ -154,40 +138,39 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
         match claimed {
             Ok(()) => {}
             Err(Err(())) => return Err(refuse(console, "output parent changed to a symlink")),
-            Err(Ok(failure)) if failure.class.ends_with("Error") && is_os_error(&failure) => {
+            Err(Ok(failure)) if is_os_error(&failure) => {
                 return Err(refuse(
                     console,
-                    &format!(
-                        "cannot claim fresh output: {}",
-                        failure.message.to_utf8().unwrap_or_default()
-                    ),
+                    &format!("cannot claim fresh output: {}", failure.message()),
                 ));
             }
             Err(Ok(failure)) => return Err(failure.into()),
         }
     }
-    console.print(path);
+    console.print_path("", &path, "");
     Ok(())
 }
 
 /// Whether the failure is an `OSError` (a subclass of it), the only class the claim step turns into a refusal.
 fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        failure.class,
-        "OSError"
-            | "FileNotFoundError"
-            | "FileExistsError"
-            | "PermissionError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BlockingIOError"
-            | "InterruptedError"
-            | "TimeoutError"
-            | "BrokenPipeError"
-            | "ChildProcessError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "ConnectionRefusedError"
-            | "ProcessLookupError"
+        failure.kind(),
+        Some(
+            ErrorKind::OsError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::FileExistsError
+                | ErrorKind::PermissionError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::InterruptedError
+                | ErrorKind::TimeoutError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::ConnectionRefusedError
+                | ErrorKind::ProcessLookupError
+        )
     )
 }

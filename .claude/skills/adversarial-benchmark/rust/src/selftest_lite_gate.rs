@@ -16,20 +16,21 @@
 //! report and a lite-grade certificate with the same stem · K5 the publisher refuses a missing, out-of-vocabulary or
 //! non-pass verdict (exit 3) · K6 the exit status is derived from the raw verdict · K7 native serving requires
 //! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase.
+use crate::error::ErrorKind;
 
 use crate::bench_verify_support::{
     dict_of, eq, int, py_len, py_str, st, tuple_text, BracketChecks, DetailStyle,
 };
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::lite_metrics::read_lite_verdict;
+use crate::lite_metrics::read_lite_verdict_record;
 use crate::owner_bridge::OwnerBridge;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::selftest_lite_report::{Sandbox, AB, CFG};
 use crate::verify_fixture::{
     chmod, contains, copy2, get, is_file, load_json, or_default, read_bytes, read_text,
     repo_root_unknown_message, which, write_str,
 };
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -43,27 +44,24 @@ fn path_str(path: &Path) -> String {
 }
 
 /// `raw()` of the original: the last run's raw, or `None` when it cannot be read or parsed.
-fn raw_of(sandbox: &Sandbox) -> PyValue {
-    load_json(&sandbox.raw_path()).unwrap_or(PyValue::None)
+fn raw_of(sandbox: &Sandbox) -> Record {
+    load_json(&sandbox.raw_path()).unwrap_or(Record::Null)
 }
 
 fn clean_docs(sandbox: &Sandbox) {
     let _ = std::fs::remove_dir_all(sandbox.root().join("docs").join("benchmark"));
 }
 
-fn get_text(value: &PyValue, key: &str, text: &str) -> Result<bool, Raised> {
-    Ok(py_equals(&get(value, key)?, &st(text)))
+fn get_text(value: &Record, key: &str, text: &str) -> Result<bool, Raised> {
+    Ok(record_eq(&get(value, key)?, &st(text)))
 }
 
-fn get_int(value: &PyValue, key: &str, number: i64) -> Result<bool, Raised> {
-    Ok(py_equals(&get(value, key)?, &int(number)))
+fn get_int(value: &Record, key: &str, number: i64) -> Result<bool, Raised> {
+    Ok(record_eq(&get(value, key)?, &int(number)))
 }
 
 fn posix_repr(path: &Path) -> String {
-    format!(
-        "PosixPath({})",
-        crate::pystr::PyStr::new(&path_str(path)).repr()
-    )
+    format!("PosixPath({})", crate::cli::path_repr(path))
 }
 
 fn paths_repr(paths: &[PathBuf]) -> String {
@@ -77,12 +75,12 @@ fn paths_repr(paths: &[PathBuf]) -> String {
     )
 }
 
-fn names_value(names: &[String]) -> PyValue {
-    PyValue::List(names.iter().map(|name| st(name)).collect())
+fn names_value(names: &[String]) -> Record {
+    Record::Array(names.iter().map(|name| st(name)).collect())
 }
 
 /// `x.get("key") or {}` applied to a state file that may not exist.
-fn state_of(path: &Path) -> Result<PyValue, Raised> {
+fn state_of(path: &Path) -> Result<Record, Raised> {
     if is_file(path)? {
         load_json(path)
     } else {
@@ -142,7 +140,7 @@ fn run_cases(
     scripts_dir: &Path,
 ) -> Result<(), Raised> {
     let docs = sandbox.root().join("docs/benchmark");
-    let or_empty = |value: PyValue| or_default(value, PyValue::Dict(PyDict::new()));
+    let or_empty = |value: Record| or_default(value, Record::Object(Vec::new()));
 
     // ── K1 D1 connection refused ────────────────────────────────────────────────────────
     sandbox.set_env("SHIM_BENCH_MODE", "refused");
@@ -259,12 +257,12 @@ fn run_cases(
     let run = sandbox.lite(&[])?;
     let raw = or_empty(raw_of(sandbox));
     let cond = run.status == 0
-        && get_text(&raw, "lite_verdict", "pass")?
+        && get_text(&raw, "lite_verdict", "PASS")?
         && sandbox.reports().is_empty()
         && sandbox.certs().is_empty()
-        && run.stdout.contains("lite_verdict: pass");
+        && run.stdout.contains("lite_verdict: PASS");
     checks.check(
-        "K2★ α 통과(플래그 없음) → exit 0 · raw pass · 리포트·인증서 0 · 판정을 출력으로 보고",
+        "K2★ α 통과(플래그 없음) → exit 0 · raw PASS · 리포트·인증서 0 · 판정을 출력으로 보고",
         cond,
         || -> Result<String, Raised> {
             Ok(tuple_text(vec![
@@ -275,11 +273,12 @@ fn run_cases(
         },
     )?;
     // K6: the exit status is derived from the raw verdict; reading the same raw twice does not split.
-    let derived = match read_lite_verdict(&raw) {
+    let derived = match read_lite_verdict_record(crate::campaign_record::CampaignField::Open(&raw))
+    {
         Some(verdict) => verdict.exit_code(),
-        None => return Err(Raised::new("KeyError", "None")),
+        None => return Err(Raised::new(ErrorKind::KeyError, "None")),
     };
-    let cond = derived == run.status && py_equals(&int(run.status), &get(&raw, "lite_exit")?);
+    let cond = derived == run.status && record_eq(&int(run.status), &get(&raw, "lite_exit")?);
     checks.check(
         "K6 종료코드 = raw 판정에서 파생(LITE_EXIT) · 두 번 읽어도 같다",
         cond,
@@ -313,13 +312,13 @@ fn run_cases(
     let cond = parsed_ok
         && get_text(&fields, "benchmark_mode", "lite")?
         && get_text(&fields, "verdict", "not_applicable")?
-        && get_text(&fields, "lite_verdict", "pass")?
+        && get_text(&fields, "lite_verdict", "PASS")?
         && get_text(&fields, "entry_path", "beta_lite_only_cell")?
         && get_text(&fields, "record_type", "benchmark_certificate")?;
     checks.check(
-        "K4 인증서 = benchmark_mode lite · verdict not_applicable · lite_verdict pass · entry β · 게이트 파서 ok",
+        "K4 인증서 = benchmark_mode lite · verdict not_applicable · lite_verdict PASS · entry β · 게이트 파서 ok",
         cond,
-        || tuple_text(vec![PyValue::Bool(parsed_ok), fields.clone()]),
+        || tuple_text(vec![Record::Bool(parsed_ok), fields.clone()]),
     )?;
     let mut strong_keys_filled = true;
     for key in [
@@ -330,9 +329,9 @@ fn run_cases(
         "tensor_parallel_size",
     ] {
         let value = get(&fields, key)?;
-        let blank = matches!(value.peel(), PyValue::None)
-            || py_equals(&value, &st(""))
-            || py_equals(&value, &st("N/A"));
+        let blank = matches!(value, Record::Null)
+            || record_eq(&value, &st(""))
+            || record_eq(&value, &st("N/A"));
         if blank {
             strong_keys_filled = false;
             break;
@@ -341,7 +340,7 @@ fn run_cases(
     let cond = strong_keys_filled
         && contains(&fields, "quantization")?
         && get_text(&fields, "measured_node", "main")?
-        && py_equals(
+        && record_eq(
             &get(&fields, "measured_utc")?,
             &get(&or_empty(raw_of(sandbox)), "measured_utc")?,
         );
@@ -407,12 +406,10 @@ fn run_cases(
             } else {
                 &beta_bytes
             };
-            let document = crate::pyjson::loads_text(&crate::pystr::PyStr::new(
-                &String::from_utf8_lossy(document_bytes),
-            ))
-            .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
+            let document =
+                crate::conformance::read_record(&String::from_utf8_lossy(document_bytes))?;
             named_publish
-                && py_equals(
+                && record_eq(
                     &get(&document, "measured_utc")?,
                     &get(&fields, "measured_utc")?,
                 )
@@ -524,10 +521,7 @@ fn run_cases(
     // `--campaign-cell` the run records the phase itself; the writer is a deployed copy, the node comes from the
     // assignments.
     let writer_directory = sandbox.root().join(WRITER_DIRECTORY);
-    for name in [
-        "campaign_init.sh",
-        "campaign_template_validator.sh",
-    ] {
+    for name in ["campaign_init.sh", "campaign_template_validator.sh"] {
         copy2(
             &repo.join(WRITER_DIRECTORY).join(name),
             &writer_directory.join(name),
@@ -537,19 +531,21 @@ fn run_cases(
         ("CAMPAIGN_READ_BIN", "campaign_init"),
         ("CAMPAIGN_VALIDATOR_BIN", "campaign_template_validator"),
     ] {
-        let built = repo.join(".claude/skills/adversarial-benchmark/rust/target/release").join(binary);
+        let built = repo
+            .join(".claude/skills/adversarial-benchmark/rust/target/release")
+            .join(binary);
         sandbox.set_env(variable, &built.to_string_lossy());
     }
     let campaign = sandbox.root().join("campaigns").join("camp-k9");
     std::fs::create_dir_all(campaign.join("cells"))
-        .map_err(|error| Raised::os_error(&error, &crate::verify_fixture::path_text(&campaign)))?;
+        .map_err(|error| Raised::os_error(&error, &campaign))?;
     let declaration = dict_of(vec![
         ("schema_version", int(1)),
         ("id", st("camp-k9")),
         ("plan_ref", st("docs/plan/p.md")),
         (
             "nodes",
-            PyValue::List(vec![dict_of(vec![
+            Record::Array(vec![dict_of(vec![
                 ("node_id", st("main")),
                 ("role", st("main")),
                 ("topology", st("single")),
@@ -559,7 +555,7 @@ fn run_cases(
             "assignments",
             dict_of(vec![(
                 "main",
-                PyValue::List(vec![dict_of(vec![("cell", st("k9"))])]),
+                Record::Array(vec![dict_of(vec![("cell", st("k9"))])]),
             )]),
         ),
         (
@@ -574,13 +570,13 @@ fn run_cases(
     write_str(
         &campaign.join("campaign.yaml"),
         &crate::verify_fixture::dumps(&declaration)?
-            .to_utf8()
+            .into_utf8()
             .unwrap_or_default(),
     )?;
     write_str(
         &campaign.join("evidence_pointers.json"),
-        &crate::verify_fixture::dumps(&dict_of(vec![("pointers", PyValue::List(vec![]))]))?
-            .to_utf8()
+        &crate::verify_fixture::dumps(&dict_of(vec![("pointers", Record::Array(vec![]))]))?
+            .into_utf8()
             .unwrap_or_default(),
     )?;
     let active = sandbox.root().join("campaigns").join("ACTIVE");
@@ -596,7 +592,7 @@ fn run_cases(
     let proof = or_empty(get(&state, "proof")?);
     let cond = run.status == 0
         && get_text(&state, "state", "done")?
-        && eq(&get(&proof, "ok")?, &PyValue::Bool(true))
+        && eq(&get(&proof, "ok")?, &Record::Bool(true))
         && py_str(&get(&or_empty(get(&state, "proof")?), "source")?).contains("lite_raw_")
         && get_text(&state, "cell_id", "k9")?;
     checks.check(
@@ -618,7 +614,7 @@ fn run_cases(
     let cell_state = state_of(&cell_status)?;
     let charges = or_default(
         get(&or_empty(get(&cell_state, "reconciliation")?), "charges")?,
-        PyValue::List(vec![]),
+        Record::Array(vec![]),
     );
     let cond = run.status == 7 && get_text(&state, "state", "failed")? && py_len(&charges)? == 1;
     checks.check(
@@ -650,11 +646,11 @@ fn run_cases(
     // ── K5 negative controls of the publisher ───────────────────────────────────────────
     let publisher = sandbox.script("publish_benchmark_record.sh");
     let good = or_empty(raw_of(sandbox));
-    type Mutation = fn(&PyValue) -> PyValue;
+    type Mutation = fn(&Record) -> Record;
     let mutations: [(&str, Mutation); 3] = [
         ("판정 부재", |document| {
             crate::verify_fixture::without_key(document.clone(), "lite_verdict")
-                .unwrap_or(PyValue::None)
+                .unwrap_or(Record::Null)
         }),
         ("어휘 밖", |document| with_lite_verdict(document, "ok")),
         ("불통과", |document| {
@@ -667,7 +663,7 @@ fn run_cases(
         write_str(
             &bad_path,
             &crate::verify_fixture::dumps(&bad)?
-                .to_utf8()
+                .into_utf8()
                 .unwrap_or_default(),
         )?;
         clean_docs(sandbox);
@@ -707,12 +703,12 @@ fn run_cases(
 }
 
 /// `dict(good, lite_verdict=value)`: an existing key keeps its place.
-fn with_lite_verdict(document: &PyValue, value: &str) -> PyValue {
-    match document.peel() {
-        PyValue::Dict(map) => {
-            let mut copy = map.clone();
+fn with_lite_verdict(document: &Record, value: &str) -> Record {
+    match document {
+        Record::Object(_) => {
+            let mut copy = document.clone();
             copy.set("lite_verdict", st(value));
-            PyValue::Dict(copy)
+            copy
         }
         other => other.clone(),
     }

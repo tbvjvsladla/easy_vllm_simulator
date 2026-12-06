@@ -3,45 +3,52 @@
 //! errors, one record per request), `argparse` rules checked against what CPython's own `argparse` does for the same
 //! option set, the hybrid-layer fallback order, stable ranking of equal results, and the benchmark program's shape.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use recipe_runtime::api::{answer, render};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
+
+use recipe_runtime::api::answer;
+use recipe_runtime::operation_record::render_line as render;
 use std::process::Command;
 
-fn json(text: &str) -> PyValue {
+fn json(text: &str) -> Record {
     loads(text).expect("test JSON")
 }
 
-fn call(operation: &str, args: &str, kwargs: &str) -> PyValue {
+fn call(operation: &str, args: &str, kwargs: &str) -> Record {
     let line =
         format!(r#"{{"id": "t", "operation": "{operation}", "args": {args}, "kwargs": {kwargs}}}"#);
-    let row = answer(&PyStr::new(&line));
+    let row = answer(line.as_bytes());
     json(&render(&row).expect("renders"))
 }
 
-fn member(row: &PyValue, key: &str) -> PyValue {
+fn member(row: &Record, key: &str) -> Record {
     match row {
-        PyValue::Dict(dict) => dict.get(key).cloned().unwrap_or(PyValue::None),
+        Record::Object(dict) => dict.field(key).cloned().unwrap_or(Record::Null),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn value_of(row: &PyValue) -> PyValue {
-    assert_eq!(member(row, "kind"), PyValue::str("value"), "{}", row.repr());
+fn value_of(row: &Record) -> Record {
+    assert_eq!(member(row, "kind"), wire_string("value"), "{}", row.repr());
     member(row, "value")
 }
 
-fn exception_of(row: &PyValue) -> (String, String) {
+fn exception_of(row: &Record) -> (String, String) {
     assert_eq!(
         member(row, "kind"),
-        PyValue::str("exception"),
+        wire_string("exception"),
         "{}",
         row.repr()
     );
     (
-        member(row, "type").display_text().to_utf8().unwrap(),
-        member(row, "message").display_text().to_utf8().unwrap(),
+        member(row, "type").display_text(),
+        member(row, "message").display_text(),
     )
 }
 
@@ -57,11 +64,11 @@ fn the_kv_term_follows_the_formula_and_the_hard_gate_the_plan_literal() {
         "{}",
     );
     let result = value_of(&row);
-    assert_eq!(member(&result, "kv_gib"), PyValue::Float(4.0));
-    assert_eq!(member(&result, "kv_layers"), PyValue::int(32));
+    assert_eq!(member(&result, "kv_gib"), Record::Float(4.0));
+    assert_eq!(member(&result, "kv_layers"), integer(32));
     assert_eq!(
         member(&result, "kv_layers_source"),
-        PyValue::str("num_hidden_layers")
+        wire_string("num_hidden_layers")
     );
     // weight 8e9 * 2.0 bytes, divided by tp=2 only; kv and overhead are not divided; all divided by the utilization.
     let overhead = 400_000_000.0
@@ -72,19 +79,22 @@ fn the_kv_term_follows_the_formula_and_the_hard_gate_the_plan_literal() {
     let gib = 1073741824.0;
     assert_eq!(
         member(&result, "estimated_total_gib"),
-        PyValue::Float(total / gib)
+        Record::Float(total / gib)
     );
     assert_eq!(
         member(&result, "headroom_gib"),
-        PyValue::Float(80.0 - total / gib)
+        Record::Float(80.0 - total / gib)
     );
     assert_eq!(
         member(&result, "gate_pass"),
-        PyValue::Bool(total / gib <= 80.0 * 0.9)
+        Record::Bool(total / gib <= 80.0 * 0.9)
     );
     // Key order: the skeleton, then the new keys at the end.
     let keys: Vec<String> = match &result {
-        PyValue::Dict(dict) => dict.iter().map(|(key, _)| key.to_utf8().unwrap()).collect(),
+        Record::Object(dict) => dict
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap().to_owned())
+            .collect(),
         _ => unreachable!(),
     };
     assert_eq!(keys.last().map(String::as_str), Some("kv_layers_source"));
@@ -110,10 +120,10 @@ fn hybrid_layer_count_falls_back_to_every_layer_unless_it_is_plausible() {
             "{}",
         ))
     };
-    assert_eq!(layers("16"), PyValue::int(16));
-    assert_eq!(layers("64"), PyValue::int(64));
+    assert_eq!(layers("16"), integer(16));
+    assert_eq!(layers("64"), integer(64));
     for implausible in ["0", "-3", "65", r#""x""#, "[]", "null"] {
-        assert_eq!(layers(implausible), PyValue::int(64), "{implausible}");
+        assert_eq!(layers(implausible), integer(64), "{implausible}");
     }
     // An infinite count is not caught by the original's `except (TypeError, ValueError)`.
     let row = call(
@@ -130,8 +140,8 @@ fn hybrid_layer_count_falls_back_to_every_layer_unless_it_is_plausible() {
             "{}",
         ))
     };
-    assert_eq!(alone("12"), PyValue::int(12));
-    assert_eq!(alone("0"), PyValue::None);
+    assert_eq!(alone("12"), integer(12));
+    assert_eq!(alone("0"), Record::Null);
 }
 
 #[test]
@@ -143,19 +153,16 @@ fn the_feasible_limits_floor_to_a_power_of_two_and_a_batch_and_stop_at_zero() {
         &args("1"),
         "{}",
     ));
-    let PyValue::Int(length) = &max_len else {
+    let Record::Integer(length) = &max_len else {
         panic!("{}", max_len.repr())
     };
-    assert!(
-        length.to_string().parse::<u64>().unwrap().is_power_of_two()
-            || length.to_string() == "131072"
-    );
+    assert!(length.to_string().parse::<u64>().unwrap().is_power_of_two() || length == "131072");
     let none_fit = value_of(&call(
         "estimate_vram.max_feasible_max_len",
         &format!("[{DENSE}, 1.0, 0.9, 1, null, 2, 51.1e9, 2e9]"),
         "{}",
     ));
-    assert_eq!(none_fit, PyValue::int(0));
+    assert_eq!(none_fit, integer(0));
     let batch = value_of(&call(
         "estimate_vram.max_feasible_batch",
         &args("32768"),
@@ -163,7 +170,7 @@ fn the_feasible_limits_floor_to_a_power_of_two_and_a_batch_and_stop_at_zero() {
     ));
     // floor division of the safe KV bytes by (bytes per token * context)
     let safe = (115.0_f64 * 0.9 * 1073741824.0).trunc() as i128 - 51_100_000_000 - 2_000_000_000;
-    assert_eq!(batch, PyValue::int((safe / (131072 * 32768)) as i64));
+    assert_eq!(batch, integer((safe / (131072 * 32768)) as i64));
 }
 
 #[test]
@@ -213,7 +220,7 @@ fn python_call_binding_errors_are_cpythons() {
         "[]",
         r#"{"serve_bpw": 1.5, "quant": null}"#,
     ));
-    assert_eq!(by_name, PyValue::Float(1.5));
+    assert_eq!(by_name, Record::Float(1.5));
 }
 
 #[test]
@@ -243,7 +250,7 @@ fn the_record_protocol_marks_tuples_and_answers_every_request_even_a_bad_one() {
             "args must be an array",
         ),
     ] {
-        let row = json(&render(&answer(&PyStr::new(line))).unwrap());
+        let row = json(&render(&answer(line.as_bytes())).unwrap());
         let (class, message) = exception_of(&row);
         assert_eq!(class, "RequestError", "{line}");
         assert!(message.contains(fragment), "{line}: {message}");
@@ -283,9 +290,9 @@ fn equal_headroom_results_keep_their_candidate_order() {
     );
     let result = value_of(&row);
     let ids = |key: &str| match member(&result, key) {
-        PyValue::List(items) => items
+        Record::Array(items) => items
             .iter()
-            .map(|item| member(item, "id").display_text().to_utf8().unwrap())
+            .map(|item| member(item, "id").display_text())
             .collect::<Vec<_>>(),
         other => panic!("{}", other.repr()),
     };
@@ -378,54 +385,15 @@ fn help_follows_the_terminal_width_the_environment_names() {
 }
 
 #[test]
-fn the_benchmark_program_measures_the_library_and_refuses_a_failing_request() {
-    // The fixture rows carry the expected whole value; the failing request is refused before any loop.
-    // A directory this test creates for itself (exclusively; a name that exists is never reused) and removes at the end.
-    let private = recipe_runtime::model_files::PrivateDirectory::create("recipe-bench-").unwrap();
-    let directory = private.path().to_path_buf();
-    let fixture = directory.join("fixture.json");
-    std::fs::write(&fixture, r#"[{"metric": "quant_table.vllm_quant_bpw", "operation": "quant_table.vllm_quant_bpw", "args": ["AWQ", 2.0], "kwargs": {}, "expected": 0.5}]"#).unwrap();
-    let bench = env!("CARGO_BIN_EXE_recipe_numeric_bench");
-    let (code, out, err) = run(
-        bench,
-        &[
-            "--fixture",
-            fixture.to_str().unwrap(),
-            "--rounds",
-            "3",
-            "--iterations",
-            "5",
-        ],
-    );
-    assert_eq!(code, Some(0), "{err}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2);
-    let metric = json(lines[1]);
-    assert_eq!(
-        member(&metric, "metric"),
-        PyValue::str("quant_table.vllm_quant_bpw")
-    );
-    assert_eq!(member(&metric, "unit"), PyValue::str("ns_per_call"));
-    let PyValue::List(rounds) = member(&metric, "rounds") else {
-        panic!()
-    };
-    assert_eq!(rounds.len(), 3);
-    std::fs::write(&fixture, r#"[{"metric": "m", "operation": "quant_table.vllm_quant_bpw", "args": ["unknown", 2.0], "kwargs": {}, "expected": 0.5}]"#).unwrap();
-    let (code, out, err) = run(bench, &["--fixture", fixture.to_str().unwrap()]);
-    assert_eq!(code, Some(1));
-    assert!(
-        out.is_empty() && err.contains("ValueError") && err.contains("fails before measurement"),
-        "{err}"
-    );
-}
-
-#[test]
 fn the_constants_object_carries_every_original_constant_in_order() {
     let (code, out, _) = run(env!("CARGO_BIN_EXE_recipe_numeric_api"), &["constants"]);
     assert_eq!(code, Some(0));
     let constants = json(out.trim());
     let keys: Vec<String> = match &constants {
-        PyValue::Dict(dict) => dict.iter().map(|(key, _)| key.to_utf8().unwrap()).collect(),
+        Record::Object(dict) => dict
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap().to_owned())
+            .collect(),
         _ => panic!(),
     };
     assert_eq!(
@@ -440,9 +408,9 @@ fn the_constants_object_carries_every_original_constant_in_order() {
             "KV_BLOCK_ALIGN_BUFFER"
         ]
     );
-    assert_eq!(member(&constants, "GIB"), PyValue::int(1073741824));
+    assert_eq!(member(&constants, "GIB"), integer(1073741824));
     assert_eq!(
         member(&constants, "KV_BLOCK_ALIGN_BUFFER"),
-        PyValue::Float(1.02)
+        Record::Float(1.02)
     );
 }

@@ -6,6 +6,7 @@
 //! is a failure, not a skipped check. The transcript says on every line that it is a self-test; the figures are
 //! fixture values and unit arithmetic, never a measurement of a server.
 
+use crate::error::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
@@ -14,10 +15,9 @@ use crate::lite_metrics::{
     node_capacity, read_lite_verdict, render_multi, render_single, requests_ok, GenTpsSource,
     LiteVerdict, RequestsCheck, LITE_EXIT_CODES, LITE_VERDICT_NAMES,
 };
-use crate::pyjson::loads;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
+use agent_runtime_support::json::wire::{self, Record};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -38,66 +38,61 @@ impl Recorder {
     }
 }
 
-fn document(json: &str) -> PyValue {
-    loads(json).expect("fixture JSON is valid")
+fn document(json: &str) -> Record {
+    let document = wire::from_str(json).expect("fixture JSON is valid");
+    Record::decode(document.root())
 }
 
-fn verdict_of(raw: &PyValue) -> Result<(LiteVerdict, i64), String> {
-    let built = build(raw).map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
-    let judgement = judge_lite(raw, &built.to_value())
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
+fn verdict_of(raw: &Record) -> Result<(LiteVerdict, i64), String> {
+    let built = build(raw).map_err(|failure| failure.line())?;
+    let judgement = judge_lite(raw, &built.to_value()).map_err(|failure| failure.line())?;
     Ok((judgement.verdict, judgement.verdict.exit_code()))
 }
 
-fn with(raw: &PyValue, key: &str, value: PyValue) -> PyValue {
-    let mut map = match raw {
-        PyValue::Dict(map) => map.clone(),
-        _ => PyDict::new(),
+fn with(raw: &Record, key: &str, value: Record) -> Record {
+    let mut record = if raw.is_object() {
+        raw.clone()
+    } else {
+        Record::Object(Vec::new())
     };
-    map.set(key, value);
-    PyValue::Dict(map)
+    record.set(key, value);
+    record
 }
 
 /// The owner's D1 fixture with its bench file names resolved beside it, or why it cannot be used.
-fn load_fixture(path: &Path) -> Result<PyValue, String> {
+fn load_fixture(path: &Path) -> Result<Record, String> {
     let location = path.to_string_lossy().into_owned();
-    let raw = load_json(&PyValue::str(&location))
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?
+    let raw = load_json(&Record::string(&location))
+        .map_err(|failure| failure.line())?
         .ok_or_else(|| format!("fixture {location} is not readable JSON"))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut resolved = match raw {
-        PyValue::Dict(map) => map,
-        _ => return Err(format!("fixture {location} is not a JSON object")),
-    };
+    let mut resolved = raw;
+    if !resolved.is_object() {
+        return Err(format!("fixture {location} is not a JSON object"));
+    }
     for key in ["bench_cold_json", "bench_warm_json"] {
         let name = match resolved.get(key) {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
+            Some(Record::String(name)) => name.as_str().unwrap_or_default(),
             _ => return Err(format!("fixture {location} declares no {key}")),
         };
         let sibling = parent.join(name);
         if !sibling.is_file() {
             return Err(format!("fixture sibling {} is missing", sibling.display()));
         }
-        resolved.set(key, PyValue::str(&sibling.to_string_lossy()));
+        resolved.set(key, Record::string(&sibling.to_string_lossy()));
     }
-    Ok(PyValue::Dict(resolved))
+    Ok(resolved)
 }
 
-fn fixture_checks(rec: &mut Recorder, fixture: &PyValue) {
-    let cold_completed = match fixture {
-        PyValue::Dict(map) => map
-            .get("bench_cold_json")
-            .and_then(|path| load_json(path).ok().flatten()),
-        _ => None,
-    }
-    .and_then(|bench| match bench {
-        PyValue::Dict(map) => map.get("completed").cloned(),
-        _ => None,
-    });
+fn fixture_checks(rec: &mut Recorder, fixture: &Record) {
+    let cold_completed = fixture
+        .get("bench_cold_json")
+        .and_then(|path| load_json(path).ok().flatten())
+        .and_then(|bench| bench.get("completed").cloned());
     rec.check(
         "D1 fixture has the real shape: rc 0 while the result file says nothing completed",
-        matches!(fixture, PyValue::Dict(map) if map.get("bench_cold_rc") == Some(&PyValue::int(0)))
-            && cold_completed == Some(PyValue::int(0)),
+        fixture.get("bench_cold_rc") == Some(&Record::int(0))
+            && cold_completed == Some(Record::int(0)),
     );
     rec.check(
         "D1 connection refused -> measurement_path_failed, exit 6 (a harness defect, not a server failure)",
@@ -105,34 +100,35 @@ fn fixture_checks(rec: &mut Recorder, fixture: &PyValue) {
     );
     rec.check(
         "D1 negative control: a reachable client plane does not turn the connection-error text into a server failure",
-        verdict_of(&with(fixture, "client_plane_health", PyValue::str("200")))
+        verdict_of(&with(fixture, "client_plane_health", Record::string("200")))
             == Ok((LiteVerdict::MeasurementPathFailed, 6)),
     );
     rec.check(
         "D1 host plane dead too (server died while measured) -> server_failed, exit 7",
-        verdict_of(&with(fixture, "host_health_after", PyValue::str("000")))
+        verdict_of(&with(fixture, "host_health_after", Record::string("000")))
             == Ok((LiteVerdict::ServerFailed, 7)),
     );
 }
 
 fn core_checks(rec: &mut Recorder) {
     rec.check(
-        "verdict vocabulary and exit codes: pass 0, measurement_path_failed 6, server_failed 7",
-        LITE_VERDICT_NAMES == ["pass", "measurement_path_failed", "server_failed"]
+        "verdict vocabulary and exit codes: PASS 0, measurement_path_failed 6, server_failed 7",
+        LITE_VERDICT_NAMES == ["PASS", "measurement_path_failed", "server_failed"]
             && LITE_EXIT_CODES
                 == [
-                    ("pass", 0),
+                    ("PASS", 0),
                     ("measurement_path_failed", 6),
                     ("server_failed", 7),
                 ],
     );
     rec.check(
-        "read_lite_verdict: absent or out-of-vocabulary is None, a stored verdict is read back",
-        read_lite_verdict(&PyValue::None).is_none()
+        "read_lite_verdict: absent, out-of-vocabulary or the retired spelling is None, a stored verdict is read back",
+        read_lite_verdict(&Record::Null).is_none()
             && read_lite_verdict(&document("{}")).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": "ok"}"#)).is_none()
+            && read_lite_verdict(&document(r#"{"lite_verdict": "pass"}"#)).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": true}"#)).is_none()
-            && read_lite_verdict(&document(r#"{"lite_verdict": "pass"}"#))
+            && read_lite_verdict(&document(r#"{"lite_verdict": "PASS"}"#))
                 == Some(LiteVerdict::Pass),
     );
     let tpot = gen_tps_from_bench(&document(
@@ -157,11 +153,11 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "accept length is the bench's own number: no rounding, a bool is not a number",
         matches!(
-            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &PyValue::str("warm")),
-            Ok(Some(accept)) if accept.value == PyValue::Float(1.2345)
-                && accept.source.equals("warm.spec_decode_acceptance_length")
+            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &Record::string("warm")),
+            Ok(Some(accept)) if accept.value() == Record::Float(1.2345)
+                && accept.source.eq("warm.spec_decode_acceptance_length")
         ) && matches!(
-            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &PyValue::str("warm")),
+            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &Record::string("warm")),
             Ok(None)
         ),
     );
@@ -172,53 +168,53 @@ fn core_checks(rec: &mut Recorder) {
     let unified = document("{}");
     rec.check(
         "node capacity: nvidia-smi figure, else the master's serve-log total, else N/A (never invented)",
-        node_capacity(&node, &engine, &PyValue::Bool(false)).is_ok_and(|cap| {
-            cap.gpu.equals("8.0 GiB (50%)") && cap.ram.equals("16.0 GiB (50%)")
-        }) && node_capacity(&unified, &engine, &PyValue::Bool(true))
-            .is_ok_and(|cap| cap.gpu.equals("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
-            && node_capacity(&unified, &engine, &PyValue::Bool(false)).is_ok_and(|cap| {
-                cap.gpu.equals("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
-                    && cap.ram.equals("N/A")
+        node_capacity(&node, &engine, &Record::Bool(false)).is_ok_and(|cap| {
+            cap.gpu.eq("8.0 GiB (50%)") && cap.ram.eq("16.0 GiB (50%)")
+        }) && node_capacity(&unified, &engine, &Record::Bool(true))
+            .is_ok_and(|cap| cap.gpu.eq("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
+            && node_capacity(&unified, &engine, &Record::Bool(false)).is_ok_and(|cap| {
+                cap.gpu.eq("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
+                    && cap.ram.eq("N/A")
             }),
     );
     let cap = document(r#"{"gpu": "8 GiB", "ram": "16 GiB"}"#);
     let single = render_single(
-        &PyValue::Float(40.0),
+        &Record::Float(40.0),
         &cap,
-        &PyValue::Float(125.5),
-        &PyValue::Float(20.0),
-        &PyValue::int(16),
+        &Record::Float(125.5),
+        &Record::Float(20.0),
+        &Record::int(16),
     );
     rec.check(
         "single table: five rows, KV share of the GPU total",
         single.is_ok_and(|table| {
-            table.equals(
+            table.eq(
                 "| 메트릭 | 값 |\n|---|---|\n| gen tokens/sec (warm) | 40.00 t/s |\n| cold-start TTFT | 126 ms |\n| GPU VRAM 점유 | 8 GiB |\n| KV cache 점유 | 20.0 GiB (125%) |\n| 시스템 RAM 점유 | 16 GiB |",
             )
         }),
     );
     let multi = render_multi(
-        &PyValue::None,
-        &PyValue::None,
+        &Record::Null,
+        &Record::Null,
         &document(r#"{"main": {"gpu": "8 GiB", "ram": "16 GiB"}, "sub": null}"#),
-        &PyValue::None,
+        &Record::Null,
     );
     rec.check(
         "multi table: N/A where there is no value, the sub column marks the failed probe",
         multi.is_ok_and(|table| {
-            let text = table.to_utf8().unwrap_or_default();
+            let text = table;
             text.contains("| gen tokens/sec (warm) [master] | N/A | — |")
                 && text.contains("| GPU VRAM 점유 | 8 GiB | — (probe 실패) |")
         }),
     );
     rec.check(
         "request counts: all completed with tokens passes; a missing file, a count or a failure is rejected with its reason",
-        requests_ok(&document(r#"{"completed": 1, "failed": 0, "total_output_tokens": 10}"#), &PyValue::int(1))
+        requests_ok(&document(r#"{"completed": 1, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
             == Ok(RequestsCheck::AllSucceeded)
-            && requests_ok(&PyValue::None, &PyValue::int(1))
-                == Ok(RequestsCheck::Rejected(PyStr::new("결과 파일 없음")))
-            && requests_ok(&document(r#"{"completed": 2, "failed": 0, "total_output_tokens": 10}"#), &PyValue::int(1))
-                == Ok(RequestsCheck::Rejected(PyStr::new("completed=2 ≠ 요청 1"))),
+            && requests_ok(&Record::Null, &Record::int(1))
+                == Ok(RequestsCheck::Rejected("결과 파일 없음".to_owned()))
+            && requests_ok(&document(r#"{"completed": 2, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
+                == Ok(RequestsCheck::Rejected("completed=2 ≠ 요청 1".to_owned())),
     );
     let log = decode_log_text(
         b"Available KV cache memory: 20.5 GiB\nGPU KV cache size: 154,192 tokens\nModel weights take 12.5 GiB\nnon-torch memory: 1.25 GiB\n",
@@ -232,9 +228,10 @@ fn core_checks(rec: &mut Recorder) {
     );
     rec.check(
         "build refuses a missing topology or role instead of defaulting",
-        build(&document("{}")).is_err_and(|failure| failure.class == "SystemExit")
+        build(&document("{}"))
+            .is_err_and(|failure| matches!(failure, Failure::Exit(_) | Failure::ExitReason(_)))
             && build(&document(r#"{"topology": "single", "nodes": [{}]}"#))
-                .is_err_and(|failure| failure.class == "SystemExit"),
+                .is_err_and(|failure| matches!(failure, Failure::Exit(_) | Failure::ExitReason(_))),
     );
 }
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # `turn_budget.py` command line through the node-local Rust executable (B build, `turn_budget`). Installation and build are
-# explicit operations; a missing or non-executable file is an explicit error (status 2 + build guidance) before anything else
+# explicit operations; a missing or non-executable file is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else
 # happens - there is no Python route and no silent start of another program.
 set -euo pipefail
 # Logical directory (no symbolic link is resolved): the owner identity is the lexical path of this script's Python sibling.
@@ -12,7 +12,10 @@ BIN="${TURN_BUDGET_BIN:-$SDIR/../../adversarial-benchmark/rust/target/release/tu
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[turn_budget] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[turn_budget] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../adversarial-benchmark/scripts/build_rust.sh" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 # `TURN_BUDGET_VALIDATE_ONLY=1` is an availability check only (same ELF and executable-bit check, status 0, no business).
 if [ "${TURN_BUDGET_VALIDATE_ONLY:-}" = 1 ]; then

@@ -17,12 +17,13 @@
 //!
 //! [`dump_indented`] knows nothing of files: chunks go to a [`ChunkSink`]. [`FileSink`] is the sink of a file
 //! opened the way `open(path, "w", encoding="utf-8")` does.
+use crate::error::ErrorKind;
 
-use crate::cli::os_error_text;
+use crate::campaign_record::{dump_open, record_encode_failure};
 use crate::guidellm::Failure;
-use crate::pyfs::{os_error_class, os_string};
-use crate::pystr::{EncodeFailure, PyStr};
-use crate::pyvalue::{json_key, NonStringKey, PyValue};
+use crate::pyfs::os_error_kind;
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
+use agent_runtime_support::json::wire::{Format, Record, Text};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -34,25 +35,28 @@ type Res<T> = Result<T, Failure>;
 
 /// Receives the chunks of a document in order. A failure ends the dump; chunks already accepted stay accepted.
 pub trait ChunkSink {
-    fn write(&mut self, chunk: &PyStr) -> Res<()>;
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()>;
 
     /// The same as [`ChunkSink::write`] for a chunk that is plain ASCII, so that a sink can take the text as it is. A
     /// sink that does not care keeps this default (the chunk, as text, through `write`).
     fn write_ascii(&mut self, chunk: &str) -> Res<()> {
-        self.write(&PyStr::new(chunk))
+        self.write(&Text::from(chunk))
     }
 }
 
 /// `RecursionError("maximum recursion depth exceeded")`.
 pub fn recursion_error() -> Failure {
-    Failure::new("RecursionError", "maximum recursion depth exceeded")
+    Failure::builtin(
+        ErrorKind::RecursionError,
+        "maximum recursion depth exceeded",
+    )
 }
 
 /// Writes `value` as `json.dump(value, fp, ensure_ascii=False, indent=indent)` does. `top_frame` is the interpreter
 /// frame number of the outermost container's generator (for a call made by `main()` of a script it is 5: module,
 /// `main`, `dump`, `_iterencode`, `_iterencode_dict`).
 pub fn dump_indented(
-    value: &PyValue,
+    value: &Record,
     indent: usize,
     top_frame: usize,
     sink: &mut dyn ChunkSink,
@@ -64,13 +68,25 @@ pub fn dump_indented(
     encoder.value(value, 0, top_frame)
 }
 
+/// Render an ordered record as one indented document.
+pub fn render_indented(value: &Record, indent: usize) -> Res<Text<'static>> {
+    dump_open(value, Some(indent), false, false).map_err(record_encode_failure)
+}
+
+/// Render an ordered record as compact ASCII JSON.
+pub fn render_compact_ascii(value: &Record) -> Res<String> {
+    dump_open(value, None, true, true)
+        .map(|text| text.into_utf8().expect("ASCII JSON"))
+        .map_err(record_encode_failure)
+}
+
 struct Encoder<'a> {
     indent: String,
     sink: &'a mut dyn ChunkSink,
 }
 
-fn text(piece: &str) -> PyStr {
-    PyStr::new(piece)
+fn text(piece: &str) -> Text<'_> {
+    Text::from(piece)
 }
 
 /// Entering a generator at `frame` fails when it is deeper than the interpreter allows.
@@ -89,7 +105,7 @@ fn child_frame(parent: usize) -> Res<usize> {
 }
 
 impl Encoder<'_> {
-    fn chunk(&mut self, piece: &PyStr) -> Res<()> {
+    fn chunk(&mut self, piece: &Text<'_>) -> Res<()> {
         self.sink.write(piece)
     }
 
@@ -104,7 +120,7 @@ impl Encoder<'_> {
     }
 
     /// One scalar as a chunk of its own.
-    fn scalar(&mut self, scalar: &PyValue, frame: usize) -> Res<()> {
+    fn scalar(&mut self, scalar: &Record, frame: usize) -> Res<()> {
         match scalar_piece(scalar, frame)? {
             Piece::Ascii(piece) => self.ascii(&piece),
             Piece::Text(piece) => self.chunk(&piece),
@@ -112,13 +128,13 @@ impl Encoder<'_> {
     }
 
     /// `_iterencode(o, level)` for the outermost value.
-    fn value(&mut self, value: &PyValue, level: usize, frame: usize) -> Res<()> {
-        match value.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => {
+    fn value(&mut self, value: &Record, level: usize, frame: usize) -> Res<()> {
+        match value {
+            Record::Array(items) => {
                 enter(frame)?;
                 self.list(items, level, frame)
             }
-            PyValue::Dict(_) => {
+            Record::Object(_) => {
                 enter(frame)?;
                 self.dict(value, level, frame)
             }
@@ -126,11 +142,9 @@ impl Encoder<'_> {
         }
     }
 
-    fn dict(&mut self, value: &PyValue, level: usize, frame: usize) -> Res<()> {
-        let PyValue::Dict(map) = value.peel() else {
-            unreachable!("caller checked the kind")
-        };
-        if map.is_empty() {
+    fn dict(&mut self, value: &Record, level: usize, frame: usize) -> Res<()> {
+        let fields = value.members();
+        if fields.is_empty() {
             return self.ascii("{}");
         }
         self.ascii("{")?;
@@ -138,16 +152,12 @@ impl Encoder<'_> {
         let newline = self.newline_indent(level);
         let separator = format!(",{newline}");
         self.ascii(&newline)?;
-        for (position, (other, key, item)) in map.keyed_entries().enumerate() {
+        for (position, (key, item)) in fields.iter().enumerate() {
             if position > 0 {
                 self.ascii(&separator)?;
             }
-            let mut encoded_key = PyStr::default();
-            match other {
-                // `None`, booleans and numbers are keys as their JSON spelling (`null`, `true`, `1.5`), quoted.
-                Some(other) => key_text(other)?.write_json(&mut encoded_key, false),
-                None => key.write_json(&mut encoded_key, false),
-            }
+            let mut encoded_key = Text::default();
+            encoded_key.push_json_string(key, false);
             self.chunk(&encoded_key)?;
             self.ascii(": ")?;
             self.item(item, level, frame)?;
@@ -158,13 +168,13 @@ impl Encoder<'_> {
     }
 
     /// A dict value: scalars are chunks of their own, containers are generators one frame deeper.
-    fn item(&mut self, item: &PyValue, level: usize, frame: usize) -> Res<()> {
-        match item.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => {
+    fn item(&mut self, item: &Record, level: usize, frame: usize) -> Res<()> {
+        match item {
+            Record::Array(items) => {
                 let child = child_frame(frame)?;
                 self.list(items, level, child)
             }
-            PyValue::Dict(_) => {
+            Record::Object(_) => {
                 let child = child_frame(frame)?;
                 self.dict(item, level, child)
             }
@@ -172,7 +182,7 @@ impl Encoder<'_> {
         }
     }
 
-    fn list(&mut self, items: &[PyValue], level: usize, frame: usize) -> Res<()> {
+    fn list(&mut self, items: &[Record], level: usize, frame: usize) -> Res<()> {
         if items.is_empty() {
             return self.ascii("[]");
         }
@@ -184,13 +194,13 @@ impl Encoder<'_> {
             if position > 0 {
                 lead.clone_from(&separator);
             }
-            match item.peel() {
-                PyValue::List(inner) | PyValue::Tuple(inner) => {
+            match item {
+                Record::Array(inner) => {
                     self.ascii(&lead)?;
                     let child = child_frame(frame)?;
                     self.list(inner, level, child)?;
                 }
-                PyValue::Dict(_) => {
+                Record::Object(_) => {
                     self.ascii(&lead)?;
                     let child = child_frame(frame)?;
                     self.dict(item, level, child)?;
@@ -206,7 +216,7 @@ impl Encoder<'_> {
                         }
                         Piece::Text(piece) => {
                             let mut joined = text(&lead);
-                            joined.push_py(&piece);
+                            joined.push_text(&piece);
                             self.chunk(&joined)?;
                         }
                     }
@@ -223,74 +233,51 @@ impl Encoder<'_> {
 /// character (a string, escaped as the encoder does).
 enum Piece {
     Ascii(std::borrow::Cow<'static, str>),
-    Text(PyStr),
+    Text(Text<'static>),
 }
 
-/// What `json.dump` writes for a dict key that is not a string.
-fn key_text(key: &NonStringKey) -> Res<PyStr> {
-    json_key(key).map_err(|error| {
-        let rendered = error.to_string();
-        Failure::new(
-            error.python_type(),
-            rendered
-                .strip_prefix(&format!("{}: ", error.python_type()))
-                .unwrap_or(&rendered),
-        )
-    })
-}
-
-/// The chunk of a scalar (`_encoder(str)`, `null`, `true`, `false`, `int.__repr__`, `float.__repr__`), or the
-/// failure of a value JSON cannot carry. `frame` is the frame of the container writing it: a float goes through the
-/// encoder's Python helper `floatstr`, one frame deeper, while strings and integers are built-in calls.
-fn scalar_piece(value: &PyValue, frame: usize) -> Res<Piece> {
-    if matches!(value, PyValue::Float(_)) {
-        enter(frame + 1)?;
-    }
+/// A float goes through the encoder's helper one frame deeper.
+fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
     match value {
-        PyValue::Str(string) => {
-            let mut out = PyStr::default();
-            string.write_json(&mut out, false);
+        Record::String(text) => {
+            let mut out = Text::default();
+            out.push_json_string(text, false);
             Ok(Piece::Text(out))
         }
-        PyValue::None => Ok(Piece::Ascii("null".into())),
-        PyValue::Bool(true) => Ok(Piece::Ascii("true".into())),
-        PyValue::Bool(false) => Ok(Piece::Ascii("false".into())),
-        PyValue::Int(_) | PyValue::Float(_) => value
-            .dumps_ascii()
-            .map(|rendered| Piece::Ascii(rendered.into()))
-            .map_err(|error| {
-                let rendered = error.to_string();
-                Failure::new(
-                    error.python_type(),
-                    rendered
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&rendered),
-                )
-            }),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
-                "Object of type {} is not JSON serializable",
-                other.type_name()
-            ),
-        )),
+        Record::Array(_) | Record::Object(_) => unreachable!("containers have their own writer"),
+        scalar => {
+            if matches!(scalar, Record::Float(_)) {
+                enter(frame + 1)?;
+            }
+            let encoded = scalar
+                .encode_text(Format::Ascii)
+                .map_err(record_encode_failure)?;
+            Ok(Piece::Ascii(
+                encoded.into_utf8().expect("ASCII scalar").into(),
+            ))
+        }
     }
 }
 
 /// A file opened as `open(path, "w", encoding="utf-8")` opens it: created or truncated in place (through a symbolic
 /// link, keeping the file's identity) before anything is encoded.
-pub fn open_for_writing(path: &PyStr) -> Res<File> {
-    let os = os_string(path).map_err(crate::pyfs::FsFailure::into_failure)?;
+pub fn open_for_writing(path: &Path) -> Res<File> {
+    crate::pyfs::check_path(path).map_err(crate::pyfs::FsFailure::into_failure)?;
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(Path::new(&os))
-        .map_err(|error| Failure::new(os_error_class(&error), &os_error_text(&error, path)))
+        .open(path)
+        .map_err(|error| {
+            Failure::Builtin(
+                os_error_kind(&error),
+                crate::cli::os_path_error(&error, path),
+            )
+        })
 }
 
 fn encode_failure(failure: &EncodeFailure) -> Failure {
-    Failure::new("UnicodeEncodeError", &failure.message())
+    Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
 }
 
 /// The exception of an operating-system error on an already open stream (no path in the message):
@@ -310,14 +297,12 @@ fn write_failure(error: &std::io::Error) -> Failure {
         Some(errno) => format!("[Errno {errno}] {message}"),
         None => message,
     };
-    Failure::new(os_error_class(error), &message)
+    Failure::builtin(os_error_kind(error), &message)
 }
 
-/// Writes one text in one `handle.write(text)`: encoded whole first (a lone surrogate fails with nothing written),
-/// then written.
-pub fn write_text_once(file: &mut File, text: &PyStr) -> Res<()> {
-    let bytes = crate::pyfs::strict_utf8(text).map_err(|failure| encode_failure(&failure))?;
-    file.write_all(&bytes)
+/// Write one UTF-8 text in a single call.
+pub fn write_text_once(file: &mut File, text: &str) -> Res<()> {
+    file.write_all(text.as_bytes())
         .map_err(|error| write_failure(&error))
 }
 
@@ -344,7 +329,7 @@ impl FileSink {
 }
 
 impl ChunkSink for FileSink {
-    fn write(&mut self, chunk: &PyStr) -> Res<()> {
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
         self.scratch.clear();
         crate::pyfs::strict_utf8_into(chunk, &mut self.scratch)
             .map_err(|failure| encode_failure(&failure))?;
@@ -363,13 +348,16 @@ impl ChunkSink for FileSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pyjson::loads;
+    fn loads(text: &str) -> Result<Record, agent_runtime_support::json::wire::Error> {
+        agent_runtime_support::json::wire::from_str(text)
+            .map(|document| Record::decode(document.root()))
+    }
 
     struct Collect(Vec<String>);
 
     impl ChunkSink for Collect {
-        fn write(&mut self, chunk: &PyStr) -> Res<()> {
-            self.0.push(chunk.to_utf8().expect("UTF-8"));
+        fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
+            self.0.push(chunk.as_str().expect("UTF-8").to_owned());
             Ok(())
         }
     }
@@ -381,7 +369,7 @@ mod tests {
         dump_indented(&value, 2, 5, &mut sink).unwrap();
         assert_eq!(
             sink.0.concat(),
-            value.dumps_pretty().unwrap().to_utf8().unwrap()
+            render_indented(&value, 2).unwrap().into_utf8().unwrap()
         );
         // a list item and the separator in front of it are one chunk; a dict value is its own chunk
         assert!(sink.0.contains(&"[\n    1".to_string()));
@@ -391,20 +379,17 @@ mod tests {
 
     #[test]
     fn a_container_past_the_frame_limit_fails_after_the_chunks_before_it() {
-        let mut value = PyValue::Dict(crate::pyvalue::PyDict::new());
+        let mut value = Record::Object(Vec::new());
         for _ in 0..5 {
-            let mut outer = crate::pyvalue::PyDict::new();
+            let mut outer = Record::Object(Vec::new());
             outer.set("x", value);
-            value = PyValue::Dict(outer);
+            value = outer;
         }
         let mut sink = Collect(Vec::new());
         // the outermost container is frame 998, so only two levels below it exist (999, 1000)
         let failure = dump_indented(&value, 2, 998, &mut sink).unwrap_err();
-        assert_eq!(failure.class, "RecursionError");
-        assert_eq!(
-            failure.message.to_utf8().unwrap(),
-            "maximum recursion depth exceeded"
-        );
+        assert_eq!(failure.class(), "RecursionError");
+        assert_eq!(failure.message(), "maximum recursion depth exceeded");
         assert_eq!(
             sink.0.last().unwrap(),
             ": ",
@@ -417,7 +402,7 @@ mod tests {
     struct Strict(usize);
 
     impl ChunkSink for Strict {
-        fn write(&mut self, chunk: &PyStr) -> Res<()> {
+        fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
             crate::pyfs::strict_utf8(chunk)
                 .map(|bytes| self.0 += bytes.len())
                 .map_err(|failure| encode_failure(&failure))
@@ -430,25 +415,17 @@ mod tests {
         let in_dict = loads(r#"{"k": "before\ud800after"}"#).unwrap();
         let failure = dump_indented(&in_dict, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
-            failure
-                .message
-                .to_utf8()
-                .unwrap()
-                .contains("in position 7:"),
+            failure.message().contains("in position 7:"),
             "{:?}",
-            failure.message
+            failure.message()
         );
         // a list item shares its chunk with the separator in front of it ("[\n    " is 6 characters)
         let in_list = loads(r#"{"k": ["a\ud800"]}"#).unwrap();
         let failure = dump_indented(&in_list, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
-            failure
-                .message
-                .to_utf8()
-                .unwrap()
-                .contains("in position 8:"),
+            failure.message().contains("in position 8:"),
             "{:?}",
-            failure.message
+            failure.message()
         );
         // an earlier, fine chunk was accepted before the failure
         let mut sink = Strict(0);

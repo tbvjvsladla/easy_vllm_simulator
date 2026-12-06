@@ -9,8 +9,7 @@
 //! to the original's (another DEFLATE encoder); the caller only needs the same payload to give the same bytes, and the receiving side unpacks and
 //! re-verifies against `PROVENANCE.json`.
 
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::shell_json::{Field, LoadError, ShellJson};
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -61,94 +60,124 @@ fn usage_error(msg: &str) -> i32 {
     2
 }
 
-pub(crate) fn dict_get<'a>(dict: &'a PyDict, key: &str) -> Option<&'a PyValue> {
-    dict.get(key).map(PyValue::peel)
+pub(crate) fn provenance_text(field: Field<'_>) -> String {
+    field.display_utf8()
 }
 
-pub(crate) fn as_dict(value: &PyValue) -> Option<&PyDict> {
-    match value.peel() {
-        PyValue::Dict(d) => Some(d),
-        _ => None,
+pub(crate) enum PayloadKind<'a> {
+    FilesMap,
+    ScriptModules,
+    Unknown(Field<'a>),
+}
+
+pub(crate) fn module_entries(man: Field<'_>) -> Option<Field<'_>> {
+    man.get("source_payload")?.get("modules_sha256")
+}
+
+pub(crate) fn payload_kind(man: Field<'_>) -> PayloadKind<'_> {
+    match man
+        .get("source_payload")
+        .and_then(|payload| payload.get("kind"))
+    {
+        None => PayloadKind::FilesMap,
+        Some(kind) if kind.is_null() => PayloadKind::FilesMap,
+        Some(kind) => match kind.string().as_deref() {
+            Some("files-map") => PayloadKind::FilesMap,
+            Some("script-modules") => PayloadKind::ScriptModules,
+            _ => PayloadKind::Unknown(kind),
+        },
     }
 }
 
-pub(crate) fn as_text(value: &PyValue) -> Option<String> {
-    match value.peel() {
-        PyValue::Str(s) => s.to_utf8(),
-        _ => None,
-    }
+enum Payload {
+    FilesMap(Vec<(String, String)>),
+    ScriptModules(Vec<(String, String)>),
 }
 
 pub(crate) struct Provenance {
-    pub(crate) value: PyValue,
-    pub(crate) script_modules: bool,
+    value: ShellJson,
+    payload: Payload,
 }
 
 impl Provenance {
-    pub(crate) fn dict(&self) -> &PyDict {
-        as_dict(&self.value).expect("checked object")
+    pub(crate) fn record(&self) -> Field<'_> {
+        self.value.root()
     }
 
-    pub(crate) fn files(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = dict_get(self.dict(), "files")
-            .and_then(as_dict)
-            .map(|d| {
-                d.iter()
-                    .map(|(k, v)| (k.to_utf8().unwrap_or_default(), as_text(v).unwrap_or_default()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.sort();
-        out
+    pub(crate) fn files(&self) -> Option<&[(String, String)]> {
+        match &self.payload {
+            Payload::FilesMap(files) => Some(files),
+            Payload::ScriptModules(_) => None,
+        }
     }
 }
 
-pub(crate) fn load_provenance(root: &str, override_path: &Option<String>) -> Result<(Provenance, String), Fail> {
+pub(crate) fn parse_provenance(bytes: &[u8], path: &str) -> Result<ShellJson, Fail> {
+    ShellJson::file(bytes).map_err(|error| match error {
+        LoadError::Encoding(_) => Fail(format!("{path}: {error:?}")),
+        _ => Fail(format!("{path}: {error}")),
+    })
+}
+
+pub(crate) fn load_provenance(
+    root: &str,
+    override_path: &Option<String>,
+) -> Result<(Provenance, String), Fail> {
     let path = override_path.clone().unwrap_or_else(|| format!("{root}/PROVENANCE.json"));
     if !Path::new(&path).is_file() {
         return fail(format!("PROVENANCE.json 부재: {path} — 이식 변종이 아니면 이 도구를 부르지 않는다"));
     }
     let bytes = std::fs::read(&path).map_err(|e| Fail(format!("{path}: {e}")))?;
-    let text = decode_file_text(&bytes).map_err(|e| Fail(format!("{path}: {e:?}")))?;
-    let value = loads_text(&text).map_err(|e| Fail(format!("{path}: {e}")))?;
-    let Some(man) = as_dict(&value) else {
+    let value = parse_provenance(&bytes, &path)?;
+    let man = value.root();
+    let Some(source) = man.member("source") else {
         return fail("PROVENANCE.json must be a JSON object");
     };
-    let kind = dict_get(man, "source_payload")
-        .and_then(as_dict)
-        .and_then(|p| dict_get(p, "kind").cloned());
-    match kind {
-        Some(ref k) if as_text(k).as_deref() == Some("script-modules") => {
-            if !man.contains_key("source") || man.contains_key("files") {
+    let payload = match payload_kind(man) {
+        PayloadKind::ScriptModules => {
+            if source.is_none() || man.get("files").is_some() {
                 return fail("script-modules requires source and forbids a files-map (including empty files)");
             }
-            script_module_inventory(man)?;
-            Ok((Provenance { value: value.clone(), script_modules: true }, path))
+            Payload::ScriptModules(script_module_inventory(man)?)
         }
-        None | Some(PyValue::None) => files_map(value, path),
-        Some(ref k) if as_text(k).as_deref() == Some("files-map") => files_map(value, path),
-        Some(k) => fail(format!("unknown source_payload.kind: {}", k.repr())),
-    }
+        PayloadKind::FilesMap => Payload::FilesMap(files_map(man, &path)?),
+        PayloadKind::Unknown(kind) => {
+            let repr = kind.repr();
+            return fail(format!("unknown source_payload.kind: {repr}"));
+        }
+    };
+    Ok((Provenance { value, payload }, path))
 }
 
-fn files_map(value: PyValue, path: String) -> Result<(Provenance, String), Fail> {
-    let man = as_dict(&value).expect("object");
+fn files_map(man: Field<'_>, path: &str) -> Result<Vec<(String, String)>, Fail> {
     for key in ["source", "files"] {
-        if !man.contains_key(key) {
+        if man.get(key).is_none() {
             return fail(format!("PROVENANCE.json 스키마 위반: '{key}' 부재 ({path})"));
         }
     }
-    let nfiles = dict_get(man, "files").and_then(as_dict).map(|d| d.len()).unwrap_or(0);
-    let declared = dict_get(man, "counts").and_then(as_dict).and_then(|c| dict_get(c, "files").cloned());
-    if let Some(d) = declared {
-        if !matches!(d.peel(), PyValue::None) && !d.equals_int(&nfiles.into()) {
-            return fail(format!(
-                "PROVENANCE.json 자기모순: counts.files={} 인데 files 항목은 {nfiles}개",
-                d.display_text().to_utf8().unwrap_or_default()
-            ));
-        }
+    let files = man.get("files");
+    let nfiles = files.and_then(Field::object_len).unwrap_or_default();
+    let declared = man.get("counts").and_then(|counts| counts.get("files"));
+    if let Some(declared) = declared.filter(|field| !field.is_null() && !field.equals_count(nfiles))
+    {
+        return fail(format!(
+            "PROVENANCE.json 자기모순: counts.files={} 인데 files 항목은 {nfiles}개",
+            provenance_text(declared)
+        ));
     }
-    Ok((Provenance { value, script_modules: false }, path))
+    let mut files: Vec<_> = files
+        .and_then(Field::object)
+        .into_iter()
+        .flatten()
+        .map(|(path, checksum)| {
+            (
+                path.into_owned(),
+                checksum.string().unwrap_or_default().into_owned(),
+            )
+        })
+        .collect();
+    files.sort();
+    Ok(files)
 }
 
 fn is_sh_module(name: &str) -> bool {
@@ -167,38 +196,38 @@ fn is_helper(name: &str) -> bool {
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-pub(crate) fn script_module_inventory(man: &PyDict) -> Result<Vec<(String, String)>, Fail> {
-    let payload = dict_get(man, "source_payload").and_then(as_dict);
-    let modules = payload.and_then(|p| dict_get(p, "modules_sha256")).and_then(as_dict);
-    let Some(modules) = modules.filter(|m| !m.is_empty()) else {
+pub(crate) fn script_module_inventory(man: Field<'_>) -> Result<Vec<(String, String)>, Fail> {
+    let Some(modules) = module_entries(man)
+        .filter(|field| field.object_len().unwrap_or_default() != 0)
+        .and_then(Field::object)
+    else {
         return fail("script-modules needs a nonempty modules_sha256 inventory");
     };
     let mut helpers: Vec<String> = Vec::new();
-    match payload.and_then(|p| dict_get(p, "helpers")) {
-        None => {}
-        Some(PyValue::List(items)) => {
-            for item in items {
-                match as_text(item) {
-                    Some(n) if is_helper(&n) => helpers.push(n),
-                    _ => return fail("script-modules helpers must be explicit top-level Python basenames"),
-                }
-            }
+    let helper_error =
+        || Fail("script-modules helpers must be explicit top-level Python basenames".to_string());
+    if let Some(field) = man.get("source_payload").and_then(|p| p.get("helpers")) {
+        for item in field.array().ok_or_else(helper_error)? {
+            let name = item
+                .string()
+                .filter(|name| is_helper(name))
+                .ok_or_else(helper_error)?;
+            helpers.push(name.into_owned());
         }
-        Some(_) => return fail("script-modules helpers must be explicit top-level Python basenames"),
     }
     if helpers.iter().collect::<BTreeSet<_>>().len() != helpers.len() {
-        return fail("script-modules helpers must be explicit top-level Python basenames");
+        return Err(helper_error());
     }
     let mut out = Vec::new();
-    for (name, dg) in modules.iter() {
-        let name = name.to_utf8().unwrap_or_default();
-        let dg = as_text(dg);
-        let name_ok = is_sh_module(&name) || helpers.contains(&name);
-        let dg_ok = dg.as_deref().map_or(false, |d| d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-        if !name_ok || !dg_ok {
+    for (name, digest) in modules {
+        let name = name.into_owned();
+        let digest = digest.string().filter(|text| {
+            text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        let Some(digest) = digest.filter(|_| is_sh_module(&name) || helpers.contains(&name)) else {
             return fail(format!("invalid script module inventory item: '{name}'"));
-        }
-        out.push((name, dg.unwrap()));
+        };
+        out.push((name, digest.into_owned()));
     }
     let names: BTreeSet<&String> = out.iter().map(|(n, _)| n).collect();
     if helpers.iter().any(|h| !names.contains(h)) || !out.iter().any(|(n, _)| n.ends_with(".sh")) {
@@ -208,8 +237,12 @@ pub(crate) fn script_module_inventory(man: &PyDict) -> Result<Vec<(String, Strin
     Ok(out)
 }
 
-pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) -> Result<i32, Fail> {
-    let modules = script_module_inventory(prov.dict())?;
+pub(crate) fn verify_script_modules(
+    root: &str,
+    authority: Field<'_>,
+    modules: &[(String, String)],
+    quiet: bool,
+) -> Result<(), Fail> {
     let mut actual: BTreeSet<String> = BTreeSet::new();
     let rd = std::fs::read_dir(root).map_err(|e| Fail(format!("{root}: {e}")))?;
     for entry in rd {
@@ -240,7 +273,8 @@ pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) 
             }
         }
         if name == "PROVENANCE.json" {
-            let same = decode_file_text(&data).ok().and_then(|t| loads_text(&t).ok()).map_or(false, |v| v == prov.value);
+            let same =
+                ShellJson::file(&data).is_ok_and(|value| value.root().same_ordered(authority));
             if !same {
                 return fail("script-modules provenance differs from selected authority");
             }
@@ -252,7 +286,7 @@ pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) 
     if !quiet {
         log(&format!("script-modules verified: {} authored modules; files-map derive/bundle not applicable", modules.len()));
     }
-    Ok(0)
+    Ok(())
 }
 
 pub(crate) fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -472,7 +506,7 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
     if matches!(cmd, "unbundle" | "derive" | "snapshot-resolutions") {
         return crate::regen_derive::run_cmd(cmd, o, &prov, &path);
     }
-    if prov.script_modules {
+    if let Payload::ScriptModules(modules) = &prov.payload {
         if cmd == "bundle" {
             return fail("bundle is not applicable to script-modules: authored modules are verified and delivered directly; no files/ derivation or bundle");
         }
@@ -480,15 +514,15 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
             return fail("script-modules verify does not accept --files-root");
         }
         log(&format!("authority={path}"));
-        return verify_script_modules(&o.root, &prov, o.quiet);
+        return verify_script_modules(&o.root, prov.record(), modules, o.quiet).map(|()| 0);
     }
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
-    let files = prov.files();
+    let files = prov.files().expect("files-map payload");
     if cmd == "verify" {
         log(&format!("authority={path}"));
-        return Ok(verify(&files_root, &files, o.quiet));
+        return Ok(verify(&files_root, files, o.quiet));
     }
-    if verify(&files_root, &files, true) != 0 {
+    if verify(&files_root, files, true) != 0 {
         return fail("payload 무결성 실패 — 번들을 만들지 않는다(검증되지 않은 바이트는 배달하지 않는다)");
     }
     let out = o.out.clone().expect("checked");
@@ -496,7 +530,7 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
     if let Some(dir) = out_abs.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Fail(format!("{}: {e}", dir.display())))?;
     }
-    let bytes = gzip(&build_tar(&files_root, &files)?);
+    let bytes = gzip(&build_tar(&files_root, files)?);
     let tmp = PathBuf::from(format!("{out}.partial"));
     std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&bytes)).map_err(|e| Fail(format!("{}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, &out).map_err(|e| Fail(format!("{out}: {e}")))?;

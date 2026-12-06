@@ -5,9 +5,16 @@
 //! writes them) plus the order a `for x in the_set` loop yields them, which is an input fact of the caller's live set (the iteration order of a
 //! Python `set` depends on hashes this program does not compute). `order` is a permutation of the member indexes or the string `"sorted"`.
 
-use agent_runtime_support::pydyn::{dict_key, ensure_hashable};
-use agent_runtime_support::pyvalue::{DictKey, Opaque, PyDict, PyValue, Typed};
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+
+use crate::dto::decode_hex;
+use crate::tagged::key_for;
+use crate::tagged::{Argument, ArgumentMap, Key, SpecialKind, SpecialValue};
+use agent_runtime_support::json::call::{Signature, Source};
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Distinguishes the NaN objects of one process (a NaN key equals only itself).
@@ -34,43 +41,32 @@ fn float_of(text: &str) -> Result<f64, String> {
     }
 }
 
-fn bytes_of(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(bad("bytes are an even number of hex digits"));
-    }
-    (0..hex.len() / 2)
-        .map(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).map_err(|_| bad("hex digits")))
-        .collect()
-}
-
-fn members(data: &PyValue) -> Result<&[PyValue], String> {
+fn members(data: &Record) -> Result<&[Record], String> {
     match data {
-        PyValue::List(items) => Ok(items),
+        Record::Array(items) => Ok(items),
         _ => Err(bad("a list or tuple holds an array of DTOs")),
     }
 }
 
-fn pair_of(entry: &PyValue) -> Result<(&PyValue, &PyValue), String> {
+fn pair_of(entry: &Record) -> Result<(&Record, &Record), String> {
     match entry {
-        PyValue::List(pair) if pair.len() == 2 => Ok((&pair[0], &pair[1])),
+        Record::Array(pair) if pair.len() == 2 => Ok((&pair[0], &pair[1])),
         _ => Err(bad("a dict entry is a [key, value] pair")),
     }
 }
 
 /// The identity of a set member under Python's `==` and `hash` (`1`, `1.0` and `True` are one member).
-fn member_identity(member: &PyValue) -> Result<String, String> {
-    ensure_hashable(member).map_err(|failure| failure.message.to_utf8().unwrap_or_default())?;
-    let held = dict_key(member, NAN_OBJECTS.fetch_add(1, Ordering::Relaxed))
-        .map_err(|failure| failure.message.to_utf8().unwrap_or_default())?;
+fn member_identity(member: &Argument) -> Result<String, String> {
+    let held = key_for(member, NAN_OBJECTS.fetch_add(1, Ordering::Relaxed))?;
     Ok(match held {
-        DictKey::Str(text) => format!("str:{}", text.repr()),
-        DictKey::Other(other) => other.identity,
+        Key::Str(text) => format!("str:{}", text.repr()),
+        Key::Other(other) => other.identity,
     })
 }
 
 /// The input form of a set: the canonical members, strictly ascending by compact ASCII JSON, hashable and pairwise unequal; the order, a
 /// permutation of their indexes or `"sorted"`; the value holds the members in that order.
-fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
+fn decode_set(parts: &[Record]) -> Result<Argument, String> {
     let [_, listed, order] = parts else {
         return Err(bad(
             "a set input is [\"set\", members_sorted, order]: its iteration order is an input fact",
@@ -80,9 +76,8 @@ fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
     let mut texts: Vec<String> = Vec::with_capacity(canonical.len());
     for member in canonical {
         texts.push(
-            member
-                .dumps_ascii_tight()
-                .map_err(|error| bad(&error.to_string()))?,
+            crate::protocol_record::ascii(member, recipe_runtime::operation_record::Layout::Tight)
+                .map_err(|error| bad(&error.message()))?,
         );
     }
     if texts.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -90,7 +85,10 @@ fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
             "the members of a set are strictly ascending by their compact ASCII JSON",
         ));
     }
-    let decoded: Vec<PyValue> = canonical.iter().map(decode).collect::<Result<_, _>>()?;
+    let decoded: Vec<Argument> = canonical
+        .iter()
+        .map(decode_record)
+        .collect::<Result<_, _>>()?;
     let mut identities: Vec<String> = Vec::with_capacity(decoded.len());
     for member in &decoded {
         let identity = member_identity(member)?;
@@ -100,15 +98,16 @@ fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
         identities.push(identity);
     }
     let sequence: Vec<usize> = match order {
-        PyValue::Str(text) if text.equals("sorted") => (0..decoded.len()).collect(),
-        PyValue::List(indexes) => {
+        Record::String(text) if text.as_str() == Some("sorted") => (0..decoded.len()).collect(),
+        Record::Array(indexes) => {
             let mut sequence = Vec::with_capacity(indexes.len());
             for index in indexes {
-                let PyValue::Int(number) = index else {
+                let Record::Integer(number) = index else {
                     return Err(bad("the order of a set is integers"));
                 };
                 sequence.push(
-                    usize::try_from(number.clone())
+                    number
+                        .parse::<usize>()
                         .map_err(|_| bad("an index of the order of a set is out of range"))?,
                 );
             }
@@ -126,12 +125,12 @@ fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
         }
         _ => return Err(bad("the order of a set is a permutation or \"sorted\"")),
     };
-    let observed: Vec<PyValue> = sequence
+    let observed: Vec<Argument> = sequence
         .iter()
         .map(|&index| decoded[index].clone())
         .collect();
-    let shown: Vec<String> = observed.iter().map(PyValue::repr).collect();
-    Ok(PyValue::Opaque(Opaque {
+    let shown: Vec<String> = observed.iter().map(Argument::repr).collect();
+    Ok(Argument::Special(SpecialValue {
         type_name: "set",
         repr: if shown.is_empty() {
             "set()".to_string()
@@ -139,23 +138,23 @@ fn decode_set(parts: &[PyValue]) -> Result<PyValue, String> {
             format!("{{{}}}", shown.join(", "))
         },
         truthy: !shown.is_empty(),
-        typed: Typed::Set(observed),
+        typed: SpecialKind::Set(observed),
         identity: None,
     }))
 }
 
 /// `decode(dto)`.
-pub fn decode(dto: &PyValue) -> Result<PyValue, String> {
-    let PyValue::List(parts) = dto else {
+pub(crate) fn decode_record(dto: &Record) -> Result<Argument, String> {
+    let Record::Array(parts) = dto else {
         return Err(bad("a DTO is a [tag, data] array"));
     };
-    let Some(PyValue::Str(tag)) = parts.first() else {
+    let Some(Record::String(tag)) = parts.first() else {
         return Err(bad("a DTO starts with its tag"));
     };
-    let tag = tag.to_utf8().unwrap_or_default();
+    let tag = tag.as_str().unwrap_or_default();
     if tag == "none" {
         return if parts.len() == 1 {
-            Ok(PyValue::None)
+            Ok(Argument::None)
         } else {
             Err(bad("none has no data"))
         };
@@ -166,84 +165,160 @@ pub fn decode(dto: &PyValue) -> Result<PyValue, String> {
     let [_, data] = parts.as_slice() else {
         return Err(bad("a DTO is a [tag, data] array"));
     };
-    match (tag.as_str(), data) {
-        ("bool", PyValue::Bool(flag)) => Ok(PyValue::Bool(*flag)),
-        ("int", PyValue::Str(text)) => {
-            let shown = text.to_utf8().unwrap_or_default();
-            let digits = shown.strip_prefix('-').unwrap_or(&shown);
+    match (tag, data) {
+        ("bool", Record::Bool(flag)) => Ok(Argument::Bool(*flag)),
+        ("int", Record::String(text)) => {
+            let shown = text.as_str().unwrap_or_default();
+            let digits = shown.strip_prefix('-').unwrap_or(shown);
             if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
                 return Err(bad("an int is a decimal string"));
             }
             BigInt::parse_bytes(shown.as_bytes(), 10)
-                .map(PyValue::Int)
+                .map(Argument::Int)
                 .ok_or_else(|| bad("an int is a decimal string"))
         }
-        ("float", PyValue::Str(text)) => {
-            float_of(&text.to_utf8().unwrap_or_default()).map(PyValue::Float)
+        ("float", Record::String(text)) => {
+            float_of(text.as_str().unwrap_or_default()).map(Argument::Float)
         }
-        ("str", PyValue::Str(text)) => Ok(PyValue::Str(text.clone())),
-        ("bytes", PyValue::Str(hex)) => {
-            bytes_of(&hex.to_utf8().unwrap_or_default()).map(PyValue::Bytes)
-        }
+        ("str", Record::String(text)) => Ok(Argument::Str(text.clone())),
+        ("bytes", Record::String(hex)) => decode_hex(hex.as_str().unwrap_or_default())
+            .map(Argument::Bytes)
+            .ok_or_else(|| bad("bytes are an even number of hex digits")),
         ("list", data) => members(data)?
             .iter()
-            .map(decode)
+            .map(decode_record)
             .collect::<Result<_, _>>()
-            .map(PyValue::List),
+            .map(Argument::List),
         ("tuple", data) => members(data)?
             .iter()
-            .map(decode)
+            .map(decode_record)
             .collect::<Result<_, _>>()
-            .map(PyValue::Tuple),
+            .map(Argument::Tuple),
         ("dict", data) => {
-            let mut map = PyDict::new();
+            let mut map = ArgumentMap::new();
             for entry in members(data)? {
                 let (key, value) = pair_of(entry)?;
-                let (key, value) = (decode(key)?, decode(value)?);
-                ensure_hashable(&key)
-                    .map_err(|failure| failure.message.to_utf8().unwrap_or_default())?;
-                match &key {
-                    PyValue::Str(text) => map.insert(text.clone(), value),
-                    other => {
-                        let fresh = NAN_OBJECTS.fetch_add(1, Ordering::Relaxed);
-                        let mut held = dict_key(other, fresh)
-                            .map_err(|failure| failure.message.to_utf8().unwrap_or_default())?;
-                        if let DictKey::Other(own) = &mut held {
-                            own.value = Some(Box::new(other.clone()));
-                        }
-                        map.insert_key(held, value);
-                    }
-                }
+                let (key, value) = (decode_record(key)?, decode_record(value)?);
+                let key = key_for(&key, NAN_OBJECTS.fetch_add(1, Ordering::Relaxed))?;
+                map.insert_key(key, value);
             }
-            Ok(PyValue::Dict(map))
+            Ok(Argument::Dict(map))
         }
         _ => Err(bad("unknown tag or data of the wrong type")),
     }
 }
 
+/// Reads a tagged value held by the fixture helpers.
+pub fn decode(dto: &Argument) -> Result<Argument, String> {
+    decode_record(&dto.wire().map_err(|error| error.message().into_owned())?)
+}
+
 /// The arguments of a call: `["list", [...]]` of DTOs.
-pub fn decode_args(dto: &PyValue) -> Result<Vec<PyValue>, String> {
-    match decode(dto)? {
-        PyValue::List(items) => Ok(items),
+pub fn decode_args(dto: &Argument) -> Result<Vec<Argument>, String> {
+    decode_args_record(&dto.wire().map_err(|error| error.message().into_owned())?)
+}
+
+pub(crate) fn decode_args_record(dto: &Record) -> Result<Vec<Argument>, String> {
+    match decode_record(dto)? {
+        Argument::List(items) => Ok(items),
         _ => Err(bad("args_dto is a list DTO")),
     }
 }
 
 /// The keyword arguments of a call: `["dict", [...]]` of DTOs.
-pub fn decode_kwargs(dto: &PyValue) -> Result<PyDict, String> {
-    match decode(dto)? {
-        PyValue::Dict(map) => Ok(map),
+pub fn decode_kwargs(dto: &Argument) -> Result<ArgumentMap, String> {
+    decode_kwargs_record(&dto.wire().map_err(|error| error.message().into_owned())?)
+}
+
+pub(crate) fn decode_kwargs_record(dto: &Record) -> Result<ArgumentMap, String> {
+    match decode_record(dto)? {
+        Argument::Dict(map) => Ok(map),
         _ => Err(bad("kwargs_dto is a dict DTO")),
     }
+}
+
+/// Reads positional arguments before keywords. Missing fields stand for empty collections.
+pub(crate) fn decode_optional_record_call(
+    members: &Record,
+) -> Result<(Vec<Argument>, ArgumentMap), String> {
+    let args = members
+        .get("args_dto")
+        .map(decode_args_record)
+        .transpose()
+        .map_err(|problem| format!("args_dto: {problem}"))?
+        .unwrap_or_default();
+    let kwargs = members
+        .get("kwargs_dto")
+        .map(decode_kwargs_record)
+        .transpose()
+        .map_err(|problem| format!("kwargs_dto: {problem}"))?
+        .unwrap_or_default();
+    Ok((args, kwargs))
+}
+
+/// Bind the names in a tagged call without re-encoding its values. The caller
+/// still needs the original DTO objects for identity and after-call records.
+pub(crate) fn bind_values<'a>(
+    signature: &Signature,
+    args: &'a [Argument],
+    kwargs: &'a ArgumentMap,
+) -> Result<Vec<Cow<'a, Argument>>, OperationError> {
+    let keywords: Vec<_> = kwargs.iter().collect();
+    let sources = signature
+        .sources(args.len(), keywords.iter().map(|(key, _)| key))
+        .map_err(|error| {
+            OperationError::from_wire(
+                ErrorKind::Type,
+                Text::from_code_points(error.message_points()),
+            )
+        })?;
+    Ok(signature
+        .params
+        .iter()
+        .zip(sources)
+        .map(|(parameter, source)| match source {
+            Source::Positional(index) => Cow::Borrowed(&args[index]),
+            Source::Keyword(index) => Cow::Borrowed(&keywords[index].1),
+            Source::Default => {
+                Cow::Owned(Argument::from(parameter.default.expect("bound default")()))
+            }
+        })
+        .collect())
+}
+
+pub(crate) fn bind_required<'a, const N: usize>(
+    signature: &Signature,
+    args: &'a [Argument],
+    kwargs: &'a ArgumentMap,
+) -> Result<[(&'a Argument, Source); N], OperationError> {
+    let keywords: Vec<_> = kwargs.iter().collect();
+    let sources: [Source; N] = signature
+        .sources(args.len(), keywords.iter().map(|(key, _)| key))
+        .map_err(|error| {
+            OperationError::from_wire(
+                ErrorKind::Type,
+                Text::from_code_points(error.message_points()),
+            )
+        })?
+        .try_into()
+        .expect("signature and required arguments have the same arity");
+    Ok(sources.map(|source| {
+        let value = match source {
+            Source::Positional(index) => &args[index],
+            Source::Keyword(index) => &keywords[index].1,
+            Source::Default => unreachable!("required parameters have no default"),
+        };
+        (value, source)
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dto::encode;
-    use agent_runtime_support::pyjson::loads;
+    use crate::tagged::read as loads;
 
-    fn dto(text: &str) -> PyValue {
+    fn dto(text: &str) -> Argument {
         loads(text).expect("JSON")
     }
 
@@ -258,7 +333,7 @@ mod tests {
         );
         // the scalar distinctions survive: 1, 1.0 and True are three different values
         let one = decode(&dto(r#"["dict", [[["int", "1"], ["str", "a"]], [["float", "1.0"], ["str", "b"]], [["bool", true], ["str", "c"]]]]"#)).unwrap();
-        let PyValue::Dict(map) = &one else {
+        let Argument::Dict(map) = &one else {
             panic!("a dict")
         };
         // Python holds ONE key for 1, 1.0 and True; the first object stays and the last value wins

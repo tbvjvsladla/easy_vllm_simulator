@@ -36,13 +36,11 @@ fn merges_match_the_original_with_whole_trees() {
             }
             (Err(failure), "exception") => {
                 exceptions += 1;
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
-                        == Some(text(&rebase(
-                            field(want, "message"),
-                            "@ROOT@",
-                            &scratch.text(),
-                        )))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
+                    && failure.message()
+                        == text(&rebase(field(want, "message"), "@ROOT@", &scratch.text()))
             }
             _ => false,
         };
@@ -62,7 +60,7 @@ fn merges_match_the_original_with_whole_trees() {
 /// document a failing dump leaves, and the document of a successful merge.
 #[test]
 fn the_record_is_rewritten_in_place_so_a_hard_link_follows_it() {
-    use sweep_stop::pyvalue::PyValue;
+    use agent_runtime_support::json::wire::Record;
     let cases = list(read_json("io_cases.json"));
     let base = cases
         .iter()
@@ -79,9 +77,42 @@ fn the_record_is_rewritten_in_place_so_a_hard_link_follows_it() {
     let arguments = dict(&rebase(field(base, "arguments"), "@ROOT@", &scratch.text())).clone();
     let mut streams = Recorder::default();
     let got = evaluate_operation("merge_record", &arguments, &mut streams, &RefusedTransport);
-    assert!(matches!(got, Ok(PyValue::Str(_))));
+    assert!(matches!(got, Ok(Record::String(_))));
     assert_eq!(
         std::fs::read(scratch.root.join("alias.json")).expect("alias"),
         std::fs::read(scratch.root.join("record.json")).expect("record")
     );
+}
+
+#[test]
+fn a_scalar_version_key_keeps_its_insertion_position_even_if_its_text_already_exists() {
+    use agent_runtime_support::json::wire::Record;
+
+    for (version, key_text) in [("null", "null"), ("true", "true"), ("1.5", "1.5")] {
+        let scratch = Scratch::new("scalar-key");
+        let path = scratch.root.join("record.json");
+        let bytes = format!(
+            r#"{{"tools": {{"guidellm": {{"versions": {{"{key_text}": {{"image_ref": "old"}}}}}}}}}}"#,
+        );
+        std::fs::write(&path, bytes).expect("record");
+        let mut arguments = Record::Object(Vec::new());
+        arguments.set("path", string(&path.to_string_lossy()));
+        arguments.set(
+            "res",
+            loads(&format!(
+                r#"{{"version": {version}, "image_ref": "new", "version_source": "declared"}}"#,
+            ))
+            .expect("resolution"),
+        );
+        let mut streams = Recorder::default();
+        evaluate_operation("merge_record", &arguments, &mut streams, &RefusedTransport)
+            .expect("merge with a scalar key");
+        let written = std::fs::read_to_string(&path).expect("merged record");
+        assert_eq!(
+            written,
+            format!(
+                "{{\n  \"tools\": {{\n    \"guidellm\": {{\n      \"versions\": {{\n        \"{key_text}\": {{\n          \"image_ref\": \"old\"\n        }},\n        \"{key_text}\": {{\n          \"image_ref\": \"new\",\n          \"version_source\": \"declared\"\n        }}\n      }},\n      \"default_version\": {version}\n    }}\n  }}\n}}\n"
+            )
+        );
+    }
 }

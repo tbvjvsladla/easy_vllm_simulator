@@ -1,8 +1,9 @@
 [package]
+autobins = false
 name = "upstream-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of resolve_build_track.py and check_spec_layout.py of the upstream-version-watch skill: the build-track proposal, the torch CUDA arch mapping, the manifest loader (PyYAML or the flat parser) and the command line"
+description = "Rust port of resolve_build_track.py and check_spec_layout.py of the upstream-version-watch skill: the build-track proposal, the torch CUDA arch mapping, the manifest loader (the common YAML 1.2 reader or the flat parser) and the command line"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -20,10 +21,6 @@ name = "upstream_api"
 path = "src/bin/upstream_api.rs"
 
 [[bin]]
-name = "upstream_bench"
-path = "src/bin/upstream_bench.rs"
-
-[[bin]]
 name = "check_spec_layout"
 path = "src/bin/check_spec_layout.rs"
 
@@ -32,19 +29,9 @@ name = "upstream_layout_api"
 path = "src/bin/upstream_layout_api.rs"
 
 [[bin]]
-name = "upstream_layout_bench"
-path = "src/bin/upstream_layout_bench.rs"
-
-# The ported `resolve_torch_pin.norm_prefix` / `pick_bound` (stage A): the JSON-lines service and the frozen timing.
-[[bin]]
 name = "upstream_version_api"
 path = "src/bin/upstream_version_api.rs"
 
-[[bin]]
-name = "upstream_version_bench"
-path = "src/bin/upstream_version_bench.rs"
-
-# The normal JSON-lines program of the direct-HTTP plain-str URL component (`http_direct`).
 [[bin]]
 name = "upstream_http_direct_api"
 path = "src/bin/upstream_http_direct_api.rs"
@@ -76,10 +63,6 @@ name = "resolve_ngc_tag"
 path = "src/bin/resolve_ngc_tag.rs"
 
 [[bin]]
-name = "upstream_ngc_api"
-path = "src/bin/upstream_ngc_api.rs"
-
-[[bin]]
 name = "validate_runtime_patch"
 path = "src/bin/validate_runtime_patch.rs"
 
@@ -89,11 +72,6 @@ name = "resolve_wheel"
 path = "src/bin/resolve_wheel.rs"
 
 # The normal JSON-lines program of `fetch_json` and `main` of `resolve_wheel.py` (`wheel_api`).
-[[bin]]
-name = "upstream_wheel_api"
-path = "src/bin/upstream_wheel_api.rs"
-
-# The unchanged public command line of `regen_requirements.py`: wheel or installed METADATA to requirements.txt (native ZIP/header/temp-dir/urlretrieve).
 [[bin]]
 name = "regen_requirements"
 path = "src/bin/regen_requirements.rs"
@@ -179,6 +157,14 @@ path = "src/bin/native_wheelhouse.rs"
 name = "native_multinode_serve"
 path = "src/bin/native_multinode_serve.rs"
 
+[[bin]]
+name = "native_single_serve"
+path = "src/bin/native_single_serve.rs"
+
+[[bin]]
+name = "native_vllm_scope"
+path = "src/bin/native_vllm_scope.rs"
+
 # The fixed sub-node runner `native_multinode_serve`'s Ssh runner executes on the Sub (was a `python3 -c` program sent over ssh).
 [[bin]]
 name = "native_remote"
@@ -193,10 +179,6 @@ path = "src/bin/inline_json.rs"
 [[bin]]
 name = "sub_runner"
 path = "src/bin/sub_runner.rs"
-
-[[bin]]
-name = "upstream_role_api"
-path = "src/bin/upstream_role_api.rs"
 
 # The two entry points that run the same library over an owned root and record the original collector's control record: checks only,
 # built with `--features fixture`.
@@ -229,6 +211,8 @@ fixture = []
 inherits = "release"
 
 [dependencies]
+# The `ld.so.conf` include patterns of the wheelhouse build.
+glob = "=0.3.4"
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 crc32fast = { version = "=1.5.3", default-features = false }
@@ -295,7 +279,7 @@ path = "checks/toml_checks.rs"
 name = "toml_program_checks"
 path = "checks/toml_program_checks.rs"
 
-# The native checks of `validate_runtime_patch`: fresh-input regressions and the replay of the saved captures against the built executable.
+# The native checks of `validate_runtime_patch` against the built executable.
 [[test]]
 name = "runtime_patch_checks"
 path = "checks/runtime_patch_checks.rs"
@@ -304,25 +288,20 @@ path = "checks/runtime_patch_checks.rs"
 name = "ngc_checks"
 path = "checks/ngc_checks.rs"
 
-# The owned-peer checks of `resolve_wheel`: the raw-byte fetch seam, the file handler and a subset of the saved CLI cases through the normal program.
+# The owned-peer checks of `resolve_wheel`: the raw-byte fetch, file handler, and CONNECT target.
 [[test]]
 name = "wheel_checks"
 path = "checks/wheel_checks.rs"
 
-# The focused checks of `regen_requirements`: saved-case subset through the real programs, typed service, process protocol.
+# The process protocol of the requirements service.
 [[test]]
 name = "regen_checks"
 path = "checks/regen_checks.rs"
 
-# The focused checks of `classify_failure`: saved-case subset through the real programs, typed service, own fixtures.
+# The classifier command and service over owned fixtures.
 [[test]]
 name = "classify_checks"
 path = "checks/classify_checks.rs"
-
-# The focused checks of `node_role_contract`: saved-case subset through the real programs and the typed service.
-[[test]]
-name = "role_checks"
-path = "checks/role_checks.rs"
 
 # The focused checks of the `native_wheelhouse` build port: JSON layout, digests, path helpers and one synthetic tree through `build-dir`.
 [[test]]
@@ -338,3 +317,12 @@ path = "checks/native_multinode_checks.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+# What the shells and other binaries of the repository read from the executables: exit codes, line shapes, JSON keys (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
+[[bin]]
+name = "native_serve_admission"
+path = "src/bin/native_serve_admission.rs"

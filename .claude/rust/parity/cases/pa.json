@@ -1,4 +1,0 @@
-[
- {"id": "PA-01-no-subcommand", "entry": ".claude/policies/runtime/policy_registry.sh", "orig": ".claude/policies/runtime/policy_registry.py", "orig_rev": "b1f3563e", "args": []},
- {"id": "PA-01-usage-required", "entry": ".claude/policies/runtime/policy_registry.sh", "orig": ".claude/policies/runtime/policy_registry.py", "orig_rev": "b1f3563e", "args": ["check-removal", "--as-of", "2026-01-01"]}
-]

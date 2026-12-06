@@ -1,12 +1,13 @@
 //! P2 of `scan_node` (`role_contract::scan_node_probe`) over a SCRIPTED host: every outside effect is a declared literal of this check
 //! (commands, `/sys` entries, sockets, resolver answers), so the decisions - order of probes, parsing, folding of failures, key order of
 //! the facts - are exercised without a machine. Nothing here is measured on hardware; the real host is covered by the `sweep-stop`
-//! checks (own fake commands, own loopback listener). Expected values follow the original's source text and the closed P23 rows.
+//! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use role_contract::scan_node::Failure;
-use role_contract::scan_node_probe::{self as probe, Capture, Host};
+use agent_runtime_support::decimal::BigInt;
+use agent_runtime_support::json::wire::{Format, Record, Text};
+use role_contract::scan_node::{Failure, GateReportValue};
+use role_contract::scan_node_fixture::FixtureValue;
+use role_contract::scan_node_probe::{self as probe, Capture, Host, ProbeCommand};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -80,28 +81,18 @@ impl Host for Scripted {
     fn machine(&self) -> String {
         self.machine.clone()
     }
-    fn stderr_line(&self, text: &PyStr) {
-        self.stderr
-            .borrow_mut()
-            .push(text.to_utf8().expect("utf-8"));
+    fn stderr_line(&self, text: &str) {
+        self.stderr.borrow_mut().push(text.to_owned());
     }
-    fn peer_error(&self, what: &str, cause: &PyStr) {
+    fn peer_error(&self, what: &str, cause: &str) {
         self.errors
             .borrow_mut()
-            .push((what.into(), cause.to_utf8().expect("utf-8")));
+            .push((what.into(), cause.to_owned()));
     }
 }
 
-fn shown(value: &PyValue) -> String {
-    value
-        .dumps_unicode()
-        .expect("dump")
-        .to_utf8()
-        .expect("utf-8")
-}
-
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Text<'static> {
+    Text::from(text.to_owned())
 }
 
 const GIDS: &str = "DEV\tPORT\tINDEX\tGID\t\t\tIPv4\t\tVER\tDEV\n---\t----\t-----\t---\nrocep1s0f1\t1\t0\tfe80::1\t\t\t\t\tv1\tenp1s0f1np1\nroceP2p1s0f1\t1\t3\t0000:ffff:cb00:710b\t203.0.113.20\tv2\tenP2p1s0f1np1\nrocep1s0f1\t1\t3\t0000:ffff:cb00:710a\t203.0.113.10\tv2\tenp1s0f1np1\nrocep1s0f1\t1\t1\tfe80::1\t\t\t\t\t\tv2\tenp1s0f1np1\n";
@@ -123,12 +114,29 @@ fn roce_host(table: &'static str) -> Scripted {
     host
 }
 
+fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<Record> {
+    let (record, details) = probe::detect_interconnect(host)?.report::<Record>(None);
+    let (Record::Object(mut record), Record::Object(details)) = (record, details) else {
+        panic!("interconnect report objects");
+    };
+    record.extend(details);
+    Ok(Record::Object(record))
+}
+
+fn render_report(report: &Record) -> String {
+    report
+        .encode_text(Format::Ascii)
+        .expect("wire record")
+        .into_utf8()
+        .expect("ASCII")
+}
+
 #[test]
 fn interconnect_orders_by_lowest_ipv4_dedups_hcas_and_reads_the_bootstrap_interface_mtu() {
     let host = roce_host(GIDS);
-    let found = probe::detect_interconnect(&host).expect("detect");
+    let found = interconnect_report(&host).expect("detect");
     assert_eq!(
-        shown(&found),
+        render_report(&found),
         r#"{"type": "RoCE v2", "hca_devices": ["rocep1s0f1", "roceP2p1s0f1"], "gid_index": 3, "socket_iface": "enp1s0f1np1", "mtu": 9000, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": [{"hca": "roceP2p1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.20", "iface": "enP2p1s0f1np1"}, {"hca": "rocep1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.10", "iface": "enp1s0f1np1"}]}"#
     );
 }
@@ -137,21 +145,21 @@ fn interconnect_orders_by_lowest_ipv4_dedups_hcas_and_reads_the_bootstrap_interf
 fn interconnect_gid_index_is_single_sorted_list_or_invalid_and_without_v2_rows_it_is_generic_ethernet(
 ) {
     let mixed = "a 1 5 g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
-    let found = probe::detect_interconnect(&roce_host(mixed)).expect("detect");
+    let found = interconnect_report(&roce_host(mixed)).expect("detect");
     assert!(
-        shown(&found).contains(r#""gid_index": [3, 5]"#),
+        render_report(&found).contains(r#""gid_index": [3, 5]"#),
         "{}",
-        shown(&found)
+        render_report(&found)
     );
     let bad = "a 1 x g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
     assert!(
-        shown(&probe::detect_interconnect(&roce_host(bad)).expect("detect"))
+        render_report(&interconnect_report(&roce_host(bad)).expect("detect"))
             .contains(r#""gid_index": "invalid""#)
     );
     let none =
         roce_host("DEV PORT INDEX GID IPv4 VER DEV\nrocep1s0f1 1 0 fe80::1 v1 enp1s0f1np1\n");
     assert_eq!(
-        shown(&probe::detect_interconnect(&none).expect("detect")),
+        render_report(&interconnect_report(&none).expect("detect")),
         r#"{"type": "generic-ethernet", "hca_devices": [], "gid_index": null, "socket_iface": null, "mtu": null, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": []}"#
     );
 }
@@ -173,11 +181,11 @@ fn mtu_is_none_when_unreadable_undecodable_or_not_a_number() {
                 .sys
                 .remove(b"/sys/class/net/enp1s0f1np1/mtu".as_slice()),
         };
-        let found = probe::detect_interconnect(&host).expect("detect");
+        let found = interconnect_report(&host).expect("detect");
         assert!(
-            shown(&found).contains(&format!(r#""mtu": {expected}"#)),
+            render_report(&found).contains(&format!(r#""mtu": {expected}"#)),
             "{expected}: {}",
-            shown(&found)
+            render_report(&found)
         );
     }
 }
@@ -207,7 +215,7 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
     let host = gpu_host();
     let hw = probe::collect_local_hw(&host);
     assert_eq!(
-        shown(&hw),
+        render_report(&Record::record(hw.report_fields().into())),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": "13.2", "driver": "580.95.05"}"#
     );
     let order: Vec<String> = host
@@ -230,9 +238,15 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
             "nvidia-smi --query-gpu=driver_version"
         ]
     );
-    assert_eq!(shown(&probe::scan_cuda_version(&host)), r#""132""#);
+    assert_eq!(probe::scan_cuda_version(&host).as_deref(), Some("132"));
+    let report = Record::record(
+        probe::scan_gpu_memory(&host)
+            .expect("memory")
+            .report_fields::<Record>()
+            .into(),
+    );
     assert_eq!(
-        shown(&probe::scan_gpu_memory(&host).expect("memory")),
+        render_report(&report),
         r#"{"gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
     );
 }
@@ -240,9 +254,9 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
 #[test]
 fn missing_failing_or_undecodable_tools_fold_to_none_like_the_original() {
     let none = Scripted::default();
-    assert_eq!(shown(&probe::scan_cuda_version(&none)), "null");
-    assert_eq!(shown(&probe::scan_gpus_per_node(&none)), "null");
-    assert_eq!(shown(&probe::scan_gpu_model(&none)), "null");
+    assert_eq!(probe::scan_cuda_version(&none), None);
+    assert_eq!(probe::scan_gpus_per_node(&none), None);
+    assert_eq!(probe::scan_gpu_model(&none), None);
     let broken = Scripted::default()
         .command("nvidia-smi", |_, _| out(9, "GPU 0: x\n"))
         .command("nvcc", |_, _| Capture::Exited {
@@ -251,21 +265,21 @@ fn missing_failing_or_undecodable_tools_fold_to_none_like_the_original() {
             stderr: vec![],
         });
     assert_eq!(
-        shown(&probe::scan_gpus_per_node(&broken)),
-        "null",
+        probe::scan_gpus_per_node(&broken),
+        None,
         "non-zero exit folds to empty"
     );
     assert_eq!(
-        shown(&probe::scan_cuda_version(&broken)),
-        "null",
+        probe::scan_cuda_version(&broken),
+        None,
         "undecodable output folds to empty"
     );
     let two = Scripted::default().command("nvidia-smi", |_, _| {
         out(0, "  GPU 0: a\nnoise\n\tGPU 1: b\nGPU2: no space\n")
     });
     assert_eq!(
-        shown(&probe::scan_gpus_per_node(&two)),
-        "2",
+        probe::scan_gpus_per_node(&two),
+        Some(2),
         "lines are stripped, `GPU ` with the space"
     );
 }
@@ -276,8 +290,8 @@ fn cuda_regex_is_unicode_and_leftmost() {
         out(0, "release x\nrelease\u{2003}١٣.٢ then release 9.9\n")
     });
     assert_eq!(
-        shown(&probe::scan_cuda_version(&host)),
-        "\"١٣٢\"",
+        probe::scan_cuda_version(&host).as_deref(),
+        Some("١٣٢"),
         "\\s and \\d are Unicode and the digits keep their characters"
     );
 }
@@ -287,37 +301,29 @@ fn iface_address_needs_a_word_boundary_and_a_zero_exit() {
     let line = |text: &'static str| Scripted::default().command("ip", move |_, _| out(0, text));
     let ok = line("2: enp1s0f1np1    inet 203.0.113.10/24 brd 203.0.113.255\n");
     assert_eq!(
-        shown(&probe::iface_ipv4(&ok, &s("enp1s0f1np1")).expect("ip")),
-        r#""203.0.113.10""#
+        probe::iface_ipv4(&ok, Some(&s("enp1s0f1np1")))
+            .expect("ip")
+            .as_deref(),
+        Some("203.0.113.10")
     );
     assert_eq!(
-        shown(&probe::iface_ipv4(&line("2: x    xinet 1.2.3.4/24\n"), &s("x")).expect("ip")),
-        "null",
+        probe::iface_ipv4(&line("2: x    xinet 1.2.3.4/24\n"), Some(&s("x"))).expect("ip"),
+        None,
         "\\binet"
     );
+    let nonzero = Scripted::default().command("ip", |_, _| out(1, "inet 1.2.3.4/24"));
     assert_eq!(
-        shown(
-            &probe::iface_ipv4(
-                &Scripted::default().command("ip", |_, _| out(1, "inet 1.2.3.4/24")),
-                &s("x")
-            )
-            .expect("ip")
-        ),
-        "null"
+        probe::iface_ipv4(&nonzero, Some(&s("x"))).expect("ip"),
+        None
     );
+    let absent = Scripted::default();
     assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &s("x")).expect("ip")),
-        "null",
+        probe::iface_ipv4(&absent, Some(&s("x"))).expect("ip"),
+        None,
         "ip absent: OSError folded"
     );
-    assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &PyValue::None).expect("ip")),
-        "null"
-    );
-    assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &s("")).expect("ip")),
-        "null"
-    );
+    assert_eq!(probe::iface_ipv4(&absent, None).expect("ip"), None);
+    assert_eq!(probe::iface_ipv4(&absent, Some(&s(""))).expect("ip"), None);
 }
 
 fn ssh_host(script: impl Fn(&[Vec<u8>], Option<&[u8]>) -> Capture + 'static) -> Scripted {
@@ -346,15 +352,15 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
         assert_eq!(stdin, Some(probe::PEER_HW_PROBE.as_bytes()));
         out(0, reply)
     });
-    let hw = probe::collect_peer_hw(&host, &s("user@h"), &PyValue::None).expect("hw");
+    let hw = probe::collect_peer_hw(&host, &s("user@h"), &[]).expect("hw");
     assert_eq!(
-        shown(&hw),
+        render_report(&hw),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": null, "driver": "580.95.05", "gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
     );
     assert!(host.stderr.borrow().is_empty());
     let timed = ssh_host(|_, _| Capture::TimedOut);
     assert_eq!(
-        shown(&probe::collect_peer_hw(&timed, &s("user@h"), &PyValue::None).expect("hw")),
+        render_report(&probe::collect_peer_hw(&timed, &s("user@h"), &[]).expect("hw")),
         "{}"
     );
     assert_eq!(
@@ -364,7 +370,7 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
     assert_eq!(timed.stderr.borrow()[1], "[scan]   ssh stderr: TimeoutExpired: Command '['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', 'user@h', 'bash', '-ls']' timed out after 25 seconds");
     let empty = ssh_host(|_, _| out(0, "  \n"));
     assert_eq!(
-        shown(&probe::collect_peer_hw(&empty, &s("user@h"), &PyValue::None).expect("hw")),
+        render_report(&probe::collect_peer_hw(&empty, &s("user@h"), &[]).expect("hw")),
         "{}"
     );
     assert!(
@@ -376,16 +382,49 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
         stdout: vec![0xff],
         stderr: vec![],
     });
-    probe::collect_peer_hw(&undecodable, &s("user@h"), &PyValue::None).expect("hw");
+    probe::collect_peer_hw(&undecodable, &s("user@h"), &[]).expect("hw");
     assert!(undecodable.stderr.borrow()[1].contains("UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"));
     let custom = ssh_host(|argv, _| {
         assert_eq!(String::from_utf8_lossy(&argv[1]), "-i");
         out(0, "ARCH=x\nGPUS=²\n")
     });
-    let odd = probe::collect_peer_hw(&custom, &s("u@h"), &PyValue::List(vec![s("-i"), s("k")]));
+    let odd = probe::collect_peer_hw(&custom, &s("u@h"), &[s("-i"), s("k")]);
     assert!(
         matches!(odd, Err(Failure::Unsupported(_))),
         "str.isdigit() of a non-decimal numeric character is not modelled (as in P1)"
+    );
+}
+
+#[test]
+fn peer_ssh_failures_are_told_apart_host_key_mismatch_from_key_rejection() {
+    let failing = |stderr: &'static str| {
+        ssh_host(move |_, _| Capture::Exited {
+            code: 255,
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+    };
+    let cause_of = |stderr: &'static str| {
+        let host = failing(stderr);
+        let hw = probe::collect_peer_hw(&host, &s("user@h"), &[]).expect("hw");
+        assert_eq!(
+            render_report(&hw),
+            "{}",
+            "a failed probe folds to the empty dictionary"
+        );
+        let errors = host.errors.borrow().clone();
+        assert_eq!(errors.len(), 1, "one diagnostic per failed round");
+        errors[0].1.clone()
+    };
+    let mismatch = cause_of("Host key verification failed.");
+    let changed = cause_of("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!");
+    let rejected = cause_of("user@h: Permission denied (publickey).");
+    assert!(mismatch.starts_with("host-key 미등록/불일치"), "{mismatch}");
+    assert_eq!(mismatch, changed, "both host-key signals fold to one cause");
+    assert!(rejected.starts_with("키 인증 거부"), "{rejected}");
+    assert_ne!(
+        mismatch, rejected,
+        "host-key mismatch and key rejection are distinct causes"
     );
 }
 
@@ -400,15 +439,15 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     let egress = probe::collect_peer_egress(
         &host,
         &s("u@h"),
-        &s("huggingface.co"),
-        &s("8.8.8.8"),
-        &PyValue::int(443),
-        &PyValue::int(5),
-        &PyValue::None,
+        "huggingface.co",
+        "8.8.8.8",
+        &BigInt::from(443),
+        &BigInt::from(5),
+        &[],
     )
     .expect("egress");
     assert_eq!(
-        shown(&egress),
+        render_report(&Record::from(egress.report())),
         r#"{"egress": "online", "hf_reachable": true, "gateway_reachable": true}"#
     );
     for (reply, expected) in [
@@ -423,45 +462,41 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         let found = probe::collect_peer_egress(
             &host,
             &s("u@h"),
-            &s("huggingface.co"),
-            &s("8.8.8.8"),
-            &PyValue::int(443),
-            &PyValue::int(5),
-            &PyValue::None,
+            "huggingface.co",
+            "8.8.8.8",
+            &BigInt::from(443),
+            &BigInt::from(5),
+            &[],
         )
         .expect("egress");
-        assert_eq!(
-            shown(&found).contains(r#""egress": "online""#),
-            expected,
-            "{reply:?}"
-        );
+        assert_eq!(found.report()["egress"] == "online", expected, "{reply:?}");
     }
     let env = ssh_host(|_, stdin| {
         assert_eq!(String::from_utf8_lossy(stdin.expect("input")), "[ -d /nas/models ] && echo NAS=1 || echo NAS=0\nLC_ALL=C grep -aEq '^[[:space:]]*HF_TOKEN=.*[!#-&(-~]' '/h/w s'/envs/.env 2>/dev/null && echo TOK=1 || echo TOK=0\n");
         out(0, "NAS=0\nTOK=1\nother\n")
     });
-    let found = probe::collect_peer_model_env(
+    let found = probe::collect_peer_model_env_with_options(
         &env,
         &s("u@h"),
-        &s("/nas/models"),
-        &s("/h/w s"),
-        &PyValue::None,
+        Some(&s("/nas/models")),
+        Some(&s("/h/w s")),
+        &[],
     )
     .expect("env");
     assert_eq!(
-        shown(&found),
+        render_report(&Record::from(found.report())),
         r#"{"nas_reachable": false, "hf_token_present": true, "probed": true, "source": "measured:peer-ssh"}"#
     );
-    let nothing = probe::collect_peer_model_env(
+    let nothing = probe::collect_peer_model_env_with_options(
         &Scripted::default(),
         &s("u@h"),
-        &PyValue::None,
-        &s(""),
-        &PyValue::None,
+        None,
+        Some(&s("")),
+        &[],
     )
     .expect("env");
     assert_eq!(
-        shown(&nothing),
+        render_report(&Record::from(nothing.report())),
         r#"{"nas_reachable": null, "hf_token_present": null, "probed": false}"#
     );
 }
@@ -471,7 +506,10 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
 const SHELL_LOCALES: [(&str, &[(&str, &str)]); 4] = [
     ("the inherited locale", &[]),
     ("LC_ALL=C", &[("LC_ALL", "C"), ("LANG", "C")]),
-    ("LC_ALL=C.UTF-8", &[("LC_ALL", "C.UTF-8"), ("LANG", "C.UTF-8")]),
+    (
+        "LC_ALL=C.UTF-8",
+        &[("LC_ALL", "C.UTF-8"), ("LANG", "C.UTF-8")],
+    ),
     ("LANG=en_US.UTF-8", &[("LANG", "en_US.UTF-8")]),
 ];
 
@@ -480,7 +518,11 @@ fn run_shell(program: &str, script: &str, locale: &[(&str, &str)]) -> std::proce
     let mut command = std::process::Command::new(program);
     command.arg("-c").arg(script);
     if !locale.is_empty() {
-        command.env_remove("LC_ALL").env_remove("LC_CTYPE").env_remove("LANG").envs(locale.iter().copied());
+        command
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE")
+            .env_remove("LANG")
+            .envs(locale.iter().copied());
     }
     command.output().expect(program)
 }
@@ -492,35 +534,93 @@ fn run_shell(program: &str, script: &str, locale: &[(&str, &str)]) -> std::proce
 /// [`SHELL_LOCALES`]. Every case must give the answer of the main rule `env_secret::hf_token_present` over the same folder, and no
 /// output carries a byte of the value. The rule is the module's; this check only holds both sides to one answer.
 #[test]
-fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_folder_and_prints_no_value() {
+fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_folder_and_prints_no_value(
+) {
     use role_contract::env_file_mode::ENV_FILE_REL;
     use role_contract::env_secret::{hf_token_present, remote_presence_test};
     const VALUE: &str = "fixture-value-r1-c83-b1";
     let text = |content: String| Some(content.into_bytes());
-    let quoted = |dir: &std::path::Path| format!("'{}'", dir.display().to_string().replace('\'', "'\"'\"'"));
+    let quoted =
+        |dir: &std::path::Path| format!("'{}'", dir.display().to_string().replace('\'', "'\"'\"'"));
     let root = std::env::temp_dir().join(format!("rc-hf-probe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let cases: Vec<(&str, Option<Vec<u8>>, bool)> = vec![
         ("a value", text(format!("HF_TOKEN={VALUE}\n")), true),
-        ("no key", text("GITHUB_TOKEN=fixture-pat\nHINT_CLONE_DIR=/fixture/hint\n".to_string()), false),
-        ("the key with an empty value", text("HF_TOKEN=\n".to_string()), false),
+        (
+            "no key",
+            text("GITHUB_TOKEN=fixture-pat\nHINT_CLONE_DIR=/fixture/hint\n".to_string()),
+            false,
+        ),
+        (
+            "the key with an empty value",
+            text("HF_TOKEN=\n".to_string()),
+            false,
+        ),
         ("no file", None, false),
         ("a value, CRLF", text(format!("HF_TOKEN={VALUE}\r\n")), true),
-        ("an empty value, CRLF", text("HF_TOKEN=\r\n".to_string()), false),
-        ("double quotes only", text("HF_TOKEN=\"\"\n".to_string()), false),
-        ("single quotes only", text("HF_TOKEN=''\n".to_string()), false),
-        ("a quoted value", text(format!("HF_TOKEN=\"{VALUE}\"\n")), true),
-        ("a comment line", text(format!("# HF_TOKEN={VALUE}\n")), false),
-        ("an indented line", text(format!("  HF_TOKEN={VALUE}\n")), true),
+        (
+            "an empty value, CRLF",
+            text("HF_TOKEN=\r\n".to_string()),
+            false,
+        ),
+        (
+            "double quotes only",
+            text("HF_TOKEN=\"\"\n".to_string()),
+            false,
+        ),
+        (
+            "single quotes only",
+            text("HF_TOKEN=''\n".to_string()),
+            false,
+        ),
+        (
+            "a quoted value",
+            text(format!("HF_TOKEN=\"{VALUE}\"\n")),
+            true,
+        ),
+        (
+            "a comment line",
+            text(format!("# HF_TOKEN={VALUE}\n")),
+            false,
+        ),
+        (
+            "an indented line",
+            text(format!("  HF_TOKEN={VALUE}\n")),
+            true,
+        ),
         // h117: only an ASCII printable byte other than a quote gives a value; nothing is decoded, so no locale changes an answer.
         ("U+00A0 only", Some(b"HF_TOKEN=\xc2\xa0\n".to_vec()), false),
-        ("broken UTF-8 bytes only", Some(b"HF_TOKEN=\xff\xfe\n".to_vec()), false),
-        ("an ASCII value and U+00A0", text(format!("HF_TOKEN={VALUE}\u{a0}\n")), true),
-        ("a comment after an empty value (# is printable)", text("HF_TOKEN= # 주석\n".to_string()), true),
+        (
+            "broken UTF-8 bytes only",
+            Some(b"HF_TOKEN=\xff\xfe\n".to_vec()),
+            false,
+        ),
+        (
+            "an ASCII value and U+00A0",
+            text(format!("HF_TOKEN={VALUE}\u{a0}\n")),
+            true,
+        ),
+        (
+            "a comment after an empty value (# is printable)",
+            text("HF_TOKEN= # 주석\n".to_string()),
+            true,
+        ),
         ("a tab only", text("HF_TOKEN=\t\n".to_string()), false),
-        ("broken UTF-8 bytes before an ASCII value", Some([b"HF_TOKEN=\xff\xfe".as_slice(), VALUE.as_bytes(), b"\n"].concat()), true),
-        ("U+00A0 before the key", text(format!("\u{a0}HF_TOKEN={VALUE}\n")), false),
-        ("a NUL byte before an ASCII value", text(format!("HF_TOKEN=\0{VALUE}\n")), true),
+        (
+            "broken UTF-8 bytes before an ASCII value",
+            Some([b"HF_TOKEN=\xff\xfe".as_slice(), VALUE.as_bytes(), b"\n"].concat()),
+            true,
+        ),
+        (
+            "U+00A0 before the key",
+            text(format!("\u{a0}HF_TOKEN={VALUE}\n")),
+            false,
+        ),
+        (
+            "a NUL byte before an ASCII value",
+            text(format!("HF_TOKEN=\0{VALUE}\n")),
+            true,
+        ),
     ];
     for (n, (case, content, expected)) in cases.into_iter().enumerate() {
         let work_dir = root.join(format!("w {n}'s"));
@@ -535,25 +635,59 @@ fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_
         for (locale_name, locale) in SHELL_LOCALES {
             for shell in ["sh", "bash"] {
                 let ran = run_shell(shell, &line, locale);
-                let (stdout, stderr) = (String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-                assert!(ran.status.success() && stderr.is_empty(), "{shell} in {locale_name}, {case}: {ran:?}");
-                assert_eq!(stdout, if main { "TOK=1\n" } else { "TOK=0\n" }, "{shell} in {locale_name} against the main rule, {case}");
-                assert!(!stdout.contains(VALUE) && !stderr.contains(VALUE), "{shell} in {locale_name}, {case}");
+                let (stdout, stderr) = (
+                    String::from_utf8_lossy(&ran.stdout),
+                    String::from_utf8_lossy(&ran.stderr),
+                );
+                assert!(
+                    ran.status.success() && stderr.is_empty(),
+                    "{shell} in {locale_name}, {case}: {ran:?}"
+                );
+                assert_eq!(
+                    stdout,
+                    if main { "TOK=1\n" } else { "TOK=0\n" },
+                    "{shell} in {locale_name} against the main rule, {case}"
+                );
+                assert!(
+                    !stdout.contains(VALUE) && !stderr.contains(VALUE),
+                    "{shell} in {locale_name}, {case}"
+                );
             }
             let ssh = ssh_host(move |_, stdin| {
                 let script = String::from_utf8_lossy(stdin.expect("input")).into_owned();
                 let ran = run_shell("sh", &script, locale);
-                assert!(!String::from_utf8_lossy(&ran.stdout).contains(VALUE) && ran.stderr.is_empty(), "{ran:?}");
-                Capture::Exited { code: ran.status.code().unwrap_or(-1), stdout: ran.stdout, stderr: ran.stderr }
+                assert!(
+                    !String::from_utf8_lossy(&ran.stdout).contains(VALUE) && ran.stderr.is_empty(),
+                    "{ran:?}"
+                );
+                Capture::Exited {
+                    code: ran.status.code().unwrap_or(-1),
+                    stdout: ran.stdout,
+                    stderr: ran.stderr,
+                }
             });
-            let found = probe::collect_peer_model_env(&ssh, &s("u@h"), &PyValue::None, &s(&work_dir.display().to_string()), &PyValue::None)
-                .expect("env");
+            let found = probe::collect_peer_model_env_with_options(
+                &ssh,
+                &s("u@h"),
+                None,
+                Some(&s(&work_dir.display().to_string())),
+                &[],
+            )
+            .expect("env");
+            let rendered = render_report(&Record::from(found.report()));
             assert_eq!(
-                shown(&found),
-                format!(r#"{{"nas_reachable": null, "hf_token_present": {main}, "probed": true, "source": "measured:peer-ssh"}}"#),
+                rendered,
+                format!(
+                    r#"{{"nas_reachable": null, "hf_token_present": {main}, "probed": true, "source": "measured:peer-ssh"}}"#
+                ),
                 "the composed sub probe in {locale_name} against the main rule, {case}"
             );
-            assert!(!shown(&found).contains(VALUE) && ssh.errors.borrow().is_empty() && ssh.stderr.borrow().is_empty(), "{locale_name}, {case}");
+            assert!(
+                !rendered.contains(VALUE)
+                    && ssh.errors.borrow().is_empty()
+                    && ssh.stderr.borrow().is_empty(),
+                "{locale_name}, {case}"
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -574,8 +708,16 @@ fn every_byte_gives_a_value_or_comes_before_the_key_alike_for_the_main_rule_and_
     let (mut value_bytes, mut blanks_before_the_key) = (Vec::new(), Vec::new());
     for byte in 0..=u8::MAX {
         for (place, content, present) in [
-            ("as the value", [b"HF_TOKEN=".as_slice(), &[byte], b"\n"].concat(), &mut value_bytes),
-            ("before the key", [[byte].as_slice(), b"HF_TOKEN=v\n"].concat(), &mut blanks_before_the_key),
+            (
+                "as the value",
+                [b"HF_TOKEN=".as_slice(), &[byte], b"\n"].concat(),
+                &mut value_bytes,
+            ),
+            (
+                "before the key",
+                [[byte].as_slice(), b"HF_TOKEN=v\n"].concat(),
+                &mut blanks_before_the_key,
+            ),
         ] {
             std::fs::write(root.join(ENV_FILE_REL), &content).unwrap();
             let main = hf_token_present(&root);
@@ -583,14 +725,27 @@ fn every_byte_gives_a_value_or_comes_before_the_key_alike_for_the_main_rule_and_
                 present.push(byte);
             }
             let ran = run_shell("sh", &line, &[]);
-            assert!(ran.status.success() && ran.stderr.is_empty(), "byte {byte:#04x} {place}: {ran:?}");
-            assert_eq!(String::from_utf8_lossy(&ran.stdout), if main { "TOK=1\n" } else { "TOK=0\n" }, "byte {byte:#04x} {place}");
+            assert!(
+                ran.status.success() && ran.stderr.is_empty(),
+                "byte {byte:#04x} {place}: {ran:?}"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                if main { "TOK=1\n" } else { "TOK=0\n" },
+                "byte {byte:#04x} {place}"
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&root);
-    let printable_but_quotes: Vec<u8> = (0x21..=0x7e).filter(|&byte| byte != b'"' && byte != b'\'').collect();
+    let printable_but_quotes: Vec<u8> = (0x21..=0x7e)
+        .filter(|&byte| byte != b'"' && byte != b'\'')
+        .collect();
     assert_eq!(value_bytes, printable_but_quotes, "the value bytes of h117");
-    assert_eq!(blanks_before_the_key, b"\t\n\x0b\x0c\r ".to_vec(), "the blanks before the key: [[:space:]] under LC_ALL=C");
+    assert_eq!(
+        blanks_before_the_key,
+        b"\t\n\x0b\x0c\r ".to_vec(),
+        "the blanks before the key: [[:space:]] under LC_ALL=C"
+    );
 }
 
 #[test]
@@ -607,28 +762,26 @@ fn loopback_resolution_takes_the_first_loopback_address_in_resolver_order() {
         vec!["203.0.113.1".into(), "::ffff:127.0.0.1".into()],
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("name")).expect("r")),
-        r#""127.0.1.1""#
+        probe::scan_loopback_address(&host, "name")
+            .expect("r")
+            .as_deref(),
+        Some("127.0.1.1")
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("v6")).expect("r")),
-        r#""::1""#
+        probe::scan_loopback_address(&host, "v6")
+            .expect("r")
+            .as_deref(),
+        Some("::1")
     );
+    assert_eq!(probe::scan_loopback_address(&host, "far").expect("r"), None);
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("far")).expect("r")),
-        "null"
-    );
-    assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("unknown")).expect("r")),
-        "null",
+        probe::scan_loopback_address(&host, "unknown").expect("r"),
+        None,
         "resolver failure is folded"
     );
-    assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("")).expect("r")),
-        "null"
-    );
+    assert_eq!(probe::scan_loopback_address(&host, "").expect("r"), None);
     assert!(matches!(
-        probe::resolves_to_loopback(&host, &s("bad\0host")),
+        probe::scan_loopback_address(&host, "bad\0host"),
         Err(Failure::Unsupported(_))
     ));
 }
@@ -636,10 +789,41 @@ fn loopback_resolution_takes_the_first_loopback_address_in_resolver_order() {
 #[test]
 fn git_branch_and_the_run_helper_follow_the_originals_empty_string_contract() {
     let host = Scripted::default().command("git", |_, _| out(0, "  single-node \n"));
-    assert_eq!(shown(&probe::git_branch(&host)), r#""single-node""#);
-    assert_eq!(shown(&probe::git_branch(&Scripted::default())), "null");
-    let empty = probe::run(&Scripted::default(), &s("nvcc"), &PyValue::int(10)).expect("run");
-    assert_eq!(shown(&empty), r#""""#, "a str command is looked up by its FIRST CHARACTER (cmd[0]) exactly as the closed rows S50K01-05 measured");
+    assert_eq!(probe::git_branch(&host).as_deref(), Some("single-node"));
+    assert_eq!(probe::git_branch(&Scripted::default()), None);
+    let nvcc = Text::from("nvcc");
+    let host = Scripted::default().command("nvcc", |_, _| out(0, "available"));
+    let empty = probe::run(&host, ProbeCommand::Word(&nvcc), Some(10.0)).expect("run");
+    assert!(
+        empty.is_empty(),
+        "a word is looked up by its first code point"
+    );
+    assert!(host.started.borrow().is_empty());
+
+    let invalid = Text::from_code_points(vec![0xd800]);
+    let args = [Text::from("missing"), invalid.clone()];
+    assert!(probe::run(&host, ProbeCommand::List(&args), Some(0.25))
+        .expect("lookup")
+        .is_empty());
+    let args = [nvcc, invalid];
+    assert!(matches!(
+        probe::run(&host, ProbeCommand::List(&args), Some(0.25)),
+        Err(Failure::Unsupported(_))
+    ));
+    assert!(host.started.borrow().is_empty());
+    for (command, expected) in [
+        (ProbeCommand::List(&[]), "list"),
+        (ProbeCommand::Tuple(&[]), "tuple"),
+    ] {
+        let Err(Failure::Raised(error)) = probe::run(&host, command, None) else {
+            panic!("empty argv must raise");
+        };
+        assert_eq!(error.class, "IndexError");
+        assert_eq!(
+            error.message.as_str().unwrap(),
+            format!("{expected} index out of range")
+        );
+    }
 }
 
 #[test]
@@ -665,20 +849,94 @@ fn an_undecodable_ip_stream_is_unsupported_whatever_the_return_code_never_a_sile
         ("stdout, rc 2", bad_stdout_nonzero),
         ("stderr, rc 0", bad_stderr_zero),
     ] {
-        match probe::iface_ipv4(&host, &s("x")) {
+        match probe::iface_ipv4(&host, Some(&s("x"))) {
             Err(Failure::Unsupported(reason)) => {
                 assert!(reason.contains("UnicodeDecodeError"), "{name}: {reason}");
             }
             other => panic!(
                 "{name}: expected an explicit unsupported boundary, got {:?}",
-                other.map(|v| shown(&v))
+                other
             ),
         }
     }
     // a clean non-zero exit is still the original's `None`
     let clean_failure = Scripted::default().command("ip", |_, _| out(1, ""));
     assert_eq!(
-        shown(&probe::iface_ipv4(&clean_failure, &s("x")).expect("ip")),
-        "null"
+        probe::iface_ipv4(&clean_failure, Some(&s("x"))).expect("ip"),
+        None
     );
+}
+
+#[test]
+fn manifest_decode_error_preserves_the_byte_constructor_argument() {
+    use role_contract::scan_node_files::{read_manifest_topology, FileFault, Files};
+    use std::path::Path;
+
+    struct InvalidManifest;
+    impl Files for InvalidManifest {
+        fn exists(&self, _: &[u8]) -> bool {
+            true
+        }
+
+        fn read(&self, _: &[u8]) -> Result<Vec<u8>, FileFault> {
+            Ok(vec![0xff])
+        }
+    }
+
+    let error = read_manifest_topology(&InvalidManifest, Path::new("manifest.yaml"))
+        .expect_err("invalid UTF-8")
+        .into_failure();
+    let Failure::Raised(error) = error else {
+        panic!("the constructor must be carried");
+    };
+    assert_eq!(error.class, "UnicodeDecodeError");
+    assert_eq!(
+        error.ctor,
+        [
+            FixtureValue::text("utf-8"),
+            FixtureValue::Bytes(vec![0xff]),
+            FixtureValue::integer(0),
+            FixtureValue::integer(1),
+            FixtureValue::text("invalid start byte"),
+        ],
+    );
+    assert!(error.ctor_kwargs.is_empty());
+    assert!(error.cause.is_none());
+}
+
+#[test]
+fn scanner_self_test_keeps_the_saved_gate_verdicts_with_wire_inputs() {
+    use role_contract::scan_node_files::{FileFault, Files};
+    use role_contract::scan_node_manifest::Clock;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    struct FixtureFiles;
+    impl Files for FixtureFiles {
+        fn exists(&self, path: &[u8]) -> bool {
+            Path::new(OsStr::from_bytes(path)).exists()
+        }
+
+        fn read(&self, path: &[u8]) -> Result<Vec<u8>, FileFault> {
+            std::fs::read(OsStr::from_bytes(path)).map_err(|error| FileFault {
+                errno: error.raw_os_error().unwrap_or_default(),
+                strerror: error.to_string(),
+            })
+        }
+    }
+
+    struct FixedHour;
+    impl Clock for FixedHour {
+        fn local_hour(&self) -> String {
+            "2026090516".to_owned()
+        }
+    }
+
+    let mut host = Scripted::default();
+    host.resolver
+        .insert("localhost".into(), vec!["127.0.0.1".into()]);
+    let (out, status) = role_contract::scan_node_selftest::run(&host, &FixtureFiles, &FixedHour);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.ends_with("self-test: 61/61 PASS\n"), "{out}");
 }

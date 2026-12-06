@@ -9,43 +9,49 @@ use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
+use crate::error::{Error, ErrorKind};
 use crate::memory::{
-    checkpoint_bytes_for, gate, GateArguments, Host, LogChoice, Provider, DEFAULT_FLOOR_MIB,
+    checkpoint_at, gate_integers, gate_with_reading, GateArguments, Host, LogChoice, Provider,
+    DEFAULT_FLOOR_MIB,
 };
 use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::{uncaught, Streams};
+use crate::operation_record::integer;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use num_bigint::BigInt;
 use std::io::Write;
 
 /// The places the program writes: [`Host`]'s standard error and callable log, and standard output.
 pub trait CliHost: Host {
     /// `sys.stdout.write(text)`.
-    fn write_stdout(&mut self, text: &PyStr);
+    fn write_stdout(&mut self, text: &str);
 
     /// `print(text)`: the text, then its newline, as two writes.
-    fn print_stdout(&mut self, text: &PyStr) {
+    fn print_stdout(&mut self, text: &str) {
         self.write_stdout(text);
-        self.write_stdout(&PyStr::new("\n"));
+        self.write_stdout("\n");
     }
 
     /// What `argparse` does for a usage error (`error()`): `print_usage(sys.stderr)`, then `exit(2, "prog: error: ...")`, which writes
     /// the message to `sys.stderr` again. Both go through `_print_message`, which suppresses `AttributeError` and `OSError`. A
     /// `sys.stderr` that is `None` makes `print_usage` choose `sys.stdout` for the usage (written there as a plain write), while the
     /// message, written to `None`, is dropped; with neither stream nothing is written. Nothing here can fail or stop the program.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr);
+    fn parser_error(&mut self, usage: &str, message: &str);
 
     /// `print_help()` (the `--help` action): written to `sys.stdout`; where that is `None`, `_print_message` falls back to
     /// `sys.stderr`; where both are `None`, nothing. Failures are suppressed.
-    fn parser_help(&mut self, help: &PyStr);
+    fn parser_help(&mut self, help: &str);
 
     /// The report of an exception nothing handled, written by the interpreter itself after the program stopped (so, unlike a
     /// program write, never through anything the program redirected).
-    fn write_uncaught(&mut self, text: &PyStr) {
-        let _ = self.write_stderr(text);
+    fn write_wire_stderr(&mut self, text: &str) -> Res<()> {
+        self.write_stderr(text)
+    }
+
+    fn write_uncaught(&mut self, text: &str) {
+        let _ = self.write_wire_stderr(text);
     }
 }
 
@@ -125,64 +131,71 @@ fn integer_or(
     values: &std::collections::BTreeMap<&'static str, Value>,
     dest: &str,
     default: i64,
-) -> PyValue {
+) -> BigInt {
     match values.get(dest) {
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        _ => PyValue::int(default),
+        Some(Value::Int(number)) => number.clone(),
+        _ => BigInt::from(default),
     }
+}
+
+#[derive(Clone, Copy)]
+enum GateMode {
+    Integer,
+    Legacy,
 }
 
 fn gate_command(
     host: &mut dyn CliHost,
     values: &std::collections::BTreeMap<&'static str, Value>,
+    mode: GateMode,
 ) -> Res<i32> {
     let mut checkpoint = match values.get("checkpoint_bytes") {
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        _ => PyValue::None,
+        Some(Value::Int(number)) => Some(number.clone()),
+        _ => None,
     };
     let model_path = match values.get("model_host_path") {
         Some(Value::Text(path)) if !path.is_empty() => Some(path),
         _ => None,
     };
     if let Some(path) = model_path {
-        let mut warnings = PyValue::List(Vec::new());
-        checkpoint = checkpoint_bytes_for(&PyValue::Str(path.clone()), Some(&mut warnings))?;
-        if let PyValue::List(items) = &warnings {
-            for item in items {
-                let mut line = PyStr::new("[preload-gate] ⚠ ");
-                line.push_py(&item.display_text());
-                line.push_str("\n");
-                host.write_stderr(&line)?;
-            }
+        let mut warnings = Vec::new();
+        checkpoint = checkpoint_at(std::path::Path::new(path), &mut warnings)?;
+        for warning in warnings {
+            let mut line = String::from("[preload-gate] ⚠ ");
+            line.push_str(&warning);
+            line.push('\n');
+            host.write_wire_stderr(&line)?;
         }
     }
     let tp = integer_or(values, "tp", 1);
     let floor = integer_or(values, "floor_mib", DEFAULT_FLOOR_MIB);
-    let result = gate(
-        host,
-        &GateArguments {
-            checkpoint_bytes: &checkpoint,
-            tp: &tp,
-            floor_mib: &floor,
-            auto_drop: &PyValue::Bool(!values.contains_key("no_drop")),
-            log: LogChoice::Default,
-        },
-    )?;
-    let field = |name: &str| result.get(name).cloned().unwrap_or(PyValue::None);
-    let ok = field("ok").is_truthy();
-    let mut line = PyStr::new(if ok {
-        "[preload-gate] PASS required="
-    } else {
-        "[preload-gate] REFUSE required="
-    });
-    line.push_py(&field("required_mib").display_text());
-    line.push_str("MiB avail=");
-    line.push_py(&field("avail_before_mib").display_text());
-    line.push_str("→");
-    line.push_py(&field("avail_after_mib").display_text());
-    line.push_str("MiB dropped=");
-    line.push_py(&field("dropped").display_text());
-    line.push_str("\n");
+    let auto_drop = !values.contains_key("no_drop");
+    let (ok, line) = match mode {
+        GateMode::Integer => {
+            let report = gate_integers(
+                host,
+                checkpoint.as_ref(),
+                tp,
+                floor,
+                auto_drop,
+                &LogChoice::Default,
+            )?;
+            (report.ok, report.cli_line())
+        }
+        GateMode::Legacy => {
+            let report = gate_with_reading(
+                host,
+                &GateArguments {
+                    checkpoint_bytes: &checkpoint.map_or(Record::Null, integer),
+                    tp: &integer(tp),
+                    floor_mib: &integer(floor),
+                    auto_drop: &Record::Bool(auto_drop),
+                    log: LogChoice::Default,
+                },
+            )?;
+            (report.ok, report.cli_line())
+        }
+    };
     host.write_stderr(&line)?;
     Ok(if ok { 0 } else { 7 })
 }
@@ -191,11 +204,21 @@ fn gate_command(
 /// self-test looks for the patch under the repository three directories above it).
 pub fn execute(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Res<i32> {
-    if args.iter().any(|arg| arg.equals("--self-test")) {
+    execute_with(host, skill_root, args, columns, GateMode::Legacy)
+}
+
+fn execute_with(
+    host: &mut dyn CliHost,
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    mode: GateMode,
+) -> Res<i32> {
+    if args.iter().any(|arg| arg == "--self-test") {
         return self_test(host, skill_root);
     }
     match parse_arguments(&spec(), args, columns) {
@@ -210,42 +233,55 @@ pub fn execute(
             if !stderr.is_empty() {
                 // The parser formats usage and error as one text; the two routes are told apart by the usage the same formatter
                 // generates (never by looking for a newline, which the error text may contain).
-                let usage = PyStr::new(&format_usage(&spec(), terminal_width(columns)));
+                let usage = (format_usage(&spec(), terminal_width(columns))).to_string();
                 let (usage, message) = split_usage(&usage, &stderr);
                 host.parser_error(&usage, &message);
             }
             Ok(status)
         }
-        Outcome::Values(values) => gate_command(host, &values),
+        Outcome::Values(values) => gate_command(host, &values, mode),
     }
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(usage: &PyStr, report: &PyStr) -> (PyStr, PyStr) {
-    let (head, all) = (usage.code_points(), report.code_points());
-    if all.starts_with(head) {
+pub(crate) fn split_usage(usage: &str, report: &str) -> (String, String) {
+    let (head, all) = (
+        usage.chars().map(u32::from).collect::<Vec<_>>(),
+        report.chars().map(u32::from).collect::<Vec<_>>(),
+    );
+    if all.starts_with(&head) {
         (
-            usage.clone(),
-            PyStr::from_code_points(all[head.len()..].to_vec()),
+            usage.to_owned(),
+            crate::pyexpr::points_to_text(all[head.len()..].to_vec()),
         )
     } else {
-        (PyStr::default(), report.clone())
+        (String::new(), report.to_owned())
     }
 }
 
 /// The final `Class: message` block of an exception nothing handled, as it ends the run on standard error.
-pub fn uncaught_block(failure: &Failure) -> PyStr {
+pub fn uncaught_block(failure: &Error) -> String {
     uncaught(Streams::default(), failure).stderr
 }
 
 /// `main()` as a process runs it: the exit status, with an exception nothing handles reported and turned into status 1.
 pub fn run(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> i32 {
-    match execute(host, skill_root, args, columns) {
+    run_with(host, skill_root, args, columns, GateMode::Legacy)
+}
+
+fn run_with(
+    host: &mut dyn CliHost,
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    mode: GateMode,
+) -> i32 {
+    match execute_with(host, skill_root, args, columns, mode) {
         Ok(status) => status,
         Err(failure) => {
             host.write_uncaught(&uncaught_block(&failure));
@@ -258,22 +294,22 @@ pub fn run(
 /// that fails is the `OSError` it raises, returned here and never swallowed: the caller (the gate's default log, the argument parser,
 /// the warnings) stops at the failed write exactly where the original's `print` raised. Bytes a partial write already delivered stay
 /// delivered; nothing is buffered or replayed.
-pub fn write_text_to(sink: &mut dyn Write, text: &PyStr) -> Res<()> {
-    sink.write_all(&text.to_backslashreplace_bytes())
+pub fn write_text_to(sink: &mut dyn Write, text: &str) -> Res<()> {
+    sink.write_all(&text.to_string().into_bytes())
         .map_err(|error| crate::stdio::os_failure(&error))
 }
 
 /// [`write_text_to`] the real standard error.
-pub fn write_real_stderr(text: &PyStr) -> Res<()> {
+pub fn write_real_stderr(text: &str) -> Res<()> {
     write_text_to(&mut std::io::stderr(), text)
 }
 
 /// `print(text)` onto the standard-output stream for a text that already ends with its newline (`print` writes the text and then its
 /// own newline, as two writes); any other text is a plain write.
-pub fn print_to_stream(streams: &mut Streams, text: &PyStr) {
-    if text.ends_with_code_point(u32::from('\n')) {
-        let points = text.code_points();
-        streams.print(&PyStr::from_code_points(
+pub fn print_to_stream(streams: &mut Streams, text: &str) {
+    if text.chars().map(u32::from).next_back() == Some(u32::from('\n')) {
+        let points = text.chars().map(u32::from).collect::<Vec<_>>();
+        streams.print(&crate::pyexpr::points_to_text(
             points[..points.len() - 1].to_vec(),
         ));
     } else {
@@ -291,42 +327,49 @@ pub struct ProcessHost<'a, P: Provider> {
 }
 
 impl<P: Provider> Provider for ProcessHost<'_, P> {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<Record> {
         self.provider.mem_available_mib()
     }
 
     fn try_drop_caches(&mut self) -> Res<bool> {
         self.provider.try_drop_caches()
     }
+
+    fn available_mib(&mut self) -> Res<Option<BigInt>> {
+        self.provider.available_mib()
+    }
 }
 
 impl<P: Provider> Host for ProcessHost<'_, P> {
     /// `print(text, file=sys.stderr)`: standard error, else (it was closed at start) the standard output stream, else nowhere.
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        if self.start.stderr_open {
-            write_real_stderr(text)
-        } else {
-            if self.start.stdout_open {
-                print_to_stream(&mut self.streams, text);
-            }
-            Ok(())
-        }
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
+        self.write_wire_stderr(text)
     }
 
-    fn call_log(&mut self, _message: &PyStr) -> Res<()> {
-        Err(Failure::new(
-            "RuntimeError",
+    fn call_log(&mut self, _message: &str) -> Res<()> {
+        Err(Error::new(
+            ErrorKind::Runtime,
             "the command line holds no callable log",
         ))
     }
 }
 
 impl<P: Provider> CliHost for ProcessHost<'_, P> {
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_wire_stderr(&mut self, text: &str) -> Res<()> {
+        if self.start.stderr_open {
+            return write_real_stderr(text);
+        }
+        if self.start.stdout_open {
+            print_to_stream(&mut self.streams, text);
+        }
+        Ok(())
+    }
+
+    fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -336,15 +379,15 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
-            self.streams.write(help);
+            self.write_stdout(help);
         } else if self.start.stderr_open {
-            let _ = write_real_stderr(help);
+            let _ = self.write_stderr(help);
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -355,16 +398,41 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
 /// that cannot be written changes it, as it does in Python).
 pub fn run_process<P: Provider>(
     provider: &mut P,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
+) -> i32 {
+    run_process_with(provider, skill_root, args, columns, GateMode::Legacy)
+}
+
+/// Runs the installed CLI with the system's integer memory observations.
+pub fn run_system_process(
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
+    run_process_with(
+        &mut crate::memory_system::System::new(),
+        skill_root,
+        args,
+        columns,
+        GateMode::Integer,
+    )
+}
+
+fn run_process_with<P: Provider>(
+    provider: &mut P,
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    mode: GateMode,
 ) -> i32 {
     let mut host = ProcessHost {
         provider,
         streams: Streams::default(),
         start: startup_stdio(),
     };
-    let status = run(&mut host, skill_root, args, columns);
+    let status = run_with(&mut host, skill_root, args, columns, mode);
     let run: Run = host.streams.finish(status);
     emit(&run)
 }

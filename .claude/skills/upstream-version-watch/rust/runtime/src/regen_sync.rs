@@ -7,9 +7,11 @@
 //! regular file with one link, and a copy that changed while it was read is refused. Messages and exit codes follow the heredoc programs: a
 //! `[sync] FAIL(...)` line on stderr and exit 1, `[sync] info:` lines on stdout.
 
-use crate::regen_patches_src::{as_dict, as_text, dict_get, script_module_inventory, verify_script_modules, Fail, Opts, Provenance};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::PyValue;
+use crate::regen_patches_src::{
+    module_entries, parse_provenance, payload_kind, script_module_inventory, verify_script_modules,
+    Fail, Opts, PayloadKind,
+};
+use crate::shell_json::{Field, ShellJson};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -34,27 +36,14 @@ fn io_exit<T>(what: &str, err: std::io::Error) -> Step<T> {
     exit(format!("{what}: {err}"))
 }
 
-fn load_json_file(path: &str) -> Step<PyValue> {
+fn load_json_file(path: &str) -> Step<ShellJson> {
     let bytes = std::fs::read(path).map_err(|e| Stop::Exit(format!("{path}: {e}")))?;
-    parse_json(&bytes, path)
-}
-
-fn parse_json(bytes: &[u8], what: &str) -> Step<PyValue> {
-    let text = decode_file_text(bytes).map_err(|e| Stop::Exit(format!("{what}: {e:?}")))?;
-    loads_text(&text).map_err(|e| Stop::Exit(format!("{what}: {e}")))
-}
-
-fn payload_kind(value: &PyValue) -> Option<PyValue> {
-    as_dict(value).and_then(|m| dict_get(m, "source_payload")).and_then(as_dict).and_then(|p| dict_get(p, "kind").cloned())
-}
-
-fn kind_is(value: &PyValue, want: &str) -> bool {
-    payload_kind(value).as_ref().and_then(as_text).as_deref() == Some(want)
+    parse_provenance(&bytes, path).map_err(|Fail(message)| Stop::Exit(message))
 }
 
 fn modules_kind(o: &Opts) -> Step<()> {
     let value = load_json_file(o.manifest.as_deref().unwrap_or_default())?;
-    if kind_is(&value, "script-modules") {
+    if matches!(payload_kind(value.root()), PayloadKind::ScriptModules) {
         Err(Stop::Done)
     } else {
         Err(Stop::Exit(String::new()))
@@ -63,13 +52,10 @@ fn modules_kind(o: &Opts) -> Step<()> {
 
 fn modules_files(o: &Opts) -> Step<()> {
     let value = load_json_file(o.manifest.as_deref().unwrap_or_default())?;
-    let names: BTreeSet<String> = as_dict(&value)
-        .and_then(|m| dict_get(m, "source_payload"))
-        .and_then(as_dict)
-        .and_then(|p| dict_get(p, "modules_sha256"))
-        .and_then(as_dict)
-        .map(|d| d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect())
+    let entries = module_entries(value.root())
+        .and_then(Field::object)
         .ok_or_else(|| Stop::Exit("modules_sha256 missing".to_string()))?;
+    let names: BTreeSet<_> = entries.map(|(name, _)| name).collect();
     let mut out = String::new();
     for name in names {
         out.push_str(&name);
@@ -163,16 +149,13 @@ fn fail_text(Fail(msg): Fail) -> Stop {
     Stop::Exit(format!("{} FAIL: {msg}", crate::regen_patches_src::TAG))
 }
 
-fn verify_modules_dir(path: &Path, value: &PyValue, quiet: bool) -> Step<()> {
+fn verify_modules_dir(path: &Path, authority: Field<'_>) -> Step<Vec<(String, String)>> {
     // Verified through the descriptor of the symlink-free walk, so the checked directory is the one that was opened.
     let dir = open_dir_chain(path).map_err(|e| Stop::Exit(format!("{}: {e}", path.display())))?;
-    let prov = Provenance { value: value.clone(), script_modules: true };
+    let modules = script_module_inventory(authority).map_err(fail_text)?;
     let root = format!("/proc/self/fd/{}", dir.as_raw_fd());
-    match verify_script_modules(&root, &prov, quiet) {
-        Ok(0) => Ok(()),
-        Ok(_) => exit(String::new()),
-        Err(f) => Err(fail_text(f)),
-    }
+    verify_script_modules(&root, authority, &modules, false).map_err(fail_text)?;
+    Ok(modules)
 }
 
 fn snapshot_modules(o: &Opts) -> Step<()> {
@@ -198,34 +181,34 @@ fn snapshot_modules(o: &Opts) -> Step<()> {
     }
     let mut bytes = Vec::new();
     prov_file.read_to_end(&mut bytes).map_err(|e| Stop::Exit(e.to_string()))?;
-    let value = parse_json(&bytes, "PROVENANCE.json")?;
-    let Some(man) = as_dict(&value) else { return exit("PROVENANCE.json must be a JSON object") };
-    match payload_kind(&value) {
-        None | Some(PyValue::None) => {
-            if !man.contains_key("files") {
+    let value =
+        parse_provenance(&bytes, "PROVENANCE.json").map_err(|Fail(message)| Stop::Exit(message))?;
+    let man = value.root();
+    let Some(source) = man.member("source") else {
+        return exit("PROVENANCE.json must be a JSON object");
+    };
+    match payload_kind(man) {
+        PayloadKind::FilesMap => {
+            if man.get("files").is_none() {
                 return exit("[sync] FAIL(PRE modules): authored modules require an explicit script-modules discriminator");
             }
             return Err(Stop::Done);
         }
-        Some(ref k) if as_text(k).as_deref() == Some("files-map") => {
-            if !man.contains_key("files") {
-                return exit("[sync] FAIL(PRE modules): authored modules require an explicit script-modules discriminator");
-            }
-            return Err(Stop::Done);
+        PayloadKind::ScriptModules => {}
+        PayloadKind::Unknown(_) => {
+            return exit("[sync] FAIL(PRE modules): unknown source payload kind")
         }
-        Some(ref k) if as_text(k).as_deref() == Some("script-modules") => {}
-        Some(_) => return exit("[sync] FAIL(PRE modules): unknown source payload kind"),
     }
-    if !man.contains_key("source") || man.contains_key("files") {
+    if source.is_none() || man.get("files").is_some() {
         return exit("[sync] FAIL(PRE modules): ambiguous/invalid provenance schema");
     }
-    verify_modules_dir(&root, &value, false)?;
+    let modules = verify_modules_dir(&root, man)?;
     if any_tracked_beyond_gitkeep(&tracked_files(canonical, &relative)?, &relative) {
         return exit("[sync] FAIL(PRE modules): authored modules must remain untracked");
     }
     let dest = Path::new(snapshot).join(&relative);
     std::fs::create_dir_all(&dest).map_err(|e| Stop::Exit(format!("{}: {e}", dest.display())))?;
-    let mut names: BTreeSet<String> = script_module_inventory(man).map_err(fail_text)?.into_iter().map(|(n, _)| n).collect();
+    let mut names: BTreeSet<String> = modules.into_iter().map(|(n, _)| n).collect();
     names.insert("PROVENANCE.json".to_string());
     for name in &names {
         let mut input = open_file_at(&dir, name).map_err(|e| Stop::Exit(format!("{name}: {e}")))?;
@@ -236,7 +219,7 @@ fn snapshot_modules(o: &Opts) -> Step<()> {
         copy_new(&mut input, &dest.join(name))?;
         chmod(&dest.join(name), st.mode())?;
     }
-    verify_modules_dir(&dest, &value, false)?;
+    verify_modules_dir(&dest, man)?;
     println!("[sync] script-modules snapshot: {relative}; no files/ derivation or bundle");
     Ok(())
 }

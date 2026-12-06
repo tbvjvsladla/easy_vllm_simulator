@@ -6,51 +6,52 @@
 //! Exit codes: 0 = success · 2 = usage error / self-test failed.
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, Fail, R};
+use crate::bb::{self, Fail, JsonRef, OpenJson, R};
 use crate::py;
 use crate::pyre::{Match, Regex};
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub const SCHEMA_VERSION: i64 = 1;
 pub const CURSOR_FILE: &str = ".cursors.json";
 
-/// `_num_or_none(text)`: '90' -> 90 · '90.5' -> 90.5 · 'na' (absent) -> None (never folded into 0).
-pub fn num_or_none(text: Option<&str>) -> PyValue {
-    let Some(t) = text.filter(|t| *t != "na") else {
-        return PyValue::None;
+fn text(value: impl Into<String>) -> OpenJson {
+    OpenJson::Native(Value::String(value.into()))
+}
+
+fn null() -> OpenJson {
+    OpenJson::Native(Value::Null)
+}
+
+/// `_num_or_none(text)`: '90' -> 90 · '90.5' -> 90.5 · 'na' (absent) -> None.
+fn num_or_none(text: Option<&str>) -> OpenJson {
+    let Some(text) = text.filter(|text| *text != "na") else {
+        return null();
     };
-    if !t.contains('.') {
-        match pynumber::int_from_str(&PyStr::new(t)) {
-            Ok(n) => PyValue::Int(n),
-            Err(_) => PyValue::None,
-        }
-    } else {
-        match pynumber::float_from_str(&PyStr::new(t)) {
-            Ok(x) => PyValue::Float(x),
-            Err(_) => PyValue::None,
-        }
+    if text.contains('.') {
+        return bb::parse_float(text).map_or_else(|_| null(), OpenJson::float);
     }
+    let Ok(integer) = bb::parse_integer(text) else {
+        return null();
+    };
+    OpenJson::integer(integer)
 }
 
-fn int_g(m: &Match, i: usize) -> PyValue {
+fn int_g(m: &Match, i: usize) -> OpenJson {
     // groups are `\d+` / `-?\d+`: Python `int()` of them always succeeds
-    match pynumber::int_from_str(&PyStr::new(m.group(i).unwrap_or(""))) {
-        Ok(n) => PyValue::Int(n),
-        Err(_) => PyValue::None,
-    }
+    num_or_none(m.group(i))
 }
-fn s_g(m: &Match, i: usize) -> PyValue {
-    py::s(m.group(i).unwrap_or(""))
+fn s_g(m: &Match, i: usize) -> OpenJson {
+    text(m.group(i).unwrap_or(""))
 }
-fn strip_g(m: &Match, i: usize) -> PyValue {
-    py::s(py::strip(m.group(i).unwrap_or("")))
+fn strip_g(m: &Match, i: usize) -> OpenJson {
+    text(py::strip(m.group(i).unwrap_or("")))
 }
 
-type Build = fn(&Match) -> Vec<(&'static str, PyValue)>;
+type EventFields = Vec<(&'static str, OpenJson)>;
+type Build = fn(&Match) -> EventFields;
 
 fn parsers() -> &'static Vec<(Regex, Build)> {
     static P: OnceLock<Vec<(Regex, Build)>> = OnceLock::new();
@@ -60,13 +61,13 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[(?:mem|bb)-watchdog\]\s+TRIP\s+MemAvailable=(\d+)MiB\s+<\s+(\d+)MiB.*?docker kill\s+(\S+)",
                 |m| {
                     vec![
-                        ("kind", py::s("watchdog_trip")),
+                        ("kind", text("watchdog_trip")),
                         ("mem_avail_mib", int_g(m, 1)),
                         ("threshold_mib", int_g(m, 2)),
                         ("target", s_g(m, 3)),
-                        ("target_kind", py::s("container")),
-                        ("action", py::s("docker_kill")),
-                        ("rule", py::s("absolute")),
+                        ("target_kind", text("container")),
+                        ("action", text("docker_kill")),
+                        ("rule", text("absolute")),
                     ]
                 },
             ),
@@ -74,15 +75,15 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[mem-watchdog\]\s+TRIP\s+MemAvailable=(\d+)MiB\s+<\s+(\d+)MiB\s+→\s+target_kind=pgid\s+pgid=(\d+)\s+starttime=(\d+)",
                 |m| {
                     vec![
-                        ("kind", py::s("watchdog_trip")),
+                        ("kind", text("watchdog_trip")),
                         ("mem_avail_mib", int_g(m, 1)),
                         ("threshold_mib", int_g(m, 2)),
-                        ("target", py::s(&format!("pgid:{}", m.group(3).unwrap_or("")))),
-                        ("target_kind", py::s("pgid")),
+                        ("target", text(format!("pgid:{}", m.group(3).unwrap_or("")))),
+                        ("target_kind", text("pgid")),
                         ("pgid", int_g(m, 3)),
                         ("starttime", int_g(m, 4)),
-                        ("action", py::s("pgid_term_kill")),
-                        ("rule", py::s("absolute")),
+                        ("action", text("pgid_term_kill")),
+                        ("rule", text("absolute")),
                     ]
                 },
             ),
@@ -90,14 +91,14 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[bb-watchdog\]\s+TRIP\s+mem=(\d+)MiB\s+rate=(-?\d+)MiB/s\s+streak=(\d+)\s+→\s+docker kill\s+(.+?)\s+\d{4}-",
                 |m| {
                     vec![
-                        ("kind", py::s("watchdog_trip")),
+                        ("kind", text("watchdog_trip")),
                         ("mem_avail_mib", int_g(m, 1)),
                         ("rate_mib_s", int_g(m, 2)),
                         ("streak", int_g(m, 3)),
                         ("target", strip_g(m, 4)),
-                        ("target_kind", py::s("container")),
-                        ("action", py::s("docker_kill")),
-                        ("rule", py::s("eta")),
+                        ("target_kind", text("container")),
+                        ("action", text("docker_kill")),
+                        ("rule", text("eta")),
                     ]
                 },
             ),
@@ -105,9 +106,9 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[(?:mem|bb)-watchdog\]\s+TRIP-nomatch\s+(?:MemAvailable=|mem=)(\d+)MiB",
                 |m| {
                     vec![
-                        ("kind", py::s("watchdog_trip_nomatch")),
+                        ("kind", text("watchdog_trip_nomatch")),
                         ("mem_avail_mib", int_g(m, 1)),
-                        ("action", py::s("none")),
+                        ("action", text("none")),
                     ]
                 },
             ),
@@ -115,7 +116,7 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[bb-watchdog\]\s+TRIP-ARM\s+mem=(\d+)MiB\s+rate=(-?\d+)MiB/s",
                 |m| {
                     vec![
-                        ("kind", py::s("watchdog_trip_arm")),
+                        ("kind", text("watchdog_trip_arm")),
                         ("mem_avail_mib", int_g(m, 1)),
                         ("rate_mib_s", int_g(m, 2)),
                     ]
@@ -125,7 +126,7 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[tp-watchdog\]\s+TRIP\s+rule=(\S+)\s+gpu=(\S+?)W\s+soc=(\S+?)C\s+buckets=(\d+)/(\d+)\s+streak=(\d+)\s+→\s+docker kill\s+(.+?)\s+\d{4}-",
                 |m| {
                     vec![
-                        ("kind", py::s("thermal_trip")),
+                        ("kind", text("thermal_trip")),
                         ("rule", s_g(m, 1)),
                         ("gpu_pwr_w", num_or_none(m.group(2))),
                         ("soc_temp_c", num_or_none(m.group(3))),
@@ -133,7 +134,7 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                         ("soc_bucket", int_g(m, 5)),
                         ("soc_hard_streak", int_g(m, 6)),
                         ("target", strip_g(m, 7)),
-                        ("action", py::s("docker_kill")),
+                        ("action", text("docker_kill")),
                     ]
                 },
             ),
@@ -141,13 +142,13 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[tp-watchdog\]\s+TRIP-DRYRUN\s+rule=(\S+)\s+gpu=(\S+?)W\s+soc=(\S+?)C\s+buckets=(\d+)/(\d+)",
                 |m| {
                     vec![
-                        ("kind", py::s("thermal_trip_dryrun")),
+                        ("kind", text("thermal_trip_dryrun")),
                         ("rule", s_g(m, 1)),
                         ("gpu_pwr_w", num_or_none(m.group(2))),
                         ("soc_temp_c", num_or_none(m.group(3))),
                         ("gpu_bucket", int_g(m, 4)),
                         ("soc_bucket", int_g(m, 5)),
-                        ("action", py::s("none")),
+                        ("action", text("none")),
                     ]
                 },
             ),
@@ -155,11 +156,11 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[tp-watchdog\]\s+TRIP-nomatch\s+rule=(\S+)\s+gpu=(\S+?)W\s+soc=(\S+?)C",
                 |m| {
                     vec![
-                        ("kind", py::s("thermal_trip_nomatch")),
+                        ("kind", text("thermal_trip_nomatch")),
                         ("rule", s_g(m, 1)),
                         ("gpu_pwr_w", num_or_none(m.group(2))),
                         ("soc_temp_c", num_or_none(m.group(3))),
-                        ("action", py::s("none")),
+                        ("action", text("none")),
                     ]
                 },
             ),
@@ -167,23 +168,23 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[tp-watchdog\]\s+GPU-STALE\s+수집기 꼬리가\s+(\d+)s\s+뒤짐",
                 |m| {
                     vec![
-                        ("kind", py::s("thermal_gpu_stale")),
+                        ("kind", text("thermal_gpu_stale")),
                         ("lag_s", int_g(m, 1)),
-                        ("axis", py::s("frozen")),
+                        ("axis", text("frozen")),
                     ]
                 },
             ),
             (r"\[tp-watchdog\]\s+GPU-STALE\s+해제", |_| {
                 vec![
-                    ("kind", py::s("thermal_gpu_stale_clear")),
-                    ("axis", py::s("resumed")),
+                    ("kind", text("thermal_gpu_stale_clear")),
+                    ("axis", text("resumed")),
                 ]
             }),
             (
                 r"\[tp-watchdog\]\s+start\s+mode=(\S+)\s+filter='([^']*)'",
                 |m| {
                     vec![
-                        ("kind", py::s("thermal_watchdog_start")),
+                        ("kind", text("thermal_watchdog_start")),
                         ("mode", s_g(m, 1)),
                         ("filter", s_g(m, 2)),
                     ]
@@ -193,10 +194,10 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"\[liveness\]\s+TRIP\s+엔진교착.*?정체\s+(\d+)s.*?docker kill\s+(\S+)",
                 |m| {
                     vec![
-                        ("kind", py::s("liveness_trip")),
+                        ("kind", text("liveness_trip")),
                         ("stalled_s", int_g(m, 1)),
                         ("target", s_g(m, 2)),
-                        ("action", py::s("docker_kill")),
+                        ("action", text("docker_kill")),
                     ]
                 },
             ),
@@ -204,11 +205,11 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r#"sending SIG(TERM|KILL) to process (\d+)\s+uid\s+\d+\s+"([^"]*)""#,
                 |m| {
                     vec![
-                        ("kind", py::s("earlyoom_kill")),
-                        ("signal", py::s(&format!("SIG{}", m.group(1).unwrap_or("")))),
+                        ("kind", text("earlyoom_kill")),
+                        ("signal", text(format!("SIG{}", m.group(1).unwrap_or("")))),
                         ("pid", int_g(m, 2)),
                         ("process", s_g(m, 3)),
-                        ("action", py::s("signal")),
+                        ("action", text("signal")),
                     ]
                 },
             ),
@@ -216,10 +217,10 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 r"Out of memory: Killed process (\d+) \(([^)]*)\)",
                 |m| {
                     vec![
-                        ("kind", py::s("kernel_oom_kill")),
+                        ("kind", text("kernel_oom_kill")),
                         ("pid", int_g(m, 1)),
                         ("process", s_g(m, 2)),
-                        ("action", py::s("kernel_kill")),
+                        ("action", text("kernel_kill")),
                     ]
                 },
             ),
@@ -228,11 +229,11 @@ fn parsers() -> &'static Vec<(Regex, Build)> {
                 |m| {
                     let f = m.group(1).unwrap_or("");
                     vec![
-                        ("kind", py::s("watchdog_start")),
-                        ("filter", py::s(f)),
+                        ("kind", text("watchdog_start")),
+                        ("filter", text(f)),
                         (
                             "target_kind",
-                            py::s(if f.starts_with("pgid:") { "pgid" } else { "container" }),
+                            text(if f.starts_with("pgid:") { "pgid" } else { "container" }),
                         ),
                     ]
                 },
@@ -246,37 +247,30 @@ fn re(pat: &'static str, cell: &'static OnceLock<Regex>) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat))
 }
 
-/// `parse_message(msg)`: a journald MESSAGE body -> normalized event, or None.
-pub fn parse_message(msg: &str) -> Option<PyDict> {
+/// Event fields recognized in a journald MESSAGE body.
+fn message_fields(msg: &str) -> Option<EventFields> {
     if msg.is_empty() {
         return None;
     }
-    let mk = |pairs: Vec<(&str, PyValue)>| {
-        let mut d = PyDict::new();
-        for (k, v) in pairs {
-            d.set(k, v);
-        }
-        d
-    };
     for (rx, build) in parsers() {
         if let Some(m) = rx.search(msg) {
-            return Some(mk(build(&m)));
+            return Some(build(&m));
         }
     }
     static ACK: OnceLock<Regex> = OnceLock::new();
     static TP_ACK: OnceLock<Regex> = OnceLock::new();
     let stripped = py::strip(msg);
     if let Some(m) = re(r"^\[(?:mem|bb)-watchdog\]\s+([0-9a-f]{8,})\s*$", &ACK).match_(stripped) {
-        return Some(mk(vec![
-            ("kind", py::s("watchdog_kill_ack")),
+        return Some(vec![
+            ("kind", text("watchdog_kill_ack")),
             ("target", s_g(&m, 1)),
-        ]));
+        ]);
     }
     if let Some(m) = re(r"^\[tp-watchdog\]\s+([0-9a-f]{8,})\s*$", &TP_ACK).match_(stripped) {
-        return Some(mk(vec![
-            ("kind", py::s("thermal_kill_ack")),
+        return Some(vec![
+            ("kind", text("thermal_kill_ack")),
             ("target", s_g(&m, 1)),
-        ]));
+        ]);
     }
     None
 }
@@ -312,121 +306,125 @@ fn iso_from_seconds(x: f64) -> Option<String> {
     Some(crate::pytime::DateTime::from_epoch(t as i64).iso_z())
 }
 
-fn int_value(v: &PyValue) -> Option<i64> {
-    match pynumber::int_call(v.peel()) {
-        Ok(n) => i64::try_from(n).ok(),
-        Err(_) => None,
+fn int_value(value: JsonRef<'_>) -> Result<Option<i64>, Raised> {
+    match value {
+        JsonRef::Native(Value::Number(number)) if !number.is_f64() => return Ok(number.as_i64()),
+        JsonRef::Native(Value::Bool(value)) => return Ok(Some(i64::from(*value))),
+        // A signed i64 fits in 20 ASCII bytes. Longer or alternate spellings
+        // use the existing Unicode, whitespace, and digit-limit rules.
+        JsonRef::Native(Value::String(text)) if text.len() <= 20 => {
+            if let Ok(integer) = text.parse() {
+                return Ok(Some(integer));
+            }
+        }
+        _ => {}
     }
+    Ok(value.integer_text()?.parse().ok())
 }
 
-/// `_us_to_iso(value)`: journald integer microseconds -> ISO-Z (a string passes through).
-pub fn us_to_iso(value: &PyValue) -> PyValue {
-    match value.peel() {
-        PyValue::None => PyValue::None,
-        PyValue::Str(_) => value.clone(),
-        _ => match int_value(value).and_then(|n| iso_from_seconds(n as f64 / 1e6)) {
-            Some(s) => py::s(&s),
-            None => PyValue::None,
-        },
+/// Convert a journald time in microseconds, keeping historical string timestamps.
+fn us_to_iso(value: Option<JsonRef<'_>>) -> OpenJson {
+    let Some(value) = value else { return null() };
+    if value.type_name() == "str" {
+        return value.to_owned();
     }
+    int_value(value)
+        .ok()
+        .flatten()
+        .and_then(|us| iso_from_seconds(us as f64 / 1e6))
+        .map_or_else(null, text)
 }
 
-fn ts_from_record(rec: &PyValue) -> Result<Option<String>, Raised> {
-    let Some(us) = py::get(rec, "__REALTIME_TIMESTAMP").filter(|v| v.is_truthy()) else {
+fn ts_from_record(record: JsonRef<'_>) -> Result<Option<String>, Raised> {
+    let Some(us) = record
+        .get("__REALTIME_TIMESTAMP")
+        .filter(|value| value.truthy())
+    else {
         return Ok(None);
     };
-    match pynumber::int_call(us.peel()) {
-        Ok(n) => Ok(i64::try_from(n)
-            .ok()
-            .and_then(|n| iso_from_seconds(n as f64 / 1e6))),
-        Err(e) if e.class == "TypeError" => Err(Raised::new(e.class, &e.message)),
+    match int_value(us) {
+        Ok(n) => Ok(n.and_then(|n| iso_from_seconds(n as f64 / 1e6))),
+        Err(e) if e.0.starts_with("TypeError:") => Err(e),
         Err(_) => Ok(None),
     }
 }
 
-/// `normalize(rec, source)`: a journald record -> event (MESSAGE may be a byte list).
-pub fn normalize(rec: &PyValue, source: &str) -> Result<Option<PyDict>, Raised> {
-    let msg = match py::get(rec, "MESSAGE") {
-        Some(PyValue::List(l)) => {
-            let mut bytes = vec![];
-            let mut ok = true;
-            for x in l {
-                match int_value(x).filter(|_| matches!(x.peel(), PyValue::Int(_) | PyValue::Bool(_))) {
-                    Some(n) if (0..=255).contains(&n) => bytes.push(n as u8),
-                    _ => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
-                String::from_utf8_lossy(&bytes).into_owned()
-            } else {
-                String::new()
-            }
-        }
-        Some(PyValue::Str(s)) => py::text(s),
-        Some(v) if !v.is_truthy() => String::new(),
-        None => String::new(),
-        Some(v) => {
+fn decode_message_bytes<'a>(items: impl IntoIterator<Item = JsonRef<'a>>) -> String {
+    let bytes: Option<Vec<_>> = items
+        .into_iter()
+        .map(|item| match item.number() {
+            Some(bb::ScalarNumber::Integer(n)) => u8::try_from(n).ok(),
+            Some(bb::ScalarNumber::Wide(n)) => n.parse().ok(),
+            Some(bb::ScalarNumber::Float(_)) => None,
+            None => item.boolean().map(u8::from),
+        })
+        .collect();
+    bytes.map_or_else(String::new, |bytes| py::decode_replace(&bytes))
+}
+
+/// Normalize the journal message and add the shared event metadata.
+fn normalize(record: JsonRef<'_>, source: &str) -> Result<Option<OpenJson>, Raised> {
+    let msg = match record.get("MESSAGE") {
+        Some(value) if value.is_array() => Cow::Owned(decode_message_bytes(value.elements())),
+        Some(value) if value.type_name() == "str" => value.text().unwrap_or_default(),
+        Some(value) if value.truthy() => {
             return Err(Raised::new(
                 "TypeError",
-                &format!("expected string or bytes-like object, got '{}'", v.type_name()),
-            ))
+                &format!(
+                    "expected string or bytes-like object, got '{}'",
+                    value.type_name()
+                ),
+            ));
         }
+        _ => Cow::Borrowed(""),
     };
-    let Some(mut ev) = parse_message(&msg) else {
+    let Some(mut fields) = message_fields(&msg) else {
         return Ok(None);
     };
-    let ts = ts_from_record(rec)?;
-    ev.set("ts", py::opt_str(ts.as_deref()));
-    ev.set("source", py::s(source));
-    if let Some(b) = py::get(rec, "_BOOT_ID").filter(|v| v.is_truthy()) {
-        ev.set("boot_id", b.clone());
+    fields.push(("ts", ts_from_record(record)?.map_or_else(null, text)));
+    fields.push(("source", text(source)));
+    if let Some(boot) = record.get("_BOOT_ID").filter(|value| value.truthy()) {
+        fields.push(("boot_id", boot.to_owned()));
     }
-    Ok(Some(ev))
+    Ok(Some(OpenJson::object(fields)))
 }
 
-/// One boot of `collect_boot_summaries`.
-#[derive(Clone)]
-pub struct Boot {
-    pub boot_id: PyValue,
-    pub is_current: bool,
-    pub first_ts: PyValue,
-    pub last_ts: PyValue,
-    pub tail_messages: Vec<String>,
+struct Boot {
+    boot_id: OpenJson,
+    is_current: bool,
+    first_ts: OpenJson,
+    last_ts: OpenJson,
+    tail_messages: Vec<String>,
 }
 
-/// `detect_unclean_boots(boots)`: non-current boots whose tail has no clean shutdown marker.
-pub fn detect_unclean_boots(boots: &[Boot]) -> Vec<PyDict> {
-    let mut out = vec![];
-    for b in boots {
-        if b.is_current {
-            continue;
-        }
-        if !clean_shutdown(&b.tail_messages.join("\n")) {
-            let mut d = PyDict::new();
-            d.set("kind", py::s("unclean_boot"));
-            d.set("boot_id", b.boot_id.clone());
-            d.set("first_ts", b.first_ts.clone());
-            d.set("last_ts", b.last_ts.clone());
-            d.set("reason", py::s("no_clean_shutdown_marker"));
-            out.push(d);
-        }
-    }
-    out
+fn detect_unclean_boots(boots: &[Boot]) -> Vec<OpenJson> {
+    boots
+        .iter()
+        .filter(|boot| !boot.is_current && !clean_shutdown(&boot.tail_messages.join("\n")))
+        .map(|boot| {
+            OpenJson::object([
+                ("kind", text("unclean_boot")),
+                ("boot_id", boot.boot_id.clone()),
+                ("first_ts", boot.first_ts.clone()),
+                ("last_ts", boot.last_ts.clone()),
+                ("reason", text("no_clean_shutdown_marker")),
+            ])
+        })
+        .collect()
 }
 
 fn run_capture(cmd: &[String], timeout: u64) -> Option<String> {
-    crate::proc::run(cmd, None, Some(timeout)).ok().map(|c| c.stdout)
+    crate::proc::run(cmd, None, Some(timeout))
+        .ok()
+        .map(|c| c.stdout)
 }
 
 /// `journal_read(unit, kernel, after_cursor)`: (records, last cursor); a failed run is ([], after_cursor).
 fn journal_read(
     unit: Option<&str>,
     kernel: bool,
-    after: Option<&PyValue>,
-) -> Result<(Vec<PyValue>, Option<PyValue>), Raised> {
+    after: Option<JsonRef<'_>>,
+) -> Result<(Vec<OpenJson>, Option<OpenJson>), Raised> {
     let mut cmd: Vec<String> = ["journalctl", "-o", "json", "--no-pager"]
         .iter()
         .map(|s| s.to_string())
@@ -438,10 +436,10 @@ fn journal_read(
         cmd.push("-u".into());
         cmd.push(u.into());
     }
-    match after.filter(|a| a.is_truthy()) {
+    match after.filter(|a| a.truthy()) {
         Some(a) => {
             cmd.push("--after-cursor".into());
-            cmd.push(bb::s(a));
+            cmd.push(a.display());
         }
         None => {
             cmd.push("-n".into());
@@ -449,26 +447,29 @@ fn journal_read(
         }
     }
     let Some(out) = run_capture(&cmd, 120) else {
-        return Ok((vec![], after.cloned()));
+        return Ok((vec![], after.map(JsonRef::to_owned)));
     };
     let mut rows = vec![];
-    let mut cursor = after.cloned();
+    let mut cursor = after.map(JsonRef::to_owned);
     for line in py::splitlines(&out) {
         let line = py::strip(&line);
         if line.is_empty() {
             continue;
         }
-        let Ok(rec) = agent_runtime_support::pyjson::loads(line) else {
+        let Ok(rec) = OpenJson::parse(line) else {
             continue;
         };
-        if !matches!(rec.peel(), PyValue::Dict(_)) {
+        if !rec.as_ref().is_object() {
             return Err(Raised::new(
                 "AttributeError",
-                &format!("'{}' object has no attribute 'get'", rec.type_name()),
+                &format!(
+                    "'{}' object has no attribute 'get'",
+                    rec.as_ref().type_name()
+                ),
             ));
         }
-        if let Some(c) = py::get(&rec, "__CURSOR") {
-            cursor = Some(c.clone());
+        if let Some(c) = rec.as_ref().get("__CURSOR") {
+            cursor = Some(c.to_owned());
         }
         rows.push(rec);
     }
@@ -483,26 +484,21 @@ fn collect_boot_summaries(tail_n: usize) -> Vec<Boot> {
     let Some(raw) = run_capture(&cmd, 60) else {
         return vec![];
     };
-    let boots = if py::strip(&raw).is_empty() {
-        PyValue::List(vec![])
-    } else {
-        match agent_runtime_support::pyjson::loads(&raw) {
-            Ok(v) => v,
-            Err(_) => return vec![],
-        }
+    let Ok(boots) = OpenJson::parse(&raw) else {
+        return vec![];
     };
-    let PyValue::List(boots) = boots.peel() else {
+    let Some(boots) = boots.as_ref().items() else {
         return vec![];
     };
     let mut out = vec![];
     for b in boots {
-        let idx = py::get(b, "index").cloned().unwrap_or(PyValue::None);
-        let bid = py::get(b, "boot_id").cloned().unwrap_or(PyValue::None);
+        let idx = b.get("index").unwrap_or(JsonRef::Native(&Value::Null));
+        let bid = b.get("boot_id").map_or_else(null, JsonRef::to_owned);
         let tail = run_capture(
             &[
                 "journalctl".into(),
                 "-b".into(),
-                bb::s(&idx),
+                idx.display(),
                 "-n".into(),
                 tail_n.to_string(),
                 "-o".into(),
@@ -512,16 +508,12 @@ fn collect_boot_summaries(tail_n: usize) -> Vec<Boot> {
             60,
         )
         .unwrap_or_default();
-        let is_current = match idx.peel() {
-            PyValue::Int(_) | PyValue::Bool(_) => int_value(&idx) == Some(0),
-            PyValue::Float(x) => *x == 0.0,
-            _ => false,
-        };
+        let is_current = matches!(idx.type_name(), "int" | "float" | "bool") && !idx.truthy();
         out.push(Boot {
             boot_id: bid,
             is_current,
-            first_ts: us_to_iso(py::get(b, "first_entry").unwrap_or(&PyValue::None)),
-            last_ts: us_to_iso(py::get(b, "last_entry").unwrap_or(&PyValue::None)),
+            first_ts: us_to_iso(b.get("first_entry")),
+            last_ts: us_to_iso(b.get("last_entry")),
             tail_messages: py::splitlines(&tail),
         });
     }
@@ -529,30 +521,30 @@ fn collect_boot_summaries(tail_n: usize) -> Vec<Boot> {
 }
 
 /// `load_cursors(events_dir)`: `{}` when absent or unreadable.
-pub fn load_cursors(events_dir: &str) -> PyValue {
+fn load_cursors(events_dir: &str) -> OpenJson {
     let p = bb::join(events_dir, CURSOR_FILE);
     if std::fs::metadata(&p).is_ok() {
-        return bb::load_json(&p).unwrap_or_else(|_| PyValue::Dict(PyDict::new()));
+        return OpenJson::read(&p).unwrap_or_else(|_| OpenJson::Native(json!({})));
     }
-    PyValue::Dict(PyDict::new())
+    OpenJson::Native(json!({}))
 }
 
 /// `save_cursors(events_dir, cursors)`: sorted-key indent-2 JSON, atomic, owner inherited.
-pub fn save_cursors(events_dir: &str, cursors: &PyValue) -> Result<(), Raised> {
+fn save_cursors(events_dir: &str, cursors: &OpenJson) -> Result<(), Raised> {
     bb::makedirs_as_ancestor_owner(events_dir)?;
     let p = bb::join(events_dir, CURSOR_FILE);
-    bb::write_atomic(&p, &(bb::dumps_sorted_pretty(cursors) + "\n"))?;
+    bb::write_atomic(&p, &(cursors.sorted_pretty() + "\n"))?;
     bb::inherit_dir_owner(&p, events_dir);
     Ok(())
 }
 
 /// `append_events(events_dir, events)`: grouped by month, months in sorted order.
-pub fn append_events(events_dir: &str, events: &[PyDict]) -> Result<(), Raised> {
+fn append_events(events_dir: &str, events: &[OpenJson]) -> Result<(), Raised> {
     bb::makedirs_as_ancestor_owner(events_dir)?;
-    let mut by_month: Vec<(String, Vec<&PyDict>)> = vec![];
+    let mut by_month: Vec<(String, Vec<&OpenJson>)> = vec![];
     for e in events {
-        let ts = match e.get("ts") {
-            Some(v) if v.is_truthy() => bb::s(v),
+        let ts = match e.as_ref().get("ts") {
+            Some(v) if v.truthy() => v.display(),
             _ => "0000-00".into(),
         };
         let month: String = ts.chars().take(7).collect();
@@ -566,7 +558,7 @@ pub fn append_events(events_dir: &str, events: &[PyDict]) -> Result<(), Raised> 
         let path = bb::join(events_dir, &format!("{month}.jsonl"));
         let mut body = String::new();
         for e in evs {
-            body.push_str(&bb::dumps_sorted(&PyValue::Dict(e.clone())));
+            body.push_str(&e.sorted_spaced());
             body.push('\n');
         }
         bb::append(&path, &body)?;
@@ -585,7 +577,7 @@ pub const DEFAULT_SOURCES: [(Option<&str>, bool); 7] = [
     (None, true),
 ];
 
-fn attr_err(v: &PyValue) -> Raised {
+fn attr_err(v: JsonRef<'_>) -> Raised {
     Raised::new(
         "AttributeError",
         &format!("'{}' object has no attribute 'get'", v.type_name()),
@@ -593,102 +585,96 @@ fn attr_err(v: &PyValue) -> Raised {
 }
 
 /// `collect(node_dir, detect_boots)`: harvest every source after its cursor; returns the new events.
-pub fn collect(node_dir: &str, detect_boots: bool) -> Result<Vec<PyDict>, Raised> {
+fn collect(node_dir: &str, detect_boots: bool) -> Result<Vec<OpenJson>, Raised> {
     let events_dir = bb::join(node_dir, "events");
-    let cv = load_cursors(&events_dir);
-    let PyValue::Dict(mut cursors) = cv.peel().clone() else {
-        return Err(attr_err(&cv));
-    };
-    let mut found: Vec<PyDict> = vec![];
+    let mut cursors = load_cursors(&events_dir);
+    if !cursors.as_ref().is_object() {
+        return Err(attr_err(cursors.as_ref()));
+    }
+    let mut found = Vec::new();
     for (unit, kernel) in DEFAULT_SOURCES {
         let key = if kernel {
             "kernel".to_string()
         } else {
             format!("unit:{}", unit.unwrap_or("None"))
         };
-        let (rows, cursor) = journal_read(unit, kernel, cursors.get(&key))?;
+        let (rows, cursor) = journal_read(unit, kernel, cursors.as_ref().get(&key))?;
         for rec in &rows {
-            if let Some(ev) = normalize(rec, &key)? {
+            if let Some(ev) = normalize(rec.as_ref(), &key)? {
                 found.push(ev);
             }
         }
-        if let Some(c) = cursor.filter(|c| c.is_truthy()) {
+        if let Some(c) = cursor.filter(|c| c.as_ref().truthy()) {
             cursors.set(&key, c);
         }
     }
     if detect_boots {
-        let mut seen: Vec<PyValue> = match cursors.get("_unclean_boots") {
-            None => vec![],
-            Some(PyValue::List(l)) => {
-                let mut v: Vec<PyValue> = vec![];
-                for x in l {
-                    if !v.contains(x) {
-                        v.push(x.clone());
-                    }
-                }
-                v
-            }
-            Some(PyValue::Str(s)) => {
-                let mut v: Vec<PyValue> = vec![];
-                for c in py::text(s).chars() {
-                    let x = py::s(&c.to_string());
-                    if !v.contains(&x) {
-                        v.push(x);
-                    }
-                }
-                v
-            }
-            Some(other) => {
+        let mut seen = Vec::new();
+        if let Some(prior) = cursors.as_ref().get("_unclean_boots") {
+            let previous: Vec<_> = if let Some(items) = prior.items() {
+                items.into_iter().map(JsonRef::to_owned).collect()
+            } else if let Some(string) = prior.text() {
+                string.chars().map(|c| text(c.to_string())).collect()
+            } else {
                 return Err(Raised::new(
                     "TypeError",
-                    &format!("'{}' object is not iterable", other.type_name()),
-                ))
+                    &format!("'{}' object is not iterable", prior.type_name()),
+                ));
+            };
+            for item in previous {
+                if !seen.contains(&item) {
+                    seen.push(item);
+                }
             }
-        };
+        }
         for mut ub in detect_unclean_boots(&collect_boot_summaries(40)) {
-            let bid = ub.get("boot_id").cloned().unwrap_or(PyValue::None);
+            let bid = ub
+                .as_ref()
+                .get("boot_id")
+                .map_or_else(null, JsonRef::to_owned);
             if seen.contains(&bid) {
                 continue;
             }
             seen.push(bid);
-            ub.set("source", py::s("boot_scan"));
-            let lt = ub.get("last_ts").cloned().unwrap_or(PyValue::None);
+            ub.set("source", text("boot_scan"));
+            let lt = ub
+                .as_ref()
+                .get("last_ts")
+                .map_or_else(null, JsonRef::to_owned);
             ub.set("ts", lt);
             found.push(ub);
         }
         // `sorted(seen)`: boot ids are strings (journald); mixed types would make Python raise
-        let mut texts: Vec<(Vec<u32>, PyValue)> = vec![];
-        for v in seen {
-            match v.peel() {
-                PyValue::Str(s) => texts.push((s.code_points().to_vec(), v.clone())),
-                other => {
-                    if texts.is_empty() && !matches!(other, PyValue::Str(_)) {
-                        texts.push((vec![], v.clone()));
-                    } else {
-                        return Err(Raised::new(
-                            "TypeError",
-                            "'<' not supported between instances",
-                        ));
-                    }
+        let mut texts = Vec::new();
+        for value in seen {
+            let key = match value.as_ref().string() {
+                Some(text) => text.code_points().collect(),
+                _ if texts.is_empty() => Vec::new(),
+                _ => {
+                    return Err(Raised::new(
+                        "TypeError",
+                        "'<' not supported between instances",
+                    ))
                 }
-            }
+            };
+            texts.push((key, value));
         }
         texts.sort_by(|a, b| a.0.cmp(&b.0));
         cursors.set(
             "_unclean_boots",
-            PyValue::List(texts.into_iter().map(|x| x.1).collect()),
+            OpenJson::array(texts.into_iter().map(|(_, value)| value)),
         );
     }
     if !found.is_empty() {
         append_events(&events_dir, &found)?;
     }
-    save_cursors(&events_dir, &PyValue::Dict(cursors))?;
+    save_cursors(&events_dir, &cursors)?;
     Ok(found)
 }
 
-fn boot(id: &str, cur: bool, first: PyValue, last: PyValue, tail: &[&str]) -> Boot {
+fn boot(id: &str, cur: bool, first: OpenJson, last: OpenJson, tail: &[&str]) -> Boot {
     Boot {
-        boot_id: py::s(id),
+        boot_id: text(id),
         is_current: cur,
         first_ts: first,
         last_ts: last,
@@ -699,22 +685,18 @@ fn boot(id: &str, cur: bool, first: PyValue, last: PyValue, tail: &[&str]) -> Bo
 fn self_test() -> i32 {
     let mut checks: Vec<(String, bool)> = vec![];
     let mut c = |n: &str, b: bool| checks.push((n.to_string(), b));
-    let gs = |e: &Option<PyDict>, k: &str| -> Option<String> {
-        e.as_ref()
-            .and_then(|d| d.get(k))
-            .and_then(|v| match v.peel() {
-                PyValue::Str(s) => Some(py::text(s)),
-                _ => None,
-            })
+    let parse_message = |message: &str| message_fields(message).map(OpenJson::object);
+    let gs = |e: &Option<OpenJson>, k: &str| -> Option<String> {
+        e.as_ref()?.as_ref().get(k)?.text().map(Cow::into_owned)
     };
-    let gi = |e: &Option<PyDict>, k: &str| -> Option<i64> {
-        e.as_ref().and_then(|d| d.get(k)).and_then(|v| match v.peel() {
-            PyValue::Int(n) => i64::try_from(n.clone()).ok(),
-            _ => None,
-        })
+    let gi = |e: &Option<OpenJson>, k: &str| -> Option<i64> {
+        let value = e.as_ref()?.as_ref().get(k)?;
+        (value.type_name() == "int")
+            .then(|| int_value(value).ok().flatten())
+            .flatten()
     };
     let kind_of = |m: &str| gs(&parse_message(m), "kind");
-    let is = |e: &Option<PyDict>, k: &str, v: &str| gs(e, k).as_deref() == Some(v);
+    let is = |e: &Option<OpenJson>, k: &str, v: &str| gs(e, k).as_deref() == Some(v);
 
     let e = parse_message("[mem-watchdog] TRIP MemAvailable=10186MiB < 10240MiB → docker kill 249d24630725 2026-07-22T08:48:59Z");
     c(
@@ -733,11 +715,17 @@ fn self_test() -> i32 {
             && gi(&e, "streak") == Some(3)
             && is(&e, "target", "abc123 def456"),
     );
-    let e = parse_message("[bb-watchdog] TRIP-ARM mem=40000MiB rate=6000MiB/s (디바운스 1/3) 2026-07-31T00:00:00Z");
-    c("TRIP-ARM(디바운스 진행) 파싱", is(&e, "kind", "watchdog_trip_arm"));
+    let e = parse_message(
+        "[bb-watchdog] TRIP-ARM mem=40000MiB rate=6000MiB/s (디바운스 1/3) 2026-07-31T00:00:00Z",
+    );
+    c(
+        "TRIP-ARM(디바운스 진행) 파싱",
+        is(&e, "kind", "watchdog_trip_arm"),
+    );
     c(
         "TRIP-nomatch 파싱",
-        kind_of("[bb-watchdog] TRIP-nomatch mem=5000MiB rate=10MiB/s (filter='@vllm' 매칭 0)").as_deref()
+        kind_of("[bb-watchdog] TRIP-nomatch mem=5000MiB rate=10MiB/s (filter='@vllm' 매칭 0)")
+            .as_deref()
             == Some("watchdog_trip_nomatch"),
     );
     c(
@@ -746,7 +734,8 @@ fn self_test() -> i32 {
     );
     c(
         "start 파싱",
-        kind_of("[bb-watchdog] start filter='@vllm' interval=1s").as_deref() == Some("watchdog_start"),
+        kind_of("[bb-watchdog] start filter='@vllm' interval=1s").as_deref()
+            == Some("watchdog_start"),
     );
     let e = parse_message("[mem-watchdog] TRIP MemAvailable=9000MiB < 10240MiB → target_kind=pgid pgid=4242 starttime=123456 SIGTERM→2s→SIGKILL 2026-09-23T00:00:00Z");
     c(
@@ -758,7 +747,10 @@ fn self_test() -> i32 {
             && is(&e, "action", "pgid_term_kill"),
     );
     let e = parse_message("[mem-watchdog] TRIP MemAvailable=10186MiB < 10240MiB → docker kill 249d24630725 2026-07-22T08:48:59Z");
-    c("컨테이너 TRIP 은 target_kind=container", is(&e, "target_kind", "container"));
+    c(
+        "컨테이너 TRIP 은 target_kind=container",
+        is(&e, "target_kind", "container"),
+    );
     let e = parse_message("[mem-watchdog] start filter='pgid:4242' target_kind=pgid pgid=4242 starttime=1 threshold=10240MiB");
     c(
         "pgid start 파싱 target_kind=pgid",
@@ -786,7 +778,7 @@ fn self_test() -> i32 {
     c(
         "열·전력 TRIP: 부재(na)는 None(0 으로 접지 않는다)",
         e.as_ref()
-            .is_some_and(|d| matches!(d.get("soc_temp_c"), Some(PyValue::None)))
+            .is_some_and(|d| d.as_ref().get("soc_temp_c").is_some_and(JsonRef::is_null))
             && gi(&e, "gpu_pwr_w") == Some(90),
     );
     let e = parse_message("[tp-watchdog] TRIP-DRYRUN rule=gpu_pwr_sustained gpu=90W soc=47C buckets=60/0 streak=0 → 실무장이었으면 docker kill cafe1234 2026-08-23T09:24:36Z");
@@ -807,7 +799,9 @@ fn self_test() -> i32 {
     let e = parse_message("[tp-watchdog] GPU-STALE 수집기 꼬리가 37s 뒤짐(>10s) — 전력 축 동결. 수집기 확인: systemctl status easy-vllm-blackbox-collect 2026-08-23T09:24:36Z");
     c(
         "전력 축 동결(stale) 파싱 — 조용한 무장해제를 사후에 본다",
-        is(&e, "kind", "thermal_gpu_stale") && gi(&e, "lag_s") == Some(37) && is(&e, "axis", "frozen"),
+        is(&e, "kind", "thermal_gpu_stale")
+            && gi(&e, "lag_s") == Some(37)
+            && is(&e, "axis", "frozen"),
     );
     c(
         "stale 해제 파싱",
@@ -817,7 +811,9 @@ fn self_test() -> i32 {
     let e = parse_message("[tp-watchdog] start mode=armed filter='@vllm' interval=1s params=/etc/easy-vllm/thermal_params.env node=/x/y");
     c(
         "열·전력 워치독 start 파싱(mode 보존)",
-        is(&e, "kind", "thermal_watchdog_start") && is(&e, "mode", "armed") && is(&e, "filter", "@vllm"),
+        is(&e, "kind", "thermal_watchdog_start")
+            && is(&e, "mode", "armed")
+            && is(&e, "filter", "@vllm"),
     );
     c(
         "열·전력 kill-ack 파싱(축별로 갈린다)",
@@ -834,94 +830,139 @@ fn self_test() -> i32 {
     let e = parse_message("[liveness] TRIP 엔진교착: running=1 reachable=1 progress 정체 600s(>=600) → docker kill mn-x 2026-07-31T00:00:00Z");
     c(
         "liveness TRIP 파싱",
-        is(&e, "kind", "liveness_trip") && gi(&e, "stalled_s") == Some(600) && is(&e, "target", "mn-x"),
+        is(&e, "kind", "liveness_trip")
+            && gi(&e, "stalled_s") == Some(600)
+            && is(&e, "target", "mn-x"),
     );
     let e = parse_message("earlyoom[123]: sending SIGTERM to process 4567 uid 0 \"VLLM::EngineCore\": badness 100, VmRSS 90000 MiB");
     c(
         "earlyoom 파싱",
-        is(&e, "kind", "earlyoom_kill") && gi(&e, "pid") == Some(4567) && is(&e, "process", "VLLM::EngineCore"),
+        is(&e, "kind", "earlyoom_kill")
+            && gi(&e, "pid") == Some(4567)
+            && is(&e, "process", "VLLM::EngineCore"),
     );
-    let e = parse_message("Out of memory: Killed process 8901 (python3) total-vm:100000kB, anon-rss:50000kB");
+    let e = parse_message(
+        "Out of memory: Killed process 8901 (python3) total-vm:100000kB, anon-rss:50000kB",
+    );
     c(
         "커널 OOM 파싱",
         is(&e, "kind", "kernel_oom_kill") && gi(&e, "pid") == Some(8901),
     );
-    c("무관 라인 -> None", parse_message("Started something.service").is_none());
+    c(
+        "무관 라인 -> None",
+        parse_message("Started something.service").is_none(),
+    );
     c("빈 입력 -> None", parse_message("").is_none());
 
     let boots = [
-        boot("b1", false, PyValue::int(1), PyValue::int(2), &["foo", "systemd-shutdown[1]: Powering off.", "bar"]),
-        boot("b2", false, PyValue::int(3), PyValue::int(4), &["[mem-watchdog] HB MemAvailable=24000MiB", "kernel: something"]),
-        boot("b3", true, PyValue::int(5), PyValue::int(6), &["still running"]),
+        boot(
+            "b1",
+            false,
+            OpenJson::Native(json!(1)),
+            OpenJson::Native(json!(2)),
+            &["foo", "systemd-shutdown[1]: Powering off.", "bar"],
+        ),
+        boot(
+            "b2",
+            false,
+            OpenJson::Native(json!(3)),
+            OpenJson::Native(json!(4)),
+            &[
+                "[mem-watchdog] HB MemAvailable=24000MiB",
+                "kernel: something",
+            ],
+        ),
+        boot(
+            "b3",
+            true,
+            OpenJson::Native(json!(5)),
+            OpenJson::Native(json!(6)),
+            &["still running"],
+        ),
     ];
     let ub = detect_unclean_boots(&boots);
-    let has = |id: &str| ub.iter().any(|x| x.get("boot_id") == Some(&py::s(id)));
+    let has = |id: &str| {
+        ub.iter()
+            .any(|x| x.as_ref().get("boot_id").and_then(JsonRef::text).as_deref() == Some(id))
+    };
     c("정상 종료 부팅은 제외", !has("b1"));
     c("종료 흔적 없는 부팅 = 부정클린", has("b2"));
     c("현재 부팅은 판정 제외", !has("b3"));
     c(
         "'Reached target Reboot' 도 정상으로 인정",
-        detect_unclean_boots(&[boot("b4", false, PyValue::None, PyValue::None, &["Reached target Reboot."])]).is_empty(),
+        detect_unclean_boots(&[boot(
+            "b4",
+            false,
+            null(),
+            null(),
+            &["Reached target Reboot."],
+        )])
+        .is_empty(),
     );
     c(
         "epoch 0 -> 1970-01-01T00:00:00Z",
-        us_to_iso(&PyValue::int(0)) == py::s("1970-01-01T00:00:00Z"),
+        us_to_iso(Some(JsonRef::Native(&json!(0))))
+            .as_ref()
+            .text()
+            .as_deref()
+            == Some("1970-01-01T00:00:00Z"),
     );
     let probe: i64 = 1785464193;
-    let back = match us_to_iso(&PyValue::int(probe * 1_000_000)) {
-        PyValue::Str(s) => crate::pytime::strptime(&py::text(&s), "%Y-%m-%dT%H:%M:%SZ").map(|d| d.epoch()),
+    let back = match us_to_iso(Some(JsonRef::Native(&json!(probe * 1_000_000))))
+        .as_ref()
+        .text()
+    {
+        Some(s) => crate::pytime::strptime(&s, "%Y-%m-%dT%H:%M:%SZ").map(|d| d.epoch()),
         _ => None,
     };
     c("정수 μs 변환 왕복 일치", back == Some(probe));
     c(
         "문자열은 그대로 통과",
-        us_to_iso(&py::s("2026-07-31T00:00:00Z")) == py::s("2026-07-31T00:00:00Z"),
+        us_to_iso(Some(JsonRef::Native(&json!("2026-07-31T00:00:00Z"))))
+            .as_ref()
+            .text()
+            .as_deref()
+            == Some("2026-07-31T00:00:00Z"),
     );
-    c("None 은 None", matches!(us_to_iso(&PyValue::None), PyValue::None));
+    c("None 은 None", us_to_iso(None).as_ref().is_null());
     let ub_int = detect_unclean_boots(&[boot(
         "b5",
         false,
-        PyValue::None,
-        us_to_iso(&PyValue::int(1785464193000000i64)),
+        null(),
+        us_to_iso(Some(JsonRef::Native(&json!(1785464193000000i64)))),
         &["nothing clean here"],
     )]);
     c(
         "부정클린 이벤트의 ts 가 문자열",
-        !ub_int.is_empty() && matches!(ub_int[0].get("last_ts"), Some(PyValue::Str(_))),
+        !ub_int.is_empty()
+            && ub_int[0]
+                .as_ref()
+                .get("last_ts")
+                .and_then(JsonRef::text)
+                .is_some(),
     );
 
     let td = bb::TempDir::new();
     let nd = bb::join(td.path(), "spark-x");
     let ed = bb::join(&nd, "events");
-    let rec = py::dict(vec![
-        (
-            "MESSAGE",
-            py::s("[bb-watchdog] TRIP mem=5000MiB rate=2000MiB/s streak=3 → docker kill zz 2026-07-31T00:00:00Z"),
-        ),
-        ("__REALTIME_TIMESTAMP", py::s("1785464193000000")),
-        ("_BOOT_ID", py::s("bootA")),
-        ("__CURSOR", py::s("s=1;i=2")),
-    ]);
-    let ev = normalize(&rec, "unit:test").unwrap_or(None);
+    let rec = json!({
+        "MESSAGE": "[bb-watchdog] TRIP mem=5000MiB rate=2000MiB/s streak=3 → docker kill zz 2026-07-31T00:00:00Z",
+        "__REALTIME_TIMESTAMP": "1785464193000000",
+        "_BOOT_ID": "bootA",
+        "__CURSOR": "s=1;i=2",
+    });
+    let ev = normalize(JsonRef::Native(&rec), "unit:test").unwrap_or(None);
     c(
         "정규화: ts UTC 변환",
         gs(&ev, "ts").is_some_and(|t| t.ends_with('Z') && t.starts_with("2026-")),
     );
     c("정규화: boot_id 보존", is(&ev, "boot_id", "bootA"));
     c("정규화: source 부착", is(&ev, "source", "unit:test"));
-    let rec_bytes = py::dict(vec![
-        (
-            "MESSAGE",
-            PyValue::List(
-                b"Out of memory: Killed process 1 (x)"
-                    .iter()
-                    .map(|b| PyValue::int(*b as i64))
-                    .collect(),
-            ),
-        ),
-        ("__REALTIME_TIMESTAMP", py::s("1785464193000000")),
-    ]);
-    let nb = normalize(&rec_bytes, "k").unwrap_or(None);
+    let rec_bytes = json!({
+        "MESSAGE": b"Out of memory: Killed process 1 (x)".as_slice(),
+        "__REALTIME_TIMESTAMP": "1785464193000000",
+    });
+    let nb = normalize(JsonRef::Native(&rec_bytes), "k").unwrap_or(None);
     c("MESSAGE 바이트열 처리", is(&nb, "kind", "kernel_oom_kill"));
     if let Some(ev) = &ev {
         let _ = append_events(&ed, std::slice::from_ref(ev));
@@ -931,14 +972,19 @@ fn self_test() -> i32 {
         .map(|t| py::strip(&t).split('\n').count())
         .unwrap_or(0);
     c("append 는 월별 파일에 누적", n == 2);
-    let _ = save_cursors(&ed, &py::dict(vec![("unit:test", py::s("s=1;i=2"))]));
+    let _ = save_cursors(&ed, &OpenJson::Native(json!({"unit:test":"s=1;i=2"})));
     c(
         "커서 저장/복원",
-        py::get_str(&load_cursors(&ed), "unit:test").as_deref() == Some("s=1;i=2"),
+        load_cursors(&ed)
+            .as_ref()
+            .get("unit:test")
+            .and_then(JsonRef::text)
+            .as_deref()
+            == Some("s=1;i=2"),
     );
     c(
         "커서 파일 부재 시 빈 dict",
-        matches!(load_cursors(&bb::join(td.path(), "nope")), PyValue::Dict(d) if d.is_empty()),
+        load_cursors(&bb::join(td.path(), "nope")) == OpenJson::Native(json!({})),
     );
     drop(td);
 
@@ -951,7 +997,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 
@@ -980,7 +1026,11 @@ fn run(a: &argp::Parsed) -> R<i32> {
     let found = collect(nd, !a.flag(2)).map_err(Fail::Raise)?;
     let mut by_kind: Vec<(String, i64)> = vec![];
     for e in &found {
-        let k = e.get("kind").map(bb::s).unwrap_or_default();
+        let k = e
+            .as_ref()
+            .get("kind")
+            .map(JsonRef::display)
+            .unwrap_or_default();
         match by_kind.iter_mut().find(|x| x.0 == k) {
             Some(x) => x.1 += 1,
             None => by_kind.push((k, 1)),

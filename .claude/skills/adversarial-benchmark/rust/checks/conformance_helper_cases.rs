@@ -2,32 +2,35 @@
 //! (`data/conformance/helper_cases.json`, `transport_cases.json`), the decoding and newline rules of the readers
 //! against the interpreter's behaviour, and the early exit of `main` when a source is missing.
 
+use std::path::Path;
 #[path = "conformance_common.rs"]
 mod common;
 
 use common::*;
+use sweep_stop::campaign_record::{record_int, record_points, record_text};
 use sweep_stop::conformance::{emit, read, read_optional_strict, Raised};
 use sweep_stop::conformance_checks::main;
 use sweep_stop::conformance_native::native_value;
 use sweep_stop::dataset_prep::Recorder;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
-fn outcome_record(result: Result<PyValue, Raised>, stdout: Option<&Recorder>) -> PyDict {
-    let mut record = PyDict::new();
+fn outcome_record(result: Result<Record, Raised>, stdout: Option<&Recorder>) -> Record {
+    let mut record = Record::Object(Vec::new());
     match result {
         Ok(value) => {
-            record.set("kind", PyValue::str("value"));
+            record.set("kind", record_text("value"));
             record.set("value", value);
         }
         Err(raised) => {
-            record.set("kind", PyValue::str("exception"));
-            record.set("type", PyValue::str(raised.failure().class));
-            record.set("message", PyValue::Str(raised.failure().message.clone()));
+            record.set("kind", record_text("exception"));
+            record.set("type", record_text(raised.failure().class()));
+            record.set(
+                "message",
+                record_points(raised.failure().message().clone().into()),
+            );
         }
     }
     if let Some(recorder) = stdout {
-        record.set("stdout", PyValue::Str(recorder.stdout.clone()));
+        record.set("stdout", record_text(&recorder.stdout));
     }
     record
 }
@@ -42,7 +45,7 @@ fn emitter_cases_match_the_frozen_original() {
         }
         let arguments = dict(field(case, "arguments"));
         let mut console = Recorder::default();
-        let result = emit(field(arguments, "results"), &mut console).map(PyValue::Bool);
+        let result = emit(field(arguments, "results"), &mut console).map(Record::Bool);
         let record = outcome_record(result, Some(&console));
         expected_matches(&record, dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
@@ -62,8 +65,8 @@ fn reader_cases_match_the_frozen_original() {
         let tree = Tree::new("read");
         tree.materialize(dict(field(case, "before")));
         let name = text(field(dict(field(case, "arguments")), "name"));
-        let result = read(&tree.context(), &PyStr::new(&name))
-            .map(|found| found.map_or(PyValue::None, |text| PyValue::str(&text)));
+        let result = read(&tree.context(), Path::new(&name))
+            .map(|found| found.map_or(Record::Null, |text| record_text(&text)));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
         seen += 1;
@@ -84,7 +87,7 @@ fn transport_cases_match_the_frozen_original() {
             field(arguments, "operation"),
             field(arguments, "arguments"),
         )
-        .map(PyValue::Str);
+        .map(|text| record_text(&text));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
         seen += 1;
@@ -112,7 +115,7 @@ fn reader_replacement_decoding_follows_the_interpreter() {
     for (bytes, expected) in cases {
         let tree = Tree::new("decode");
         tree.write("data.txt", bytes);
-        let found = read(&tree.context(), &PyStr::new("data.txt")).expect("read");
+        let found = read(&tree.context(), Path::new("data.txt")).expect("read");
         assert_eq!(found.as_deref(), Some(expected), "{bytes:?}");
     }
 }
@@ -122,8 +125,8 @@ fn reading_a_name_that_is_absolute_ignores_the_scripts_directory() {
     let tree = Tree::new("absolute");
     let other = Tree::new("absolute-target");
     other.write("x.txt", b"elsewhere");
-    let path = other.path("x.txt").to_string_lossy().into_owned();
-    let found = read(&tree.context(), &PyStr::new(&path)).expect("read");
+    let path = other.path("x.txt");
+    let found = read(&tree.context(), &path).expect("read");
     assert_eq!(found.as_deref(), Some("elsewhere"));
 }
 
@@ -140,8 +143,8 @@ fn an_unreadable_file_is_an_os_error_not_none() {
     if std::fs::read(tree.path("data.txt")).is_ok() {
         return; // running with privileges that ignore file modes: the case cannot arise
     }
-    let error = read(&tree.context(), &PyStr::new("data.txt")).unwrap_err();
-    assert_eq!(error.failure().class, "PermissionError");
+    let error = read(&tree.context(), Path::new("data.txt")).unwrap_err();
+    assert_eq!(error.failure().class(), "PermissionError");
     assert!(
         error
             .repr()
@@ -158,15 +161,15 @@ fn optional_strict_reads_return_empty_for_os_errors_and_raise_for_bad_utf8() {
     tree.write("bom.txt", b"\xef\xbb\xbfx");
     tree.write("bad.txt", b"ok\xffno");
     std::fs::create_dir_all(tree.path("dir")).expect("directory");
-    let path = |name: &str| PyStr::new(&tree.path(name).to_string_lossy());
+    let path = |name: &str| tree.path(name);
     assert_eq!(read_optional_strict(&path("good.txt")).unwrap(), "한\n글");
     assert_eq!(read_optional_strict(&path("bom.txt")).unwrap(), "\u{feff}x");
     assert_eq!(read_optional_strict(&path("missing.txt")).unwrap(), "");
     assert_eq!(read_optional_strict(&path("dir")).unwrap(), "");
     let error = read_optional_strict(&path("bad.txt")).unwrap_err();
-    assert_eq!(error.failure().class, "UnicodeDecodeError");
+    assert_eq!(error.failure().class(), "UnicodeDecodeError");
     assert_eq!(
-        error.failure().message.to_utf8().unwrap(),
+        error.failure().message(),
         "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
     );
     assert_eq!(
@@ -189,7 +192,7 @@ fn main_stops_after_the_existence_checks_when_a_source_is_missing() {
     let status = main(&tree.context(), &mut console).expect("main");
     assert_eq!(status, 1);
     assert_eq!(
-        console.stdout.to_utf8().unwrap(),
+        console.stdout,
         "PASS 파일 존재: sweep_bench.sh\nFAIL 파일 존재: render_report.sh\nPASS 파일 존재: publish_benchmark_record.sh\nPASS 파일 존재: lite_metrics_api.sh\n\nfull ⊇ lite conformance: 3/4 FAIL\n"
     );
 }
@@ -201,16 +204,14 @@ fn a_transport_that_cannot_start_is_reported_with_its_python_arguments() {
     std::fs::create_dir_all(tree.path("bench_reporting_api.sh")).expect("directory");
     let error = native_value(
         &tree.context(),
-        &PyValue::str("render_report.build_md"),
-        &PyValue::Dict(PyDict::new()),
+        &record_text("render_report.build_md"),
+        &Record::Object(Vec::new()),
     )
     .unwrap_err();
-    assert_eq!(error.failure().class, "RuntimeError");
+    assert_eq!(error.failure().class(), "RuntimeError");
     assert!(error
         .failure()
-        .message
-        .to_utf8()
-        .unwrap()
+        .message()
         .starts_with("native reporting call failed: "));
 }
 
@@ -226,10 +227,9 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
         b"exec >&- 2>&-\ncat > \"$(dirname \"$0\")/received.bin\"\n",
     );
     let payload = "x".repeat(262_144);
-    let mut arguments = PyDict::new();
-    arguments.set("payload", PyValue::str(&payload));
-    let operation = PyValue::str("closed-output");
-    let arguments = PyValue::Dict(arguments);
+    let mut arguments = Record::Object(Vec::new());
+    arguments.set("payload", record_text(&payload));
+    let operation = record_text("closed-output");
     let started = std::time::Instant::now();
     let error = native_value(&tree.context(), &operation, &arguments).unwrap_err();
     assert!(
@@ -237,16 +237,16 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
         "took {:?}",
         started.elapsed()
     );
-    assert_eq!(error.failure().class, "JSONDecodeError");
+    assert_eq!(error.failure().class(), "JSONDecodeError");
     assert_eq!(
-        error.failure().message.to_utf8().unwrap(),
+        error.failure().message(),
         "Expecting value: line 1 column 1 (char 0)"
     );
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str("conformance"));
+    let mut row = Record::Object(Vec::new());
+    row.set("id", record_text("conformance"));
     row.set("operation", operation);
     row.set("arguments", arguments);
-    let expected = format!("{}\n", PyValue::Dict(row).dumps_ascii().expect("JSON"));
+    let expected = format!("{}\n", dump(&row));
     let received = std::fs::read(tree.path("received.bin")).expect("received request");
     assert_eq!(
         received.len(),
@@ -270,9 +270,9 @@ fn the_lite_metrics_call_without_a_limit_writes_waits_and_answers() {
     let lite = LiteMetrics::beside_adapter(&tree.context());
     let started = std::time::Instant::now();
     let answer = lite
-        .call("build", &[("raw", &PyValue::str(&"y".repeat(400_000)))])
+        .call("build", &[("raw", &record_text(&"y".repeat(400_000)))])
         .expect("answer");
-    assert_eq!(answer, PyValue::int(7));
+    assert_eq!(answer, record_int(7));
     assert!(started.elapsed() >= std::time::Duration::from_millis(300));
     let received = std::fs::read(tree.path("received.bin")).expect("received request");
     assert!(
@@ -296,12 +296,10 @@ fn strict_read_errors_report_whole_file_positions_for_large_files() {
     truncated.extend_from_slice(b"\xe2\x82");
     tree.write("truncated.txt", &truncated);
     let message = |name: &str| {
-        read_optional_strict(&PyStr::new(&tree.path(name).to_string_lossy()))
+        read_optional_strict(&tree.path(name))
             .unwrap_err()
             .failure()
-            .message
-            .to_utf8()
-            .unwrap()
+            .message()
     };
     assert_eq!(
         message("large.txt"),

@@ -1,14 +1,16 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
-use crate::business::{map_torch_cuda_arch, require, resolve, sm_from_manifest};
-use crate::manifest::{is_file, load_manifest, World};
-use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
+use crate::business::{
+    map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
 };
+use crate::manifest::{is_file, load_manifest_value, World};
+use crate::tagged::Argument;
+use crate::thrown::{Done, Thrown};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::json;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use recipe_runtime::escalation::Raised;
+use std::path::PathBuf;
 
 /// The program name of `sys.argv[0]` in the command line (every usage and error text says `resolve_build_track.py`).
 pub const PROGRAM: &str = "resolve_build_track.sh";
@@ -41,13 +43,13 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--torch-pin"],
                 "torch_pin",
-                Kind::Text,
+                Kind::Utf8,
                 Some("resolve_torch_pin.sh 의 torch_pin (예: 2.11.0)"),
             ),
             option(
                 &["--sm-arch"],
                 "sm_arch",
-                Kind::Text,
+                Kind::Utf8,
                 Some("GPU compute-capability (예: sm_121a | 121a | 12.1a). manifest 보다 우선"),
             ),
             option(
@@ -91,65 +93,51 @@ pub(crate) fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// `os.path.basename(path)`: what follows the last `/`.
-pub(crate) fn basename(path: &PyStr) -> String {
-    let shown = path.to_utf8().unwrap_or_else(|| {
-        String::from_utf8_lossy(&path.to_surrogateescape_bytes().unwrap_or_default()).into_owned()
-    });
-    shown.rsplit('/').next().unwrap_or("").to_string()
-}
-
 /// `print(text)`: the text and then its newline, two writes, each of which can fail before the next step.
-fn print(world: &mut World<'_>, text: &PyStr) -> Done<()> {
+fn print(world: &mut World<'_>, text: &str) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&PyStr::new("\n"))
+    world.host.out("\n")
 }
 
-pub(crate) fn exit_with(code: i64) -> Box<Thrown> {
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&code.to_string()));
-    raised.code = Some(Box::new(PyValue::int(code)));
-    Thrown::plain(raised)
+pub(crate) fn exit_with(code: i32) -> Box<Thrown> {
+    Thrown::plain(Raised::exit(code))
 }
 
 /// The `ArgumentError` behind a usage error whose message names an argument; the errors `parse_args` itself reports (`unrecognized arguments`)
 /// are not raised from one.
-pub(crate) fn argument_error(message: &PyStr) -> Option<Raised> {
-    let shown = message.to_utf8()?;
-    let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
-    detail
-        .starts_with("argument ")
-        .then(|| Raised::new("ArgumentError", "argparse", PyStr::new(detail)))
-}
-
-fn text_value(values: &std::collections::BTreeMap<&'static str, Value>, key: &str) -> PyValue {
-    match values.get(key) {
-        Some(Value::Text(text)) => PyValue::Str(text.clone()),
-        _ => PyValue::None,
-    }
+pub(crate) fn argument_error(message: &str) -> Option<Raised> {
+    let detail = message.trim_end_matches('\n').rsplit_once(": error: ")?.1;
+    detail.starts_with("argument ").then(|| {
+        Raised::plain_kind(
+            recipe_runtime::error::ErrorKind::Argument,
+            "argparse",
+            detail.to_owned(),
+        )
+    })
 }
 
 /// `ap.parse_args()` over `sys.argv[1:]`: the values, or the `SystemExit` of help and of a usage error, with what argparse wrote.
 fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'static str, Value>> {
     let program = world
         .argv
-        .first()
+        .program_name()
         .ok_or_else(|| Thrown::builtin("IndexError", "list index out of range"))?;
-    let spec = spec(&basename(program));
-    let outcome = parse(&spec, &world.argv[1..], world.columns);
+    let spec = spec(&program);
+    let outcome = world.argv.parse(&spec, world.columns);
     let (status, stdout, stderr) = match outcome {
         Outcome::Values(values) => return Ok(values),
         Outcome::Exit {
             status,
             stdout,
             stderr,
-        } => (status, stdout, stderr),
+        } => (status, stdout, stderr.to_string()),
     };
     let mut message = None;
     if !stdout.is_empty() {
         world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() {
-        let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+        let usage = format_usage(&spec, terminal_width(world.columns));
         let (head, rest) = split_usage(&usage, &stderr);
         world.host.parser_error(&head, &rest);
         message = Some(rest);
@@ -158,16 +146,15 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
     // in place of the `SystemExit`; raised inside the `except ArgumentError` handler it has that error as its implicit context.
     if let Some(mut failure) = world.host.take_parser_failure() {
         if failure.raised.cause.is_none() {
-            if let Some(context) = message.as_ref().and_then(argument_error) {
+            if let Some(context) = message.as_deref().and_then(argument_error) {
                 failure.raised.cause = Some(Box::new(context));
                 failure.raised.via_context = true;
             }
         }
         return Err(failure);
     }
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&status.to_string()));
-    raised.code = Some(Box::new(PyValue::int(status)));
-    if let Some(context) = message.as_ref().and_then(argument_error) {
+    let mut raised = Raised::exit(status);
+    if let Some(context) = message.as_deref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
     }
@@ -175,36 +162,32 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(usage: &PyStr, report: &PyStr) -> (PyStr, PyStr) {
-    let (head, all) = (usage.code_points(), report.code_points());
-    if all.starts_with(head) {
-        (
-            usage.clone(),
-            PyStr::from_code_points(all[head.len()..].to_vec()),
-        )
-    } else {
-        (PyStr::default(), report.clone())
+pub(crate) fn split_usage(usage: &str, report: &str) -> (String, String) {
+    match report.strip_prefix(usage) {
+        Some(rest) => (usage.to_owned(), rest.to_owned()),
+        None => (String::new(), report.to_owned()),
     }
 }
 
 /// `_self_test()`: the same assertions through the same functions, then the one line it prints.
-pub fn self_test(world: &mut World<'_>) -> Done<PyValue> {
-    let none = PyValue::None;
-    let decision = |pin: &str, arch: &PyValue| -> Done<String> {
-        let resolved = resolve(&PyValue::str(pin), arch)?;
-        let PyValue::Dict(map) = resolved else {
+pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
+    let none = Argument::None;
+    let decision = |pin: &str, arch: &Argument| -> Done<String> {
+        let resolved = resolve(&Argument::str(pin), arch)?;
+        let Argument::Dict(map) = resolved else {
             unreachable!("resolve returns a dict")
         };
-        let Some(PyValue::Dict(track)) = map.get("build_track") else {
+        let Some(Argument::Dict(track)) = map.get("build_track") else {
             unreachable!("a build_track")
         };
         Ok(match track.get("decision") {
-            Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
+            Some(Argument::Str(text)) => text.as_str().map(str::to_owned).unwrap_or_default(),
             _ => String::new(),
         })
     };
-    let check =
-        |condition: bool, message: &str| require(&PyValue::Bool(condition), &PyValue::str(message));
+    let check = |condition: bool, message: &str| {
+        require(&Argument::Bool(condition), &Argument::str(message))
+    };
     check(
         decision("2.11.0", &none)? == "source-build",
         "2.11 source build",
@@ -219,118 +202,106 @@ pub fn self_test(world: &mut World<'_>) -> Done<PyValue> {
     )?;
     check(decision("2.10.0", &none)? == "wheel", "2.10 wheel")?;
     check(decision("2.9.1", &none)? == "wheel", "2.9 wheel")?;
-    let resolved = resolve(&PyValue::str("2.11.0"), &none)?;
+    let resolved = resolve(&Argument::str("2.11.0"), &none)?;
     let arbiter = match &resolved {
-        PyValue::Dict(map) => match map.get("build_track") {
-            Some(PyValue::Dict(track)) => track.get("arbiter").cloned(),
+        Argument::Dict(map) => match map.get("build_track") {
+            Some(Argument::Dict(track)) => track.get("arbiter").cloned(),
             _ => None,
         },
         _ => None,
     };
     check(
-        matches!(arbiter, Some(PyValue::Str(ref text)) if text.equals("smoke")),
+        matches!(arbiter, Some(Argument::Str(ref text)) if text.as_str() == Some("smoke")),
         "smoke arbiter",
     )?;
-    let maps = |arg: PyValue, want: Option<&str>, message: &str| -> Done<PyValue> {
+    let maps = |arg: Argument, want: Option<&str>, message: &str| -> Done<Argument> {
         let got = map_torch_cuda_arch(&arg)?;
         let same = match (&got, want) {
-            (PyValue::Str(text), Some(want)) => text.equals(want),
-            (PyValue::None, None) => true,
+            (Argument::Str(text), Some(want)) => text.as_str() == Some(want),
+            (Argument::None, None) => true,
             _ => false,
         };
         check(same, message)
     };
-    maps(PyValue::str("sm_121a"), Some("12.1a"), "sm_121a mapping")?;
-    maps(PyValue::str("121a"), Some("12.1a"), "121a mapping")?;
-    maps(PyValue::str("sm_90a"), Some("9.0a"), "sm_90a mapping")?;
-    maps(PyValue::str("89"), Some("8.9"), "89 mapping")?;
-    maps(PyValue::str("12.1a"), Some("12.1a"), "12.1a mapping")?;
+    maps(Argument::str("sm_121a"), Some("12.1a"), "sm_121a mapping")?;
+    maps(Argument::str("121a"), Some("12.1a"), "121a mapping")?;
+    maps(Argument::str("sm_90a"), Some("9.0a"), "sm_90a mapping")?;
+    maps(Argument::str("89"), Some("8.9"), "89 mapping")?;
+    maps(Argument::str("12.1a"), Some("12.1a"), "12.1a mapping")?;
     maps(
-        PyValue::str("12.0"),
+        Argument::str("12.0"),
         Some("12.0"),
         "12.0(RTX 5090 · nvidia-smi compute_cap) mapping",
     )?;
-    maps(PyValue::None, None, "None arch mapping")?;
+    maps(Argument::None, None, "None arch mapping")?;
     check(
         decision("garbage", &none)? == "source-build",
         "invalid version fail-closed",
     )?;
     print(
         world,
-        &PyStr::new("[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상"),
+        "[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상",
     )?;
-    Ok(PyValue::None)
+    Ok(Argument::None)
 }
 
 /// `main()`: reads `sys.argv[1:]`; the proposal is printed as JSON (`ensure_ascii=False`, indent 2).
-pub fn main(world: &mut World<'_>) -> Done<PyValue> {
+pub fn main(world: &mut World<'_>) -> Done<Argument> {
     let values = parse_arguments(world)?;
     if values.contains_key("self_test") {
         self_test(world)?;
-        return Ok(PyValue::None);
+        return Ok(Argument::None);
     }
-    let torch_pin = text_value(&values, "torch_pin");
-    if !torch_pin.is_truthy() {
-        let line =
-            PyStr::new("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
-        world.host.err(&line)?;
-        world.host.err(&PyStr::new("\n"))?;
+    let Some(torch_pin) = crate::gate_cli::text(&values, "torch_pin").filter(|pin| !pin.is_empty())
+    else {
+        let line = "{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}";
+        world.host.err(line)?;
+        world.host.err("\n")?;
         return Err(exit_with(2));
-    }
-    let mut sm_arch = text_value(&values, "sm_arch");
-    let mut sm_source = PyValue::str("--sm-arch");
-    if !sm_arch.is_truthy() {
-        let manifest_option = text_value(&values, "manifest");
-        let mpath = if manifest_option.is_truthy() {
-            manifest_option
-        } else if let Some(Value::Text(topology)) = values.get("topology") {
-            let mut path = PyStr::new("output/");
-            path.push_py(topology);
-            path.push_str("/manifest.yaml");
-            PyValue::Str(path)
-        } else {
-            PyValue::str("manifest.yaml")
-        };
-        let PyValue::Str(path_text) = &mpath else {
-            unreachable!("a manifest path is text")
-        };
-        let manifest = if is_file(world, path_text) {
-            load_manifest(world, &mpath)?
-        } else {
-            PyValue::Dict(PyDict::new())
-        };
-        let PyValue::Tuple(pair) = sm_from_manifest(&manifest)? else {
-            unreachable!("sm_from_manifest returns a pair")
-        };
-        sm_arch = pair[0].clone();
-        sm_source = match &pair[1] {
-            PyValue::Str(key) => {
-                let mut source = PyStr::new("manifest[");
-                source.push_py(key);
-                source.push_str("]");
-                PyValue::Str(source)
-            }
-            _ => PyValue::None,
-        };
-    }
-    let PyValue::Dict(mut out) = resolve(&torch_pin, &sm_arch)? else {
-        unreachable!("resolve returns a dict")
     };
-    let Some(PyValue::Dict(mut source_build)) = out.get("source_build").cloned() else {
-        unreachable!("a source_build")
+    let (sm_arch, sm_source) = if let Some(arch) =
+        crate::gate_cli::text(&values, "sm_arch").filter(|arch| !arch.is_empty())
+    {
+        (Some(arch), Some("--sm-arch".to_owned()))
+    } else {
+        let mpath = if let Some(manifest) =
+            crate::gate_cli::path(&values, "manifest").filter(|path| !path.as_os_str().is_empty())
+        {
+            manifest
+        } else if let Some(topology) = crate::gate_cli::text(&values, "topology") {
+            PathBuf::from("output").join(topology).join("manifest.yaml")
+        } else {
+            PathBuf::from("manifest.yaml")
+        };
+        let manifest = if is_file(world, &mpath) {
+            load_manifest_value(world, &mpath)?
+        } else {
+            json!({})
+        };
+        match native_manifest_arch(&manifest)? {
+            Some((arch, key)) => (Some(arch), Some(format!("manifest[{key}]"))),
+            None => (None, None),
+        }
     };
-    source_build.set("sm_arch_input", sm_arch);
-    source_build.set("sm_arch_source", sm_source);
-    if matches!(source_build.get("torch_cuda_arch"), Some(PyValue::None)) {
-        source_build.set(
-            "note",
-            PyValue::str("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)"),
-        );
-    }
-    out.set("source_build", PyValue::Dict(source_build));
-    let shown = PyValue::Dict(out)
-        .dumps_pretty()
-        .map_err(|error| Thrown::builtin(error.python_type(), &error.to_string()))?;
+    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_deref())?;
+    let shown = format_proposal(track, arch, sm_arch, sm_source);
     print(world, &shown)?;
-    Ok(PyValue::None)
+    Ok(Argument::None)
+}
+
+fn format_proposal(
+    track: TrackProposal,
+    arch: Option<String>,
+    input: Option<String>,
+    source: Option<String>,
+) -> String {
+    let missing_arch = arch.is_none();
+    let mut report = json!({
+        "build_track": {"decision": track.decision, "rationale": track.rationale, "arbiter": "smoke"},
+        "source_build": {"torch_cuda_arch": arch, "sm_arch_input": input, "sm_arch_source": source},
+    });
+    if missing_arch {
+        report["source_build"]["note"] = json!("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)");
+    }
+    json::pretty(&report)
 }

@@ -6,9 +6,9 @@
 //! the callers formerly produced with an inline `python3 -c`.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
+use recipe_runtime::operation_record::{integer, string, Layout};
 use std::path::{Path, PathBuf};
 
 pub const PROGRAM: &str = "budget_preflight.sh";
@@ -69,7 +69,7 @@ pub fn spec() -> Spec {
             opt(
                 &["--declared-gmu-yaml"],
                 "declared_gmu_yaml",
-                Kind::Text,
+                Kind::Utf8,
                 Some("서빙 yaml 경로 — gpu-memory-utilization 을 여기서 뽑아 --declared-gmu 와 같이 기재한다(값이 없으면 기재 행 없음 · 실패 ✗)"),
             ),
             opt(&["--json"], "json", Kind::Flag, None),
@@ -114,8 +114,14 @@ pub fn constants(repo: &Path) -> Result<(i64, i64, i64), String> {
 
 /// The three declaration constants from `bash <launcher> --emit-params <tmp> --mem-total-mib 1` (DEFAULTS only).
 fn constants_from_launcher(sh: &Path) -> Result<(i64, i64, i64), String> {
-    let dir = std::env::temp_dir().join(format!("budget-preflight-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    let dir = std::env::temp_dir().join(format!(
+        "budget-preflight-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join("eta_params.env");
     let st = std::process::Command::new("bash")
@@ -131,7 +137,13 @@ fn constants_from_launcher(sh: &Path) -> Result<(i64, i64, i64), String> {
     let _ = std::fs::remove_dir_all(&dir);
     match st {
         Ok(s) if s.success() => {}
-        Ok(s) => return Err(format!("{} --emit-params rc={}", sh.display(), s.code().unwrap_or(-1))),
+        Ok(s) => {
+            return Err(format!(
+                "{} --emit-params rc={}",
+                sh.display(),
+                s.code().unwrap_or(-1)
+            ))
+        }
         Err(e) => return Err(e.to_string()),
     }
     let get = |k: &str| -> Option<i64> {
@@ -140,7 +152,11 @@ fn constants_from_launcher(sh: &Path) -> Result<(i64, i64, i64), String> {
             .and_then(|v| v.parse::<f64>().ok())
             .map(|x| x as i64)
     };
-    match (get("BB_DECL_MARGIN_MIB="), get("BB_DECL_MIN_CEILING_MIB="), get("BB_ABS_BAND_MIB=")) {
+    match (
+        get("BB_DECL_MARGIN_MIB="),
+        get("BB_DECL_MIN_CEILING_MIB="),
+        get("BB_ABS_BAND_MIB="),
+    ) {
         (Some(a), Some(b), Some(c)) => Ok((a, b, c)),
         _ => Err("KeyError".into()),
     }
@@ -281,12 +297,12 @@ pub fn declared_gmu_from_yaml(path: &str) -> Option<String> {
     None
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    string(text)
 }
 
-fn int_or_none(value: Option<i64>) -> PyValue {
-    value.map(PyValue::int).unwrap_or(PyValue::None)
+fn int_or_none(value: Option<i64>) -> Record {
+    value.map(integer).unwrap_or(Record::Null)
 }
 
 /// The declared-gmu record row (a pure statement; nothing decides on it).
@@ -295,13 +311,19 @@ pub fn declared_gmu_row(
     mem_total: Option<i64>,
     weights: Option<i64>,
     kv: Option<i64>,
-) -> PyDict {
-    let mut row = PyDict::new();
+) -> Record {
+    let mut row = Record::Object(Vec::new());
     row.set("provenance", s("declared"));
-    row.set("gmu", PyValue::Float(gmu));
+    row.set("gmu", Record::Float(gmu));
     row.set("status", s("recorded"));
-    for key in ["mem_total_mib", "expected_vllm_share_mib", "weights_mib", "kv_mib", "residual_mib"] {
-        row.set(key, PyValue::None);
+    for key in [
+        "mem_total_mib",
+        "expected_vllm_share_mib",
+        "weights_mib",
+        "kv_mib",
+        "residual_mib",
+    ] {
+        row.set(key, Record::Null);
     }
     row.set("premise", s(DECLARED_GMU_PREMISE));
     row.set(
@@ -325,75 +347,71 @@ pub fn declared_gmu_row(
         return row;
     };
     let share = (gmu * mem_total as f64) as i64;
-    row.set("mem_total_mib", PyValue::int(mem_total));
-    row.set("expected_vllm_share_mib", PyValue::int(share));
-    row.set("weights_mib", PyValue::int(weights));
-    row.set("kv_mib", PyValue::int(kv));
-    row.set("residual_mib", PyValue::int(share - weights - kv));
+    row.set("mem_total_mib", integer(mem_total));
+    row.set("expected_vllm_share_mib", integer(share));
+    row.set("weights_mib", integer(weights));
+    row.set("kv_mib", integer(kv));
+    row.set("residual_mib", integer(share - weights - kv));
     row
 }
 
-fn report_dict(r: &Report) -> PyDict {
-    let mut d = PyDict::new();
-    d.set("floor_mib", PyValue::int(r.floor));
-    d.set("arm_ceiling_mib", PyValue::int(r.ceiling));
-    d.set("overhead_max_mib", PyValue::int(r.overhead_max));
-    d.set("declare_ok", PyValue::Bool(r.declare_ok));
+fn report_dict(r: &Report) -> Record {
+    let mut d = Record::Object(Vec::new());
+    d.set("floor_mib", integer(r.floor));
+    d.set("arm_ceiling_mib", integer(r.ceiling));
+    d.set("overhead_max_mib", integer(r.overhead_max));
+    d.set("declare_ok", Record::Bool(r.declare_ok));
     d.set("bench_floor_mib", int_or_none(r.bench_floor));
     d.set(
         "bench_ok",
-        r.bench_ok.map(PyValue::Bool).unwrap_or(PyValue::None),
+        r.bench_ok.map(Record::Bool).unwrap_or(Record::Null),
     );
-    d.set("bench_budget_max_mib", PyValue::int(r.bench_budget_max));
-    d.set("decl_margin_mib", PyValue::int(r.margin));
-    d.set("decl_min_ceiling_mib", PyValue::int(r.min_ceiling));
-    d.set("abs_band_mib", PyValue::int(r.abs_band));
+    d.set("bench_budget_max_mib", integer(r.bench_budget_max));
+    d.set("decl_margin_mib", integer(r.margin));
+    d.set("decl_min_ceiling_mib", integer(r.min_ceiling));
+    d.set("abs_band_mib", integer(r.abs_band));
     d.set(
         "reasons",
-        PyValue::List(r.reasons.iter().map(|x| s(x)).collect()),
+        Record::Array(r.reasons.iter().map(|x| s(x)).collect()),
     );
     d
 }
 
-fn dumps(dict: &PyDict) -> String {
-    PyValue::Dict(dict.clone())
-        .dumps_unicode()
-        .ok()
-        .and_then(|t| t.to_utf8())
-        .unwrap_or_default()
+fn dumps(dict: &Record) -> String {
+    crate::protocol_record::unicode(dict, Layout::Compact).unwrap_or_default()
 }
 
-fn get_int(d: &PyDict, key: &str) -> Option<i64> {
-    match d.get(key)?.peel() {
-        PyValue::Int(n) => num_traits::ToPrimitive::to_i64(n),
+fn get_int(d: &Record, key: &str) -> Option<i64> {
+    match d.get(key)? {
+        Record::Integer(n) => n.parse().ok(),
         _ => None,
     }
 }
 
-fn get_str(d: &PyDict, key: &str) -> Option<String> {
-    match d.get(key)?.peel() {
-        PyValue::Str(t) => t.to_utf8(),
+fn get_str(d: &Record, key: &str) -> Option<String> {
+    match d.get(key)? {
+        Record::String(t) => t.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
-pub fn show(value: Option<&PyValue>) -> String {
-    match value.map(|v| v.peel()) {
-        Some(PyValue::Int(n)) => n.to_string(),
-        Some(PyValue::Float(f)) => gate_cli::float_repr(*f),
-        Some(PyValue::Str(t)) => t.to_utf8().unwrap_or_default(),
-        Some(PyValue::Bool(true)) => "True".into(),
-        Some(PyValue::Bool(false)) => "False".into(),
+pub fn show(value: Option<&Record>) -> String {
+    match value {
+        Some(Record::Integer(n)) => n.to_string(),
+        Some(Record::Float(f)) => gate_cli::float_repr(*f),
+        Some(Record::String(t)) => t.as_str().map(str::to_owned).unwrap_or_default(),
+        Some(Record::Bool(true)) => "True".into(),
+        Some(Record::Bool(false)) => "False".into(),
         _ => "None".into(),
     }
 }
 
-fn premise_head(row: &PyDict) -> String {
+fn premise_head(row: &Record) -> String {
     let premise = get_str(row, "premise").unwrap_or_default();
     premise.split(" — ").next().unwrap_or("").to_string()
 }
 
-fn emit_text(out: &PyDict, a_json: bool) {
+fn emit_text(out: &Record, a_json: bool) {
     if a_json {
         gate_cli::write_out(&format!("{}\n", dumps(out)));
         return;
@@ -405,10 +423,10 @@ fn emit_text(out: &PyDict, a_json: bool) {
         ),
         None => "(선언된 바닥 사용)".to_string(),
     };
-    let declare_ok = matches!(out.get("declare_ok"), Some(PyValue::Bool(true)));
+    let declare_ok = matches!(out.get("declare_ok"), Some(Record::Bool(true)));
     let bench = match out.get("bench_ok") {
-        Some(PyValue::Bool(true)) => "OK",
-        Some(PyValue::Bool(false)) => "BLOCK",
+        Some(Record::Bool(true)) => "OK",
+        Some(Record::Bool(false)) => "BLOCK",
         _ => "n/a",
     };
     let mut text = format!(
@@ -417,12 +435,12 @@ fn emit_text(out: &PyDict, a_json: bool) {
         get_int(out, "arm_ceiling_mib").unwrap_or(0),
         if declare_ok { "OK" } else { "BLOCK" },
     );
-    if let Some(PyValue::List(reasons)) = out.get("reasons") {
+    if let Some(Record::Array(reasons)) = out.get("reasons") {
         for r in reasons {
             text.push_str(&format!("  - {}\n", show(Some(r))));
         }
     }
-    if let Some(PyValue::Dict(row)) = out.get("declared_gmu_row") {
+    if let Some(row @ Record::Object(_)) = out.get("declared_gmu_row") {
         let status = get_str(row, "status").unwrap_or_default();
         if status == "recorded" {
             text.push_str(&format!(
@@ -443,7 +461,7 @@ fn emit_text(out: &PyDict, a_json: bool) {
     gate_cli::write_out(&text);
 }
 
-fn gmu_line(row: Option<&PyDict>) -> String {
+fn gmu_line(row: Option<&Record>) -> String {
     match row {
         None => "서빙 yaml 에 gpu-memory-utilization 수치 없음 — 기재 행 없음".to_string(),
         Some(r) => format!(
@@ -464,13 +482,12 @@ fn render(mode: &str) -> i32 {
     if std::io::Read::read_to_end(&mut std::io::stdin(), &mut raw).is_err() {
         return 1;
     }
-    let text = PyStr::from_surrogateescape(&raw);
-    let Ok(PyValue::Dict(d)) = agent_runtime_support::pyjson::loads_text(&text) else {
+    let Ok(d @ Record::Object(_)) = crate::protocol_record::read_line(&raw) else {
         gate_cli::write_err("[budget-preflight] FAIL: --render 입력이 JSON 보고서가 아니다\n");
         return 1;
     };
-    let row = match d.get("declared_gmu_row").map(|v| v.peel()) {
-        Some(PyValue::Dict(r)) => Some(r.clone()),
+    let row = match d.get("declared_gmu_row") {
+        Some(r @ Record::Object(_)) => Some(r.clone()),
         _ => None,
     };
     let mut out = String::new();
@@ -482,7 +499,7 @@ fn render(mode: &str) -> i32 {
                 show(d.get("arm_ceiling_mib")),
                 show(d.get("decl_min_ceiling_mib"))
             ));
-            if let Some(PyValue::List(reasons)) = d.get("reasons") {
+            if let Some(Record::Array(reasons)) = d.get("reasons") {
                 for r in reasons {
                     out.push_str(&format!("  · {}\n", show(Some(r))));
                 }
@@ -494,7 +511,7 @@ fn render(mode: &str) -> i32 {
         }
         "gmu" => out.push_str(&format!("{}\n", gmu_line(row.as_ref()))),
         _ => {
-            if let Some(PyValue::List(reasons)) = d.get("reasons") {
+            if let Some(Record::Array(reasons)) = d.get("reasons") {
                 for r in reasons {
                     out.push_str(&format!("     · {}\n", show(Some(r))));
                 }
@@ -525,7 +542,7 @@ fn normpath(path: &Path) -> PathBuf {
     out
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,
@@ -563,12 +580,12 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
     if let Some(floor) = int("floor_mib") {
         let r = preflight(consts, 0, 0, 0, 0, bench_budget, Some(floor));
         let mut out = report_dict(&r);
-        out.set("weights_mib", PyValue::None);
-        out.set("ple_applied_mib", PyValue::None);
+        out.set("weights_mib", Record::Null);
+        out.set("ple_applied_mib", Record::Null);
         if let Some(g) = declared_gmu {
             let mut row = declared_gmu_row(g, None, None, None);
             row.set("gmu_source", s(&gmu_source));
-            out.set("declared_gmu_row", PyValue::Dict(row));
+            out.set("declared_gmu_row", row);
         }
         emit_text(&out, as_json);
         return if r.bench_ok != Some(false) { 0 } else { 5 };
@@ -605,12 +622,12 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
     };
     let r = preflight(consts, mem_total, weights, kv, overhead, bench_budget, None);
     let mut out = report_dict(&r);
-    out.set("weights_mib", PyValue::int(weights));
-    out.set("ple_applied_mib", PyValue::int(applied));
+    out.set("weights_mib", integer(weights));
+    out.set("ple_applied_mib", integer(applied));
     if let Some(g) = declared_gmu {
         let mut row = declared_gmu_row(g, Some(mem_total), Some(weights), Some(kv));
         row.set("gmu_source", s(&gmu_source));
-        out.set("declared_gmu_row", PyValue::Dict(row));
+        out.set("declared_gmu_row", row);
     }
     emit_text(&out, as_json);
     if !r.declare_ok {
@@ -622,11 +639,15 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
     }
 }
 
-fn self_test(script: Option<&PyStr>) -> i32 {
+fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let mut failures: Vec<String> = Vec::new();
     let mut ck = |name: &str, cond: bool, detail: &str| {
         let mark = if cond { "  [PASS] " } else { "  [FAIL] " };
-        let tail = if cond { String::new() } else { format!(" {detail}") };
+        let tail = if cond {
+            String::new()
+        } else {
+            format!(" {detail}")
+        };
         gate_cli::write_out(&format!("{mark}{name}{tail}\n"));
         if !cond {
             failures.push(name.to_string());
@@ -793,7 +814,10 @@ fn self_test(script: Option<&PyStr>) -> i32 {
     };
     let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let (w_res, _) = resident_weights_mib(nv4, tp, Some(ple), false);
-    for (label, w_case) in [("통과 구성 nv4+res", w_res), ("차단 구성 fp8+res", fp8 / tp)] {
+    for (label, w_case) in [
+        ("통과 구성 nv4+res", w_res),
+        ("차단 구성 fp8+res", fp8 / tp),
+    ] {
         let base = v(&[
             "--mem-total-mib",
             &mem.to_string(),
@@ -812,11 +836,11 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         };
         let (rc0, j0) = cli(&with(&[], true));
         let (rc1, j1) = cli(&with(&["--declared-gmu", "0.85"], true));
-        let d0 = agent_runtime_support::pyjson::loads(&j0).ok();
-        let d1 = agent_runtime_support::pyjson::loads(&j1).ok();
+        let d0 = crate::protocol_record::read(&j0).ok();
+        let d1 = crate::protocol_record::read(&j1).ok();
         let row = match d1.as_ref() {
-            Some(PyValue::Dict(d)) => match d.get("declared_gmu_row") {
-                Some(PyValue::Dict(r)) => Some(r.clone()),
+            Some(d @ Record::Object(_)) => match d.get("declared_gmu_row") {
+                Some(r @ Record::Object(_)) => Some(r.clone()),
                 _ => None,
             },
             _ => None,
@@ -835,15 +859,22 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         );
         // the original JSON of the run without the record equals the other run minus its record row, byte for byte
         let stripped = match d1 {
-            Some(PyValue::Dict(d)) => {
-                let mut copy = PyDict::new();
-                if let Some(PyValue::Dict(base_d)) = d0.as_ref() {
-                    let _ = base_d;
-                }
+            Some(d @ Record::Object(_)) => {
+                let mut copy = Record::Object(Vec::new());
                 for key in [
-                    "floor_mib", "arm_ceiling_mib", "overhead_max_mib", "declare_ok", "bench_floor_mib", "bench_ok",
-                    "bench_budget_max_mib", "decl_margin_mib", "decl_min_ceiling_mib", "abs_band_mib", "reasons",
-                    "weights_mib", "ple_applied_mib",
+                    "floor_mib",
+                    "arm_ceiling_mib",
+                    "overhead_max_mib",
+                    "declare_ok",
+                    "bench_floor_mib",
+                    "bench_ok",
+                    "bench_budget_max_mib",
+                    "decl_margin_mib",
+                    "decl_min_ceiling_mib",
+                    "abs_band_mib",
+                    "reasons",
+                    "weights_mib",
+                    "ple_applied_mib",
                 ] {
                     if let Some(x) = d.get(key) {
                         copy.set(key, x.clone());
@@ -853,7 +884,8 @@ fn self_test(script: Option<&PyStr>) -> i32 {
             }
             _ => String::new(),
         };
-        let d0_has_row = matches!(&d0, Some(PyValue::Dict(d)) if d.get("declared_gmu_row").is_some());
+        let d0_has_row =
+            matches!(&d0, Some(d @ Record::Object(_)) if d.get("declared_gmu_row").is_some());
         ck(
             &format!("★기재 {label}: 인자 유무로 종료코드·기존 JSON 필드가 바이트 동일(arm 산식 불변 · 게이트 ✗)"),
             rc0 == rc1 && !d0_has_row && stripped == j0.trim(),
@@ -886,9 +918,9 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         cli(&a)
     };
     let status_of = |json: &str| -> Option<String> {
-        match agent_runtime_support::pyjson::loads(json).ok()? {
-            PyValue::Dict(d) => match d.get("declared_gmu_row")? {
-                PyValue::Dict(r) => get_str(r, "status"),
+        match crate::protocol_record::read(json).ok()? {
+            d @ Record::Object(_) => match d.get("declared_gmu_row")? {
+                r @ Record::Object(_) => get_str(r, "status"),
                 _ => None,
             },
             _ => None,
@@ -900,13 +932,28 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         rc4 == 0 && status_of(&j4).as_deref() == Some("invalid"),
         &format!("→ rc={rc4}"),
     );
-    let (rc5, j5) = cli(&v(&["--json", "--floor-mib", "30000", "--bench-budget-mib", "8192", "--declared-gmu", "0.85"]));
+    let (rc5, j5) = cli(&v(&[
+        "--json",
+        "--floor-mib",
+        "30000",
+        "--bench-budget-mib",
+        "8192",
+        "--declared-gmu",
+        "0.85",
+    ]));
     ck(
         "★기재: 벤치 진입 경로(바닥 선언)에서는 not_applicable 로 적는다(몫·잔차를 지어내지 않는다)",
         rc5 == 0 && status_of(&j5).as_deref() == Some("not_applicable"),
         &format!("→ rc={rc5} {j5}"),
     );
-    let (rc6, t6) = cli(&v(&["--floor-mib", "30000", "--bench-budget-mib", "8192", "--declared-gmu", "0.85"]));
+    let (rc6, t6) = cli(&v(&[
+        "--floor-mib",
+        "30000",
+        "--bench-budget-mib",
+        "8192",
+        "--declared-gmu",
+        "0.85",
+    ]));
     ck(
         "★기재 텍스트: 산출하지 않은 행(not_applicable)은 None 산술을 찍지 않고 사유만 싣는다",
         rc6 == 0 && t6.contains("status=not_applicable") && !t6.contains("None"),
@@ -915,21 +962,43 @@ fn self_test(script: Option<&PyStr>) -> i32 {
     let tmp = std::env::temp_dir().join(format!("pf_yaml_gmu_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     let cases: [(&str, &str, Option<&str>); 8] = [
-        ("수치", "model: x\ngpu-memory-utilization: 0.85\nmax-model-len: 8192\n", Some("0.85")),
-        ("따옴표+주석", "gpu-memory-utilization: \"0.8\"   # 손 편집\n", Some("0.8")),
+        (
+            "수치",
+            "model: x\ngpu-memory-utilization: 0.85\nmax-model-len: 8192\n",
+            Some("0.85"),
+        ),
+        (
+            "따옴표+주석",
+            "gpu-memory-utilization: \"0.8\"   # 손 편집\n",
+            Some("0.8"),
+        ),
         ("밑줄 키", "gpu_memory_utilization: 0.9\n", Some("0.9")),
-        ("주석 줄만(생성기 설명 주석)", "# gpu-memory-utilization = startup free-memory 게이트\n", None),
+        (
+            "주석 줄만(생성기 설명 주석)",
+            "# gpu-memory-utilization = startup free-memory 게이트\n",
+            None,
+        ),
         ("키 부재", "model: x\nmax-model-len: 8192\n", None),
         ("비수치", "gpu-memory-utilization: auto\n", None),
         ("점 두 개", "gpu-memory-utilization: 0.8.5\n", None),
-        ("첫 줄만(중복 키)", "gpu-memory-utilization: 0.7\ngpu-memory-utilization: 0.9\n", Some("0.7")),
+        (
+            "첫 줄만(중복 키)",
+            "gpu-memory-utilization: 0.7\ngpu-memory-utilization: 0.9\n",
+            Some("0.7"),
+        ),
     ];
     let fx = tmp.join("c.yaml");
     for (label, text, want) in cases {
         let _ = std::fs::write(&fx, text);
         let got = declared_gmu_from_yaml(&fx.to_string_lossy());
         ck(
-            &format!("★기재 추출({label}) → {}", match want { Some(w) => format!("'{w}'"), None => "None".into() }),
+            &format!(
+                "★기재 추출({label}) → {}",
+                match want {
+                    Some(w) => format!("'{w}'"),
+                    None => "None".into(),
+                }
+            ),
             got.as_deref() == want,
             &format!("→ {got:?}"),
         );
@@ -940,19 +1009,22 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         "",
     );
     let serve = tmp.join("serve.yaml");
-    let _ = std::fs::write(&serve, "model: x\ngpu-memory-utilization: 0.85   # 배포 gmu\n");
+    let _ = std::fs::write(
+        &serve,
+        "model: x\ngpu-memory-utilization: 0.85   # 배포 gmu\n",
+    );
     let serve_s = serve.to_string_lossy().into_owned();
     let (rcy, jy) = run_cli(&["--json"], &["--declared-gmu-yaml", &serve_s]);
-    let rowy = match agent_runtime_support::pyjson::loads(&jy).ok() {
-        Some(PyValue::Dict(d)) => match d.get("declared_gmu_row") {
-            Some(PyValue::Dict(r)) => Some(r.clone()),
+    let rowy = match crate::protocol_record::read(&jy).ok() {
+        Some(d @ Record::Object(_)) => match d.get("declared_gmu_row") {
+            Some(r @ Record::Object(_)) => Some(r.clone()),
             _ => None,
         },
         _ => None,
     };
     let yaml_ok = rcy == 0
         && rowy.as_ref().is_some_and(|r| {
-            matches!(r.get("gmu"), Some(PyValue::Float(g)) if *g == 0.85)
+            matches!(r.get("gmu"), Some(Record::Float(g)) if *g == 0.85)
                 && get_str(r, "status").as_deref() == Some("recorded")
                 && get_str(r, "gmu_source").is_some_and(|x| x.starts_with("serving-yaml("))
                 && get_str(r, "premise").as_deref() == Some(DECLARED_GMU_PREMISE)
@@ -971,7 +1043,10 @@ fn self_test(script: Option<&PyStr>) -> i32 {
         rc_na == rc_no && t_na == t_no,
         "",
     );
-    let (rc_both, _) = run_cli(&[], &["--declared-gmu", "0.8", "--declared-gmu-yaml", &serve_s]);
+    let (rc_both, _) = run_cli(
+        &[],
+        &["--declared-gmu", "0.8", "--declared-gmu-yaml", &serve_s],
+    );
     ck(
         "★기재 음성대조: --declared-gmu 와 --declared-gmu-yaml 을 함께 주면 exit 2(값의 출처가 둘이 되지 않게)",
         rc_both == 2,
@@ -981,8 +1056,19 @@ fn self_test(script: Option<&PyStr>) -> i32 {
     let _ = std::fs::remove_file(&serve);
     let _ = std::fs::remove_dir(&tmp);
     let wiring: [(&str, &Path, &[&str]); 2] = [
-        ("멀티", &mn, &["--declared-gmu-yaml \"output/multi/configs/${CONFIG}.yaml\""]),
-        ("싱글", &sg, &["--declared-gmu-yaml \"$CFGYAML\"", "CFGYAML=\"output/single/configs/${CONFIG}.yaml\""]),
+        (
+            "멀티",
+            &mn,
+            &["--declared-gmu-yaml \"output/multi/configs/${CONFIG}.yaml\""],
+        ),
+        (
+            "싱글",
+            &sg,
+            &[
+                "--declared-gmu-yaml \"$CFGYAML\"",
+                "CFGYAML=\"output/single/configs/${CONFIG}.yaml\"",
+            ],
+        ),
     ];
     for (label, path, tokens) in wiring {
         let Some(body) = read(path) else {
@@ -1009,7 +1095,15 @@ fn self_test(script: Option<&PyStr>) -> i32 {
     let fails = failures.len();
     gate_cli::write_out(&format!(
         "[budget_preflight] {}\n",
-        if fails == 0 { "PASS".to_string() } else { format!("FAIL ({fails})") }
+        if fails == 0 {
+            "PASS".to_string()
+        } else {
+            format!("FAIL ({fails})")
+        }
     ));
-    if fails == 0 { 0 } else { 1 }
+    if fails == 0 {
+        0
+    } else {
+        1
+    }
 }

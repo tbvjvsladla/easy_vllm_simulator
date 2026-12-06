@@ -82,33 +82,63 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
+      "callee": "terraforming_node/rust/checks/host_safety_contract.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K5: HOST C2·C5·C6·C7 의 대체 계약 시험(install_host_safety.sh·install_node_blackbox.sh 는 bb_host 런처)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/common.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K5: 옛 install_node_blackbox.sh 의 sudoers 배치 증거(C6)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/host_safety.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K5: 옛 install_host_safety.sh 증거(C2·C5·C6)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/node_blackbox/purge_host_safety.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/install.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K5: 옛 install_node_blackbox.sh 증거(C7)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/units.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K5: 옛 install_host_safety.sh 증거(C1·C5·C6)"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)가 Rust 소스·계약 시험으로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/purge.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K7: 옛 purge_host_safety.sh 증거(C9, 그 경로는 bb_host purge 런처)"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/verify.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K6: 옛 verify_node_blackbox.sh 증거(C7, 그 경로는 bb_host verify 런처)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
@@ -220,25 +250,43 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/accessor.ts",
+      "callee": "wiki-desk/rust/src/accessor.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/concurrency.ts",
+      "callee": "wiki-desk/rust/src/shelf.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/gateway.ts",
+      "callee": "wiki-desk/rust/src/shelf/requests.rs",
+      "phase": "verification_plane",
+      "reason": "서고 멱등 원장 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/shelf/sources.rs",
+      "phase": "verification_plane",
+      "reason": "서고 원문 키별 소유자 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/shelf/transaction.rs",
+      "phase": "verification_plane",
+      "reason": "서고 저널 복구 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/gateway.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
@@ -328,33 +376,63 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
+      "callee": "terraforming_node/rust/checks/host_safety_contract.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K5: HOST C2·C5·C6·C7 의 대체 계약 시험"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/common.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K5: 옛 install_node_blackbox.sh 의 sudoers 배치 증거(C6)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/host_safety.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K5: 옛 install_host_safety.sh 증거(C2·C5·C6)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/node_blackbox/purge_host_safety.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/install.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K5: 옛 install_node_blackbox.sh 증거(C7)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/units.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K5: 옛 install_host_safety.sh 증거(C1·C5·C6)"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)가 Rust 소스·계약 시험으로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/purge.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K7: 옛 purge_host_safety.sh 증거(C9)"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/verify.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K6: 옛 verify_node_blackbox.sh 증거(C7)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
@@ -466,45 +544,45 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/accessor.ts",
+      "callee": "wiki-desk/rust/src/accessor.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/concurrency.ts",
+      "callee": "wiki-desk/rust/src/shelf.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/gateway.ts",
+      "callee": "wiki-desk/rust/src/shelf/requests.rs",
+      "phase": "verification_plane",
+      "reason": "서고 멱등 원장 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/shelf/sources.rs",
+      "phase": "verification_plane",
+      "reason": "서고 원문 키별 소유자 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/shelf/transaction.rs",
+      "phase": "verification_plane",
+      "reason": "서고 저널 복구 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/gateway.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
-    },
-    {
-      "caller": ".claude/policies/runtime/completion_gate.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
-    },
-    {
-      "caller": ".claude/policies/runtime/doc_naming.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
-    },
-    {
-      "caller": ".claude/policies/runtime/evidence_publisher.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
     },
     {
       "caller": ".claude/rust/policy-audit/src/arch.rs",
@@ -772,6 +850,12 @@
     },
     {
       "caller": ".claude/rust/policy-distribution/src/checks.rs",
+      "callee": "wiki-desk/rust/Cargo.toml",
+      "phase": "verification_plane",
+      "reason": "배포 검증이 서가·검색·전송·형식 시험을 노드 로컬 Rust로 오프라인 실행한다"
+    },
+    {
+      "caller": ".claude/rust/policy-distribution/src/checks.rs",
       "callee": "{name}/SKILL.md",
       "phase": "verification_plane",
       "reason": "Codex 발견 폐포 — EXPECTED_SKILLS의 닫힌 public skill 집합에서 각 wrapper의 canonical SKILL.md 실재를 검증한다(plan_26102623)"
@@ -790,15 +874,9 @@
     },
     {
       "caller": ".claude/rust/policy-gate/src/doc_naming.rs",
-      "callee": "adversarial-benchmark/scripts/doc_naming_native.py",
+      "callee": "wiki-desk/rust/target/release/wiki-doc-naming",
       "phase": "runtime_operational",
-      "reason": "벤치 명명 SSOT 재수출 — 정본 모듈 객체를 그대로 다시 내보낸다(사본 ✗ · plan_26090410 P0.5b)"
-    },
-    {
-      "caller": ".claude/rust/policy-gate/src/doc_naming.rs",
-      "callee": "wiki-desk/src/doc_naming.ts",
-      "phase": "runtime_operational",
-      "reason": "명명 SSOT shim — 산문 명명 정본(TS)을 subprocess 로 부르고 정규식 원문을 받는다(구현 복제 ✗ · plan_26101912 D6)"
+      "reason": "명명 SSOT shim — Rust 명명 실행체를 호출해 산문 이름과 정규식 원문을 받는다"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_hint.rs",
@@ -952,9 +1030,21 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
-      "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/units.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — c4 K5: earlyoom 기본값이 install_host_safety.sh 에서 bb_host units.rs 로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — c4 K10: 킬 술어 표 시험의 존재를 본다(h18)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
+      "callee": "terraforming_node/rust/src/hostsafety",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — c4 K10: 킬 술어(target.rs)·데몬 공용 모듈(daemon.rs)·세 워치독 소스를 읽는다(h18)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
@@ -971,12 +1061,6 @@
     {
       "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
       "callee": "vllm-recipe-explorer",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
-      "callee": "vllm-recipe-explorer/SKILL.md",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1036,13 +1120,25 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
+      "callee": "terraforming_node/rust/checks/host_safety_contract.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+      "reason": "claim 술어 — HOST C2·C5·C6·C7 이 기대는 계약 시험 사례가 남아 있는지 읽는다(c4 K5)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
+      "callee": "terraforming_node/rust/src/hostsafety",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(텍스트 읽기) — c4 K5: 설치기 논리가 bb_host 의 src/hostsafety/*.rs 로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
+      "callee": "terraforming_node/rust/src/hostsafety.rs",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — bb_host 명령줄(--apply·--with-kdump 인자 정의)을 읽는다(c4 K5)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
+      "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1063,6 +1159,12 @@
       "callee": "terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
+      "callee": "terraforming_node/scripts/rust_bootstrap.sh",
+      "phase": "verification_plane",
+      "reason": "LIBRARY_GROUNDING_FAIL_CLOSED C5·C6의 시험에 노드 로컬 Rust 도구체인을 공급한다"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
@@ -1120,21 +1222,15 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/checks/concurrency.check.ts",
+      "callee": "wiki-desk/rust",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/references/concurrency.md",
+      "callee": "wiki-desk/rust/Cargo.toml",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/src",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+      "reason": "LIBRARY_GROUNDING_FAIL_CLOSED C5·C6이 전송·서가 동시성 시험을 오프라인 실행한다"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_tf.rs",
@@ -1228,7 +1324,7 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_tf.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/launch.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1336,7 +1432,7 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/runtime_patch.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "런타임 패치 술어 — 검증기·배달 스크립트 경로 문자열"
     },
@@ -1366,7 +1462,7 @@
     },
     {
       "caller": ".claude/rust/policy-publisher/src/publisher.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/launch.sh",
       "phase": "runtime_operational",
       "reason": "C4 서가 입고의 실행자 — 사서 CLI `sync --apply`(메인 local · 서브 ssh 접근자 · plan_26101912) · 실패·미도달은 발행을 죽이지 않고 기재한다"
     },
@@ -1402,19 +1498,25 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 의 path_re(모델 게이트 G-A1 의 Rust 소유자 agent_control·provider_*)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/provider_claude_code.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T3 의 픽스처 경로"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "terraforming_node/scripts",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/scripts/node_blackbox/budget_renew_loop",
-      "phase": "verification_plane",
-      "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
-    },
-    {
-      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/scripts/providers/claude_code.py",
+      "callee": "terraforming_node/rust/src/renew_loop",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },
@@ -1439,12 +1541,6 @@
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "upstream-version-watch/scripts/multinode_serve_smoke.sh",
-      "phase": "verification_plane",
-      "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
-    },
-    {
-      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "vllm-recipe-explorer/scripts/run_trial",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },
@@ -1546,6 +1642,36 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10: 옛 셸 텍스트 패리티 tripwire 의 후계)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 킬 술어의 단일 소유 소스(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/thermal_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
       "callee": "upstream-version-watch/scripts/sync_to_sub.sh",
       "phase": "verification_plane",
       "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
@@ -1570,9 +1696,9 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/tripwires.rs",
-      "callee": "wiki-desk/scripts/scan-forbidden-strings.ts",
+      "callee": "wiki-desk/rust/target/release/scan-forbidden-strings",
       "phase": "verification_plane",
-      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
+      "reason": "tripwire⑤ — 배포 경로의 금지 문자열을 Rust 실행체로 검사한다"
     }
   ]
 }

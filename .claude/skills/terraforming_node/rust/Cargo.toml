@@ -16,6 +16,9 @@ role-contract = { path = "../../../rust/role-contract" }
 miniz_oxide = "0.9"
 crc32fast = "1"
 sha2 = "0.10"
+libc = "=0.2.191"
+# The command line of `bb_host` (builder API only; no derive, colour or suggestions — the same features as role-contract).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 
 [[bin]]
 name = "audit_session_ssh"
@@ -74,6 +77,22 @@ name = "bb_capture_proven"
 path = "src/bin/bb_capture_proven.rs"
 
 [[bin]]
+name = "bb_host"
+path = "src/bin/bb_host.rs"
+
+[[bin]]
+name = "mem_watchdog"
+path = "src/bin/mem_watchdog.rs"
+
+[[bin]]
+name = "blackbox_watchdog"
+path = "src/bin/blackbox_watchdog.rs"
+
+[[bin]]
+name = "vllm_drop_caches"
+path = "src/bin/vllm_drop_caches.rs"
+
+[[bin]]
 name = "agent_guard"
 path = "src/bin/agent_guard.rs"
 
@@ -110,20 +129,12 @@ name = "check_sub_hint_equip"
 path = "src/bin/check_sub_hint_equip.rs"
 
 [[test]]
-name = "a2a_goldens"
-path = "checks/a2a_goldens.rs"
-
-[[test]]
-name = "golden_cases"
-path = "checks/golden_cases.rs"
+name = "library_access_checks"
+path = "checks/library_access_checks.rs"
 
 [[test]]
 name = "staleness_gate_goldens"
 path = "checks/staleness_gate_goldens.rs"
-
-[[test]]
-name = "blackbox_selftests"
-path = "checks/blackbox_selftests.rs"
 
 [[test]]
 name = "agent_guard_trace"
@@ -160,3 +171,35 @@ path = "checks/install_request_owner.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+[[test]]
+name = "sub_assembly_contract"
+path = "checks/sub_assembly_contract.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
+[[test]]
+name = "agent_control_native_events"
+path = "checks/agent_control_native_events.rs"
+
+[[test]]
+name = "host_safety_contract"
+path = "checks/host_safety_contract.rs"
+
+[[test]]
+name = "node_identity_contract"
+path = "checks/node_identity_contract.rs"
+
+[[test]]
+name = "renew_loop_contract"
+path = "checks/renew_loop_contract.rs"
+
+[[test]]
+name = "watchdog_contract"
+path = "checks/watchdog_contract.rs"
+
+[[bin]]
+name = "native_runtime"
+path = "src/bin/native_runtime.rs"

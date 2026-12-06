@@ -11,6 +11,8 @@ name = "role_contract"
 path = "src/lib.rs"
 
 [dependencies]
+# The command lines of `topology_parity` and `manifest_contract` (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Python-compatible typed data, text, YAML and argument-binding semantics shared with the other owner packages (path dependency, read-only).
 agent-runtime-support = { path = "../runtime-support" }
 
@@ -33,3 +35,7 @@ path = "checks/topology_checks.rs"
 [[test]]
 name = "manifest_gate_checks"
 path = "checks/manifest_gate_checks.rs"
+
+[[test]]
+name = "sub_assembly_checks"
+path = "checks/sub_assembly_checks.rs"

@@ -10,25 +10,26 @@
 
 use crate::cleanup_cli::PROGRAM;
 use crate::cleanup_docker::{
-    dto, list_images, main, preserve_set, CleanupConsole, Done, Thrown, World, MODULE,
+    dto, list_images, main_with_repo, preserve_set_wire, CleanupConsole, Done, Thrown, World,
+    MODULE,
 };
 use crate::cleanup_process::run_text;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::memory_api::{parse_request, Request};
-use crate::model_api::encode;
+use crate::model_files::record_path;
+use crate::operation_record::{self, bind, code_text, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{optional, required, Param, Signature};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::call::{optional, required, Param, Signature};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::Value;
 
-fn sixty() -> PyValue {
-    PyValue::int(60)
+fn sixty() -> Value {
+    Value::from(60)
 }
 
-fn falsy() -> PyValue {
-    PyValue::Bool(false)
+fn falsy() -> Value {
+    Value::Bool(false)
 }
 
 const RUN: &[Param] = &[required("cmd"), optional("timeout", sixty)];
@@ -73,66 +74,67 @@ impl Function {
 /// The two module values a call can read: `REPO` and `sys.argv`.
 #[derive(Clone)]
 pub struct Globals {
-    pub repo: PyValue,
-    pub argv: Vec<PyStr>,
+    pub repo: Record,
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 impl Globals {
     /// The defaults: the given default `REPO` and the program name alone.
-    pub fn defaults(repo: &PyStr) -> Globals {
+    pub fn defaults(repo: &std::path::Path) -> Globals {
         Globals {
-            repo: PyValue::Str(repo.clone()),
-            argv: vec![PyStr::new(PROGRAM)],
+            repo: operation_record::path_value(repo),
+            argv: vec![PROGRAM.into()],
         }
     }
 
-    pub fn to_value(&self) -> PyValue {
-        let mut map = PyDict::new();
+    pub fn to_value(&self) -> Record {
+        let mut map = Members::new();
         map.set("REPO", self.repo.clone());
         map.set(
             "argv",
-            PyValue::List(self.argv.iter().cloned().map(PyValue::Str).collect()),
+            Record::Array(self.argv.iter().map(operation_record::os_value).collect()),
         );
-        PyValue::Dict(map)
+        Record::Object(map)
     }
 
     /// Takes the members a request's `globals` names; anything else is refused with the reason.
-    pub fn replace_from(&mut self, given: &PyValue) -> Result<(), String> {
-        let PyValue::Dict(members) = given else {
+    pub fn replace_from(&mut self, given: &Record) -> Result<(), String> {
+        let Record::Object(members) = given else {
             return Err("globals must be an object".to_string());
         };
         for (key, _) in members.iter() {
-            if !key.equals("REPO") && !key.equals("argv") {
-                return Err(format!("globals holds REPO and argv only: {}", key.repr()));
+            if !matches!(key.as_str(), Some("REPO" | "argv")) {
+                return Err(format!(
+                    "globals holds REPO and argv only: {}",
+                    (key).clone().into_owned().repr()
+                ));
             }
         }
-        if let Some(repo) = members.get("REPO") {
+        if let Some(repo) = members.field("REPO") {
             self.repo = repo.clone();
         }
-        if let Some(argv) = members.get("argv") {
-            let PyValue::List(items) = argv else {
+        if let Some(argv) = members.field("argv") {
+            let Record::Array(items) = argv else {
                 return Err("argv must be an array of strings".to_string());
             };
-            let mut strings = Vec::new();
-            for item in items {
-                let PyValue::Str(text) = item else {
-                    return Err("argv must be an array of strings".to_string());
-                };
-                strings.push(text.clone());
-            }
-            self.argv = strings;
+            self.argv = operation_record::argument_list(items).map_err(|error| {
+                if error.kind() == ErrorKind::Type {
+                    "argv must be an array of strings".to_owned()
+                } else {
+                    error.message().into_owned()
+                }
+            })?;
         }
         Ok(())
     }
 }
 
 /// The constants, keyed by owner.
-pub fn constants(repo: &PyStr) -> PyValue {
-    let mut module = PyDict::new();
-    module.set("REPO", PyValue::Str(repo.clone()));
-    let mut all = PyDict::new();
-    all.set(MODULE, PyValue::Dict(module));
-    PyValue::Dict(all)
+pub fn constants(repo: &std::path::Path) -> Record {
+    object([(
+        MODULE,
+        object([("REPO", operation_record::path_value(repo))]),
+    )])
 }
 
 /// Resolves `cleanup_docker.function`.
@@ -152,23 +154,39 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
     })
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
+pub(crate) fn trace_event(name: &str, fields: Vec<(&str, Record)>) -> Record {
+    let mut row = Members::new();
+    row.set("event", string(name));
     for (key, value) in fields {
         row.set(key, value);
     }
-    PyValue::Dict(row)
+    Record::Object(row)
+}
+
+pub(crate) fn trace_stderr(pending: &mut String, trace: &mut Vec<Record>, text: &str) {
+    pending.push_str(text);
+    let points = pending.chars().map(u32::from).collect::<Vec<_>>();
+    let mut start = 0;
+    for (at, &point) in points.iter().enumerate() {
+        if point == u32::from('\n') {
+            let line = crate::pyexpr::points_to_text(points[start..=at].to_vec());
+            trace.push(trace_event("stderr", vec![("text", code_text(&line))]));
+            start = at + 1;
+        }
+    }
+    if start != 0 {
+        *pending = crate::pyexpr::points_to_text(points[start..].to_vec());
+    }
 }
 
 /// What an API call printed (and, in a check, the ordered record of its file and process steps).
 #[derive(Default)]
 pub struct Capture {
-    pub stdout: PyStr,
-    pub stderr: PyStr,
+    pub stdout: String,
+    pub stderr: String,
     pub tracing: bool,
-    pub trace: Vec<PyValue>,
-    pending: PyStr,
+    pub trace: Vec<Record>,
+    pending: String,
 }
 
 impl Capture {
@@ -179,70 +197,56 @@ impl Capture {
         }
     }
 
-    fn write_stderr(&mut self, text: &PyStr) {
-        self.stderr.push_py(text);
-        if !self.tracing {
-            return;
-        }
-        self.pending.push_py(text);
-        let newline = u32::from('\n');
-        while let Some(at) = self
-            .pending
-            .code_points()
-            .iter()
-            .position(|&point| point == newline)
-        {
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", PyValue::Str(line))]));
+    fn write_stderr(&mut self, text: &str) {
+        self.stderr.push_str(text);
+        if self.tracing {
+            trace_stderr(&mut self.pending, &mut self.trace, text);
         }
     }
 }
 
 impl CleanupConsole for Capture {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.stdout.push_py(text);
+    fn out(&mut self, text: &str) -> Done<()> {
+        self.stdout.push_str(text);
         Ok(())
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
+    fn err(&mut self, text: &str) -> Done<()> {
         self.write_stderr(text);
         Ok(())
     }
 }
 
 impl Console for Capture {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         self.write_stderr(text);
         Ok(())
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
-        self.stdout.push_py(text);
+    fn write_stdout(&mut self, text: &str) {
+        self.stdout.push_str(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
             self.write_stderr(text);
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
-        self.stdout.push_py(help);
+    fn parser_help(&mut self, help: &str) {
+        self.stdout.push_str(help);
     }
 
-    fn write_uncaught(&mut self, _text: &PyStr) {}
+    fn write_uncaught(&mut self, _text: &str) {}
 
-    fn observe(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn observe_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         if self.tracing {
-            self.trace.push(event(name, fields));
+            self.trace.push(trace_event(name, fields));
         }
     }
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
-        Ok(PyStr::default())
+    fn read_stdin(&mut self) -> Result<String, Raised> {
+        Ok(String::new())
     }
 }
 
@@ -252,12 +256,10 @@ pub fn call(
     world: &mut World<'_>,
     globals: &Globals,
     columns: Option<&str>,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> Done<PyValue> {
-    let signature = function.signature();
-    let bound = signature
-        .bind(args, kwargs)
+    args: &[Record],
+    kwargs: &Members,
+) -> Done<Record> {
+    let bound = bind(&function.signature(), args, kwargs)
         .map_err(|failure| Thrown::plain(Raised::from(failure)))?;
     match function {
         Function::Run => {
@@ -265,86 +267,90 @@ pub fn call(
             Ok(dto::run_tuple(code, &out))
         }
         Function::Preserve => {
-            preserve_set(world, &globals.repo, &bound[0]).map(|keep| dto::preserve_tuple(&keep))
+            let repo = record_path(&globals.repo, false)
+                .map_err(|failure| Thrown::plain(Raised::from(failure)))?;
+            preserve_set_wire(world, &repo, bound[0].is_truthy())
+                .map(|keep| dto::preserve_tuple(&keep))
         }
         Function::ListImages => list_images(world).map(dto::json),
         Function::Main => {
-            main(world, &globals.repo, &globals.argv, &bound[0], columns).map(|()| dto::none())
+            let repo = record_path(&globals.repo, false);
+            main_with_repo(
+                world,
+                repo.as_deref().map_err(Clone::clone),
+                &globals.argv,
+                bound[0].is_truthy(),
+                columns,
+            )
+            .map(|()| dto::none())
         }
     }
 }
 
 /// The answer of a call: the outcome with the streams and the arguments after it.
 pub fn record(
-    id: PyValue,
-    outcome: Done<PyValue>,
-    stdout: &PyStr,
-    stderr: &PyStr,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
+    id: Record,
+    outcome: Done<Record>,
+    stdout: &str,
+    stderr: &str,
+    args: Vec<Record>,
+    kwargs: Members,
+) -> Record {
+    let mut row = Members::new();
     row.set("id", id);
     match outcome {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
+            row.set("kind", string("value"));
             row.set("value", value);
         }
         Err(thrown) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&thrown.raised.class));
-            row.set("message", PyValue::Str(thrown.raised.message.clone()));
+            row.set("kind", string("exception"));
+            row.set("type", string(thrown.raised.class()));
+            row.set("message", code_text(&thrown.raised.message));
             row.set("exception_chain", thrown.chain());
         }
     }
-    row.set("stdout", PyValue::Str(stdout.clone()));
-    row.set("stderr", PyValue::Str(stderr.clone()));
-    row.set("args_after", encode(&PyValue::List(args)));
-    row.set("kwargs_after", encode(&PyValue::Dict(kwargs)));
-    PyValue::Dict(row)
+    row.set("stdout", code_text(stdout));
+    row.set("stderr", code_text(stderr));
+    row.set("args_after", Record::Array(args));
+    row.set("kwargs_after", Record::Object(kwargs));
+    Record::Object(row)
 }
 
-fn request_record(id: PyValue, message: &str) -> PyValue {
+fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Thrown::plain(Raised::from(Failure::new(
-            "RequestError",
+        Err(Thrown::plain(Raised::from(Error::new(
+            ErrorKind::Request,
             message,
         )))),
-        &PyStr::default(),
-        &PyStr::default(),
+        "",
+        "",
         Vec::new(),
-        PyDict::new(),
+        Members::new(),
     )
-}
-
-fn operation_of(request: &Request) -> String {
-    match request.members.get("operation") {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
-        _ => String::new(),
-    }
 }
 
 /// What a service run is configured with: the default `REPO` and the terminal width.
 pub struct Defaults {
-    pub repo: PyStr,
+    pub repo: std::path::PathBuf,
     pub columns: Option<String>,
 }
 
 /// Answers one request line on `console` (the files are read, the processes run and every real write goes through `console`). The
 /// streams of the record are empty: what the call wrote is whatever `console` did with it.
-pub fn answer_on(line: &PyStr, defaults: &Defaults, console: &mut dyn CleanupConsole) -> PyValue {
-    let request = match parse_request(line, &["globals"]) {
+pub fn answer_on(line: &[u8], defaults: &Defaults, console: &mut dyn CleanupConsole) -> Record {
+    let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
     let mut globals = Globals::defaults(&defaults.repo);
-    if let Some(given) = request.members.get("globals") {
+    if let Some(given) = request.globals.as_ref() {
         if let Err(problem) = globals.replace_from(given) {
             return request_record(request.id.clone(), &problem);
         }
     }
-    let outcome = match resolve(&operation_of(&request)) {
+    let outcome = match resolve(&request.operation) {
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
@@ -358,46 +364,24 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, console: &mut dyn CleanupCon
             &request.kwargs,
         ),
     };
-    record(
-        request.id,
-        outcome,
-        &PyStr::default(),
-        &PyStr::default(),
-        request.args,
-        request.kwargs,
-    )
+    record(request.id, outcome, "", "", request.args, request.kwargs)
 }
 
 /// Answers one request line (the files are read and the processes run); what the call printed is in the record.
-pub fn answer(line: &PyStr, defaults: &Defaults) -> PyValue {
+pub fn answer(line: &[u8], defaults: &Defaults) -> Record {
     let mut capture = Capture::new(false);
     let mut row = answer_on(line, defaults, &mut capture);
-    if let PyValue::Dict(map) = &mut row {
-        if map.contains_key("stdout") {
-            map.set("stdout", PyValue::Str(capture.stdout.clone()));
-            map.set("stderr", PyValue::Str(capture.stderr.clone()));
-        }
-    }
+    row.set("stdout", code_text(&capture.stdout));
+    row.set("stderr", code_text(&capture.stderr));
     row
 }
 
 /// One output line of a record.
-pub fn render(row: &PyValue) -> Result<String, Failure> {
-    crate::api::render(row)
+pub fn render(row: &Record) -> Result<String, Error> {
+    operation_record::render_line(row)
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer(&line, defaults))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Error> {
+    operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

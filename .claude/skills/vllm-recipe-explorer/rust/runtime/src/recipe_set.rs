@@ -3,11 +3,8 @@
 //! candidate to a recipe, the parity check that every knob a trial reads reaches the three files, and the file handling of
 //! `generate`.
 //!
-//! The inputs are JSON-shaped values of any type (`parsed`, `recipe`, `candidate` are dicts when things go right, and
-//! whatever the caller passed when they do not), so every `.get`, `str()`, `int()`, truthiness test and `format` is the
-//! Python operation on a [`PyValue`], with the exception Python raises, in the order Python evaluates them. The generated
-//! text is exactly what the original builds: comments, knob order and unusual values are part of the contract (the text is
-//! never quoted, escaped or repaired; the generated files are not executed here).
+//! The renderer reads ordered recipe fields and preserves the original display and coercion rules. Historical calls
+//! and JSON values outside the native range enter through borrowed compatibility fields.
 //!
 //! The file handling is real and deliberately plain: both directories are created before the guard for existing files; the
 //! three texts are rendered (and the warnings written) before the first file is opened; the files are opened for writing
@@ -15,17 +12,17 @@
 //! the earlier files complete, its own file empty and the later ones untouched. There is no atomic write, no rollback, no
 //! path check, no lock. Links are followed as `open` and `os.path.exists` follow them.
 
-use crate::model_dyn::{contains, is_os_error, Message};
-use crate::model_files::{exists, is_dir, join_values, os_failure, path_bytes};
-use crate::pyexpr::{get, get_or, int_of, lower, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::is_text;
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::error::{Error, ErrorKind};
+use crate::model_dyn::{is_os_error, Message};
+use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
+use crate::operation_record::{display, get, integer, truthy, Members, ObjectFields};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The port vLLM listens on inside the container of the single compose: its `vllm-serve` service publishes
 /// `"${SERVING_PORT:-8080}:8000"` over the bridge network, so the container side of that mapping is the owner of this value
@@ -51,11 +48,11 @@ pub const MULTI_COMPOSE_SOURCES: [&str; 2] = [
 /// [`build_env`] reads it): the container side of the compose port mapping, [`SINGLE_COMPOSE_CONTAINER_PORT`]. multi: the host
 /// port itself — the multi compose runs `network_mode: host` and publishes no mapping, so vLLM must listen on `SERVING_PORT`
 /// directly (the multi smoke polls that port). plan_26111708 B L4.
-pub fn listen_port(topology: &PyValue, host_port: &PyValue) -> PyValue {
-    if is_text(topology, "multi") {
+pub fn listen_port(topology: &Record, host_port: &Record) -> Record {
+    if topology.text().and_then(|text| text.as_str()) == Some("multi") {
         host_port.clone()
     } else {
-        PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT)
+        integer(SINGLE_COMPOSE_CONTAINER_PORT)
     }
 }
 
@@ -71,7 +68,8 @@ fn serving_port_items(text: &str) -> Vec<(usize, String)> {
         .filter_map(|(index, line)| {
             let item = compose_line(line).strip_prefix('-')?.trim();
             let item = item.trim_matches(|c| c == '"' || c == '\'');
-            item.starts_with("${SERVING_PORT").then(|| (index + 1, item.to_string()))
+            item.starts_with("${SERVING_PORT")
+                .then(|| (index + 1, item.to_string()))
         })
         .collect()
 }
@@ -88,16 +86,22 @@ pub fn single_serving_container_port(text: &str) -> Result<i64, String> {
         ));
     };
     let container = item.rsplit(':').next().unwrap_or("");
-    container
-        .parse::<i64>()
-        .map_err(|_| format!("{line}행 '{item}' 의 컨테이너 쪽 '{container}' 가 포트 번호가 아니다"))
+    container.parse::<i64>().map_err(|_| {
+        format!("{line}행 '{item}' 의 컨테이너 쪽 '{container}' 가 포트 번호가 아니다")
+    })
 }
 
 /// Whether a multi compose text serves on the host network with no published `SERVING_PORT` mapping (what makes the yaml
 /// `port:` equal to the host port); an error names the missing or contradicting line.
 pub fn multi_serving_host_network(text: &str) -> Result<(), String> {
-    if !text.lines().any(|line| compose_line(line) == "network_mode: host") {
-        return Err("`network_mode: host` 가 없다 — multi yaml port 를 호스트 포트로 둘 근거가 사라졌다".to_string());
+    if !text
+        .lines()
+        .any(|line| compose_line(line) == "network_mode: host")
+    {
+        return Err(
+            "`network_mode: host` 가 없다 — multi yaml port 를 호스트 포트로 둘 근거가 사라졌다"
+                .to_string(),
+        );
     }
     match serving_port_items(text).first() {
         Some((line, item)) => Err(format!(
@@ -128,7 +132,9 @@ pub fn compose_port_parity(repo_root: &std::path::Path) -> Result<Vec<String>, V
         let text = match std::fs::read_to_string(repo_root.join(relative)) {
             Ok(text) => text,
             Err(error) if required => {
-                problems.push(format!("{relative}: 읽지 못했다({error}) — 포트 소유자(템플릿)가 없다"));
+                problems.push(format!(
+                    "{relative}: 읽지 못했다({error}) — 포트 소유자(템플릿)가 없다"
+                ));
                 continue;
             }
             Err(_) => {
@@ -147,7 +153,8 @@ pub fn compose_port_parity(repo_root: &std::path::Path) -> Result<Vec<String>, V
                 }
             })
         } else {
-            multi_serving_host_network(&text).map(|()| format!("{relative}: network_mode host · 포트매핑 없음"))
+            multi_serving_host_network(&text)
+                .map(|()| format!("{relative}: network_mode host · 포트매핑 없음"))
         };
         match verdict {
             Ok(line) => seen.push(line),
@@ -202,14 +209,18 @@ pub const PARITY_EXEMPT: [&str; 11] = [
 ];
 
 /// The representative values the parity check gives a field (`_PROBE`); any other field gets `PROBE<FIELD>VALUE`.
-pub fn probe_value(field: &str) -> PyValue {
+pub fn probe_value(field: &str) -> Record {
+    Record::from(parity_probe(field))
+}
+
+fn parity_probe(field: &str) -> Value {
     match field {
-        "enforce_eager" | "language_model_only" => PyValue::Bool(true),
+        "enforce_eager" | "language_model_only" => Value::Bool(true),
         "max_num_batched_tokens" | "batch" | "max_model_len" | "kv_cache_memory_bytes" => {
-            PyValue::int(4242)
+            Value::from(4242)
         }
-        "gpu_memory_utilization" => PyValue::Float(0.77),
-        other => PyValue::str(&format!(
+        "gpu_memory_utilization" => Value::from(0.77),
+        other => Value::String(format!(
             "PROBE{}VALUE",
             other.to_uppercase().replace('_', "")
         )),
@@ -227,205 +238,290 @@ pub const PROBE_NAMES: [&str; 7] = [
     "gpu_memory_utilization",
 ];
 
-fn stripped_lower_text(value: &PyValue) -> PyStr {
-    lower(&value.display_text().strip())
+fn stripped_lower_text(value: ModelValue<'_>) -> String {
+    value.display_text().trim().to_lowercase()
 }
 
 /// `_is_native_or_none(quant)`.
-pub fn is_native_or_none(quant: &PyValue) -> Res<bool> {
-    if matches!(quant.peel(), PyValue::None) {
-        return Ok(true);
+pub fn is_native_or_none(quant: &Record) -> Res<bool> {
+    Ok(native_quant(ModelValue::Wire(quant)))
+}
+
+fn native_quant(quant: ModelValue<'_>) -> bool {
+    quant.is_null() || {
+        let text = stripped_lower_text(quant);
+        NATIVE_QUANT_TEXTS.iter().any(|native| text == *native)
     }
-    let text = stripped_lower_text(quant);
-    Ok(NATIVE_QUANT_TEXTS.iter().any(|native| text.equals(native)))
 }
 
 /// `_build_vram_breakdown_block(breakdown)`: the comment lines of the VRAM breakdown; empty for an absent or empty one.
-pub fn build_vram_breakdown_block(breakdown: &PyValue) -> Res<Vec<PyStr>> {
+pub fn build_vram_breakdown_block(breakdown: &Record) -> Res<Vec<String>> {
+    vram_breakdown_block(ModelValue::Wire(breakdown))
+}
+
+fn vram_breakdown_block(breakdown: ModelValue<'_>) -> Res<Vec<String>> {
     if !breakdown.is_truthy() {
         return Ok(Vec::new());
     }
-    let mut lines = vec![PyStr::new(
+    let values = VRAM_BREAKDOWN_KEYS
+        .into_iter()
+        .map(|key| breakdown.get(key))
+        .collect::<Res<Vec<_>>>()?;
+    Ok(vram_breakdown_lines(values))
+}
+
+pub(crate) const VRAM_BREAKDOWN_KEYS: [&str; 6] = [
+    "weights_gib",
+    "kv_gib",
+    "overhead_gib",
+    "total_gib",
+    "budget_gib",
+    "headroom_gib",
+];
+
+fn vram_breakdown_lines<'a>(values: impl IntoIterator<Item = ModelValue<'a>>) -> Vec<String> {
+    let mut lines = vec![String::from(
         "# ── VRAM 분해 (Phase 2 절대 KV 클램프 기준) ──",
     )];
-    for (key, label) in [
-        ("weights_gib", "weights"),
-        ("kv_gib", "kv_cache"),
-        ("overhead_gib", "overhead"),
-        ("total_gib", "total"),
-        ("budget_gib", "budget"),
-        ("headroom_gib", "headroom"),
-    ] {
-        let value = get(breakdown, key)?;
-        if !matches!(value.peel(), PyValue::None) {
+    for (label, value) in [
+        "weights", "kv_cache", "overhead", "total", "budget", "headroom",
+    ]
+    .into_iter()
+    .zip(values)
+    {
+        if !value.is_null() {
             lines.push(
                 Message::new()
                     .lit("#   ")
                     .lit(label)
                     .lit(": ")
-                    .val(&value)
+                    .field(value)
                     .lit(" GiB")
                     .done(),
             );
         }
     }
-    Ok(lines)
-}
-
-fn some(value: &PyValue) -> bool {
-    !matches!(value.peel(), PyValue::None)
+    lines
 }
 
 /// `"\n".join(lines) + "\n"`.
-fn joined(lines: &[PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn joined(lines: &[String]) -> String {
+    let mut text = String::new();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
-            text.push_str("\n");
+            text.push('\n');
         }
-        text.push_py(line);
+        text.push_str(line);
     }
-    text.push_str("\n");
+    text.push('\n');
     text
 }
 
-fn line(text: &str) -> PyStr {
-    PyStr::new(text)
+fn line(text: &str) -> String {
+    text.to_string()
 }
 
 /// `_build_yaml(parsed, recipe, served_model_name, port=8000)`: the text of `configs/<name>.yaml` (the served model name is
 /// accepted and not used).
-pub fn build_yaml(parsed: &PyValue, recipe: &PyValue, port: &PyValue) -> Res<PyStr> {
-    let container_path = get(parsed, "model_path_container")?;
-    let model_id = get_or(parsed, "model_id", PyValue::str(""))?;
-    let quant = get(recipe, "quantization")?;
-    let gmu = get(recipe, "gpu_memory_utilization")?;
-    let max_model_len = get(recipe, "max_model_len")?;
-    let batch = get(recipe, "batch")?;
-    let kv_bytes = get(recipe, "kv_cache_memory_bytes")?;
-    let kv_quant = get(recipe, "kv_cache_quant")?;
-    let breakdown = get(recipe, "vram_breakdown")?;
+pub fn build_yaml(parsed: &Record, recipe: &Record, port: &Record) -> Res<String> {
+    render_yaml(
+        ServingModel::Report(ModelValue::Wire(parsed)),
+        Recipe::new(ModelValue::Wire(recipe)),
+        &display(port),
+    )
+}
 
-    let mut lines: Vec<PyStr> = Vec::new();
+/// Render the serving configuration for a parsed model and native recipe knobs.
+pub fn build_yaml_value(
+    container_path: &str,
+    model_id: &str,
+    recipe: &Value,
+    port: u16,
+) -> Res<String> {
+    render_yaml(
+        ServingModel::Parsed {
+            container_path: Path::new(container_path),
+            id: &model_id.to_string(),
+        },
+        Recipe::new(ModelValue::Native(recipe)),
+        &port.to_string(),
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ServingModel<'a> {
+    Report(ModelValue<'a>),
+    Parsed {
+        container_path: &'a Path,
+        id: &'a String,
+    },
+}
+
+pub(crate) struct Recipe<'a> {
+    pub knobs: ModelValue<'a>,
+    pub breakdown: Option<[ModelValue<'a>; 6]>,
+}
+
+impl<'a> Recipe<'a> {
+    pub(crate) fn new(knobs: ModelValue<'a>) -> Self {
+        Self {
+            knobs,
+            breakdown: None,
+        }
+    }
+}
+
+fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &str) -> Res<String> {
+    let (container_path, model_id) = match model {
+        ServingModel::Report(report) => {
+            let fields = report.mapping("get")?;
+            let path = fields
+                .get("model_path_container")
+                .unwrap_or(ModelValue::NULL);
+            let id = fields
+                .get("model_id")
+                .map_or_else(String::new, ModelValue::display_text);
+            (path.display_text(), id)
+        }
+        ServingModel::Parsed { container_path, id } => (
+            container_path
+                .to_str()
+                .ok_or_else(|| Error::new(ErrorKind::TextDecode, "expected UTF-8 model path"))?
+                .to_owned(),
+            id.clone(),
+        ),
+    };
+    let breakdown_override = recipe.breakdown;
+    let recipe = recipe.knobs;
+    let quant = recipe.get("quantization")?;
+    let gmu = recipe.get("gpu_memory_utilization")?;
+    let max_model_len = recipe.get("max_model_len")?;
+    let batch = recipe.get("batch")?;
+    let kv_bytes = recipe.get("kv_cache_memory_bytes")?;
+    let kv_quant = recipe.get("kv_cache_quant")?;
+
+    let mut lines: Vec<String> = Vec::new();
     lines.push(
         Message::new()
             .lit("# ")
-            .val(&model_id)
+            .text(&model_id)
             .lit(" 서빙 설정 (vllm-recipe-explorer 생성)")
             .done(),
     );
     lines.push(
         Message::new()
             .lit("# 레시피: quant=")
-            .val(&quant)
+            .field(quant)
             .lit(" max_model_len=")
-            .val(&max_model_len)
+            .field(max_model_len)
             .lit(" gpu_mem_util=")
-            .val(&gmu)
+            .field(gmu)
             .done(),
     );
-    let mut provenance: Vec<PyStr> = Vec::new();
-    let batch_source = get(recipe, "batch_source")?;
+    let mut provenance: Vec<String> = Vec::new();
+    let batch_source = recipe.get("batch_source")?;
     if batch_source.is_truthy() {
         provenance.push(
             Message::new()
                 .lit("max-num-seqs ← batch_source=")
-                .val(&batch_source)
+                .field(batch_source)
                 .done(),
         );
     }
-    let gmu_source = get(recipe, "gmu_source")?;
+    let gmu_source = recipe.get("gmu_source")?;
     if gmu_source.is_truthy() {
         provenance.push(
             Message::new()
                 .lit("gpu-memory-utilization ← gmu_source=")
-                .val(&gmu_source)
+                .field(gmu_source)
                 .done(),
         );
     }
     if !provenance.is_empty() {
-        let mut text = PyStr::new("# 출처(explorer 각인): ");
+        let mut text = String::from("# 출처(explorer 각인): ");
         for (index, bit) in provenance.iter().enumerate() {
             if index > 0 {
                 text.push_str(" · ");
             }
-            text.push_py(bit);
+            text.push_str(bit);
         }
         lines.push(text);
     }
-    lines.extend(build_vram_breakdown_block(&breakdown)?);
-    let target_gpu = get(recipe, "target_gpu")?;
+    lines.extend(match breakdown_override {
+        Some(values) => vram_breakdown_lines(values),
+        None => vram_breakdown_block(recipe.get("vram_breakdown")?)?,
+    });
+    let target_gpu = recipe.get("target_gpu")?;
     if target_gpu.is_truthy() {
-        let gpu_model = get(&target_gpu, "gpu_model")?;
+        let gpu_model = target_gpu.get("gpu_model")?;
         lines.push(
             Message::new()
                 .lit("# ── 타겟-GPU 이식 클램프 (host≠target, gpu_model=")
-                .val(&gpu_model)
+                .field(gpu_model)
                 .lit(") ──")
                 .done(),
         );
         lines.push(line("# host-측정 weights/overhead 이전값. target≠host arch 면 target-margin 이 쿠션(정량보증 아님)."));
         lines.push(line("# 가능하면 타겟에서 재측정(Phase-2)을 권장. per-token-KV·weights 는 GPU-불변, overhead 는 런타임 성질 일부 포함."));
     }
-    lines.push(Message::new().lit("model: ").val(&container_path).done());
+    lines.push(Message::new().lit("model: ").text(&container_path).done());
     lines.push(line("host: 0.0.0.0"));
-    lines.push(Message::new().lit("port: ").val(port).done());
-    if some(&kv_bytes) {
+    lines.push(Message::new().lit("port: ").text(port).done());
+    if !kv_bytes.is_null() {
         lines.push(line("# gpu-memory-utilization = startup free-memory 게이트(기동 전 free ≥ ceil(total×gmu) · 통합메모리 ≤0.90) + 총량 cap 은 관측된 작용(한 셀 관측 · 유효맥락 kv-clamp.md §1 · vLLM 소스에서 기전 미확정); 실제 KV·이식성은 kv-cache-memory-bytes 절대 클램프가 제어"));
     }
     lines.push(
         Message::new()
             .lit("gpu-memory-utilization: ")
-            .val(&gmu)
+            .field(gmu)
             .done(),
     );
     lines.push(
         Message::new()
             .lit("max-model-len: ")
-            .val(&max_model_len)
+            .field(max_model_len)
             .done(),
     );
-    if some(&batch) {
-        lines.push(Message::new().lit("max-num-seqs: ").val(&batch).done());
+    if !batch.is_null() {
+        lines.push(Message::new().lit("max-num-seqs: ").field(batch).done());
     }
-    if some(&kv_bytes) {
+    if !kv_bytes.is_null() {
         lines.push(
             Message::new()
                 .lit("kv-cache-memory-bytes: ")
-                .val(&kv_bytes)
+                .field(kv_bytes)
                 .done(),
         );
     }
-    if some(&kv_quant) && !is_native_or_none(&kv_quant)? {
+    if !kv_quant.is_null() && !native_quant(kv_quant) {
         lines.push(
             Message::new()
                 .lit("kv-cache-dtype: ")
-                .text(&stripped_lower_text(&kv_quant))
+                .text(&stripped_lower_text(kv_quant))
                 .done(),
         );
     }
-    if !is_native_or_none(&quant)? {
+    if !native_quant(quant) {
         lines.push(
             Message::new()
                 .lit("quantization: ")
-                .text(&stripped_lower_text(&quant))
+                .text(&stripped_lower_text(quant))
                 .done(),
         );
     }
-    let tp = get(recipe, "tensor_parallel_size")?;
-    if some(&tp) && int_of(&tp)? > BigInt::from(1) {
-        lines.push(
-            Message::new()
-                .lit("tensor-parallel-size: ")
-                .int(&int_of(&tp)?)
-                .done(),
-        );
-        let backend = get(recipe, "distributed_executor_backend")?;
+    let tp = recipe.get("tensor_parallel_size")?;
+    let integer_tp = match tp {
+        value if value.is_null() => None,
+        value => Some(value.int()?),
+    };
+    if let Some(tp) = integer_tp.filter(|tp| *tp > BigInt::from(1)) {
+        lines.push(Message::new().lit("tensor-parallel-size: ").int(&tp).done());
+        let backend = recipe.get("distributed_executor_backend")?;
         if backend.is_truthy() {
             lines.push(
                 Message::new()
                     .lit("distributed-executor-backend: ")
-                    .text(&stripped_lower_text(&backend))
+                    .text(&stripped_lower_text(backend))
                     .done(),
             );
         }
@@ -437,15 +533,15 @@ pub fn build_yaml(parsed: &PyValue, recipe: &PyValue, port: &PyValue) -> Res<PyS
         ("enforce_eager", "enforce-eager", true),
         ("language_model_only", "language-model-only", true),
     ] {
-        let value = get(recipe, key)?;
+        let value = recipe.get(key)?;
         if is_bool {
             if value.is_truthy() {
                 lines.push(Message::new().lit(flag).lit(": true").done());
             }
-        } else if some(&value) {
-            let text = stripped_lower_text(&value);
-            if !["", "auto", "none"].iter().any(|plain| text.equals(plain)) {
-                lines.push(Message::new().lit(flag).lit(": ").val(&value).done());
+        } else if !value.is_null() {
+            let text = stripped_lower_text(value);
+            if !["", "auto", "none"].iter().any(|plain| text == *plain) {
+                lines.push(Message::new().lit(flag).lit(": ").field(value).done());
             }
         }
     }
@@ -454,69 +550,90 @@ pub fn build_yaml(parsed: &PyValue, recipe: &PyValue, port: &PyValue) -> Res<PyS
 
 /// `recipe_from_candidate(candidate, **extra)`: the one projection from a trial candidate to the recipe the generator reads;
 /// the extra keywords replace or add keys after it.
-pub fn recipe_from_candidate(candidate: &PyValue, extra: &[(&PyStr, &PyValue)]) -> Res<PyDict> {
-    let mut recipe = PyDict::new();
-    for key in SERVE_KNOB_KEYS {
-        recipe.set(key, get(candidate, key)?);
+pub fn recipe_from_candidate(candidate: &Record, extra: &[(&str, &Record)]) -> Res<Members> {
+    let mut recipe = Members::new();
+    for key in SERVE_KNOB_KEYS.into_iter().chain(["id"]) {
+        recipe.set(key, get(candidate, key)?.clone());
     }
-    recipe.set("id", get(candidate, "id")?);
     for (key, value) in extra {
-        recipe.insert((*key).clone(), (*value).clone());
+        if let Some((_, held)) = recipe
+            .iter_mut()
+            .find(|(held, _)| held.as_str() == Some(*key))
+        {
+            *held = (*value).clone();
+        } else {
+            recipe.push(((*key).to_owned().into(), (*value).clone()));
+        }
     }
     Ok(recipe)
 }
 
-/// `serve_env_pairs(value)`: the declared serve environment as `(name, value)` pairs of text. A dict is sorted by name; a
-/// list or tuple (or one scalar) is read as `NAME=VALUE` items; an empty or absent value is no pairs.
-pub fn serve_env_pairs(value: &PyValue) -> Res<Vec<(PyStr, PyStr)>> {
-    if !value.is_truthy() {
-        return Ok(Vec::new());
-    }
-    if let PyValue::Dict(map) = value.peel() {
-        let mut pairs: Vec<(PyStr, PyStr)> = map
-            .keyed_entries()
-            .map(|(_, key, item)| (key.clone(), item.display_text()))
-            .collect();
-        pairs.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
-        return Ok(pairs);
-    }
-    let items: Vec<PyValue> = match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        other => vec![other.clone()],
-    };
-    let equals = u32::from('=');
-    Ok(items
-        .iter()
-        .map(|item| {
-            let text = item.display_text();
-            let points = text.code_points();
-            match points.iter().position(|&point| point == equals) {
-                Some(at) => (
-                    PyStr::from_code_points(points[..at].to_vec()).strip(),
-                    PyStr::from_code_points(points[at + 1..].to_vec()),
-                ),
-                None => (text.strip(), PyStr::default()),
-            }
+/// Project only the generator's serve knobs from the open lockset.
+pub(crate) fn project_candidate(candidate: &Map<String, Value>) -> Map<String, Value> {
+    SERVE_KNOB_KEYS
+        .into_iter()
+        .chain(["id"])
+        .map(|key| {
+            (
+                key.to_owned(),
+                candidate.get(key).cloned().unwrap_or(Value::Null),
+            )
         })
-        .collect())
+        .collect()
 }
 
+/// `serve_env_pairs(value)`: the declared serve environment as `(name, value)` pairs of text. A dict is sorted by name; a
+/// list or tuple (or one scalar) is read as `NAME=VALUE` items; an empty or absent value is no pairs.
+pub fn serve_env_pairs(value: &Record) -> Res<Vec<(String, String)>> {
+    Ok(serve_env_field_pairs(ModelValue::Wire(value)))
+}
+
+fn split_env_pair(text: String) -> (String, String) {
+    match text.split_once('=') {
+        Some((name, value)) => (name.trim().to_owned(), value.to_owned()),
+        None => (text.trim().to_owned(), String::new()),
+    }
+}
+
+pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(String, String)> {
+    if !value.is_truthy() {
+        return Vec::new();
+    }
+    if let Some(map) = value.object() {
+        let mut pairs: Vec<_> = map
+            .iter()
+            .map(|(key, value)| (String::from(key), value.display_text()))
+            .collect();
+        pairs.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
+        return pairs;
+    }
+    let pair = |item: ModelValue<'_>| split_env_pair(item.display_text());
+    if let Some(items) = value.array() {
+        return items.map(pair).collect();
+    }
+    vec![pair(value)]
+}
 /// `_build_sh(name, served_model_name, recipe=None)`: the text of `configs/<name>.sh`.
-pub fn build_sh(name: &PyValue, recipe: &PyValue) -> Res<PyStr> {
-    let none_recipe = PyValue::Dict(PyDict::new());
-    let recipe = if matches!(recipe.peel(), PyValue::None) {
-        &none_recipe
-    } else {
-        recipe
+pub fn build_sh(name: &Record, recipe: &Record) -> Res<String> {
+    render_sh(&display(name), ModelValue::Wire(recipe))
+}
+
+fn render_sh(name: &str, recipe: ModelValue<'_>) -> Res<String> {
+    let field = |key| {
+        if recipe.is_null() {
+            Ok(ModelValue::NULL)
+        } else {
+            recipe.get(key)
+        }
     };
-    let attention = get(recipe, "attention_backend")?;
-    let tool_parser = get(recipe, "tool_call_parser")?;
-    let reasoning_parser = get(recipe, "reasoning_parser")?;
-    let mut lines: Vec<PyStr> = vec![line("#!/bin/bash")];
+    let attention = field("attention_backend")?;
+    let tool_parser = field("tool_call_parser")?;
+    let reasoning_parser = field("reasoning_parser")?;
+    let mut lines: Vec<String> = vec![line("#!/bin/bash")];
     lines.push(
         Message::new()
             .lit("# ")
-            .val(name)
+            .text(name)
             .lit(" 서빙 스크립트 (vllm-recipe-explorer 생성, gpt-oss-20b-normal.sh 구조 동일)")
             .done(),
     );
@@ -535,17 +652,17 @@ pub fn build_sh(name: &PyValue, recipe: &PyValue) -> Res<PyStr> {
         "if [ -f /app/configs/arm_patch.sh ]; then source /app/configs/arm_patch.sh; fi",
     ));
     lines.push(line(""));
-    if some(&attention) {
+    if !attention.is_null() {
         lines.push(line("# attention backend 고정"));
         lines.push(
             Message::new()
                 .lit("export VLLM_ATTENTION_BACKEND=")
-                .val(&attention)
+                .field(attention)
                 .done(),
         );
         lines.push(line(""));
     }
-    let env_pairs = serve_env_pairs(&get(recipe, "serve_env")?)?;
+    let env_pairs = serve_env_field_pairs(field("serve_env")?);
     if !env_pairs.is_empty() {
         lines.push(line("# 선언된 서빙 env (recipe.serve_env)"));
         for (key, value) in &env_pairs {
@@ -561,31 +678,31 @@ pub fn build_sh(name: &PyValue, recipe: &PyValue) -> Res<PyStr> {
         lines.push(line(""));
     }
     lines.push(line("# vllm serve 실행"));
-    let mut serve: Vec<PyStr> = vec![
+    let mut serve: Vec<String> = vec![
         line("vllm serve --config \"/app/configs/${CONFIG_FILE}.yaml\" \\"),
         line("    --served-model-name \"$SERVING_MODEL_NAME\""),
     ];
-    let continued = |serve: &mut Vec<PyStr>| {
+    let continued = |serve: &mut Vec<String>| {
         if let Some(last) = serve.last_mut() {
             last.push_str(" \\");
         }
     };
-    if some(&tool_parser) {
+    if !tool_parser.is_null() {
         continued(&mut serve);
         serve.push(line("    --enable-auto-tool-choice \\"));
         serve.push(
             Message::new()
                 .lit("    --tool-call-parser ")
-                .val(&tool_parser)
+                .field(tool_parser)
                 .done(),
         );
     }
-    if some(&reasoning_parser) {
+    if !reasoning_parser.is_null() {
         continued(&mut serve);
         serve.push(
             Message::new()
                 .lit("    --reasoning-parser ")
-                .val(&reasoning_parser)
+                .field(reasoning_parser)
                 .done(),
         );
     }
@@ -593,131 +710,110 @@ pub fn build_sh(name: &PyValue, recipe: &PyValue) -> Res<PyStr> {
     Ok(joined(&lines))
 }
 
-/// Every `[a-z_]+` name that follows `prefix` and is followed by one of `after` in `points`, in order of appearance, repeats
-/// included; a match resumes the scan after the matched `after` text.
-fn names_between(points: &[u32], prefix: &str, after: &[&str]) -> Vec<String> {
-    let prefix: Vec<u32> = prefix.chars().map(u32::from).collect();
-    let after: Vec<Vec<u32>> = after
-        .iter()
-        .map(|text| text.chars().map(u32::from).collect())
-        .collect();
+/// Collect names that follow a prefix and end at one of the requested delimiters.
+fn names_between(source: &str, prefix: &str, after: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
-    let mut at = 0;
-    while at < points.len() {
-        if points[at..].starts_with(&prefix) {
-            let start = at + prefix.len();
-            let mut end = start;
-            while end < points.len()
-                && (points[end] == u32::from('_')
-                    || (u32::from('a')..=u32::from('z')).contains(&points[end]))
-            {
-                end += 1;
-            }
-            if end > start {
-                if let Some(tail) = after.iter().find(|tail| points[end..].starts_with(tail)) {
-                    found.push(
-                        points[start..end]
-                            .iter()
-                            .map(|&point| char::from_u32(point).expect("ASCII"))
-                            .collect(),
-                    );
-                    at = end + tail.len();
-                    continue;
-                }
-            }
+    let mut start = 0;
+    while let Some(offset) = source[start..].find(prefix) {
+        let position = start + offset;
+        let body = position + prefix.len();
+        let len = source[body..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+            .count();
+        let end = body + len;
+        let delimiter = after
+            .iter()
+            .find(|suffix| len > 0 && source[end..].starts_with(**suffix));
+        if let Some(delimiter) = delimiter {
+            found.push(source[body..end].to_owned());
+            start = end + delimiter.len();
+        } else {
+            // The prefix starts with ASCII, so this advances one character.
+            start = position + 1;
         }
-        at += 1;
     }
     found
 }
 
 /// The `field` names `candidate.get("<field>")` of a text (`re.findall(r'candidate\.get\("([a-z_]+)"\)', text)`), in order of
 /// appearance, repeats included.
-pub fn consumed_fields(source: &PyStr) -> Vec<String> {
-    names_between(source.code_points(), "candidate.get(\"", &["\")"])
+pub fn consumed_fields(source: &str) -> Vec<String> {
+    names_between(source, "candidate.get(\"", &["\")"])
 }
 
 /// The candidate fields the Rust trial owner reads, in order of appearance, repeats included: the accessor calls
 /// `get(candidate, "<field>")` / `truthy(&candidate, "<field>")` (any call whose arguments start `candidate, "<field>"`) and the
 /// field-to-flag tables `("<field>", "--<flag>")` / `("<field>", "VLLM_<NAME>=")` the trial iterates over with `get(candidate, key)`,
 /// and the dictionary form `candidate.get("<field>")`.
-pub fn rust_trial_consumed_fields(source: &PyStr) -> Vec<String> {
-    let points = source.code_points();
-    let mut found = names_between(points, "candidate, \"", &["\""]);
-    found.extend(names_between(points, "(\"", &["\", \"--", "\", \"VLLM_"]));
-    found.extend(names_between(points, "candidate.get(\"", &["\")"]));
+pub fn rust_trial_consumed_fields(source: &str) -> Vec<String> {
+    let mut found = names_between(source, "candidate, \"", &["\""]);
+    found.extend(names_between(source, "(\"", &["\", \"--", "\", \"VLLM_"]));
+    found.extend(names_between(source, "candidate.get(\"", &["\")"]));
     found
 }
 
 /// The parity check over the Rust trial owner's sources (`gen_recipe_set --check-parity`): the gaps of
 /// [`rust_trial_consumed_fields`] of the joined text, sorted, never raised.
-pub fn rust_trial_serve_knob_gaps(source: &PyStr) -> Res<Vec<PyStr>> {
-    serve_knob_gaps(rust_trial_consumed_fields(source), &PyValue::Bool(false))
+pub fn rust_trial_serve_knob_gaps(source: &str) -> Res<Vec<String>> {
+    serve_knob_gaps(rust_trial_consumed_fields(source), false)
 }
 
 /// `assert_serve_knob_parity(run_trial_source, raise_on_gap=True)`: the fields the trial source reads from a candidate
 /// (`candidate.get("<field>")`) that do not appear in the generated files when a probe value is given to them, sorted. With a
 /// gap and `raise_on_gap` truthy, the `AssertionError` of the original; otherwise the gaps.
-pub fn assert_serve_knob_parity(source: &PyValue, raise_on_gap: &PyValue) -> Res<Vec<PyStr>> {
-    let PyValue::Str(source) = source.peel() else {
-        return Err(Failure::new(
-            "TypeError",
-            &format!(
+pub fn assert_serve_knob_parity(source: &Record, raise_on_gap: &Record) -> Res<Vec<String>> {
+    let Record::String(source) = source else {
+        return Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "expected string or bytes-like object, got '{}'",
-                source.peel().type_name()
+                source.type_name()
             ),
         ));
     };
-    serve_knob_gaps(consumed_fields(source), raise_on_gap)
+    serve_knob_gaps(consumed_fields(&source.to_string()), truthy(raise_on_gap))
 }
 
 /// The fields of `consumed` that do not reach the generated files when a probe value is given to them, sorted (exempt fields
 /// skipped). With a gap and `raise_on_gap` truthy, the original's `AssertionError`; otherwise the gaps.
-fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: &PyValue) -> Res<Vec<PyStr>> {
+fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: bool) -> Res<Vec<String>> {
     consumed.sort();
     consumed.dedup();
-    let mut parsed = PyDict::new();
-    parsed.set("model_id", PyValue::str("probe/model"));
-    parsed.set("container_path", PyValue::str("/app/models/probe/model"));
-    let parsed = PyValue::Dict(parsed);
-    let port = PyValue::int(8000);
-    let mut gaps: Vec<PyStr> = Vec::new();
+    let parsed = agent_runtime_support::serde_json::json!({"model_id": "probe/model"});
+    let model = ServingModel::Report(ModelValue::Native(&parsed));
+    let port = SINGLE_COMPOSE_CONTAINER_PORT.to_string();
+    let name = String::from("probe");
+    let mut gaps: Vec<String> = Vec::new();
     for field in consumed
         .iter()
         .filter(|field| !PARITY_EXEMPT.contains(&field.as_str()))
     {
-        let probe = probe_value(field);
-        let mut candidate = PyDict::new();
-        candidate.set("id", PyValue::str("probe"));
-        candidate.set(field, probe.clone());
-        let candidate = PyValue::Dict(candidate);
-        let gmu = PyValue::Float(0.9);
-        let gmu_key = PyStr::new("gpu_memory_utilization");
-        let extra: Vec<(&PyStr, &PyValue)> = if field == "gpu_memory_utilization" {
-            Vec::new()
-        } else {
-            vec![(&gmu_key, &gmu)]
-        };
-        let recipe = PyValue::Dict(recipe_from_candidate(&candidate, &extra)?);
-        let mut blob = build_yaml(&parsed, &recipe, &port)?;
-        blob.push_py(&build_sh(&PyValue::str("probe"), &recipe)?);
-        let needle = if matches!(probe, PyValue::Bool(true)) {
-            PyStr::new("true")
-        } else {
-            probe.display_text()
-        };
-        let needle = lower(&needle);
-        let haystack = lower(&blob);
-        let needle_text = needle.to_utf8().unwrap_or_default();
-        if !contains(&haystack, &needle_text) {
-            gaps.push(PyStr::new(field));
+        let probe = parity_probe(field);
+        let mut candidate = Map::new();
+        candidate.insert("id".into(), Value::from("probe"));
+        candidate.insert(field.clone(), probe.clone());
+        let mut recipe = project_candidate(&candidate);
+        if field != "gpu_memory_utilization" {
+            recipe.insert("gpu_memory_utilization".into(), Value::from(0.9));
+        }
+        let recipe = Value::Object(recipe);
+        let knobs = ModelValue::Native(&recipe);
+        let mut blob = render_yaml(model, Recipe::new(knobs), &port)?;
+        blob.push_str(&render_sh(&name, knobs)?);
+        let needle = ModelValue::Native(&probe).display_text();
+        let needle = needle.to_lowercase();
+        let haystack = blob.to_lowercase();
+        let needle_text = needle;
+        if !(haystack).contains(&needle_text) {
+            gaps.push(field.to_string());
         }
     }
-    if !gaps.is_empty() && raise_on_gap.is_truthy() {
-        let names: Vec<String> = gaps.iter().filter_map(PyStr::to_utf8).collect();
-        return Err(Failure::new(
-            "AssertionError",
-            &format!(
+    if !gaps.is_empty() && raise_on_gap {
+        let names: Vec<String> = gaps.iter().map(|text| text.to_owned()).collect();
+        return Err(Error::new(
+            ErrorKind::Assertion,
+            format!(
                 "serve 노브 파리티 위반 — run_trial 이 쓰는데 3종 세트에 도달하지 않는 필드: {}. 검증된 레시피와 배포된 레시피가 갈린다. SERVE_KNOB_KEYS/_build_yaml 에 추가하거나 _PARITY_EXEMPT 에 근거와 함께 등록하라.",
                 names.join(", ")
             ),
@@ -754,7 +850,7 @@ pub fn stock_build_coordinates(image: &str) -> Option<BuildCoordinates> {
         && version.chars().all(|c| c.is_ascii_digit() || c == '.');
     let cuda_ok = cuda
         .strip_prefix("cu")
-        .map_or(false, |digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     let arch_ok = !arch.is_empty() && arch.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !(version_ok && cuda_ok && arch_ok) {
         return None;
@@ -776,16 +872,50 @@ pub fn stock_build_coordinates(image: &str) -> Option<BuildCoordinates> {
 
 /// The arguments of `_build_env`.
 pub struct EnvSettings<'a> {
-    pub name: &'a PyValue,
-    pub served_model_name: &'a PyValue,
-    pub port: &'a PyValue,
-    pub image: &'a PyValue,
-    pub topology: &'a PyValue,
-    pub vllm_version: &'a PyValue,
-    pub build_dockerfile: &'a PyValue,
+    pub name: &'a Record,
+    pub served_model_name: &'a Record,
+    pub port: &'a Record,
+    pub image: &'a Record,
+    pub topology: &'a Record,
+    pub vllm_version: &'a Record,
+    pub build_dockerfile: &'a Record,
     /// The source track's version identity (`VLLM_REF` of the multi compose build args); `None` when not given
     /// (plan_26111708 B L10).
-    pub vllm_ref: &'a PyValue,
+    pub vllm_ref: &'a Record,
+}
+
+pub(crate) struct Image {
+    display: String,
+    tag: Option<String>,
+}
+
+impl Image {
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
+        (!text.is_empty()).then(|| Self {
+            display: text.to_owned(),
+            tag: Some(text.to_owned()),
+        })
+    }
+
+    pub(crate) fn from_field(value: ModelValue<'_>) -> Option<Self> {
+        value.is_truthy().then(|| Self {
+            display: value.display_text(),
+            tag: value
+                .text()
+                .and_then(|text| text.as_str().map(str::to_owned)),
+        })
+    }
+}
+
+pub(crate) struct Environment<'a> {
+    pub name: &'a String,
+    pub served_model_name: &'a String,
+    pub host_port: &'a String,
+    pub multi: bool,
+    pub image: Option<&'a Image>,
+    pub vllm_version: Option<&'a String>,
+    pub build_dockerfile: Option<&'a String>,
+    pub vllm_ref: Option<&'a String>,
 }
 
 /// `_build_env(name, served_model_name, port, image=None, topology="single", vllm_version=None, build_dockerfile=None)`: the
@@ -797,24 +927,41 @@ pub struct EnvSettings<'a> {
 /// `docker-compose.multi.template.yaml` `vllm-master-serve.environment`). The generated `.sh` still honours the variable when a
 /// person sets it. For multi, the build coordinates a stock `image` tag implies fill the keys that were not given explicitly
 /// ([`stock_build_coordinates`], marked by a provenance comment line).
-pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
-    let EnvSettings {
+pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut String) -> Res<String> {
+    let optional_text = |value: &Record| truthy(value).then(|| display(value));
+    Ok(render_env(
+        &Environment {
+            name: &display(settings.name),
+            served_model_name: &display(settings.served_model_name),
+            host_port: &display(settings.port),
+            multi: settings.topology.text().and_then(|text| text.as_str()) == Some("multi"),
+            image: Image::from_field(ModelValue::Wire(settings.image)).as_ref(),
+            vllm_version: optional_text(settings.vllm_version).as_ref(),
+            build_dockerfile: optional_text(settings.build_dockerfile).as_ref(),
+            vllm_ref: optional_text(settings.vllm_ref).as_ref(),
+        },
+        stderr,
+    ))
+}
+
+fn render_env(settings: &Environment<'_>, stderr: &mut String) -> String {
+    let Environment {
         name,
         served_model_name,
-        port,
+        host_port,
+        multi,
         image,
-        topology,
         vllm_version,
         build_dockerfile,
         vllm_ref,
     } = *settings;
-    let mut lines: Vec<PyStr> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     let separator: String = format!("# {}", "═".repeat(69));
     lines.push(line(&separator));
     lines.push(
         Message::new()
             .lit("# vLLM 서버 환경 설정 — ")
-            .val(name)
+            .text(name)
             .lit(" (vllm-recipe-explorer 생성)")
             .done(),
     );
@@ -826,23 +973,22 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
     lines.push(
         Message::new()
             .lit("COMPOSE_PROJECT_NAME=vllm_")
-            .val(name)
+            .text(name)
             .lit("_project")
             .done(),
     );
-    let multi = is_text(topology, "multi");
     if multi {
         lines.push(
             Message::new()
                 .lit("MASTER_CONTAINER_NAME=")
-                .val(name)
+                .text(name)
                 .lit("-master-container")
                 .done(),
         );
         lines.push(
             Message::new()
                 .lit("SLAVE_CONTAINER_NAME=")
-                .val(name)
+                .text(name)
                 .lit("-slave-container")
                 .done(),
         );
@@ -850,7 +996,7 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
         lines.push(
             Message::new()
                 .lit("CONTAINER_NAME=")
-                .val(name)
+                .text(name)
                 .lit("-serving-container")
                 .done(),
         );
@@ -862,7 +1008,7 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
         "# ─────────────── 1) 외부 노출 설정 (docker-compose 포트매핑) ─────────────",
     ));
     lines.push(line("SERVING_IP=0.0.0.0"));
-    lines.push(Message::new().lit("SERVING_PORT=").val(port).done());
+    lines.push(Message::new().lit("SERVING_PORT=").text(host_port).done());
     lines.push(line(""));
     lines.push(line(
         "# ─────────────── 2) LLM 서빙 설정 ─────────────────────────────────────",
@@ -870,10 +1016,10 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
     lines.push(
         Message::new()
             .lit("SERVING_MODEL_NAME=")
-            .val(served_model_name)
+            .text(served_model_name)
             .done(),
     );
-    lines.push(Message::new().lit("CONFIG_FILE=").val(name).done());
+    lines.push(Message::new().lit("CONFIG_FILE=").text(name).done());
     lines.push(line(""));
     lines.push(line(
         "# ─────────────── 3) 컨테이너 이미지 (필수) ───────────────────────────",
@@ -881,8 +1027,8 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
     lines.push(line(
         "# 비우면 compose 가 낡은 기본값으로 조용히 폴백해 **다른 vLLM 버전을 측정**한다.",
     ));
-    if image.is_truthy() {
-        lines.push(Message::new().lit("IMAGE_TAG=").val(image).done());
+    if let Some(image) = image {
+        lines.push(Message::new().lit("IMAGE_TAG=").text(&image.display).done());
     } else {
         lines.push(line("# IMAGE_TAG=<미지정 — 반드시 채울 것>"));
         stderr.push_str("[gen_recipe_set] WARN: image 미지정 → env 에 IMAGE_TAG 를 쓰지 못했다. compose 가 낡은 기본 이미지로 폴백하므로 서빙 전에 직접 채워라.\n");
@@ -892,14 +1038,13 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
         lines.push(line(
             "# ─────────────── 4) 분산(멀티노드) 전용 ──────────────────────────────",
         ));
-        let derived = match image.peel() {
-            PyValue::Str(tag) if image.is_truthy() => tag.to_utf8().and_then(|t| stock_build_coordinates(&t)),
-            _ => None,
-        };
-        let version_given = vllm_version.is_truthy() || vllm_ref.is_truthy();
+        let derived = image
+            .and_then(|image| image.tag.as_deref())
+            .and_then(stock_build_coordinates);
+        let version_given = vllm_version.is_some() || vllm_ref.is_some();
         let mut derived_keys: Vec<&str> = Vec::new();
         if let Some(coords) = &derived {
-            if !build_dockerfile.is_truthy() {
+            if build_dockerfile.is_none() {
                 derived_keys.push("BUILD_DOCKERFILE");
             }
             if !version_given {
@@ -912,11 +1057,11 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
                 derived_keys.join(", ")
             )));
         }
-        if build_dockerfile.is_truthy() {
+        if let Some(build_dockerfile) = build_dockerfile {
             lines.push(
                 Message::new()
                     .lit("BUILD_DOCKERFILE=")
-                    .val(build_dockerfile)
+                    .text(build_dockerfile)
                     .done(),
             );
         } else if let Some(coords) = &derived {
@@ -926,15 +1071,23 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
             stderr
                 .push_str("[gen_recipe_set] WARN: topology=multi 인데 build_dockerfile 미지정.\n");
         }
-        if vllm_version.is_truthy() {
-            lines.push(Message::new().lit("VLLM_VERSION=").val(vllm_version).done());
+        if let Some(vllm_version) = vllm_version {
+            lines.push(
+                Message::new()
+                    .lit("VLLM_VERSION=")
+                    .text(vllm_version)
+                    .done(),
+            );
         }
-        if vllm_ref.is_truthy() {
-            lines.push(Message::new().lit("VLLM_REF=").val(vllm_ref).done());
+        if let Some(vllm_ref) = vllm_ref {
+            lines.push(Message::new().lit("VLLM_REF=").text(vllm_ref).done());
         }
         if !version_given {
             if let Some(coords) = &derived {
-                lines.push(line(&format!("{}={}", coords.version_key, coords.version_value)));
+                lines.push(line(&format!(
+                    "{}={}",
+                    coords.version_key, coords.version_value
+                )));
             } else {
                 lines.push(line("# VLLM_VERSION=<미지정 — 반드시 채울 것>"));
                 lines.push(line("# VLLM_REF=<미지정 — source 트랙이면 VLLM_VERSION 대신 이것이 이미지 정체성이다(compose multi 빌드 args)>"));
@@ -942,60 +1095,50 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
             }
         }
     }
-    Ok(joined(&lines))
+    joined(&lines)
 }
 
 // ── the file system, as Python's `os` and `open` see it ──────────────────────────────────────────
 
-/// The path as the operating system sees it (an embedded NUL is the `ValueError` of the system call wrappers).
-pub fn native_path(path: &PyStr) -> Res<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path_bytes(path)?;
-    if bytes.contains(&0) {
-        return Err(Failure::new("ValueError", "embedded null byte"));
-    }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+/// Validate a path before filesystem operations.
+pub fn native_path(path: &Path) -> Res<&Path> {
+    crate::model_files::checked_path(path)
 }
 
-/// `posixpath.split(path)`.
-pub fn split_path(path: &PyStr) -> (PyStr, PyStr) {
-    let slash = u32::from('/');
-    let points = path.code_points();
-    let cut = points
-        .iter()
-        .rposition(|&point| point == slash)
-        .map_or(0, |at| at + 1);
-    let mut head: Vec<u32> = points[..cut].to_vec();
-    if !head.is_empty() && !head.iter().all(|&point| point == slash) {
-        while head.last() == Some(&slash) {
-            head.pop();
-        }
+/// `posixpath.split(path)` over bytes, without collapsing separator spellings.
+pub fn split_path(path: &Path) -> (&Path, &std::ffi::OsStr) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let cut = bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    let mut head = &bytes[..cut];
+    if let Some(last) = head.iter().rposition(|&b| b != b'/') {
+        head = &head[..=last];
     }
     (
-        PyStr::from_code_points(head),
-        PyStr::from_code_points(points[cut..].to_vec()),
+        Path::new(std::ffi::OsStr::from_bytes(head)),
+        std::ffi::OsStr::from_bytes(&bytes[cut..]),
     )
 }
 
 /// `os.makedirs(name, exist_ok=True)` with the default mode: the missing parents are created, a directory that is already
 /// there is fine, anything else is the `OSError` of the failing `mkdir` (the path in the message is the one that failed).
-pub fn makedirs(name: &PyStr) -> Res<()> {
+pub fn makedirs(name: &Path) -> Res<()> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
-        (head, tail) = split_path(&head);
+        (head, tail) = split_path(head);
     }
-    if !head.is_empty() && !tail.is_empty() && !exists(&head) {
-        match makedirs(&head) {
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !exists(head) {
+        match makedirs(head) {
             Ok(()) => {}
-            Err(failure) if failure.class == "FileExistsError" => {}
+            Err(failure) if failure.kind() == ErrorKind::FileExists => {}
             Err(failure) => return Err(failure),
         }
-        if tail.equals(".") {
+        if tail == "." {
             return Ok(());
         }
     }
     let native = native_path(name)?;
-    match std::fs::DirBuilder::new().mode(0o777).create(&native) {
+    match std::fs::DirBuilder::new().mode(0o777).create(native) {
         Ok(()) => Ok(()),
         Err(error) => {
             if is_dir(name) {
@@ -1007,31 +1150,10 @@ pub fn makedirs(name: &PyStr) -> Res<()> {
     }
 }
 
-/// `text.encode("utf-8")` as a text file's `write` does it: any lone surrogate is a `UnicodeEncodeError`, reported for the
-/// first run of them.
-pub fn strict_utf8(text: &PyStr) -> Res<Vec<u8>> {
-    let points = text.code_points();
-    let is_surrogate = |point: u32| (0xD800..=0xDFFF).contains(&point);
-    if let Some(start) = points.iter().position(|&point| is_surrogate(point)) {
-        let end = start
-            + points[start..]
-                .iter()
-                .take_while(|&&point| is_surrogate(point))
-                .count();
-        let failure = EncodeFailure {
-            start,
-            end,
-            first: points[start],
-        };
-        return Err(Failure::new("UnicodeEncodeError", &failure.message()));
-    }
-    Ok(text.to_utf8().expect("no surrogate").into_bytes())
-}
-
 /// `with open(path, mode, encoding="utf-8") as f: f.write(text)` for the modes `"w"` (create or truncate) and `"a"`
 /// (create or append): the file is opened (and so created or truncated) first, then the text is encoded; an encoding
 /// failure leaves the file as the open left it.
-pub fn write_text(path: &PyStr, text: &PyStr, append: bool) -> Res<()> {
+pub fn write_text(path: &Path, text: &str, append: bool) -> Res<()> {
     let native = native_path(path)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).mode(0o666);
@@ -1041,10 +1163,9 @@ pub fn write_text(path: &PyStr, text: &PyStr, append: bool) -> Res<()> {
         options.truncate(true);
     }
     let mut file = options
-        .open(&native)
+        .open(native)
         .map_err(|error| os_failure(&error, Some(path)))?;
-    let bytes = strict_utf8(text)?;
-    file.write_all(&bytes)
+    file.write_all(text.as_bytes())
         .and_then(|()| file.flush())
         .map_err(|error| os_failure(&error, None))
 }
@@ -1054,76 +1175,110 @@ pub fn write_text(path: &PyStr, text: &PyStr, append: bool) -> Res<()> {
 ///
 /// `port` is the host port (`SERVING_PORT` of the env); the yaml gets [`listen_port`] of it (plan_26111708 B L4).
 pub struct Request<'a> {
-    pub parsed: &'a PyValue,
-    pub recipe: &'a PyValue,
-    pub name: &'a PyValue,
-    pub repo_root: &'a PyValue,
-    pub port: &'a PyValue,
-    pub served_model_name: &'a PyValue,
-    pub force: &'a PyValue,
-    pub topology: &'a PyValue,
-    pub vllm_version: &'a PyValue,
-    pub build_dockerfile: &'a PyValue,
-    pub image: &'a PyValue,
+    pub parsed: &'a Record,
+    pub recipe: &'a Record,
+    pub name: &'a Record,
+    pub repo_root: &'a Record,
+    pub port: &'a Record,
+    pub served_model_name: &'a Record,
+    pub force: &'a Record,
+    pub topology: &'a Record,
+    pub vllm_version: &'a Record,
+    pub build_dockerfile: &'a Record,
+    pub image: &'a Record,
     /// See [`EnvSettings::vllm_ref`].
-    pub vllm_ref: &'a PyValue,
+    pub vllm_ref: &'a Record,
 }
 
-pub fn generate(request: &Request<'_>, stderr: &mut PyStr) -> Res<Vec<PyStr>> {
-    let configs = PyValue::str("configs");
-    let envs = PyValue::str("envs");
-    let configs_dir = join_values(request.repo_root, &configs)?;
-    let envs_dir = join_values(request.repo_root, &envs)?;
+pub fn generate(request: &Request<'_>, stderr: &mut String) -> Res<Vec<PathBuf>> {
+    let root = crate::model_files::model_path(ModelValue::Wire(request.repo_root), true)?;
+    let name = display(request.name);
+    write_triplet(&root, &name, truthy(request.force), || {
+        Ok([
+            build_yaml(
+                request.parsed,
+                request.recipe,
+                &listen_port(request.topology, request.port),
+            )?,
+            build_sh(request.name, request.recipe)?,
+            build_env(
+                &EnvSettings {
+                    name: request.name,
+                    served_model_name: request.served_model_name,
+                    port: request.port,
+                    image: request.image,
+                    topology: request.topology,
+                    vllm_version: request.vllm_version,
+                    build_dockerfile: request.build_dockerfile,
+                    vllm_ref: request.vllm_ref,
+                },
+                stderr,
+            )?,
+        ])
+    })
+}
+
+pub(crate) fn generate_triplet(
+    model: ServingModel<'_>,
+    recipe: Recipe<'_>,
+    env: &Environment<'_>,
+    root: &Path,
+    force: bool,
+    stderr: &mut String,
+) -> Res<Vec<PathBuf>> {
+    write_triplet(root, env.name, force, || {
+        // Single compose maps the host port to a fixed container port. Multi uses host networking.
+        let single_port = SINGLE_COMPOSE_CONTAINER_PORT.to_string();
+        let listen_port = if env.multi {
+            env.host_port
+        } else {
+            &single_port
+        };
+        let knobs = recipe.knobs;
+        Ok([
+            render_yaml(model, recipe, listen_port)?,
+            render_sh(env.name, knobs)?,
+            render_env(env, stderr),
+        ])
+    })
+}
+
+fn write_triplet(
+    root: &Path,
+    name: &str,
+    force: bool,
+    render: impl FnOnce() -> Res<[String; 3]>,
+) -> Res<Vec<PathBuf>> {
+    let configs_dir = join(root, line("configs"));
+    let envs_dir = join(root, line("envs"));
     makedirs(&configs_dir)?;
     makedirs(&envs_dir)?;
-    let name = request.name.display_text();
-    let mut yaml_name = name.clone();
+    let mut yaml_name = name.to_owned();
     yaml_name.push_str(".yaml");
-    let mut sh_name = name.clone();
+    let mut sh_name = name.to_owned();
     sh_name.push_str(".sh");
-    let mut env_name = PyStr::new(".env.");
-    env_name.push_py(&name);
-    let yaml_path = join_values(&PyValue::Str(configs_dir.clone()), &PyValue::Str(yaml_name))?;
-    let sh_path = join_values(&PyValue::Str(configs_dir), &PyValue::Str(sh_name))?;
-    let env_path = join_values(&PyValue::Str(envs_dir), &PyValue::Str(env_name))?;
+    let mut env_name = String::from(".env.");
+    env_name.push_str(name);
+    let yaml_path = join(&configs_dir, &yaml_name);
+    let sh_path = join(&configs_dir, &sh_name);
+    let env_path = join(&envs_dir, &env_name);
     let targets = [yaml_path, sh_path, env_path];
-    if !request.force.is_truthy() {
-        let existing: Vec<&PyStr> = targets.iter().filter(|path| exists(path)).collect();
+    if !force {
+        let existing: Vec<_> = targets.iter().filter(|path| exists(path)).collect();
         if !existing.is_empty() {
-            let mut message = PyStr::new("이미 존재하는 파일(덮어쓰려면 --force): ");
+            let mut message = String::from("이미 존재하는 파일(덮어쓰려면 --force): ");
             for (index, path) in existing.iter().enumerate() {
                 if index > 0 {
                     message.push_str(", ");
                 }
-                message.push_py(path);
+                message.push_str(&crate::model_files::os_display(path.as_os_str()));
             }
-            return Err(Failure::with_message("FileExistsError", message));
+            return Err(Error::new(ErrorKind::FileExists, message));
         }
     }
-    // plan_26111708 B L4: the yaml gets the port vLLM listens on (container side for single, the host port for host-network
-    // multi); the env keeps the host port as SERVING_PORT.
-    let yaml_text = build_yaml(
-        request.parsed,
-        request.recipe,
-        &listen_port(request.topology, request.port),
-    )?;
-    let sh_text = build_sh(request.name, request.recipe)?;
-    let env_text = build_env(
-        &EnvSettings {
-            name: request.name,
-            served_model_name: request.served_model_name,
-            port: request.port,
-            image: request.image,
-            topology: request.topology,
-            vllm_version: request.vllm_version,
-            build_dockerfile: request.build_dockerfile,
-            vllm_ref: request.vllm_ref,
-        },
-        stderr,
-    )?;
-    write_text(&targets[0], &yaml_text, false)?;
-    write_text(&targets[1], &sh_text, false)?;
-    write_text(&targets[2], &env_text, false)?;
+    for (path, text) in targets.iter().zip(render()?) {
+        write_text(path, &text, false)?;
+    }
     if let Ok(native) = native_path(&targets[1]) {
         // `os.chmod` failures (an `OSError`) are the one error the original swallows.
         let _ = std::fs::set_permissions(native, std::fs::Permissions::from_mode(0o755));
@@ -1133,34 +1288,45 @@ pub fn generate(request: &Request<'_>, stderr: &mut PyStr) -> Res<Vec<PyStr>> {
 
 /// `_load_json(path)`: `json.load(open(path, "r", encoding="utf-8"))`. (A path given as an integer would be a file descriptor
 /// for `open`; that transport is not supported and is the `TypeError` of any non-path.)
-pub fn load_json(path: &PyValue) -> Res<PyValue> {
-    let path = crate::model_files::fspath(path, false)?;
-    crate::model_files::load_json_file(path)
+pub fn load_json(path: &Record) -> Res<Record> {
+    let path = crate::model_files::model_path(ModelValue::Wire(path), false)?;
+    crate::model_files::read_model_json(&path).map(crate::model_files::ModelJson::into_record)
 }
 
 /// Whether the failure is an `OSError` of any class (what an `except OSError` catches).
-pub fn is_os_failure(failure: &Failure) -> bool {
-    is_os_error(failure.class)
+pub fn is_os_failure(failure: &Error) -> bool {
+    is_os_error(failure.kind())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operation_record::string;
 
     fn repo_root() -> std::path::PathBuf {
         // `.claude/skills/vllm-recipe-explorer/rust/runtime` → the repository root.
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(5).expect("repo root").to_path_buf()
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(5)
+            .expect("repo root")
+            .to_path_buf()
     }
 
-    fn env_text(topology: &str, image: PyValue, version: PyValue, dockerfile: PyValue, vllm_ref: PyValue) -> (String, String) {
-        let mut stderr = PyStr::default();
+    fn env_text(
+        topology: &str,
+        image: Record,
+        version: Record,
+        dockerfile: Record,
+        vllm_ref: Record,
+    ) -> (String, String) {
+        let mut stderr = String::new();
         let text = build_env(
             &EnvSettings {
-                name: &PyValue::str("cell"),
-                served_model_name: &PyValue::str("served"),
-                port: &PyValue::int(18080),
+                name: &string("cell"),
+                served_model_name: &string("served"),
+                port: &integer(18080),
                 image: &image,
-                topology: &PyValue::str(topology),
+                topology: &string(topology),
                 vllm_version: &version,
                 build_dockerfile: &dockerfile,
                 vllm_ref: &vllm_ref,
@@ -1168,23 +1334,33 @@ mod tests {
             &mut stderr,
         )
         .expect("env");
-        (text.to_utf8().expect("utf8"), stderr.to_utf8().expect("utf8"))
+        (text, stderr)
     }
 
     /// plan_26111708 B L4: single listens on the compose container side, multi (host network) on the host port.
     #[test]
     fn the_yaml_port_is_the_listen_port_of_the_topology() {
-        let host = PyValue::int(18080);
-        assert_eq!(listen_port(&PyValue::str("single"), &host), PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT));
-        assert_eq!(listen_port(&PyValue::str("other"), &host), PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT));
-        assert_eq!(listen_port(&PyValue::str("multi"), &host), host);
+        let host = integer(18080);
+        assert_eq!(
+            listen_port(&string("single"), &host),
+            integer(SINGLE_COMPOSE_CONTAINER_PORT)
+        );
+        assert_eq!(
+            listen_port(&string("other"), &host),
+            integer(SINGLE_COMPOSE_CONTAINER_PORT)
+        );
+        assert_eq!(listen_port(&string("multi"), &host), host);
     }
 
     /// plan_26111708 B L4: the constant agrees with every tracked compose source of this checkout (one owner: the mapping).
     #[test]
     fn the_container_port_constant_matches_the_compose_mapping() {
         match compose_port_parity(&repo_root()) {
-            Ok(seen) => assert!(seen.iter().any(|line| line.contains("docker-compose.single.template.yaml")), "{seen:?}"),
+            Ok(seen) => assert!(
+                seen.iter()
+                    .any(|line| line.contains("docker-compose.single.template.yaml")),
+                "{seen:?}"
+            ),
             Err(problems) => panic!("compose 포트 파리티 위반: {problems:?}"),
         }
     }
@@ -1193,22 +1369,43 @@ mod tests {
     fn a_compose_that_disagrees_with_the_constant_is_named() {
         let mapped = "    ports:\n      - \"${SERVING_PORT:-8080}:9000\"\n";
         assert_eq!(single_serving_container_port(mapped), Ok(9000));
-        assert!(single_serving_container_port("    ports:\n      - \"8081:8000\" # debug\n").is_err());
+        assert!(
+            single_serving_container_port("    ports:\n      - \"8081:8000\" # debug\n").is_err()
+        );
         let two = format!("{mapped}{mapped}");
         assert!(single_serving_container_port(&two).is_err());
         assert!(single_serving_container_port("      - \"${SERVING_PORT:-8080}:abc\"\n").is_err());
         assert_eq!(multi_serving_host_network("  network_mode: host\n    environment:\n      SERVING_PORT: ${SERVING_PORT:-8080}\n"), Ok(()));
         assert!(multi_serving_host_network("  ipc: host\n").is_err());
-        assert!(multi_serving_host_network("  network_mode: host\n    ports:\n      - \"${SERVING_PORT:-8080}:8000\"\n").is_err());
+        assert!(multi_serving_host_network(
+            "  network_mode: host\n    ports:\n      - \"${SERVING_PORT:-8080}:8000\"\n"
+        )
+        .is_err());
     }
 
     /// plan_26111708 B L10: only a stock tag implies build coordinates (the multi smoke's gate pair).
     #[test]
     fn stock_tags_imply_the_gate_pair_and_variants_do_not() {
-        let source = stock_build_coordinates("easy-vllm:0.32.0-cu133-aarch64-source").expect("stock source");
-        assert_eq!((source.dockerfile, source.version_key, source.version_value.as_str()), ("Dockerfile.source-build", "VLLM_REF", "v0.32.0"));
-        let wheel = stock_build_coordinates("easy-vllm:0.18.0-cu132-x86_64-wheel").expect("stock wheel");
-        assert_eq!((wheel.dockerfile, wheel.version_key, wheel.version_value.as_str()), ("Dockerfile", "VLLM_VERSION", "0.18.0"));
+        let source =
+            stock_build_coordinates("easy-vllm:0.32.0-cu133-aarch64-source").expect("stock source");
+        assert_eq!(
+            (
+                source.dockerfile,
+                source.version_key,
+                source.version_value.as_str()
+            ),
+            ("Dockerfile.source-build", "VLLM_REF", "v0.32.0")
+        );
+        let wheel =
+            stock_build_coordinates("easy-vllm:0.18.0-cu132-x86_64-wheel").expect("stock wheel");
+        assert_eq!(
+            (
+                wheel.dockerfile,
+                wheel.version_key,
+                wheel.version_value.as_str()
+            ),
+            ("Dockerfile", "VLLM_VERSION", "0.18.0")
+        );
         for tag in [
             "easy-vllm:0.32.0-cu133-aarch64-source-deps2",
             "easy-vllm:0.23.0-cu132-aarch64-source-sm12x",
@@ -1223,15 +1420,30 @@ mod tests {
 
     #[test]
     fn the_env_drops_the_unconditional_tiktoken_flag_and_keeps_the_host_port() {
-        let (single, _) = env_text("single", PyValue::str("img:tag"), PyValue::None, PyValue::None, PyValue::None);
+        let (single, _) = env_text(
+            "single",
+            string("img:tag"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
         assert!(!single.contains("TIKTOKEN_ENABLED"), "{single}");
-        assert!(single.contains("\nSERVING_PORT=18080\n") && single.contains("\nCONTAINER_NAME=cell-serving-container\n"));
+        assert!(
+            single.contains("\nSERVING_PORT=18080\n")
+                && single.contains("\nCONTAINER_NAME=cell-serving-container\n")
+        );
         assert!(!single.contains("MASTER_CONTAINER_NAME"));
     }
 
     #[test]
     fn a_multi_env_carries_the_master_slave_names_and_the_build_coordinates() {
-        let (derived, warnings) = env_text("multi", PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source"), PyValue::None, PyValue::None, PyValue::None);
+        let (derived, warnings) = env_text(
+            "multi",
+            string("easy-vllm:0.32.0-cu133-aarch64-source"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
         for line in [
             "MASTER_CONTAINER_NAME=cell-master-container",
             "SLAVE_CONTAINER_NAME=cell-slave-container",
@@ -1241,21 +1453,46 @@ mod tests {
         ] {
             assert!(derived.lines().any(|l| l == line), "{line}\n{derived}");
         }
-        assert!(derived.contains("빌드 좌표 출처(IMAGE_TAG 파생") && derived.contains("): BUILD_DOCKERFILE, VLLM_REF\n"), "{derived}");
-        assert!(!derived.contains("VLLM_VERSION=") && warnings.is_empty(), "{warnings}");
+        assert!(
+            derived.contains("빌드 좌표 출처(IMAGE_TAG 파생")
+                && derived.contains("): BUILD_DOCKERFILE, VLLM_REF\n"),
+            "{derived}"
+        );
+        assert!(
+            !derived.contains("VLLM_VERSION=") && warnings.is_empty(),
+            "{warnings}"
+        );
         // explicit values win and are not marked as derived
         let (explicit, _) = env_text(
             "multi",
-            PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source"),
-            PyValue::None,
-            PyValue::str("Dockerfile.source-build-deps2"),
-            PyValue::str("5df63a7203cdb9328d824a27b682e77c7b9928be"),
+            string("easy-vllm:0.32.0-cu133-aarch64-source"),
+            Record::Null,
+            string("Dockerfile.source-build-deps2"),
+            string("5df63a7203cdb9328d824a27b682e77c7b9928be"),
         );
-        assert!(explicit.contains("\nBUILD_DOCKERFILE=Dockerfile.source-build-deps2\n") && explicit.contains("\nVLLM_REF=5df63a7203cdb9328d824a27b682e77c7b9928be\n"));
+        assert!(
+            explicit.contains("\nBUILD_DOCKERFILE=Dockerfile.source-build-deps2\n")
+                && explicit.contains("\nVLLM_REF=5df63a7203cdb9328d824a27b682e77c7b9928be\n")
+        );
         assert!(!explicit.contains("빌드 좌표 출처"), "{explicit}");
         // a variant tag implies nothing: explicit placeholders and the warnings, never a guessed stock coordinate
-        let (variant, warnings) = env_text("multi", PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source-deps2"), PyValue::None, PyValue::None, PyValue::None);
-        assert!(variant.contains("# BUILD_DOCKERFILE=<미지정") && variant.contains("# VLLM_REF=<미지정") && !variant.contains("\nVLLM_REF="), "{variant}");
-        assert!(warnings.contains("build_dockerfile 미지정") && warnings.contains("vllm_version 미지정"), "{warnings}");
+        let (variant, warnings) = env_text(
+            "multi",
+            string("easy-vllm:0.32.0-cu133-aarch64-source-deps2"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
+        assert!(
+            variant.contains("# BUILD_DOCKERFILE=<미지정")
+                && variant.contains("# VLLM_REF=<미지정")
+                && !variant.contains("\nVLLM_REF="),
+            "{variant}"
+        );
+        assert!(
+            warnings.contains("build_dockerfile 미지정")
+                && warnings.contains("vllm_version 미지정"),
+            "{warnings}"
+        );
     }
 }

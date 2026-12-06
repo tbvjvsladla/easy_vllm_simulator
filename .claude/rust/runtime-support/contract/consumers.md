@@ -14,7 +14,7 @@
 
 | 열 | 뜻 |
 |---|---|
-| `bin` | Cargo bin 이름(16 크레이트, `[[bin]]`과 `src/bin/*.rs`, 201개) |
+| `bin` | Cargo bin 이름(16 크레이트, `[[bin]]`과 `src/bin/*.rs`, 201개 + 호스트 안전 이전분 4개 `bb_host`·`mem_watchdog`·`blackbox_watchdog`·`vllm_drop_caches`, 이 4개는 소비자 행만 있다) |
 | `crate` | T `crates.tsv`의 키 |
 | `launcher` | 그 bin을 `exec`하는 추적 `.sh`(`;`로 이음, 없으면 `-`) |
 | `launcher_env` | 런처의 실행체 덮어쓰기 변수(`<NAME>_BIN`, `TERRAFORMING_BIN_DIR`, `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` 등)와 런처가 `export`하는 변수(`(export)`) |
@@ -23,7 +23,7 @@
 | `lines` | 그 파일 안에서 이름이 나온 줄 |
 | `invocation` | 소비자가 넘기는 서브커맨드·플래그(`env:NAME` = 그 호출에 주는 환경 변수) |
 | `reads` | 소비자가 읽는 것: `exit:<구분하는 코드>`, `stdout-json:<키>`, `stdout-text:<무엇>`, `stderr:<무엇>`, `merged-output`, `file:<bin이 쓴 경로>`, `source-text:<토큰>`(bin의 소스 파일 본문을 대조), `exec`, `path-only`(경로만 적음), `test`, `comment`, `agent-instruction`(에이전트가 읽는 명령), `golden(…)`, `path-record` |
-| `fixed` | `yes`(기계 소비 — 고정 표면), `argv`(문서가 적은 명령행 — 서브커맨드·플래그가 고정), `path`(경로 이름만 고정), `golden`(재기준선 가능), `?` |
+| `fixed` | `yes`(기계 소비, 고정 표면), `argv`(문서가 적은 명령행, 서브커맨드·플래그가 고정), `path`(경로 이름만 고정), `golden`(재기준선 가능), `?` |
 | `basis` | `checked` = 사람(검토 에이전트)이 소비자 코드를 읽고 채운 행, `auto` = 아래 규칙으로 뽑은 행(`invocation`·`reads`는 어림) |
 | `note` | 기계로 파싱되는 문자열(reason code, 표 머리, 표식 줄) 등. 3회차에 더하거나 고친 행은 `r3:`로 시작한다. g-nc 위로 옮길 때(h38) g-nc가 지운 인자에 맞춰 고친 행은 `nc:`로 시작한다. 대상은 `--as-of`·`--policy-as-of`(c24 CKG-031)와 staleness_gate `--now`·`--max-age-days`(c24 D17·D19)다. 근거 D-id는 그 행의 비고에 있다 |
 
@@ -36,16 +36,16 @@
   1. 설치 사본: `install … <ELF>`와 systemd `ExecStart=`(블랙박스 데몬).
   2. 변수 경로: `$VAR/<bin>`, `'$SUB_ELF_REL/<bin>'`, 배열 `SUB_ELF_NAMES=(…)`(서브 배달 ELF).
   3. `.py` 이름의 실행 상수 + `owner_launcher`(hint-publisher `REL_EVIDENCE_PUBLISHER`).
-  4. bin이 쓴 데이터를 읽는 TS·데이터 평면 독자: wiki-desk `accessor.ts`·`gateway.ts`, hint-publisher의 블랙박스 세션 데이터·pip freeze 파일 독자.
+  4. bin이 쓴 데이터를 읽는 독자: wiki-desk `rust/src/accessor.rs`·`rust/src/bin/wiki-desk-gateway.rs`, hint-publisher의 블랙박스 세션 데이터·pip freeze 파일 독자.
   - 같은 훑기에서 걸린 나머지는 런처 자신, 빌드 스크립트, 문서 산문의 "install"이었다. 행으로 적지 않았다.
 - 4회차에 갈래 둘과 데이터 독자를 더했다(아래 「소스 본문·경로 결합」에 명령과 결과 수).
   5. 소스 본문·경로 결합: `git grep -n '\.claude/[^ ]*\.rs'`(시험 밖 src·스크립트)와 `include_str!`·`read_to_string(…\.rs`·`"<이름>.rs"` 훑기. 다른 코드가 하네스 `.rs`의 토큰·문구·경로에 묶인 자리다.
   6. 형제 실행체: `git grep -n 'current_exe'`에서 실행 파일 옆의 다른 bin을 찾아 부르는 자리.
   - 영속 데이터 독자 셋(resolved.json, 블랙박스 표본 CSV, manifest 줄 모양)과 줄 모양으로 YAML을 읽는 독자(`budget_preflight`)는 검토가 찾은 것을 손으로 확인해 `r4:` 행으로 더했다.
-- `docs/report/*`, `PORTING.md`, `notices/`, parity `data/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
-- 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, parity, 원장)는 `auto`다.
+- `docs/report/*`, `PORTING.md`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
+- 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, 원장)는 `auto`다.
 
-## 고정 표면 — 주요 기계 계약
+## 고정 표면의 주요 기계 계약
 
 다른 bin·셸·훅·노드가 기계로 읽는 자리다. 대상은 `consumers.tsv`의 `checked` 행 중 `reads`가 `stdout-json`·`stdout-text`·`stderr`·`file:`·`merged-output`·`source-text`·`exec`인 것이다.
 계약 시험은 아래 계약을 bin별로 고정한다. 근거 줄은 `consumers.tsv`에 있다.
@@ -54,33 +54,32 @@
 |---|---|---|
 | `completion_gate`(`.claude/policies/runtime/completion_gate.sh`) | `sync_branches.sh`·`sync_to_sub.sh`(`authorize --action …`), hint-publisher `src/evidence/e1.rs`(`authorize --mode promotion`), policy-selftest `src/suite.rs:468`(`verify`), policy-publisher `src/publisher.rs`(종료 코드·stdout 그대로 전달), `inline_json`(같은 모양의 게이트 JSON) | 서브커맨드 `authorize`·`verify`와 플래그, stdout JSON `allowed`, `propagation_scope.{status,topology,node_id,ssh_host,work_dir,planes}`, `state`, `eligible_for_promotion`, `reason_codes`(예: `HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE`, `*_GATE_OUTPUT_UNREADABLE`), 종료 코드 0/비0 |
 | `runtime_selftest`(`runtime_selftest.sh --tripwires-only`) | pre-commit 훅, policy-gate `src/completion_gate.rs`(stderr 마지막 줄) | 종료 코드, stderr 마지막 줄(사유), `[tripwire] FAIL …` 줄 |
-| `antipattern_scan`(tripwire ⑥) | policy-selftest `src/tripwires.rs:853`(`tripwire_cli` → `(rc, stderr)`) | `--root --tripwire`, rc, stderr 꼬리. 입력은 terraforming SKILL.md `## 4. 공개 표면` 표(`policy-selftest/src/antipattern.rs:528` `SURFACE_HEADING`) — 표 머리와 열은 L1 |
+| `antipattern_scan`(tripwire ⑥) | policy-selftest `src/tripwires.rs:853`(`tripwire_cli` → `(rc, stderr)`) | `--root --tripwire`, rc, stderr 꼬리. 입력은 terraforming SKILL.md `## 4. 공개 표면` 표(`policy-selftest/src/antipattern.rs:528` `SURFACE_HEADING`), 표 머리와 열은 L1 |
 | `hint`(`hint.sh`) | policy-distribution `src/checks.rs`(`match … --json`), policy-selftest `src/hint_suite.rs`(publish·lint·continue·verify·push), policy-predicates `claims_hint.rs`, upstream `branch_sync_selftest.rs`(`catalog derive`) | 서브커맨드·플래그, JSON `[].tag`·`[].arch_match`·`allowed`·`action`·`exit_code`·`reason_codes`, stderr `[hint] FAIL <CODE>:` 접두, 종료 코드 이름(`EXIT_LOCAL_TAG_OBJECT_MISSING` 등) |
 | `evidence_publisher`(`evidence_publisher.sh`) | hint-publisher `src/evidence/e4.rs:2271-2300` `_publisher`(`:2419`·`:2436` `drive_publisher`, `:2819`). `core.rs:32` `REL_EVIDENCE_PUBLISHER`(`.py`)를 `core.rs:667-669`가 `.sh`로 바꾼다 | 서브커맨드 7개(`init`·`append-raw`·`set-narrative`·`publish-benchmark`·`publish-lite-report`·`set-promotion-target`·`finalize`)와 `--repo-root`를 앞에 둔 인자. 플래그 24개는 `--repo-root`(`_publisher`가 붙인다)와 `--anchor`·`--author`·`--bench-report-src`·`--benchmark-mode`·`--benchmark-verdict`·`--certificate-src`·`--dest-name`·`--downgrade-from`·`--downgrade-reason`·`--generated-utc`·`--identity-json`·`--kind`·`--narrative-file`·`--pii-scan-json`·`--recorded-utc`·`--runtime-json`·`--src`·`--tag`·`--task-class`·`--topic`·`--topology`·`--verdict`·`--verdict-json-src`(`e4.rs:2400-2800`)다. 받아들이는 종료 코드 집합, stdout JSON `reason_codes`·`messages`(빈 stdout = `{}`, JSON이 아니면 `HINT_PUBLISHER_OUTPUT_UNREADABLE`), 런처 경로가 `.py` 이름 옆 |
-| `topology_parity`(`topology_parity.sh`) | `sync_to_sub.sh`·`closing_sequence.sh`(런처를 `bash` 없이 직접 실행 — 실행 비트 L1), `render_sub_env` | `evaluate --repo --expect --format json`, JSON `verdict`·`topology`·`reason_codes`(`EXPECT_MISMATCH`)·`legs_judged`·`legs_checked`·`reasons` |
+| `topology_parity`(`topology_parity.sh`) | `sync_to_sub.sh`·`closing_sequence.sh`(런처를 `bash` 없이 직접 실행, 실행 비트 L1), `render_sub_env` | `evaluate --repo --expect --format json`, JSON `verdict`·`topology`·`reason_codes`(`EXPECT_MISMATCH`)·`legs_judged`·`legs_checked`·`reasons` |
 | `node_role_contract` | terraforming `src/bootstrap_canary.rs`, `sync_to_sub.sh` | `evaluate --manifest --topology --field <delivery_plane|tool_plane|sub_mode> --format value|json`, 값 `active`, JSON `<field>.value`·`<field>.source` |
 | `manifest_contract`(Flag 게이트) | `run_bench.sh`·`lite_bench.sh`, policy-distribution `checks.rs`, policy-predicates `claims_tf.rs`·`claims_owner.rs`, `native_health_probes.sh`(사설 브리지) | `--topology --repo --require-flag`(`--json`), 종료 0 = Flag 발행·3 = manifest 없음, `MANIFEST_CONTRACT_VALIDATE_ONLY=1`(인자 없음, 종료 코드 그대로), 브리지 `"protocol": "manifest-contract-bridge/1"`와 typed wire `{"t": "int", "sign": "+", "hex": "1"}`(공백까지) |
 | `resolve_topology` | `run_bench.sh`·`lite_bench.sh` 등 벤치 스크립트 6개 | `--repo`, stdout `single`|`multi`, 종료 3 = manifest 없음(다른 비0과 구분) |
 | `resolve_bench_tool` | policy-predicates `claims_text.rs` | `--json`, 정확히 10키 사전, `status` resolved(0)/absent(3), stderr `ABSENT`·`NOTE` |
 | `classify_cell_api`·`parse_guidellm`·`bench_reporting_api` | recipe `classify.rs`·`escalation_bridge.rs`, hint `e4.rs`, policy-gate `doc_naming.rs`, policy-selftest `suite.rs` | `evaluate-jsonl` stdin/stdout 규약: 요청 한 줄 `id`·`operation`·`arguments_json`·`result_json`, 응답 한 줄 `id`·`encoding`=`json-values-v1`·`kind`(value|exception)·`value_json`·`type`·`message`, 종료 비0 또는 stderr 출력 = 실패, `constants` 호출의 `DOWNGRADE_REASONS`·`BENCH_MODE_LITE`·`KILL_EVENT_KINDS`·`EVENTS_RECOVERED_PARTS` |
-| `bench_preset`·`repeat_axis`·`verdict_rule`·`sweep_stop`·`bench_shell` | `run_bench.sh`·`sweep_bench.sh`·`lite_bench.sh`·`judge_bench.sh` | `\x1f`로 나눈 stdout 줄(`bench_preset resolve` = `KEY\x1fVALUE`, `default`·`repeat_axis resolve` = `N\x1fSRC\x1fKIND`, `verdict_rule spec-row` 4칸, `sweep_stop report declared-repeats` 2칸), `bench_shell`의 위치 인자 서브커맨드 약 30개와 입력 환경 변수, 판정 낱말 `pass`·`server_failed`·`passed`·`refused`·`not_applicable`·`fresh`·`PASS`·`explicit`, `sweep_stop` 종료 0/3 |
+| `bench_preset`·`repeat_axis`·`verdict_rule`·`sweep_stop`·`bench_shell` | `run_bench.sh`·`sweep_bench.sh`·`lite_bench.sh`·`judge_bench.sh` | `\x1f`로 나눈 stdout 줄(`bench_preset resolve` = `KEY\x1fVALUE`, `default`·`repeat_axis resolve` = `N\x1fSRC\x1fKIND`, `verdict_rule spec-row` 4칸, `sweep_stop report declared-repeats` 2칸), `bench_shell`의 위치 인자 서브커맨드 약 30개와 입력 환경 변수, 판정 낱말 `PASS`(lite 판정·셀 출처 precheck·판정)·`server_failed`·`refused`·`not_applicable`·`fresh`·`explicit`, `sweep_stop` 종료 0/3 |
 | `render_report`(산출 Markdown) | hint-publisher `render_bench_section.rs`, policy-gate completion_gate 판정 표, `evidence_publisher publish-benchmark` | 스윕 표 머리 `| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |`, `★판정점`, `## 측정 구성 — bench_mode · 도구 · 반복 …`(허용 키 21개), `mode: lite`, `## lite 지표`, `## 판정 (표시만`의 `verdict`·`루브릭 권한` 행 |
 | `blackbox_session`(세션 도구) | `single_serve_up.sh`·`single_serve_down.sh`·`multinode_serve_smoke.sh`(메인, 서브는 ssh로 서브 런처)·`budget_renew_loop.sh`·`run_bench.sh`, recipe `run_trial_session.rs`, upstream `native_multinode/up.rs:425-450`(서브는 고정 러너), hint-publisher `src/evidence/e2.rs`(이벤트·세션 데이터) | 서브커맨드 `declare-budget`·`renew-budget`·`clear-budget`·`budget-status`·`budget-defaults --field ttl_s`·`budget-block`·`budget-skip`·`start`·`stop`, `ttl_s` 숫자만, `budget-status` JSON `label`·`floor_mib`, renew 종료 3 = 선언 교체, `serve_budget.env`의 `floor_mib`·`expires_epoch`·`label`, 이벤트 `kind` `serve_start`·`serve_stop`과 `session_id`·`started_utc`·`stopped_utc`·`source` = `blackbox_session`(e2.rs:482-535) |
 | `budget_preflight` | `multinode_serve_smoke.sh`·`single_serve_up.sh` | `--json` 출력의 `"floor_mib"`·`"arm_ceiling_mib"`·`"overhead_max_mib"`·`"decl_min_ceiling_mib"`, 종료 4 = 감시기가 거절할 선언, `--render gmu|reasons|summary`(stdin JSON) |
 | `check_smoke_model` | 같은 두 스크립트 | `<CONFIG> --emit-gate-params`, 합친 출력의 `required_mib=<N>`·`BUDGET_PARAMS … ckpt_mib= tp= kv_mib=` 줄, 종료 0/2(모델 없음)/7(RAM 게이트 거절) |
 | `layer_ledger`·`slave_forward`·`blackbox_eta`·`blackbox_thermal` | `sync_branches.sh`(`inline_json divergence-summary` 경유), policy-predicates `claims_owner.rs`, hint `a2.rs`·`a3/collect.rs`, 감시기 스크립트 | `divergence` JSON `status`·`basis`·`base`·`sync_point.status`·`absorbed`(stdout/stderr 분리), `slave_forward prefix|json`의 `forwards[].key/group/value`·`sub_recipe`·stderr `[slave-forward] FAIL(<code>): <msg>`, `--emit-params`가 쓰는 `BB_*`·`BB_TP_*` 파일(감시기가 `source`). `layer_ledger append`·`merge`는 원장의 모르는 키를 보존한다(`types.md` 4절) |
-| `blackbox_collect`·`blackbox_events`·`logs_lifecycle`·`regen_envelope`(설치 사본) | systemd 유닛(`install_node_blackbox.sh:332`·`:383`·`:406`·`:407`), `verify_node_blackbox.sh:232-245` | 설치 이름 `/usr/local/sbin/easy-vllm-bb-{collect,events,lifecycle,regen-envelope}`, 유닛 argv(위 「런처와 환경 변수」), 런처 없는 실행 맥락(cwd `/`, argv[0] 설치 경로, owner 경로 없음), 설치본 `--self-test` 종료 0 |
+| `blackbox_collect`·`blackbox_events`·`logs_lifecycle`·`regen_envelope`(설치 사본) | systemd 유닛(terraforming `src/hostsafety/units.rs:109`·`:170`·`:196`·`:197`), `src/hostsafety/verify.rs:306`(`DEPLOYED_EXEC`) | 설치 이름 `/usr/local/sbin/easy-vllm-bb-{collect,events,lifecycle,regen-envelope}`, 유닛 argv(위 「런처와 환경 변수」), 런처 없는 실행 맥락(cwd `/`, argv[0] 설치 경로, owner 경로 없음), 설치본 `--self-test` 종료 0 |
 | `sub_runner`(서브에서, 메인이 배달) | `sync_to_sub.sh:886-891`(`sub_runner_run`, ssh `cd '<SUB_WORK_DIR>' && '<SUB_ELF_REL>/sub_runner' <args %q>`), `:1090`·`:1111`·`:2001`, policy-distribution `src/checks.rs:698-699`·`:735-739`(소스 토큰) | `prune-empty-dirs ROOT SKIP POST`·`validate-names ROOT SKIP POST`(SKIP·POST는 `:`로 이은 이름, stdin `/dev/null`, stdout = 줄마다 상대 경로), `retirement-scan STALE`(stdin = 줄마다 활성 표면 상대 경로, stdout 첫 줄 = 분류한 파일 수 N, 다음 줄부터 `<rel>:<줄 번호>:<줄>`), 종료 코드(위 「종료 코드」). 소스 토큰 `let owner = format!(`·`while lo > 0 && is_chars(cs[lo - 1])`·`if token != owner`가 `sub_runner.rs`에 그대로 있어야 한다(distribution 검사 `sub_retirement_consumer_audit_before_tombstone`) |
 | `native_remote`(서브에서, 메인이 배달) | upstream `native_multinode.rs:739-760` `Ssh::call`(메인 `native_multinode_serve`) | ssh `ssh -o BatchMode=yes -o ConnectTimeout=8 <host> '<SUB_WORK_DIR>/<SUB_REMOTE_REL> -'`, stdin = 한 줄 base64(빽빽한 JSON 요청: 호출 인자 + `op`·`root`·`run_id`·`marker`·`created_by`), `op` 11종(`init`·`put`·`run`·`start`·`stop`·`text`·`tree`·`gpu`·`ports`·`exists`·`remove_owned_tree`, `:740` 허용 목록과 `remote.rs:108-213`), stdout = 결과 JSON 객체(`run` = `rc`·`out`·`err`, `tree`·`gpu` = `processes`, `ports`, `exists`), 종료 비0 = 거절 |
-| `library_access`(`library_access.sh`) | wiki-desk `src/accessor.ts:39-61`(manifest `library` 블록), `src/gateway.ts:76-78`(강제명령 argv) | manifest `library` 블록(`library_access.rs:348-393`의 키 `transport`·`wiki_dir`·`repo_root`·`access_points.<id>.{identity_file,known_hosts,host_of}`, 서브 블록은 `host`·`user`·`identity_file`·`known_hosts`·`node_id`, 경로 값은 JSON 문자열 인용). `accessor.ts`는 자체 YAML 부분집합 파서(`frontmatter.ts` `parseYaml`)와 정규식으로 읽는다. authorized_keys 줄은 `command="<node> <repo>/.claude/skills/wiki-desk/src/gateway.ts --node <id>",restrict ssh-ed25519 <key> wiki-desk-gateway:<id>`(`:256-282`)이고, 표지 `wiki-desk-gateway:<id>`(`:284`)로 바꾸거나 거둔다 |
+| `library_access`(`library_access.sh`) | wiki-desk `rust/src/accessor.rs::resolve`(manifest `library` 블록), `rust/src/bin/wiki-desk-gateway.rs`(강제명령 argv) | manifest `library` 블록(`library_access.rs::{main_library_block, sub_library_block}`의 키 `transport`·`wiki_dir`·`repo_root`·`access_points.<id>.{identity_file,known_hosts,host_of}`, 서브 블록은 `host`·`user`·`identity_file`·`known_hosts`·`node_id`, 경로 값은 JSON 문자열 인용). `accessor.rs`는 native wiki YAML 파서로 읽는다. authorized_keys 줄은 `command="<repo>/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node <id>",restrict ssh-ed25519 <key> wiki-desk-gateway:<id>`(`gateway_line`)이고, 표지 `wiki-desk-gateway:<id>`(`replace_marked`)로 바꾸거나 거둔다 |
 | `resolve_torch_pin` | `multinode_serve_smoke.sh:440-441` | 위치 인자 `<vllm 버전>`. pretty JSON의 `"torch_prefix": "<v>"` 줄을 줄 시작 sed로 읽는다(L1). 압축 출력이면 빈 값이 되어 ABI 검사가 조용히 생략된다 |
 | `render_dockerfile`·`rope_scaling_translate`·`escalation_predicate`·`render_sub_env` | hint `a1.rs`·`a2.rs`, upstream `smoke_model.rs`, `multinode_serve_smoke.sh`, adversarial-benchmark `campaign_write.rs`, upstream `branch_sync_selftest.rs` | `--nccl-envfile`·`--cluster-envfile`·`--env-tier`(JSON `tier`·`detail`), `--json`(`needed`·`hf_overrides`·`native_max_position_embeddings`·…), `predicate_1`·`model_plane_*`, 종료 5/3과 stderr `TOPOLOGY_RUL…` |
 | `campaign_init`(`campaign_init.sh`) | terraforming `relay/dispatch.rs:1231-1241`(`--sub-echo <camp> --node --control --utc …`, reslice면 `--rev`), hint-publisher `cli/selftest.rs:640`(`--evidence-relocate --kind --path --to`)와 기존 행 | 서브커맨드 플래그, stdout `[campaign_init] APPLIED ` 접두 줄, 종료 0/2. 캠페인 상태의 유일한 writer다. 열린 자리의 모르는 키는 보존하고, 닫힌 자리는 검증기의 거부를 보존한다(`types.md` 4절 「영속 문서」). **`--rev`는 base 결함**이다: `campaign_init`에 `--rev`로 시작하는 플래그가 다섯이라 모호한 옵션으로 거부된다(종료 2). 별칭을 만들지 않는다. 처분 owner는 c44(파서·reslice 검사)와 c40(`relay` 호출 쪽), 의미는 그때 사용자 HITL이다(`types.md` 1절) |
-| `yaml11_oracle` | wiki-desk `checks/frontmatter.check.ts` | stdin YAML → stdout JSON `[[key, value], …]` (c45가 바꾼다) |
 | `crate_allow`(`crate_allow.sh`, c20) | 캠페인 검사 `deps-allow` | `check`, 마지막 줄 `DEPS-ALLOW-PASS`, `DEPS-VIOLATION <kind> <crate>@<version> …` 줄(kind: `source`·`unlisted`·`license-denied`·`license-invalid`·`license-mismatch`·`license-undeclared`·`no-source`·`no-notice`·`notice-license`·`path-unknown`), 종료 0/1/2 |
 
 **텍스트로 읽는 JSON(L1 주의):** 셸 소비자 일부가 JSON을 `sed`·`grep`으로 읽는다.
-- `budget_renew_loop.sh:145`는 `"label": *"…"`를 한 줄 정규식으로 읽는다.
+- `budget_renew_loop.sh`는 2026-11-23 부터 `blackbox_session renew-loop` 런처다. 루프는 같은 크레이트 안에서 `read_budget`(`renew_loop.rs:231`, 선언의 `label` 고정)·`renew_budget_into`(`:190`, `--expect-label`, 종료 3 = 선언 교체)·`DEFAULT_TTL_S`(`:145`)를 부르며 `budget-status` JSON 을 정규식으로 읽지 않는다.
 - `multinode_serve_smoke.sh:883-885`는 `"floor_mib"` 등의 키를 줄 단위로 찾는다.
 - `multinode_serve_smoke.sh:440-441`은 `resolve_torch_pin`의 `"torch_prefix": "…"`를 줄 시작 정규식으로 찾는다.
 - 이전한 bin이 이 출력을 `serde_json` pretty로 쓰면 지금처럼 키와 값이 한 줄에 남는다. 압축(한 줄 전체) 출력이나 키 뒤 줄바꿈으로 바꾸지 않는다. 계약 시험은 이 줄들을 L1로 고정한다.
@@ -89,23 +88,7 @@
 
 ## 종료 코드
 
-모든 bin 공통: 0 통과, 1 실패·위반, 2 사용법·입력 오류(`types.md` 3절). 소비자가 따로 구분하는 코드(`consumers.tsv` `reads`의 `exit:`):
-
-| bin | 코드와 뜻(소비자가 구분하는 것) |
-|---|---|
-| `manifest_contract`, `resolve_topology`, `resolve_bench_tool`, `sweep_stop` | 3 = 사실 없음(manifest·도구 부재) — 다른 비0(정하지 못함)과 다르게 처리 |
-| `blackbox_session` | 3 = 예산 선언이 바뀜(renew) |
-| `budget_preflight` | 4 = 감시기가 거절할 선언 |
-| `check_smoke_model` | 2 = 모델 없음, 7 = RAM 게이트 거절 |
-| `render_sub_env` | 5·3(토폴로지 규칙 위반, stderr `TOPOLOGY_RUL…`) |
-| `render_dockerfile`, `recipe` | 4(소비자가 구분) |
-| `campaign_init` | 0/2 |
-| `escalation_predicate` | 0/1 = 판정 결과, 그 밖 = 거절 |
-| `lite_bench`·`sweep_bench` 경로(`lite_verdict`) | 6 = 측정 경로 불성립, 7 = 서버 응답 실패(`.claude/rules/workflow.md` §실패 라우팅) |
-| `hint` | 이름 붙은 종료 코드(`EXIT_LOCAL_TAG_OBJECT_MISSING` 등, hint-publisher 소스의 상수) |
-| `sub_runner` | `prune-empty-dirs` 9 = prune 실패, `retirement-scan` 1 = 스캐너 실패(빈 목록·심볼릭 링크), 2 = 사용법. 소비자 `sync_to_sub.sh`는 비0을 각각 9·98로 바꿔 멈춘다 |
-| `native_remote` | 0 = 요청 처리(결과 JSON), 비0 = 거절(stderr 꼬리를 메인이 사유로 싣는다, `native_multinode.rs:754-757`) |
-| `crate_allow` | 0 통과, 1 위반, 2 입력 오류(추적 lock 0개·비UTF-8 인자·읽을 수 없는 lock 키 포함) |
+> 종료 코드·판정·상태값의 뜻은 `.claude/rules/codes.tsv`(지침 `.claude/rules/codes.md`)가 유일한 정본이다. 이 절은 뜻을 적지 않는다.
 
 ## 런처와 환경 변수
 
@@ -119,16 +102,16 @@
 - 소비자가 직접 설정하는 덮어쓰기 변수: `COMPLETION_GATE_BIN`, `RUNTIME_SELFTEST_BIN`, `PY_BOUNDARY_GUARD_BIN`, `CAMPAIGN_READ_BIN`, `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`,
   `TOPOLOGY_PARITY_BIN`, `BENCH_SHELL_BIN`, `TURN_BUDGET_BIN`, `HINT_BIN`, `CAMPAIGN_READ_COMPAT_OWNER`, `CAMPAIGN_READ_VALIDATE_ONLY`, `MANIFEST_CONTRACT_VALIDATE_ONLY`. 이름은 L1이다.
 - **런처 없이 도는 설치 사본(L1 실행 맥락):** 블랙박스 데몬은 런처를 거치지 않는다.
-  - 설치기 `install_node_blackbox.sh:255-267`이 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal이다.
-  - systemd 유닛이 그 사본을 직접 띄운다.
-    - collect(`:332`): `--node-dir <NODE_DIR> --interval 1`, `Restart=always`.
-    - events(`:383`): `--node-dir <NODE_DIR>`, oneshot과 timer.
-    - lifecycle(`:406`): `/bin/sh -c '… --node-dir <NODE_DIR> --now <UTC> --apply'`.
-    - regen-envelope(`:407`): `--node-dir <NODE_DIR> regen --now <UTC>`. lifecycle 뒤 같은 유닛에서 차례로 돌고, 앞이 실패하면 돌지 않는다.
+  - 설치기 `bb_host install`(런처 `install_node_blackbox.sh`)이 자산 표 `src/hostsafety/units.rs:57-67`(`BLACKBOX_ASSETS`)대로 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal과 워치독 둘(`easy-vllm-bb-watchdog`·`easy-vllm-bb-tp-watchdog`, 같은 `blackbox_watchdog` ELF의 두 사본, 유닛 ExecStart가 하위 명령 `mem`·`thermal`을 지정한다)이고, `vllm-drop-caches`는 `vllm_drop_caches` ELF(인자 없는 단일 목적)다. 호스트 안전 설치기 `bb_host host-safety`는 `mem_watchdog` ELF를 `/usr/local/sbin/easy-vllm-memwatch`로, 같은 `vllm_drop_caches`를 `/usr/local/sbin/vllm-drop-caches`로 복사한다(바이트 복사, 링크 아님). 런처 `mem_watchdog.sh`·`mem_watchdog_eta.sh`·`thermal_watchdog.sh`는 `exec -a`로 자기 이름을 argv[0]에 남기고, 회수처(`units::narrow_memwatch_args`·`multinode_serve_smoke.sh`·`single_serve_down.sh`)는 `bash <경로>`와 `<경로>` 두 모양을 모두 받는다.
+  - systemd 유닛(`units.rs` `blackbox_units`)이 그 사본을 직접 띄운다.
+    - collect(`units.rs:109`): `--node-dir <NODE_DIR> --interval 1`, `Restart=always`.
+    - events(`:170`): `--node-dir <NODE_DIR>`, oneshot과 timer.
+    - lifecycle(`:196`): `/bin/sh -c '… --node-dir <NODE_DIR> --now <UTC> --apply'`.
+    - regen-envelope(`:197`): `--node-dir <NODE_DIR> regen --now <UTC>`. lifecycle 뒤 같은 유닛에서 차례로 돌고, 앞이 실패하면 돌지 않는다.
   - 실행 맥락: cwd는 `/`, argv[0]은 설치 경로이고, `TERRAFORMING_OWNER_PATH`가 없다. 그래서 `owner.rs:13-19`가 `current_exe()`의 7단계 위로 추정하는 저장소 경로가 저장소에 닿지 않는다.
     이 bin들은 owner 경로 없이 동작해야 한다(L1).
-  - `verify_node_blackbox.sh:232-245`는 설치본 5개(eta·collect·events·lifecycle·regen-envelope)의 ELF 매직을 보고 `cd / && <설치본> --self-test`를 돌린다(종료 0 = 통과).
-  - eta·thermal 사본은 설치만 확인된다. 유닛과 감시기가 사본을 띄우는 줄은 없고, 감시기는 `--emit-params`가 쓴 env 파일을 `source`한다(`:299`·`:315`, 저장소 런처로 돈다).
+  - `bb_host verify`(런처 `verify_node_blackbox.sh`, `src/hostsafety/verify.rs:306`)는 설치본 5개(`DEPLOYED_EXEC`: eta·collect·events·lifecycle·regen-envelope)의 ELF 매직을 보고 `/` 에서 `<설치본> --self-test`를 돌린다(종료 0 = 통과).
+  - eta·thermal 사본은 설치만 확인된다. 유닛과 감시기가 사본을 띄우는 줄은 없고, 감시기는 `--emit-params`가 쓴 env 파일을 `source`한다(`install.rs:147`·`:161`, 저장소 런처로 돈다).
   - E2E strace는 이 데몬을 보지 못한다(systemd 자손, 「라이브 E2E 계수 경계」 사각).
 - 런처 51개는 `exec -a "<런처 경로>"`로 argv[0]을 런처 경로로 둔다. 일부 bin은 그 경로에서 저장소 루트를 찾는다(예: `verify_distribution.sh` 머리 주석). argv[0] 해석은 런처↔bin 내부 계약(L1)이다.
   clap으로 바꿀 때 `prog` 이름(도움말 L3)과 루트 탐색(L1)을 섞지 않는다.
@@ -144,22 +127,19 @@
 
 - 열: `id`, `cmd`(M 루트에서 `bash -c`로 돈다), `class`(`M 가능`|`W 전용`), `note`(출처·bin·문서 교차 확인·c20 probe 결과). T `pyexec.sh`가 `M 가능` 행을 safe_run(strace) 아래에서
   돌려 python 성공 execve를 센다(D17 ①). 종료 코드는 기록만 한다.
-- 행 180개(`M 가능` 153, `W 전용` 27): 런처 127개마다 한 행(자기시험 런처는 자기시험 실행, 나머지는 `--help`, 도움말이 없는 `*_api` 10개는 `native-help`, `claim_predicates`는
-  `--list`), 요청서 26111719 §3의 W 게이트·pre-commit 훅·가드·`crate_allow check`·wiki-desk(Node)·툴체인 런처의 실제 모드, 오케스트레이션·호스트·컨테이너 스크립트.
+- 행은 런처 127개마다 한 행(자기시험 런처는 자기시험 실행, 나머지는 `--help`, 도움말이 없는 `*_api` 10개는 `native-help`, `claim_predicates`는
+  `--list`), 요청서 26111719 §3의 W 게이트·pre-commit 훅·가드·`crate_allow check`·wiki-desk(Rust)·툴체인 런처의 실제 모드, 오케스트레이션·호스트·컨테이너 스크립트.
 - `M 가능`의 근거: c20이 M HEAD `000a9c79`의 쌍둥이(공유 클론, `target/`·`.claude/runtime` 연결)에서 모든 후보를 T safe_run으로 돌렸다. 격리 위반 0, 쌍둥이 작업 트리 변화 0,
   python 성공 execve 0이었다. 실행 기록은 캠페인 c20 cell 폴더 `runs/probe*/`에 있다.
-- 여기서 `M 가능`은 "M에서 격리 위반 없이 돌고 M을 더럽히지 않는다"는 뜻이다(종료 0이 아니어도 된다 — pyexec는 종료 코드를 판정하지 않는다). c19 `wgates.tsv`의 `M 가능`(M에서 종료 0)과
+- 여기서 `M 가능`은 "M에서 격리 위반 없이 돌고 M을 더럽히지 않는다"는 뜻이다(종료 0이 아니어도 된다. pyexec는 종료 코드를 판정하지 않는다). c19 `wgates.tsv`의 `M 가능`(M에서 종료 0)과
   다르다: `verify_distribution`·`harness_verify`는 여기서 `M 가능`(M에서는 가지·shim 때문에 종료 1·4)이고 `wgates.tsv`에서는 `W 전용`이다.
-- `W 전용`: 실행하면 호스트·컨테이너·서브에 작용하는 스크립트 26개(`cmd`는 구문 확인 `bash -n`뿐 — Python 기동은 `inline_python_scan`(정적)과 E2E strace가 센다)와,
-  strace 아래에서 너무 긴 `parity compare --stage all`(W pyexec에서 센다).
-- 스킬·MCP·런처 교차 확인: 추적 MCP 서버 설정은 없다. 스킬 문서가 부르는 명령은 런처(`.sh`)와 `node .claude/skills/wiki-desk/src/cli.ts`뿐이며 모두 표에 있다.
+- `W 전용`: 실행하면 호스트·컨테이너·서브에 작용하는 스크립트 26개(`cmd`는 구문 확인 `bash -n`뿐, Python 기동은 `inline_python_scan`(정적)과 E2E strace가 센다)다.
+- 스킬·MCP·런처 교차 확인: 추적 MCP 서버 설정은 없다. 스킬 문서가 부르는 명령은 런처(`.sh`)로 연결되며 모두 표에 있다.
   런처 16개는 문서에 이름이 없다(위 「런처와 환경 변수」).
 
 ## 소비자 없는 bin
 
-`consumers.tsv` `class` = `none` 또는 `parity`·문서만: `upstream_ngc_api`, `upstream_wheel_api`, `bench_preset_bench`, `bench_reporting_bench`, `lite_metrics_bench`,
-`parse_guidellm_bench`, `repeat_axis_bench`, `sweep_stop_bench`(parity `cases/tb.json`의 추적 파일 목록에만 나온다). 고정 표면이 없으므로 c21 계약 시험 대상이 아니다.
-이전 cell은 이 bin들을 퇴역(`delete.txt`)할지 정한다.
+`consumers.tsv`의 `none` 행은 실행 소비자가 없는 bin을 표시한다. 실제 호출 계약은 해당 crate의 시험에서 확인한다.
 
 ## 영속 데이터
 
@@ -171,11 +151,11 @@
 | 브랜치 레이어 원장 | `.claude/policies/branch_layer_ledger.json` | upstream `layer_ledger`(`src/layer_ledger.rs`, 정식 writer, plan U4. `append`·`merge`가 파일 전체를 다시 쓴다) | `sync_branches.sh`·`closing_sequence.sh`, tripwire(`policy-selftest/src/tripwires.rs`·`antipattern.rs`) | JSON, L2. 손편집 금지(요청서 §1). 항목의 스키마 밖 키 52개(`_reach`·`_execution_note`·`_note`·`_approval_source`) 보존 |
 | 아치 변종 원장 | `.claude/policies/arch_variant_ledger.json` | 사람 + upstream escalation | policy-audit `src/arch.rs:61`(JSON 로더), policy-predicates `src/claims_upstream.rs`, hint-publisher `src/artifacts/a1.rs`, recipe `src/recipe_set.rs` | JSON, L2 |
 | 스킬 간선·루트 등록부·claim 바인딩·정책 등록부 | `.claude/policies/{base_skill_edges,root_registry,claim_bindings}.json`, `.claude/policies/registry.yaml` | 사람(개정 plan) | policy-audit `src/cli.rs:92-101`(registry.yaml 도 JSON 로더), policy-selftest `src/tripwires.rs`(⑦ root registry·간선)·`src/suite.rs` | JSON, L2. 손대지 않음(요청서 §1) |
-| 노드 manifest | `output/<topology>/manifest.yaml`, `output/<topology>/sub_manifest.yaml` | terraforming(인터뷰·스캔), `render_sub_env`(서브용), `library_access`(`library` 블록 텍스트, `library_access.rs:348-393`) | YAML 로더: role-contract `src/load.rs:70`·`src/topology.rs:874`, terraforming `src/staleness_gate.rs:825`, hint-publisher `src/evidence/e1.rs:792`, upstream `src/manifest.rs:152`. **줄 모양 독자**(아래 줄): `node_identity.sh`, role-contract `identity.rs`·`identity_scan.rs`, wiki-desk `accessor.ts` | YAML(1.1 → 1.2, `yaml_inputs.tsv`), L2. 줄 모양은 아래 줄이 L1이다 |
-| manifest 줄 모양 | 같은 두 파일 | 같음. writer가 YAML 직렬화기를 바꾸면 이 줄 모양이 바뀔 수 있다 | `node_identity.sh:66`(`grep -E '^self_role:'` 첫 줄, 값의 주석·따옴표를 sed로 벗긴다)·`:92`(`grep -Ec '^[[:space:]]*-[[:space:]]*role:[[:space:]]*main([[:space:]]|#|$)'`, 정확히 1개)·`:107-137`(`ni_resolve_node_id` 해소 순서: 명시 `--node-id` → `self_role:` → 유일한 `- role: main` → 실패). role-contract `identity.rs`(그 셸 파이프라인의 바이트 이식, `:205-288`)·`identity_scan.rs`. wiki-desk `accessor.ts:42`(manifest **전체**를 `frontmatter.ts` `parseYaml` 부분집합 파서로 읽는다. 못 읽으면 `:81` throw), `:43-61`(`library` 블록) | **L1:** 최상위(들여쓰기 0) `self_role:` 줄, `- role: <slug>` 목록 항목 줄의 모양, `library` 블록 줄 모양(키 들여쓰기·JSON 문자열 인용). 그리고 파일 **전체**가 wiki-desk 부분집합 파서를 통과해야 한다. 모양이 바뀌면 서브가 main으로 해소되거나(로그 섞임) 접근자 해소가 throw한다 |
-| compose | `output/<topology>/docker-compose.yaml`(추적) | 사람·upstream 렌더 | docker compose, terraforming `harness_permission_probe.rs:214-216` `build_files`(하네스 YAML 로더) | YAML, `<<` 병합 사용 — 변환층이 h15대로 병합 |
-| ssh 강제명령 | 메인 `~/.ssh/authorized_keys`의 `wiki-desk-gateway:<node_id>` 줄 | `library_access`(`library_access.rs:256-282`) | sshd → wiki-desk `src/gateway.ts:76-78`(`--node`, `SSH_ORIGINAL_COMMAND`) | 줄 모양·표지 L1 |
-| 캠페인 상태 | `campaigns/<id>/campaign.yaml`, `phases/<node>/<phase>.status.json`, `cells/<cell>/{config.yaml,lockset.json,cell.status.json}`, `campaigns/<id>/relay/<ctx>.json`, `relay/pending_hitl.json` | `campaign_init.sh`(유일한 writer, workflow.md §캠페인), `relay.sh`(릴레이 원장) | adversarial-benchmark `src/campaign_write.rs:5019`·`src/campaign_validator.rs:650`, recipe `--config`, `relay.sh --continue`, hint-publisher `src/evidence/e4.rs`(셀 상태) | YAML·JSON, L2. `campaigns/_template/**`는 추적 뼈대. `campaign.yaml`은 **닫힌 스키마**다(`campaign.schema.json` 최상위·`node`·`matrix`·`hint_target`·`hint_approval`·`assignment`·`assignment_revision`이 `additionalProperties: false`, 검증기 `campaign_validator.rs:727`·`:976-977`) — 닫힌 자리는 거부 보존. 열린 자리(`_*` 최상위 안내 키, `budgets`·`topology_sections`, 단계 상태 파일 최상위)와 릴레이 원장은 키 보존. `--assign-set`·`--phase-set`의 통째 교체 객체는 `types.md` 4절 3 (a) |
+| 노드 manifest | `output/<topology>/manifest.yaml`, `output/<topology>/sub_manifest.yaml` | terraforming(인터뷰·스캔), `render_sub_env`(서브용), `library_access`(`library` 블록 텍스트, `library_access.rs::{main_library_block, sub_library_block}`) | YAML 로더: role-contract `src/load.rs:70`·`src/topology.rs:874`, terraforming `src/staleness_gate.rs:825`, hint-publisher `src/evidence/e1.rs:792`, upstream `src/manifest.rs:152`. **줄 모양 독자**(아래 줄): `node_identity.sh`, role-contract `identity.rs`·`identity_scan.rs`, wiki-desk `accessor.rs` | YAML(1.1 → 1.2, `yaml_inputs.tsv`), L2. 줄 모양은 아래 줄이 L1이다 |
+| manifest 줄 모양 | 같은 두 파일 | 같음. writer가 YAML 직렬화기를 바꾸면 이 줄 모양이 바뀔 수 있다 | (`node_identity.sh` 는 2026-11-23 부터 `bb_host identity` 런처이고 해소 로직의 소유자는 role-contract `identity.rs` 하나다. 아래 `node_identity.sh:NN` 줄 번호는 옛 셸 본문의 것이다) `node_identity.sh:66`(`grep -E '^self_role:'` 첫 줄, 값의 주석·따옴표를 sed로 벗긴다)·`:92`(`grep -Ec '^[[:space:]]*-[[:space:]]*role:[[:space:]]*main([[:space:]]|#|$)'`, 정확히 1개)·`:107-137`(`ni_resolve_node_id` 해소 순서: 명시 `--node-id` → `self_role:` → 유일한 `- role: main` → 실패). role-contract `identity.rs`(그 셸 파이프라인의 바이트 이식, `:205-288`)·`identity_scan.rs`. wiki-desk `accessor.ts:42`(manifest **전체**를 `frontmatter.ts` `parseYaml` 부분집합 파서로 읽는다. 못 읽으면 `:81` throw), `:43-61`(`library` 블록) | **L1:** 최상위(들여쓰기 0) `self_role:` 줄, `- role: <slug>` 목록 항목 줄의 모양, `library` 블록 줄 모양(키 들여쓰기·JSON 문자열 인용). 그리고 파일 **전체**가 wiki-desk 부분집합 파서를 통과해야 한다. 모양이 바뀌면 서브가 main으로 해소되거나(로그 섞임) 접근자 해소가 throw한다 |
+| compose | `output/<topology>/docker-compose.yaml`(추적) | 사람·upstream 렌더 | docker compose, terraforming `harness_permission_probe.rs:214-216` `build_files`(하네스 YAML 로더) | YAML, `<<` 병합 사용, 변환층이 h15대로 병합 |
+| ssh 강제명령 | 메인 `~/.ssh/authorized_keys`의 `wiki-desk-gateway:<node_id>` 줄 | `library_access`(`library_access.rs::gateway_line`) | sshd → wiki-desk `rust/src/bin/wiki-desk-gateway.rs`(`--node`, `SSH_ORIGINAL_COMMAND`) | 줄 모양·표지 L1 |
+| 캠페인 상태 | `campaigns/<id>/campaign.yaml`, `phases/<node>/<phase>.status.json`, `cells/<cell>/{config.yaml,lockset.json,cell.status.json}`, `campaigns/<id>/relay/<ctx>.json`, `relay/pending_hitl.json` | `campaign_init.sh`(유일한 writer, workflow.md §캠페인), `relay.sh`(릴레이 원장) | adversarial-benchmark `src/campaign_write.rs:5019`·`src/campaign_validator.rs:650`, recipe `--config`, `relay.sh --continue`, hint-publisher `src/evidence/e4.rs`(셀 상태) | YAML·JSON, L2. `campaigns/_template/**`는 추적 뼈대. `campaign.yaml`은 **닫힌 스키마**다(`campaign.schema.json` 최상위·`node`·`matrix`·`hint_target`·`hint_approval`·`assignment`·`assignment_revision`이 `additionalProperties: false`, 검증기 `campaign_validator.rs:727`·`:976-977`), 닫힌 자리는 거부 보존. 열린 자리(`_*` 최상위 안내 키, `budgets`·`topology_sections`, 단계 상태 파일 최상위)와 릴레이 원장은 키 보존. `--assign-set`·`--phase-set`의 통째 교체 객체는 `types.md` 4절 3 (a) |
 | 벤치 인증서 | `docs/benchmark/benchmark_<…>.yaml` | `publish_benchmark_record.sh`·`lite_bench.sh --publish-report` | policy-gate `src/completion_gate.rs:499`(flat 파서), policy-publisher `src/gate.rs:102`, hint-publisher `src/evidence/e1.rs:811`, tripwire `policy-selftest/src/tripwires.rs:683` | **flat `key: value` 문자열**, L1(키·값 문자열). YAML 로더가 읽지 않는다 |
 | 벤치 리포트·스윕 지도 | `docs/benchmark/bench_report_<…>.md`, `sweep_map_<…>.{md,json}` | adversarial-benchmark `render_report`·`render_sweep_map` | `evidence_publisher publish-benchmark`(측정 구성 표 파싱, docs.md §publisher 계약), hint-publisher lite 자격 | Markdown 표(측정 구성 표 행 L1), JSON L2 |
 | 발행 기록·work manifest | evidence_publisher 의 publication record·work manifest | `evidence_publisher.sh init|append-raw|…|finalize`(hint-publisher `e4.rs`가 대신 부르는 자리 포함) | `completion_gate.sh verify`·`authorize`, hint-publisher `src/evidence/e4.rs:2796` `publisher_inputs` | JSON, L2(키·reason_codes L1). 발행 기록은 **닫힌 스키마**다(`publisher.rs:530-577` `validate_record_shape`, 읽을 때마다 `:830`): 모르는 최상위 키 → `PUBLICATION_RECORD_UNKNOWN_FIELDS`, 항목 안 → `PUBLICATION_RECORD_SCHEMA_INVALID`, 종료 2·기록 불변. 거부 보존(`types.md` 4절) |
@@ -199,10 +179,10 @@
 | 오버레이·빌드킷 배달 | `sync_to_sub.sh`, `render_sub_env` | 헌법·스킬·블랙박스 오버레이, 서브 manifest, `[sync]` 커밋, `Agent_Card.json`(A2A 1.0.1, unsigned) | 파일 바이트(rsync), 서브 manifest YAML L2, 카드 JSON L2 |
 | 서브 러너 ELF 배달 | 메인 `sync_to_sub.sh` → 서브 작업 트리 `.claude/skills/upstream-version-watch/rust/runtime/target/release/` | 메인이 빌드한 ELF 4개 `sub_runner`·`regen_build_patches_src`·`inline_json`·`native_remote`(`sync_to_sub.sh:886-887` `SUB_ELF_NAMES`, `:893-918` `deliver_sub_runner_elfs`). 배달마다(`:2432` bootstrap, `:2510` 토폴로지별 트랜잭션 전) ELF 매직·아키텍처를 대조하고 rsync한다. gitignored라 서브 git·체크섬 표면에 없다 | ELF 이름·자리 L1. **메인 판의 ELF가 서브에서 돈다** |
 | 서브 정비 호출 | 메인 → 서브 ELF(ssh `cd '<SUB_WORK_DIR>' && '<SUB_ELF_REL>/<bin>' …`) | `sub_runner` 세 서브커맨드(위 「고정 표면」), `regen_build_patches_src unbundle|verify --root …`(`sync_to_sub.sh:1475`·`:1490`·`:1494`) | argv·stdin·stdout 줄·종료 코드 L1 |
-| native multinode 고정 러너 | 메인 `native_multinode_serve` → 서브 `native_remote`(ssh, 위 배달 ELF) | stdin base64 JSON 요청과 `op` 11종, stdout 결과 JSON(위 「고정 표면」, `native_multinode.rs:739-760`, `native_multinode/remote.rs:108-235`). `put` op로 메인이 서브 실행 루트에 `native_wheelhouse` ELF를 둔다(`native_multinode/up.rs:693-695` — 실행 루트에 두는 ELF는 이것 하나다). `run`·`start` op로 서브 런처를 띄운다(아래 줄) | 요청 키·`op` 이름·결과 키 L1, 결과 값 L2 |
+| native multinode 고정 러너 | 메인 `native_multinode_serve` → 서브 `native_remote`(ssh, 위 배달 ELF) | stdin base64 JSON 요청과 `op` 11종, stdout 결과 JSON(위 「고정 표면」, `native_multinode.rs:739-760`, `native_multinode/remote.rs:108-235`). `put` op로 메인이 서브 실행 루트에 `native_wheelhouse` ELF를 둔다(`native_multinode/up.rs:693-695`, 실행 루트에 두는 ELF는 이것 하나다). `run`·`start` op로 서브 런처를 띄운다(아래 줄) | 요청 키·`op` 이름·결과 키 L1, 결과 값 L2 |
 | 서브 런처 ssh 통로 | 메인 → 서브 저장소 런처(`bash <SUB_WORK_DIR>/.claude/runtime/…/<launcher>.sh`) | `blackbox_session.sh`(`multinode_serve_smoke.sh:635`·`:686`·`:726`·`:967`·`:1001`, `native_multinode.rs:1038-1040`의 `session_py`), `budget_renew_loop.sh`(`renew_sh`, `:1120-1123` `renew_argv`), `mem_watchdog.sh`(`watchdog_sh`), `regen_envelope.sh`(`multinode_serve_smoke.sh:640` `SUB_REGEN_SH`), `up.rs:427`·`:566` | 서브커맨드·플래그 L1. 실행체는 **서브가 빌드한** ELF다(서브 판) |
 | 문서 회수 | `fetch_sub_docs.sh` | 서브 `docs/` → `sync_staging/sub_docs/` | 경로 L1 |
-| 서고 접근자 | 서브 wiki-desk(`remote.ts`) → 메인 서고(ssh 강제명령 → `gateway.ts`, `library_access.sh`가 발급) | 서브 manifest `library` 블록, authorized_keys 줄(위 「고정 표면」), 질의·반출 결과 | 블록·줄 모양 L1, 요청·응답 형식 L1 |
+| 서고 접근자 | 서브 wiki-desk(`rust/src/remote.rs`) → 메인 서고(ssh 강제명령 → `wiki-desk-gateway` ELF, `library_access.sh`가 발급) | 서브 manifest `library` 블록, authorized_keys 줄(위 「고정 표면」), 질의·반출 결과 | 블록·줄 모양 L1, 요청·응답 형식 L1 |
 | 파생 선언 | `campaign_init --emit-slice <node>` → 릴레이 stdin | 서브용 캠페인 조각 | 키 L2 |
 
 ## 메인/서브 버전 혼재 정책
@@ -222,7 +202,7 @@
    - 그 ELF가 읽는 서브 쪽 데이터(서브 작업 트리의 파일·경로)는 서브 판이다. 그래서 그 데이터 형식은 추가만 한다.
 2. 모르는 키를 조용히 지우지 않는다(`types.md` 4절 「영속 문서」).
    - 열린 데이터: 읽기 전용 소비자는 모르는 키를 무시하고, 새 키가 없으면 옛 의미로 읽는다. 이전한 크레이트의 serde 구조체는 `deny_unknown_fields`를 쓰지 않는다. 다시 쓰는 writer는 모르는 키를 보존한다.
-   - **예외(닫힌 스키마 — base가 모르는 키를 거부한다):** 이 자리는 무시도 보존도 아니고 거부를 보존한다(같은 종료 코드·reason code, 기록 불변).
+   - **예외(닫힌 스키마, base가 모르는 키를 거부한다):** 이 자리는 무시도 보존도 아니고 거부를 보존한다(같은 종료 코드·reason code, 기록 불변).
      - 서브 리포트 `task-report.schema.json`(`additionalProperties: false`, 최상위와 객체 여럿). 서브가 새 키를 더하면 옛 판 메인 스키마가 리포트를 거부한다.
        리포트 키 추가는 메인 스키마를 먼저 배달하고, 서브 판을 그 뒤에 올린다.
      - evidence_publisher 발행 기록(`publisher.rs:530-577`).
@@ -241,7 +221,7 @@
   - 도구는 Rust 런처 `.claude/skills/terraforming_node/scripts/node_blackbox/blackbox_session.sh`(bin `blackbox_session`)다. 서브는 `render_sub_env`가 배달한 `.claude/runtime/node_blackbox/`다.
   - 옛 실행 상태가 옛 이름을 적었으면 `session_launcher()`(같은 파일 :1847)가 형제 `.sh`로 바꾼다.
   - 추적 `.rs`·`.sh`에서 세션 도구가 Python을 띄우는 자리는 없다(c10 `.rs` 모드 허용목록에 세션 도구 행이 없다). 이식·컨테이너 폴백 판단이 필요 없다.
-- **결정됨(h16, venv 경계 원칙 — h12의 pip freeze 판정을 바꾼다):** native 모드에서 upstream이 지휘하는 venv 구축과 그 venv의 실행은 런타임 환경이다(범위 밖, 계수에서 뺀다).
+- **결정됨(h16, venv 경계 원칙, h12의 pip freeze 판정을 바꾼다):** native 모드에서 upstream이 지휘하는 venv 구축과 그 venv의 실행은 런타임 환경이다(범위 밖, 계수에서 뺀다).
   - venv 구축은 생성 `python3.12 -m venv`와 그 venv 인터프리터·실행체로 도는 pip install·list·check·freeze, purelib 질의, import 검사다.
   - 그 venv의 실행은 ray·`ray status`, vllm 서빙·벤치 클라이언트다. 컨테이너 모드의 `docker build`·컨테이너 안과 같은 자리다.
   - 그 venv 인터프리터로 **저장소의 `.py`**를 돌리면 하네스로 센다. 하네스 로직이 venv로 숨는 것을 막는다.
@@ -325,7 +305,7 @@
   3. `git grep -n 'current_exe' -- '*.rs' ':!**/checks/**'` → 31줄. 형제 실행체를 찾는 9줄은 아래 「형제 실행체」 표다(자기 재실행 4, 저장소 루트 찾기 18).
 - 열 "M gate": 그 읽기가 M의 크레이트 gate(`cargo test`)에서 실제로 도는지다.
   - policy-predicates는 `checks/predicate_checks.rs :: goldens`가 술어 79개를 실제 트리에서 돌린다(아래 "PP").
-  - 단 **`claims_text` 29건·`claims_owner` 6건의 술어 골든은 M 기준선 실패 집합이다**(c19 기준선, shim 때문에 막힘 — 검토 2회차 검증자 Y). 그래서 그 두 파일이 읽는 결합이 깨져도 M gate는 잡지 못하고 W(`harness_verify`)에서만 드러난다. 표에는 "PP(기준선 실패)"로 적는다.
+  - 단 **`claims_text` 29건·`claims_owner` 6건의 술어 골든은 M 기준선 실패 집합이다**(c19 기준선, shim 때문에 막힘, 검토 2회차 검증자 Y). 그래서 그 두 파일이 읽는 결합이 깨져도 M gate는 잡지 못하고 W(`harness_verify`)에서만 드러난다. 표에는 "PP(기준선 실패)"로 적는다.
   - "W만"은 M gate에서 돌지 않고 W의 훅·`verify_distribution`·`harness_verify`·실제 동기화에서만 도는 것이다.
 - **이전 cell 의무:** 아래 표의 대상 파일을 옮기거나 그 토큰·문구·줄 모양을 바꾸는 cell은 같은 cell에서 읽는 쪽을 고치고, 읽는 쪽 크레이트의 gate를 돈다. "W만"·"PP(기준선 실패)" 행은 M gate가 대신하지 못하므로 그 결합을 밀폐 시험으로 따로 확인하거나 사람에게 넘긴다.
   이름 개선(rust-repack)도 같다. 함수를 `impl`·`mod` 안으로 옮기는 것도 본문 변경이다(`support.rs:493-501` `rust_top_fn`은 0열 `fn` 머리와 0열 `}`를 찾는다).
@@ -333,18 +313,18 @@
 
 | 대상 파일 | 읽는 자리 | 토큰 또는 존재만 | 깨질 때 동작 | M gate |
 |---|---|---|---|---|
-| `tf/agent_control.rs:273`(오류 문구 `"$.target: role/transport mismatch"`) | `pp/claims_text.rs:770-774`(A2A_IDENTITY_PROOF_FAIL_CLOSED.C3) | 문구 `role/transport mismatch`(L1 — 오류 문구지만 대조된다) | 술어 FAIL | PP(기준선 실패) |
+| `tf/agent_control.rs:273`(오류 문구 `"$.target: role/transport mismatch"`) | `pp/claims_text.rs:770-774`(A2A_IDENTITY_PROOF_FAIL_CLOSED.C3) | 문구 `role/transport mismatch`(L1, 오류 문구지만 대조된다) | 술어 FAIL | PP(기준선 실패) |
 | `tf/render_sub_env.rs` | `pp/claims_text.rs:648-651`(SUB_GIT_LOCAL_ONLY.C2), `:749`·`:777-781`(A2A.C4) | 0열 `pub fn render_tree(`가 `render_file("CLAUDE.template.md", "CLAUDE.md", "md", &mut produced)`를 품는다. `Agent_Card.template.json`을 품고 `signing_key`·`a2a_signing`·`trusted_keys.json`·`runtime/a2a`가 없다 | 술어 FAIL | PP(기준선 실패) |
 | `tf/relay.rs`·`tf/relay/*.rs`(selftest 빼고) | `pp/claims_text.rs:794-796`(`support.rs:504-520` 경유, LIBRARY_GROUNDING_FAIL_CLOSED.C5) | 금지 토큰 `serve_library_requests`·`library_request`가 없다 | 술어 FAIL. `relay.rs`가 없으면 파일 없음 FAIL, `relay/`가 옮겨지면 **조용히 덜 훑는다** | PP(기준선 실패) |
 | `rc/scan_node_probe.rs` | `pp/claims_text.rs:750`·`:755-758`(A2A.C1) | `BatchMode=yes`, `host-key 미등록/불일치`, `키 인증 거부` | 술어 FAIL | PP(기준선 실패) |
 | `.claude/rust/policy-gate/src/completion_gate.rs` | `pp/claims_text.rs:762-775`(A2A.C2·C3) | `approval_atoms`·`approved_by:`·`plan_sha256`·`allowed_actions`·`EXECUTION_APPROVAL_ACTION_NOT_ALLOWED` | 술어 FAIL | PP(기준선 실패) |
-| `rc/scan_node_manifest.rs`, `rc/manifest_gate.rs`, `up/smoke_model.rs`, `rx/model_cli.rs` | `pp/claims_owner.rs:14-18`·`:121-149`·`:166-172`(MODEL_ACQUISITION_TERNARY_GATE.C1·C2, HOST_SAFETY_LAYERED_DEFENSE.C3) | `pub const VALID_MODES: [&str; N] = [managed, ephemeral, custom]`, `smoke_model.rs`의 `pub const PROGRAM`·`Command::new(` 개수 2·**들여쓰기까지 정확한** `Command::new("bash")\n` + 20칸 + `.arg(&spec_script)`, `crosscheck_spec`의 `--hf-repo-id` opt 모양 등 | 술어 FAIL(함수 이름이 바뀌면 AttributeError) | PP(기준선 실패) |
+| `rc/scan_node_manifest.rs`, `rc/manifest_gate.rs`, `up/smoke_model.rs`, `rx/model_cli.rs` | `pp/claims_owner.rs:14-18`·`:116-144`·`:161-167`(MODEL_ACQUISITION_TERNARY_GATE.C1·C2, HOST_SAFETY_LAYERED_DEFENSE.C3) | `pub const VALID_MODES: [&str; N] = [managed, ephemeral, custom]`, `smoke_model.rs`의 `pub const PROGRAM`·`Command::new(` 개수 2·**들여쓰기까지 정확한** `Command::new("bash")\n` + 20칸 + `.arg(&spec_script)`, `crosscheck_spec`의 `--hf-repo-id` opt 모양 등 | 술어 FAIL(함수 이름이 바뀌면 AttributeError) | PP(기준선 실패) |
 | 같은 `rc/scan_node_manifest.rs`·`rc/manifest_gate.rs`·`up/smoke_model.rs` | `pp/companion.rs:20-24`·`:80-105` | 위와 같은 토큰 | 단위 시험 FAIL | PP |
 | `hp/tag.rs`·`hp/core.rs`(push 경로) | `pp/companion.rs:28-55`·`:71`, `pp/claims_hint.rs:22`·`:681-701`·`:751-758`(HINT_TAG_ACTIVATION_GATE.C1)·`:1278-1287`(C5)·`:1549-1553`(LAST_GOOD_ROLLBACK_ANCHOR.C3) | 0열 함수 `push_tag`·`_tag_ref`·`check_ref_format`·`git_push_authenticated`·`tref`와 그 본문 토큰(`let refspec = format!("{r}:{r}");`, `format!("refs/tags/{tag}")`, `pub const HINT_TAG_PREFIX: &str = "hint/";` 등), `--cleanup=verbatim`, 금지 토큰(`--tags`·`--all`·`--mirror`·`--force`·`refs/tags/*`), 인자 `remote: &str` | 술어·단위 FAIL | PP |
 | `hp/cli/mod.rs`·`hp/cli/*.rs`, `hp/**/*.rs` | `pp/claims_hint.rs:24`·`:558-569`·`:1398-1404`(C6), `:1554-1555`, `:20-21`·`:1121-1169`(C4) | `.default("origin")`(`build_parser`), `HINT_APPROVAL_ABSENT`와 호출 순서, 금지 토큰(ssh·relay·`render_sub_env`·`relay.sh` 등) | FAIL. C4는 금지 토큰이 생길 때만 FAIL이고, 파일이 범위 밖으로 옮겨지면 **조용히 빠진다**(비어 있지 않음만 본다) | PP |
 | `ab/scan_node_cli.rs`, `rc/scan_node*.rs`, `rx/recipe_cmd.rs`, `up/render_template.rs`, `ab/campaign_write.rs`, `policy-publisher/src/publisher.rs` | `pp/claims_tf.rs:222-296`·`:349-357`·`:407-416`·`:577-584`·`:741-822` | 정확한 줄(`if a.emit_manifest && gate_ok && (…) {` 등), 함수 본문 토큰(`require_terraform_flag(&root)` 1회, `doc.set("grounding"` 등), 금지 토큰(`std::fs`·`read_to_string` 등) | 술어 FAIL | PP |
 | `rc/topology.rs`, `up/render_template.rs`, `up/slave_forward.rs` | `pp/claims_lib.rs:65-68`, `pp/claims_upstream.rs:31`·`:87-89`·`:139-140`·`:173-189` | `pub fn layer_files(`~`pub fn read_layer_header(` 사이 토큰, `pub fn build_context(` 인자, `pub const VALIDATED_SOURCE_BUILD_KEYS: [(&str, &str); N] = [`, slave_forward 존재 | 술어 FAIL | PP |
-| `rx/run_trial_session.rs`, `rx/cleanup_*.rs`, `rx/model_card.rs`, `rx/recipe_cmd.rs` | `pp/claims_recipe.rs:24-28`·`:207-216`·`:339-353`·`:400-406`·`:469-535` | 함수 본문 토큰(`start_memwatch`, `if !apply {` 순서, `load_config` 다음 줄 등) | 술어 FAIL | PP |
+| `rx/run_trial_session.rs`, `rx/cleanup_*.rs`, `rx/model_card.rs`, `rx/recipe_cmd.rs` | `pp/claims_recipe.rs:24-28`·`:207-216`·`:339-353`·`:400-406`·`:458-524` | 함수 본문 토큰(`start_memwatch`, `if !apply {` 순서, `load_config` 다음 줄 등) | 술어 FAIL | PP |
 | `pp/claims_*.rs`(자신) | `pp/claims.rs:124-145`(`include_str!`) | 각 `pub fn <술어>(` 본문에 `req(`가 하나 이상 | 컴파일 오류·FAIL | PP |
 | `up/bin/sub_runner.rs:146`·`:173`·`:177` | `.claude/rust/policy-distribution/src/checks.rs:698-699`·`:735-739` | `let owner = format!(`·`while lo > 0 && is_chars(cs[lo - 1])`·`if token != owner`(파일이 없으면 빈 문자열로 읽는다) | 검사 `sub_retirement_consumer_audit_before_tombstone` 실패 → verify 종료 1 | 예(`policy-distribution contract_checks :: sub_runner_source_tokens_are_audited`) |
 | `tf/provider_claude_code.rs` | `.claude/rust/policy-distribution/src/checks.rs:39-57`·`:856-865`, `sync_branches.sh:166-184`·`:828-846` | 경로가 `ROOT_RELOCATION_REPLACEMENTS`와 같다, 원본 가지 트리에 있다 | 검사 실패 / `sync_branches` 종료 4 | W만 |
@@ -356,9 +336,9 @@
 | `hp/tag.rs:51`·`:52`·`:1315` | `tf/check_sub_hint_equip.rs:563-571` | `pub const TOKEN_KEY: &str = "GITHUB_TOKEN";`, `pub const TOKEN_ENV_FILE_REL: &str = "envs/.env";`, `pub fn read_push_token(` | 검사 FAIL | 예(같음) |
 | `tf/agent_control.rs`·`tf/provider_claude_code.rs`, `tf/relay*.rs` | `tf/agent_control/selftest.rs:14-16`·`:120-125`, `tf/relay/selftest.rs:645-657`(`include_str!`) | 표지 `// --self-test (plan_26093022`, `claude -p` 등 토큰의 위치, 시간 상한 리터럴의 부재 | 컴파일 오류·자기시험 FAIL | 예(같음) |
 | `up/render_dockerfile.rs` | `hp/core.rs:39` → `hp/artifacts/a1.rs:1834-1866`·`:2069-2076`, `hp/artifacts/selftest.rs:488-490`·`:1095-1103` | git 이력의 측정 시점 판과 작업 트리의 **파일 전체 바이트 동일**, 존재, `pub const RUNNER_SCRIPTS` 정규식 | 본문을 조금만 고쳐도 이전 측정의 재렌더가 거절된다(fail closed). 파일이 없으면 renderer_revision 행이 **조용히 빠진다** | 측정 재렌더는 W만, 자기시험은 예(hint `artifacts_cases :: artifacts_selftest_is_clean`) |
-| `ab/campaign_validator.rs:22-23` | `rx/recipe_cmd/simulate_body.rs:22`·`:119-140`, `rx/gmu_roles_selftest.rs:36-39`, `hp/artifacts/selftest.rs:1758-1795` | `pub const LOCKSET_PROVENANCE: [&str; 2] = [`·`pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [` — **배열 길이까지 리터럴**, 행 모양 `("knob", &["a", …]),` | `recipe simulate` 종료 5("소유자가 없다"·"… 가 없다"), 자기시험 FAIL. 노브를 하나 더하면 recipe가 종료 5다 | 예(recipe `gmu_roles_checks`, hint `artifacts_selftest_is_clean`) |
+| `ab/campaign_validator.rs:22-23` | `rx/recipe_cmd/simulate_body.rs:22`·`:119-140`, `rx/gmu_roles_selftest.rs:36-39`, `hp/artifacts/selftest.rs:1758-1795` | `pub const LOCKSET_PROVENANCE: [&str; 2] = [`·`pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [`, **배열 길이까지 리터럴**, 행 모양 `("knob", &["a", …]),` | `recipe simulate` 종료 5("소유자가 없다"·"… 가 없다"), 자기시험 FAIL. 노브를 하나 더하면 recipe가 종료 5다 | 예(recipe `gmu_roles_checks`, hint `artifacts_selftest_is_clean`) |
 | `ab/bench_naming.rs` | `hp/core.rs:49` → `hp/lineage.rs:437-470`·`:557-610` | `pub const KIND_DEFAULT_EXTENSIONS` 블록, 그리고 `fn parse_conventional(` 바로 위 **문서 주석 줄**(`:344`)을 문법으로 읽는다 | `HINT_OWNER_MODULE_MISSING` / `HINT_LINEAGE_GRAMMAR_DRIFT` | 예(hint `lineage_cases :: lineage_selftest_passes`) |
-| `completion_gate.rs`, `tf/blackbox_session.rs:1747`, `ab/repeat_owner.rs:459-460`, `ab/assemble_sweep_meta.rs:1045-1056` | `hp/evidence/e1.rs:411-419`·`:653-683`(빌드 체크아웃의 `CARGO_MANIFEST_DIR`에서 읽는다), `hp/evidence/selftest.rs:1298-1304`·`:2275-2279`, `hp/naming.rs:238-243`·`:2484-2490` | 이름 10개(`parse_flat_certificate` … `CERTIFICATE_NON_ISSUING_AUTHORITIES`)의 정의 줄, `store(&["--mem-total-mib"]).int().required()`, 문구 두 줄, 여러 줄 리터럴 셋 | `HINT_GATE_API_MISSING` / 자기시험 FAIL | 예(hint evidence·naming cases) |
+| `completion_gate.rs`, `tf/blackbox_session.rs:1747`, `ab/repeat_owner.rs:459-460` | `hp/evidence/e1.rs:411-419`·`:653-683`(빌드 체크아웃의 `CARGO_MANIFEST_DIR`에서 읽는다), `hp/evidence/selftest.rs:1298-1304`·`:2275-2279`, `hp/naming.rs:238-243` | 이름 10개(`parse_flat_certificate` … `CERTIFICATE_NON_ISSUING_AUTHORITIES`)의 정의 줄, `store(&["--mem-total-mib"]).int().required()`, 문구 두 줄 | `HINT_GATE_API_MISSING` / 자기시험 FAIL | 예(hint evidence·naming cases) |
 | `rx/recipe_cmd/simulate_body.rs:797`·`:805`, `ab/{classify_cell,…,assemble_sweep_meta}.rs` | `ab/conformance_checks.rs:163-275` | `reconciliation`, `cap = cap_declared - lite_spent`, `reconciliation_cap 소진`, `read_lite_verdict` 등(없는 파일은 빈 문자열) | 보고 FAIL → 종료 1 | 예(adversarial `contract_checks :: self_test_conformance_full_superset_lite`) |
 | `rx/recipe_cmd.rs` | `ab/campaign_write.rs:5002-5007` `device_total_gib`(`--cell-materialize`) | 존재만 | **조용히** `미상(판정 소유자 부재: <경로>)` | W만(M 시험은 그 파일이 없는 임시 루트라 늘 미상 갈래) |
 | `rx/run_trial.rs`·`rx/run_trial_session.rs` | `rx/anchor.rs:49-58` → `rx/generation_cli.rs:172-196` | 후보 필드 이름 토큰 | 종료 2 "parity: run_trial 소스를 읽지 못했다" | 예(recipe `consumer_self_tests_pass`) |
@@ -368,12 +348,14 @@
 | `branch_layer_ledger.json`의 `.rs` 행 | `up/layer_ledger.rs:16`·`:988-1010` | 경로 기록(추가만, 존재 확인 없음) | 없음(다음 닫기 순서에서 새 미분류 차이가 된다) | W만 |
 | `rs_python_allowlist.tsv` 13행의 `.rs` | `.claude/rust/py-boundary-guard/src/rs_scan.rs:26`·`:90-127` | 경로 + 정규화한 호출 텍스트 + 개수 | `RS-STALE`·`RS-VIOLATION` → 종료 1(본문을 고쳐 호출 텍스트가 바뀌어도) | 예(`inline_scan_checks :: this_repository_passes`) |
 | `tf/render_sub_env.rs`의 줄 `    let card_path = render_file("Agent_Card.template.json"`, `hp/tag.rs`의 줄 `    args.push(refspec);` | `.claude/rust/policy-predicates/checks/data/mutations.json`(M05·M11, 위 훑기 밖) | 줄 전체(변이 시험의 닻) | "mutation anchor missing" | PP |
-| `ab/` 등 경로 정규식 범위(`rc/turn_budget.rs`, `ab/turn_budget*.rs`, `ab/(resolve_)?bench_tool*.rs`) | `.claude/rust/policy-selftest/src/antipattern.rs:33-47` | 경로 정규식(금지 모양 훑기의 범위) | 없음 — 파일이 옮겨지면 **조용히** 범위 밖 | W만 |
+| `ab/` 등 경로 정규식 범위(`rc/turn_budget.rs`, `ab/turn_budget*.rs`, `ab/(resolve_)?bench_tool*.rs`) | `.claude/rust/policy-selftest/src/antipattern.rs:33-47` | 경로 정규식(금지 모양 훑기의 범위) | 없음, 파일이 옮겨지면 **조용히** 범위 밖 | W만 |
 
 **한 번의 이름 바꾸기에 함께 고칠 곳(lockstep):**
 - `tf/provider_claude_code.rs`: `sync_branches.sh:179`, `policy-distribution checks.rs:52`, 실제 트리.
 - 정책 소스·`registry.yaml`·`claim_bindings.json`이 이름을 적은 스킬 `.rs`: 읽는 쪽 상수, `registry.yaml`, `claim_bindings.json`, `base_skill_edges.json`(tripwire ⑨의 "미등재"와 "사라진"이 함께 걸린다). 원장은 손대지 않는 것이므로(요청서 §1) 이 경우는 사람에게 넘긴다.
-- `tf/render_sub_env.rs`: `sub_runner.rs:119-120` 면제, PP 술어, `branch_sync_selftest`, parity TB 골든.
+- `tf/render_sub_env.rs`: `sub_runner.rs:119-120` 면제, PP 술어, `branch_sync_selftest`, Rust `sub_assembly_contract` 시험.
+
+Hint 이름 자체시험(`hp/naming.rs`의 `check_benchmark_model_key`)은 `assemble_sweep_meta.sh`로 실제 생산자를 실행한다. 임시 셀의 `sweep_index.json`에서 `meta.model`을 읽고 체크포인트 경로의 예상 소문자 basename과 hint 슬러그를 대조한다. `naming_cases::selftest_is_green`이 이 경로를 검사한다.
 
 ### 형제 실행체 (`current_exe` 옆의 다른 bin, L1)
 
@@ -382,7 +364,6 @@
 | `ab/classify_cell_owner.rs:319-336`(`:221-243`이 쓴다) | `node_identity_resolve`(같은 폴더, `deps/`면 한 단계 위) | `--repo <repo> --source-owner <node_identity.sh 경로>`, 종료 0이어야 하고 stdout = node id, stderr 앞 두 줄을 사유로 | `CONFIGURATION_ERROR` "…`node_identity_resolve` is not installed next to this program…". 비0이면 `node_identity.sh --resolve rc=…` |
 | `ab/resolve_topology.rs:150-163`(`:132-137`, `:557-582`) | `topology_parity` | `evaluate --repo <repo> --format json`, 종료 0·5일 때 stdout JSON `verdict`·`topology`·`reasons`·`legs` | `CONFIGURATION_ERROR` "…`topology_parity` is not installed next to this program…" |
 | `ab/resolve_topology_selftest.rs:139-172` | `bench_shell`·`repeat_axis(_api)`·`bench_preset(_api)`·`topology_parity`·`resolve_topology(_api)` | 직접 부르지 않고 픽스처의 native 폴더로 복사한다 | 복사 실패 → 자기시험 실패 |
-| `ab/bin/sweep_stop_bench.rs:166-173` | `sweep_stop` | `--state - --now-utc <NOW>`, stdin 상태, 출력은 버린다 | panic(벤치 도구, 게이트 아님) |
 | `hp/cli/selftest_e2e.rs:24-36`·`:1870-1874` | `render_bench_section`(환경 변수로 내보냄), `hint` | `hint match --vllm … --model … --json`(env_clear), 종료 0과 JSON 목록 | 내보내지 않음(조용히, 픽스처 런처가 따로 찾는다) / e2e 자기시험 오류 |
 | `up/native_multinode/self_test.rs:334-337` | `native_remote` | `sh -c` 통로로 `<native_remote> -`, stdin JSON 요청(`op`·`root`·`run_id`·`marker`·`created_by`) | 검사 FAIL, 뒤 원격 검사들이 "transport unavailable" |
 | `rx/bin/selftest_gmu_roles_batch.rs:19-22` | `recipe` | `recipe simulate …`(arg0 = 사본의 `target/release/recipe`), 종료 코드·stdout·lockset | 종료 2 "the program under test is missing" |
@@ -452,7 +433,7 @@ pid 상태:
 - venv는 그 verify 안에서 처음 만들어진다. 그래서 V를 쓰는 exec는 늘 이 행 뒤에 온다.
 - **전제(E6):** run root(`campaign.topology_sections.<t>.native_run_root_base` 아래)는 `<W>` 밖이다. V가 `<W>` 아래이면 w_verify는 `run_root_in_repo=1`을 적고 아무것도 빼지 않는다(모두 `python_exec`). 아래 재진입 규칙도 V 아래 path를 하네스 프로그램으로 보지 않는다.
 
-### CPython argv 해석 (E2 — 닫힌 규칙)
+### CPython argv 해석 (E2의 닫힌 규칙)
 
 이름 규칙에 걸린 성공 exec의 argv[1:]을 CPython 3.12 명령행 문법(`python [option…] (-c cmd | -m mod | file | -) [arg…]`)으로 읽어 `mode`와 `script`를 정한다. 이 해석에서 벗어나면 fail-closed로 `mode = unknown`이다.
 1. 원소를 앞에서부터 본다.
@@ -597,7 +578,7 @@ fail-closed:
   - (4) 블랙박스 표본 CSV(「영속 데이터」): `blackbox_collect`를 임시 node-dir로 몇 표본만 돌려(`max_samples`가 있다, `blackbox_collect.rs:538`) `samples/<UTC일자>.csv`의 머리 줄 전체, 열 순서, 1열 정수, 줄 단위로 자라는 것을 고정한다.
     지금 c21b 시험은 `ts,` 접두만 본다(검토 I2-N4). `thermal_watchdog.sh`의 awk(1열 정수·`NF>=5`·5열)가 그 파일을 읽을 수 있는지도 같은 시험에서 본다.
   - `library_access`: manifest `library` 블록의 줄 모양(키·JSON 문자열 인용)과 authorized_keys 줄 모양·표지 `wiki-desk-gateway:<id>`.
-    wiki-desk `accessor.ts` 쪽 대조는 wiki-desk 시험 몫이다(TS, c45와 함께).
+    wiki-desk `rust/checks/transport_checks.rs`가 접근자와 게이트웨이 계약을 검증한다.
   - (4) manifest 줄 모양 writer: `render_sub_env`가 쓰는 서브 manifest에 최상위 `self_role: <slug>` 줄이 있고, 그 파일을 `node_identity.sh`의 grep 꼴(`^self_role:`)로 읽으면 같은 slug가 나온다.
     메인 manifest writer(scan)는 `- role: main` 항목이 정확히 하나다. 밀폐로 돌 수 있는 쪽(`render_sub_env` 자기시험 픽스처)부터 고정한다.
   - `relay`: 릴레이 원장의 모르는 키 보존. `campaign_init --sub-echo` 호출 형식. (4) reslice의 `--rev`는 base 결함(모호한 옵션)이므로 지금 동작(거부)을 고정하지 않는다. c40·c44의 처분을 기다린다.
@@ -609,7 +590,7 @@ fail-closed:
   - manifest_contract 픽스처 처분(`types.md` 5절)은 c31이 로더를 바꿀 때 바뀐다. c21c는 지금 기대값을 그대로 둔다. (4) c31은 골든 행을 빼지 않고 기대값만 바꾼다.
 - **policy-publisher (c21c):**
   - `evidence_publisher`: hint-publisher `e4.rs`가 쓰는 서브커맨드 7개와 플래그 24개(「고정 표면」), stdout JSON `reason_codes`·`messages`, 빈 stdout.
-  - (4) `append-raw`는 **거부 보존** 시험으로 바꾼다(3회차의 "모르는 키 보존"은 틀렸다 — 발행 기록은 닫힌 스키마다).
+  - (4) `append-raw`는 **거부 보존** 시험으로 바꾼다(3회차의 "모르는 키 보존"은 틀렸다. 발행 기록은 닫힌 스키마다).
     - 최상위 모르는 키가 든 기록 → 종료 2, `reason_codes`에 `PUBLICATION_RECORD_UNKNOWN_FIELDS`, 기록 파일 바이트 불변.
     - 항목 안(`identity` 등) 모르는 키 → 종료 2, `PUBLICATION_RECORD_SCHEMA_INVALID`, 바이트 불변.
     - 대조: 모르는 키가 없는 같은 기록은 받아들여진다.

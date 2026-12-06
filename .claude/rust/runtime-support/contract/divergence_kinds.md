@@ -7,7 +7,7 @@
   이 문서와 `types.md`는 그 규칙과 같게 쓴다. 머리말 낱말 목록을 FORMAT에 넣을지는 오케스트레이터가 정한다.
 - 출력 호환 수준(L1 바이트 고정·L2 값 고정·L3 자유)은 `types.md` 1절이다.
 
-## 넣는 방식 — `reason` 머리말
+## `reason` 머리말에 넣는 방식
 
 기계 표의 열을 늘리지 않는다(머리가 바뀌면 지금 표 파서가 거절한다). 대신 `reason` 칸을 `<meaning>: <설명>`으로 쓴다. `<meaning>`은 아래 닫힌 목록의 한 낱말이다.
 `residue_keep.tsv`의 `reason = <category>[: 설명]`과 같은 관례다. 검사기가 생기면 머리말이 목록 밖이거나 `kind`와 맞지 않는 행을 실패로 본다.
@@ -41,7 +41,7 @@
 
 | id | kind | path | before | after | reason | approval_key |
 |---|---|---|---|---|---|---|
-| d1 | golden | .claude/rust/policy-gate/checks/data/dn/ | `usage: <옛 prog 이름> …` | `Usage: doc_naming …` | wording: clap 도움말로 바뀐 골든 3개(목록은 cell 폴더 golden_list.txt), 소비자 없음(consumers.tsv doc_naming 행) | dn-help |
+| d1 | golden | `policy-gate/checks/contract_checks.rs::doc_naming_self_test_and_usage` | `usage: <옛 prog 이름> …` | `Usage: doc_naming …` | wording: clap 도움말로 바뀐 골든 3개(목록은 cell 폴더 golden_list.txt), 소비자 없음(consumers.tsv doc_naming 행) | dn-help |
 | d2 | output | output/single/manifest.yaml | `on` → bool | `on` → 문자열 | yaml-1.2: yaml_inputs.tsv 처분 이전, wd-yaml 3자 대조 equal | m-yaml12 |
 | d3 | fixed-surface | .claude/policies/runtime/completion_gate.sh | `--json-out` | `--json-output` | surface-change: 소비자 3곳 같은 커밋 갱신, 원장 행 기록 | cg-flag |
 

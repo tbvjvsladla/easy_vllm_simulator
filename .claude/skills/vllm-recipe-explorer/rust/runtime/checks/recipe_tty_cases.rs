@@ -9,6 +9,7 @@ use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::process::{Command, Stdio};
 
 const TIOCSWINSZ: c_ulong = 0x5414;
@@ -238,14 +239,16 @@ fn every_program_asks_the_terminal_and_a_text_result_reaches_it_unchanged() {
     assert_eq!(on_terminal(QUANT, &args, 40, None), pipe);
 }
 
-/// How many of this process's own descriptors are the pseudo-terminal multiplexer (`/dev/ptmx`, which is what every master is).
+/// Count master descriptors by device number, independent of the mount's `ptmx` pathname.
 fn own_ptmx_descriptors() -> usize {
+    let device = std::fs::metadata("/dev/ptmx").unwrap().rdev();
     std::fs::read_dir("/proc/self/fd")
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| {
-            std::fs::read_link(entry.path())
-                .is_ok_and(|target| target == std::path::Path::new("/dev/ptmx"))
+            std::fs::metadata(entry.path()).is_ok_and(|metadata| {
+                metadata.file_type().is_char_device() && metadata.rdev() == device
+            })
         })
         .count()
 }

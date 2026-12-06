@@ -1,5 +1,10 @@
 usage: blackbox_session.sh clear-budget [-h] --now NOW
+                                        [--expect-label EXPECT_LABEL]
 
 options:
-  -h, --help  show this help message and exit
+  -h, --help            show this help message and exit
   --now NOW
+  --expect-label EXPECT_LABEL
+                        현재 선언의 label이 같을 때만 해제한다. 선언이 없으면
+                        exit 0, 다른 label은 유지하고 exit 3, 소유 확인
+                        불가는 exit 1.

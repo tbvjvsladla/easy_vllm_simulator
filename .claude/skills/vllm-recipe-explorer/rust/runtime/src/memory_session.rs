@@ -27,21 +27,19 @@
 //! further machine operation, and the service ends with the `aborted` record (`reason`: `abort`, `eof`, `malformed_ack`, or
 //! `write` when the event could not be delivered). The service ends after the final record in every case.
 
-use crate::memory::{DropSystem, Host, LogChoice, MeminfoSource, Provider};
-use crate::memory_api::{parse_request, record, Environment, Machine};
-use crate::model_api::encode;
+use crate::error::{Error, ErrorKind};
+use crate::memory::{gate, gate_for_system, DropSystem, Host, LogChoice, MeminfoSource, Provider};
+use crate::memory_api::{resolve, response, Environment, GateCall, Machine};
+use crate::memory_system::System;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use num_bigint::BigInt;
 use std::io::{BufRead, Write};
 
-/// The failure class that carries a stop request through the gate; it is never a Python exception.
-const ABORTED: &str = "SessionAborted";
-
-fn aborted(reason: &str) -> Failure {
-    Failure::new(ABORTED, reason)
+/// Carry a stop request through the gate.
+fn aborted(reason: &str) -> Error {
+    Error::new(ErrorKind::SessionAborted, reason)
 }
 
 struct Session<'a, M: Machine> {
@@ -53,14 +51,12 @@ struct Session<'a, M: Machine> {
 
 impl<M: Machine> Session<'_, M> {
     /// Sends one event and waits for its acknowledgement.
-    fn exchange(&mut self, mut event: PyDict, field: &str, text: &PyStr) -> Res<()> {
+    fn exchange(&mut self, mut event: Members, field: &str, text: &str) -> Res<()> {
         self.sequence += 1;
         let sequence = self.sequence;
-        event.set("seq", PyValue::int(sequence));
-        event.set(field, PyValue::Str(text.clone()));
-        let line = PyValue::Dict(event)
-            .dumps_ascii()
-            .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
+        event.set("seq", integer(sequence));
+        event.set(field, string(text));
+        let line = operation_record::render_line(&Record::Object(event))?;
         if writeln!(self.output, "{line}")
             .and_then(|()| self.output.flush())
             .is_err()
@@ -72,54 +68,65 @@ impl<M: Machine> Session<'_, M> {
             Ok(0) | Err(_) => return Err(aborted("eof")),
             Ok(_) => {}
         }
-        match acknowledgement(&PyStr::from_surrogateescape(&reply), sequence) {
-            Some(true) => Ok(()),
-            Some(false) => Err(aborted("abort")),
+        match acknowledgement(&reply, sequence) {
+            Some(Acknowledgement::Continue) => Ok(()),
+            Some(Acknowledgement::Abort) => Err(aborted("abort")),
             None => Err(aborted("malformed_ack")),
         }
     }
 
-    fn event(name: &str) -> PyDict {
-        let mut event = PyDict::new();
-        event.set("event", PyValue::str(name));
+    fn event(name: &str) -> Members {
+        let mut event = Members::new();
+        event.set("event", string(name));
         event
     }
 }
 
-/// `Some(true)` for `continue`, `Some(false)` for `abort`, `None` for anything that is not exactly the acknowledgement of
-/// event `sequence`.
-fn acknowledgement(line: &PyStr, sequence: u64) -> Option<bool> {
-    let PyValue::Dict(members) = loads_text(line).ok()? else {
+enum Acknowledgement {
+    Continue,
+    Abort,
+}
+
+/// Only accepts an acknowledgement for the emitted sequence.
+fn acknowledgement(line: &[u8], sequence: u64) -> Option<Acknowledgement> {
+    let Record::Object(members) = operation_record::parse_bytes(line).ok()? else {
         return None;
     };
     if members.len() != 2 {
         return None;
     }
-    let numbered =
-        matches!(members.get("ack"), Some(PyValue::Int(number)) if *number == sequence.into());
-    match members.get("action") {
-        Some(PyValue::Str(action)) if numbered && action.equals("continue") => Some(true),
-        Some(PyValue::Str(action)) if numbered && action.equals("abort") => Some(false),
+    let numbered = matches!(members.field("ack"), Some(Record::Integer(number)) if number.parse::<u64>() == Ok(sequence));
+    match members.field("action") {
+        Some(Record::String(action)) if numbered && action.as_str() == Some("continue") => {
+            Some(Acknowledgement::Continue)
+        }
+        Some(Record::String(action)) if numbered && action.as_str() == Some("abort") => {
+            Some(Acknowledgement::Abort)
+        }
         _ => None,
     }
 }
 
 impl<M: Machine> Provider for Session<'_, M> {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<Record> {
         self.machine.mem_available_mib()
     }
 
     fn try_drop_caches(&mut self) -> Res<bool> {
         self.machine.try_drop_caches()
     }
+
+    fn available_mib(&mut self) -> Res<Option<BigInt>> {
+        self.machine.available_mib()
+    }
 }
 
 impl<M: Machine> Host for Session<'_, M> {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         self.exchange(Self::event("stderr"), "text", text)
     }
 
-    fn call_log(&mut self, message: &PyStr) -> Res<()> {
+    fn call_log(&mut self, message: &str) -> Res<()> {
         self.exchange(Self::event("log"), "message", message)
     }
 }
@@ -135,32 +142,31 @@ impl<M: Machine> Environment for Session<'_, M> {
 }
 
 /// The caller's description of its `log` argument; `None` when the request has none.
-fn descriptor(members: &PyDict) -> Result<Option<LogChoice>, Failure> {
-    let refused = || Failure::new("RequestError", "log must be a descriptor object");
-    let Some(given) = members.get("log") else {
+fn descriptor(members: &Members) -> Result<Option<LogChoice>, Error> {
+    let refused = || Error::new(ErrorKind::Request, "log must be a descriptor object");
+    let Some(given) = members.field("log") else {
         return Ok(None);
     };
-    let PyValue::Dict(parts) = given else {
+    let Record::Object(parts) = given else {
         return Err(refused());
     };
-    let kind = match parts.get("kind") {
-        Some(PyValue::Str(kind)) => kind.to_utf8().unwrap_or_default(),
+    let kind = match parts.field("kind") {
+        Some(Record::String(kind)) => kind.as_str().unwrap_or_default(),
         _ => return Err(refused()),
     };
-    match (kind.as_str(), parts.len(), parts.get("type")) {
+    match (kind, parts.len(), parts.field("type")) {
         ("callable", 1, None) => Ok(Some(LogChoice::Callback)),
         ("default", 1, None) => Ok(Some(LogChoice::Default)),
-        ("noncallable", 2, Some(PyValue::Str(name))) => Ok(Some(LogChoice::NotCallable(
-            name.to_utf8().ok_or_else(refused)?,
+        ("noncallable", 2, Some(Record::String(name))) => Ok(Some(LogChoice::NotCallable(
+            name.as_str().map(str::to_owned).ok_or_else(refused)?,
         ))),
         _ => Err(refused()),
     }
 }
 
-fn write_final(output: &mut dyn Write, row: &PyValue) -> std::io::Result<()> {
-    let line = row
-        .dumps_ascii()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+fn write_final(output: &mut dyn Write, row: &Record) -> std::io::Result<()> {
+    let line =
+        operation_record::render_line(row).map_err(|error| std::io::Error::other(error.line()))?;
     writeln!(output, "{line}")?;
     output.flush()
 }
@@ -171,15 +177,30 @@ pub fn serve<M: Machine>(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> std::io::Result<()> {
+    serve_with(machine, input, output, gate)
+}
+
+/// Serves the installed gate session using the system memory provider.
+pub fn serve_system(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io::Result<()> {
+    serve_with(&mut System::new(), input, output, gate_for_system)
+}
+
+fn serve_with<M: Machine>(
+    machine: &mut M,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    run_gate: GateCall,
+) -> std::io::Result<()> {
     let mut first = Vec::new();
     let request = match input.read_until(b'\n', &mut first)? {
-        0 => Err(record(
-            PyValue::None,
-            Err(Failure::new("RequestError", "no request")),
-            (PyStr::default(), PyStr::default()),
-            (PyValue::List(Vec::new()), PyValue::Dict(PyDict::new())),
+        0 => Err(response(
+            Record::Null,
+            Err(Error::new(ErrorKind::Request, "no request")),
+            "",
+            Vec::new(),
+            Members::new(),
         )),
-        _ => parse_request(&PyStr::from_surrogateescape(&first), &["log"]),
+        _ => operation_record::request_with(&first, &["log"]),
     };
     let mut request = match request {
         Ok(request) => request,
@@ -191,35 +212,33 @@ pub fn serve<M: Machine>(
         output,
         sequence: 0,
     };
-    let outcome = descriptor(&request.members).and_then(|log| {
-        let function = request.function()?;
+    let outcome = descriptor(&request.extras).and_then(|log| {
+        let function = resolve(&request.operation)?;
         if function.name != "gate" {
-            return Err(Failure::new(
-                "RequestError",
+            return Err(Error::new(
+                ErrorKind::Request,
                 "the session serves preload_ram_gate.gate only",
             ));
         }
-        function.call(&mut request.args, &mut request.kwargs, &mut session, log)
+        function.call_with(
+            &mut request.args,
+            &mut request.kwargs,
+            &mut session,
+            log,
+            run_gate,
+        )
     });
     let sequence = session.sequence;
     let row = match outcome {
-        Err(failure) if failure.class == ABORTED => {
-            let mut row = PyDict::new();
+        Err(failure) if failure.kind() == crate::error::ErrorKind::SessionAborted => {
+            let mut row = Members::new();
             row.set("id", request.id);
-            row.set("kind", PyValue::str("aborted"));
-            row.set("reason", PyValue::Str(failure.message));
-            row.set("seq", PyValue::int(sequence));
-            PyValue::Dict(row)
+            row.set("kind", string("aborted"));
+            row.set("reason", Record::String(failure.wire_message()));
+            row.set("seq", integer(sequence));
+            Record::Object(row)
         }
-        other => record(
-            request.id,
-            other,
-            (PyStr::default(), PyStr::default()),
-            (
-                encode(&PyValue::List(request.args)),
-                encode(&PyValue::Dict(request.kwargs)),
-            ),
-        ),
+        other => response(request.id, other, "", request.args, request.kwargs),
     };
     write_final(output, &row)
 }

@@ -10,21 +10,20 @@ use crate::classify_main::{main, script_file, ClassifyWorld, Stop, PROGRAM};
 use crate::live::LiveConsole;
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::pystr::PyStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 
-pub fn refusal_report(refusal: &Refusal) -> PyStr {
-    PyStr::new(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console`, reading standard input through `read_stdin`.
 pub fn run(
     console: &mut LiveConsole,
-    argv: &[PyStr],
+    argv: &[std::ffi::OsString],
     columns: Option<&str>,
     profile: StdioProfile,
     read_stdin: &dyn Fn() -> std::io::Result<Vec<u8>>,
@@ -55,7 +54,11 @@ pub fn run(
 }
 
 /// The program as a process. `script` is the caller's `argv[0]`; `args` are the arguments after it.
-pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     let mut console = LiveConsole::for_streams();
     let setting = std::env::var_os("PYTHONIOENCODING");
     let profile = match StdioProfile::from_setting(setting.as_deref().map(|value| value.as_bytes()))

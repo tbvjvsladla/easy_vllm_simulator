@@ -1,31 +1,173 @@
-//! The clock reads of tracked harness sources and their verdict against `verdict_clock_allowlist.tsv`.
+//! Calendar-dependent harness switches in tracked Rust, shell and TypeScript (h20·h77).
 //!
-//! An allowlist row = `<repo path>\t<read text>\t<count>\t<class>\t<reason>`: that file holds exactly `count` reads
-//! with that text. There is no per-file permission:
-//! - a read with no row, or beyond the count of its row, is a violation (`CLOCK-VIOLATION`);
-//! - a row with fewer reads than its count (none at all included) is stale (`CLOCK-STALE`).
+//! The readers track calendar sources and fixed operands through local bindings. They look for
+//! comparisons, date patterns and the retired policy-date selectors. This is a syntactic check,
+//! with no cross-file call tracing. Clock reads alone do not produce findings.
 //!
-//! `class` is `runtime-fact` (the runtime measures real elapsed time or an outside fact: timeouts, watchdogs, leases,
-//! certificate validity), `record-only` (a time stamped into a record, a log or a name, never into a verdict),
-//! or `not-time` (a name or a never-executed string that matches a rule but reads no time).
-//!
-//! Every tracked `.rs`, `.ts` and shell source is read (a shell source: `.sh`, `.bash`, or any other name whose
-//! shebang interpreter is a shell), test fixtures that tests run included. Two frozen data planes are not: the parity
-//! records `.claude/rust/parity/data/` (recorded outputs, never executed) and this lint's own planted reads
-//! `.claude/rust/py-boundary-guard/checks/data/verdict_clock/` (checked by `--self-test`).
+//! Allowlist keys are path + finding text. An unlisted finding, an excess count or a stale row fails.
+//! Classes document the reason for a retained match. Measurement and plain stamps need no row.
 
 pub mod rust_reads;
 pub mod selftest;
 pub mod shell_reads;
 pub mod ts_reads;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/verdict_clock_allowlist.tsv";
 pub const CLASSES: [&str; 3] = ["runtime-fact", "record-only", "not-time"];
 
-pub const DATA_PLANES: [&str; 2] = [".claude/rust/parity/data/", ".claude/rust/py-boundary-guard/checks/data/verdict_clock/"];
-const PERIOD_UNITS: [&str; 3] = ["DAYS", "WEEKS", "MONTHS"];
+const PLANTED_FIXTURES: &str = ".claude/rust/py-boundary-guard/checks/data/verdict_clock/";
+const DATE_COMPARISON: &str = "calendar comparison with fixed date or period";
+const DATE_SWITCH: &str = "calendar switch with fixed date";
+
+type Bindings = HashMap<String, Time>;
+
+#[derive(Clone, Copy)]
+enum DateFormat {
+    Year,
+    YearMonth,
+}
+
+impl DateFormat {
+    fn matches(self, text: &str) -> bool {
+        match self {
+            Self::Year => calendar_year(text),
+            Self::YearMonth => {
+                let Some(year) = text.get(..4) else {
+                    return false;
+                };
+                let month = text[4..].strip_prefix('-').unwrap_or(&text[4..]);
+                calendar_year(year)
+                    && month.len() == 2
+                    && month.bytes().all(|b| b.is_ascii_digit())
+                    && month
+                        .parse::<u8>()
+                        .is_ok_and(|month| (1..=12).contains(&month))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RustClock {
+    Instant,
+    SystemTime,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Time {
+    calendar: bool,
+    fixed: bool,
+    period: bool,
+    elapsed: bool,
+    format: Option<DateFormat>,
+    year: bool,
+    year_month: bool,
+    rust_clock: Option<RustClock>,
+}
+
+impl Time {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            calendar: self.calendar || other.calendar,
+            fixed: self.fixed || other.fixed,
+            period: self.period || other.period,
+            elapsed: self.elapsed || other.elapsed,
+            format: self.format.or(other.format),
+            year: self.year || other.year,
+            year_month: self.year_month || other.year_month,
+            rust_clock: self.rust_clock.or(other.rust_clock),
+        }
+    }
+
+    fn elapsed(self) -> Self {
+        Self {
+            elapsed: true,
+            ..Self::default()
+        }
+    }
+
+    fn scaled(self, other: Self) -> Self {
+        match (self.calendar, other.calendar) {
+            (true, false) => self,
+            (false, true) => other,
+            _ => self.merge(other),
+        }
+    }
+
+    fn add_offset(self, other: Self) -> Self {
+        Self {
+            period: self.period || other.period,
+            ..self.scaled(other)
+        }
+    }
+
+    fn is_calendar(self) -> bool {
+        self.calendar && !self.elapsed
+    }
+
+    fn crosses(self, other: Self) -> bool {
+        let partial_date = match self.format {
+            Some(DateFormat::Year) => other.year,
+            Some(DateFormat::YearMonth) => other.year_month,
+            None => false,
+        };
+        self.is_calendar()
+            && !other.calendar
+            && (other.fixed || other.period || self.fixed || self.period || partial_date)
+    }
+
+    fn with_date_literal(mut self, text: &str) -> Self {
+        self.fixed |= date_literal(text) || epoch_literal(text);
+        self.year |= DateFormat::Year.matches(text);
+        self.year_month |= DateFormat::YearMonth.matches(text);
+        self
+    }
+
+    fn matches_date(self, text: &str) -> bool {
+        self.is_calendar()
+            && (date_literal(text)
+                || epoch_literal(text)
+                || self.format.is_some_and(|format| format.matches(text)))
+    }
+}
+
+fn calendar_year(text: &str) -> bool {
+    text.len() == 4
+        && (text.starts_with("19") || text.starts_with("20"))
+        && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn date_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+        let digits = [0, 1, 2, 3, 5, 6, 8, 9];
+        return digits.into_iter().all(|i| bytes[i].is_ascii_digit())
+            && (bytes.len() == 10 || matches!(bytes[10], b'T' | b' '));
+    }
+    bytes.len() == 8
+        && (bytes.starts_with(b"19") || bytes.starts_with(b"20"))
+        && bytes.iter().all(u8::is_ascii_digit)
+        && ("01"..="12").contains(&&text[4..6])
+        && ("01"..="31").contains(&&text[6..8])
+}
+
+fn epoch_literal(text: &str) -> bool {
+    let text = text.trim_start_matches('@').replace('_', "");
+    matches!(text.len(), 10 | 13) && text.parse::<u64>().is_ok()
+}
+
+fn policy_date_option(text: &str) -> bool {
+    matches!(text.trim_start_matches("--"), "as-of" | "policy-as-of")
+}
+
+fn option_finding(line: usize, option: &str) -> Finding {
+    Finding {
+        line,
+        text: format!("policy date switch --{}", option.trim_start_matches("--")),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -35,7 +177,36 @@ pub struct Finding {
 
 pub fn is_period_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    PERIOD_UNITS.iter().any(|unit| upper.ends_with(&format!("_{unit}")) && upper.len() > unit.len() + 1)
+    let Some((prefix, suffix)) = upper.rsplit_once('_') else {
+        return false;
+    };
+    if !prefix.is_empty() && matches!(suffix, "DAYS" | "WEEKS" | "MONTHS" | "YEARS") {
+        return true;
+    }
+    let singular = upper
+        .split('_')
+        .any(|unit| matches!(unit, "DAY" | "WEEK" | "MONTH" | "YEAR"));
+    singular
+        && (upper.starts_with("ONE_")
+            || upper.split('_').any(|unit| {
+                matches!(
+                    unit,
+                    "PER"
+                        | "MS"
+                        | "US"
+                        | "NS"
+                        | "MILLIS"
+                        | "MICROS"
+                        | "NANOS"
+                        | "SEC"
+                        | "SECS"
+                        | "SECOND"
+                        | "SECONDS"
+                        | "MILLISECONDS"
+                        | "MICROSECONDS"
+                        | "NANOSECONDS"
+                )
+            }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +227,7 @@ impl Surface {
 }
 
 pub fn in_data_plane(path: &str) -> bool {
-    DATA_PLANES.iter().any(|plane| path.starts_with(plane))
+    path.starts_with(PLANTED_FIXTURES)
 }
 
 pub fn surface_by_name(path: &str) -> Option<Surface> {
@@ -73,10 +244,18 @@ pub fn surface_by_name(path: &str) -> Option<Surface> {
 }
 
 pub fn is_shell_script(head: &[u8]) -> bool {
-    let Some(first) = head.split(|b| *b == b'\n').next().and_then(|l| l.strip_prefix(b"#!")) else { return false };
+    let Some(first) = head
+        .split(|b| *b == b'\n')
+        .next()
+        .and_then(|l| l.strip_prefix(b"#!"))
+    else {
+        return false;
+    };
     let first = String::from_utf8_lossy(first.strip_suffix(b"\r").unwrap_or(first)).into_owned();
     let mut words = first.split_whitespace();
-    let Some(mut interpreter) = words.next().map(|w| w.rsplit('/').next().unwrap_or(w)) else { return false };
+    let Some(mut interpreter) = words.next().map(|w| w.rsplit('/').next().unwrap_or(w)) else {
+        return false;
+    };
     if interpreter == "env" {
         let mut skip_value = false;
         interpreter = "";
@@ -101,7 +280,10 @@ pub fn find(surface: Surface, source: &str) -> Result<Vec<Finding>, String> {
         Surface::TypeScript => ts_reads::find(source),
         Surface::Shell => Ok(shell_reads::source_reads(source)
             .into_iter()
-            .map(|(index, text)| Finding { line: index + 1, text })
+            .map(|(index, text)| Finding {
+                line: index + 1,
+                text,
+            })
             .collect()),
     }
 }
@@ -122,7 +304,9 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Row>, String> {
         let at = |what: String| format!("allowlist line {}: {what}", no + 1);
         let fields: Vec<&str> = line.split('\t').collect();
         let [path, read, count, class, reason] = fields[..] else {
-            return Err(at("expected <path>\\t<text>\\t<count>\\t<class>\\t<reason>".to_string()));
+            return Err(at(
+                "expected <path>\\t<text>\\t<count>\\t<class>\\t<reason>".to_string(),
+            ));
         };
         if path.is_empty() || read.is_empty() || reason.trim().is_empty() {
             return Err(at("empty path, text or reason".to_string()));
@@ -140,7 +324,11 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Row>, String> {
         if rows.iter().any(|row| row.path == path && row.text == read) {
             return Err(at(format!("duplicate row: {path}\t{read}")));
         }
-        rows.push(Row { path: path.to_string(), text: read.to_string(), count });
+        rows.push(Row {
+            path: path.to_string(),
+            text: read.to_string(),
+            count,
+        });
     }
     Ok(rows)
 }
@@ -161,7 +349,12 @@ impl Verdict {
 }
 
 pub fn judge(found: &Found, rows: &[Row]) -> Verdict {
-    let mut verdict = Verdict { allowed: 0, rows: rows.len(), violations: Vec::new(), stale: Vec::new() };
+    let mut verdict = Verdict {
+        allowed: 0,
+        rows: rows.len(),
+        violations: Vec::new(),
+        stale: Vec::new(),
+    };
     let mut violations: Vec<(&str, usize, String)> = Vec::new();
     for ((path, text), lines) in found {
         let listed = rows
@@ -172,7 +365,11 @@ pub fn judge(found: &Found, rows: &[Row]) -> Verdict {
             verdict.allowed += lines.len();
             continue;
         }
-        let beyond = if listed == 0 { String::new() } else { format!(" (row allows {listed}, found {})", lines.len()) };
+        let beyond = if listed == 0 {
+            String::new()
+        } else {
+            format!(" (row allows {listed}, found {})", lines.len())
+        };
         for line in lines {
             violations.push((path, *line, format!("{path}:{line}\t{text}{beyond}")));
         }
@@ -180,9 +377,14 @@ pub fn judge(found: &Found, rows: &[Row]) -> Verdict {
     violations.sort();
     verdict.violations = violations.into_iter().map(|(_, _, text)| text).collect();
     for row in rows {
-        let present = found.get(&(row.path.clone(), row.text.clone())).map_or(0, Vec::len);
+        let present = found
+            .get(&(row.path.clone(), row.text.clone()))
+            .map_or(0, Vec::len);
         if present < row.count {
-            verdict.stale.push(format!("{}\t{}: listed {}, found {present}", row.path, row.text, row.count));
+            verdict.stale.push(format!(
+                "{}\t{}: listed {}, found {present}",
+                row.path, row.text, row.count
+            ));
         }
     }
     verdict
@@ -221,12 +423,29 @@ mod tests {
     #[test]
     fn surfaces() {
         assert_eq!(surface("a/src/x.rs", b""), Some(Surface::Rust));
-        assert_eq!(surface("a/checks/data/cli/X/case.sh", b""), Some(Surface::Shell));
-        assert_eq!(surface(".claude/rust/parity/data/S1/x.sh", b""), None);
-        assert_eq!(surface(".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.rs", b""), None);
-        assert_eq!(surface("x/.claude/rust/parity/data/S1/x.sh", b""), Some(Surface::Shell));
+        assert_eq!(
+            surface("a/checks/data/cli/X/case.sh", b""),
+            Some(Surface::Shell)
+        );
+        assert_eq!(
+            surface(
+                ".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.rs",
+                b""
+            ),
+            None
+        );
+        assert_eq!(
+            surface(
+                "x/.claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.rs",
+                b""
+            ),
+            Some(Surface::Rust)
+        );
         assert_eq!(surface("s/run.sh", b""), Some(Surface::Shell));
-        assert_eq!(surface(".claude/hooks/pre-commit", b"#!/bin/bash\nset -e\n"), Some(Surface::Shell));
+        assert_eq!(
+            surface(".claude/hooks/pre-commit", b"#!/bin/bash\nset -e\n"),
+            Some(Surface::Shell)
+        );
         assert_eq!(surface("w/src/cli.ts", b""), Some(Surface::TypeScript));
         assert_eq!(surface("README.md", b""), None);
     }
@@ -242,11 +461,27 @@ mod tests {
             b"#!/bin/sh",
             b"#!/usr/bin/zsh -f\n",
         ] {
-            assert!(is_shell_script(shell), "{:?}", String::from_utf8_lossy(shell));
+            assert!(
+                is_shell_script(shell),
+                "{:?}",
+                String::from_utf8_lossy(shell)
+            );
         }
-        for other in [&b"#!/usr/bin/env python3\n"[..], b"#!/usr/bin/env -S node --x\n", b"# bash\n", b"echo\n"] {
-            assert!(!is_shell_script(other), "{:?}", String::from_utf8_lossy(other));
+        for other in [
+            &b"#!/usr/bin/env python3\n"[..],
+            b"#!/usr/bin/env -S node --x\n",
+            b"# bash\n",
+            b"echo\n",
+        ] {
+            assert!(
+                !is_shell_script(other),
+                "{:?}",
+                String::from_utf8_lossy(other)
+            );
         }
-        assert_eq!(surface("s/tool.v2", b"#!/usr/bin/env bash\n"), Some(Surface::Shell));
+        assert_eq!(
+            surface("s/tool.v2", b"#!/usr/bin/env bash\n"),
+            Some(Surface::Shell)
+        );
     }
 }

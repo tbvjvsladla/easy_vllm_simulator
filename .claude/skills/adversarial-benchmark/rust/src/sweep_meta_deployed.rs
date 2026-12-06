@@ -10,8 +10,6 @@
 use crate::assemble_sweep_meta::ENV_NAMES;
 use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
 use crate::conformance::Raised;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,7 +25,7 @@ const OVERRIDE_NAME: &str = "ASSEMBLE_SWEEP_META_BIN";
 const PRODUCER_SECONDS: u64 = 60;
 
 fn system_exit(program: &str, message: &str) -> Raised {
-    Raised::new("SystemExit", &format!("[{program}] {message}"))
+    Raised::exit_reason(&format!("[{program}] {message}"))
 }
 
 /// Every `python3 - <<'PY'` program embedded in the script (the text between an opening marker and the next closing
@@ -151,17 +149,12 @@ impl DeployedProducer {
     fn start_up(&self, arguments: &[&str]) -> Result<ProducerRun, Raised> {
         let mut command = self.command();
         command.extend(arguments.iter().map(OsString::from));
-        let shown: Vec<PyValue> = command
-            .iter()
-            .map(|word| PyValue::Str(crate::verify_fixture::path_text(Path::new(word))))
-            .collect();
         let settings = ChildSettings {
             env_remove: ENV_NAMES.iter().map(OsString::from).collect(),
             ..ChildSettings::default()
         };
         run_captured_in(
             &command,
-            &shown,
             Duration::from_secs(PRODUCER_SECONDS),
             &PRODUCER_SECONDS.to_string(),
             &settings,
@@ -172,23 +165,21 @@ impl DeployedProducer {
 
     /// One real run of the launcher with exactly these producer variables: every name the producer reads is removed
     /// from the inherited environment first, so nothing but `environment` reaches it.
-    pub fn run(&self, environment: &[(&str, String)]) -> Result<ProducerRun, Raised> {
+    pub fn run(
+        &self,
+        environment: &[(&str, impl AsRef<std::ffi::OsStr>)],
+    ) -> Result<ProducerRun, Raised> {
         let command = self.command();
-        let shown: Vec<PyValue> = command
-            .iter()
-            .map(|word| PyValue::Str(crate::verify_fixture::path_text(Path::new(word))))
-            .collect();
         let settings = ChildSettings {
             env_remove: ENV_NAMES.iter().map(OsString::from).collect(),
             env_set: environment
                 .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .map(|(name, value)| (OsString::from(name), value.as_ref().to_owned()))
                 .collect(),
             ..ChildSettings::default()
         };
         run_captured_in(
             &command,
-            &shown,
             Duration::from_secs(PRODUCER_SECONDS),
             &PRODUCER_SECONDS.to_string(),
             &settings,
@@ -200,7 +191,7 @@ impl DeployedProducer {
 
 impl ProducerRun {
     /// The text of a stream as a verifier prints it.
-    pub fn text(bytes: &[u8]) -> Result<PyStr, Raised> {
+    pub fn text(bytes: &[u8]) -> Result<String, Raised> {
         captured_text(bytes).map_err(Raised::from_failure)
     }
 }

@@ -7,38 +7,32 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{load_jsonl, text_of};
+use agent_runtime_support::decimal::{
+    float_from_int, float_from_points, int_from_points, round_to_two_places,
+};
+use agent_runtime_support::repr_text::exact::float_repr;
+use common::{json_str, wire_lines, wire_points};
 use num_bigint::BigInt;
-use sweep_stop::pynumber::{float_from_int, float_from_str, int_from_str, round_to_two_places};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{float_repr, PyValue};
-
-fn python_text(record: &sweep_stop::pyvalue::PyDict) -> PyStr {
-    match record.get("input") {
-        Some(PyValue::Str(text)) => text.clone(),
-        other => panic!("input must be a string, got {other:?}"),
-    }
-}
 
 #[test]
 fn conversions_match_the_interpreter() {
     let mut failures = Vec::new();
-    let records = load_jsonl("parse_bench/numbers.jsonl");
+    let records = wire_lines("parse_bench/numbers.jsonl");
     assert!(
         records.len() >= 2000,
         "golden set shrank: {}",
         records.len()
     );
     for record in &records {
-        let kind = text_of(record.get("kind"));
-        let want = text_of(record.get("want"));
-        let input = python_text(record);
-        let got = match kind.as_str() {
-            "float_str" => match float_from_str(&input) {
+        let kind = json_str(record.get("kind"));
+        let want = json_str(record.get("want"));
+        let input = wire_points(record.get("input"));
+        let got = match kind {
+            "float_str" => match float_from_points(&input.code_points().collect::<Vec<_>>()) {
                 Ok(number) => float_repr(number),
                 Err(error) => error.class.to_string(),
             },
-            "int_str" => match int_from_str(&input) {
+            "int_str" => match int_from_points(&input.code_points().collect::<Vec<_>>()) {
                 Ok(number) => number.to_string(),
                 Err(error) => format!(
                     "{}:{}",
@@ -47,15 +41,15 @@ fn conversions_match_the_interpreter() {
                 ),
             },
             "float_int" => {
-                let number: BigInt = input.to_utf8().unwrap().parse().unwrap();
+                let number: BigInt = input.as_str().unwrap().parse().unwrap();
                 match float_from_int(&number) {
                     Ok(value) => float_repr(value),
                     Err(error) => error.class.to_string(),
                 }
             }
             "round2" => {
-                let text = input.to_utf8().unwrap();
-                let number: f64 = match text.as_str() {
+                let text = input.as_str().unwrap();
+                let number: f64 = match text {
                     "inf" => f64::INFINITY,
                     "-inf" => f64::NEG_INFINITY,
                     "nan" => f64::NAN,

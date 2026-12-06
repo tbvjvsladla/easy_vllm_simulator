@@ -8,17 +8,21 @@
 //! through the shared file handler, whose bytes are written to the destination whole. Out of scope as in `fetch_json`: `ftp:`/`data:`, a `file:` URL
 //! with a host, other proxy forms.
 
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::ErrorKind;
+
 use crate::fetch_https::{exchange_with, FetchEnvironment};
 use crate::http_direct::failure::{ErrorValue, ScopeRefusal};
 use crate::http_direct::opener::{open_response, PlainHttp};
 use crate::http_direct::request::{RequestHeaders, SurrogateCarrier};
+use crate::http_direct::response::HttpResponse;
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
-use crate::wheel_fetch::{open_url, FetchError, Origin};
-use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
+use crate::wheel_fetch::{open_url_text, FetchError, Origin};
+
+use agent_runtime_support::decimal::int_from_points;
 use num_bigint::BigInt;
 use std::io::Write;
 use std::path::Path;
@@ -41,15 +45,15 @@ fn refusal(boundary: &'static str, detail: &str) -> FetchError {
 }
 
 /// `_splittype(url)`: a regular expression matched against the URL, so only text is accepted.
-fn url_text(url: &PyValue) -> Result<PyStr, FetchError> {
+fn url_text(url: &Argument) -> Result<&Text<'static>, FetchError> {
     match url.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
-        PyValue::Bytes(_) => Err(raised(builtin(
-            "TypeError",
+        Argument::Str(text) => Ok(text),
+        Argument::Bytes(_) => Err(raised(builtin(
+            ErrorKind::Type,
             "cannot use a string pattern on a bytes-like object",
         ))),
         other => Err(raised(builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!(
                 "expected string or bytes-like object, got '{}'",
                 other.type_name()
@@ -60,8 +64,7 @@ fn url_text(url: &PyValue) -> Result<PyStr, FetchError> {
 
 fn create_destination(destination: &Path) -> Result<std::fs::File, FetchError> {
     std::fs::File::create(destination).map_err(|error| {
-        let shown = PyStr::new(&destination.to_string_lossy());
-        match os_error_with_filename(&error, &shown) {
+        match os_error_with_filename(&error, destination) {
             Some(error) => raised(error),
             None => refusal("destination", &error.to_string()),
         }
@@ -84,20 +87,20 @@ fn content_too_short(
 ) -> PyException {
     let reason = format!("retrieval incomplete: got only {read} out of {size} bytes");
     PyException {
-        class: "ContentTooShortError",
+        kind: ErrorKind::ContentTooShort,
         module: "urllib.error",
-        message: PyStr::new(&format!("<urlopen error {reason}>")),
-        args: vec![ErrorValue::Plain(PyValue::str(&reason))],
+        message: format!("<urlopen error {reason}>"),
+        args: vec![ErrorValue::text(&reason)],
         attributes: vec![
-            ("errno", PyValue::None.into()),
-            ("strerror", PyValue::None.into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
-            ("reason", PyValue::str(&reason).into()),
+            ("errno", ErrorValue::null()),
+            ("strerror", ErrorValue::null()),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
+            ("reason", ErrorValue::text(&reason)),
             (
                 "content",
                 ErrorValue::Tuple(vec![
-                    PyValue::str(&destination.to_string_lossy()).into(),
+                    ErrorValue::text(&destination.to_string_lossy()),
                     ErrorValue::HttpMessage(headers.to_vec()),
                 ]),
             ),
@@ -109,13 +112,22 @@ fn content_too_short(
 
 /// `urlretrieve(url, destination)` for any typed `url`.
 pub fn urlretrieve(
-    url: &PyValue,
+    url: &Argument,
     destination: &Path,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<(), FetchError> {
-    let text = url_text(url)?;
-    let Some((carried, carrier)) = SurrogateCarrier::carry(text.code_points()) else {
+    urlretrieve_text(url_text(url)?, destination, environment, dialer)
+}
+
+pub(crate) fn urlretrieve_text(
+    text: &Text<'static>,
+    destination: &Path,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+) -> Result<(), FetchError> {
+    let Some((carried, carrier)) = SurrogateCarrier::carry(&text.code_points().collect::<Vec<_>>())
+    else {
         return Err(refusal(
             "url_text",
             "more lone surrogates than unused private-use characters",
@@ -146,29 +158,26 @@ pub fn urlretrieve(
         )?,
         _ => {
             // `file:` and the schemes the shared opener refuses or rejects: the whole content is known at once
-            let bytes = open_url(&PyValue::Str(text), &headers, environment, dialer)?;
+            let bytes = open_url_text(text, &headers, environment, dialer)?;
             create_destination(destination)?
                 .write_all(&bytes)
                 .map_err(|error| write_failed(&error))?;
             return Ok(());
         }
     };
-    let mut response = response;
-    let received_headers: Vec<(String, String)> = response.headers.raw_items().to_vec();
+    copy_http_response(response, destination)
+}
+
+fn copy_http_response(mut response: HttpResponse, destination: &Path) -> Result<(), FetchError> {
     let mut file = create_destination(destination)?;
-    let declared = if response.headers.contains("content-length") {
-        let value = response
-            .headers
-            .get("content-length")
-            .unwrap_or_default()
-            .to_string();
-        Some(
-            int_from_str(&PyStr::new(&value))
-                .map_err(|failure| raised(builtin("ValueError", &failure.message)))?,
-        )
-    } else {
-        None
-    };
+    // urlretrieve checks the raw header after creating the destination, independently of the framing
+    // selected by HTTPResponse. This includes invalid or negative values and chunked responses.
+    let declared = response
+        .headers
+        .get("content-length")
+        .map(|value| int_from_points(&value.chars().map(u32::from).collect::<Vec<_>>()))
+        .transpose()
+        .map_err(|failure| raised(builtin(ErrorKind::Value, &failure.message)))?;
     let mut read = 0usize;
     loop {
         let block = response.read_amount(BLOCK_BYTES)?;
@@ -182,7 +191,7 @@ pub fn urlretrieve(
     drop(file);
     match declared {
         Some(size) if size >= BigInt::from(0) && BigInt::from(read) < size => Err(raised(
-            content_too_short(read, &size, destination, &received_headers),
+            content_too_short(read, &size, destination, response.headers.raw_items()),
         )),
         _ => Ok(()),
     }
@@ -241,7 +250,7 @@ mod tests {
 
     fn retrieve(url: &str, destination: &Path) -> Result<(), FetchError> {
         urlretrieve(
-            &PyValue::str(url),
+            &Argument::str(url),
             destination,
             &FetchEnvironment::default(),
             &UreqDialer::unbounded(),
@@ -285,9 +294,9 @@ mod tests {
         else {
             panic!("an exception")
         };
-        assert_eq!(error.class, "ContentTooShortError");
+        assert_eq!(error.class(), "ContentTooShortError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.to_owned(),
             "<urlopen error retrieval incomplete: got only 7 out of 20 bytes>"
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"{\"x\":1}");
@@ -300,7 +309,7 @@ mod tests {
             panic!("tuple")
         };
         assert!(
-            matches!(&members[0], ErrorValue::Plain(PyValue::Str(path)) if path.to_utf8().unwrap() == destination.to_string_lossy())
+            matches!(&members[0], ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(path)) if path.as_str().map(str::to_owned).unwrap() == destination.to_string_lossy())
         );
         assert!(
             matches!(&members[1], ErrorValue::HttpMessage(items) if items == &[("Content-Length".to_string(), "20".to_string()), ("Connection".to_string(), "close".to_string())])
@@ -314,18 +323,18 @@ mod tests {
         let destination = directory.join("pkg.whl");
         for (url, expected) in [
             (
-                PyValue::None,
+                Argument::None,
                 "expected string or bytes-like object, got 'NoneType'",
             ),
             (
-                PyValue::int(1),
+                Argument::int(1),
                 "expected string or bytes-like object, got 'int'",
             ),
             (
-                PyValue::Bytes(b"http://x".to_vec()),
+                Argument::Bytes(b"http://x".to_vec()),
                 "cannot use a string pattern on a bytes-like object",
             ),
-            (PyValue::str(""), "unknown url type: ''"),
+            (Argument::str(""), "unknown url type: ''"),
         ] {
             let outcome = urlretrieve(
                 &url,
@@ -336,7 +345,7 @@ mod tests {
             let FetchError::Raised { error, .. } = outcome.unwrap_err() else {
                 panic!("an exception")
             };
-            assert_eq!(error.message.to_utf8().unwrap(), expected);
+            assert_eq!(error.message.to_owned(), expected);
         }
         assert!(!destination.exists());
         std::fs::remove_dir_all(directory).unwrap();

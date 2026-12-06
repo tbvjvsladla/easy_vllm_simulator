@@ -3,11 +3,11 @@
 //! output, standard error and the exit status are the program's own, and the control record (trace, counters, exit) goes to the new
 //! file `--control`. A boundary violation ends the run with status 77.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::memory_fixture::{run_cli_case, Case};
+use recipe_runtime::operation_record::render_line;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
+
 use std::process::ExitCode;
 
 fn fail(message: &str) -> ExitCode {
@@ -22,8 +22,8 @@ fn option(arguments: &[std::ffi::OsString], name: &str) -> Option<std::ffi::OsSt
         .and_then(|at| arguments.get(at + 1).cloned())
 }
 
-fn write_control(path: &std::ffi::OsStr, record: &PyValue) -> Result<(), String> {
-    let text = record.dumps_ascii().map_err(|error| error.to_string())?;
+fn write_control(path: &std::ffi::OsStr, record: &Record) -> Result<(), String> {
+    let text = render_line(record).map_err(|error| error.message().into_owned())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -44,11 +44,10 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let result = Case::parse(&PyStr::from_surrogateescape(&text)).and_then(|case| {
+    let skill_root = std::path::Path::new(&root).join("node/.claude/skills/vllm-recipe-explorer");
+    let root = std::path::PathBuf::from(root);
+    let result = Case::parse(&text).and_then(|case| {
         let args = case.cli_arguments(&root)?;
-        let mut skill_root = root.clone();
-        skill_root.push_str("/node/.claude/skills/vllm-recipe-explorer");
         let columns =
             recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
         run_cli_case(&case, &root, &args, &skill_root, Some(&columns))
@@ -58,6 +57,6 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::from(u8::try_from(status).unwrap_or(1)),
             Err(error) => fail(&format!("cannot write the control record: {error}")),
         },
-        Err(failure) => fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => fail(&failure.line()),
     }
 }

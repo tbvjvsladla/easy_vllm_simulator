@@ -14,12 +14,12 @@
 //! simulate command in process with a deterministic fake engine through the check-only seam `recipe_cmd::simulate_with_engine`
 //! (the original monkeypatched `run_trial`, `preload_ram_gate` and `feedback_append` of an imported `recipe.py`).
 
-use crate::observe::same_value;
+use crate::observe::same_record;
+use crate::operation_record::{self, ObjectFields};
 use crate::recipe_cmd::lockset_vocabulary;
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use std::os::unix::ffi::OsStrExt;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::{Map, Value};
+
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,65 +72,65 @@ impl Report {
 
 // ── JSON value helpers (Python `dict.get` semantics: a missing key or a non-object is None) ───────────────────────────
 
-fn at(v: &PyValue, key: &str) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
+fn at(v: &Record, key: &str) -> Record {
+    match v {
+        Record::Object(d) => d.field(key).cloned().unwrap_or(Record::Null),
+        _ => Record::Null,
     }
 }
 
-fn has(v: &PyValue, key: &str) -> bool {
-    matches!(v.peel(), PyValue::Dict(d) if d.contains_key(key))
+fn has(v: &Record, key: &str) -> bool {
+    matches!(v, Record::Object(d) if d.field(key).is_some())
 }
 
-fn none(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::None)
+fn none(v: &Record) -> bool {
+    matches!(v, Record::Null)
 }
 
-fn num(v: &PyValue) -> Option<f64> {
-    match v.peel() {
-        PyValue::Int(n) => n.to_string().parse().ok(),
-        PyValue::Float(f) => Some(*f),
+fn num(v: &Record) -> Option<f64> {
+    match v {
+        Record::Integer(n) => n.parse().ok(),
+        Record::Float(f) => Some(*f),
         _ => None,
     }
 }
 
-fn int(v: &PyValue) -> Option<i64> {
-    match v.peel() {
-        PyValue::Int(n) => i64::try_from(n.clone()).ok(),
+fn int(v: &Record) -> Option<i64> {
+    match v {
+        Record::Integer(n) => n.parse::<i64>().ok(),
         _ => None,
     }
 }
 
-fn eq_num(v: &PyValue, want: f64) -> bool {
+fn eq_num(v: &Record, want: f64) -> bool {
     num(v) == Some(want)
 }
 
-fn text(v: &PyValue) -> Option<String> {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8(),
+fn text(v: &Record) -> Option<String> {
+    match v {
+        Record::String(s) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
-fn eq_text(v: &PyValue, want: &str) -> bool {
+fn eq_text(v: &Record, want: &str) -> bool {
     text(v).as_deref() == Some(want)
 }
 
-fn contains(v: &PyValue, needle: &str) -> bool {
+fn contains(v: &Record, needle: &str) -> bool {
     text(v).is_some_and(|t| t.contains(needle))
 }
 
-fn items(v: &PyValue) -> Vec<PyValue> {
-    match v.peel() {
-        PyValue::List(x) | PyValue::Tuple(x) => x.clone(),
+fn items(v: &Record) -> Vec<Record> {
+    match v {
+        Record::Array(x) => x.clone(),
         _ => Vec::new(),
     }
 }
 
 /// `str(value)` of an int/None (what the generated yaml prints for the clamp).
-fn str_of(v: &PyValue) -> String {
-    v.display_text().to_utf8().unwrap_or_default()
+fn str_of(v: &Record) -> String {
+    operation_record::display(v)
 }
 
 fn js(s: &str) -> String {
@@ -177,9 +177,9 @@ impl Obj {
     }
 }
 
-fn load_json(path: &Path) -> Option<PyValue> {
+fn load_json(path: &Path) -> Option<Record> {
     let bytes = std::fs::read(path).ok()?;
-    loads_text(&PyStr::from_surrogateescape(&bytes)).ok()
+    operation_record::parse_bytes(&bytes).ok()
 }
 
 fn yaml_value(yaml: Option<&str>, key: &str) -> Option<String> {
@@ -200,9 +200,9 @@ struct Fixture {
 struct Out {
     rc: i32,
     stderr: String,
-    lockset: PyValue,
-    input_lock: PyValue,
-    summary: Option<PyValue>,
+    lockset: Record,
+    input_lock: Record,
+    summary: Option<Record>,
     yaml: Option<String>,
 }
 
@@ -258,10 +258,22 @@ impl Fixture {
         // plan_26111708 B L3: the same shape as a hybrid (linear-attention) model — the parser marks it `is_hybrid`.
         let hybrid = tmp.join("nas/fx-org/fx-hybrid");
         std::fs::create_dir_all(&hybrid)?;
-        let layer_types: Vec<&str> = (0..32).map(|i| if i % 4 == 3 { "\"full_attention\"" } else { "\"linear_attention\"" }).collect();
+        let layer_types: Vec<&str> = (0..32)
+            .map(|i| {
+                if i % 4 == 3 {
+                    "\"full_attention\""
+                } else {
+                    "\"linear_attention\""
+                }
+            })
+            .collect();
         std::fs::write(
             hybrid.join("config.json"),
-            MODEL_CONFIG.replacen('}', &format!(", \"layer_types\": [{}]}}", layer_types.join(", ")), 1),
+            MODEL_CONFIG.replacen(
+                '}',
+                &format!(", \"layer_types\": [{}]}}", layer_types.join(", ")),
+                1,
+            ),
         )?;
         for (name, blob) in [
             ("near", PROFILE_NEAR),
@@ -381,7 +393,7 @@ impl Fixture {
         Out {
             rc: output.status.code().unwrap_or(-1),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            lockset: load_json(&lk).unwrap_or(PyValue::None),
+            lockset: load_json(&lk).unwrap_or(Record::Null),
             input_lock,
             summary,
             yaml,
@@ -409,9 +421,11 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     // The buffer of the expectations below mirrors the owner's constant (checked as U0 in the unit layer; repeated as a guard
     // here because this layer also runs alone, from `checks/gmu_roles_checks.rs`).
     if crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER != BUFFER {
-        r.ck("E0 기대값 버퍼 상수 = 정본(estimate_vram::KV_BLOCK_ALIGN_BUFFER)", false, || {
-            format!("정본={}", crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER)
-        });
+        r.ck(
+            "E0 기대값 버퍼 상수 = 정본(estimate_vram::KV_BLOCK_ALIGN_BUFFER)",
+            false,
+            || format!("정본={}", crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER),
+        );
         return r;
     }
     let fx = match Fixture::new(tmp, repo, recipe) {
@@ -421,8 +435,8 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
             return r;
         }
     };
-    let vocab = lockset_vocabulary(&PyStr::from_surrogateescape(fx.root.as_os_str().as_bytes()));
-    let stamped = |lk: &PyValue| -> bool {
+    let vocab = lockset_vocabulary(&fx.root);
+    let stamped = |lk: &Record| -> bool {
         let Ok((provenance, knobs)) = &vocab else {
             return false;
         };
@@ -469,7 +483,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
         "E1 batch=16 · batch_source=declared-requirement · 위상 2 재검증 통과(verified)",
         eq_num(&at(lk, "batch"), 16.0)
             && eq_text(&at(lk, "batch_source"), "declared-requirement")
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true)),
+            && matches!(at(&der, "verified"), Record::Bool(true)),
         || der.repr(),
     );
     r.ck(
@@ -501,7 +515,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     r.ck(
         "E1 mock 은 실측인 척하지 않는다: lockset trial_provenance=mock · measured=false · run_summary provenance=mock",
         eq_text(&at(lk, "trial_provenance"), "mock")
-            && matches!(at(lk, "measured").peel(), PyValue::Bool(false))
+            && matches!(at(lk, "measured"), Record::Bool(false))
             && o.summary.as_ref().is_some_and(|s| eq_text(&at(s, "provenance"), "mock")),
         || o.summary.as_ref().map_or("None".into(), |s| s.repr()),
     );
@@ -531,7 +545,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
         "E1 declared_axes.tp=4 ≠ 해소 TP 1 → 기재(match=false · stderr ⚠) · rc 0(차단 ✗)",
         eq_num(&at(&tpchk, "declared"), 4.0)
             && eq_num(&at(&tpchk, "resolved"), 1.0)
-            && matches!(at(&tpchk, "match").peel(), PyValue::Bool(false))
+            && matches!(at(&tpchk, "match"), Record::Bool(false))
             && o.stderr.contains("declared_axes.tp=4"),
         || tpchk.repr(),
     );
@@ -552,7 +566,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     );
     r.ck(
         "E2 경계 산출 batch 로 산정한 클램프가 거부되지 않았다(vram_infeasible ✗) · 재검증 통과",
-        matches!(at(&der, "verified").peel(), PyValue::Bool(true))
+        matches!(at(&der, "verified"), Record::Bool(true))
             && yaml_value(o.yaml.as_deref(), "max-num-seqs") == Some(str_of(&at(lk, "batch"))),
         || der.repr(),
     );
@@ -581,7 +595,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
         "E3 클램프는 max_model_len 1건 기준(천장 클램프 ✗ — 선언 없는 config 가 배포 천장 전체를 받지 않는다)",
         hist.iter().any(|h| contains(&at(h, "after_note"), &format!("max_model_len={MAX_LEN}×batch=1")))
             && eq_num(&at(lk, "kv_cache_memory_bytes"), want_kv),
-        || hist.iter().map(PyValue::repr).collect::<Vec<_>>().join(", ").chars().take(500).collect(),
+        || hist.iter().map(Record::repr).collect::<Vec<_>>().join(", ").chars().take(500).collect(),
     );
 
     // E4 — phase-2 re-verification lowers batch (engine tokens 400,000 / 8192 = 48 < the phase-1 result 64).
@@ -595,7 +609,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     let first_adjust = items(&at(&der, "phase2_adjustments"))
         .first()
         .cloned()
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     r.ck(
         "E4 수렴 · 위상 2 에서 adjust_target=batch 로 64→48 · kv-fit-measured · 재검증 통과",
         o.rc == 0
@@ -605,7 +619,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
                 eq_text(&at(h, "adjust_target"), "batch")
                     && eq_num(&at(&at(h, "before"), "batch"), 64.0)
             })
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true))
+            && matches!(at(&der, "verified"), Record::Bool(true))
             && eq_num(&at(&first_adjust, "batch_before"), 64.0),
         || format!("{}{}", der.repr(), tail(&o.stderr, 400)),
     );
@@ -650,7 +664,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
         o.rc == 0
             && eq_num(&at(lk, "batch"), 8.0)
             && eq_text(&at(lk, "batch_source"), "hand-lever")
-            && matches!(at(&der, "applied").peel(), PyValue::Bool(false))
+            && matches!(at(&der, "applied"), Record::Bool(false))
             && eq_num(&at(&der, "derived_batch_would_be"), 64.0)
             && yaml_value(o.yaml.as_deref(), "max-num-seqs").as_deref() == Some("8"),
         || format!("{}{}", der.repr(), tail(&o.stderr, 400)),
@@ -679,7 +693,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     let before = hist
         .first()
         .map(|h| at(h, "before"))
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     r.ck(
         "E7 직전 batch 99·클램프 12345 비승계 → trial1 언클램프 실측부터 · batch 16 재산출 · 새 클램프",
         o.rc == 0
@@ -734,7 +748,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
 
     // E10 — role separation at the wiring: the trial classification (gate) uses gate_margin, the clamp ceiling deploy_gmu.
     let o = run("e10", &[decl(16, L_TYP)], &[], "heavy", true);
-    let s = o.summary.clone().unwrap_or(PyValue::None);
+    let s = o.summary.clone().unwrap_or(Record::Null);
     r.ck(
         "E10 분류는 gate_margin 천장(86.4)으로 통과 → 클램프 천장(deploy_gmu 81.6)에서 vram_infeasible(HITL rc 3)",
         o.rc == 3
@@ -818,7 +832,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
     r.ck(
         "E14 음성대조: 캠페인 밖 lockset 은 입력 그대로 · 각인은 run_summary 에만 · 안내 줄",
         o.rc == 0
-            && same_value(&o.input_lock, &o.lockset)
+            && same_record(&o.input_lock, &o.lockset)
             && o.summary
                 .as_ref()
                 .is_some_and(|s| eq_text(&at(&at(s, "lockset"), "provenance"), "explorer-phase2"))
@@ -949,38 +963,40 @@ struct Call {
 struct FakeEngine {
     eng: Engine,
     calls: Vec<Call>,
-    feedback: Vec<PyValue>,
+    feedback: Vec<Record>,
     /// Where a refusing trial writes its engine log (the loop reads the statement from `log_path`).
     log_dir: PathBuf,
 }
 
-fn dict_get(d: &agent_runtime_support::pyvalue::PyDict, k: &str) -> PyValue {
-    d.get(k).cloned().unwrap_or(PyValue::None)
-}
-
 impl crate::recipe_cmd::TrialEngine for FakeEngine {
-    fn run_trial(&mut self, cand: &agent_runtime_support::pyvalue::PyDict, trial_number: i64) -> agent_runtime_support::pyvalue::PyDict {
-        use agent_runtime_support::pyvalue::PyDict;
+    fn run_trial(&mut self, cand: &Map<String, Value>, trial_number: i64) -> Map<String, Value> {
+        use agent_runtime_support::serde_json::json;
         let e = &self.eng;
-        let clamp = int(&dict_get(cand, "kv_cache_memory_bytes"));
+        let field = |name| cand.get(name).cloned().map_or(Record::Null, Record::from);
+        let clamp = int(&field("kv_cache_memory_bytes"));
         let tp = e.tp as f64;
         let (kv_bytes, per_tok) = match clamp {
             // unclamped: the engine takes KV up to the trial gmu ceiling (per GPU)
             None => {
-                let gmu = num(&dict_get(cand, "gpu_memory_utilization")).unwrap_or(0.0);
+                let gmu = num(&field("gpu_memory_utilization")).unwrap_or(0.0);
                 (
-                    (e.per_card_gib * gmu * GIB) as i64 - (e.weights_gib / tp * GIB) as i64 - (e.overhead_gib / tp * GIB) as i64,
+                    (e.per_card_gib * gmu * GIB) as i64
+                        - (e.weights_gib / tp * GIB) as i64
+                        - (e.overhead_gib / tp * GIB) as i64,
                     e.per_token_bytes,
                 )
             }
             // clamped: engine tokens follow the clamp (block rounding)
-            Some(c) => (c, (e.per_token_bytes as f64 * e.clamped_per_token_scale) as i64),
+            Some(c) => (
+                c,
+                (e.per_token_bytes as f64 * e.clamped_per_token_scale) as i64,
+            ),
         };
         let tokens = kv_bytes.div_euclid(per_tok * e.block) * e.block;
-        let max_len = num(&dict_get(cand, "max_model_len")).unwrap_or(1.0);
+        let max_len = num(&field("max_model_len")).unwrap_or(1.0);
         // plan_26111708 B L2 · L3: the engine's own refusals, in vLLM 0.32.0's words (config/compilation.py:1519-1523 ·
         // v1/core/kv_cache_utils.py:1030-1040), written to the trial log the loop reads.
-        let batch = int(&dict_get(cand, "batch"));
+        let batch = int(&field("batch"));
         let mut refusal: Option<String> = None;
         if let Some(blocks) = e.mamba_blocks {
             let seqs = batch.unwrap_or(256);
@@ -995,58 +1011,87 @@ impl crate::recipe_cmd::TrialEngine for FakeEngine {
             }
         }
         let log_path = refusal.as_ref().map(|text| {
-            let path = self.log_dir.join(format!("fake_trial{trial_number:02}_vllm.log"));
+            let path = self
+                .log_dir
+                .join(format!("fake_trial{trial_number:02}_vllm.log"));
             let _ = std::fs::write(&path, format!("(EngineCore) ERROR [core.py:1510] {text}\n"));
             path
         });
         let load_ok = !e.oom_trials.contains(&trial_number) && refusal.is_none();
         let unobserved = clamp.is_some() && e.clamped_tokens_unobserved;
-        let mut prof = PyDict::new();
-        prof.set("weights_gib", PyValue::Float(e.weights_gib));
-        prof.set("non_kv_overhead_gib", PyValue::Float(e.overhead_gib));
-        prof.set("kv_cache_gib", PyValue::Float(kv_bytes as f64 / GIB));
-        prof.set("kv_cache_tokens", if unobserved { PyValue::None } else { PyValue::int(tokens) });
-        prof.set("max_concurrency", if unobserved { PyValue::None } else { PyValue::Float(tokens as f64 / max_len) });
-        self.calls.push(Call { clamp, batch: int(&dict_get(cand, "batch")), tokens, load_ok });
+        let profile = json!({
+            "weights_gib": e.weights_gib,
+            "non_kv_overhead_gib": e.overhead_gib,
+            "kv_cache_gib": kv_bytes as f64 / GIB,
+            "kv_cache_tokens": (!unobserved).then_some(tokens),
+            "max_concurrency": (!unobserved).then_some(tokens as f64 / max_len),
+        });
+        self.calls.push(Call {
+            clamp,
+            batch: int(&field("batch")),
+            tokens,
+            load_ok,
+        });
         // OOM injection = the host watchdog SIGKILL shape (KV taken, then a silent end → the classifier's vram_oom)
-        let mut functional = PyDict::new();
-        functional.set("passed", PyValue::Bool(true));
-        let mut out = PyDict::new();
-        out.set("trial_number", PyValue::int(trial_number));
-        out.set("candidate", PyValue::Dict(cand.clone()));
-        out.set("load_ok", PyValue::Bool(load_ok));
-        out.set("vllm_profile", PyValue::Dict(prof));
-        out.set("functional", if load_ok { PyValue::Dict(functional) } else { PyValue::None });
-        out.set(
-            "log_path",
-            log_path.map_or(PyValue::None, |p| PyValue::Str(PyStr::from_surrogateescape(p.as_os_str().as_bytes()))),
-        );
-        out.set("error_excerpt", PyValue::str(refusal.as_deref().unwrap_or("")));
-        out.set("provenance", PyValue::str("mock"));
-        out.set("health_wait", PyValue::None);
-        out.set("effective_gmu", dict_get(cand, "gpu_memory_utilization"));
-        out
+        [
+            ("trial_number", Value::from(trial_number)),
+            ("candidate", Value::Object(cand.clone())),
+            ("load_ok", Value::Bool(load_ok)),
+            ("vllm_profile", profile),
+            (
+                "functional",
+                if load_ok {
+                    json!({"passed": true})
+                } else {
+                    Value::Null
+                },
+            ),
+            (
+                "log_path",
+                Value::from(log_path.as_ref().and_then(|path| path.to_str())),
+            ),
+            (
+                "error_excerpt",
+                Value::from(refusal.as_deref().unwrap_or("")),
+            ),
+            ("provenance", Value::from("mock")),
+            ("health_wait", Value::Null),
+            (
+                "effective_gmu",
+                cand.get("gpu_memory_utilization")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), value))
+        .collect()
     }
 
-    fn feedback(&mut self, record: &PyValue) {
-        self.feedback.push(record.clone());
+    fn feedback(&mut self, record: &Map<String, Value>) {
+        self.feedback
+            .push(Record::from(Value::Object(record.clone())));
     }
 }
 
 struct EngineOut {
     rc: i32,
     calls: Vec<Call>,
-    feedback: Vec<PyValue>,
+    feedback: Vec<Record>,
     stderr: String,
-    lockset: PyValue,
-    summary: Option<PyValue>,
+    lockset: Record,
+    summary: Option<Record>,
 }
 
 fn decl_opt(req: Option<i64>, typ: Option<i64>) -> (&'static str, String) {
     let show = |v: Option<i64>| v.map_or("null".to_string(), |x| x.to_string());
     (
         "declared_axes",
-        format!(r#"{{"concurrency_requirement": {}, "typical_request_tokens": {}}}"#, show(req), show(typ)),
+        format!(
+            r#"{{"concurrency_requirement": {}, "typical_request_tokens": {}}}"#,
+            show(req),
+            show(typ)
+        ),
     )
 }
 
@@ -1071,14 +1116,23 @@ impl Fixture {
         }
         extra.push(("target_gpu", TARGET.to_string()));
         let cfg = Obj(vec![
-            ("target_model".into(), r#"{"path": "/app/models/fx-org/fx-model"}"#.into()),
-            ("nas_host_root".into(), js(&self.tmp.join("nas").to_string_lossy())),
+            (
+                "target_model".into(),
+                r#"{"path": "/app/models/fx-org/fx-model"}"#.into(),
+            ),
+            (
+                "nas_host_root".into(),
+                js(&self.tmp.join("nas").to_string_lossy()),
+            ),
             ("vram_budget_gb".into(), "96".into()),
             ("safety_margin".into(), SAFETY.to_string()),
             ("kv_cache_dtype_bytes".into(), "2".into()),
             (
                 "serving".into(),
-                format!(r#"{{"config_name": {}, "port": 18080, "served_model_name": "fx"}}"#, js(&format!("fx-{cname}"))),
+                format!(
+                    r#"{{"config_name": {}, "port": 18080, "served_model_name": "fx"}}"#,
+                    js(&format!("fx-{cname}"))
+                ),
             ),
             ("target_gpu".into(), TARGET.to_string()),
         ])
@@ -1087,32 +1141,45 @@ impl Fixture {
         let cfg_path = case.join("config.yaml");
         std::fs::write(&cfg_path, cfg.json()).expect("write the config");
         let lk = case.join("lockset.json");
-        std::fs::write(&lk, Self::base_lock(&cname).update(lockset).json()).expect("write the lockset");
-        std::fs::write(self.root.join("output/single/manifest.yaml"), manifest).expect("the copy's manifest");
-        let p = |path: &Path| PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+        std::fs::write(&lk, Self::base_lock(&cname).update(lockset).json())
+            .expect("write the lockset");
+        std::fs::write(self.root.join("output/single/manifest.yaml"), manifest)
+            .expect("the copy's manifest");
         let run_id = format!("ffx_{name}");
         let args = vec![
-            PyStr::new("--config"),
-            p(&cfg_path),
-            PyStr::new("--candidate"),
-            p(&lk),
-            PyStr::new("--lockset-out"),
-            p(&lk),
-            PyStr::new("--run-id"),
-            PyStr::new(&run_id),
-            PyStr::new("--cap"),
-            PyStr::new(&cap.to_string()),
+            "--config".into(),
+            cfg_path.into_os_string(),
+            "--candidate".into(),
+            lk.clone().into_os_string(),
+            "--lockset-out".into(),
+            lk.as_os_str().to_owned(),
+            "--run-id".into(),
+            run_id.as_str().into(),
+            "--cap".into(),
+            cap.to_string().into(),
         ];
-        let mut fake = FakeEngine { eng: engine, calls: Vec::new(), feedback: Vec::new(), log_dir: case.clone() };
-        let run = crate::recipe_cmd::simulate_with_engine(&args, &p(&self.root.join(SKILL_REL)), &mut fake);
-        let stderr = run.stderr.to_utf8().unwrap_or_default();
+        let mut fake = FakeEngine {
+            eng: engine,
+            calls: Vec::new(),
+            feedback: Vec::new(),
+            log_dir: case.clone(),
+        };
+        let run =
+            crate::recipe_cmd::simulate_with_engine(&args, &self.root.join(SKILL_REL), &mut fake);
+        let stderr = run.stderr;
         EngineOut {
             rc: run.status,
             calls: fake.calls,
             feedback: fake.feedback,
             stderr: tail(&stderr, 3000),
-            lockset: load_json(&lk).unwrap_or(PyValue::None),
-            summary: load_json(&self.root.join("docs/simlog").join(&run_id).join("run_summary.json")),
+            lockset: load_json(&lk).unwrap_or(Record::Null),
+            summary: load_json(
+                &self
+                    .root
+                    .join("docs/simlog")
+                    .join(&run_id)
+                    .join("run_summary.json"),
+            ),
         }
     }
 }
@@ -1156,11 +1223,32 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && eq_num(&at(&o.feedback[0], "gpu_memory_utilization"), TARGET_GMU)
     };
     let der_of = |o: &EngineOut| at(&o.lockset, "batch_derivation");
-    let fb_text = |o: &EngineOut| tail(&format!("{:?}", o.feedback.iter().map(|f| f.dumps_ascii().unwrap_or_default()).collect::<Vec<_>>()), 400);
-    let oom1 = Engine { oom_trials: vec![1], ..Engine::default() };
+    let fb_text = |o: &EngineOut| {
+        tail(
+            &format!(
+                "{:?}",
+                o.feedback
+                    .iter()
+                    .map(|f| operation_record::render_line(f).unwrap_or_default())
+                    .collect::<Vec<_>>()
+            ),
+            400,
+        )
+    };
+    let oom1 = Engine {
+        oom_trials: vec![1],
+        ..Engine::default()
+    };
 
     // F1 — first trial OOM → provisional clamp → pass → requirement kept at the deployment-ceiling KV-fit → clamp re-derived
-    let o = fx.engine_case("oomfirst", &[decl_opt(Some(16), Some(L_TYP))], &[], oom1.clone(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "oomfirst",
+        &[decl_opt(Some(16), Some(L_TYP))],
+        &[],
+        oom1.clone(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let raw_fit = calls.get(1).map(|c| c.tokens / L_TYP);
     r.ck(
@@ -1175,10 +1263,13 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && eq_text(&at(lk, "batch_source"), "declared-requirement")
             && contains(&at(&der, "kv_fit_tokens_source"), "언클램프 측정 환산")
             && int(&at(&der, "kv_fit")).unwrap_or(0) >= 16,
-        || format!("{} {}", tail(&der.dumps_ascii().unwrap_or_default(), 700), tail(&o.stderr, 600)),
+        || format!("{} {}", tail(&operation_record::render_line(&der).unwrap_or_default(), 700), tail(&o.stderr, 600)),
     );
     let clamp3 = calls.get(2).and_then(|c| c.clamp);
-    let per_tok_t2 = calls.get(1).filter(|c| c.tokens != 0).and_then(|c| c.clamp.map(|k| k as f64 / c.tokens as f64));
+    let per_tok_t2 = calls
+        .get(1)
+        .filter(|c| c.tokens != 0)
+        .and_then(|c| c.clamp.map(|k| k as f64 / c.tokens as f64));
     r.ck(
         "F1 잠정 클램프를 산출 batch 로 재산정(required = per_token × max(len, L×16) × 버퍼) → 3번째 트라이얼이 재검증 · verified",
         calls.len() == 3
@@ -1186,7 +1277,7 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && calls[2].batch == Some(16)
             && int(&at(lk, "kv_cache_memory_bytes")) == clamp3
             && eq_text(&at(lk, "kv_source"), "measured-clamp")
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true)),
+            && matches!(at(&der, "verified"), Record::Bool(true)),
         || format!("calls={} clamp3={clamp3:?}", calls_text(calls)),
     );
     r.ck(
@@ -1205,12 +1296,21 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && none(&at(lk, "batch"))
             && none(&at(lk, "batch_source"))
             && int(&at(lk, "kv_cache_memory_bytes")) == calls[1].clamp
-            && calls[1].clamp.is_some_and(|c| (c as f64) < 0.1 * max_safe as f64),
+            && calls[1]
+                .clamp
+                .is_some_and(|c| (c as f64) < 0.1 * max_safe as f64),
         || format!("calls={} {}", calls_text(calls), tail(&o.stderr, 400)),
     );
 
     // F3 — no requirement (normal): no ceiling clamp · one max_model_len request clamp
-    let o = fx.engine_case("noreq", &[decl_opt(None, None)], &[], Engine::default(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "noreq",
+        &[decl_opt(None, None)],
+        &[],
+        Engine::default(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let (kv1, tok1) = unclamped(10.0, 2.0, 1.0);
     let kv = int(&at(lk, "kv_cache_memory_bytes"));
@@ -1227,7 +1327,14 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
 
     // F4 — an input hand clamp (40 GiB) and no batch: that clamp is the deployed value → raw engine tokens · re-verified · hand
     let forty = 40 * (GIB as i64);
-    let o = fx.engine_case("handclamp", &[decl_opt(Some(16), Some(L_TYP))], &[("kv_cache_memory_bytes", forty.to_string())], Engine::default(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "handclamp",
+        &[decl_opt(Some(16), Some(L_TYP))],
+        &[("kv_cache_memory_bytes", forty.to_string())],
+        Engine::default(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let hand_tokens = forty.div_euclid(131072 * 16) * 16;
     r.ck(
@@ -1240,13 +1347,25 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && calls[1].batch == Some(16)
             && int(&at(lk, "kv_cache_memory_bytes")) == Some(forty)
             && eq_text(&at(lk, "kv_source"), "hand")
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true)),
-        || format!("{} {}", tail(&der.dumps_ascii().unwrap_or_default(), 500), calls_text(calls)),
+            && matches!(at(&der, "verified"), Record::Bool(true)),
+        || format!("{} {}", tail(&operation_record::render_line(&der).unwrap_or_default(), 500), calls_text(calls)),
     );
 
     // F5 — TP=2 target flow: measured weights/overhead divided by TP for the KV-fit (the same ÷TP as the clamp formula)
-    let tp2 = Engine { weights_gib: 40.0, overhead_gib: 4.0, tp: 2, ..Engine::default() };
-    let o = fx.engine_case("tp2", &[decl_opt(Some(16), Some(L_TYP))], &[], tp2, MANIFEST_MULTI2, 3);
+    let tp2 = Engine {
+        weights_gib: 40.0,
+        overhead_gib: 4.0,
+        tp: 2,
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "tp2",
+        &[decl_opt(Some(16), Some(L_TYP))],
+        &[],
+        tp2,
+        MANIFEST_MULTI2,
+        3,
+    );
     let (lk, der) = (&o.lockset, der_of(&o));
     let (kv_t, tok_t) = unclamped(40.0, 4.0, 2.0);
     let safe_div = (96.0 * 0.85 * GIB) as i64 - (20.0 * GIB) as i64 - (2.0 * GIB) as i64;
@@ -1260,44 +1379,82 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && int(&at(&der, "kv_fit_tokens")) == Some(want_div)
             && want_div != want_nodiv
             && int(&at(lk, "batch")) == Some(16),
-        || format!("{} {}", tail(&der.dumps_ascii().unwrap_or_default(), 500), tail(&o.stderr, 600)),
+        || format!("{} {}", tail(&operation_record::render_line(&der).unwrap_or_default(), 500), tail(&o.stderr, 600)),
     );
 
     // F6 — the clamp trial's engine tokens unobserved → phase 2 cannot re-verify → verified=false
-    let unobs = Engine { clamped_tokens_unobserved: true, ..Engine::default() };
-    let o = fx.engine_case("unobserved", &[decl_opt(Some(16), Some(L_TYP))], &[], unobs, MANIFEST, 3);
+    let unobs = Engine {
+        clamped_tokens_unobserved: true,
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "unobserved",
+        &[decl_opt(Some(16), Some(L_TYP))],
+        &[],
+        unobs,
+        MANIFEST,
+        3,
+    );
     let (lk, der) = (&o.lockset, der_of(&o));
     r.ck(
         "F6 클램프 토큰 미관측 → 수렴하되 verified=false · verified_gap 에 사유(미관측)",
         o.rc == 0
             && int(&at(lk, "batch")) == Some(16)
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(false))
+            && matches!(at(&der, "verified"), Record::Bool(false))
             && contains(&at(&der, "verified_gap"), "미관측"),
-        || tail(&der.dumps_ascii().unwrap_or_default(), 500),
+        || {
+            tail(
+                &operation_record::render_line(&der).unwrap_or_default(),
+                500,
+            )
+        },
     );
 
     // F7 — per-token mismatch (clamp-trial engine per-token × 1.34): phase 2 really lowers
-    let mismatch = Engine { clamped_per_token_scale: 1.34, ..Engine::default() };
-    let o = fx.engine_case("mismatch", &[decl_opt(Some(64), Some(L_TYP))], &[], mismatch.clone(), MANIFEST, 3);
+    let mismatch = Engine {
+        clamped_per_token_scale: 1.34,
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "mismatch",
+        &[decl_opt(Some(64), Some(L_TYP))],
+        &[],
+        mismatch.clone(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let low = calls.get(1).map(|c| c.tokens / L_TYP);
-    let first_adj = items(&at(&der, "phase2_adjustments")).first().cloned().unwrap_or(PyValue::None);
+    let first_adj = items(&at(&der, "phase2_adjustments"))
+        .first()
+        .cloned()
+        .unwrap_or(Record::Null);
     r.ck(
         &format!("F7 per-token 불일치 → 위상 2 가 64→{} 로 낮추고 같은 클램프로 재검증 통과(클램프는 재산정하지 않는다)", low.map_or("None".into(), |v| v.to_string())),
         o.rc == 0
             && low.is_some_and(|l| l < 64)
             && int(&at(lk, "batch")) == low
             && int(&at(&first_adj, "batch_before")) == Some(64)
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true))
+            && matches!(at(&der, "verified"), Record::Bool(true))
             && calls.len() == 3
             && calls[1].clamp == calls[2].clamp,
-        || format!("{} {}", calls_text(calls), tail(&der.dumps_ascii().unwrap_or_default(), 300)),
+        || format!("{} {}", calls_text(calls), tail(&operation_record::render_line(&der).unwrap_or_default(), 300)),
     );
 
     // F8 — the same with --cap 2: lowered in the last slot → HITL (rc 3) summary says why · batch_derivation carried
-    let o = fx.engine_case("mismatch_cap2", &[decl_opt(Some(64), Some(L_TYP))], &[], mismatch, MANIFEST, 2);
-    let s = o.summary.clone().unwrap_or(PyValue::None);
-    let adj = items(&at(&at(&s, "batch_derivation"), "phase2_adjustments")).first().cloned().unwrap_or(PyValue::None);
+    let o = fx.engine_case(
+        "mismatch_cap2",
+        &[decl_opt(Some(64), Some(L_TYP))],
+        &[],
+        mismatch,
+        MANIFEST,
+        2,
+    );
+    let s = o.summary.clone().unwrap_or(Record::Null);
+    let adj = items(&at(&at(&s, "batch_derivation"), "phase2_adjustments"))
+        .first()
+        .cloned()
+        .unwrap_or(Record::Null);
     r.ck(
         "F8 cap 2 소진 → rc 3 · note 에 'cap(2) 소진 — 위상 2' · 요약 batch_derivation.phase2_adjustments · lockset 미각인",
         o.rc == 3
@@ -1309,29 +1466,49 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
     );
 
     // F9 — per-token match (the real boundary): requirement 64 ≤ converted KV-fit → no phase-2 lowering · 2 trials
-    let o = fx.engine_case("realistic64", &[decl_opt(Some(64), Some(L_TYP))], &[], Engine::default(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "realistic64",
+        &[decl_opt(Some(64), Some(L_TYP))],
+        &[],
+        Engine::default(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     r.ck(
         "F9 per-token 일치 → 클램프 트라이얼 엔진 토큰이 batch×L 을 담는다 · 하향 없음 · verified · 2칸",
         o.rc == 0
             && int(&at(lk, "batch")) == Some(64)
             && items(&at(&der, "phase2_adjustments")).is_empty()
-            && matches!(at(&der, "verified").peel(), PyValue::Bool(true))
+            && matches!(at(&der, "verified"), Record::Bool(true))
             && calls.len() == 2
             && calls[1].tokens / L_TYP >= 64
             && fb_ok(&o),
-        || format!("{} {}", calls_text(calls), tail(&der.dumps_ascii().unwrap_or_default(), 300)),
+        || format!("{} {}", calls_text(calls), tail(&operation_record::render_line(&der).unwrap_or_default(), 300)),
     );
 
     // ── plan_26111708 B L2 · L3 (the engine's own refusals) ──
     let history_text = |o: &EngineOut| {
-        o.summary.as_ref().map_or(String::new(), |s| at(s, "correction_history").dumps_ascii().unwrap_or_default())
+        o.summary.as_ref().map_or(String::new(), |s| {
+            operation_record::render_line(&at(s, "correction_history")).unwrap_or_default()
+        })
     };
     let one_request = (131072.0 * MAX_LEN as f64 * BUFFER) / GIB; // the formula clamp of one max_model_len request (GiB)
 
     // F10 — the clamp leaves less than one request after the null block → raised by the engine's printed shortfall → passes
-    let short = Engine { one_request_gib: Some(one_request + 0.02), null_block_gib: 0.05, ..Engine::default() };
-    let o = fx.engine_case("shortfall", &[decl_opt(None, None)], &[], short, MANIFEST, 3);
+    let short = Engine {
+        one_request_gib: Some(one_request + 0.02),
+        null_block_gib: 0.05,
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "shortfall",
+        &[decl_opt(None, None)],
+        &[],
+        short,
+        MANIFEST,
+        3,
+    );
     let (lk, calls) = (&o.lockset, &o.calls);
     let raised = calls.get(2).and_then(|c| c.clamp);
     r.ck(
@@ -1348,9 +1525,20 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
     );
 
     // F11 — the engine's need is over the deployed ceiling → structural (HITL), no further trial, nothing stamped
-    let huge = Engine { one_request_gib: Some(80.0), null_block_gib: 0.05, ..Engine::default() };
-    let o = fx.engine_case("shortfall_huge", &[decl_opt(None, None)], &[], huge, MANIFEST, 3);
-    let s = o.summary.clone().unwrap_or(PyValue::None);
+    let huge = Engine {
+        one_request_gib: Some(80.0),
+        null_block_gib: 0.05,
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "shortfall_huge",
+        &[decl_opt(None, None)],
+        &[],
+        huge,
+        MANIFEST,
+        3,
+    );
+    let s = o.summary.clone().unwrap_or(Record::Null);
     r.ck(
         "F11 L2 음성: 엔진 실측 1건 > 배포 천장 → vram_infeasible · 2칸에서 멈춤 · lockset 미각인",
         o.rc == 3
@@ -1358,22 +1546,53 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && eq_text(&at(&s, "failure_class"), "vram_infeasible")
             && contains(&at(&s, "note"), "배포 천장")
             && !has(&o.lockset, "provenance"),
-        || format!("rc={} calls={} note={:?}", o.rc, calls_text(&o.calls), text(&at(&s, "note"))),
+        || {
+            format!(
+                "rc={} calls={} note={:?}",
+                o.rc,
+                calls_text(&o.calls),
+                text(&at(&s, "note"))
+            )
+        },
     );
 
-    let hybrid_model = ("target_model", r#"{"path": "/app/models/fx-org/fx-hybrid"}"#.to_string());
-    let mamba = Engine { mamba_blocks: Some(83), ..Engine::default() };
+    let hybrid_model = (
+        "target_model",
+        r#"{"path": "/app/models/fx-org/fx-hybrid"}"#.to_string(),
+    );
+    let mamba = Engine {
+        mamba_blocks: Some(83),
+        ..Engine::default()
+    };
 
     // F12 — hybrid ∧ declared requirement → the first trial already carries the requirement (never the engine default 256)
-    let o = fx.engine_case("hybrid_req", &[decl_opt(Some(16), Some(L_TYP)), hybrid_model.clone()], &[], mamba.clone(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "hybrid_req",
+        &[decl_opt(Some(16), Some(L_TYP)), hybrid_model.clone()],
+        &[],
+        mamba.clone(),
+        MANIFEST,
+        3,
+    );
     let calls = &o.calls;
     r.ck(
         "F12 L3 하이브리드 ∧ 요구 16 → 첫 트라이얼 batch=16(엔진 기본 256 ✗) · Mamba 거부 0 · 수렴",
-        o.rc == 0 && calls.first().is_some_and(|c| c.batch == Some(16) && c.load_ok) && calls.iter().all(|c| c.load_ok),
+        o.rc == 0
+            && calls
+                .first()
+                .is_some_and(|c| c.batch == Some(16) && c.load_ok)
+            && calls.iter().all(|c| c.load_ok),
         || format!("calls={} {}", calls_text(calls), tail(&o.stderr, 600)),
     );
     // F12 음성대조: the same model as a non-hybrid would have gone in without a batch (the trial-1 batch is the L3 rule)
-    let o = fx.engine_case("nonhybrid_req", &[decl_opt(Some(16), Some(L_TYP))], &[], Engine::default(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "nonhybrid_req",
+        &[decl_opt(Some(16), Some(L_TYP))],
+        &[],
+        Engine::default(),
+        MANIFEST,
+        3,
+    );
     r.ck(
         "F12 음성대조: 비하이브리드는 첫 트라이얼 batch 없음(종전 그대로)",
         o.rc == 0 && o.calls.first().is_some_and(|c| c.batch.is_none()),
@@ -1382,7 +1601,14 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
 
     // F13 — hybrid ∧ no requirement → refused at the default → batch = the engine's Mamba blocks (measured) · the clamp stays
     // one request (the cap is an admission ceiling, not a concurrency claim)
-    let o = fx.engine_case("hybrid_noreq", &[decl_opt(None, None), hybrid_model.clone()], &[], mamba.clone(), MANIFEST, 3);
+    let o = fx.engine_case(
+        "hybrid_noreq",
+        &[decl_opt(None, None), hybrid_model.clone()],
+        &[],
+        mamba.clone(),
+        MANIFEST,
+        3,
+    );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     r.ck(
         "F13 L3 요구 없음 → 기본값 거부 → batch=83(엔진 실측 Mamba 블록) · batch_source=kv-fit-measured · 클램프 = 1건 · 3칸",
@@ -1396,12 +1622,19 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
             && int(&at(&der, "mamba_cache_cap")) == Some(83)
             && int(&at(lk, "kv_cache_memory_bytes")).is_some_and(|k| (k as f64) < 1.5 * one_request * GIB)
             && history_text(&o).contains("Mamba"),
-        || format!("calls={} {} {}", calls_text(calls), tail(&der.dumps_ascii().unwrap_or_default(), 400), tail(&o.stderr, 400)),
+        || format!("calls={} {} {}", calls_text(calls), tail(&operation_record::render_line(&der).unwrap_or_default(), 400), tail(&o.stderr, 400)),
     );
 
     // F14 — a hand-lever batch over the measured blocks is not overwritten → HITL with the measured limit
-    let o = fx.engine_case("hybrid_hand", &[decl_opt(None, None), hybrid_model], &[("batch", "128".to_string())], mamba, MANIFEST, 3);
-    let s = o.summary.clone().unwrap_or(PyValue::None);
+    let o = fx.engine_case(
+        "hybrid_hand",
+        &[decl_opt(None, None), hybrid_model],
+        &[("batch", "128".to_string())],
+        mamba,
+        MANIFEST,
+        3,
+    );
+    let s = o.summary.clone().unwrap_or(Record::Null);
     r.ck(
         "F14 L3 음성: 손레버 batch 128 > Mamba 블록 83 → 덮어쓰지 않고 HITL(rc 3 · 1칸 · note 에 83)",
         o.rc == 3 && o.calls.len() == 1 && contains(&at(&s, "note"), "손레버") && contains(&at(&s, "note"), "83"),
@@ -1432,7 +1665,10 @@ pub fn main_with(repo: &Path, recipe: &Path) -> i32 {
         }
     };
     let mut report = crate::recipe_cmd::gmu_unit_layer(&dir.path().join("u"), repo);
-    for layer in [cli_layer(&dir.path().join("e"), repo, recipe), engine_layer(&dir.path().join("f"), repo)] {
+    for layer in [
+        cli_layer(&dir.path().join("e"), repo, recipe),
+        engine_layer(&dir.path().join("f"), repo),
+    ] {
         report.lines.extend(layer.lines);
         report.failures.extend(layer.failures);
     }

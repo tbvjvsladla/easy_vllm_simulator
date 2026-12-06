@@ -1,6 +1,6 @@
 //! The measurement parser: a Rust port of `.claude/skills/adversarial-benchmark/scripts/parse_bench.py`.
 //!
-//! [`measure`] turns a `vllm bench serve --save-result` document (already loaded as a [`PyValue`]) and an optional
+//! [`measure`] turns a `vllm bench serve --save-result` document and an optional
 //! engine log into a [`Measurement`]. Numeric conversions follow the Python program line by line, including the
 //! order in which they run, because the order decides which failure is reported and which warnings were already
 //! written when an uncaught exception ends the program:
@@ -10,10 +10,10 @@
 //! 2. the engine log, whose problems are only warnings;
 //! 3. the remaining `float` fields of the result.
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::engine_log::{decode_replacing, generation_throughputs};
-use crate::pynumber::{float_call, float_from_str, int_call, round_to_two_places, PyException};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::decimal::{float_from_code_points, round_to_two_places, NumberError};
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 
@@ -22,24 +22,12 @@ fn truthy(number: Option<f64>) -> bool {
     matches!(number, Some(value) if value != 0.0)
 }
 
-/// `d.get(key)`; any value that is not a dict has no `get`.
-fn lookup<'a>(document: &'a PyValue, key: &str) -> Result<&'a PyValue, PyException> {
-    match document {
-        PyValue::Dict(map) => Ok(map.get(key).unwrap_or(&PyValue::None)),
-        other => Err(PyException::new(
-            "AttributeError",
-            format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
-
 /// `_f(d, k)`: a float, or `None` when the value is missing, `null` or not convertible.
-fn float_field(document: &PyValue, key: &str) -> Result<Option<f64>, PyException> {
-    let value = lookup(document, key)?;
-    if matches!(value, PyValue::None) {
+fn float_field(document: CampaignField<'_>, key: &str) -> Result<Option<f64>, NumberError> {
+    let Some(value) = document.get(key) else {
         return Ok(None);
-    }
-    match float_call(value) {
+    };
+    match value.coerce_float() {
         Ok(number) => Ok(Some(number)),
         Err(error) if error.is_type_or_value_error() => Ok(None),
         Err(error) => Err(error),
@@ -47,12 +35,10 @@ fn float_field(document: &PyValue, key: &str) -> Result<Option<f64>, PyException
 }
 
 /// `int(d.get(key) or 0)`.
-fn count_field(document: &PyValue, key: &str) -> Result<BigInt, PyException> {
-    let value = lookup(document, key)?;
-    if value.is_truthy() {
-        int_call(value)
-    } else {
-        Ok(BigInt::zero())
+fn count_field(document: CampaignField<'_>, key: &str) -> Result<BigInt, NumberError> {
+    match document.get(key).filter(|value| value.truthy()) {
+        Some(value) => value.coerce_integer(),
+        None => Ok(BigInt::zero()),
     }
 }
 
@@ -75,7 +61,7 @@ pub struct Agreement {
 
 /// The parsed measurement; field order is the order of the JSON the program prints.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Measurement {
+pub struct Measurement<Raw = Record> {
     pub decode_tps: Option<f64>,
     pub decode_tps_mean: Option<f64>,
     pub output_throughput: Option<f64>,
@@ -88,60 +74,76 @@ pub struct Measurement {
     pub spec_on: bool,
     pub completed: BigInt,
     pub failed: BigInt,
-    pub max_concurrency: PyValue,
-    pub num_prompts: PyValue,
+    pub max_concurrency: Raw,
+    pub num_prompts: Raw,
     pub engine_gen_throughput_max: Option<f64>,
     pub client_engine_agreement: Option<Agreement>,
     pub measurement_ok: bool,
 }
 
-fn optional_float(number: Option<f64>) -> PyValue {
-    number.map_or(PyValue::None, PyValue::Float)
+fn optional_float(number: Option<f64>) -> CampaignRecord {
+    number.map_or(CampaignRecord::NULL, CampaignRecord::from_float)
 }
 
-impl Measurement {
+impl Measurement<Record> {
+    /// The ordered result object for Rust callers.
+    pub fn to_value(&self) -> Record {
+        self.clone().project(CampaignRecord::Open).into_open()
+    }
+}
+
+impl Measurement<CampaignRecord> {
     /// The result object in the program's key order.
-    pub fn to_value(&self) -> PyValue {
-        let mut out = PyDict::new();
-        out.set("decode_tps", optional_float(self.decode_tps));
-        out.set("decode_tps_mean", optional_float(self.decode_tps_mean));
-        out.set("output_throughput", optional_float(self.output_throughput));
-        out.set(
+    pub(crate) fn into_record(self) -> CampaignRecord {
+        self.project(|field| field)
+    }
+}
+
+impl<Raw> Measurement<Raw> {
+    fn project(self, raw_record: impl Fn(Raw) -> CampaignRecord) -> CampaignRecord {
+        let mut out = CampaignRecord::object();
+        out.set_record("decode_tps", optional_float(self.decode_tps));
+        out.set_record("decode_tps_mean", optional_float(self.decode_tps_mean));
+        out.set_record("output_throughput", optional_float(self.output_throughput));
+        out.set_record(
             "total_token_throughput",
             optional_float(self.total_token_throughput),
         );
-        out.set("ttft_ms_median", optional_float(self.ttft_ms_median));
-        out.set("ttft_ms_mean", optional_float(self.ttft_ms_mean));
-        out.set("itl_ms_median", optional_float(self.itl_ms_median));
-        out.set("tpot_ms_median", optional_float(self.tpot_ms_median));
-        out.set("accept_len", optional_float(self.accept_len));
-        out.set("spec_on", PyValue::Bool(self.spec_on));
-        out.set("completed", PyValue::Int(self.completed.clone()));
-        out.set("failed", PyValue::Int(self.failed.clone()));
-        out.set("max_concurrency", self.max_concurrency.clone());
-        out.set("num_prompts", self.num_prompts.clone());
-        out.set(
+        out.set_record("ttft_ms_median", optional_float(self.ttft_ms_median));
+        out.set_record("ttft_ms_mean", optional_float(self.ttft_ms_mean));
+        out.set_record("itl_ms_median", optional_float(self.itl_ms_median));
+        out.set_record("tpot_ms_median", optional_float(self.tpot_ms_median));
+        out.set_record("accept_len", optional_float(self.accept_len));
+        out.set("spec_on", self.spec_on.into());
+        out.set_record("completed", CampaignRecord::from_integer(self.completed));
+        out.set_record("failed", CampaignRecord::from_integer(self.failed));
+        out.set_record("max_concurrency", raw_record(self.max_concurrency));
+        out.set_record("num_prompts", raw_record(self.num_prompts));
+        out.set_record(
             "engine_gen_throughput_max",
             optional_float(self.engine_gen_throughput_max),
         );
-        out.set(
+        out.set_record(
             "client_engine_agreement",
-            match &self.client_engine_agreement {
-                None => PyValue::None,
+            match self.client_engine_agreement {
+                None => CampaignRecord::NULL,
                 Some(agreement) => {
-                    let mut map = PyDict::new();
-                    map.set("engine_max", PyValue::Float(agreement.engine_max));
-                    map.set(
-                        "client_decode_tps",
-                        PyValue::Float(agreement.client_decode_tps),
+                    let mut map = CampaignRecord::object();
+                    map.set_record(
+                        "engine_max",
+                        CampaignRecord::from_float(agreement.engine_max),
                     );
-                    map.set("ratio", optional_float(agreement.ratio));
-                    PyValue::Dict(map)
+                    map.set_record(
+                        "client_decode_tps",
+                        CampaignRecord::from_float(agreement.client_decode_tps),
+                    );
+                    map.set_record("ratio", optional_float(agreement.ratio));
+                    map
                 }
             },
         );
-        out.set("measurement_ok", PyValue::Bool(self.measurement_ok));
-        PyValue::Dict(out)
+        out.set("measurement_ok", self.measurement_ok.into());
+        out
     }
 }
 
@@ -151,9 +153,9 @@ pub type EngineLogSource<'a> = &'a dyn Fn() -> Result<Vec<u8>, String>;
 /// What a run produced: warnings in the order they were written, then the measurement or the exception the
 /// Python program would have died with.
 #[derive(Debug)]
-pub struct Outcome {
+pub struct Outcome<Raw = Record> {
     pub warnings: Vec<String>,
-    pub result: Result<Measurement, PyException>,
+    pub result: Result<Measurement<Raw>, NumberError>,
 }
 
 /// The maximum throughput the log reports, `round(max(vals), 2)`; `Err` is the warning text.
@@ -162,8 +164,10 @@ fn engine_throughput_max(source: EngineLogSource<'_>) -> Result<Option<f64>, Str
     let text = decode_replacing(&bytes);
     let mut values = Vec::new();
     for found in generation_throughputs(&text) {
-        let digits = PyStr::new(&found.replace(',', ""));
-        values.push(float_from_str(&digits).map_err(|error| error.message)?);
+        let digits = found.replace(',', "");
+        values.push(
+            float_from_code_points(digits.chars().map(u32::from)).map_err(|error| error.message)?,
+        );
     }
     let mut values = values.into_iter();
     let Some(mut best) = values.next() else {
@@ -192,19 +196,47 @@ fn agreement(engine_max: Option<f64>, decode_tps: Option<f64>) -> Option<Agreeme
     })
 }
 
-/// Parses a loaded bench document. `engine_log` is consulted only after the first group of conversions has
-/// succeeded, as the original opens the log at that point.
-pub fn measure(document: &PyValue, engine_log: Option<EngineLogSource<'_>>) -> Outcome {
+fn missing_get(type_name: &str) -> NumberError {
+    NumberError::new(
+        "AttributeError",
+        format!("'{type_name}' object has no attribute 'get'"),
+    )
+}
+
+/// Measures a loaded benchmark record.
+pub fn measure(document: &Record, engine_log: Option<EngineLogSource<'_>>) -> Outcome {
+    measure_with(CampaignField::Open(document), engine_log, |raw| {
+        raw.to_record().into_open()
+    })
+}
+
+/// The log is consulted only after the first group of conversions succeeds.
+pub(crate) fn measure_record(
+    document: CampaignField<'_>,
+    engine_log: Option<EngineLogSource<'_>>,
+) -> Outcome<CampaignRecord> {
+    measure_with(document, engine_log, CampaignField::to_record)
+}
+
+fn measure_with<'a, Raw>(
+    document: CampaignField<'a>,
+    engine_log: Option<EngineLogSource<'_>>,
+    project_raw: impl Fn(CampaignField<'a>) -> Raw,
+) -> Outcome<Raw> {
     let mut warnings = Vec::new();
-    let result = measure_into(document, engine_log, &mut warnings);
+    let result = measure_into(document, engine_log, &mut warnings, project_raw);
     Outcome { warnings, result }
 }
 
-fn measure_into(
-    document: &PyValue,
+fn measure_into<'a, Raw>(
+    document: CampaignField<'a>,
     engine_log: Option<EngineLogSource<'_>>,
     warnings: &mut Vec<String>,
-) -> Result<Measurement, PyException> {
+    project_raw: impl Fn(CampaignField<'a>) -> Raw,
+) -> Result<Measurement<Raw>, NumberError> {
+    if !document.is_object() {
+        return Err(missing_get(document.type_name()));
+    }
     let median_tpot = float_field(document, "median_tpot_ms")?;
     let mean_tpot = float_field(document, "mean_tpot_ms")?;
     let decode_tps = decode_rate(median_tpot);
@@ -212,7 +244,11 @@ fn measure_into(
     let accept_len = float_field(document, "spec_decode_acceptance_length")?;
     let completed = count_field(document, "completed")?;
     let failed = count_field(document, "failed")?;
-    let max_concurrency = lookup(document, "max_concurrency")?.clone();
+    let max_concurrency = project_raw(
+        document
+            .get("max_concurrency")
+            .unwrap_or(CampaignField::NULL),
+    );
 
     let mut engine_max = None;
     if let Some(source) = engine_log {
@@ -228,7 +264,7 @@ fn measure_into(
     let ttft_ms_median = float_field(document, "median_ttft_ms")?;
     let ttft_ms_mean = float_field(document, "mean_ttft_ms")?;
     let itl_ms_median = float_field(document, "median_itl_ms")?;
-    let num_prompts = lookup(document, "num_prompts")?.clone();
+    let num_prompts = project_raw(document.get("num_prompts").unwrap_or(CampaignField::NULL));
     let measurement_ok = completed.is_positive() && failed.is_zero() && decode_tps.is_some();
     Ok(Measurement {
         decode_tps,
@@ -254,15 +290,14 @@ fn measure_into(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pyjson::loads;
 
-    fn run(json: &str, log: Option<&'static [u8]>) -> Outcome {
-        let document = loads(json).expect("fixture JSON");
+    fn run(json: &str, log: Option<&'static [u8]>) -> Outcome<CampaignRecord> {
+        let document = CampaignRecord::parse(json).expect("fixture JSON");
         match log {
-            None => measure(&document, None),
+            None => measure_record(document.value(), None),
             Some(bytes) => {
                 let source = move || Ok(bytes.to_vec());
-                measure(&document, Some(&source))
+                measure_record(document.value(), Some(&source))
             }
         }
     }
@@ -278,10 +313,10 @@ mod tests {
         assert!(measurement.spec_on && measurement.measurement_ok);
         assert!(outcome.warnings.is_empty());
         let printed = measurement
-            .to_value()
-            .dumps_pretty()
+            .into_record()
+            .dumps_cli_pretty()
             .unwrap()
-            .to_utf8()
+            .into_utf8()
             .unwrap();
         assert!(printed.starts_with("{\n  \"decode_tps\": 50.0,\n  \"decode_tps_mean\": 40.0,"));
         assert!(
@@ -301,7 +336,7 @@ mod tests {
         assert_eq!(measurement.decode_tps, None);
         assert_eq!(measurement.output_throughput, None);
         assert_eq!(measurement.completed, BigInt::zero());
-        assert_eq!(measurement.num_prompts, PyValue::None);
+        assert!(measurement.num_prompts.value().is_null());
         assert!(!measurement.measurement_ok);
     }
 
@@ -322,21 +357,23 @@ mod tests {
 
     #[test]
     fn warnings_precede_a_later_escape() {
-        let document =
-            loads(r#"{"total_token_throughput": 1e999999999, "output_throughput": 1}"#).unwrap();
+        let document = CampaignRecord::parse(
+            r#"{"total_token_throughput": 1e999999999, "output_throughput": 1}"#,
+        )
+        .unwrap();
         let source = || Err("[Errno 2] No such file or directory: 'x'".to_string());
-        let outcome = measure(&document, Some(&source));
+        let outcome = measure_record(document.value(), Some(&source));
         assert_eq!(
             outcome.warnings,
             ["[Errno 2] No such file or directory: 'x'"]
         );
         assert!(outcome.result.is_ok());
-        let overflowing = loads(&format!(
+        let overflowing = CampaignRecord::parse(&format!(
             "{{\"total_token_throughput\": 1{}}}",
             "0".repeat(400)
         ))
         .unwrap();
-        let outcome = measure(&overflowing, Some(&source));
+        let outcome = measure_record(overflowing.value(), Some(&source));
         assert_eq!(outcome.warnings.len(), 1);
         assert!(outcome.result.is_err());
     }

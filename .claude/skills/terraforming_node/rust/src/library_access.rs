@@ -1,21 +1,24 @@
 //! `library_access.py` — issue/revoke the library access point (ssh forced-command gateway) of a Sub's wiki-desk.
 //!
 //! The library (`__llm-wiki`) is one, on the Main; access points are N. A Sub gets one librarian command, not a shell:
-//! `command="<node> <repo>/.claude/skills/wiki-desk/src/gateway.ts --node <node_id>",restrict <sub key>`. `--apply`/`--revoke`
+//! `command="<repo>/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node <node_id>",restrict <sub key>`. `--apply`/`--revoke`
 //! change the Main's authorized_keys and need the human approval transcript (`--approved-by`, HITL every time).
 //! Exit: 0 success · 2 input error · 3 blocked (preflight failure · approval missing) · 1 uncaught exception of the original.
 
+use crate::agent_control::pyhelp::{dict, dumps_unicode, get, s, str_of, truthy, type_name};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::proc;
-use crate::py::{self, get, s};
+use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
+use agent_runtime_support::{
+    json,
+    serde_json::{json, Map, Value},
+};
 use std::path::{Path, PathBuf};
 
-pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/src/gateway.ts";
-pub const NODE_MAJOR_MIN: i64 = 24;
+pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway";
+const WIKI_CLI_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-desk";
 pub const KEY_NAME: &str = "wiki_desk_ed25519";
 pub const KNOWN_HOSTS_NAME: &str = "wiki_desk_known_hosts";
 pub const MARKER: &str = "wiki-desk-gateway:";
@@ -57,61 +60,56 @@ pub fn repo() -> PathBuf {
 }
 
 /// The ssh transport (replaceable in the self-test, like the original's module-level `_ssh`).
-pub type Ssh<'a> = &'a dyn Fn(&PyValue, &str, Option<&str>) -> Result<proc::Completed, Raised>;
+pub type Ssh<'a> = &'a dyn Fn(&Value, &str, Option<&str>) -> Result<proc::Completed, Raised>;
 
-pub fn real_ssh(
-    sub: &PyValue,
-    remote: &str,
-    stdin: Option<&str>,
-) -> Result<proc::Completed, Raised> {
+pub fn real_ssh(sub: &Value, remote: &str, stdin: Option<&str>) -> Result<proc::Completed, Raised> {
     let mut argv: Vec<String> = vec!["ssh".into()];
     argv.extend(SSH_HARDENING.iter().map(|x| x.to_string()));
     argv.push(SSH_LAST.into());
     argv.push(format!(
         "{}@{}",
-        py::display_opt(get(sub, "ssh_user")),
-        py::display_opt(get(sub, "host"))
+        display_opt(get(sub, "ssh_user")),
+        display_opt(get(sub, "host"))
     ));
     argv.push(remote.into());
     proc::run(&argv, stdin, Some(60))
 }
 
-fn not_dict(v: &PyValue) -> Raised {
+fn not_dict(v: &Value) -> Raised {
     Raised::new(
         "AttributeError",
-        &format!("'{}' object has no attribute 'get'", v.type_name()),
+        &format!("'{}' object has no attribute 'get'", type_name(v)),
     )
 }
 
-fn nodes(man: &PyValue, node_id: &str) -> Result<(PyValue, PyValue), Stop> {
+fn nodes(man: &Value, node_id: &str) -> Result<(Value, Value), Stop> {
     let list = match get(man, "nodes") {
-        Some(v) if v.is_truthy() => match v {
-            PyValue::List(l) => l.clone(),
+        Some(v) if truthy(v) => match v {
+            Value::Array(l) => l.clone(),
             other => {
                 return Err(Stop::Raised(Raised::new(
                     "TypeError",
-                    &format!("'{}' object is not iterable", other.type_name()),
+                    &format!("'{}' object is not iterable", type_name(other)),
                 )))
             }
         },
         _ => vec![],
     };
     for n in &list {
-        if !matches!(n.peel(), PyValue::Dict(_)) {
+        if !n.is_object() {
             return Err(not_dict(n).into());
         }
     }
-    let role =
-        |n: &PyValue, r: &str| matches!(get(n, "role"), Some(PyValue::Str(x)) if x.equals(r));
+    let role = |n: &Value, r: &str| n.get("role").and_then(Value::as_str) == Some(r);
     let main = list.iter().find(|n| role(n, "main")).cloned();
-    let subs: Vec<&PyValue> = list.iter().filter(|n| role(n, "sub")).collect();
-    let id_of = |n: &PyValue| match get(n, "node_id") {
-        Some(v) if v.is_truthy() => v.clone(),
+    let subs: Vec<&Value> = list.iter().filter(|n| role(n, "sub")).collect();
+    let id_of = |n: &Value| match get(n, "node_id") {
+        Some(v) if truthy(v) => v.clone(),
         _ => s("sub"),
     };
     let mut sub = subs
         .iter()
-        .find(|n| matches!(id_of(n), PyValue::Str(x) if x.equals(node_id)))
+        .find(|n| id_of(n).as_str() == Some(node_id))
         .map(|n| (*n).clone());
     if sub.is_none() && node_id == "sub" && subs.len() == 1 {
         sub = Some(subs[0].clone());
@@ -123,7 +121,7 @@ fn nodes(man: &PyValue, node_id: &str) -> Result<(PyValue, PyValue), Stop> {
     };
     for (n, who) in [(&main, "main"), (&sub, node_id)] {
         for k in ["host", "ssh_user", "work_dir"] {
-            if !py::truthy(get(n, k)) {
+            if !present(get(n, k)) {
                 return Err(Stop::Blocked(format!(
                     "manifest nodes[{who}].{k} 가 비었다"
                 )));
@@ -133,43 +131,24 @@ fn nodes(man: &PyValue, node_id: &str) -> Result<(PyValue, PyValue), Stop> {
     Ok((main, sub))
 }
 
-/// `re.match(r"v?(\d+)\.", version.strip())`.
-pub fn node_major(version: &str) -> Option<i64> {
-    let t = py::strip(version);
-    let t = t.strip_prefix('v').unwrap_or(t);
-    let digits: String = t.chars().take_while(|c| is_unicode_decimal(*c)).collect();
-    if digits.is_empty() || !t[digits.len()..].starts_with('.') {
-        return None;
-    }
-    digits.chars().try_fold(0i64, |acc, c| {
-        Some(acc.checked_mul(10)? + decimal_value(c)? as i64)
-    })
-}
-fn is_unicode_decimal(c: char) -> bool {
-    agent_runtime_support::pystr::is_decimal_digit(c as u32)
-}
-fn decimal_value(c: char) -> Option<u32> {
-    agent_runtime_support::pystr::decimal_digit_value(c as u32)
-}
-
-/// `re.search(r"^(PATTERN)$", out, re.M)` for the two line patterns of the preflight: the first line that matches.
-fn line_match(out: &str, pred: impl Fn(&str) -> bool) -> Option<&str> {
-    out.split('\n').find(|l| pred(l))
-}
 fn nonspace_run(t: &str) -> bool {
-    !t.is_empty() && !t.chars().any(py::is_space)
+    !t.is_empty() && !t.chars().any(char::is_whitespace)
 }
-fn is_version_line(l: &str) -> bool {
-    // v\d+\.\S+
-    let Some(r) = l.strip_prefix('v') else {
+fn executable_elf(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(metadata) = path.metadata() else {
         return false;
     };
-    let d = r
-        .chars()
-        .take_while(|c| is_unicode_decimal(*c))
-        .map(char::len_utf8)
-        .sum::<usize>();
-    d > 0 && r[d..].starts_with('.') && nonspace_run(&r[d + 1..])
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return false;
+    }
+    let mut magic = [0; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == b"\x7fELF"
 }
 fn home_of(l: &str) -> Option<&str> {
     let r = l.strip_prefix("HOME=")?;
@@ -186,21 +165,21 @@ fn tail_chars(t: &str, n: usize) -> String {
 }
 
 /// Both sides' preflight; every missing piece is reported at once (facts dict in the original's key order).
-pub fn preflight(sub: &PyValue, repo: &Path, ssh: Ssh) -> Result<PyDict, Raised> {
+pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value>, Raised> {
     let mut reasons: Vec<String> = vec![];
-    let mut facts = PyDict::new();
-    let node = proc::which("node");
-    facts.set("main_node", py::opt_str(node.as_deref()));
-    match &node {
-        None => reasons.push(format!("메인에 node 가 없다(>= {NODE_MAJOR_MIN} 필요)")),
-        Some(n) => {
-            let v = proc::run(&[n.clone(), "--version".into()], None, None)?.stdout;
-            if node_major(&v).unwrap_or(0) < NODE_MAJOR_MIN {
-                reasons.push(format!(
-                    "메인 node 가 낮다: {} (>= {NODE_MAJOR_MIN})",
-                    py::strip(&v)
-                ));
-            }
+    let mut facts = Map::new();
+    for (fact, rel) in [
+        ("main_gateway", GATEWAY_REL),
+        ("main_wiki_desk", WIKI_CLI_REL),
+    ] {
+        let path = repo.join(rel);
+        let ready = executable_elf(&path);
+        facts.insert(fact.into(), if ready { json!(path) } else { Value::Null });
+        if !ready {
+            reasons.push(format!(
+                "메인 wiki-desk 실행 ELF 부재/비정상: {} — build_rust_packages.sh 선행",
+                path.display()
+            ));
         }
     }
     for tool in ["flock", "rsync", "rrsync"] {
@@ -214,7 +193,14 @@ pub fn preflight(sub: &PyValue, repo: &Path, ssh: Ssh) -> Result<PyDict, Raised>
                 .into(),
         );
     }
-    let r = ssh(sub, "bash -lc 'command -v node >/dev/null && node --version; command -v rsync >/dev/null && echo rsync-ok; echo HOME=$HOME'", None)?;
+    let sub_cli = shquote(&format!(
+        "{}/{WIKI_CLI_REL}",
+        display_opt(get(sub, "work_dir"))
+    ));
+    let probe = format!(
+        r#"tool={sub_cli}; if [[ -f "$tool" && -x "$tool" ]] && IFS= read -r -N 4 magic < "$tool" && [[ "$magic" = $'\177ELF' ]]; then echo wiki-desk-ok; fi; command -v rsync >/dev/null && echo rsync-ok; printf 'HOME=%s\n' "$HOME""#
+    );
+    let r = ssh(sub, &format!("bash -lc {}", shquote(&probe)), None)?;
     if r.returncode != 0 {
         reasons.push(format!(
             "서브에 ssh 로 닿지 못했다(rc={}): {}",
@@ -223,24 +209,22 @@ pub fn preflight(sub: &PyValue, repo: &Path, ssh: Ssh) -> Result<PyDict, Raised>
         ));
     } else {
         let out = &r.stdout;
-        let m = line_match(out, is_version_line);
-        facts.set("sub_node_version", py::opt_str(m));
-        if m.is_none_or(|v| node_major(v).unwrap_or(0) < NODE_MAJOR_MIN) {
-            reasons.push(format!(
-                "서브 node 가 없거나 낮다({}) — Node.js >= {NODE_MAJOR_MIN} 를 사람이 설치한다(자동 설치 ✗)",
-                m.unwrap_or("None")
-            ));
+        let ready = out.lines().any(|line| line == "wiki-desk-ok");
+        facts.insert("sub_wiki_desk".into(), json!(ready));
+        if !ready {
+            reasons
+                .push("서브 wiki-desk 실행 ELF 부재/비정상 — build_rust_packages.sh 선행".into());
         }
         if !out.contains("rsync-ok") {
             reasons.push("서브에 rsync 가 없다(반입 불가)".into());
         }
         let h = out.split('\n').find_map(home_of);
-        facts.set("sub_home", py::opt_str(h));
+        facts.insert("sub_home".into(), json!(h));
         if h.is_none() {
             reasons.push("서브 HOME 을 읽지 못했다".into());
         }
     }
-    facts.set("blocked", py::list_str(&reasons));
+    facts.insert("blocked".into(), json!(reasons));
     Ok(facts)
 }
 
@@ -254,26 +238,22 @@ fn is_node_id(id: &str) -> bool {
 }
 
 /// One authorized_keys line — only values that cannot carry shell metacharacters.
-pub fn gateway_line(
-    repo: &Path,
-    node_bin: &str,
-    node_id: &str,
-    pubkey: &str,
-) -> Result<String, String> {
+pub fn gateway_line(repo: &Path, node_id: &str, pubkey: &str) -> Result<String, String> {
     if !is_node_id(node_id) || node_id == "main" {
-        return Err(format!("node_id 형식 오류: {}", PyStr::new(node_id).repr()));
+        return Err(format!("node_id 형식 오류: {}", crate::bb::repr(node_id)));
     }
     let parts = py::split_ws(pubkey);
     if parts.len() < 2 || parts[0] != "ssh-ed25519" {
         return Err("서브 공개키가 ed25519 한 줄이 아니다".into());
     }
-    let cmd = format!(
-        "{node_bin} {}/{GATEWAY_REL} --node {node_id}",
-        repo.display()
-    );
-    if cmd.contains('"') || cmd.contains('\\') {
+    let path = repo.join(GATEWAY_REL);
+    let path = path
+        .to_str()
+        .ok_or("게이트웨이 명령 경로가 UTF-8 이 아니다")?;
+    if path.contains(['"', '\'', '\\', '\r', '\n']) {
         return Err("게이트웨이 명령 경로에 인용 문자가 있다".into());
     }
+    let cmd = format!("{} --node {node_id}", shquote(path));
     Ok(format!(
         "command=\"{cmd}\",restrict {} {} {MARKER}{node_id}",
         parts[0], parts[1]
@@ -285,7 +265,7 @@ pub fn replace_marked(text: &str, node_id: &str, line: Option<&str>) -> String {
     let marker = format!("{MARKER}{node_id}");
     let mut kept: Vec<String> = py::splitlines(text)
         .into_iter()
-        .filter(|l| !l.trim_end_matches(py::is_space).ends_with(&marker))
+        .filter(|l| !l.trim_end_matches(char::is_whitespace).ends_with(&marker))
         .collect();
     if let Some(l) = line {
         kept.push(l.to_string());
@@ -328,49 +308,47 @@ pub fn key_name(node_id: &str, virtual_: bool) -> String {
     }
 }
 
-fn jd(v: Option<&PyValue>) -> Result<String, Raised> {
-    match v {
-        Some(x) => x
-            .dumps_unicode()
-            .map(|t| py::text(&t))
-            .map_err(|e| Raised::new("TypeError", &e.to_string())),
-        None => Err(Raised::new("KeyError", "missing key")),
-    }
+fn display_opt(value: Option<&Value>) -> String {
+    value.map_or_else(|| "None".to_owned(), str_of)
+}
+
+fn present(value: Option<&Value>) -> bool {
+    value.is_some_and(truthy)
 }
 
 fn key_err(k: &str) -> Raised {
-    Raised::new("KeyError", &PyStr::new(k).repr())
+    Raised::new("KeyError", &crate::bb::repr(k))
 }
-fn idx<'a>(d: &'a PyValue, k: &str) -> Result<&'a PyValue, Raised> {
+fn idx<'a>(d: &'a Value, k: &str) -> Result<&'a Value, Raised> {
     get(d, k).ok_or_else(|| key_err(k))
 }
 
-pub fn main_library_block(main: &PyValue, aps: &PyDict) -> Result<String, Raised> {
+pub fn main_library_block(main: &Value, aps: &Map<String, Value>) -> Result<String, Raised> {
     let mut lines = vec![
         "library:   # 서고 접근자(wiki-desk) — 메인은 local · 서브 접근점은 library_access.sh 가 발급한다(plan_26101912)".to_string(),
         "  transport: local".into(),
         "  wiki_dir: __llm-wiki".into(),
-        format!("  repo_root: {}", jd(Some(idx(main, "work_dir")?))?),
+        format!("  repo_root: {}", dumps_unicode(idx(main, "work_dir")?)),
     ];
     if !aps.is_empty() {
         lines.push("  access_points:".into());
-        let mut ids: Vec<&PyStr> = aps.iter().map(|(k, _)| k).collect();
-        ids.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        let mut ids: Vec<_> = aps.iter().map(|(k, _)| k).collect();
+        ids.sort_unstable();
         for nid in ids {
-            let ap = aps.get(&py::text(nid)).expect("key present");
-            lines.push(format!("    {}:", py::text(nid)));
+            let ap = aps.get(nid).expect("key present");
+            lines.push(format!("    {nid}:"));
             lines.push(format!(
                 "      identity_file: {}",
-                jd(Some(idx(ap, "identity_file")?))?
+                dumps_unicode(idx(ap, "identity_file")?)
             ));
             lines.push(format!(
                 "      known_hosts: {}",
-                jd(Some(idx(ap, "known_hosts")?))?
+                dumps_unicode(idx(ap, "known_hosts")?)
             ));
-            if py::truthy(get(ap, "host_of")) {
+            if present(get(ap, "host_of")) {
                 lines.push(format!(
                     "      host_of: {}",
-                    py::display_opt(get(ap, "host_of"))
+                    display_opt(get(ap, "host_of"))
                 ));
             }
         }
@@ -378,18 +356,18 @@ pub fn main_library_block(main: &PyValue, aps: &PyDict) -> Result<String, Raised
     Ok(format!("{}\n", lines.join("\n")))
 }
 
-pub fn sub_library_block(main: &PyValue, node_id: &str, ap: &PyValue) -> Result<String, Raised> {
+pub fn sub_library_block(main: &Value, node_id: &str, ap: &Value) -> Result<String, Raised> {
     Ok(format!(
         "{}\n",
         [
             "library:   # 서고 접근자 — 메인 서고에 ssh 강제명령 게이트웨이로 닿는다(경로만 다름 · 메인이 발급 · plan_26101912)".to_string(),
             "  transport: ssh".into(),
-            format!("  host: {}", jd(Some(idx(main, "host")?))?),
-            format!("  user: {}", jd(Some(idx(main, "ssh_user")?))?),
-            format!("  repo_root: {}", jd(Some(idx(main, "work_dir")?))?),
+            format!("  host: {}", dumps_unicode(idx(main, "host")?)),
+            format!("  user: {}", dumps_unicode(idx(main, "ssh_user")?)),
+            format!("  repo_root: {}", dumps_unicode(idx(main, "work_dir")?)),
             "  wiki_dir: __llm-wiki".into(),
-            format!("  identity_file: {}", jd(Some(idx(ap, "identity_file")?))?),
-            format!("  known_hosts: {}", jd(Some(idx(ap, "known_hosts")?))?),
+            format!("  identity_file: {}", dumps_unicode(idx(ap, "identity_file")?)),
+            format!("  known_hosts: {}", dumps_unicode(idx(ap, "known_hosts")?)),
             format!("  node_id: {node_id}"),
         ]
         .join("\n")
@@ -424,14 +402,13 @@ fn write_text(p: &Path, t: &str) -> Result<(), Raised> {
     std::fs::write(p, t).map_err(|e| Raised::os(&e, &p.display().to_string()))
 }
 
-fn load_yaml(p: &Path) -> Result<PyValue, Raised> {
+fn load_yaml(p: &Path) -> Result<Value, Raised> {
     let b = std::fs::read(p).map_err(|e| Raised::os(&e, &p.display().to_string()))?;
-    let v = pyyaml::safe_load(&b, &PyStr::new(&p.display().to_string()))
-        .map_err(|e| Raised::yaml(&e))?;
-    Ok(if v.is_truthy() {
+    let v = yaml::from_slice(&b).map_err(|e| Raised::yaml(&e))?;
+    Ok(if truthy(&v) {
         v
     } else {
-        PyValue::Dict(PyDict::new())
+        Value::Object(Map::new())
     })
 }
 
@@ -453,32 +430,32 @@ fn rel(repo: &Path, p: &Path) -> String {
 pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     let man_path = repo.join("output").join(&a.topology).join("manifest.yaml");
     let man = load_yaml(&man_path)?;
-    if !matches!(man.peel(), PyValue::Dict(_)) {
+    if !man.is_object() {
         return Err(not_dict(&man).into());
     }
-    let mut aps: PyDict = match get(&man, "library") {
-        Some(l) if l.is_truthy() => {
-            if !matches!(l, PyValue::Dict(_)) {
+    let mut aps: Map<String, Value> = match get(&man, "library") {
+        Some(l) if truthy(l) => {
+            if !matches!(l, Value::Object(_)) {
                 return Err(not_dict(l).into());
             }
             match get(l, "access_points") {
-                Some(PyValue::Dict(d)) => d.clone(),
-                Some(x) if x.is_truthy() => {
+                Some(Value::Object(d)) => d.clone(),
+                Some(x) if truthy(x) => {
                     return Err(Raised::new("TypeError", "access_points is not a mapping").into())
                 }
-                _ => PyDict::new(),
+                _ => Map::new(),
             }
         }
-        _ => PyDict::new(),
+        _ => Map::new(),
     };
     let host_of: Option<String> = match a.host_of.as_deref().filter(|x| !x.is_empty()) {
         Some(h) => Some(h.to_string()),
         None if a.revoke => aps
             .get(&a.node)
-            .filter(|x| x.is_truthy())
+            .filter(|x| truthy(x))
             .and_then(|ap| get(ap, "host_of"))
-            .filter(|x| x.is_truthy())
-            .map(py::display),
+            .filter(|x| truthy(x))
+            .map(str_of),
         None => None,
     };
     let virtual_ = host_of.is_some();
@@ -489,7 +466,10 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     let sub_man_path = man_path.parent().unwrap().join("sub_manifest.yaml");
     if a.plan {
         let facts = preflight(&sub, repo, ssh)?;
-        let blocked = matches!(facts.get("blocked"), Some(PyValue::List(l)) if !l.is_empty());
+        let blocked = facts
+            .get("blocked")
+            .and_then(Value::as_array)
+            .is_some_and(|reasons| !reasons.is_empty());
         let will = vec![
             "서브 전용 키 생성(없으면) · 공개키 회수".to_string(),
             "메인 호스트 키 → 서브 known_hosts".into(),
@@ -500,13 +480,8 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
                 rel(repo, &sub_man_path)
             ),
         ];
-        let out = py::dict(vec![
-            ("mode", s("plan")),
-            ("node_id", s(&a.node)),
-            ("preflight", PyValue::Dict(facts)),
-            ("will", py::list_str(&will)),
-        ]);
-        println!("{}", py::dumps_pretty(&out));
+        let out = json!({"mode":"plan", "node_id":a.node, "preflight":facts, "will":will});
+        println!("{}", json::pretty(&out));
         return Ok(if blocked { EXIT_BLOCKED } else { 0 });
     }
     let approved = a.approved_by.clone().unwrap_or_default();
@@ -522,12 +497,13 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         if ak.is_file() {
             write_text(&ak, &replace_marked(&read_text(&ak)?, &a.node, None))?;
         }
-        let gone = remove(&mut aps, &a.node)
-            .filter(|x| x.is_truthy())
-            .unwrap_or(PyValue::Dict(PyDict::new()));
+        let gone = aps
+            .shift_remove(&a.node)
+            .filter(truthy)
+            .unwrap_or(Value::Object(Map::new()));
         if virtual_ {
             let kf = match get(&gone, "identity_file") {
-                Some(x) if x.is_truthy() => py::display(x),
+                Some(x) if truthy(x) => str_of(x),
                 _ => format!("~/.ssh/{}", key_name(&a.node, true)),
             };
             let r = ssh(
@@ -547,22 +523,23 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             &man_path,
             &replace_top_block(&read_text(&man_path)?, "library", Some(&block)),
         )?;
-        let out = py::dict(vec![
-            ("mode", s("revoke")),
-            ("node_id", s(&a.node)),
-            ("approved_by", s(&approved)),
-        ]);
-        println!("{}", py::dumps_unicode(&out));
+        let out = json!({"mode":"revoke", "node_id":a.node, "approved_by":approved});
+        println!("{}", json::python_default(&out));
         return Ok(0);
     }
     let facts = preflight(&sub, repo, ssh)?;
-    if let Some(PyValue::List(l)) = facts.get("blocked") {
-        if !l.is_empty() {
-            let reasons: Vec<String> = l.iter().map(py::display).collect();
-            return Err(Stop::Blocked(reasons.join("; ")));
-        }
+    if let Some(reasons) = facts
+        .get("blocked")
+        .and_then(Value::as_array)
+        .filter(|reasons| !reasons.is_empty())
+    {
+        let reasons: Vec<_> = reasons.iter().filter_map(Value::as_str).collect();
+        return Err(Stop::Blocked(reasons.join("; ")));
     }
-    let home_sub = py::display_opt(facts.get("sub_home"));
+    let home_sub = facts
+        .get("sub_home")
+        .and_then(Value::as_str)
+        .unwrap_or("None");
     let key = format!("{home_sub}/.ssh/{}", key_name(&a.node, virtual_));
     let r = ssh(
         &sub,
@@ -596,7 +573,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     }
     let kh = format!("{home_sub}/.ssh/{KNOWN_HOSTS_NAME}");
     let q = shquote(&kh);
-    let main_host = py::display_opt(get(&main, "host"));
+    let main_host = display_opt(get(&main, "host"));
     let r = ssh(
         &sub,
         &format!("umask 077; touch {q}; grep -v -F {} {q} > {q}.tmp || true; cat >> {q}.tmp; mv {q}.tmp {q}", shquote(&format!("{main_host} "))),
@@ -608,8 +585,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             tail_chars(py::strip(&r.stderr), 200)
         )));
     }
-    let main_node = py::display_opt(facts.get("main_node"));
-    let line = gateway_line(repo, &main_node, &a.node, &pubkey).map_err(Stop::Blocked)?;
+    let line = gateway_line(repo, &a.node, &pubkey).map_err(Stop::Blocked)?;
     if let Some(parent) = ak.parent() {
         if !parent.is_dir() {
             use std::os::unix::fs::DirBuilderExt;
@@ -634,26 +610,23 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     if let Some(h) = &host_of {
         ap.push(("host_of", s(h)));
     }
-    let ap = py::dict(ap);
-    aps.set(&a.node, ap.clone());
+    let ap = dict(ap);
+    aps.insert(a.node.clone(), ap.clone());
     let block = main_library_block(&main, &aps)?;
     write_text(
         &man_path,
         &replace_top_block(&read_text(&man_path)?, "library", Some(&block)),
     )?;
     if let Some(h) = &host_of {
-        let out = py::dict(vec![
-            ("mode", s("apply")),
-            ("node_id", s(&a.node)),
-            ("host_of", s(h)),
-            ("approved_by", s(&approved)),
-            ("authorized_keys_marker", s(&format!("{MARKER}{}", a.node))),
-            (
-                "virtual_library_block",
-                s(&sub_library_block(&main, &a.node, &ap)?),
-            ),
-        ]);
-        println!("{}", py::dumps_pretty(&out));
+        let out = json!({
+            "mode": "apply",
+            "node_id": a.node,
+            "host_of": h,
+            "approved_by": approved,
+            "authorized_keys_marker": format!("{MARKER}{}", a.node),
+            "virtual_library_block": sub_library_block(&main, &a.node, &ap)?,
+        });
+        println!("{}", json::pretty(&out));
         return Ok(0);
     }
     if sub_man_path.is_file() {
@@ -663,30 +636,17 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             &replace_top_block(&read_text(&sub_man_path)?, "library", Some(&blk)),
         )?;
     }
-    let out = py::dict(vec![
-        ("mode", s("apply")),
-        ("node_id", s(&a.node)),
-        ("approved_by", s(&approved)),
-        ("preflight", PyValue::Dict(facts)),
-        ("authorized_keys_marker", s(&format!("{MARKER}{}", a.node))),
-        ("sub_manifest_updated", PyValue::Bool(sub_man_path.is_file())),
-        ("next", s("render_sub_env.sh --sub-manifest + sync_to_sub.sh --provision 로 서브 manifest·wiki-desk 를 배달한다")),
-    ]);
-    println!("{}", py::dumps_pretty(&out));
+    let out = json!({
+        "mode": "apply",
+        "node_id": a.node,
+        "approved_by": approved,
+        "preflight": facts,
+        "authorized_keys_marker": format!("{MARKER}{}", a.node),
+        "sub_manifest_updated": sub_man_path.is_file(),
+        "next": "render_sub_env.sh --sub-manifest + sync_to_sub.sh --provision 로 서브 manifest·wiki-desk 를 배달한다",
+    });
+    println!("{}", json::pretty(&out));
     Ok(0)
-}
-
-/// `dict.pop(key, None)` keeping the order of the other entries.
-fn remove(d: &mut PyDict, key: &str) -> Option<PyValue> {
-    let found = d.get(key).cloned()?;
-    let mut rest = PyDict::new();
-    for (k, v) in d.iter() {
-        if !k.equals(key) {
-            rest.insert(k.clone(), v.clone());
-        }
-    }
-    *d = rest;
-    Some(found)
 }
 
 fn self_test(repo: &Path) -> i32 {
@@ -696,9 +656,9 @@ fn self_test(repo: &Path) -> i32 {
         ok = ok && c;
     };
     let pubk = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample host";
-    let line = gateway_line(repo, "/usr/bin/node", "sub", pubk).unwrap_or_default();
+    let line = gateway_line(repo, "sub", pubk).unwrap_or_default();
     chk(
-        line.starts_with("command=\"/usr/bin/node ")
+        line.contains(&format!("{GATEWAY_REL} --node sub\",restrict"))
             && line.contains(",restrict ssh-ed25519 ")
             && line.ends_with(&format!("{MARKER}sub")),
         "강제명령 줄 = command + restrict + 마커",
@@ -709,12 +669,12 @@ fn self_test(repo: &Path) -> i32 {
     );
     for bad in ["main", "Sub", "a;rm", ""] {
         chk(
-            gateway_line(repo, "/usr/bin/node", bad, pubk).is_err(),
-            &format!("잘못된 node_id 거부: {}", PyStr::new(bad).repr()),
+            gateway_line(repo, bad, pubk).is_err(),
+            &format!("잘못된 node_id 거부: {}", crate::bb::repr(bad)),
         );
     }
     chk(
-        gateway_line(repo, "/usr/bin/node", "sub", "ssh-rsa AAAA x").is_err(),
+        gateway_line(repo, "sub", "ssh-rsa AAAA x").is_err(),
         "ed25519 외 키 거부",
     );
     let ak =
@@ -740,7 +700,7 @@ fn self_test(repo: &Path) -> i32 {
             && out.trim_end().ends_with("transport: local"),
         "manifest library 블록만 교체(주석·다른 키 보존)",
     );
-    let main = py::dict(vec![
+    let main = dict(vec![
         ("host", s("203.0.113.10")),
         ("ssh_user", s("u")),
         ("work_dir", s("/w/r")),
@@ -748,16 +708,16 @@ fn self_test(repo: &Path) -> i32 {
     let blk = sub_library_block(
         &main,
         "sub",
-        &py::dict(vec![
+        &dict(vec![
             ("identity_file", s("/h/.ssh/k")),
             ("known_hosts", s("/h/.ssh/kh")),
         ]),
     )
     .unwrap_or_default();
-    let lib = pyyaml::safe_load(blk.as_bytes(), &PyStr::new("m.yaml"))
+    let lib = yaml::from_str(&blk)
         .ok()
-        .and_then(|v| get(&v, "library").cloned());
-    let want = py::dict(vec![
+        .and_then(|v| v.get("library").cloned());
+    let want = dict(vec![
         ("transport", s("ssh")),
         ("host", s("203.0.113.10")),
         ("user", s("u")),
@@ -767,14 +727,18 @@ fn self_test(repo: &Path) -> i32 {
         ("known_hosts", s("/h/.ssh/kh")),
         ("node_id", s("sub")),
     ]);
-    chk(lib.as_ref() == Some(&want), "서브 library 블록 = wiki-desk accessor.ts 스키마(transport·host·user·repo_root·wiki_dir·identity_file·known_hosts·node_id)");
-    let fake_sub = py::dict(vec![("ssh_user", s("u")), ("host", s("h"))]);
+    chk(lib.as_ref() == Some(&want), "서브 library 블록 = wiki-desk accessor.rs 스키마(transport·host·user·repo_root·wiki_dir·identity_file·known_hosts·node_id)");
+    let fake_sub = dict(vec![
+        ("ssh_user", s("u")),
+        ("host", s("h")),
+        ("work_dir", s("/w/sub")),
+    ]);
     for (out, want) in [
-        ("rsync-ok\nHOME=/h\n", "서브 node 가 없거나 낮다"),
-        ("v22.1.0\nrsync-ok\nHOME=/h\n", "서브 node 가 없거나 낮다"),
-        ("v26.7.0\nHOME=/h\n", "서브에 rsync 가 없다"),
+        ("rsync-ok\nHOME=/h\n", "서브 wiki-desk 실행 ELF 부재/비정상"),
+        ("wiki-desk-ok\nHOME=/h\n", "서브에 rsync 가 없다"),
+        ("wiki-desk-ok\nrsync-ok\n", "서브 HOME 을 읽지 못했다"),
     ] {
-        let fake = move |_: &PyValue, _: &str, _: Option<&str>| {
+        let fake = move |_: &Value, _: &str, _: Option<&str>| {
             Ok(proc::Completed {
                 returncode: 0,
                 stdout: out.to_string(),
@@ -784,42 +748,58 @@ fn self_test(repo: &Path) -> i32 {
         let blocked = preflight(&fake_sub, repo, &fake)
             .ok()
             .and_then(|f| f.get("blocked").cloned());
-        let hit = matches!(&blocked, Some(PyValue::List(l)) if l.iter().any(|r| py::display(r).contains(want)));
+        let hit = blocked
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|reason| reason.contains(want))
+            });
         chk(
             hit,
             &format!("사전검사 차단 사유: {want} ({})", py::split_ws(out)[0]),
         );
     }
-    let fine = |_: &PyValue, _: &str, _: Option<&str>| {
+    let fine = |_: &Value, _: &str, _: Option<&str>| {
         Ok(proc::Completed {
             returncode: 0,
-            stdout: "v26.7.0\nrsync-ok\nHOME=/h\n".into(),
+            stdout: "wiki-desk-ok\nrsync-ok\nHOME=/h\n".into(),
             stderr: String::new(),
         })
     };
     let blocked = preflight(&fake_sub, repo, &fine)
         .ok()
         .and_then(|f| f.get("blocked").cloned());
-    let none_sub = matches!(&blocked, Some(PyValue::List(l)) if !l.iter().any(|r| py::display(r).contains("서브")));
+    let none_sub = blocked
+        .as_ref()
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|reason| reason.contains("서브"))
+        });
     chk(none_sub, "서브 조건 충족 → 서브 쪽 차단 사유 없음");
     chk(
         key_name("sub", false) == KEY_NAME && key_name("sub2", true) == "wiki_desk_sub2_ed25519",
         "가상 접근점 키 이름 = node_id 별",
     );
-    let mut aps = PyDict::new();
-    aps.set(
-        "sub",
-        py::dict(vec![("identity_file", s("/k")), ("known_hosts", s("/kh"))]),
+    let mut aps = Map::new();
+    aps.insert(
+        "sub".into(),
+        dict(vec![("identity_file", s("/k")), ("known_hosts", s("/kh"))]),
     );
-    aps.set(
-        "sub2",
-        py::dict(vec![
+    aps.insert(
+        "sub2".into(),
+        dict(vec![
             ("identity_file", s("/k2")),
             ("known_hosts", s("/kh")),
             ("host_of", s("sub")),
         ]),
     );
-    let mb = main_library_block(&py::dict(vec![("work_dir", s("/w/r"))]), &aps).unwrap_or_default();
+    let mb = main_library_block(&dict(vec![("work_dir", s("/w/r"))]), &aps).unwrap_or_default();
     chk(
         mb.contains("    sub2:\n")
             && mb.contains("      host_of: sub\n")

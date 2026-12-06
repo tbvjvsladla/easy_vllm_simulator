@@ -14,8 +14,12 @@
 //!
 //! The profile is a thread-local scope ([`with_profile`]) so that the path, Git and report code reads one answer.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::encoding::{decode_ascii, decode_utf8, surrogateescaped};
+use agent_runtime_support::json::wire::Text;
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -168,23 +172,30 @@ pub fn current() -> TextProfile {
 }
 
 /// `os.fsdecode(bytes)`: UTF-8 (invalid bytes as lone surrogates) or ASCII (every byte >= 0x80 as a lone surrogate).
-pub fn fs_decode(bytes: &[u8]) -> PyStr {
-    match current().filesystem {
-        Encoding::Utf8 => PyStr::from_surrogateescape(bytes),
-        Encoding::Ascii => {
-            let points: Vec<u32> = bytes
-                .iter()
-                .map(|b| {
-                    if *b < 0x80 {
-                        u32::from(*b)
-                    } else {
-                        0xDC00 + u32::from(*b)
-                    }
-                })
-                .collect();
-            PyStr::from_code_points(points)
-        }
-    }
+pub fn fs_decode(bytes: &[u8]) -> Text<'static> {
+    Text::from_code_points(path_points(bytes).collect())
+}
+
+pub(crate) fn path_points(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
+    let utf8 = current().filesystem == Encoding::Utf8;
+    surrogateescaped(if utf8 { bytes } else { &[] }).chain(
+        (if utf8 { &[] } else { bytes }).iter().map(|&byte| {
+            if byte.is_ascii() {
+                u32::from(byte)
+            } else {
+                0xdc00 + u32::from(byte)
+            }
+        }),
+    )
+}
+
+pub(crate) fn repr_path(bytes: &[u8]) -> String {
+    agent_runtime_support::repr_text::exact::repr_code_points(path_points(bytes), bytes.len())
+}
+
+pub(crate) fn trim_space(character: char) -> bool {
+    // Campaign pointers and file fields also accept the four ASCII separators.
+    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
 }
 
 /// A `UnicodeEncodeError` of the profile's codec: its constructor parts (the object is the encoded text) and `str()`.
@@ -203,6 +214,8 @@ impl std::fmt::Display for EncodeFailure {
         f.write_str(&self.message)
     }
 }
+
+impl std::error::Error for EncodeFailure {}
 
 fn encode_failure(encoding: Encoding, points: &[u32], first: usize, last: usize) -> EncodeFailure {
     let reason = match encoding {
@@ -251,8 +264,8 @@ pub fn encode_error_message(
 }
 
 /// `os.fsencode(text)`: the bytes, or the `UnicodeEncodeError` text (`surrogateescape` handler).
-pub fn fs_encode(text: &PyStr) -> Result<Vec<u8>, EncodeFailure> {
-    let points = text.code_points();
+pub fn fs_encode(text: &Text<'_>) -> Result<Vec<u8>, EncodeFailure> {
+    let points: Vec<_> = text.code_points().collect();
     let encoding = current().filesystem;
     let bad = |c: u32| match encoding {
         Encoding::Ascii => c >= 128 && !(0xDC80..0xDD00).contains(&c),
@@ -263,16 +276,19 @@ pub fn fs_encode(text: &PyStr) -> Result<Vec<u8>, EncodeFailure> {
         while last + 1 < points.len() && bad(points[last + 1]) {
             last += 1;
         }
-        return Err(encode_failure(encoding, points, first, last));
+        return Err(encode_failure(encoding, &points, first, last));
     }
     Ok(match encoding {
-        Encoding::Utf8 => text.to_surrogateescape_bytes().map_err(|_| EncodeFailure {
-            encoding: "utf-8",
-            start: 0,
-            end: 0,
-            reason: "cannot encode".to_string(),
-            message: "cannot encode".to_string(),
-        })?,
+        Encoding::Utf8 => text
+            .to_os_bytes()
+            .map_err(|_| EncodeFailure {
+                encoding: "utf-8",
+                start: 0,
+                end: 0,
+                reason: "cannot encode".to_string(),
+                message: "cannot encode".to_string(),
+            })?
+            .into_owned(),
         Encoding::Ascii => points
             .iter()
             .map(|c| {
@@ -284,6 +300,17 @@ pub fn fs_encode(text: &PyStr) -> Result<Vec<u8>, EncodeFailure> {
             })
             .collect(),
     })
+}
+
+/// Encode a path under the current filesystem profile and retain its exact bytes.
+pub fn fs_path(text: &Text<'_>) -> Result<PathBuf, EncodeFailure> {
+    fs_encode(text).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// Encode scalar text as a path under the filesystem profile.
+pub(crate) fn path_from_str(text: &str) -> Result<PathBuf, EncodeFailure> {
+    encode_str(text, current().filesystem, Errors::SurrogateEscape)
+        .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
 }
 
 /// The parts of a `UnicodeDecodeError` (its constructor arguments besides the object) and its `str()`.
@@ -298,48 +325,79 @@ pub struct DecodeFailure {
 
 /// [`decode_preferred`] with the structured failure.
 pub fn decode_preferred_detail(bytes: &[u8]) -> Result<String, DecodeFailure> {
-    match current().preferred {
-        Encoding::Utf8 => match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(text.to_string()),
-            Err(error) => {
-                let (start, end, reason) = agent_runtime_support::pyjson::utf8_error_parts(bytes, &error);
-                Err(DecodeFailure { encoding: "utf-8", start, end, reason: reason.to_string(), message: agent_runtime_support::pyjson::utf8_error_text(bytes, &error) })
-            }
+    let encoding = current().preferred;
+    let decoded = match encoding {
+        Encoding::Utf8 => decode_utf8(bytes),
+        Encoding::Ascii => decode_ascii(bytes),
+    };
+    decoded.map(str::to_owned).map_err(|error| DecodeFailure {
+        encoding: encoding.name(),
+        start: error.range.start,
+        // UTF-8 diagnostics historically carry the length here. ASCII carries the exclusive end.
+        end: match encoding {
+            Encoding::Utf8 => error.range.len(),
+            Encoding::Ascii => error.range.end,
         },
-        Encoding::Ascii => match bytes.iter().position(|b| *b >= 0x80) {
-            None => Ok(String::from_utf8_lossy(bytes).to_string()),
-            Some(at) => Err(DecodeFailure {
-                encoding: "ascii",
-                start: at,
-                end: at + 1,
-                reason: "ordinal not in range(128)".to_string(),
-                message: format!("'ascii' codec can't decode byte 0x{:02x} in position {at}: ordinal not in range(128)", bytes[at]),
-            }),
-        },
-    }
+        reason: error.reason.to_string(),
+        message: error.to_string(),
+    })
 }
 
 /// Strict decode of a child's output with the preferred encoding: the text, or the `UnicodeDecodeError` text.
 pub fn decode_preferred(bytes: &[u8]) -> Result<String, String> {
-    match current().preferred {
-        Encoding::Utf8 => match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(text.to_string()),
-            Err(error) => Err(agent_runtime_support::pyjson::utf8_error_text(bytes, &error)),
-        },
-        Encoding::Ascii => match bytes.iter().position(|b| *b >= 0x80) {
-            None => Ok(String::from_utf8_lossy(bytes).to_string()),
-            Some(at) => Err(format!("'ascii' codec can't decode byte 0x{:02x} in position {at}: ordinal not in range(128)", bytes[at])),
-        },
-    }
+    decode_preferred_detail(bytes).map_err(|error| error.message)
 }
 
 /// The encoder of stdout (`errors` as the profile says) or stderr (`backslashreplace`): the bytes, or the crash text.
 pub fn encode_stream(
-    out: &PyStr,
+    out: &Text<'_>,
     encoding: Encoding,
     errors: Errors,
 ) -> Result<Vec<u8>, EncodeFailure> {
-    let points = out.code_points();
+    encode_wire(out, encoding, errors)
+}
+
+pub(crate) fn encode_str(
+    text: &str,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    if encoding == Encoding::Utf8 || text.is_ascii() {
+        return Ok(text.as_bytes().to_vec());
+    }
+    encode_points(
+        &text.chars().map(u32::from).collect::<Vec<_>>(),
+        encoding,
+        errors,
+    )
+}
+
+pub(crate) fn encode_wire_line(
+    text: &Text<'_>,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    let mut bytes = encode_wire(text, encoding, errors)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn encode_wire(
+    text: &Text<'_>,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    match text.as_str() {
+        Some(text) => encode_str(text, encoding, errors),
+        None => encode_points(&text.code_points().collect::<Vec<_>>(), encoding, errors),
+    }
+}
+
+fn encode_points(
+    points: &[u32],
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
     let bad = |c: u32| match encoding {
         Encoding::Ascii => c >= 128,
         Encoding::Utf8 => (0xD800..0xE000).contains(&c),

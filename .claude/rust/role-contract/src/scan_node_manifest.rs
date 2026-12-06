@@ -3,68 +3,69 @@
 //! original reads it (`scanned_at or datetime.now()...`; `emit_manifest_block` always).
 
 use crate::scan_node::{
-    attribute_error, derive_platform_preset, dict_get, dict_get_or, dict_of, equals_text, in_texts,
-    is_none, or, raise, shown, subscript, text, yaml_str, Failure, Res,
+    as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
+    platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res,
+    ScanTopology,
 };
-use agent_runtime_support::pydyn::{iterate, Text};
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
+use agent_runtime_support::decimal::is_decimal;
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::serde_json::{Map, Value};
 
 /// The local wall-clock hour as `%Y%m%d%H`: the second boundary of P1 (the first is the file reads). The pure functions never see it.
 pub trait Clock {
-    fn local_hour(&self) -> PyStr;
+    fn local_hour(&self) -> String;
 }
 
 /// `re.search(r"(\d+)\.(\d+)", text)` as the two digit runs joined (`f"{major}{minor}"`), or `None`.
-fn cuda_digits(shown_text: &PyStr) -> Option<PyStr> {
-    let points = shown_text.code_points();
-    let dot = u32::from(b'.');
-    let mut start = 0;
-    while start < points.len() {
-        if !is_decimal_digit(points[start]) {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < points.len() && is_decimal_digit(points[end]) {
-            end += 1;
-        }
-        if points.get(end) == Some(&dot) {
-            let mut tail = end + 1;
-            while tail < points.len() && is_decimal_digit(points[tail]) {
-                tail += 1;
-            }
-            if tail > end + 1 {
-                let mut joined = points[start..end].to_vec();
-                joined.extend_from_slice(&points[end + 1..tail]);
-                return Some(PyStr::from_code_points(joined));
-            }
-        }
-        // A start inside the same digit run cannot do better than this one; resume after it.
-        start = end;
-    }
-    None
+fn cuda_digits(text: &Text<'_>) -> Option<String> {
+    let shown = text.as_str().map_or_else(
+        || {
+            std::borrow::Cow::Owned(
+                text.code_points()
+                    .map(|point| {
+                        // Lone surrogates cannot belong to a digit run.
+                        char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+                    })
+                    .collect::<String>(),
+            )
+        },
+        std::borrow::Cow::Borrowed,
+    );
+    shown.match_indices('.').find_map(|(dot, _)| {
+        let (before, after) = (&shown[..dot], &shown[dot + 1..]);
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !is_decimal(c))
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let end = after.find(|c| !is_decimal(c)).unwrap_or(after.len());
+        (start < dot && end > 0).then(|| format!("{}{}", &before[start..], &after[..end]))
+    })
 }
 
 /// `dict(value)` of a value the original copies: a dict is copied, a sequence of pairs is paired up, anything else raises as CPython does.
-fn dict_copy(value: &PyValue) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(PyValue::Dict(map.clone())),
-        PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_) => Err(raise(
+fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Object(map) => Ok(FixtureValue::Object(map.clone())),
+        FixtureValue::Null
+        | FixtureValue::Bool(_)
+        | FixtureValue::Integer(_)
+        | FixtureValue::Float(_) => Err(raise(
             "TypeError",
             &format!("'{}' object is not iterable", value.type_name()),
         )),
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            let mut out = PyDict::new();
+        FixtureValue::List(items) | FixtureValue::Tuple(items) => {
+            let mut out = FixtureFields::default();
             for (index, item) in items.iter().enumerate() {
-                let pair = match item.peel() {
-                    PyValue::List(inner) | PyValue::Tuple(inner) => inner.clone(),
-                    PyValue::Str(own) if own.len() == 2 => own
+                let pair = match item.resolved() {
+                    FixtureValue::List(inner) | FixtureValue::Tuple(inner) => inner.clone(),
+                    FixtureValue::Text(own) if own.code_points().count() == 2 => own
                         .code_points()
-                        .iter()
-                        .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
+                        .map(|point| FixtureValue::Text(Text::from_code_points(vec![point])))
                         .collect(),
-                    PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => iterate(item)?,
+                    FixtureValue::Object(_) | FixtureValue::Text(_) | FixtureValue::Bytes(_) => item.elements()?,
                     _ => {
                         return Err(raise(
                             "TypeError",
@@ -83,18 +84,18 @@ fn dict_copy(value: &PyValue) -> Res<PyValue> {
                         ),
                     ));
                 };
-                let PyValue::Str(key) = key.peel() else {
+                let FixtureValue::Text(key) = key.resolved() else {
                     return Err(Failure::Unsupported(
                         "dict() of a pair with a non-string key is not modelled".into(),
                     ));
                 };
                 out.insert(key.clone(), member.clone());
             }
-            Ok(PyValue::Dict(out))
+            Ok(FixtureValue::Object(out))
         }
-        PyValue::Str(own) => {
+        FixtureValue::Text(own) => {
             if own.is_empty() {
-                Ok(PyValue::Dict(PyDict::new()))
+                Ok(FixtureValue::Object(FixtureFields::default()))
             } else {
                 Err(raise(
                     "ValueError",
@@ -110,25 +111,25 @@ fn dict_copy(value: &PyValue) -> Res<PyValue> {
 }
 
 /// The items `for n in value` yields.
-fn items_of(value: &PyValue) -> Res<Vec<PyValue>> {
-    Ok(iterate(value)?)
+fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
+    value.elements()
 }
 
 /// `.get(key)` where `key` is any value: strings look up, an unhashable key is a `TypeError`, any other key finds nothing in a string-keyed dict.
-fn dict_get_any(map: &PyValue, key: &PyValue) -> Res<PyValue> {
-    match key.peel() {
-        PyValue::Str(own) => match own.to_utf8() {
-            Some(name) => dict_get(map, &name),
-            None => match map.peel() {
-                PyValue::Dict(dict) => Ok(dict
+fn dict_get_any(map: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
+    match key.resolved() {
+        FixtureValue::Text(own) => match own.as_str() {
+            Some(name) => dict_get(map, name),
+            None => match map.resolved() {
+                FixtureValue::Object(dict) => Ok(dict
                     .iter()
                     .find(|(candidate, _)| candidate == own)
                     .map(|(_, value)| value.clone())
-                    .unwrap_or(PyValue::None)),
+                    .unwrap_or(FixtureValue::Null)),
                 _ => Err(attribute_error(map, "get")),
             },
         },
-        PyValue::List(_) | PyValue::Dict(_) => {
+        FixtureValue::List(_) | FixtureValue::Object(_) => {
             dict_get(map, "")?;
             Err(raise(
                 "TypeError",
@@ -137,427 +138,893 @@ fn dict_get_any(map: &PyValue, key: &PyValue) -> Res<PyValue> {
         }
         _ => {
             dict_get(map, "")?;
-            Ok(PyValue::None)
+            Ok(FixtureValue::Null)
         }
     }
 }
 
-/// `build_sub_manifest(result, peer_hw, main_manifest, scanned_at, egress_peer)`.
-pub fn build_sub_manifest(
-    result: &PyValue,
-    peer_hw: &PyValue,
-    main_manifest: &PyValue,
-    scanned_at: &PyValue,
-    egress_peer: &PyValue,
-    clock: &dyn Clock,
-) -> Res<PyValue> {
-    let cuda_raw = dict_get(peer_hw, "cuda")?;
-    let searched = if cuda_raw.is_truthy() {
-        shown(&cuda_raw)
+/// Operations where captured fixture inputs and the native values file differ.
+trait AssemblyValue: Clone {
+    fn null() -> Self;
+    fn text(value: &str) -> Self;
+    fn object(fields: Vec<(&str, Self)>) -> Self;
+    fn list(items: Vec<Self>) -> Self;
+    fn yes() -> Self;
+    fn truthy(&self) -> bool;
+    fn string_is(&self, value: &str) -> bool;
+    fn display(&self) -> Text<'_>;
+    fn member(&self, key: &str) -> Res<Self>;
+    fn lookup(&self, key: &Self) -> Res<Self>;
+    fn items(&self) -> Res<Vec<Self>>;
+    fn copy_dict(&self) -> Res<Self>;
+
+    fn or(self, fallback: impl FnOnce() -> Res<Self>) -> Res<Self> {
+        if self.truthy() {
+            Ok(self)
+        } else {
+            fallback()
+        }
+    }
+
+    fn empty_object() -> Res<Self> {
+        Ok(Self::object(Vec::new()))
+    }
+
+    fn empty_list() -> Res<Self> {
+        Ok(Self::list(Vec::new()))
+    }
+}
+
+impl AssemblyValue for FixtureValue {
+    fn null() -> Self {
+        Self::Null
+    }
+    fn text(value: &str) -> Self {
+        text(value)
+    }
+    fn object(fields: Vec<(&str, Self)>) -> Self {
+        dict_of(fields)
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Self::List(items)
+    }
+    fn yes() -> Self {
+        Self::Bool(true)
+    }
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+    fn string_is(&self, value: &str) -> bool {
+        equals_text(self, value)
+    }
+    fn display(&self) -> Text<'_> {
+        match self.resolved() {
+            FixtureValue::Text(text) => text.clone(),
+            other => Text::from(other.repr()),
+        }
+    }
+    fn member(&self, key: &str) -> Res<Self> {
+        dict_get(self, key)
+    }
+    fn lookup(&self, key: &Self) -> Res<Self> {
+        dict_get_any(self, key)
+    }
+    fn items(&self) -> Res<Vec<Self>> {
+        items_of(self)
+    }
+    fn copy_dict(&self) -> Res<Self> {
+        dict_copy(self)
+    }
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+impl AssemblyValue for Value {
+    fn null() -> Self {
+        Self::Null
+    }
+    fn text(value: &str) -> Self {
+        Self::from(value)
+    }
+    fn object(fields: Vec<(&str, Self)>) -> Self {
+        Self::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+    fn yes() -> Self {
+        Self::Bool(true)
+    }
+    fn truthy(&self) -> bool {
+        crate::truthy(self)
+    }
+    fn string_is(&self, value: &str) -> bool {
+        self.as_str() == Some(value)
+    }
+    fn display(&self) -> Text<'_> {
+        match self {
+            // The sub assembler searches for a version in the same text as the fixture.
+            Self::String(text) => Text::from(text.as_str()),
+            other => Text::from(agent_runtime_support::repr_text::exact::repr_value(other)),
+        }
+    }
+    fn member(&self, key: &str) -> Res<Self> {
+        self.as_object()
+            .map(|map| map.get(key).cloned().unwrap_or_default())
+            .ok_or_else(|| {
+                raise(
+                    "AttributeError",
+                    &format!("'{}' object has no attribute 'get'", json_type(self)),
+                )
+            })
+    }
+    fn lookup(&self, key: &Self) -> Res<Self> {
+        if let Some(name) = key.as_str() {
+            return self.member(name);
+        }
+        self.member("")?;
+        match key {
+            Self::Array(_) | Self::Object(_) => Err(raise(
+                "TypeError",
+                &format!("unhashable type: '{}'", json_type(key)),
+            )),
+            _ => Ok(Self::Null),
+        }
+    }
+    fn items(&self) -> Res<Vec<Self>> {
+        match self {
+            Self::Array(items) => Ok(items.clone()),
+            Self::Object(map) => Ok(map.keys().map(|key| Self::text(key)).collect()),
+            Self::String(text) => Ok(text.chars().map(|ch| Self::from(ch.to_string())).collect()),
+            other => Err(raise(
+                "TypeError",
+                &format!("'{}' object is not iterable", json_type(other)),
+            )),
+        }
+    }
+    fn copy_dict(&self) -> Res<Self> {
+        match self {
+            Self::Object(_) => Ok(self.clone()),
+            Self::Array(items) => {
+                let mut out = Map::new();
+                for (index, item) in items.iter().enumerate() {
+                    let pair = item.items().map_err(|_| {
+                        raise(
+                            "TypeError",
+                            &format!(
+                        "cannot convert dictionary update sequence element #{index} to a sequence"
+                    ),
+                        )
+                    })?;
+                    let [key, value] = pair.as_slice() else {
+                        return Err(raise("ValueError", &format!(
+                            "dictionary update sequence element #{index} has length {}; 2 is required", pair.len()
+                        )));
+                    };
+                    let Some(key) = key.as_str() else {
+                        return Err(Failure::Unsupported(
+                            "dict() of a pair with a non-string key is not modelled".into(),
+                        ));
+                    };
+                    out.insert(key.to_owned(), value.clone());
+                }
+                Ok(Self::Object(out))
+            }
+            Self::String(text) if text.is_empty() => Self::empty_object(),
+            Self::String(_) => Err(raise(
+                "ValueError",
+                "dictionary update sequence element #0 has length 1; 2 is required",
+            )),
+            other => Err(raise(
+                "TypeError",
+                &format!("'{}' object is not iterable", json_type(other)),
+            )),
+        }
+    }
+}
+
+fn assemble<V: AssemblyValue>(
+    issuer: &str,
+    result: &V,
+    peer_hw: &V,
+    main_manifest: &V,
+    scanned_at: V,
+    egress_peer: &V,
+    local_hour: impl FnOnce() -> V,
+) -> Res<V> {
+    let cuda_raw = peer_hw.member("cuda")?;
+    let cuda = if cuda_raw.truthy() {
+        cuda_digits(&cuda_raw.display()).map_or_else(V::null, |digits| V::text(&digits))
     } else {
-        PyStr::default()
+        V::null()
     };
-    let cuda = cuda_digits(&searched).map_or(PyValue::None, PyValue::Str);
-    let homo = or(dict_get(result, "homogeneity")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
+    let homo = result.member("homogeneity")?.or(V::empty_object)?;
+    let topology = result.member("declared_topology")?.or(|| {
+        result
+            .member("topology")?
+            .or(|| main_manifest.member("topology"))
     })?;
-    let topology = or(dict_get(result, "declared_topology")?, || {
-        or(dict_get(result, "topology")?, || {
-            dict_get(main_manifest, "topology")
-        })
-    })?;
-    let mut man = PyDict::new();
-    man.set("self_role", text("sub"));
-    man.set("topology", topology);
-    man.set("cpu_arch", dict_get(peer_hw, "cpu_arch")?);
-    man.set("cuda_version", cuda);
-    man.set("gpus_per_node", dict_get(peer_hw, "gpus_per_node")?);
-    man.set("gpu_model", dict_get(peer_hw, "gpu_model")?);
-    man.set("driver_version", dict_get(peer_hw, "driver")?);
-    man.set("gpu_memory_model", dict_get(peer_hw, "gpu_memory_model")?);
-    man.set("gpu_vram_mib", dict_get(peer_hw, "gpu_vram_mib")?);
-    man.set(
-        "compute_capability",
-        dict_get(peer_hw, "compute_capability")?,
-    );
-    let scanned = or(scanned_at.clone(), || Ok(PyValue::Str(clock.local_hour())))?;
-    let verified_rule = or(dict_get(&homo, "verified_rule")?, || {
-        Ok(text("single:peer-observed(gpus>=1)"))
-    })?;
-    man.set(
-        "terraforming",
-        dict_of(vec![
-            ("complete", PyValue::Bool(true)),
-            ("branch_verified", PyValue::Bool(true)),
-            ("scanned_at", scanned),
-            ("issued_by", text("main")),
-            ("verified_rule", verified_rule),
-        ]),
-    );
-    man.set("model_source", dict_get(result, "model_source")?);
-    man.set(
-        "nas_model_path",
-        or(dict_get(result, "nas_model_path")?, || {
-            dict_get(main_manifest, "nas_model_path")
-        })?,
-    );
-    man.set(
-        "custom_model_paths",
-        or(dict_get(main_manifest, "custom_model_paths")?, || {
-            Ok(PyValue::Dict(PyDict::new()))
-        })?,
-    );
-    // plan_26112012 #11: no HF token pointer is issued (HF_TOKEN is the key of the sub's own envs/.env at a fixed path)
-    for (key, name) in [
-        ("quant_model_path", "quant_model_path"),
-        ("tiktoken_host_path", "tiktoken_host_path"),
-    ] {
-        man.set(key, or(dict_get(main_manifest, name)?, || Ok(text("")))?);
-    }
-    if egress_peer.is_truthy() {
-        man.set(
-            "network",
-            dict_of(vec![
-                ("egress", egress_peer.clone()),
-                ("egress_source", text("measured:peer-probe")),
+    let mut manifest = vec![
+        ("self_role", V::text("sub")),
+        ("topology", topology),
+        ("cpu_arch", peer_hw.member("cpu_arch")?),
+        ("cuda_version", cuda),
+        ("gpus_per_node", peer_hw.member("gpus_per_node")?),
+        ("gpu_model", peer_hw.member("gpu_model")?),
+        ("driver_version", peer_hw.member("driver")?),
+        ("gpu_memory_model", peer_hw.member("gpu_memory_model")?),
+        ("gpu_vram_mib", peer_hw.member("gpu_vram_mib")?),
+        ("compute_capability", peer_hw.member("compute_capability")?),
+    ];
+    let scanned = scanned_at.or(|| Ok(local_hour()))?;
+    let rule = homo
+        .member("verified_rule")?
+        .or(|| Ok(V::text("single:peer-observed(gpus>=1)")))?;
+    manifest.extend([
+        (
+            "terraforming",
+            V::object(vec![
+                ("complete", V::yes()),
+                ("branch_verified", V::yes()),
+                ("scanned_at", scanned),
+                ("issued_by", V::text(issuer)),
+                ("verified_rule", rule),
             ]),
-        );
+        ),
+        ("model_source", result.member("model_source")?),
+        (
+            "nas_model_path",
+            result
+                .member("nas_model_path")?
+                .or(|| main_manifest.member("nas_model_path"))?,
+        ),
+        (
+            "custom_model_paths",
+            main_manifest
+                .member("custom_model_paths")?
+                .or(V::empty_object)?,
+        ),
+    ]);
+    // HF_TOKEN stays at the sub's fixed envs/.env path.
+    for key in ["quant_model_path", "tiktoken_host_path"] {
+        manifest.push((key, main_manifest.member(key)?.or(|| Ok(V::text("")))?));
     }
-    if dict_get(main_manifest, "origin_url")?.is_truthy() {
-        man.set("origin_url", subscript(main_manifest, "origin_url")?);
+    if egress_peer.truthy() {
+        manifest.push((
+            "network",
+            V::object(vec![
+                ("egress", egress_peer.clone()),
+                ("egress_source", V::text("measured:peer-probe")),
+            ]),
+        ));
     }
-    if dict_get(main_manifest, "interconnect")?.is_truthy() {
-        man.set(
-            "interconnect",
-            dict_copy(&subscript(main_manifest, "interconnect")?)?,
-        );
+    let origin = main_manifest.member("origin_url")?;
+    if origin.truthy() {
+        manifest.push(("origin_url", origin));
     }
-    let nodes_source = or(dict_get(result, "nodes")?, || Ok(PyValue::List(vec![])))?;
-    let mut nodes = Vec::new();
-    for node in items_of(&nodes_source)? {
-        nodes.push(dict_copy(&node)?);
+    let interconnect = main_manifest.member("interconnect")?;
+    if interconnect.truthy() {
+        manifest.push(("interconnect", interconnect.copy_dict()?));
     }
-    man.set("nodes", PyValue::List(nodes.clone()));
-    let lib = or(dict_get(main_manifest, "library")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
-    })?;
-    let main_nodes = or(dict_get(main_manifest, "nodes")?, || {
-        Ok(PyValue::List(vec![]))
-    })?;
-    let mut main_node = PyValue::Dict(PyDict::new());
-    for node in items_of(&main_nodes)? {
-        if equals_text(&dict_get(&node, "role")?, "main") {
+    let nodes = result
+        .member("nodes")?
+        .or(V::empty_list)?
+        .items()?
+        .iter()
+        .map(V::copy_dict)
+        .collect::<Res<Vec<_>>>()?;
+    let lib = main_manifest.member("library")?.or(V::empty_object)?;
+    let main_nodes = main_manifest.member("nodes")?.or(V::empty_list)?.items()?;
+    let mut main_node = V::empty_object()?;
+    for node in main_nodes {
+        if node.member("role")?.string_is("main") {
             main_node = node;
             break;
         }
     }
-    let mut sub_node = PyValue::Dict(PyDict::new());
+    let mut sub_node = V::empty_object()?;
     for node in &nodes {
-        if equals_text(&dict_get(node, "role")?, "sub") {
+        if node.member("role")?.string_is("sub") {
             sub_node = node.clone();
             break;
         }
     }
-    let nid = or(dict_get(&sub_node, "node_id")?, || Ok(text("sub")))?;
-    let access_points = or(dict_get(&lib, "access_points")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
-    })?;
-    let ap = dict_get_any(&access_points, &nid)?;
-    if ap.is_truthy() && dict_get(&main_node, "host")?.is_truthy() {
-        let host = subscript(&main_node, "host")?;
-        let user = dict_get(&main_node, "ssh_user")?;
-        let repo_root = or(dict_get(&lib, "repo_root")?, || {
-            dict_get(&main_node, "work_dir")
-        })?;
-        let wiki_dir = or(dict_get(&lib, "wiki_dir")?, || Ok(text("__llm-wiki")))?;
-        let identity_file = dict_get(&ap, "identity_file")?;
-        let known_hosts = dict_get(&ap, "known_hosts")?;
-        man.set(
-            "library",
-            dict_of(vec![
-                ("transport", text("ssh")),
-                ("host", host),
-                ("user", user),
-                ("repo_root", repo_root),
-                ("wiki_dir", wiki_dir),
-                ("identity_file", identity_file),
-                ("known_hosts", known_hosts),
-                ("node_id", nid),
-            ]),
-        );
+    manifest.push(("nodes", V::list(nodes)));
+    let nid = sub_node.member("node_id")?.or(|| Ok(V::text("sub")))?;
+    let access_points = lib.member("access_points")?.or(V::empty_object)?;
+    let ap = access_points.lookup(&nid)?;
+    if ap.truthy() {
+        let host = main_node.member("host")?;
+        if host.truthy() {
+            manifest.push((
+                "library",
+                V::object(vec![
+                    ("transport", V::text("ssh")),
+                    ("host", host),
+                    ("user", main_node.member("ssh_user")?),
+                    (
+                        "repo_root",
+                        lib.member("repo_root")?
+                            .or(|| main_node.member("work_dir"))?,
+                    ),
+                    (
+                        "wiki_dir",
+                        lib.member("wiki_dir")?.or(|| Ok(V::text("__llm-wiki")))?,
+                    ),
+                    ("identity_file", ap.member("identity_file")?),
+                    ("known_hosts", ap.member("known_hosts")?),
+                    ("node_id", nid),
+                ]),
+            ));
+        }
     }
-    Ok(PyValue::Dict(man))
+    Ok(V::object(manifest))
 }
 
-fn cuda_field(value: &PyValue) -> PyStr {
-    Text::new().lit("\"").val(value).lit("\"").done()
+pub(crate) fn assemble_from_values(
+    issuer: &str,
+    result: &Value,
+    local_hw: &Value,
+    values: &Value,
+    clock: &dyn Clock,
+) -> Res<Value> {
+    assemble_sub_values(
+        issuer,
+        result,
+        local_hw,
+        values,
+        Value::Null,
+        &Value::Null,
+        clock,
+    )
 }
 
-fn line(parts: Text) -> PyStr {
-    parts.done()
+pub(crate) fn assemble_sub_values(
+    issuer: &str,
+    result: &Value,
+    local_hw: &Value,
+    values: &Value,
+    scanned_at: Value,
+    egress: &Value,
+    clock: &dyn Clock,
+) -> Res<Value> {
+    assemble(issuer, result, local_hw, values, scanned_at, egress, || {
+        Value::from(clock.local_hour())
+    })
 }
 
-/// `emit_manifest_block(result)`: the YAML block of a verified scan. The clock is read once, where the original reads it.
-pub fn emit_manifest_block(result: &PyValue, clock: &dyn Clock) -> Res<PyValue> {
+/// Assemble the frozen scanner fixture's lossless values.
+pub fn build_sub_manifest(
+    result: &FixtureValue,
+    peer_hw: &FixtureValue,
+    main_manifest: &FixtureValue,
+    scanned_at: &FixtureValue,
+    egress_peer: &FixtureValue,
+    clock: &dyn Clock,
+) -> Res<FixtureValue> {
+    build_sub_manifest_as(
+        "main",
+        result,
+        peer_hw,
+        main_manifest,
+        scanned_at,
+        egress_peer,
+        clock,
+    )
+}
+
+pub(crate) fn build_sub_manifest_as(
+    issuer: &str,
+    result: &FixtureValue,
+    peer_hw: &FixtureValue,
+    main_manifest: &FixtureValue,
+    scanned_at: &FixtureValue,
+    egress_peer: &FixtureValue,
+    clock: &dyn Clock,
+) -> Res<FixtureValue> {
+    assemble(
+        issuer,
+        result,
+        peer_hw,
+        main_manifest,
+        scanned_at.clone(),
+        egress_peer,
+        || FixtureValue::Text(Text::from(clock.local_hour())),
+    )
+}
+
+/// Fields of a node in the scanner's manifest output.
+pub struct ScannedNode {
+    pub role: &'static str,
+    pub host: Text<'static>,
+    pub node_id: Option<Text<'static>>,
+    pub hostname: Option<Text<'static>>,
+    pub ssh_user: Option<Text<'static>>,
+    pub work_dir: Option<Text<'static>>,
+}
+
+pub struct ManifestScan<'a> {
+    pub topology: ScanTopology,
+    pub hardware: &'a crate::scan_node_probe::Hardware,
+    pub memory: &'a crate::scan_node::GpuMemory,
+    pub interconnect: &'a crate::scan_node_probe::Interconnect,
+    pub bandwidth: Option<f64>,
+    pub nodes: &'a [ScannedNode],
+    pub model_source: Option<&'a Text<'static>>,
+    pub nas_model_path: Option<&'a Text<'static>>,
+    pub egress: Option<&'a str>,
+    pub verified_peer: Option<&'a crate::scan_node_probe::Hardware>,
+}
+
+struct NodeBlock {
+    role: Text<'static>,
+    host: Text<'static>,
+    node_id: Option<Text<'static>>,
+    hostname: Text<'static>,
+    ssh_user: Option<Text<'static>>,
+    work_dir: Option<Text<'static>>,
+    is_sub: bool,
+    verified: Option<[Text<'static>; 3]>,
+}
+
+struct ManifestBlock {
+    topo: &'static str,
+    scanned_at: Text<'static>,
+    cpu_arch: Text<'static>,
+    cuda: Text<'static>,
+    gpus: Text<'static>,
+    gpu_model: Text<'static>,
+    driver: Text<'static>,
+    memory_model: Text<'static>,
+    vram: Text<'static>,
+    compute: Text<'static>,
+    model_source: Option<Text<'static>>,
+    nas: Option<Text<'static>>,
+    egress: Option<Text<'static>>,
+    nodes: Vec<NodeBlock>,
+    empty_roster: bool,
+    ic_type: Text<'static>,
+    hcas: Text<'static>,
+    gid: Text<'static>,
+    socket: Text<'static>,
+    mtu: Text<'static>,
+    bandwidth: Text<'static>,
+    bandwidth_source: &'static str,
+    preset: &'static str,
+    preset_source: String,
+}
+
+fn null_text() -> Text<'static> {
+    Text::from("null")
+}
+
+fn quote_verbatim(value: &Text<'_>) -> Text<'static> {
+    let mut quoted = Text::from("\"");
+    quoted.push_text(value);
+    quoted.push_str("\"");
+    quoted
+}
+
+fn present_text<'a>(value: &'a Option<Text<'static>>) -> Option<&'a Text<'static>> {
+    value.as_ref().filter(|text| !text.is_empty())
+}
+
+fn yaml_utf8(value: Option<&str>) -> Text<'static> {
+    yaml_text(value.map(Text::from).as_ref())
+}
+
+fn scalar(value: Option<&str>) -> Text<'static> {
+    value.map_or_else(null_text, |text| Text::from(text.to_owned()))
+}
+
+fn model_source(value: &Text<'static>) -> bool {
+    ["managed", "ephemeral", "custom"]
+        .iter()
+        .any(|text| value.as_str() == Some(text))
+}
+
+/// Render the observed scan without reading its serialized JSON report.
+pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res<Text<'static>> {
+    Ok(render_observed(scan, Text::from(clock.local_hour())))
+}
+
+/// Render the observed scan with a supplied local hour.
+pub fn emit_observed_manifest_text(scan: &ManifestScan<'_>, local_hour: &str) -> Text<'static> {
+    render_observed(scan, Text::from(local_hour.to_owned()))
+}
+
+fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'static> {
+    let hw = scan.hardware;
+    let ic = scan.interconnect;
+    let (preset, preset_source) = platform_preset(hw.gpu_model.as_deref());
+    let nodes = scan
+        .nodes
+        .iter()
+        .map(|node| {
+            let is_sub = node.role == "sub";
+            let hostname = if is_sub && present_text(&node.hostname).is_none() {
+                Text::from("__REQUIRED__")
+            } else {
+                yaml_text(node.hostname.as_ref())
+            };
+            NodeBlock {
+                role: Text::from(node.role),
+                host: node.host.clone(),
+                node_id: present_text(&node.node_id).map(|text| yaml_text(Some(text))),
+                hostname,
+                ssh_user: present_text(&node.ssh_user).map(|text| yaml_text(Some(text))),
+                work_dir: present_text(&node.work_dir).map(|text| yaml_text(Some(text))),
+                is_sub,
+                verified: scan.verified_peer.filter(|_| is_sub).map(|peer| {
+                    [
+                        yaml_utf8(peer.gpu_model.as_deref()),
+                        yaml_utf8(peer.driver.as_deref()),
+                        yaml_utf8(peer.cuda.as_deref()),
+                    ]
+                }),
+            }
+        })
+        .collect();
+    render_manifest(ManifestBlock {
+        topo: if scan.topology.equals("multi") {
+            "multi"
+        } else {
+            "single"
+        },
+        scanned_at,
+        cpu_arch: Text::from(hw.cpu_arch.clone().unwrap_or_else(|| "None".to_owned())),
+        cuda: hw
+            .cuda
+            .as_deref()
+            .map_or_else(null_text, |version| quote_verbatim(&Text::from(version))),
+        gpus: scalar(hw.gpus_per_node.as_ref().map(|count| count.as_decimal())),
+        gpu_model: yaml_utf8(hw.gpu_model.as_deref()),
+        driver: yaml_utf8(hw.driver.as_deref()),
+        memory_model: yaml_utf8(scan.memory.model),
+        vram: scalar(scan.memory.vram_mib.as_ref().map(|vram| vram.as_decimal())),
+        compute: yaml_utf8(scan.memory.compute_capability.as_deref()),
+        model_source: scan
+            .model_source
+            .filter(|source| model_source(source))
+            .cloned(),
+        nas: scan
+            .nas_model_path
+            .filter(|path| !path.is_empty())
+            .map(|text| yaml_text(Some(text))),
+        egress: scan.egress.map(|text| Text::from(text.to_owned())),
+        nodes,
+        empty_roster: scan.nodes.is_empty(),
+        ic_type: Text::from(if ic.present() {
+            "RoCE v2"
+        } else {
+            "generic-ethernet"
+        }),
+        hcas: Text::from(format!("[{}]", ic.hcas.join(", "))),
+        gid: if ic.present() {
+            Text::from(ic.deployed_gid_text())
+        } else {
+            null_text()
+        },
+        socket: scalar(ic.socket_iface()),
+        mtu: scalar(ic.mtu_decimal()),
+        bandwidth: scan
+            .bandwidth
+            .map_or_else(null_text, |value| Text::from(float_repr(value))),
+        bandwidth_source: bandwidth_source(scan.bandwidth.is_some()),
+        preset,
+        preset_source,
+    })
+}
+
+fn bandwidth_source(measured: bool) -> &'static str {
+    if measured {
+        "measured:ib_write_bw-injected"
+    } else {
+        "null"
+    }
+}
+
+fn nullable(value: &FixtureValue) -> Text<'static> {
+    if is_none(value) {
+        null_text()
+    } else {
+        shown(value)
+    }
+}
+
+fn fixture_yaml(value: &FixtureValue) -> Text<'static> {
+    yaml_text(as_str(value))
+}
+
+fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<Text<'static>>> {
+    let value = dict_get(result, key)?;
+    Ok(value.is_truthy().then(|| fixture_yaml(&value)))
+}
+
+/// Replay the fixture's dynamic operations in their original order, including the clock call.
+pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text<'static>> {
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
-    let joined = agent_runtime_support::pydyn::join(", ", &hca_items)?;
-    let hcas = Text::new().lit("[").str(&joined).lit("]").done();
+    let mut hcas = Text::from("[");
+    let elements = hca_items
+        .elements()
+        .map_err(|_| raise("TypeError", "can only join an iterable"))?;
+    for (index, item) in elements.iter().enumerate() {
+        let Some(name) = as_str(item) else {
+            return Err(raise(
+                "TypeError",
+                &format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    item.type_name()
+                ),
+            ));
+        };
+        if index != 0 {
+            hcas.push_str(", ");
+        }
+        hcas.extend_code_points(name.code_points());
+    }
+    hcas.push_str("]");
     let topo = if equals_text(&subscript(result, "topology_declared")?, "multi") {
         "multi"
     } else {
         "single"
     };
     let cuda_value = subscript(result, "cuda_version")?;
-    let cuda = if !is_none(&subscript(result, "cuda_version")?) {
-        cuda_field(&subscript(result, "cuda_version")?)
+    let cuda = if is_none(&cuda_value) {
+        null_text()
     } else {
-        PyStr::new("null")
+        quote_verbatim(&shown(&cuda_value))
     };
-    let _ = cuda_value;
-    let gpus_value = subscript(result, "gpus_per_node")?;
-    let gpus = if !is_none(&subscript(result, "gpus_per_node")?) {
-        shown(&gpus_value)
-    } else {
-        PyStr::new("null")
-    };
-    let gpu_model = yaml_str(&dict_get(result, "gpu_model")?);
-    let driver = yaml_str(&dict_get(result, "driver_version")?);
-    let scanned_at = clock.local_hour();
-    let mut lines: Vec<PyStr> = Vec::new();
-    let mut push = |parts: Text| lines.push(line(parts));
-    push(Text::new().lit("# 테라포밍 완수 Flag (attestation · plan_26063018) — scan §1.5 3자일치 통과 시 기입(보수적)."));
-    push(Text::new().lit("terraforming:"));
-    push(Text::new().lit("  complete: true"));
-    push(
-        Text::new()
-            .lit("  branch_verified: true   # git 브랜치 ↔ topology ↔ scan 3자일치 단언 통과"),
-    );
-    push(
-        Text::new()
-            .lit("  scanned_at: \"")
-            .str(&scanned_at)
-            .lit("\""),
-    );
-    push(Text::new().lit("self_role: main"));
-    push(Text::new().lit("topology: ").lit(topo));
-    let cpu_arch = subscript(result, "cpu_arch")?;
-    push(Text::new().lit("cpu_arch: \"").val(&cpu_arch).lit("\""));
-    push(Text::new().lit("cuda_version: ").str(&cuda));
-    push(Text::new().lit("gpus_per_node: ").str(&gpus));
-    push(Text::new().lit("gpu_model: ").str(&gpu_model));
-    push(Text::new().lit("driver_version: ").str(&driver));
-    let memory_model = yaml_str(&dict_get(result, "gpu_memory_model")?);
-    push(
-        Text::new()
-            .lit("gpu_memory_model: ")
-            .str(&memory_model)
-            .lit("   # unified(GB10 류 · memory.total [N/A]) | discrete"),
-    );
-    let vram_probe = dict_get(result, "gpu_vram_mib")?;
-    let vram = if !is_none(&vram_probe) {
-        shown(&subscript(result, "gpu_vram_mib")?)
-    } else {
-        PyStr::new("null")
-    };
-    push(Text::new().lit("gpu_vram_mib: ").str(&vram));
-    let compute = yaml_str(&dict_get(result, "compute_capability")?);
-    push(
-        Text::new()
-            .lit("compute_capability: ")
-            .str(&compute)
-            .lit("   # nvidia-smi compute_cap → resolve_build_track"),
-    );
-    let ms = dict_get(result, "model_source")?;
-    if in_texts(&ms, &["managed", "ephemeral", "custom"]) {
-        push(Text::new().lit("model_source: ").val(&ms));
-    } else {
-        push(Text::new().lit("model_source: __REQUIRED__   # managed|ephemeral|custom — 인터뷰 확정값. 미기입 시 manifest_contract exit 5(3 런타임 스킬 info-only)"));
-    }
-    let nas = dict_get(result, "nas_model_path")?;
-    if nas.is_truthy() {
-        push(Text::new().lit("nas_model_path: ").str(&yaml_str(&nas)));
-    } else {
-        push(Text::new().lit("nas_model_path: __REQUIRED__   # render_sub_env NAS_MOUNT 필수 — 미기입 시 렌더 exit 2"));
-    }
+    let gpus = nullable(&subscript(result, "gpus_per_node")?);
+    let gpu_model = fixture_yaml(&dict_get(result, "gpu_model")?);
+    let driver = fixture_yaml(&dict_get(result, "driver_version")?);
+    let scanned_at = Text::from(clock.local_hour());
+    let cpu_arch = shown(&subscript(result, "cpu_arch")?);
+    let memory_model = fixture_yaml(&dict_get(result, "gpu_memory_model")?);
+    let vram = nullable(&dict_get(result, "gpu_vram_mib")?);
+    let compute = fixture_yaml(&dict_get(result, "compute_capability")?);
+    let source = dict_get(result, "model_source")?;
+    let model_source = as_str(&source)
+        .filter(|source| model_source(source))
+        .cloned();
+    let nas = yaml_member(result, "nas_model_path")?;
     let egress_all = or(dict_get(result, "egress")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
+        Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
-    let eg = or(dict_get(&egress_all, "self")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
+    let self_egress = or(dict_get(&egress_all, "self")?, || {
+        Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
-    if dict_get(&eg, "egress")?.is_truthy() {
-        push(Text::new().lit("network:"));
-        push(
-            Text::new()
-                .lit("  egress: ")
-                .val(&subscript(&eg, "egress")?)
-                .lit("          # --check-egress 실측(hf_reachable/gateway_reachable)"),
-        );
-    }
-    push(Text::new().lit("nodes:"));
-    let nodes_value = or(dict_get_or(result, "nodes", PyValue::List(vec![]))?, || {
-        Ok(PyValue::List(vec![]))
-    })?;
+    let egress = dict_get(&self_egress, "egress")?;
+    let egress = egress.is_truthy().then(|| shown(&egress));
+    let nodes_value = or(
+        dict_get_or(result, "nodes", FixtureValue::List(vec![]))?,
+        || Ok(FixtureValue::List(vec![])),
+    )?;
+    let mut nodes = Vec::new();
     for node in items_of(&nodes_value)? {
         let role = subscript(&node, "role")?;
-        push(Text::new().lit("  - role: ").val(&role));
-        push(
-            Text::new()
-                .lit("    host: \"")
-                .val(&subscript(&node, "host")?)
-                .lit("\""),
-        );
-        if dict_get(&node, "node_id")?.is_truthy() {
-            push(
-                Text::new()
-                    .lit("    node_id: ")
-                    .str(&yaml_str(&dict_get(&node, "node_id")?)),
-            );
+        let host = shown(&subscript(&node, "host")?);
+        let node_id = yaml_member(&node, "node_id")?;
+        let is_sub = equals_text(&role, "sub");
+        let hostname = if is_sub {
+            yaml_member(&node, "hostname")?.unwrap_or_else(|| Text::from("__REQUIRED__"))
         } else {
-            push(
-                Text::new().lit(
-                    "    node_id: __REQUIRED__   # established propagation exact-scope identity",
-                ),
-            );
+            fixture_yaml(&dict_get(&node, "hostname")?)
+        };
+        let ssh_user = yaml_member(&node, "ssh_user")?;
+        let work_dir = yaml_member(&node, "work_dir")?;
+        let verified = if is_sub
+            && dict_get(
+                &dict_get_or(
+                    result,
+                    "homogeneity",
+                    FixtureValue::Object(FixtureFields::default()),
+                )?,
+                "verified",
+            )?
+            .is_truthy()
+        {
+            let peer = subscript(&subscript(result, "homogeneity")?, "peer")?;
+            Some([
+                fixture_yaml(&dict_get(&peer, "gpu_model")?),
+                fixture_yaml(&dict_get(&peer, "driver")?),
+                fixture_yaml(&dict_get(&peer, "cuda")?),
+            ])
+        } else {
+            None
+        };
+        nodes.push(NodeBlock {
+            role: shown(&role),
+            host,
+            node_id,
+            hostname,
+            ssh_user,
+            work_dir,
+            is_sub,
+            verified,
+        });
+    }
+    let empty_roster = !dict_get(result, "nodes")?.is_truthy();
+    let model = dict_get(result, "gpu_model")?;
+    let model = as_str(&model).map(scalar_text).transpose()?;
+    let (preset, preset_source) = platform_preset(model);
+    let ic_type = shown(&subscript(&ic, "type")?);
+    let gid = nullable(&subscript(&ic, "gid_index")?);
+    let socket = nullable(&subscript(&ic, "socket_iface")?);
+    let mtu = nullable(&dict_get(&ic, "mtu")?);
+    let bandwidth = subscript(&ic, "bandwidth_gbps")?;
+    let bandwidth_source = bandwidth_source(!is_none(&bandwidth));
+    Ok(render_manifest(ManifestBlock {
+        topo,
+        scanned_at,
+        cpu_arch,
+        cuda,
+        gpus,
+        gpu_model,
+        driver,
+        memory_model,
+        vram,
+        compute,
+        model_source,
+        nas,
+        egress,
+        nodes,
+        empty_roster,
+        ic_type,
+        hcas,
+        gid,
+        socket,
+        mtu,
+        bandwidth: nullable(&bandwidth),
+        bandwidth_source,
+        preset,
+        preset_source,
+    }))
+}
+
+fn render_manifest(block: ManifestBlock) -> Text<'static> {
+    let ManifestBlock {
+        topo,
+        scanned_at,
+        cpu_arch,
+        cuda,
+        gpus,
+        gpu_model,
+        driver,
+        memory_model,
+        vram,
+        compute,
+        model_source,
+        nas,
+        egress,
+        nodes,
+        empty_roster,
+        ic_type,
+        hcas,
+        gid,
+        socket,
+        mtu,
+        bandwidth,
+        bandwidth_source,
+        preset,
+        preset_source,
+    } = block;
+    let mut out = Text::from(String::new());
+    macro_rules! line {
+        ($prefix:expr $(, $text:expr)? $(; $value:expr $(, $suffix:expr)?)?) => {{
+            out.push_str($prefix);
+            $(out.push_str($text);)?
+            $(out.push_text($value); $(out.push_str($suffix);)?)?
+            out.push_str("\n");
+        }};
+    }
+    line!("# 테라포밍 완수 Flag (attestation · plan_26063018) — scan §1.5 3자일치 통과 시 기입(보수적).");
+    line!("terraforming:");
+    line!("  complete: true");
+    line!("  branch_verified: true   # git 브랜치 ↔ topology ↔ scan 3자일치 단언 통과");
+    line!("  scanned_at: \""; &scanned_at, "\"");
+    line!("self_role: main");
+    line!("topology: ", topo);
+    line!("cpu_arch: \""; &cpu_arch, "\"");
+    line!("cuda_version: "; &cuda);
+    line!("gpus_per_node: "; &gpus);
+    line!("gpu_model: "; &gpu_model);
+    line!("driver_version: "; &driver);
+    line!("gpu_memory_model: "; &memory_model, "   # unified(GB10 류 · memory.total [N/A]) | discrete");
+    line!("gpu_vram_mib: "; &vram);
+    line!("compute_capability: "; &compute, "   # nvidia-smi compute_cap → resolve_build_track");
+    if let Some(source) = model_source {
+        line!("model_source: "; &source);
+    } else {
+        line!("model_source: __REQUIRED__   # managed|ephemeral|custom — 인터뷰 확정값. 미기입 시 manifest_contract exit 5(3 런타임 스킬 info-only)");
+    }
+    if let Some(nas) = nas {
+        line!("nas_model_path: "; &nas);
+    } else {
+        line!("nas_model_path: __REQUIRED__   # render_sub_env NAS_MOUNT 필수 — 미기입 시 렌더 exit 2");
+    }
+    if let Some(egress) = egress {
+        line!("network:");
+        line!("  egress: "; &egress, "          # --check-egress 실측(hf_reachable/gateway_reachable)");
+    }
+    line!("nodes:");
+    for NodeBlock {
+        role,
+        host,
+        node_id,
+        hostname,
+        ssh_user,
+        work_dir,
+        is_sub,
+        verified,
+    } in nodes
+    {
+        line!("  - role: "; &role);
+        line!("    host: \""; &host, "\"");
+        if let Some(node_id) = node_id {
+            line!("    node_id: "; &node_id);
+        } else {
+            line!("    node_id: __REQUIRED__   # established propagation exact-scope identity");
         }
-        if equals_text(&role, "sub") {
-            let shown_host = if dict_get(&node, "hostname")?.is_truthy() {
-                yaml_str(&dict_get(&node, "hostname")?)
+        if is_sub {
+            line!("    hostname: "; &hostname, "   # CLAUDE.template SUB_HOSTNAME 계약");
+        } else {
+            line!("    hostname: "; &hostname);
+        }
+        if let Some(ssh_user) = ssh_user {
+            line!("    ssh_user: "; &ssh_user);
+        } else {
+            line!("    ssh_user: __REQUIRED__   # sync_to_sub 주소 해소·A2A 위임 계정");
+        }
+        if let Some(work_dir) = work_dir {
+            line!("    work_dir: "; &work_dir);
+        } else {
+            line!("    work_dir: __REQUIRED__   # 서브 프로젝트 절대경로(--sub-work-dir 로 주입 가능)");
+        }
+        if is_sub {
+            if let Some([gpu_model, driver, cuda]) = verified {
+                line!("    hw_verified: true        # --peer-ssh 동질성 단언 통과 → A2A 위임 키 발급 자격");
+                line!("    gpu_model: "; &gpu_model);
+                line!("    driver_version: "; &driver);
+                line!("    cuda_version_raw: "; &cuda);
             } else {
-                PyStr::new("__REQUIRED__")
-            };
-            push(
-                Text::new()
-                    .lit("    hostname: ")
-                    .str(&shown_host)
-                    .lit("   # CLAUDE.template SUB_HOSTNAME 계약"),
-            );
-        } else {
-            push(
-                Text::new()
-                    .lit("    hostname: ")
-                    .str(&yaml_str(&dict_get(&node, "hostname")?)),
-            );
-        }
-        if dict_get(&node, "ssh_user")?.is_truthy() {
-            push(
-                Text::new()
-                    .lit("    ssh_user: ")
-                    .str(&yaml_str(&dict_get(&node, "ssh_user")?)),
-            );
-        } else {
-            push(
-                Text::new()
-                    .lit("    ssh_user: __REQUIRED__   # sync_to_sub 주소 해소·A2A 위임 계정"),
-            );
-        }
-        if dict_get(&node, "work_dir")?.is_truthy() {
-            push(
-                Text::new()
-                    .lit("    work_dir: ")
-                    .str(&yaml_str(&dict_get(&node, "work_dir")?)),
-            );
-        } else {
-            push(Text::new().lit("    work_dir: __REQUIRED__   # 서브 프로젝트 절대경로(--sub-work-dir 로 주입 가능)"));
-        }
-        if equals_text(&role, "sub") {
-            let homogeneity = dict_get_or(result, "homogeneity", PyValue::Dict(PyDict::new()))?;
-            let hv = dict_get(&homogeneity, "verified")?;
-            if hv.is_truthy() {
-                let ph = subscript(&subscript(result, "homogeneity")?, "peer")?;
-                push(Text::new().lit("    hw_verified: true        # --peer-ssh 동질성 단언 통과 → A2A 위임 키 발급 자격"));
-                push(
-                    Text::new()
-                        .lit("    gpu_model: ")
-                        .str(&yaml_str(&dict_get(&ph, "gpu_model")?)),
-                );
-                push(
-                    Text::new()
-                        .lit("    driver_version: ")
-                        .str(&yaml_str(&dict_get(&ph, "driver")?)),
-                );
-                push(
-                    Text::new()
-                        .lit("    cuda_version_raw: ")
-                        .str(&yaml_str(&dict_get(&ph, "cuda")?)),
-                );
-            } else {
-                push(Text::new().lit("    hw_verified: false       # --peer-ssh 동질성 미검증 → 위임 키 미발급(info-only)"));
+                line!("    hw_verified: false       # --peer-ssh 동질성 미검증 → 위임 키 미발급(info-only)");
             }
         }
     }
-    if !dict_get(result, "nodes")?.is_truthy() {
-        push(Text::new().lit("  []   # 노드 미등록. single 도 서브 등록이 가능하다(§2.7.0) — 등록 시 위 형식으로 추가"));
+    if empty_roster {
+        line!("  []   # 노드 미등록. single 도 서브 등록이 가능하다(§2.7.0) — 등록 시 위 형식으로 추가");
     }
-    let preset_pair = derive_platform_preset(&dict_get(result, "gpu_model")?)?;
-    let (preset, preset_source) = match preset_pair.peel() {
-        PyValue::Tuple(pair) => (pair[0].clone(), pair[1].clone()),
-        _ => unreachable!("derive_platform_preset answers a pair"),
-    };
-    push(Text::new().lit("interconnect:"));
-    push(Text::new().lit("  type: ").val(&subscript(&ic, "type")?));
-    push(Text::new().lit("  hca_devices: ").str(&hcas));
-    let gid = subscript(&ic, "gid_index")?;
-    push(
-        Text::new()
-            .lit("  gid_index: ")
-            .str(&if !is_none(&subscript(&ic, "gid_index")?) {
-                shown(&gid)
-            } else {
-                PyStr::new("null")
-            }),
+    line!("interconnect:");
+    line!("  type: "; &ic_type);
+    line!("  hca_devices: "; &hcas);
+    line!("  gid_index: "; &gid);
+    line!("  socket_iface: "; &socket);
+    line!("  mtu: "; &mtu);
+    line!("  bandwidth_gbps: "; &bandwidth);
+    line!("  bandwidth_source: ", bandwidth_source);
+    line!("  platform_preset: ", preset);
+    line!(
+        "  platform_preset_source: ",
+        &format!(
+            "{}{}",
+            preset_source, "   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"
+        )
     );
-    let socket = subscript(&ic, "socket_iface")?;
-    push(
-        Text::new()
-            .lit("  socket_iface: ")
-            .str(&if !is_none(&subscript(&ic, "socket_iface")?) {
-                shown(&socket)
-            } else {
-                PyStr::new("null")
-            }),
-    );
-    let mtu = dict_get(&ic, "mtu")?;
-    push(Text::new().lit("  mtu: ").str(&if !is_none(&mtu) {
-        shown(&subscript(&ic, "mtu")?)
-    } else {
-        PyStr::new("null")
-    }));
-    let bandwidth_text = if !is_none(&subscript(&ic, "bandwidth_gbps")?) {
-        shown(&subscript(&ic, "bandwidth_gbps")?)
-    } else {
-        PyStr::new("null")
-    };
-    push(Text::new().lit("  bandwidth_gbps: ").str(&bandwidth_text));
-    let bandwidth_source = if !is_none(&subscript(&ic, "bandwidth_gbps")?) {
-        "measured:ib_write_bw-injected"
-    } else {
-        "null"
-    };
-    push(
-        Text::new()
-            .lit("  bandwidth_source: ")
-            .lit(bandwidth_source),
-    );
-    push(Text::new().lit("  platform_preset: ").val(&preset));
-    push(
-        Text::new()
-            .lit("  platform_preset_source: ")
-            .val(&preset_source)
-            .lit("   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"),
-    );
-    push(Text::new().lit("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가"));
-    push(Text::new().lit("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다."));
-    push(Text::new().lit("# ⚠ host_safety.installed(true|false): terraforming 세션 최종 Y/N 답변 후 기입(scan 무증거 기입 ✗ · Flag 와 독립 —"));
-    push(Text::new().lit("#   안전체계 미설치여도 Flag valid. 헌법 §호스트 안전체계 따름정리 선택화 · plan_26071115)."));
-    let mut out = PyStr::default();
-    for (index, each) in lines.iter().enumerate() {
-        if index > 0 {
-            out.push_str("\n");
-        }
-        out.push_py(each);
-    }
-    out.push_str("\n");
-    Ok(PyValue::Str(out))
+    line!("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가");
+    line!("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다.");
+    line!("# ⚠ host_safety.installed(true|false): terraforming 세션 최종 Y/N 답변 후 기입(scan 무증거 기입 ✗ · Flag 와 독립 —");
+    line!("#   안전체계 미설치여도 Flag valid. 헌법 §호스트 안전체계 따름정리 선택화 · plan_26071115).");
+    out
 }

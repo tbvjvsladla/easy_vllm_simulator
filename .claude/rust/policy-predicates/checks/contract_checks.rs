@@ -13,7 +13,7 @@
 //! The full predicate run reaches the network-facing sync scripts and is a W gate; here the claim launcher runs two pure
 //! clauses on the checkout (PASS, exit 0) and the whole suite against an empty scratch root (`POLICY_PREDICATES_REPO`,
 //! FAIL, exit 1), and the companion suites run on the checkout (exit 0) and on the empty root (exit 1). Exit codes and
-//! key names are L1, the verdict document L2, error texts and the unittest-style stderr summary L3. A non-UTF-8
+//! key names are L1, the verdict document L2, and failure diagnostics L3. A non-UTF-8
 //! argument panics `claim_predicates` today (`src/bin/claim_predicates.rs:5` `std::env::args()`); recorded as a defect,
 //! not pinned.
 use std::path::{Path, PathBuf};
@@ -119,7 +119,7 @@ fn verdict(out: &Output) -> Json {
 }
 
 /// The three launchers are the files the documents, the ledger and the harness name; the override variable selects the
-/// executable; an absent or non-ELF one is exit 2 with nothing on stdout.
+/// executable; an absent or non-ELF one exits 127 or 126, respectively with nothing on stdout.
 #[test]
 fn launchers_override_and_absent_executable() {
     let s = scratch("launchers");
@@ -129,13 +129,13 @@ fn launchers_override_and_absent_executable() {
     for (rel, var, _) in [CLAIM, COMPANION, PATCH] {
         let launcher = root().join(rel);
         assert!(launcher.is_file(), "{rel}");
-        for bin in [Path::new("/nonexistent/bin"), fake.as_path()] {
+        for (bin, expected) in [(Path::new("/nonexistent/bin"), 127), (fake.as_path(), 126)] {
             let out = Command::new("bash")
                 .arg(&launcher)
                 .env(var, bin)
                 .output()
                 .unwrap();
-            assert_eq!(out.status.code(), Some(2), "{rel} {}", bin.display());
+            assert_eq!(out.status.code(), Some(expected), "{rel} {}", bin.display());
             assert_eq!(text(&out.stdout), "", "{rel} {}", bin.display());
         }
     }
@@ -217,34 +217,39 @@ fn claim_predicates_list_and_usage_errors() {
     }
 }
 
-/// harness_verify stage 3 / policy-distribution: each companion launcher, without arguments, is exit 0 on the checkout
-/// and non-zero (1) when the owners it reads are absent. The passing run reports how many cases it ran (the stderr
-/// summary line `Ran <n> tests`); the lower bound is the base's count, 8 companion and 4 runtime-patch cases (review r2
-/// P-T5: an exit 0 that ran no case fails). The summary wording is L3; the count it carries is what is bounded.
+/// Each launcher runs a nonempty suite, passes on the checkout, and fails when
+/// the owners it reads are absent.
 #[test]
 fn companion_suites_pass_on_the_checkout_and_fail_closed() {
     let s = scratch("companion");
-    for (l, min_cases) in [(COMPANION, 8), (PATCH, 4)] {
+    for (l, cases, min_cases) in [
+        (COMPANION, policy_predicates::companion::cases(), 8),
+        (PATCH, policy_predicates::runtime_patch::cases(), 4),
+    ] {
         let out = launch(l, &[], None);
         let se = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{}\nstderr:\n{se}", l.0);
-        let ran: usize = se
-            .lines()
-            .find_map(|line| line.strip_prefix("Ran ")?.split(' ').next()?.parse().ok())
-            .unwrap_or_else(|| panic!("{}: no `Ran <n> tests` line:\n{se}", l.0));
+        assert!(se.is_empty(), "{}: {se}", l.0);
         assert!(
-            ran >= min_cases,
-            "{}: {ran} cases, at least {min_cases}",
-            l.0
+            cases.len() >= min_cases,
+            "{}: {} cases, at least {min_cases}",
+            l.0,
+            cases.len()
         );
         let out = launch(l, &[], Some(&s.0));
         assert_eq!(out.status.code(), Some(1), "{}", l.0);
+        let stderr = text(&out.stderr);
+        assert!(
+            cases.iter().any(|case| stderr.contains(case.name)),
+            "{stderr}"
+        );
     }
 }
 
 /// A copy of the checkout's tracked files (`git ls-files`, read only) under `dst`: the root the predicates judge through
 /// `POLICY_PREDICATES_REPO`. The built program directories the clauses start (upstream `render_dockerfile` for the
-/// rendered compose of MODEL_ACQUISITION.C1 and HOST_SAFETY.C3) are links to the checkout's (as `tf_checks.rs` does).
+/// rendered compose of MODEL_ACQUISITION.C1 and HOST_SAFETY.C3) and the installed Rust runtime for C5 are linked
+/// from the original checkout.
 fn tracked_copy(dst: &Path) {
     let out = Command::new("git")
         .arg("--no-optional-locks")
@@ -271,6 +276,7 @@ fn tracked_copy(dst: &Path) {
         ".claude/skills/upstream-version-watch/rust/runtime/target",
         ".claude/skills/adversarial-benchmark/rust/target",
         ".claude/skills/vllm-recipe-explorer/rust/runtime/target",
+        ".claude/runtime/rust",
     ] {
         let src = root().join(target);
         if src.is_dir() {
@@ -330,13 +336,14 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
     let s = scratch("couplings");
     tracked_copy(&s.0);
     let judge = || verdict(&launch(CLAIM, &clause_args(&COUPLED_CLAUSES), Some(&s.0)));
+    let unchanged = judge();
     assert_eq!(
-        failed_clauses(&judge()),
+        failed_clauses(&unchanged),
         Vec::<String>::new(),
-        "the unchanged copy"
+        "the unchanged copy: {unchanged:?}"
     );
     let tf = ".claude/skills/terraforming_node/rust/src";
-    let cases: [(String, &str, &str, Option<&str>); 11] = [
+    let cases: [(String, &str, &str, Option<&str>); 12] = [
         (
             format!("{tf}/agent_control.rs"),
             "role/transport mismatch",
@@ -387,14 +394,20 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
         ),
         (
             ".claude/rust/role-contract/src/manifest_gate.rs".into(),
-            "VALID_MODES.iter().any(|mode| text.equals(mode))",
-            "VALID_MODES.contains(&text)",
+            "value.as_str().is_some_and(|text| VALID_MODES.contains(&text))",
+            "matches!(value.as_str(), Some(\"managed\" | \"ephemeral\" | \"custom\"))",
             Some("MODEL_ACQUISITION_TERNARY_GATE.C1"),
         ),
         (
             ".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs".into(),
             "Command::new(\"bash\")\n                    .arg(&spec_script)",
             "Command::new(\"bash\")\n                .arg(&spec_script)",
+            Some("MODEL_ACQUISITION_TERNARY_GATE.C2"),
+        ),
+        (
+            ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs".into(),
+            "--hf-repo-id 필수\",\n            ));\n            return streams.finish(3);",
+            "--hf-repo-id 필수\",\n            ));\n            return streams.finish(0);",
             Some("MODEL_ACQUISITION_TERNARY_GATE.C2"),
         ),
         (
@@ -419,9 +432,6 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -456,12 +466,6 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
@@ -484,20 +488,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 

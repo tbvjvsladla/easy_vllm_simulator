@@ -7,10 +7,9 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
-fn evaluate(rows: &[String]) -> Vec<PyValue> {
+fn evaluate(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dataset_prep_api"))
         .arg("evaluate-jsonl")
         .stdin(Stdio::piped())
@@ -37,11 +36,11 @@ fn the_recorded_pure_calls_answer_the_same_through_the_binary() {
     let rows: Vec<String> = recorded
         .iter()
         .map(|row| {
-            let mut request = sweep_stop::pyvalue::PyDict::new();
+            let mut request = Record::Object(Vec::new());
             request.set("id", field(row, "id").clone());
             request.set("operation", field(row, "operation").clone());
             request.set("arguments", field(row, "arguments").clone());
-            PyValue::Dict(request).dumps_ascii().expect("row")
+            key(&request)
         })
         .collect();
     let answers = evaluate(&rows);
@@ -131,12 +130,8 @@ fn a_refused_input_carries_its_standard_error_and_the_other_wire_forms_hold() {
 /// Rows recorded from the original with a non-finite `input_len` and counts beyond the scan limit
 /// (`numeric_wire_cases.jsonl`: id, operation, arguments, and the original's answer under `expected`).
 ///
-/// The wire JSON decoder of the real `dataset_prep_api` binary decodes `NaN` as the decoder's one shared object, a
-/// different value kind from the plain `Float(NaN)` the check helpers read; calling the operation function on
-/// helper-decoded rows would never reach it. This check therefore sends the rows - only `id`, `operation` and
-/// `arguments`, the `NaN`/`Infinity` tokens kept - through the subprocess and compares the whole answers. It guards the
-/// corrected defect where a shared NaN (and a count table past the scan limit, which switches to a hash lookup) was
-/// handed to the arithmetic unpeeled.
+/// Send exact recorded tokens through the real binary, including counts past
+/// the scan limit that switches the selector to a hash lookup.
 #[test]
 fn non_finite_input_lengths_and_many_distinct_counts_answer_through_the_wire_like_the_original() {
     let recorded = read_jsonl("numeric_wire_cases.jsonl");
@@ -144,11 +139,11 @@ fn non_finite_input_lengths_and_many_distinct_counts_answer_through_the_wire_lik
     let rows: Vec<String> = recorded
         .iter()
         .map(|row| {
-            let mut request = sweep_stop::pyvalue::PyDict::new();
+            let mut request = Record::Object(Vec::new());
             request.set("id", field(row, "id").clone());
             request.set("operation", field(row, "operation").clone());
             request.set("arguments", field(row, "arguments").clone());
-            PyValue::Dict(request).dumps_ascii().expect("row")
+            key(&request)
         })
         .collect();
     for token in ["NaN", "Infinity", "-Infinity"] {

@@ -135,7 +135,7 @@ impl Runner for Fake {
         w.argv.insert(role.into(), argv.to_vec());
         Ok(ident)
     }
-    fn stop(&self, ident: &Identity, _wait: u64, pid_only: bool) -> R<PyValue> {
+    fn stop(&self, ident: &Identity, _wait: u64, pid_only: bool) -> R<ShellJson> {
         let mut w = self.w.borrow_mut();
         let row = w.alive.get(&(self.node.clone(), ident.pid)).cloned();
         if row.as_ref().is_some_and(|r| r.starttime != ident.starttime) || (self.has("reuse") && (ident.role == "ray-head" || ident.role == "ray-worker")) {
@@ -148,7 +148,10 @@ impl Runner for Fake {
             }
             w.alive.remove(&k);
         }
-        Ok(dict(vec![("node", vs(&self.node)), ("role", vs(&ident.role)), ("pid", vi(ident.pid)), ("term_status", vs("term-exited")), ("starttime_match", PyValue::Bool(true))]))
+        Ok(ShellJson::Native(json!({
+            "node": self.node, "role": ident.role, "pid": ident.pid,
+            "term_status": "term-exited", "starttime_match": true,
+        })))
     }
     fn text(&self, rel: &str) -> R<String> {
         self.local().text(rel)
@@ -243,7 +246,7 @@ impl Scenario {
     fn up(&self, here: &Path, utc_s: &str) -> (i32, String) {
         let polls = Cell::new(0);
         let ok = self.http_ok;
-        let http = move |_m: &str, url: &str, _b: Option<&PyValue>, _t: u64| -> (i64, String) {
+        let http = move |_m: &str, url: &str, _b: Option<&Record>, _t: u64| -> (i64, String) {
             if url.ends_with("/health") {
                 polls.set(polls.get() + 1);
                 return if ok && polls.get() >= 3 { (200, String::new()) } else { (503, String::new()) };
@@ -256,14 +259,17 @@ impl Scenario {
         let rc = ns.up(utc_s);
         (rc, logs.into_inner())
     }
-    fn proof(&self) -> PyValue {
+    fn proof(&self) -> Record {
         read_json(&self.repo.join(&self.ctx.proof_rel))
     }
-    fn state(&self) -> PyValue {
+    fn state(&self) -> Record {
         read_json(&Path::new(&self.ctx.main.root).join("state.json"))
     }
-    fn down(&self, st: &PyValue) -> PyValue {
-        down_from_state(st, &self.repo, &self.r, &self.rs, &FakeClock(Cell::new(1_790_000_000.0)), &|_| {})
+    fn down(&self, st: &Record) -> Record {
+        let state = st.project_checked().expect("fixture state fits native JSON");
+        let result = down_from_state(Field::Native(&state), &self.repo, &self.r, &self.rs,
+            &FakeClock(Cell::new(1_790_000_000.0)), &|_| {});
+        result.into_record().project().expect("fixture attestation fits native JSON").into()
     }
     fn alive(&self) -> usize {
         self.world.borrow().alive.len()
@@ -279,10 +285,10 @@ impl Scenario {
     }
 }
 
-fn read_json(p: &Path) -> PyValue {
-    std::fs::read(p).ok().and_then(|b| agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&b)).ok()).unwrap_or(PyValue::None)
+fn read_json(p: &Path) -> Record {
+    std::fs::read(p).ok().and_then(|b| crate::protocol_record::read(&String::from_utf8_lossy(&b)).ok()).unwrap_or(Record::Null)
 }
-fn jstr(v: &PyValue, ks: &[&str]) -> String {
+fn jstr(v: &Record, ks: &[&str]) -> String {
     py_str(dpath(v, ks))
 }
 
@@ -401,7 +407,7 @@ pub fn self_test(here: &Path) -> i32 {
     ck("down 이 로그·state 를 삭제 전에 보존", sc.repo.join(&prel).join("logs/main-vllm-serve.log").is_file() && sc.repo.join(&prel).join("logs/state.json").is_file());
     ck(
         "attestation 모양(unknown 리스트 · evidence_preserved · errors=[])",
-        list_items(dpath(&att, &["nodes", "main", "unknown"])).is_empty() && matches!(dget(&att, "evidence_preserved"), Some(PyValue::Bool(true))) && list_items(dget(&att, "errors")).is_empty(),
+        list_items(dpath(&att, &["nodes", "main", "unknown"])).is_empty() && matches!(dget(&att, "evidence_preserved"), Some(Record::Bool(true))) && list_items(dget(&att, "errors")).is_empty(),
     );
     let lrel = jstr(&proof, &["native_launch_path"]);
     let ltxt = std::fs::read_to_string(sc.repo.join(&lrel)).unwrap_or_default();
@@ -417,7 +423,8 @@ pub fn self_test(here: &Path) -> i32 {
     );
     {
         use super::pii::{scan_deploy, substitute, substitution_table};
-        let tbl = substitution_table(&sc.repo, Some(&load_yaml(&sc.repo.join("output/multi/manifest.yaml")).ok().expect("manifest"))).ok().expect("table");
+        let manifest = load_yaml(&sc.repo.join("output/multi/manifest.yaml")).expect("manifest");
+        let tbl = substitution_table(&sc.repo, Some(&manifest.into())).expect("table");
         let n = "10.1.2.3 and 10.1.2 §10.1.2 ok";
         let m = format!("a@b.example /home/zz/q spark-abc1f 198.51.100.1:80 198.51.100.12 {n}");
         let out = substitute(&m, &tbl).ok().expect("substitute");
@@ -448,7 +455,7 @@ pub fn self_test(here: &Path) -> i32 {
     s4.faults[0].borrow_mut().insert("meminfo".into());
     let (rc4, _) = s4.up(here, "2026-09-23T06:30:00Z");
     ck("★RAM 게이트 실패 → 루트 미생성 · 기동 0", rc4 == EXIT_FAIL && !lexists(Path::new(&s4.ctx.main.root)) && s4.alive() == 0);
-    ck("RAM 게이트 실패 → 기동 기록 없음(실행된 기동 단계 0 · native_launch_path=null)", matches!(dget(&s4.proof(), "native_launch_path"), Some(PyValue::None)));
+    ck("RAM 게이트 실패 → 기동 기록 없음(실행된 기동 단계 0 · native_launch_path=null)", matches!(dget(&s4.proof(), "native_launch_path"), Some(Record::Null)));
 
     // ── PID reuse at down → FAIL_CLOSED ──
     let s5 = scenario(&base, "reuse", &[], true);

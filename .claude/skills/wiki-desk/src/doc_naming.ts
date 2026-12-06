@@ -34,8 +34,8 @@ export class NamingCollisionExhausted extends Error {
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
 /** UTC → (YYMMDDHH, MM, SS) KST. 형태 불일치·달력에 없는 날짜·null 은 전부 ('NA','00','00') — raise 하지 않는다.
- *  벤치 명명 SSOT(adversarial-benchmark/scripts/doc_naming.py kst_tokens)와 같은 계약이며, 두 구현의 일치는
- *  tests/doc_naming.test.ts 가 교차검증한다(단일 소유가 불가능한 자리의 차선 — workflow.md §결정론 규율). */
+ *  벤치 명명 정본(adversarial-benchmark/rust/src/bench_naming.rs의 kst_tokens)과 같은 계약이다.
+ *  .claude/rust/policy-gate/src/doc_naming.rs의 self_test가 두 구현의 결과를 비교한다. */
 export function kstTokens(generatedUtc: unknown): [string, string, string] {
   if (typeof generatedUtc !== "string" || generatedUtc === "") return [...NA];
   const m = UTC_RE.exec(generatedUtc);

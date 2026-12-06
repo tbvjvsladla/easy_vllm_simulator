@@ -1,4 +1,5 @@
 //! The command bodies and their helpers (hint.py `_gate` … `cmd_branch_transition`).
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::util::*;
@@ -26,7 +27,8 @@ pub fn _gate(repo: &Path, manifest: &J, cmd: &str) -> HR<J> {
     let action = action_for_cmd(cmd).ok_or_else(|| HintError::py("KeyError", py_repr(cmd)))?;
     match evidence::authorize(repo, manifest, action) {
         Err(mut e) if !e.is_py() && _GATE_BARE_CODES.contains(&e.code.as_str()) => {
-            e.gate_json = Some(_gate_bare_json(action, &e.code, &e.message, e.exit_code));
+            e.gate_json =
+                Some(_gate_bare_json(action, &e.code, &e.message, e.exit_code).into_boxed_str());
             Err(e)
         }
         r => r,
@@ -78,7 +80,7 @@ pub fn docker_runner(read_only: bool) -> J {
 /// `_publish_runner(a)`: the publish / refacts docker runner — the image probe is the default; `--docker-read-only` turns
 /// it off; `--docker-probe` is the old no-op alias.
 pub fn _publish_runner(a: &Args) -> J {
-    docker_runner(a.b("docker_read_only"))
+    docker_runner(a.b("docker-read-only"))
 }
 
 /// The original `_docker_probe_only.__doc__` (the self-test reads it: the help text and this docstring must say the same).
@@ -130,7 +132,11 @@ pub fn _require_fresh_draft(draft: &Path) -> HR<()> {
     }
     let d = core::posix(draft);
     if !draft.is_dir() {
-        return fail("HINT_DRAFT_EXISTS", format!("draft 자리가 디렉터리가 아니다: {d}"), None);
+        return fail(
+            "HINT_DRAFT_EXISTS",
+            format!("draft 자리가 디렉터리가 아니다: {d}"),
+            None,
+        );
     }
     if draft.join(STATE_NAME).exists() {
         return fail(
@@ -140,11 +146,20 @@ pub fn _require_fresh_draft(draft: &Path) -> HR<()> {
         );
     }
     let mut extra: Vec<String> = std::fs::read_dir(draft)
-        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "inputs" && n != "payload").collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "inputs" && n != "payload")
+                .collect()
+        })
         .unwrap_or_default();
     extra.sort();
     let payload = draft.join("payload");
-    let payload_files = if payload.is_dir() { files_under(&payload, &payload).len() } else { 0 };
+    let payload_files = if payload.is_dir() {
+        files_under(&payload, &payload).len()
+    } else {
+        0
+    };
     if !extra.is_empty() || payload_files > 0 {
         let head: Vec<String> = extra.iter().take(5).cloned().collect();
         return fail(
@@ -165,7 +180,11 @@ pub fn _require_fresh_draft(draft: &Path) -> HR<()> {
 pub fn _load_state(draft: &Path) -> HR<J> {
     let p = draft.join(STATE_NAME);
     let mut st = core::read_json_code(&p, "HINT_DRAFT_STATE_UNREADABLE")?;
-    if !st.is_dict() || !eq_int(st.get("schema_version"), STATE_SCHEMA) || !st["tag"].truthy() || !st["topic"].truthy() {
+    if !st.is_dict()
+        || !eq_int(st.get("schema_version"), STATE_SCHEMA)
+        || !st["tag"].truthy()
+        || !st["topic"].truthy()
+    {
         return fail(
             "HINT_DRAFT_STATE_UNREADABLE",
             format!("state.json 모양이 아니다: {}", core::posix(&p)),
@@ -186,14 +205,18 @@ pub fn _drafts(repo: &Path) -> HR<Vec<(PathBuf, J)>> {
     let root = repo.join(core::REL_DRAFTS);
     let mut out = Vec::new();
     if root.is_dir() {
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         dirs.sort();
         for d in dirs {
             let sp = d.join(STATE_NAME);
             if !sp.exists() {
                 continue;
             }
-            let Ok(doc) = load_json_typed(&sp) else { continue };
+            let Ok(doc) = load_json_typed(&sp) else {
+                continue;
+            };
             if doc.is_dict() && eq_int(doc.get("schema_version"), STATE_SCHEMA) {
                 out.push((d, doc));
             }
@@ -217,26 +240,44 @@ fn eq_opt_str(v: &J, s: Option<&str>) -> bool {
     }
 }
 
-pub fn _find_draft(repo: &Path, draft: Option<&str>, campaign: Option<&str>, cell: Option<&str>, node: Option<&str>) -> HR<PathBuf> {
+pub fn _find_draft(
+    repo: &Path,
+    draft: Option<&str>,
+    campaign: Option<&str>,
+    cell: Option<&str>,
+    node: Option<&str>,
+) -> HR<PathBuf> {
     if let Some(dr) = draft.filter(|s| !s.is_empty()) {
         let d = core::resolve(Path::new(dr));
         if !d.join(STATE_NAME).is_file() {
             return fail(
                 "HINT_DRAFT_ABSENT",
-                format!("state.json 이 없다 — publish 된 draft 가 아니다: {}", core::posix(&d)),
+                format!(
+                    "state.json 이 없다 — publish 된 draft 가 아니다: {}",
+                    core::posix(&d)
+                ),
                 Some("hint.sh publish 를 먼저 실행한다(출력의 draft 경로를 --draft 로 넘긴다)."),
             );
         }
         return Ok(d);
     }
-    let (Some(campaign), Some(cell)) = (campaign.filter(|s| !s.is_empty()), cell.filter(|s| !s.is_empty())) else {
-        return fail("HINT_SELECTOR_ABSENT", "continue 대상이 없다 — `--draft DIR` 또는 `--campaign ID --cell CELL`.", None);
+    let (Some(campaign), Some(cell)) = (
+        campaign.filter(|s| !s.is_empty()),
+        cell.filter(|s| !s.is_empty()),
+    ) else {
+        return fail(
+            "HINT_SELECTOR_ABSENT",
+            "continue 대상이 없다 — `--draft DIR` 또는 `--campaign ID --cell CELL`.",
+            None,
+        );
     };
     let hits: Vec<PathBuf> = _drafts(repo)?
         .into_iter()
         .filter(|(_, st)| {
             let s = sel_of(st);
-            eq_opt_str(&s["campaign"], Some(campaign)) && eq_opt_str(&s["cell"], Some(cell)) && (node.is_none() || eq_opt_str(&s["node"], node))
+            eq_opt_str(&s["campaign"], Some(campaign))
+                && eq_opt_str(&s["cell"], Some(cell))
+                && (node.is_none() || eq_opt_str(&s["node"], node))
         })
         .map(|(d, _)| d)
         .collect();
@@ -249,15 +290,30 @@ pub fn _find_draft(repo: &Path, draft: Option<&str>, campaign: Option<&str>, cel
     }
     if hits.len() > 1 {
         let shown: Vec<String> = hits.iter().map(|h| _show(repo, h)).collect();
-        return fail("HINT_DRAFT_AMBIGUOUS", format!("draft 가 {}개다: {}", hits.len(), list_repr(&shown)), Some("--node 또는 --draft 로 하나를 고른다."));
+        return fail(
+            "HINT_DRAFT_AMBIGUOUS",
+            format!("draft 가 {}개다: {}", hits.len(), list_repr(&shown)),
+            Some("--node 또는 --draft 로 하나를 고른다."),
+        );
     }
     Ok(hits.into_iter().next().unwrap())
 }
 
 pub fn _find_draft_for_tag(repo: &Path, tagname: &str) -> HR<Option<PathBuf>> {
-    let hits: Vec<PathBuf> = _drafts(repo)?.into_iter().filter(|(_, st)| eq_opt_str(&st["tag"], Some(tagname))).map(|(d, _)| d).collect();
+    let hits: Vec<PathBuf> = _drafts(repo)?
+        .into_iter()
+        .filter(|(_, st)| eq_opt_str(&st["tag"], Some(tagname)))
+        .map(|(d, _)| d)
+        .collect();
     if hits.len() > 1 {
-        return fail("HINT_DRAFT_AMBIGUOUS", format!("태그 {tagname} 의 draft 가 {}개다 — --draft 로 고른다.", hits.len()), None);
+        return fail(
+            "HINT_DRAFT_AMBIGUOUS",
+            format!(
+                "태그 {tagname} 의 draft 가 {}개다 — --draft 로 고른다.",
+                hits.len()
+            ),
+            None,
+        );
     }
     Ok(hits.into_iter().next())
 }
@@ -280,44 +336,89 @@ pub fn _mark(draft: &Path, st: &mut J, name: &str, data: J) -> HR<()> {
 }
 
 // ── 증거 · 이름 ────────────────────────────────────────────────────────────────────────────────
-pub fn _evidence(repo: &Path, campaign: Option<&str>, cell: Option<&str>, publication: Option<&str>, node: Option<&str>, docker: &J) -> HR<J> {
+pub fn _evidence(
+    repo: &Path,
+    campaign: Option<&str>,
+    cell: Option<&str>,
+    publication: Option<&str>,
+    node: Option<&str>,
+    docker: &J,
+) -> HR<J> {
     if let Some(p) = publication {
         evidence::from_publication(repo, &js(p), &J::from(node), docker)
     } else {
-        super::hooks::from_campaign(repo, &J::from(campaign), &J::from(cell), &J::from(node), docker)
+        super::hooks::from_campaign(
+            repo,
+            &J::from(campaign),
+            &J::from(cell),
+            &J::from(node),
+            docker,
+        )
     }
 }
 
-pub fn _check_selectors(campaign: Option<&str>, cell: Option<&str>, publication: Option<&str>, replay: bool, require_replay: bool) -> HR<()> {
+pub fn _check_selectors(
+    campaign: Option<&str>,
+    cell: Option<&str>,
+    publication: Option<&str>,
+    replay: bool,
+    require_replay: bool,
+) -> HR<()> {
     let t = |s: Option<&str>| s.map(|x| !x.is_empty()).unwrap_or(false);
     if publication.is_some() {
         if t(campaign) || t(cell) {
-            return fail("HINT_SELECTOR_CONFLICT", "--publication 은 --campaign/--cell 과 함께 쓰지 않는다.", None);
+            return fail(
+                "HINT_SELECTOR_CONFLICT",
+                "--publication 은 --campaign/--cell 과 함께 쓰지 않는다.",
+                None,
+            );
         }
         if require_replay && !replay {
-            return fail("HINT_REPLAY_FLAG_REQUIRED", "--publication 은 발행 기록 재생이다 — `--replay` 를 명시한다(읽기 전용 경로).", None);
+            return fail(
+                "HINT_REPLAY_FLAG_REQUIRED",
+                "--publication 은 발행 기록 재생이다 — `--replay` 를 명시한다(읽기 전용 경로).",
+                None,
+            );
         }
         return Ok(());
     }
     if replay {
-        return fail("HINT_SELECTOR_CONFLICT", "--replay 는 --publication 과 함께만 쓴다.", None);
+        return fail(
+            "HINT_SELECTOR_CONFLICT",
+            "--replay 는 --publication 과 함께만 쓴다.",
+            None,
+        );
     }
     if !(t(campaign) && t(cell)) {
-        return fail("HINT_SELECTOR_ABSENT", "발행 대상이 없다 — `--campaign ID --cell CELL` 또는 `--publication TOPIC --replay`.", None);
+        return fail(
+            "HINT_SELECTOR_ABSENT",
+            "발행 대상이 없다 — `--campaign ID --cell CELL` 또는 `--publication TOPIC --replay`.",
+            None,
+        );
     }
     Ok(())
 }
 
 /// 이름 충돌 조회(차단 ✗) → (hit | None, 조회 기록).
-pub fn _name_hit(repo: &Path, tagname: &str, remote: &str, remote_check: bool, tolerate: bool) -> HR<(Option<String>, String)> {
+pub fn _name_hit(
+    repo: &Path,
+    tagname: &str,
+    remote: &str,
+    remote_check: bool,
+    tolerate: bool,
+) -> HR<(Option<String>, String)> {
     if !remote_check {
-        return Ok((tag::name_collision(repo, tagname, None)?, "skipped(--no-remote-check · 로컬만 확인)".into()));
+        return Ok((
+            tag::name_collision(repo, tagname, None)?,
+            "skipped(--no-remote-check · 로컬만 확인)".into(),
+        ));
     }
     match tag::name_collision(repo, tagname, Some(remote)) {
         Ok(h) => Ok((h, format!("{remote}: 조회함"))),
-        Err(e) if tolerate && !e.is_py() && e.code == "HINT_REMOTE_QUERY_FAILED" => {
-            Ok((tag::name_collision(repo, tagname, None)?, format!("unreachable({remote} · 로컬만 확인)")))
-        }
+        Err(e) if tolerate && !e.is_py() && e.code == "HINT_REMOTE_QUERY_FAILED" => Ok((
+            tag::name_collision(repo, tagname, None)?,
+            format!("unreachable({remote} · 로컬만 확인)"),
+        )),
         Err(e) => Err(e),
     }
 }
@@ -326,7 +427,8 @@ pub fn _require_name_pii_clean(repo: &Path, tagname: &str) -> HR<()> {
     let terms = pii::load_pii_terms(repo)?.unwrap_or_default();
     let hits = pii::scan_text(tagname, Some(&terms), "deploy", &[], false, true, None)?;
     if !hits.is_empty() {
-        let pats: std::collections::BTreeSet<String> = hits.iter().map(|h| h.pattern.clone()).collect();
+        let pats: std::collections::BTreeSet<String> =
+            hits.iter().map(|h| h.pattern.clone()).collect();
         return fail(
             "HINT_TAG_NAME_PII",
             format!(
@@ -343,16 +445,24 @@ pub fn _require_name_pii_clean(repo: &Path, tagname: &str) -> HR<()> {
 }
 
 pub fn _require_unbound_publication_time(repo: &Path, topic: &str, utc: &str) -> HR<String> {
-    let rec = repo.join(core::REL_EVIDENCE_DIR).join(format!("{topic}.json"));
+    let rec = repo
+        .join(core::REL_EVIDENCE_DIR)
+        .join(format!("{topic}.json"));
     if !rec.is_file() {
         return Ok(utc.to_string());
     }
-    let Ok(doc) = load_json_typed(&rec) else { return Ok(utc.to_string()) };
+    let Ok(doc) = load_json_typed(&rec) else {
+        return Ok(utc.to_string());
+    };
     let bound = match doc.get("generated_utc") {
         Some(J::Str(b)) if !b.is_empty() && b != utc => b.clone(),
         _ => return Ok(utc.to_string()),
     };
-    let scaffolded: Vec<PathBuf> = _drafts(repo)?.into_iter().filter(|(_, st)| eq_opt_str(&st["topic"], Some(topic))).map(|(d, _)| d).collect();
+    let scaffolded: Vec<PathBuf> = _drafts(repo)?
+        .into_iter()
+        .filter(|(_, st)| eq_opt_str(&st["topic"], Some(topic)))
+        .map(|(d, _)| d)
+        .collect();
     let ed = core::REL_EVIDENCE_DIR;
     if !scaffolded.is_empty() {
         let shown: Vec<String> = scaffolded.iter().take(3).map(|d| _show(repo, d)).collect();
@@ -391,7 +501,11 @@ pub fn _bench_source(repo: &Path, ev: &J) -> Option<String> {
 }
 
 pub fn _with_bench_command(steps: &J, bc: &J) -> J {
-    let mut out = if steps.truthy() { steps.clone() } else { J::list() };
+    let mut out = if steps.truthy() {
+        steps.clone()
+    } else {
+        J::list()
+    };
     let cmd = match bc.get("command") {
         Some(J::Str(c)) if !py_strip(c).is_empty() => py_strip(c).to_string(),
         _ => return out,
@@ -401,7 +515,10 @@ pub fn _with_bench_command(steps: &J, bc: &J) -> J {
     }
     if let J::List(items) = &mut out {
         for s in items.iter_mut() {
-            if !s.is_dict() || s.get_str("phase") != Some("bench") || disp_or_empty(&s["command_source"]).starts_with("reconstructed") {
+            if !s.is_dict()
+                || s.get_str("phase") != Some("bench")
+                || disp_or_empty(&s["command_source"]).starts_with("reconstructed")
+            {
                 continue;
             }
             let mut lines = vec![cmd.clone()];
@@ -412,7 +529,10 @@ pub fn _with_bench_command(steps: &J, bc: &J) -> J {
                     J::Dict(m) => m.keys().map(str::to_string).collect(),
                     other => other.items().iter().map(J::display).collect(),
                 };
-                lines.push(format!("# 결과 JSON 이 들지 않아 재구성하지 못한 인자(관측 불가): {}", parts.join(" · ")));
+                lines.push(format!(
+                    "# 결과 JSON 이 들지 않아 재구성하지 못한 인자(관측 불가): {}",
+                    parts.join(" · ")
+                ));
             }
             if bc["source"].truthy() {
                 lines.push(format!("# {}", bc["source"].display()));
@@ -426,8 +546,16 @@ pub fn _with_bench_command(steps: &J, bc: &J) -> J {
 
 /// PAYLOAD.build — evidence 관측 + artifacts 선택자.
 pub fn _build_doc(ev: &J, art: &J) -> J {
-    let b = if ev["build_identity"].truthy() { ev["build_identity"].clone() } else { J::dict() };
-    let bsrc = if b["source"].truthy() { b["source"].clone() } else { J::dict() };
+    let b = if ev["build_identity"].truthy() {
+        ev["build_identity"].clone()
+    } else {
+        J::dict()
+    };
+    let bsrc = if b["source"].truthy() {
+        b["source"].clone()
+    } else {
+        J::dict()
+    };
     let mut build = Map::new();
     for k in _BUILD_KEYS {
         build.insert(k, b[k].clone());
@@ -438,8 +566,16 @@ pub fn _build_doc(ev: &J, art: &J) -> J {
             src.insert(k, v.clone());
         }
     }
-    let sel = if art["build"].truthy() { art["build"].clone() } else { J::dict() };
-    let loc = if b["image_digest_local"].is_dict() { Some(b["image_digest_local"].clone()) } else { None };
+    let sel = if art["build"].truthy() {
+        art["build"].clone()
+    } else {
+        J::dict()
+    };
+    let loc = if b["image_digest_local"].is_dict() {
+        Some(b["image_digest_local"].clone())
+    } else {
+        None
+    };
     if !build.get("image_digest").map(J::truthy).unwrap_or(false) {
         if let Some(loc) = loc.filter(|l| l.truthy()) {
             if loc["same_build"].truthy() && loc["id"].truthy() {
@@ -452,8 +588,19 @@ pub fn _build_doc(ev: &J, art: &J) -> J {
     }
     if art.get_str("plane") == Some("native") {
         build.insert("track", "native");
-        src.insert("track", if art["plane_source"].truthy() { art["plane_source"].clone() } else { js("artifacts.plane_of") });
-        let ns = if art["native_source"].is_dict() { art["native_source"].clone() } else { J::dict() };
+        src.insert(
+            "track",
+            if art["plane_source"].truthy() {
+                art["plane_source"].clone()
+            } else {
+                js("artifacts.plane_of")
+            },
+        );
+        let ns = if art["native_source"].is_dict() {
+            art["native_source"].clone()
+        } else {
+            J::dict()
+        };
         if sel["dockerfile"].truthy() {
             build.insert("dockerfile", sel["dockerfile"].clone());
             src.insert(
@@ -466,25 +613,51 @@ pub fn _build_doc(ev: &J, art: &J) -> J {
                 ),
             );
             build.insert("source_image_track", sel["track"].clone());
-            src.insert("source_image_track", format!("artifacts 선택자(원천 셀 {} · {})", ns["cell"].display(), sel["dockerfile_source"].display()));
+            src.insert(
+                "source_image_track",
+                format!(
+                    "artifacts 선택자(원천 셀 {} · {})",
+                    ns["cell"].display(),
+                    sel["dockerfile_source"].display()
+                ),
+            );
         } else {
             build.insert("dockerfile", J::Null);
-            let why = if ns["why"].truthy() { ns["why"].display() } else { "원천 신호 없음".into() };
-            src.insert("dockerfile", format!("원천 이미지 미관측({why}) — Dockerfile 을 싣지 못했다(결손)"));
+            let why = if ns["why"].truthy() {
+                ns["why"].display()
+            } else {
+                "원천 신호 없음".into()
+            };
+            src.insert(
+                "dockerfile",
+                format!("원천 이미지 미관측({why}) — Dockerfile 을 싣지 못했다(결손)"),
+            );
         }
     } else if sel["dockerfile"].truthy() {
         build.insert("dockerfile", sel["dockerfile"].clone());
-        let ds = if sel["dockerfile_source"].truthy() { sel["dockerfile_source"].clone() } else { src.get("dockerfile").cloned().unwrap_or(J::Null) };
+        let ds = if sel["dockerfile_source"].truthy() {
+            sel["dockerfile_source"].clone()
+        } else {
+            src.get("dockerfile").cloned().unwrap_or(J::Null)
+        };
         src.insert("dockerfile", ds);
         build.insert("track", sel["track"].clone());
-        src.insert("track", format!("artifacts 선택자({})", sel["dockerfile_source"].display()));
+        src.insert(
+            "track",
+            format!("artifacts 선택자({})", sel["dockerfile_source"].display()),
+        );
     }
     build.insert("source", J::Dict(src));
     J::Dict(build)
 }
 
 // ── 승인 · 사실 갱신 ───────────────────────────────────────────────────────────────────────────
-pub fn _approval(repo: &Path, st: &J, approved_by: Option<&str>, approved_utc: Option<&str>) -> HR<J> {
+pub fn _approval(
+    repo: &Path,
+    st: &J,
+    approved_by: Option<&str>,
+    approved_utc: Option<&str>,
+) -> HR<J> {
     let sel = sel_of(st);
     let t = |s: Option<&str>| s.map(|x| !x.is_empty()).unwrap_or(false);
     if st.get_str("mode") == Some("campaign") {
@@ -536,7 +709,14 @@ pub fn _approval(repo: &Path, st: &J, approved_by: Option<&str>, approved_utc: O
 /// 사람 발화 전사 한 줄 — 빈칸 · 여러 줄 · 자리표시 ✗.
 pub fn _one_line_utterance(text: Option<&str>, code: &str, what: &str) -> HR<String> {
     let s = py_strip(text.unwrap_or(""));
-    if s.is_empty() || s.contains('\n') || s.contains('\r') || s.starts_with("<<") || s.starts_with("__") || s.ends_with(">>") || s.ends_with("__") {
+    if s.is_empty()
+        || s.contains('\n')
+        || s.contains('\r')
+        || s.starts_with("<<")
+        || s.starts_with("__")
+        || s.ends_with(">>")
+        || s.ends_with("__")
+    {
         return fail(
             code,
             format!("{what} 는 한 줄의 사람 발화 전사다(빈칸 · 자리표시 · 여러 줄 ✗)."),
@@ -551,19 +731,31 @@ fn require_utc_j(v: &J, what: &str) -> HR<String> {
     if !v.truthy() {
         return core::fail(
             "HINT_TIME_NOT_INJECTED",
-            format!("{what} 는 UTC `YYYY-MM-DDTHH:MM:SSZ` 로 주입해야 한다: {}", v.repr()),
+            format!(
+                "{what} 는 UTC `YYYY-MM-DDTHH:MM:SSZ` 로 주입해야 한다: {}",
+                v.repr()
+            ),
             Some("벽시계를 읽지 않는다 — 호출자가 시각을 넘긴다."),
         );
     }
     match v {
         J::Str(s) => core::require_utc(Some(s), what),
-        other => Err(py_err("TypeError", format!("expected string or bytes-like object, got '{}'", other.type_name()))),
+        other => Err(py_err(
+            "TypeError",
+            format!(
+                "expected string or bytes-like object, got '{}'",
+                other.type_name()
+            ),
+        )),
     }
 }
 
 /// `sorted(template.FACTCHECK_CLASSES)` (the class numbers).
 fn factcheck_classes() -> Vec<i64> {
-    let mut v: Vec<i64> = template::FACTCHECK_CLASSES().as_dict().map(|m| m.keys().filter_map(|k| k.parse().ok()).collect()).unwrap_or_default();
+    let mut v: Vec<i64> = template::factcheck_classes()
+        .as_dict()
+        .map(|m| m.keys().filter_map(|k| k.parse().ok()).collect())
+        .unwrap_or_default();
     v.sort_unstable();
     v
 }
@@ -575,7 +767,10 @@ pub fn _factcheck_problems(doc: &J, st: &J) -> HR<Vec<String>> {
     }
     let mut bad: Vec<String> = Vec::new();
     if !eq_int(doc.get("schema_version"), FACTCHECK_SCHEMA) {
-        bad.push(format!("schema_version 이 {FACTCHECK_SCHEMA} 가 아니다: {}", doc["schema_version"].repr()));
+        bad.push(format!(
+            "schema_version 이 {FACTCHECK_SCHEMA} 가 아니다: {}",
+            doc["schema_version"].repr()
+        ));
     }
     let mut mine: Vec<String> = Vec::new();
     for k in ["tag", "base_tag"] {
@@ -592,7 +787,11 @@ pub fn _factcheck_problems(doc: &J, st: &J) -> HR<Vec<String>> {
         _ => false,
     };
     if !tag_in {
-        bad.push(format!("tag {} ∉ 이 draft 의 이름 {}(다른 draft 의 보고를 옮기지 않는다)", doc["tag"].repr(), list_repr(&mine)));
+        bad.push(format!(
+            "tag {} ∉ 이 draft 의 이름 {}(다른 draft 의 보고를 옮기지 않는다)",
+            doc["tag"].repr(),
+            list_repr(&mine)
+        ));
     }
     let ok_str = |v: &J| matches!(v, J::Str(s) if !py_strip(s).is_empty());
     for k in ["author", "checker"] {
@@ -626,9 +825,18 @@ pub fn _factcheck_problems(doc: &J, st: &J) -> HR<Vec<String>> {
         }
         _ => false,
     };
-    let want_repr = format!("[{}]", want.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "));
+    let want_repr = format!(
+        "[{}]",
+        want.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     if !cls_ok {
-        bad.push(format!("classes_checked 는 7부류 전부 {want_repr} 다(부류 = template.FACTCHECK_CLASSES): {}", cls.repr()));
+        bad.push(format!(
+            "classes_checked 는 7부류 전부 {want_repr} 다(부류 = template.FACTCHECK_CLASSES): {}",
+            cls.repr()
+        ));
     }
     let maxw = want.iter().copied().max().unwrap_or(0);
     let items: Vec<J> = match &doc["items"] {
@@ -646,31 +854,56 @@ pub fn _factcheck_problems(doc: &J, st: &J) -> HR<Vec<String>> {
         }
         match &it["id"] {
             J::Str(s) if !py_strip(s).is_empty() && !seen.contains(s) => seen.push(s.clone()),
-            other => bad.push(format!("items[{i}].id 가 비었거나 중복이다: {}", other.repr())),
+            other => bad.push(format!(
+                "items[{i}].id 가 비었거나 중복이다: {}",
+                other.repr()
+            )),
         }
-        if !FACTCHECK_VERDICTS.iter().any(|v| it["verdict"].as_str() == Some(v)) {
-            bad.push(format!("items[{i}].verdict ∈ {}: {}", tuple_repr(&FACTCHECK_VERDICTS), it["verdict"].repr()));
+        if !FACTCHECK_VERDICTS
+            .iter()
+            .any(|v| it["verdict"].as_str() == Some(v))
+        {
+            bad.push(format!(
+                "items[{i}].verdict ∈ {}: {}",
+                tuple_repr(&FACTCHECK_VERDICTS),
+                it["verdict"].repr()
+            ));
         }
         let c = &it["class"];
         if !matches!(c, J::Int(x) if *x >= 0 && *x <= maxw) {
-            bad.push(format!("items[{i}].class 는 0(기타) 또는 부류 번호 1..{maxw} 다: {}", c.repr()));
+            bad.push(format!(
+                "items[{i}].class 는 0(기타) 또는 부류 번호 1..{maxw} 다: {}",
+                c.repr()
+            ));
         }
         for k in ["where", "claim"] {
             if !ok_str(&it[k]) {
                 bad.push(format!("items[{i}].{k} 가 비었다"));
             }
         }
-        if !FACTCHECK_TARGETS.iter().any(|v| it["target"].as_str() == Some(v)) {
+        if !FACTCHECK_TARGETS
+            .iter()
+            .any(|v| it["target"].as_str() == Some(v))
+        {
             bad.push(format!(
                 "items[{i}].target ∈ {}(산문 = 저작자가 고친다 · fact = 지적만 · 생산자 교정 후 refacts): {}",
                 tuple_repr(&FACTCHECK_TARGETS),
                 it["target"].repr()
             ));
         }
-        if !FACTCHECK_STATUSES.iter().any(|v| it["status"].as_str() == Some(v)) {
-            bad.push(format!("items[{i}].status ∈ {}: {}", tuple_repr(&FACTCHECK_STATUSES), it["status"].repr()));
+        if !FACTCHECK_STATUSES
+            .iter()
+            .any(|v| it["status"].as_str() == Some(v))
+        {
+            bad.push(format!(
+                "items[{i}].status ∈ {}: {}",
+                tuple_repr(&FACTCHECK_STATUSES),
+                it["status"].repr()
+            ));
         } else if it.get_str("status") == Some("fixed") && !ok_str(&it["resolution"]) {
-            bad.push(format!("items[{i}] 가 fixed 인데 resolution(무엇을 어떻게 고쳤나)이 없다"));
+            bad.push(format!(
+                "items[{i}] 가 fixed 인데 resolution(무엇을 어떻게 고쳤나)이 없다"
+            ));
         }
     }
     Ok(bad)
@@ -716,13 +949,25 @@ pub fn _factcheck_eval(draft: &Path, st: &J) -> HR<(J, Option<HintError>)> {
 }
 
 fn factcheck_eval_doc(doc: &J, rel: &str) -> HR<(J, Option<HintError>)> {
-    let items: Vec<J> = if doc["items"].truthy() { doc["items"].items().to_vec() } else { Vec::new() };
+    let items: Vec<J> = if doc["items"].truthy() {
+        doc["items"].items().to_vec()
+    } else {
+        Vec::new()
+    };
     let open_ids: Vec<J> = items
         .iter()
-        .filter(|it| FACTCHECK_VERDICTS.iter().any(|v| it["verdict"].as_str() == Some(v)) && it.get_str("status") != Some("fixed"))
+        .filter(|it| {
+            FACTCHECK_VERDICTS
+                .iter()
+                .any(|v| it["verdict"].as_str() == Some(v))
+                && it.get_str("status") != Some("fixed")
+        })
         .map(|it| it["id"].clone())
         .collect();
-    let fixed = items.iter().filter(|it| it.get_str("status") == Some("fixed")).count() as i64;
+    let fixed = items
+        .iter()
+        .filter(|it| it.get_str("status") == Some("fixed"))
+        .count() as i64;
     let mut base = jd! {
         "checker" => py_strip(doc["checker"].as_str().unwrap_or("")), "author" => py_strip(doc["author"].as_str().unwrap_or("")),
         "checked_utc" => doc["checked_utc"].clone(), "claims_checked" => doc["claims_checked"].clone(), "items" => items.len() as i64,
@@ -750,7 +995,12 @@ fn factcheck_eval_doc(doc: &J, rel: &str) -> HR<(J, Option<HintError>)> {
 }
 
 /// 판정 + 사람 면제(있으면).
-pub fn _factcheck_gate(draft: &Path, st: &J, waiver: Option<&str>, utc: &str) -> HR<(J, Option<HintError>)> {
+pub fn _factcheck_gate(
+    draft: &Path,
+    st: &J,
+    waiver: Option<&str>,
+    utc: &str,
+) -> HR<(J, Option<HintError>)> {
     let (mut summary, err) = _factcheck_eval(draft, st)?;
     let Some(err) = err else {
         if waiver.map(|w| !w.is_empty()).unwrap_or(false) {
@@ -758,7 +1008,9 @@ pub fn _factcheck_gate(draft: &Path, st: &J, waiver: Option<&str>, utc: &str) ->
         }
         return Ok((summary, None));
     };
-    let Some(w) = waiver.filter(|w| !w.is_empty()) else { return Ok((summary, Some(err))) };
+    let Some(w) = waiver.filter(|w| !w.is_empty()) else {
+        return Ok((summary, Some(err)));
+    };
     summary.set("status", "waived");
     summary.set("reason_code", err.code.clone());
     summary.set("waiver", w);
@@ -769,7 +1021,11 @@ pub fn _factcheck_gate(draft: &Path, st: &J, waiver: Option<&str>, utc: &str) ->
 /// 01 §1.2 소제목 → slots[*].rationale · confidence 재계산.
 pub fn _slot_rationales(payload: &Path, slots: &J) -> HR<J> {
     let subs = template::subsections(payload, "01-artifacts", "1.2")?;
-    let mut out = if slots.truthy() { slots.clone() } else { J::dict() };
+    let mut out = if slots.truthy() {
+        slots.clone()
+    } else {
+        J::dict()
+    };
     if let J::Dict(m) = &mut out {
         for (name, row) in m.0.iter_mut() {
             if !row.is_dict() {
@@ -783,10 +1039,17 @@ pub fn _slot_rationales(payload: &Path, slots: &J) -> HR<J> {
             }
             let texts: Vec<String> = subs
                 .iter()
-                .filter(|s| (keys.contains(&s["key"].display()) || keys.contains(&s["title"].display())) && s["text"].truthy())
+                .filter(|s| {
+                    (keys.contains(&s["key"].display()) || keys.contains(&s["title"].display()))
+                        && s["text"].truthy()
+                })
                 .map(|s| s["text"].display())
                 .collect();
-            let mut rat = if texts.is_empty() { None } else { Some(texts.join(" · ")) };
+            let mut rat = if texts.is_empty() {
+                None
+            } else {
+                Some(texts.join(" · "))
+            };
             if let Some(r) = &rat {
                 if r.chars().count() > _RATIONALE_MAX {
                     let head: String = r.chars().take(_RATIONALE_MAX - 1).collect();
@@ -811,7 +1074,10 @@ pub fn _update_payload_json(payload: &Path, fields: &[(&str, J)]) -> HR<()> {
 }
 
 fn git_head(repo: &Path) -> HR<Option<String>> {
-    let h = core::git_nocheck(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])?.stdout.trim().to_string();
+    let h = core::git_nocheck(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])?
+        .stdout
+        .trim()
+        .to_string();
     Ok(if h.is_empty() { None } else { Some(h) })
 }
 
@@ -821,24 +1087,54 @@ pub fn _finalize_provenance(repo: &Path, payload: &Path, st: &J) -> HR<()> {
     let head = git_head(repo)?;
     let sa = st["source_anchor"].clone();
     prov.set("source_anchor", sa.clone());
-    prov.set("source_anchor_is_head", if sa.truthy() { J::Bool(sa.as_str().is_some() && sa.as_str() == head.as_deref()) } else { J::Null });
+    prov.set(
+        "source_anchor_is_head",
+        if sa.truthy() {
+            J::Bool(sa.as_str().is_some() && sa.as_str() == head.as_deref())
+        } else {
+            J::Null
+        },
+    );
     let br = core::git_nocheck(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let b = br.stdout.trim();
-    prov.set("assembly_branch", if br.returncode == 0 && !b.is_empty() { js(b) } else { J::Null });
+    prov.set(
+        "assembly_branch",
+        if br.returncode == 0 && !b.is_empty() {
+            js(b)
+        } else {
+            J::Null
+        },
+    );
     core::write_json(&p, &prov)?;
     prov.set("payload_files", branch::payload_files(payload)?);
     core::write_json(&p, &prov)
 }
 
 pub fn _require_draft_equals_anchor(repo: &Path, payload: &Path, anchor: &str) -> HR<()> {
-    let mut want: Vec<(String, String)> =
-        branch::tree_entries(repo, anchor)?.iter().map(|e| (e["path"].display(), e["sha"].display())).collect();
+    let mut want: Vec<(String, String)> = branch::tree_entries(repo, anchor)?
+        .iter()
+        .map(|e| (e["path"].display(), e["sha"].display()))
+        .collect();
     let rels = branch::payload_files(payload)?;
     let mut got: Vec<(String, String)> = Vec::new();
     if !rels.is_empty() {
-        let input: String = rels.iter().map(|r| format!("{}\n", core::posix(&payload.join(r)))).collect();
-        let out = core::git_full(repo, &["hash-object", "--no-filters", "--stdin-paths"], true, Some(&input), &[])?.stdout;
-        got = rels.iter().cloned().zip(out.split_whitespace().map(str::to_string)).collect();
+        let input: String = rels
+            .iter()
+            .map(|r| format!("{}\n", core::posix(&payload.join(r))))
+            .collect();
+        let out = core::git_full(
+            repo,
+            &["hash-object", "--no-filters", "--stdin-paths"],
+            true,
+            Some(&input),
+            &[],
+        )?
+        .stdout;
+        got = rels
+            .iter()
+            .cloned()
+            .zip(out.split_whitespace().map(str::to_string))
+            .collect();
     }
     // dict semantics: last value per key wins
     let dedup = |v: &mut Vec<(String, String)>| {
@@ -850,7 +1146,8 @@ pub fn _require_draft_equals_anchor(repo: &Path, payload: &Path, anchor: &str) -
     };
     let (got, want) = (dedup(&mut got), dedup(&mut want));
     if got != want {
-        let mut diff: Vec<(String, String)> = got.iter().filter(|x| !want.contains(x)).cloned().collect();
+        let mut diff: Vec<(String, String)> =
+            got.iter().filter(|x| !want.contains(x)).cloned().collect();
         diff.extend(want.iter().filter(|x| !got.contains(x)).cloned());
         diff.sort();
         let paths: Vec<String> = diff.iter().take(10).map(|(p, _)| p.clone()).collect();
@@ -867,11 +1164,19 @@ pub fn _require_draft_equals_anchor(repo: &Path, payload: &Path, anchor: &str) -
 }
 
 pub fn _manifest_doc(repo: &Path, st: &J) -> HR<J> {
-    core::read_json_code(&repo.join(st["manifest"].display()), "HINT_MANIFEST_UNREADABLE")
+    core::read_json_code(
+        &repo.join(st["manifest"].display()),
+        "HINT_MANIFEST_UNREADABLE",
+    )
 }
 
-pub fn _require_binding_artifact(man: &J, repo: &Path, before_commit: bool) -> HR<(String, String)> {
-    let Some(r) = super::hooks::binding_artifact_path(man, Some(repo))?.filter(|s| !s.is_empty()) else {
+pub fn _require_binding_artifact(
+    man: &J,
+    repo: &Path,
+    before_commit: bool,
+) -> HR<(String, String)> {
+    let Some(r) = super::hooks::binding_artifact_path(man, Some(repo))?.filter(|s| !s.is_empty())
+    else {
         return fail(
             "HINT_CERTIFICATE_BINDING_ABSENT",
             format!(
@@ -901,11 +1206,26 @@ pub fn _subst_table(repo: &Path, st: &J) -> HR<J> {
     Ok(J::List(rows.into_iter().map(|(a, b)| jl![a, b]).collect()))
 }
 
-pub fn _lint(repo: &Path, payload: &Path, draft: &Path, st: &J, sealed: bool, historical_verify: bool) -> HR<Vec<J>> {
+pub fn _lint(
+    repo: &Path,
+    payload: &Path,
+    draft: &Path,
+    st: &J,
+    sealed: bool,
+    historical_verify: bool,
+) -> HR<Vec<J>> {
     let lin = _lineage_full(draft, &draft.join("payload"))?;
     let facts = template::load_snapshot(&draft.join("inputs").join(template::FACTS_SNAPSHOT))?;
-    let man = if repo.join(st["manifest"].display()).is_file() { _manifest_doc(repo, st)? } else { J::Null };
-    let bench = if st["bench_source"].truthy() { Some(PathBuf::from(st["bench_source"].display())) } else { None };
+    let man = if repo.join(st["manifest"].display()).is_file() {
+        _manifest_doc(repo, st)?
+    } else {
+        J::Null
+    };
+    let bench = if st["bench_source"].truthy() {
+        Some(PathBuf::from(st["bench_source"].display()))
+    } else {
+        None
+    };
     let subst = _subst_table(repo, st)?;
     template::lint(
         repo,
@@ -934,8 +1254,18 @@ pub struct LintFn {
     pub historical_verify: bool,
 }
 
-pub fn _lint_fn(draft: Option<&Path>, st: Option<&J>, workspace: Option<&Path>, historical_verify: bool) -> LintFn {
-    LintFn { draft: draft.map(Path::to_path_buf), st: st.cloned(), workspace: workspace.map(Path::to_path_buf), historical_verify }
+pub fn _lint_fn(
+    draft: Option<&Path>,
+    st: Option<&J>,
+    workspace: Option<&Path>,
+    historical_verify: bool,
+) -> LintFn {
+    LintFn {
+        draft: draft.map(Path::to_path_buf),
+        st: st.cloned(),
+        workspace: workspace.map(Path::to_path_buf),
+        historical_verify,
+    }
 }
 
 impl LintFn {
@@ -953,14 +1283,33 @@ impl LintFn {
         let dst = td.path().join("payload");
         branch::export_tree(repo, anchor, &dst)?;
         let ws = self.workspace.clone().unwrap_or_else(|| repo.to_path_buf());
-        Ok(J::List(_lint(&ws, &dst, draft, st, true, self.historical_verify)?))
+        Ok(J::List(_lint(
+            &ws,
+            &dst,
+            draft,
+            st,
+            true,
+            self.historical_verify,
+        )?))
     }
 }
 
 pub fn _fail_lint(issues: &[J], sealed: bool) -> HR<()> {
-    let codes: std::collections::BTreeSet<String> = issues.iter().map(|i| i["code"].display()).collect();
-    let lines: Vec<String> =
-        issues.iter().take(40).map(|i| format!("{}  {}:{}  {}", i["code"].display(), i["file"].display(), i["line"].display(), i["message"].display())).collect();
+    let codes: std::collections::BTreeSet<String> =
+        issues.iter().map(|i| i["code"].display()).collect();
+    let lines: Vec<String> = issues
+        .iter()
+        .take(40)
+        .map(|i| {
+            format!(
+                "{}  {}:{}  {}",
+                i["code"].display(),
+                i["file"].display(),
+                i["line"].display(),
+                i["message"].display()
+            )
+        })
+        .collect();
     fail(
         "HINT_LINT_FAILED",
         format!(
@@ -976,9 +1325,23 @@ pub fn _fail_lint(issues: &[J], sealed: bool) -> HR<()> {
 }
 
 // ── publish ────────────────────────────────────────────────────────────────────────────────────
+pub struct PublicationStamp<'a> {
+    pub utc: &'a str,
+    pub topic: &'a str,
+}
+
 /// 증거 → 발행기 구동 전의 수집(쓰기 = draft 안뿐 · publish · refacts 공용).
-#[allow(clippy::too_many_arguments)]
-pub fn _collect(repo: &Path, ev: &mut J, dn: &naming::DerivedName, utc: &str, topic: &str, draft: &Path, payload: &Path, lineage_add: &[String], docker: &J) -> HR<J> {
+pub fn _collect(
+    repo: &Path,
+    ev: &mut J,
+    dn: &naming::DerivedName,
+    stamp: &PublicationStamp<'_>,
+    paths: (&Path, &Path),
+    lineage_add: &[String],
+    docker: &J,
+) -> HR<J> {
+    let PublicationStamp { utc, topic } = *stamp;
+    let (draft, payload) = paths;
     let ident = evidence::identity(ev)?;
     let tool_snaps = evidence::tool_snapshots(repo, ev, draft)?;
     let env_observed = evidence::measurement_env_observed(repo, ev)?;
@@ -1001,7 +1364,8 @@ pub fn _collect(repo: &Path, ev: &mut J, dn: &naming::DerivedName, utc: &str, to
     let art = super::hooks::collect(repo, ev, payload, docker)?;
     evidence::bind_image_ledger_mut(ev, &art["build_ledger_vllm"])?;
     let bench_src = _bench_source(repo, ev);
-    let mut missing: std::collections::BTreeSet<String> = ev["missing"].items().iter().map(J::display).collect();
+    let mut missing: std::collections::BTreeSet<String> =
+        ev["missing"].items().iter().map(J::display).collect();
     for m in art["missing"].items() {
         missing.insert(m.display());
     }
@@ -1011,10 +1375,20 @@ pub fn _collect(repo: &Path, ev: &mut J, dn: &naming::DerivedName, utc: &str, to
     if err.truthy() && missing.iter().any(|m| m == "HINT_MISSING_NATIVE_LAUNCH") {
         let man = evidence::output_manifest(repo, &ev["topology"].display())?.unwrap_or(J::Null);
         let table = pii::substitution_table(repo, &man)?;
-        reasons.insert("HINT_MISSING_NATIVE_LAUNCH", format!("producer native_launch_error: {}", pii::substitute(&err.display(), &table, true)?));
+        reasons.insert(
+            "HINT_MISSING_NATIVE_LAUNCH",
+            format!(
+                "producer native_launch_error: {}",
+                pii::substitute(&err.display(), &table, true)?
+            ),
+        );
     }
     let absence = evidence::campaign_absence(ev, Some(repo))?;
-    if missing.iter().any(|m| m == "HINT_MISSING_CAMPAIGN_INSTANCE") && absence["reason"].truthy() {
+    if missing
+        .iter()
+        .any(|m| m == "HINT_MISSING_CAMPAIGN_INSTANCE")
+        && absence["reason"].truthy()
+    {
         reasons.insert("HINT_MISSING_CAMPAIGN_INSTANCE", absence["reason"].clone());
     }
     let vocab = naming::load_vocab(repo)?;
@@ -1038,8 +1412,16 @@ pub fn _collect(repo: &Path, ev: &mut J, dn: &naming::DerivedName, utc: &str, to
 }
 
 /// 수집 조각 + 발행 기록 → (facts, PAYLOAD.json 문서). 쓰기 0.
-#[allow(clippy::too_many_arguments)]
-pub fn _assemble(repo: &Path, ev: &J, dn: &naming::DerivedName, col: &J, utc: &str, topic: &str, manifest_rel: &str, man: &J) -> HR<(J, J)> {
+pub fn _assemble(
+    repo: &Path,
+    ev: &J,
+    dn: &naming::DerivedName,
+    col: &J,
+    stamp: &PublicationStamp<'_>,
+    manifest_rel: &str,
+    man: &J,
+) -> HR<(J, J)> {
+    let PublicationStamp { utc, topic } = *stamp;
     let art = &col["art"];
     let ident = &col["ident"];
     let task_class = man["task_class"].clone();
@@ -1051,16 +1433,28 @@ pub fn _assemble(repo: &Path, ev: &J, dn: &naming::DerivedName, col: &J, utc: &s
     let event_ledger_spans = J::List(evidence::event_ledger_spans(repo, ev)?);
     let event_campaign_boundary = evidence::event_campaign_boundary(repo, ev)?;
     let bench_definition = evidence::bench_definition(repo, ev)?;
-    let grade = template::cell_grade(&jd! {"measurement" => measurement.clone(), "measurement_config" => measurement_config.clone(), "task_class" => task_class.clone()})?;
+    let grade = template::cell_grade(
+        &jd! {"measurement" => measurement.clone(), "measurement_config" => measurement_config.clone(), "task_class" => task_class.clone()},
+    )?;
     let dataset_prov = evidence::dataset_provenance(repo, ev)?;
-    let bench_md = if col["bench_src"].truthy() && grade != "lite" { Some(template::render_bench_source(repo, &col["bench_src"])?) } else { None };
+    let bench_md = if col["bench_src"].truthy() && grade != "lite" {
+        Some(template::render_bench_source(repo, &col["bench_src"])?)
+    } else {
+        None
+    };
     let mut camp = jd! {"id" => ev["campaign_id"].clone(), "cell" => ev["cell"].clone(), "node" => ev["node"].clone(), "mode" => ev["mode"].clone()};
     let sealed = evidence::sealed_publication(repo, ev)?;
     let mut prior_approval = J::Null;
     if let Some(sealed) = sealed.filter(|s| s.truthy()) {
         if camp["id"].is_null() && sealed["campaign"].truthy() {
             camp.set("id", sealed["campaign"]["id"].clone());
-            camp.set("id_source", format!("봉인 페이로드 {}:PAYLOAD.json campaign.id(재생 전용 대체)", core::head_chars(&sealed["anchor"].display(), 12)));
+            camp.set(
+                "id_source",
+                format!(
+                    "봉인 페이로드 {}:PAYLOAD.json campaign.id(재생 전용 대체)",
+                    core::head_chars(&sealed["anchor"].display(), 12)
+                ),
+            );
         }
         if sealed["approval"].truthy() {
             let mut pa = sealed["approval"].clone();
@@ -1073,7 +1467,10 @@ pub fn _assemble(repo: &Path, ev: &J, dn: &naming::DerivedName, col: &J, utc: &s
         match mcamp.get_str("status") {
             Some("in-campaign") => {
                 camp.set("id", mcamp["id"].clone());
-                camp.set("id_source", format!("{}(재생 전용 대체)", mcamp["source"].display()));
+                camp.set(
+                    "id_source",
+                    format!("{}(재생 전용 대체)", mcamp["source"].display()),
+                );
             }
             Some("outside") => {
                 camp.set("membership", jd! {"status" => "outside", "id" => mcamp["id"].clone(), "source" => mcamp["source"].clone()});
@@ -1081,7 +1478,8 @@ pub fn _assemble(repo: &Path, ev: &J, dn: &naming::DerivedName, col: &J, utc: &s
             _ => {}
         }
     }
-    let pubj = jd! {"topic" => topic, "manifest_ref" => manifest_rel, "task_class" => task_class.clone()};
+    let pubj =
+        jd! {"topic" => topic, "manifest_ref" => manifest_rel, "task_class" => task_class.clone()};
     let lin = &col["lineage"];
     let or_list = |v: &J| if v.truthy() { v.clone() } else { J::list() };
     let art_more = [
@@ -1143,11 +1541,21 @@ pub fn _assemble(repo: &Path, ev: &J, dn: &naming::DerivedName, col: &J, utc: &s
 }
 
 /// PAYLOAD.json · LINEAGE(전체 · 수신자 요약) · PROVENANCE · 이름 확정 입력.
-pub fn _write_payload_meta(draft: &Path, payload: &Path, tag_name: &str, utc: &str, doc: &J, col: &J) -> HR<()> {
+pub fn _write_payload_meta(
+    draft: &Path,
+    payload: &Path,
+    tag_name: &str,
+    utc: &str,
+    doc: &J,
+    col: &J,
+) -> HR<()> {
     let inputs = draft.join("inputs");
     std::fs::create_dir_all(&inputs).map_err(|e| core::io_err(&e, &inputs))?;
     core::write_json(&inputs.join(lineage::LINEAGE_FULL_NAME), &col["lineage"])?;
-    core::write_json(&payload.join("LINEAGE.json"), &lineage::receiver_summary(&col["lineage"], &J::Null, &J::Null)?)?;
+    core::write_json(
+        &payload.join("LINEAGE.json"),
+        &lineage::receiver_summary(&col["lineage"], &J::Null, &J::Null)?,
+    )?;
     core::write_json(&inputs.join(NAMING_BASE_NAME), &col["naming_base"])?;
     core::write_json(&inputs.join(TAIL_SOURCES_NAME), &col["tail_sources"])?;
     core::write_json(&payload.join(branch::PAYLOAD_JSON), doc)?;
@@ -1181,7 +1589,10 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
     let repo = repo.as_path();
     let mut utc = core::require_utc(a.generated_utc, "--generated-utc")?;
     _check_selectors(a.campaign, a.cell, a.publication, a.replay, true)?;
-    let out_dir = a.out.filter(|s| !s.is_empty()).map(|o| core::resolve(Path::new(o)));
+    let out_dir = a
+        .out
+        .filter(|s| !s.is_empty())
+        .map(|o| core::resolve(Path::new(o)));
     if let Some(o) = &out_dir {
         _require_fresh_draft(o)?;
     }
@@ -1189,19 +1600,46 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
     evidence::qualification(&ev)?;
     artifacts::bind_image_git_release(repo, &mut ev, &a.docker)?;
     let label = evidence::topology_label(&evidence::identity(&ev)?)?;
-    let dn = super::hooks::derive_name(&evidence::naming_facts(repo, &ev)?, &naming::load_vocab(repo)?)?;
+    let dn = super::hooks::derive_name(
+        &evidence::naming_facts(repo, &ev)?,
+        &naming::load_vocab(repo)?,
+    )?;
     tag::check_ref_format(repo, &dn.tag)?;
     _require_name_pii_clean(repo, &dn.tag)?;
-    let (base_hit, remote_note) = _name_hit(repo, &dn.tag, a.remote, a.remote_check, a.replay || !a.remote_check)?;
+    let (base_hit, remote_note) = _name_hit(
+        repo,
+        &dn.tag,
+        a.remote,
+        a.remote_check,
+        a.replay || !a.remote_check,
+    )?;
     let topic = evidence::topic_for(&ev)?;
     let is_campaign = ev.get_str("mode") == Some("campaign");
-    let draft = out_dir.unwrap_or_else(|| repo.join(core::REL_DRAFTS).join(if is_campaign { topic.clone() } else { format!("replay__{topic}") }));
+    let draft = out_dir.unwrap_or_else(|| {
+        repo.join(core::REL_DRAFTS).join(if is_campaign {
+            topic.clone()
+        } else {
+            format!("replay__{topic}")
+        })
+    });
     _require_fresh_draft(&draft)?;
     let payload = draft.join("payload");
     if is_campaign {
         utc = _require_unbound_publication_time(repo, &topic, &utc)?;
     }
-    let col = _collect(repo, &mut ev, &dn, &utc, &topic, &draft, &payload, a.lineage_add, &a.docker)?;
+    let stamp = PublicationStamp {
+        utc: &utc,
+        topic: &topic,
+    };
+    let col = _collect(
+        repo,
+        &mut ev,
+        &dn,
+        &stamp,
+        (&draft, &payload),
+        a.lineage_add,
+        &a.docker,
+    )?;
     let (manifest_path, gate) = if is_campaign {
         let mp = super::hooks::drive_publisher(repo, &ev, &js(&topic), &js(&utc), &draft)?;
         _gate(repo, &p_j(&mp), "continue")?;
@@ -1209,7 +1647,11 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
     } else {
         let mp = &ev["publication"]["manifest_path"];
         if !mp.truthy() {
-            return fail("HINT_PUBLICATION_MANIFEST_ABSENT", format!("발행 기록 {topic} 의 work-manifest 가 없다 — 재생할 승격 기록이 없다."), None);
+            return fail(
+                "HINT_PUBLICATION_MANIFEST_ABSENT",
+                format!("발행 기록 {topic} 의 work-manifest 가 없다 — 재생할 승격 기록이 없다."),
+                None,
+            );
         }
         let mp = repo.join(mp.display());
         _gate(repo, &p_j(&mp), "continue")?;
@@ -1217,7 +1659,7 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
     };
     let manifest_rel = core::rel(repo, &manifest_path)?;
     let man = core::read_json_code(&manifest_path, "HINT_MANIFEST_UNREADABLE")?;
-    let (facts, doc) = _assemble(repo, &ev, &dn, &col, &utc, &topic, &manifest_rel, &man)?;
+    let (facts, doc) = _assemble(repo, &ev, &dn, &col, &stamp, &manifest_rel, &man)?;
     let prompts = template::render_scaffold(repo, &facts, &payload, None)?;
     _write_payload_meta(&draft, &payload, &dn.tag, &utc, &doc, &col)?;
     let head = git_head(repo)?;
@@ -1235,7 +1677,12 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
         "steps" => jd! {"publish" => jd! {"utc" => utc.clone(), "missing" => col["missing"].clone()}},
     };
     _save_state(&draft, &st)?;
-    let agent_requests: Vec<J> = col["art"]["agent_requests"].items().iter().filter(|r| r.is_dict()).map(|r| r["path"].clone()).collect();
+    let agent_requests: Vec<J> = col["art"]["agent_requests"]
+        .items()
+        .iter()
+        .filter(|r| r.is_dict())
+        .map(|r| r["path"].clone())
+        .collect();
     let tool_snapshots: Vec<J> = col["tool_snaps"]
         .items()
         .iter()
@@ -1256,9 +1703,20 @@ pub fn publish(repo: &Path, a: &PublishArgs) -> HR<J> {
 pub fn _applied_summary(aset: &J) -> J {
     let empty = J::dict();
     let aset = if aset.is_dict() { aset } else { &empty };
-    let patches: Vec<&J> = aset["patches"].items().iter().filter(|x| x.is_dict()).collect();
-    let probe = aset["probes"].items().iter().find(|x| x.is_dict() && x.get_str("tier") == Some("image-probe")).map(|x| js(&x["result"].display()));
-    let unobserved = patches.iter().filter(|x| disp_or_empty(&x["result"]).starts_with("unobserved")).count() as i64;
+    let patches: Vec<&J> = aset["patches"]
+        .items()
+        .iter()
+        .filter(|x| x.is_dict())
+        .collect();
+    let probe = aset["probes"]
+        .items()
+        .iter()
+        .find(|x| x.is_dict() && x.get_str("tier") == Some("image-probe"))
+        .map(|x| js(&x["result"].display()));
+    let unobserved = patches
+        .iter()
+        .filter(|x| disp_or_empty(&x["result"]).starts_with("unobserved"))
+        .count() as i64;
     jd! {"total" => patches.len() as i64, "unobserved" => unobserved, "image_probe" => J::from(probe)}
 }
 
@@ -1269,12 +1727,23 @@ pub fn _approval_probe(repo: &Path, ev: &J) -> HR<String> {
     }
     let ap = match evidence::approval_for(repo, &ev["campaign_id"], &ev["cell"], &ev["node"]) {
         Ok(a) => a,
-        Err(e) if !e.is_py() => return Ok(format!("기록 결함 {} — continue 가 막힌다(campaign_init --hint-approve 로 다시 적는다)", e.code)),
+        Err(e) if !e.is_py() => {
+            return Ok(format!(
+                "기록 결함 {} — continue 가 막힌다(campaign_init --hint-approve 로 다시 적는다)",
+                e.code
+            ))
+        }
         Err(e) => return Err(e),
     };
     match ap {
-        None => Ok("없음 — continue 전에 사람 Y/N 을 받아 campaign_init --hint-approve 로 적는다".into()),
-        Some(ap) => Ok(format!("있음({} · {})", ap["hitl_source"].display(), ap["approved_utc"].display())),
+        None => Ok(
+            "없음 — continue 전에 사람 Y/N 을 받아 campaign_init --hint-approve 로 적는다".into(),
+        ),
+        Some(ap) => Ok(format!(
+            "있음({} · {})",
+            ap["hitl_source"].display(),
+            ap["approved_utc"].display()
+        )),
     }
 }
 
@@ -1285,10 +1754,15 @@ fn pad_right(s: &str, w: usize) -> String {
 pub fn _print_publish(repo: &Path, res: &J) {
     let out = |s: String| io::outln(&s);
     let d = _show(repo, Path::new(&res["draft"].display()));
-    out(format!("{_OUT} publish — 스캐폴드 완료 · 정지(태그·브랜치 부수효과 0)"));
+    out(format!(
+        "{_OUT} publish — 스캐폴드 완료 · 정지(태그·브랜치 부수효과 0)"
+    ));
     out(format!("  기본 이름 {}  (꼬리 전 — continue 가 inputs/tail.json 으로 확정 · 중복이면 -t<YYMMDDHHMM>)", res["tag"].display()));
     if res["base_name_exists"].truthy() {
-        out(format!("  ⓘ 기본 이름이 이미 있다({}) — 꼬리가 가르지 않으면 이 발행은 timestamp 새 판이 된다", res["base_name_exists"].display()));
+        out(format!(
+            "  ⓘ 기본 이름이 이미 있다({}) — 꼬리가 가르지 않으면 이 발행은 timestamp 새 판이 된다",
+            res["base_name_exists"].display()
+        ));
     }
     if res["generated_utc"].truthy() {
         out(format!(
@@ -1302,15 +1776,39 @@ pub fn _print_publish(repo: &Path, res: &J) {
         ));
     }
     out(format!("  draft    {d}"));
-    out(format!("  모드     {} · 토픽 {} · work-manifest {}", res["mode"].display(), res["topic"].display(), res["manifest"].display()));
-    out(format!("  원격 충돌 확인 {} · 게이트 {}", res["remote_check"].display(), res["gate"].display()));
+    out(format!(
+        "  모드     {} · 토픽 {} · work-manifest {}",
+        res["mode"].display(),
+        res["topic"].display(),
+        res["manifest"].display()
+    ));
+    out(format!(
+        "  원격 충돌 확인 {} · 게이트 {}",
+        res["remote_check"].display(),
+        res["gate"].display()
+    ));
     out(format!("  승인     {}", res["approval"].display()));
     let missing: Vec<String> = res["missing"].items().iter().map(J::display).collect();
-    out(format!("  결손     {}", if missing.is_empty() { "없음".to_string() } else { missing.join(", ") }));
+    out(format!(
+        "  결손     {}",
+        if missing.is_empty() {
+            "없음".to_string()
+        } else {
+            missing.join(", ")
+        }
+    ));
     let ap = &res["applied"];
     if ap["total"].truthy() {
-        let probe = if ap["image_probe"].truthy() { ap["image_probe"].display() } else { "기록 없음".into() };
-        out(format!("  적용 판정 빌드 패치 {}개 중 미관측 {}개 · 이미지 탐침 {probe}", ap["total"].display(), ap["unobserved"].display()));
+        let probe = if ap["image_probe"].truthy() {
+            ap["image_probe"].display()
+        } else {
+            "기록 없음".into()
+        };
+        out(format!(
+            "  적용 판정 빌드 패치 {}개 중 미관측 {}개 · 이미지 탐침 {probe}",
+            ap["total"].display(),
+            ap["unobserved"].display()
+        ));
         if ap["unobserved"].truthy() && !disp_or_empty(&ap["image_probe"]).starts_with("done") {
             out("  ⚠ 이미지 탐침이 돌지 않은 채 판정했다 — 탐침(시작하지 않는 컨테이너의 create · cp · rm)은 기본이다: `--docker-read-only` \
                  로 껐다면 빼고 다시 publish 한다(새 --out 또는 draft 를 지운 뒤) · 측정 이미지가 이 호스트에 없으면 탐침할 수 없다\
@@ -1319,25 +1817,57 @@ pub fn _print_publish(repo: &Path, res: &J) {
         }
     }
     out(format!("  페이로드 파일 {}개", res["files"].len()));
-    let cands: Vec<&J> = res["tail_candidates"].items().iter().filter(|c| c.is_dict()).collect();
+    let cands: Vec<&J> = res["tail_candidates"]
+        .items()
+        .iter()
+        .filter(|c| c.is_dict())
+        .collect();
     if !cands.is_empty() {
         let parts: Vec<String> = cands
             .iter()
-            .map(|c| format!("{}({})", if c["token"].truthy() { c["token"].display() } else { c["error"].display() }, c["axis"].display()))
+            .map(|c| {
+                format!(
+                    "{}({})",
+                    if c["token"].truthy() {
+                        c["token"].display()
+                    } else {
+                        c["error"].display()
+                    },
+                    c["axis"].display()
+                )
+            })
             .collect();
-        out(format!("  꼬리 후보(강제 ✗ · 00 §0.9 · 이 셀을 가르는 노브만): {}", parts.join(" · ")));
+        out(format!(
+            "  꼬리 후보(강제 ✗ · 00 §0.9 · 이 셀을 가르는 노브만): {}",
+            parts.join(" · ")
+        ));
     }
     for rel in res["agent_requests"].items() {
-        out(format!("  Agent 저작 요청 {} — 첫 줄 경고를 지키고 본문을 쓴다(렌더러로 만들 수 없는 자리)", rel.display()));
+        out(format!(
+            "  Agent 저작 요청 {} — 첫 줄 경고를 지키고 본문을 쓴다(렌더러로 만들 수 없는 자리)",
+            rel.display()
+        ));
     }
     let prompts = res["prompts"].items();
     let todo = prompts.iter().filter(|p| !p["optional"].truthy()).count();
-    out(format!("\n채워야 할 PROMPT {todo}개(선택 {}개) — `<<AGENT:` 줄을 지시대로 바꾼다:", prompts.len() - todo));
+    out(format!(
+        "\n채워야 할 PROMPT {todo}개(선택 {}개) — `<<AGENT:` 줄을 지시대로 바꾼다:",
+        prompts.len() - todo
+    ));
     for p in prompts {
         let mut extra: Vec<String> = Vec::new();
         if p["blocks"].truthy() {
             if let Some(m) = p["blocks"].as_dict() {
-                let parts: Vec<String> = m.iter().map(|(k, v)| if v.truthy() { format!("{k}≥{}", v.display()) } else { k.to_string() }).collect();
+                let parts: Vec<String> = m
+                    .iter()
+                    .map(|(k, v)| {
+                        if v.truthy() {
+                            format!("{k}≥{}", v.display())
+                        } else {
+                            k.to_string()
+                        }
+                    })
+                    .collect();
                 extra.push(format!("블록 {}", parts.join(", ")));
             }
         }
@@ -1354,34 +1884,61 @@ pub fn _print_publish(repo: &Path, res: &J) {
             p["section"].display(),
             title,
             p["question"].display(),
-            if extra.is_empty() { String::new() } else { format!("  [{}]", extra.join(" · ")) }
+            if extra.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", extra.join(" · "))
+            }
         ));
     }
     let rl = res["reading_list"].items();
     let total: i64 = rl.iter().map(|x| py_int(&x["bytes"])).sum();
-    out(format!("\nLINEAGE 읽기 목록 {}건 · {} B(계층 → 깊이 → 관련도 → 날짜 · 모호 해소 문서는 뒤):", rl.len(), thousands(total)));
+    out(format!(
+        "\nLINEAGE 읽기 목록 {}건 · {} B(계층 → 깊이 → 관련도 → 날짜 · 모호 해소 문서는 뒤):",
+        rl.len(),
+        thousands(total)
+    ));
     for x in rl.iter().take(60) {
-        let kind = if x["kind"].truthy() { x["kind"].display() } else { "?".into() };
+        let kind = if x["kind"].truthy() {
+            x["kind"].display()
+        } else {
+            "?".into()
+        };
         out(format!(
             "  d{} {} {}  ({} B{})",
             x["depth"].display(),
             pad_right(&kind, 10),
             x["path"].display(),
             thousands(py_int(&x["bytes"])),
-            if x.get_str("tier") == Some("ambiguous") { " · 모호 해소" } else { "" }
+            if x.get_str("tier") == Some("ambiguous") {
+                " · 모호 해소"
+            } else {
+                ""
+            }
         ));
     }
     if rl.len() > 60 {
-        out(format!("  … 외 {}건 — {d}/payload/LINEAGE.json", rl.len() - 60));
+        out(format!(
+            "  … 외 {}건 — {d}/payload/LINEAGE.json",
+            rl.len() - 60
+        ));
     }
     let cli = _cli(repo);
     out("\n발췌는 **치환 후 원문**에서 그대로 옮긴다(자리표시를 추측하지 않는다):".into());
     out(format!("  {cli} excerpt --draft {d} --source <문서 stem|경로|artifacts 파일명|<도구>@<rev12>> [--lines a-b] [--numbered]"));
     out("  (비-마크다운 출처의 발췌 머리 `§L<a>-<b>` 는 --numbered 가 줄마다 붙이는 `L<n>` 번호 그대로)".into());
-    let snaps: Vec<String> = res["tool_snapshots"].items().iter().map(J::display).collect();
+    let snaps: Vec<String> = res["tool_snapshots"]
+        .items()
+        .iter()
+        .map(J::display)
+        .collect();
     out(format!(
         "  측정 도구 원문 스냅샷(발췌 출처 토큰 · 03 §3.4): {}",
-        if snaps.is_empty() { "없음 — 도구가 정한 인자는 원문 없이 단정하지 않는다".to_string() } else { snaps.join(" · ") }
+        if snaps.is_empty() {
+            "없음 — 도구가 정한 인자는 원문 없이 단정하지 않는다".to_string()
+        } else {
+            snaps.join(" · ")
+        }
     ));
     out("저작 중 확인(부수효과 0):".into());
     out(format!("  {cli} lint --draft {d}"));
@@ -1394,9 +1951,16 @@ pub fn _print_publish(repo: &Path, res: &J) {
 
 pub fn cmd_publish(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
-    let lineage_add = a.l("lineage_add");
-    let (campaign, cell, publication, node, gu, out, remote) =
-        (a.s("campaign"), a.s("cell"), a.s("publication"), a.s("node"), a.s("generated_utc"), a.s("out"), a.s("remote").unwrap_or_else(|| "origin".into()));
+    let lineage_add = a.l("lineage-add");
+    let (campaign, cell, publication, node, gu, out, remote) = (
+        a.s("campaign"),
+        a.s("cell"),
+        a.s("publication"),
+        a.s("node"),
+        a.s("generated-utc"),
+        a.s("out"),
+        a.s("remote").unwrap_or_else(|| "origin".into()),
+    );
     let pa = PublishArgs {
         campaign: campaign.as_deref(),
         cell: cell.as_deref(),
@@ -1407,7 +1971,7 @@ pub fn cmd_publish(a: &Args) -> HR<i32> {
         lineage_add: &lineage_add,
         out: out.as_deref(),
         remote: &remote,
-        remote_check: !a.b("no_remote_check"),
+        remote_check: !a.b("no-remote-check"),
         docker: _publish_runner(a),
     };
     let res = publish(&repo, &pa)?;
@@ -1427,10 +1991,23 @@ pub fn _read_tail(draft: &Path) -> HR<J> {
     }
     let doc = match load_json_typed(&p) {
         Ok(d) => d,
-        Err((ty, e)) => return fail("HINT_TAIL_FORMAT", format!("inputs/{TAIL_NAME} 를 JSON 으로 읽을 수 없다: {ty}: {e}"), None),
+        Err((ty, e)) => {
+            return fail(
+                "HINT_TAIL_FORMAT",
+                format!("inputs/{TAIL_NAME} 를 JSON 으로 읽을 수 없다: {ty}: {e}"),
+                None,
+            )
+        }
     };
     if !doc.is_list() {
-        return fail("HINT_TAIL_FORMAT", format!("inputs/{TAIL_NAME} 최상위는 행 목록이다(빈 꼬리 = []): {}", doc.type_name()), None);
+        return fail(
+            "HINT_TAIL_FORMAT",
+            format!(
+                "inputs/{TAIL_NAME} 최상위는 행 목록이다(빈 꼬리 = []): {}",
+                doc.type_name()
+            ),
+            None,
+        );
     }
     Ok(doc)
 }
@@ -1449,26 +2026,49 @@ pub fn _tail_issues(draft: &Path) -> HR<Vec<J>> {
     let rel = format!("inputs/{TAIL_NAME}");
     let tail = match _read_tail(draft) {
         Ok(t) => t,
-        Err(e) if !e.is_py() => return Ok(vec![jd! {"code" => e.code, "file" => rel, "line" => 1, "message" => e.message}]),
+        Err(e) if !e.is_py() => {
+            return Ok(vec![
+                jd! {"code" => e.code, "file" => rel, "line" => 1, "message" => e.message},
+            ])
+        }
         Err(e) => return Err(e),
     };
     let src = read_tail_sources(draft)?;
-    Ok(naming::validate_tail(&tail, &src)?.into_iter().map(|(c, m)| jd! {"code" => c, "file" => rel.clone(), "line" => 1, "message" => m}).collect())
+    Ok(naming::validate_tail(&tail, &src)?
+        .into_iter()
+        .map(|(c, m)| jd! {"code" => c, "file" => rel.clone(), "line" => 1, "message" => m})
+        .collect())
 }
 
-pub fn _confirm_name(repo: &Path, draft: &Path, st: &mut J, payload: &Path, remote: &str, tolerate_remote: bool, git_repo: Option<&Path>) -> HR<J> {
+pub fn _confirm_name(
+    repo: &Path,
+    draft: &Path,
+    st: &mut J,
+    payload: &Path,
+    remote: &str,
+    tolerate_remote: bool,
+    git_repo: Option<&Path>,
+) -> HR<J> {
     let tail = _read_tail(draft)?;
     let sources = read_tail_sources(draft)?;
     let probs = naming::validate_tail(&tail, &sources)?;
     if let Some((c0, _)) = probs.first() {
-        let lines: Vec<String> = probs.iter().take(12).map(|(c, m)| format!("{c}  {m}")).collect();
+        let lines: Vec<String> = probs
+            .iter()
+            .take(12)
+            .map(|(c, m)| format!("{c}  {m}"))
+            .collect();
         return fail(
             c0,
             format!("이름 꼬리 결함 {}건(inputs/{TAIL_NAME}) — 커밋하지 않았다:\n  {}", probs.len(), lines.join("\n  ")),
             Some("근거는 이 셀의 서빙 설정(inputs/tail_sources.json 에 있는 파일 · 키)에서 값 그대로 옮긴다 · `hint.sh lint` 로 미리 본다."),
         );
     }
-    let base = if st["base_tag"].truthy() { st["base_tag"].display() } else { st["tag"].display() };
+    let base = if st["base_tag"].truthy() {
+        st["base_tag"].display()
+    } else {
+        st["tag"].display()
+    };
     let mut name = naming::compose_name(&base, &tail)?;
     let g = git_repo.unwrap_or(repo);
     let (hit, mut note) = _name_hit(g, &name, remote, true, tolerate_remote)?;
@@ -1489,12 +2089,25 @@ pub fn _confirm_name(repo: &Path, draft: &Path, st: &mut J, payload: &Path, remo
     }
     tag::check_ref_format(g, &name)?;
     _require_name_pii_clean(repo, &name)?;
-    let base_doc = core::read_json_code(&draft.join("inputs").join(NAMING_BASE_NAME), "HINT_NAMING_BASE_UNREADABLE")?;
+    let base_doc = core::read_json_code(
+        &draft.join("inputs").join(NAMING_BASE_NAME),
+        "HINT_NAMING_BASE_UNREADABLE",
+    )?;
     let naming_doc = naming::apply_tail(&base_doc, &tail, ts.as_deref())?;
-    let changed = template::update_facts(repo, payload, &jd! {"tag" => name.clone(), "naming" => naming_doc.clone()}, None)?;
+    let changed = template::update_facts(
+        repo,
+        payload,
+        &jd! {"tag" => name.clone(), "naming" => naming_doc.clone()},
+        None,
+    )?;
     let pj = payload.join(branch::PAYLOAD_JSON);
     let mut doc = core::read_json_code(&pj, "HINT_PAYLOAD_JSON_UNREADABLE")?;
-    if !py_eq(&doc["tag"], &js(&name)) || !doc.get("naming").map(|n| py_eq(n, &naming_doc)).unwrap_or(false) {
+    if !py_eq(&doc["tag"], &js(&name))
+        || !doc
+            .get("naming")
+            .map(|n| py_eq(n, &naming_doc))
+            .unwrap_or(false)
+    {
         doc.set("tag", name.clone());
         doc.set("naming", naming_doc.clone());
         core::write_json(&pj, &doc)?;
@@ -1505,14 +2118,22 @@ pub fn _confirm_name(repo: &Path, draft: &Path, st: &mut J, payload: &Path, remo
         prov.set("tag", name.clone());
         core::write_json(&pp, &prov)?;
     }
-    let tail_tokens: Vec<J> = tail.items().iter().filter(|r| r.is_dict()).map(|r| r["token"].clone()).collect();
+    let tail_tokens: Vec<J> = tail
+        .items()
+        .iter()
+        .filter(|r| r.is_dict())
+        .map(|r| r["token"].clone())
+        .collect();
     let rec = jd! {
         "base" => base, "final" => name.clone(), "tail" => J::List(tail_tokens), "timestamp" => J::from(ts.clone()),
         "collision" => J::from(hit.clone()), "remote_check" => note, "facts_changed" => J::from(changed),
     };
     if st["tag"].as_str() != Some(name.as_str()) {
         let extra = match &ts {
-            Some(t) => format!(" (기본 이름 · 꼬리 합친 이름이 이미 있어({}) timestamp {t} 를 붙였다)", J::from(hit.clone()).display()),
+            Some(t) => format!(
+                " (기본 이름 · 꼬리 합친 이름이 이미 있어({}) timestamp {t} 를 붙였다)",
+                J::from(hit.clone()).display()
+            ),
             None => String::new(),
         };
         _log(&format!("이름 확정: {name}{extra}"));
@@ -1522,17 +2143,29 @@ pub fn _confirm_name(repo: &Path, draft: &Path, st: &mut J, payload: &Path, remo
     Ok(rec)
 }
 
-pub fn _resolve_guide(repo: &Path, st: &mut J, draft: &Path, remote: &str, pinned: Option<&str>, no_push: bool) -> HR<J> {
+pub fn _resolve_guide(
+    repo: &Path,
+    st: &mut J,
+    draft: &Path,
+    remote: &str,
+    pinned: Option<&str>,
+    no_push: bool,
+) -> HR<J> {
     if pinned.is_some() && !no_push {
         return fail(
             "HINT_GUIDE_PIN_REQUIRES_NO_PUSH",
             "--guide-commit(원격 조회 없는 안내 커밋 지정)은 --no-push(오프라인 재생)와만 쓴다.",
-            Some("push 까지 가는 발행은 원격 hint 브랜치의 안내 커밋을 읽어 부모로 삼는다(지정 ✗)."),
+            Some(
+                "push 까지 가는 발행은 원격 hint 브랜치의 안내 커밋을 읽어 부모로 삼는다(지정 ✗).",
+            ),
         );
     }
     let (sha, fmt) = branch::guide_commit(repo, remote, pinned)?;
-    let source =
-        if pinned.is_some() { "pinned(--guide-commit · 원격 조회 ✗ · 오프라인 재생)".to_string() } else { format!("{remote}: ls-remote {}(읽기)", core::HINT_BRANCH_REF) };
+    let source = if pinned.is_some() {
+        "pinned(--guide-commit · 원격 조회 ✗ · 오프라인 재생)".to_string()
+    } else {
+        format!("{remote}: ls-remote {}(읽기)", core::HINT_BRANCH_REF)
+    };
     let g = jd! {"sha" => sha, "format" => fmt, "source" => source};
     if !st.get("guide").map(|x| py_eq(x, &g)).unwrap_or(false) {
         st.set("guide", g.clone());
@@ -1554,7 +2187,9 @@ pub fn _seal_lineage(repo: &Path, draft: &Path, st: &J, payload: &Path) -> HR<J>
     if !p.is_file() || !lineage_same(&p, &summ)? {
         core::write_json(&p, &summ)?;
     }
-    Ok(jd! {"sealed_sources" => snap.len() as i64, "excerpt_sources" => cited["excerpt_counts"].len() as i64})
+    Ok(
+        jd! {"sealed_sources" => snap.len() as i64, "excerpt_sources" => cited["excerpt_counts"].len() as i64},
+    )
 }
 
 /// `json.loads(p.read_text()) == json.loads(core.dumps(summary))` (an unreadable file is Python's exception).
@@ -1563,7 +2198,8 @@ fn lineage_same(p: &Path, summary: &J) -> HR<bool> {
         Ok(v) => v,
         Err((ty, e)) => return Err(py_err(&ty, e)),
     };
-    let want = crate::value::loads(&core::dumps(summary)).map_err(|e| py_err("JSONDecodeError", e))?;
+    let want =
+        crate::value::loads(&core::dumps(summary)).map_err(|e| py_err("JSONDecodeError", e))?;
     Ok(py_eq(&cur, &want))
 }
 
@@ -1591,27 +2227,56 @@ pub fn _lineage_full(draft: &Path, payload: &Path) -> HR<J> {
     }
     fail(
         "HINT_LINEAGE_UNREADABLE",
-        format!("전체 계보가 없다(draft inputs/{}) — 페이로드 LINEAGE.json 은 수신자 요약이다.", lineage::LINEAGE_FULL_NAME),
+        format!(
+            "전체 계보가 없다(draft inputs/{}) — 페이로드 LINEAGE.json 은 수신자 요약이다.",
+            lineage::LINEAGE_FULL_NAME
+        ),
         Some("`hint.sh refacts --draft <draft>` 로 계보를 다시 파생한다."),
     )
 }
 
 /// continue 끝 카탈로그 커밋 → {status: committed|unchanged|skipped-dirty, …}.
 pub fn _commit_catalog(repo: &Path, tagname: &str) -> HR<J> {
-    let st = core::git_nocheck(repo, &["status", "--porcelain=v1", "-z", "--untracked-files=no"])?;
+    let st = core::git_nocheck(
+        repo,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+    )?;
     if st.returncode != 0 {
-        return fail("HINT_CATALOG_COMMIT_FAILED", format!("git status 실패(rc={}): {}", st.returncode, core::tail_chars(st.stderr.trim(), 300)), None);
+        return fail(
+            "HINT_CATALOG_COMMIT_FAILED",
+            format!(
+                "git status 실패(rc={}): {}",
+                st.returncode,
+                core::tail_chars(st.stderr.trim(), 300)
+            ),
+            None,
+        );
     }
-    let changed: Vec<String> = st.stdout.split('\0').filter(|e| e.chars().count() > 3).map(|e| e.chars().skip(3).collect()).collect();
-    let mut others: Vec<String> = changed.iter().filter(|x| !_CATALOG_PATHS.contains(&x.as_str())).cloned().collect();
+    let changed: Vec<String> = st
+        .stdout
+        .split('\0')
+        .filter(|e| e.chars().count() > 3)
+        .map(|e| e.chars().skip(3).collect())
+        .collect();
+    let mut others: Vec<String> = changed
+        .iter()
+        .filter(|x| !_CATALOG_PATHS.contains(&x.as_str()))
+        .cloned()
+        .collect();
     others.sort();
     let mut untracked: Vec<String> = Vec::new();
     for x in _CATALOG_PATHS {
-        if repo.join(x).is_file() && core::git_nocheck(repo, &["ls-files", "--error-unmatch", "--", x])?.returncode != 0 {
+        if repo.join(x).is_file()
+            && core::git_nocheck(repo, &["ls-files", "--error-unmatch", "--", x])?.returncode != 0
+        {
             untracked.push(x.to_string());
         }
     }
-    let mut mine: std::collections::BTreeSet<String> = changed.iter().filter(|x| _CATALOG_PATHS.contains(&x.as_str())).cloned().collect();
+    let mut mine: std::collections::BTreeSet<String> = changed
+        .iter()
+        .filter(|x| _CATALOG_PATHS.contains(&x.as_str()))
+        .cloned()
+        .collect();
     mine.extend(untracked);
     let mine: Vec<String> = mine.into_iter().collect();
     if mine.is_empty() {
@@ -1635,20 +2300,49 @@ pub fn _commit_catalog(repo: &Path, tagname: &str) -> HR<J> {
     cm.extend(mine.iter().map(String::as_str));
     let r = core::git_nocheck(repo, &cm)?;
     if r.returncode != 0 {
-        let text = if !r.stderr.is_empty() { r.stderr.clone() } else { r.stdout.clone() };
+        let text = if !r.stderr.is_empty() {
+            r.stderr.clone()
+        } else {
+            r.stdout.clone()
+        };
         return fail(
             "HINT_CATALOG_COMMIT_FAILED",
-            format!("카탈로그 커밋 실패(rc={} — 훅 · 신원 설정을 확인한다 · 우회 ✗): {}", r.returncode, core::tail_chars(py_strip(&text), 400)),
+            format!(
+                "카탈로그 커밋 실패(rc={} — 훅 · 신원 설정을 확인한다 · 우회 ✗): {}",
+                r.returncode,
+                core::tail_chars(py_strip(&text), 400)
+            ),
             Some("원인을 고친 뒤 continue 를 다시 실행한다(카탈로그 파생 · 커밋은 멱등)."),
         );
     }
-    let sha = core::git(repo, &["rev-parse", "HEAD"])?.stdout.trim().to_string();
+    let sha = core::git(repo, &["rev-parse", "HEAD"])?
+        .stdout
+        .trim()
+        .to_string();
     Ok(jd! {"status" => "committed", "commit" => sha, "paths" => J::from(mine)})
 }
 
 pub fn _hint_clone_repo(workspace: &Path, hint_clone: &Path) -> HR<PathBuf> {
     let g = core::resolve(hint_clone);
-    if core::git_nocheck(&g, &["rev-parse", "--is-inside-work-tree"]).map(|p| p.returncode).unwrap_or(1) != 0 {
+    let is_requested_root =
+        |path: &[u8]| path.strip_suffix(b"\n") == Some(g.as_os_str().as_bytes());
+    let worktree = core::git_bytes(&g, &["rev-parse", "--show-toplevel"], false)
+        .ok()
+        .flatten();
+    let is_repo_root = match worktree {
+        Some(path) => is_requested_root(&path),
+        None => core::git_bytes(
+            &g,
+            &["rev-parse", "--is-bare-repository", "--absolute-git-dir"],
+            false,
+        )
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(|path| path.strip_prefix(b"true\n"))
+        .is_some_and(is_requested_root),
+    };
+    if !is_repo_root {
         return fail(
             "HINT_CLONE_NOT_A_REPO",
             format!("--hint-clone {} 이 git 저장소가 아니다.", core::posix(&g)),
@@ -1656,7 +2350,11 @@ pub fn _hint_clone_repo(workspace: &Path, hint_clone: &Path) -> HR<PathBuf> {
         );
     }
     if g == core::resolve(workspace) {
-        return fail("HINT_CLONE_IS_WORKSPACE", "--hint-clone 이 워크스페이스 자신이다 — 별도 저장소여야 한다(SUB_GIT_LOCAL_ONLY).", None);
+        return fail(
+            "HINT_CLONE_IS_WORKSPACE",
+            "--hint-clone 이 워크스페이스 자신이다 — 별도 저장소여야 한다(SUB_GIT_LOCAL_ONLY).",
+            None,
+        );
     }
     Ok(g)
 }
@@ -1674,7 +2372,9 @@ pub struct ContinueArgs<'a> {
 }
 
 pub fn continue_(repo: &Path, draft: &Path, a: &ContinueArgs, hint_clone: Option<&Path>) -> HR<J> {
-    let Some(hc) = hint_clone else { return _continue(repo, draft, a, None) };
+    let Some(hc) = hint_clone else {
+        return _continue(repo, draft, a, None);
+    };
     let g = _hint_clone_repo(repo, hc)?;
     let prev = core::set_aux_root(Some(&core::resolve(repo)));
     let r = _continue(repo, draft, a, Some(&g));
@@ -1695,11 +2395,19 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
     // ① 승인 — 부수효과 0
     let approval = _approval(repo, &st, a.approved_by, a.approved_utc)?;
     let waiver = match a.factcheck_waiver {
-        Some(w) => Some(_one_line_utterance(Some(w), "HINT_FACTCHECK_WAIVER_INVALID", "--factcheck-waiver")?),
+        Some(w) => Some(_one_line_utterance(
+            Some(w),
+            "HINT_FACTCHECK_WAIVER_INVALID",
+            "--factcheck-waiver",
+        )?),
         None => None,
     };
     if a.guide_commit.is_some() && !a.no_push {
-        return fail("HINT_GUIDE_PIN_REQUIRES_NO_PUSH", "--guide-commit(원격 조회 없는 안내 커밋 지정)은 --no-push(오프라인 재생)와만 쓴다.", None);
+        return fail(
+            "HINT_GUIDE_PIN_REQUIRES_NO_PUSH",
+            "--guide-commit(원격 조회 없는 안내 커밋 지정)은 --no-push(오프라인 재생)와만 쓴다.",
+            None,
+        );
     }
     if !a.no_push {
         _require_central(repo, "continue(push 포함)")?;
@@ -1708,13 +2416,21 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
     if let Some(cs) = &commit_step {
         _require_draft_equals_anchor(g, &payload, &cs["anchor"].display())?;
     }
-    let utc = if st["commit_utc"].truthy() { st["commit_utc"].display() } else { utc_arg.clone() };
+    let utc = if st["commit_utc"].truthy() {
+        st["commit_utc"].display()
+    } else {
+        utc_arg.clone()
+    };
     if st["commit_utc"].truthy() && st["commit_utc"].display() != utc_arg {
         _log(&format!("커밋 시각은 첫 커밋 때 적은 {} 를 다시 쓴다(재개 · 같은 메시지·시각이어야 중복 커밋이 없다).", st["commit_utc"].display()));
     }
     if commit_step.is_none() {
         let facts = template::load_snapshot(&draft.join("inputs").join(template::FACTS_SNAPSHOT))?;
-        let slots_in = if facts["slots"].truthy() { facts["slots"].clone() } else { J::dict() };
+        let slots_in = if facts["slots"].truthy() {
+            facts["slots"].clone()
+        } else {
+            J::dict()
+        };
         let slots = _slot_rationales(&payload, &slots_in)?;
         let (fc_summary, fc_err) = _factcheck_gate(draft, &st, waiver.as_deref(), &utc_arg)?;
         let changed = template::update_facts(
@@ -1723,16 +2439,39 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
             &jd! {"approval" => approval.clone(), "slots" => slots.clone(), "factcheck" => fc_summary.clone()},
             None,
         )?;
-        _update_payload_json(&payload, &[("approval", approval.clone()), ("slots", slots), ("factcheck", fc_summary.clone())])?;
-        _mark(draft, &mut st, "approval", jd! {"approval" => approval.clone(), "facts_changed" => J::from(changed)})?;
+        _update_payload_json(
+            &payload,
+            &[
+                ("approval", approval.clone()),
+                ("slots", slots),
+                ("factcheck", fc_summary.clone()),
+            ],
+        )?;
+        _mark(
+            draft,
+            &mut st,
+            "approval",
+            jd! {"approval" => approval.clone(), "facts_changed" => J::from(changed)},
+        )?;
         template::refresh(&payload)?;
         let issues = _lint(repo, &payload, draft, &st, false, false)?;
         if !issues.is_empty() {
-            let codes: std::collections::BTreeSet<String> = issues.iter().map(|i| i["code"].display()).collect();
-            _mark(draft, &mut st, "lint", jd! {"ok" => false, "codes" => J::from(codes.into_iter().collect::<Vec<_>>())})?;
+            let codes: std::collections::BTreeSet<String> =
+                issues.iter().map(|i| i["code"].display()).collect();
+            _mark(
+                draft,
+                &mut st,
+                "lint",
+                jd! {"ok" => false, "codes" => J::from(codes.into_iter().collect::<Vec<_>>())},
+            )?;
             _fail_lint(&issues, false)?;
         }
-        _mark(draft, &mut st, "lint", jd! {"ok" => true, "sealed" => false})?;
+        _mark(
+            draft,
+            &mut st,
+            "lint",
+            jd! {"ok" => true, "sealed" => false},
+        )?;
         let mut fc_step = jd! {"ok" => fc_err.is_none()};
         if let Some(m) = fc_summary.as_dict() {
             for (k, v) in m.iter() {
@@ -1750,8 +2489,14 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
         template::seal_prompts(&payload, &template::payload_docs(&facts)?)?;
         let issues = _lint(repo, &payload, draft, &st, true, false)?;
         if !issues.is_empty() {
-            let codes: std::collections::BTreeSet<String> = issues.iter().map(|i| i["code"].display()).collect();
-            _mark(draft, &mut st, "lint", jd! {"ok" => false, "sealed" => true, "codes" => J::from(codes.into_iter().collect::<Vec<_>>())})?;
+            let codes: std::collections::BTreeSet<String> =
+                issues.iter().map(|i| i["code"].display()).collect();
+            _mark(
+                draft,
+                &mut st,
+                "lint",
+                jd! {"ok" => false, "sealed" => true, "codes" => J::from(codes.into_iter().collect::<Vec<_>>())},
+            )?;
             _fail_lint(&issues, true)?;
         }
         _mark(draft, &mut st, "lint", jd! {"ok" => true, "sealed" => true})?;
@@ -1772,20 +2517,40 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
             _save_state(draft, &st)?;
             let message = branch::commit_message(&payload, &utc)?;
             let guide = st["guide"]["sha"].display();
-            let anchor = super::hooks::commit_payload(g, &payload, &message, &utc, Some(&guide), None)?;
-            _mark(draft, &mut st, "commit", jd! {"anchor" => anchor.clone(), "utc" => utc.clone(), "guide" => guide})?;
+            let anchor =
+                super::hooks::commit_payload(g, &payload, &message, &utc, Some(&guide), None)?;
+            _mark(
+                draft,
+                &mut st,
+                "commit",
+                jd! {"anchor" => anchor.clone(), "utc" => utc.clone(), "guide" => guide},
+            )?;
             anchor
         }
     };
     // ⑥ 승격 목표 → 게이트 재확인
     if _step(&st, "target").is_none() {
-        if st.get_str("mode") != Some("campaign") && !draft.join("inputs").join("pii.json").is_file() {
+        if st.get_str("mode") != Some("campaign")
+            && !draft.join("inputs").join("pii.json").is_file()
+        {
             let sel = sel_of(&st);
-            let pubn = if sel["publication"].truthy() { sel["publication"].clone() } else { js(&topic) };
+            let pubn = if sel["publication"].truthy() {
+                sel["publication"].clone()
+            } else {
+                js(&topic)
+            };
             let ev = evidence::from_publication(repo, &pubn, &sel["node"], &a.docker)?;
             evidence::publisher_inputs(repo, &ev, draft)?;
         }
-        evidence::set_promotion_target(repo, &js(&topic), &js(&tagname), &js(&label), &js(&anchor), &js(&utc), Some(draft))?;
+        evidence::set_promotion_target(
+            repo,
+            &js(&topic),
+            &js(&tagname),
+            &js(&label),
+            &js(&anchor),
+            &js(&utc),
+            Some(draft),
+        )?;
         _mark(draft, &mut st, "target", jd! {"anchor" => anchor.clone()})?;
     }
     let man = _manifest_doc(repo, &st)?;
@@ -1806,11 +2571,23 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
         "manifest_ref" => st["manifest"].clone(), "bench_ref" => bench_ref, "bench_kind" => bench_kind,
     };
     let message = tag::annotation(&brief, &fields)?;
-    let obj = match tag::seal(g, &tagname, &anchor, &message, &utc, if a.no_push { None } else { Some(a.remote) }) {
+    let obj = match tag::seal(
+        g,
+        &tagname,
+        &anchor,
+        &message,
+        &utc,
+        if a.no_push { None } else { Some(a.remote) },
+    ) {
         Ok(o) => o,
         Err(e) => {
             if let Some(p) = &e.problems {
-                _mark(draft, &mut st, "seal", jd! {"ok" => false, "codes" => J::from(tag::problem_codes(p)?)})?;
+                _mark(
+                    draft,
+                    &mut st,
+                    "seal",
+                    jd! {"ok" => false, "codes" => J::from(tag::problem_codes(p)?)},
+                )?;
             }
             return Err(e);
         }
@@ -1824,21 +2601,39 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
     }
     if !vprobs.is_empty() {
         let codes = tag::problem_codes(&vprobs)?;
-        _mark(draft, &mut st, "verify", jd! {"ok" => false, "codes" => J::from(codes.clone()), "infos" => J::List(infos.clone())})?;
+        _mark(
+            draft,
+            &mut st,
+            "verify",
+            jd! {"ok" => false, "codes" => J::from(codes.clone()), "infos" => J::List(infos.clone())},
+        )?;
         let head: Vec<String> = vprobs.iter().take(30).cloned().collect();
         return fail(
             "HINT_LOCAL_VERIFY_FAILED",
-            format!("봉인한 태그의 로컬 검증 {}건({}):\n  {}", vprobs.len(), codes.join(", "), head.join("\n  ")),
+            format!(
+                "봉인한 태그의 로컬 검증 {}건({}):\n  {}",
+                vprobs.len(),
+                codes.join(", "),
+                head.join("\n  ")
+            ),
             Some("각 code 의 자리를 고친다 — 검증되지 않은 태그는 밀지 않는다(D10)."),
         );
     }
-    _mark(draft, &mut st, "verify", jd! {"ok" => true, "tag_object" => obj.clone(), "infos" => J::List(infos.clone())})?;
+    _mark(
+        draft,
+        &mut st,
+        "verify",
+        jd! {"ok" => true, "tag_object" => obj.clone(), "infos" => J::List(infos.clone())},
+    )?;
     let mut result = jd! {
         "tag" => tagname.clone(), "anchor" => anchor.clone(), "tag_object" => obj, "manifest" => st["manifest"].clone(), "pushed" => false,
         "draft" => p_j(draft), "guide" => st["guide"]["sha"].clone(), "infos" => J::List(infos.clone()),
     };
     if a.no_push {
-        let mut again = format!("hint.sh continue --draft {} --generated-utc <UTC>", _show(repo, draft));
+        let mut again = format!(
+            "hint.sh continue --draft {} --generated-utc <UTC>",
+            _show(repo, draft)
+        );
         if st.get_str("mode") != Some("campaign") {
             again.push_str(" --approved-by \"<같은 사람 발화 전사>\" --approved-utc <UTC>");
         }
@@ -1848,16 +2643,31 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
     // ⑧ push → 원격 SHA == 로컬
     _gate(repo, &manifest, "push")?;
     let mut pinfos: Vec<J> = Vec::new();
-    let pres = match tag::push_tag(g, a.remote, &tagname, false, Some(&lint), Some(&mut pinfos), Some(repo)) {
+    let pres = match tag::push_tag(
+        g,
+        a.remote,
+        &tagname,
+        false,
+        Some(&lint),
+        Some(&mut pinfos),
+        Some(repo),
+    ) {
         Ok(r) => r,
         Err(e) => {
             if let Some(p) = &e.problems {
-                _mark(draft, &mut st, "push", jd! {"ok" => false, "remote" => a.remote, "codes" => J::from(tag::problem_codes(p)?)})?;
+                _mark(
+                    draft,
+                    &mut st,
+                    "push",
+                    jd! {"ok" => false, "remote" => a.remote, "codes" => J::from(tag::problem_codes(p)?)},
+                )?;
             }
             return Err(e);
         }
     };
-    let local_obj = tag::read_tag(g, &tagname)?.map(|t| t["object_sha"].display()).unwrap_or_default();
+    let local_obj = tag::read_tag(g, &tagname)?
+        .map(|t| t["object_sha"].display())
+        .unwrap_or_default();
     let remote_obj = tag::remote_tag_object(g, a.remote, &tagname)?;
     if remote_obj.as_deref() != Some(local_obj.as_str()) {
         return fail(
@@ -1872,7 +2682,10 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
         );
     }
     let prev_push = _step(&st, "push").unwrap_or_else(J::dict);
-    let push_utc = if pres.get_str("status") == Some("already-on-remote") && prev_push["ok"].truthy() && prev_push["utc"].truthy() {
+    let push_utc = if pres.get_str("status") == Some("already-on-remote")
+        && prev_push["ok"].truthy()
+        && prev_push["utc"].truthy()
+    {
         prev_push["utc"].display()
     } else {
         utc_arg.clone()
@@ -1882,7 +2695,7 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
         &mut st,
         "push",
         jd! {"ok" => true, "remote" => a.remote, "status" => pres["status"].clone(), "refspec" => pres["refspec"].clone(),
-             "remote_object" => J::from(remote_obj.clone()), "utc" => push_utc.clone(), "infos" => J::List(pinfos.clone())},
+        "remote_object" => J::from(remote_obj.clone()), "utc" => push_utc.clone(), "infos" => J::List(pinfos.clone())},
     )?;
     // ⑨ 카탈로그 ⑩ 캠페인 publish 위상
     let cc;
@@ -1890,7 +2703,12 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
         let kst = core::kst_iso(&utc_arg)?;
         catalog::derive(repo, a.remote, &kst, false, true, false)?;
         cc = _commit_catalog(repo, &tagname)?;
-        _mark(draft, &mut st, "catalog", jd! {"ok" => true, "remote" => a.remote, "generated_kst" => kst, "commit" => cc.clone()})?;
+        _mark(
+            draft,
+            &mut st,
+            "catalog",
+            jd! {"ok" => true, "remote" => a.remote, "generated_kst" => kst, "commit" => cc.clone()},
+        )?;
     } else {
         cc = jd! {"status" => "skipped-push-role-only"};
         _log(&format!(
@@ -1898,15 +2716,39 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
              발행 사실(태그 · 원격 SHA · 승인 출처 · 엔진 리비전)은 서브 testlog 로 보고한다.",
             core::REL_CENTRAL_FLAG
         ));
-        _mark(draft, &mut st, "catalog", jd! {"ok" => true, "skipped" => "push-role-only", "remote" => a.remote, "commit" => cc.clone()})?;
+        _mark(
+            draft,
+            &mut st,
+            "catalog",
+            jd! {"ok" => true, "skipped" => "push-role-only", "remote" => a.remote, "commit" => cc.clone()},
+        )?;
     }
     let remote_obj_j = J::from(remote_obj.clone());
     if st.get_str("mode") == Some("campaign") {
         let sel = sel_of(&st);
-        evidence::phase_set_publish(repo, &sel["campaign"], &sel["cell"], &sel["node"], &js(&tagname), &remote_obj_j, &js(&push_utc), &J::Null)?;
-        _mark(draft, &mut st, "phase", jd! {"ok" => true, "proof_source" => format!("refs/tags/{tagname}@{}", remote_obj_j.display())})?;
+        evidence::phase_set_publish(
+            repo,
+            &sel["campaign"],
+            &sel["cell"],
+            &sel["node"],
+            &js(&tagname),
+            &remote_obj_j,
+            &js(&push_utc),
+            &J::Null,
+        )?;
+        _mark(
+            draft,
+            &mut st,
+            "phase",
+            jd! {"ok" => true, "proof_source" => format!("refs/tags/{tagname}@{}", remote_obj_j.display())},
+        )?;
     }
-    _mark(draft, &mut st, "done", jd! {"ok" => true, "remote_object" => remote_obj_j.clone()})?;
+    _mark(
+        draft,
+        &mut st,
+        "done",
+        jd! {"ok" => true, "remote_object" => remote_obj_j.clone()},
+    )?;
     let mut all_infos = infos;
     all_infos.extend(pinfos);
     result.set("pushed", true);
@@ -1920,20 +2762,32 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
 
 pub fn cmd_continue(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
-    let draft = _find_draft(&repo, a.s("draft").as_deref(), a.s("campaign").as_deref(), a.s("cell").as_deref(), a.s("node").as_deref())?;
-    let (gu, ab, au, fw, gc) = (a.s("generated_utc"), a.s("approved_by"), a.s("approved_utc"), a.s("factcheck_waiver"), a.s("guide_commit"));
+    let draft = _find_draft(
+        &repo,
+        a.s("draft").as_deref(),
+        a.s("campaign").as_deref(),
+        a.s("cell").as_deref(),
+        a.s("node").as_deref(),
+    )?;
+    let (gu, ab, au, fw, gc) = (
+        a.s("generated-utc"),
+        a.s("approved-by"),
+        a.s("approved-utc"),
+        a.s("factcheck-waiver"),
+        a.s("guide-commit"),
+    );
     let remote = a.s("remote").unwrap_or_else(|| "origin".into());
     let ca = ContinueArgs {
         generated_utc: gu.as_deref(),
         approved_by: ab.as_deref(),
         approved_utc: au.as_deref(),
         remote: &remote,
-        no_push: a.b("no_push"),
+        no_push: a.b("no-push"),
         factcheck_waiver: fw.as_deref(),
         guide_commit: gc.as_deref(),
         docker: J::Null,
     };
-    let hc = a.s("hint_clone").map(PathBuf::from);
+    let hc = a.s("hint-clone").map(PathBuf::from);
     let res = continue_(&repo, &draft, &ca, hc.as_deref())?;
     io::outln(&format!("{_OUT} continue — {}", res["tag"].display()));
     io::outln(&format!(
@@ -1946,7 +2800,12 @@ pub fn cmd_continue(a: &Args) -> HR<i32> {
         io::outln(&format!("  {}", line.display()));
     }
     if res["pushed"].truthy() {
-        io::outln(&format!("  push {} ({}) · 원격 오브젝트 = 로컬 {}", res["remote"].display(), res["push_status"].display(), res["remote_object"].display()));
+        io::outln(&format!(
+            "  push {} ({}) · 원격 오브젝트 = 로컬 {}",
+            res["remote"].display(),
+            res["push_status"].display(),
+            res["remote_object"].display()
+        ));
         let cc = &res["catalog_commit"];
         if cc.get_str("status") == Some("skipped-push-role-only") {
             io::outln("  카탈로그 단계 건너뜀(push 역할만 — 메인이 다음 파생 때 반영) · 캠페인 publish 위상 기록(캠페인 셀이면)");
@@ -1997,7 +2856,11 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
     }
     let payload = draft.join("payload");
     if !payload.is_dir() {
-        return fail("HINT_DRAFT_PAYLOAD_ABSENT", format!("draft 에 payload/ 가 없다: {}", core::posix(draft)), None);
+        return fail(
+            "HINT_DRAFT_PAYLOAD_ABSENT",
+            format!("draft 에 payload/ 가 없다: {}", core::posix(draft)),
+            None,
+        );
     }
     let sel = sel_of(&st);
     let node = match st.get("node_arg") {
@@ -2008,16 +2871,31 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
     let mut ev = if st.get_str("mode") == Some("campaign") {
         super::hooks::from_campaign(repo, &sel["campaign"], &sel["cell"], &node, docker)?
     } else {
-        let pubn = if sel["publication"].truthy() { sel["publication"].clone() } else { js(&topic) };
+        let pubn = if sel["publication"].truthy() {
+            sel["publication"].clone()
+        } else {
+            js(&topic)
+        };
         evidence::from_publication(repo, &pubn, &node, docker)?
     };
     artifacts::bind_image_git_release(repo, &mut ev, docker)?;
     let tf = evidence::topic_for(&ev)?;
     if tf != topic {
-        return fail("HINT_REFACTS_TOPIC_MISMATCH", format!("재파생한 발행 토픽 {} ≠ draft 의 {}", py_repr(&tf), py_repr(&topic)), None);
+        return fail(
+            "HINT_REFACTS_TOPIC_MISMATCH",
+            format!(
+                "재파생한 발행 토픽 {} ≠ draft 의 {}",
+                py_repr(&tf),
+                py_repr(&topic)
+            ),
+            None,
+        );
     }
     let utc = st["generated_utc"].display();
-    let dn = super::hooks::derive_name(&evidence::naming_facts(repo, &ev)?, &naming::load_vocab(repo)?)?;
+    let dn = super::hooks::derive_name(
+        &evidence::naming_facts(repo, &ev)?,
+        &naming::load_vocab(repo)?,
+    )?;
     tag::check_ref_format(repo, &dn.tag)?;
     _require_name_pii_clean(repo, &dn.tag)?;
     let intro_before = slot_intro_of(&payload)?;
@@ -2034,19 +2912,51 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
         let td = TempIn::new(draft, ".refacts-")?;
         let tmp = td.0.join("payload");
         let lineage_add: Vec<String> = st["lineage_add"].items().iter().map(J::display).collect();
-        col = _collect(repo, &mut ev, &dn, &utc, &topic, draft, &tmp, &lineage_add, docker)?;
+        let stamp = PublicationStamp {
+            utc: &utc,
+            topic: &topic,
+        };
+        col = _collect(
+            repo,
+            &mut ev,
+            &dn,
+            &stamp,
+            (draft, &tmp),
+            &lineage_add,
+            docker,
+        )?;
         if st.get_str("mode") == Some("campaign") {
-            let rb = super::hooks::rebind_campaign_narratives(repo, &ev, &js(&topic), &js(&utc), draft)?;
+            let rb =
+                super::hooks::rebind_campaign_narratives(repo, &ev, &js(&topic), &js(&utc), draft)?;
             // evidence returns the manifest as a Path (`{"__path__": s}` in this port) — read either form.
-            let mp = rb["manifest"].get("__path__").cloned().unwrap_or_else(|| rb["manifest"].clone()).display();
+            let mp = rb["manifest"]
+                .get("__path__")
+                .cloned()
+                .unwrap_or_else(|| rb["manifest"].clone())
+                .display();
             let rel_m = core::rel(repo, Path::new(&mp))?;
             if rel_m != st["manifest"].display() {
-                return fail("HINT_REFACTS_MANIFEST_MISMATCH", format!("재생성한 work-manifest {rel_m} ≠ draft 의 {}", st["manifest"].display()), None);
+                return fail(
+                    "HINT_REFACTS_MANIFEST_MISMATCH",
+                    format!(
+                        "재생성한 work-manifest {rel_m} ≠ draft 의 {}",
+                        st["manifest"].display()
+                    ),
+                    None,
+                );
             }
             rebind = Some(rb);
         }
         let man = _manifest_doc(repo, &st)?;
-        let (f, d) = _assemble(repo, &ev, &dn, &col, &utc, &topic, &st["manifest"].display(), &man)?;
+        let (f, d) = _assemble(
+            repo,
+            &ev,
+            &dn,
+            &col,
+            &stamp,
+            &st["manifest"].display(),
+            &man,
+        )?;
         facts = f;
         doc = d;
         let old_art = payload.join("artifacts");
@@ -2060,11 +2970,19 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
                 }
             }
         }
-        let mut of = if old_art.is_dir() { files_under(&old_art, &payload) } else { Vec::new() };
+        let mut of = if old_art.is_dir() {
+            files_under(&old_art, &payload)
+        } else {
+            Vec::new()
+        };
         of.sort();
         of.dedup();
         old_files = of;
-        let mut nf = if tmp.join("artifacts").is_dir() { files_under(&tmp.join("artifacts"), &tmp) } else { Vec::new() };
+        let mut nf = if tmp.join("artifacts").is_dir() {
+            files_under(&tmp.join("artifacts"), &tmp)
+        } else {
+            Vec::new()
+        };
         nf.sort();
         nf.dedup();
         new_files = nf;
@@ -2104,8 +3022,15 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
     after_sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let empty = J::dict();
     for (n, blocks) in &after_sorted {
-        let b4 = before.iter().find(|(m, _)| m == n).map(|(_, b)| b).unwrap_or(&empty);
-        let mut ids: std::collections::BTreeSet<String> = b4.as_dict().map(|m| m.keys().map(str::to_string).collect()).unwrap_or_default();
+        let b4 = before
+            .iter()
+            .find(|(m, _)| m == n)
+            .map(|(_, b)| b)
+            .unwrap_or(&empty);
+        let mut ids: std::collections::BTreeSet<String> = b4
+            .as_dict()
+            .map(|m| m.keys().map(str::to_string).collect())
+            .unwrap_or_default();
         if let Some(m) = blocks.as_dict() {
             ids.extend(m.keys().map(str::to_string));
         }
@@ -2116,7 +3041,13 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
                 changed.push((n.clone(), fid.clone()));
                 let al: Vec<String> = a.split('\n').map(str::to_string).collect();
                 let bl: Vec<String> = b.split('\n').map(str::to_string).collect();
-                diff.extend(unified_diff(&al, &bl, &format!("{n} FACT:{fid} (이전)"), &format!("{n} FACT:{fid} (재파생)"), 1));
+                diff.extend(unified_diff(
+                    &al,
+                    &bl,
+                    &format!("{n} FACT:{fid} (이전)"),
+                    &format!("{n} FACT:{fid} (재파생)"),
+                    1,
+                ));
             }
         }
     }
@@ -2137,15 +3068,23 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
         k.dedup();
         k
     };
-    let added: Vec<String> = new_files.iter().filter(|x| !old_files.contains(x)).cloned().collect();
-    let removed: Vec<String> = old_files.iter().filter(|x| !new_files.contains(x) && !kept.contains(x)).cloned().collect();
+    let added: Vec<String> = new_files
+        .iter()
+        .filter(|x| !old_files.contains(x))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = old_files
+        .iter()
+        .filter(|x| !new_files.contains(x) && !kept.contains(x))
+        .cloned()
+        .collect();
     let changed_j: Vec<String> = changed.iter().map(|(n, f)| format!("{n}#{f}")).collect();
     _mark(
         draft,
         &mut st,
         "refacts",
         jd! {"utc" => utc, "changed" => J::from(changed_j), "artifacts_added" => J::from(added.clone()), "artifacts_removed" => J::from(removed.clone()),
-             "narratives_rebound" => rebind.as_ref().map(|r| r["rebound"].clone()).unwrap_or(J::Null)},
+        "narratives_rebound" => rebind.as_ref().map(|r| r["rebound"].clone()).unwrap_or(J::Null)},
     )?;
     Ok(jd! {
         "changed" => J::List(changed.iter().map(|(n, f)| jl![n.clone(), f.clone()]).collect()), "diff" => diff.join("\n"), "tag" => dn.tag.clone(),
@@ -2157,14 +3096,22 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
 pub fn cmd_refacts(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let draft = _find_draft(&repo, a.s("draft").as_deref(), None, None, None)?;
-    let res = refacts(&repo, &draft, &docker_runner(a.b("docker_read_only")))?;
-    let changed: Vec<String> = res["changed"].items().iter().map(|c| format!("{}#{}", c.at(0).display(), c.at(1).display())).collect();
+    let res = refacts(&repo, &draft, &docker_runner(a.b("docker-read-only")))?;
+    let changed: Vec<String> = res["changed"]
+        .items()
+        .iter()
+        .map(|c| format!("{}#{}", c.at(0).display(), c.at(1).display()))
+        .collect();
     io::outln(&format!(
         "{_OUT} refacts — {} · 기본 이름 {} · 바뀐 FACT {}개{}",
         _show(&repo, &draft),
         res["tag"].display(),
         changed.len(),
-        if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) }
+        if changed.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", changed.join(", "))
+        }
     ));
     let rb = &res["rebind"];
     if !rb.is_null() {
@@ -2172,13 +3119,24 @@ pub fn cmd_refacts(a: &Args) -> HR<i32> {
         let detail = if !rebound.is_empty() {
             let parts: Vec<String> = rebound
                 .iter()
-                .map(|r| format!("{} {} → {}", r["kind"].display(), py_basename(&r["from"].display()), py_basename(&r["to"].display())))
+                .map(|r| {
+                    format!(
+                        "{} {} → {}",
+                        r["kind"].display(),
+                        py_basename(&r["from"].display()),
+                        py_basename(&r["to"].display())
+                    )
+                })
                 .collect();
             format!(" — {}", parts.join(", "))
         } else {
             "(바인딩 = 캠페인 포인터 · no-op)".into()
         };
-        io::outln(&format!("  서사 재바인딩: {}건{detail} · 발행기 입력 · {} 재생성", rebound.len(), rb["manifest"].display()));
+        io::outln(&format!(
+            "  서사 재바인딩: {}건{detail} · 발행기 입력 · {} 재생성",
+            rebound.len(),
+            rb["manifest"].display()
+        ));
     }
     let ar = &res["artifacts"];
     let removed: Vec<String> = ar["removed"].items().iter().map(J::display).collect();
@@ -2187,7 +3145,14 @@ pub fn cmd_refacts(a: &Args) -> HR<i32> {
         ar["added"].len(),
         removed.len(),
         ar["kept_authored"].len(),
-        if removed.is_empty() { String::new() } else { format!(" — 제거 {}", list_repr(&removed.iter().take(6).cloned().collect::<Vec<_>>())) }
+        if removed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " — 제거 {}",
+                list_repr(&removed.iter().take(6).cloned().collect::<Vec<_>>())
+            )
+        }
     ));
     if res["diff"].truthy() {
         io::outln(&res["diff"].display());
@@ -2231,17 +3196,35 @@ pub fn cmd_lint(a: &Args) -> HR<i32> {
         io::outln(&dumps_pretty(&J::List(issues.clone())));
     } else {
         for i in &issues {
-            io::outln(&format!("{}  {}:{}  {}", i["code"].display(), i["file"].display(), i["line"].display(), i["message"].display()));
+            io::outln(&format!(
+                "{}  {}:{}  {}",
+                i["code"].display(),
+                i["file"].display(),
+                i["line"].display(),
+                i["message"].display()
+            ));
         }
-        let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
         for i in &issues {
             *counts.entry(i["code"].display()).or_default() += 1;
         }
-        let head = if issues.is_empty() { "통과(0건)".to_string() } else { format!("{}건", issues.len()) };
+        let head = if issues.is_empty() {
+            "통과(0건)".to_string()
+        } else {
+            format!("{}건", issues.len())
+        };
         let cs = if counts.is_empty() {
             String::new()
         } else {
-            format!(" — {}", counts.iter().map(|(c, n)| format!("{c}×{n}")).collect::<Vec<_>>().join(" · "))
+            format!(
+                " — {}",
+                counts
+                    .iter()
+                    .map(|(c, n)| format!("{c}×{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            )
         };
         io::outln(&format!("{_OUT} lint {head}{cs} (파생 블록은 continue 가 refresh 한다 — 여기서는 사본에서 미리 반영해 판정했다 · 보려면 `refresh`)"));
         let (fc, err) = _factcheck_eval(&draft, &_load_state(&draft)?)?;
@@ -2268,7 +3251,11 @@ pub fn refresh_draft(repo: &Path, draft: &Path) -> HR<Vec<String>> {
         );
     }
     if !draft.join("payload").is_dir() {
-        return fail("HINT_DRAFT_PAYLOAD_ABSENT", format!("draft 에 payload/ 가 없다: {}", core::posix(draft)), None);
+        return fail(
+            "HINT_DRAFT_PAYLOAD_ABSENT",
+            format!("draft 에 payload/ 가 없다: {}", core::posix(draft)),
+            None,
+        );
     }
     let mut changed = template::refresh(&draft.join("payload"))?;
     if _refresh_lineage_summary(repo, draft, &draft.join("payload"))? {
@@ -2283,7 +3270,11 @@ pub fn cmd_refresh(a: &Args) -> HR<i32> {
     let changed = refresh_draft(&repo, &draft)?;
     io::outln(&format!(
         "{_OUT} refresh — {} · {} §0.3 · §0.5 에서 확인한다",
-        if changed.is_empty() { "바뀐 파생 블록 없음(이미 최신)".to_string() } else { format!("다시 쓴 파생 블록 {}", changed.join(", ")) },
+        if changed.is_empty() {
+            "바뀐 파생 블록 없음(이미 최신)".to_string()
+        } else {
+            format!("다시 쓴 파생 블록 {}", changed.join(", "))
+        },
         _show(&repo, &draft.join("payload").join("00-hint.md"))
     ));
     Ok(0)
@@ -2292,30 +3283,64 @@ pub fn cmd_refresh(a: &Args) -> HR<i32> {
 crate::re_static!(lines_re, r"\s*(\d+)\s*-\s*(\d+)\s*");
 
 fn py_int_digits(s: &str) -> i64 {
-    s.chars().fold(0i64, |acc, c| acc.saturating_mul(10).saturating_add(c.to_digit(10).unwrap_or(0) as i64))
+    s.chars().fold(0i64, |acc, c| {
+        acc.saturating_mul(10)
+            .saturating_add(c.to_digit(10).unwrap_or(0) as i64)
+    })
 }
 
 /// 발췌 저작 도우미: 린터가 대조하는 치환 후 원문(`numbered` = 줄마다 `L<n>\t`).
-pub fn excerpt_text(repo: &Path, draft: &Path, source: &str, lines: Option<&str>, numbered: bool) -> HR<String> {
+pub fn excerpt_text(
+    repo: &Path,
+    draft: &Path,
+    source: &str,
+    lines: Option<&str>,
+    numbered: bool,
+) -> HR<String> {
     let st = _load_state(draft)?;
     let payload = draft.join("payload");
     let lin = _lineage_full(draft, &payload)?;
     let subst = _subst_table(repo, &st)?;
-    let text = template::substituted_source(repo, &payload, source, &lin, &subst, &J::Null, &J::Null, &J::Null, Some(draft), &J::Null)?;
+    let text = template::substituted_source(
+        repo,
+        &payload,
+        source,
+        &lin,
+        &subst,
+        &J::Null,
+        &J::Null,
+        &J::Null,
+        Some(draft),
+        &J::Null,
+    )?;
     let mut rows: Vec<&str> = text.split('\n').collect();
     let mut first = 1i64;
     let lines_given = lines.map(|l| !l.is_empty()).unwrap_or(false);
     if let Some(l) = lines.filter(|l| !l.is_empty()) {
         let m = lines_re().fullmatch(l);
         let (a, b) = match &m {
-            Some(c) => (py_int_digits(c.get(1).unwrap().as_str()), py_int_digits(c.get(2).unwrap().as_str())),
+            Some(c) => (
+                py_int_digits(c.get(1).unwrap().as_str()),
+                py_int_digits(c.get(2).unwrap().as_str()),
+            ),
             None => (0, 0),
         };
         if m.is_none() || a < 1 || b < a {
-            return fail("HINT_EXCERPT_LINES_SHAPE", format!("--lines 는 `a-b`(1 ≤ a ≤ b)다: {}", py_repr(l)), None);
+            return fail(
+                "HINT_EXCERPT_LINES_SHAPE",
+                format!("--lines 는 `a-b`(1 ≤ a ≤ b)다: {}", py_repr(l)),
+                None,
+            );
         }
         if b > rows.len() as i64 {
-            return fail("HINT_EXCERPT_LINES_OUT_OF_RANGE", format!("--lines {l} 가 출처(정규화 뒤 {}줄)의 범위 밖이다", rows.len()), None);
+            return fail(
+                "HINT_EXCERPT_LINES_OUT_OF_RANGE",
+                format!(
+                    "--lines {l} 가 출처(정규화 뒤 {}줄)의 범위 밖이다",
+                    rows.len()
+                ),
+                None,
+            );
         }
         first = a;
         rows = rows[(a - 1) as usize..b as usize].to_vec();
@@ -2324,7 +3349,12 @@ pub fn excerpt_text(repo: &Path, draft: &Path, source: &str, lines: Option<&str>
         if !lines_given && rows.last() == Some(&"") {
             rows.pop();
         }
-        return Ok(rows.iter().enumerate().map(|(i, r)| format!("L{}\t{r}", first + i as i64)).collect::<Vec<_>>().join("\n"));
+        return Ok(rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| format!("L{}\t{r}", first + i as i64))
+            .collect::<Vec<_>>()
+            .join("\n"));
     }
     Ok(rows.join("\n"))
 }
@@ -2332,7 +3362,13 @@ pub fn excerpt_text(repo: &Path, draft: &Path, source: &str, lines: Option<&str>
 pub fn cmd_excerpt(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let draft = core::resolve(Path::new(&a.s("draft").unwrap_or_default()));
-    let text = excerpt_text(&repo, &draft, &a.s("source").unwrap_or_default(), a.s("lines").as_deref(), a.b("numbered"))?;
+    let text = excerpt_text(
+        &repo,
+        &draft,
+        &a.s("source").unwrap_or_default(),
+        a.s("lines").as_deref(),
+        a.b("numbered"),
+    )?;
     io::out(&format!("{}\n", text.trim_end_matches('\n')));
     Ok(0)
 }
@@ -2340,9 +3376,27 @@ pub fn cmd_excerpt(a: &Args) -> HR<i32> {
 // ── name ───────────────────────────────────────────────────────────────────────────────────────
 pub fn cmd_name(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
-    let (campaign, cell, publication, node) = (a.s("campaign"), a.s("cell"), a.s("publication"), a.s("node"));
-    _check_selectors(campaign.as_deref(), cell.as_deref(), publication.as_deref(), false, false)?;
-    let ev = _evidence(&repo, campaign.as_deref(), cell.as_deref(), publication.as_deref(), node.as_deref(), &J::Null)?;
+    let (campaign, cell, publication, node) = (
+        a.s("campaign"),
+        a.s("cell"),
+        a.s("publication"),
+        a.s("node"),
+    );
+    _check_selectors(
+        campaign.as_deref(),
+        cell.as_deref(),
+        publication.as_deref(),
+        false,
+        false,
+    )?;
+    let ev = _evidence(
+        &repo,
+        campaign.as_deref(),
+        cell.as_deref(),
+        publication.as_deref(),
+        node.as_deref(),
+        &J::Null,
+    )?;
     let nf = evidence::naming_facts(&repo, &ev)?;
     let vocab = naming::load_vocab(&repo)?;
     let dn = super::hooks::derive_name(&nf, &vocab)?;
@@ -2360,27 +3414,58 @@ pub fn cmd_name(a: &Args) -> HR<i32> {
     }
     io::outln(&format!("{}   (기본 이름 — 꼬리 전 · continue 가 inputs/tail.json 으로 꼬리를 확정하고 중복이면 -t<YYMMDDHHMM>)", dn.tag));
     for k in ["vllm", "model", "arch", "recipe"] {
-        let s = dn.segment(k).ok_or_else(|| HintError::py("KeyError", py_repr(k)))?;
-        io::outln(&format!("  세그먼트 {} {} ← {}", pad_right(k, 7), pad_right(&s.value, 40), s.source));
+        let s = dn
+            .segment(k)
+            .ok_or_else(|| HintError::py("KeyError", py_repr(k)))?;
+        io::outln(&format!(
+            "  세그먼트 {} {} ← {}",
+            pad_right(k, 7),
+            pad_right(&s.value, 40),
+            s.source
+        ));
     }
     let mut axes: Vec<&str> = naming::ARCH_AXES.to_vec();
     axes.push(naming::PLANE_AXIS);
     axes.extend(naming::RECIPE_AXES.iter());
     for k in axes {
         if let Some(x) = dn.axis(k) {
-            io::outln(&format!("  축 {} {} ← {}", pad_right(k, 13), pad_right(&x.value, 40), x.source));
+            io::outln(&format!(
+                "  축 {} {} ← {}",
+                pad_right(k, 13),
+                pad_right(&x.value, 40),
+                x.source
+            ));
         }
     }
-    io::outln(&format!("  빌드 입력 {}", dumps_with(&dn.vllm_build_input, Dump { ensure_ascii: false, sort_keys: true, ..Dump::DEFAULT })));
+    io::outln(&format!(
+        "  빌드 입력 {}",
+        dumps_with(
+            &dn.vllm_build_input,
+            Dump {
+                ensure_ascii: false,
+                sort_keys: true,
+                ..Dump::DEFAULT
+            }
+        )
+    ));
     io::outln("  꼬리 후보(강제 ✗ · 이 셀을 가르는 노브만 · 셋을 v6 순서 그대로 쓰면 거부):");
     for c in &cands {
         let ev_ = &c["evidence"];
         let where_ = if ev_.is_dict() {
-            format!("{} · {}={}", ev_["file"].display(), ev_["key"].display(), ev_["value"].display())
+            format!(
+                "{} · {}={}",
+                ev_["file"].display(),
+                ev_["key"].display(),
+                ev_["value"].display()
+            )
         } else {
             "근거 미특정(저작자가 적는다)".into()
         };
-        let tok = if c["token"].truthy() { c["token"].display() } else { "—".into() };
+        let tok = if c["token"].truthy() {
+            c["token"].display()
+        } else {
+            "—".into()
+        };
         let meaning = if c["meaning"].truthy() {
             c["meaning"].display()
         } else if c["error"].truthy() {
@@ -2388,14 +3473,20 @@ pub fn cmd_name(a: &Args) -> HR<i32> {
         } else {
             String::new()
         };
-        io::outln(&format!("    {} {} {meaning} ← {where_}", pad_right(&c["axis"].display(), 6), pad_right(&tok, 14)));
+        io::outln(&format!(
+            "    {} {} {meaning} ← {where_}",
+            pad_right(&c["axis"].display(), 6),
+            pad_right(&tok, 14)
+        ));
     }
     Ok(0)
 }
 
 // ── verify · push ──────────────────────────────────────────────────────────────────────────────
 pub fn _footer_of(repo: &Path, tagname: &str) -> HR<Option<J>> {
-    let Some(obj) = tag::read_tag(repo, tagname)? else { return Ok(None) };
+    let Some(obj) = tag::read_tag(repo, tagname)? else {
+        return Ok(None);
+    };
     let body = obj["body"].display();
     match tag::parse_annotation(&body) {
         Ok(a) => Ok(Some(a["footer"].clone())),
@@ -2408,7 +3499,11 @@ pub fn _footer_of(repo: &Path, tagname: &str) -> HR<Option<J>> {
     }
 }
 
-pub fn _draft_state_for(repo: &Path, tagname: &str, draft_arg: Option<&str>) -> HR<(Option<PathBuf>, Option<J>)> {
+pub fn _draft_state_for(
+    repo: &Path,
+    tagname: &str,
+    draft_arg: Option<&str>,
+) -> HR<(Option<PathBuf>, Option<J>)> {
     let d = match draft_arg.filter(|s| !s.is_empty()) {
         Some(s) => Some(core::resolve(Path::new(s))),
         None => _find_draft_for_tag(repo, tagname)?,
@@ -2416,19 +3511,33 @@ pub fn _draft_state_for(repo: &Path, tagname: &str, draft_arg: Option<&str>) -> 
     let Some(d) = d else { return Ok((None, None)) };
     let st = _load_state(&d)?;
     if st["tag"].as_str() != Some(tagname) {
-        return fail("HINT_DRAFT_TAG_MISMATCH", format!("draft 의 태그 {} ≠ {}", st["tag"].repr(), py_repr(tagname)), None);
+        return fail(
+            "HINT_DRAFT_TAG_MISMATCH",
+            format!("draft 의 태그 {} ≠ {}", st["tag"].repr(), py_repr(tagname)),
+            None,
+        );
     }
     Ok((Some(d), Some(st)))
 }
 
 /// 별도 클론의 태그 오브젝트를 검증하고 게이트·출처 권위는 워크스페이스에 둔다.
-pub fn verify_tag(repo: &Path, tagname: &str, draft: Option<&str>, infos: Option<&mut Vec<J>>, hint_clone: Option<&Path>) -> HR<Vec<String>> {
+pub fn verify_tag(
+    repo: &Path,
+    tagname: &str,
+    draft: Option<&str>,
+    infos: Option<&mut Vec<J>>,
+    hint_clone: Option<&Path>,
+) -> HR<Vec<String>> {
     let workspace = core::resolve(repo);
     let objects = match hint_clone {
         Some(hc) => _hint_clone_repo(&workspace, hc)?,
         None => workspace.clone(),
     };
-    let prev = if hint_clone.is_some() { Some(core::set_aux_root(Some(&workspace))) } else { None };
+    let prev = if hint_clone.is_some() {
+        Some(core::set_aux_root(Some(&workspace)))
+    } else {
+        None
+    };
     let r = (|| -> HR<Vec<String>> {
         tag::check_ref_format(&objects, tagname)?;
         let Some(footer) = _footer_of(&objects, tagname)? else {
@@ -2450,19 +3559,31 @@ pub fn cmd_verify(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let tagname = a.s("tag").unwrap_or_default();
     let mut infos: Vec<J> = Vec::new();
-    let hc = a.s("hint_clone").map(PathBuf::from);
-    let probs = verify_tag(&repo, &tagname, a.s("draft").as_deref(), Some(&mut infos), hc.as_deref())?;
+    let hc = a.s("hint-clone").map(PathBuf::from);
+    let probs = verify_tag(
+        &repo,
+        &tagname,
+        a.s("draft").as_deref(),
+        Some(&mut infos),
+        hc.as_deref(),
+    )?;
     for line in &infos {
         io::outln(&format!("{_OUT} {}", line.display()));
     }
     if !probs.is_empty() {
-        io::outln(&format!("{_OUT} verify FAIL {tagname} — {}건 · codes {}", probs.len(), tag::problem_codes(&probs)?.join(", ")));
+        io::outln(&format!(
+            "{_OUT} verify FAIL {tagname} — {}건 · codes {}",
+            probs.len(),
+            tag::problem_codes(&probs)?.join(", ")
+        ));
         for p in &probs {
             io::outln(&format!("  {p}"));
         }
         return Ok(1);
     }
-    io::outln(&format!("{_OUT} verify PASS {tagname}(이 태그 1개 · 로컬 봉인 · 서사 린트 포함)"));
+    io::outln(&format!(
+        "{_OUT} verify PASS {tagname}(이 태그 1개 · 로컬 봉인 · 서사 린트 포함)"
+    ));
     Ok(0)
 }
 
@@ -2474,14 +3595,29 @@ pub fn cmd_push(a: &Args) -> HR<i32> {
     tag::check_ref_format(&repo, &tagname)?;
     let Some(footer) = _footer_of(&repo, &tagname)? else {
         let probs = tag::verify_local(&repo, &tagname, None, None, None)?;
-        return fail("HINT_PUSH_UNVERIFIED", format!("footer 를 읽을 수 없는 태그는 밀지 않는다: {}", list_repr(&probs.iter().take(5).cloned().collect::<Vec<_>>())), None);
+        return fail(
+            "HINT_PUSH_UNVERIFIED",
+            format!(
+                "footer 를 읽을 수 없는 태그는 밀지 않는다: {}",
+                list_repr(&probs.iter().take(5).cloned().collect::<Vec<_>>())
+            ),
+            None,
+        );
     };
     _gate(&repo, &footer["manifest_ref"], "push")?;
     let (d, st) = _draft_state_for(&repo, &tagname, a.s("draft").as_deref())?;
     let mut infos: Vec<J> = Vec::new();
     let lf = _lint_fn(d.as_deref(), st.as_ref(), None, false);
     let lint = |r: &Path, an: &str, t: &str| lf.call(r, an, t);
-    let res = tag::push_tag(&repo, &remote, &tagname, !a.b("apply"), Some(&lint), Some(&mut infos), None)?;
+    let res = tag::push_tag(
+        &repo,
+        &remote,
+        &tagname,
+        !a.b("apply"),
+        Some(&lint),
+        Some(&mut infos),
+        None,
+    )?;
     let mut out = res.clone();
     out.set("infos", J::List(infos));
     io::outln(&dumps_pretty_sorted(&out));
@@ -2505,10 +3641,10 @@ pub fn cmd_catalog_derive(a: &Args) -> HR<i32> {
     let rc = catalog::derive(
         &repo,
         &a.s("remote").unwrap_or_default(),
-        &a.s("generated_kst").unwrap_or_default(),
-        a.b("dry_run"),
-        a.b("record_missing"),
-        a.b("allow_empty"),
+        &a.s("generated-kst").unwrap_or_default(),
+        a.b("dry-run"),
+        a.b("record-missing"),
+        a.b("allow-empty"),
     )?;
     Ok(rc as i32)
 }
@@ -2524,14 +3660,27 @@ pub fn cmd_catalog_classify(a: &Args) -> HR<i32> {
                     _ if !hints.truthy() => Vec::new(),
                     J::List(l) => l.clone(),
                     J::Dict(_) | J::Str(_) => Vec::new(),
-                    other => return Err(py_err("TypeError", format!("'{}' object is not iterable", other.type_name()))),
+                    other => {
+                        return Err(py_err(
+                            "TypeError",
+                            format!("'{}' object is not iterable", other.type_name()),
+                        ))
+                    }
                 };
-                let n = items.iter().filter(|e| e.is_dict() && e.get_str("object") == Some(catalog::OBJECT_ABSENT_LOCAL)).count();
+                let n = items
+                    .iter()
+                    .filter(|e| {
+                        e.is_dict() && e.get_str("object") == Some(catalog::OBJECT_ABSENT_LOCAL)
+                    })
+                    .count();
                 absent = n.to_string();
             }
         }
     }
-    io::outln(&format!("{} {absent}", catalog::EXIT_LOCAL_TAG_OBJECT_MISSING));
+    io::outln(&format!(
+        "{} {absent}",
+        catalog::EXIT_LOCAL_TAG_OBJECT_MISSING
+    ));
     Ok(0)
 }
 
@@ -2539,11 +3688,22 @@ pub fn cmd_match(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), false)?;
     let idx = catalog::load_index(&repo)?;
     let model = a.s("model").unwrap_or_default();
-    let res = catalog::r#match(&idx, &a.s("vllm").unwrap_or_default(), &model, a.s("arch").as_deref(), a.b("include_other"))?;
+    let res = catalog::r#match(
+        &idx,
+        &a.s("vllm").unwrap_or_default(),
+        &model,
+        a.s("arch").as_deref(),
+        a.b("include-other"),
+    )?;
     if a.b("json") {
         io::outln(&dumps_pretty(&J::List(res)));
     } else {
-        io::outln(&catalog::format_match(&idx, &J::List(res), &model, a.b("include_other"))?);
+        io::outln(&catalog::format_match(
+            &idx,
+            &J::List(res),
+            &model,
+            a.b("include-other"),
+        )?);
     }
     Ok(0)
 }
@@ -2553,9 +3713,9 @@ pub fn cmd_branch_transition(a: &Args) -> HR<i32> {
     let r = branch::branch_transition(
         &repo,
         &a.s("remote").unwrap_or_default(),
-        &a.s("generated_utc").unwrap_or_default(),
-        a.s("approved_by").as_deref(),
-        a.s("approved_utc").as_deref(),
+        &a.s("generated-utc").unwrap_or_default(),
+        a.s("approved-by").as_deref(),
+        a.s("approved-utc").as_deref(),
     )?;
     io::outln(&dumps_pretty_sorted(&r));
     Ok(0)

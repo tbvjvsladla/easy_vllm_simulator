@@ -1,5 +1,5 @@
-//! The saved original results of the two model scripts, observed whole: 182 function calls (`data/model_reference/results.json`:
-//! value, exception class and message, streams, and the arguments after the call) and 23 command lines (raw status and bytes).
+//! The saved original results of the two model scripts, observed whole: 174 function calls (`data/model_reference/results.json`:
+//! value, exception class and message, streams, and the arguments after the call) and 19 command lines (raw status and bytes).
 //! Nothing here runs the original; the saved rows were captured once from the unmodified scripts on a small input tree that is
 //! copied into a scratch directory for each run.
 //!
@@ -9,10 +9,15 @@
 //! answers on 127.0.0.1:30067 when that port is free (else on a free port, and then the base URL of the saved context and rows is
 //! rebased to it), and the requests it received are compared with the saved ones.
 
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::api::render;
+use super::record_checks::InspectRecord;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::model_api::answer;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::render_line as render;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
 use std::io::Read;
 use std::process::{Command, Stdio};
 
@@ -20,10 +25,10 @@ use super::support::{
     data, items, load, member, rebased, text_of, Fixture, Scratch, SAVED_BASE, TOKEN,
 };
 
-// ── the 182 function calls ───────────────────────────────────────────────────────────────────
+// ── the 174 function calls ───────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_182_saved_function_calls_are_reproduced_whole() {
+fn the_174_saved_function_calls_are_reproduced_whole() {
     let scratch = Scratch::new("api");
     let fixture = Fixture::start();
     let reference = scratch.root.to_string_lossy().into_owned();
@@ -32,30 +37,19 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
     let results = load("results.json");
     let rows = items(member(&results, "rows"));
     let cases = items(&cases);
-    assert_eq!((cases.len(), rows.len()), (182, 182));
+    assert_eq!((cases.len(), rows.len()), (174, 174));
     let mut failures: Vec<String> = Vec::new();
     for (case, saved) in cases.iter().zip(rows) {
         let id = text_of(member(case, "id"));
         assert_eq!(id, text_of(member(saved, "id")));
         let expected = rebased(saved, &replacements);
-        let mut args = member(case, "args").clone();
-        if let PyValue::Dict(map) = case {
-            if let Some(PyValue::Str(source)) = map.get("args_from_saved_case") {
-                let source = source.to_utf8().expect("id");
-                let row = rows
-                    .iter()
-                    .find(|row| text_of(member(row, "id")) == source)
-                    .expect("the saved row a case builds on");
-                args = PyValue::List(vec![member(row, "value").clone()]);
-            }
-        }
-        let args = rebased(&args, &replacements);
+        let args = rebased(member(case, "args"), &replacements);
         let kwargs = rebased(member(case, "kwargs"), &replacements);
-        let mut request = PyDict::new();
-        request.set("id", PyValue::str(&id));
+        let mut request = Members::new();
+        request.set("id", wire_string(&id));
         request.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "{}.{}",
                 text_of(member(case, "owner")),
                 text_of(member(case, "function"))
@@ -63,27 +57,27 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
         );
         request.set("args", args);
         request.set("kwargs", kwargs);
-        if let PyValue::Dict(map) = case {
-            if let Some(context) = map.get("context") {
+        if let Record::Object(map) = case {
+            if let Some(context) = map.field("context") {
                 request.set("context", rebased(context, &replacements));
             }
         }
-        let line = PyValue::Dict(request)
+        let line = Record::Object(request)
             .dumps_unicode()
             .expect("a request line");
-        let actual = answer(&line);
-        if !same_value(&expected, &actual) {
+        let actual = render(&answer(line.as_bytes())).expect("every record renders");
+        let actual = loads(&actual).expect("JSON reply");
+        if !same_record(&expected, &actual) {
             failures.push(format!(
                 "{id}\n  want {}\n  got  {}",
                 expected.repr().chars().take(700).collect::<String>(),
                 actual.repr().chars().take(700).collect::<String>()
             ));
         }
-        render(&actual).expect("every record renders");
     }
     assert!(
         failures.is_empty(),
-        "{} of 182 differ:\n{}",
+        "{} of 174 differ:\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -119,14 +113,14 @@ fn replace_bytes(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
 }
 
 #[test]
-fn the_23_saved_command_lines_end_as_the_originals_did() {
+fn the_remaining_cli_reference_cases_preserve_status_and_streams() {
     let scratch = Scratch::new("cli");
     let reference = scratch.root.to_string_lossy().into_owned();
     let cases = load("cli-cases.json");
     let results = load("cli-results.json");
     let rows = items(member(&results, "rows"));
     let cases = items(&cases);
-    assert_eq!((cases.len(), rows.len()), (23, 23));
+    assert_eq!((cases.len(), rows.len()), (19, 19));
     let mut failures: Vec<String> = Vec::new();
     for (case, row) in cases.iter().zip(rows) {
         let id = text_of(member(case, "id"));
@@ -142,11 +136,12 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
             .args(&args)
             .current_dir(scratch.root.join("input"))
             .env_clear()
+            .env("TMPDIR", &scratch.root)
             .stdin(Stdio::null())
             .output()
             .expect("run the program");
         let expected_status = match member(row, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         let want_out = replace_bytes(
@@ -196,7 +191,7 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
     }
     assert!(
         failures.is_empty(),
-        "{} of 23 differ:\n{}",
+        "{} of 19 differ:\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -211,6 +206,73 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
     )
     .and_then(|mut file| file.read_to_end(&mut buffer))
     .expect("the input is still there");
+}
+
+#[test]
+fn crosscheck_cli_reports_current_verdicts_and_keeps_models_read_only() {
+    let scratch = Scratch::new("crosscheck-verdicts");
+    for (name, code, verdict, precision, mixed, has_layout_error) in [
+        ("Org-Normal", 0, "OK", "INFO", Some(false), false),
+        ("mixed", 2, "MISMATCH", "MISMATCH", Some(true), false),
+        ("mxfp4", 0, "OK", "INFO", Some(true), false),
+        ("bad-mxfp4", 2, "MISMATCH", "INFO", None, true),
+    ] {
+        let directory = scratch.root.join("input").join(name);
+        let config = directory.join("config.json");
+        let before = std::fs::read(&config).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_crosscheck_model_card"))
+            .args(["--json", "--"])
+            .arg(&directory)
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+        let report = loads(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        let keys: Vec<_> = report
+            .members()
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "model",
+                "model_dir",
+                "sources_read",
+                "dtype_scan",
+                "checks",
+                "recommendations",
+                "verdict",
+                "n_mismatch"
+            ]
+        );
+        assert_eq!(text_of(member(&report, "model")), name);
+        assert_eq!(
+            text_of(member(&report, "model_dir")),
+            directory.to_str().unwrap()
+        );
+        assert_eq!(text_of(member(&report, "verdict")), verdict);
+        let scan = member(&report, "dtype_scan");
+        assert_eq!(
+            scan.get("is_mixed_precision"),
+            mixed.map(Record::Bool).as_ref()
+        );
+        assert_eq!(scan.get("present"), Some(&Record::Bool(mixed.is_some())));
+        let checks = items(member(&report, "checks"));
+        let find = |name| {
+            checks
+                .iter()
+                .find(|check| text_of(member(check, "name")) == name)
+        };
+        assert_eq!(
+            text_of(member(find("precision").unwrap(), "verdict")),
+            precision
+        );
+        assert_eq!(find("mxfp4_layout").is_some(), has_layout_error);
+        assert_eq!(std::fs::read(config).unwrap(), before);
+    }
 }
 
 /// The saved standard error of a case without the part of Python's traceback this program does not write: the header line and

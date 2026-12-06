@@ -6,8 +6,6 @@
 //! here reads a Python file, runs Python or claims that it ran. An exception that escaped through a site this table does not hold (for example a
 //! `ValueError` raised inside `packaging.version`) is reported by its `Class: message` block alone.
 
-use agent_runtime_support::pystr::PyStr;
-
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,11 +142,11 @@ fn width_of(text: &str) -> usize {
 }
 
 /// `    <source line stripped of leading whitespace>` and, when the span does not cover the whole stripped line, the caret line under it.
-fn source_lines(site: &Site, out: &mut PyStr) {
+fn source_lines(site: &Site, out: &mut String) {
     let stripped = site.text.trim_start_matches([' ', '\t', '\u{c}']);
     out.push_str("    ");
     out.push_str(stripped);
-    out.push_str("\n");
+    out.push('\n');
     let Some((start_byte, end_byte)) = site.columns else {
         return;
     };
@@ -163,23 +161,23 @@ fn source_lines(site: &Site, out: &mut PyStr) {
     out.push_str("    ");
     out.push_str(&" ".repeat(width_of(&site.text[indent..start])));
     out.push_str(&"^".repeat(width_of(&site.text[start..end])));
-    out.push_str("\n");
+    out.push('\n');
 }
 
 /// The report: the header, the frames outermost first (`stamps` are innermost first, as they were stamped while the exception propagated) and the
 /// exception's own text (`final_text`, its `Class: message` block with the line end).
-pub fn render(stamps: &[Site], script: &PyStr, final_text: &PyStr) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+pub fn render(stamps: &[Site], script: &str, final_text: &str) -> String {
+    let mut out = ("Traceback (most recent call last):\n").to_owned();
     for site in stamps.iter().rev() {
         out.push_str("  File \"");
         match site.file {
-            SiteFile::Script => out.push_py(script),
+            SiteFile::Script => out.push_str(script),
             SiteFile::Stdlib(relative) => out.push_str(&format!("{STDLIB_PREFIX}/{relative}")),
         }
         out.push_str(&format!("\", line {}, in {}\n", site.line, site.function));
         source_lines(site, &mut out);
     }
-    out.push_py(final_text);
+    out.push_str(final_text);
     out
 }
 
@@ -191,11 +189,9 @@ mod tests {
     fn a_two_line_call_shows_carets_from_the_call_to_the_end_of_its_first_line() {
         let text = render(
             &json_encoder_frames()[3..],
-            &PyStr::new("/x/resolve_torch_pin.py"),
-            &PyStr::new("E: m\n"),
-        )
-        .to_utf8()
-        .expect("text");
+            "/x/resolve_torch_pin.py",
+            "E: m\n",
+        );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[4],

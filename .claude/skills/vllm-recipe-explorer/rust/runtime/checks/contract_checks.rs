@@ -1,7 +1,7 @@
 //! Contract checks of the recipe-runtime bins (plan 26111805 「보존 계약」, cell c21b): what their consumers read
 //! (runtime-support/contract/consumers.tsv L1·L2 rows of this crate) —
 //! - every consumer and document starts a bin through its launcher in `scripts/`; the launchers honour
-//!   `EASY_VLLM_RECIPE_RUNTIME_ROOT` (smoke_clone.sh) and refuse an absent executable with exit 2;
+//!   `EASY_VLLM_RECIPE_RUNTIME_ROOT` (smoke_clone.sh) and refuse an absent executable with exit 127;
 //! - the skill documents name subcommands and long options (`recipe.sh {estimate,generate,simulate}`, …);
 //! - policy-distribution `checks.rs` runs the self-tests (`--self-test`, `selftest_gmu_roles_batch.sh` without
 //!   arguments, `gen_recipe_set.sh --check-parity`) and needs exit 0;
@@ -127,8 +127,8 @@ fn launch(rt: &Path, cwd: &Path, launcher: &str, args: &[&str]) -> Output {
     launch_from(&skill().join("scripts").join(launcher), rt, cwd, args)
 }
 
-/// Every launcher of `scripts/` exists; an empty `EASY_VLLM_RECIPE_RUNTIME_ROOT` and a root without the executable are
-/// exit 2 with nothing on stdout; a root holding the build starts the bin (`--help` is exit 0).
+/// Every launcher of `scripts/` exists; an empty `EASY_VLLM_RECIPE_RUNTIME_ROOT` produces exit 2. A root without the executable
+/// produces exit 127. A root holding the build starts the bin (`--help` is exit 0).
 #[test]
 fn launchers_and_the_runtime_root_override() {
     let s = scratch("launch");
@@ -144,7 +144,7 @@ fn launchers_and_the_runtime_root_override() {
         assert_eq!(out.status.code(), Some(2), "{launcher}: empty runtime root");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         let out = launch(&empty_root, &s.0, launcher, &["--help"]);
-        assert_eq!(out.status.code(), Some(2), "{launcher}: no executable");
+        assert_eq!(out.status.code(), Some(127), "{launcher}: no executable");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         if launcher == "selftest_gmu_roles_batch.sh" {
             continue; // a self-test driver without options (run in consumer_self_tests_pass)
@@ -394,6 +394,44 @@ fn recipe_flag_gate_is_exit_4_in_an_unterraformed_tree() {
             text(&out.stderr)
         );
     }
+}
+
+#[test]
+fn recipe_estimate_reports_an_ambiguous_model_config() {
+    let s = scratch("ambiguous-model");
+    let rt = runtime_root(&s);
+    let tree = s.0.join("tree");
+    let launcher = tree.join(".claude/skills/vllm-recipe-explorer/scripts/recipe.sh");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::copy(skill().join("scripts/recipe.sh"), &launcher).unwrap();
+    write(
+        &tree.join("output/single/manifest.yaml"),
+        "topology: single\ngpus_per_node: 1\nmodel_source: custom\n\
+         terraforming: {complete: true, branch_verified: true}\n",
+    );
+    write(
+        &tree.join("model/config.json"),
+        r#"{"decoder": {}, "text_config": {}}"#,
+    );
+    write(
+        &tree.join("config.yaml"),
+        "target_model: {path: model}\nvram_budget_gb: 32\n",
+    );
+
+    let out = launch_from(
+        &launcher,
+        &rt,
+        &tree,
+        &["estimate", "--config", "config.yaml", "--auto"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        text(&out.stderr),
+        "[recipe] 중단: 모델 config 해소 실패: Multiple valid text configs were found in the model config: \
+         ['decoder', 'text_config']. In this case, using `get_text_config()` would be ambiguous. \
+         Please specify the desired text config directly, e.g. `text_config = config.sub_config_name`\n"
+    );
 }
 
 /// `escalation_predicate --symptom KIND… --json` (adversarial-benchmark `campaign_write.rs` runs the ELF directly): exit 0

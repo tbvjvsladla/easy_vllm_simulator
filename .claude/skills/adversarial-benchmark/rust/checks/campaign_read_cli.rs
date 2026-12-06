@@ -10,7 +10,8 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{dict, hex_decode, list, load_json_file, text_of};
+use agent_runtime_support::{json::from_slice_unique, serde_json::Value};
+use common::hex_decode;
 use role_contract::campaign::module_site;
 use role_contract::topology::Frame;
 use std::collections::BTreeMap;
@@ -28,7 +29,8 @@ use sweep_stop::stdout::StdoutProfile;
 const BIN: &str = env!("CARGO_BIN_EXE_campaign_read");
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.py"; // original capture conditions (frozen raw)
 /// The bytes a fixture puts at the program path: the retired original is never read, so any content is the same program.
-const PLACEHOLDER_OWNER: &[u8] = b"# retired campaign_init.py: only this path matters to the native program\n";
+const PLACEHOLDER_OWNER: &[u8] =
+    b"# retired campaign_init.py: only this path matters to the native program\n";
 
 struct Vector {
     id: String,
@@ -59,29 +61,32 @@ fn mode(text: &str) -> u32 {
     u32::from_str_radix(text, 8).expect("octal mode")
 }
 
-fn strings(value: &sweep_stop::pyvalue::PyValue) -> Vec<String> {
-    list(value.clone())
-        .iter()
-        .map(|v| text_of(Some(v)))
-        .collect()
+fn frozen_value(name: &str) -> Value {
+    let path = common::data_path(&format!("campaign_read/{name}"));
+    from_slice_unique(&fs::read(&path).expect("read frozen campaign fixture"))
+        .expect("parse frozen campaign fixture")
 }
 
-fn spec(d: &sweep_stop::pyvalue::PyDict) -> TreeSpec {
-    let dirs = list(d.get("dirs").expect("dirs").clone())
+fn text(value: &Value) -> &str {
+    value.as_str().expect("fixture string")
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().expect("fixture array")
+}
+
+fn spec(d: &Value) -> TreeSpec {
+    let dirs = array(&d["dirs"])
         .iter()
-        .map(|row| {
-            let r = list(row.clone());
-            (text_of(r.first()), mode(&text_of(r.get(1))))
-        })
+        .map(|row| (text(&row[0]).to_owned(), mode(text(&row[1]))))
         .collect();
-    let files = list(d.get("files").expect("files").clone())
+    let files = array(&d["files"])
         .iter()
         .map(|row| {
-            let r = list(row.clone());
             (
-                text_of(r.first()),
-                hex_decode(&text_of(r.get(1))),
-                mode(&text_of(r.get(2))),
+                text(&row[0]).to_owned(),
+                hex_decode(text(&row[1])),
+                mode(text(&row[2])),
             )
         })
         .collect();
@@ -89,42 +94,37 @@ fn spec(d: &sweep_stop::pyvalue::PyDict) -> TreeSpec {
 }
 
 fn data() -> Data {
-    let doc = load_json_file(&common::data_path("campaign_read/original26.json"));
-    let root = dict(&doc);
-    let vectors = list(root.get("vectors").expect("vectors").clone())
+    let root = frozen_value("original26.json");
+    let vectors = array(&root["vectors"])
         .iter()
-        .map(|item| {
-            let d = dict(item);
+        .map(|d| {
             let TreeSpec { dirs, files } = spec(d);
-            let pairs = |key: &str| -> Vec<(String, String)> {
-                list(d.get(key).expect(key).clone())
-                    .iter()
-                    .map(|p| {
-                        let r = list(p.clone());
-                        (text_of(r.first()), text_of(r.get(1)))
-                    })
-                    .collect()
-            };
             Vector {
-                id: text_of(d.get("id")),
-                args: strings(d.get("args").expect("args")),
-                env: pairs("env"),
-                owner: text_of(d.get("owner")),
+                id: text(&d["id"]).to_owned(),
+                args: array(&d["args"])
+                    .iter()
+                    .map(|arg| text(arg).to_owned())
+                    .collect(),
+                env: array(&d["env"])
+                    .iter()
+                    .map(|row| (text(&row[0]).to_owned(), text(&row[1]).to_owned()))
+                    .collect(),
+                owner: text(&d["owner"]).to_owned(),
                 dirs,
                 files,
-                opaque: pairs("opaque")
-                    .into_iter()
-                    .map(|(p, m)| (p, mode(&m)))
+                opaque: array(&d["opaque"])
+                    .iter()
+                    .map(|row| (text(&row[0]).to_owned(), mode(text(&row[1]))))
                     .collect(),
-                exit: text_of(d.get("exit")).parse().expect("exit"),
-                stdout: hex_decode(&text_of(d.get("stdout_hex"))),
-                stderr: hex_decode(&text_of(d.get("stderr_hex"))),
+                exit: text(&d["exit"]).parse().expect("exit"),
+                stdout: hex_decode(text(&d["stdout_hex"])),
+                stderr: hex_decode(text(&d["stderr_hex"])),
             }
         })
         .collect();
     Data {
-        other: spec(dict(root.get("other_root").expect("other_root"))),
-        append: hex_decode(&text_of(root.get("p09_append_hex"))),
+        other: spec(&root["other_root"]),
+        append: hex_decode(text(&root["p09_append_hex"])),
         vectors,
     }
 }
@@ -393,14 +393,11 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
     let v = d.vectors.iter().find(|v| v.id == "P08").expect("P08");
     let crash =
         module_site(b"/o/campaign_init.py").expect_err("a path with fewer than five components");
-    assert_eq!(
-        (crash.class, crash.message.to_utf8().as_deref()),
-        ("IndexError", Some("4"))
-    );
+    assert_eq!((crash.class, crash.message.as_str()), ("IndexError", "4"));
     let root = Path::new("/private/fixture/P08/root");
     let owner = root.join(OWNER_REL);
     let text = import_traceback(owner.as_os_str().as_encoded_bytes(), &crash);
-    let got = text.to_surrogateescape_bytes().expect("encodable");
+    let got = text.as_bytes();
     assert_eq!(
         String::from_utf8_lossy(&got),
         String::from_utf8_lossy(&with_root(&v.stderr, root))
@@ -416,7 +413,11 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
 
 fn stub(dir: &Path) -> PathBuf {
     let path = dir.join("stub.sh");
-    fs::write(&path, "#!/bin/sh\nprintf '%s' \"$$\" > \"$STUB_OUT.pid\"\nexit 7\n").unwrap();
+    fs::write(
+        &path,
+        "#!/bin/sh\nprintf '%s' \"$$\" > \"$STUB_OUT.pid\"\nexit 7\n",
+    )
+    .unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
@@ -425,8 +426,14 @@ fn fixture_env(base: &Path, root: &Path, extra: &[(&str, String)]) -> Vec<(Strin
     let mut env = vec![
         ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         ("LC_ALL".to_string(), "C.UTF-8".to_string()),
-        ("STUB_OUT".to_string(), base.join("stub").display().to_string()),
-        (OWNER_ENV.to_string(), root.join(OWNER_REL).display().to_string()),
+        (
+            "STUB_OUT".to_string(),
+            base.join("stub").display().to_string(),
+        ),
+        (
+            OWNER_ENV.to_string(),
+            root.join(OWNER_REL).display().to_string(),
+        ),
     ];
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
     env
@@ -436,7 +443,11 @@ fn fixture_env(base: &Path, root: &Path, extra: &[(&str, String)]) -> Vec<(Strin
 fn no_shape_and_no_variable_starts_an_interpreter() {
     let base = scratch("no-interpreter");
     let root = base.join("root");
-    put(&root, &[], &[("campaigns/ACTIVE".to_string(), b"camp-x\n".to_vec(), 0o664)]);
+    put(
+        &root,
+        &[],
+        &[("campaigns/ACTIVE".to_string(), b"camp-x\n".to_vec(), 0o664)],
+    );
     fs::create_dir_all(root.join("campaigns/camp-x")).unwrap();
     let stub = stub(&base).display().to_string();
     // the program file itself is absent: the native answer does not need it
@@ -446,16 +457,38 @@ fn no_shape_and_no_variable_starts_an_interpreter() {
         vec![("CAMPAIGN_READ_COMPAT_PYTHON", stub.clone())],
         vec![("LC_ALL", "en_US.ISO-8859-1".to_string())],
     ] {
-        let ran = spawn(BIN, &["--active".to_string()], &fixture_env(&base, &root, &extra), &root, b"");
-        assert_eq!(ran.status, Some(0), "{extra:?} {}", String::from_utf8_lossy(&ran.stderr));
+        let ran = spawn(
+            BIN,
+            &["--active".to_string()],
+            &fixture_env(&base, &root, &extra),
+            &root,
+            b"",
+        );
+        assert_eq!(
+            ran.status,
+            Some(0),
+            "{extra:?} {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
         assert_eq!(ran.stdout, b"camp-x\n", "{extra:?}");
-        assert!(!base.join("stub.pid").exists(), "no interpreter is started ({extra:?})");
+        assert!(
+            !base.join("stub.pid").exists(),
+            "no interpreter is started ({extra:?})"
+        );
     }
     // a vector that is not a read shape is a control failure of this program (the full command line is `campaign_init`)
-    let ran = spawn(BIN, &["--resume-brief".to_string()], &fixture_env(&base, &root, &[]), &root, b"");
+    let ran = spawn(
+        BIN,
+        &["--resume-brief".to_string()],
+        &fixture_env(&base, &root, &[]),
+        &root,
+        b"",
+    );
     assert_eq!(ran.status, Some(2));
     assert!(ran.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&ran.stderr).starts_with("[campaign_read] ERROR not a read shape"));
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).starts_with("[campaign_read] ERROR not a read shape")
+    );
     assert!(!base.join("stub.pid").exists());
     make_writable(&base);
 }
@@ -468,7 +501,11 @@ fn control_failures_are_private_status_2_and_produce_no_business_output() {
     let ran = spawn(
         BIN,
         &["--active".to_string()],
-        &fixture_env(&base, &root, &[(OBSERVER_ENV, "/nonexistent-dir/obs.jsonl".to_string())]),
+        &fixture_env(
+            &base,
+            &root,
+            &[(OBSERVER_ENV, "/nonexistent-dir/obs.jsonl".to_string())],
+        ),
         &root,
         b"",
     );
@@ -571,13 +608,13 @@ fn a_failing_stdout_is_a_native_status_and_no_python_retry() {
     let root = base.join("root");
     install_owner(&root, PLACEHOLDER_OWNER);
     let environment = Environment {
-        owner: Some(root.join(OWNER_REL).as_os_str().as_encoded_bytes().to_vec()),
+        owner: Some(root.join(OWNER_REL)),
         text_variables: vec![("LC_ALL".into(), b"C.UTF-8".to_vec())],
         ..Environment::default()
     };
     let (mut stdin, mut stdout, mut stderr) = (Cursor::new(Vec::new()), Broken, Vec::new());
     let status = run(
-        &bytes_of(&["--active"]),
+        &["--active".into()],
         &environment,
         &mut Streams::new(
             &mut stdin,
@@ -601,20 +638,20 @@ fn a_failing_stdout_is_a_native_status_and_no_python_retry() {
 
 #[test]
 fn every_owner_frame_row_is_bound_to_the_frozen_original_lines() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/campaign_read/owner_frame_lines.json");
-    let frozen = load_json_file(&path);
-    let frozen = dict(&frozen);
-    assert!(frozen.get("line_count").is_some(), "the frozen data records the original's length");
-    let lines = dict(frozen.get("lines").expect("lines"));
+    let frozen = frozen_value("owner_frame_lines.json");
+    assert!(
+        frozen.get("line_count").is_some(),
+        "the frozen data records the original's length"
+    );
+    let lines = frozen["lines"].as_object().expect("lines");
     for frame in OWNER_FRAMES {
-        assert!(lines.get(&frame.line.to_string()).is_some(), "a frozen line for frame {}", frame.line);
-        let line = text_of(lines.get(&frame.line.to_string()));
-        assert_eq!(
-            line.trim(),
-            frame.code,
-            "line {}",
+        assert!(
+            lines.get(&frame.line.to_string()).is_some(),
+            "a frozen line for frame {}",
             frame.line
         );
+        let line = text(&lines[&frame.line.to_string()]);
+        assert_eq!(line.trim(), frame.code, "line {}", frame.line);
         assert!(
             frame.expr.is_empty() || frame.code.contains(frame.expr),
             "{}",
@@ -698,7 +735,7 @@ fn the_launcher_reports_a_missing_or_non_executable_binary_before_any_route() {
     let missing = scratch("launcher-missing").join("no-binary");
     for python in [None, Some("<STUB>")] {
         let (ran, base) = run_launcher("launcher-missing", Some(&missing), python);
-        assert_eq!(ran.status, Some(2));
+        assert_eq!(ran.status, Some(127));
         assert!(ran.stdout.is_empty());
         let err = String::from_utf8_lossy(&ran.stderr);
         assert!(
@@ -716,7 +753,7 @@ fn the_launcher_reports_a_missing_or_non_executable_binary_before_any_route() {
     fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
     let (ran, _) = run_launcher("launcher-nonexec2", Some(&plain), Some("<STUB>"));
-    assert_eq!(ran.status, Some(2));
+    assert_eq!(ran.status, Some(126));
 }
 
 #[test]
@@ -778,13 +815,13 @@ fn recorder(dir: &Path) -> PathBuf {
 #[test]
 fn validate_only_stops_on_a_missing_or_non_executable_runtime_and_runs_no_business_on_a_valid_one()
 {
-    // missing and non-executable: visible guidance, status 2, nothing started (even with an explicit interpreter)
+    // A missing binary exits 127 and a non-executable binary exits 126, both before business.
     let base = scratch("validate-missing");
     let missing = base.join("none");
     let plain = base.join("plain");
     fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
-    for bin in [&missing, &plain] {
+    for (bin, expected) in [(&missing, 127), (&plain, 126)] {
         let (ran, dir) = launcher_run(
             "validate-missing2",
             Some(bin),
@@ -793,7 +830,7 @@ fn validate_only_stops_on_a_missing_or_non_executable_runtime_and_runs_no_busine
                 ("CAMPAIGN_READ_PYTHON", "/nonexistent/python"),
             ],
         );
-        assert_eq!(ran.status, Some(2));
+        assert_eq!(ran.status, Some(expected));
         assert!(ran.stdout.is_empty());
         let err = String::from_utf8_lossy(&ran.stderr);
         assert!(
@@ -878,7 +915,7 @@ fn fetch_sub_docs_validates_the_runtime_before_any_remote_access() {
         spawn("bash", &[script.display().to_string()], &env, &base, b"")
     };
     let ran = run_fetch(None);
-    assert_eq!(ran.status, Some(2));
+    assert_eq!(ran.status, Some(127));
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(
         err.contains("[campaign_init] ERROR Rust 실행파일이 없다/실행 불가")
@@ -925,8 +962,9 @@ fn broad_search_validates_the_runtime_once_before_its_first_campaign_read_and_si
         "_CI_PC=",
         "\"$_CI_PC\" --active",
         "\"$_CI\" --derive",
+        "bench_validate_measurement_serve ",
         "bench_shell.sh\" broad-cell",
-        "curl -s -m 5",
+        "curl \"${SERVE_CURL_ARGS[@]}\" -s -m 5",
     ] {
         let found = text[cell..]
             .find(later)

@@ -2,7 +2,7 @@
 constitution_lint.sh -- 헌법 품질 린트 (**정보이지 판정이 아니다**)
 
 사용법:
-  python3 .claude/policies/runtime/constitution_lint.py [--repo .] [--format json|text] [--self-test]
+  bash .claude/policies/runtime/constitution_lint.sh [--repo .] [--format json|text] [--self-test]
 
 무엇이고 무엇이 아닌가
 ----------------------
@@ -21,9 +21,3 @@ constitution_lint.sh -- 헌법 품질 린트 (**정보이지 판정이 아니다
    `RUNNER_LADDER_ROTATION` 이 세 자리에서 등재된 정책처럼 읽혔고 아무도 대조하지 않았다
    (`citation_violations()` 는 호출자가 0 이다). 절 접미사(`.C1`)는 잘라서 읽으므로 정당한
    절-수준 인용을 위양성으로 잡지 않는다.
-
-options:
-  -h, --help            show this help message and exit
-  --repo REPO
-  --format {json,text}
-  --self-test

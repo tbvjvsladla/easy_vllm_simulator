@@ -14,40 +14,49 @@ use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use crate::escalation::{judge, Dependency, Raised, Vocabulary};
+use crate::error::{Error, ErrorKind};
+use crate::escalation::{
+    judge, judge_names, judge_record, Dependency, Judgment, Raised, Vocabulary,
+};
 use crate::escalation_bridge::Bridge;
 use crate::memory::open_text_file;
 use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
+use crate::model_files::decode_file_text;
+use crate::operation_record::Layout;
+use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// The places the command line writes, and the classifier it reaches.
 pub trait CliHost: Dependency {
     /// `print(text, file=sys.stderr)`: the text ends with its newline.
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()>;
+    fn print_stderr(&mut self, text: &str) -> Res<()>;
     /// `sys.stderr.write(text)` of a transport record's own standard error.
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()>;
+    fn write_stderr(&mut self, text: &str) -> Res<()>;
     /// `sys.stdout.write(text)`.
-    fn write_stdout(&mut self, text: &PyStr);
+    fn write_stdout(&mut self, text: &str);
     /// `print(text)`: the text and then its newline, as two writes.
-    fn print_stdout(&mut self, text: &PyStr) {
+    fn print_stdout(&mut self, text: &str) {
         self.write_stdout(text);
-        self.write_stdout(&PyStr::new("\n"));
+        self.write_stdout(&String::from("\n"));
+    }
+    fn print_record(&mut self, record: &Record) -> Res<()> {
+        let shown = operation_record::render(record, false, Layout::Pretty(2))?;
+        self.print_stdout(&shown);
+        Ok(())
     }
     /// `argparse.error()`: usage to `sys.stderr` (to `sys.stdout` when that is `None`), then the message to `sys.stderr`
     /// (dropped when `None`); write failures are suppressed.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr);
+    fn parser_error(&mut self, usage: &str, message: &str);
     /// `print_help()`: standard output, else standard error, else nowhere; failures suppressed.
-    fn parser_help(&mut self, help: &PyStr);
+    fn parser_help(&mut self, help: &str);
     /// The interpreter's report of an exception nothing handled: standard error only, a failure to write it ignored.
-    fn write_uncaught(&mut self, text: &PyStr);
+    fn write_uncaught(&mut self, text: &str);
 }
 
 fn opt(
@@ -76,7 +85,7 @@ pub fn spec() -> Spec {
             opt(
                 &["--symptom"],
                 "symptom",
-                Kind::TextAppend,
+                Kind::Utf8Append,
                 Some("관측된 증상 kind (반복 가능)"),
             ),
             opt(
@@ -85,8 +94,8 @@ pub fn spec() -> Spec {
                 Kind::TextAppend,
                 Some("노드 블랙박스 events jsonl"),
             ),
-            opt(&["--started-utc"], "started_utc", Kind::Text, None),
-            opt(&["--ended-utc"], "ended_utc", Kind::Text, None),
+            opt(&["--started-utc"], "started_utc", Kind::Utf8, None),
+            opt(&["--ended-utc"], "ended_utc", Kind::Utf8, None),
             opt(&["--tolerance-s"], "tolerance_s", Kind::Int, None),
             opt(&["--json"], "json", Kind::Flag, None),
             opt(&["--self-test"], "self_test", Kind::Flag, None),
@@ -96,42 +105,36 @@ pub fn spec() -> Spec {
     }
 }
 
-fn texts(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Vec<PyStr> {
+fn texts(
+    values: &std::collections::BTreeMap<&'static str, Value>,
+    dest: &str,
+) -> Vec<std::ffi::OsString> {
     match values.get(dest) {
         Some(Value::Texts(list)) => list.clone(),
         _ => Vec::new(),
     }
 }
 
-fn text(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> PyStr {
+fn text(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> String {
     match values.get(dest) {
-        Some(Value::Text(text)) => text.clone(),
-        _ => PyStr::default(),
+        Some(Value::Utf8(text)) => text.clone(),
+        _ => String::new(),
     }
 }
 
 /// `open(path, encoding="utf-8").readlines()`: strict UTF-8, universal newlines, each line with its newline.
-fn read_lines(path: &PyStr) -> Result<Vec<PyStr>, Raised> {
-    let mut file = open_text_file(path).map_err(Raised::from)?;
+fn read_lines(path: &Path) -> Result<Vec<String>, Raised> {
+    let mut file = crate::model_files::checked_path(path)
+        .and_then(open_text_file)
+        .map_err(Raised::from)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|error| Raised::from(crate::model_files::os_failure(&error, None)))?;
-    let text = decode_file_text(&bytes)
-        .map_err(|error| Raised::from(crate::model_files::load_failure(error)))?;
-    let newline = u32::from('\n');
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let points = text.code_points();
-    for (at, point) in points.iter().enumerate() {
-        if *point == newline {
-            lines.push(PyStr::from_code_points(points[start..=at].to_vec()));
-            start = at + 1;
-        }
-    }
-    if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
-    }
-    Ok(lines)
+    let text = decode_file_text(&bytes).map_err(Raised::from)?;
+    Ok(text
+        .split_inclusive('\n')
+        .map(|line| line.to_owned())
+        .collect())
 }
 
 /// What the dependency wrote to standard error is written to it as it came.
@@ -142,8 +145,8 @@ fn forward_stderr(host: &mut dyn CliHost) -> Result<(), Raised> {
     Ok(())
 }
 
-fn failure(text: &str) -> PyStr {
-    PyStr::new(text)
+fn failure(text: &str) -> String {
+    text.to_string()
 }
 
 /// How the program ended without an exception: the exit status, and (for an argument that `argparse` could not convert) the exceptions
@@ -154,8 +157,8 @@ pub struct Exit {
 }
 
 /// The `argparse` exceptions behind an `invalid int value` usage error: `ArgumentError` raised for the `ValueError` of `int()`.
-fn conversion_context(message: &PyStr) -> Option<Raised> {
-    let text = message.to_utf8()?;
+fn conversion_context(message: &str) -> Option<Raised> {
+    let text = message;
     let line = text.trim_end_matches('\n');
     let detail = line.rsplit_once(": error: ")?.1;
     let (_, shown) = detail.split_once(": invalid int value: ")?;
@@ -163,7 +166,7 @@ fn conversion_context(message: &PyStr) -> Option<Raised> {
         "ValueError",
         &format!("invalid literal for int() with base 10: {shown}"),
     );
-    let mut argument = Raised::new("ArgumentError", "argparse", PyStr::new(detail));
+    let mut argument = Raised::new("ArgumentError", "argparse", detail.to_string());
     argument.cause = Some(Box::new(conversion));
     argument.via_context = true;
     Some(argument)
@@ -173,7 +176,16 @@ fn conversion_context(message: &PyStr) -> Option<Raised> {
 pub fn execute(
     host: &mut dyn CliHost,
     vocabulary: &Vocabulary,
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> Result<Exit, Raised> {
+    execute_with(host, Some(vocabulary), args, columns)
+}
+
+fn execute_with(
+    host: &mut dyn CliHost,
+    vocabulary: Option<&Vocabulary>,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
     let parser = spec();
@@ -188,7 +200,7 @@ pub fn execute(
                 host.parser_help(&stdout);
             }
             if !stderr.is_empty() {
-                let usage = PyStr::new(&format_usage(&parser, terminal_width(columns)));
+                let usage = (format_usage(&parser, terminal_width(columns))).to_string();
                 let (usage, message) = split_usage(&usage, &stderr);
                 host.parser_error(&usage, &message);
             }
@@ -201,22 +213,27 @@ pub fn execute(
         context: None,
     };
     if values.contains_key("self_test") {
-        return self_test(host, vocabulary).map(done);
+        return match vocabulary {
+            Some(vocabulary) => self_test(host, vocabulary),
+            None => self_test(host, &Vocabulary::canonical()),
+        }
+        .map(done);
     }
-    let symptoms = PyValue::List(
-        texts(&values, "symptom")
-            .into_iter()
-            .map(PyValue::Str)
-            .collect(),
-    );
-    let events = texts(&values, "events");
+    let symptoms = match values.get("symptom") {
+        Some(Value::Utf8s(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let events: Vec<PathBuf> = texts(&values, "events")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     let (started, ended) = (text(&values, "started_utc"), text(&values, "ended_utc"));
     let tolerance = match values.get("tolerance_s") {
         Some(Value::Int(number)) => number.clone(),
         _ => BigInt::from(0),
     };
-    let mut hits = PyValue::List(Vec::new());
-    let mut scanned = PyValue::str("none");
+    let mut hits = Record::Array(Vec::new());
+    let mut scanned = std::ffi::OsString::from("none");
     if !events.is_empty() {
         if started.is_empty() || ended.is_empty() {
             host.print_stderr(&failure(
@@ -225,24 +242,27 @@ pub fn execute(
             return Ok(done(2));
         }
         host.load()?;
-        let mut lines: Vec<PyStr> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
         for path in &events {
-            host.record_event("event_open", vec![("path", PyValue::Str(path.clone()))]);
-            match read_lines(path) {
+            host.record_event(
+                "event_open",
+                vec![("path", crate::operation_record::os_value(path))],
+            );
+            match read_lines(Path::new(path)) {
                 Ok(read) => lines.extend(read),
-                Err(raised) if is_os_error(&raised.class) => {
+                Err(raised) if raised.kind().is_some_and(crate::model_dyn::is_os_error) => {
                     host.record_event(
                         "event_open_error",
                         vec![
-                            ("type", PyValue::str(&raised.class)),
-                            ("message", PyValue::Str(raised.message.clone())),
+                            ("type", string(raised.class())),
+                            ("message", crate::operation_record::string(&raised.message)),
                         ],
                     );
-                    let mut line = PyStr::new("[escalation] ⚠ events 읽기 실패 ");
-                    line.push_py(path);
+                    let mut line = String::from("[escalation] ⚠ events 읽기 실패 ");
+                    line.push_str(&crate::model_files::os_display(path.as_os_str()));
                     line.push_str(": ");
-                    line.push_py(&raised.message);
-                    line.push_str("\n");
+                    line.push_str(&raised.message);
+                    line.push('\n');
                     host.print_stderr(&line)?;
                 }
                 Err(raised) => return Err(raised),
@@ -257,40 +277,64 @@ pub fn execute(
         let found = host.kill_events(&lines, &started_wire, &ended_wire, &tolerance);
         forward_stderr(host)?;
         hits = found?;
-        let mut names = PyStr::default();
+        let mut names = std::ffi::OsString::new();
         for (position, path) in events.iter().enumerate() {
             if position > 0 {
-                names.push_str(",");
+                names.push(",");
             }
-            names.push_py(path);
+            names.push(path);
         }
-        scanned = PyValue::Str(names);
+        scanned = names;
     }
-    let out = judge(host, vocabulary, &symptoms, &hits, &scanned)?;
-    let holds = matches!(out.get("predicate_1"), Some(PyValue::Bool(true)));
-    if values.contains_key("json") {
-        let shown = PyValue::Dict(out)
-            .dumps_pretty()
-            .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?;
-        host.print_stdout(&shown);
-    } else {
-        host.print_stdout(&PyStr::new(&format!(
-            "[escalation] 술어 ① = {}",
-            if holds { "충족" } else { "미충족" }
-        )));
-        if let Some(PyValue::List(reasons)) = out.get("reasons") {
-            for reason in reasons {
-                let mut line = PyStr::new("  - ");
-                line.push_py(&reason.display_text());
-                host.print_stdout(&line);
-            }
+    let json = values.contains_key("json");
+    let status = match vocabulary {
+        Some(vocabulary) => {
+            let symptoms = Record::Array(
+                symptoms
+                    .iter()
+                    .map(|value| crate::operation_record::string(value))
+                    .collect(),
+            );
+            let report = judge_record(host, vocabulary, &symptoms, &hits)?;
+            present(host, report, scanned, |value| value, json)?
         }
-    }
-    Ok(done(i32::from(!holds)))
+        None => {
+            let report = judge_names(host, symptoms, hits)?;
+            present(
+                host,
+                report,
+                scanned,
+                |value| crate::operation_record::string(&value),
+                json,
+            )?
+        }
+    };
+    Ok(done(status))
 }
 
-fn is_os_error(class: &str) -> bool {
-    crate::model_dyn::is_os_error(class)
+fn present<Symptom>(
+    host: &mut dyn CliHost,
+    report: Judgment<Symptom>,
+    source: std::ffi::OsString,
+    encode: impl Fn(Symptom) -> Record,
+    json: bool,
+) -> Result<i32, Raised> {
+    let holds = report.holds();
+    if json {
+        let record = Record::Object(report.into_wire(operation_record::os_value(source), encode));
+        host.print_record(&record)?;
+    } else {
+        host.print_stdout(&format!(
+            "[escalation] 술어 ① = {}",
+            if holds { "충족" } else { "미충족" }
+        ));
+        for reason in report.reasons {
+            let mut line = String::from("  - ");
+            line.push_str(&reason);
+            host.print_stdout(&line);
+        }
+    }
+    Ok(i32::from(!holds))
 }
 
 // ── the self-test ────────────────────────────────────────────────────────────────────────────────
@@ -308,45 +352,45 @@ impl Checks<'_> {
             line.push(' ');
             self.failures += 1;
         }
-        self.host.print_stdout(&PyStr::new(&line));
+        self.host.print_stdout(&line.to_string());
     }
 }
 
-fn hit(kind: &str, stamp: &str) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("kind", PyValue::str(kind));
-    row.set("ts", PyValue::str(stamp));
-    row.set("mode", PyValue::str("armed"));
-    PyValue::Dict(row)
+fn hit(kind: &str, stamp: &str) -> Record {
+    let mut row = Members::new();
+    row.set("kind", string(kind));
+    row.set("ts", string(stamp));
+    row.set("mode", string("armed"));
+    Record::Object(row)
 }
 
-fn names(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|name| PyValue::str(name)).collect())
+fn names(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|name| string(name)).collect())
 }
 
-fn field<'a>(row: &'a PyDict, key: &str) -> &'a PyValue {
-    row.get(key).expect("the verdict has every field")
+fn field<'a>(row: &'a Members, key: &str) -> &'a Record {
+    row.field(key).expect("the verdict has every field")
 }
 
-fn is_false(row: &PyDict) -> bool {
-    matches!(field(row, "predicate_1"), PyValue::Bool(false))
+fn is_false(row: &Members) -> bool {
+    matches!(field(row, "predicate_1"), Record::Bool(false))
 }
 
-fn is_true(row: &PyDict) -> bool {
-    matches!(field(row, "predicate_1"), PyValue::Bool(true))
+fn is_true(row: &Members) -> bool {
+    matches!(field(row, "predicate_1"), Record::Bool(true))
 }
 
-fn same_names(value: &PyValue, expected: &[&str]) -> bool {
-    matches!(value, PyValue::List(items)
+fn same_names(value: &Record, expected: &[&str]) -> bool {
+    matches!(value, Record::Array(items)
         if items.len() == expected.len()
-            && items.iter().zip(expected).all(|(item, name)| matches!(item, PyValue::Str(text) if text.equals(name))))
+            && items.iter().zip(expected).all(|(item, name)| matches!(item, Record::String(text) if text.as_str() == Some(*name))))
 }
 
 fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Raised> {
-    let none = PyValue::str("none");
-    let kill = PyValue::List(vec![hit("watchdog_kill_ack", "2026-09-10T05:20:54Z")]);
-    let trip_only = PyValue::List(vec![hit("watchdog_trip", "2026-09-10T05:20:53Z")]);
-    let empty = PyValue::List(Vec::new());
+    let none = string("none");
+    let kill = Record::Array(vec![hit("watchdog_kill_ack", "2026-09-10T05:20:54Z")]);
+    let trip_only = Record::Array(vec![hit("watchdog_trip", "2026-09-10T05:20:53Z")]);
+    let empty = Record::Array(Vec::new());
     let mut checks = Checks { host, failures: 0 };
     let r = judge(
         checks.host,
@@ -439,7 +483,7 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
     let mut injected = vocabulary.clone();
     injected
         .model
-        .set("watchdog_kill_ack", PyValue::str("(음성대조 주입)"));
+        .set("watchdog_kill_ack", string("(음성대조 주입)"));
     let r = judge(
         checks.host,
         &injected,
@@ -451,8 +495,8 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
         "★E9 음성대조: 호스트 사인을 모델 평면에 넣어도 ① 은 서지 않는다(호스트 우선은 코드다)",
         is_false(&r),
     );
-    let flagged = matches!(field(&r, "reasons"), PyValue::List(reasons)
-        if reasons.iter().any(|reason| matches!(reason, PyValue::Str(text) if text.to_utf8().is_some_and(|text| text.contains("배선 오류")))));
+    let flagged = matches!(field(&r, "reasons"), Record::Array(reasons)
+        if reasons.iter().any(|reason| matches!(reason, Record::String(text) if text.as_str().is_some_and(|text| text.contains("배선 오류")))));
     checks.check(
         "★E9b 그 겹침을 배선 오류로 지목한다(조용한 통과 ✗)",
         same_names(field(&r, "vocabulary_collisions"), &["watchdog_kill_ack"]) && flagged,
@@ -464,7 +508,7 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
     };
     checks
         .host
-        .print_stdout(&PyStr::new(&format!("[escalation_predicate] {verdict}")));
+        .print_stdout(&format!("[escalation_predicate] {verdict}"));
     Ok(i32::from(checks.failures != 0))
 }
 
@@ -473,15 +517,24 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
 pub fn run(
     host: &mut dyn CliHost,
     vocabulary: &Vocabulary,
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> i32 {
-    match execute(host, vocabulary, args, columns) {
+    run_with(host, Some(vocabulary), args, columns)
+}
+
+fn run_with(
+    host: &mut dyn CliHost,
+    vocabulary: Option<&Vocabulary>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
+    match execute_with(host, vocabulary, args, columns) {
         Ok(exit) => exit.status,
         Err(raised) => {
-            let report = if raised.class == "SystemExit" {
+            let report = if raised.exit_status().is_some() {
                 let mut text = raised.message.clone();
-                text.push_str("\n");
+                text.push('\n');
                 text
             } else {
                 raised.report()
@@ -516,27 +569,27 @@ impl Dependency for ProcessHost {
         self.bridge.load()
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised> {
+    fn utc(&mut self, value: &str, field: &str) -> Result<Record, Raised> {
         self.bridge.utc(value, field)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[PyStr],
-        started: &PyValue,
-        ended: &PyValue,
+        lines: &[String],
+        started: &Record,
+        ended: &Record,
         tolerance_s: &BigInt,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         self.bridge.kill_events(lines, started, ended, tolerance_s)
     }
 
-    fn take_stderr(&mut self) -> Vec<PyStr> {
+    fn take_stderr(&mut self) -> Vec<String> {
         self.bridge.take_stderr()
     }
 }
 
 impl CliHost for ProcessHost {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -547,22 +600,28 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
-            Err(Failure::new(
-                "AttributeError",
+            Err(Error::new(
+                ErrorKind::Attribute,
                 "'NoneType' object has no attribute 'write'",
             ))
         }
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn print_record(&mut self, record: &Record) -> Res<()> {
+        let bytes = operation_record::render_os(record, Layout::Pretty(2))?;
+        self.streams.print_bytes(bytes);
+        Ok(())
+    }
+
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -572,7 +631,7 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -580,7 +639,7 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -589,9 +648,13 @@ impl CliHost for ProcessHost {
 
 /// Runs the program against its installed classifier and hands what it printed to standard output; the final exit status (a
 /// standard output that cannot be written changes it, as it does in Python).
-pub fn run_process(skill_root: &PyStr, args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     let mut host = ProcessHost::new(Bridge::installed(skill_root));
-    let status = run(&mut host, &Vocabulary::canonical(), args, columns);
+    let status = run_with(&mut host, None, args, columns);
     let run: Run = host.streams.finish(status);
     emit(&run)
 }

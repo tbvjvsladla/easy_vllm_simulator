@@ -16,70 +16,47 @@
 //! shown qualified the way a traceback would print it for the module name the original verifier imported it under.
 //!
 //! Every call is a real call: results are never cached or shared between callers.
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::pyjson::loads_text;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
 use hintlib::value::J;
 
-/// The class reported when a value of an owner cannot be carried into the verifiers' value model.
-const BRIDGE_ERROR: &str = "OwnerBridgeError";
-
 /// What the reader returned for a sweep report (`render_bench_section::parse_report`): the `level` of each parsed sweep
 /// row, the `truncated` value (`None` when the parsed report has no such key) and `repr(parsed)` for a failure detail.
 pub struct SweepReportParse {
-    pub levels: PyValue,
-    pub truncated: Option<PyValue>,
+    pub levels: Record,
+    pub truncated: Option<Record>,
     pub shown: String,
 }
 
-fn py_text_of(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
+fn py_text_of(value: &Record) -> String {
+    CampaignField::Open(value).display_text()
 }
 
 fn bridge_error(message: &str) -> Raised {
-    Raised::new(BRIDGE_ERROR, message)
-}
-
-/// The static class name of an exception an owner raised: the common names are fixed, any other is kept as it arrived
-/// (an error path only; the leaked text is small and lives as long as the process).
-fn exception_class(name: &str) -> &'static str {
-    const KNOWN: [&str; 12] = [
-        "AttributeError",
-        "BenchSectionFailure",
-        "IndexError",
-        "KeyError",
-        "OSError",
-        "OverflowError",
-        "RuntimeError",
-        "TypeError",
-        "UnicodeDecodeError",
-        "ValueError",
-        "ZeroDivisionError",
-        "FileNotFoundError",
-    ];
-    KNOWN
-        .iter()
-        .find(|known| **known == name)
-        .copied()
-        .unwrap_or_else(|| Box::leak(name.to_string().into_boxed_str()))
+    Raised::new(ErrorKind::OwnerBridgeError, message)
 }
 
 /// The `Raised` of a reader failure. `module` is the name the original verifier imported the reader under: a traceback
 /// prints a non-builtin class as `module.Class`.
 fn raised_of(error: &HintError, module: &str) -> Raised {
-    let class = error.code.strip_prefix("py:").unwrap_or(&error.code).to_string();
-    let failure = Failure {
-        class: exception_class(&class),
-        message: PyStr::new(&error.message),
-    };
+    let class = error
+        .code
+        .strip_prefix("py:")
+        .unwrap_or(&error.code)
+        .to_string();
+    let failure = Failure::from_external(&class, error.message.clone());
     let raised = Raised::from_failure(failure);
-    if class == "BenchSectionFailure" {
+    if matches!(
+        raised.failure(),
+        Failure::Builtin(ErrorKind::BenchSectionFailure, _)
+    ) {
         raised.with_qualified_class(format!("{module}.{class}"))
     } else {
         raised
@@ -87,9 +64,9 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
 }
 
 /// A reader value in the verifiers' value model (through its JSON text: both models are JSON-shaped).
-fn value_of(value: &J) -> Result<PyValue, Raised> {
+fn value_of(value: &J) -> Result<Record, Raised> {
     let text = hintlib::value::dumps_unicode(value);
-    loads_text(&PyStr::new(&text))
+    crate::conformance::read_record(&text)
         .map_err(|error| bridge_error(&format!("a reader value cannot be carried over: {error:?}")))
 }
 
@@ -114,9 +91,9 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match rbs::parse_measurement_config(text).map_err(|e| raised_of(&e, LITE_MODULE))? {
-            None => Ok(PyValue::None),
+            None => Ok(Record::Null),
             Some(table) => value_of(&table),
         }
     }
@@ -145,10 +122,10 @@ impl OwnerBridge {
         _console: &mut dyn Console,
         text: &str,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let parsed = rbs::parse_lite_report(text).map_err(|e| raised_of(&e, LITE_MODULE))?;
         let rendered = rbs::render_lite(&parsed, name).map_err(|e| raised_of(&e, LITE_MODULE))?;
-        Ok(PyValue::str(&rendered))
+        Ok(record_text(&rendered))
     }
 
     /// `len(rbs.parse_report(text)["levels"])`.
@@ -156,12 +133,14 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let parsed = rbs::parse_report(text).map_err(|e| raised_of(&e, LITE_MODULE))?;
         match &parsed {
             J::Dict(map) => match map.get("levels") {
-                Some(J::List(levels)) => Ok(PyValue::int(levels.len() as i64)),
-                _ => Err(bridge_error("the reader's parsed report has no `levels` list")),
+                Some(J::List(levels)) => Ok(record_int(levels.len() as i64)),
+                _ => Err(bridge_error(
+                    "the reader's parsed report has no `levels` list",
+                )),
             },
             _ => Err(bridge_error("the reader's parsed report is not a record")),
         }
@@ -180,19 +159,23 @@ impl OwnerBridge {
             Err(error) => return Ok(Err(raised_of(&error, SWEEP_MODULE))),
         };
         let value = value_of(&parsed)?;
-        let PyValue::Dict(map) = value.peel() else {
+        let map @ Record::Object(_) = &value else {
             return Err(bridge_error("the reader's parsed report is not a record"));
         };
-        let levels = match map.get("levels").map(PyValue::peel) {
-            Some(PyValue::List(rows)) => PyValue::List(
+        let levels = match map.get("levels") {
+            Some(Record::Array(rows)) => Record::Array(
                 rows.iter()
-                    .map(|row| match row.peel() {
-                        PyValue::Dict(row) => row.get("level").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
+                    .map(|row| match row {
+                        Record::Object(_) => row.get("level").cloned().unwrap_or(Record::Null),
+                        _ => Record::Null,
                     })
                     .collect(),
             ),
-            _ => return Err(bridge_error("the reader's parsed report has no `levels` list")),
+            _ => {
+                return Err(bridge_error(
+                    "the reader's parsed report has no `levels` list",
+                ))
+            }
         };
         Ok(Ok(SweepReportParse {
             levels,
@@ -207,17 +190,23 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match name {
-            "MEASUREMENT_CONFIG_TITLE" => Ok(PyValue::str(rbs::MEASUREMENT_CONFIG_TITLE)),
-            "MEASUREMENT_CONFIG_KEYS" => Ok(PyValue::Tuple(
-                rbs::MEASUREMENT_CONFIG_KEYS.iter().map(|key| PyValue::str(key)).collect(),
+            "MEASUREMENT_CONFIG_TITLE" => Ok(record_text(rbs::MEASUREMENT_CONFIG_TITLE)),
+            "MEASUREMENT_CONFIG_KEYS" => Ok(Record::Array(
+                rbs::MEASUREMENT_CONFIG_KEYS
+                    .iter()
+                    .map(|key| record_text(key))
+                    .collect(),
             )),
-            "LITE_SECTION_TITLE" => Ok(PyValue::str(rbs::LITE_SECTION_TITLE)),
-            "REPORT_HEADER" => Ok(PyValue::str(rbs::REPORT_HEADER)),
+            "LITE_SECTION_TITLE" => Ok(record_text(rbs::LITE_SECTION_TITLE)),
+            "REPORT_HEADER" => Ok(record_text(rbs::REPORT_HEADER)),
             other => Err(Raised::new(
-                "ValueError",
-                &format!("not an owner constant of the reader: {}", PyStr::new(other).repr()),
+                ErrorKind::ValueError,
+                &format!(
+                    "not an owner constant of the reader: {}",
+                    agent_runtime_support::repr_text::exact::repr_str(other)
+                ),
             )),
         }
     }
@@ -232,24 +221,12 @@ impl OwnerBridge {
         Ok(policy_publisher::bench_src_name_matches(kind, name))
     }
 
-    /// `ep.report_measurement_config(text)[0]` — the Rust evidence publisher library. The table (str / int / None cells)
-    /// crosses the two value models through its JSON text.
+    /// Returns the measurement configuration table parsed by the evidence publisher.
     pub fn publisher_measurement_config(
-        &mut self,
-        _console: &mut dyn Console,
+        &self,
         text: &str,
-    ) -> Result<PyValue, Raised> {
-        match policy_publisher::report_measurement_config(text).0 {
-            None => Ok(PyValue::None),
-            Some(table) => {
-                let json = table.dumps_unicode().map_err(|e| {
-                    bridge_error(&format!("measurement table is not JSON-safe: {e:?}"))
-                })?;
-                loads_text(&PyStr::new(&json.to_utf8().unwrap_or_default())).map_err(|e| {
-                    bridge_error(&format!("measurement table JSON reload failed: {e:?}"))
-                })
-            }
-        }
+    ) -> Option<agent_runtime_support::serde_json::Value> {
+        policy_publisher::report_measurement_config(text).0
     }
 
     /// A contract constant of the publisher (`LITE_BENCH_MODE`) — the Rust library.
@@ -257,10 +234,12 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match name {
-            "LITE_BENCH_MODE" => Ok(PyValue::str(policy_publisher::LITE_BENCH_MODE)),
-            other => Err(bridge_error(&format!("unknown publisher constant `{other}`"))),
+            "LITE_BENCH_MODE" => Ok(record_text(policy_publisher::LITE_BENCH_MODE)),
+            other => Err(bridge_error(&format!(
+                "unknown publisher constant `{other}`"
+            ))),
         }
     }
 
@@ -269,26 +248,29 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<(PyValue, bool), Raised> {
+    ) -> Result<(Record, bool), Raised> {
         let (fields, ok) = policy_gate::completion_gate::parse_flat_certificate(text);
-        let mut dict = PyDict::new();
+        let mut dict = Record::Object(Vec::new());
         for (key, value) in &fields.0 {
-            dict.set(key, PyValue::str(value));
+            dict.set(key, record_text(value));
         }
-        Ok((PyValue::Dict(dict), ok))
+        Ok((dict, ok))
     }
 
     /// `gate.certificate_run_key(fields) is not None` — the Rust completion gate library.
     pub fn certificate_run_key_present(
         &mut self,
         _console: &mut dyn Console,
-        fields: &PyValue,
+        fields: &Record,
     ) -> Result<bool, Raised> {
         let mut flat = policy_gate::completion_gate::Fields::default();
-        if let PyValue::Dict(dict) = fields.peel() {
+        if let Record::Object(dict) = fields {
             for (key, value) in dict.iter() {
-                if !matches!(value.peel(), PyValue::None) {
-                    flat.0.push((py_text_of(&PyValue::Str(key.clone())), py_text_of(value)));
+                if !matches!(value, Record::Null) {
+                    flat.0.push((
+                        key.as_str().unwrap_or_default().to_owned(),
+                        py_text_of(value),
+                    ));
                 }
             }
         }
@@ -303,10 +285,10 @@ mod tests {
     #[test]
     fn a_reader_failure_keeps_its_class_and_the_module_qualified_name() {
         let raised = raised_of(&HintError::py("BenchSectionFailure", "boom"), SWEEP_MODULE);
-        assert_eq!(raised.failure().class, "BenchSectionFailure");
+        assert_eq!(raised.failure().class(), "BenchSectionFailure");
         assert!(raised.is_exception());
         let builtin = raised_of(&HintError::py("ValueError", "v"), LITE_MODULE);
-        assert_eq!(builtin.failure().class, "ValueError");
+        assert_eq!(builtin.failure().class(), "ValueError");
     }
 
     #[test]

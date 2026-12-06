@@ -1,11 +1,12 @@
-//! Command line of `native_wheelhouse.py` (the `build` and `verify` parts). `--self-test` stays in the Python original and ends here with
-//! status 2. `build-dir` is the same build over a local directory standing in for an image root (`DirSource` of the original's self-test);
-//! it is the entry the parity checks use and takes the image facts from a JSON file.
+//! Wheelhouse build, verification and local fixture entry points.
+//!
+//! `build-dir` reads image metadata from a file and repacks a directory
+//! standing in for the image root.
 
 use crate::wheelhouse_build::*;
 use crate::wheelhouse_source::*;
 use crate::wheelhouse_util::*;
-use crate::wheelhouse_verify::{run_verify, VerifyArgs};
+use crate::wheelhouse_verify::{run_verify, UvVerify, VerifyArgs};
 use std::path::{Path, PathBuf};
 
 const PROG: &str = "native_wheelhouse.sh";
@@ -32,6 +33,7 @@ struct BuildArgs {
     accept_file: Option<String>,
     jobs: usize,
     keep_staging: bool,
+    include_pip: bool,
 }
 
 fn parse_build(args: &[String], dir_mode: bool) -> Result<BuildArgs, i32> {
@@ -47,6 +49,7 @@ fn parse_build(args: &[String], dir_mode: bool) -> Result<BuildArgs, i32> {
         accept_file: None,
         jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16),
         keep_staging: false,
+        include_pip: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -76,6 +79,7 @@ fn parse_build(args: &[String], dir_mode: bool) -> Result<BuildArgs, i32> {
                 a.jobs = v.parse().map_err(|_| usage_error(&format!("argument --jobs: invalid int value: {v:?}")))?;
             }
             "--keep-staging" => a.keep_staging = true,
+            "--include-pip" if dir_mode => a.include_pip = true,
             other => return Err(usage_error(&format!("unrecognized arguments: {other}"))),
         }
         i += 1;
@@ -95,7 +99,16 @@ fn parse_build(args: &[String], dir_mode: bool) -> Result<BuildArgs, i32> {
 }
 
 fn parse_verify(args: &[String]) -> Result<VerifyArgs, i32> {
-    let mut a = VerifyArgs { wheelhouse_dir: None, venv: None, generated_utc: None, accept_file: None, diagnostic: false, out_json: None };
+    let mut a = VerifyArgs {
+        wheelhouse_dir: None,
+        venv: None,
+        generated_utc: None,
+        accept_file: None,
+        diagnostic: false,
+        out_json: None,
+        uv: None,
+    };
+    let (mut uv, mut expected_tag, mut expected_node) = (None, None, None);
     let mut i = 0;
     while i < args.len() {
         let (key, inline) = match args[i].split_once('=') {
@@ -115,6 +128,9 @@ fn parse_verify(args: &[String]) -> Result<VerifyArgs, i32> {
             "--generated-utc" => a.generated_utc = Some(val(&mut i)?),
             "--accept-file" => a.accept_file = Some(val(&mut i)?),
             "--out-json" => a.out_json = Some(val(&mut i)?),
+            "--uv" => uv = Some(val(&mut i)?),
+            "--expected-image-tag" => expected_tag = Some(val(&mut i)?),
+            "--expected-image-node" => expected_node = Some(val(&mut i)?),
             "--diagnostic" => a.diagnostic = true,
             other => return Err(usage_error(&format!("unrecognized arguments: {other}"))),
         }
@@ -129,6 +145,20 @@ fn parse_verify(args: &[String]) -> Result<VerifyArgs, i32> {
     if !missing.is_empty() {
         return Err(usage_error(&format!("the following arguments are required: {}", missing.join(", "))));
     }
+    a.uv = match (uv, expected_tag, expected_node) {
+        (None, None, None) => None,
+        (Some(executable), Some(image_tag), Some(node))
+            if Path::new(&executable).is_absolute()
+                && !image_tag.is_empty()
+                && matches!(node.as_str(), "main" | "sub")
+                && a.accept_file.is_some()
+                && a.out_json.as_deref().is_some_and(|p| Path::new(p).is_absolute())
+                && !a.diagnostic =>
+        {
+            Some(UvVerify { executable, image_tag, node })
+        }
+        _ => return Err(usage_error("staged verify requires --uv <absolute path>, --expected-image-tag, --expected-image-node <main|sub>, --accept-file and --out-json <absolute path>; --diagnostic is unavailable")),
+    };
     Ok(a)
 }
 
@@ -143,7 +173,7 @@ fn finish(c: &J) -> i32 {
     if c.get("status").and_then(|s| s.str()) == Some("PASS") {
         0
     } else {
-        3
+        1
     }
 }
 
@@ -175,15 +205,23 @@ fn run_build(a: &BuildArgs, dir_mode: bool) -> Result<i32, Err> {
         let mut ameta = None;
         if let Some(f) = &a.accept_file {
             let (fa, m) = load_accept_file(Path::new(f))?;
-            for (k, v) in acc.iter() {
-                let _ = (k, v);
-            }
             let mut merged = fa;
             merged.extend(acc);
             acc = merged;
             ameta = Some(m);
         }
-        build(&mut src, &out, &sites, &a.cuda_link, utc, &acc, a.jobs, Some(&staging), ameta.as_ref())
+        build_closure(
+            &mut src,
+            &out,
+            &sites,
+            &a.cuda_link,
+            utc,
+            &acc,
+            a.jobs,
+            Some(&staging),
+            ameta.as_ref(),
+            a.include_pip,
+        )
     })();
     let closed = src.close();
     if !a.keep_staging {

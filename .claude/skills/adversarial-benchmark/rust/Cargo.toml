@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "sweep-stop"
 version = "0.1.0"
 edition = "2021"
@@ -25,16 +26,16 @@ name = "bench_shell"
 path = "src/bin/bench_shell.rs"
 
 [[bin]]
+name = "guidellm_host_supervisor"
+path = "src/bin/guidellm_host_supervisor.rs"
+
+[[bin]]
 name = "parse_bench"
 path = "src/bin/parse_bench.rs"
 
 [[bin]]
 name = "parse_guidellm"
 path = "src/bin/parse_guidellm.rs"
-
-[[bin]]
-name = "parse_guidellm_bench"
-path = "src/bin/parse_guidellm_bench.rs"
 
 [[bin]]
 name = "roofline"
@@ -78,24 +79,12 @@ name = "repeat_axis_api"
 path = "src/bin/repeat_axis_api.rs"
 
 [[bin]]
-name = "repeat_axis_bench"
-path = "src/bin/repeat_axis_bench.rs"
-
-[[bin]]
-name = "sweep_stop_bench"
-path = "src/bin/sweep_stop_bench.rs"
-
-[[bin]]
 name = "lite_metrics"
 path = "src/bin/lite_metrics.rs"
 
 [[bin]]
 name = "lite_metrics_api"
 path = "src/bin/lite_metrics_api.rs"
-
-[[bin]]
-name = "lite_metrics_bench"
-path = "src/bin/lite_metrics_bench.rs"
 
 [[bin]]
 name = "bench_preset"
@@ -106,10 +95,6 @@ name = "bench_preset_api"
 path = "src/bin/bench_preset_api.rs"
 
 [[bin]]
-name = "bench_preset_bench"
-path = "src/bin/bench_preset_bench.rs"
-
-[[bin]]
 name = "classify_cell"
 path = "src/bin/classify_cell.rs"
 
@@ -117,11 +102,6 @@ path = "src/bin/classify_cell.rs"
 name = "classify_cell_api"
 path = "src/bin/classify_cell_api.rs"
 
-[[bin]]
-name = "classify_cell_bench"
-path = "src/bin/classify_cell_bench.rs"
-
-# Private normal helper of the classifier's node-identity lookup (spawned by Owners::resolve_self_node).
 [[bin]]
 name = "node_identity_resolve"
 path = "src/bin/node_identity_resolve.rs"
@@ -151,20 +131,12 @@ name = "bench_reporting_api"
 path = "src/bin/bench_reporting_api.rs"
 
 [[bin]]
-name = "bench_reporting_bench"
-path = "src/bin/bench_reporting_bench.rs"
-
-[[bin]]
 name = "dataset_prep"
 path = "src/bin/dataset_prep.rs"
 
 [[bin]]
 name = "dataset_prep_api"
 path = "src/bin/dataset_prep_api.rs"
-
-[[bin]]
-name = "dataset_prep_bench"
-path = "src/bin/dataset_prep_bench.rs"
 
 [[bin]]
 name = "resolve_bench_tool"
@@ -175,17 +147,8 @@ name = "resolve_bench_tool_api"
 path = "src/bin/resolve_bench_tool_api.rs"
 
 [[bin]]
-name = "resolve_bench_tool_bench"
-path = "src/bin/resolve_bench_tool_bench.rs"
-
-# Private normal helper of the topology resolution (spawned by resolve_topology::resolve by default).
-[[bin]]
 name = "topology_parity"
 path = "src/bin/topology_parity.rs"
-
-[[bin]]
-name = "topology_parity_api"
-path = "src/bin/topology_parity_api.rs"
 
 [[bin]]
 name = "resolve_topology"
@@ -196,20 +159,12 @@ name = "resolve_topology_api"
 path = "src/bin/resolve_topology_api.rs"
 
 [[bin]]
-name = "resolve_topology_bench"
-path = "src/bin/resolve_topology_bench.rs"
-
-[[bin]]
 name = "resolve_guidellm"
 path = "src/bin/resolve_guidellm.rs"
 
 [[bin]]
 name = "resolve_guidellm_api"
 path = "src/bin/resolve_guidellm_api.rs"
-
-[[bin]]
-name = "resolve_guidellm_bench"
-path = "src/bin/resolve_guidellm_bench.rs"
 
 [[bin]]
 name = "conformance_full_superset_lite"
@@ -219,11 +174,6 @@ path = "src/bin/conformance_full_superset_lite.rs"
 name = "conformance_full_superset_lite_api"
 path = "src/bin/conformance_full_superset_lite_api.rs"
 
-[[bin]]
-name = "conformance_full_superset_lite_bench"
-path = "src/bin/conformance_full_superset_lite_bench.rs"
-
-# `scan_node.py` P1: the private typed bridge of the Python adapter (the scanner command line is not part of this phase).
 [[bin]]
 name = "scan_node"
 path = "src/bin/scan_node.rs"
@@ -285,8 +235,8 @@ name = "scan_node_boundary_cases"
 path = "checks/scan_node_boundary_cases.rs"
 
 [[test]]
-name = "scan_node_identity_cases"
-path = "checks/scan_node_identity_cases.rs"
+name = "scan_node_assemble_cases"
+path = "checks/scan_node_assemble_cases.rs"
 
 [[test]]
 name = "oracle_cases"
@@ -373,10 +323,6 @@ name = "dataset_api_transport"
 path = "checks/dataset_api_transport.rs"
 
 [[test]]
-name = "dataset_bench_harness"
-path = "checks/dataset_bench_harness.rs"
-
-[[test]]
 name = "guidellm_release_tls_cases"
 path = "checks/guidellm_release_tls_cases.rs"
 
@@ -405,14 +351,12 @@ name = "guidellm_release_cli_cases"
 path = "checks/guidellm_release_cli_cases.rs"
 
 [[test]]
-name = "guidellm_release_bench_harness"
-path = "checks/guidellm_release_bench_harness.rs"
-
-[[test]]
 name = "guidellm_release_api_transport"
 path = "checks/guidellm_release_api_transport.rs"
 
 [dependencies]
+# Tombstone name patterns of the campaign purge.
+glob = "=0.3.4"
 num-bigint = "0.4"
 num-traits = "0.2"
 # The node-role policy library and the common Python-compatible package under it (local path dependencies, no external
@@ -438,6 +382,8 @@ ring = "=0.17.14"
 # fstat on stdout (the buffer size and presence of the interpreter's sys.stdout) and of getuid/getgid (the user a
 # preprocessing container runs as).
 rustix = { version = "1", default-features = false, features = ["std", "termios", "fs", "process", "event", "time", "system"] }
+# Linux user-manager socket credentials and supervisor signal handling.
+libc = "0.2"
 # HTTPS client of the GuideLLM release lookup (the original's `urllib.request.urlopen`): a small synchronous client,
 # pinned exactly. Rustls with `ring` (already built by the managed C/asm bootstrap). No gzip/charset/JSON/cookie
 # features: the body is read as raw bytes and decoded by this crate's Python-compatible JSON decoder. Trust is not the
@@ -467,20 +413,12 @@ name = "reporting_io_cases"
 path = "checks/reporting_io_cases.rs"
 
 [[test]]
-name = "reporting_cli_cases"
-path = "checks/reporting_cli_cases.rs"
-
-[[test]]
 name = "reporting_stream_cases"
 path = "checks/reporting_stream_cases.rs"
 
 [[test]]
 name = "classify_cell_cases"
 path = "checks/classify_cell_cases.rs"
-
-[[test]]
-name = "classify_cell_bench"
-path = "checks/classify_cell_bench.rs"
 
 [[test]]
 name = "classify_cell_files"
@@ -493,10 +431,6 @@ path = "checks/yaml_depth.rs"
 [[test]]
 name = "key_encoding"
 path = "checks/key_encoding.rs"
-
-[[test]]
-name = "key_range"
-path = "checks/key_range.rs"
 
 [[test]]
 name = "guidellm_cases"
@@ -569,10 +503,6 @@ name = "bench_tool_api_transport"
 path = "checks/bench_tool_api_transport.rs"
 
 [[test]]
-name = "bench_tool_bench_harness"
-path = "checks/bench_tool_bench_harness.rs"
-
-[[test]]
 name = "bench_tool_row_shapes"
 path = "checks/bench_tool_row_shapes.rs"
 
@@ -597,10 +527,6 @@ name = "resolve_topology_reader_cases"
 path = "checks/resolve_topology_reader_cases.rs"
 
 [[test]]
-name = "resolve_topology_bench_harness"
-path = "checks/resolve_topology_bench_harness.rs"
-
-[[test]]
 name = "conformance_helper_cases"
 path = "checks/conformance_helper_cases.rs"
 
@@ -611,10 +537,6 @@ path = "checks/conformance_api_transport.rs"
 [[test]]
 name = "conformance_cli_cases"
 path = "checks/conformance_cli_cases.rs"
-
-[[test]]
-name = "conformance_bench_harness"
-path = "checks/conformance_bench_harness.rs"
 
 [[test]]
 name = "conformance_import_cache"
@@ -637,24 +559,12 @@ name = "sweep_meta_cases"
 path = "checks/sweep_meta_cases.rs"
 
 [[test]]
-name = "pylower_cases"
-path = "checks/pylower_cases.rs"
-
-[[test]]
 name = "node_identity_native"
 path = "checks/node_identity_native.rs"
 
 [[test]]
 name = "topology_parity_native"
 path = "checks/topology_parity_native.rs"
-
-[[test]]
-name = "topology_parity_api_native"
-path = "checks/topology_parity_api_native.rs"
-
-[[test]]
-name = "bench_shell_original_cases"
-path = "checks/bench_shell_original_cases.rs"
 
 [[test]]
 name = "campaign_read_cli"
@@ -671,10 +581,6 @@ path = "checks/campaign_validator_cases.rs"
 [[test]]
 name = "manifest_contract_cli"
 path = "checks/manifest_contract_cli.rs"
-
-[[test]]
-name = "manifest_contract_api_cases"
-path = "checks/manifest_contract_api_cases.rs"
 
 [[test]]
 name = "manifest_contract_shell"
@@ -705,3 +611,8 @@ path = "checks/contract_checks.rs"
 [[test]]
 name = "contract_checks_campaign"
 path = "checks/contract_checks_campaign.rs"
+
+# What the shells and bins that call this skill read from it (evs-rust-261122 c3); the two files above are retired in A19.
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"

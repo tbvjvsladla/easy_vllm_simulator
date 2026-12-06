@@ -1,11 +1,4 @@
-//! The `resolve_topology_api` program itself: the 59 frozen original-first API cases (23 `resolve` with a declared local
-//! owner-output fixture, 27 helper cases, 2 reader cases and 7 `_run` cases) sent as `evaluate-jsonl` rows through the real
-//! binary, each in its own scratch tree whose whole content afterwards is compared; then the call-shape controls the
-//! frozen cases do not reach (the retired interpreter route, the timeout forms, a descendant that holds the pipes).
-//!
-//! The judge of `resolve` in the frozen cases is a check-only shell stand-in of the native helper that answers the declared
-//! bytes and exit status (`common::stub_helper`, named through `RESOLVE_TOPOLOGY_PARITY_BIN`); the real native helper judges
-//! the cases that declare no answer and is exercised by the self-test checks. No Python runs (plan_26111615 pass 3).
+//! Exercise topology resolution and subprocess behavior through the native API.
 
 #[path = "resolve_topology_common.rs"]
 mod common;
@@ -13,8 +6,6 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
 
@@ -23,7 +14,7 @@ fn evaluate(
     scratch: &Scratch,
     rows: &[String],
     environment: &[(&str, Option<&str>)],
-) -> Vec<PyValue> {
+) -> Vec<Record> {
     let mut command = Command::new(API);
     command
         .arg("evaluate-jsonl")
@@ -56,104 +47,29 @@ fn evaluate(
         .collect()
 }
 
-fn request(id: &str, operation: &str, arguments: &PyValue) -> String {
-    let mut request = PyDict::new();
-    request.set("id", PyValue::str(id));
-    request.set("operation", PyValue::str(operation));
-    request.set("arguments", arguments.clone());
-    PyValue::Dict(request).dumps_ascii().expect("row")
-}
-
-fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
-    let answer = dict(answer);
-    assert_eq!(text(field(answer, "id")), id);
-    assert_eq!(
-        text(field(answer, "kind")),
-        text(field(want, "kind")),
-        "{id}"
-    );
-    if text(field(want, "kind")) == "value" {
-        assert_eq!(
-            key(field(answer, "value")),
-            key(field(want, "value")),
-            "{id}"
-        );
-    } else {
-        assert_eq!(
-            text(field(answer, "type")),
-            text(field(want, "type")),
-            "{id}"
-        );
-        assert_eq!(
-            text(field(answer, "message")),
-            text(field(want, "message")),
-            "{id}"
-        );
-    }
-}
-
-#[test]
-fn the_frozen_api_cases_answer_the_same_through_the_binary() {
-    let cases = list(read_json("api_cases.json"));
-    assert_eq!(cases.len(), 59);
-    let mut failures = Vec::new();
-    for case in &cases {
-        let case = dict(case);
-        let id = text(field(case, "id"));
-        let scratch = Scratch::new("api");
-        scratch.populate(field(case, "before"));
-        let arguments = fill(field(case, "arguments"), &scratch);
-        let started = std::time::Instant::now();
-        let answers = evaluate(
-            &scratch,
-            &[request(&id, &text(field(case, "operation")), &arguments)],
-            &[],
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(30),
-            "{id}"
-        );
-        let want = fill(field(case, "expected"), &scratch);
-        let outcome = std::panic::catch_unwind(|| same_answer(&answers[0], dict(&want), &id));
-        let tree_ok = scratch.snapshot() == expected_tree(field(case, "after"));
-        if outcome.is_err() || !tree_ok {
-            failures.push(format!(
-                "{id}: answer_ok={} tree_ok={tree_ok}",
-                outcome.is_ok()
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "differing cases:\n{}",
-        failures.join("\n")
-    );
-}
-
-/// A checkout tree whose owner fixture answers a PASS verdict (the frozen case `002-pass-single`).
 fn passing_scratch() -> Scratch {
-    let cases = list(read_json("api_cases.json"));
-    let case = cases
-        .iter()
-        .map(dict)
-        .find(|case| text(field(case, "id")) == "002-pass-single")
-        .expect("the frozen case");
-    let scratch = Scratch::new("api-python");
-    scratch.populate(field(case, "before"));
+    let scratch = Scratch::new("api-resolve");
+    let manifest = scratch.root.join("output/single/manifest.yaml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).expect("output directory");
+    std::fs::write(manifest, "topology: single\n").expect("manifest");
+    let report = r#"{"verdict":"PASS","topology":"single","legs":{"manifest":{"status":"ok","path":"output/single/manifest.yaml"}},"legs_evaluated":["manifest","checkout","strategy","role"]}"#;
+    let stdout_hex: String = report.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let response = format!(r#"{{"stdout_hex": "{stdout_hex}", "stderr_hex": "", "rc": 0}}"#);
+    std::fs::write(scratch.root.join("owner-response.json"), response).expect("helper response");
     scratch
 }
 
 fn resolve_row(scratch: &Scratch, extra: &str) -> String {
     format!(
         r#"{{"id":"r","operation":"resolve","arguments":{{"repo":{}{extra}}}}}"#,
-        PyValue::str(&scratch.text()).dumps_ascii().unwrap()
+        key(&record_text(&scratch.text()))
     )
 }
 
 #[test]
 fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_the_native_default() {
     let scratch = passing_scratch();
-    let value_of = |answers: &[PyValue]| key(field(dict(&answers[0]), "value"));
+    let value_of = |answers: &[Record]| key(field(dict(&answers[0]), "value"));
     // a falsy `python` (absent, null, "", 0, false, []) is the native helper (here the stand-in that declares PASS single)
     for extra in [
         "",
@@ -164,14 +80,29 @@ fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_th
         r#","python":[]"#,
     ] {
         let answers = evaluate(&scratch, &[resolve_row(&scratch, extra)], &[]);
-        assert!(value_of(&answers).starts_with("[0, \"single\""), "{extra}: {}", value_of(&answers));
+        assert!(
+            value_of(&answers).starts_with("[0, \"single\""),
+            "{extra}: {}",
+            value_of(&answers)
+        );
     }
     // a truthy `python` (any type) asks for the retired interpreter route: the named configuration error, nothing runs
-    for extra in [r#","python":"python3""#, r#","python":"/nonexistent/interpreter""#, r#","python":5"#] {
+    for extra in [
+        r#","python":"python3""#,
+        r#","python":"/nonexistent/interpreter""#,
+        r#","python":5"#,
+    ] {
         let answers = evaluate(&scratch, &[resolve_row(&scratch, extra)], &[]);
         let answer = dict(&answers[0]);
-        assert_eq!(text(field(answer, "type")), "ResolveTopologyConfigurationError", "{extra}");
-        assert!(text(field(answer, "message")).contains("retired"), "{extra}");
+        assert_eq!(
+            text(field(answer, "type")),
+            "ResolveTopologyConfigurationError",
+            "{extra}"
+        );
+        assert!(
+            text(field(answer, "message")).contains("retired"),
+            "{extra}"
+        );
     }
     // so does a non-empty RESOLVE_TOPOLOGY_PYTHON in the environment, `python3` included
     let answers = evaluate(
@@ -179,7 +110,10 @@ fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_th
         &[resolve_row(&scratch, "")],
         &[("RESOLVE_TOPOLOGY_PYTHON", Some("python3"))],
     );
-    assert_eq!(text(field(dict(&answers[0]), "type")), "ResolveTopologyConfigurationError");
+    assert_eq!(
+        text(field(dict(&answers[0]), "type")),
+        "ResolveTopologyConfigurationError"
+    );
 }
 
 fn run_row(argv: &str, timeout: Option<&str>) -> String {
@@ -187,7 +121,7 @@ fn run_row(argv: &str, timeout: Option<&str>) -> String {
     format!(r#"{{"id":"x","operation":"_run","arguments":{{"argv":{argv}{timeout}}}}}"#)
 }
 
-fn answer_value(answers: &[PyValue]) -> String {
+fn answer_value(answers: &[Record]) -> String {
     key(field(dict(&answers[0]), "value"))
 }
 

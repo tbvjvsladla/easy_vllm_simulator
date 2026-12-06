@@ -4,23 +4,19 @@
 //! `.rlib`. Prints `{"package": ..., "normal_bins": [...], "normal_bin_count": N, "libraries": [...]}`; a failure is one
 //! message on standard error and status 1.
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use terraforming_runtime::py;
+use terraforming_runtime::agent_control::pyhelp::{dumps_ascii, load_wire, truthy};
 
 fn fail(m: &str) -> ! {
     eprintln!("{m}");
     std::process::exit(1)
 }
 
-fn arr(v: Option<&PyValue>) -> Vec<PyValue> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.clone(),
-        _ => vec![],
-    }
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
 }
 
 fn main() {
@@ -30,31 +26,35 @@ fn main() {
     }
     let text =
         std::fs::read_to_string(&args[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", args[0])));
-    let data = pyjson::loads(&text).unwrap_or_else(|e| fail(&format!("metadata: {e}")));
+    let data = load_wire(&text).unwrap_or_else(|e| fail(&format!("metadata: {e}")));
     let krate: PathBuf =
         std::fs::canonicalize(&args[1]).unwrap_or_else(|e| fail(&format!("{}: {e}", args[1])));
     let want = krate.join("Cargo.toml");
-    let packages: Vec<PyValue> = arr(py::get(&data, "packages"))
-        .into_iter()
+    let packages: Vec<&Value> = array(&data["packages"])
+        .iter()
         .filter(|p| {
-            py::get_str(p, "manifest_path")
-                .is_some_and(|m| std::fs::canonicalize(&m).is_ok_and(|c| c == want))
+            p["manifest_path"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .is_some_and(|m| std::fs::canonicalize(m).is_ok_and(|c| c == want))
         })
         .collect();
     if packages.len() != 1 {
         fail("metadata root package is ambiguous");
     }
-    let package = &packages[0];
-    let targets = arr(py::get(package, "targets"));
-    let has_kind = |t: &PyValue, k: &str| {
-        arr(py::get(t, "kind"))
-            .iter()
-            .any(|x| matches!(x, PyValue::Str(s) if s.equals(k)))
-    };
+    let package = packages[0];
+    let targets = array(&package["targets"]);
+    let has_kind =
+        |target: &Value, kind: &str| array(&target["kind"]).iter().any(|item| item == kind);
     let mut bins: Vec<String> = targets
         .iter()
-        .filter(|t| has_kind(t, "bin") && !py::truthy(py::get(t, "required-features")))
-        .filter_map(|t| py::get_str(t, "name"))
+        .filter(|t| has_kind(t, "bin") && !truthy(&t["required-features"]))
+        .filter_map(|t| {
+            t["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
         .collect();
     bins.sort();
     for name in &bins {
@@ -80,20 +80,23 @@ fn main() {
     let libraries: Vec<String> = targets
         .iter()
         .filter(|t| has_kind(t, "lib"))
-        .filter_map(|t| py::get_str(t, "name"))
+        .filter_map(|t| {
+            t["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
         .collect();
     for name in &libraries {
         if !Path::new(&krate.join("target/release").join(format!("lib{name}.rlib"))).is_file() {
             fail(&format!("library missing: {name}"));
         }
     }
-    let mut d = PyDict::new();
-    d.set(
-        "package",
-        py::get(package, "name").cloned().unwrap_or(PyValue::None),
-    );
-    d.set("normal_bins", py::list_str(&bins));
-    d.set("normal_bin_count", PyValue::int(bins.len() as i64));
-    d.set("libraries", py::list_str(&libraries));
-    println!("{}", PyValue::Dict(d).dumps_ascii().unwrap_or_default());
+    let record = json!({
+        "package": package["name"],
+        "normal_bins": bins,
+        "normal_bin_count": bins.len(),
+        "libraries": libraries,
+    });
+    println!("{}", dumps_ascii(&record));
 }

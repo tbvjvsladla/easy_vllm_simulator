@@ -18,10 +18,11 @@ use crate::classifier;
 use crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER;
 use crate::gmu_roles_selftest::Report;
 use crate::model_cli::Streams;
+use crate::model_files::{ModelJson, ModelValue};
+use crate::operation_record::{self, ObjectFields};
 use crate::simulate_math::{self as sm, Plan, Profile};
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::{self, Value};
 use std::path::Path;
 
 const GIB: f64 = 1073741824.0;
@@ -33,37 +34,36 @@ const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA 
 const TARGET: &str = r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib": 96, "target_gmu": 0.85, "cards_per_node": 1}"#;
 const REFERENCES_REL: &str = ".claude/skills/wiki-desk/reference/references.md";
 
-fn j(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("a fixture JSON text")
+fn j(text: &str) -> Record {
+    operation_record::parse_str(text).expect("a fixture JSON text")
 }
 
-fn root_of(path: &Path) -> PyStr {
-    PyStr::new(&path.to_string_lossy())
+fn config(text: &str) -> Value {
+    serde_json::from_str(text).expect("a fixture config")
 }
 
-fn key(v: &PyValue, k: &str) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
+fn key(v: &Record, k: &str) -> Record {
+    match v {
+        Record::Object(d) => d.field(k).cloned().unwrap_or(Record::Null),
+        _ => Record::Null,
     }
 }
 
-fn is_text(v: &PyValue, want: &str) -> bool {
-    matches!(v.peel(), PyValue::Str(s) if s.to_utf8().as_deref() == Some(want))
+fn is_text(v: &Record, want: &str) -> bool {
+    matches!(v, Record::String(s) if s.as_str() == Some(want))
 }
 
-fn is_int(v: &PyValue, want: i64) -> bool {
-    matches!(v.peel(), PyValue::Int(n) if i64::try_from(n.clone()).ok() == Some(want))
+fn is_int(v: &Record, want: i64) -> bool {
+    matches!(v, Record::Integer(n) if n.parse::<i64>().ok() == Some(want))
 }
 
-fn none(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::None)
+fn none(v: &Record) -> bool {
+    matches!(v, Record::Null)
 }
 
-fn shown(v: &PyValue) -> String {
-    v.dumps_ascii().unwrap_or_else(|_| "?".to_string())
+fn shown(v: &Record) -> String {
+    operation_record::render_line(v).unwrap_or_else(|_| "?".to_string())
 }
-
 
 fn profile(weights: f64, overhead: f64, kv_gib: f64, tokens: i64) -> Profile {
     Profile {
@@ -80,7 +80,16 @@ fn no_formula(_: i64) -> i64 {
 }
 
 fn clamp(p: &Profile, max_len: i64, batch: i64, request_tokens: Option<i64>) -> sm::Clamp {
-    sm::resolve_clamp_kv(p, max_len, Some(batch), 96.0, 0.85, 1, request_tokens, &no_formula)
+    sm::resolve_clamp_kv(
+        p,
+        max_len,
+        Some(batch),
+        96.0,
+        0.85,
+        1,
+        request_tokens,
+        &no_formula,
+    )
 }
 
 fn fail_class(c: &sm::Clamp) -> Option<&'static str> {
@@ -106,20 +115,25 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             std::fs::write(dir.join("manifest.yaml"), &man).expect("a unit manifest");
         }
         let refs = root.join(REFERENCES_REL);
-        std::fs::create_dir_all(refs.parent().expect("a parent")).expect("the references directory");
+        std::fs::create_dir_all(refs.parent().expect("a parent"))
+            .expect("the references directory");
         std::fs::copy(repo.join(REFERENCES_REL), &refs).expect("the GPU specification table");
     }
-    let (f, d) = (root_of(&froot), root_of(&droot));
-    let roles = |cfg: &str, root: &PyStr| {
+    let (f, d) = (froot, droot);
+    let roles = |cfg: &str, root: &Path| {
         let mut streams = Streams::default();
-        gpu_roles(&mut streams, &j(cfg), 1, root)
+        gpu_roles(&mut streams, &config(cfg), 1, root)
     };
     let cfg_target = format!(r#"{{"target_gpu": {TARGET}, "safety_margin": {SAFETY}}}"#);
 
     // U1 — target flow
     match roles(&cfg_target, &f) {
         Ok(t) => {
-            r.ck("U1 target 흐름: deploy_gmu == target_gpu.target_gmu(0.85)", t.deploy_gmu == 0.85, || format!("{}", t.deploy_gmu));
+            r.ck(
+                "U1 target 흐름: deploy_gmu == target_gpu.target_gmu(0.85)",
+                t.deploy_gmu == 0.85,
+                || format!("{}", t.deploy_gmu),
+            );
             r.ck(
                 "U1 target 흐름: gate_margin == config.safety_margin(0.90) — 둘이 한 변수로 접히지 않는다",
                 t.gate_margin == SAFETY && t.gate_margin != t.deploy_gmu,
@@ -131,11 +145,16 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 || format!("{} {} {}", t.gmu_source, t.budget_gib, t.flow),
             );
         }
-        Err(e) => r.ck("U1 target 흐름", false, || format!("stop {}: {:?}", e.code, e.text.to_utf8())),
+        Err(e) => r.ck("U1 target 흐름", false, || {
+            format!("stop {}: {:?}", e.code, e.text)
+        }),
     }
 
     // U2 — host flow
-    match roles(r#"{"safety_margin": 0.88, "test_device_total_gib": 100}"#, &f) {
+    match roles(
+        r#"{"safety_margin": 0.88, "test_device_total_gib": 100}"#,
+        &f,
+    ) {
         Ok(h) => {
             r.ck(
                 "U2 host 흐름: gpu_model=manifest · per_card=통합메모리 선언 total · deploy_gmu=safety_margin 승계",
@@ -148,15 +167,29 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 || format!("{} {}", h.gmu_source, h.deploy_gmu_source),
             );
         }
-        Err(e) => r.ck("U2 host 흐름", false, || format!("stop {}: {:?}", e.code, e.text.to_utf8())),
+        Err(e) => r.ck("U2 host 흐름", false, || {
+            format!("stop {}: {:?}", e.code, e.text)
+        }),
     }
-    match roles(r#"{"safety_margin": 0.95, "test_device_total_gib": 100}"#, &f) {
+    match roles(
+        r#"{"safety_margin": 0.95, "test_device_total_gib": 100}"#,
+        &f,
+    ) {
         Ok(hc) => r.ck(
             "U2 host 흐름 통합메모리 0.90 하드클램프 유지(deploy 만 · 게이트 승수는 선언 그대로)",
-            hc.deploy_gmu == 0.90 && hc.gate_margin == 0.95 && hc.deploy_gmu_source.contains("하드클램프"),
-            || format!("{} {} {}", hc.deploy_gmu, hc.gate_margin, hc.deploy_gmu_source),
+            hc.deploy_gmu == 0.90
+                && hc.gate_margin == 0.95
+                && hc.deploy_gmu_source.contains("하드클램프"),
+            || {
+                format!(
+                    "{} {} {}",
+                    hc.deploy_gmu, hc.gate_margin, hc.deploy_gmu_source
+                )
+            },
         ),
-        Err(e) => r.ck("U2 host 흐름 하드클램프", false, || format!("stop {}", e.code)),
+        Err(e) => r.ck("U2 host 흐름 하드클램프", false, || {
+            format!("stop {}", e.code)
+        }),
     }
     match (roles(r#"{"safety_margin": 0.9, "test_device_total_gib": 100}"#, &d), roles(r#"{"safety_margin": 0.9}"#, &d)) {
         (Ok(hd), Ok(hl)) => r.ck(
@@ -166,13 +199,19 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         ),
         _ => r.ck("U2 host 흐름 discrete", false, || "stopped".to_string()),
     }
-    let conflict = roles(r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 24}"#, &f);
+    let conflict = roles(
+        r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 24}"#,
+        &f,
+    );
     r.ck(
         "U2 host 흐름: 선언 예산 vram_budget_gb=24 ↔ 노드 per_card 100 충돌 → exit 5(실측이 선언을 조용히 덮지 않는다)",
-        matches!(&conflict, Err(e) if e.code == 5 && e.text.to_utf8().unwrap_or_default().contains("target_gpu 블록")),
+        matches!(&conflict, Err(e) if e.code == 5 && e.text.contains("target_gpu 블록")),
         || format!("died={} code={:?}", conflict.is_err(), conflict.as_ref().err().map(|e| e.code)),
     );
-    match roles(r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 98}"#, &f) {
+    match roles(
+        r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 98}"#,
+        &f,
+    ) {
         Ok(hm) => r.ck(
             "U2 음성대조: 허용오차 안(98 vs 100)이면 진행하고 정합 사실을 예산 출처에 적는다",
             hm.budget_gib == 100.0 && hm.budget_source.contains("vram_budget_gb=98"),
@@ -182,18 +221,34 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     }
 
     // U3 — fail-loud negative controls
-    let no_gmu = r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib": 96, "cards_per_node": 1}"#;
-    let u3a = roles(&format!(r#"{{"target_gpu": {no_gmu}, "safety_margin": {SAFETY}}}"#), &f);
+    let no_gmu =
+        r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib": 96, "cards_per_node": 1}"#;
+    let u3a = roles(
+        &format!(r#"{{"target_gpu": {no_gmu}, "safety_margin": {SAFETY}}}"#),
+        &f,
+    );
     r.ck(
         "U3 target_gpu.target_gmu 미선언 → exit 5(종전 기본 0.90 으로 메우지 않는다)",
         matches!(&u3a, Err(e) if e.code == 5),
-        || format!("died={} code={:?}", u3a.is_err(), u3a.as_ref().err().map(|e| e.code)),
+        || {
+            format!(
+                "died={} code={:?}",
+                u3a.is_err(),
+                u3a.as_ref().err().map(|e| e.code)
+            )
+        },
     );
     let u3b = roles(r#"{"test_device_total_gib": 100}"#, &f);
     r.ck(
         "U3 host 흐름 safety_margin 도 미선언 → exit 5(배포 gmu 를 기본값으로 쓰지 않는다)",
         matches!(&u3b, Err(e) if e.code == 5),
-        || format!("died={} code={:?}", u3b.is_err(), u3b.as_ref().err().map(|e| e.code)),
+        || {
+            format!(
+                "died={} code={:?}",
+                u3b.is_err(),
+                u3b.as_ref().err().map(|e| e.code)
+            )
+        },
     );
 
     // U4 — derive_batch
@@ -206,28 +261,52 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         typical_source: "fx".to_string(),
         prior_batch: None,
     };
-    let dv = sm::derive_batch(&plan(Some(16), Some(1000)), Some(MAX_LEN), Some(20000), "fx");
+    let dv = sm::derive_batch(
+        &plan(Some(16), Some(1000)),
+        Some(MAX_LEN),
+        Some(20000),
+        "fx",
+    );
     r.ck(
         "U4 요구 16 ≤ KV-fit 20 → batch 16 · declared-requirement",
-        dv.batch == Some(16) && dv.kv_fit == Some(20) && dv.batch_source == Some("declared-requirement"),
+        dv.batch == Some(16)
+            && dv.kv_fit == Some(20)
+            && dv.batch_source == Some("declared-requirement"),
         || format!("{dv:?}"),
     );
-    let dv = sm::derive_batch(&plan(Some(20), Some(1000)), Some(MAX_LEN), Some(20000), "fx");
+    let dv = sm::derive_batch(
+        &plan(Some(20), Some(1000)),
+        Some(MAX_LEN),
+        Some(20000),
+        "fx",
+    );
     r.ck(
         "U4 경계: 요구 20 == KV-fit 20 → 요구 채택(declared-requirement · 낮추지 않는다)",
         dv.batch == Some(20) && dv.batch_source == Some("declared-requirement"),
         || format!("{dv:?}"),
     );
-    let dv = sm::derive_batch(&plan(Some(21), Some(1000)), Some(MAX_LEN), Some(20000), "fx");
+    let dv = sm::derive_batch(
+        &plan(Some(21), Some(1000)),
+        Some(MAX_LEN),
+        Some(20000),
+        "fx",
+    );
     r.ck(
         "U4 경계 +1: 요구 21 > KV-fit 20 → batch 20 · kv-fit-measured",
         dv.batch == Some(20) && dv.batch_source == Some("kv-fit-measured"),
         || format!("{dv:?}"),
     );
-    let dv = sm::derive_batch(&plan(Some(64), Some(1000)), Some(MAX_LEN), Some(20000), "fx");
+    let dv = sm::derive_batch(
+        &plan(Some(64), Some(1000)),
+        Some(MAX_LEN),
+        Some(20000),
+        "fx",
+    );
     r.ck(
         "U4 요구 64 > KV-fit 20 → batch 20 · kv-fit-measured · 낮춘 사유 기재",
-        dv.batch == Some(20) && dv.batch_source == Some("kv-fit-measured") && dv.reason.contains("낮춤"),
+        dv.batch == Some(20)
+            && dv.batch_source == Some("kv-fit-measured")
+            && dv.reason.contains("낮춤"),
         || format!("{dv:?}"),
     );
     let dv = sm::derive_batch(&plan(None, None), Some(MAX_LEN), Some(700000), "fx");
@@ -241,10 +320,17 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             && dv.reason.contains("참고값"),
         || format!("{dv:?}"),
     );
-    let dv = sm::derive_batch(&plan(Some(8), Some(1000)), Some(MAX_LEN), None, "엔진 토큰 부재");
+    let dv = sm::derive_batch(
+        &plan(Some(8), Some(1000)),
+        Some(MAX_LEN),
+        None,
+        "엔진 토큰 부재",
+    );
     r.ck(
         "U4 KV-fit 산출 불가 ∧ 요구 선언 → batch=요구 · verified=False(검증 없이 채택을 적는다)",
-        dv.batch == Some(8) && dv.batch_source == Some("declared-requirement") && dv.verified == Some(false),
+        dv.batch == Some(8)
+            && dv.batch_source == Some("declared-requirement")
+            && dv.verified == Some(false),
         || format!("{dv:?}"),
     );
     let dv = sm::derive_batch(&plan(None, None), Some(MAX_LEN), None, "엔진 토큰 부재");
@@ -260,49 +346,85 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             r#"{{"load_ok": true, "functional": {{"passed": true}}, "vllm_profile": {{"weights_gib": 10.0, "non_kv_overhead_gib": 2.0, "kv_cache_gib": 20.0, "kv_cache_tokens": 10000}}, "candidate": {cand}}}"#
         ))
     };
-    let classify = |t: &PyValue, typical: PyValue| {
-        classifier::classify(t, &PyValue::int(96), &PyValue::Float(SAFETY), &typical).map(PyValue::Dict)
+    let classify = |t: &Record, typical: Record| {
+        use agent_runtime_support::serde_json::Value;
+        classifier::classify(
+            &operation_record::project(t).expect("finite trial fixture"),
+            96.0,
+            SAFETY,
+            &operation_record::project(&typical).expect("finite request length"),
+        )
+        .map(|verdict| Record::from(Value::Object(verdict)))
     };
     let clamp20 = format!("{}", 20 * (GIB as i64));
-    let over = trial(&format!(r#"{{"batch": 16, "kv_cache_memory_bytes": {clamp20}}}"#));
-    match classify(&over, PyValue::int(1000)) {
+    let over = trial(&format!(
+        r#"{{"batch": 16, "kv_cache_memory_bytes": {clamp20}}}"#
+    ));
+    match classify(&over, operation_record::integer(1000)) {
         Ok(v) => r.ck(
             "U5 클램프 트라이얼 batch 16 > 엔진 KV-fit 10 → failure_class=none · adjust_target=batch · kv_fit=10",
             is_text(&key(&v, "failure_class"), "none") && is_text(&key(&v, "adjust_target"), "batch") && is_int(&key(&v, "kv_fit"), 10),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 classify", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 classify", false, || format!("{:?}", e.wire_message().into_utf8())),
     }
-    let check_of = |v: &PyValue, field: &str| key(&key(v, "kv_fit_check"), field);
-    match classify(&trial(&format!(r#"{{"batch": 10, "kv_cache_memory_bytes": {clamp20}}}"#)), PyValue::int(1000)) {
+    let check_of = |v: &Record, field: &str| key(&key(v, "kv_fit_check"), field);
+    match classify(
+        &trial(&format!(
+            r#"{{"batch": 10, "kv_cache_memory_bytes": {clamp20}}}"#
+        )),
+        operation_record::integer(1000),
+    ) {
         Ok(v) => r.ck(
             "U5 경계: batch 10 == 엔진 KV-fit 10 → 넘지 않는다(adjust 없음 · checked)",
             none(&key(&v, "adjust_target"))
-                && matches!(check_of(&v, "checked").peel(), PyValue::Bool(true))
-                && matches!(check_of(&v, "exceeds").peel(), PyValue::Bool(false)),
+                && matches!(check_of(&v, "checked"), Record::Bool(true))
+                && matches!(check_of(&v, "exceeds"), Record::Bool(false)),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 경계", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 경계", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
-    match classify(&trial(&format!(r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#)), PyValue::int(1000)) {
-        Ok(v) => r.ck("U5 경계 +1: batch 11 > KV-fit 10 → adjust_target=batch", is_text(&key(&v, "adjust_target"), "batch"), || shown(&v)),
-        Err(e) => r.ck("U5 경계 +1", false, || format!("{:?}", e.message.to_utf8())),
+    match classify(
+        &trial(&format!(
+            r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#
+        )),
+        operation_record::integer(1000),
+    ) {
+        Ok(v) => r.ck(
+            "U5 경계 +1: batch 11 > KV-fit 10 → adjust_target=batch",
+            is_text(&key(&v, "adjust_target"), "batch"),
+            || shown(&v),
+        ),
+        Err(e) => r.ck("U5 경계 +1", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
-    match classify(&over, PyValue::None) {
+    match classify(&over, Record::Null) {
         Ok(v) => r.ck(
             "U5 비회귀: typical 미전달(기존 호출부) → 종전 결과(adjust 없음 · kv_fit_check 없음)",
-            none(&key(&v, "adjust_target")) && !matches!(v.peel(), PyValue::Dict(dd) if dd.contains_key("kv_fit_check")),
+            none(&key(&v, "adjust_target"))
+                && !matches!(&v, Record::Object(dd) if dd.field("kv_fit_check").is_some()),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 비회귀", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 비회귀", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
-    match classify(&trial(r#"{"batch": 16, "kv_cache_memory_bytes": null}"#), PyValue::int(1000)) {
+    match classify(
+        &trial(r#"{"batch": 16, "kv_cache_memory_bytes": null}"#),
+        operation_record::integer(1000),
+    ) {
         Ok(v) => r.ck(
             "U5 언클램프 측정 트라이얼은 재검증 대상 아님(측정 풀 토큰은 배포 KV 가 아니다)",
-            none(&key(&v, "adjust_target")) && matches!(check_of(&v, "checked").peel(), PyValue::Bool(false)),
+            none(&key(&v, "adjust_target"))
+                && matches!(check_of(&v, "checked"), Record::Bool(false)),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 언클램프", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 언클램프", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
 
     // U6 — clamp formula boundaries
@@ -342,14 +464,28 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     let res = clamp(&prof, MAX_LEN, 16, None);
     r.ck(
         "U6 비회귀: request_tokens 미전달(손레버·구 lockset) → 종전 식 max_model_len × batch",
-        res.kv == Some((per_token * MAX_LEN as f64 * 16.0 * BUFFER) as i64) && res.note.contains(&format!("max_model_len={MAX_LEN}×batch=16")),
+        res.kv == Some((per_token * MAX_LEN as f64 * 16.0 * BUFFER) as i64)
+            && res
+                .note
+                .contains(&format!("max_model_len={MAX_LEN}×batch=16")),
         || res.note.clone(),
     );
 
     // U7 — the two multipliers answer different questions
-    let heavy = j(r#"{"load_ok": true, "functional": {"passed": true}, "candidate": {}, "vllm_profile": {"weights_gib": 70.0, "non_kv_overhead_gib": 14.0, "kv_cache_gib": 1.0, "kv_cache_tokens": 1000}}"#);
-    let v = classify(&heavy, PyValue::None);
-    let res = sm::resolve_clamp_kv(&profile(70.0, 14.0, 1.0, 1000), 1000, Some(1), 96.0, 0.85, 1, None, &no_formula);
+    let heavy = j(
+        r#"{"load_ok": true, "functional": {"passed": true}, "candidate": {}, "vllm_profile": {"weights_gib": 70.0, "non_kv_overhead_gib": 14.0, "kv_cache_gib": 1.0, "kv_cache_tokens": 1000}}"#,
+    );
+    let v = classify(&heavy, Record::Null);
+    let res = sm::resolve_clamp_kv(
+        &profile(70.0, 14.0, 1.0, 1000),
+        1000,
+        Some(1),
+        96.0,
+        0.85,
+        1,
+        None,
+        &no_formula,
+    );
     r.ck(
         "U7 weights+overhead 84 GiB: 게이트(96×gate_margin 0.90=86.4) 통과 ∧ 클램프 천장(96×deploy_gmu 0.85=81.6) 초과",
         matches!(&v, Ok(v) if is_text(&key(v, "failure_class"), "none")) && fail_class(&res) == Some("vram_infeasible"),
@@ -357,52 +493,80 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     );
 
     // U8 — stamp vocabulary · declared axis shapes · lockset path
-    let repo_root = root_of(&std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()));
+    let repo_root = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     match lockset_vocab(&repo_root) {
         Ok(vocab) => {
             let stamped = vocab.stamp("batch_source", Some("bogus"));
-            r.ck("U8 explorer 각인 값 어휘 밖 → exit 5(내부 결함)", matches!(&stamped, Err(e) if e.code == 5), || {
-                format!("died={} code={:?}", stamped.is_err(), stamped.as_ref().err().map(|e| e.code))
-            });
-            let (val, why) = vocab.input_source("batch_source", &PyValue::str("bogus"));
+            r.ck(
+                "U8 explorer 각인 값 어휘 밖 → exit 5(내부 결함)",
+                matches!(&stamped, Err(e) if e.code == 5),
+                || {
+                    format!(
+                        "died={} code={:?}",
+                        stamped.is_err(),
+                        stamped.as_ref().err().map(|e| e.code)
+                    )
+                },
+            );
+            let (val, why) =
+                vocab.input_source("batch_source", ModelValue::Native(&Value::from("bogus")));
             r.ck(
                 "U8 음성대조: 입력 lockset 의 어휘 밖 출처는 멈추지 않고 사유로 돌려준다(P6 와 같은 등급 — 기재)",
                 val.is_none() && why.as_deref().is_some_and(|w| w.contains("어휘 밖")),
                 || format!("val={val:?} why={why:?}"),
             );
-            let (val, why) = vocab.input_source("kv_source", &PyValue::str("measured-clamp"));
-            r.ck("U8 어휘 안 입력 출처는 그대로 읽힌다", val.as_deref() == Some("measured-clamp") && why.is_none(), || {
-                format!("val={val:?} why={why:?}")
-            });
+            let (val, why) = vocab.input_source(
+                "kv_source",
+                ModelValue::Native(&Value::from("measured-clamp")),
+            );
+            r.ck(
+                "U8 어휘 안 입력 출처는 그대로 읽힌다",
+                val.as_deref() == Some("measured-clamp") && why.is_none(),
+                || format!("val={val:?} why={why:?}"),
+            );
             let states: Vec<&str> = [r#""2""#, "2.0", r#""해당 없음""#, "0", "true"]
                 .iter()
-                .map(|v| declared_axis_tp(&j(&format!(r#"{{"declared_axes": {{"tp": {v}}}}}"#))).1)
+                .map(|v| {
+                    declared_axis_tp(&config(&format!(r#"{{"declared_axes": {{"tp": {v}}}}}"#))).1
+                })
                 .collect();
             r.ck(
                 "U8 declared_axes.tp 모양 결함(문자열·실수·0·bool)은 멈추지 않고 malformed 로 돌려준다(기재 항목)",
                 states == ["malformed"; 5],
                 || format!("{states:?}"),
             );
-            let strict = declared_axis(&j(r#"{"declared_axes": {"concurrency_requirement": "16"}}"#), "concurrency_requirement");
+            let strict = declared_axis(
+                &config(r#"{"declared_axes": {"concurrency_requirement": "16"}}"#),
+                "concurrency_requirement",
+            );
             r.ck(
                 "U8 음성대조: 산식 입력(concurrency_requirement='16')의 모양 결함은 exit 5(거짓 선언을 부재로 접지 않는다)",
                 matches!(&strict, Err(e) if e.code == 5),
                 || format!("died={} code={:?}", strict.is_err(), strict.as_ref().err().map(|e| e.code)),
             );
-            let mut cand = match j(r#"{"batch": "<<FILL>>", "max_model_len": 1024}"#).peel() {
-                PyValue::Dict(dd) => dd.clone(),
-                _ => PyDict::new(),
-            };
-            let planned = batch_plan(&mut cand, &j("{}"), &vocab);
+            let mut cand = ModelJson::Native(
+                agent_runtime_support::serde_json::from_str(
+                    r#"{"batch":"<<FILL>>","max_model_len":1024}"#,
+                )
+                .unwrap(),
+            );
+            let planned = batch_plan(&mut cand, &config("{}"), &vocab);
             r.ck(
                 "U8 lockset batch='<<FILL>>' → traceback 이 아니라 exit 5 안내",
                 matches!(&planned, Err(e) if e.code == 5),
-                || format!("died={} code={:?}", planned.is_err(), planned.as_ref().err().map(|e| e.code)),
+                || {
+                    format!(
+                        "died={} code={:?}",
+                        planned.is_err(),
+                        planned.as_ref().err().map(|e| e.code)
+                    )
+                },
             );
         }
-        Err(e) => r.ck("U8 어휘 소유자 적재", false, || format!("{:?}", e.text.to_utf8())),
+        Err(e) => r.ck("U8 어휘 소유자 적재", false, || {
+            format!("{:?}", e.text)
+        }),
     }
-    let rr = repo_root.to_utf8().unwrap_or_default();
     let shapes: Vec<bool> = [
         "campaigns/camp-x/cells/c1/lockset.json",
         "campaigns/_template/cells/_cell/lockset.json",
@@ -411,7 +575,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         "campaigns/camp-x/lockset.json",
     ]
     .iter()
-    .map(|rel| is_campaign_cell_lockset(&repo_root, &PyStr::new(&format!("{rr}/{rel}"))))
+    .map(|rel| is_campaign_cell_lockset(&repo_root, &repo_root.join(rel)))
     .collect();
     r.ck(
         "U8 캠페인 셀 lockset 경로 판정: 인스턴스 셀만 참(뼈대 _template·다른 파일·루트·깊이 다름은 거짓)",
@@ -423,7 +587,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     let vroot = tmp.join("vocab_root");
     let vfile = vroot.join(VOCAB_REL);
     std::fs::create_dir_all(vfile.parent().expect("a parent")).expect("the vocabulary directory");
-    let vr = root_of(&vroot);
+    let vr = vroot;
     let good = "pub const LOCKSET_PROVENANCE: [&str; 2] = [\"explorer-phase2\", \"hand-authored\"];\npub const KNOB_SOURCES: [(&str, &[&str]); 3] = [\n    (\"batch_source\", &[\"declared-requirement\"]),\n];\n";
     let cases: [(&str, Option<&str>, &str); 3] = [
         ("어휘 상수 없음(옛 판)", Some("pub const KNOB_SOURCES_OLD: u8 = 0;\n"), "LOCKSET_PROVENANCE"),
@@ -442,7 +606,11 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             }
         }
         let got = lockset_vocab(&vr);
-        let err = got.as_ref().err().map(|e| e.text.to_utf8().unwrap_or_default()).unwrap_or_default();
+        let err = got
+            .as_ref()
+            .err()
+            .map(|e| e.text.as_str())
+            .unwrap_or_default();
         r.ck(
             &format!("U9 lockset 어휘 소유자 {label} → traceback 이 아니라 exit 5 · 원인({want})을 말한다"),
             matches!(&got, Err(e) if e.code == 5) && err.contains(want),

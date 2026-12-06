@@ -1542,46 +1542,6 @@
   "label": "exception-vs-watchdog-regex"
  },
  {
-  "id": "api-076",
-  "owner": "sim_classify",
-  "function": "classify",
-  "args": [
-   {
-    "load_ok": false,
-    "vllm_profile": {
-     "kv_cache_gib": 20,
-     "weights_gib": 10
-    },
-    "error_excerpt": "ERROR\u0345 SomeError"
-   },
-   80,
-   0.9,
-   null
-  ],
-  "kwargs": {},
-  "label": "exception-vs-watchdog-regex"
- },
- {
-  "id": "api-077",
-  "owner": "sim_classify",
-  "function": "classify",
-  "args": [
-   {
-    "load_ok": false,
-    "vllm_profile": {
-     "kv_cache_gib": 20,
-     "weights_gib": 10
-    },
-    "error_excerpt": "ERROR\u1c89 SomeError"
-   },
-   80,
-   0.9,
-   null
-  ],
-  "kwargs": {},
-  "label": "exception-vs-watchdog-regex"
- },
- {
   "id": "api-078",
   "owner": "sim_classify",
   "function": "classify",

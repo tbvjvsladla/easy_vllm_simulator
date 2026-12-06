@@ -1,8 +1,10 @@
-# 하네스 실행환경과 업무 권한 — §2.5.2
+# §2.5.2 하네스 실행환경과 업무 권한
 
 이 절차의 owner는 `terraforming_node`다. 신규 설치 및 provider·설정·프로젝트 신뢰·호스트 실행환경 변경 때
 적용한다. HW Flag가 FRESH여도 하네스 검증을 대신하지 않는다. 기존 manifest·캠페인·유효 승인·인증을
 복구해 이어 쓰며, 하네스 변경만으로 HW를 다시 스캔하거나 업무 승인을 초기화하지 않는다.
+
+권한 줄을 추가·삭제·수정할 때는 [권한 헌장](permission_charter.md)의 공식 문서 확인과 적용 절차를 따른다.
 
 ## Codex 설치·config.toml 정책
 
@@ -13,9 +15,13 @@ default_permissions = ":danger-full-access"
 approval_policy = "never"
 ```
 
-`vllm-main`·`vllm-sub` 같은 별도 `[permissions.*]` 프로필은 생성하지 않는다. 메인 정본은
-`.codex/config.toml`, 서브 정본은 `sub_node/codex.config.template.toml`이며 renderer와 공식 sync로 배달한다.
-기존 프로젝트의 역할별 프로필은 이 정본으로 교체한다. 사용자 설정·managed 정책·자격증명은 보존하며
+프로젝트가 설치하는 named 프로필은 승인된 C22 호출자용 `c22-b-main`(h66)과
+C22 서브용 `c22-b-sub`로 한정한다. 메인 `.codex/config.toml`은
+`c22-b-main`의 파일 범위를 `:workspace_roots` 아래 상대 경로로 정의하고 네트워크를 끈다.
+C22 메인 호출은 설치된 프로필과 정본 및 실제 작업공간 경로를 대조한다.
+서브 정본은 `sub_node/codex.config.template.toml`이며 승인된 C22 배달 시에만
+`render_sub_env.sh --c22-b`가 설치 대상 경로로 `c22-b-sub`를 렌더한다.
+재설치에도 역할별 정본과 승인된 프로필을 적용한다. 사용자 설정·managed 정책·자격증명은 보존하며
 서브로 복사하지 않는다. `sandbox_mode`·`[sandbox_workspace_write]`·CLI `--sandbox`는 기본 권한을
 덮을 수 있으므로 표준 운영 설정에 섞지 않는다. 상위 설정/managed 제약으로 선택이 거부되면 그 출처와
 실제 오류를 기존 input-required/HITL 계약으로 보고한다.
@@ -83,7 +89,7 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
 
 공식 계약: [Codex permissions](https://learn.chatgpt.com/docs/permissions).
 
-## 호출자 평면 — 메인 하네스가 위임 진입점을 실행할 권한 (2026-11-02 · plan_26110216)
+## 호출자 평면에서 메인 하네스가 위임을 실행할 권한 (2026-11-02 · plan_26110216)
 
 헌장 불변식("A2A 위임 권한은 두 평면")의 *어떻게*다. 위 절들은 **워커 평면**(서브 하네스가 무엇을 하는가)을
 설치한다. 이 절은 **호출자 평면**(메인 하네스가 `relay.sh` 를 사람 대행 없이 실행할 수 있는가)을 설치한다.
@@ -102,6 +108,6 @@ Claude Code auto mode 분류기가 `--permission-profile :danger-full-access` �
 - **권한 값을 호출 인자로 다시 적지 않는다.** 워커 평면 값은 relay 가 설치값에서 파생한다(§설치와 검증 4).
   위험 리터럴이 명령줄에 보이지 않으므로 호출자 분류기의 오판 표면도 줄어든다.
 - 사용자별·운영자별 추가 허용은 비추적 `settings.local.json` 에 둔다. 추적 파일에는 프로젝트 상대 경로만 쓴다(PII 4종).
-- **정적 전제**: `bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --phase caller` — 추적 여부와 누락 규칙을 낸다(exit 0 = 충족 · 4 = 사람 설치 필요).
+- **정적 전제**: `bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --phase caller`, 추적 여부와 누락 규칙을 낸다(exit 0 = 충족 · 4 = 사람 설치 필요).
 - **검증**: 새 세션(auto mode)에서 에이전트가 권한 인자 없는 relay 위임을 직접 실행하고 거부 0 으로 서브 회신을 받는다.
   거부되면 그 출처(분류기·규칙·managed)와 원문을 기록하고 사람에게 올린다. 이 검증은 실제 위임 1회로 하며 별도 ready flag 를 만들지 않는다.

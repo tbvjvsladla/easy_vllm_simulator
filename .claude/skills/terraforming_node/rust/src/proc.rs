@@ -1,7 +1,6 @@
 //! `subprocess.run(..., capture_output=True, text=True[, input=..., timeout=...])` and `shutil.which` as the originals use them.
 
 use crate::raise::Raised;
-use agent_runtime_support::pystr::PyStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,7 +16,7 @@ fn list_repr(argv: &[String]) -> String {
     format!(
         "[{}]",
         argv.iter()
-            .map(|a| PyStr::new(a).repr())
+            .map(|a| crate::bb::repr(a))
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -129,8 +128,5 @@ fn is_executable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else {
         return false;
     };
-    extern "C" {
-        fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
-    }
-    unsafe { access(c.as_ptr(), 1) == 0 }
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }

@@ -7,7 +7,7 @@
 //! of 8192 bytes or more fails inside the `print` that produced it (an uncaught `OSError`, status 1). [`TextStdout`] reproduces
 //! exactly that sequence over any [`Write`] sink, and every write, read and flush result is looked at, never dropped.
 
-use agent_runtime_support::failure::Failure;
+use crate::error::{Error, ErrorKind};
 use std::io::Write;
 
 /// The text layer's chunk size (`TextIOWrapper._CHUNK_SIZE`).
@@ -95,12 +95,11 @@ impl<W: Write> TextStdout<W> {
 }
 
 /// The exception CPython raises for an operating-system error on an open stream (no path in the message).
-pub fn os_failure(error: &std::io::Error) -> Failure {
+pub fn os_failure(error: &std::io::Error) -> Error {
     let class = match error.raw_os_error() {
-        Some(1 | 13) => "PermissionError",
-        Some(32) => "BrokenPipeError",
-        Some(9) => "OSError",
-        _ => "OSError",
+        Some(1 | 13) => ErrorKind::PermissionDenied,
+        Some(32) => ErrorKind::BrokenPipe,
+        _ => ErrorKind::Io,
     };
     let detail = error.to_string();
     let strerror = detail
@@ -112,7 +111,7 @@ pub fn os_failure(error: &std::io::Error) -> Failure {
         Some(errno) => format!("[Errno {errno}] {strerror}"),
         None => strerror,
     };
-    Failure::new(class, &message)
+    Error::new(class, &message)
 }
 
 /// The inherited standard output as a raw sink (a duplicate of descriptor 1, written without Rust's own line buffering)
@@ -216,11 +215,11 @@ mod tests {
     fn the_failure_reads_as_python_words_it() {
         let failure = os_failure(&Error::from_raw_os_error(28));
         assert_eq!(
-            (failure.class, failure.message.to_utf8().unwrap()),
+            (failure.class(), failure.wire_message().into_utf8().unwrap()),
             ("OSError", "[Errno 28] No space left on device".to_string())
         );
         assert_eq!(
-            os_failure(&Error::from_raw_os_error(32)).class,
+            os_failure(&Error::from_raw_os_error(32)).class(),
             "BrokenPipeError"
         );
     }

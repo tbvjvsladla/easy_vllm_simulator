@@ -14,11 +14,12 @@
 //!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
 use crate::bench_preset::{
     campaign_pins, check_dataset_runtime, dataset_cross_problems, dataset_shape_problem,
     grep_yaml_int, load_bindings, load_preset, parse_cli_value, parse_knob_reasons, parse_pins,
-    preset_path, repo_root_from_environment, resolve, serving_caps, validate_preset, CallDepth,
+    preset_path, repo_root_from_environment, resolve_transport, serving_caps, validate_preset,
     ResolveArguments, SkillDir, BINDINGS_REL, CAP_INPUT_PLUS_OUTPUT, CAP_LE_MAX_NUM_SEQS, CAP_NONE,
     COLUMN_MAP_KEYS, DATASET_KINDS, DATASET_KNOBS, DATASET_SOURCES, DATASET_SYNTHETIC,
     DEFAULT_PRESET, DEFAULT_REASON, FULL_BENCH, GRADES, HUMAN_PIN_REASON, KNOB_KEYS, KNOB_SPECS,
@@ -26,33 +27,34 @@ use crate::bench_preset::{
     VERDICT_LEVEL,
 };
 use crate::bench_preset_cli::Runtime;
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, strings, value_record,
-    Bound, Signature, Wire,
+    ascii_record, print_failed, print_text, record_exception, record_operation_lines,
+    record_result, record_strings, BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::repeat_owner::RepoRoot;
 use crate::FULL_REPEATS_MIN;
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const NATIVE_HELP: &str = "bench_preset_api Rust-only commands:\n  bench_preset_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_preset_api constants        the module constants as one JSON object\n  bench_preset_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[String], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(runtime, io),
         Some("constants") if args.len() == 1 => {
-            print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -60,253 +62,212 @@ pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 }
 
 /// The constants of the original module. The repeat floor is the one compiled in from the campaign schema.
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("BINDINGS_REL", PyValue::str(BINDINGS_REL));
-    map.set("FULL_BENCH", PyValue::str(FULL_BENCH));
-    map.set("DEFAULT_PRESET", PyValue::str(DEFAULT_PRESET));
-    map.set("SCHEMA_VERSION", PyValue::int(SCHEMA_VERSION));
-    map.set("GRADES", strings(&GRADES));
-    map.set("OWNERS", strings(&OWNERS));
-    map.set("CAP_LE_MAX_NUM_SEQS", PyValue::str(CAP_LE_MAX_NUM_SEQS));
-    map.set("CAP_INPUT_PLUS_OUTPUT", PyValue::str(CAP_INPUT_PLUS_OUTPUT));
-    map.set("CAP_NONE", PyValue::str(CAP_NONE));
-    map.set("HUMAN_PIN_REASON", PyValue::str(HUMAN_PIN_REASON));
-    map.set("DEFAULT_REASON", PyValue::str(DEFAULT_REASON));
-    map.set("VERDICT_LEVEL", PyValue::int(VERDICT_LEVEL));
-    map.set("TOP_KEYS", strings(&TOP_KEYS));
-    map.set("KNOB_KEYS", strings(&KNOB_KEYS));
-    map.set("OPTION_KEYS", strings(&OPTION_KEYS));
-    let mut specs = PyDict::new();
-    let mut flags = PyDict::new();
-    let mut shell_keys = PyDict::new();
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("BINDINGS_REL", record_text(BINDINGS_REL));
+    map.set("FULL_BENCH", record_text(FULL_BENCH));
+    map.set("DEFAULT_PRESET", record_text(DEFAULT_PRESET));
+    map.set("SCHEMA_VERSION", record_int(SCHEMA_VERSION));
+    map.set("GRADES", record_strings(&GRADES));
+    map.set("OWNERS", record_strings(&OWNERS));
+    map.set("CAP_LE_MAX_NUM_SEQS", record_text(CAP_LE_MAX_NUM_SEQS));
+    map.set("CAP_INPUT_PLUS_OUTPUT", record_text(CAP_INPUT_PLUS_OUTPUT));
+    map.set("CAP_NONE", record_text(CAP_NONE));
+    map.set("HUMAN_PIN_REASON", record_text(HUMAN_PIN_REASON));
+    map.set("DEFAULT_REASON", record_text(DEFAULT_REASON));
+    map.set("VERDICT_LEVEL", record_int(VERDICT_LEVEL));
+    map.set("TOP_KEYS", record_strings(&TOP_KEYS));
+    map.set("KNOB_KEYS", record_strings(&KNOB_KEYS));
+    map.set("OPTION_KEYS", record_strings(&OPTION_KEYS));
+    let mut specs = Record::Object(Vec::new());
+    let mut flags = Record::Object(Vec::new());
+    let mut shell_keys = Record::Object(Vec::new());
     for spec in &KNOB_SPECS {
         specs.set(
             spec.name,
-            PyValue::List(vec![
-                PyValue::str(spec.kind),
-                PyValue::str(spec.value_type.name()),
-                strings(spec.caps),
-                PyValue::Bool(spec.no_default),
+            Record::Array(vec![
+                record_text(spec.kind),
+                record_text(spec.value_type.name()),
+                record_strings(spec.caps),
+                Record::Bool(spec.no_default),
             ]),
         );
         let flag = match spec.flag {
             Some(flag) => flag.to_string(),
             None => format!("--pin {}", spec.name),
         };
-        flags.set(spec.name, PyValue::str(&flag));
+        flags.set(spec.name, record_text(&flag));
         if let Some(key) = spec.shell_key {
-            shell_keys.set(spec.name, PyValue::str(key));
+            shell_keys.set(spec.name, record_text(key));
         }
     }
-    map.set("KNOB_SPECS", PyValue::Dict(specs));
-    map.set("DATASET_KNOBS", strings(&DATASET_KNOBS));
-    map.set("DATASET_SYNTHETIC", PyValue::str(DATASET_SYNTHETIC));
-    map.set("DATASET_KINDS", strings(&DATASET_KINDS));
-    map.set("DATASET_SOURCES", strings(&DATASET_SOURCES));
-    map.set("PREPROCESS_STRATEGIES", strings(&PREPROCESS_STRATEGIES));
-    map.set("COLUMN_MAP_KEYS", strings(&COLUMN_MAP_KEYS));
-    map.set("KNOWN_TOOLS", strings(&KNOWN_TOOLS));
-    map.set("FLAG_OF", PyValue::Dict(flags));
-    map.set("SHELL_KEY_OF", PyValue::Dict(shell_keys));
-    map.set("FULL_REPEATS_MIN", PyValue::int(FULL_REPEATS_MIN));
-    PyValue::Dict(map)
+    map.set("KNOB_SPECS", specs);
+    map.set("DATASET_KNOBS", record_strings(&DATASET_KNOBS));
+    map.set("DATASET_SYNTHETIC", record_text(DATASET_SYNTHETIC));
+    map.set("DATASET_KINDS", record_strings(&DATASET_KINDS));
+    map.set("DATASET_SOURCES", record_strings(&DATASET_SOURCES));
+    map.set(
+        "PREPROCESS_STRATEGIES",
+        record_strings(&PREPROCESS_STRATEGIES),
+    );
+    map.set("COLUMN_MAP_KEYS", record_strings(&COLUMN_MAP_KEYS));
+    map.set("KNOWN_TOOLS", record_strings(&KNOWN_TOOLS));
+    map.set("FLAG_OF", flags);
+    map.set("SHELL_KEY_OF", shell_keys);
+    map.set("FULL_REPEATS_MIN", record_int(FULL_REPEATS_MIN));
+    map
 }
 
 // ── Python call binding ─────────────────────────────────────────────────────────
 
-const fn signature(
-    function: &'static str,
-    positional: &'static [&'static str],
-    keyword_only: &'static [&'static str],
-    optional: &'static [&'static str],
-) -> Signature {
-    Signature {
-        function,
-        positional,
-        keyword_only,
-        optional,
-    }
-}
-
-const VALIDATE_PRESET: Signature = signature("validate_preset", &["doc", "bindings"], &[], &[]);
-const LOAD_BINDINGS: Signature = signature("load_bindings", &["skill_dir"], &[], &["skill_dir"]);
-const PRESET_PATH: Signature = signature(
-    "preset_path",
-    &["name", "skill_dir", "bindings"],
-    &[],
-    &["skill_dir", "bindings"],
-);
-const LOAD_PRESET: Signature = signature(
-    "load_preset",
-    &["name", "skill_dir"],
-    &[],
-    &["name", "skill_dir"],
-);
-const SERVING_CAPS: Signature = signature("serving_caps", &["serving_yaml", "dry_run"], &[], &[]);
-const CHECK_DATASET_RUNTIME: Signature = signature("check_dataset_runtime", &["values"], &[], &[]);
+const VALIDATE_PRESET: Signature = owner_signature!("validate_preset"; ["doc", "bindings"], []);
+const LOAD_BINDINGS: Signature = owner_signature!("load_bindings"; ["skill_dir": optional], []);
+const PRESET_PATH: Signature =
+    owner_signature!("preset_path"; ["name", "skill_dir": optional, "bindings": optional], []);
+const LOAD_PRESET: Signature =
+    owner_signature!("load_preset"; ["name": optional, "skill_dir": optional], []);
+const SERVING_CAPS: Signature = owner_signature!("serving_caps"; ["serving_yaml", "dry_run"], []);
+const CHECK_DATASET_RUNTIME: Signature = owner_signature!("check_dataset_runtime"; ["values"], []);
 const DATASET_CROSS_PROBLEMS: Signature =
-    signature("dataset_cross_problems", &["values"], &[], &[]);
+    owner_signature!("dataset_cross_problems"; ["values"], []);
 const DATASET_SHAPE_PROBLEM: Signature =
-    signature("_dataset_shape_problem", &["name", "value"], &[], &[]);
-const PARSE_CLI_VALUE: Signature = signature("_parse_cli_value", &["name", "raw"], &[], &[]);
-const NORM: Signature = signature("_norm", &["v"], &[], &[]);
-const PARSE_KNOB_REASONS: Signature = signature("_parse_knob_reasons", &["items"], &[], &[]);
-const PARSE_PINS: Signature = signature("_parse_pins", &["items"], &[], &[]);
+    owner_signature!("_dataset_shape_problem"; ["name", "value"], []);
+const PARSE_CLI_VALUE: Signature = owner_signature!("_parse_cli_value"; ["name", "raw"], []);
+const NORM: Signature = owner_signature!("_norm"; ["v"], []);
+const PARSE_KNOB_REASONS: Signature = owner_signature!("_parse_knob_reasons"; ["items"], []);
+const PARSE_PINS: Signature = owner_signature!("_parse_pins"; ["items"], []);
 const CAMPAIGN_PINS: Signature =
-    signature("_campaign_pins", &["campaign_id", "repo_root"], &[], &[]);
-const GREP_YAML_INT: Signature = signature("_grep_yaml_int", &["text", "key"], &[], &[]);
-const RESOLVE: Signature = signature(
-    "resolve",
-    &["preset_doc", "preset_name"],
-    &[
-        "tool",
-        "cli",
-        "cli_pins",
-        "pinned_by",
-        "knob_reasons",
-        "approved_by",
-        "campaign_id",
-        "serving",
-        "repo_root",
-        "repeats_source",
-        "dry_run",
-    ],
-    &[
-        "cli_pins",
-        "pinned_by",
-        "knob_reasons",
-        "approved_by",
-        "campaign_id",
-        "repo_root",
-        "repeats_source",
-        "dry_run",
-    ],
-);
-const CONSTANTS: Signature = signature("constants", &[], &[], &[]);
+    owner_signature!("_campaign_pins"; ["campaign_id", "repo_root"], []);
+const GREP_YAML_INT: Signature = owner_signature!("_grep_yaml_int"; ["text", "key"], []);
+const RESOLVE: Signature = owner_signature!("resolve"; ["preset_doc", "preset_name"], ["tool", "cli", "cli_pins": optional, "pinned_by": optional, "knob_reasons": optional, "approved_by": optional, "campaign_id": optional, "serving", "repo_root": optional, "repeats_source": optional, "dry_run": optional]);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// The skill directory of a call: the argument when given, else the process's configured one.
-fn skill_dir_of(call: &Bound<'_>, arguments: &PyDict) -> SkillDir {
-    match arguments.get("skill_dir") {
-        Some(value) => SkillDir::from_value(value),
-        None => {
-            let _ = call;
-            SkillDir::from_environment()
-        }
+fn skill_dir_of(call: &BoundRecords<'_>) -> SkillDir {
+    match call.optional("skill_dir") {
+        Some(value) => SkillDir::from_value(&value),
+        None => SkillDir::from_environment(),
     }
 }
 
 /// The repository root of a call: the argument when given, else the process's configured one.
-fn repo_root_of(arguments: &PyDict) -> RepoRoot {
-    match arguments.get("repo_root") {
-        Some(value) => RepoRoot::from_value(value),
+fn repo_root_of(call: &BoundRecords<'_>) -> RepoRoot {
+    match call.optional("repo_root") {
+        Some(value) => RepoRoot::from_value(&value),
         None => repo_root_from_environment(),
     }
 }
 
-fn problems_value(problems: Vec<PyStr>) -> PyValue {
-    PyValue::List(problems.into_iter().map(PyValue::Str).collect())
+fn problems_value(problems: Vec<String>) -> Record {
+    Record::Array(problems.iter().map(|text| record_text(text)).collect())
 }
 
 /// One operation of the module by name, with the arguments as a Python call gives them.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &[(Text<'static>, Record)],
     runtime: &Runtime,
-) -> Result<PyValue, Failure> {
-    let _ = runtime;
+) -> Result<Record, Failure> {
+    evaluate_arguments(operation, RecordArguments::Records(arguments), runtime)
+}
+
+fn evaluate_arguments(
+    operation: &str,
+    arguments: RecordArguments<'_>,
+    runtime: &Runtime,
+) -> Result<Record, Failure> {
     match operation {
         "validate_preset" => {
-            let call = VALIDATE_PRESET.bind(arguments)?;
+            let call = VALIDATE_PRESET.bind_records(arguments)?;
             Ok(problems_value(validate_preset(
                 &call.get("doc"),
                 &call.get("bindings"),
             )?))
         }
         "load_bindings" => {
-            let call = LOAD_BINDINGS.bind(arguments)?;
-            load_bindings(&skill_dir_of(&call, arguments), CallDepth::API)
+            let call = LOAD_BINDINGS.bind_records(arguments)?;
+            load_bindings(&skill_dir_of(&call))
         }
         "preset_path" => {
-            let call = PRESET_PATH.bind(arguments)?;
-            Ok(PyValue::Str(preset_path(
+            let call = PRESET_PATH.bind_records(arguments)?;
+            Ok(record_path(&preset_path(
                 &call.get("name"),
-                &skill_dir_of(&call, arguments),
+                &skill_dir_of(&call),
                 &call.get("bindings"),
-                CallDepth::API,
             )?))
         }
         "load_preset" => {
-            let call = LOAD_PRESET.bind(arguments)?;
-            let loaded = load_preset(
-                &call.get("name"),
-                &skill_dir_of(&call, arguments),
-                CallDepth::API,
-            )?;
-            Ok(PyValue::Tuple(vec![
-                PyValue::Str(loaded.path),
+            let call = LOAD_PRESET.bind_records(arguments)?;
+            let loaded = load_preset(&call.get("name"), &skill_dir_of(&call))?;
+            Ok(Record::Array(vec![
+                record_path(&loaded.path),
                 loaded.document,
                 loaded.bindings,
             ]))
         }
         "serving_caps" => {
-            let call = SERVING_CAPS.bind(arguments)?;
+            let call = SERVING_CAPS.bind_records(arguments)?;
             serving_caps(&call.get("serving_yaml"), &call.get("dry_run"))
         }
         "check_dataset_runtime" => {
-            let call = CHECK_DATASET_RUNTIME.bind(arguments)?;
+            let call = CHECK_DATASET_RUNTIME.bind_records(arguments)?;
             check_dataset_runtime(&call.get("values"))
         }
         "dataset_cross_problems" => {
-            let call = DATASET_CROSS_PROBLEMS.bind(arguments)?;
+            let call = DATASET_CROSS_PROBLEMS.bind_records(arguments)?;
             Ok(problems_value(dataset_cross_problems(&call.get("values"))?))
         }
         "_dataset_shape_problem" => {
-            let call = DATASET_SHAPE_PROBLEM.bind(arguments)?;
+            let call = DATASET_SHAPE_PROBLEM.bind_records(arguments)?;
             let name = call.get("name");
-            let name_text = match name.peel() {
-                PyValue::Str(text) => text.to_utf8().unwrap_or_default(),
-                other => return Err(Failure::with_message("KeyError", PyStr::new(&other.repr()))),
+            let name_text = match &name {
+                Record::String(text) => text.as_str().unwrap_or_default().to_owned(),
+                other => return Err(Failure::Builtin(ErrorKind::KeyError, other.repr())),
             };
             Ok(dataset_shape_problem(&name_text, &call.get("value"))?
-                .map_or(PyValue::None, PyValue::Str))
+                .map_or(Record::Null, |text| record_text(&text)))
         }
         "_parse_cli_value" => {
-            let call = PARSE_CLI_VALUE.bind(arguments)?;
+            let call = PARSE_CLI_VALUE.bind_records(arguments)?;
             parse_cli_value(&call.get("name"), &call.get("raw"))
         }
         "_norm" => {
-            let call = NORM.bind(arguments)?;
+            let call = NORM.bind_records(arguments)?;
             crate::bench_preset::norm_value(&call.get("v"))
         }
         "_parse_knob_reasons" => {
-            let call = PARSE_KNOB_REASONS.bind(arguments)?;
-            Ok(PyValue::Dict(parse_knob_reasons(&call.get("items"))?))
+            let call = PARSE_KNOB_REASONS.bind_records(arguments)?;
+            parse_knob_reasons(&call.get("items"))
         }
         "_parse_pins" => {
-            let call = PARSE_PINS.bind(arguments)?;
-            Ok(PyValue::Dict(parse_pins(&call.get("items"))?))
+            let call = PARSE_PINS.bind_records(arguments)?;
+            parse_pins(&call.get("items"))
         }
         "_campaign_pins" => {
-            let call = CAMPAIGN_PINS.bind(arguments)?;
+            let call = CAMPAIGN_PINS.bind_records(arguments)?;
             let found = campaign_pins(
                 &call.get("campaign_id"),
-                &repo_root_of(arguments),
+                &repo_root_of(&call),
                 &runtime.owner,
             )?;
-            Ok(PyValue::Tuple(vec![
-                found.campaign.unwrap_or(PyValue::None),
-                PyValue::Dict(found.pins),
-                PyValue::Str(found.note),
+            Ok(Record::Array(vec![
+                found.campaign.unwrap_or(Record::Null),
+                found.pins,
+                record_text(&found.note),
             ]))
         }
         "_grep_yaml_int" => {
-            let call = GREP_YAML_INT.bind(arguments)?;
-            let text = match call.get("text").peel() {
-                PyValue::Str(text) => text.clone(),
+            let call = GREP_YAML_INT.bind_records(arguments)?;
+            let text = match call.get("text") {
+                Record::String(text) => text.into_utf8().ok_or_else(|| {
+                    Failure::Builtin(
+                        ErrorKind::UnicodeError,
+                        "YAML text is not valid UTF-8".into(),
+                    )
+                })?,
                 other => {
-                    return Err(Failure::new(
-                        "TypeError",
+                    return Err(Failure::builtin(
+                        ErrorKind::TypeError,
                         &format!(
                             "expected string or bytes-like object, got '{}'",
                             other.type_name()
@@ -314,11 +275,11 @@ pub fn evaluate_operation(
                     ))
                 }
             };
-            let key = call.get("key").display_text().to_utf8().unwrap_or_default();
+            let key = CampaignField::Open(&call.get("key")).display_text();
             grep_yaml_int(&text, &key)
         }
         "resolve" => {
-            let call = RESOLVE.bind(arguments)?;
+            let call = RESOLVE.bind_records(arguments)?;
             let (preset_doc, preset_name) = (call.get("preset_doc"), call.get("preset_name"));
             let (tool, cli, serving) = (call.get("tool"), call.get("cli"), call.get("serving"));
             let (cli_pins, pinned_by, knob_reasons) = (
@@ -331,9 +292,9 @@ pub fn evaluate_operation(
                 call.get("campaign_id"),
                 call.get("repeats_source"),
             );
-            let dry_run = call.get_or("dry_run", PyValue::Bool(false));
-            let repo_root = repo_root_of(arguments);
-            let resolution = resolve(
+            let dry_run = call.get_or("dry_run", Record::Bool(false));
+            let repo_root = repo_root_of(&call);
+            resolve_transport(
                 &ResolveArguments {
                     preset_doc: &preset_doc,
                     preset_name: &preset_name,
@@ -350,108 +311,57 @@ pub fn evaluate_operation(
                     dry_run: &dry_run,
                 },
                 &runtime.owner,
-            )?;
-            Ok(PyValue::Tuple(vec![
-                PyValue::Dict(resolution.values),
-                PyValue::Dict(resolution.block),
-            ]))
+                |resolution| {
+                    Ok(Record::Array(vec![
+                        Record::from(resolution.values),
+                        Record::from(resolution.block),
+                    ]))
+                },
+                |resolution| Ok(Record::Array(vec![resolution.values, resolution.block])),
+            )
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
+            &format!("unknown operation {}", repr_str(other)),
         )),
     }
 }
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn evaluate_row(row: &PyValue, runtime: &Runtime) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>, runtime: &Runtime) -> Record {
+    let id = row.id_record();
+    let wire = row.output();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(Failure::new("KeyError", "'operation'")),
-        };
-        evaluate_operation(&operation, &row_arguments(map, true)?, runtime)
+        let operation = row.operation()?;
+        let args = row.arguments()?;
+        evaluate_arguments(&operation, RecordArguments::Wire(&args), runtime)
     })();
     match outcome {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     }
 }
 
 fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &PyStr::new(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[bench_preset_api] ERROR stdin: {error}\n"));
         return 2;
     }
-    // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &PyStr::new(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[bench_preset_api] ERROR stdin: {error}\n"));
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, runtime),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
-    match io.print_lines(&PyStr::new(&output)) {
+    let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, runtime)));
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

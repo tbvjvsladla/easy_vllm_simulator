@@ -3,18 +3,24 @@
 //! the usage/help layout (`HelpFormatter` and `textwrap`) and the error report (`usage` + `prog: error: message`, status 2).
 //! Width follows `COLUMNS` (default 80) minus two, as `shutil.get_terminal_size` does without a terminal.
 
-use agent_runtime_support::pynumber::{float_from_str, int_from_str};
-use agent_runtime_support::pystr::PyStr;
+use crate::model_files::os_display;
+use agent_runtime_support::decimal::{float_from_points, int_from_points};
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Help,
     Flag,
     Text,
+    /// Text validated as UTF-8 before it reaches a command.
+    Utf8,
     /// A text option that may be given several times (`action="append"`): every value is kept, in order (`Value::Texts`).
     TextAppend,
+    Utf8Append,
     Int,
     Float,
     /// A text value that must be one of the listed strings (`choices=`): shown as `{a,b}`, refused with `invalid choice`.
@@ -49,8 +55,10 @@ pub struct Spec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
-    Text(PyStr),
-    Texts(Vec<PyStr>),
+    Text(OsString),
+    Texts(Vec<OsString>),
+    Utf8(String),
+    Utf8s(Vec<String>),
     Int(BigInt),
     Float(f64),
     Flag,
@@ -61,35 +69,26 @@ pub enum Outcome {
     Values(BTreeMap<&'static str, Value>),
     Exit {
         status: i32,
-        stdout: PyStr,
-        stderr: PyStr,
+        stdout: String,
+        stderr: String,
     },
 }
 
-/// The same with a message that is text of the program's own arguments (it may hold surrogate escapes).
-pub fn exit_with_text(spec: &Spec, width: usize, message: &PyStr) -> Outcome {
-    let usage = format_usage(spec, width);
-    let mut stderr = PyStr::new(&format!("{usage}{}: error: ", spec.prog));
-    stderr.push_py(message);
-    stderr.push_str("\n");
-    Outcome::Exit {
-        status: 2,
-        stdout: PyStr::default(),
-        stderr,
-    }
+pub fn exit_with(spec: &Spec, width: usize, message: &str) -> Outcome {
+    exit(spec, width, message)
 }
 
-pub fn exit_with(spec: &Spec, width: usize, message: &str) -> Outcome {
+fn exit(spec: &Spec, width: usize, message: &str) -> Outcome {
     let usage = format_usage(spec, width);
     Outcome::Exit {
         status: 2,
-        stdout: PyStr::default(),
-        stderr: PyStr::new(&format!("{usage}{}: error: {message}\n", spec.prog)),
+        stdout: String::new(),
+        stderr: format!("{usage}{}: error: {message}\n", spec.prog),
     }
 }
 
 fn argument_error(spec: &Spec, width: usize, option: &Opt, message: &str) -> Outcome {
-    exit_with(
+    exit(
         spec,
         width,
         &format!("argument {}: {message}", option.flags.join("/")),
@@ -109,10 +108,10 @@ pub fn terminal_width(columns: Option<&str>) -> usize {
 /// it is a positive integer (`int()` rules); otherwise the width the terminal on descriptor 1 reports; otherwise (not a
 /// terminal, or it reports 0) 80. The result is the text [`terminal_width`] and the commands take as their `COLUMNS`.
 pub fn effective_columns(environment: Option<&str>) -> String {
-    use agent_runtime_support::pynumber::int_from_str;
+    use agent_runtime_support::decimal::int_from_points;
     use num_traits::ToPrimitive;
     let from_environment = environment
-        .and_then(|text| int_from_str(&PyStr::new(text)).ok())
+        .and_then(|text| int_from_points(&text.chars().map(u32::from).collect::<Vec<_>>()).ok())
         .filter(|number| number.sign() == num_bigint::Sign::Plus)
         .map(|number| number.to_u64().unwrap_or(u64::from(u32::MAX)));
     let columns = from_environment.unwrap_or_else(|| {
@@ -139,24 +138,13 @@ fn option_strings(spec: &Spec) -> Vec<(&'static str, usize)> {
     all
 }
 
-/// How an argument reads to the classifier: every code point as it is, except a lone surrogate (a byte that is not UTF-8,
-/// kept by `surrogateescape`), which becomes U+FFFD. Only the ASCII syntax of the argument (`-`, `--`, `=`, spaces, digits) is
-/// ever looked at, so this view is never used as a value: values, messages and the positional come from the original text.
-fn syntax_view(argument: &PyStr) -> String {
-    argument
-        .code_points()
-        .iter()
-        .map(|&point| char::from_u32(point).unwrap_or('\u{FFFD}'))
-        .collect()
-}
-
 /// `_parse_optional`: how one argument reads (`Ok(None)` = a positional-looking string). `original` is the argument as given,
 /// used only where its own text is written into a message.
 fn classify(
     spec: &Spec,
     width: usize,
     arg: &str,
-    original: &PyStr,
+    original: &OsStr,
 ) -> Result<Option<Hit>, Outcome> {
     let strings = option_strings(spec);
     if arg.is_empty() || !arg.starts_with('-') {
@@ -219,10 +207,10 @@ fn classify(
     }
     if tuples.len() > 1 {
         let names: Vec<&str> = tuples.iter().map(|hit| hit.text.as_str()).collect();
-        let mut message = PyStr::new("ambiguous option: ");
-        message.push_py(original);
+        let mut message = String::from("ambiguous option: ");
+        message.push_str(&os_display(original));
         message.push_str(&format!(" could match {}", names.join(", ")));
-        return Err(exit_with_text(spec, width, &message));
+        return Err(exit(spec, width, &message));
     }
     if let Some(hit) = tuples.pop() {
         return Ok(Some(hit));
@@ -252,44 +240,54 @@ fn classify(
 /// Why a value was refused: the name of the type it does not read as, or that it is not one of the choices.
 enum Refusal {
     Type(&'static str),
+    Utf8,
     Choice,
 }
 
-/// The value of an option as it was given: text keeps every character (a byte that is not UTF-8 survives as a surrogate escape).
-fn convert(option: &Opt, source: &PyStr) -> Result<Value, Refusal> {
+/// Parse numeric and text operands after the OS argument has been classified.
+fn convert(option: &Opt, source: &OsString) -> Result<Value, Refusal> {
+    let utf8 = || source.to_str().ok_or(Refusal::Utf8);
+    let points = || utf8().map(|text| text.chars().map(u32::from).collect::<Vec<_>>());
     match option.kind {
-        Kind::Int => int_from_str(source)
+        Kind::Int => int_from_points(&points()?)
             .map(Value::Int)
             .map_err(|_| Refusal::Type("int")),
-        Kind::Float => float_from_str(source)
+        Kind::Float => float_from_points(&points()?)
             .map(Value::Float)
             .map_err(|_| Refusal::Type("float")),
-        Kind::Choice(choices) if !choices.iter().any(|choice| source.equals(choice)) => {
-            Err(Refusal::Choice)
+        Kind::Utf8 | Kind::Utf8Append => Ok(Value::Utf8(utf8()?.to_owned())),
+        Kind::Choice(choices) => {
+            let value = utf8()?;
+            if choices.contains(&value) {
+                Ok(Value::Utf8(value.to_owned()))
+            } else {
+                Err(Refusal::Choice)
+            }
         }
         _ => Ok(Value::Text(source.clone())),
     }
 }
 
-/// What follows the first `=` of an argument (or, for a combined short option, what follows its two first characters),
-/// from the argument as it was given.
-fn explicit_value(argument: &PyStr, joined_with_equals: bool) -> PyStr {
-    let points = argument.code_points();
-    let start = if joined_with_equals {
-        points
-            .iter()
-            .position(|&point| point == u32::from('='))
-            .map_or(points.len(), |at| at + 1)
-    } else {
-        2.min(points.len())
-    };
-    PyStr::from_code_points(points[start..].to_vec())
+fn explicit_value(argument: &OsStr) -> OsString {
+    let bytes = argument.as_bytes();
+    let start = bytes
+        .iter()
+        .position(|&byte| byte == b'=')
+        .map_or(2, |at| at + 1);
+    OsString::from_vec(bytes[start.min(bytes.len())..].to_vec())
 }
 
-/// `parser.parse_args(args)` for the given spec.
-pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
+fn argument_repr(argument: &OsStr) -> String {
+    let points = agent_runtime_support::encoding::surrogateescaped(argument.as_bytes());
+    agent_runtime_support::repr_text::exact::repr_code_points(points, argument.len())
+}
+
+pub fn parse(spec: &Spec, args: &[OsString], columns: Option<&str>) -> Outcome {
     let width = terminal_width(columns);
-    let texts: Vec<String> = args.iter().map(syntax_view).collect();
+    let texts: Vec<_> = args
+        .iter()
+        .map(|argument| argument.to_string_lossy())
+        .collect();
     let mut hits: Vec<Option<Hit>> = Vec::new();
     // `--` ends the options: the first one is a marker, every argument after it reads as a positional.
     let mut marker: Option<usize> = None;
@@ -309,31 +307,36 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
     let mut values: BTreeMap<&'static str, Value> = BTreeMap::new();
     let mut seen: Vec<usize> = Vec::new();
     // Arguments no option took, in order, with whether each reads as a positional (and where it was).
-    let mut extras: Vec<(PyStr, bool, usize)> = Vec::new();
+    let mut extras: Vec<(&OsString, bool, usize)> = Vec::new();
     let mut at = 0;
     while at < texts.len() {
         let Some(hit) = &hits[at] else {
             // With a positional to take the arguments after it, the marker only separates (argparse removes it from the values).
             if Some(at) != marker || spec.positional.is_none() {
-                extras.push((args[at].clone(), true, at));
+                extras.push((&args[at], true, at));
             }
             at += 1;
             continue;
         };
         let Some(index) = hit.option else {
-            extras.push((args[at].clone(), false, at));
+            extras.push((&args[at], false, at));
             at += 1;
             continue;
         };
         let option = &spec.options[index];
         let takes_value = matches!(
             option.kind,
-            Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+            Kind::Text
+                | Kind::Utf8
+                | Kind::TextAppend
+                | Kind::Utf8Append
+                | Kind::Int
+                | Kind::Float
+                | Kind::Choice(_)
         );
-        let value_text: Option<PyStr> = if let Some(explicit) = &hit.explicit {
+        let value_text: Option<OsString> = if let Some(explicit) = &hit.explicit {
             if takes_value {
-                let value =
-                    explicit_value(&args[at], args[at].code_points().contains(&u32::from('=')));
+                let value = explicit_value(&args[at]);
                 at += 1;
                 Some(value)
             } else if hit.text.chars().nth(1) != Some('-')
@@ -344,13 +347,12 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
                 at += 1;
                 None
             } else {
-                let given =
-                    explicit_value(&args[at], args[at].code_points().contains(&u32::from('=')));
+                let given = explicit_value(&args[at]);
                 return argument_error(
                     spec,
                     width,
                     option,
-                    &format!("ignored explicit argument {}", given.repr()),
+                    &format!("ignored explicit argument {}", argument_repr(&given)),
                 );
             }
         } else if takes_value {
@@ -370,7 +372,7 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
             return Outcome::Exit {
                 status: 0,
                 stdout: format_help(spec, width),
-                stderr: PyStr::default(),
+                stderr: String::new(),
             };
         }
         let value = match &value_text {
@@ -381,24 +383,25 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
                         spec,
                         width,
                         option,
-                        &format!("invalid {name} value: {}", text.repr()),
+                        &format!("invalid {name} value: {}", argument_repr(text)),
                     );
+                }
+                Err(Refusal::Utf8) => {
+                    return argument_error(spec, width, option, "expected UTF-8 text");
                 }
                 Err(Refusal::Choice) => {
                     let Kind::Choice(choices) = option.kind else {
                         unreachable!("only a choice option refuses a choice")
                     };
-                    let shown: Vec<String> = choices
-                        .iter()
-                        .map(|choice| PyStr::new(choice).repr())
-                        .collect();
+                    let shown: Vec<String> =
+                        choices.iter().map(|choice| repr_str(choice)).collect();
                     return argument_error(
                         spec,
                         width,
                         option,
                         &format!(
                             "invalid choice: {} (choose from {})",
-                            text.repr(),
+                            argument_repr(text),
                             shown.join(", ")
                         ),
                     );
@@ -423,15 +426,22 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
             }
         }
         seen.push(index);
-        if let (Kind::TextAppend, Value::Text(given)) = (option.kind, &value) {
-            match values.get_mut(option.dest) {
-                Some(Value::Texts(list)) => list.push(given.clone()),
+        match (option.kind, value) {
+            (Kind::TextAppend, Value::Text(value)) => match values.get_mut(option.dest) {
+                Some(Value::Texts(list)) => list.push(value),
                 _ => {
-                    values.insert(option.dest, Value::Texts(vec![given.clone()]));
+                    values.insert(option.dest, Value::Texts(vec![value]));
                 }
+            },
+            (Kind::Utf8Append, Value::Utf8(value)) => match values.get_mut(option.dest) {
+                Some(Value::Utf8s(list)) => list.push(value),
+                _ => {
+                    values.insert(option.dest, Value::Utf8s(vec![value]));
+                }
+            },
+            (_, value) => {
+                values.insert(option.dest, value);
             }
-        } else {
-            values.insert(option.dest, value);
         }
     }
     if let Some(positional) = &spec.positional {
@@ -451,7 +461,7 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
         .map(|(_, option)| option.flags.join("/"))
         .collect();
     if !missing.is_empty() {
-        return exit_with(
+        return exit(
             spec,
             width,
             &format!(
@@ -467,21 +477,21 @@ pub fn parse(spec: &Spec, args: &[PyStr], columns: Option<&str>) -> Outcome {
             .filter(|option| option.group.is_some())
             .map(|option| option.flags.join("/"))
             .collect();
-        return exit_with(
+        return exit(
             spec,
             width,
             &format!("one of the arguments {} is required", names.join(" ")),
         );
     }
     if !extras.is_empty() {
-        let mut message = PyStr::new("unrecognized arguments: ");
+        let mut message = String::from("unrecognized arguments: ");
         for (position, (text, _, _)) in extras.iter().enumerate() {
             if position > 0 {
-                message.push_str(" ");
+                message.push(' ');
             }
-            message.push_py(text);
+            message.push_str(&os_display(text));
         }
-        return exit_with_text(spec, width, &message);
+        return exit(spec, width, &message);
     }
     Outcome::Values(values)
 }
@@ -498,7 +508,13 @@ fn metavar(option: &Opt) -> String {
 fn invocation(option: &Opt) -> String {
     let takes_value = matches!(
         option.kind,
-        Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+        Kind::Text
+            | Kind::Utf8
+            | Kind::TextAppend
+            | Kind::Utf8Append
+            | Kind::Int
+            | Kind::Float
+            | Kind::Choice(_)
     );
     option
         .flags
@@ -518,7 +534,13 @@ fn usage_item(option: &Opt) -> String {
     let flag = option.flags[0];
     let takes_value = matches!(
         option.kind,
-        Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+        Kind::Text
+            | Kind::Utf8
+            | Kind::TextAppend
+            | Kind::Utf8Append
+            | Kind::Int
+            | Kind::Float
+            | Kind::Choice(_)
     );
     let body = if takes_value {
         format!("{flag} {}", metavar(option))
@@ -547,7 +569,9 @@ fn optionals_usage(spec: &Spec) -> String {
                         let takes_value = matches!(
                             o.kind,
                             Kind::Text
+                                | Kind::Utf8
                                 | Kind::TextAppend
+                                | Kind::Utf8Append
                                 | Kind::Int
                                 | Kind::Float
                                 | Kind::Choice(_)
@@ -775,7 +799,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// `format_help()`.
-pub fn format_help(spec: &Spec, width: usize) -> PyStr {
+pub fn format_help(spec: &Spec, width: usize) -> String {
     let text_width = width.max(11);
     let mut out = String::new();
     out.push_str(&format_usage(spec, width));
@@ -832,5 +856,5 @@ pub fn format_help(spec: &Spec, width: usize) -> PyStr {
         };
         entry(&mut out, header, help);
     }
-    PyStr::new(&out)
+    out
 }

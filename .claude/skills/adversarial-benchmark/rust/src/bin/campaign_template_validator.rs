@@ -16,10 +16,10 @@ use sweep_stop::campaign_write::{Ctx, Sinks};
 const OPTIONS: [(&str, K, &[&str]); 7] = [
     ("-h", K::Help, &[]),
     ("--help", K::Help, &[]),
-    ("--campaign", K::Value, &[]),
-    ("--instance", K::Value, &[]),
+    ("--campaign", K::Path, &[]),
+    ("--instance", K::Path, &[]),
     ("--template", K::Flag, &[]),
-    ("--acceptance", K::Value, &[]),
+    ("--acceptance", K::Path, &[]),
     ("--selftest", K::Flag, &[]),
 ];
 
@@ -58,7 +58,7 @@ options:
 const OWNER_ENV: &str = "CAMPAIGN_VALIDATOR_COMPAT_OWNER";
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
     let namespace = match parse_table(&OPTIONS, &argv) {
         Ok(Some(namespace)) => namespace,
         Ok(None) => {
@@ -67,30 +67,47 @@ fn main() -> ExitCode {
         }
         Err(message) => {
             let usage = &HELP[..=HELP.find("\n\n").expect("usage paragraph")];
-            let _ = write!(stderr().lock(), "{usage}campaign_template_validator.sh: error: {message}\n");
+            let _ = write!(
+                stderr().lock(),
+                "{usage}campaign_template_validator.sh: error: {message}\n"
+            );
             return ExitCode::from(2);
         }
     };
-    let last = |name: &str| namespace.get(name).and_then(|v| v.last()).cloned().filter(|v| !v.is_empty());
+    let last = |name: &str| {
+        namespace
+            .path(name)
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+    };
     let (mut out, mut err) = (stdout().lock(), stderr().lock());
-    let mut io = Sinks { out: &mut out, err: &mut err };
-    if namespace.contains_key("--selftest") {
+    let mut io = Sinks {
+        out: &mut out,
+        err: &mut err,
+    };
+    if namespace.flag("--selftest") {
         let status = sweep_stop::campaign_validator::selftest(&mut io);
         return ExitCode::from(u8::try_from(status).unwrap_or(1));
     }
     let Some(owner) = std::env::var_os(OWNER_ENV).filter(|v| !v.is_empty()) else {
-        io.warn(&format!("[campaign_template_validator] ERROR {OWNER_ENV} 가 없다 — 런처 없이 실행할 수 없다"));
+        io.warn(&format!(
+            "[campaign_template_validator] ERROR {OWNER_ENV} 가 없다 — 런처 없이 실행할 수 없다"
+        ));
         return ExitCode::from(2);
     };
     let Ok(site) = role_contract::campaign::module_site(owner.as_bytes()) else {
-        io.warn("[campaign_template_validator] ERROR 프로그램 경로에서 체크아웃 루트를 파생하지 못했다");
+        io.warn(
+            "[campaign_template_validator] ERROR 프로그램 경로에서 체크아웃 루트를 파생하지 못했다",
+        );
         return ExitCode::from(2);
     };
-    let ctx = Ctx { root: std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&site.root)) };
+    let ctx = Ctx {
+        root: std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&site.root)),
+    };
     let request = Request {
         campaign: last("--campaign"),
         instance: last("--instance"),
-        template: namespace.contains_key("--template"),
+        template: namespace.flag("--template"),
         acceptance: last("--acceptance"),
     };
     match run_request(&ctx, &request, &mut io) {

@@ -198,7 +198,6 @@ macro_rules! re_static {
         $crate::re_static!($name, $pat, 0);
     };
     ($name:ident, $pat:expr, $flags:expr) => {
-        #[allow(non_snake_case)]
         pub fn $name() -> &'static $crate::pyre::Re {
             static CELL: std::sync::OnceLock<$crate::pyre::Re> = std::sync::OnceLock::new();
             CELL.get_or_init(|| $crate::pyre::Re::new($pat, $flags))

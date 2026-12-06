@@ -3,23 +3,28 @@
 //! function from the original source. The numeric dependencies (`dtype_bpw`, `vllm_quant_bpw_or_none`) are the in-process
 //! functions of [`crate::quant_table`]. Inputs are borrowed; warnings lists are written to in place.
 
+use agent_runtime_support::decimal;
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{
-    compare_text, contains, ends_with, float_of, floor_div, int_of, int_over_float,
-    is_os_value_or_struct_error, is_type_or_value_error, lstrip_slashes, or_chain, round_to_int,
-    rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, Warnings,
+    compare_text, int_over_float, is_os_value_or_struct_error, is_type_or_value_error,
+    round_to_int, KeyMap, Message, ModelKey, Warnings,
 };
 use crate::model_files::{
-    basename, decode_utf8, exists, file_size, fspath, glob, handle_size, is_dir, is_file, join,
-    join_values, load_json_file, load_json_file_unique, loads_bytes, loads_bytes_unique, loads_str,
-    lower, open_binary, read_up_to,
+    basename, entries_ending_with, exists, file_size, handle_size, is_dir, is_file, join,
+    loads_header_unique, model_json_from_utf8, model_path, open_binary, read_model_json,
+    read_unbounded_header, read_unique_model_json, read_up_to, ModelJson, ModelObject, ModelString,
+    ModelValue,
 };
-use crate::pyexpr::{get, Res};
+use crate::operation_record::{
+    display, ensure_hashable, integer, object, string, text, Members, ObjectFields,
+};
+use crate::pyexpr::Res;
 use crate::quant_table;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
-use agent_runtime_support::pysort::{py_eq, same_or_eq, sorted_by_key};
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::{Map, Value};
+use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
@@ -84,10 +89,12 @@ pub const LEGACY_LAYER_TYPE_REMAP: [(&str, &str); 4] = [
 ];
 
 /// Where the language-model fields of a `config.json` live (see [`text_config_of`]).
+pub type TextConfig<'a, M> = ResolvedConfig<&'a M>;
+
 #[derive(Clone, Copy, Debug)]
-pub struct TextConfig<'a> {
+pub struct ResolvedConfig<M> {
     /// The nested text config, or `None` for a flat config (transformers returns the config itself).
-    pub nested: Option<&'a PyDict>,
+    pub nested: Option<M>,
     /// The name transformers found it under (one of [`TEXT_CONFIG_KEYS`]).
     pub key: Option<&'static str>,
     /// The `config.json` key it was read from when vLLM's remap supplied it (`llm_config` for `text_config`).
@@ -107,35 +114,60 @@ pub struct TextConfig<'a> {
 /// sub-config is an object; a value of another type (or `null`) is not a config (the parser always ignored a non-mapping
 /// `text_config`). vLLM's extra `num_attention_heads` check on the sub-config is not repeated here — the parser reports a
 /// missing field as a warning instead of stopping.
-pub fn text_config_of(config: &PyDict) -> Res<TextConfig<'_>> {
-    fn mapping(value: Option<&PyValue>) -> Option<&PyDict> {
-        match value.map(PyValue::peel) {
-            Some(PyValue::Dict(map)) => Some(map),
+pub fn text_config_of(config: &Members) -> Res<TextConfig<'_, Members>> {
+    resolve_text_config(
+        |name| config.field(name).is_some(),
+        |name| match config.field(name) {
+            Some(Record::Object(fields)) => Some(fields),
             _ => None,
-        }
-    }
-    let mut found: Vec<(&'static str, &PyDict, Option<&'static str>)> = Vec::new();
+        },
+    )
+}
+
+/// Resolve the language-model sub-config in an ordered native JSON object.
+pub fn text_config_of_value(
+    config: &Map<String, Value>,
+) -> Res<TextConfig<'_, Map<String, Value>>> {
+    resolve_text_config(
+        |key| config.contains_key(key),
+        |key| config.get(key).and_then(Value::as_object),
+    )
+}
+
+fn resolve_text_config<M: Copy>(
+    contains_key: impl Fn(&str) -> bool,
+    mapping_at: impl Fn(&str) -> Option<M>,
+) -> Res<ResolvedConfig<M>> {
+    let mut found = Vec::new();
     for key in TEXT_CONFIG_KEYS {
         let remap = CONFIG_ATTRS_MAPPING
             .iter()
-            .find(|(_, new)| *new == key && !config.contains_key(key))
-            .filter(|(old, _)| config.contains_key(old));
-        let (value, remapped_from) = match remap {
-            Some((old, _)) => (config.get(old), Some(*old)),
-            None => (config.get(key), None),
+            .find(|(_, new)| *new == key && !contains_key(key))
+            .filter(|(old, _)| contains_key(old));
+        let (map, remapped_from) = match remap {
+            Some((old, _)) => (mapping_at(old), Some(*old)),
+            None => (mapping_at(key), None),
         };
-        if let Some(map) = mapping(value) {
+        if let Some(map) = map {
             found.push((key, map, remapped_from));
         }
     }
     match found.as_slice() {
-        [] => Ok(TextConfig { nested: None, key: None, remapped_from: None }),
-        [(key, map, remapped_from)] => Ok(TextConfig { nested: Some(map), key: Some(key), remapped_from: *remapped_from }),
+        [] => Ok(ResolvedConfig {
+            nested: None,
+            key: None,
+            remapped_from: None,
+        }),
+        [(key, map, remapped_from)] => Ok(ResolvedConfig {
+            nested: Some(*map),
+            key: Some(key),
+            remapped_from: *remapped_from,
+        }),
         many => {
             let names: Vec<String> = many.iter().map(|(key, _, _)| format!("'{key}'")).collect();
-            Err(Failure::new(
-                "ValueError",
-                &format!(
+            Err(Error::new(
+                ErrorKind::Value,
+                format!(
                     "Multiple valid text configs were found in the model config: [{}]. In this case, using `get_text_config()` would be ambiguous. Please specify the desired text config directly, e.g. `text_config = config.sub_config_name`",
                     names.join(", ")
                 ),
@@ -144,24 +176,11 @@ pub fn text_config_of(config: &PyDict) -> Res<TextConfig<'_>> {
     }
 }
 
-/// `layer_types` with [`LEGACY_LAYER_TYPE_REMAP`] applied (a list stays a list, item by item; anything else is returned as
-/// it is).
-pub fn remap_legacy_layer_types(layer_types: &PyValue) -> PyValue {
-    match layer_types.peel() {
-        PyValue::List(items) => PyValue::List(
-            items
-                .iter()
-                .map(|item| match item.peel() {
-                    PyValue::Str(name) => LEGACY_LAYER_TYPE_REMAP
-                        .iter()
-                        .find(|(old, _)| name.equals(old))
-                        .map_or_else(|| item.clone(), |(_, new)| PyValue::str(new)),
-                    _ => item.clone(),
-                })
-                .collect(),
-        ),
-        _ => layer_types.clone(),
-    }
+fn remapped_layer_name(name: ModelString<'_>) -> Option<&'static str> {
+    LEGACY_LAYER_TYPE_REMAP
+        .iter()
+        .find(|(old, _)| name.as_str().eq(&Some(old)))
+        .map(|&(_, new)| new)
 }
 /// `MMAP_OFFLOADABLE_PATTERNS`: tensors an NVMe-mmap mechanism keeps out of residency, by the tensor-name pattern the
 /// original compiles (kept as the pattern text; [`matches_offload_pattern`] is the matcher).
@@ -173,25 +192,17 @@ pub const MMAP_OFFLOADABLE_PATTERNS: [(&str, &str); 2] = [
     ("engram_file", r"\.engram\.embed\.(weight|scale)$"),
 ];
 
-fn elem_bytes_of(dtype: &PyValue) -> Res<i64> {
-    ensure_hashable(dtype)?;
-    Ok(match dtype.peel() {
-        PyValue::Str(text) => SAFETENSORS_DTYPE_ELEM_BYTES
+fn elem_bytes_of(dtype: ModelValue<'_>) -> Res<i64> {
+    Ok(match dtype.text() {
+        Some(text) => SAFETENSORS_DTYPE_ELEM_BYTES
             .iter()
-            .find(|(name, _)| text.equals(name))
+            .find(|(name, _)| text.as_str().eq(&Some(name)))
             .map_or(2, |&(_, bytes)| bytes),
-        _ => 2,
+        None => {
+            ensure_hashable(&dtype.to_record())?;
+            2
+        }
     })
-}
-
-fn bpw_of(dtype: &PyValue) -> Option<f64> {
-    match dtype.peel() {
-        PyValue::Str(text) => SAFETENSORS_DTYPE_BPW
-            .iter()
-            .find(|(name, _)| text.equals(name))
-            .map(|&(_, bpw)| bpw),
-        _ => None,
-    }
 }
 
 /// What `resolve_kv_layers` returns: `(num_full_attention_layers, is_hybrid, counts, warnings)`.
@@ -199,78 +210,103 @@ pub struct KvLayers {
     pub num_full: Option<BigInt>,
     pub is_hybrid: bool,
     /// Layer type counts in order of first appearance (`None` when `layer_types` is absent or empty).
-    pub counts: Option<Vec<(PyStr, usize)>>,
-    pub warnings: Vec<PyStr>,
+    pub counts: Option<Vec<(String, usize)>>,
+    pub warnings: Vec<String>,
 }
 
 impl KvLayers {
-    pub fn into_value(self) -> PyValue {
-        let counts = match self.counts {
-            None => PyValue::None,
-            Some(counts) => {
-                let mut dict = PyDict::new();
-                for (name, count) in counts {
-                    dict.insert(name, PyValue::int(BigInt::from(count)));
-                }
-                PyValue::Dict(dict)
-            }
-        };
-        PyValue::Tuple(vec![
-            self.num_full.map_or(PyValue::None, PyValue::Int),
-            PyValue::Bool(self.is_hybrid),
-            counts,
-            PyValue::List(self.warnings.into_iter().map(PyValue::Str).collect()),
-        ])
+    pub fn into_record(self) -> Record {
+        object([(
+            "__tuple__",
+            Record::Array(vec![
+                self.num_full.map_or(Record::Null, integer),
+                Record::Bool(self.is_hybrid),
+                layer_counts_record(self.counts),
+                Record::Array(
+                    self.warnings
+                        .into_iter()
+                        .map(|warning| crate::operation_record::string(&warning))
+                        .collect(),
+                ),
+            ]),
+        )])
     }
 }
 
-/// `resolve_kv_layers(layer_types, num_hidden_layers, full_attention_interval=None)`: the number of layers that hold a
-/// standard KV cache, from `layer_types` alone. Unknown types count as KV-bearing (conservative); a length mismatch or no
-/// KV-bearing layer falls back to all layers with a warning.
+fn layer_counts_record(counts: Option<Vec<(String, usize)>>) -> Record {
+    counts.map_or(Record::Null, |counts| {
+        Record::Object(
+            counts
+                .into_iter()
+                .map(|(name, count)| (text(&name.to_owned().into()), integer(count)))
+                .collect(),
+        )
+    })
+}
+
+/// Resolves the full-attention layers from the historical call arguments.
 pub fn resolve_kv_layers(
-    layer_types: &PyValue,
-    num_hidden_layers: &PyValue,
-    full_attention_interval: &PyValue,
+    layer_types: &Record,
+    num_hidden_layers: &Record,
+    full_attention_interval: &Record,
 ) -> Res<KvLayers> {
-    let mut warnings: Vec<PyStr> = Vec::new();
-    let types = match layer_types.peel() {
-        PyValue::List(items) if !items.is_empty() => items,
-        _ => {
-            return Ok(KvLayers {
-                num_full: None,
-                is_hybrid: false,
-                counts: None,
-                warnings,
-            })
-        }
+    resolve_kv_layers_for(
+        ModelValue::Wire(layer_types),
+        ModelValue::Wire(num_hidden_layers),
+        ModelValue::Wire(full_attention_interval),
+        false,
+    )
+}
+
+fn resolve_kv_layers_for(
+    layer_types: ModelValue<'_>,
+    num_hidden_layers: ModelValue<'_>,
+    full_attention_interval: ModelValue<'_>,
+    remap_legacy_names: bool,
+) -> Res<KvLayers> {
+    let mut warnings: Vec<String> = Vec::new();
+    let Some(types) = layer_types.array().filter(|types| types.len() != 0) else {
+        return Ok(KvLayers {
+            num_full: None,
+            is_hybrid: false,
+            counts: None,
+            warnings,
+        });
     };
-    let mut counts: Vec<(PyStr, usize)> = Vec::new();
+    let layer_count = types.len();
+    let mut counts: Vec<(String, usize)> = Vec::new();
     for item in types {
-        let key = item.display_text();
+        let key = match item.text() {
+            Some(name) if remap_legacy_names => {
+                remapped_layer_name(name).map_or_else(|| String::from(name), str::to_owned)
+            }
+            Some(name) => String::from(name),
+            None => item.display_text(),
+        };
         match counts.iter_mut().find(|(name, _)| *name == key) {
             Some((_, count)) => *count += 1,
             None => counts.push((key, 1)),
         }
     }
-    let is_free = |name: &PyStr| KV_FREE_LAYER_TYPES.iter().any(|free| name.equals(free));
+    let is_free = |name: &str| KV_FREE_LAYER_TYPES.contains(&name);
     let kv_bearing: usize = counts
         .iter()
         .filter(|(name, _)| !is_free(name))
         .map(|(_, count)| *count)
         .sum();
-    let mut unknown: Vec<PyStr> = counts
+    let mut unknown: Vec<String> = counts
         .iter()
-        .filter(|(name, _)| !is_free(name) && !name.equals(KV_FULL_LAYER_TYPE))
+        .filter(|(name, _)| !is_free(name) && name != KV_FULL_LAYER_TYPE)
         .map(|(name, _)| name.clone())
         .collect();
-    unknown.sort_by(compare_text);
+    unknown.sort();
     if !unknown.is_empty() {
-        let mut joined = PyStr::default();
+        let mut joined = String::new();
         for (index, name) in unknown.iter().enumerate() {
             if index > 0 {
                 joined.push_str(", ");
             }
-            joined.push_py(name);
+            joined.push_str(name);
         }
         warnings.push(
             Message::new()
@@ -281,14 +317,14 @@ pub fn resolve_kv_layers(
         );
     }
     let kv_bearing_big = BigInt::from(kv_bearing);
-    let declared = !matches!(num_hidden_layers.peel(), PyValue::None);
-    if declared && BigInt::from(types.len()) != int_of(num_hidden_layers)? {
+    let declared = !num_hidden_layers.is_null();
+    if declared && BigInt::from(layer_count) != num_hidden_layers.int()? {
         warnings.push(
             Message::new()
                 .lit("layer_types 길이(")
-                .count(types.len())
+                .count(layer_count)
                 .lit(") != num_hidden_layers(")
-                .val(num_hidden_layers)
+                .field(num_hidden_layers)
                 .lit(") → 층수 인지 포기, 전층 폴백(보수적)")
                 .done(),
         );
@@ -300,9 +336,10 @@ pub fn resolve_kv_layers(
         });
     }
     if kv_bearing == 0 {
-        warnings.push(s(
-            "layer_types 에 KV 보유층이 0 개 → 층수 인지 포기, 전층 폴백(과소추정 방지)",
-        ));
+        warnings.push(
+            ("layer_types 에 KV 보유층이 0 개 → 층수 인지 포기, 전층 폴백(과소추정 방지)")
+                .to_owned(),
+        );
         return Ok(KvLayers {
             num_full: None,
             is_hybrid: false,
@@ -310,18 +347,18 @@ pub fn resolve_kv_layers(
             warnings,
         });
     }
-    let is_hybrid = declared && kv_bearing_big < int_of(num_hidden_layers)?;
+    let is_hybrid = declared && kv_bearing_big < num_hidden_layers.int()?;
     if full_attention_interval.is_truthy() && declared {
         let expected = (|| -> Res<Option<BigInt>> {
-            let layers = int_of(num_hidden_layers)?;
-            let interval = int_of(full_attention_interval)?;
+            let layers = num_hidden_layers.int()?;
+            let interval = full_attention_interval.int()?;
             crate::model_dyn::int_floor_div(&layers, &interval).map(Some)
         })();
         let expected = match expected {
             Ok(value) => value,
             Err(failure)
-                if is_type_or_value_error(failure.class)
-                    || failure.class == "ZeroDivisionError" =>
+                if is_type_or_value_error(failure.kind())
+                    || failure.kind() == ErrorKind::DivisionByZero =>
             {
                 None
             }
@@ -332,7 +369,7 @@ pub fn resolve_kv_layers(
                 warnings.push(
                     Message::new()
                         .lit("full_attention_interval(")
-                        .val(full_attention_interval)
+                        .field(full_attention_interval)
                         .lit(")로 기대한 full 층수(")
                         .int(&expected)
                         .lit(") != layer_types 집계(")
@@ -351,75 +388,86 @@ pub fn resolve_kv_layers(
     })
 }
 
-fn attribute_error(value: &PyValue, name: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
-        &format!("'{}' object has no attribute '{name}'", value.type_name()),
-    )
+/// A value on which the model operation calls a path method.
+fn path_of(value: &Record, method: &str) -> Res<PathBuf> {
+    crate::operation_record::os_operand(value)?
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Attribute,
+                format!("'{}' object has no attribute '{method}'", value.type_name()),
+            )
+        })
 }
 
-/// `str` of a value that must be a string: `.rstrip`/`.startswith` of anything else is an `AttributeError`.
-fn text_of<'a>(value: &'a PyValue, method: &str) -> Res<&'a PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
-        other => Err(attribute_error(other, method)),
-    }
-}
-
-/// `_resolve_host_path(model_path, nas_host_root, nas_container_root="/app/models")`: a container path under the
-/// container root is mapped to the host NAS root, anything else is returned as it is.
 pub fn resolve_host_path(
-    model_path: &PyValue,
-    nas_host_root: &PyValue,
-    nas_container_root: &PyValue,
-) -> Res<PyStr> {
-    let prefix = rstrip_slashes(text_of(nas_container_root, "rstrip")?);
-    let equal = py_eq(model_path, &PyValue::Str(prefix.clone()));
-    let under = if equal {
-        true
-    } else {
-        let mut with_slash = prefix.clone();
-        with_slash.push_str("/");
-        starts_with(text_of(model_path, "startswith")?, &with_slash)
-    };
-    if under {
-        let path = text_of(model_path, "startswith")?;
-        let relative = lstrip_slashes(&tail_from(path, prefix.len()));
-        return join_values(nas_host_root, &PyValue::Str(relative));
+    model: &Record,
+    nas_host_root: &Record,
+    nas_container_root: &Record,
+) -> Res<PathBuf> {
+    let prefix = path_of(nas_container_root, "rstrip")?;
+    let path = path_of(model, "startswith")?;
+    match relative_model_path(&path, &prefix) {
+        Some(relative) => Ok(join(
+            &model_path(ModelValue::Wire(nas_host_root), true)?,
+            relative,
+        )),
+        None => Ok(path),
     }
-    Ok(text_of(model_path, "startswith")?.clone())
 }
 
-/// `_model_id_from_path(model_path)`: the last two path components as `<Org>/<Name>`, else the last one, else the path.
-pub fn model_id_from_path(model_path: &PyValue) -> Res<PyStr> {
-    let path = text_of(model_path, "rstrip")?;
-    let norm = rstrip_slashes(path);
-    let slash = u32::from('/');
-    let parts: Vec<&[u32]> = norm
-        .code_points()
-        .split(|&c| c == slash)
-        .filter(|part| !part.is_empty())
-        .collect();
-    let piece = |points: &[u32]| PyStr::from_code_points(points.to_vec());
-    if parts.len() >= 2 {
-        let mut id = piece(parts[parts.len() - 2]);
-        id.push_str("/");
-        id.push_py(&piece(parts[parts.len() - 1]));
-        return Ok(id);
+fn relative_model_path<'a>(path: &'a Path, prefix: &Path) -> Option<&'a Path> {
+    use std::os::unix::ffi::OsStrExt;
+    let trim_slashes = |bytes: &[u8]| bytes.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let prefix = prefix.as_os_str().as_bytes();
+    let prefix = &prefix[..trim_slashes(prefix)];
+    let path = path.as_os_str().as_bytes();
+    let tail = path.strip_prefix(prefix)?;
+    if tail.is_empty() {
+        return Some(Path::new(""));
     }
-    if let Some(last) = parts.last() {
-        return Ok(piece(last));
+    let tail = tail.strip_prefix(b"/")?;
+    let start = tail.iter().position(|&b| b != b'/').unwrap_or(tail.len());
+    Some(Path::new(std::ffi::OsStr::from_bytes(&tail[start..])))
+}
+
+/// `_model_id_from_path(model_path)`: use the last two components as `<Org>/<Name>`.
+pub fn model_id_from_path(model_path: &Record) -> Res<Record> {
+    Ok(crate::operation_record::os_value(model_id_of(&path_of(
+        model_path, "rstrip",
+    )?)))
+}
+
+fn model_id_of(path: &Path) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let value = path.as_os_str();
+    let mut parts = value
+        .as_bytes()
+        .rsplit(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty());
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(org)) => {
+            let mut id = std::ffi::OsStr::from_bytes(org).to_owned();
+            id.push("/");
+            id.push(std::ffi::OsStr::from_bytes(name));
+            id
+        }
+        (Some(name), None) => std::ffi::OsStr::from_bytes(name).to_owned(),
+        _ => value.to_owned(),
     }
-    Ok(path.clone())
 }
 
 /// `_read_safetensors_header(st_path)`: the header JSON of a safetensors file, or `None` for any problem reading it
 /// (short file, length beyond the cap or the file, undecodable or invalid JSON). A header that is not an object is
 /// returned as it is.
-pub fn read_safetensors_header(st_path: &PyValue) -> Res<Option<PyValue>> {
-    let path = fspath(st_path, false)?;
-    let soft = |failure: Failure| -> Res<Option<PyValue>> {
-        if is_os_value_or_struct_error(failure.class) {
+pub fn read_safetensors_header(st_path: &Record) -> Res<Option<Record>> {
+    read_header_value(&model_path(ModelValue::Wire(st_path), false)?)
+        .map(|header| header.map(ModelJson::into_record))
+}
+
+fn read_header_value(path: &Path) -> Res<Option<ModelJson>> {
+    let soft = |failure: Error| {
+        if is_os_value_or_struct_error(failure.kind()) {
             Ok(None)
         } else {
             Err(failure)
@@ -451,65 +499,56 @@ pub fn read_safetensors_header(st_path: &PyValue) -> Res<Option<PyValue>> {
     if header_bytes.len() as u64 != header_len {
         return Ok(None);
     }
-    let text = match decode_utf8(&header_bytes) {
-        Ok(text) => text,
-        Err(failure) => return soft(failure),
-    };
-    match loads_str(&text) {
+    match model_json_from_utf8(&header_bytes) {
         Ok(value) => Ok(Some(value)),
         Err(failure) => soft(failure),
     }
 }
 
 /// `int(d)` for one shape entry, `0` when `int()` raises `TypeError`/`ValueError` (the loop stops there).
-fn numel_of(shape: &[PyValue]) -> Res<BigInt> {
+fn numel_of<'a>(shape: impl Iterator<Item = ModelValue<'a>>) -> Res<BigInt> {
     let mut numel = BigInt::from(1);
     for dimension in shape {
-        match int_of(dimension) {
+        match dimension.int() {
             Ok(value) => numel *= value,
-            Err(failure) if is_type_or_value_error(failure.class) => return Ok(BigInt::zero()),
+            Err(failure) if is_type_or_value_error(failure.kind()) => return Ok(BigInt::zero()),
             Err(failure) => return Err(failure),
         }
     }
     Ok(numel)
 }
 
-/// `header.items()` of a header that is not empty: anything but an object has no `items`.
-fn header_items(header: &PyValue) -> Res<&PyDict> {
-    match header.peel() {
-        PyValue::Dict(map) => Ok(map),
-        other => Err(attribute_error(other, "items")),
-    }
-}
-
 /// `_measure_disk_dtype(st_path)`: `(dtype, disk_bpw)` of the largest tensor (elements x bytes) of the header, or
 /// `(None, None)`.
-pub fn measure_disk_dtype(st_path: &PyValue) -> Res<(Option<PyValue>, Option<f64>)> {
-    let Some(header) = read_safetensors_header(st_path)? else {
+pub fn measure_disk_dtype(st_path: &Record) -> Res<(Option<Record>, Option<f64>)> {
+    measure_disk_dtype_at(&model_path(ModelValue::Wire(st_path), false)?)
+}
+
+fn measure_disk_dtype_at(st_path: &Path) -> Res<(Option<Record>, Option<f64>)> {
+    let Some(header) = read_header_value(st_path)? else {
         return Ok((None, None));
     };
-    if !header.is_truthy() {
+    if !header.value().is_truthy() {
         return Ok((None, None));
     }
-    let mut best_dtype: Option<PyValue> = None;
+    let mut best_dtype = None;
     let mut best_size = BigInt::from(-1);
-    for (name, meta) in header_items(&header)?.iter() {
-        if name.equals("__metadata__") {
+    for (name, meta) in header.value().mapping("items")?.iter() {
+        if name.as_str().eq(&Some("__metadata__")) {
             continue;
         }
-        let PyValue::Dict(meta) = meta.peel() else {
+        let Some(meta) = meta.object() else {
             continue;
         };
-        let dtype = meta.get("dtype").cloned().unwrap_or(PyValue::None);
-        let shape = meta.get("shape").cloned().unwrap_or(PyValue::None);
-        let PyValue::List(shape) = shape.peel() else {
+        let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL);
+        let Some(shape) = meta.get("shape").and_then(ModelValue::array) else {
             continue;
         };
         if !dtype.is_truthy() {
             continue;
         }
         let numel = numel_of(shape)?;
-        let size = numel * BigInt::from(elem_bytes_of(&dtype)?);
+        let size = numel * BigInt::from(elem_bytes_of(dtype)?);
         if size > best_size {
             best_size = size;
             best_dtype = Some(dtype);
@@ -518,82 +557,160 @@ pub fn measure_disk_dtype(st_path: &PyValue) -> Res<(Option<PyValue>, Option<f64
     match best_dtype {
         None => Ok((None, None)),
         Some(dtype) => {
-            let bpw = bpw_of(&dtype);
-            Ok((Some(dtype), bpw))
+            let bpw = dtype.text().and_then(|text| {
+                SAFETENSORS_DTYPE_BPW
+                    .iter()
+                    .find(|(name, _)| text.as_str().eq(&Some(name)))
+                    .map(|&(_, bpw)| bpw)
+            });
+            Ok((Some(dtype.to_record()), bpw))
         }
     }
 }
 
-const INDEX_NAME: &str = "model.safetensors.index.json";
+pub(crate) const INDEX_NAME: &str = "model.safetensors.index.json";
 
 /// The weight map of an index file, as `idx.get("weight_map")` after `json.load` (the index itself may be any JSON value;
 /// a value that is not an object has no `get`).
-fn weight_map_of(index: &PyValue) -> Res<PyValue> {
-    Ok(as_get_target(index)?
-        .get("weight_map")
-        .cloned()
-        .unwrap_or(PyValue::None))
+pub(crate) fn read_shard_index(path: &Path) -> Res<ModelJson> {
+    let index = read_model_json(path)?;
+    index.value().mapping("get")?;
+    Ok(index)
 }
 
 /// `sorted(set(values))` of the values of a weight map: unhashable values and unorderable mixes are `TypeError`s.
-fn sorted_distinct_values(weight_map: &PyDict) -> Res<Vec<PyValue>> {
-    let mut distinct: Vec<PyValue> = Vec::new();
-    for (_, value) in weight_map.iter() {
-        ensure_hashable(value)?;
-        if !distinct.iter().any(|held| same_or_eq(held, value)) {
-            distinct.push(value.clone());
-        }
-    }
-    let keys = distinct.clone();
-    sorted_by_key(distinct, &keys)
+fn weight_map_of(index: &ModelJson) -> Option<ModelObject<'_>> {
+    index
+        .value()
+        .object()?
+        .get("weight_map")?
+        .object()
+        .filter(|map| !map.is_empty())
 }
 
-fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
-    items.sort_by(compare_text);
+fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<PathBuf>> {
+    if let ModelObject::Native(map) = weight_map {
+        if let Some(mut shards) = map.values().map(Value::as_str).collect::<Option<Vec<_>>>() {
+            shards.sort_unstable();
+            shards.dedup();
+            return Ok(shards.into_iter().map(PathBuf::from).collect());
+        }
+    }
+    // Malformed indexes exposed hashing and sorting errors before path validation.
+    let mut distinct = KeyMap::new();
+    for (_, value) in weight_map.iter() {
+        let key = ModelKey::from_open_json(value)?;
+        distinct.entry_model(&key, || value);
+    }
+    let values: Vec<_> = distinct.iter().map(|(_, value)| *value).collect();
+    sort_indices(values.len(), &|left, right| {
+        model_key_less(values[left], values[right])
+    })?
+    .into_iter()
+    .map(|index| model_path(values[index], true))
+    .collect()
+}
+
+fn model_key_less(left: ModelValue<'_>, right: ModelValue<'_>) -> Res<bool> {
+    if let (Some(left), Some(right)) = (left.text(), right.text()) {
+        return Ok(compare_text(&String::from(left), &String::from(right)).is_lt());
+    }
+    match (
+        left.integer(),
+        left.floating(),
+        right.integer(),
+        right.floating(),
+    ) {
+        (Some(a), _, Some(b), _) => Ok(a < b),
+        (Some(a), _, _, Some(b)) => {
+            Ok(
+                crate::operation_record::compare_integer(&Record::Float(b), &a, ">")?
+                    .is_some_and(|order| order.is_gt()),
+            )
+        }
+        (_, Some(a), Some(b), _) => {
+            Ok(
+                crate::operation_record::compare_integer(&Record::Float(a), &b, "<")?
+                    .is_some_and(|order| order.is_lt()),
+            )
+        }
+        (_, Some(a), _, Some(b)) => Ok(a < b),
+        _ => Err(Error::new(
+            ErrorKind::Type,
+            format!(
+                "'<' not supported between instances of '{}' and '{}'",
+                left.type_name(),
+                right.type_name()
+            ),
+        )),
+    }
+}
+
+fn sorted_paths(mut items: Vec<PathBuf>) -> Vec<PathBuf> {
+    items.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     items
 }
 
-fn caught_by_reader(failure: &Failure) -> bool {
+/// The ordered, deduplicated joined paths used for ordinary header counts
+/// and dtype inspection. Callers choose whether every path must exist.
+pub(crate) fn indexed_shard_paths(dir: &Path, index: &Path) -> Res<Option<Vec<PathBuf>>> {
+    let index = read_shard_index(index)?;
+    let Some(map) = weight_map_of(&index) else {
+        return Ok(None);
+    };
+    let mut paths = Vec::new();
+    for (_, shard) in map.iter() {
+        let path = match shard.text() {
+            Some(_) => join(dir, model_path(shard, true)?),
+            None => join(dir, &model_path(shard, true)?),
+        };
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    Ok(Some(sorted_paths(paths)))
+}
+
+fn caught_by_reader(failure: &Error) -> bool {
     // `except (OSError, ValueError, json.JSONDecodeError)`
-    crate::model_dyn::is_os_error(failure.class) || crate::model_dyn::is_value_error(failure.class)
+    crate::model_dyn::is_os_error(failure.kind())
+        || crate::model_dyn::is_value_error(failure.kind())
 }
 
 /// `_native_weight_bytes(host_path, warnings)`: the bytes of the files the loader will really read, in this order of
 /// authority: the shards the index names, all `*.safetensors`, all `*.bin`; `None` with a warning when there are none.
-pub fn native_weight_bytes(
-    host_path: &PyValue,
-    warnings: &mut Warnings<'_>,
+pub fn native_weight_bytes(host_path: &Record, warnings: &mut Warnings<'_>) -> Res<Option<BigInt>> {
+    native_weight_bytes_at(&model_path(ModelValue::Wire(host_path), true)?, |warning| {
+        warnings.push(warning)
+    })
+}
+
+pub(crate) fn native_weight_bytes_at(
+    host: &Path,
+    mut warn: impl FnMut(String) -> Res<()>,
 ) -> Res<Option<BigInt>> {
-    let index_path = join_values(host_path, &PyValue::str(INDEX_NAME))?;
-    let host = fspath(host_path, true)?.clone();
+    let index_path = join(host, INDEX_NAME);
     if is_file(&index_path) {
         let attempt = (|| -> Res<Option<BigInt>> {
-            let index = load_json_file(&index_path)?;
-            let weight_map = weight_map_of(&index)?;
-            let PyValue::Dict(map) = weight_map.peel() else {
+            let index = read_shard_index(&index_path)?;
+            let Some(map) = weight_map_of(&index) else {
                 return Ok(None);
             };
-            if map.is_empty() {
-                return Ok(None);
-            }
-            let shards = sorted_distinct_values(map)?;
-            let mut paths: Vec<PyStr> = Vec::with_capacity(shards.len());
-            for shard in &shards {
-                paths.push(join_values(&PyValue::Str(host.clone()), shard)?);
-            }
-            let missing: Vec<&PyValue> = shards
+            let shards = distinct_shard_names(map)?;
+            let paths: Vec<PathBuf> = shards.iter().map(|shard| join(host, shard)).collect();
+            let missing: Vec<_> = shards
                 .iter()
                 .zip(&paths)
                 .filter(|(_, path)| !is_file(path))
                 .map(|(shard, _)| shard)
                 .collect();
             if !missing.is_empty() {
-                warnings.push(
+                warn(
                     Message::new()
                         .lit("index weight_map 참조 샤드 ")
                         .count(missing.len())
                         .lit("개 부재(예: ")
-                        .val(missing[0])
+                        .path(missing[0])
                         .lit(") → 글롭 폴백")
                         .done(),
                 )?;
@@ -603,51 +720,42 @@ pub fn native_weight_bytes(
             for path in &paths {
                 real += file_size(path)?;
             }
-            let metadata = match as_get_target(&index)?.get("metadata") {
-                Some(value) => value.clone(),
-                None => PyValue::Dict(PyDict::new()),
+            let total = match index.value().mapping("get")?.get("metadata") {
+                Some(metadata) => metadata
+                    .mapping("get")?
+                    .get("total_size")
+                    .unwrap_or(ModelValue::NULL),
+                None => ModelValue::NULL,
             };
-            let total = as_get_target(&metadata)?
-                .get("total_size")
-                .cloned()
-                .unwrap_or(PyValue::None);
-            let numeric = matches!(
-                total.peel(),
-                PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_)
-            );
-            if numeric
-                && crate::model_dyn::compare(
-                    agent_runtime_support::pyops::Compare::Greater,
-                    &total,
-                    &PyValue::int(0),
-                )?
-                && real > BigInt::zero()
-            {
-                let total_float = float_of(&total)?;
-                let ratio = crate::model_dyn::int_over_float(&real, 1.0)
-                    .map(|real_float| total_float / real_float)?;
-                if !(0.9..=1.1).contains(&ratio) {
-                    let gib = BigInt::from(1u64 << 30);
-                    let total_gib = match total.peel() {
-                        PyValue::Float(number) => number / (1u64 << 30) as f64,
-                        other => {
-                            let integer = int_of(other)?;
-                            crate::model_dyn::int_over_int(&integer, &gib)?
-                        }
-                    };
-                    let real_gib = crate::model_dyn::int_over_int(&real, &gib)?;
-                    warnings.push(
-                        Message::new()
-                            .lit("index metadata.total_size=")
-                            .text(&fixed(total_gib, 2))
-                            .lit(" GiB 가 실제 샤드 합 ")
-                            .text(&fixed(real_gib, 2))
-                            .lit(" GiB 의 ")
-                            .text(&fixed(ratio, 2))
-                            .lit("배 — 발행자가 다른 dtype 기준으로 적은 값이다. 실제 파일 크기를 채택한다.")
-                            .done(),
-                    )?;
+            if real.is_zero() {
+                return Ok(Some(real));
+            }
+            let (total_float, total_integer) = match (total.integer(), total.floating()) {
+                (Some(integer), _) if integer > BigInt::zero() => {
+                    (crate::pyexpr::float_of_int(&integer)?, Some(integer))
                 }
+                (_, Some(number)) if number > 0.0 => (number, None),
+                _ => return Ok(Some(real)),
+            };
+            let ratio = total_float / int_over_float(&real, 1.0)?;
+            if !(0.9..=1.1).contains(&ratio) {
+                let gib = BigInt::from(1u64 << 30);
+                let total_gib = match total_integer {
+                    Some(integer) => crate::model_dyn::int_over_int(&integer, &gib)?,
+                    None => total_float / (1u64 << 30) as f64,
+                };
+                let real_gib = crate::model_dyn::int_over_int(&real, &gib)?;
+                warn(
+                    Message::new()
+                        .lit("index metadata.total_size=")
+                        .text(&fixed(total_gib, 2))
+                        .lit(" GiB 가 실제 샤드 합 ")
+                        .text(&fixed(real_gib, 2))
+                        .lit(" GiB 의 ")
+                        .text(&fixed(ratio, 2))
+                        .lit("배 — 발행자가 다른 dtype 기준으로 적은 값이다. 실제 파일 크기를 채택한다.")
+                        .done(),
+                )?;
             }
             Ok(Some(real))
         })();
@@ -655,68 +763,67 @@ pub fn native_weight_bytes(
             Ok(Some(real)) => return Ok(Some(real)),
             Ok(None) => {}
             Err(failure) if caught_by_reader(&failure) => {
-                warnings.push(s(
-                    "model.safetensors.index.json 읽기 실패 → 파일 크기 합으로 폴백",
-                ))?;
+                warn(
+                    ("model.safetensors.index.json 읽기 실패 → 파일 크기 합으로 폴백").to_owned(),
+                )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    let sum_sizes = |paths: &[PyStr]| -> Res<BigInt> {
+    let sum_sizes = |paths: &[PathBuf]| -> Res<BigInt> {
         let mut total = BigInt::zero();
         for path in paths {
             total += file_size(path)?;
         }
         Ok(total)
     };
-    let safetensors = sorted_texts(glob(&join(&host, &s("*.safetensors"))));
+    let safetensors = sorted_paths(entries_ending_with(host, ".safetensors"));
     if !safetensors.is_empty() {
         match sum_sizes(&safetensors) {
             Ok(total) => return Ok(Some(total)),
-            Err(failure) if crate::model_dyn::is_os_error(failure.class) => {
-                warnings.push(
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => {
+                warn(
                     Message::new()
                         .lit("*.safetensors 크기 합 실패: ")
-                        .text(&failure.message)
+                        .text(&failure.message())
                         .done(),
                 )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    let bins = sorted_texts(glob(&join(&host, &s("*.bin"))));
+    let bins = sorted_paths(entries_ending_with(host, ".bin"));
     if !bins.is_empty() {
         match sum_sizes(&bins) {
             Ok(total) => return Ok(Some(total)),
-            Err(failure) if crate::model_dyn::is_os_error(failure.class) => {
-                warnings.push(
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => {
+                warn(
                     Message::new()
                         .lit("*.bin 크기 합 실패: ")
-                        .text(&failure.message)
+                        .text(&failure.message())
                         .done(),
                 )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    warnings.push(s(
-        "weight 파일(*.safetensors/*.bin/index.json)을 찾지 못함 → native_weight_bytes=None",
-    ))?;
+    warn(
+        ("weight 파일(*.safetensors/*.bin/index.json)을 찾지 못함 → native_weight_bytes=None")
+            .to_owned(),
+    )?;
     Ok(None)
 }
 
 /// `'%.{places}f' % number`.
-pub fn fixed(number: f64, places: u32) -> PyStr {
-    PyStr::new(&agent_runtime_support::pynumber::format_fixed(
-        number, places,
-    ))
+pub fn fixed(number: f64, places: u32) -> String {
+    (agent_runtime_support::repr_text::format_fixed_decimal(number, places)).to_string()
 }
 
 /// Whether `name` matches the original's pattern for `mechanism` anywhere (`re.search`): the pattern's literal head, for
 /// `ple_mmap` one or more Unicode decimal digits and `.weight`, for `engram_file` `weight` or `scale`, then `$` (the end, or
 /// before a final newline).
-pub fn matches_offload_pattern(mechanism: &str, name: &PyStr) -> bool {
-    let points = name.code_points();
+pub fn matches_offload_pattern(mechanism: &str, name: &str) -> bool {
+    let points = name.chars().map(u32::from).collect::<Vec<_>>();
     let literal = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
     let at_end = |index: usize| {
         index == points.len() || (index + 1 == points.len() && points[index] == 0x0A)
@@ -738,7 +845,9 @@ pub fn matches_offload_pattern(mechanism: &str, name: &PyStr) -> bool {
         let mut index = start + head.len();
         if mechanism == "ple_mmap" {
             let first = index;
-            while index < points.len() && is_decimal_digit(points[index]) {
+            while index < points.len()
+                && char::from_u32(points[index]).is_some_and(decimal::is_decimal)
+            {
                 index += 1;
             }
             if index == first {
@@ -757,15 +866,15 @@ pub fn matches_offload_pattern(mechanism: &str, name: &PyStr) -> bool {
 /// `offloadable_weight_bytes(host_path, mechanism, warnings)`: the bytes `mechanism` takes out of residency, read from the
 /// index and the headers only. `None` = could not be computed (never corrected by a guess), `0` = computed, none present.
 pub fn offloadable_weight_bytes(
-    host_path: &PyValue,
-    mechanism: &PyValue,
+    host_path: &Record,
+    mechanism: &Record,
     warnings: &mut Warnings<'_>,
 ) -> Res<Option<BigInt>> {
     ensure_hashable(mechanism)?;
-    let known = match mechanism.peel() {
-        PyValue::Str(text) => MMAP_OFFLOADABLE_PATTERNS
+    let known = match mechanism {
+        Record::String(text) => MMAP_OFFLOADABLE_PATTERNS
             .iter()
-            .find(|(name, _)| text.equals(name))
+            .find(|(name, _)| text.as_str() == Some(name))
             .map(|&(name, _)| name),
         _ => None,
     };
@@ -773,82 +882,65 @@ pub fn offloadable_weight_bytes(
         warnings.push(
             Message::new()
                 .lit("mmap 기구 '")
-                .val(mechanism)
+                .text(&display(mechanism))
                 .lit("' 이 닫힌 목록에 없다 → 보정 0(추측 ✗)")
                 .done(),
         )?;
         return Ok(None);
     };
-    let index_path = join_values(host_path, &PyValue::str(INDEX_NAME))?;
-    let host = fspath(host_path, true)?.clone();
+    let host = model_path(ModelValue::Wire(host_path), true)?;
+    let index_path = join(&host, INDEX_NAME);
     if !is_file(&index_path) {
-        warnings.push(s(
-            "index.json 부재 → mmap 오프로드 바이트 산출 불가(보정 ✗)",
-        ))?;
+        warnings.push(("index.json 부재 → mmap 오프로드 바이트 산출 불가(보정 ✗)").to_owned())?;
         return Ok(None);
     }
-    let loaded = load_json_file(&index_path).and_then(|index| weight_map_of(&index));
-    let weight_map = match loaded {
-        Ok(map) => map,
+    let index = match read_shard_index(&index_path) {
+        Ok(index) => index,
         Err(failure)
-            if crate::model_dyn::is_os_error(failure.class)
-                || crate::model_dyn::is_value_error(failure.class) =>
+            if crate::model_dyn::is_os_error(failure.kind())
+                || crate::model_dyn::is_value_error(failure.kind()) =>
         {
             warnings.push(
                 Message::new()
                     .lit("index.json 읽기 실패 → mmap 오프로드 산출 불가: ")
-                    .text(&failure.message)
+                    .text(&failure.message())
                     .done(),
             )?;
             return Ok(None);
         }
         Err(failure) => return Err(failure),
     };
-    let PyValue::Dict(map) = weight_map.peel() else {
-        warnings.push(s("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)"))?;
+    let Some(map) = weight_map_of(&index) else {
+        warnings.push("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)".to_owned())?;
         return Ok(None);
     };
-    if map.is_empty() {
-        warnings.push(s("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)"))?;
-        return Ok(None);
-    }
-    let mut by_shard: KeyMap<Vec<PyStr>> = KeyMap::new();
+    let mut by_shard = KeyMap::new();
     for (name, shard) in map.iter() {
-        if matches_offload_pattern(known, name) {
-            by_shard.entry(shard, Vec::new)?.push(name.clone());
+        let name = String::from(name);
+        if matches_offload_pattern(known, &name) {
+            let key = ModelKey::from_open_json(shard)?;
+            by_shard
+                .entry_model(&key, || (shard, Vec::new()))
+                .1
+                .push(name);
         }
     }
     if by_shard.is_empty() {
         return Ok(Some(BigInt::zero()));
     }
     let mut total = BigInt::zero();
-    for (shard, names) in by_shard.iter() {
-        let path = join_values(&PyValue::Str(host.clone()), shard)?;
-        let header = (|| -> Res<PyValue> {
-            let mut file = open_binary(&path)?;
-            let length = read_up_to(&mut file, 8)?;
-            if length.len() != 8 {
-                return Err(Failure::new("error", "unpack requires a buffer of 8 bytes"));
-            }
-            let header_len = u64::from_le_bytes(length.as_slice().try_into().expect("8 bytes"));
-            if header_len > i64::MAX as u64 {
-                return Err(Failure::new(
-                    "OverflowError",
-                    "cannot fit 'int' into an index-sized integer",
-                ));
-            }
-            let bytes = read_up_to(&mut file, header_len)?;
-            loads_bytes(&bytes)
-        })();
+    for (_, (shard, names)) in by_shard.iter() {
+        let path = join(&host, &model_path(*shard, true)?);
+        let header = read_unbounded_header(&path);
         let header = match header {
             Ok(header) => header,
-            Err(failure) if is_os_value_or_struct_error(failure.class) => {
+            Err(failure) if is_os_value_or_struct_error(failure.kind()) => {
                 warnings.push(
                     Message::new()
                         .lit("샤드 헤더 읽기 실패(")
-                        .val(shard)
+                        .field(*shard)
                         .lit(") → mmap 오프로드 산출 불가: ")
-                        .text(&failure.message)
+                        .text(&failure.message())
                         .done(),
                 )?;
                 return Ok(None);
@@ -857,19 +949,24 @@ pub fn offloadable_weight_bytes(
         };
         for name in names {
             let entry = {
-                let found = as_get_target(&header)?
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value.clone());
-                match found {
-                    Some(value) if value.is_truthy() => value,
-                    _ => PyValue::Dict(PyDict::new()),
-                }
+                header
+                    .value()
+                    .mapping("get")?
+                    .get(name)
+                    .filter(|value| value.is_truthy())
             };
-            let offsets = get(&entry, "data_offsets")?;
-            match offsets.peel() {
-                PyValue::List(offs) if offs.len() == 2 => {
-                    total += int_of(&offs[1])? - int_of(&offs[0])?;
+            let offsets = match entry {
+                None => None,
+                Some(entry) => entry
+                    .mapping("get")?
+                    .get("data_offsets")
+                    .and_then(ModelValue::array),
+            };
+            match offsets {
+                Some(mut offsets) if offsets.len() == 2 => {
+                    let start = offsets.next().expect("first offset");
+                    let stop = offsets.next().expect("second offset");
+                    total += stop.int()? - start.int()?;
                 }
                 _ => {
                     warnings.push(
@@ -887,13 +984,16 @@ pub fn offloadable_weight_bytes(
 }
 
 /// `_largest_safetensors(host_path)`: the largest `*.safetensors` file in directory order (the first of equals), or `None`.
-pub fn largest_safetensors(host_path: &PyValue) -> Res<Option<PyStr>> {
-    let host = fspath(host_path, true)?;
-    let files = glob(&join(host, &s("*.safetensors")));
+pub fn largest_safetensors(host_path: &Record) -> Res<Option<PathBuf>> {
+    largest_safetensors_at(&model_path(ModelValue::Wire(host_path), true)?)
+}
+
+fn largest_safetensors_at(host: &Path) -> Res<Option<PathBuf>> {
+    let files = entries_ending_with(host, ".safetensors");
     if files.is_empty() {
         return Ok(None);
     }
-    let mut best: Option<(u64, &PyStr)> = None;
+    let mut best: Option<(u64, &PathBuf)> = None;
     for file in &files {
         match file_size(file) {
             Ok(size) => {
@@ -901,7 +1001,7 @@ pub fn largest_safetensors(host_path: &PyValue) -> Res<Option<PyStr>> {
                     best = Some((size, file));
                 }
             }
-            Err(failure) if crate::model_dyn::is_os_error(failure.class) => return Ok(None),
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => return Ok(None),
             Err(failure) => return Err(failure),
         }
     }
@@ -910,29 +1010,15 @@ pub fn largest_safetensors(host_path: &PyValue) -> Res<Option<PyStr>> {
 
 /// `_count_params_from_headers(host_path)`: the sum of `numel` over the headers of the canonical shards (the index's, else
 /// every `*.safetensors`); `None` when a shard header cannot be read or the sum is not positive.
-pub fn count_params_from_headers(host_path: &PyValue) -> Res<Option<BigInt>> {
-    let index_path = join_values(host_path, &PyValue::str(INDEX_NAME))?;
-    let host = fspath(host_path, true)?.clone();
-    let mut referenced: Option<Vec<PyStr>> = None;
+pub fn count_params_from_headers(host_path: &Record) -> Res<Option<BigInt>> {
+    count_params_from_headers_at(&model_path(ModelValue::Wire(host_path), true)?)
+}
+
+fn count_params_from_headers_at(host: &Path) -> Res<Option<BigInt>> {
+    let index_path = join(host, INDEX_NAME);
+    let mut referenced: Option<Vec<PathBuf>> = None;
     if is_file(&index_path) {
-        let attempt = (|| -> Res<Option<Vec<PyStr>>> {
-            let index = load_json_file(&index_path)?;
-            let weight_map = weight_map_of(&index)?;
-            match weight_map.peel() {
-                PyValue::Dict(map) if !map.is_empty() => {
-                    let mut set: Vec<PyStr> = Vec::new();
-                    for (_, value) in map.iter() {
-                        let path = join_values(&PyValue::Str(host.clone()), value)?;
-                        if !set.contains(&path) {
-                            set.push(path);
-                        }
-                    }
-                    Ok(Some(sorted_texts(set)))
-                }
-                _ => Ok(None),
-            }
-        })();
-        referenced = match attempt {
+        referenced = match indexed_shard_paths(host, &index_path) {
             Ok(files) => files,
             Err(failure) if caught_by_reader(&failure) => None,
             Err(failure) => return Err(failure),
@@ -940,27 +1026,27 @@ pub fn count_params_from_headers(host_path: &PyValue) -> Res<Option<BigInt>> {
     }
     let files = match referenced {
         Some(files) if !files.is_empty() => files,
-        _ => sorted_texts(glob(&join(&host, &s("*.safetensors")))),
+        _ => sorted_paths(entries_ending_with(host, ".safetensors")),
     };
     if files.is_empty() {
         return Ok(None);
     }
     let mut total = BigInt::zero();
     for path in &files {
-        let Some(header) = read_safetensors_header(&PyValue::Str(path.clone()))? else {
+        let Some(header) = read_header_value(path)? else {
             return Ok(None);
         };
-        if !header.is_truthy() {
+        if !header.value().is_truthy() {
             return Ok(None);
         }
-        for (name, meta) in header_items(&header)?.iter() {
-            if name.equals("__metadata__") {
+        for (name, meta) in header.value().mapping("items")?.iter() {
+            if name.as_str().eq(&Some("__metadata__")) {
                 continue;
             }
-            let PyValue::Dict(meta) = meta.peel() else {
+            let Some(meta) = meta.object() else {
                 continue;
             };
-            let Some(PyValue::List(shape)) = meta.get("shape").map(PyValue::peel) else {
+            let Some(shape) = meta.get("shape").and_then(ModelValue::array) else {
                 continue;
             };
             total += numel_of(shape)?;
@@ -973,204 +1059,234 @@ pub fn count_params_from_headers(host_path: &PyValue) -> Res<Option<BigInt>> {
     })
 }
 
-fn mxfp4_failure(reason: &PyStr) -> Failure {
-    let mut message = s("MXFP4_HEADER_LAYOUT_UNSUPPORTED: ");
-    message.push_py(reason);
-    Failure::with_message("ValueError", message)
+fn mxfp4_failure(reason: &str) -> Error {
+    let mut message = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: ".to_owned();
+    message.push_str(reason);
+    Error::new(ErrorKind::Value, message)
 }
 
 /// `fail(f"{prefix}{exc}")` for a caught exception.
-fn mxfp4_rewrap(prefix: &PyStr, caught: &Failure) -> Failure {
-    let mut reason = prefix.clone();
-    reason.push_py(&caught.message);
+fn mxfp4_rewrap(prefix: &str, caught: &Error) -> Error {
+    let mut reason = prefix.to_owned();
+    reason.push_str(&caught.message());
     mxfp4_failure(&reason)
 }
 
 struct Tensor {
-    name: PyStr,
+    name: String,
     dtype: &'static str,
     shape: Vec<BigInt>,
     numel: BigInt,
 }
 
+pub(crate) fn is_expert_tensor(name: ModelString<'_>) -> bool {
+    let lower = name.to_string().to_lowercase();
+    lower.contains("expert") && !lower.contains("shared")
+}
+
+pub(crate) struct Mxfp4Count {
+    num_shards: usize,
+    tensor_count: usize,
+    logical_params: BigInt,
+    unpacked: BigInt,
+    packed: BigInt,
+    scales: BigInt,
+    storage_numel: BigInt,
+    payload_bytes: BigInt,
+    file_bytes: BigInt,
+    pairs: usize,
+    expert_pairs: usize,
+}
+
+impl Mxfp4Count {
+    pub(crate) fn has_experts(&self) -> bool {
+        self.expert_pairs != 0
+    }
+
+    pub(crate) fn into_record(self) -> Members {
+        let mut out = Members::new();
+        out.set("format", string("mxfp4-blocks16-u8-scales-u8"));
+        out.set("num_shards", integer(BigInt::from(self.num_shards)));
+        out.set("tensor_count", integer(BigInt::from(self.tensor_count)));
+        out.set("logical_params", integer(self.logical_params));
+        out.set("unpacked_params", integer(self.unpacked));
+        out.set("packed_storage_numel", integer(self.packed));
+        out.set("scale_metadata_numel", integer(self.scales));
+        out.set("storage_numel", integer(self.storage_numel));
+        out.set("payload_bytes", integer(self.payload_bytes));
+        out.set("file_bytes", integer(self.file_bytes));
+        out.set("packed_tensor_count", integer(BigInt::from(self.pairs)));
+        out.set(
+            "packed_expert_tensor_count",
+            integer(BigInt::from(self.expert_pairs)),
+        );
+        out
+    }
+}
+
 /// `count_mxfp4_params(host_path)`: validates the headers of an explicitly declared MXFP4 checkpoint (every shard, every
 /// tensor, offsets, payload coverage, blocks/scales pairing) and counts logical parameters; any unsupported structure is a
 /// `ValueError` starting with `MXFP4_HEADER_LAYOUT_UNSUPPORTED`. Repeated JSON keys are rejected at every object level.
-pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
-    let index_path = join_values(host_path, &PyValue::str(INDEX_NAME))?;
-    let host = fspath(host_path, true)?.clone();
+pub fn count_mxfp4_params(host_path: &Record) -> Res<Members> {
+    count_mxfp4_at(&model_path(ModelValue::Wire(host_path), true)?).map(Mxfp4Count::into_record)
+}
+
+pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
+    let index_path = join(host, INDEX_NAME);
     let float_types = ["BF16", "F16", "F32", "F64"];
-    let dtype_name = |text: &PyStr| -> Option<&'static str> {
-        float_types
-            .iter()
-            .chain(["U8"].iter())
-            .find(|name| text.equals(name))
-            .copied()
-    };
-    let mut weight_map: Option<&PyDict> = None;
-    let index_value;
-    let files: Vec<PyStr> = if exists(&index_path) {
-        let loaded = load_json_file_unique(&index_path).and_then(|index| weight_map_of(&index));
-        index_value = match loaded {
+    let mut weight_map = None;
+    let index;
+    let files: Vec<PathBuf> = if exists(&index_path) {
+        let loaded = read_unique_model_json(&index_path).and_then(|index| {
+            index.value().mapping("get")?;
+            Ok(index)
+        });
+        index = match loaded {
             Ok(map) => map,
             Err(failure)
-                if crate::model_dyn::is_os_error(failure.class)
-                    || crate::model_dyn::is_value_error(failure.class)
-                    || failure.class == "AttributeError" =>
+                if crate::model_dyn::is_os_error(failure.kind())
+                    || crate::model_dyn::is_value_error(failure.kind())
+                    || failure.kind() == ErrorKind::Attribute =>
             {
-                return Err(mxfp4_rewrap(&s("index 읽기 실패: "), &failure));
+                return Err(mxfp4_rewrap("index 읽기 실패: ", &failure));
             }
             Err(failure) => return Err(failure),
         };
-        let PyValue::Dict(map) = index_value.peel() else {
-            return Err(mxfp4_failure(&s("index weight_map 부재/부정합")));
+        let Some(map) = weight_map_of(&index) else {
+            return Err(mxfp4_failure("index weight_map 부재/부정합"));
         };
-        if map.is_empty() {
-            return Err(mxfp4_failure(&s("index weight_map 부재/부정합")));
-        }
+        let mut shards = Vec::new();
         for (key, value) in map.iter() {
-            let bad = key.is_empty()
-                || !matches!(value.peel(), PyValue::Str(shard)
-                    if basename(shard) == *shard && ends_with(shard, ".safetensors"));
-            if bad {
-                return Err(mxfp4_failure(&s("index 텐서/샤드 이름 부정합")));
-            }
+            let shard = model_path(value, true).ok().filter(|name| {
+                basename(name) == name.as_os_str()
+                    && name
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .ends_with(b".safetensors")
+            });
+            let Some(shard) = shard.filter(|_| !key.as_str().eq(&Some(""))) else {
+                return Err(mxfp4_failure("index 텐서/샤드 이름 부정합"));
+            };
+            shards.push(shard);
         }
         weight_map = Some(map);
-        let mut shards: Vec<PyStr> = Vec::new();
-        for (_, value) in map.iter() {
-            if let PyValue::Str(shard) = value.peel() {
-                if !shards.contains(shard) {
-                    shards.push(shard.clone());
-                }
-            }
-        }
-        sorted_texts(shards)
+        shards.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+        shards.dedup();
+        shards
     } else {
-        let listed: Vec<PyStr> = glob(&join(&host, &s("*.safetensors")))
+        let listed: Vec<PathBuf> = entries_ending_with(host, ".safetensors")
             .iter()
-            .map(basename)
+            .map(|path| PathBuf::from(basename(path)))
             .collect();
-        sorted_texts(listed)
+        sorted_paths(listed)
     };
     if files.is_empty() {
-        return Err(mxfp4_failure(&s("정본 safetensors 샤드 부재")));
+        return Err(mxfp4_failure("정본 safetensors 샤드 부재"));
     }
-    let weight_map_get = |name: &PyStr| -> Option<&PyValue> {
-        weight_map.and_then(|map| {
-            map.iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value)
-        })
-    };
     let mut tensors: Vec<Tensor> = Vec::new();
-    let mut positions: std::collections::HashMap<Vec<u32>, usize> =
-        std::collections::HashMap::new();
+    let mut positions = std::collections::HashMap::new();
     let (mut payload_bytes, mut file_bytes, mut storage_numel) =
         (BigInt::zero(), BigInt::zero(), BigInt::zero());
     for shard in &files {
-        let path = join(&host, shard);
+        let path = join(host, shard);
         let prefix = {
-            let mut text = shard.clone();
+            let mut text = crate::model_files::os_display(shard.as_os_str()).into_owned();
             text.push_str(": 헤더 읽기 실패: ");
             text
         };
-        let read = (|| -> Res<(u64, u64, PyValue)> {
+        let read = (|| -> Res<(u64, u64, ModelJson)> {
             let size = file_size(&path)?;
             let mut file = open_binary(&path)?;
             let length = read_up_to(&mut file, 8)?;
             if length.len() != 8 {
-                return Err(Failure::new("error", "unpack requires a buffer of 8 bytes"));
+                return Err(Error::new(
+                    ErrorKind::BinaryLayout,
+                    "unpack requires a buffer of 8 bytes",
+                ));
             }
             let n = u64::from_le_bytes(length.as_slice().try_into().expect("8 bytes"));
-            if n > SAFETENSORS_MAX_HEADER || n > size.wrapping_sub(8) || size < 8 {
+            if n > SAFETENSORS_MAX_HEADER || size < 8 || n > size - 8 {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(shard)
+                        .path(shard)
                         .lit(": 헤더가 크기 상한/파일 경계를 초과")
                         .done(),
                 ));
             }
             let bytes = read_up_to(&mut file, n)?;
-            Ok((size, n, loads_bytes_unique(&bytes)?))
+            Ok((size, n, loads_header_unique(&bytes)?))
         })();
         let (size, n, header) = match read {
             Ok(parts) => parts,
-            Err(failure) if is_os_value_or_struct_error(failure.class) => {
+            Err(failure) if is_os_value_or_struct_error(failure.kind()) => {
                 return Err(mxfp4_rewrap(&prefix, &failure));
             }
             Err(failure) => return Err(failure),
         };
-        let PyValue::Dict(header) = header.peel() else {
+        let Some(header) = header.value().object() else {
             return Err(mxfp4_failure(
-                &Message::new().text(shard).lit(": 헤더 객체 부재").done(),
+                &Message::new().path(shard).lit(": 헤더 객체 부재").done(),
             ));
         };
         let limit = i128::from(size) - 8 - i128::from(n);
         let mut spans: Vec<(BigInt, BigInt)> = Vec::new();
         for (name, meta) in header.iter() {
-            if name.equals("__metadata__") {
+            if name.as_str().eq(&Some("__metadata__")) {
                 continue;
             }
-            let duplicate = positions.contains_key(name.code_points());
-            let PyValue::Dict(meta) = meta.peel() else {
+            let name = String::from(name);
+            let Some(meta) = meta.object().filter(|_| {
+                !positions.contains_key(&name.chars().map(u32::from).collect::<Vec<_>>())
+            }) else {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(name)
+                        .text(&name)
                         .lit(": 중복 텐서/헤더 부정합")
                         .done(),
                 ));
             };
-            if duplicate {
-                return Err(mxfp4_failure(
-                    &Message::new()
-                        .text(name)
-                        .lit(": 중복 텐서/헤더 부정합")
-                        .done(),
-                ));
-            }
-            if weight_map.is_some() {
-                let mapped = weight_map_get(name);
-                let same =
-                    matches!(mapped.map(PyValue::peel), Some(PyValue::Str(held)) if held == shard);
-                if !same {
+            if let Some(weight_map) = weight_map {
+                if !weight_map
+                    .get(&name)
+                    .and_then(ModelValue::text)
+                    .is_some_and(|held| String::from(held) == *shard)
+                {
                     return Err(mxfp4_failure(
                         &Message::new()
-                            .text(name)
+                            .text(&name)
                             .lit(": index와 실제 샤드 불일치")
                             .done(),
                     ));
                 }
             }
-            let dtype = meta.get("dtype").cloned().unwrap_or(PyValue::None);
-            let shape = meta.get("shape").cloned().unwrap_or(PyValue::None);
-            let offsets = meta.get("data_offsets").cloned().unwrap_or(PyValue::None);
-            let dt = match dtype.peel() {
-                PyValue::Str(text) => dtype_name(text),
-                _ => None,
-            };
+            let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL);
+            let dt = dtype.text().and_then(|text| {
+                float_types
+                    .iter()
+                    .chain(["U8"].iter())
+                    .find(|name| text.as_str().eq(&Some(name)))
+                    .copied()
+            });
             let Some(dt) = dt else {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(name)
+                        .text(&name)
                         .lit(": 미지원 dtype ")
-                        .lit(&dtype.repr())
+                        .lit(&dtype.to_record().repr())
                         .done(),
                 ));
             };
-            let shape_values: Option<Vec<BigInt>> = match shape.peel() {
-                PyValue::List(items) => items
-                    .iter()
-                    .map(|d| match d {
-                        PyValue::Int(number) if number > &BigInt::zero() => Some(number.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => None,
-            };
+            let shape_values: Option<Vec<BigInt>> = meta
+                .get("shape")
+                .and_then(ModelValue::array)
+                .and_then(|shape| {
+                    shape
+                        .map(|d| d.strict_integer().filter(|number| number > &BigInt::zero()))
+                        .collect()
+                });
             let Some(shape_values) = shape_values else {
                 return Err(mxfp4_failure(
-                    &Message::new().text(name).lit(": shape 부정합").done(),
+                    &Message::new().text(&name).lit(": shape 부정합").done(),
                 ));
             };
             let mut numel = BigInt::from(1);
@@ -1183,33 +1299,37 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
                     .find(|(known, _)| *known == dt)
                     .map_or(2, |&(_, bytes)| bytes),
             );
-            let span = match offsets.peel() {
-                PyValue::List(pair) if pair.len() == 2 => match (&pair[0], &pair[1]) {
-                    (PyValue::Int(start), PyValue::Int(stop))
-                        if *start >= BigInt::zero()
-                            && *stop >= BigInt::zero()
-                            && stop - start == &numel * &elem
-                            && stop.to_i128().is_some_and(|stop| stop <= limit) =>
-                    {
-                        Some((start.clone(), stop.clone()))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
+            let span = meta
+                .get("data_offsets")
+                .and_then(ModelValue::array)
+                .filter(|pair| pair.len() == 2)
+                .and_then(|mut pair| {
+                    let start = pair.next()?.strict_integer()?;
+                    let stop = pair.next()?.strict_integer()?;
+                    Some((start, stop))
+                })
+                .filter(|(start, stop)| {
+                    start >= &BigInt::zero()
+                        && stop >= &BigInt::zero()
+                        && stop - start == &numel * &elem
+                        && stop.to_i128().is_some_and(|stop| stop <= limit)
+                });
             let Some(span) = span else {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(name)
+                        .text(&name)
                         .lit(": dtype/shape/offset/파일 경계 불일치")
                         .done(),
                 ));
             };
             spans.push(span);
             storage_numel += &numel;
-            positions.insert(name.code_points().to_vec(), tensors.len());
+            positions.insert(
+                name.chars().map(u32::from).collect::<Vec<_>>(),
+                tensors.len(),
+            );
             tensors.push(Tensor {
-                name: name.clone(),
+                name,
                 dtype: dt,
                 shape: shape_values,
                 numel,
@@ -1221,7 +1341,7 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
             if start != end {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(shard)
+                        .path(shard)
                         .lit(": payload 중복/빈 구간")
                         .done(),
                 ));
@@ -1231,7 +1351,7 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
         if end.to_i128() != Some(limit) {
             return Err(mxfp4_failure(
                 &Message::new()
-                    .text(shard)
+                    .path(shard)
                     .lit(": payload와 헤더 크기 불일치")
                     .done(),
             ));
@@ -1241,29 +1361,35 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
     }
     if let Some(map) = weight_map {
         let declared_all_present = map.len() == tensors.len()
-            && map
-                .iter()
-                .all(|(key, _)| positions.contains_key(key.code_points()));
+            && map.iter().all(|(key, _)| {
+                positions
+                    .contains_key(&String::from(key).chars().map(u32::from).collect::<Vec<_>>())
+            });
         if !declared_all_present {
-            return Err(mxfp4_failure(&s("index가 선언한 텐서 누락")));
+            return Err(mxfp4_failure("index가 선언한 텐서 누락"));
         }
     }
     let (mut unpacked, mut packed, mut scales) = (BigInt::zero(), BigInt::zero(), BigInt::zero());
     let (mut pairs, mut expert_pairs) = (0usize, 0usize);
-    let mut consumed: std::collections::HashSet<Vec<u32>> = std::collections::HashSet::new();
+    let mut consumed = std::collections::HashSet::new();
     for tensor in &tensors {
         let suffix = ["_blocks", ".blocks"]
             .into_iter()
-            .find(|suffix| ends_with(&tensor.name, suffix));
+            .find(|suffix| (tensor.name).ends_with(suffix));
         let Some(suffix) = suffix else {
             continue;
         };
-        let stem_len = tensor.name.len() - suffix.chars().count();
-        let mut scale_name =
-            PyStr::from_code_points(tensor.name.code_points()[..stem_len].to_vec());
-        scale_name.push_str(&suffix.replace("blocks", "scales"));
+        let stem_end = tensor.name.chars().map(u32::from).count() - suffix.len();
+        let mut scale_name = crate::pyexpr::points_to_text(
+            tensor.name.chars().map(u32::from).collect::<Vec<_>>()[..stem_end].to_vec(),
+        );
+        scale_name.push_str(if suffix == "_blocks" {
+            "_scales"
+        } else {
+            ".scales"
+        });
         let scale = positions
-            .get(scale_name.code_points())
+            .get(&scale_name.chars().map(u32::from).collect::<Vec<_>>())
             .map(|&at| &tensors[at]);
         let paired = tensor.dtype == "U8"
             && tensor.shape.len() >= 2
@@ -1279,24 +1405,23 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
                     .done(),
             ));
         };
-        consumed.insert(tensor.name.code_points().to_vec());
-        consumed.insert(scale_name.code_points().to_vec());
+        consumed.insert(&tensor.name);
+        consumed.insert(&scale.name);
         packed += &tensor.numel;
         scales += &scale.numel;
         pairs += 1;
-        let lowered = lower(&tensor.name);
-        expert_pairs += usize::from(contains(&lowered, "expert") && !contains(&lowered, "shared"));
+        expert_pairs += usize::from(is_expert_tensor(ModelString::Native(&tensor.name)));
     }
     if pairs == 0 {
-        return Err(mxfp4_failure(&s("지원하는 blocks/scales 쌍 부재")));
+        return Err(mxfp4_failure("지원하는 blocks/scales 쌍 부재"));
     }
     for tensor in &tensors {
-        if consumed.contains(tensor.name.code_points()) {
+        if consumed.contains(&tensor.name) {
             continue;
         }
         if !float_types.contains(&tensor.dtype)
-            || ends_with(&tensor.name, "_scales")
-            || ends_with(&tensor.name, ".scales")
+            || (tensor.name).ends_with("_scales")
+            || (tensor.name).ends_with(".scales")
         {
             return Err(mxfp4_failure(
                 &Message::new()
@@ -1307,81 +1432,222 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
         }
         unpacked += &tensor.numel;
     }
-    let big = |count: usize| PyValue::int(BigInt::from(count));
-    let mut out = PyDict::new();
-    out.set("format", PyValue::str("mxfp4-blocks16-u8-scales-u8"));
-    out.set("num_shards", big(files.len()));
-    out.set("tensor_count", big(tensors.len()));
-    out.set(
-        "logical_params",
-        PyValue::int(&unpacked + BigInt::from(2) * &packed),
-    );
-    out.set("unpacked_params", PyValue::int(unpacked));
-    out.set("packed_storage_numel", PyValue::int(packed));
-    out.set("scale_metadata_numel", PyValue::int(scales));
-    out.set("storage_numel", PyValue::int(storage_numel));
-    out.set("payload_bytes", PyValue::int(payload_bytes));
-    out.set("file_bytes", PyValue::int(file_bytes));
-    out.set("packed_tensor_count", big(pairs));
-    out.set("packed_expert_tensor_count", big(expert_pairs));
-    Ok(out)
+    Ok(Mxfp4Count {
+        num_shards: files.len(),
+        tensor_count: tensors.len(),
+        logical_params: &unpacked + BigInt::from(2) * &packed,
+        unpacked,
+        packed,
+        scales,
+        storage_numel,
+        payload_bytes,
+        file_bytes,
+        pairs,
+        expert_pairs,
+    })
 }
 
-/// A dict of an `Option`al list of tuples, for the `counts`/`warnings` encodings.
-fn warnings_value(warnings: Vec<PyValue>) -> PyValue {
-    PyValue::List(warnings)
+pub(crate) struct ParsedModel {
+    host_path: PathBuf,
+    pub(crate) model_id: String,
+    model_type: ModelJson,
+    architectures: ModelJson,
+    is_moe: bool,
+    native_dtype: ModelJson,
+    pub(crate) serve_bpw: f64,
+    disk_dtype: Option<Record>,
+    disk_bpw: f64,
+    pub(crate) prequantized: bool,
+    pub(crate) quant_method: ModelJson,
+    pub(crate) num_hidden_layers: ModelJson,
+    kv: KvLayers,
+    full_attention_interval: ModelJson,
+    num_attention_heads: ModelJson,
+    pub(crate) num_key_value_heads: ModelJson,
+    pub(crate) head_dim: ModelJson,
+    hidden_size: ModelJson,
+    vocab_size: ModelJson,
+    pub(crate) max_position_embeddings: ModelJson,
+    num_experts: ModelJson,
+    num_experts_per_tok: ModelJson,
+    pub(crate) native_weight_bytes: Option<BigInt>,
+    pub(crate) num_params: Option<BigInt>,
+    weight_basis: Option<&'static str>,
+    parameter_count: Option<Mxfp4Count>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl ParsedModel {
+    pub(crate) fn is_hybrid(&self) -> bool {
+        self.kv.is_hybrid
+    }
+
+    pub(crate) fn full_attention_layers(&self) -> Option<&BigInt> {
+        self.kv.num_full.as_ref()
+    }
+
+    pub(crate) fn into_record(self, model_path: Record) -> Members {
+        let model_id = match crate::operation_record::os_operand(&model_path) {
+            Ok(Some(path)) if path.to_str().is_none() => {
+                crate::operation_record::os_value(model_id_of(Path::new(&path)))
+            }
+            _ => string(&self.model_id),
+        };
+        let mut out = Members::new();
+        out.set("model_path_container", model_path);
+        out.set(
+            "model_path_host",
+            crate::operation_record::path_value(&self.host_path),
+        );
+        out.set("model_id", model_id);
+        out.set("model_type", self.model_type.into_record());
+        out.set("architectures", self.architectures.into_record());
+        out.set("is_moe", Record::Bool(self.is_moe));
+        out.set("native_dtype", self.native_dtype.into_record());
+        out.set("serve_bpw", Record::Float(self.serve_bpw));
+        out.set("disk_dtype", self.disk_dtype.unwrap_or(Record::Null));
+        out.set("disk_bpw", Record::Float(self.disk_bpw));
+        out.set("prequantized", Record::Bool(self.prequantized));
+        out.set("quant_method_native", self.quant_method.into_record());
+        out.set("num_hidden_layers", self.num_hidden_layers.into_record());
+        out.set(
+            "num_full_attention_layers",
+            self.kv.num_full.map_or(Record::Null, integer),
+        );
+        out.set("is_hybrid", Record::Bool(self.kv.is_hybrid));
+        out.set("layer_type_counts", layer_counts_record(self.kv.counts));
+        out.set(
+            "full_attention_interval",
+            self.full_attention_interval.into_record(),
+        );
+        out.set(
+            "num_attention_heads",
+            self.num_attention_heads.into_record(),
+        );
+        out.set(
+            "num_key_value_heads",
+            self.num_key_value_heads.into_record(),
+        );
+        out.set("head_dim", self.head_dim.into_record());
+        out.set("hidden_size", self.hidden_size.into_record());
+        out.set("vocab_size", self.vocab_size.into_record());
+        out.set(
+            "max_position_embeddings",
+            self.max_position_embeddings.into_record(),
+        );
+        out.set("num_experts", self.num_experts.into_record());
+        out.set(
+            "num_experts_per_tok",
+            self.num_experts_per_tok.into_record(),
+        );
+        out.set(
+            "native_weight_bytes",
+            self.native_weight_bytes.map_or(Record::Null, integer),
+        );
+        out.set("num_params", self.num_params.map_or(Record::Null, integer));
+        out.set(
+            "weight_basis",
+            self.weight_basis.map_or(Record::Null, string),
+        );
+        if let Some(count) = self.parameter_count {
+            out.set("parameter_count", Record::Object(count.into_record()));
+        }
+        out.set(
+            "warnings",
+            Record::Array(
+                self.warnings
+                    .into_iter()
+                    .map(|warning| crate::operation_record::string(&warning))
+                    .collect(),
+            ),
+        );
+        out
+    }
 }
 
 /// `parse(model_path, nas_host_root=DEFAULT_NAS_HOST_ROOT, nas_container_root="/app/models")`: the normalised description of
 /// a model directory's `config.json` and weights, with warnings for everything inferred or missing.
 pub fn parse(
-    model_path: &PyValue,
-    nas_host_root: &PyValue,
-    nas_container_root: &PyValue,
-) -> Res<PyDict> {
-    let mut warnings: Vec<PyValue> = Vec::new();
-    let mut note = |text: PyStr| warnings.push(PyValue::Str(text));
+    model_path: &Record,
+    nas_host_root: &Record,
+    nas_container_root: &Record,
+) -> Res<Members> {
     let host_path = resolve_host_path(model_path, nas_host_root, nas_container_root)?;
+    let result = parse_config_at(&path_of(model_path, "startswith")?, host_path)?;
+    Ok(result.into_record(model_path.clone()))
+}
+
+pub(crate) fn parse_at(
+    model_path: &Path,
+    nas_host_root: &Path,
+    nas_container_root: &Path,
+) -> Res<ParsedModel> {
+    let host_path = relative_model_path(model_path, nas_container_root).map_or_else(
+        || model_path.to_owned(),
+        |relative| join(nas_host_root, relative),
+    );
+    parse_config_at(model_path, host_path)
+}
+
+pub(crate) fn parse_for_serving(
+    model_path: ModelValue<'_>,
+    nas_host_root: ModelValue<'_>,
+    nas_container_root: ModelValue<'_>,
+) -> Res<(PathBuf, ParsedModel)> {
+    let model = model_path.to_record();
+    let path = path_of(&model, "startswith")?;
+    let host = resolve_host_path(
+        &model,
+        &nas_host_root.to_record(),
+        &nas_container_root.to_record(),
+    )?;
+    let parsed = parse_config_at(&path, host)?;
+    Ok((path, parsed))
+}
+fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
+    let mut warnings = Vec::new();
+    let mut note = |text| warnings.push(text);
     if !is_dir(&host_path) {
-        return Err(Failure::with_message(
-            "FileNotFoundError",
+        return Err(Error::new(
+            ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 없음: ")
-                .text(&host_path)
+                .path(&host_path)
                 .lit(" (컨테이너 경로 ")
-                .val(model_path)
+                .path(model_path)
                 .lit("). 폐쇄망 — 모델 자체 다운로드 금지. NAS에 사전 배치 후 재시도.")
                 .done(),
         ));
     }
-    let config_path = join(&host_path, &s("config.json"));
+    let config_path = join(&host_path, "config.json");
     if !is_file(&config_path) {
-        return Err(Failure::with_message(
-            "FileNotFoundError",
+        return Err(Error::new(
+            ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 없음: ")
-                .text(&config_path)
+                .path(&config_path)
                 .lit(". 폐쇄망 — 다운로드 금지. 중단·보고.")
                 .done(),
         ));
     }
-    let config_value = load_json_file(&config_path)?;
-    let config = as_get_target(&config_value)?;
-    // plan_26111708 B L9: the nested text config is resolved by the one owner (vLLM's `llm_config` remap + transformers'
-    // `get_text_config` names), not by `text_config` alone — the Nemotron omni VL config nests its language model under
-    // `llm_config`, and every field (MoE, heads, layers) used to be missed.
-    let resolved = text_config_of(config)?;
-    let empty = PyDict::new();
-    let text_config: Option<&PyDict> = resolved.nested;
-    let text_or_empty: &PyDict = text_config.unwrap_or(&empty);
-    if let (Some(key), true) = (resolved.key, resolved.key != Some("text_config") || resolved.remapped_from.is_some()) {
-        let source = resolved.remapped_from.unwrap_or(key);
+    let config_value = read_model_json(&config_path)?;
+    let config = config_value.value().mapping("get")?;
+    let ResolvedConfig {
+        nested: text_config,
+        key,
+        remapped_from,
+    } = resolve_text_config(
+        |key| config.get(key).is_some(),
+        |key| config.get(key).and_then(ModelValue::object),
+    )?;
+    if let Some(key) = key.filter(|key| *key != "text_config" || remapped_from.is_some()) {
+        let source = remapped_from.unwrap_or(key);
         note(
             Message::new()
                 .lit("텍스트 config ← '")
                 .lit(source)
                 .lit("'")
-                .lit(if resolved.remapped_from.is_some() {
+                .lit(if remapped_from.is_some() {
                     " (vLLM _CONFIG_ATTRS_MAPPING llm_config→text_config · transformers_utils/config.py:152)"
                 } else {
                     " (transformers get_text_config · configuration_utils.py:1366)"
@@ -1389,15 +1655,9 @@ pub fn parse(
                 .done(),
         );
     }
-    let field = |key: &str| -> PyValue {
-        if let Some(text) = text_config {
-            if let Some(value) = text.get(key) {
-                return value.clone();
-            }
-        }
-        config.get(key).cloned().unwrap_or(PyValue::None)
-    };
-    let is_none = |value: &PyValue| matches!(value.peel(), PyValue::None);
+    let from_config = |key: &str| config.get(key).unwrap_or(ModelValue::NULL);
+    let from_text = |key: &str| text_config.and_then(|text| text.get(key));
+    let field = |key: &str| from_text(key).unwrap_or_else(|| from_config(key));
 
     let hidden_size = field("hidden_size");
     let mut num_hidden_layers = field("num_hidden_layers");
@@ -1405,228 +1665,200 @@ pub fn parse(
     // it — `configuration_nemotron_h.py:84` attribute_map) and derives the layer count from its length (`num_hidden_layers`
     // property, `:229-235`); its legacy names (`mamba`, `attention`) are remapped as transformers remaps every config.
     let mut layer_types = field("layer_types");
-    if is_none(&layer_types) {
+    let inferred_layer_count;
+    if layer_types.is_null() {
         let blocks = field("layers_block_type");
-        if let PyValue::List(items) = blocks.peel() {
-            if !items.is_empty() {
-                let count = items.len();
-                layer_types = blocks.clone();
-                note(s("layer_types ← layers_block_type (transformers NemotronH attribute_map · configuration_nemotron_h.py:84)"));
-                if is_none(&num_hidden_layers) {
-                    num_hidden_layers = PyValue::int(BigInt::from(count));
-                    note(
-                        Message::new()
-                            .lit("num_hidden_layers ← len(layers_block_type)=")
-                            .count(count)
-                            .lit(" (transformers NemotronH num_hidden_layers property · configuration_nemotron_h.py:229)")
-                            .done(),
-                    );
-                }
+        if let Some(items) = blocks.array().filter(|items| items.len() != 0) {
+            let count = items.len();
+            layer_types = blocks;
+            note("layer_types ← layers_block_type (transformers NemotronH attribute_map · configuration_nemotron_h.py:84)".to_owned());
+            if num_hidden_layers.is_null() {
+                inferred_layer_count = Value::from(count);
+                num_hidden_layers = ModelValue::Native(&inferred_layer_count);
+                note(
+                    Message::new()
+                        .lit("num_hidden_layers ← len(layers_block_type)=")
+                        .count(count)
+                        .lit(" (transformers NemotronH num_hidden_layers property · configuration_nemotron_h.py:229)")
+                        .done(),
+                );
             }
         }
     }
-    let layer_types = remap_legacy_layer_types(&layer_types);
     let num_attention_heads = field("num_attention_heads");
-    if is_none(&hidden_size) {
-        note(s("hidden_size 누락 (필수)"));
+    if hidden_size.is_null() {
+        note("hidden_size 누락 (필수)".to_owned());
     }
-    if is_none(&num_hidden_layers) {
-        note(s("num_hidden_layers 누락 (필수)"));
+    if num_hidden_layers.is_null() {
+        note("num_hidden_layers 누락 (필수)".to_owned());
     }
-    if is_none(&num_attention_heads) {
-        note(s("num_attention_heads 누락 (필수)"));
+    if num_attention_heads.is_null() {
+        note("num_attention_heads 누락 (필수)".to_owned());
     }
     let mut num_key_value_heads = field("num_key_value_heads");
-    if is_none(&num_key_value_heads) {
-        num_key_value_heads = num_attention_heads.clone();
-        if !is_none(&num_attention_heads) {
-            note(s(
-                "num_key_value_heads 누락 → num_attention_heads 사용 (MHA 가정)",
-            ));
+    if num_key_value_heads.is_null() {
+        num_key_value_heads = num_attention_heads;
+        if !num_attention_heads.is_null() {
+            note(("num_key_value_heads 누락 → num_attention_heads 사용 (MHA 가정)").to_owned());
         }
     }
     let qk_nope_head_dim = field("qk_nope_head_dim");
     let qk_rope_head_dim = field("qk_rope_head_dim");
     let kv_lora_rank = field("kv_lora_rank");
     let is_mla =
-        !is_none(&qk_nope_head_dim) || !is_none(&qk_rope_head_dim) || !is_none(&kv_lora_rank);
+        !qk_nope_head_dim.is_null() || !qk_rope_head_dim.is_null() || !kv_lora_rank.is_null();
 
-    let mut head_dim = field("head_dim");
-    if is_none(&head_dim) {
-        if is_mla && !is_none(&qk_nope_head_dim) && !is_none(&qk_rope_head_dim) {
-            let sum = int_of(&qk_nope_head_dim)? + int_of(&qk_rope_head_dim)?;
-            head_dim = PyValue::Int(sum);
+    let mut head_dim = field("head_dim").to_owned();
+    if head_dim.value().is_null() {
+        if is_mla && !qk_nope_head_dim.is_null() && !qk_rope_head_dim.is_null() {
+            let sum = qk_nope_head_dim.int()? + qk_rope_head_dim.int()?;
+            head_dim = ModelJson::from_integer(sum);
             note(
                 Message::new()
                     .lit("MLA 감지(qk_nope=")
-                    .val(&qk_nope_head_dim)
+                    .field(qk_nope_head_dim)
                     .lit(", qk_rope=")
-                    .val(&qk_rope_head_dim)
+                    .field(qk_rope_head_dim)
                     .lit(", kv_lora_rank=")
-                    .val(&kv_lora_rank)
+                    .field(kv_lora_rank)
                     .lit(") → head_dim=")
-                    .val(&head_dim)
+                    .field(head_dim.value())
                     .lit(" 사용. KV_cache 공식은 MLA 압축 KV 미반영 → 과대추정(보수적·OOM 안전)")
                     .done(),
             );
-        } else if !is_none(&hidden_size) && num_attention_heads.is_truthy() {
-            head_dim = floor_div(&hidden_size, &num_attention_heads)?;
+        } else if !hidden_size.is_null() && num_attention_heads.is_truthy() {
+            head_dim = match (hidden_size.integer(), num_attention_heads.integer()) {
+                (Some(size), Some(heads)) => {
+                    ModelJson::from_integer(crate::model_dyn::int_floor_div(&size, &heads)?)
+                }
+                _ => crate::model_dyn::floor_div_fields(hidden_size, num_attention_heads)?,
+            };
             if is_mla {
-                let again = floor_div(&hidden_size, &num_attention_heads)?;
                 note(
                     Message::new()
                         .lit("head_dim 누락 + MLA 신호(kv_lora_rank=")
-                        .val(&kv_lora_rank)
+                        .field(kv_lora_rank)
                         .lit(") 감지지만 qk_nope/qk_rope_head_dim 불완전 → hidden_size // num_attention_heads =")
-                        .val(&again)
+                        .field(head_dim.value())
                         .lit(" 폴백(근거 약함, KV_cache 과대/오추정 가능)")
                         .done(),
                 );
             } else {
-                note(s("head_dim 누락 → hidden_size // num_attention_heads 사용"));
+                note("head_dim 누락 → hidden_size // num_attention_heads 사용".to_owned());
             }
         } else {
-            note(s(
-                "head_dim 누락 + hidden_size/num_attention_heads 부족 → 산출 불가",
-            ));
+            note(("head_dim 누락 + hidden_size/num_attention_heads 부족 → 산출 불가").to_owned());
         }
     }
 
     let full_attention_interval = field("full_attention_interval");
-    let kv = resolve_kv_layers(&layer_types, &num_hidden_layers, &full_attention_interval)?;
-    let (num_full_attention_layers, is_hybrid, layer_type_counts, lt_warnings) = (
-        kv.num_full.clone(),
-        kv.is_hybrid,
-        KvLayers {
-            num_full: None,
-            is_hybrid: false,
-            counts: kv.counts.clone(),
-            warnings: Vec::new(),
-        }
-        .into_value(),
-        kv.warnings,
-    );
-    let layer_type_counts = match layer_type_counts {
-        PyValue::Tuple(mut parts) => parts.remove(2),
-        other => other,
-    };
-    for warning in lt_warnings {
+    let mut kv = resolve_kv_layers_for(
+        layer_types,
+        num_hidden_layers,
+        full_attention_interval,
+        true,
+    )?;
+    for warning in kv.warnings.drain(..) {
         note(warning);
     }
 
     let vocab_size = field("vocab_size");
-    if is_none(&vocab_size) {
-        note(s("vocab_size 누락"));
+    if vocab_size.is_null() {
+        note("vocab_size 누락".to_owned());
     }
     let max_position_embeddings = field("max_position_embeddings");
-    if is_none(&max_position_embeddings) {
-        note(s("max_position_embeddings 누락"));
+    if max_position_embeddings.is_null() {
+        note("max_position_embeddings 누락".to_owned());
     }
-    let config_model_type = config.get("model_type").cloned().unwrap_or(PyValue::None);
-    let field_model_type = field("model_type");
-    let model_type = or_chain(&[&field_model_type, &config_model_type]).clone();
-    let config_architectures = config
-        .get("architectures")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let field_architectures = field("architectures");
-    let architectures = or_chain(&[&field_architectures, &config_architectures]).clone();
-
-    let from_config = |key: &str| config.get(key).cloned().unwrap_or(PyValue::None);
-    let from_text = |key: &str| text_or_empty.get(key).cloned().unwrap_or(PyValue::None);
-    let candidates = [
-        from_config("torch_dtype"),
-        from_config("dtype"),
-        from_text("dtype"),
-        from_text("torch_dtype"),
-    ];
-    let mut native_dtype = or_chain(&[
-        &candidates[0],
-        &candidates[1],
-        &candidates[2],
-        &candidates[3],
-    ])
-    .clone();
-    if is_none(&native_dtype) {
-        native_dtype = PyValue::str("bfloat16");
-        note(s("torch_dtype/dtype 누락 → 'bfloat16' 기본 가정"));
-    }
-    let (serve_bpw, dtype_warn) = match quant_table::dtype_bpw(&native_dtype)? {
-        PyValue::Tuple(mut parts) => {
-            let warn = parts.remove(1);
-            (parts.remove(0), warn)
-        }
-        other => (other, PyValue::None),
+    let truthy_text_or_config = |key| {
+        from_text(key)
+            .filter(|value| value.is_truthy())
+            .unwrap_or_else(|| from_config(key))
     };
-    if dtype_warn.is_truthy() {
-        if let PyValue::Str(text) = dtype_warn {
-            note(text);
-        }
-    }
-    let serve_bpw_float = float_of(&serve_bpw)?;
+    let model_type = truthy_text_or_config("model_type");
+    let architectures = truthy_text_or_config("architectures");
 
-    let mut quant_config = from_config("quantization_config");
-    if !matches!(quant_config.peel(), PyValue::Dict(_)) {
-        quant_config = from_text("quantization_config");
-    }
-    let prequantized = matches!(quant_config.peel(), PyValue::Dict(_));
-    let mut quant_method_native = PyValue::None;
-    if prequantized {
-        quant_method_native = get(&quant_config, "quant_method")?;
-    }
-
-    let mut num_experts = PyValue::None;
-    for key in ["num_experts", "num_local_experts", "n_routed_experts"] {
-        if is_none(&num_experts) {
-            num_experts = field(key);
+    let default_dtype = Value::from("bfloat16");
+    let native_dtype = [
+        config.get("torch_dtype"),
+        config.get("dtype"),
+        from_text("dtype"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| value.is_truthy())
+    .or_else(|| from_text("torch_dtype"));
+    let native_dtype = match native_dtype {
+        Some(dtype) if !dtype.is_null() => dtype,
+        _ => {
+            note("torch_dtype/dtype 누락 → 'bfloat16' 기본 가정".to_owned());
+            ModelValue::Native(&default_dtype)
         }
+    };
+    let (serve_bpw, dtype_warn) = quant_table::dtype_bpw_field(native_dtype)?;
+    if let Some(warning) = dtype_warn {
+        note((warning).to_owned());
     }
+    let quant_config = from_config("quantization_config")
+        .object()
+        .or_else(|| from_text("quantization_config").and_then(ModelValue::object));
+    let prequantized = quant_config.is_some();
+    let quant_method = quant_config
+        .and_then(|quant| quant.get("quant_method"))
+        .unwrap_or(ModelValue::NULL);
+
+    let num_experts = ["num_experts", "num_local_experts", "n_routed_experts"]
+        .into_iter()
+        .map(field)
+        .find(|count| !count.is_null())
+        .unwrap_or(ModelValue::NULL);
     let num_experts_per_tok = field("num_experts_per_tok");
-    let is_moe = !is_none(&num_experts)
-        || matches!(model_type.peel(), PyValue::Str(text) if contains(&lower(text), "moe"));
+    let is_moe = !num_experts.is_null()
+        || model_type
+            .text()
+            .is_some_and(|text| text.contains_lower("moe"));
 
-    let host_value = PyValue::Str(host_path.clone());
-    let parameter_count = if py_eq(&quant_method_native, &PyValue::str("mxfp4")) {
-        Some(count_mxfp4_params(&host_value)?)
+    let parameter_count = if quant_method
+        .text()
+        .is_some_and(|text| text.as_str().eq(&Some("mxfp4")))
+    {
+        Some(count_mxfp4_at(&host_path)?)
     } else {
         None
     };
-    let native_weight_bytes = {
-        let mut sink = Warnings::List(&mut warnings);
-        native_weight_bytes(&host_value, &mut sink)?
-    };
-    let mut note = |text: PyStr| warnings.push(PyValue::Str(text));
+    let native_weight_bytes = native_weight_bytes_at(&host_path, |warning| {
+        warnings.push(warning);
+        Ok(())
+    })?;
+    let mut note = |text| warnings.push(text);
 
-    let mut disk_dtype: Option<PyValue> = None;
-    let mut disk_bpw: Option<f64> = None;
-    if let Some(largest) = largest_safetensors(&host_value)? {
-        let (dtype, bpw) = measure_disk_dtype(&PyValue::Str(largest))?;
-        disk_dtype = dtype;
-        disk_bpw = bpw;
-    }
-    let disk_bpw_value = match disk_bpw {
+    let (disk_dtype, measured_bpw) = match largest_safetensors_at(&host_path)? {
+        Some(largest) => measure_disk_dtype_at(&largest)?,
+        None => (None, None),
+    };
+    let disk_bpw = match measured_bpw {
         Some(bpw) => bpw,
         None => {
-            note(s(
-                "safetensors 헤더에서 disk dtype 실측 실패 → disk_bpw=serve_bpw 폴백",
-            ));
-            serve_bpw_float
+            note(
+                ("safetensors 헤더에서 disk dtype 실측 실패 → disk_bpw=serve_bpw 폴백").to_owned(),
+            );
+            serve_bpw
         }
     };
     let mut disk_native_mismatch = false;
     if let Some(dtype) = &disk_dtype {
-        if (disk_bpw_value - serve_bpw_float).abs() > 1e-9 {
+        if (disk_bpw - serve_bpw).abs() > 1e-9 {
             disk_native_mismatch = true;
             note(
                 Message::new()
                     .lit("disk_dtype(")
-                    .val(dtype)
+                    .text(&display(dtype))
                     .lit(", bpw=")
-                    .float(disk_bpw_value)
+                    .float(disk_bpw)
                     .lit(") != native_dtype(")
-                    .val(&native_dtype)
+                    .field(native_dtype)
                     .lit(", bpw=")
-                    .float(serve_bpw_float)
+                    .float(serve_bpw)
                     .lit(") — 저장 정밀도 ≠ config dtype. ")
                     .lit(if parameter_count.is_some() {
                         "num_params 는 MXFP4 blocks/scales 논리 원소 검증값(미지원 구조는 중단)"
@@ -1638,131 +1870,103 @@ pub fn parse(
         }
     }
 
-    let (num_params, weight_basis): (PyValue, PyValue) = if let Some(count) = &parameter_count {
+    let (num_params, weight_basis) = if let Some(count) = &parameter_count {
         (
-            count
-                .get("logical_params")
-                .cloned()
-                .unwrap_or(PyValue::None),
-            PyValue::str("safetensors_mxfp4_logical_numel(exact)"),
+            Some(count.logical_params.clone()),
+            Some("safetensors_mxfp4_logical_numel(exact)"),
         )
     } else if let Some(native) = native_weight_bytes.as_ref() {
-        if prequantized {
+        let (count, basis) = if prequantized {
+            let quant_method = quant_method.to_record();
             let (bpw, qwarn) =
-                match quant_table::vllm_quant_bpw_or_none(&quant_method_native, &serve_bpw)? {
-                    PyValue::Tuple(mut parts) => {
-                        let warn = parts.remove(1);
-                        (parts.remove(0), warn)
-                    }
-                    other => (other, PyValue::None),
-                };
-            if is_none(&bpw) && quant_table::is_mixed_precision_quant(&quant_method_native)? {
+                quant_table::quant_bpw_or_warn(&quant_method, &Record::Float(serve_bpw))?;
+            let unknown_bpw = matches!(bpw, Record::Null);
+            if unknown_bpw && quant_table::is_mixed_precision_quant(&quant_method)? {
                 // plan_26111708 B L9: a registered vLLM method with per-layer precision — a named reason, not "unknown".
                 note(
                     Message::new()
                         .lit("quant_method ")
-                        .lit(&quant_method_native.repr().to_string())
+                        .lit(&quant_method.repr().to_string())
                         .lit(" = 층별 혼합 정밀도(vLLM ModelOptMixedPrecisionConfig · quantization/modelopt.py:1543 — quantization_config.quantized_layers 의 층별 quant_algo) → 단일 bpw 가 정의되지 않는다 → disk_bpw(")
-                        .float(disk_bpw_value)
+                        .float(disk_bpw)
                         .lit(") 실측으로 num_params 폴백(best-effort · 가중치 바이트는 disk 실측 그대로)")
                         .done(),
                 );
                 (
-                    PyValue::Int(round_to_int(int_over_float(native, disk_bpw_value)?)?),
-                    PyValue::str("disk_total/disk_bpw(prequant_mixed_precision)"),
+                    round_to_int(int_over_float(native, disk_bpw)?)?,
+                    "disk_total/disk_bpw(prequant_mixed_precision)",
                 )
-            } else if is_none(&bpw) {
+            } else if unknown_bpw {
                 note(
                     Message::new()
-                        .val(&qwarn)
+                        .lit(qwarn.as_deref().unwrap_or("None"))
                         .lit(" → disk_bpw(")
-                        .float(disk_bpw_value)
+                        .float(disk_bpw)
                         .lit(") 실측으로 num_params 폴백(best-effort)")
                         .done(),
                 );
                 (
-                    PyValue::Int(round_to_int(int_over_float(native, disk_bpw_value)?)?),
-                    PyValue::str("disk_total/disk_bpw(prequant_unknown_method)"),
+                    round_to_int(int_over_float(native, disk_bpw)?)?,
+                    "disk_total/disk_bpw(prequant_unknown_method)",
                 )
             } else {
-                let divisor = float_of(&bpw)?;
+                let divisor = crate::operation_record::float_of(&bpw)?;
                 (
-                    PyValue::Int(round_to_int(int_over_float(native, divisor)?)?),
-                    PyValue::str("disk_total_prequant"),
+                    round_to_int(int_over_float(native, divisor)?)?,
+                    "disk_total_prequant",
                 )
             }
-        } else if let Some(exact) = count_params_from_headers(&host_value)? {
-            (
-                PyValue::Int(exact),
-                PyValue::str("safetensors_numel_sum(exact)"),
-            )
+        } else if let Some(exact) = count_params_from_headers_at(&host_path)? {
+            (exact, "safetensors_numel_sum(exact)")
         } else if disk_native_mismatch {
-            let np_disk = round_to_int(int_over_float(native, disk_bpw_value)?)?;
-            let np_native = round_to_int(int_over_float(native, serve_bpw_float)?)?;
-            let chosen = if np_disk >= np_native {
-                np_disk.clone()
+            let np_disk = round_to_int(int_over_float(native, disk_bpw)?)?;
+            let np_native = round_to_int(int_over_float(native, serve_bpw)?)?;
+            if np_native >= np_disk {
+                (np_native, "disk_total/serve_bpw(mixed_dtype_conservative)")
             } else {
-                np_native.clone()
-            };
-            let basis = if chosen == np_native {
-                "disk_total/serve_bpw(mixed_dtype_conservative)"
-            } else {
-                "disk_total/disk_bpw(mixed_dtype_conservative)"
-            };
-            (PyValue::Int(chosen), PyValue::str(basis))
+                (np_disk, "disk_total/disk_bpw(mixed_dtype_conservative)")
+            }
         } else {
             (
-                PyValue::Int(round_to_int(int_over_float(native, disk_bpw_value)?)?),
-                PyValue::str("disk_total/disk_bpw"),
+                round_to_int(int_over_float(native, disk_bpw)?)?,
+                "disk_total/disk_bpw",
             )
-        }
+        };
+        (Some(count), Some(basis))
     } else {
-        note(s(
-            "native_weight_bytes 부재 → num_params=None (estimate 단계 에러표시)",
-        ));
-        (PyValue::None, PyValue::None)
+        note(("native_weight_bytes 부재 → num_params=None (estimate 단계 에러표시)").to_owned());
+        (None, None)
     };
 
-    let mut out = PyDict::new();
-    out.set("model_path_container", model_path.clone());
-    out.set("model_path_host", PyValue::Str(host_path));
-    out.set("model_id", PyValue::Str(model_id_from_path(model_path)?));
-    out.set("model_type", model_type);
-    out.set("architectures", architectures);
-    out.set("is_moe", PyValue::Bool(is_moe));
-    out.set("native_dtype", native_dtype);
-    out.set("serve_bpw", serve_bpw);
-    out.set("disk_dtype", disk_dtype.unwrap_or(PyValue::None));
-    out.set("disk_bpw", PyValue::Float(disk_bpw_value));
-    out.set("prequantized", PyValue::Bool(prequantized));
-    out.set("quant_method_native", quant_method_native);
-    out.set("num_hidden_layers", num_hidden_layers);
-    out.set(
-        "num_full_attention_layers",
-        num_full_attention_layers.map_or(PyValue::None, PyValue::Int),
-    );
-    out.set("is_hybrid", PyValue::Bool(is_hybrid));
-    out.set("layer_type_counts", layer_type_counts);
-    out.set("full_attention_interval", full_attention_interval);
-    out.set("num_attention_heads", num_attention_heads);
-    out.set("num_key_value_heads", num_key_value_heads);
-    out.set("head_dim", head_dim);
-    out.set("hidden_size", hidden_size);
-    out.set("vocab_size", vocab_size);
-    out.set("max_position_embeddings", max_position_embeddings);
-    out.set("num_experts", num_experts);
-    out.set("num_experts_per_tok", num_experts_per_tok);
-    out.set(
-        "native_weight_bytes",
-        native_weight_bytes.map_or(PyValue::None, PyValue::Int),
-    );
-    out.set("num_params", num_params);
-    out.set("weight_basis", weight_basis);
-    if let Some(count) = parameter_count {
-        out.set("parameter_count", PyValue::Dict(count));
-    }
-    out.set("warnings", warnings_value(warnings));
-    Ok(out)
+    Ok(ParsedModel {
+        host_path,
+        model_id: model_id_of(model_path).to_string_lossy().into_owned(),
+        model_type: model_type.to_owned(),
+        architectures: architectures.to_owned(),
+        is_moe,
+        native_dtype: native_dtype.to_owned(),
+        serve_bpw,
+        disk_dtype,
+        disk_bpw,
+        prequantized,
+        quant_method: quant_method.to_owned(),
+        num_hidden_layers: num_hidden_layers.to_owned(),
+        kv,
+        full_attention_interval: full_attention_interval.to_owned(),
+        num_attention_heads: num_attention_heads.to_owned(),
+        num_key_value_heads: num_key_value_heads.to_owned(),
+        head_dim,
+        hidden_size: hidden_size.to_owned(),
+        vocab_size: vocab_size.to_owned(),
+        max_position_embeddings: max_position_embeddings.to_owned(),
+        num_experts: num_experts.to_owned(),
+        num_experts_per_tok: num_experts_per_tok.to_owned(),
+        native_weight_bytes,
+        num_params,
+        weight_basis,
+        parameter_count,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -1770,58 +1974,116 @@ mod text_config_tests {
     //! plan_26111708 B L9: the one owner of nested text-config resolution, and the Nemotron omni VL shape end to end
     //! (parse → `is_moe` · hybrid layers → estimate without an error).
     use super::*;
-    use agent_runtime_support::pyjson::loads_text;
+    use crate::operation_record::{parse_str, render_line};
 
-    fn dict(json: &str) -> PyDict {
-        match loads_text(&PyStr::new(json)).expect("json") {
-            PyValue::Dict(map) => map,
-            other => panic!("{other:?}"),
-        }
+    fn dict(json: &str) -> Members {
+        let Record::Object(fields) = parse_str(json).expect("JSON") else {
+            panic!("a config object");
+        };
+        fields
     }
 
-    fn hidden(resolved: &TextConfig<'_>) -> Option<PyValue> {
-        resolved.nested.and_then(|map| map.get("hidden_size").cloned())
+    fn hidden(resolved: &TextConfig<'_, Members>) -> Option<Record> {
+        resolved
+            .nested
+            .and_then(|map| map.field("hidden_size").cloned())
+    }
+
+    #[test]
+    fn native_and_wire_text_config_select_the_same_section() {
+        for source in [
+            r#"{"llm_config":{"hidden_size":8},"vision_config":{"hidden_size":1}}"#,
+            r#"{"text_config":null,"llm_config":{"hidden_size":8}}"#,
+            r#"{"decoder":{"hidden_size":12},"decoder":{"hidden_size":9}}"#,
+            r#"{"text_config":{},"text_encoder":{},"decoder":{}}"#,
+        ] {
+            let value = agent_runtime_support::serde_json::from_str::<Value>(source).unwrap();
+            let native = text_config_of_value(value.as_object().unwrap());
+            let wire_map = dict(source);
+            let wire = text_config_of(&wire_map);
+            match (native, wire) {
+                (Ok(native), Ok(wire)) => {
+                    assert_eq!(native.key, wire.key);
+                    assert_eq!(native.remapped_from, wire.remapped_from);
+                    let hidden_size = native.nested.and_then(|map| map.get("hidden_size"));
+                    assert_eq!(hidden_size.cloned().map(Record::from), hidden(&wire));
+                }
+                (Err(native), Err(wire)) => {
+                    assert_eq!(native.kind(), wire.kind());
+                    assert_eq!(native.wire_message(), wire.wire_message());
+                }
+                other => panic!("different resolutions: {other:?}"),
+            }
+        }
     }
 
     #[test]
     fn the_nested_text_config_is_found_where_vllm_and_transformers_look() {
         // vLLM's remap: llm_config → text_config (no text_config key)
-        let nemotron = dict(r#"{"model_type": "nemotron_h_omni", "llm_config": {"hidden_size": 4096}, "vision_config": {"hidden_size": 1}}"#);
+        let nemotron = dict(
+            r#"{"model_type": "nemotron_h_omni", "llm_config": {"hidden_size": 4096}, "vision_config": {"hidden_size": 1}}"#,
+        );
         let r = text_config_of(&nemotron).expect("one");
-        assert_eq!((r.key, r.remapped_from, hidden(&r)), (Some("text_config"), Some("llm_config"), Some(PyValue::int(4096))));
+        assert_eq!(
+            (r.key, r.remapped_from, hidden(&r)),
+            (Some("text_config"), Some("llm_config"), Some(integer(4096)))
+        );
         // text_config present → the remap does not apply (vLLM: `if not hasattr(config, new_attr)`)
         let both = dict(r#"{"text_config": {"hidden_size": 8}, "llm_config": {"hidden_size": 9}}"#);
         let r = text_config_of(&both).expect("one");
-        assert_eq!((r.key, r.remapped_from, hidden(&r)), (Some("text_config"), None, Some(PyValue::int(8))));
+        assert_eq!(
+            (r.key, r.remapped_from, hidden(&r)),
+            (Some("text_config"), None, Some(integer(8)))
+        );
         // transformers' other names
         let decoder = dict(r#"{"decoder": {"hidden_size": 7}}"#);
         assert_eq!(text_config_of(&decoder).expect("one").key, Some("decoder"));
         // flat, null, non-mapping → the config itself
-        for flat in [r#"{"hidden_size": 5}"#, r#"{"text_config": null}"#, r#"{"text_config": ["nested"]}"#, r#"{"generator": "x"}"#] {
+        for flat in [
+            r#"{"hidden_size": 5}"#,
+            r#"{"text_config": null}"#,
+            r#"{"text_config": ["nested"]}"#,
+            r#"{"generator": "x"}"#,
+        ] {
             let config = dict(flat);
             let r = text_config_of(&config).expect("flat");
             assert!(r.nested.is_none() && r.key.is_none(), "{flat}");
         }
         // negative: two text configs are transformers' ambiguity error
-        let failure = text_config_of(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
-        assert!(failure.is_value_error() && failure.message.to_utf8().unwrap().contains("['decoder', 'text_config']"));
+        let failure =
+            text_config_of(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
+        assert!(
+            failure.is_value_error() && failure.message().contains("['decoder', 'text_config']")
+        );
     }
 
     #[test]
     fn legacy_layer_names_are_remapped_and_others_kept() {
-        let types = loads_text(&PyStr::new(r#"["mamba", "attention", "moe", "full_attention", "sliding_attention", 3]"#)).unwrap();
-        let want = loads_text(&PyStr::new(r#"["linear_attention", "full_attention", "moe", "full_attention", "sliding_attention", 3]"#)).unwrap();
-        assert_eq!(remap_legacy_layer_types(&types), want);
-        assert_eq!(remap_legacy_layer_types(&PyValue::None), PyValue::None);
+        for (source, expected) in [
+            ("mamba", Some("linear_attention")),
+            ("attention", Some("full_attention")),
+            ("moe", None),
+            ("full_attention", None),
+            ("sliding_attention", None),
+        ] {
+            assert_eq!(remapped_layer_name(ModelString::Native(source)), expected);
+        }
     }
 
     /// The Nemotron-3.5-Super-VL layout in miniature: the language model under `llm_config` (MoE · `layers_block_type` with
-    /// legacy names · no `num_hidden_layers`), a top-level ModelOpt MIXED_PRECISION `quantization_config`, one weight file.
+    /// wire names · no `num_hidden_layers`), a top-level ModelOpt MIXED_PRECISION `quantization_config`, one weight file.
     fn nemotron_dir(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("rx_nemotron_vl_{}_{label}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rx_nemotron_vl_{}_{label}", std::process::id()));
         let model = dir.join("nvidia/Nemotron-VL");
         std::fs::create_dir_all(&model).unwrap();
-        let blocks: Vec<&str> = (0..11).map(|i| match i % 11 { 3 | 9 => "\"attention\"", i if i % 2 == 0 => "\"mamba\"", _ => "\"moe\"" }).collect();
+        let blocks: Vec<&str> = (0..11)
+            .map(|i| match i % 11 {
+                3 | 9 => "\"attention\"",
+                i if i % 2 == 0 => "\"mamba\"",
+                _ => "\"moe\"",
+            })
+            .collect();
         std::fs::write(
             model.join("config.json"),
             format!(
@@ -1844,22 +2106,54 @@ mod text_config_tests {
     #[test]
     fn a_nemotron_omni_config_parses_as_a_hybrid_moe_and_estimates_without_an_error() {
         let dir = nemotron_dir("parse");
-        let parsed = parse(&PyValue::str("/app/models/nvidia/Nemotron-VL"), &PyValue::str(dir.to_str().unwrap()), &PyValue::str("/app/models")).expect("parse");
-        let at = |key: &str| parsed.get(key).cloned().unwrap_or(PyValue::None);
-        assert_eq!(at("is_moe"), PyValue::Bool(true));
-        assert_eq!(at("num_experts"), PyValue::int(512));
-        assert_eq!(at("num_hidden_layers"), PyValue::int(11));
-        assert_eq!(at("num_full_attention_layers"), PyValue::int(2));
-        assert_eq!(at("is_hybrid"), PyValue::Bool(true));
-        assert_eq!((at("num_key_value_heads"), at("head_dim")), (PyValue::int(2), PyValue::int(128)));
-        assert_eq!(at("weight_basis"), PyValue::str("disk_total/disk_bpw(prequant_mixed_precision)"));
-        let warnings = at("warnings").dumps_ascii().unwrap();
-        assert!(!warnings.contains("unknown quant_method") && !warnings.contains("hidden_size \\ub204\\ub77d"), "{warnings}");
-        let parsed = PyValue::Dict(parsed);
-        let candidate = |quant: &str| PyValue::Dict(dict(&format!(r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#)));
-        let result = crate::estimate_vram::estimate(&parsed, &candidate("modelopt_mixed"), &PyValue::int(2), &PyValue::Float(96.0), &PyValue::Float(0.9), &PyValue::int(2)).expect("estimate");
-        assert_eq!(get(&result, "error").unwrap(), PyValue::None, "{}", result.dumps_ascii().unwrap());
-        assert_eq!(get(&result, "kv_layers").unwrap(), PyValue::int(2));
+        let parsed = parse(
+            &string("/app/models/nvidia/Nemotron-VL"),
+            &string(dir.to_str().unwrap()),
+            &string("/app/models"),
+        )
+        .expect("parse");
+        let at = |key: &str| parsed.field(key).cloned().unwrap_or(Record::Null);
+        assert_eq!(at("is_moe"), Record::Bool(true));
+        assert_eq!(at("num_experts"), integer(512));
+        assert_eq!(at("num_hidden_layers"), integer(11));
+        assert_eq!(at("num_full_attention_layers"), integer(2));
+        assert_eq!(at("is_hybrid"), Record::Bool(true));
+        assert_eq!(
+            (at("num_key_value_heads"), at("head_dim")),
+            (integer(2), integer(128))
+        );
+        assert_eq!(
+            at("weight_basis"),
+            string("disk_total/disk_bpw(prequant_mixed_precision)")
+        );
+        let warnings = render_line(&at("warnings")).unwrap();
+        assert!(
+            !warnings.contains("unknown quant_method")
+                && !warnings.contains("hidden_size \\ub204\\ub77d"),
+            "{warnings}"
+        );
+        let parsed = Record::Object(parsed);
+        let candidate = |quant: &str| {
+            Record::Object(dict(&format!(
+                r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#
+            )))
+        };
+        let result = crate::estimate_vram::estimate(
+            &parsed,
+            &candidate("modelopt_mixed"),
+            &crate::operation_record::integer(2),
+            &Record::Float(96.0),
+            &Record::Float(0.9),
+            &crate::operation_record::integer(2),
+        )
+        .expect("estimate");
+        assert_eq!(
+            result.get("error").cloned().unwrap_or(Record::Null),
+            Record::Null,
+            "{}",
+            render_line(&result).unwrap()
+        );
+        assert_eq!(result.get("kv_layers"), Some(&integer(2)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1867,16 +2161,37 @@ mod text_config_tests {
     /// the generic `unknown_quant_method`.
     #[test]
     fn modelopt_mixed_without_a_prequantized_checkpoint_has_a_named_reason() {
-        let parsed = PyValue::Dict(dict(r#"{"prequantized": false, "num_params": 1000000, "serve_bpw": 2.0, "num_hidden_layers": 2,
-                                         "num_key_value_heads": 2, "head_dim": 64}"#));
+        let parsed = Record::Object(dict(
+            r#"{"prequantized": false, "num_params": 1000000, "serve_bpw": 2.0, "num_hidden_layers": 2,
+                                         "num_key_value_heads": 2, "head_dim": 64}"#,
+        ));
         let run = |quant: &str| {
-            let candidate = PyValue::Dict(dict(&format!(r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#)));
-            let result = crate::estimate_vram::estimate(&parsed, &candidate, &PyValue::int(1), &PyValue::Float(96.0), &PyValue::Float(0.9), &PyValue::int(2)).unwrap();
-            get(&result, "error").unwrap()
+            let candidate = Record::Object(dict(&format!(
+                r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#
+            )));
+            let result = crate::estimate_vram::estimate(
+                &parsed,
+                &candidate,
+                &crate::operation_record::integer(1),
+                &Record::Float(96.0),
+                &Record::Float(0.9),
+                &crate::operation_record::integer(2),
+            )
+            .unwrap();
+            result.get("error").cloned().unwrap_or(Record::Null)
         };
-        assert_eq!(run("modelopt_mixed"), PyValue::str("mixed_precision_requires_prequantized_checkpoint"));
-        assert_eq!(run("no-such-method"), PyValue::str("unknown_quant_method"));
-        let failure = crate::estimate_vram::weights_bytes_for(&parsed, &PyValue::str("MODELOPT_MIXED")).expect_err("named");
-        assert!(failure.message.to_utf8().unwrap().contains("mixed_precision_requires_prequantized_checkpoint"));
+        assert_eq!(
+            run("modelopt_mixed"),
+            string("mixed_precision_requires_prequantized_checkpoint")
+        );
+        assert_eq!(run("no-such-method"), string("unknown_quant_method"));
+        let failure = crate::estimate_vram::weights_bytes_for(
+            &parsed,
+            &crate::operation_record::string("MODELOPT_MIXED"),
+        )
+        .expect_err("named");
+        assert!(failure
+            .message()
+            .contains("mixed_precision_requires_prequantized_checkpoint"));
     }
 }

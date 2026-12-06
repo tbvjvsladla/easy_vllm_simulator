@@ -3,63 +3,64 @@
 //! ends the run with `ClassName: message` on standard error and status 1 (no traceback frames are invented).
 
 use crate::cliparse::{parse, Kind, Opt, Outcome, Spec, Value};
-use crate::estimate_vram::{estimate, self_test};
+use crate::error::{Error, ErrorKind};
+use crate::estimate_vram::{
+    estimate_candidate, self_test, Candidate, EstimateBudget, EstimateLimits, EstimateModel,
+};
+use crate::model_files::{read_model_json, ModelValue};
+use crate::operation_record::{display, integer, render, string, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
-use crate::quant_table::{dtype_bpw, vllm_quant_bpw};
-use crate::rank_recipes::{auto_candidates, rank, render_report};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::{decode_file_text, loads_text, LoadError};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::quant_table::{dtype_bpw_parts, vllm_quant_bpw};
+use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
+use agent_runtime_support::json::wire::Record;
+use num_bigint::BigInt;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 
 /// What a command line produced.
 pub struct Run {
     pub status: i32,
-    pub stdout: PyStr,
-    pub stderr: PyStr,
-    /// The `write` calls that produced `stdout`, in order; empty means one `print` of `stdout`. Python's help output and
+    pub stdout: String,
+    pub stderr: String,
+    /// The encoded `write` calls that produced `stdout`, in order; empty means one `print` of `stdout`. Python's help output and
     /// the self-test report are single writes, and `quant_table` without `--json` is one `print` per line; the buffering
     /// of a terminal depends on these boundaries.
-    pub writes: Vec<PyStr>,
+    pub writes: Vec<Vec<u8>>,
 }
 
 impl Run {
-    fn done(stdout: PyStr) -> Run {
+    fn done(stdout: String) -> Run {
         Run {
             status: 0,
             stdout,
-            stderr: PyStr::default(),
+            stderr: String::new(),
             writes: Vec::new(),
         }
     }
 
     /// A run whose output is the given `print` lines (each the text and then its own newline).
-    fn done_lines(lines: Vec<PyStr>) -> Run {
-        let mut stdout = PyStr::default();
+    fn done_lines(lines: Vec<String>) -> Run {
+        let mut stdout = String::new();
         let mut writes = Vec::new();
         for line in lines {
-            stdout.push_py(&line);
-            stdout.push_str("\n");
-            writes.push(line);
-            writes.push(PyStr::new("\n"));
+            stdout.push_str(&line);
+            stdout.push('\n');
+            writes.push(line.into_bytes());
+            writes.push(b"\n".to_vec());
         }
         Run {
             status: 0,
             stdout,
-            stderr: PyStr::default(),
+            stderr: String::new(),
             writes,
         }
     }
 
     /// An exit whose standard output is one `write` of the given text (the help message, the self-test report).
-    fn single_write(status: i32, stdout: PyStr, stderr: PyStr) -> Run {
+    fn single_write(status: i32, stdout: String, stderr: String) -> Run {
         let writes = if stdout.is_empty() {
             Vec::new()
         } else {
-            vec![stdout.clone()]
+            vec![stdout.as_bytes().to_vec()]
         };
         Run {
             status,
@@ -69,20 +70,20 @@ impl Run {
         }
     }
 
-    fn from_failure(failure: &Failure) -> Run {
-        let class = match failure.class {
-            "JSONDecodeError" => "json.decoder.JSONDecodeError",
-            other => other,
+    fn from_failure(failure: &Error) -> Run {
+        let class = match failure.kind() {
+            ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
+            kind => kind.class(),
         };
-        let mut line = PyStr::new(class);
-        if !failure.message.is_empty() {
+        let mut line = class.to_string();
+        if !failure.message().is_empty() {
             line.push_str(": ");
-            line.push_py(&failure.message);
+            line.push_str(&failure.message());
         }
-        line.push_str("\n");
+        line.push('\n');
         Run {
             status: 1,
-            stdout: PyStr::default(),
+            stdout: String::new(),
             stderr: line,
             writes: Vec::new(),
         }
@@ -120,83 +121,68 @@ fn exit_of(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
     }
 }
 
-/// `open(path, "r", encoding="utf-8").read()`.
-fn read_text(path: &PyStr) -> Res<PyStr> {
-    let bytes = path
-        .to_surrogateescape_bytes()
-        .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
-    let content = std::fs::read(OsString::from_vec(bytes)).map_err(|error| {
-        let class = match error.raw_os_error() {
-            Some(1 | 13) => "PermissionError",
-            Some(2) => "FileNotFoundError",
-            Some(20) => "NotADirectoryError",
-            Some(21) => "IsADirectoryError",
-            _ => "OSError",
-        };
-        let detail = error.to_string();
-        let strerror = detail
-            .split(" (os error")
-            .next()
-            .unwrap_or(&detail)
-            .to_string();
-        let message = match error.raw_os_error() {
-            Some(errno) => format!("[Errno {errno}] {strerror}: {}", path.repr()),
-            None => format!("{strerror}: {}", path.repr()),
-        };
-        Failure::new(class, &message)
-    })?;
-    decode_file_text(&content).map_err(load_failure)
-}
-
-fn load_failure(error: LoadError) -> Failure {
-    match error {
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-        LoadError::Encoding(message) => Failure::new("UnicodeDecodeError", &message),
-        LoadError::TooDeep { .. } => Failure::new(
-            "RecursionError",
-            "maximum recursion depth exceeded while decoding a JSON document",
-        ),
-    }
-}
-
-/// `json.load(open(path, encoding="utf-8"))`.
-pub(crate) fn load_json(path: &PyStr) -> Res<PyValue> {
-    loads_text(&read_text(path)?).map_err(load_failure)
-}
-
-pub(crate) fn dumps(value: &PyValue) -> Res<PyStr> {
-    value.dumps_pretty().map_err(|error| {
-        let text = error.to_string();
-        let prefix = format!("{}: ", error.python_type());
-        Failure::new(
-            error.python_type(),
-            text.strip_prefix(&prefix).unwrap_or(&text),
+fn dumps(value: &Record) -> Res<String> {
+    render(value, false, Layout::Pretty(2)).map_err(|error| {
+        let message = error.message();
+        let prefix = format!("{}: ", error.class());
+        Error::new(
+            error.kind(),
+            message.strip_prefix(&prefix).unwrap_or(&message),
         )
     })
 }
 
-pub(crate) fn println_text(mut text: PyStr) -> PyStr {
-    text.push_str("\n");
+pub(crate) fn println_text(mut text: String) -> String {
+    text.push('\n');
     text
 }
 
-fn as_value(value: &Value) -> PyValue {
+fn as_value(value: &Value) -> Record {
     match value {
-        Value::Text(text) => PyValue::Str(text.clone()),
-        Value::Texts(list) => PyValue::List(list.iter().cloned().map(PyValue::Str).collect()),
-        Value::Int(number) => PyValue::Int(number.clone()),
-        Value::Float(number) => PyValue::Float(*number),
-        Value::Flag => PyValue::Bool(true),
+        Value::Utf8(text) => crate::operation_record::string(text),
+        Value::Utf8s(items) => Record::Array(
+            items
+                .iter()
+                .map(|item| crate::operation_record::string(item))
+                .collect(),
+        ),
+        Value::Text(text) => crate::operation_record::os_value(text),
+        Value::Texts(list) => {
+            Record::Array(list.iter().map(crate::operation_record::os_value).collect())
+        }
+        Value::Int(number) => integer(number),
+        Value::Float(number) => Record::Float(*number),
+        Value::Flag => Record::Bool(true),
     }
 }
 
-fn arg(values: &BTreeMap<&'static str, Value>, dest: &str) -> PyValue {
-    values.get(dest).map_or(PyValue::None, as_value)
+fn arg(values: &BTreeMap<&'static str, Value>, dest: &str) -> Record {
+    values.get(dest).map_or(Record::Null, as_value)
 }
 
-fn arg_or(values: &BTreeMap<&'static str, Value>, dest: &str, default: PyValue) -> PyValue {
+fn arg_or(values: &BTreeMap<&'static str, Value>, dest: &str, default: Record) -> Record {
     values.get(dest).map_or(default, as_value)
+}
+
+fn estimate_limits(values: &BTreeMap<&'static str, Value>) -> EstimateLimits {
+    EstimateLimits {
+        tp: match values.get("tp") {
+            Some(Value::Int(tp)) => tp.clone(),
+            _ => BigInt::from(1),
+        },
+        budget_gib: match values.get("budget") {
+            Some(Value::Float(budget)) => *budget,
+            _ => unreachable!("required by the parser"),
+        },
+        margin: match values.get("margin") {
+            Some(Value::Float(margin)) => *margin,
+            _ => 0.90,
+        },
+        kv_dtype_bytes: match values.get("kv_bytes") {
+            Some(Value::Int(bytes)) => bytes.clone(),
+            _ => BigInt::from(2),
+        },
+    }
 }
 
 // ── quant_table ──────────────────────────────────────────────────────────────
@@ -210,7 +196,7 @@ fn quant_table_spec() -> Spec {
             opt(
                 &["--quant"],
                 "quant",
-                Kind::Text,
+                Kind::Utf8,
                 Some("vLLM quantization 플래그(none/fp8/awq/...). 미지정 시 serve_bpw 반환."),
             ),
             opt(
@@ -222,7 +208,7 @@ fn quant_table_spec() -> Spec {
             opt(
                 &["--dtype"],
                 "dtype",
-                Kind::Text,
+                Kind::Utf8,
                 Some("dtype 문자열(bfloat16/float16/float32/...) → bpw 해소."),
             ),
             opt(&["--json"], "json", Kind::Flag, Some("JSON 출력.")),
@@ -232,38 +218,39 @@ fn quant_table_spec() -> Spec {
     }
 }
 
-fn quant_table_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
+fn quant_table_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
     let values = match exit_of(parse(&quant_table_spec(), args, columns)) {
         Ok(values) => values,
         Err(run) => return Ok(run),
     };
     let (quant, dtype) = (arg(&values, "quant"), arg(&values, "dtype"));
-    let serve_bpw = arg_or(&values, "serve_bpw", PyValue::Float(2.0));
-    let mut out = PyDict::new();
-    if !matches!(dtype, PyValue::None) {
-        let PyValue::Tuple(pair) = dtype_bpw(&dtype)? else {
-            unreachable!("a pair")
-        };
+    let serve_bpw = arg_or(&values, "serve_bpw", Record::Float(2.0));
+    let mut out = Members::new();
+    if !matches!(dtype, Record::Null) {
+        let (bpw, warning) = dtype_bpw_parts(&dtype)?;
         out.set("dtype", dtype.clone());
-        out.set("dtype_bpw", pair[0].clone());
-        out.set("dtype_warning", pair[1].clone());
+        out.set("dtype_bpw", Record::Float(bpw));
+        out.set(
+            "dtype_warning",
+            warning.map_or(Record::Null, |warning| string(&warning)),
+        );
     }
-    if !matches!(quant, PyValue::None) || matches!(dtype, PyValue::None) {
+    if !matches!(quant, Record::Null) || matches!(dtype, Record::Null) {
         out.set("quant", quant.clone());
         out.set("serve_bpw", serve_bpw.clone());
         out.set("vllm_quant_bpw", vllm_quant_bpw(&quant, &serve_bpw)?);
     }
-    let out = PyValue::Dict(out);
+    let out = Record::Object(out);
     if matches!(values.get("json"), Some(Value::Flag)) {
         return Ok(Run::done(println_text(dumps(&out)?)));
     }
     let mut lines = Vec::new();
-    if let PyValue::Dict(map) = &out {
+    if let Record::Object(map) = &out {
         for (key, value) in map.iter() {
-            let mut line = PyStr::default();
-            line.push_py(key);
+            let mut line = String::new();
+            line.push_str(&(key).clone().into_owned().to_string());
             line.push_str(": ");
-            line.push_py(&value.display_text());
+            line.push_str(&display(value));
             lines.push(line);
         }
     }
@@ -271,7 +258,7 @@ fn quant_table_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
 }
 
 /// `python quant_table.py ...`.
-pub fn quant_table(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn quant_table(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     quant_table_main(args, columns).unwrap_or_else(|failure| Run::from_failure(&failure))
 }
 
@@ -298,7 +285,7 @@ fn estimate_spec() -> Spec {
             opt(
                 &["--quant"],
                 "quant",
-                Kind::Text,
+                Kind::Utf8,
                 Some("후보 quantization 플래그(none/fp8/awq/...)"),
             ),
             opt(&["--max-model-len"], "max_model_len", Kind::Int, None),
@@ -327,14 +314,14 @@ fn estimate_spec() -> Spec {
                 Kind::Int,
                 Some("KV dtype 바이트(기본 2=fp16)"),
             ),
-            opt(&["--id"], "id", Kind::Text, Some("후보 id (선택)")),
+            opt(&["--id"], "id", Kind::Utf8, Some("후보 id (선택)")),
         ],
         group_required: false,
         positional: None,
     }
 }
 
-fn estimate_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
+fn estimate_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
     let spec = estimate_spec();
     let values = match exit_of(parse(&spec, args, columns)) {
         Ok(values) => values,
@@ -344,8 +331,8 @@ fn estimate_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
         let outcome = self_test();
         return Ok(Run::single_write(
             outcome.status,
-            PyStr::new(&outcome.stdout),
-            PyStr::new(&outcome.stderr),
+            outcome.stdout.to_string(),
+            outcome.stderr.to_string(),
         ));
     }
     let missing: Vec<&str> = [
@@ -366,39 +353,44 @@ fn estimate_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
         return Ok(Run {
             status: 2,
             writes: Vec::new(),
-            stdout: PyStr::default(),
-            stderr: PyStr::new(&format!(
+            stdout: String::new(),
+            stderr: format!(
                 "{usage}{}: error: {} 는 필수다(--self-test 는 예외)\n",
                 spec.prog,
                 missing.join(", ")
-            )),
+            ),
         });
     }
-    let parsed = load_json(&match values.get("parsed") {
-        Some(Value::Text(path)) => path.clone(),
-        _ => unreachable!("required above"),
-    })?;
-    let candidate = PyValue::Dict({
-        let mut dict = PyDict::new();
-        dict.set("id", arg(&values, "id"));
-        dict.set("quantization", arg(&values, "quant"));
-        dict.set("max_model_len", arg(&values, "max_model_len"));
-        dict.set("gpu_memory_utilization", arg(&values, "gmu"));
-        dict
-    });
-    let result = estimate(
-        &parsed,
-        &candidate,
-        &arg(&values, "tp"),
-        &arg(&values, "budget"),
-        &arg(&values, "margin"),
-        &arg_or(&values, "kv_bytes", PyValue::int(2)),
+    let parsed = read_model_json(&crate::model_files::record_path(
+        &match values.get("parsed") {
+            Some(Value::Text(path)) => crate::operation_record::os_value(path),
+            _ => unreachable!("required above"),
+        },
+        false,
+    )?)?;
+    let (Some(Value::Int(max_model_len)), Some(Value::Float(gmu))) =
+        (values.get("max_model_len"), values.get("gmu"))
+    else {
+        unreachable!("required above");
+    };
+    let candidate = Candidate {
+        id: arg(&values, "id"),
+        quantization: arg(&values, "quant"),
+        max_model_len: max_model_len.clone(),
+        gmu: *gmu,
+    };
+    let result = estimate_candidate(
+        EstimateModel::Report(parsed.value()),
+        candidate,
+        EstimateBudget::Configured(&estimate_limits(&values)),
     )?;
-    Ok(Run::done(println_text(dumps(&result)?)))
+    Ok(Run::done(println_text(dumps(&Record::Object(
+        result.to_record(),
+    ))?)))
 }
 
 /// `python estimate_vram.py ...`.
-pub fn estimate_vram(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn estimate_vram(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     estimate_main(args, columns).unwrap_or_else(|failure| Run::from_failure(&failure))
 }
 
@@ -467,72 +459,85 @@ fn rank_spec() -> Spec {
     }
 }
 
-fn rank_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
+fn rank_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
     let values = match exit_of(parse(&rank_spec(), args, columns)) {
         Ok(values) => values,
         Err(run) => return Ok(run),
     };
     let path = |dest: &str| match values.get(dest) {
-        Some(Value::Text(path)) => path.clone(),
+        Some(Value::Text(path)) => crate::operation_record::os_value(path),
         _ => unreachable!("required by the parser"),
     };
-    let parsed = load_json(&path("parsed"))?;
-    let tp = arg_or(&values, "tp", PyValue::int(1));
-    let (budget, margin) = (
-        arg(&values, "budget"),
-        arg_or(&values, "margin", PyValue::Float(0.90)),
-    );
-    let kv_bytes = arg_or(&values, "kv_bytes", PyValue::int(2));
-    let candidates = if matches!(values.get("auto"), Some(Value::Flag)) {
-        auto_candidates(&parsed, &tp)?
+    let parsed = read_model_json(&crate::model_files::record_path(&path("parsed"), false)?)?;
+    let model = EstimateModel::Report(parsed.value());
+    let limits = estimate_limits(&values);
+    let budget = EstimateBudget::Configured(&limits);
+    let result = if matches!(values.get("auto"), Some(Value::Flag)) {
+        rank_candidates(
+            model,
+            auto_candidates_for(model)?.into_iter().map(Ok),
+            budget,
+        )?
     } else {
-        let loaded = load_json(&path("candidates"))?;
-        let mut numbered = Vec::new();
-        for (index, item) in crate::pyexpr::items_of(&loaded)?.into_iter().enumerate() {
-            match item {
-                PyValue::Dict(mut dict) => {
-                    if !dict.contains_key("id") {
-                        dict.set("id", PyValue::str(&format!("r{}", index + 1)));
-                    }
-                    numbered.push(PyValue::Dict(dict));
-                }
-                other => {
-                    return Err(Failure::new(
-                        "AttributeError",
-                        &format!(
-                            "'{}' object has no attribute 'setdefault'",
-                            other.type_name()
-                        ),
-                    ));
-                }
-            }
-        }
-        PyValue::List(numbered)
+        let document = read_model_json(&crate::model_files::record_path(
+            &path("candidates"),
+            false,
+        )?)?;
+        let supplied = rank_input_rows(document.value())?;
+        let inputs = supplied
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| Candidate::from_rank_input(value, Some(index)));
+        rank_candidates(model, inputs, budget)?
     };
-    let result = rank(&parsed, &candidates, &tp, &budget, &margin, &kv_bytes)?;
     if matches!(values.get("json"), Some(Value::Flag)) {
-        return Ok(Run::done(println_text(dumps(&result)?)));
+        return Ok(Run::done(println_text(dumps(&Record::Object(
+            result.to_record(),
+        ))?)));
     }
-    Ok(Run::done(println_text(render_report(
-        &result, &parsed, &budget, &margin, &tp,
+    Ok(Run::done(println_text(render_ranking(
+        &result, model, &limits,
     )?)))
 }
 
+fn rank_input_rows(loaded: ModelValue<'_>) -> Res<Vec<ModelValue<'_>>> {
+    let setdefault_error = |kind| {
+        Error::new(
+            ErrorKind::Attribute,
+            format!("'{kind}' object has no attribute 'setdefault'"),
+        )
+    };
+    if let Some(candidates) = loaded.array() {
+        let candidates: Vec<_> = candidates.collect();
+        if let Some(item) = candidates.iter().find(|item| item.object().is_none()) {
+            return Err(setdefault_error(item.type_name()));
+        }
+        return Ok(candidates);
+    }
+    if loaded.object().is_some() || loaded.text().is_some() {
+        return if loaded.is_truthy() {
+            Err(setdefault_error("str"))
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    Err(Error::new(
+        ErrorKind::Type,
+        format!("'{}' object is not iterable", loaded.type_name()),
+    ))
+}
+
 /// `python rank_recipes.py ...`.
-pub fn rank_recipes(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn rank_recipes(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     rank_main(args, columns).unwrap_or_else(|failure| Run::from_failure(&failure))
 }
 
 /// One `print` of text that already ends with its newline: the text, then the newline, as two writes.
-fn print_writes(stdout: &PyStr) -> Vec<PyStr> {
-    let points = stdout.code_points();
-    if points.last() == Some(&u32::from('\n')) {
-        vec![
-            PyStr::from_code_points(points[..points.len() - 1].to_vec()),
-            PyStr::new("\n"),
-        ]
+fn print_writes(stdout: &str) -> Vec<Vec<u8>> {
+    if let Some(line) = stdout.strip_suffix('\n') {
+        vec![line.as_bytes().to_vec(), b"\n".to_vec()]
     } else {
-        vec![stdout.clone()]
+        vec![stdout.as_bytes().to_vec()]
     }
 }
 
@@ -541,7 +546,7 @@ fn print_writes(stdout: &PyStr) -> Vec<PyStr> {
 /// Standard output goes through [`TextStdout`](crate::stdio::TextStdout), so a failing descriptor reports at the same point
 /// CPython does: inside the `print` for a result of 8192 bytes or more (the uncaught `OSError` line, status 1), or at exit for
 /// a shorter one (the "Exception ignored" report and status 120). Standard error is written last-resort: its failures are
-/// ignored, as the interpreter ignores them. Text that cannot be encoded is the `UnicodeEncodeError` of the print.
+/// ignored, as the interpreter ignores them.
 pub fn emit(run: &Run) -> i32 {
     use crate::stdio::{inherited_stdout, os_failure, TextStdout};
     use std::io::{IsTerminal, Write};
@@ -551,9 +556,9 @@ pub fn emit(run: &Run) -> i32 {
         let (file, capacity) = match inherited_stdout() {
             Ok(pair) => pair,
             Err(error) => {
-                stderr_text.push_py(&os_failure(&error).line());
-                stderr_text.push_str("\n");
-                let _ = std::io::stderr().write_all(&stderr_text.to_backslashreplace_bytes());
+                stderr_text.push_str(&os_failure(&error).line());
+                stderr_text.push('\n');
+                let _ = std::io::stderr().write_all(stderr_text.as_bytes());
                 return 1;
             }
         };
@@ -567,32 +572,25 @@ pub fn emit(run: &Run) -> i32 {
         };
         let mut printing = Ok(());
         for text in &writes {
-            let bytes = match text.to_surrogateescape_bytes() {
-                Ok(bytes) => bytes,
-                Err(failure) => {
-                    printing = Err(Failure::new("UnicodeEncodeError", &failure.message()));
-                    break;
-                }
-            };
-            if let Err(error) = out.write(&bytes) {
+            if let Err(error) = out.write(text) {
                 printing = Err(os_failure(&error));
                 break;
             }
         }
         if let Err(failure) = printing {
             status = 1;
-            stderr_text.push_py(&failure.line());
-            stderr_text.push_str("\n");
+            stderr_text.push_str(&failure.line());
+            stderr_text.push('\n');
         }
         if let Err(error) = out.finish() {
             stderr_text.push_str(
                 "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
             );
-            stderr_text.push_py(&os_failure(&error).line());
-            stderr_text.push_str("\n");
+            stderr_text.push_str(&os_failure(&error).line());
+            stderr_text.push('\n');
             status = 120;
         }
     }
-    let _ = std::io::stderr().write_all(&stderr_text.to_backslashreplace_bytes());
+    let _ = std::io::stderr().write_all(stderr_text.as_bytes());
     status
 }

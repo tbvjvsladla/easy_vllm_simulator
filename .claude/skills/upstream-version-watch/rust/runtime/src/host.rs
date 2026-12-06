@@ -2,8 +2,8 @@
 //! import. The business code knows nothing else of the world.
 
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
 
 /// The installation the original's `import yaml` meets: the bundled PyYAML 6.0.3, or none.
@@ -46,17 +46,11 @@ impl YamlProfile {
             YamlProfile::Absent => Err(Box::new(Thrown {
                 raised: Raised::plain("ModuleNotFoundError", "No module named 'yaml'"),
                 ctors: Vec::new(),
-                bases: Some(
-                    [
-                        "ModuleNotFoundError",
-                        "ImportError",
-                        "Exception",
-                        "BaseException",
-                    ]
-                    .iter()
-                    .map(|name| name.to_string())
-                    .collect(),
-                ),
+                bases: Some(vec![
+                    ErrorKind::ModuleNotFound,
+                    ErrorKind::Import,
+                    ErrorKind::Exception,
+                ]),
             })),
         }
     }
@@ -65,13 +59,16 @@ impl YamlProfile {
 /// The streams and the trace of a call.
 pub trait Sink {
     /// One `sys.stdout.write(text)`. The failure is the exception of that write (a `print` propagates it into the business code).
-    fn out(&mut self, text: &PyStr) -> Done<()>;
+    fn out(&mut self, text: &str) -> Done<()> {
+        self.out_bytes(text.as_bytes())
+    }
+    fn out_bytes(&mut self, bytes: &[u8]) -> Done<()>;
     /// One `sys.stderr.write(text)` of a `print(..., file=sys.stderr)`.
-    fn err(&mut self, text: &PyStr) -> Done<()>;
+    fn err(&mut self, text: &str) -> Done<()>;
     /// argparse's help write (`_print_message`): a failure it swallows is dropped here, any other stops the parser (see `take_parser_failure`).
-    fn parser_help(&mut self, help: &PyStr);
+    fn parser_help(&mut self, help: &str);
     /// argparse's usage and error-message writes, in that order, the second only when the first did not stop the parser.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr);
+    fn parser_error(&mut self, usage: &str, message: &str);
     /// The exception an argparse output write raised that argparse does NOT swallow: the parser stopped at that write, so it, not the
     /// `SystemExit`, is the outcome of the parse. Taken once.
     fn take_parser_failure(&mut self) -> Option<Box<Thrown>> {
@@ -81,7 +78,7 @@ pub trait Sink {
     fn tracing(&self) -> bool {
         false
     }
-    fn trace(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn trace(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
 }
 
 /// A sink that also answers the original's `import yaml` at the point the original makes it.
@@ -91,7 +88,7 @@ pub trait Host: Sink {
 
 /// `except (AttributeError, OSError): pass` of `ArgumentParser._print_message`: whether the exception is one of those or a subclass.
 pub fn argparse_swallows(thrown: &Thrown) -> bool {
-    thrown.is_a("OSError") || thrown.is_a("AttributeError")
+    thrown.is_a(ErrorKind::Io) || thrown.is_a(ErrorKind::Attribute)
 }
 
 /// The outcome of one argparse output write: `Some` only for an exception argparse does not swallow.

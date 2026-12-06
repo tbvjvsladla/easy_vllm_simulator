@@ -17,7 +17,8 @@ use crate::{artifacts, branch, evidence, naming};
 
 pub type DeriveNameFn = Rc<dyn Fn(&J, &J) -> HR<DerivedName>>;
 pub type BindingPathFn = Rc<dyn Fn(&J, Option<&Path>) -> HR<Option<String>>>;
-pub type CommitPayloadFn = Rc<dyn Fn(&Path, &Path, &str, &str, Option<&str>, Option<&str>) -> HR<String>>;
+pub type CommitPayloadFn =
+    Rc<dyn Fn(&Path, &Path, &str, &str, Option<&str>, Option<&str>) -> HR<String>>;
 /// `artifacts.collect(repo, ev, payload_dir, runner=...)` — `ev` mutable (the original's hook mutates its argument).
 pub type CollectFn = Rc<dyn Fn(&Path, &mut J, &Path, &J) -> HR<J>>;
 pub type FromCampaignFn = Rc<dyn Fn(&Path, &J, &J, &J, &J) -> HR<J>>;
@@ -69,7 +70,14 @@ pub fn binding_artifact_path(manifest: &J, repo: Option<&Path>) -> HR<Option<Str
     }
 }
 
-pub fn commit_payload(repo: &Path, payload: &Path, message: &str, utc: &str, guide: Option<&str>, remote: Option<&str>) -> HR<String> {
+pub fn commit_payload(
+    repo: &Path,
+    payload: &Path,
+    message: &str,
+    utc: &str,
+    guide: Option<&str>,
+    remote: Option<&str>,
+) -> HR<String> {
     match get().commit_payload {
         Some(h) => h(repo, payload, message, utc, guide, remote),
         None => branch::commit_payload(repo, payload, message, utc, guide, remote),

@@ -9,16 +9,19 @@
 use crate::argv::{self, Outcome, Spec};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
 use crate::report_support::Diagnostics;
 use crate::terminal;
+use std::ffi::OsString;
+use std::path::Path;
 
 /// One write to `sys.stdout`.
 pub enum StdoutWrite {
     /// `sys.stdout.write(text)`.
-    Plain(PyStr),
+    Plain(String),
     /// `print(text)`.
-    Line(PyStr),
+    Line(String),
+    /// A line containing a filesystem path, encoded as OS bytes.
+    PathLine(Vec<u8>),
 }
 
 /// The output of one run, filled in as the program proceeds.
@@ -29,12 +32,20 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn print(&mut self, text: PyStr) {
+    pub fn print(&mut self, text: String) {
         self.stdout.push(StdoutWrite::Line(text));
     }
 
-    pub fn write_plain(&mut self, text: PyStr) {
+    pub fn write_plain(&mut self, text: String) {
         self.stdout.push(StdoutWrite::Plain(text));
+    }
+
+    pub fn print_path(&mut self, path: &Path) {
+        self.print_path_line(path.as_os_str().as_encoded_bytes().to_vec());
+    }
+
+    pub fn print_path_line(&mut self, line: Vec<u8>) {
+        self.stdout.push(StdoutWrite::PathLine(line));
     }
 
     pub fn warn(&mut self, text: &str) {
@@ -45,34 +56,24 @@ impl Run {
 /// How a run that ended with `failure` leaves the process: a `SystemExit` is its code (a text message is printed and
 /// is status 1); any other exception is the traceback marker and `Class: message`, status 1.
 fn status_of(run: &mut Run, failure: &Failure) -> i32 {
-    if failure.class == "SystemExit" {
-        return match failure
-            .message
-            .to_utf8()
-            .and_then(|m| m.parse::<i32>().ok())
-        {
-            Some(code) => code,
-            None => {
-                if failure.message.equals("None") {
-                    0
-                } else {
-                    run.diagnostics.write(&failure.message);
-                    run.diagnostics.write_str("\n");
-                    1
-                }
-            }
-        };
+    match failure {
+        Failure::Exit(status) => return *status,
+        Failure::ExitReason(reason) => {
+            run.diagnostics.write_str(reason);
+            run.diagnostics.write_str("\n");
+            return 1;
+        }
+        _ => {}
     }
     run.diagnostics.write_str(TRACEBACK_HEADER);
     // Exceptions defined in the imported naming module print with the module's name; those of `__main__` do not.
     if matches!(
-        failure.class,
-        crate::bench_naming::NAMING_COLLISION_EXHAUSTED
-            | crate::bench_naming::NAMING_SOURCE_UNREADABLE
+        failure,
+        Failure::NamingCollisionExhausted(_) | Failure::NamingSourceUnreadable(_)
     ) {
         run.diagnostics.write_str("doc_naming.");
     }
-    run.diagnostics.write(&failure.line());
+    run.diagnostics.write_str(&failure.line());
     run.diagnostics.write_str("\n");
     1
 }
@@ -88,13 +89,14 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
         let result = match write {
             StdoutWrite::Plain(text) => io.write_plain(text),
             StdoutWrite::Line(text) => io.print(text),
+            StdoutWrite::PathLine(line) => io.print_encoded(line),
         };
         if let Err(failure) = result {
-            let so_far = run.diagnostics.text().to_utf8().unwrap_or_default();
-            return crate::cli::print_failed(io, &failure, &so_far);
+            let so_far = run.diagnostics.text();
+            return crate::cli::print_failed(io, &failure, so_far);
         }
     }
-    write_stderr(io, run.diagnostics.text());
+    let _ = std::io::Write::write_all(io.stderr, run.diagnostics.text().as_bytes());
     status
 }
 
@@ -102,7 +104,7 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
 /// complete runs (help, or the usage and error text with status 2).
 pub fn parse_or_finish(
     spec: &Spec,
-    args: &[PyStr],
+    args: &[OsString],
     io: &mut Streams<'_>,
 ) -> Result<argv::Matches, i32> {
     match argv::parse_with(spec, args) {
@@ -112,13 +114,9 @@ pub fn parse_or_finish(
             Err(io.finish(0))
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
-                "{}{}: error: ",
-                spec.usage(terminal::columns()),
-                spec.prog
-            ));
-            text.push_py(&message);
-            text.push_str("\n");
+            let mut text = format!("{}{}: error: ", spec.usage(terminal::columns()), spec.prog);
+            text.push_str(&message);
+            text.push('\n');
             write_stderr(io, &text);
             Err(io.finish(2))
         }
@@ -126,11 +124,11 @@ pub fn parse_or_finish(
 }
 
 /// `parser.error(message)` after a successful parse: usage, `prog: error: message`, status 2.
-pub fn parser_error(spec: &Spec, message: &str) -> (PyStr, i32) {
+pub fn parser_error(spec: &Spec, message: &str) -> (String, i32) {
     let text = format!(
         "{}{}: error: {message}\n",
         spec.usage(terminal::columns()),
         spec.prog
     );
-    (PyStr::new(&text), 2)
+    (text, 2)
 }

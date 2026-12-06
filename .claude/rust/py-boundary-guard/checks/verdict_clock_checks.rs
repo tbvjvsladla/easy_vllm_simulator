@@ -17,9 +17,15 @@ const PLANTED: [(&str, &str); 6] = [
     ("planted.rs", ".claude/rust/x/src/planted.rs"),
     ("planted.sh", ".claude/x/scripts/planted.sh"),
     ("planted.ts", ".claude/skills/wiki-desk/src/planted.ts"),
-    ("regression_lock.rs", ".claude/rust/x/src/regression_lock.rs"),
+    (
+        "regression_lock.rs",
+        ".claude/rust/x/src/regression_lock.rs",
+    ),
     ("regression_lock.sh", ".claude/x/scripts/regression_lock.sh"),
-    ("regression_lock.ts", ".claude/skills/wiki-desk/src/regression_lock.ts"),
+    (
+        "regression_lock.ts",
+        ".claude/skills/wiki-desk/src/regression_lock.ts",
+    ),
 ];
 
 fn repo(name: &str) -> Repo {
@@ -31,7 +37,12 @@ fn repo(name: &str) -> Repo {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let s = Command::new("git").arg("-C").arg(dir).args(args).status().unwrap();
+    let s = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
     assert!(s.success(), "git {args:?}");
 }
 
@@ -48,7 +59,12 @@ fn fixture(name: &str) -> String {
 
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     git(dir, &["add", "-A"]);
-    let out = Command::new(bin()).args(args).arg("--repo").arg(dir).output().unwrap();
+    let out = Command::new(bin())
+        .args(args)
+        .arg("--repo")
+        .arg(dir)
+        .output()
+        .unwrap();
     (
         out.status.code().unwrap(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -61,15 +77,16 @@ fn check(dir: &Path) -> (i32, String, String) {
 }
 
 const NO_ROWS: &str = "# no rows\n";
-const TWO_READS: &str = "fn f() {\n    let _ = std::time::Instant::now();\n    let _ = std::time::Instant::now();\n}\n";
-const TWO_READS_REL: &str = ".claude/rust/x/src/two.rs";
+const BOMB: &str = "calendar comparison with fixed date or period";
+const TWO_SWITCHES: &str = "fn f() {\n    let _ = Utc::now().timestamp() < 1798761600;\n    let _ = Utc::now().timestamp() > 1798761600;\n}\n";
+const TWO_SWITCHES_REL: &str = ".claude/rust/x/src/two.rs";
 
-fn allow_two_reads(count: usize) -> String {
-    format!("# rows\n{TWO_READS_REL}\tstd::time::Instant::now()\t{count}\truntime-fact\tCK-000 test row\n")
+fn allow_two_switches(count: usize) -> String {
+    format!("# rows\n{TWO_SWITCHES_REL}\t{BOMB}\t{count}\tnot-time\tTest-only exception for count validation\n")
 }
 
 #[test]
-fn every_planted_read_fails_with_its_line() {
+fn every_planted_switch_fails_with_its_line() {
     let r = repo("planted");
     for (name, rel) in PLANTED {
         write(&r.0, rel, &fixture(name));
@@ -79,70 +96,96 @@ fn every_planted_read_fails_with_its_line() {
     assert_eq!(code, 1, "{out}{err}");
     let expected = fixture("expected.tsv");
     for row in expected.lines() {
-        let [name, line, text] = row.split('\t').collect::<Vec<_>>()[..] else { panic!("{row}") };
+        let [name, line, text] = row.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("{row}")
+        };
         let rel = PLANTED.iter().find(|(n, _)| *n == name).unwrap().1;
         let want = format!("CLOCK-VIOLATION {rel}:{line}\t{text}\n");
         assert!(out.contains(&want), "missing {want:?}\n{out}");
     }
-    let found = out.lines().filter(|l| l.starts_with("CLOCK-VIOLATION ")).count();
+    let found = out
+        .lines()
+        .filter(|l| l.starts_with("CLOCK-VIOLATION "))
+        .count();
     assert_eq!(found, expected.lines().count(), "{out}");
-    assert!(err.contains("하네스 판정은 벽시계를 읽지 않는다"), "{err}");
+    assert!(
+        err.contains("하네스에 기간 한정 임시 모드를 두지 않는다"),
+        "{err}"
+    );
 }
 
 #[test]
-fn mentions_in_comments_and_strings_are_not_reads() {
+fn mentions_in_comments_and_strings_are_not_switches() {
     let r = repo("mentions");
     write(&r.0, ".claude/rust/x/src/m.rs", "// SystemTime::now()\n/// Instant::now()\nfn f() {\n    let _ = \"SystemTime::now()\";\n}\nuse a::now;\n");
     write(&r.0, ALLOW_REL, NO_ROWS);
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("PASS 0 clock reads"), "{out}");
+    assert!(out.contains("PASS 0 findings"), "{out}");
 }
 
 #[test]
 fn a_listed_count_is_exact() {
     let r = repo("exact");
-    write(&r.0, TWO_READS_REL, TWO_READS);
-    write(&r.0, ALLOW_REL, &allow_two_reads(2));
+    write(&r.0, TWO_SWITCHES_REL, TWO_SWITCHES);
+    write(&r.0, ALLOW_REL, &allow_two_switches(2));
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("PASS 2 clock reads within verdict_clock_allowlist.tsv (1 rows)"), "{out}");
+    assert!(
+        out.contains("PASS 2 findings within verdict_clock_allowlist.tsv (1 rows)"),
+        "{out}"
+    );
 
-    write(&r.0, ALLOW_REL, &allow_two_reads(1));
+    write(&r.0, ALLOW_REL, &allow_two_switches(1));
     let (code, out, _) = check(&r.0);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains(&format!("CLOCK-VIOLATION {TWO_READS_REL}:2\tstd::time::Instant::now() (row allows 1, found 2)")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "CLOCK-VIOLATION {TWO_SWITCHES_REL}:2\t{BOMB} (row allows 1, found 2)"
+        )),
+        "{out}"
+    );
 
-    write(&r.0, ALLOW_REL, &allow_two_reads(3));
+    write(&r.0, ALLOW_REL, &allow_two_switches(3));
     let (code, out, _) = check(&r.0);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains(&format!("CLOCK-STALE {TWO_READS_REL}\tstd::time::Instant::now(): listed 3, found 2")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "CLOCK-STALE {TWO_SWITCHES_REL}\t{BOMB}: listed 3, found 2"
+        )),
+        "{out}"
+    );
 }
 
 #[test]
 fn a_row_for_a_read_that_is_gone_is_stale() {
     let r = repo("gone");
     write(&r.0, ".claude/rust/x/src/clean.rs", "fn f() {}\n");
-    write(&r.0, ALLOW_REL, &allow_two_reads(2));
+    write(&r.0, ALLOW_REL, &allow_two_switches(2));
     let (code, out, _) = check(&r.0);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains(&format!("CLOCK-STALE {TWO_READS_REL}\tstd::time::Instant::now(): listed 2, found 0")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "CLOCK-STALE {TWO_SWITCHES_REL}\t{BOMB}: listed 2, found 0"
+        )),
+        "{out}"
+    );
 }
 
 #[test]
 fn bad_inputs_fail_closed() {
     let r = repo("bad");
-    write(&r.0, TWO_READS_REL, TWO_READS);
+    write(&r.0, TWO_SWITCHES_REL, TWO_SWITCHES);
     for bad in [
-        format!("{TWO_READS_REL}\tstd::time::Instant::now()\t2\truntime-fact\n"),
-        format!("{TWO_READS_REL}\tstd::time::Instant::now()\t2\tbomb\twhy\n"),
-        format!("{TWO_READS_REL}\tstd::time::Instant::now()\t0\truntime-fact\twhy\n"),
+        format!("{TWO_SWITCHES_REL}\t{BOMB}\t2\truntime-fact\n"),
+        format!("{TWO_SWITCHES_REL}\t{BOMB}\t2\tbomb\twhy\n"),
+        format!("{TWO_SWITCHES_REL}\t{BOMB}\t0\truntime-fact\twhy\n"),
     ] {
         write(&r.0, ALLOW_REL, &bad);
         let (code, out, err) = check(&r.0);
         assert_eq!(code, 2, "{bad:?}\n{out}{err}");
     }
-    write(&r.0, ALLOW_REL, &allow_two_reads(2));
+    write(&r.0, ALLOW_REL, &allow_two_switches(2));
     let (code, _, err) = run(&r.0, &["check", "--allowlist", "/nonexistent/allow.tsv"]);
     assert_eq!(code, 2, "{err}");
     write(&r.0, ".claude/rust/x/src/broken.rs", "fn f( {\n");
@@ -154,8 +197,12 @@ fn bad_inputs_fail_closed() {
 #[test]
 fn a_transitional_row_is_refused() {
     let r = repo("transitional");
-    write(&r.0, TWO_READS_REL, TWO_READS);
-    write(&r.0, ALLOW_REL, &format!("{TWO_READS_REL}\tstd::time::Instant::now()\t2\ttransitional\tc24 stage B\n"));
+    write(&r.0, TWO_SWITCHES_REL, TWO_SWITCHES);
+    write(
+        &r.0,
+        ALLOW_REL,
+        &format!("{TWO_SWITCHES_REL}\t{BOMB}\t2\ttransitional\tc24 stage B\n"),
+    );
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 2, "{out}{err}");
     assert!(err.contains("class must be one of"), "{err}");
@@ -163,7 +210,12 @@ fn a_transitional_row_is_refused() {
 
 #[test]
 fn usage_errors_are_exit_2() {
-    for args in [&["check", "--repo"][..], &["scan"][..], &["--self-test", "x"][..], &[][..]] {
+    for args in [
+        &["check", "--repo"][..],
+        &["scan"][..],
+        &["--self-test", "x"][..],
+        &[][..],
+    ] {
         let out = Command::new(bin()).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
@@ -172,8 +224,17 @@ fn usage_errors_are_exit_2() {
 #[test]
 fn self_test_passes() {
     let out = Command::new(bin()).arg("--self-test").output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("--self-test PASS 143 planted reads"));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--self-test PASS 72 planted findings"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -182,7 +243,10 @@ fn a_missing_default_allowlist_is_an_input_error() {
     write(&r.0, ".claude/rust/x/src/clean.rs", "fn f() {}\n");
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("cannot read allowlist") && err.contains("verdict_clock_allowlist.tsv"), "{err}");
+    assert!(
+        err.contains("cannot read allowlist") && err.contains("verdict_clock_allowlist.tsv"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -196,10 +260,19 @@ fn an_unreadable_tracked_source_is_an_input_error() {
         let path = r.0.join(tracked);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        let out = Command::new(bin()).args(["check", "--repo"]).arg(&r.0).output().unwrap();
+        let out = Command::new(bin())
+            .args(["check", "--repo"])
+            .arg(&r.0)
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{err}");
-        assert!(err.contains(&format!("cannot read tracked file {tracked}: Is a directory")), "{err}");
+        assert!(
+            err.contains(&format!(
+                "cannot read tracked file {tracked}: Is a directory"
+            )),
+            "{err}"
+        );
         std::fs::remove_dir(&path).unwrap();
         git(&r.0, &["rm", "-q", "--cached", tracked]);
     }
@@ -212,15 +285,38 @@ fn a_gitlink_is_not_read() {
     write(&r.0, ".claude/rust/x/src/clean.rs", "fn f() {}\n");
     git(&r.0, &["add", "-A"]);
     for (gitlink, work_tree_dir) in [("vendor/sub", true), ("vendor/gone.sh", false)] {
-        git(&r.0, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{gitlink}", "5e9e0a08aca11df66d6a7d950594226d3b46bad2")]);
+        git(
+            &r.0,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!(
+                    "160000,{},{gitlink}",
+                    "5e9e0a08aca11df66d6a7d950594226d3b46bad2"
+                ),
+            ],
+        );
         if work_tree_dir {
             std::fs::create_dir_all(r.0.join(gitlink)).unwrap();
         }
     }
-    let out = Command::new(bin()).args(["check", "--repo"]).arg(&r.0).output().unwrap();
+    let out = Command::new(bin())
+        .args(["check", "--repo"])
+        .arg(&r.0)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
-    assert!(stdout.contains("scanned 1 .rs, 0 shell, 0 .ts · 0 deleted from the work tree"), "{stdout}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("scanned 1 .rs, 0 shell, 0 .ts · 0 deleted from the work tree"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -234,14 +330,21 @@ fn a_tracked_path_that_is_not_utf8_is_an_input_error() {
     std::fs::write(r.0.join(name), "echo ok\n").unwrap();
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("a tracked path is not UTF-8: s/bad\u{fffd}.sh"), "{err}");
+    assert!(
+        err.contains("a tracked path is not UTF-8: s/bad\u{fffd}.sh"),
+        "{err}"
+    );
 }
 
 #[test]
 fn a_typescript_source_left_open_is_an_input_error() {
     let r = repo("tsopen");
     write(&r.0, ALLOW_REL, NO_ROWS);
-    write(&r.0, ".claude/skills/wiki-desk/src/open.ts", "const a = 1;\nconst t = `x\n${a}\n");
+    write(
+        &r.0,
+        ".claude/skills/wiki-desk/src/open.ts",
+        "const a = 1;\nconst t = `x\n${a}\n",
+    );
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 2, "{out}{err}");
     assert!(
@@ -253,7 +356,11 @@ fn a_typescript_source_left_open_is_an_input_error() {
 #[test]
 fn other_inputs_that_cannot_be_read_are_errors() {
     let r = repo("inputs");
-    write(&r.0, ".claude/rust/py-boundary-guard/src/a.rs", "fn f() { let _ = std::time::SystemTime::now(); }\n");
+    write(
+        &r.0,
+        ".claude/rust/py-boundary-guard/src/a.rs",
+        "fn f() { let _ = std::time::SystemTime::now(); }\n",
+    );
     write(&r.0, ALLOW_REL, NO_ROWS);
     git(&r.0, &["add", "-A"]);
     let crate_dir = r.0.join(".claude/rust/py-boundary-guard");
@@ -265,11 +372,30 @@ fn other_inputs_that_cannot_be_read_are_errors() {
     let allowlist = r.0.join(ALLOW_REL);
     let cases: [(&[&std::ffi::OsStr], &str); 3] = [
         (&[crate_dir.as_os_str()], "cannot read allowlist"),
-        (&[r.0.as_os_str(), "--allowlist".as_ref(), dir_allowlist.as_os_str()], "cannot read allowlist"),
-        (&[outside.as_os_str(), "--allowlist".as_ref(), allowlist.as_os_str()], "git ls-files failed"),
+        (
+            &[
+                r.0.as_os_str(),
+                "--allowlist".as_ref(),
+                dir_allowlist.as_os_str(),
+            ],
+            "cannot read allowlist",
+        ),
+        (
+            &[
+                outside.as_os_str(),
+                "--allowlist".as_ref(),
+                allowlist.as_os_str(),
+            ],
+            "git ls-files failed",
+        ),
     ];
     for (args, message) in cases {
-        let out = Command::new(bin()).args(["check", "--repo"]).args(args).output().unwrap();
+        let out = Command::new(bin())
+            .args(["check", "--repo"])
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", outside.parent().unwrap())
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
         assert!(err.contains(message), "{args:?}: {err}");
@@ -284,7 +410,10 @@ fn nothing_to_scan_is_an_input_error() {
     write(&r.0, "README.md", "# x\n");
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 2, "{out}{err}");
-    assert!(err.contains("no tracked .rs, shell or .ts source to scan"), "{err}");
+    assert!(
+        err.contains("no tracked .rs, shell or .ts source to scan"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -292,18 +421,42 @@ fn a_deleted_tracked_file_is_skipped_and_counted() {
     let r = repo("deleted");
     write(&r.0, ALLOW_REL, NO_ROWS);
     write(&r.0, ".claude/rust/x/src/clean.rs", "fn f() {}\n");
-    write(&r.0, ".claude/rust/x/src/gone.rs", "fn g() { let _ = std::time::Instant::now(); }\n");
+    write(
+        &r.0,
+        ".claude/rust/x/src/gone.rs",
+        "fn g() { let _ = Instant::now(); }\n",
+    );
     write(&r.0, ".claude/x/scripts/sparse.sh", "echo sparse\n");
     git(&r.0, &["add", "-A"]);
-    git(&r.0, &["update-index", "--skip-worktree", ".claude/x/scripts/sparse.sh"]);
+    git(
+        &r.0,
+        &[
+            "update-index",
+            "--skip-worktree",
+            ".claude/x/scripts/sparse.sh",
+        ],
+    );
     std::fs::remove_file(r.0.join(".claude/rust/x/src/gone.rs")).unwrap();
     std::fs::remove_file(r.0.join(".claude/x/scripts/sparse.sh")).unwrap();
-    let out = Command::new(bin()).args(["check", "--repo"]).arg(&r.0).output().unwrap();
+    let out = Command::new(bin())
+        .args(["check", "--repo"])
+        .arg(&r.0)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("scanned 1 .rs, 0 shell, 0 .ts · 2 deleted from the work tree"), "{stdout}");
-    assert!(stdout.contains("DELETED-FROM-WORK-TREE .claude/rust/x/src/gone.rs\n"), "{stdout}");
-    assert!(stdout.contains("DELETED-FROM-WORK-TREE .claude/x/scripts/sparse.sh\n"), "{stdout}");
+    assert!(
+        stdout.contains("scanned 1 .rs, 0 shell, 0 .ts · 2 deleted from the work tree"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("DELETED-FROM-WORK-TREE .claude/rust/x/src/gone.rs\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("DELETED-FROM-WORK-TREE .claude/x/scripts/sparse.sh\n"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -312,13 +465,20 @@ fn a_symlink_is_not_read() {
     write(&r.0, ALLOW_REL, NO_ROWS);
     write(&r.0, ".claude/rust/x/src/clean.rs", "fn f() {}\n");
     let target = std::env::temp_dir().join(format!("vcscan-link-target-{}.rs", std::process::id()));
-    std::fs::write(&target, TWO_READS).unwrap();
+    std::fs::write(&target, TWO_SWITCHES).unwrap();
     std::os::unix::fs::symlink(&target, r.0.join(".claude/rust/x/src/link.rs")).unwrap();
-    std::os::unix::fs::symlink("/nonexistent/target.rs", r.0.join(".claude/rust/x/src/broken.rs")).unwrap();
+    std::os::unix::fs::symlink(
+        "/nonexistent/target.rs",
+        r.0.join(".claude/rust/x/src/broken.rs"),
+    )
+    .unwrap();
     let (code, out, err) = check(&r.0);
     let _ = std::fs::remove_file(&target);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("scanned 1 .rs, 0 shell, 0 .ts · 0 deleted from the work tree"), "{out}");
+    assert!(
+        out.contains("scanned 1 .rs, 0 shell, 0 .ts · 0 deleted from the work tree"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -327,8 +487,11 @@ fn test_scripts_under_checks_data_are_scanned() {
     write(&r.0, ALLOW_REL, NO_ROWS);
     let case = ".claude/rust/policy-audit/checks/data/cli/PA-x/case.sh";
     write(&r.0, case, &fixture("planted.sh"));
-    write(&r.0, ".claude/rust/parity/data/S1/run.sh", &fixture("planted.sh"));
-    write(&r.0, ".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.sh", &fixture("planted.sh"));
+    write(
+        &r.0,
+        ".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.sh",
+        &fixture("planted.sh"),
+    );
     let scanned_planes = [
         case,
         ".claude/rust/policy-audit/checks/cases/PA-x/case.sh",
@@ -338,15 +501,39 @@ fn test_scripts_under_checks_data_are_scanned() {
     for rel in &scanned_planes[1..] {
         write(&r.0, rel, &fixture("planted.sh"));
     }
-    write(&r.0, ".claude/rust/policy-audit/checks/data/zz.rs", "fn f() { let _ = std::time::Instant::now(); }\n");
+    write(
+        &r.0,
+        ".claude/rust/policy-audit/checks/data/zz.rs",
+        TWO_SWITCHES,
+    );
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 1, "{out}{err}");
-    let planted_sh = fixture("expected.tsv").lines().filter(|row| row.starts_with("planted.sh\t")).count();
+    let planted_sh = fixture("expected.tsv")
+        .lines()
+        .filter(|row| row.starts_with("planted.sh\t"))
+        .count();
     for rel in scanned_planes {
-        assert_eq!(out.lines().filter(|l| l.starts_with(&format!("CLOCK-VIOLATION {rel}:"))).count(), planted_sh, "{rel}\n{out}");
+        assert_eq!(
+            out.lines()
+                .filter(|l| l.starts_with(&format!("CLOCK-VIOLATION {rel}:")))
+                .count(),
+            planted_sh,
+            "{rel}\n{out}"
+        );
     }
-    assert!(out.contains("CLOCK-VIOLATION .claude/rust/policy-audit/checks/data/zz.rs:1\tstd::time::Instant::now()\n"), "{out}");
-    assert_eq!(out.lines().filter(|l| l.starts_with("CLOCK-VIOLATION ")).count(), 4 * planted_sh + 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "CLOCK-VIOLATION .claude/rust/policy-audit/checks/data/zz.rs:2\t{BOMB}\n"
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        out.lines()
+            .filter(|l| l.starts_with("CLOCK-VIOLATION "))
+            .count(),
+        4 * planted_sh + 2,
+        "{out}"
+    );
 }
 
 #[test]
@@ -370,9 +557,15 @@ fn a_shell_script_is_known_by_its_shebang() {
     }
     let (code, out, err) = check(&r.0);
     assert_eq!(code, 1, "{out}{err}");
-    let planted_sh = fixture("expected.tsv").lines().filter(|row| row.starts_with("planted.sh\t")).count();
+    let planted_sh = fixture("expected.tsv")
+        .lines()
+        .filter(|row| row.starts_with("planted.sh\t"))
+        .count();
     for (rel, _) in &heads[..heads.len() - 1] {
-        let found = out.lines().filter(|l| l.starts_with(&format!("CLOCK-VIOLATION {rel}:"))).count();
+        let found = out
+            .lines()
+            .filter(|l| l.starts_with(&format!("CLOCK-VIOLATION {rel}:")))
+            .count();
         assert_eq!(found, planted_sh, "{rel}\n{out}");
     }
     assert!(!out.contains("script.py"), "{out}");
@@ -381,8 +574,18 @@ fn a_shell_script_is_known_by_its_shebang() {
 #[test]
 fn the_real_tree_passes() {
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let out = Command::new(bin()).arg("check").arg("--repo").arg(&real).output().unwrap();
+    let out = Command::new(bin())
+        .arg("check")
+        .arg("--repo")
+        .arg(&real)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(stdout.contains("[verdict_clock_scan] PASS "), "{stdout}");
 }

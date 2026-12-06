@@ -9,10 +9,7 @@
 //! that DO exercise the role library (the unused 617-digit key and cycle, the 5000-digit value, a violation) run it for
 //! real. No Python runs anywhere in this file.
 
-use agent_runtime_support::pyvalue::{
-    DictKey as QKey, NonStringKey as QNonStringKey, Opaque as QOpaque, PyDict as QDict,
-    PyValue as Q, Typed,
-};
+use agent_runtime_support::json::wire::{self, Record};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,11 +17,10 @@ use sweep_stop::classify_cell::{
     bench_mode_record_path, events_node_plan, read_bench_mode_record, scan_node_events,
     write_bench_mode_record, Diagnostics,
 };
-use sweep_stop::classify_cell_owner::{Owners, BRIDGE_ERROR, CONFIGURATION_ERROR};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use sweep_stop::classify_cell_owner::Owners;
+use sweep_stop::error::ErrorKind;
 use sweep_stop::role_bridge::{RoleFailure, RoleSource};
+use sweep_stop::typed_wire::{Argument as Q, Container, EntryKey};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -41,12 +37,19 @@ fn put(root: &Path, relative: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("write");
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    Record::String(text.to_owned().into())
 }
 
-fn json(text: &str) -> PyValue {
-    loads(text).expect("fixture JSON")
+fn shown(value: &Record) -> String {
+    value
+        .text()
+        .and_then(|text| text.as_str())
+        .map_or_else(|| value.repr(), str::to_owned)
+}
+
+fn json(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("fixture JSON").root())
 }
 
 fn leftovers(directory: &Path) -> Vec<String> {
@@ -118,9 +121,9 @@ fn a_record_that_cannot_be_encoded_leaves_the_old_record_and_no_temporary_file()
         (r#"["\udcff"]"#, "character '\\udcff' in position 5"),
     ] {
         let failure = write_bench_mode_record(&sweep, &json(record)).expect_err(record);
-        assert_eq!(failure.class, "UnicodeEncodeError", "{record}");
+        assert_eq!(failure.class(), "UnicodeEncodeError", "{record}");
         assert_eq!(
-            failure.message.to_utf8().expect("ASCII message"),
+            failure.message(),
             format!("'utf-8' codec can't encode {position}: surrogates not allowed"),
             "{record}"
         );
@@ -139,8 +142,8 @@ fn a_record_slot_that_is_a_directory_fails_in_replace_and_is_cleaned_up() {
     let sweep = s(root.join("sweep_index.json").to_str().expect("UTF-8"));
     let failure =
         write_bench_mode_record(&sweep, &json("{}")).expect_err("a directory is not replaced");
-    assert_eq!(failure.class, "IsADirectoryError");
-    let message = failure.message.to_utf8().expect("message");
+    assert_eq!(failure.class(), "IsADirectoryError");
+    let message = failure.message();
     assert!(
         message.starts_with("[Errno 21] Is a directory: '"),
         "{message}"
@@ -186,8 +189,8 @@ fn a_missing_directory_is_the_open_error_of_the_temporary_name() {
         .to_str()
         .expect("UTF-8"));
     let failure = write_bench_mode_record(&sweep, &json("{}")).expect_err("no directory");
-    assert_eq!(failure.class, "FileNotFoundError");
-    let message = failure.message.to_utf8().expect("message");
+    assert_eq!(failure.class(), "FileNotFoundError");
+    let message = failure.message();
     assert!(
         message.starts_with("[Errno 2] No such file or directory: '"),
         "{message}"
@@ -199,10 +202,9 @@ fn a_missing_directory_is_the_open_error_of_the_temporary_name() {
 fn reading_a_record_never_folds_absence_damage_or_staleness_into_a_mode() {
     let root = scratch("read");
     let sweep = s(root.join("sweep_index.json").to_str().expect("UTF-8"));
-    let read =
-        |index: &PyValue| read_bench_mode_record(&sweep, index, &PyValue::None).expect("read");
-    let status = |pair: &PyValue| match pair {
-        PyValue::Tuple(items) => items[1].display_text().to_utf8().expect("text"),
+    let read = |index: &Record| read_bench_mode_record(&sweep, index, &Record::Null).expect("read");
+    let status = |pair: &Record| match pair {
+        Record::Array(items) => shown(&items[1]),
         other => panic!("not a pair: {}", other.repr()),
     };
     assert!(status(&read(&json("{}"))).starts_with("absent(bench_mode.json 부재"));
@@ -232,7 +234,7 @@ fn reading_a_record_never_folds_absence_damage_or_staleness_into_a_mode() {
 
 // ── scan_node_events: glob and event-file reading ────────────────────────────────
 
-fn scan(repo: &Path, plan: &str) -> (PyValue, Diagnostics) {
+fn scan(repo: &Path, plan: &str) -> (Record, Diagnostics) {
     let mut diagnostics = Diagnostics::default();
     let scans = scan_node_events(
         &s(repo.to_str().expect("UTF-8")),
@@ -243,20 +245,21 @@ fn scan(repo: &Path, plan: &str) -> (PyValue, Diagnostics) {
     (scans, diagnostics)
 }
 
-fn files_of(scans: &PyValue, repo: &Path) -> Vec<String> {
-    let PyValue::List(entries) = scans else {
+fn files_of(scans: &Record, repo: &Path) -> Vec<String> {
+    let Record::Array(entries) = scans else {
         panic!("scans")
     };
     let mut found = Vec::new();
     for entry in entries {
-        let PyValue::Dict(entry) = entry else {
+        let entry = entry;
+        if !matches!(entry, Record::Object(_)) {
             panic!("entry")
         };
-        let Some(PyValue::List(files)) = entry.get("files") else {
+        let Some(Record::Array(files)) = entry.get("files") else {
             panic!("files")
         };
         for file in files {
-            let text = file.display_text().to_utf8().expect("text");
+            let text = shown(&file);
             found.push(text.replace(repo.to_str().expect("UTF-8"), "@REPO@"));
         }
     }
@@ -264,34 +267,36 @@ fn files_of(scans: &PyValue, repo: &Path) -> Vec<String> {
 }
 
 #[test]
-fn glob_characters_in_a_repository_or_node_name_are_patterns_as_in_the_original() {
-    let root = scratch("glob");
+fn a_node_events_folder_is_read_by_its_jsonl_files_and_names_are_literal() {
+    let root = scratch("listing");
     for relative in [
         "m[1]/docs/logs/main/events/a.jsonl",
         "m1/docs/logs/main/events/a.jsonl",
         "r/docs/logs/we[ir]d/events/a.jsonl",
         "r/docs/logs/we*/events/a.jsonl",
         "r/docs/logs/main/events/a.jsonl",
+        "r/docs/logs/main/events/.hidden.jsonl",
+        "r/docs/logs/main/events/note.txt",
     ] {
         put(&root, relative, b"{}\n");
     }
-    // `m[1]` is the pattern for `m1`; the literal directory `m[1]` is not matched by it.
+    // a repository name with brackets is a plain name
     let (scans, _) = scan(&root.join("m[1]"), r#"{"nodes": ["main"]}"#);
     assert_eq!(
         files_of(&scans, &root),
-        ["@REPO@/m1/docs/logs/main/events/a.jsonl"]
+        ["@REPO@/m[1]/docs/logs/main/events/a.jsonl"]
     );
-    // a node name is a pattern as well: `we*` matches both directories, `we[ir]d` matches neither (`weid`/`werd`).
+    // a node name is a plain name too: only the folder that is named so is read, and only its `.jsonl` files
     let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["we*"]}"#);
     assert_eq!(
         files_of(&scans, &root),
-        [
-            "@REPO@/r/docs/logs/we*/events/a.jsonl",
-            "@REPO@/r/docs/logs/we[ir]d/events/a.jsonl"
-        ]
+        ["@REPO@/r/docs/logs/we*/events/a.jsonl"]
     );
-    let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["we[ir]d"]}"#);
-    assert!(files_of(&scans, &root).is_empty());
+    let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["main"]}"#);
+    assert_eq!(
+        files_of(&scans, &root),
+        ["@REPO@/r/docs/logs/main/events/a.jsonl"]
+    );
 }
 
 #[test]
@@ -316,19 +321,17 @@ fn event_files_are_read_with_universal_newlines_and_replacement_decoding() {
         ],
         "sorted, regular files only, no dot-file, no directory named *.jsonl"
     );
-    let PyValue::List(entries) = &scans else {
+    let Record::Array(entries) = &scans else {
         panic!()
     };
-    let PyValue::Dict(entry) = &entries[0] else {
+    let entry = &entries[0];
+    if !matches!(entry, Record::Object(_)) {
         panic!()
     };
-    let Some(PyValue::List(lines)) = entry.get("lines") else {
+    let Some(Record::Array(lines)) = entry.get("lines") else {
         panic!()
     };
-    let lines: Vec<String> = lines
-        .iter()
-        .map(|line| line.display_text().to_utf8().expect("text"))
-        .collect();
+    let lines: Vec<String> = lines.iter().map(|line| shown(&line)).collect();
     assert_eq!(
         lines,
         ["\u{fffd}x\n", "\u{fffd}(\n", "one\n", "two\n", "three"]
@@ -352,7 +355,7 @@ fn an_unreadable_event_file_is_warned_about_and_left_out() {
         assert!(diagnostics.stderr.is_empty());
         return;
     }
-    let warning = diagnostics.stderr.to_utf8().expect("text");
+    let warning = diagnostics.stderr;
     assert!(
         warning.starts_with("[classify_cell] WARN events 판독 실패("),
         "{warning}"
@@ -382,13 +385,9 @@ impl Layout {
         Layout { root }
     }
 
-    fn scripts(&self) -> PyStr {
-        PyStr::new(
-            self.root
-                .join(".claude/skills/adversarial-benchmark/scripts")
-                .to_str()
-                .expect("UTF-8"),
-        )
+    fn scripts(&self) -> PathBuf {
+        self.root
+            .join(".claude/skills/adversarial-benchmark/scripts")
     }
 
     /// The stand-in resolver seam: the throwaway Bash scripts below model any resolver behavior (exit codes, stderr,
@@ -419,10 +418,7 @@ fn resolve(owners: &Owners, repo: &Path) -> (Option<String>, String) {
     let (node, source) = owners
         .resolve_self_node(&s(repo.to_str().expect("UTF-8")))
         .expect("resolve");
-    (
-        node.map(|n| n.to_utf8().expect("text")),
-        source.to_utf8().expect("text"),
-    )
+    (node, source)
 }
 
 #[test]
@@ -436,9 +432,9 @@ fn a_missing_resolver_is_reported_with_the_originals_text_and_never_guessed() {
     );
     let repo_missing = layout
         .owners()
-        .resolve_self_node(&PyValue::None)
+        .resolve_self_node(&Record::Null)
         .expect("resolve");
-    assert_eq!(repo_missing.1.to_utf8().expect("text"), "repo 미지정");
+    assert_eq!(repo_missing.1, "repo 미지정");
 }
 
 #[test]
@@ -519,17 +515,17 @@ fn an_unconfigured_scripts_directory_is_a_named_error_not_an_absent_owner() {
     let failure = owners
         .resolve_self_node(&s("/anywhere"))
         .expect_err("needs the scripts directory");
-    assert_eq!(failure.class, CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
     let failure = events_node_plan(
         &s("single"),
-        &PyValue::None,
-        &PyValue::None,
-        &PyValue::None,
+        &Record::Null,
+        &Record::Null,
+        &Record::Null,
         &s("/anywhere"),
         &owners,
     )
     .expect_err("a plan that asks the resolver needs it too");
-    assert_eq!(failure.class, CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
 }
 
 /// A CHECK-ONLY role source: what the stand-in owners of the original's checks returned or raised, as typed values of the
@@ -546,7 +542,7 @@ impl std::fmt::Debug for StandIn {
 }
 
 impl RoleSource for StandIn {
-    fn load_yaml(&self, _path: &sweep_stop::pystr::PyStr) -> Result<Q, RoleFailure> {
+    fn load_yaml(&self, _path: &Path) -> Result<Q, RoleFailure> {
         self.load.clone()
     }
 
@@ -556,19 +552,26 @@ impl RoleSource for StandIn {
 }
 
 fn qs(text: &str) -> Q {
-    Q::str(text)
+    Q::Text(text.chars().map(u32::from).collect())
 }
 
 fn qi(number: i64) -> Q {
-    Q::int(number)
+    Q::Integer(number.into())
 }
 
 fn qd(pairs: Vec<(&str, Q)>) -> Q {
-    let mut dict = QDict::new();
-    for (key, value) in pairs {
-        dict.set(key, value);
-    }
-    Q::Dict(dict)
+    Q::Dict(
+        pairs
+            .into_iter()
+            .enumerate()
+            .map(|(index, (key, value))| {
+                (
+                    EntryKey::from_argument(qs(key), index).expect("text key"),
+                    value,
+                )
+            })
+            .collect(),
+    )
 }
 
 fn ql(items: Vec<Q>) -> Q {
@@ -579,30 +582,26 @@ fn qt(items: Vec<Q>) -> Q {
     Q::Tuple(items)
 }
 
-/// The inner reference of a self-containing value, as the YAML loader writes it (`[...]` / `{...}`).
+/// The inner reference of a self-containing value.
 fn marker(type_name: &'static str, repr: &str) -> Q {
-    Q::Opaque(QOpaque {
-        type_name,
-        repr: repr.to_string(),
-        truthy: true,
-        typed: Typed::Plain,
-        identity: None,
-    })
+    let container = match (type_name, repr) {
+        ("list", "[...]") => Container::List,
+        ("dict", "{...}") => Container::Dict,
+        _ => panic!("unexpected cycle fixture"),
+    };
+    Q::Cycle { up: 1, container }
 }
 
-fn other_key(dict: &mut QDict, identity: &str, repr: &str, key: Q, value: Q) {
-    dict.insert_key(
-        QKey::Other(QNonStringKey {
-            identity: identity.to_string(),
-            repr: repr.to_string(),
-            value: Some(Box::new(key)),
-        }),
+fn other_key(fields: &mut Vec<(EntryKey, Q)>, key: Q, value: Q) {
+    let index = fields.len();
+    fields.push((
+        EntryKey::from_argument(key, index).expect("hashable key"),
         value,
-    );
+    ));
 }
 
-fn raising(class: &'static str, message: &str) -> Result<Q, RoleFailure> {
-    Err(RoleFailure::new(class, message))
+fn raising(kind: ErrorKind, message: &str) -> Result<Q, RoleFailure> {
+    Err(RoleFailure::Builtin(kind, message.to_owned()))
 }
 
 /// `{'nodes': [{'role': r}, ...]}`
@@ -632,24 +631,24 @@ fn multi_plan(
     owners: &Owners,
     repo: &Path,
     manifest: &Path,
-) -> Result<PyValue, sweep_stop::guidellm::Failure> {
+) -> Result<Record, sweep_stop::guidellm::Failure> {
     events_node_plan(
         &s("multi"),
-        &PyValue::None,
-        &PyValue::None,
+        &Record::Null,
+        &Record::Null,
         &s(manifest.to_str().expect("UTF-8")),
         &s(repo.to_str().expect("UTF-8")),
         owners,
     )
 }
 
-fn field(plan: &PyValue, key: &str) -> String {
-    let PyValue::Dict(map) = plan else {
+fn field(plan: &Record, key: &str) -> String {
+    let map = plan;
+    if !matches!(map, Record::Object(_)) {
         panic!("plan")
     };
-    map.get(key).map_or("<absent>".to_string(), |value| {
-        value.display_text().to_utf8().expect("text")
-    })
+    map.get(key)
+        .map_or("<absent>".to_string(), |value| shown(&value))
 }
 
 fn owned_layout(label: &str) -> (Layout, PathBuf) {
@@ -666,7 +665,7 @@ fn plan_with(
     label: &str,
     load: Result<Q, RoleFailure>,
     evaluate: Result<Q, RoleFailure>,
-) -> Result<PyValue, sweep_stop::guidellm::Failure> {
+) -> Result<Record, sweep_stop::guidellm::Failure> {
     let (layout, manifest) = owned_layout(label);
     let owners = layout
         .owners()
@@ -728,7 +727,7 @@ fn the_role_contract_operation_answers_whether_the_owner_file_exists() {
         let mut diagnostics = Diagnostics::default();
         sweep_stop::classify_cell_api_cli::evaluate_operation(
             "_node_role_contract",
-            &sweep_stop::pyvalue::PyDict::new(),
+            &Record::Object(Vec::new()),
             owners,
             &mut diagnostics,
         )
@@ -763,7 +762,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     // row `yamlraise`: load_yaml raised: the plan says so with the exception text.
     let (layout, manifest) = owned_layout("yamlraise");
     let owners = layout.owners().with_role_source(Arc::new(StandIn {
-        load: raising("ValueError", "bad yaml"),
+        load: raising(ErrorKind::ValueError, "bad yaml"),
         evaluate: Ok(clean()),
     }));
     let plan = multi_plan(&owners, &layout.root, &manifest).expect("plan");
@@ -801,10 +800,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("a non-str code");
     assert_eq!(
-        (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         (
             "TypeError",
             "sequence item 0: expected str instance, int found"
@@ -817,10 +813,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
         Ok(qd(vec![("violations", ql(vec![qi(5)]))])),
     )
     .expect_err("a non-dict violation");
-    assert_eq!(
-        failure.message.to_utf8().expect("text"),
-        "'int' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message(), "'int' object has no attribute 'get'");
 
     // rows `twice`, `others`, `absent`: a duplicate role, an unusable role, this node not among the roles.
     let plan = plan_with("twice", Ok(nodes_of(vec![qs("a"), qs("a")])), Ok(clean())).expect("plan");
@@ -858,10 +851,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("unhashable");
     assert_eq!(
-        (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         ("TypeError", "unhashable type: 'list'")
     );
     let failure = plan_with(
@@ -870,10 +860,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
         Ok(clean()),
     )
     .expect_err("unhashable");
-    assert_eq!(
-        failure.message.to_utf8().expect("text"),
-        "unhashable type: 'list'"
-    );
+    assert_eq!(failure.message(), "unhashable type: 'list'");
     let plan = plan_with(
         "tuplerole",
         Ok(nodes_of(vec![qt(vec![qs("a"), qs("b")])])),
@@ -886,21 +873,19 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     );
 
     // row `evalraise`: an exception of evaluate_manifest is not caught by the original: it propagates with its class and text.
-    let failure =
-        plan_with("evalraise", Ok(nodes()), raising("KeyError", "'x'")).expect_err("propagates");
+    let failure = plan_with(
+        "evalraise",
+        Ok(nodes()),
+        raising(ErrorKind::KeyError, "'x'"),
+    )
+    .expect_err("propagates");
     assert_eq!(
-        (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         ("KeyError", "'x'")
     );
     // row `evalnotdict`: so does a result that has no `.get`.
     let failure = plan_with("evalnotdict", Ok(nodes()), Ok(qi(5))).expect_err("propagates");
-    assert_eq!(
-        failure.message.to_utf8().expect("text"),
-        "'int' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message(), "'int' object has no attribute 'get'");
 }
 
 /// NOT_RUN row `badtop` of the original's owner check (D1 of `PORTING.md`): an owner file whose top level raises on import
@@ -919,44 +904,22 @@ fn an_owner_whose_top_level_raises_is_read_as_no_owner() {
 /// values (rows `bigkey`, `cycle`) and, for the same condition, through the REAL role library on YAML text.
 #[test]
 fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
-    let big_two_2048 = Q::int(num_bigint::BigInt::from(1u8) << 2048);
-    let big_meta = Q::int(num_bigint::BigInt::from(1u8) << 4096);
+    let big_two_2048 = Q::Integer(num_bigint::BigInt::from(1u8) << 2048);
+    let big_meta = Q::Integer(num_bigint::BigInt::from(1u8) << 4096);
     // row `bigkey`
-    let mut with_keys = QDict::new();
-    for (key, value) in match nodes() {
-        Q::Dict(dict) => dict.iter().cloned().collect::<Vec<_>>(),
-        _ => unreachable!(),
-    } {
-        with_keys.insert(key, value);
-    }
-    other_key(
-        &mut with_keys,
-        "int:2048",
-        "<2**2048>",
-        big_two_2048,
-        qs("unused"),
-    );
-    other_key(&mut with_keys, "float:1.0", "1.0", Q::Float(1.0), qs("a"));
-    other_key(
-        &mut with_keys,
-        "float:nan",
-        "nan",
-        Q::Float(f64::NAN),
-        qs("c"),
-    );
-    other_key(
-        &mut with_keys,
-        "int:2**70",
-        "1180591620717411303424",
-        Q::int(1i128 << 70),
-        qs("d"),
-    );
+    let Q::Dict(mut with_keys) = nodes() else {
+        unreachable!()
+    };
+    other_key(&mut with_keys, big_two_2048, qs("unused"));
+    other_key(&mut with_keys, Q::Float(1.0), qs("a"));
+    other_key(&mut with_keys, Q::Float(f64::NAN), qs("c"));
+    other_key(&mut with_keys, Q::Integer((1i128 << 70).into()), qs("d"));
     // row `cycle`: the inner references of a self-containing list and mapping
     let looped = qd(vec![
         (
             "nodes",
             match nodes() {
-                Q::Dict(d) => d.get("nodes").cloned().expect("nodes"),
+                Q::Dict(fields) => fields.into_iter().next().expect("nodes").1,
                 _ => unreachable!(),
             },
         ),
@@ -981,16 +944,19 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
     let failure = plan_with("readcycle", Ok(nodes_of(vec![cyclic_role])), Ok(clean()))
         .expect_err("a tuple role that contains itself cannot be materialised");
     assert_eq!(
-        failure.class,
-        BRIDGE_ERROR,
+        failure.class(),
+        "RoleContractBridgeError",
         "{}",
-        failure.line().to_utf8().expect("text")
+        failure.line()
     );
 
-    // the REAL library on YAML text: a 617-digit unused key and an unused cycle are never read
+    // The production YAML reader accepts ordinary metadata without using it to plan the scan.
     for (label, extra) in [
-        ("realkey", format!("{}: unused\n", "9".repeat(617))),
-        ("realcycle", "unused: &loop [*loop]\n".to_string()),
+        (
+            "metadata",
+            "unused: {image: guide-llm, notes: [first, second]}\n",
+        ),
+        ("alias", "unused: &paths [one, two]\nalso_unused: *paths\n"),
     ] {
         let (layout, manifest) = owned_layout(label);
         std::fs::write(
@@ -1004,12 +970,11 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
     }
 }
 
-/// Integers the classifier reads cross exactly (BigInt, no float rounding), and the fixed 4300-digit limit of the owner's
-/// YAML loader is reproduced by the real library for a 5000-digit VALUE.
+/// Integers the classifier reads cross exactly and retain their type for validation.
 #[test]
-fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owners() {
+fn a_huge_integer_the_classifier_reads_is_rejected_as_a_non_string_code() {
     // row `hugecode`
-    let huge = Q::int(num_bigint::BigInt::from(1u8) << 20000);
+    let huge = Q::Integer(num_bigint::BigInt::from(1u8) << 20000);
     let failure = plan_with(
         "hugecode",
         Ok(nodes()),
@@ -1017,16 +982,13 @@ fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owner
     )
     .expect_err("an integer code is not a string");
     assert_eq!(
-        (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         (
             "TypeError",
             "sequence item 0: expected str instance, int found"
         )
     );
-    // row `ownerlimit`: a code that is the text of the limit (the stand-in printed `sys.get_int_max_str_digits()`)
+    // The owner can supply a numeric-looking code as text.
     let plan = plan_with(
         "ownerlimit",
         Ok(nodes()),
@@ -1040,24 +1002,64 @@ fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owner
         field(&plan, "undeterminable"),
         "node_role_contract 위반: 4300"
     );
-    // the real library: a 5000-digit decimal VALUE is refused at the owner's fixed limit
-    let (layout, manifest) = owned_layout("realdigits");
-    std::fs::write(
-        &manifest,
-        format!(
-            "topology: multi\nnodes:\n  - role: main\n  - role: sub\nbig: {}\n",
-            "9".repeat(5000)
-        ),
-    )
-    .expect("manifest");
-    let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect("plan");
-    assert_eq!(
-        field(&plan, "undeterminable"),
-        format!(
-            "manifest 판독 실패({}): Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit",
-            manifest.display()
+}
+
+/// The real library on a manifest whose number the YAML reader cannot hold (a 5000-digit decimal is past an `f64`; the
+/// earlier loader stopped at Python's 4300-digit limit): the plan is not a plan but the reported read failure, naming the file
+/// and the reader's reason, with no node.
+#[test]
+fn a_number_the_reader_cannot_hold_makes_the_plan_a_reported_read_failure() {
+    for (label, number) in [
+        ("realdigits5000", "9".repeat(5000)),
+        ("realfloat", "1e400".to_string()),
+    ] {
+        let (layout, manifest) = owned_layout(label);
+        std::fs::write(
+            &manifest,
+            format!("topology: multi\nnodes:\n  - role: main\n  - role: sub\nbig: {number}\n"),
         )
-    );
+        .expect("manifest");
+        let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect("plan");
+        let undeterminable = field(&plan, "undeterminable");
+        let prefix = format!("manifest 판독 실패({}): ", manifest.display());
+        assert!(
+            undeterminable.starts_with(&prefix) && undeterminable.len() > prefix.len(),
+            "{label}: {undeterminable}"
+        );
+        assert!(
+            undeterminable.contains("line 5"),
+            "{label}: {undeterminable}"
+        );
+        assert_eq!(field(&plan, "nodes"), "[]", "{label}");
+    }
+}
+
+/// The real library on a manifest holding what a JSON value cannot hold, even where the classifier never reads (a non-string
+/// key, a self-referencing anchor, a duplicate key): the whole manifest is the reported read failure, not a plan (decision
+/// `evs-rust-261122` c12 question `c12-unread-unholdable-yaml`, answer A: refusal stays).
+#[test]
+fn unholdable_metadata_the_classifier_never_reads_makes_the_plan_a_reported_read_failure() {
+    for (label, extra) in [
+        ("realkey", format!("{}: unused\n", "9".repeat(617))),
+        ("realcycle", "unused: &loop [*loop]\n".to_string()),
+        ("boolkey", "true: unused\n".to_string()),
+        ("dupkey", "unused: 1\nunused: 2\n".to_string()),
+    ] {
+        let (layout, manifest) = owned_layout(label);
+        std::fs::write(
+            &manifest,
+            format!("topology: multi\nnodes:\n  - role: main\n  - role: sub\n{extra}"),
+        )
+        .expect("manifest");
+        let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect(label);
+        let undeterminable = field(&plan, "undeterminable");
+        let prefix = format!("manifest 판독 실패({}): ", manifest.display());
+        assert!(
+            undeterminable.starts_with(&prefix) && undeterminable.len() > prefix.len(),
+            "{label}: {undeterminable}"
+        );
+        assert_eq!(field(&plan, "nodes"), "[]", "{label}");
+    }
 }
 
 /// A violation produced by the REAL library (no stand-in): the manifest declares `a2a-agent` for the sub of a multi

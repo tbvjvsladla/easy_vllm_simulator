@@ -214,6 +214,38 @@ fn verify_exit_state_and_reason_codes() {
         ("m_badjson", 2, None, false, &["MANIFEST_INVALID_JSON"]),
     ];
     let s = fixtures("verify");
+    // The frozen lite certificate is an old record (`lite_verdict: pass`, retired by h32 W1): it no longer opens the
+    // map-only promotion. The rows below judge the same certificate rewritten in the canonical spelling.
+    let lite_cert = s.0.join("fx/bench/benchmark_lite.yaml");
+    let old_cert = std::fs::read_to_string(&lite_cert).unwrap();
+    assert!(old_cert.contains("\nlite_verdict: pass\n"), "{old_cert}");
+    let out = gate(
+        &s.0,
+        &["verify", "--manifest", "fx/m_map.mf", "--repo-root", "fx"],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "old lite certificate: {}",
+        text(&out.stdout)
+    );
+    let doc = gate_json(&out);
+    assert_eq!(doc.at("eligible_for_promotion"), &Json::Bool(false));
+    assert_eq!(
+        doc.at("certificate").at("lite_contract_ok"),
+        &Json::Bool(false)
+    );
+    assert_eq!(
+        doc.at("reason_codes").strs(),
+        ["CERTIFICATE_LITE_VERDICT_NOT_PASS"],
+        "{}",
+        text(&out.stdout)
+    );
+    std::fs::write(
+        &lite_cert,
+        old_cert.replace("\nlite_verdict: pass\n", "\nlite_verdict: PASS\n"),
+    )
+    .unwrap();
     for (mf, rc, state, eligible, codes) in rows {
         let manifest = format!("fx/{mf}.mf");
         let out = gate(
@@ -264,8 +296,24 @@ fn authorize_allowed_exit_and_reason_codes() {
         bool,
         &'static [&'static str],
     );
-    let rows: [Row; 9] = [
+    let rows: [Row; 11] = [
         ("a_ok", "experimental", "sync_branches", 0, true, &[]),
+        (
+            "a_digest",
+            "experimental",
+            "sync_branches",
+            2,
+            false,
+            &["EXECUTION_APPROVAL_PLAN_DIGEST_MISMATCH"],
+        ),
+        (
+            "a_atoms",
+            "experimental",
+            "sync_branches",
+            2,
+            false,
+            &["EXECUTION_APPROVAL_ATOMS_INVALID"],
+        ),
         (
             "a_ok",
             "experimental",
@@ -388,6 +436,88 @@ fn authorize_allowed_exit_and_reason_codes() {
     );
 }
 
+#[test]
+fn authorize_c22_source_commit_is_bound_to_the_approved_plan() {
+    use agent_runtime_support::serde_json::{self as native_json, Value};
+    use sha2::{Digest, Sha256};
+
+    let s = fixtures("c22-source");
+    let fixture = s.0.join("fx");
+    let mut manifest: Value =
+        native_json::from_slice(&std::fs::read(fixture.join("a_prop_ok.mf")).unwrap()).unwrap();
+    let plan_path = fixture.join(
+        manifest["execution_approval"]["plan_path"]
+            .as_str()
+            .unwrap(),
+    );
+    let source = "a".repeat(40);
+    let source_atom = format!("propagation_c22_b_source_commit: {source}");
+    let mut plan = std::fs::read_to_string(&plan_path).unwrap();
+    plan.push_str(&format!("\n{source_atom}\n"));
+    std::fs::write(plan_path, &plan).unwrap();
+    manifest["execution_approval"]["plan_sha256"] =
+        format!("{:x}", Sha256::digest(plan.as_bytes())).into();
+    manifest["propagation_authorization"]["c22_b_source_commit"] = source.clone().into();
+    for block in ["execution_approval", "propagation_authorization"] {
+        manifest[block]["approval_atoms"]
+            .as_array_mut()
+            .unwrap()
+            .push(source_atom.clone().into());
+    }
+    let authorize = |manifest: &Value| {
+        std::fs::write(
+            fixture.join("c22.mf"),
+            native_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+        let out = gate(
+            &s.0,
+            &[
+                "authorize",
+                "--manifest",
+                "fx/c22.mf",
+                "--mode",
+                "experimental",
+                "--action",
+                "sync_to_sub",
+                "--repo-root",
+                "fx",
+            ],
+        );
+        (out.status.code().unwrap(), gate_json(&out))
+    };
+    let (rc, result) = authorize(&manifest);
+    assert_eq!(rc, 0);
+    assert_eq!(
+        result
+            .at("propagation_scope")
+            .at("c22_b_source_commit")
+            .str(),
+        Some(source.as_str())
+    );
+
+    let mut malformed = manifest.clone();
+    malformed["propagation_authorization"]["c22_b_source_commit"] = "not-a-commit".into();
+    let (rc, _) = authorize(&malformed);
+    assert_eq!(rc, 2);
+
+    let other = "b".repeat(40);
+    manifest["propagation_authorization"]["c22_b_source_commit"] = other.clone().into();
+    for block in ["execution_approval", "propagation_authorization"] {
+        *manifest[block]["approval_atoms"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap() = format!("propagation_c22_b_source_commit: {other}").into();
+    }
+    let (rc, result) = authorize(&manifest);
+    assert_eq!(rc, 2);
+    assert_eq!(
+        result.at("reason_codes").strs(),
+        ["EXECUTION_APPROVAL_PLAN_ATOMS_MISSING"]
+    );
+}
+
 /// Usage errors are exit 2 with the gate-shaped JSON on stdout (`CLI_USAGE_ERROR`), never an empty stdout; every
 /// action name the consumers pass and both modes are accepted.
 #[test]
@@ -467,7 +597,7 @@ fn cli_usage_errors_and_accepted_names() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// The launcher: `COMPLETION_GATE_BIN` selects the executable; an absent one is exit 2 with an empty stdout (the sync
+/// The launcher: `COMPLETION_GATE_BIN` selects the executable; an absent one is exit 127 with an empty stdout (the sync
 /// scripts and hint read an empty or non-JSON stdout as "gate unreadable"). The launcher is the file the ledgers and
 /// documents name.
 #[test]
@@ -480,7 +610,7 @@ fn launcher_override_and_absent_executable() {
         .env("COMPLETION_GATE_BIN", "/nonexistent/completion_gate")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
     let dn = root().join(".claude/policies/runtime/doc_naming.sh");
     assert!(dn.is_file());
@@ -490,7 +620,7 @@ fn launcher_override_and_absent_executable() {
         .env("DOC_NAMING_BIN", "/nonexistent/doc_naming")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
 }
 
@@ -591,6 +721,60 @@ fn non_utf8_text_argument_is_exit_2() {
 }
 
 /// policy-distribution: `doc_naming.sh --self-test` is exit 0; usage errors are exit 2 with nothing on stdout.
+/// A manifest the native reader cannot take (RFC 8259 only: `NaN` and `Infinity` tokens are not JSON; a truncated
+/// document is not JSON) is an input error for both subcommands — exit 2 and the reason code, the message free (L3).
+/// h11: the Python reader used to take `NaN`; the fixed surface is the code and the reason string.
+#[test]
+fn non_json_number_tokens_are_invalid_json_exit_2() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "policy-gate-nonjson-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let guard = Scratch(dir.clone());
+    for (name, body) in [
+        ("nan.mf", "{\"schema_version\": 1, \"x\": NaN}\n"),
+        ("inf.mf", "{\"schema_version\": 1, \"x\": -Infinity}\n"),
+        ("cut.mf", "{\"schema_version\": 1,\n"),
+    ] {
+        std::fs::write(dir.join(name), body).unwrap();
+        let out = gate(&dir, &["verify", "--manifest", name, "--repo-root", "."]);
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let doc = gate_json(&out);
+        assert_eq!(
+            doc.at("reason_codes").strs(),
+            vec!["MANIFEST_INVALID_JSON".to_string()],
+            "{name}"
+        );
+        let out = gate(
+            &dir,
+            &[
+                "authorize",
+                "--manifest",
+                name,
+                "--mode",
+                "experimental",
+                "--action",
+                "sync_branches",
+                "--repo-root",
+                ".",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let doc = gate_json(&out);
+        assert_eq!(doc.at("allowed"), &Json::Bool(false), "{name}");
+        assert_eq!(
+            doc.at("reason_codes").strs(),
+            vec!["MANIFEST_INVALID_JSON".to_string()],
+            "{name}"
+        );
+    }
+    drop(guard);
+}
+
 #[test]
 fn doc_naming_self_test_and_usage() {
     let dn = |args: &[&str]| {
@@ -603,19 +787,35 @@ fn doc_naming_self_test_and_usage() {
     };
     let out = dn(&["--self-test"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for args in [&["--help"][..], &["-h", "extra"]] {
+        let out = dn(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(
+            text(&out.stdout)
+                .to_ascii_lowercase()
+                .contains("usage: doc_naming.sh"),
+            "{args:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(out.stderr.is_empty(), "{args:?}");
+    }
     for args in [&["--bogus"][..], &["extra"], &[]] {
         let out = dn(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert_eq!(text(&out.stdout), "", "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(
+            text(&out.stderr)
+                .to_ascii_lowercase()
+                .contains("usage: doc_naming.sh"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
     }
 }
 
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -649,12 +849,6 @@ mod json {
         pub fn at(&self, key: &str) -> &Json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
-        }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
         }
         pub fn str(&self) -> Option<&str> {
             match self {

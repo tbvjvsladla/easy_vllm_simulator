@@ -11,14 +11,20 @@
 //! reproduced (documented residual, the same one as the other ported parsers).
 
 use crate::campaign_write::Args;
+use agent_runtime_support::repr_text::exact::repr_str;
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum K {
     Help,
     Flag,
     Value,
+    Path,
     Append,
+    AppendPath,
     /// `nargs="?"`, `const="*"`.
     Optional,
 }
@@ -41,7 +47,7 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--init", K::Value, &[]),
     ("--plan-ref", K::Value, &[]),
     ("--purge-previous", K::Append, &[]),
-    ("--from-slice", K::Value, &[]),
+    ("--from-slice", K::Path, &[]),
     ("--ground", K::Flag, &[]),
     ("--terms", K::Value, &[]),
     ("--no-warm-start", K::Flag, &[]),
@@ -52,8 +58,8 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--backfill-from-docs", K::Flag, &[]),
     ("--assigned-cells", K::Value, &[]),
     ("--emit-slice", K::Value, &[]),
-    ("--out", K::Value, &[]),
-    ("--import-sub", K::Value, &[]),
+    ("--out", K::Path, &[]),
+    ("--import-sub", K::Path, &[]),
     ("--write-brief", K::Flag, &[]),
     ("--apply", K::Flag, &[]),
     ("--selftest", K::Flag, &[]),
@@ -72,7 +78,11 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--answer-query", K::Value, &[]),
     ("--query-decision", K::Value, &["keep"]),
     ("--sub-echo", K::Value, &[]),
-    ("--control", K::Value, &["suspend", "resume", "close", "abandon", "reslice"]),
+    (
+        "--control",
+        K::Value,
+        &["suspend", "resume", "close", "abandon", "reslice"],
+    ),
     ("--sub-unconverged-accept", K::Value, &[]),
     ("--lifecycle", K::Optional, &[]),
     ("--phase-set", K::Value, &[]),
@@ -91,10 +101,10 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--model", K::Value, &[]),
     ("--measurement-decode-tps", K::Value, &[]),
     ("--measurement-source", K::Value, &[]),
-    ("--sweep-state", K::Value, &[]),
+    ("--sweep-state", K::Path, &[]),
     ("--escalation-add", K::Flag, &[]),
     ("--symptom", K::Append, &[]),
-    ("--events", K::Append, &[]),
+    ("--events", K::AppendPath, &[]),
     ("--window-start-utc", K::Value, &[]),
     ("--window-end-utc", K::Value, &[]),
     ("--image-digest", K::Value, &[]),
@@ -102,7 +112,7 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--authored-by", K::Value, &[]),
     ("--void-reason", K::Value, &[]),
     ("--void-reason-source", K::Value, &[]),
-    ("--lite-raw", K::Value, &[]),
+    ("--lite-raw", K::Path, &[]),
     ("--reentry-decide", K::Value, &[]),
     ("--decision", K::Value, &["approve", "decline"]),
     ("--route", K::Value, &["explorer", "upstream"]),
@@ -125,7 +135,7 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--assign-reason", K::Value, &[]),
     ("--assign-evidence", K::Value, &[]),
     ("--assign-approved-by", K::Value, &[]),
-    ("--slice-update", K::Value, &[]),
+    ("--slice-update", K::Path, &[]),
     ("--revise", K::Flag, &[]),
     ("--revise-set", K::Append, &[]),
     ("--revise-reason", K::Value, &[]),
@@ -160,12 +170,14 @@ pub enum Parsed {
 }
 
 fn repr(text: &str) -> String {
-    crate::pystr::PyStr::new(text).repr()
+    repr_str(text)
 }
 
 /// `_negative_number_matcher` = `^-\d+$|^-\d*\.\d+$`.
 fn is_negative_number(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('-') else { return false };
+    let Some(rest) = s.strip_prefix('-') else {
+        return false;
+    };
     let digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
     if !rest.is_empty() && digits(rest) {
         return true;
@@ -180,11 +192,28 @@ enum Class {
     /// An argument (`A`).
     Arg,
     /// An option: (action index or `None` for an unknown option, explicit argument).
-    Opt(Option<usize>, Option<String>),
+    Opt(Option<usize>, Option<OsString>),
 }
 
 /// `_parse_optional` (3.12.3).
-fn classify(table: &Table, s: &str) -> Result<Class, String> {
+fn classify(table: &Table, word: &OsStr) -> Result<Class, String> {
+    let Some(s) = word.to_str() else {
+        let bytes = word.as_bytes();
+        if let Some(at) = bytes.iter().position(|&byte| byte == b'=') {
+            let (flag, value) = bytes.split_at(at);
+            if let Class::Opt(Some(index), None) = classify(table, OsStr::from_bytes(flag))? {
+                return Ok(Class::Opt(
+                    Some(index),
+                    Some(OsStr::from_bytes(&value[1..]).to_owned()),
+                ));
+            }
+        }
+        return if bytes.starts_with(b"-") && !bytes.contains(&b' ') {
+            Ok(Class::Opt(None, None))
+        } else {
+            Ok(Class::Arg)
+        };
+    };
     if s.is_empty() || !s.starts_with('-') {
         return Ok(Class::Arg);
     }
@@ -196,13 +225,13 @@ fn classify(table: &Table, s: &str) -> Result<Class, String> {
     }
     if let Some((o, v)) = s.split_once('=') {
         if let Some(i) = table.iter().position(|a| a.0 == o) {
-            return Ok(Class::Opt(Some(i), Some(v.to_string())));
+            return Ok(Class::Opt(Some(i), Some(v.into())));
         }
     }
-    let mut matches: Vec<(usize, Option<String>)> = Vec::new();
+    let mut matches: Vec<(usize, Option<OsString>)> = Vec::new();
     if s.starts_with("--") {
         let (prefix, explicit) = match s.split_once('=') {
-            Some((p, v)) => (p, Some(v.to_string())),
+            Some((p, v)) => (p, Some(v.into())),
             None => (s, None),
         };
         for (i, a) in table.iter().enumerate() {
@@ -215,7 +244,7 @@ fn classify(table: &Table, s: &str) -> Result<Class, String> {
         let short_explicit: String = s.chars().skip(2).collect();
         for (i, a) in table.iter().enumerate() {
             if a.0 == short {
-                matches.push((i, Some(short_explicit.clone())));
+                matches.push((i, Some(OsString::from(&short_explicit))));
             } else if a.0.starts_with(s) {
                 matches.push((i, None));
             }
@@ -223,7 +252,11 @@ fn classify(table: &Table, s: &str) -> Result<Class, String> {
     }
     if matches.len() > 1 {
         let names: Vec<&str> = matches.iter().map(|m| table[m.0].0).collect();
-        return Err(format!("ambiguous option: {} could match {}", s, names.join(", ")));
+        return Err(format!(
+            "ambiguous option: {} could match {}",
+            s,
+            names.join(", ")
+        ));
     }
     if let Some((i, e)) = matches.pop() {
         return Ok(Class::Opt(Some(i), e));
@@ -244,41 +277,76 @@ fn name(table: &Table, i: usize) -> String {
 
 /// `parser.parse_args(argv)` of the original.
 pub fn parse(argv: &[String]) -> Parsed {
+    let argv: Vec<_> = argv.iter().map(OsString::from).collect();
+    parse_os(&argv)
+}
+
+pub fn parse_os(argv: &[OsString]) -> Parsed {
     match parse_table(&ACTIONS, argv) {
-        Ok(Some(values)) => Parsed::Args(Args::from_values(values)),
+        Ok(Some(namespace)) => Parsed::Args(Args::from_native(namespace)),
         Ok(None) => Parsed::Help,
         Err(message) => Parsed::Error(message),
     }
 }
 
-/// The namespace of [`parse_table`]: option string -> values.
-pub type Namespace = BTreeMap<&'static str, Vec<String>>;
+/// The validated text options and the options that name filesystem paths.
+#[derive(Default)]
+pub struct Namespace {
+    pub(crate) values: BTreeMap<&'static str, Vec<String>>,
+    pub(crate) paths: BTreeMap<&'static str, Vec<PathBuf>>,
+}
+
+impl Namespace {
+    pub fn flag(&self, name: &str) -> bool {
+        self.values.contains_key(name)
+    }
+
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.values
+            .get(name)
+            .and_then(|values| values.last())
+            .map(String::as_str)
+    }
+
+    pub fn path(&self, name: &str) -> Option<&std::path::Path> {
+        self.paths
+            .get(name)
+            .and_then(|paths| paths.last())
+            .map(PathBuf::as_path)
+    }
+}
 
 /// `parse_args` of a parser made only of the optionals in `table` (each action one option string, `-h`/`--help` as two rows):
 /// `Ok(Some(namespace))` (a flag holds one empty value, an option given twice keeps the last, an append option every value),
 /// `Ok(None)` when the help action was reached, `Err(message)` for `parser.error(message)`.
-pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Namespace>, String> {
-    let mut values: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+pub fn parse_table(table: &'static Table, argv: &[OsString]) -> Result<Option<Namespace>, String> {
+    let mut namespace = Namespace::default();
     let mut extras: Vec<String> = Vec::new();
     let mut dashdash = false;
     let mut at = 0;
+    let show_word = |word: &OsStr, index: usize| {
+        word.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("argument {} is not valid UTF-8", index + 1))
+    };
     while at < argv.len() {
         let word = &argv[at];
         if dashdash {
-            extras.push(word.clone());
+            extras.push(show_word(word, at)?);
             at += 1;
             continue;
         }
         if word == "--" {
             dashdash = true;
-            extras.push(word.clone());
+            extras.push(show_word(word, at)?);
             at += 1;
             continue;
         }
+        let long_option = word.as_bytes().starts_with(b"--");
         let class = classify(table, word)?;
         let (index, explicit) = match class {
             Class::Arg | Class::Opt(None, _) => {
-                extras.push(word.clone());
+                extras.push(show_word(word, at)?);
                 at += 1;
                 continue;
             }
@@ -290,19 +358,23 @@ pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Name
             Some(nx) if nx == "--" => false,
             Some(nx) => matches!(classify(table, nx), Ok(Class::Arg)),
         };
-        let value: Option<String> = match kind {
-            // `-hX` (a single-dash help with attached characters): CPython 3.12.3 runs the help (measured, TC-CI-short-explicit).
-            K::Help if !word.starts_with("--") => return Ok(None),
+        let value: Option<OsString> = match kind {
+            // `-hX` (a single-dash help with attached characters): CPython 3.12.3 runs the help.
+            K::Help if !long_option => return Ok(None),
             K::Help | K::Flag => {
                 if let Some(e) = explicit {
-                    if !e.is_empty() || word.starts_with("--") {
-                        return Err(format!("argument {}: ignored explicit argument {}", name(table, index), repr(&e)));
+                    if !e.is_empty() || long_option {
+                        return Err(format!(
+                            "argument {}: ignored explicit argument {}",
+                            name(table, index),
+                            repr(&show_word(&e, at)?)
+                        ));
                     }
                 }
                 at += 1;
                 None
             }
-            K::Value | K::Append => {
+            K::Value | K::Path | K::Append | K::AppendPath => {
                 if let Some(e) = explicit {
                     at += 1;
                     Some(e)
@@ -311,7 +383,10 @@ pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Name
                     at += 2;
                     Some(v)
                 } else {
-                    return Err(format!("argument {}: expected one argument", name(table, index)));
+                    return Err(format!(
+                        "argument {}: expected one argument",
+                        name(table, index)
+                    ));
                 }
             }
             K::Optional => {
@@ -324,10 +399,30 @@ pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Name
                     Some(v)
                 } else {
                     at += 1;
-                    Some("*".to_string())
+                    Some("*".into())
                 }
             }
         };
+        if matches!(kind, K::Path | K::AppendPath) {
+            let path = PathBuf::from(value.expect("path argument"));
+            if kind == K::Path {
+                namespace.paths.insert(table[index].0, vec![path]);
+            } else {
+                namespace
+                    .paths
+                    .entry(table[index].0)
+                    .or_default()
+                    .push(path);
+            }
+            continue;
+        }
+        let value = value
+            .map(|value| {
+                value
+                    .into_string()
+                    .map_err(|_| format!("argument {} is not valid UTF-8", name(table, index)))
+            })
+            .transpose()?;
         if let Some(v) = &value {
             if !choices.is_empty() && !choices.contains(&v.as_str()) {
                 let listed: Vec<String> = choices.iter().map(|c| repr(c)).collect();
@@ -342,16 +437,23 @@ pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Name
         match kind {
             K::Help => return Ok(None),
             K::Flag => {
-                values.insert(table[index].0, vec![String::new()]);
+                namespace.values.insert(table[index].0, vec![String::new()]);
             }
             K::Value | K::Optional => {
-                values.insert(table[index].0, vec![value.unwrap_or_default()]);
+                namespace
+                    .values
+                    .insert(table[index].0, vec![value.unwrap_or_default()]);
             }
-            K::Append => values.entry(table[index].0).or_default().push(value.unwrap_or_default()),
+            K::Append => namespace
+                .values
+                .entry(table[index].0)
+                .or_default()
+                .push(value.unwrap_or_default()),
+            K::Path | K::AppendPath => unreachable!("path options were handled above"),
         }
     }
     if !extras.is_empty() {
         return Err(format!("unrecognized arguments: {}", extras.join(" ")));
     }
-    Ok(Some(values))
+    Ok(Some(namespace))
 }

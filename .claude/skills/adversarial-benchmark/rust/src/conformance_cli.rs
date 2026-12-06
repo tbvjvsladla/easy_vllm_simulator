@@ -11,19 +11,19 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::conformance::{Context, Raised};
 use crate::conformance_checks::main;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::pystr::PyStr;
+use std::ffi::OsString;
 
 /// Runs the program and returns its exit status. `args` excludes the program name and is not read.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_with(args, Context::resolve().as_ref(), io)
 }
 
 /// [`run`] with an explicit context (`None` = no scripts directory is known).
-pub fn run_with(_args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
+pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
     let Some(context) = context else {
         write_stderr(
             io,
-            &PyStr::new("[conformance_full_superset_lite] ERROR CONFORMANCE_SCRIPTS_DIR 이 없고 실행파일이 설치 경로(rust/target/release) 안에 있지 않아 스크립트 디렉터리를 알 수 없다\n"),
+            "[conformance_full_superset_lite] ERROR CONFORMANCE_SCRIPTS_DIR 이 없고 실행파일이 설치 경로(rust/target/release) 안에 있지 않아 스크립트 디렉터리를 알 수 없다\n",
         );
         return io.finish(2);
     };
@@ -34,15 +34,15 @@ pub fn run_with(_args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>
         // the string and a newline to standard error, without a traceback, and exits 1. A reason such as "0" or ""
         // is still a string reason, never a numeric status.
         Err(raised) if raised.is_system_exit() => {
-            let mut text = raised.failure().message.clone();
-            text.push_str("\n");
+            let mut text = raised.failure().message().clone();
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
         Err(raised) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&raised));
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(traceback_line(&raised).as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
@@ -51,18 +51,19 @@ pub fn run_with(_args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-pub(crate) fn traceback_line(raised: &Raised) -> PyStr {
+pub(crate) fn traceback_line(raised: &Raised) -> String {
     let failure = raised.failure();
-    let class = match raised.qualified_class().unwrap_or(failure.class) {
+    let name = raised.qualified_class().unwrap_or(failure.class());
+    let class = match name {
         "JSONDecodeError" => "json.decoder.JSONDecodeError",
         "TimeoutExpired" => "subprocess.TimeoutExpired",
         "CalledProcessError" => "subprocess.CalledProcessError",
         other => other,
     };
-    let mut text = PyStr::new(class);
-    if !failure.message.is_empty() {
+    let mut text = class.to_owned();
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_str(&failure.message());
     }
     text
 }

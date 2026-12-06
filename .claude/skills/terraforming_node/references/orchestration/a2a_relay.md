@@ -1,7 +1,7 @@
-# 오케스트레이션 — A2A 제어명령 · 턴제 릴레이 · 러너 사다리
+# A2A 제어명령, 턴제 릴레이와 러너 사다리
 
-> terraforming_node 스킬 reference — SKILL.md §2.7.7 · §2.7.7a · §2.7.11 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
-> 이관 전 원문: `git show dcb713a:.claude/skills/terraforming_node/SKILL.md` (plan_26093022 Step 4 — 본문 바이트는 그대로 옮겼다).
+> terraforming_node 스킬 reference, SKILL.md §2.7.7 · §2.7.7a · §2.7.11 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
+> 이관 전 원문: `git show dcb713a:.claude/skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 
 ## 목차
 
@@ -12,12 +12,12 @@
 반환 결과에서 실제 인계 문제가 드러난 경우에만 해당 토폴로지의 예외 처리 참조를 읽는다.
 참조: [토폴로지별 인계 예외](../../../../policies/handoff_exception.topology.md).
 
-- 2.7.7 A2A 제어명령 프로토콜 (신설 — 교착 해제)
+- 2.7.7 A2A 제어명령 프로토콜 (교착 해제를 위해 신설)
 - 2.7.7a 턴제 릴레이와 자율 재개 (2026-09-04 · `plan_26090412`)
 - 2.7.11 러너 사다리 — A2A 위임의 **실행자 축**과 회전 (신설 2026-09-08 · 사용자 지시)
 - relay.sh 메모 (옛 §4 에서 이관)
 
-### 2.7.7 A2A 제어명령 프로토콜 (신설 — 교착 해제)
+### 2.7.7 A2A 제어명령 프로토콜 (교착 해제를 위해 신설)
 
 > 신설: `plan_26081514_…_구현.md` Step 1. §2.7.1 의 *"서브 git 은 관측 장치이고 메인은 완전한 조작 권한을 갖는다"* 를 **실행 가능한 명령 시퀀스**로 만든 것. 이것이 없으면 원칙은 있는데 처방 주체가 없어 §2.7.2 실증과 같은 교착이 반복된다.
 
@@ -26,35 +26,35 @@
 | 명령 | 언제 | 무엇 | 평면 |
 |---|---|---|---|
 | `sub.git.status` | 배달 전 상시 | 서브 워킹트리 dirty 여부 관측 | B(관측) |
-| `sub.git.autosave` | dirty 감지 | `git add -A && git commit -m '[autosave] pre-sync'` — **소실 방지·메인 자율** | B |
-| `sub.git.unstick` | 배달 검증기가 거부 | `git checkout -- <path>` / `git clean -fd <path>` — **경로 한정**, 전역 금지 | B |
-| `sub.fs.repair` | 빈 디렉터리·mode 오차 | `rmdir`/`chmod` — **정보량 0 한정**(§2.7.2 정비) · 로그 필수 | B |
+| `sub.git.autosave` | dirty 감지 | `git add -A && git commit -m '[autosave] pre-sync'`, **소실 방지·메인 자율** | B |
+| `sub.git.unstick` | 배달 검증기가 거부 | `git checkout -- <path>` / `git clean -fd <path>`, **경로 한정**, 전역 금지 | B |
+| `sub.fs.repair` | 빈 디렉터리·mode 오차 | `rmdir`/`chmod`, **정보량 0 한정**(§2.7.2 정비) · 로그 필수 | B |
 | `sub.git.log` | 상향 관측 | 서브 작업 이력 조회(내용 아닌 이력) | B(관측) |
 | `sub.campaign.brief` | attempt 사이 상시 | 서브가 `docs/logs/<node_id>/campaign_brief.json` 에 낸 진행 요약을 **회수 미러에서** 읽는다(셀·phase·여정·`last_utc`) | B(관측) |
 
-- **경로 한정이 안전장치다** — `unstick`·`repair` 는 배달 대상 경로에만 건다. `BAND2_EXCLUDED_TOP` 및 그 **하위 전부**는 대상 밖(§2.7.2 ⚠).
-- **모든 제어명령은 로그를 남긴다** — 침묵 조작은 "원래 그랬던 것"과 구분되지 않는다.
-- **바이트를 가진 것의 삭제는 이 프로토콜 밖**이다 — `ALLOW_DELETE` 게이트 관할이며, 그 안내문을 그대로 따르면 파괴가 완성되는 형태였던 선례(D5)가 있으므로 **안내문 복창 금지**.
+- **경로 한정이 안전장치다**. `unstick`·`repair` 는 배달 대상 경로에만 건다. `BAND2_EXCLUDED_TOP` 및 그 **하위 전부**는 대상 밖(§2.7.2 ⚠).
+- **모든 제어명령은 로그를 남긴다**. 침묵 조작은 "원래 그랬던 것"과 구분되지 않는다.
+- **바이트를 가진 것의 삭제는 이 프로토콜 밖**이다. `ALLOW_DELETE` 게이트 관할이며, 그 안내문을 그대로 따르면 파괴가 완성되는 형태였던 선례(D5)가 있으므로 **안내문 복창 금지**.
 - 실행문법(provider 별 `claude -p` 호출 형태)은 `references/orchestration/agent-control-adapter.md` 에서만 해소한다.
 - **`sub.campaign.brief` 는 유일한 진행 관측면이다**(2026-09-08 신설 · `plan_26090813` §4.2). 서브가
   publish 마다·phase 전이마다 갱신하고, 메인은 `fetch_sub_docs.sh` 미러(`sync_staging/sub_docs/logs/
   <node>/campaign_brief.json`) 밖에서 서브를 읽지 않는다. **왜 신설했나**: attempt 사이에 허가된
-  관측 채널이 없어서 메인이 서브를 ssh 로 32회 직접 관측했다(2026-09-07 실측 — 헌법 노드제어 ①
+  관측 채널이 없어서 메인이 서브를 ssh 로 32회 직접 관측했다(2026-09-07 실측, 헌법 노드제어 ①
   무단 스캔 금지 위반). 채널이 없으면 사람은 우회를 만든다(D3: 우회 대신 경로를 만든다).
 - **사전 도달 확인도 허가 통로로 한다**(2026-09-08 실측 교정). 캠페인 착수 전 "서브가 살아 있나"를
-  확인하려고 `ssh` 를 직접 여는 것은 무단 스캔이다 — 나는 그것을 한 번 했고 A1 이 잡았다. 대신
+  확인하려고 `ssh` 를 직접 여는 것은 무단 스캔이다. 나는 그것을 한 번 했고 A1 이 잡았다. 대신
   **`fetch_sub_docs.sh --topology=<t>`(인자 없이 = DRY-RUN)** 를 쓴다: SSH 도달을 스스로 검사하고
   무엇을 가져올지만 보여주며 서브를 변경하지 않는다. 애초에 사전 확인이 없어도 릴레이가 전송
   실패로 fail-loud 하므로, 이 확인은 편의이지 전제가 아니다.
 - **감독자의 주기 읽기는 승인된 attempt 에 종속된 관측이지 새 트리거가 아니다**(2026-09-08 명문화 ·
   사용자 결정 D8). `relay.sh --supervise-step` 은 원장과 이 브리핑을 읽고 한 번 판정해 원장에 적고
-  끝난다 — 상주하지 않으며, 스스로 새 과업을 열지 않는다. 헌법 §트리거의 "무인 자동 실행 금지" 는
+  끝난다. 상주하지 않으며, 스스로 새 과업을 열지 않는다. 헌법 §트리거의 "무인 자동 실행 금지" 는
   **작업 착수**를 말하는 것이고, 이미 승인돼 도는 attempt 의 진행을 읽는 것은 그 금지의 대상이 아니다.
 
 #### 2.7.7a 턴제 릴레이와 자율 재개 (2026-09-04 · `plan_26090412`)
 
 **소진·유보로 끊긴 작업을 다음 attempt 가 이어받는다.** 전송(같은 세션 `--resume`)은 2026-09-03 부터
-실동했으나 **이어붙이는 실행자가 없어**(호출자 0) 사람이 본문을 손저작해야 했다 — 그 자리를 `relay.sh`
+실동했으나 **이어붙이는 실행자가 없어**(호출자 0) 사람이 본문을 손저작해야 했다. 그 자리를 `relay.sh`
 가 채운다.
 
 | 명령 | 언제 | 무엇 | 평면 |
@@ -103,10 +103,10 @@
   (리포트의 산출물·`next_steps` 변화) · **문서 평면**(회수 미러 문서가 그 context_id 를 담고 mtime 이 attempt
   창 안). 브리핑이 없는 서브(멀티 Ray 워커)와 리포트 없이 잘린 attempt 를 위해 뒤의 둘을 더했다. 질문의
   표지는 `hitl.needed` 하나이며 사람에게 간다. 질문 표지 없이 `next_steps` 만 남긴 `input-required` 는 예산 양보다.
-  도서관 질문은 릴레이를 타지 않는다 — 서브가 manifest `library` 접근자(wiki-desk CLI · SKILL.md §2.7.8)로
+  도서관 질문은 릴레이를 타지 않는다. 서브가 manifest `library` 접근자(wiki-desk CLI · SKILL.md §2.7.8)로
   메인 서고를 **직접** 묻고 자기 턴 안에서 답을 얻는다(2026-10-19 · `plan_26101912`: 서고 교환은 은퇴).
 - **HITL 은 셀 사이에 있고 재개는 셀 안에 있다**(D16). 셀이 끝난 뒤의 전이가 `HITL` 모드면 정리 후
-  그 자리에서 사람을 기다리며, 무인이라도 기다린다 — 그것이 그 모드를 선언한 이유다.
+  그 자리에서 사람을 기다리며, 무인이라도 기다린다. 그것이 그 모드를 선언한 이유다.
 - **셀 하나 = context 하나**(D20). 셀 context 는 서빙→벤치를 담고 빌드는 별도 문맥이다. 2026-09-07
   에는 셀 둘을 한 context 에 묶어 attempt 2회가 모두 캡에서 잘렸고, 서브 자신이 셀 단위를 권고했다.
   원장은 `campaign_node`·`campaign_context_kind`·`campaign_cell` 을 **선언으로** 든다(이름 추론 ✗).
@@ -125,9 +125,9 @@
   `status: completed` 일 때 `end_reason = completed_with_denials` 로 가르고, 감독은 다음 셀로 간다(차단 ✗).
   거부 블록은 원장 `permission_denials` 에 그대로 남는다. 리포트 부재·다른 status 는 종전대로 `permission_denied`
   (팝업)다. `parse_report` 는 잘린 JSON(거부 상세는 도구 입력을 240자에서 자른다)이 뒤의 리포트를 가리지 않게
-  `{` 마다 디코딩을 시도한다 — 라이브에서 completed 리포트가 "JSON 없음" 으로 집계된 원인이었다.
+  `{` 마다 디코딩을 시도한다. 라이브에서 completed 리포트가 "JSON 없음" 으로 집계된 원인이었다.
 
-#### Codex 중단·실패 복구 — 답과 명시적 수동 재개
+#### 답과 명시적 수동 재개를 통한 Codex 중단·실패 복구
 
 `approval_policy="never"`와 닫힌 stdin으로 실행하는 서브는 추가 권한을 대화형으로 승인받지 않는다.
 이 설정은 허용 권한을 넓히는 승인이 아니다. 미완수 `approval_required`/권한 거부, 관측된 신호 종료,
@@ -165,7 +165,7 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 전진 흔적만으로 정상 소진이라고 바꾸지 않는다.
 다만 같은 timeout에 구조화된 승인/권한 거부가 관측되면 그 거부를 지우지 않고 복구 질문으로 차단한다.
 
-- **조립기는 합성하지 않는다** — 직전 attempt 의 제어 상태(원장) · 서브가 보낸 `artifacts[]`·
+- **조립기는 합성하지 않는다**. 직전 attempt 의 제어 상태(원장) · 서브가 보낸 `artifacts[]`·
   `next_steps`·`notes` · 사람이 `campaigns/<camp-id>/relay/pending_hitl.json` 에 적은 `answer` · 발급 증거로 검증한 최신 명시 지시. 그 넷뿐이다.
   메인이 추측한 진행상황을 본문에 적으면 그것이 SILENT_FALLBACK 이다.
 - **정지 조건 둘**(루프를 만들면서 정지 조건을 미루지 않는다): ⓐ 직전이 `completed` 이고 미해결 제어
@@ -173,12 +173,12 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
   ⓑ **차단성 요청에 답이 없으면** 진행하지 않는다. 답의 존재를 승인으로 간주하지 않고, 호출자가
   사용자의 실제 의사에 따라 재개 여부를 판단한다. 가드는 답의 의미를 자동 판정하지 않는다.
   Codex 미해결 실패는 복구 결정 기록과 명시적 수동 재개를 모두 요구한다.
-  종전의 ⓒ("전진 없는 attempt 3회 = `MAX_ATTEMPTS_BEFORE_HITL`")는 2026-09-05 삭제됐다 — 그 3 은 어떤
+  종전의 ⓒ("전진 없는 attempt 3회 = `MAX_ATTEMPTS_BEFORE_HITL`")는 2026-09-05 삭제됐다. 그 3 은 어떤
   실측에서도 오지 않았고 정지 결정은 이미 `--apply` 가 쥐고 있었다. 전진 없는 연속 수는 이제 dry-run 이
   **보여주고**(집행된 예산 바닥·직전 소진 여부와 함께), 멈출지는 그 화면을 본 쪽이 정한다.
 - **우선순위는 차단성 선언에서 나온다**: 대기 항목의 `blocking`(릴레이 crash 항목 · hitl 절의 선언)을
   메인이 **읽는다**(2026-09-04 이전에는 읽는 코드가 0 이었다). 대기 목록은 `blocking` 우선, 그 안에서 attempt 순이다.
-  표면화 표지는 `hitl.needed` 다. 근거 자료는 릴레이로 묻지 않는다 — 서브가 manifest `library`
+  표면화 표지는 `hitl.needed` 다. 근거 자료는 릴레이로 묻지 않는다. 서브가 manifest `library`
   접근자(wiki-desk CLI · SKILL.md §2.7.8)로 메인 서고에 직접 닿는다(2026-10-19 · `plan_26101912`).
   옛 대기 파일에 남은 서고 요청 본문은 읽혀도 표면화·차단성을 만들지 않는다.
 - **예산 바닥은 집행된 사실이다**: 한 context 안에서 예산은 내려가지 않으며, **서브에 닿지 못한
@@ -187,12 +187,12 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 
 ### 2.7.11 러너 사다리 — A2A 위임의 **실행자 축**과 회전 (신설 2026-09-08 · 사용자 지시)
 
-> **정본은 여기다.** 헌법에는 "왜" 한 줄만 남고(`policy:` 접두 없음 — registry 등재 정책이 아니다),
+> **정본은 여기다.** 헌법에는 "왜" 한 줄만 남고(`policy:` 접두 없음, registry 등재 정책이 아니다),
 > 어휘·판정·회전·소진은 이 절이 소유한다. 실행 문법(바이너리·별칭 표)은
 > `references/orchestration/agent-control-adapter.md` §2.1 이 소유한다.
 
 **어휘.** 러너 = **(provider, backend, model)** 이다. provider는 이너 하네스, backend는 그 하네스의
-모델 제공 경로다. Claude 내부에서는 backend/model이 한 쌍이다 — shim 이
+모델 제공 경로다. Claude 내부에서는 backend/model이 한 쌍이다. shim 이
 `ANTHROPIC_DEFAULT_*_MODEL` 을 자기 슬롯으로 덮으므로 kimi 아래의 `sonnet` 은 sonnet 이 아니고,
 모델 토큰은 백엔드 사이에서 **이식되지 않는다**. 별칭(`sonnet`·`opus`·`haiku`·`kimi-claude`·
 `minimax-claude`·`meta-claude`)을 쌍으로 펴는 **닫힌 표**는 어댑터가 소유하고, 중립 통로는
@@ -204,7 +204,7 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 > `<model> is temporarily unavailable, so auto mode cannot determine the safety of <Tool>` 로 선다
 > (Read 만 통과 · **권한 거부가 아니다**). 위임 `-p` 는 렌더된 `defaultMode: default` 로 돌아 이 판정을
 > 타지 않는다. 대화형 메인을 shim 으로 띄울 때는 auto mode 를 쓰지 않는다. 서브의 root 관리설정은
-> 머신 전체·최상위라 **서브에만** 둔다 — 메인에 깔면 `Edit(<ws>/.claude/**)` deny 가 하네스 수정을 막는다.
+> 머신 전체·최상위라 **서브에만** 둔다. 메인에 깔면 `Edit(<ws>/.claude/**)` deny 가 하네스 수정을 막는다.
 
 **사다리와 회전.** 사다리 = 러너의 순서 있는 목록(`relay.sh --runners a,b,c`). 회전은
 실행 전 러너 불가가 증명된 경우에만 승인된 과업을 다음 칸으로 넘긴다. provider별 예산 단위는
@@ -214,7 +214,7 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 
 **기본값은 하나뿐이다**(2026-10-26 사용자 정의). 고정된 것은 `claude -p` · 모델 `sonnet` 1칸이다. 그 뒤에 슬롯을
 몇 개 두는지, 어떤 순서인지, 서드파티 LLM 을 어떤 명령(예: 라우터 런처)으로 부르는지는 provider 정책과 크레딧
-상황에 따라 세션마다 바뀌는 **가변 요소**다 — 공통층 기본값에 굽지 않고 그때그때 `--runners` 로 선언한다.
+상황에 따라 세션마다 바뀌는 **가변 요소**다. 공통층 기본값에 굽지 않고 그때그때 `--runners` 로 선언한다.
 별칭 표의 등재는 *고를 수 있다*는 뜻이지 *기본으로 쓴다*는 뜻이 아니다.
 
 **추론 강도도 선택 선언이다**(2026-10-30). 슬롯별 `--runner-effort <러너>=<강도>`가 공통
@@ -237,11 +237,11 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 | ssh 전송 실패 | 255 | (봉투 없음) | — | 회전 **✗**(전송 평면) |
 | 서브가 자기 과업에 실패 | * | `completed` | — | 회전 **✗**(세션이 있다) |
 
-- ★ 실패 봉투도 `subtype == "success"` 다 — **봉투 형태로는 갈리지 않는다**. 갈리는 것은
+- 실패 봉투도 `subtype == "success"` 다. **봉투 형태로는 갈리지 않는다**. 갈리는 것은
   `terminal_reason` 이고, 그래서 판정이 언어·백엔드·버전에 흔들리지 않는다.
 - **모르면 회전하지 않는다**(fail-closed). 판정하지 못한 실패에서 회전을 열면 근거 없이 사다리를
-  태우고, 그 비용은 조용하다 — 다음 칸도 같은 이유로 죽고 사람은 마지막 칸의 사유만 본다.
-- 사용량 한도(429)는 위 표의 `api_error` + 상태코드 경로로 **이미 덮인다** — 메시지 문구를
+  태우고, 그 비용은 조용하다. 다음 칸도 같은 이유로 죽고 사람은 마지막 칸의 사유만 본다.
+- 사용량 한도(429)는 위 표의 `api_error` + 상태코드 경로로 **이미 덮인다**. 메시지 문구를
   추측해 넣지 않는다.
 
 **회전의 실행자**(헌법 노드제어 ③). 두 자리이고 **규칙 함수는 하나**다(`next_runner_index` ·
@@ -249,10 +249,10 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 
 | 자리 | 언제 |
 |---|---|
-| `relay.sh` `run_attempt` 의 회전 루프 | 위임을 보냈는데 러너 평면에서 튕겼을 때 — 즉시 다음 칸 |
+| `relay.sh` `run_attempt` 의 회전 루프 | 위임을 보냈는데 러너 평면에서 튕겼을 때, 즉시 다음 칸 |
 | `supervise_decide` 의 `rotate_runner` 분기 | 스텝 사이에 죽어 있던 것을 감독이 볼 때(`--apply` 면 재발급) |
 
-- **커서를 저장하지 않는다** — 다음 칸은 원장에서 파생한다(같은 개념이 두 자리에 앉으면 갈라진다).
+- **커서를 저장하지 않는다**. 다음 칸은 원장에서 파생한다(같은 개념이 두 자리에 앉으면 갈라진다).
 - **native 세션은 provider·target·권한 선택에 결속한다.** 같은 provider에서만 일치하는 세션을
   재개한다. provider 변경은 새 native 세션과 원장 기반 인계이며, 이전 ID를 새 provider에 보내지 않는다.
   실행이 시작된 뒤의 러너 실패는 이미 발생한 효과가 있을 수 있으므로 자동 회전하지 않는다.
@@ -264,11 +264,14 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 `--timeout-seconds`·`--budget-source`로 한 번의 실행 예산을 선언한다. native turn 수는 모르면 null이다.
 `max_dispatches`는 과거 요청을 읽기 위한 호환 필드이며 새 요청에는 싣지 않는다. 누적 호출 횟수는
 관측 이력이고 Codex·Claude 어느 경로에서도 자동 재개의 한도가 아니다. 운영 서브 위임은 권한 인자를
-**생략**한다 — relay 가 워커 평면 설치값(`sub_node/codex.config.template.toml` `default_permissions`)에서
-파생하고 원장 attempt 에 `permission_source: provisioned` 를 남긴다(plan_26110216). 명시 인자는 하위호환이며
-설치값과 다르면 거부된다. 읽기 전용 카나리는 종전대로 `--sandbox-mode read-only`를 명시한다.
-main/sub는 같은 built-in 권한을 쓰며 역할별 named 프로필을 생성하지 않는다. 설정이 신뢰되지 않았거나
-managed 정책이 거부하면 기존 request로 보고한다. 기존 세션의 권한 결속이 다르면 아티팩트로 새 세션에 인계한다.
+**생략**한다. relay 가 워커 평면 설치값(`sub_node/codex.config.template.toml` `default_permissions`)에서
+파생하고 원장 attempt 에 `permission_source: provisioned` 를 남긴다(plan_26110216). 일반 `--permission-profile`은
+설치값과 일치해야 한다. 승인된 C22 서브 배달은 역할·정책 검증을 거쳐 명시한 `--permission-profile c22-b-sub`를 받는다.
+읽기 전용 카나리는 종전대로 `--sandbox-mode read-only`를 명시한다.
+main/sub의 기본 권한은 같은 built-in `:danger-full-access`다. 프로젝트 named 프로필은 승인된 C22 예외로 한정한다(h66·h75).
+메인 `.codex/config.toml`은 `c22-b-main`을 정의하고, 승인된 C22 서브 배달에는 `render_sub_env.sh --c22-b`가
+`c22-b-sub`를 렌더한다. 설정이 신뢰되지 않았거나 managed 정책이 거부하면 기존 request로 보고한다.
+기존 세션의 권한 결속이 다르면 아티팩트로 새 세션에 인계한다.
 
 메인 자신이 상위 오케스트레이터가 호출한 워커여도 같은 규칙이다. 정상 실행 예산 소진 뒤에는
 캠페인과 체크포인트에서 이어받으며 과업 종료·성공·새 승인을 추론하지 않는다. 감독은 context마다
@@ -296,16 +299,16 @@ stdout으로 보낸다. 파일은 dispatch ID와 **전체 요청**에 결속되�
 <예약 outcome 경로>`를 쓴다. 재위임은 하지 않고 해당 dispatch를 소비한 것으로 센다.
 요청 digest·dispatch ID·provider 결과 schema·요청 echo를 대조하며 경로 구성요소의 symlink를 거부한다.
 잘못된 task self-report는 raw로 보존하며 completed로 승격하지 않는다. outcome이 없거나 정체성이
-갈리면 계속 차단한다 — 임의 산문·시간 경과로 inflight를 지우거나 성공·종료를 만들어 적지 않는다.
+갈리면 계속 차단한다. 임의 산문·시간 경과로 inflight를 지우거나 성공·종료를 만들어 적지 않는다.
 이 outcome은 제어평면 증거이며 benchmark·artifact·hint 완료 게이트를 대신하지 않는다.
 
 **소진 → HITL.** 서브에 닿은 마지막 attempt 이후로 사다리를 **한 바퀴** 다 돌았는데 전부 러너
 평면에서 실패하면, 차단성 항목을 `pending_hitl` 에 표면화하고(답 없이는 `--continue` 진행 ✗)
 감독은 `popup` 으로 끝난다. 사다리가 1칸이면 **첫 실패가 곧 소진**이다(사용자 규격).
-대기 후 재시도는 이 절의 범위 밖이다 — 한도 리셋을 기다릴지 칸을 더할지는 **사람이 정한다**.
+대기 후 재시도는 이 절의 범위 밖이다. 한도 리셋을 기다릴지 칸을 더할지는 **사람이 정한다**.
 
 **사정거리.** `sub`/`ssh` 위임과 `main`/`local` 위임(probe·카나리)은 같은 어댑터를 타므로 사다리가
-그대로 먹는다. **대화형 메인 세션 자신은 회전 대상이 아니다** — 자기가 도는 하네스의 LLM 을 자기가
+그대로 먹는다. **대화형 메인 세션 자신은 회전 대상이 아니다**. 자기가 도는 하네스의 LLM 을 자기가
 바꿀 수 없다. 그것은 경계이지 결함이며, 처방(바깥 감독자가 러너를 골라 메인 루프를 기동)은
 별도 안이다. 그래서 소진 팝업은 "메인 세션이 한도로 죽으면 캠페인 전체가 선다" 는 사실을 함께 적는다.
 
@@ -319,7 +322,7 @@ launcher가 소유하며 추적물이나 노드 간 배달에 복사하지 않�
 
 ## relay.sh 메모 (옛 §4 에서 이관)
 
-- `scripts/relay.sh` — **메인↔서브 턴제 릴레이 실행자**(§2.7.7a). `--task|--task-file` 첫 위임 · `--continue [--apply]` 자율 재개 · `--emit-only` · `--self-test`. 원장 `campaigns/<camp-id>/relay/<ctx>.json`, 대기 요청 같은 자리의 `pending_hitl.json`(사람이 `answer` 를 적는 자리). 경로 파생의 단일 소유자는 `scripts/campaign_init.sh --derive`.
+- `scripts/relay.sh`. **메인↔서브 턴제 릴레이 실행자**(§2.7.7a). `--task|--task-file` 첫 위임 · `--continue [--apply]` 자율 재개 · `--emit-only` · `--self-test`. 원장 `campaigns/<camp-id>/relay/<ctx>.json`, 대기 요청 같은 자리의 `pending_hitl.json`(사람이 `answer` 를 적는 자리). 경로 파생의 단일 소유자는 `scripts/campaign_init.sh --derive`.
 
 #### 명시된 용량 재시도 배치
 

@@ -6,16 +6,17 @@
 //! functions are pure: `stdout` and `stderr` are empty, and the arguments are left as they were supplied. Arguments are bound
 //! before any body runs, with CPython's order and messages.
 
+use crate::error::{Error, ErrorKind};
 use crate::classifier::{self, GIB, OOM_SIGNATURES};
-use crate::model_api::encode;
+use crate::operation_record::{bind, integer, reply, string, Members, ObjectFields};
+use std::borrow::Cow;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{optional, required, Bound, Param, Signature};
-use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::call::{optional, required, Param, Signature};
+use crate::api::{read_request, WireRequest};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::Value;
 
-type Body = fn(&Bound<'_>) -> Res<PyValue>;
+type Body = fn(&[Cow<'_, Record>]) -> Res<Record>;
 
 /// A function of `sim_classify`.
 pub struct Function {
@@ -24,8 +25,8 @@ pub struct Function {
     pub body: Body,
 }
 
-fn none() -> PyValue {
-    PyValue::None
+fn none() -> Value {
+    Value::Null
 }
 
 pub const FUNCTIONS: &[Function] = &[
@@ -34,13 +35,13 @@ pub const FUNCTIONS: &[Function] = &[
         params: &[required("profile"), required("key")],
         body: |c| {
             classifier::profile_gib(&c[0], &c[1])
-                .map(|found| found.map_or(PyValue::None, PyValue::Float))
+                .map(|found| found.map_or(Record::Null, Record::Float))
         },
     },
     Function {
         name: "kv_fit_check",
         params: &[required("trial_result"), required("typical_request_tokens")],
-        body: |c| classifier::kv_fit_check(&c[0], &c[1]).map(PyValue::Dict),
+        body: |c| classifier::kv_fit_check(&c[0], &c[1]).map(Record::Object),
     },
     Function {
         name: "classify",
@@ -50,7 +51,7 @@ pub const FUNCTIONS: &[Function] = &[
             required("safety_margin"),
             optional("typical_request_tokens", none),
         ],
-        body: |c| classifier::classify(&c[0], &c[1], &c[2], &c[3]).map(PyValue::Dict),
+        body: |c| classifier::classify_request(&c[0], &c[1], &c[2], &c[3]).map(Record::Object),
     },
 ];
 
@@ -58,120 +59,98 @@ pub const FUNCTIONS: &[Function] = &[
 pub const MODULE: &str = "sim_classify";
 
 /// Resolves `sim_classify.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }
 
 impl Function {
     /// Binds and runs.
-    pub fn call(&self, args: &[PyValue], kwargs: &PyDict) -> Res<PyValue> {
+    pub fn call(&self, args: &[Record], kwargs: &Members) -> Res<Record> {
         let signature = Signature {
             name: self.name,
             params: self.params,
             rest: false,
         };
-        let bound = signature.bind(args, kwargs)?;
+        let bound = bind(&signature, args, kwargs)?;
         (self.body)(&bound)
     }
 }
 
 /// The module constants as one flat object.
-pub fn constants() -> PyValue {
-    let mut all = PyDict::new();
-    all.set("GIB", PyValue::int(GIB));
+pub fn constants() -> Record {
+    let mut all = Members::new();
+    all.set("GIB", integer(GIB));
     all.set(
         "OOM_SIGNATURES",
-        PyValue::List(
+        Record::Array(
             OOM_SIGNATURES
                 .iter()
-                .map(|text| PyValue::str(text))
+                .map(|text| string(text))
                 .collect(),
         ),
     );
-    PyValue::Dict(all)
+    Record::Object(all)
 }
 
-fn record(
-    id: PyValue,
-    outcome: Result<PyValue, Failure>,
-    args_after: PyValue,
-    kwargs_after: PyValue,
-) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
+fn record(id: Record, outcome: Res<Record>, args: Vec<Record>, kwargs: Members) -> Record {
     match outcome {
-        Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
-        }
-        Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(failure.class));
-            row.set("message", PyValue::Str(failure.message));
-        }
+        Ok(value) => reply(
+            id,
+            [("kind", string("value")), ("value", value)],
+            args,
+            kwargs,
+        ),
+        Err(error) => reply(
+            id,
+            [
+                ("kind", string("exception")),
+                ("type", string(error.class())),
+                ("message", Record::String(error.wire_message())),
+            ],
+            args,
+            kwargs,
+        ),
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    row.set("args_after", args_after);
-    row.set("kwargs_after", kwargs_after);
-    PyValue::Dict(row)
 }
 
-fn request_record(id: PyValue, message: &str) -> PyValue {
+fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Failure::new("RequestError", message)),
-        PyValue::List(Vec::new()),
-        PyValue::Dict(PyDict::new()),
+        Err(Error::new(ErrorKind::Request, message)),
+        Vec::new(),
+        Vec::new(),
     )
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
-    let request = match loads_text_objects(line) {
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
+        Ok(document) => document,
+        Err(error) => return request_record(Record::Null, &error),
+    };
+    let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err(error) => return request_record(PyValue::None, &format!("not JSON: {error}")),
+        Err((id, message)) => return request_record(id.map_or(Record::Null, Record::decode), &message),
     };
-    let PyValue::Dict(members) = &request else {
-        return request_record(PyValue::None, "the request is not an object");
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return request_record(PyValue::None, "the request has no id");
-    };
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return request_record(id, "operation must be a string 'module.function'");
-    };
-    let args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return request_record(id, "args must be an array"),
-    };
-    let kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return request_record(id, "kwargs must be an object"),
-    };
-    let outcome = resolve(&operation.to_utf8().unwrap_or_default())
-        .and_then(|function| function.call(&args, &kwargs));
-    record(
-        id,
-        outcome,
-        encode(&PyValue::List(args)),
-        encode(&PyValue::Dict(kwargs)),
-    )
+    let args: Vec<_> = request.args.iter().map(Record::decode).collect();
+    let kwargs = request.kwargs.iter().map(|(key, value)| {
+        (key.clone().into_owned(), Record::decode(value))
+    }).collect();
+    let outcome = resolve(request.operation).and_then(|function| function.call(&args, &kwargs));
+    record(Record::decode(request.id), outcome, args, kwargs)
 }

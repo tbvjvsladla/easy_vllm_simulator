@@ -5,8 +5,7 @@ use super::grammar::parse_requirement;
 use super::specifier::SpecifierSet;
 use super::{Rejection, UnsupportedDomain};
 use crate::pyhash::HashSecret;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{Argument, ArgumentMap};
 
 /// The scope string of every record this component writes.
 pub const SCOPE: &str = "requirement-main-projection-packaging24";
@@ -17,11 +16,11 @@ pub const SUPPORTED_HASH_SEEDS: [u32; 2] = [0, 17];
 /// What `main` reads from an accepted requirement.
 pub struct AcceptedRequirement {
     /// `req.name`, as written.
-    pub name: PyStr,
+    pub name: String,
     /// `str(req.specifier)`.
-    pub specifier_text: PyStr,
+    pub specifier_text: String,
     /// `[(s.operator, s.version) for s in req.specifier]`: in the iteration order of the specifier set.
-    pub specifiers: Vec<(PyStr, PyStr)>,
+    pub specifiers: Vec<(String, String)>,
 }
 
 /// The projection of one constructor call.
@@ -38,27 +37,41 @@ pub struct Observation {
     pub stderr: String,
 }
 
-fn text(points: Vec<u32>) -> PyStr {
-    PyStr::from_code_points(points)
-}
-
 /// The stack of the thread that runs the construction. The pattern matcher recurses once per iteration of a repeated group (`(\.[0-9]+)*`), so the
 /// length of the input, not the stack of the caller, must be what bounds it; Python's `re` has no such limit.
 const CONSTRUCTION_STACK_BYTES: usize = 1 << 30;
 
 /// `Requirement(value)` under the hash profile of `secret`. `Err` is a domain this component does not model (a refusal, not a rejection).
 pub fn project_requirement(
-    value: &PyValue,
+    value: &Argument,
     secret: &HashSecret,
 ) -> Result<Observation, UnsupportedDomain> {
-    let PyValue::Str(source) = value.peel() else {
-        // the argument is passed to `re.match`, which raises `TypeError` for anything but a str: an Exception `main` skips
-        return Ok(Observation {
+    let source = match value.peel() {
+        Argument::Str(source) => Some(source.code_points().collect::<Vec<_>>()),
+        _ => None,
+    };
+    project_input(source.as_deref(), secret)
+}
+
+/// The constructor is skipped when the request did not supply text.
+pub(crate) fn project_input(
+    source: Option<&[u32]>,
+    secret: &HashSecret,
+) -> Result<Observation, UnsupportedDomain> {
+    match source {
+        Some(points) => project_text(points, secret),
+        None => Ok(Observation {
             projection: Projection::Rejected,
             stderr: String::new(),
-        });
-    };
-    let points = source.code_points();
+        }),
+    }
+}
+
+/// Projects a requirement from the code points of a TOML or DTO string.
+pub(crate) fn project_text(
+    points: &[u32],
+    secret: &HashSecret,
+) -> Result<Observation, UnsupportedDomain> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(CONSTRUCTION_STACK_BYTES)
@@ -89,19 +102,41 @@ fn construct(source: &[u32], secret: &HashSecret) -> Result<Observation, Unsuppo
         Err(Rejection::Unsupported(domain)) => return Err(domain),
         Err(_) => return rejected(stderr),
     };
+    let scalar_text = |points: &[u32]| {
+        points
+            .iter()
+            .copied()
+            .map(char::from_u32)
+            .collect::<Option<String>>()
+    };
+    let Some(specifier_text) = scalar_text(&set.text()) else {
+        return rejected(stderr);
+    };
     let specifiers = set
         .iter()
         .map(|specifier| {
-            (
-                text(specifier.operator().to_vec()),
-                text(specifier.version().to_vec()),
-            )
+            Some((
+                specifier
+                    .operator()
+                    .iter()
+                    .copied()
+                    .map(|point| char::from_u32(point).expect("operator is ASCII"))
+                    .collect(),
+                scalar_text(specifier.version())?,
+            ))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>();
+    let Some(specifiers) = specifiers else {
+        return rejected(stderr);
+    };
     Ok(Observation {
         projection: Projection::Accepted(AcceptedRequirement {
-            name: text(parsed.name),
-            specifier_text: text(set.text()),
+            name: parsed
+                .name
+                .into_iter()
+                .map(|point| char::from_u32(point).expect("identifier contains only scalars"))
+                .collect(),
+            specifier_text,
             specifiers,
         }),
         stderr,
@@ -110,27 +145,24 @@ fn construct(source: &[u32], secret: &HashSecret) -> Result<Observation, Unsuppo
 
 impl Projection {
     /// The captured typed value: `{accepted: False}`, or `{accepted: True, name, specifier_text, specifiers: [(operator, version), ...]}`.
-    pub fn to_value(&self) -> PyValue {
-        let mut fields = PyDict::new();
+    pub fn to_value(&self) -> Argument {
+        let mut fields = ArgumentMap::new();
         match self {
-            Projection::Rejected => fields.set("accepted", PyValue::Bool(false)),
+            Projection::Rejected => fields.set("accepted", Argument::Bool(false)),
             Projection::Accepted(accepted) => {
-                fields.set("accepted", PyValue::Bool(true));
-                fields.set("name", PyValue::Str(accepted.name.clone()));
-                fields.set(
-                    "specifier_text",
-                    PyValue::Str(accepted.specifier_text.clone()),
-                );
+                fields.set("accepted", Argument::Bool(true));
+                fields.set("name", Argument::str(&accepted.name));
+                fields.set("specifier_text", Argument::str(&accepted.specifier_text));
                 fields.set(
                     "specifiers",
-                    PyValue::List(
+                    Argument::List(
                         accepted
                             .specifiers
                             .iter()
                             .map(|(operator, version)| {
-                                PyValue::Tuple(vec![
-                                    PyValue::Str(operator.clone()),
-                                    PyValue::Str(version.clone()),
+                                Argument::Tuple(vec![
+                                    Argument::str(operator),
+                                    Argument::str(version),
                                 ])
                             })
                             .collect(),
@@ -138,7 +170,7 @@ impl Projection {
                 );
             }
         }
-        PyValue::Dict(fields)
+        Argument::Dict(fields)
     }
 }
 

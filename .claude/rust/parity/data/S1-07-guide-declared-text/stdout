@@ -1,3 +1,0 @@
-guidellm 0.7.3 (declared(--version))
-  image: ghcr.io/vllm-project/guidellm:v0.7.3
-  docker pull ghcr.io/vllm-project/guidellm:v0.7.3

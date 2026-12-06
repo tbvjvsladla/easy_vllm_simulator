@@ -3,18 +3,21 @@
 //! `loads` of a `bytes` argument picks the codec with `json.detect_encoding` (UTF-32 and UTF-16 byte-order marks, the UTF-8 mark, then the pattern
 //! of zero bytes in the first four), decodes with the `surrogatepass` handler and hands the text to the scanner. A byte-order mark that is still
 //! in the decoded text is NOT rejected: that check belongs to the `str` branch of `loads` only. The scanner and its `JSONDecodeError` positions
-//! are the shared [`agent_runtime_support::pyjson`] reader; this module adds the byte decoding, the exception objects and the stdlib site each
+//! are the shared [`agent_runtime_support::json::wire`] reader; this module adds the byte decoding, the exception objects and the stdlib site each
 //! failure was raised from (the frames a traceback names).
 //!
 //! The decoders reproduce the three failure reasons of `utf-8` and the truncation and range reasons of the UTF-16/UTF-32 decoders. Only the
 //! UTF-8 failures (invalid start byte) were captured against the original; the UTF-16 and UTF-32 failure texts are derived from the CPython
 //! decoders' rules and have no saved original (see `ABI.md`, scope limits).
 
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::ErrorKind;
+
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
-use agent_runtime_support::pyjson::{loads_text, utf8_error_parts, LoadError};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+
+use agent_runtime_support::encoding::decode_utf8;
+use agent_runtime_support::json::wire::{self, Error, Record};
 
 /// Where in the interpreter's `json` package a failure was raised, which decides the frames an uncaught report shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,22 +115,22 @@ pub fn unicode_decode_error(
     };
     let message = format!("'{encoding}' codec can't decode {subject}: {reason}");
     PyException {
-        class: "UnicodeDecodeError",
+        kind: ErrorKind::TextDecode,
         module: "builtins",
-        message: PyStr::new(&message),
+        message: message.to_owned(),
         args: vec![
-            PyValue::str(encoding).into(),
-            PyValue::Bytes(object.to_vec()).into(),
-            PyValue::int(start).into(),
-            PyValue::int(end).into(),
-            PyValue::str(reason).into(),
+            ErrorValue::text(encoding),
+            ErrorValue::bytes(object.to_vec()),
+            ErrorValue::integer(start),
+            ErrorValue::integer(end),
+            ErrorValue::text(reason),
         ],
         attributes: vec![
-            ("reason", PyValue::str(reason).into()),
-            ("encoding", PyValue::str(encoding).into()),
-            ("object", PyValue::Bytes(object.to_vec()).into()),
-            ("start", PyValue::int(start).into()),
-            ("end", PyValue::int(end).into()),
+            ("reason", ErrorValue::text(reason)),
+            ("encoding", ErrorValue::text(encoding)),
+            ("object", ErrorValue::bytes(object.to_vec())),
+            ("start", ErrorValue::integer(start)),
+            ("end", ErrorValue::integer(end)),
         ],
         http_headers: None,
         link: None,
@@ -139,13 +142,13 @@ fn decode_utf8_surrogatepass(bytes: &[u8]) -> Result<Vec<u32>, UndecodableRun> {
     let mut points: Vec<u32> = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        match std::str::from_utf8(&bytes[at..]) {
+        match decode_utf8(&bytes[at..]) {
             Ok(rest) => {
                 points.extend(rest.chars().map(u32::from));
                 return Ok(points);
             }
             Err(error) => {
-                let valid_end = at + error.valid_up_to();
+                let valid_end = at + error.range.start;
                 points.extend(
                     std::str::from_utf8(&bytes[at..valid_end])
                         .expect("valid prefix")
@@ -157,11 +160,10 @@ fn decode_utf8_surrogatepass(bytes: &[u8]) -> Result<Vec<u32>, UndecodableRun> {
                     at = valid_end + 3;
                     continue;
                 }
-                let (start, length, reason) = utf8_error_parts(&bytes[at..], &error);
                 return Err(UndecodableRun {
-                    start: at + start,
-                    end: at + start + length,
-                    reason,
+                    start: valid_end,
+                    end: at + error.range.end,
+                    reason: crate::textfile::decode_reason(error.reason),
                 });
             }
         }
@@ -255,19 +257,29 @@ fn byte_order_mark(bytes: &[u8], unit_width: usize) -> (bool, usize) {
 }
 
 /// `bytes.decode(encoding, "surrogatepass")` for the codecs `detect_encoding` returns.
-pub fn decode_with_codec(bytes: &[u8], encoding: &'static str) -> Result<PyStr, Box<PyException>> {
+pub fn decode_with_codec(
+    bytes: &[u8],
+    encoding: &'static str,
+) -> Result<Text<'static>, Box<PyException>> {
     let fail = |run: UndecodableRun, object: &[u8], name: &'static str| {
         Box::new(unicode_decode_error(
             name, object, run.start, run.end, run.reason,
         ))
     };
-    let decoded = match encoding {
-        "utf-8" => decode_utf8_surrogatepass(bytes).map_err(|run| fail(run, bytes, "utf-8")),
-        "utf-8-sig" => {
-            // the codec drops the mark first, so the error object and positions belong to what follows it
-            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
-            decode_utf8_surrogatepass(body).map_err(|run| fail(run, body, "utf-8"))
+    if matches!(encoding, "utf-8" | "utf-8-sig") {
+        let body = if encoding == "utf-8-sig" {
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        if let Ok(text) = std::str::from_utf8(body) {
+            return Ok(text.to_owned().into());
         }
+        return decode_utf8_surrogatepass(body)
+            .map(Text::from_code_points)
+            .map_err(|run| fail(run, body, "utf-8"));
+    }
+    let decoded = match encoding {
         "utf-16" | "utf-32" => {
             let width = if encoding == "utf-16" { 2 } else { 4 };
             let (little, mark) = byte_order_mark(bytes, width);
@@ -295,41 +307,41 @@ pub fn decode_with_codec(bytes: &[u8], encoding: &'static str) -> Result<PyStr, 
         _ => decode_utf32_surrogatepass(bytes, encoding == "utf-32-le")
             .map_err(|run| fail(run, bytes, encoding)),
     };
-    decoded.map(PyStr::from_code_points)
+    decoded.map(Text::from_code_points)
 }
 
 /// `JSONDecodeError(msg, doc, pos)` with the `lineno` and `colno` the constructor derives from them.
 pub fn json_decode_error(
     msg: &str,
-    doc: &PyStr,
+    doc: &Text<'static>,
     position: usize,
     line: usize,
     column: usize,
 ) -> PyException {
     let message = format!("{msg}: line {line} column {column} (char {position})");
     PyException {
-        class: "JSONDecodeError",
+        kind: ErrorKind::JsonDecode,
         module: "json.decoder",
-        message: PyStr::new(&message),
-        args: vec![PyValue::str(&message).into()],
+        message: message.to_owned(),
+        args: vec![ErrorValue::text(&message)],
         attributes: vec![
-            ("msg", PyValue::str(msg).into()),
-            ("doc", PyValue::Str(doc.clone()).into()),
-            ("pos", PyValue::int(position).into()),
-            ("lineno", PyValue::int(line).into()),
-            ("colno", PyValue::int(column).into()),
+            ("msg", ErrorValue::text(msg)),
+            ("doc", ErrorValue::points(doc.clone())),
+            ("pos", ErrorValue::integer(position)),
+            ("lineno", ErrorValue::integer(line)),
+            ("colno", ErrorValue::integer(column)),
         ],
         http_headers: None,
         link: None,
     }
 }
 
-fn plain_error(class: &'static str, message: &str) -> PyException {
+fn plain_error(kind: ErrorKind, message: &str) -> PyException {
     PyException {
-        class,
+        kind,
         module: "builtins",
-        message: PyStr::new(message),
-        args: vec![ErrorValue::Plain(PyValue::str(message))],
+        message: (message).to_owned(),
+        args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
@@ -337,9 +349,9 @@ fn plain_error(class: &'static str, message: &str) -> PyException {
 }
 
 /// The failure of the scanner on `document`, as the interpreter raises it.
-fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
+fn scan_failure(error: Error, document: &Text<'static>) -> JsonFailure {
     match error {
-        LoadError::Decode { message, line, column, position } => {
+        Error::Syntax { message, line, column, position, .. } => {
             let site = match message {
                 "Expecting value" => JsonSite::ExpectingValue,
                 "Extra data" => JsonSite::ExtraData,
@@ -347,11 +359,10 @@ fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
             };
             JsonFailure { error: Box::new(json_decode_error(message, document, position, line, column)), site, from_none: message == "Expecting value" }
         }
-        LoadError::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
-        LoadError::Encoding(message) => JsonFailure { error: Box::new(plain_error("ValueError", &message)), site: JsonSite::Scanner, from_none: false },
-        LoadError::TooDeep { container } => JsonFailure {
-            error: Box::new(plain_error(
-                "RecursionError",
+        Error::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error(ErrorKind::Value, &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::Encoding(_) | Error::DuplicateKey(_) => JsonFailure { error: Box::new(plain_error(ErrorKind::Value, &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::TooDeep { container } => JsonFailure {
+            error: Box::new(plain_error(ErrorKind::RecursionLimit,
                 &format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
             )),
             site: JsonSite::Recursion,
@@ -361,7 +372,7 @@ fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
 }
 
 /// `json.loads(body)` for a `bytes` body.
-pub fn loads_bytes(body: &[u8]) -> Result<PyValue, JsonFailure> {
+pub fn loads_bytes(body: &[u8]) -> Result<Record, JsonFailure> {
     let text = decode_with_codec(body, detect_encoding(body)).map_err(|error| JsonFailure {
         error,
         site: JsonSite::BytesDecode,
@@ -369,18 +380,23 @@ pub fn loads_bytes(body: &[u8]) -> Result<PyValue, JsonFailure> {
     })?;
     // The shared reader applies the `str` branch's mark check; a decoded `bytes` body skips it, so a leading U+FEFF reaches the scanner, which
     // cannot start a value with it and is not whitespace: "Expecting value" at position 0.
-    if text.code_points().first() == Some(&0xFEFF) {
+    if text.code_points().next() == Some(0xFEFF) {
         return Err(scan_failure(
-            LoadError::Decode {
+            Error::Syntax {
                 message: "Expecting value",
                 line: 1,
                 column: 1,
                 position: 0,
+                byte_offset: 0,
             },
             &text,
         ));
     }
-    loads_text(&text).map_err(|error| scan_failure(error, &text))
+    match text.as_str() {
+        Some(source) => wire::from_str(source).map(|document| Record::decode(document.root())),
+        None => wire::from_code_points(text.code_points(), false),
+    }
+    .map_err(|error| scan_failure(error, &text))
 }
 
 #[cfg(test)]
@@ -392,8 +408,8 @@ mod tests {
             Ok(value) => value.repr(),
             Err(failure) => format!(
                 "{}: {}",
-                failure.error.class,
-                failure.error.message.to_utf8().unwrap()
+                failure.error.class(),
+                failure.error.message.to_owned()
             ),
         }
     }
@@ -455,17 +471,19 @@ mod tests {
     fn an_encoded_surrogate_is_kept_and_a_bad_byte_reports_the_utf8_run() {
         let kept =
             loads_bytes(b"{\"x\":\"\xed\xa0\x80\"}").expect("surrogatepass keeps the surrogate");
-        let PyValue::Dict(members) = kept else {
+        let Record::Object(_) = kept else {
             panic!("an object")
         };
         assert_eq!(
-            members.get("x"),
-            Some(&PyValue::Str(PyStr::from_code_points(vec![0xD800])))
+            kept.get("x")
+                .and_then(Record::text)
+                .map(|text| text.code_points().collect::<Vec<_>>()),
+            Some(vec![0xD800])
         );
         let failure = loads_bytes(b"\xff").unwrap_err();
         assert_eq!(failure.site, JsonSite::BytesDecode);
         assert_eq!(
-            failure.error.message.to_utf8().unwrap(),
+            failure.error.message.to_owned(),
             "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
         );
         assert_eq!(text_of(b"\xe1\x80A"), "UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte");
@@ -479,7 +497,7 @@ mod tests {
         assert_eq!(failure.site, JsonSite::ExpectingValue);
         assert!(failure.from_none);
         assert_eq!(
-            failure.error.message.to_utf8().unwrap(),
+            failure.error.message.to_owned(),
             "Expecting value: line 1 column 1 (char 0)"
         );
     }
@@ -488,13 +506,13 @@ mod tests {
     fn scanner_failures_keep_their_constructor_fields_and_the_from_none_mark_of_expecting_value() {
         let empty = loads_bytes(b"").unwrap_err();
         assert_eq!(
-            empty.error.message.to_utf8().unwrap(),
+            empty.error.message.to_owned(),
             "Expecting value: line 1 column 1 (char 0)"
         );
         assert!(empty.from_none);
         let truncated = loads_bytes(b"{\"assets\":[").unwrap_err();
         assert_eq!(
-            truncated.error.message.to_utf8().unwrap(),
+            truncated.error.message.to_owned(),
             "Expecting value: line 1 column 12 (char 11)"
         );
         let extra = loads_bytes(b"{} x").unwrap_err();
@@ -505,7 +523,7 @@ mod tests {
             (JsonSite::Scanner, false)
         );
         assert_eq!(
-            delimiter.error.message.to_utf8().unwrap(),
+            delimiter.error.message.to_owned(),
             "Expecting ':' delimiter: line 1 column 6 (char 5)"
         );
     }

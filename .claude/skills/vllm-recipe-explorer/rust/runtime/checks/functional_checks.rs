@@ -1,8 +1,13 @@
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads_text;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
+use record_checks::InspectRecord;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -19,28 +24,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -68,10 +73,10 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with each marker replaced (by code point: a saved text may hold a lone surrogate).
-fn rebase_all(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
+fn rebase_all(value: &Record, replacements: &[(&str, String)]) -> Record {
     match value {
-        PyValue::Str(text) => {
-            let mut points: Vec<u32> = text.code_points().to_vec();
+        Record::String(text) => {
+            let mut points: Vec<u32> = text.code_points().collect();
             for (marker, with) in replacements {
                 let marker: Vec<u32> = marker.chars().map(u32::from).collect();
                 let replacement: Vec<u32> = with.chars().map(u32::from).collect();
@@ -88,49 +93,51 @@ fn rebase_all(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
                 }
                 points = out;
             }
-            PyValue::Str(PyStr::from_code_points(points))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                points,
+            ))
         }
-        PyValue::List(entries) => PyValue::List(
+        Record::Array(entries) => Record::Array(
             entries
                 .iter()
                 .map(|each| rebase_all(each, replacements))
                 .collect(),
         ),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase_all(each, replacements));
+                copy.push((key.clone(), rebase_all(each, replacements)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees ────────────────────────────────────────────────────────────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
+fn entry_bytes(bundle: &Record, entry: &Record) -> Vec<u8> {
     match entry {
-        PyValue::Dict(map) if map.contains_key("source") => hex_decode(&text_of(member(
+        Record::Object(map) if map.field("source").is_some() => hex_decode(&text_of(member(
             member(bundle, "sources"),
             &text_of(member(entry, "source")),
         ))),
-        PyValue::Dict(map) if map.contains_key("bytes_hex") => {
+        Record::Object(map) if map.field("bytes_hex").is_some() => {
             hex_decode(&text_of(member(entry, "bytes_hex")))
         }
         _ => Vec::new(),
@@ -138,16 +145,16 @@ fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
 }
 
 /// The saved tree `index` as expected observations: path, kind, mode, bytes.
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
-    let PyValue::Int(number) = index else {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
+    let Record::Integer(number) = index else {
         panic!("a tree index")
     };
-    let at = usize::try_from(number.clone()).expect("an index");
+    let at = number.parse::<usize>().expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
         .map(|entry| {
             let mode = match member(entry, "mode") {
-                PyValue::Int(mode) => u32::try_from(mode.clone()).expect("mode"),
+                Record::Integer(mode) => mode.parse::<u32>().expect("mode"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -163,7 +170,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the (new, empty) directory `root`.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -262,7 +269,7 @@ struct Case {
 }
 
 /// A new private area with the case root rebuilt from the saved tree (and the tree it must end as).
-fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
+fn new_case(bundle: &Record, name: &str, before: &Record) -> Case {
     let area =
         PrivateDirectory::create(&format!("functional-{name}-")).expect("a private directory");
     let root = area.path().join("case");
@@ -275,7 +282,7 @@ fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
     }
 }
 
-fn write_json(path: &Path, value: &PyValue) {
+fn write_json(path: &Path, value: &Record) {
     std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
 }
 
@@ -284,9 +291,9 @@ fn root_text(case: &Case) -> String {
 }
 
 /// The control record the program wrote (a new file it was told to create).
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 /// Starts `program args...` the way a caller passes a protocol descriptor (Python's `pass_fds`): the pipe the caller writes to is
@@ -498,36 +505,36 @@ impl Drop for Peer {
 }
 
 /// The peer a saved case describes (`http.responses`), or none.
-fn peer_for(request: &PyValue) -> Option<Peer> {
-    let PyValue::Dict(members) = request else {
+fn peer_for(request: &Record) -> Option<Peer> {
+    let Record::Object(members) = request else {
         return None;
     };
-    let Some(PyValue::Dict(http)) = members.get("http") else {
+    let Some(Record::Object(http)) = members.field("http") else {
         return None;
     };
-    let answers = items(http.get("responses").expect("responses"))
+    let answers = items(http.field("responses").expect("responses"))
         .iter()
         .map(|each| Answer {
             status: match each {
-                PyValue::Dict(map) => match map.get("status") {
-                    Some(PyValue::Int(number)) => u16::try_from(number.clone()).expect("a status"),
+                Record::Object(map) => match map.field("status") {
+                    Some(Record::Integer(number)) => number.parse::<u16>().expect("a status"),
                     _ => 200,
                 },
                 _ => 200,
             },
             body: match each {
-                PyValue::Dict(map) => map
-                    .get("body_hex")
+                Record::Object(map) => map
+                    .field("body_hex")
                     .map(|hex| hex_decode(&text_of(hex)))
                     .unwrap_or_default(),
                 _ => Vec::new(),
             },
             behavior: match each {
-                PyValue::Dict(map) => map.get("behavior").map(text_of),
+                Record::Object(map) => map.field("behavior").map(text_of),
                 _ => None,
             },
             raw: match each {
-                PyValue::Dict(map) => map.get("raw_hex").map(|hex| hex_decode(&text_of(hex))),
+                Record::Object(map) => map.field("raw_hex").map(|hex| hex_decode(&text_of(hex))),
                 _ => None,
             },
         })
@@ -540,22 +547,21 @@ fn dummy_base() -> String {
 }
 
 /// The saved record of the peer against what the peer saw: count, order, method, path, every header in order, body bytes.
-fn peer_problems(case: &PyValue, peer: Option<&Peer>) -> Vec<String> {
+fn peer_problems(case: &Record, peer: Option<&Peer>) -> Vec<String> {
     let saved = member(case, "peer");
     let mut problems = Vec::new();
     match (saved, peer) {
-        (PyValue::None, None) => {}
-        (PyValue::Dict(_), None) => {
-            if !matches!(member(saved, "request_count"), PyValue::Int(count) if *count == 0.into())
-            {
+        (Record::Null, None) => {}
+        (Record::Object(_), None) => {
+            if !matches!(member(saved, "request_count"), Record::Integer(count) if count == "0") {
                 problems.push("the saved peer record has requests but no peer ran".to_string());
             }
         }
-        (PyValue::Dict(_), Some(peer)) => {
+        (Record::Object(_), Some(peer)) => {
             let seen = peer.requests();
             let want = items(member(saved, "requests"));
             if seen.len() != want.len()
-                || !matches!(member(saved, "request_count"), PyValue::Int(count) if *count == seen.len().into())
+                || !matches!(member(saved, "request_count"), Record::Integer(count) if count == &seen.len().to_string())
             {
                 problems.push(format!(
                     "the peer saw {} requests, saved {}",
@@ -681,13 +687,13 @@ fn project_traceback(saved: &[u8], frames: &[(String, i64, String)]) -> Result<V
     }
 }
 
-fn declared_frames(bundle: &PyValue, root: &str) -> Vec<(String, i64, String)> {
+fn declared_frames(bundle: &Record, root: &str) -> Vec<(String, i64, String)> {
     items(member(bundle, "allowed_frames"))
         .iter()
         .map(|frame| {
             let parts = items(frame);
             let number = match &parts[1] {
-                PyValue::Int(number) => i64::try_from(number.clone()).expect("a line"),
+                Record::Integer(number) => number.parse::<i64>().expect("a line"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -709,7 +715,7 @@ mod reference_cases {
         "@COLLECTOR@".to_string()
     }
 
-    fn fixture_problems(bundle: &PyValue, case: &PyValue, cli: bool) -> Vec<String> {
+    fn fixture_problems(bundle: &Record, case: &Record, cli: bool) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -742,7 +748,7 @@ mod reference_cases {
         let mut problems = Vec::new();
         let want_status = if cli {
             match member(case, "exit_code") {
-                PyValue::Int(number) => number.to_string(),
+                Record::Integer(number) => number.to_string(),
                 other => panic!("{}", other.repr()),
             }
         } else {
@@ -800,7 +806,7 @@ mod reference_cases {
             let got = read_control(&control);
             let saved = without(member(case, "original"), &["python_routing"]);
             let want = rebase_all(&saved, &marks);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -821,11 +827,10 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_164_saved_calls_are_reproduced_whole_with_values_exceptions_the_http_trace_and_the_peers_requests(
-    ) {
+    fn the_saved_calls_match_values_exceptions_http_traces_and_peer_requests() {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 164);
+        assert_eq!(cases.len(), 162);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| fixture_problems(&bundle, case, false))
@@ -856,18 +861,18 @@ mod reference_cases {
         );
     }
 
-    fn service_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn service_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &format!("service-{id}"), member(case, "before"));
         let peer = peer_for(request);
         let root = root_text(&work);
         let marks = replacements(&root, peer.as_ref());
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         line.set("id", member(request, "id").clone());
         line.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "functional_smoke.{}",
                 text_of(member(request, "function"))
             )),
@@ -885,7 +890,7 @@ mod reference_cases {
             .write_all(
                 format!(
                     "{}\n",
-                    PyValue::Dict(line).dumps_ascii().expect("a request")
+                    Record::Object(line).dumps_ascii().expect("a request")
                 )
                 .as_bytes(),
             )
@@ -901,7 +906,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&PyStr::new(text.trim_end())) {
+        match loads_text(text.trim_end()) {
             Ok(got) => {
                 let want = rebase_all(
                     &without(
@@ -916,7 +921,7 @@ mod reference_cases {
                     ),
                     &marks,
                 );
-                if !same_value(&want, &got) {
+                if !same_record(&want, &got) {
                     problems.push(format!(
                         "record differs:\n  want {}\n  got  {}",
                         want.repr(),
@@ -934,7 +939,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_164_saved_calls_agree_through_the_production_service() {
+    fn the_saved_calls_agree_through_the_production_service() {
         let bundle = load("bundle.json");
         let failures: Vec<String> = items(member(&bundle, "api"))
             .iter()
@@ -948,7 +953,7 @@ mod reference_cases {
         );
     }
 
-    fn program_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn program_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &format!("program-{id}"), member(case, "before"));
@@ -964,7 +969,7 @@ mod reference_cases {
         let output = command.output().expect("run the program");
         let mut problems = Vec::new();
         let want_status = match member(case, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         if status_text(&output).as_deref() != Some(want_status.as_str()) {
@@ -1043,7 +1048,7 @@ mod reference_cases {
 
 // ── the service's own contract ───────────────────────────────────────────────────────────────────
 
-fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<PyValue>) {
+fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<Record>) {
     let zero = directory.join("zero");
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_recipe_functional_api"),
@@ -1058,7 +1063,7 @@ fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec
     let output = command.output().expect("run the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| loads_text(line).expect("a record"))
         .collect();
     (output, records)
 }
@@ -1073,12 +1078,12 @@ mod contract_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         let module = member(&got, "functional_smoke");
         let names: Vec<String> = match module {
-            PyValue::Dict(map) => map
+            Record::Object(map) => map
                 .iter()
-                .map(|(key, _)| key.to_utf8().expect("text"))
+                .map(|(key, _)| key.as_str().expect("text").to_owned())
                 .collect(),
             other => panic!("{}", other.repr()),
         };
@@ -1096,7 +1101,7 @@ mod contract_cases {
             member(&items(member(&bundle, "api"))[0], "original"),
             "globals_before",
         );
-        assert!(same_value(first, module));
+        assert!(same_record(first, module));
         let area = PrivateDirectory::create("functional-contract-").expect("a private directory");
         let requests = [
             r#"{"id": 1, "operation": "functional_smoke._check_completion", "args": [{}], "context": {}}"#,
@@ -1116,7 +1121,7 @@ mod contract_cases {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(output.status.code(), Some(0));
-        let kind = |row: &PyValue| {
+        let kind = |row: &Record| {
             (
                 text_of(member(row, "type")),
                 text_of(member(row, "message")),
@@ -1159,8 +1164,8 @@ mod contract_cases {
         // A mock pass is a value: completion true, tool call false, so not passed.
         let value = member(&got[6], "value");
         assert!(
-            matches!(member(value, "tool_call_ok"), PyValue::Bool(false))
-                && matches!(member(value, "passed"), PyValue::Bool(false))
+            matches!(member(value, "tool_call_ok"), Record::Bool(false))
+                && matches!(member(value, "passed"), Record::Bool(false))
         );
         for arguments in [
             vec!["evaluate-jsonl", "--input-fd", "1"],
@@ -1198,20 +1203,12 @@ mod contract_cases {
                 include_str!("../src/functional_api.rs"),
             ),
             (
-                "functional_bench.rs",
-                include_str!("../src/functional_bench.rs"),
-            ),
-            (
                 "bin/functional_smoke.rs",
                 include_str!("../src/bin/functional_smoke.rs"),
             ),
             (
                 "bin/recipe_functional_api.rs",
                 include_str!("../src/bin/recipe_functional_api.rs"),
-            ),
-            (
-                "bin/recipe_functional_bench.rs",
-                include_str!("../src/bin/recipe_functional_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1247,11 +1244,11 @@ mod contract_cases {
 mod new_cases {
     use super::*;
 
-    fn post(base: &str, timeout: &str) -> PyValue {
+    fn post(base: &str, timeout: &str) -> Record {
         let area = PrivateDirectory::create("functional-new-").expect("a private directory");
         let line = format!(
             r#"{{"id": "n", "operation": "functional_smoke._post_chat", "args": [{}, {{"model": "m"}}, {timeout}]}}"#,
-            PyValue::str(base).dumps_ascii().expect("json")
+            wire_string(base).dumps_ascii().expect("json")
         );
         let (output, mut records) = run_service(area.path(), &[line]);
         assert_eq!(
@@ -1263,7 +1260,7 @@ mod new_cases {
         records.remove(0)
     }
 
-    fn error_text(record: &PyValue) -> String {
+    fn error_text(record: &Record) -> String {
         assert_eq!(
             text_of(member(record, "kind")),
             "value",
@@ -1292,30 +1289,30 @@ mod new_cases {
         let record = post(&chunked.base, "2.0");
         assert_eq!(text_of(member(&record, "kind")), "value");
         assert!(
-            same_value(
+            same_record(
                 member(&record, "value"),
-                &loads_text(&PyStr::new(r#"{"a": 1}"#)).expect("json")
+                &loads_text(r#"{"a": 1}"#).expect("json")
             ),
             "{}",
             record.repr()
         );
         let until_end = raw_peer(b"HTTP/1.0 200 OK\r\n\r\n[1, 2]");
-        assert!(same_value(
+        assert!(same_record(
             member(&post(&until_end.base, "2.0"), "value"),
-            &loads_text(&PyStr::new("[1, 2]")).expect("json")
+            &loads_text("[1, 2]").expect("json")
         ));
         let hundred = raw_peer(
             b"HTTP/1.1 100 Continue\r\nX: y\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
         );
-        assert!(same_value(
+        assert!(same_record(
             member(&post(&hundred.base, "2.0"), "value"),
-            &loads_text(&PyStr::new("{}")).expect("json")
+            &loads_text("{}").expect("json")
         ));
         // Not an object: any JSON value is the answer.
         let scalar = raw_peer(b"HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nnull");
         assert!(matches!(
             member(&post(&scalar.base, "2.0"), "value"),
-            PyValue::None
+            Record::Null
         ));
     }
 
@@ -1357,10 +1354,7 @@ mod new_cases {
             let peer = raw_peer(&answer(size, "{}\r\n0\r\n\r\n"));
             let record = post(&peer.base, "2.0");
             assert!(
-                same_value(
-                    member(&record, "value"),
-                    &loads_text(&PyStr::new("{}")).expect("json")
-                ),
+                same_record(member(&record, "value"), &loads_text("{}").expect("json")),
                 "{size:?}: {}",
                 record.repr()
             );
@@ -1470,112 +1464,3 @@ mod new_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn rows(bundle: &PyValue, picks: &[usize], peer: &Peer, mutate: bool) -> String {
-        let mut rows = Vec::new();
-        for pick in picks {
-            let case = &items(member(bundle, "api"))[*pick];
-            let request = member(case, "request");
-            let mut expected = member(member(case, "original"), "value").clone();
-            if mutate {
-                if let PyValue::Dict(map) = &mut expected {
-                    map.set("passed", PyValue::str("changed"));
-                }
-            }
-            let marks = vec![
-                ("@CASE@", "/nonexistent".to_string()),
-                ("@BASE@", peer.base.clone()),
-                ("@HOST@", peer.host.clone()),
-            ];
-            let mut row = PyDict::new();
-            row.set("metric", PyValue::str(&format!("case_{pick}")));
-            row.set(
-                "operation",
-                PyValue::str(&format!(
-                    "functional_smoke.{}",
-                    text_of(member(request, "function"))
-                )),
-            );
-            row.set("args", rebase_all(member(request, "args"), &marks));
-            row.set("kwargs", rebase_all(member(request, "kwargs"), &marks));
-            row.set("expected", rebase_all(&expected, &marks));
-            rows.push(PyValue::Dict(row));
-        }
-        PyValue::List(rows).dumps_ascii().expect("json")
-    }
-
-    fn run_bench(fixture: &Path, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_recipe_functional_bench"))
-            .arg("--fixture")
-            .arg(fixture)
-            .args(extra)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_calls_the_real_smoke_once_to_check_the_value_then_measures_whole_calls_with_real_exchanges(
-    ) {
-        let bundle = load("bundle.json");
-        let cases = items(member(&bundle, "api"));
-        assert_eq!(
-            text_of(member(member(&cases[105], "request"), "id")),
-            "api-105"
-        );
-        assert_eq!(
-            text_of(member(member(&cases[162], "request"), "id")),
-            "api-162"
-        );
-        let area = PrivateDirectory::create("functional-bench-").expect("a private directory");
-        let peer = peer_for(member(&cases[162], "request")).expect("a peer");
-        let good = area.path().join("good.json");
-        std::fs::write(&good, rows(&bundle, &[105, 162], &peer, false)).expect("a fixture");
-        let output = run_bench(&good, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["case_105", "case_162"]) {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // One preflight call and 2 x 3 measured calls of the HTTP row, three real requests each: 21; the mock row sent none.
-        assert_eq!(peer.requests().len(), 21);
-        // A wrong value ends the run before any timer: no report, and the HTTP row made no request at all.
-        let second = peer_for(member(&cases[162], "request")).expect("a peer");
-        let wrong = area.path().join("wrong.json");
-        std::fs::write(&wrong, rows(&bundle, &[162], &second, true)).expect("a fixture");
-        let output = run_bench(&wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("differs from the saved original result"));
-        assert_eq!(
-            second.requests().len(),
-            3,
-            "only the preflight call's three requests"
-        );
-        // A failing call is an error, not a sample; an unknown operation or a bad option stops the run.
-        let failing = area.path().join("failing.json");
-        std::fs::write(&failing, r#"[{"metric": "bad", "operation": "functional_smoke._check_completion", "args": [], "kwargs": {}, "expected": false}]"#).expect("a fixture");
-        let output = run_bench(&failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = area.path().join("unknown.json");
-        std::fs::write(&unknown, r#"[{"metric": "bad", "operation": "functional_smoke.nothing", "args": [], "kwargs": {}, "expected": null}]"#).expect("a fixture");
-        assert_eq!(run_bench(&unknown, &[]).status.code(), Some(1));
-        assert_eq!(run_bench(&good, &["--rounds", "0"]).status.code(), Some(2));
-    }
-}

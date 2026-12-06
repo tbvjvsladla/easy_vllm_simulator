@@ -166,13 +166,13 @@ fn lockset_precheck_names_the_verdict_on_one_line() {
     let root = scratch("precheck");
     active(&root);
     let (status, out, err) = call(&root, &["--lockset-precheck", "--cell", "c1"]);
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(1));
     assert!(out.starts_with("{\"status\": \"refused\", \"campaign_id\": \"camp-a\", \"cell\": \"c1\""), "{out}");
     assert!(err.starts_with("[campaign_init] 셀 출처 precheck 거부 — lockset 부재: campaigns/camp-a/cells/c1/lockset.json"));
     put(&root, "campaigns/camp-a/cells/c1/lockset.json", "{\"provenance\": \"hand-authored\"}");
     let (status, out, _) = call(&root, &["--lockset-precheck", "--cell", "c1"]);
     assert_eq!(status, Some(0));
-    assert!(out.contains("\"status\": \"passed\"") && out.contains("\"provenance\": \"hand-authored\""), "{out}");
+    assert!(out.contains("\"status\": \"PASS\"") && out.contains("\"provenance\": \"hand-authored\""), "{out}");
 }
 
 #[test]
@@ -465,10 +465,77 @@ fn grounding_without_the_library_tool_records_an_honest_gap() {
     let (status, out, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
     assert_eq!(status, Some(0), "{err}");
     assert_eq!(out, "[campaign_init] wrote(camp-a): campaigns/camp-a/grounding/20261115T010000Z.json\n");
-    assert!(err.contains("입고 건너뜀 — 사서 도구 부재(.claude/skills/wiki-desk/src/cli.ts) · 판정=unresolved 참조=0건"), "{err}");
+    assert!(err.contains("입고 건너뜀 — 사서 도구 부재(.claude/skills/wiki-desk/rust/launch.sh) · 판정=unresolved 참조=0건"), "{err}");
     assert_eq!(call(&root, &["--grounding-check"]).0, Some(0));
     let (_, out, _) = call(&root, &["--warm-start-library"]);
     assert!(out.starts_with("[campaign_init] 입고 건너뜀"), "{out}");
+}
+
+/// A stand-in native launcher with a cause and multiline stderr.
+const FAILING_WIKI_CLI: &str = r#"
+[[ $1 == wiki-desk && ( $2 == sync || $2 == query ) ]] || exit 2
+printf '%s\n' 'Error: LIBRARY_CAUSE_MARKER 계약 파일은 정확히 하나여야 한다' >&2
+for ((i=0; i<40; i++)); do printf 'diagnostic %d: fixture detail\n' "$i" >&2; done
+exit 1
+"#;
+
+#[test]
+fn a_failed_library_command_reports_the_cause_line_and_the_whole_stderr() {
+    let root = scratch("wikifail");
+    active(&root);
+    put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
+    put(&root, ".claude/skills/wiki-desk/rust/launch.sh", FAILING_WIKI_CLI);
+    let (_, out, _) = call(&root, &["--warm-start-library"]);
+    assert!(out.contains("입고 실패(rc=1)") && out.contains("LIBRARY_CAUSE_MARKER") && out.contains("diagnostic 39"), "{out}");
+    let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("입고 실패(rc=1)") && err.contains("LIBRARY_CAUSE_MARKER"), "{err}");
+    let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
+    assert_eq!(status, "unresolved");
+    for text in [&reason, &gap_reason] {
+        assert!(text.contains("사서 질의 실패(rc=1)") && text.contains("LIBRARY_CAUSE_MARKER") && text.contains("diagnostic 39"), "{text}");
+    }
+}
+
+/// A stand-in native launcher forwarding an exit 126 gateway refusal.
+const REFUSING_WIKI_CLI: &str = r#"
+[[ $1 == wiki-desk && ( $2 == sync || $2 == query ) ]] || exit 2
+printf '%s\n' 'wiki-desk gateway: 거부 — LIBRARY_REFUSAL_MARKER' >&2
+for ((i=0; i<40; i++)); do printf 'diagnostic %d: fixture detail\n' "$i" >&2; done
+exit 126
+"#;
+
+#[test]
+fn a_refused_library_query_reports_the_cause_line_and_the_whole_stderr() {
+    let root = scratch("wikirefused");
+    active(&root);
+    put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
+    put(&root, ".claude/skills/wiki-desk/rust/launch.sh", REFUSING_WIKI_CLI);
+    let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
+    assert_eq!(status, "refused");
+    for text in [&reason, &gap_reason] {
+        assert!(text.contains("LIBRARY_REFUSAL_MARKER") && text.contains("diagnostic 39"), "{text}");
+    }
+}
+
+/// `export.resolution.{status,reason}` and `attestation.grounding_gap.reason` of a written grounding document.
+fn grounding_resolution(root: &Path, rel: &str) -> (String, String, String) {
+    let text = std::fs::read_to_string(root.join(rel)).unwrap();
+    use agent_runtime_support::json::wire::{self, Record};
+    let doc = wire::from_str(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
+    let doc = Record::decode(doc.root());
+    let section = |name, key| {
+        doc.get(name).and_then(|value| value.get(key)).unwrap_or_else(|| panic!("no {name}.{key} in {text}"))
+    };
+    let string = |record: &Record, key| {
+        record.get(key).and_then(Record::text).and_then(wire::Text::as_str)
+            .unwrap_or_else(|| panic!("{key} is not UTF-8 text in {text}")).to_owned()
+    };
+    let resolution = section("export", "resolution");
+    let gap = section("attestation", "grounding_gap");
+    (string(resolution, "status"), string(resolution, "reason"), string(gap, "reason"))
 }
 
 #[test]
@@ -569,7 +636,7 @@ fn suspension_needs_the_release_declaration_the_naming_ssot_and_a_cooperative_mo
     none.extend(["--release", "none"]);
     let (status, _, err) = call(&root, &none);
     assert_eq!(status, Some(1));
-    assert!(err.contains("문서 명명 SSOT 를 적재하지 못했다: .claude/skills/wiki-desk/src/doc_naming.ts"), "{err}");
+    assert!(err.contains("문서 명명 SSOT 를 적재하지 못했다: .claude/skills/wiki-desk/rust/target/release/wiki-doc-naming"), "{err}");
     put(&root, "campaigns/camp-a/phases/main/bench.status.json", "{\"state\": \"running\", \"cell_id\": \"c1\"}");
     let (status, _, err) = call(&root, &none);
     assert_eq!(status, Some(1));
@@ -680,11 +747,9 @@ fn l8_sub_reslice_guidance_names_relay_sh_and_sub_cells_need_no_local_config() {
 
 #[test]
 fn l8_hint_arch_remedy_names_the_campaign_init_launcher() {
-    let doc = match sweep_stop::pyjson::loads("{\"hint_targets\": [{\"arch\": \"x\"}]}").ok().map(|v| v.peel().clone()) {
-        Some(sweep_stop::pyvalue::PyValue::Dict(d)) => d,
-        _ => panic!("fixture is an object"),
-    };
-    let reasons = sweep_stop::campaign_validator::hint_target_reasons(&doc);
+    let reasons = sweep_stop::campaign_validator::hint_target_json_reasons(
+        r#"{"hint_targets": [{"arch": "x"}]}"#,
+    );
     assert!(reasons.iter().any(|r| r.contains("`campaign_init.sh --hint-approve` 로 적는다")), "{reasons:?}");
     assert!(reasons.iter().all(|r| !r.contains("campaign_init.py")), "{reasons:?}");
 }

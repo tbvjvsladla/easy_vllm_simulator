@@ -1,3 +1,5 @@
+type DockerSlots = (J, J, Option<J>, Vec<J>, Option<J>);
+
 // collect part of artifacts a3 (included into a3/ctx.rs) + owner-module adapters.
 
 // ── owner adapters (Python's in-process slave_forward / render_dockerfile modules) ─────────────────
@@ -15,24 +17,44 @@ fn owner_never_forward(_c: &_Ctx) -> HR<Vec<String>> {
 /// OWNER-MIRROR: render_dockerfile.py::RUNNER_SCRIPTS (closed list).
 const RUNNER_SCRIPTS: [&str; 3] = ["serve_runner.sh", "debug-init.sh", "arm_patch.sh"];
 fn owner_compose_default(c: &_Ctx, compose: Option<&Path>, key: &str) -> HR<J> {
-    Ok(J::from(c.sf("compose_default")?.compose_default(compose.unwrap_or(Path::new("None")), key)?))
+    Ok(J::from(c.sf("compose_default")?.compose_default(
+        compose.unwrap_or(Path::new("None")),
+        key,
+    )?))
 }
 fn owner_shared_asset_dir(c: &_Ctx) -> HR<PathBuf> {
-    Ok(PathBuf::from(c.render()?.SHARED_ASSET_DIR))
+    Ok(PathBuf::from(c.render()?.shared_asset_dir))
 }
 fn owner_read_env(c: &_Ctx, p: &Path) -> HR<J> {
     _read_env(c.sf("read_env_first")?, Some(p))
 }
 fn owner_env_shape(c: &_Ctx, p: &Path, kind: &str, measured: Option<&str>) -> HR<String> {
-    Ok(_env_shape_d(&c.repo, p, kind, &J::Null, &J::Null, &J::Null, measured, None, &J::Null)?.0)
+    Ok(_env_shape_d(
+        &c.repo,
+        p,
+        kind,
+        &J::Null,
+        &J::Null,
+        &J::Null,
+        measured,
+        None,
+        &J::Null,
+    )?
+    .0)
 }
 /// `sf.as_sub_recipe(sf.derive(...))` through the owner's native CLI (`slave_forward.sh json` → `sub_recipe`), with the
 /// same inputs `_slave_forward_rows` passes to `derive` (cell env · project .env · measurement-time compose · .env.cluster).
 fn owner_as_sub_recipe(c: &_Ctx, _forwards: &J) -> HR<J> {
     let compose = _compose_file(c)?;
-    let mut args: Vec<String> = vec!["json".into(), "--cell-env".into(), core::posix(&trip_path(c, "env")), "--project-env".into(),
-                                     core::posix(&c.out.join(".env")), "--compose".into(),
-                                     compose.map(|p| core::posix(&p)).unwrap_or("None".into())];
+    let mut args: Vec<String> = vec![
+        "json".into(),
+        "--cell-env".into(),
+        core::posix(&trip_path(c, "env")),
+        "--project-env".into(),
+        core::posix(&c.out.join(".env")),
+        "--compose".into(),
+        compose.map(|p| core::posix(&p)).unwrap_or("None".into()),
+    ];
     args.push("--cluster-env".into());
     args.push(core::posix(&c.out.join("envs").join(".env.cluster")));
     let p = core::run_owner(&c.repo, core::REL_SLAVE_FORWARD, &args, None, &[], false)?;
@@ -49,16 +71,22 @@ fn owner_as_sub_recipe(c: &_Ctx, _forwards: &J) -> HR<J> {
 
 /// `_docker_slots` — docker-plane slots (build_patch_pre/post · build_recipe · compose) → (applied, sel, ledger, env_shapes,
 /// sub_recipe). Signature: `missing`/`files`/`slots` are out-parameters (`&mut`); no caller outside this part.
-#[allow(clippy::too_many_arguments)]
-fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut Vec<String>, files: &mut Vec<String>, slots: &mut J,
-                 generated: bool) -> HR<(J, J, Option<J>, Vec<J>, Option<J>)> {
+fn _docker_slots(
+    c: &_Ctx,
+    payload: &Path,
+    measured: Option<&str>,
+    missing: &mut Vec<String>,
+    files: &mut Vec<String>,
+    slots: &mut J,
+    generated: bool,
+) -> HR<DockerSlots> {
     let (mut applied, sel, ledger, _) = _applied(c, true)?;
     if applied.get_str("status") == Some("unobservable") {
         missing.push("HINT_MISSING_BUILD_LEDGER".into());
     }
     let ship = ship_patch(c);
     for (slot, ph) in [("build_patch_pre", "pre"), ("build_patch_post", "post")] {
-        let pdir = s(&PATCH_DIRS()[ph]);
+        let pdir = s(&build_patch_directories()[ph]);
         let mut pf: Vec<String> = Vec::new();
         let n = applied["patches"].items().len();
         for i in 0..n {
@@ -89,20 +117,41 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             }
             pf.push(match src.fs() {
                 Some(fp) if !src.is_git() => _copy(payload, fp, slot, None)?,
-                _ => _write_bytes(payload, slot, &file, &src.read_bytes()?, Some(src.mode()? as i64))?,
+                _ => _write_bytes(
+                    payload,
+                    slot,
+                    &file,
+                    &src.read_bytes()?,
+                    Some(src.mode()? as i64),
+                )?,
             });
         }
         files.extend(pf.iter().cloned());
         let obs = applied.get_str("status") == Some("observed");
-        let shipped_rows: Vec<J> =
-            applied["patches"].items().iter().filter(|r| r.get_str("phase") == Some(ph) && r.get_str("result") != Some("skipped")).cloned().collect();
-        let decided: Vec<&J> = shipped_rows.iter().filter(|r| r.get_str("result") == Some("applied")).collect();
-        let mut undecided: Vec<String> = shipped_rows.iter().filter(|r| r.get_str("result") != Some("applied")).map(|r| s(&r["file"])).collect();
+        let shipped_rows: Vec<J> = applied["patches"]
+            .items()
+            .iter()
+            .filter(|r| r.get_str("phase") == Some(ph) && r.get_str("result") != Some("skipped"))
+            .cloned()
+            .collect();
+        let decided: Vec<&J> = shipped_rows
+            .iter()
+            .filter(|r| r.get_str("result") == Some("applied"))
+            .collect();
+        let mut undecided: Vec<String> = shipped_rows
+            .iter()
+            .filter(|r| r.get_str("result") != Some("applied"))
+            .map(|r| s(&r["file"]))
+            .collect();
         undecided.sort();
         let (kind, note) = if obs {
             ("build-ledger".to_string(), "원장 관측".to_string())
         } else {
-            let kind = if !shipped_rows.is_empty() && undecided.is_empty() { "reconstruction" } else { "none" };
+            let kind = if !shipped_rows.is_empty() && undecided.is_empty() {
+                "reconstruction"
+            } else {
+                "none"
+            };
             let mut by_src: Vec<(String, i64)> = Vec::new();
             for r in &decided {
                 let k = s(&idx(r, "result_source")?);
@@ -114,47 +163,89 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             by_src.sort();
             let mut note = format!("원장 부재 — 라벨된 재구성: applied {}", decided.len());
             if !by_src.is_empty() {
-                note.push_str(&format!("({})", by_src.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(" · ")));
+                note.push_str(&format!(
+                    "({})",
+                    by_src
+                        .iter()
+                        .map(|(k, v)| format!("{k} {v}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ));
             }
             if !undecided.is_empty() {
-                note.push_str(&format!(" · 적용 미관측 {}", J::from(undecided.clone()).repr()));
+                note.push_str(&format!(
+                    " · 적용 미관측 {}",
+                    J::from(undecided.clone()).repr()
+                ));
             }
             note.push_str(" · skip 판정 = docker-history+gate");
             (kind.to_string(), note)
         };
-        let mut excl: Vec<J> = applied["excluded"].items().iter().filter(|x| x.get_str("phase") == Some(ph)).cloned().collect();
+        let mut excl: Vec<J> = applied["excluded"]
+            .items()
+            .iter()
+            .filter(|x| x.get_str("phase") == Some(ph))
+            .cloned()
+            .collect();
         for r in applied["patches"].items() {
             if r.get_str("phase") == Some(ph) && r.get_str("result") == Some("skipped") {
                 excl.push(jd! {"phase" => ph, "file" => r["file"].clone(), "why" => format!("skipped({})", s(&g(r, "reason")))});
             }
         }
-        let row = _slot(&pf, &jd! {"kind" => kind, "ref" => applied["source"].clone(), "note" => note}, &J::List(excl))?;
+        let row = _slot(
+            &pf,
+            &jd! {"kind" => kind, "ref" => applied["source"].clone(), "note" => note},
+            &J::List(excl),
+        )?;
         slots.set(slot, row);
     }
     // build recipe
     let dname = s(&idx(&sel, "dockerfile")?);
     let df = c.out.join(&dname);
     if !df.is_file() {
-        return core::fail("HINT_DOCKERFILE_ABSENT", format!("쓰인 Dockerfile 이 없다: output/{}/{dname}", c.topo), None);
+        return core::fail(
+            "HINT_DOCKERFILE_ABSENT",
+            format!("쓰인 Dockerfile 이 없다: output/{}/{dname}", c.topo),
+            None,
+        );
     }
     let dsel = _select_dockerfile(c, &dname)?;
-    let mut rf = vec![_write_bytes(payload, "build_recipe", &file_name(&df), &sel_bytes(&dsel), sel_mode(&dsel))?];
+    let mut rf = vec![_write_bytes(
+        payload,
+        "build_recipe",
+        &file_name(&df),
+        &sel_bytes(&dsel),
+        sel_mode(&dsel),
+    )?];
     let mut rf_src = vec![core::rel(&c.repo, &df)?];
     let mut chosen = Map::new();
     chosen.insert(s(&dsel["path"]), dsel.clone());
     let pr = probe_memo(c);
-    let pres = pr.as_ref().map(|p| g(&or_dict(p.record.clone()), "result")).unwrap_or(J::Null);
-    let probe_note = if pres.truthy() { s(&pres) } else { "이미지 탐침 안 함".to_string() };
+    let pres = pr
+        .as_ref()
+        .map(|p| g(&or_dict(p.record.clone()), "result"))
+        .unwrap_or(J::Null);
+    let probe_note = if pres.truthy() {
+        s(&pres)
+    } else {
+        "이미지 탐침 안 함".to_string()
+    };
     let dtext = s(&dsel["text"]);
     let dests = _copy_dests(&dtext)?;
     let mut notes: Vec<String> = Vec::new();
     let mut not_shipped: Vec<J> = Vec::new();
-    let pdirs: Vec<String> = ["pre", "post"].iter().map(|p| s(&PATCH_DIRS()[*p])).collect();
+    let pdirs: Vec<String> = ["pre", "post"]
+        .iter()
+        .map(|p| s(&build_patch_directories()[*p]))
+        .collect();
     for src in _dockerfile_copies(&dtext)? {
         if pdirs.contains(&src) {
             continue;
         }
-        if src.starts_with('/') || pure_parts(&src).iter().any(|p| p == "..") || src.chars().any(|ch| "*?[".contains(ch)) {
+        if src.starts_with('/')
+            || pure_parts(&src).iter().any(|p| p == "..")
+            || src.chars().any(|ch| "*?[".contains(ch))
+        {
             not_shipped.push(jd! {"source" => src.clone(), "why" => "컨텍스트 밖 또는 글롭 원천 — 파일 하나로 대응 불가"});
             continue;
         }
@@ -170,32 +261,48 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
                 _ => None,
             };
             let why = match &cpath {
-                None => "COPY 목적지를 이미지 경로로 해소하지 못했다(상대 목적지 · 원천 여럿)".to_string(),
+                None => "COPY 목적지를 이미지 경로로 해소하지 못했다(상대 목적지 · 원천 여럿)"
+                    .to_string(),
                 Some(_) if !ran => probe_note.clone(),
                 Some(cp) => format!("이미지에 {cp} 없음(뒤 층이 지웠거나 옮겼다)"),
             };
             let led_sha = match &ledger {
-                Some(l) if cpath.as_deref() == Some(LEDGER_REQUIREMENTS_IN_IMAGE) => l.get_str("requirements_sha256").map(str::to_string),
+                Some(l) if cpath.as_deref() == Some(LEDGER_REQUIREMENTS_IN_IMAGE) => {
+                    l.get_str("requirements_sha256").map(str::to_string)
+                }
                 _ => None,
             };
             let baked_j = baked.as_ref().map(|b| _bytes_j(b)).unwrap_or(J::Null);
             let fsel = _select_copied(c, &src, &p, &baked_j, &why, led_sha.as_deref())?;
             chosen.insert(s(&fsel["path"]), fsel.clone());
-            rf.push(_write_bytes(payload, "build_recipe", &file_name(&p), &sel_bytes(&fsel), sel_mode(&fsel))?);
+            rf.push(_write_bytes(
+                payload,
+                "build_recipe",
+                &file_name(&p),
+                &sel_bytes(&fsel),
+                sel_mode(&fsel),
+            )?);
             let mut cs = or_dict(memo_get(c, "copied_sel").unwrap_or(J::Null));
             cs.set(rf.last().unwrap().clone(), fsel.clone());
             memo_set(c, "copied_sel", cs);
             rf_src.push(core::rel(&c.repo, &p)?);
             notes.push(format!(
                 "{src}: {dname} 이 COPY{}",
-                if src == "requirements.txt" && sel.get_str("track") == Some("source-build") { " → /etc/pip/constraint.txt(제약 천장 · wheel 설치 입력 아님)" } else { "" }
+                if src == "requirements.txt" && sel.get_str("track") == Some("source-build") {
+                    " → /etc/pip/constraint.txt(제약 천장 · wheel 설치 입력 아님)"
+                } else {
+                    ""
+                }
             ));
         } else {
             not_shipped.push(jd! {"source" => src.clone(), "why" => "COPY 원천이지만 파일이 아니거나(디렉터리) 부재 — 싣지 않음"});
         }
     }
     files.extend(rf.iter().cloned());
-    let led_df = ledger.as_ref().map(|l| l.get_str("dockerfile") == Some(dname.as_str())).unwrap_or(false);
+    let led_df = ledger
+        .as_ref()
+        .map(|l| l.get_str("dockerfile") == Some(dname.as_str()))
+        .unwrap_or(false);
     let created = _image_created(c)?;
     let rvi = _recipe_vs_image(c, &rf_src, created.as_deref(), &J::Dict(chosen.clone()))?;
     let mut keys: Vec<String> = chosen.keys().map(str::to_string).collect();
@@ -206,7 +313,18 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
         let mut m = Map::new();
         if let Some(sm) = sx.as_dict() {
             for (kk, v) in sm.iter() {
-                if ["path", "commit", "method", "history_match", "shipped", "verified", "origin_path", "origin_commit_utc"].contains(&kk) {
+                if [
+                    "path",
+                    "commit",
+                    "method",
+                    "history_match",
+                    "shipped",
+                    "verified",
+                    "origin_path",
+                    "origin_commit_utc",
+                ]
+                .contains(&kk)
+                {
                     m.insert(kk, v.clone());
                 }
             }
@@ -214,10 +332,10 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
         srevs.push(J::Dict(m));
     }
     let mut br_ev = jd! {"kind" => if led_df { "build-ledger" } else { "file" }, "ref" => g(&sel, "dockerfile_source"),
-        "note" => if notes.is_empty() { J::Null } else { J::str(notes.join(" · ")) }, "recipe_vs_image" => J::List(rvi),
-        "selected_revision" => jd! {"path" => idx(&dsel, "path")?, "commit" => idx(&dsel, "commit")?, "method" => idx(&dsel, "method")?,
-                                    "history_match" => idx(&dsel, "history_match")?, "candidates" => idx(&dsel, "candidates")?},
-        "selected_revisions" => J::List(srevs)};
+    "note" => if notes.is_empty() { J::Null } else { J::str(notes.join(" · ")) }, "recipe_vs_image" => J::List(rvi),
+    "selected_revision" => jd! {"path" => idx(&dsel, "path")?, "commit" => idx(&dsel, "commit")?, "method" => idx(&dsel, "method")?,
+                                "history_match" => idx(&dsel, "history_match")?, "candidates" => idx(&dsel, "candidates")?},
+    "selected_revisions" => J::List(srevs)};
     if !not_shipped.is_empty() {
         br_ev.set("context_not_shipped", J::List(not_shipped));
     }
@@ -230,10 +348,23 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
     let mut regen_skipped: Vec<J> = Vec::new();
     let mut compose_excluded: Vec<J> = Vec::new();
     let Some(cpath) = c.compose_path.clone() else {
-        return core::fail("HINT_COMPOSE_ABSENT", format!("output/{}/docker-compose.yaml 부재 — docker 평면의 기동 입력(A층).", c.topo), None);
+        return core::fail(
+            "HINT_COMPOSE_ABSENT",
+            format!(
+                "output/{}/docker-compose.yaml 부재 — docker 평면의 기동 입력(A층).",
+                c.topo
+            ),
+            None,
+        );
     };
     let csel = _select_tracked(c, &cpath)?;
-    cf.push(_write_bytes(payload, "compose", &file_name(&cpath), &sel_bytes(&csel), sel_mode(&csel))?);
+    cf.push(_write_bytes(
+        payload,
+        "compose",
+        &file_name(&cpath),
+        &sel_bytes(&csel),
+        sel_mode(&csel),
+    )?);
     *c.compose_eff.borrow_mut() = Some(payload.join(cf.last().unwrap()));
     let mut tracked_sel: Vec<J> = vec![csel.clone()];
     let shared = owner_shared_asset_dir(c)?;
@@ -242,21 +373,28 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
     let mut shipped_runners: Vec<String> = Vec::new();
     for name in names {
         if name == RUNTIME_PATCH_ARMER && !armed {
-            compose_excluded.push(jd! {"file" => name.clone(), "why" => format!("not-armed({armed_why})")});
+            compose_excluded
+                .push(jd! {"file" => name.clone(), "why" => format!("not-armed({armed_why})")});
             continue;
         }
         shipped_runners.push(name.clone());
         if !RUNNER_SCRIPTS.contains(&name.as_str()) {
             return core::fail(
                 "HINT_RUNNER_UNKNOWN",
-                format!("서빙 경로가 부르는 러너가 render_dockerfile.RUNNER_SCRIPTS 밖이다: {name}"),
+                format!(
+                    "서빙 경로가 부르는 러너가 render_dockerfile.RUNNER_SCRIPTS 밖이다: {name}"
+                ),
                 Some("러너 정본은 upstream assets/configs 다 — 등재하거나 compose 를 확인한다."),
             );
         }
         let canonical = shared.join(&name);
         let mounted = c.out.join("configs").join(&name);
         if !canonical.is_file() {
-            return core::fail("HINT_RUNNER_OWNER_MISSING", format!("러너 정본 부재: {name}"), None);
+            return core::fail(
+                "HINT_RUNNER_OWNER_MISSING",
+                format!("러너 정본 부재: {name}"),
+                None,
+            );
         }
         let mut rsel = _select_tracked(c, &canonical)?;
         let mut cc: Vec<J> = idx(&rsel, "cross_check")?.items().to_vec();
@@ -266,7 +404,11 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
         } else if mounted.is_file() {
             let mb = std::fs::read(&mounted).map_err(|e| core::io_err(&e, &mounted))?;
             let mmt = _mtime_utc(&mounted)?;
-            let served = measured.is_none() || mmt.as_ref().map(|m| Some(m.as_str()) <= measured).unwrap_or(false);
+            let served = measured.is_none()
+                || mmt
+                    .as_ref()
+                    .map(|m| Some(m.as_str()) <= measured)
+                    .unwrap_or(false);
             if served || rsel.get_str("shipped") == Some("worktree") {
                 if mb != sel_bytes(&rsel) {
                     return core::fail(
@@ -279,7 +421,14 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
                 cc.push(J::str(format!(
                     "마운트본 output/{}/configs/{name}{} 바이트 일치",
                     c.topo,
-                    if served && measured.is_some() { format!("(mtime {} ≤ 측정 — 마운트본의 현재 mtime 관측)", mmt.clone().unwrap_or("None".into())) } else { String::new() }
+                    if served && measured.is_some() {
+                        format!(
+                            "(mtime {} ≤ 측정 — 마운트본의 현재 mtime 관측)",
+                            mmt.clone().unwrap_or("None".into())
+                        )
+                    } else {
+                        String::new()
+                    }
                 )));
             } else {
                 cc.push(J::str(format!(
@@ -290,15 +439,21 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             }
             rsel.set("cross_check", J::List(cc));
         }
-        cf.push(_write_bytes(payload, "compose", &name, &sel_bytes(&rsel), sel_mode(&rsel))?);
+        cf.push(_write_bytes(
+            payload,
+            "compose",
+            &name,
+            &sel_bytes(&rsel),
+            sel_mode(&rsel),
+        )?);
         tracked_sel.push(rsel);
     }
     let compose_text = _compose_text(c)?;
     let excluded_regen = |rel_file: &str, regen: &J, out: &mut Vec<J>| {
         let mut row = jd! {"file" => rel_file, "reason" => POST_MEASUREMENT_REGENERATED,
-            "why" => format!("{POST_MEASUREMENT_REGENERATED}(재생성 시점 렌더러의 키·값 — 측정 당시 형상 아님 · 측정 당시 env = {ENV_OBSERVED_POINTER})"),
-            "mtime_utc" => regen["mtime_utc"].clone(), "measured_utc" => regen["measured_utc"].clone(),
-            "measured_source" => regen["measured_source"].clone()};
+        "why" => format!("{POST_MEASUREMENT_REGENERATED}(재생성 시점 렌더러의 키·값 — 측정 당시 형상 아님 · 측정 당시 env = {ENV_OBSERVED_POINTER})"),
+        "mtime_utc" => regen["mtime_utc"].clone(), "measured_utc" => regen["measured_utc"].clone(),
+        "measured_source" => regen["measured_source"].clone()};
         if g(regen, "rerender_error").truthy() {
             row.set("rerender_error", regen["rerender_error"].clone());
         }
@@ -324,24 +479,32 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             env_shapes.push(jd! {"file" => format!("envs/{name}"), "status" => "absent"});
             continue;
         }
-        let kind = _TIER_ENV_KINDS().get(&name).map(s).unwrap_or("generic".into());
+        let kind = _tier_env_kinds()
+            .get(&name)
+            .map(s)
+            .unwrap_or("generic".into());
         if let Some(mut regen) = _regenerated(c, &p)? {
             regenerated.push(core::rel(&c.repo, &p)?);
-            if RERENDER_FUNCS().get(&kind).is_some() {
+            if rerender_funcs().get(&kind).is_some() {
                 let mut derived_r: Vec<J> = Vec::new();
                 let sh = _shape_regenerated_d(c, &p, &name, &kind, &regen, Some(&mut derived_r))?;
                 if g(&sh, "ok").truthy() {
                     let rr = sh["rr"].clone();
                     let text = s(&sh["text"]);
                     shapes.insert(name.clone(), text.clone());
-                    cf.push(_write(payload, "compose", &format!("{name}.template"), &text)?);
+                    cf.push(_write(
+                        payload,
+                        "compose",
+                        &format!("{name}.template"),
+                        &text,
+                    )?);
                     let mut row = jd! {"file" => format!("envs/{name}"), "kind" => kind.clone(), "rule" => sh["rule"].clone(),
-                        "template" => format!("artifacts/compose/{name}.template"), "post_measurement_regenerated" => true,
-                        "status" => RERENDER_STATUS, "verification" => "generated-unverified",
-                        "generated_by" => rr["generated_by"].clone(), "renderer_rev" => rr["rev"].clone(),
-                        "renderer_function" => rr["function"].clone(), "method" => rr["method"].clone(),
-                        "manifest" => rr["manifest"].clone(), "manifest_mtime_utc" => rr["manifest_mtime_utc"].clone(),
-                        "manifest_basis" => rr["manifest_basis"].clone(), "header_reason" => _rerender_reason(&rr)?};
+                    "template" => format!("artifacts/compose/{name}.template"), "post_measurement_regenerated" => true,
+                    "status" => RERENDER_STATUS, "verification" => "generated-unverified",
+                    "generated_by" => rr["generated_by"].clone(), "renderer_rev" => rr["rev"].clone(),
+                    "renderer_function" => rr["function"].clone(), "method" => rr["method"].clone(),
+                    "manifest" => rr["manifest"].clone(), "manifest_mtime_utc" => rr["manifest_mtime_utc"].clone(),
+                    "manifest_basis" => rr["manifest_basis"].clone(), "header_reason" => _rerender_reason(&rr)?};
                     spread(&mut row, &regen);
                     row.set("derived", J::List(derived_r));
                     env_shapes.push(row);
@@ -353,15 +516,30 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             excluded_regen(&format!("envs/{name}"), &regen, &mut compose_excluded);
             regen_skipped.push(jd! {"file" => format!("envs/{name}")});
             let mut row = jd! {"file" => format!("envs/{name}"), "kind" => kind.clone(), "status" => "excluded",
-                "reason" => POST_MEASUREMENT_REGENERATED, "post_measurement_regenerated" => true};
+            "reason" => POST_MEASUREMENT_REGENERATED, "post_measurement_regenerated" => true};
             spread(&mut row, &regen);
             env_shapes.push(row);
             continue;
         }
         let mut derived: Vec<J> = Vec::new();
-        let (text, rule) = _env_shape_d(&c.repo, &p, &kind, &J::Null, &J::Null, &J::Null, measured, Some(&mut derived), &J::Null)?;
+        let (text, rule) = _env_shape_d(
+            &c.repo,
+            &p,
+            &kind,
+            &J::Null,
+            &J::Null,
+            &J::Null,
+            measured,
+            Some(&mut derived),
+            &J::Null,
+        )?;
         shapes.insert(name.clone(), text.clone());
-        cf.push(_write(payload, "compose", &format!("{name}.template"), &text)?);
+        cf.push(_write(
+            payload,
+            "compose",
+            &format!("{name}.template"),
+            &text,
+        )?);
         env_shapes.push(jd! {"file" => format!("envs/{name}"), "kind" => kind.clone(), "rule" => rule,
             "template" => format!("artifacts/compose/{name}.template"), "post_measurement_regenerated" => false, "derived" => J::List(derived)});
     }
@@ -371,11 +549,21 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
             regenerated.push(core::rel(&c.repo, &penv)?);
             excluded_regen(".env", &regen, &mut compose_excluded);
             let mut row = jd! {"file" => ".env", "kind" => "project", "status" => "excluded", "reason" => POST_MEASUREMENT_REGENERATED,
-                               "post_measurement_regenerated" => true};
+            "post_measurement_regenerated" => true};
             spread(&mut row, &regen);
             env_shapes.push(row);
         } else {
-            let (text, rule) = _env_shape_d(&c.repo, &penv, "project", &J::Null, &J::Null, &J::Null, measured, None, &J::Null)?;
+            let (text, rule) = _env_shape_d(
+                &c.repo,
+                &penv,
+                "project",
+                &J::Null,
+                &J::Null,
+                &J::Null,
+                measured,
+                None,
+                &J::Null,
+            )?;
             cf.push(_write(payload, "compose", ".env.template", &text)?);
             env_shapes.push(jd! {"file" => ".env", "kind" => "project", "rule" => rule, "template" => "artifacts/compose/.env.template",
                                  "post_measurement_regenerated" => false});
@@ -387,15 +575,30 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
     let mut recipe = None;
     if c.topo == "multi" {
         let r = _sub_recipe(c, &J::Dict(shapes.clone()), &J::List(regen_skipped.clone()))?;
-        cf.push(_write(payload, "compose", "sub_recipe.json", &core::dumps(&r))?);
+        cf.push(_write(
+            payload,
+            "compose",
+            "sub_recipe.json",
+            &core::dumps(&r),
+        )?);
         recipe = Some(r);
     }
     files.extend(cf.iter().cloned());
-    let n_shipped = env_shapes.iter().filter(|e| g(e, "template").truthy()).count();
+    let n_shipped = env_shapes
+        .iter()
+        .filter(|e| g(e, "template").truthy())
+        .count();
     regenerated.sort();
-    let mut note = format!("서빙 러너 {} · env 형상 실림 {n_shipped}/{}", J::from(shipped_runners.clone()).repr(), env_shapes.len());
+    let mut note = format!(
+        "서빙 러너 {} · env 형상 실림 {n_shipped}/{}",
+        J::from(shipped_runners.clone()).repr(),
+        env_shapes.len()
+    );
     if csel.get_str("shipped") != Some("worktree") {
-        note.push_str(&format!(" · compose = 측정 전 이력 기반 후보 {}", s(&g(&csel, "shipped"))));
+        note.push_str(&format!(
+            " · compose = 측정 전 이력 기반 후보 {}",
+            s(&g(&csel, "shipped"))
+        ));
     }
     if !regenerated.is_empty() {
         note.push_str(&format!(
@@ -407,38 +610,82 @@ fn _docker_slots(c: &_Ctx, payload: &Path, measured: Option<&str>, missing: &mut
     let mut ts = tracked_sel.clone();
     ts.sort_by(|a, b| s(&a["path"]).cmp(&s(&b["path"])));
     let mut compose_ev = jd! {"kind" => "file", "ref" => core::rel(&c.repo, &cpath)?, "note" => note,
-        "post_measurement_regenerated" => regenerated, "measured_utc" => J::from(measured.map(str::to_string)),
-        "selected_revision" => _tracked_row(&csel)?,
-        "selected_revisions" => J::List(ts.iter().map(_tracked_row).collect::<HR<Vec<J>>>()?)};
-    let warns: Vec<String> = tracked_sel.iter().filter(|x| g(x, "warning").truthy()).map(|x| format!("{}: {}", s(&x["path"]), s(&x["warning"]))).collect();
+    "post_measurement_regenerated" => regenerated, "measured_utc" => J::from(measured.map(str::to_string)),
+    "selected_revision" => _tracked_row(&csel)?,
+    "selected_revisions" => J::List(ts.iter().map(_tracked_row).collect::<HR<Vec<J>>>()?)};
+    let warns: Vec<String> = tracked_sel
+        .iter()
+        .filter(|x| g(x, "warning").truthy())
+        .map(|x| format!("{}: {}", s(&x["path"]), s(&x["warning"])))
+        .collect();
     if !warns.is_empty() {
         compose_ev.set("revision_warnings", warns);
     }
-    slots.set("compose", _slot(&cf, &compose_ev, &if compose_excluded.is_empty() { J::Null } else { J::List(compose_excluded) })?);
+    slots.set(
+        "compose",
+        _slot(
+            &cf,
+            &compose_ev,
+            &if compose_excluded.is_empty() {
+                J::Null
+            } else {
+                J::List(compose_excluded)
+            },
+        )?,
+    );
     Ok((applied, sel, ledger, env_shapes, recipe))
 }
 
 /// `collect` — build `payload_dir/artifacts/` and return the PAYLOAD.slots · applied_set facts (SPEC §5.6). On failure the
 /// `artifacts/` this call created is removed.
-pub fn collect(repo: &Path, ev: &J, payload_dir: &Path, forward_module: &J, render_module: &J, runner: &J) -> HR<J> {
+pub fn collect(
+    repo: &Path,
+    ev: &J,
+    payload_dir: &Path,
+    forward_module: &J,
+    render_module: &J,
+    runner: &J,
+) -> HR<J> {
     let c = _ctx(repo, ev, runner, forward_module, render_module)?;
     collect_ctx(&c, payload_dir)
 }
 /// `collect` with an already built context (typed hooks via `_ctx_with`).
 pub fn collect_ctx(c: &_Ctx, payload_dir: &Path) -> HR<J> {
     if is_symlink(payload_dir) {
-        return core::fail("HINT_ARTIFACTS_OUTPUT_SYMLINK", format!("payload 출력 루트가 symlink다: {}", core::posix(payload_dir)), None);
+        return core::fail(
+            "HINT_ARTIFACTS_OUTPUT_SYMLINK",
+            format!(
+                "payload 출력 루트가 symlink다: {}",
+                core::posix(payload_dir)
+            ),
+            None,
+        );
     }
     let payload = core::resolve(payload_dir);
     let art = payload.join("artifacts");
     let lexists = std::fs::symlink_metadata(&art).is_ok();
     if lexists && is_symlink(&art) {
-        return core::fail("HINT_ARTIFACTS_OUTPUT_SYMLINK", format!("artifacts 출력 루트가 symlink다: {}", core::posix(&art)), None);
+        return core::fail(
+            "HINT_ARTIFACTS_OUTPUT_SYMLINK",
+            format!("artifacts 출력 루트가 symlink다: {}", core::posix(&art)),
+            None,
+        );
     }
     if art.exists() && !art.is_dir() {
-        return core::fail("HINT_ARTIFACTS_OUTPUT_NOT_DIR", format!("artifacts 출력 루트가 디렉터리가 아니다: {}", core::posix(&art)), None);
+        return core::fail(
+            "HINT_ARTIFACTS_OUTPUT_NOT_DIR",
+            format!(
+                "artifacts 출력 루트가 디렉터리가 아니다: {}",
+                core::posix(&art)
+            ),
+            None,
+        );
     }
-    if art.exists() && std::fs::read_dir(&art).map(|mut r| r.next().is_some()).unwrap_or(false) {
+    if art.exists()
+        && std::fs::read_dir(&art)
+            .map(|mut r| r.next().is_some())
+            .unwrap_or(false)
+    {
         return core::fail(
             "HINT_ARTIFACTS_DIR_NOT_EMPTY",
             format!("artifacts/ 가 비어 있지 않다: {}", core::posix(&art)),
@@ -458,7 +705,10 @@ pub fn collect_ctx(c: &_Ctx, payload_dir: &Path) -> HR<J> {
 }
 
 fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
-    let absent: Vec<&str> = ["yaml", "sh", "env"].into_iter().filter(|k| !trip_path(c, k).is_file()).collect();
+    let absent: Vec<&str> = ["yaml", "sh", "env"]
+        .into_iter()
+        .filter(|k| !trip_path(c, k).is_file())
+        .collect();
     if !absent.is_empty() {
         return core::fail(
             "HINT_TRIPLET_ABSENT",
@@ -471,35 +721,47 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     let mut files: Vec<String> = Vec::new();
     let mut slots = J::dict();
     let mut docker_env_sub = false;
-    let trip_files: Vec<String>;
-    if plane == "native" {
+
+    let trip_files: Vec<String> = if plane == "native" {
         let man = crate::evidence::output_manifest(&c.repo, &c.topo)?;
         let table = crate::pii::substitution_table(&c.repo, &J::from(man))?;
         let mut tf = Vec::new();
         for k in ["yaml", "sh", "env"] {
             let tp = trip_path(c, k);
-            let rel = _write(payload, "triplet", &file_name(&tp), &crate::pii::substitute(&read_strict(&tp)?, &table, true)?)?;
+            let rel = _write(
+                payload,
+                "triplet",
+                &file_name(&tp),
+                &crate::pii::substitute(&read_strict(&tp)?, &table, true)?,
+            )?;
             chmod(&payload.join(&rel), mode_of(&tp)?)?;
             tf.push(rel);
         }
-        trip_files = tf;
+        tf
     } else {
-        let mut tf = vec![_copy(payload, &trip_path(c, "yaml"), "triplet", None)?, _copy(payload, &trip_path(c, "sh"), "triplet", None)?];
+        let mut tf = vec![
+            _copy(payload, &trip_path(c, "yaml"), "triplet", None)?,
+            _copy(payload, &trip_path(c, "sh"), "triplet", None)?,
+        ];
         let ep = trip_path(c, "env");
         let (env_text, sub) = _docker_triplet_env_shape(&read_strict(&ep)?)?;
         docker_env_sub = sub;
         let env_rel = _write(payload, "triplet", &file_name(&ep), &env_text)?;
         chmod(&payload.join(&env_rel), mode_of(&ep)?)?;
         tf.push(env_rel);
-        trip_files = tf;
-    }
+        tf
+    };
     files.extend(trip_files.iter().cloned());
     let sweep = or_dict(g(&c.ev, "sweep"));
-    let sidx = if sweep.is_dict() { g(&sweep, "index") } else { J::Null };
+    let sidx = if sweep.is_dict() {
+        g(&sweep, "index")
+    } else {
+        J::Null
+    };
     let served = sidx.is_dict() && sidx.get_str("config") == Some(c.cell.as_str());
     let mut trip_ev = jd! {"kind" => "file", "ref" => core::rel(&c.repo, &trip_path(c, "yaml"))?,
-        "observed" => if served { J::str(format!("{}/sweep_index.json#config", s(&g(&sweep, "dir")))) } else { J::Null },
-        "note" => if served { "측정이 이 셀 config 로 돌았다(스윕 색인)" } else { "측정 대조 없음" }};
+    "observed" => if served { J::str(format!("{}/sweep_index.json#config", s(&g(&sweep, "dir")))) } else { J::Null },
+    "note" => if served { "측정이 이 셀 config 로 돌았다(스윕 색인)" } else { "측정 대조 없음" }};
     let measured = _measured_utc(c)?.0;
     let mut trip_regen: Vec<String> = Vec::new();
     for k in ["yaml", "sh", "env"] {
@@ -510,19 +772,30 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     trip_ev.set("post_measurement_regenerated", trip_regen.clone());
     trip_ev.set("measured_utc", J::from(measured.clone()));
     if !trip_regen.is_empty() {
-        let n = format!("{} · ⚠ 측정({}) 뒤 mtime: {} — 실린 값이 측정 당시 값과 같다는 보장 없음", s(&trip_ev["note"]),
-                        measured.clone().unwrap_or("None".into()), J::from(trip_regen.clone()).repr());
+        let n = format!(
+            "{} · ⚠ 측정({}) 뒤 mtime: {} — 실린 값이 측정 당시 값과 같다는 보장 없음",
+            s(&trip_ev["note"]),
+            measured.clone().unwrap_or("None".into()),
+            J::from(trip_regen.clone()).repr()
+        );
         trip_ev.set("note", n);
     }
     if plane == "native" {
-        trip_ev.set("substituted", "pii.substitution_table(manifest) — 운영자 경로 → 자리표시(싣는 사본만)");
+        trip_ev.set(
+            "substituted",
+            "pii.substitution_table(manifest) — 운영자 경로 → 자리표시(싣는 사본만)",
+        );
     } else if docker_env_sub {
         trip_ev.set("substituted", "QUANT_MODEL_PATH → manifest.quant_model_path (host bind source; original env unchanged)");
     }
     slots.set("triplet", _slot(&trip_files, &trip_ev, &J::Null)?);
 
     let rp = c.out.join("configs").join(format!("{}_patch.py", c.cell));
-    let rp_files: Vec<String> = if rp.is_file() { vec![_copy(payload, &rp, "runtime_patch", None)?] } else { Vec::new() };
+    let rp_files: Vec<String> = if rp.is_file() {
+        vec![_copy(payload, &rp, "runtime_patch", None)?]
+    } else {
+        Vec::new()
+    };
     files.extend(rp_files.iter().cloned());
     let mut rp_ev = jd! {"kind" => "none", "ref" => core::rel(&c.repo, &rp)?};
     if !rp_files.is_empty() {
@@ -533,12 +806,33 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
             let parts: Vec<String> = meas
                 .items()
                 .iter()
-                .map(|x| format!("{}:{}", s(&x["path"]), x["lines"].items().iter().map(s).collect::<Vec<_>>().join(",")))
+                .map(|x| {
+                    format!(
+                        "{}:{}",
+                        s(&x["path"]),
+                        x["lines"]
+                            .items()
+                            .iter()
+                            .map(s)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                })
                 .collect();
             rp_ev.set("observed", parts.join(" · "));
         }
-        rp_ev.set("note", format!("{}{}", arm_log_text(&arm_obs)?,
-                                  if c.topo == "multi" { " · multi slave 무장 판정은 sub_recipe.role_diff(키 체인 × slave env)" } else { "" }));
+        rp_ev.set(
+            "note",
+            format!(
+                "{}{}",
+                arm_log_text(&arm_obs)?,
+                if c.topo == "multi" {
+                    " · multi slave 무장 판정은 sub_recipe.role_diff(키 체인 × slave env)"
+                } else {
+                    ""
+                }
+            ),
+        );
     } else {
         rp_ev.set("note", "런타임 패치 파일 없음");
     }
@@ -554,7 +848,15 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     let env_shapes: Vec<J>;
     let recipe: Option<J>;
     if plane == "docker" {
-        let (a, sl, l, es, r) = _docker_slots(c, payload, measured.as_deref(), &mut missing, &mut files, &mut slots, false)?;
+        let (a, sl, l, es, r) = _docker_slots(
+            c,
+            payload,
+            measured.as_deref(),
+            &mut missing,
+            &mut files,
+            &mut slots,
+            false,
+        )?;
         applied = a;
         sel = sl;
         ledger = l;
@@ -566,25 +868,46 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
             let pth = g(tracked, "path");
             let name = pure_name(&if pth.truthy() { s(&pth) } else { String::new() });
             for rel_f in &cfiles {
-                if pure_name(rel_f) == name && marks.get(rel_f).is_none() && !g(tracked, "verified").truthy() {
-                    let why = format!("{name}: {} — 측정 당시 실행 바이트는 별도 관측되지 않았다", s(&g(tracked, "method")));
+                if pure_name(rel_f) == name
+                    && marks.get(rel_f).is_none()
+                    && !g(tracked, "verified").truthy()
+                {
+                    let why = format!(
+                        "{name}: {} — 측정 당시 실행 바이트는 별도 관측되지 않았다",
+                        s(&g(tracked, "method"))
+                    );
                     let hdr = _insert_header(payload, rel_f, &why, "renderer")?;
                     marks.set(rel_f.clone(), jd! {"verification" => "generated-unverified", "generated_by" => "renderer", "header" => hdr,
                                                    "verification_basis" => why});
                 }
             }
         }
-        let dname = if sel.is_dict() && g(&sel, "dockerfile").truthy() { Some(s(&sel["dockerfile"])) } else { None };
-        let dsel_ = dname.as_ref().and_then(|n| memo_get(c, &mkey(&["dockerfile", n]))).filter(J::truthy);
+        let dname = if sel.is_dict() && g(&sel, "dockerfile").truthy() {
+            Some(s(&sel["dockerfile"]))
+        } else {
+            None
+        };
+        let dsel_ = dname
+            .as_ref()
+            .and_then(|n| memo_get(c, &mkey(&["dockerfile", n])))
+            .filter(J::truthy);
         if let (Some(d), Some(dn)) = (&dsel_, &dname) {
             let hm3 = g(d, "history_match");
             let hm3 = if hm3.is_dict() { Some(hm3) } else { None };
             if !g(d, "verified").truthy() {
-                let bfiles: Vec<String> = slots["build_recipe"]["files"].items().iter().map(s).collect();
+                let bfiles: Vec<String> = slots["build_recipe"]["files"]
+                    .items()
+                    .iter()
+                    .map(s)
+                    .collect();
                 for rel_f in bfiles {
                     if pure_name(&rel_f) == *dn && marks.get(&rel_f).is_none() {
                         let comparison = match &hm3 {
-                            Some(h) if g(h, "total").truthy() => format!("docker history RUN·COPY {}/{} 일치", s(&h["matched"]), s(&h["total"])),
+                            Some(h) if g(h, "total").truthy() => format!(
+                                "docker history RUN·COPY {}/{} 일치",
+                                s(&h["matched"]),
+                                s(&h["total"])
+                            ),
                             _ => "docker history 대조 미관측".into(),
                         };
                         let why3 = format!("실린 {dn}({}) · {comparison} — Dockerfile 전체 원본 바이트의 동일성은 확인하지 못했다", s(&g(d, "shipped")));
@@ -596,12 +919,21 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
             }
         }
         let cs = or_dict(memo_get(c, "copied_sel").unwrap_or(J::Null));
-        let mut items: Vec<(String, J)> = cs.as_dict().map(|m| m.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).unwrap_or_default();
+        let mut items: Vec<(String, J)> = cs
+            .as_dict()
+            .map(|m| m.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+            .unwrap_or_default();
         items.sort_by(|a, b| a.0.cmp(&b.0));
-        let bfiles: Vec<String> = slots["build_recipe"]["files"].items().iter().map(s).collect();
+        let bfiles: Vec<String> = slots["build_recipe"]["files"]
+            .items()
+            .iter()
+            .map(s)
+            .collect();
         for (rel_f, fsel) in items {
-            if bfiles.contains(&rel_f) && marks.get(&rel_f).is_none()
-                && (g(&fsel, "image_bytes_differ").truthy() || g(&fsel, "ledger_sha256_match") == J::Bool(false))
+            if bfiles.contains(&rel_f)
+                && marks.get(&rel_f).is_none()
+                && (g(&fsel, "image_bytes_differ").truthy()
+                    || g(&fsel, "ledger_sha256_match") == J::Bool(false))
                 && !g(&fsel, "verified").truthy()
             {
                 let led = g(&fsel, "ledger_sha256");
@@ -621,22 +953,46 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
         let freezes = g(&c.ev, "pip_freeze_paths");
         let fk = keyset(&freezes);
         if !freezes.is_dict() || fk != ["main", "sub"].iter().map(|x| x.to_string()).collect() {
-            return core::fail("HINT_NATIVE_EVIDENCE_MISSING", "native artifacts의 pip_freeze_paths는 정확히 main·sub 보존 경로여야 한다.", None);
+            return core::fail(
+                "HINT_NATIVE_EVIDENCE_MISSING",
+                "native artifacts의 pip_freeze_paths는 정확히 main·sub 보존 경로여야 한다.",
+                None,
+            );
         }
         let native_paths = [
-            ("native_install_path", g(&c.ev, "native_install_path"), "native-install.sh"),
-            ("pip_freeze_paths.main", g(&freezes, "main"), "pip-freeze-main.txt"),
-            ("pip_freeze_paths.sub", g(&freezes, "sub"), "pip-freeze-sub.txt"),
+            (
+                "native_install_path",
+                g(&c.ev, "native_install_path"),
+                "native-install.sh",
+            ),
+            (
+                "pip_freeze_paths.main",
+                g(&freezes, "main"),
+                "pip-freeze-main.txt",
+            ),
+            (
+                "pip_freeze_paths.sub",
+                g(&freezes, "sub"),
+                "pip-freeze-sub.txt",
+            ),
         ];
         let mut checked: Vec<(PathBuf, &str, &str)> = Vec::new();
         for (key, raw, name) in &native_paths {
             let rs = raw.as_str().unwrap_or("");
             if !raw.is_str() || py_strip(rs).is_empty() || Path::new(rs).is_absolute() {
-                return core::fail("HINT_NATIVE_EVIDENCE_MISSING", format!("native artifacts에 필요한 {key} 보존 경로가 없다."), None);
+                return core::fail(
+                    "HINT_NATIVE_EVIDENCE_MISSING",
+                    format!("native artifacts에 필요한 {key} 보존 경로가 없다."),
+                    None,
+                );
             }
             let fp = c.repo.join(core::rel(&c.repo, Path::new(rs))?);
             if !fp.is_file() || is_symlink(&fp) {
-                return core::fail("HINT_NATIVE_EVIDENCE_UNREADABLE", format!("native artifacts의 {key} 가 regular file이 아니다: {rs}"), None);
+                return core::fail(
+                    "HINT_NATIVE_EVIDENCE_UNREADABLE",
+                    format!("native artifacts의 {key} 가 regular file이 아니다: {rs}"),
+                    None,
+                );
             }
             checked.push((fp, name, key));
         }
@@ -651,7 +1007,15 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
         native_meta = J::Dict(nm);
         if g(&ns, "ok").truthy() {
             let sc = _source_ctx(c, &ns)?;
-            let (a, sl, l, es, mut r) = _docker_slots(&sc, payload, measured.as_deref(), &mut missing, &mut files, &mut slots, true)?;
+            let (a, sl, l, es, mut r) = _docker_slots(
+                &sc,
+                payload,
+                measured.as_deref(),
+                &mut missing,
+                &mut files,
+                &mut slots,
+                true,
+            )?;
             applied = a;
             sel = sl;
             ledger = l;
@@ -678,14 +1042,25 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
                 trip_names.push(file_name(&tp));
                 let rel = _copy(payload, &tp, "compose", None)?;
                 files.push(rel.clone());
-                let mut cfl: Vec<String> = slots["compose"]["files"].items().iter().map(s).collect();
+                let mut cfl: Vec<String> =
+                    slots["compose"]["files"].items().iter().map(s).collect();
                 cfl.push(rel);
                 cfl.sort();
                 slots.get_mut("compose").unwrap().set("files", cfl);
             }
-            let rerendered: Vec<String> =
-                es.iter().filter(|e| e.get_str("status") == Some(RERENDER_STATUS) && g(e, "template").truthy()).map(|e| s(&e["template"])).collect();
-            for rel_f in slots["compose"]["files"].items().iter().map(s).collect::<Vec<_>>() {
+            let rerendered: Vec<String> = es
+                .iter()
+                .filter(|e| {
+                    e.get_str("status") == Some(RERENDER_STATUS) && g(e, "template").truthy()
+                })
+                .map(|e| s(&e["template"]))
+                .collect();
+            for rel_f in slots["compose"]["files"]
+                .items()
+                .iter()
+                .map(s)
+                .collect::<Vec<_>>()
+            {
                 if rerendered.contains(&rel_f) {
                     continue;
                 }
@@ -699,9 +1074,16 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
                 marks.set(rel_f, jd! {"verification" => "generated-unverified", "generated_by" => "renderer", "verification_basis" => basis, "header" => hdr});
             }
             if let Some(rc) = r.as_mut() {
-                rc.set(UNVERIFIED_HEADER_KEY, unverified_header(NATIVE_UNVERIFIED_REASON, "renderer")?);
+                rc.set(
+                    UNVERIFIED_HEADER_KEY,
+                    unverified_header(NATIVE_UNVERIFIED_REASON, "renderer")?,
+                );
             }
-            let cev = slots.get_mut("compose").unwrap().get_mut("evidence").unwrap();
+            let cev = slots
+                .get_mut("compose")
+                .unwrap()
+                .get_mut("evidence")
+                .unwrap();
             let old = g(cev, "note");
             cev.set("note", format!("⚠ generated-unverified(renderer) — native 셀 · 원천 셀 {} 트리플렛으로 렌더러 산출물을 실었다 · {}",
                                     s(&ns["cell"]), if old.truthy() { s(&old) } else { String::new() }));
@@ -731,11 +1113,33 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
             }
             slots.set("build_recipe", _slot(&[], &jd! {"kind" => "none", "ref" => J::Null, "note" => format!("native — 원천 이미지 미관측({why})")}, &J::Null)?);
             slots.set("compose", _slot(&[], &jd! {"kind" => "none", "ref" => J::Null, "note" => format!("native — 렌더러 입력(원천 셀 트리플렛) 없음({why}) · agent_requests")}, &J::Null)?);
-            for (slot_name, name, w) in [("build_recipe", "Dockerfile", "원천 이미지 Dockerfile(원천 이미지 미관측)"),
-                                         ("compose", "docker-compose.yaml", "Docker 형 기동(렌더러 입력 없음)"),
-                                         ("compose", "serve_runner.sh", "Docker 형 러너(렌더러 입력 없음)")] {
-                agent_requests.push(_agent_request(slot_name, name, &format!("{w} — {why}"),
-                    &["artifacts/triplet/".into(), "artifacts/build_recipe/pip-freeze-main.txt".into(), "PAYLOAD.build".into()])?);
+            for (slot_name, name, w) in [
+                (
+                    "build_recipe",
+                    "Dockerfile",
+                    "원천 이미지 Dockerfile(원천 이미지 미관측)",
+                ),
+                (
+                    "compose",
+                    "docker-compose.yaml",
+                    "Docker 형 기동(렌더러 입력 없음)",
+                ),
+                (
+                    "compose",
+                    "serve_runner.sh",
+                    "Docker 형 러너(렌더러 입력 없음)",
+                ),
+            ] {
+                agent_requests.push(_agent_request(
+                    slot_name,
+                    name,
+                    &format!("{w} — {why}"),
+                    &[
+                        "artifacts/triplet/".into(),
+                        "artifacts/build_recipe/pip-freeze-main.txt".into(),
+                        "PAYLOAD.build".into(),
+                    ],
+                )?);
             }
             env_shapes = Vec::new();
             recipe = None;
@@ -806,16 +1210,39 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     variants.sort();
     let mut ff: Vec<String> = Vec::new();
     if variants.len() > 1 {
-        return core::fail("HINT_VARIANT_AMBIGUOUS", format!("셀 env 에 VARIANT 가 여럿이다: {}", J::from(variants).repr()), None);
+        return core::fail(
+            "HINT_VARIANT_AMBIGUOUS",
+            format!(
+                "셀 env 에 VARIANT 가 여럿이다: {}",
+                J::from(variants).repr()
+            ),
+            None,
+        );
     }
     if let Some(vid) = variants.first().filter(|v| !v.is_empty()) {
         let led = _json_file(&c.repo.join(REL_ARCH_VARIANT_LEDGER))?.unwrap_or(J::dict());
-        let table = if g(&led, "source_build_variants").is_dict() { g(&led, "source_build_variants") } else { J::dict() };
-        let mut rec = if !vid.starts_with('_') && g(&table, vid).is_dict() { Some(g(&table, vid)) } else { None };
+        let table = if g(&led, "source_build_variants").is_dict() {
+            g(&led, "source_build_variants")
+        } else {
+            J::dict()
+        };
+        let mut rec = if !vid.starts_with('_') && g(&table, vid).is_dict() {
+            Some(g(&table, vid))
+        } else {
+            None
+        };
         if rec.is_none() {
             let mut keys: Vec<(&str, &J)> = table.as_dict().unwrap().iter().collect();
             keys.sort_by(|a, b| a.0.cmp(b.0));
-            let hits: Vec<&J> = keys.iter().filter(|(k, v)| !k.starts_with('_') && v.is_dict() && v.get_str("variant_id") == Some(vid.as_str())).map(|x| x.1).collect();
+            let hits: Vec<&J> = keys
+                .iter()
+                .filter(|(k, v)| {
+                    !k.starts_with('_')
+                        && v.is_dict()
+                        && v.get_str("variant_id") == Some(vid.as_str())
+                })
+                .map(|x| x.1)
+                .collect();
             if hits.len() == 1 {
                 rec = Some(hits[0].clone());
             }
@@ -829,7 +1256,15 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
         };
         let rf_ = vctx.env.get("VLLM_REF").cloned().unwrap_or(J::Null);
         if g(&rec, "vllm_ref").truthy() && rf_.truthy() && g(&rec, "vllm_ref") != rf_ {
-            return core::fail("HINT_FORK_PIN_MISMATCH", format!("변종 {vid} 의 vllm_ref={} ≠ 셀 env VLLM_REF={}", rec["vllm_ref"].repr(), rf_.repr()), None);
+            return core::fail(
+                "HINT_FORK_PIN_MISMATCH",
+                format!(
+                    "변종 {vid} 의 vllm_ref={} ≠ 셀 env VLLM_REF={}",
+                    rec["vllm_ref"].repr(),
+                    rf_.repr()
+                ),
+                None,
+            );
         }
         let mut vd = jd! {"variant_id" => vid.clone()};
         if let Some(m) = rec.as_dict() {
@@ -837,7 +1272,12 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
                 vd.set(k, v.clone());
             }
         }
-        ff.push(_write(payload, "fork_pin", "variant.json", &core::dumps(&vd))?);
+        ff.push(_write(
+            payload,
+            "fork_pin",
+            "variant.json",
+            &core::dumps(&vd),
+        )?);
     }
     files.extend(ff.iter().cloned());
     slots.set("fork_pin", _slot(&ff, &jd! {"kind" => if ff.is_empty() { "none" } else { "file" }, "ref" => REL_ARCH_VARIANT_LEDGER,
@@ -859,7 +1299,16 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     }
     let mut exempt: Vec<J> = Vec::new();
     if art.is_dir() {
-        let hits = crate::pii::scan_tree(payload, terms.as_deref(), "deploy", &[], true, true, Some(&["artifacts".to_string()]), Some(&mut exempt))?;
+        let hits = crate::pii::scan_tree(
+            payload,
+            terms.as_deref(),
+            "deploy",
+            &[],
+            true,
+            true,
+            Some(&["artifacts".to_string()]),
+            Some(&mut exempt),
+        )?;
         if !hits.is_empty() {
             return core::fail(
                 "HINT_ARTIFACT_PII",
@@ -868,24 +1317,38 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
             );
         }
     }
-    let ext = if plane == "docker" { _parent_build(c)?.map(|p| p["extension"].clone()).unwrap_or(J::Null) } else { J::Null };
+    let ext = if plane == "docker" {
+        _parent_build(c)?
+            .map(|p| p["extension"].clone())
+            .unwrap_or(J::Null)
+    } else {
+        J::Null
+    };
     if let Some(m) = g(&ext, "reuse").as_dict() {
         for (rel_f, item) in m.iter() {
-            let shipped = std::fs::read(payload.join(rel_f)).map_err(|e| core::io_err(&e, &payload.join(rel_f)))?;
+            let shipped = std::fs::read(payload.join(rel_f))
+                .map_err(|e| core::io_err(&e, &payload.join(rel_f)))?;
             let fb = hex_dec(&s(&item["bytes"]));
-            if !_marked_leaf_matches_frozen(&shipped, &fb, &s(&item["target"]), &or_dict(g(&marks, rel_f)))? {
-                return invalid(format!("final marked leaf slot differs from frozen context: {rel_f}"));
+            if !_marked_leaf_matches_frozen(
+                &shipped,
+                &fb,
+                &s(&item["target"]),
+                &or_dict(g(&marks, rel_f)),
+            )? {
+                return invalid(format!(
+                    "final marked leaf slot differs from frozen context: {rel_f}"
+                ));
             }
-            let mut mk = or_dict(g(&marks, rel_f));
-            mk.set("frozen_source_sha256", core::sha256_bytes(&fb));
-            marks.set(rel_f, mk);
         }
     }
     _slot_machine_reasons(c, &mut slots, &applied, &sel, &plane, vctx)?;
     let rel_ctx = _relevance_context(c, &slots, &applied)?;
     _file_records(c, payload, &mut slots, &marks, &applied, &rel_ctx)?;
     if applied.is_dict()
-        && applied["patches"].items().iter().any(|r| matches!(r.get_str("phase"), Some("pre") | Some("post")) && !matches!(r.get_str("result"), Some("applied") | Some("skipped")))
+        && applied["patches"].items().iter().any(|r| {
+            matches!(r.get_str("phase"), Some("pre") | Some("post"))
+                && !matches!(r.get_str("result"), Some("applied") | Some("skipped"))
+        })
     {
         missing.push("HINT_MISSING_APPLIED_SET".into());
     }
@@ -894,9 +1357,15 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
     missing.dedup();
     files.sort();
     files.dedup();
-    let track = if sel.truthy() && plane == "docker" { sel["track"].clone() } else { J::str("native") };
+    let track = if sel.truthy() && plane == "docker" {
+        sel["track"].clone()
+    } else {
+        J::str("native")
+    };
     let build_ledger = match (&ledger, applied.truthy()) {
-        (Some(l), true) if l.is_dict() => jd! {"source" => applied["source"].clone(), "doc" => l.clone()},
+        (Some(l), true) if l.is_dict() => {
+            jd! {"source" => applied["source"].clone(), "doc" => l.clone()}
+        }
         _ => J::Null,
     };
     let native_trip = if plane == "native" {

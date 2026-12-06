@@ -8,34 +8,32 @@
 //! the original reported `node_identity.sh --resolve --repo REPO`'s. No Bash, Python, grep or sed runs. The participation contract is
 //! the single native definition of the policy, the `role-contract` library (see [`crate::role_bridge`]): the owner
 //! FILE is only looked up (`isfile`), never read or executed, and [`Owners::open_role_contract`] returns a
-//! [`NativeRole`] whose `load_yaml` and `evaluate_manifest` are that library's. The documents stay in the library's own
-//! (Q) values; the classifier reads them lazily through [`Descriptor`]s - a scalar comes across as a typed value, a
+//! [`NativeRole`] whose `load_yaml` and `evaluate_manifest` are that library's. The documents stay in the library's
+//! native values. The classifier reads them lazily through [`Descriptor`]s - a scalar comes across as a typed value, a
 //! list/tuple/dict as a handle into the shared document with its type and length - and asks only for what the original's
 //! code touches (`doc.get("nodes")`, each node's `role`, `result["violations"]`, each violation's `code`). So
-//! metadata the classifier never reads (a huge integer key, a self-referencing anchor) cannot change a plan, exactly as
-//! in the original. No Python runs and nothing falls back to a Python classifier.
+//! the YAML reader's diagnostics apply even if the classifier reads only a few fields.
 //!
 //! A check can install a stand-in role source ([`Owners::with_role_source`]), a stand-in resolver command
 //! ([`Owners::with_stand_in_resolver_for_checks`]) or a helper path ([`Owners::with_identity_helper`]); production code
 //! never does.
+use crate::error::ErrorKind;
 
-use crate::cli::os_error_text;
+use crate::captured_process::command_repr;
+use crate::cli::os_path_error;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pyjson::decode_utf8_strict;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::typed_wire::Argument;
+use agent_runtime_support::encoding::decode_file_utf8;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::role_bridge::FixedRoleContract;
-pub use crate::role_bridge::{NativeRole, Node, RoleFailure, RoleSource, BRIDGE_ERROR};
+pub use crate::role_bridge::{NativeRole, Node, RoleFailure, RoleSource};
 
 /// Environment variable naming the installed `adversarial-benchmark/scripts` directory (the original's
 /// `os.path.dirname(os.path.abspath(__file__))`). A launcher sets it to its own directory.
@@ -43,9 +41,6 @@ pub const SCRIPTS_DIR_ENV: &str = "CLASSIFY_CELL_SCRIPTS_DIR";
 /// Environment variable naming the repository root; the scripts directory is derived from it when the explicit one is
 /// not given (`<root>/.claude/skills/adversarial-benchmark/scripts`).
 pub const SOURCE_ROOT_ENV: &str = "EASY_VLLM_SOURCE_ROOT";
-/// Exception class reported when an operation needs the scripts directory and none is configured. The original
-/// always knew its own location, so this is not one of its exceptions.
-pub const CONFIGURATION_ERROR: &str = "ClassifyCellConfigurationError";
 /// The `subprocess.run(..., timeout=60)` of the original's resolver call.
 pub const RESOLVER_TIMEOUT_SECONDS: u64 = 60;
 
@@ -54,7 +49,7 @@ const SCRIPTS_REL: [&str; 3] = [".claude/skills/adversarial-benchmark", "scripts
 /// Where the owners are looked up. Cheap to build; nothing is read until an operation needs an owner.
 #[derive(Clone, Debug)]
 pub struct Owners {
-    scripts_dir: Option<PyStr>,
+    scripts_dir: Option<PathBuf>,
     timeout_seconds: u64,
     role_source: Option<Arc<dyn RoleSource>>,
     resolver: ResolverRun,
@@ -72,7 +67,7 @@ enum ResolverRun {
 
 impl Owners {
     /// An explicit configuration (checks build several).
-    pub fn new(scripts_dir: Option<PyStr>) -> Self {
+    pub fn new(scripts_dir: Option<PathBuf>) -> Self {
         Owners {
             scripts_dir,
             timeout_seconds: RESOLVER_TIMEOUT_SECONDS,
@@ -84,15 +79,15 @@ impl Owners {
     /// The configuration of this process: [`SCRIPTS_DIR_ENV`] (else the installed layout around the executable, else
     /// [`SOURCE_ROOT_ENV`]).
     pub fn from_environment() -> Self {
-        let text = |name: &str| -> Option<PyStr> {
+        let path = |name: &str| -> Option<PathBuf> {
             std::env::var_os(name)
                 .filter(|value| !value.is_empty())
-                .map(|value| PyStr::from_surrogateescape(value.as_bytes()))
+                .map(PathBuf::from)
         };
-        let scripts_dir = text(SCRIPTS_DIR_ENV)
+        let scripts_dir = path(SCRIPTS_DIR_ENV)
             .or_else(installed_scripts_dir)
             .or_else(|| {
-                text(SOURCE_ROOT_ENV)
+                path(SOURCE_ROOT_ENV)
                     .map(|root| ospath::join_all(&root, &[SCRIPTS_REL[0], SCRIPTS_REL[1]]))
             });
         Owners::new(scripts_dir)
@@ -126,20 +121,17 @@ impl Owners {
     }
 
     /// `os.path.dirname(os.path.abspath(__file__))` of the original.
-    pub fn scripts_dir(&self) -> Result<PyStr, Failure> {
+    pub fn scripts_dir(&self) -> Result<PathBuf, Failure> {
         let Some(directory) = &self.scripts_dir else {
-            return Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!(
+            return Err(Failure::ClassifyCellConfiguration(format!(
                     "the scripts directory the owners are looked up from is not configured; set {SCRIPTS_DIR_ENV} (the original derived it from its own file location)"
-                ),
-            ));
+                )));
         };
         ospath::abspath(directory)
     }
 
     /// `_node_identity_resolver()`: the first existing of the owner copy and the delivered runtime copy.
-    pub fn node_identity_resolver(&self) -> Result<Option<PyStr>, Failure> {
+    pub fn node_identity_resolver(&self) -> Result<Option<PathBuf>, Failure> {
         let here = self.scripts_dir()?;
         let candidates = [
             ospath::join_all(
@@ -167,13 +159,13 @@ impl Owners {
         ];
         Ok(candidates
             .into_iter()
-            .find(ospath::isfile)
+            .find(|path| ospath::isfile(path))
             .map(|found| ospath::normpath(&found)))
     }
 
     /// The contract program of the original's `_node_role_contract()` (not yet checked for existence): its launcher
     /// `node_role_contract.sh` (the retired `node_role_contract.py` beside it may be absent; the role is native either way).
-    pub fn role_contract_path(&self) -> Result<PyStr, Failure> {
+    pub fn role_contract_path(&self) -> Result<PathBuf, Failure> {
         let here = self.scripts_dir()?;
         Ok(ospath::join_all(
             &here,
@@ -189,36 +181,33 @@ impl Owners {
 
     /// `resolve_self_node(repo)`: the node id of the node this repository sits on and where that answer came from, or
     /// `None` and the reason. The resolver is run for real; its failure text is carried, not swallowed.
-    pub fn resolve_self_node(&self, repo: &PyValue) -> Result<(Option<PyStr>, PyStr), Failure> {
+    pub fn resolve_self_node(
+        &self,
+        repo: &agent_runtime_support::json::wire::Record,
+    ) -> Result<(Option<String>, String), Failure> {
         if !repo.is_truthy() {
-            return Ok((None, PyStr::new("repo 미지정")));
+            return Ok((None, String::from("repo 미지정")));
         }
         let Some(resolver) = self.node_identity_resolver()? else {
             return Ok((
                 None,
-                PyStr::new(
+                String::from(
                     "node_identity.sh 부재(terraforming_node/scripts/node_blackbox · .claude/runtime/node_blackbox)",
                 ),
             ));
         };
-        let repo = ospath::fspath(repo).map_err(|_| {
-            Failure::new(
-                "TypeError",
-                &format!(
-                    "expected str, bytes or os.PathLike object, not {}",
-                    repo.type_name()
-                ),
-            )
-        })?;
+        let repo = crate::campaign_record::CampaignField::Open(repo)
+            .path()?
+            .into_os_string();
         // The logical command of the original: the text of a timeout names it.
         let command = [
-            PyStr::new("bash"),
-            resolver.clone(),
-            PyStr::new("--resolve"),
-            PyStr::new("--repo"),
+            OsString::from("bash"),
+            resolver.clone().into_os_string(),
+            OsString::from("--resolve"),
+            OsString::from("--repo"),
             repo.clone(),
         ];
-        let actual: Vec<PyStr> = match &self.resolver {
+        let actual: Vec<OsString> = match &self.resolver {
             ResolverRun::StandIn => command.to_vec(),
             ResolverRun::Helper(explicit) => {
                 let helper = explicit
@@ -226,42 +215,36 @@ impl Owners {
                     .or_else(installed_helper)
                     .filter(|path| path.is_file());
                 let Some(helper) = helper else {
-                    return Err(Failure::new(
-                        CONFIGURATION_ERROR,
-                        &format!(
+                    return Err(Failure::ClassifyCellConfiguration(format!(
                             "the native node-identity helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it stands in for the original's `node_identity.sh --resolve`, nothing else is tried)"
-                        ),
-                    ));
+                        )));
                 };
                 vec![
-                    PyStr::from_surrogateescape(helper.as_os_str().as_bytes()),
-                    PyStr::new("--repo"),
+                    helper.into_os_string(),
+                    OsString::from("--repo"),
                     repo.clone(),
-                    PyStr::new("--source-owner"),
-                    resolver.clone(),
+                    OsString::from("--source-owner"),
+                    resolver.clone().into_os_string(),
                 ]
             }
         };
         let ran = match run_captured(&actual, Duration::from_secs(self.timeout_seconds))? {
             Ran::Finished(ran) => ran,
             Ran::SpawnFailed(error) if matches!(self.resolver, ResolverRun::Helper(_)) => {
-                let mut why = PyStr::new(&format!(
+                let mut why = format!(
                     "the native node-identity helper `{HELPER_NAME}` could not be started: "
-                ));
-                why.push_py(&error);
-                return Err(Failure::new(
-                    CONFIGURATION_ERROR,
-                    &why.to_utf8().unwrap_or_default(),
-                ));
+                );
+                why.push_str(&error);
+                return Err(Failure::ClassifyCellConfiguration(why));
             }
             Ran::SpawnFailed(error) => {
-                let mut why = PyStr::new("node_identity.sh 실행 실패: ");
-                why.push_py(&error);
+                let mut why = String::from("node_identity.sh 실행 실패: ");
+                why.push_str(&error);
                 return Ok((None, why));
             }
             Ran::TimedOut => {
-                let mut why = PyStr::new("node_identity.sh 실행 실패: Command '");
-                why.push_str(&list_repr(&command));
+                let mut why = String::from("node_identity.sh 실행 실패: Command '");
+                why.push_str(&command_repr(&command));
                 why.push_str(&format!(
                     "' timed out after {} seconds",
                     self.timeout_seconds
@@ -269,34 +252,31 @@ impl Owners {
                 return Ok((None, why));
             }
         };
-        let node = ran.stdout.strip();
-        let acceptable = ran.code == 0 && {
-            let value = PyValue::Str(node.clone());
-            crate::classify_cell::path_segment(&value)
-        };
+        let node = ran.stdout.trim();
+        let acceptable = ran.code == 0 && crate::classify_cell::segment_text(node);
         if !acceptable {
             // `" / ".join(line.strip() for line in stderr.splitlines()[:2] if line.strip())`
-            let why: Vec<PyStr> = splitlines(&ran.stderr)
+            let why: Vec<&str> = splitlines(&ran.stderr)
                 .into_iter()
                 .take(2)
-                .map(|line| line.strip())
+                .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .collect();
-            let mut text = PyStr::new(&format!("node_identity.sh --resolve rc={}", ran.code));
+            let mut text = format!("node_identity.sh --resolve rc={}", ran.code);
             if !why.is_empty() {
                 text.push_str(" — ");
                 for (index, line) in why.iter().enumerate() {
                     if index > 0 {
                         text.push_str(" / ");
                     }
-                    text.push_py(line);
+                    text.push_str(line);
                 }
             }
             return Ok((None, text));
         }
         Ok((
-            Some(node),
-            PyStr::new("node_identity.sh --resolve(self_role → 유일한 role: main)"),
+            Some(node.to_owned()),
+            String::from("node_identity.sh --resolve(self_role → 유일한 role: main)"),
         ))
     }
 
@@ -308,11 +288,11 @@ impl Owners {
         if !ospath::isfile(&path) {
             return Ok(None);
         }
-        let source: Arc<dyn RoleSource> = match &self.role_source {
-            Some(source) => source.clone(),
-            None => Arc::new(FixedRoleContract),
+        let role = match &self.role_source {
+            Some(source) => NativeRole::new(source.clone()),
+            None => NativeRole::fixed(),
         };
-        Ok(Some(NativeRole::new(source)))
+        Ok(Some(role))
     }
 }
 
@@ -336,81 +316,70 @@ fn installed_helper() -> Option<PathBuf> {
 
 /// The installed layout of a native build: `.../adversarial-benchmark/rust/target/<profile>/<program>` finds
 /// `.../adversarial-benchmark/scripts`.
-fn installed_scripts_dir() -> Option<PyStr> {
+fn installed_scripts_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     for ancestor in exe.ancestors() {
         if ancestor.file_name().is_some_and(|name| name == "rust") {
             let scripts = ancestor.parent()?.join("scripts");
             if scripts.is_dir() {
-                return Some(PyStr::from_surrogateescape(scripts.as_os_str().as_bytes()));
+                return Some(scripts);
             }
         }
     }
     None
 }
 
-/// `repr(list_of_str)`.
-fn list_repr(items: &[PyStr]) -> String {
-    let inner: Vec<String> = items.iter().map(PyStr::repr).collect();
-    format!("[{}]", inner.join(", "))
-}
-
 // ── running the resolver ────────────────────────────────────────────────────────
 
 struct Captured {
     code: i64,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: String,
+    stderr: String,
 }
 
 enum Ran {
     Finished(Captured),
     /// `OSError` from starting the program; carries `str(exception)`.
-    SpawnFailed(PyStr),
+    SpawnFailed(String),
     TimedOut,
 }
 
 /// `str.splitlines()`: lines end at `\n`, `\r`, `\r\n`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, `\u2028` and `\u2029`.
-fn splitlines(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
-    let is_break = |point: u32| {
-        matches!(
-            point,
-            0x0A | 0x0B | 0x0C | 0x0D | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029
-        )
-    };
+fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
+    let mut chars = text.char_indices().peekable();
     let mut start = 0;
-    let mut index = 0;
-    while index < points.len() {
-        if is_break(points[index]) {
-            lines.push(PyStr::from_code_points(points[start..index].to_vec()));
-            if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
-                index += 1;
+    while let Some((at, ch)) = chars.next() {
+        if matches!(
+            ch,
+            '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        ) {
+            lines.push(&text[start..at]);
+            start = at + ch.len_utf8();
+            if ch == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
+                chars.next();
+                start += 1;
             }
-            start = index + 1;
         }
-        index += 1;
     }
-    if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     lines
 }
 
 /// `subprocess.run(command, capture_output=True, text=True, timeout=..., check=False)`.
-fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
-    let mut arguments: Vec<OsString> = Vec::new();
-    for argument in command {
-        let bytes = argument
-            .to_surrogateescape_bytes()
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
-        if bytes.contains(&0) {
-            return Err(Failure::new("ValueError", "embedded null byte"));
-        }
-        arguments.push(OsString::from_vec(bytes));
+fn run_captured(command: &[OsString], timeout: Duration) -> Result<Ran, Failure> {
+    if command
+        .iter()
+        .any(|argument| argument.as_encoded_bytes().contains(&0))
+    {
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
+            "embedded null byte",
+        ));
     }
-    let (program, rest) = arguments.split_first().expect("a command has a program");
+    let (program, rest) = command.split_first().expect("a command has a program");
     let mut child = match Command::new(program)
         .args(rest)
         .stdout(Stdio::piped())
@@ -419,10 +388,7 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     {
         Ok(child) => child,
         Err(error) => {
-            return Ok(Ran::SpawnFailed(PyStr::new(&os_error_text(
-                &error,
-                &command[0],
-            ))))
+            return Ok(Ran::SpawnFailed(os_path_error(&error, Path::new(program))));
         }
     };
     let drain = |mut pipe: Box<dyn Read + Send>| {
@@ -453,10 +419,10 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     };
     let out_bytes = out_reader.join().unwrap_or_default();
     let err_bytes = err_reader.join().unwrap_or_default();
-    let decode = |bytes: &[u8]| -> Result<PyStr, Failure> {
-        let text = decode_utf8_strict(bytes)
-            .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
-        Ok(universal_newlines(&text))
+    let decode = |bytes: &[u8]| -> Result<String, Failure> {
+        decode_file_utf8(bytes)
+            .map(std::borrow::Cow::into_owned)
+            .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
     };
     let code = status
         .code()
@@ -470,26 +436,6 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     }))
 }
 
-/// `\r\n` and `\r` become `\n` (a text-mode pipe).
-fn universal_newlines(text: &PyStr) -> PyStr {
-    let points = text.code_points();
-    let (cr, lf) = (0x0D_u32, 0x0A_u32);
-    let mut out = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        if points[index] == cr {
-            out.push(lf);
-            if points.get(index + 1) == Some(&lf) {
-                index += 1;
-            }
-        } else {
-            out.push(points[index]);
-        }
-        index += 1;
-    }
-    PyStr::from_code_points(out)
-}
-
 // ── the role-contract owner ─────────────────────────────────────────────────────
 
 /// What an owner call returned, or the exception it raised.
@@ -499,7 +445,7 @@ pub type Raised<T> = Result<T, Failure>;
 /// handle into the shared document with its type and length (so `isinstance`, truthiness and `len` need no content).
 #[derive(Clone, Debug)]
 pub enum Descriptor {
-    Value(PyValue),
+    Value(Argument),
     Container {
         node: Node,
         kind: &'static str,
@@ -531,12 +477,12 @@ impl Descriptor {
 
     /// A value of the same type with no content: for the places where Python only looks at the type (an error message,
     /// an unhashability check) and the content is never read.
-    pub fn type_only(&self) -> PyValue {
+    pub fn type_only(&self) -> Argument {
         match self {
             Descriptor::Value(value) => value.clone(),
-            Descriptor::Container { kind: "list", .. } => PyValue::List(Vec::new()),
-            Descriptor::Container { kind: "tuple", .. } => PyValue::Tuple(Vec::new()),
-            Descriptor::Container { .. } => PyValue::Dict(PyDict::new()),
+            Descriptor::Container { kind: "list", .. } => Argument::List(Vec::new()),
+            Descriptor::Container { kind: "tuple", .. } => Argument::Tuple(Vec::new()),
+            Descriptor::Container { .. } => Argument::Dict(Vec::new()),
         }
     }
 }
@@ -547,7 +493,7 @@ mod tests {
 
     #[test]
     fn captured_text_has_universal_newlines() {
-        let text = universal_newlines(&PyStr::new("a\r\nb\rc\n"));
-        assert_eq!(text.to_utf8().unwrap(), "a\nb\nc\n");
+        let text = decode_file_utf8(b"a\r\nb\rc\n").unwrap();
+        assert_eq!(text, "a\nb\nc\n");
     }
 }

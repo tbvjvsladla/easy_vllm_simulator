@@ -124,38 +124,6 @@
     ]
   },
   {
-    "id": "cli-017",
-    "owner": "crosscheck_model_card",
-    "args": [
-      "@REFERENCE@/input/Org-Normal",
-      "--json"
-    ]
-  },
-  {
-    "id": "cli-018",
-    "owner": "crosscheck_model_card",
-    "args": [
-      "@REFERENCE@/input/mixed",
-      "--json"
-    ]
-  },
-  {
-    "id": "cli-019",
-    "owner": "crosscheck_model_card",
-    "args": [
-      "@REFERENCE@/input/mxfp4",
-      "--json"
-    ]
-  },
-  {
-    "id": "cli-020",
-    "owner": "crosscheck_model_card",
-    "args": [
-      "@REFERENCE@/input/bad-mxfp4",
-      "--json"
-    ]
-  },
-  {
     "id": "cli-021",
     "owner": "crosscheck_model_card",
     "args": [

@@ -1,7 +1,5 @@
 #!/bin/bash
-# `python3 -m unittest companion_predicate` (the companion structural suite; exit 0 all pass / 1 any failure, unittest-style
-# summary on stderr) through the node-local Rust executable of `.claude/rust/policy-predicates`. Direct normal ELF startup:
-# no install/build/download and no Python fallback.
+# Runs the node-built companion_predicate executable, the companion structural suite (exit 0 all pass / 1 any failure; crate .claude/rust/policy-predicates).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -10,13 +8,14 @@ BIN="${COMPANION_PREDICATE_BIN:-$SDIR/../../rust/policy-predicates/target/releas
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[companion_predicate] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[companion_predicate] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../skills/terraforming_node/scripts/build_rust_packages.sh" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
-IFS= read -r -N 4 magic < "$BIN" || :
-if [ "$magic" != $'\177ELF' ]; then
-  printf '[companion_predicate] ERROR Rust 실행파일이 없다/실행 불가: %s (normal ELF 아님)\n' "$BIN" >&2
-  printf '[companion_predicate] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../skills/terraforming_node/scripts/build_rust_packages.sh" >&2
-  exit 2
+if ! IFS= read -r -N 4 magic < "$BIN" || [ "$magic" != $'\177ELF' ]; then
+  printf '[companion_predicate] ERROR normal Rust ELF invalid: %s\n' "$BIN" >&2
+  exit 126
 fi
 exec -a "$SDIR/companion_predicate.sh" "$BIN" "$@"

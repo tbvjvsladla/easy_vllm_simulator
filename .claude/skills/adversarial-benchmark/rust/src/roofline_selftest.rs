@@ -8,13 +8,14 @@
 //! lookup, the published-size cross-check and the communication-bound regime. The transcript names itself a
 //! self-test and prints no result object, so it cannot be mistaken for evidence about a served model.
 
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::campaign_record::CampaignField;
 use crate::roofline::{
     active_bytes_moe, resolve_accept_len, run, RooflineOptions, Stop, ACCEPT_LEN_ABSENT,
     ACCEPT_LEN_DECLARED,
 };
 use crate::selftest::SelfTestReport;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -112,10 +113,6 @@ fn sparse_model(scratch: &Scratch, name: &str, with_engram: bool) -> PathBuf {
     dir
 }
 
-fn path_text(path: &Path) -> PyStr {
-    PyStr::new(path.to_str().expect("UTF-8 scratch path"))
-}
-
 fn kinds_text(kinds: &[(&'static str, BigInt)]) -> String {
     kinds
         .iter()
@@ -124,18 +121,18 @@ fn kinds_text(kinds: &[(&'static str, BigInt)]) -> String {
         .join(",")
 }
 
-fn number(result: &PyDict, key: &str) -> Option<f64> {
+fn number(result: &Record, key: &str) -> Option<f64> {
     match result.get(key)? {
-        PyValue::Float(value) => Some(*value),
-        PyValue::Int(value) => value.to_string().parse().ok(),
+        Record::Float(value) => Some(*value),
+        Record::Integer(value) => value.to_string().parse().ok(),
         _ => None,
     }
 }
 
-fn text(result: &PyDict, key: &str) -> String {
+fn text(result: &Record, key: &str) -> String {
     result
         .get(key)
-        .map(|v| v.display_text().to_utf8().unwrap_or_default())
+        .map(|v| CampaignField::Open(v).display())
         .unwrap_or_default()
 }
 
@@ -159,7 +156,7 @@ fn dense_model(scratch: &Scratch, name: &str, index_total: Option<u64>) -> PathB
 }
 
 fn options(dir: &Path) -> RooflineOptions {
-    let mut options = RooflineOptions::new(path_text(dir));
+    let mut options = RooflineOptions::new(dir.to_path_buf());
     options.bandwidth_gbps = Some(273.0);
     options
 }
@@ -182,7 +179,13 @@ pub fn run_self_test() -> SelfTestReport {
     // R1: the original selftest_roofline.py, with its exact figures.
     let before_dir = sparse_model(&scratch, "sparse-before", false);
     let after_dir = sparse_model(&scratch, "sparse-after", true);
-    let moe = |dir: &Path| active_bytes_moe(&path_text(dir), &PyValue::int(8), &PyValue::int(2));
+    let moe = |dir: &Path| {
+        active_bytes_moe(
+            dir,
+            &Record::Integer("8".into()),
+            &Record::Integer("2".into()),
+        )
+    };
     let (before, after) = (moe(&before_dir), moe(&after_dir));
     let figures = |m: &Result<crate::roofline::MoeBytes, Stop>| {
         m.as_ref().ok().map(|m| {
@@ -278,17 +281,17 @@ pub fn run_self_test() -> SelfTestReport {
     let write_manifest = |name: &str, body: &str| {
         let path = manifest_dir.join(name);
         std::fs::write(&path, body).expect("manifest");
-        path_text(&path)
+        path
     };
     let model = dense_model(&scratch, "dense-tp", None);
-    let tp_of = |manifest: Option<PyStr>, tp: Option<i64>| {
+    let tp_of = |manifest: Option<PathBuf>, tp: Option<i64>| {
         let mut o = options(&model);
         o.manifest = manifest;
         o.tp = tp.map(BigInt::from);
         o.interconnect_gbps = Some(200.0);
         run(&o).result.ok().map(|r| {
             (
-                r.get("tp").map(PyValue::repr).unwrap_or_default(),
+                r.get("tp").map(Record::repr).unwrap_or_default(),
                 text(&r, "tp_source"),
             )
         })
@@ -341,7 +344,7 @@ pub fn run_self_test() -> SelfTestReport {
     check(
         "R8 느린 링크에서 comm_bound=true 이고 t_comm 이 계산된다",
         comm.is_some_and(|r| {
-            matches!(r.get("comm_bound"), Some(PyValue::Bool(true)))
+            matches!(r.get("comm_bound"), Some(Record::Bool(true)))
                 && number(&r, "t_comm_ms").is_some_and(|t| t > 0.0)
         }),
     );
@@ -364,12 +367,12 @@ pub fn run_self_test() -> SelfTestReport {
     check(
         "R10 중첩 llm_config 의 MoE 를 감지한다(active 2150 · 전체 가중치 아님) · text config 후보 둘은 모호로 멈춘다",
         nested.result.as_ref().ok().is_some_and(|r| {
-            matches!(r.get("is_moe"), Some(PyValue::Bool(true))) && number(r, "active_bytes") == Some(2150.0)
+            matches!(r.get("is_moe"), Some(Record::Bool(true))) && number(r, "active_bytes") == Some(2150.0)
         }) && matches!(run(&options(&ambiguous_dir)).result, Err(Stop::Die(_))),
     );
 
     // R9: a missing model is refused, never guessed.
-    let missing = RooflineOptions::new(path_text(&scratch.0.join("no-such-model")));
+    let missing = RooflineOptions::new(scratch.0.join("no-such-model"));
     check(
         "R9 없는 모델 디렉토리는 다운로드·추측 없이 멈춘다",
         matches!(run(&missing).result, Err(Stop::Die(_))),
@@ -384,10 +387,7 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures
-        .iter()
-        .map(|name| PyStr::new(name).repr())
-        .collect();
+    let names: Vec<String> = failures.iter().map(|name| repr_str(name)).collect();
     SelfTestReport {
         stdout: lines,
         stderr: format!("{TAG} FAIL {} 건: [{}]\n", failures.len(), names.join(", ")),

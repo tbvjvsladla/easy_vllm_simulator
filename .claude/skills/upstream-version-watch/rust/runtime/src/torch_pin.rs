@@ -11,11 +11,16 @@
 //!   first `InvalidVersion` ends it and gives `versions[0]` of the original container, anything else propagates), sorts them stably in PEP 440 order and
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+
+use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed as PyTyped};
+use crate::tagged::{Argument, ArgumentMap, SpecialKind as PyTyped};
+
+use agent_runtime_support::json::call::{required, Param, Signature, Source};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{integer, string};
 use std::borrow::Cow;
 
 pub const MODULE: &str = "resolve_torch_pin";
@@ -36,16 +41,16 @@ impl Origin {
     }
 
     /// The path as the saved originals write it: a list of steps, each a list (`["item", 0]`).
-    pub fn to_value(&self) -> PyValue {
-        PyValue::List(
+    pub fn to_record(&self) -> Record {
+        Record::Array(
             self.0
                 .iter()
                 .map(|(kind, index)| {
-                    let mut step = vec![PyValue::str(kind)];
+                    let mut step = vec![string(kind)];
                     if let Some(index) = index {
-                        step.push(PyValue::int(*index));
+                        step.push(integer(*index));
                     }
-                    PyValue::List(step)
+                    Record::Array(step)
                 })
                 .collect(),
         )
@@ -55,17 +60,17 @@ impl Origin {
 /// The typed result of a call.
 #[derive(Clone, Debug)]
 pub struct Returned {
-    pub value: PyValue,
+    pub value: Argument,
     pub origin: Option<Origin>,
 }
 
 /// One exception of a chain: the class, its module, `str(exception)` and its constructor arguments.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub class: String,
+    pub kind: ErrorKind,
     pub module: String,
-    pub message: PyStr,
-    pub args: Vec<PyValue>,
+    pub message: String,
+    pub args: Vec<Argument>,
 }
 
 /// An exception with its context chain, top exception first (every row but the last has the next one as its implicit `__context__`).
@@ -75,24 +80,27 @@ pub struct Raised {
 }
 
 impl Raised {
-    fn builtin_text(class: &str, message: PyStr) -> Row {
+    fn builtin_text(kind: ErrorKind, message: String) -> Row {
         Row {
-            class: class.to_string(),
+            kind,
             module: "builtins".to_string(),
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
         }
     }
 
-    pub fn builtin(class: &str, message: &str) -> Raised {
+    pub fn builtin(kind: ErrorKind, message: &str) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(class, PyStr::new(message))],
+            rows: vec![Raised::builtin_text(kind, message.to_owned())],
         }
     }
 
-    fn from_failure(failure: Failure) -> Raised {
+    fn from_failure(failure: OperationError) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(failure.class, failure.message)],
+            rows: vec![Raised::builtin_text(
+                failure.kind(),
+                failure.message().into_owned(),
+            )],
         }
     }
 
@@ -106,11 +114,11 @@ fn invalid_version(text: &[u32]) -> Row {
     let mut message: Vec<u32> = "Invalid version: '".chars().map(u32::from).collect();
     message.extend_from_slice(text);
     message.push(u32::from('\''));
-    let message = PyStr::from_code_points(message);
+    let message = Text::from_code_points(message).to_string();
     Row {
-        class: "InvalidVersion".to_string(),
+        kind: ErrorKind::InvalidVersion,
         module: "packaging.version".to_string(),
-        args: vec![PyValue::Str(message.clone())],
+        args: vec![Argument::str(&message)],
         message,
     }
 }
@@ -128,37 +136,41 @@ static PICK_BOUND: Signature = Signature {
     rest: false,
 };
 
-/// The path of parameter `index` (named `name`) as the call supplied it: a positional argument, else the keyword's value.
-fn parameter_origin(args: &[PyValue], kwargs: &PyDict, index: usize, name: &str) -> Origin {
-    if index < args.len() {
-        Origin(vec![("args", None), ("item", Some(index))])
-    } else {
-        let at = kwargs
-            .iter()
-            .position(|(key, _)| key.equals(name))
-            .expect("binding found the keyword");
-        Origin(vec![("kwargs", None), ("value", Some(at))])
+impl From<Source> for Origin {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Positional(index) => Self(vec![("args", None), ("item", Some(index))]),
+            Source::Keyword(index) => Self(vec![("kwargs", None), ("value", Some(index))]),
+            Source::Default => unreachable!("required argument has no default"),
+        }
     }
 }
 
 /// `Version(value)` for any Python value.
 /// `None` is `InvalidVersion`.
-fn version_of(value: &PyValue) -> Result<Option<Version>, Raised> {
+fn version_points(points: &[u32]) -> Result<Option<Version>, Raised> {
+    match Version::parse(points) {
+        Ok(version) => Ok(Some(version)),
+        Err(Refusal::Invalid) => Ok(None),
+        Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
+            thrown
+                .raised
+                .kind()
+                .expect("PEP 440 conversion has an error kind"),
+            &thrown.raised.message,
+        )),
+    }
+}
+
+fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
     match value.peel() {
-        PyValue::Str(text) => match Version::parse(text.code_points()) {
-            Ok(version) => Ok(Some(version)),
-            Err(Refusal::Invalid) => Ok(None),
-            Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
-                &thrown.raised.class,
-                &thrown.raised.message.to_utf8().unwrap_or_default(),
-            )),
-        },
-        PyValue::Bytes(_) => Err(Raised::builtin(
-            "TypeError",
+        Argument::Str(text) => version_points(&text.code_points().collect::<Vec<_>>()),
+        Argument::Bytes(_) => Err(Raised::builtin(
+            ErrorKind::Type,
             "cannot use a string pattern on a bytes-like object",
         )),
         other => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!(
                 "expected string or bytes-like object, got '{}'",
                 other.type_name()
@@ -167,41 +179,48 @@ fn version_of(value: &PyValue) -> Result<Option<Version>, Raised> {
     }
 }
 
+/// The normalized release for the CLI's string input, or the original invalid string.
+pub(crate) fn prefix_text(text: &str) -> Result<String, Raised> {
+    Ok(
+        match version_points(&text.chars().map(u32::from).collect::<Vec<_>>())? {
+            Some(version) => version.release_text(),
+            None => text.to_owned(),
+        },
+    )
+}
+
 /// `norm_prefix(v)`.
-pub fn norm_prefix(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
-    let bound = NORM_PREFIX
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    let v = &bound[0];
+pub fn norm_prefix(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, Raised> {
+    let [(v, source)] = bind_required(&NORM_PREFIX, args, kwargs).map_err(Raised::from_failure)?;
     match version_of(v)? {
         Some(version) => Ok(Returned {
-            value: PyValue::str(&version.release_text()),
+            value: Argument::str(&version.release_text()),
             origin: None,
         }),
         None => Ok(Returned {
             value: v.clone(),
-            origin: Some(parameter_origin(args, kwargs, 0, "v")),
+            origin: Some(source.into()),
         }),
     }
 }
 
 /// One element of the iterated container: the object and the step that reaches it in the graph (none: it is created by the iteration).
 struct Element<'a> {
-    value: Cow<'a, PyValue>,
+    value: Cow<'a, Argument>,
     step: Option<(&'static str, usize)>,
 }
 
-fn not_iterable(value: &PyValue) -> Raised {
+fn not_iterable(value: &Argument) -> Raised {
     Raised::builtin(
-        "TypeError",
+        ErrorKind::Type,
         &format!("'{}' object is not iterable", value.type_name()),
     )
 }
 
 /// `iter(versions)` consumed: the members in iteration order (a dict gives its keys, a set the order it was observed in).
-fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
+fn elements(versions: &Argument) -> Result<Vec<Element<'_>>, Raised> {
     Ok(match versions {
-        PyValue::List(items) | PyValue::Tuple(items) => items
+        Argument::List(items) | Argument::Tuple(items) => items
             .iter()
             .enumerate()
             .map(|(at, item)| Element {
@@ -209,33 +228,32 @@ fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
                 step: Some(("item", at)),
             })
             .collect(),
-        PyValue::Str(text) => text
+        Argument::Str(text) => text
             .code_points()
-            .iter()
-            .map(|&point| Element {
-                value: Cow::Owned(PyValue::Str(PyStr::from_code_points(vec![point]))),
+            .map(|point| Element {
+                value: Cow::Owned(Argument::Str(Text::from_code_points(vec![point]))),
                 step: None,
             })
             .collect(),
-        PyValue::Bytes(bytes) => bytes
+        Argument::Bytes(bytes) => bytes
             .iter()
             .map(|&byte| Element {
-                value: Cow::Owned(PyValue::int(byte)),
+                value: Cow::Owned(Argument::int(byte)),
                 step: None,
             })
             .collect(),
-        PyValue::Dict(map) => map
+        Argument::Dict(map) => map
             .keyed_entries()
             .enumerate()
             .map(|(at, (other, key, _))| Element {
                 value: match other.and_then(|other| other.value.as_deref()) {
                     Some(typed) => Cow::Borrowed(typed),
-                    None => Cow::Owned(PyValue::Str(key.clone())),
+                    None => Cow::Owned(Argument::Str(key.clone())),
                 },
                 step: Some(("key", at)),
             })
             .collect(),
-        PyValue::Opaque(opaque) => match &opaque.typed {
+        Argument::Special(opaque) => match &opaque.typed {
             PyTyped::Set(items) => items
                 .iter()
                 .enumerate()
@@ -251,26 +269,28 @@ fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
 }
 
 /// `versions[0]` of the original container, as the `except InvalidVersion` branch returns it; `bad` is the text of the failing element.
-fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned, Raised> {
-    let text = |value: &PyValue| match value.peel() {
-        PyValue::Str(text) => text.code_points().to_vec(),
+fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Returned, Raised> {
+    let text = |value: &Argument| match value.peel() {
+        Argument::Str(text) => text.code_points().collect(),
         _ => Vec::new(),
     };
     let context = || invalid_version(&text(bad));
     match versions {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(Returned {
+        Argument::List(items) | Argument::Tuple(items) => Ok(Returned {
             value: items[0].clone(),
             origin: Some(base.with("item", 0)),
         }),
-        PyValue::Str(characters) => Ok(Returned {
-            value: PyValue::Str(PyStr::from_code_points(vec![characters.code_points()[0]])),
+        Argument::Str(characters) => Ok(Returned {
+            value: Argument::Str(Text::from_code_points(vec![
+                characters.code_points().collect::<Vec<_>>()[0],
+            ])),
             origin: None,
         }),
-        PyValue::Bytes(bytes) => Ok(Returned {
-            value: PyValue::int(bytes[0]),
+        Argument::Bytes(bytes) => Ok(Returned {
+            value: Argument::int(bytes[0]),
             origin: None,
         }),
-        PyValue::Dict(map) => {
+        Argument::Dict(map) => {
             // `versions[0]`: the key `0` (an int, a float or a bool equal to it) gives its VALUE
             let found = map
                 .keyed_entries()
@@ -282,14 +302,14 @@ fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned
                     origin: Some(base.with("value", at)),
                 }),
                 None => {
-                    let mut error = Raised::builtin("KeyError", "0");
-                    error.rows[0].args = vec![PyValue::int(0)];
+                    let mut error = Raised::builtin(ErrorKind::MissingKey, "0");
+                    error.rows[0].args = vec![Argument::int(0)];
                     Err(error.in_context_of(context()))
                 }
             }
         }
         other => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!("'{}' object is not subscriptable", other.type_name()),
         )
         .in_context_of(context())),
@@ -297,18 +317,17 @@ fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned
 }
 
 /// `pick_bound(versions, newest)`.
-pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
-    let bound = PICK_BOUND
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    let versions = bound[0].peel();
-    let base = parameter_origin(args, kwargs, 0, "versions");
+pub fn pick_bound(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, Raised> {
+    let [(versions, source), (newest, _)] =
+        bind_required(&PICK_BOUND, args, kwargs).map_err(Raised::from_failure)?;
+    let versions = versions.peel();
+    let base = Origin::from(source);
     if !versions.is_truthy() {
         // `return None`: the singleton. When `versions` IS `None` the returned object is that very argument (the saved originals list it as an alias);
         // other `None` nodes of the graph (a `None` newest, a `None` inside a container) are not reported (see `ABI.md`, scope gaps).
         return Ok(Returned {
-            value: PyValue::None,
-            origin: matches!(versions, PyValue::None).then_some(base),
+            value: Argument::None,
+            origin: matches!(versions, Argument::None).then_some(base),
         });
     }
     let items = elements(versions)?;
@@ -319,9 +338,8 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
             None => return first_of(versions, &base, &item.value),
         }
     }
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    order.sort_by(|&a, &b| keys[a].order(&keys[b]));
-    let picked = if bound[1].is_truthy() {
+    let order = sort_indices(&keys);
+    let picked = if newest.is_truthy() {
         order[order.len() - 1]
     } else {
         order[0]
@@ -331,4 +349,24 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
         value: element.value.as_ref().clone(),
         origin: element.step.map(|(kind, at)| base.with(kind, at)),
     })
+}
+
+/// Picks from the CLI's string list. An invalid version returns the first input immediately.
+pub(crate) fn bound_text(versions: &[String], newest: bool) -> Result<Option<&String>, Raised> {
+    let mut keys = Vec::with_capacity(versions.len());
+    for text in versions {
+        match version_points(&text.chars().map(u32::from).collect::<Vec<_>>())? {
+            Some(version) => keys.push(version),
+            None => return Ok(versions.first()),
+        }
+    }
+    let order = sort_indices(&keys);
+    let index = if newest { order.last() } else { order.first() };
+    Ok(index.map(|&index| &versions[index]))
+}
+
+fn sort_indices(keys: &[Version]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| keys[a].order(&keys[b]));
+    order
 }

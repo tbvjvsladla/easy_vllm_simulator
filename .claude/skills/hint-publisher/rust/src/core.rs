@@ -31,22 +31,29 @@ pub const REL_EVIDENCE_DIR: &str = "docs/_evidence";
 pub const REL_COMPLETION_GATE: &str = ".claude/policies/runtime/completion_gate.sh";
 pub const REL_EVIDENCE_PUBLISHER: &str = ".claude/policies/runtime/evidence_publisher.py";
 pub const REL_CAMPAIGN_INIT: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
-pub const REL_CAMPAIGN_VALIDATOR: &str = ".claude/skills/terraforming_node/scripts/campaign_template_validator.sh";
+pub const REL_CAMPAIGN_VALIDATOR: &str =
+    ".claude/skills/terraforming_node/scripts/campaign_template_validator.sh";
 /// upstream-version-watch owners. The owner is the **Rust launcher** (plan_26111615 D4): presence = the launcher, never a `.py`.
-pub const REL_SLAVE_FORWARD: &str = ".claude/skills/upstream-version-watch/scripts/slave_forward.sh";
-pub const REL_RENDER_DOCKERFILE: &str = ".claude/skills/upstream-version-watch/scripts/render_dockerfile.sh";
+pub const REL_SLAVE_FORWARD: &str =
+    ".claude/skills/upstream-version-watch/scripts/slave_forward.sh";
+pub const REL_RENDER_DOCKERFILE: &str =
+    ".claude/skills/upstream-version-watch/scripts/render_dockerfile.sh";
 /// The renderer's revision identity (git log/show · measurement-time revision): the Rust source the launcher's binary is built from.
-pub const REL_RENDER_DOCKERFILE_SRC: &str = ".claude/skills/upstream-version-watch/rust/runtime/src/render_dockerfile.rs";
+pub const REL_RENDER_DOCKERFILE_SRC: &str =
+    ".claude/skills/upstream-version-watch/rust/runtime/src/render_dockerfile.rs";
 /// The pre-port renderer path — consulted **only in git history** to name a pre-port measurement revision (RustPortBoundary ·
 /// fail closed). Never read as the owner, never executed.
-pub const REL_RENDER_DOCKERFILE_PRE_PORT: &str = ".claude/skills/upstream-version-watch/scripts/render_dockerfile.py";
+pub const REL_RENDER_DOCKERFILE_PRE_PORT: &str =
+    ".claude/skills/upstream-version-watch/scripts/render_dockerfile.py";
 /// The bench-section reader (Rust launcher). Python: `scripts/render_bench_section.py`.
-pub const REL_RENDER_BENCH_SECTION: &str = ".claude/skills/hint-publisher/scripts/render_bench_section.sh";
-/// The prose naming launcher (its grammar authority is the wiki-desk TS source `REL_DOC_NAMING_TS`).
+pub const REL_RENDER_BENCH_SECTION: &str =
+    ".claude/skills/hint-publisher/scripts/render_bench_section.sh";
+/// The prose naming launcher and the source of its grammar in wiki-desk.
 pub const REL_DOC_NAMING_WIKI: &str = ".claude/policies/runtime/doc_naming.sh";
-pub const REL_DOC_NAMING_TS: &str = ".claude/skills/wiki-desk/src/doc_naming.ts";
+pub const REL_DOC_NAMING_RS: &str = ".claude/skills/wiki-desk/rust/src/doc_naming.rs";
 /// The bench naming grammar authority: the adversarial-benchmark Rust `bench_naming` module (plan_26111615 · no `.py` read).
-pub const REL_DOC_NAMING_BENCH: &str = ".claude/skills/adversarial-benchmark/rust/src/bench_naming.rs";
+pub const REL_DOC_NAMING_BENCH: &str =
+    ".claude/skills/adversarial-benchmark/rust/src/bench_naming.rs";
 
 pub const HINT_BRANCH_REF: &str = "refs/heads/hint";
 pub const HINT_TAG_PREFIX: &str = "hint/";
@@ -64,7 +71,9 @@ pub fn skill_dir() -> PathBuf {
         let p = PathBuf::from(d);
         return std::fs::canonicalize(&p).unwrap_or(p);
     }
-    let exe = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::canonicalize(e).ok());
     if let Some(exe) = exe {
         let mut p = exe.as_path();
         for _ in 0..3 {
@@ -91,7 +100,10 @@ pub fn skill_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 pub fn scripts_dir() -> PathBuf {
     skill_dir().join("scripts")
@@ -115,7 +127,7 @@ pub struct HintError {
     pub remedy: Option<String>,
     pub exit_code: i32,
     pub problems: Option<Vec<String>>,
-    pub gate_json: Option<String>,
+    pub gate_json: Option<Box<str>>,
 }
 
 pub type HR<T> = Result<T, HintError>;
@@ -173,7 +185,12 @@ pub fn fail<T>(code: &str, message: impl Into<String>, remedy: Option<&str>) -> 
 }
 
 /// `core.fail(..., exit_code=n)`.
-pub fn fail_exit<T>(code: &str, message: impl Into<String>, remedy: Option<&str>, exit_code: i32) -> HR<T> {
+pub fn fail_exit<T>(
+    code: &str,
+    message: impl Into<String>,
+    remedy: Option<&str>,
+    exit_code: i32,
+) -> HR<T> {
     Err(HintError::new(code, message, remedy).with_exit(exit_code))
 }
 
@@ -200,7 +217,10 @@ pub fn resolve(p: &Path) -> PathBuf {
             }
             return out;
         }
-        match (existing.file_name().map(|n| n.to_os_string()), existing.parent()) {
+        match (
+            existing.file_name().map(|n| n.to_os_string()),
+            existing.parent(),
+        ) {
             (Some(n), Some(parent)) => {
                 rest.push(n);
                 existing = parent.to_path_buf();
@@ -235,7 +255,11 @@ pub fn resolve_repo(explicit: Option<&str>, require_git: bool) -> HR<PathBuf> {
     if let Some(e) = explicit {
         let p = resolve(Path::new(e));
         if !p.is_dir() {
-            return fail("HINT_REPO_ABSENT", format!("저장소 경로가 디렉터리가 아니다: {}", posix(&p)), None);
+            return fail(
+                "HINT_REPO_ABSENT",
+                format!("저장소 경로가 디렉터리가 아니다: {}", posix(&p)),
+                None,
+            );
         }
         if require_git && !p.join(".git").exists() {
             return fail(
@@ -246,7 +270,11 @@ pub fn resolve_repo(explicit: Option<&str>, require_git: bool) -> HR<PathBuf> {
         }
         return Ok(p);
     }
-    if let Ok(out) = Command::new("git").args(["rev-parse", "--show-toplevel"]).stdin(Stdio::null()).output() {
+    if let Ok(out) = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .stdin(Stdio::null())
+        .output()
+    {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return Ok(resolve(Path::new(&s)));
@@ -275,7 +303,11 @@ pub fn set_aux_root(root: Option<&Path>) -> Option<PathBuf> {
 }
 
 pub fn aux_root(repo: &Path) -> PathBuf {
-    AUX_ROOT.lock().unwrap().clone().unwrap_or_else(|| repo.to_path_buf())
+    AUX_ROOT
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| repo.to_path_buf())
 }
 
 // ── 프로세스 ────────────────────────────────────────────────────────────────────────────────
@@ -316,7 +348,11 @@ pub fn run_capture(
         cmd.env(k, v);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     let mut child = cmd.spawn().map_err(|e| os_error_text(&e, &argv[0]))?;
     if let Some(data) = input {
         let mut si = child.stdin.take().unwrap();
@@ -326,10 +362,18 @@ pub fn run_capture(
         });
         let o = child.wait_with_output().map_err(|e| e.to_string())?;
         let _ = h.join();
-        return Ok(ProcBytes { returncode: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: o.stderr });
+        return Ok(ProcBytes {
+            returncode: o.status.code().unwrap_or(-1),
+            stdout: o.stdout,
+            stderr: o.stderr,
+        });
     }
     let o = child.wait_with_output().map_err(|e| e.to_string())?;
-    Ok(ProcBytes { returncode: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: o.stderr })
+    Ok(ProcBytes {
+        returncode: o.status.code().unwrap_or(-1),
+        stdout: o.stdout,
+        stderr: o.stderr,
+    })
 }
 
 /// Python's text of an `OSError` from `subprocess` (`[Errno 2] No such file or directory: 'git'`).
@@ -357,17 +401,46 @@ fn argv_git(args: &[&str]) -> Vec<String> {
 }
 
 /// Text-mode git. `check=true`: non-zero exit = `HINT_GIT_FAILED`.
-pub fn git_full(repo: &Path, args: &[&str], check: bool, input_text: Option<&str>, env_extra: &[(String, String)]) -> HR<Proc> {
-    let r = run_capture(&argv_git(args), Some(repo), &git_env(env_extra), &[], input_text.map(str::as_bytes));
+pub fn git_full(
+    repo: &Path,
+    args: &[&str],
+    check: bool,
+    input_text: Option<&str>,
+    env_extra: &[(String, String)],
+) -> HR<Proc> {
+    let r = run_capture(
+        &argv_git(args),
+        Some(repo),
+        &git_env(env_extra),
+        &[],
+        input_text.map(str::as_bytes),
+    );
     let out = match r {
         Ok(o) => o,
         Err(e) => return fail("HINT_GIT_UNAVAILABLE", format!("git 실행 불가: {e}"), None),
     };
     // `text=True` = universal newlines: `\r\n` and lone `\r` read as `\n`.
-    let un = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").replace('\r', "\n");
-    let p = Proc { returncode: out.returncode, stdout: un(&out.stdout), stderr: un(&out.stderr) };
+    let un = |b: &[u8]| {
+        String::from_utf8_lossy(b)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    let p = Proc {
+        returncode: out.returncode,
+        stdout: un(&out.stdout),
+        stderr: un(&out.stderr),
+    };
     if check && p.returncode != 0 {
-        return fail("HINT_GIT_FAILED", format!("git {} (rc={}): {}", args.join(" "), p.returncode, p.stderr.trim()), None);
+        return fail(
+            "HINT_GIT_FAILED",
+            format!(
+                "git {} (rc={}): {}",
+                args.join(" "),
+                p.returncode,
+                p.stderr.trim()
+            ),
+            None,
+        );
     }
     Ok(p)
 }
@@ -426,7 +499,11 @@ pub fn git_bytes_env(
 
 /// Repository-relative posix path. Outside the repository = `HINT_PATH_OUTSIDE_REPO`.
 pub fn rel(repo: &Path, path: &Path) -> HR<String> {
-    let p = if path.is_absolute() { path.to_path_buf() } else { repo.join(path) };
+    let p = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        repo.join(path)
+    };
     let rp = resolve(&p);
     let rr = resolve(repo);
     match rp.strip_prefix(&rr) {
@@ -434,12 +511,16 @@ pub fn rel(repo: &Path, path: &Path) -> HR<String> {
             let s = posix(r);
             Ok(if s.is_empty() { ".".to_string() } else { s })
         }
-        Err(_) => fail("HINT_PATH_OUTSIDE_REPO", format!("저장소 밖 경로: {}", posix(path)), None),
+        Err(_) => fail(
+            "HINT_PATH_OUTSIDE_REPO",
+            format!("저장소 밖 경로: {}", posix(path)),
+            None,
+        ),
     }
 }
 
 // ── 시각 (주입만) ─────────────────────────────────────────────────────────────────────────────
-crate::re_static!(utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$");
+crate::re_static!(utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?=\n?\z)");
 
 pub fn require_utc(value: Option<&str>, what: &str) -> HR<String> {
     match value {
@@ -513,18 +594,34 @@ impl Civil {
         let days = t.div_euclid(86400);
         let secs = t.rem_euclid(86400);
         let (year, month, day) = civil_from_days(days);
-        Civil { year, month, day, hour: (secs / 3600) as u32, minute: (secs % 3600 / 60) as u32, second: (secs % 60) as u32 }
+        Civil {
+            year,
+            month,
+            day,
+            hour: (secs / 3600) as u32,
+            minute: (secs % 3600 / 60) as u32,
+            second: (secs % 60) as u32,
+        }
     }
     /// `%Y-%m-%dT%H:%M:%S`.
     pub fn iso(&self) -> String {
-        format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", self.year, self.month, self.day, self.hour, self.minute, self.second)
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
     }
 }
 
 /// `datetime.strptime(text, "%Y-%m-%dT%H:%M:%S")`-shaped civil parse of the 19 leading characters (no zone).
 pub fn parse_civil(text: &str) -> Option<Civil> {
     let b = text.as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let n = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -543,7 +640,14 @@ pub fn parse_civil(text: &str) -> Option<Civil> {
         minute: n(14..16)? as u32,
         second: n(17..19)? as u32,
     };
-    if c.month < 1 || c.month > 12 || c.day < 1 || c.day > days_in_month(c.year, c.month) || c.hour > 23 || c.minute > 59 || c.second > 61 {
+    if c.month < 1
+        || c.month > 12
+        || c.day < 1
+        || c.day > days_in_month(c.year, c.month)
+        || c.hour > 23
+        || c.minute > 59
+        || c.second > 61
+    {
         return None;
     }
     Some(c)
@@ -556,11 +660,21 @@ pub fn parse_utc(value: &str) -> HR<Civil> {
     // `_strptime`: the field regex takes month 1-12, day 1-31, hour 0-23, minute 0-59, second 0-61; then `datetime()`
     // rejects a day past the month's end and a second above 59.
     let n = |r: std::ops::Range<usize>| -> u32 { v[r].parse().unwrap_or(99) };
-    let (y, mo, d, h, mi, s) = (v[0..4].parse::<i64>().unwrap_or(0), n(5..7), n(8..10), n(11..13), n(14..16), n(17..19));
+    let (y, mo, d, h, mi, s) = (
+        v[0..4].parse::<i64>().unwrap_or(0),
+        n(5..7),
+        n(8..10),
+        n(11..13),
+        n(14..16),
+        n(17..19),
+    );
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 61 {
         return Err(HintError::py(
             "ValueError",
-            format!("time data {} does not match format '%Y-%m-%dT%H:%M:%SZ'", crate::value::py_repr(&v)),
+            format!(
+                "time data {} does not match format '%Y-%m-%dT%H:%M:%SZ'",
+                crate::value::py_repr(&v)
+            ),
         ));
     }
     if d > days_in_month(y, mo) {
@@ -569,7 +683,14 @@ pub fn parse_utc(value: &str) -> HR<Civil> {
     if s > 59 {
         return Err(HintError::py("ValueError", "second must be in 0..59"));
     }
-    Ok(Civil { year: y, month: mo, day: d, hour: h, minute: mi, second: s })
+    Ok(Civil {
+        year: y,
+        month: mo,
+        day: d,
+        hour: h,
+        minute: mi,
+        second: s,
+    })
 }
 
 /// UTC → KST `YYYY-MM-DDTHH:MM:SS`.
@@ -580,7 +701,13 @@ pub fn kst_iso(utc: &str) -> HR<String> {
 /// UTC → docs naming `YYMMDDHH` (KST).
 pub fn kst_token(utc: &str) -> HR<String> {
     let k = Civil::from_epoch(parse_utc(utc)?.epoch() + 9 * 3600);
-    Ok(format!("{:02}{:02}{:02}{:02}", k.year.rem_euclid(100), k.month, k.day, k.hour))
+    Ok(format!(
+        "{:02}{:02}{:02}{:02}",
+        k.year.rem_euclid(100),
+        k.month,
+        k.day,
+        k.hour
+    ))
 }
 
 /// `@<epoch> +0000` (GIT_*_DATE).
@@ -639,11 +766,21 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 pub fn read_json_code(path: &Path, code: &str) -> HR<J> {
     let text = match read_text(path) {
         Ok(t) => t,
-        Err(e) => return fail(code, format!("JSON 을 읽을 수 없다({}): {e}", posix(path)), None),
+        Err(e) => {
+            return fail(
+                code,
+                format!("JSON 을 읽을 수 없다({}): {e}", posix(path)),
+                None,
+            )
+        }
     };
     match loads(&text) {
         Ok(v) => Ok(v),
-        Err(e) => fail(code, format!("JSON 을 읽을 수 없다({}): {e}", posix(path)), None),
+        Err(e) => fail(
+            code,
+            format!("JSON 을 읽을 수 없다({}): {e}", posix(path)),
+            None,
+        ),
     }
 }
 
@@ -665,7 +802,10 @@ pub fn sha256_file(path: &Path) -> HR<String> {
 // ── 소유 CLI 실행 ─────────────────────────────────────────────────────────────────────────────
 /// The native launcher of an owner script: `<stem>.sh` next to a `<stem>.py` (the repository's launcher convention).
 pub fn owner_launcher(repo: &Path, rel_script: &str) -> PathBuf {
-    let launcher = rel_script.strip_suffix(".py").map(|s| format!("{s}.sh")).unwrap_or_else(|| rel_script.to_string());
+    let launcher = rel_script
+        .strip_suffix(".py")
+        .map(|s| format!("{s}.sh"))
+        .unwrap_or_else(|| rel_script.to_string());
     repo.join(launcher)
 }
 
@@ -690,9 +830,21 @@ pub fn run_owner(
     }
     let mut argv = vec!["bash".to_string(), posix(&launcher)];
     argv.extend(args.iter().cloned());
-    let out = match run_capture(&argv, Some(repo), env_extra, &[], input_text.map(str::as_bytes)) {
+    let out = match run_capture(
+        &argv,
+        Some(repo),
+        env_extra,
+        &[],
+        input_text.map(str::as_bytes),
+    ) {
         Ok(o) => o,
-        Err(e) => return fail("HINT_OWNER_LAUNCHER_MISSING", format!("{rel_script} 진입점 실행 불가: {e}"), None),
+        Err(e) => {
+            return fail(
+                "HINT_OWNER_LAUNCHER_MISSING",
+                format!("{rel_script} 진입점 실행 불가: {e}"),
+                None,
+            )
+        }
     };
     let p = Proc {
         returncode: out.returncode,
@@ -703,7 +855,13 @@ pub fn run_owner(
         let head: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
         return fail(
             "HINT_OWNER_CLI_FAILED",
-            format!("{rel_script} {}… rc={}\n{}{}", head.join(" "), p.returncode, tail_chars(&p.stdout, 2000), tail_chars(&p.stderr, 2000)),
+            format!(
+                "{rel_script} {}… rc={}\n{}{}",
+                head.join(" "),
+                p.returncode,
+                tail_chars(&p.stdout, 2000),
+                tail_chars(&p.stderr, 2000)
+            ),
             None,
         );
     }
@@ -726,10 +884,16 @@ pub fn head_chars(s: &str, n: usize) -> String {
 }
 
 // ── 레벨 원시의 도구 귀속 ────────────────────────────────────────────────────────────────────
-pub const LEVEL_RAW_BY_TOOL: [(&str, &str); 2] = [("vllm", "bench_{cell}.json"), ("guidellm", "guidellm_{cell}.json")];
+pub const LEVEL_RAW_BY_TOOL: [(&str, &str); 2] = [
+    ("vllm", "bench_{cell}.json"),
+    ("guidellm", "guidellm_{cell}.json"),
+];
 
 pub fn level_raw_is_measured_tool(path: &Path, cell: &str) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut tool = None;
     for (t, pat) in LEVEL_RAW_BY_TOOL {
         if name == pat.replace("{cell}", cell) {
@@ -738,8 +902,13 @@ pub fn level_raw_is_measured_tool(path: &Path, cell: &str) -> bool {
         }
     }
     let Some(tool) = tool else { return true };
-    let rec_path = path.parent().unwrap_or(Path::new(".")).join(format!("bench_tool_{cell}.json"));
-    let Ok(text) = read_text(&rec_path) else { return true };
+    let rec_path = path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!("bench_tool_{cell}.json"));
+    let Ok(text) = read_text(&rec_path) else {
+        return true;
+    };
     let Ok(rec) = loads(&text) else { return true };
     match rec.get("tool") {
         Some(J::Str(said)) => said == tool,
@@ -755,8 +924,13 @@ impl TempDir {
     pub fn new(prefix: &str) -> TempDir {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let p = base.join(format!("{prefix}{}-{n}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&p).expect("temp dir");
         TempDir(p)
@@ -779,27 +953,64 @@ pub fn selftest() -> Vec<String> {
             bad.push(format!("core: {name}"));
         }
     };
-    ck("주입 시각 KST 변환", kst_iso("2026-09-21T10:21:01Z").ok().as_deref() == Some("2026-09-21T19:21:01"));
-    ck("KST 토큰", kst_token("2026-09-21T10:21:01Z").ok().as_deref() == Some("26092119"));
-    ck("git 날짜 결정론", git_date("1970-01-01T00:00:10Z").ok().as_deref() == Some("@10 +0000"));
+    ck(
+        "주입 시각 KST 변환",
+        kst_iso("2026-09-21T10:21:01Z").ok().as_deref() == Some("2026-09-21T19:21:01"),
+    );
+    ck(
+        "KST 토큰",
+        kst_token("2026-09-21T10:21:01Z").ok().as_deref() == Some("26092119"),
+    );
+    ck(
+        "git 날짜 결정론",
+        git_date("1970-01-01T00:00:10Z").ok().as_deref() == Some("@10 +0000"),
+    );
     match require_utc(Some("2026-09-21 10:21:01"), "--generated-utc") {
         Ok(_) => ck("★음성대조 비-UTC 시각 차단", false),
-        Err(e) => ck("★음성대조 비-UTC 시각 차단(code)", e.code == "HINT_TIME_NOT_INJECTED"),
+        Err(e) => ck(
+            "★음성대조 비-UTC 시각 차단(code)",
+            e.code == "HINT_TIME_NOT_INJECTED",
+        ),
     }
-    ck("결정론 직렬화 키 정렬", dumps(&crate::jd! {"b" => 1, "a" => "가"}) == "{\n  \"a\": \"가\",\n  \"b\": 1\n}\n");
+    ck(
+        "결정론 직렬화 키 정렬",
+        dumps(&crate::jd! {"b" => 1, "a" => "가"}) == "{\n  \"a\": \"가\",\n  \"b\": 1\n}\n",
+    );
     let e = HintError::new("X_CODE", "msg", Some("do this"));
-    ck("HintError 렌더", e.render().starts_with("[hint] FAIL X_CODE: msg") && e.render().contains("→ do this"));
-    ck("합성 신원은 예약 TLD", synthetic_email().ends_with(".invalid"));
-    ck("합성 신원 = 발행된 태그의 신원(바이트 불변)", synthetic_email() == format!("hints{}easy-vllm.invalid", "@"));
+    ck(
+        "HintError 렌더",
+        e.render().starts_with("[hint] FAIL X_CODE: msg") && e.render().contains("→ do this"),
+    );
+    ck(
+        "합성 신원은 예약 TLD",
+        synthetic_email().ends_with(".invalid"),
+    );
+    ck(
+        "합성 신원 = 발행된 태그의 신원(바이트 불변)",
+        synthetic_email() == format!("hints{}easy-vllm.invalid", "@"),
+    );
     let td = TempDir::new("hintlib-core-");
     let d = td.path();
-    let _ = std::fs::write(d.join("bench_c.json"), "{}");
-    let _ = std::fs::write(d.join("guidellm_c.json"), "{}");
-    ck("도구 기록 없음 → 판정 안 함(옛 배치)", level_raw_is_measured_tool(&d.join("bench_c.json"), "c"));
-    let _ = std::fs::write(d.join("bench_tool_c.json"), "{\"tool\": \"guidellm\"}");
-    ck("★음성대조 GuideLLM 레벨의 옛 vllm 원시 → 이 측정 아님", !level_raw_is_measured_tool(&d.join("bench_c.json"), "c"));
-    ck("GuideLLM 레벨의 GuideLLM 원시 → 이 측정", level_raw_is_measured_tool(&d.join("guidellm_c.json"), "c"));
-    ck("도구 원시가 아닌 파일 → 판정 안 함", level_raw_is_measured_tool(&d.join("measured.json"), "c"));
+    std::fs::write(d.join("bench_c.json"), "{}").expect("write benchmark fixture");
+    std::fs::write(d.join("guidellm_c.json"), "{}").expect("write GuideLLM fixture");
+    ck(
+        "도구 기록 없음 → 판정 안 함(옛 배치)",
+        level_raw_is_measured_tool(&d.join("bench_c.json"), "c"),
+    );
+    std::fs::write(d.join("bench_tool_c.json"), "{\"tool\": \"guidellm\"}")
+        .expect("write benchmark tool fixture");
+    ck(
+        "★음성대조 GuideLLM 레벨의 옛 vllm 원시 → 이 측정 아님",
+        !level_raw_is_measured_tool(&d.join("bench_c.json"), "c"),
+    );
+    ck(
+        "GuideLLM 레벨의 GuideLLM 원시 → 이 측정",
+        level_raw_is_measured_tool(&d.join("guidellm_c.json"), "c"),
+    );
+    ck(
+        "도구 원시가 아닌 파일 → 판정 안 함",
+        level_raw_is_measured_tool(&d.join("measured.json"), "c"),
+    );
     bad
 }
 

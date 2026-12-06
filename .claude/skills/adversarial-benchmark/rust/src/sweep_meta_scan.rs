@@ -10,17 +10,17 @@
 //!
 //! The texts are decoded file contents (valid characters), so everything works on `&[char]`.
 
-use crate::pystr::{is_decimal_digit, is_python_space};
+use agent_runtime_support::decimal;
 
 fn is_space(character: char) -> bool {
-    is_python_space(u32::from(character))
+    character.is_whitespace()
 }
 
 /// `\w` of a `str` pattern (`\b` and `\W` follow it): CPython's `str.isalnum()` or the underscore, from the checked-in
 /// Unicode 15.0.0 table. Rust's own alphanumeric class is not used: it counts combining marks such as U+0345 that
 /// CPython does not.
 fn is_word(character: char) -> bool {
-    crate::pystr::is_python_word(u32::from(character))
+    character == '_' || character.is_alphanumeric()
 }
 
 fn is_ascii_digit(character: char) -> bool {
@@ -656,7 +656,7 @@ pub fn spec_declaration(
             body = block.join(&' ');
         }
         let raw: Vec<char> = strip_set(strip_space(&body), &['\'', '"']).to_vec();
-        let lowered = crate::pylower::python_lower(&to_string(&raw));
+        let lowered = to_string(&raw).to_lowercase();
         if matches!(
             lowered.as_str(),
             "" | "null" | "none" | "~" | "{}" | "false"
@@ -705,11 +705,10 @@ pub fn spec_declaration(
 /// also when the JSON says `null`, the first `num_speculative_tokens\W+(\d+)`. A value that is not an integer (a
 /// boolean is not one) is `None` and does not fall back.
 fn speculative_tokens(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFailure> {
-    use crate::pyvalue::PyValue;
+    use crate::campaign_record::{CampaignField, CampaignRecord};
     let raw = to_string(strip_set(strip_space(text), &['\'', '"']));
-    let found = match crate::pyjson::loads(&raw) {
-        Ok(PyValue::Dict(map)) => map.get("num_speculative_tokens").cloned(),
-        Ok(_) => None,
+    let record = match CampaignRecord::parse(&raw) {
+        Ok(record) => Some(record),
         Err(error) if error.is_value_error() => None,
         Err(error) => {
             let shown = error.to_string();
@@ -722,14 +721,14 @@ fn speculative_tokens(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanF
             });
         }
     };
-    let value = match found.as_ref().map(PyValue::peel) {
-        None | Some(PyValue::None) => digits_after_name(text)?.map(PyValue::Int),
-        Some(other) => Some(other.clone()),
-    };
-    Ok(match value {
-        Some(PyValue::Int(number)) => Some(number),
-        _ => None,
-    })
+    match record
+        .as_ref()
+        .and_then(|record| record.value().get("num_speculative_tokens"))
+        .filter(|value| !value.is_null())
+    {
+        Some(value) => Ok(CampaignField::plain_integer(value)),
+        None => digits_after_name(text),
+    }
 }
 
 /// `re.search(r"num_speculative_tokens\W+(\d+)", text)` and `int(group)`.
@@ -745,17 +744,14 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
             continue;
         }
         let from = at;
-        while text
-            .get(at)
-            .is_some_and(|&c| is_decimal_digit(u32::from(c)))
-        {
+        while text.get(at).is_some_and(|&c| decimal::is_decimal(c)) {
             at += 1;
         }
         if at == from {
             continue;
         }
-        let group = crate::pystr::PyStr::new(&to_string(&text[from..at]));
-        return match crate::pynumber::int_from_str(&group) {
+        let group = text[from..at].iter().copied().map(u32::from);
+        return match agent_runtime_support::decimal::int_from_code_points(group) {
             Ok(number) => Ok(Some(number)),
             Err(error) => Err(ScanFailure {
                 class: error.class,

@@ -11,14 +11,14 @@
 //!   (standard input inherited, output discarded, 20 s), then prints one JSON line `{"status": N | null, "protocol": TEXT}` where
 //!   `TEXT` is what is still in the protocol descriptor: it proves the command inherited standard input, not the protocol channel.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::memory::HelperRun;
 use recipe_runtime::memory_fixture::{run_api_case, Case, BOUNDARY_STATUS};
 use recipe_runtime::memory_session::serve;
 use recipe_runtime::memory_system::{
     adopt_input_fd, input_fd_option, run_with_timeout, HelperInput,
 };
+use recipe_runtime::operation_record::{integer, render_line, Members, ObjectFields};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
@@ -36,8 +36,8 @@ fn option(arguments: &[std::ffi::OsString], name: &str) -> Option<std::ffi::OsSt
         .and_then(|at| arguments.get(at + 1).cloned())
 }
 
-fn write_control(path: &std::ffi::OsStr, record: &PyValue) -> Result<(), String> {
-    let text = record.dumps_ascii().map_err(|error| error.to_string())?;
+fn write_control(path: &std::ffi::OsStr, record: &Record) -> Result<(), String> {
+    let text = render_line(record).map_err(|error| error.message().into_owned())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -95,23 +95,26 @@ fn runner_probe(arguments: &[std::ffi::OsString]) -> ExitCode {
     };
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
     let status = match run_with_timeout(&words, Duration::from_secs(20), HelperInput::Inherited) {
-        HelperRun::Exited(code) => PyValue::int(code),
-        HelperRun::Failed => PyValue::None,
+        HelperRun::Exited(code) => integer(code),
+        HelperRun::Failed => Record::Null,
     };
     let mut rest = Vec::new();
     if let Err(error) = protocol.read_to_end(&mut rest) {
         let _ = writeln!(std::io::stderr(), "recipe_memory_fixture_api: {error}");
         return ExitCode::from(1);
     }
-    let mut row = PyDict::new();
+    let mut row = Members::new();
     row.set("status", status);
-    row.set("protocol", PyValue::Str(PyStr::from_surrogateescape(&rest)));
-    match PyValue::Dict(row).dumps_ascii() {
+    row.set(
+        "protocol",
+        recipe_runtime::operation_record::os_value(std::ffi::OsStr::from_bytes(&rest)),
+    );
+    match render_line(&Record::Object(row)) {
         Ok(text) => {
             let _ = writeln!(std::io::stdout(), "{text}");
             ExitCode::SUCCESS
         }
-        Err(error) => fail(&error.to_string()),
+        Err(error) => fail(&error.message()),
     }
 }
 
@@ -131,10 +134,10 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = std::path::PathBuf::from(root);
+    let case = match Case::parse(&text) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line()),
     };
     match mode.as_os_str().as_bytes() {
         b"case" => match run_api_case(&case, &root) {
@@ -143,7 +146,7 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(&format!("cannot write the control record: {error}")),
             },
-            Err(failure) => fail(&failure.line().to_utf8().unwrap_or_default()),
+            Err(failure) => fail(&failure.line()),
         },
         b"session" => {
             let descriptor = match descriptor_of(&arguments) {
@@ -152,7 +155,7 @@ fn main() -> ExitCode {
             };
             let mut machine = match case.machine(&root, false) {
                 Ok(machine) => machine,
-                Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => return fail(&failure.line()),
             };
             let served = match descriptor {
                 // SAFETY: `number` came from `descriptor_of` (validated by `input_fd_option`, above 2), it is the caller's protocol
@@ -176,10 +179,10 @@ fn main() -> ExitCode {
                 ),
             };
             let (trace, state) = machine.observations();
-            let mut record = PyDict::new();
+            let mut record = Members::new();
             record.set("trace", trace);
             record.set("context_after", state);
-            if let Err(error) = write_control(&control, &PyValue::Dict(record)) {
+            if let Err(error) = write_control(&control, &Record::Object(record)) {
                 return fail(&format!("cannot write the control record: {error}"));
             }
             match served {

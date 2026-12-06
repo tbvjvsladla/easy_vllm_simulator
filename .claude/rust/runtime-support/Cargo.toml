@@ -2,7 +2,7 @@
 name = "agent-runtime-support"
 version = "0.1.0"
 edition = "2021"
-description = "Python-compatible typed data and text semantics shared by the owner Rust packages (str, JSON, YAML, numbers, ordering); no orchestration, process, network or credentials"
+description = "Shared encoding, JSON, schema, decimal and YAML operations for the owner Rust packages"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks, if any, live in `checks/`.
 autotests = false
@@ -15,6 +15,20 @@ path = "src/lib.rs"
 name = "pycall_cases"
 path = "checks/pycall_cases.rs"
 
+[[test]]
+name = "yaml_cases"
+path = "checks/yaml_cases.rs"
+
+[[test]]
+name = "value_layer_cases"
+path = "checks/value_layer_cases.rs"
+
 [dependencies]
 num-bigint = "0.4"
 num-traits = "0.2"
+# `preserve_order` keeps object keys in insertion order (types.md 4절 키 순서); `arbitrary_precision` stays off.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# Only the `de` traits for the duplicate-key reader (`json::from_str_unique`); the same serde serde_json already locks.
+serde = "1"
+# YAML 1.2 event parser for `yaml` (c12 approval evs-rust-261122:h29); `encoding` stays off so encoding_rs is not pulled in.
+yaml-rust2 = { version = "=0.13.0", default-features = false }

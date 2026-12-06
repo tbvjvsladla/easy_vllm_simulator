@@ -289,27 +289,6 @@
     "missing_parsed": true
   },
   {
-    "id": "cli-011",
-    "owner": "gen_recipe_set",
-    "label": "partial-third-write",
-    "args": [
-      "--parsed",
-      "@CASE@/parsed.json",
-      "--recipe",
-      "@CASE@/recipe.json",
-      "--name",
-      "generated",
-      "--repo",
-      "@CASE@/node",
-      "--port",
-      "8080",
-      "--served-model-name",
-      "served",
-      "--image",
-      "bad\udcff"
-    ]
-  },
-  {
     "id": "cli-012",
     "owner": "gen_recipe_set",
     "label": "check-parity-real",

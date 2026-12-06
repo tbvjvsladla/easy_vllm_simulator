@@ -32,24 +32,57 @@
 # 사용:
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
-#        [--overhead-mib <n>] [--label <text>]
-# 종료코드: 0=서빙 READY · 2=단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
+#        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
+#   bash single_serve_up.sh <config_name> --build-method native --prepared-venv <prep/venv> --overhead-mib <n>
+#        [--replace-native-run <old-id> --resource-request-id <approved-request>]
+#   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
+#        --staged-wheelhouse <dir> --uv <path> --expected-image-node <main|sub>
+# 종료코드의 의미는 .claude/rules/codes.tsv의 single_serve_up.sh 행을 참조한다.
 set -uo pipefail
 
 TAG="[single-up]"
+NOW_ISO(){ date -u +%FT%TZ; }
+# Supply the protected keeper with the current blackbox record timestamp.
+if [[ "${1:-}" == --native-recorded-utc && "$#" == 1 ]]; then
+  NOW_ISO || exit 1
+  exit 0
+fi
 CONFIG="${1:-}"
 [ -n "$CONFIG" ] || { echo "$TAG FAIL: 사용: single_serve_up.sh <config_name> [--dry-run] …" >&2; exit 3; }
 shift
 
-DRY=0; EXPLICIT_NODE_ID=""; SESSION_ID=""; RENEW=1; LABEL=""
+DRY=0; EXPLICIT_NODE_ID=""; SESSION_ID=""; RENEW=1; LABEL=""; BUILD_METHOD=""
 # READY_MAX 기본 600 = 2026-08-15 실측(대형 MoE 로드가 그 안에 든다). 넘기면 타임아웃이 정직한
 # 판정이며, 더 큰 모델은 호출부가 **명시**해서 늘린다(조용히 무한 대기하지 않는다).
 READY_MAX=600
 TTL_S=""            # 미지정이면 blackbox_session(단일 소유자)의 기본값을 쓴다(G-B2)
 EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
+SERVE_OPTION=""
+PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --build-method)
+      if [[ -n "$BUILD_METHOD" || -z "${2:-}" || "$2" == --* ]]; then
+        echo "$TAG FAIL: --build-method requires one value, docker or native" >&2
+        exit 2
+      fi
+      BUILD_METHOD="$2"; shift 2; continue ;;
+    --prepare-venv)
+      if [ -n "$SERVE_OPTION" ] || [[ -n "$BUILD_METHOD" && "$BUILD_METHOD" != native ]]; then
+        echo "$TAG FAIL: --prepare-venv is a separate Native operation" >&2
+        exit 2
+      fi
+      BUILD_METHOD=native
+      break ;;
+    --prepared-venv|--replace-native-run|--resource-request-id)
+      [[ -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: $1 requires a value" >&2; exit 2; }
+      case "$1" in
+        --prepared-venv) [ -z "$PREPARED_VENV" ] || exit 2; PREPARED_VENV="$2" ;;
+        --replace-native-run) [ -z "$REPLACE_NATIVE_RUN" ] || exit 2; REPLACE_NATIVE_RUN="$2" ;;
+        --resource-request-id) [ -z "$RESOURCE_REQUEST_ID" ] || exit 2; RESOURCE_REQUEST_ID="$2" ;;
+      esac
+      shift 2 ;;
     --dry-run)          DRY=1; shift ;;
     --node-id)          EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
     --session-id)       SESSION_ID="${2:-}"; shift 2 ;;
@@ -61,11 +94,102 @@ while [ $# -gt 0 ]; do
     --label)            LABEL="${2:-}"; shift 2 ;;
     *) echo "$TAG FAIL: 알 수 없는 인자: $1" >&2; exit 3 ;;
   esac
+  SERVE_OPTION=1
 done
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
 cd "$REPO" || exit 3
+
+METHOD="$(bash "$REPO/.claude/skills/terraforming_node/scripts/scan_node.sh" \
+  --resolve-build-method --repo "$REPO" --topology single ${BUILD_METHOD:+--build-method "$BUILD_METHOD"})" || exit 2
+prepare_venv() (
+  prep_error() { echo "$TAG FAIL: $*" >&2; exit 2; }
+  prep_failure() { echo "$TAG FAIL: $*" >&2; exit 1; }
+  local scratch="${1:-}" stage="" uv="" image_node="" image generated_utc
+  local accept="$SDIR/../references/native_wheelhouse_accept.json"
+  local verifier="$SDIR/../rust/runtime/target/release/native_wheelhouse" magic=''
+  local usage="use --prepare-venv DIR --staged-wheelhouse DIR --uv PATH --expected-image-node main|sub"
+  [ "$#" -gt 0 ] || prep_error "$usage"
+  shift
+  while [ "$#" -gt 0 ]; do
+    [[ -n "${2:-}" && "$2" != --* ]] || prep_error "$usage"
+    case "$1" in
+      --staged-wheelhouse) [ -z "$stage" ] || prep_error "duplicate $1"; stage="$2" ;;
+      --uv) [ -z "$uv" ] || prep_error "duplicate $1"; uv="$2" ;;
+      --expected-image-node) [ -z "$image_node" ] || prep_error "duplicate $1"; image_node="$2" ;;
+      *) prep_error "$usage" ;;
+    esac
+    shift 2
+  done
+  [[ "$CONFIG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && "$image_node" =~ ^(main|sub)$ ]] || prep_error "$usage"
+  [[ "$scratch" = /* && -d "$scratch" && -O "$scratch" &&
+     "$scratch" = "$(realpath -e -- "$scratch")" ]] ||
+    prep_error "provide an existing canonical directory you own"
+  [[ "$stage" = /* && -d "$stage/wheelhouse" && -f "$stage/closure.json" &&
+     -f "$stage/requirements-closure.txt" ]] || prep_error "an approved local stage is required"
+  stage="$(realpath -e -- "$stage")" || prep_error "cannot resolve the stage"
+  [[ "$scratch/" != "$stage/"* ]] || prep_error "the preparation directory must be outside the stage"
+  [[ "$uv" = /* && -f "$uv" && -x "$uv" ]] || prep_error "provide the provisioner-approved absolute path to uv"
+  [[ -f "$accept" && -r "$accept" ]] || prep_failure "approved wheelhouse acceptance is unavailable"
+  [[ -f "$verifier" && -x "$verifier" ]] || prep_failure "installed Native wheelhouse verifier is unavailable"
+  IFS= read -r -N 4 magic < "$verifier" ||
+    prep_failure "cannot read the installed Native wheelhouse verifier"
+  [[ "$magic" = $'\177ELF' ]] || prep_failure "installed Native wheelhouse verifier is not an ELF"
+  image="$(grep '^IMAGE_TAG=' "output/single/envs/.env.$CONFIG" 2>/dev/null)"
+  image="${image#IMAGE_TAG=}"
+  [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] ||
+    prep_error "the materialized config must contain one IMAGE_TAG for stage provenance"
+
+  exec 9<"$scratch" || prep_failure "cannot open the preparation directory"
+  flock -n 9 || prep_failure "the preparation directory is locked"
+  shopt -s nullglob dotglob
+  cd -P -- "$scratch" || prep_failure "cannot enter the preparation directory"
+  local -a contents=(*)
+  [ "${#contents[@]}" -eq 0 ] || prep_error "the preparation directory must be empty"
+  umask 077
+  generated_utc="$(NOW_ISO)" || prep_failure "cannot capture the verification record time"
+  TMPDIR="$scratch" "$verifier" verify \
+    --wheelhouse-dir "$stage" --venv "$scratch/venv" --out-json "$scratch/wheelhouse-verify.json" \
+    --generated-utc "$generated_utc" --accept-file "$accept" --uv "$uv" \
+    --expected-image-tag "$image" --expected-image-node "$image_node" ||
+    prep_failure "staged wheelhouse verification failed"
+  [[ -f venv/bin/vllm && -x venv/bin/vllm && ! -L venv/bin/vllm &&
+     -f wheelhouse-verify.json && -s wheelhouse-verify.json && ! -L wheelhouse-verify.json ]] ||
+    prep_failure "a verified vLLM entrypoint and preparation record are required"
+  echo "$TAG PREPARED venv=$scratch/venv verify=$scratch/wheelhouse-verify.json"
+)
+
+NATIVE_ACTIVE="$REPO/.claude/runtime/native-serving/single/active.json"
+case "$METHOD" in
+  docker)
+    if [ "${1:-}" = --prepare-venv ]; then
+      echo "$TAG FAIL: --prepare-venv requires Native" >&2
+      exit 2
+    fi
+    if [[ -n "$PREPARED_VENV$REPLACE_NATIVE_RUN$RESOURCE_REQUEST_ID" || -e "$NATIVE_ACTIVE" || -L "$NATIVE_ACTIVE" ]]; then
+      echo "$TAG FAIL: Native options or a recorded Native run prevent Docker startup" >&2
+      exit 2
+    fi ;;
+  native)
+    if [ ! -x "$REPO/.claude/runtime/native/native_runtime" ]; then
+      echo "$TAG FAIL: use the absolute Terraforming owner-private Native entrypoint" >&2
+      exit 2
+    fi
+    "$REPO/.claude/runtime/native/native_runtime" check || exit 1
+    if [ "${1:-}" = --prepare-venv ]; then
+      shift
+      prepare_venv "$@"
+      exit $?
+    fi
+    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
+      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal" >&2
+      exit 2
+    fi
+    exec bash "$SDIR/native_single_serve.sh" up "$REPO" "$CONFIG" "$PREPARED_VENV" "$EXPLICIT_NODE_ID" \
+      "$TTL_S" "$OVERHEAD_MIB" "$READY_MAX" "$EXPECTED_LOAD_S" "$REPLACE_NATIVE_RUN" "$RESOURCE_REQUEST_ID" ;;
+  *) echo "$TAG FAIL: Terraforming resolver did not return docker or native." >&2; exit 2 ;;
+esac
 
 # ── 1/7 통로·전제 (single 고정 — 브랜치로 추론하지 않는다) ───────────────────────────
 COMPOSE="output/single/docker-compose.yaml"
@@ -126,8 +250,7 @@ _bb_dir() {
   return 1
 }
 BB_DIR="$(_bb_dir)" || { echo "$TAG FAIL: node_blackbox 도구 디렉터리 부재" >&2; exit 3; }
-. "$BB_DIR/node_identity.sh"
-NODE_ID="$(ni_resolve_node_id "$REPO" "$EXPLICIT_NODE_ID")" || {
+NODE_ID="$(bash "$BB_DIR/node_identity.sh" --resolve --repo "$REPO" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"})" || {
   echo "$TAG FAIL: node_id 미해소 — 예산·세션 디렉터리를 정할 수 없다(fail-loud)." >&2; exit 2; }
 NODE_DIR="$REPO/docs/logs/$NODE_ID"
 SESSION_SH="$BB_DIR/blackbox_session.sh"  # Rust 런처
@@ -140,14 +263,13 @@ if [ -z "$TTL_S" ]; then
   esac
 fi
 RENEW_SH="$BB_DIR/budget_renew_loop.sh"
-NOW_ISO(){ date -u +%FT%TZ; }
 
 # 실패 시 되돌린다 — 반쯤 올라간 상태를 남기지 않는다.
 CLEANUP_NEEDED=0
 rollback(){
   [ "$CLEANUP_NEEDED" = "1" ] || return 0
   echo "$TAG ↩ 되돌리기: single_serve_down.sh 로 부분 상태를 정리한다" >&2
-  bash "$SDIR/single_serve_down.sh" "$CONFIG" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"} >&2 || true
+  ( source "$SDIR/single_serve_down.sh" "$CONFIG" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"} ) >&2 || true
 }
 
 # ── 그라운딩 진입 백스톱 (2026-09-08 · policy:LIBRARY_GROUNDING_FAIL_CLOSED C2) ──────────────

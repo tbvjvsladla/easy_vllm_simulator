@@ -7,7 +7,6 @@
 //! that was executing), never counted by hand. The block layout is the common [`crate::torch_traceback::render`].
 
 use crate::torch_traceback::{render, Site, SiteFile};
-use agent_runtime_support::pystr::PyStr;
 
 const PATHLIB: SiteFile = SiteFile::Stdlib("pathlib.py");
 
@@ -113,12 +112,12 @@ fn script_frames(action: Action, call: ResolveCall) -> Vec<Site> {
 
 /// The whole report of a symlink loop met by `Path.resolve()`: the `OSError` of `stat` first, then the `RuntimeError` raised while it was handled.
 pub fn symlink_loop_report(
-    script: &PyStr,
+    script: &str,
     action: Action,
     call: ResolveCall,
-    filename: &PyStr,
-) -> PyStr {
-    let shown = filename.repr();
+    filename: &std::path::Path,
+) -> String {
+    let shown = crate::py_errors::path_repr(filename);
     let stat_frames = [
         frame(
             PATHLIB,
@@ -149,15 +148,13 @@ pub fn symlink_loop_report(
     let mut report = render(
         &stat_frames,
         script,
-        &PyStr::new(&format!(
-            "OSError: [Errno 40] Too many levels of symbolic links: {shown}\n"
-        )),
+        &format!("OSError: [Errno 40] Too many levels of symbolic links: {shown}\n"),
     );
     report.push_str("\nDuring handling of the above exception, another exception occurred:\n\n");
-    report.push_py(&render(
+    report.push_str(&render(
         &handled,
         script,
-        &PyStr::new(&format!("RuntimeError: Symlink loop from {shown}\n")),
+        &format!("RuntimeError: Symlink loop from {shown}\n"),
     ));
     report
 }
@@ -166,30 +163,25 @@ pub fn symlink_loop_report(
 mod tests {
     use super::*;
 
-    fn lines(report: &PyStr) -> Vec<String> {
-        report
-            .to_utf8()
-            .expect("text")
-            .lines()
-            .map(str::to_string)
-            .collect()
+    fn lines(report: &str) -> Vec<String> {
+        report.lines().map(str::to_string).collect()
     }
 
     #[test]
     fn a_patch_loop_points_at_the_first_resolve_and_a_config_loop_at_the_second() {
-        let script = PyStr::new("/x/validate_runtime_patch.py");
-        let name = PyStr::new("/r/loop");
+        let script = ("/x/validate_runtime_patch.py").to_owned();
+        let name = std::path::Path::new("/r/loop");
         let patch = lines(&symlink_loop_report(
             &script,
             Action::Verify,
             ResolveCall::Patch,
-            &name,
+            name,
         ));
         let config = lines(&symlink_loop_report(
             &script,
             Action::Verify,
             ResolveCall::Parent,
-            &name,
+            name,
         ));
         let at = |text: &[String]| {
             let line = text
@@ -211,13 +203,11 @@ mod tests {
     #[test]
     fn the_chain_is_two_tracebacks_joined_by_the_context_sentence() {
         let report = symlink_loop_report(
-            &PyStr::new("/x/validate_runtime_patch.py"),
+            "/x/validate_runtime_patch.py",
             Action::Stamp,
             ResolveCall::Patch,
-            &PyStr::new("/r/loop"),
-        )
-        .to_utf8()
-        .expect("text");
+            std::path::Path::new("/r/loop"),
+        );
         assert_eq!(
             report.matches("Traceback (most recent call last):").count(),
             2

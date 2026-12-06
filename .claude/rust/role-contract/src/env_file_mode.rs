@@ -10,7 +10,7 @@
 //! One implementation for the sub's equip tool (`check_sub_hint_equip --narrow-env-mode`, terraforming_node) and the main's scan
 //! (`scan_node --narrow-env-mode`, adversarial-benchmark); both executables already depend on this crate.
 
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -53,10 +53,6 @@ impl EnvFileState {
             _ => None,
         }
     }
-
-    fn mode_value(self) -> PyValue {
-        self.mode_text().map_or(PyValue::None, |text| PyValue::str(&text))
-    }
 }
 
 /// `lstat` of `<workspace>/envs/.env`.
@@ -64,7 +60,9 @@ pub fn observe(workspace: &Path) -> EnvFileState {
     match std::fs::symlink_metadata(workspace.join(ENV_FILE_REL)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => EnvFileState::Absent,
         Err(_) => EnvFileState::Unknown,
-        Ok(meta) if meta.file_type().is_file() => EnvFileState::Regular(meta.permissions().mode() & PERMISSION_BITS),
+        Ok(meta) if meta.file_type().is_file() => {
+            EnvFileState::Regular(meta.permissions().mode() & PERMISSION_BITS)
+        }
         Ok(_) => EnvFileState::Unknown,
     }
 }
@@ -102,7 +100,11 @@ pub struct Narrowing {
 /// never opens the file. The state after is measured again (a mode that did not become the narrowed one is `unknown`).
 pub fn narrow(workspace: &Path) -> Narrowing {
     let before = observe(workspace);
-    let unchanged = |action| Narrowing { before, after: before, action };
+    let unchanged = |action| Narrowing {
+        before,
+        after: before,
+        action,
+    };
     let mode = match before {
         EnvFileState::Absent => return unchanged(NarrowAction::Absent),
         EnvFileState::Unknown => return unchanged(NarrowAction::Unknown),
@@ -110,27 +112,30 @@ pub fn narrow(workspace: &Path) -> Narrowing {
         EnvFileState::Regular(mode) => mode,
     };
     let narrowed = mode & NARROWEST_ALLOWED_MODE;
-    let set = std::fs::set_permissions(workspace.join(ENV_FILE_REL), std::fs::Permissions::from_mode(narrowed));
+    let set = std::fs::set_permissions(
+        workspace.join(ENV_FILE_REL),
+        std::fs::Permissions::from_mode(narrowed),
+    );
     let after = observe(workspace);
-    let action = if set.is_ok() && after == EnvFileState::Regular(narrowed) { NarrowAction::Narrowed } else { NarrowAction::Unknown };
-    Narrowing { before, after, action }
-}
-
-fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut out = PyDict::new();
-    for (key, value) in entries {
-        out.set(key, value);
+    let action = if set.is_ok() && after == EnvFileState::Regular(narrowed) {
+        NarrowAction::Narrowed
+    } else {
+        NarrowAction::Unknown
+    };
+    Narrowing {
+        before,
+        after,
+        action,
     }
-    PyValue::Dict(out)
 }
 
 /// The record of one correction: `{path_rel, before, after, action, provenance: measured}` (before/after = octal digits or null).
-pub fn narrowing_value(narrowing: &Narrowing) -> PyValue {
-    object(vec![
-        ("path_rel", PyValue::str(ENV_FILE_REL)),
-        ("before", narrowing.before.mode_value()),
-        ("after", narrowing.after.mode_value()),
-        ("action", PyValue::str(narrowing.action.as_str())),
-        ("provenance", PyValue::str("measured")),
-    ])
+pub fn narrowing_value(narrowing: &Narrowing) -> Value {
+    json!({
+        "path_rel": ENV_FILE_REL,
+        "before": narrowing.before.mode_text(),
+        "after": narrowing.after.mode_text(),
+        "action": narrowing.action.as_str(),
+        "provenance": "measured",
+    })
 }

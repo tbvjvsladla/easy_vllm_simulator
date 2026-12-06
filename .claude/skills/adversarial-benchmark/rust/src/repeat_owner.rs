@@ -7,47 +7,37 @@
 //! the provenance text.
 //!
 //! The owner is reached only through [`CampaignOwner`]. [`ConfiguredCampaignOwner`] decides, per open, whether the
-//! campaign resolver is installed in the checkout (see [`Selection`]): it is when the owner `campaign_init.py` or its
-//! launcher `campaign_init.sh` is a regular file (absence of both alone means *no resolver*). An installed resolver is
-//! always answered natively in this process by the `role-contract` read side: no interpreter, no query adapter, no
-//! source compile, whatever the bytes of the owner file are. There is no Python route and nothing falls back
+//! campaign resolver is installed in the checkout (see [`Selection`]). The owner and launcher path constants
+//! both identify `campaign_init.sh`. The installed resolver answers natively through the `role-contract` read
+//! side, regardless of the bytes in the launcher
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{record_path, record_text};
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
-use crate::pyfs;
-use crate::pysort::py_eq;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
-use crate::repeat_axis::{parse_repeats, repeat_axis_error, CAMPAIGN_INIT_REL};
-use crate::repeat_text::cat;
-use agent_runtime_support::pystr::PyStr as RuntimeStr;
-use agent_runtime_support::pyvalue::{PyDict as RuntimeDict, PyValue as RuntimeValue};
+use crate::pyfs as fs;
+use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
+use crate::repeat_text::native_text as cat;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use role_contract::campaign::{self as campaign_read, OwnedModuleSite};
+use role_contract::campaign::{self as campaign_read, Derived, OwnedModuleSite};
 use role_contract::topology::Crash;
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 /// The launcher of the campaign resolver, relative to the checkout: its presence also means the resolver is installed.
 pub const CAMPAIGN_LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
 /// Environment variable naming a private file that receives one JSON line per owner open (route evidence outside the
 /// business output). Unset: nothing is recorded.
 pub const ROUTE_OBSERVER_ENV: &str = "REPEAT_AXIS_ROUTE_OBSERVER";
-/// Exception class reported when a requested route observation cannot be written.
-pub const ROUTE_OBSERVER_ERROR: &str = "CampaignRouteObserverError";
-/// Exception class reported when the owner exists but cannot be queried. It is not an exception of the original
-/// program; the original had no such path.
-pub const ADAPTER_ERROR: &str = "CampaignOwnerAdapterError";
-
-fn adapter_error(message: String) -> Failure {
-    Failure::new(ADAPTER_ERROR, &message)
-}
 
 /// Environment variable naming the repository root the owner and the schema are read under.
 pub const REPO_ROOT_ENV: &str = "REPEAT_AXIS_REPO_ROOT";
-/// Exception class reported when a path that needs the repository root runs without one.
-pub const CONFIGURATION_ERROR: &str = "RepeatAxisConfigurationError";
 
 /// The repository root of a run. The original's default was the location of its own file; a native build has no
 /// such file, so the root is given (parameter or [`REPO_ROOT_ENV`]) and an operation that needs it without one
@@ -59,13 +49,13 @@ pub struct RepoRoot(RootState);
 enum RootState {
     #[default]
     Unset,
-    Given(PyStr),
+    Given(PathBuf),
     /// A value that is not a path (`Path(value)` raises `TypeError` when the root is first used).
-    Invalid(String),
+    Invalid(Failure),
 }
 
 impl RepoRoot {
-    pub fn given(path: PyStr) -> Self {
+    pub fn given(path: PathBuf) -> Self {
         RepoRoot(RootState::Given(path))
     }
 
@@ -74,33 +64,32 @@ impl RepoRoot {
     }
 
     /// A root as a caller's JSON value gives it: a string is a path, any other type fails when it is used.
-    pub fn from_value(value: &PyValue) -> Self {
-        match value.peel() {
-            PyValue::Str(path) => RepoRoot::given(path.clone()),
-            other => RepoRoot(RootState::Invalid(format!(
+    pub fn from_value(value: &Record) -> Self {
+        match value {
+            Record::String(_) => match CampaignField::Open(value).path() {
+                Ok(path) => RepoRoot::given(path),
+                Err(failure) => RepoRoot(RootState::Invalid(failure)),
+            },
+            other => RepoRoot(RootState::Invalid(Failure::Builtin(ErrorKind::TypeError, format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 other.type_name()
-            ))),
+            )))),
         }
     }
 
     /// The root named by [`REPO_ROOT_ENV`], if any.
     pub fn from_environment() -> Self {
-        use std::os::unix::ffi::OsStrExt;
         match std::env::var_os(REPO_ROOT_ENV).filter(|value| !value.is_empty()) {
-            Some(value) => RepoRoot::given(PyStr::from_surrogateescape(value.as_bytes())),
+            Some(value) => RepoRoot::given(value.into()),
             None => RepoRoot::unset(),
         }
     }
 
-    pub fn get(&self) -> Result<&PyStr, Failure> {
+    pub fn get(&self) -> Result<&Path, Failure> {
         match &self.0 {
             RootState::Given(path) => Ok(path),
-            RootState::Invalid(message) => Err(Failure::new("TypeError", message)),
-            RootState::Unset => Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)"),
-            )),
+            RootState::Invalid(failure) => Err(failure.clone()),
+            RootState::Unset => Err(Failure::RepeatAxisConfiguration(format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)"))),
         }
     }
 }
@@ -111,64 +100,27 @@ impl RepoRoot {
 /// or the exception it raised.
 pub trait OwnerSession {
     /// `mod.active_campaign_id()`.
-    fn active_campaign_id(&mut self) -> Result<PyValue, Failure>;
+    fn active_campaign_id(&mut self) -> Result<Record, Failure>;
     /// `mod.BOOTSTRAP` (an `AttributeError` when the owner has no such attribute).
-    fn bootstrap_id(&mut self) -> Result<PyValue, Failure>;
+    fn bootstrap_id(&mut self) -> Result<Record, Failure>;
     /// `getattr(mod, "RESERVED_IDS", ())`.
-    fn reserved_ids(&mut self) -> Result<PyValue, Failure>;
+    fn reserved_ids(&mut self) -> Result<Record, Failure>;
     /// `str(mod.derive_path("root", camp_id=camp_id))`.
-    fn derive_root_path(&mut self, camp_id: &PyValue) -> Result<PyStr, Failure>;
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PathBuf, Failure>;
 }
 
 /// Where the owner is looked up.
 pub trait CampaignOwner {
     /// Loads the owner file under `repo_root` as the original's `_campaign_init_module` did: `Ok(None)` when the
     /// file is absent; an exception of the owner's own top level propagates.
-    fn open(&self, repo_root: &PyStr) -> Result<Option<Box<dyn OwnerSession>>, Failure>;
+    fn open(&self, repo_root: &Path) -> Result<Option<Box<dyn OwnerSession>>, Failure>;
 }
 
 // ── the native owner ────────────────────────────────────────────────────────────
 
-fn text_of(value: &RuntimeStr) -> PyStr {
-    PyStr::from_code_points(value.code_points().to_vec())
-}
-
-fn runtime_text(value: &PyStr) -> RuntimeStr {
-    RuntimeStr::from_code_points(value.code_points().to_vec())
-}
-
 /// The exception a read-side function raised, as the adapter relays it: the class name and `str(exception)`.
 fn failure_of(crash: &Crash) -> Failure {
-    Failure::with_message(crash.class, text_of(&crash.message))
-}
-
-/// A caller's `camp_id` as the read side sees it. The owner's function only ever observes its type name, its truth and (for
-/// text) its code points, so a container keeps its emptiness and nothing deeper. A value outside JSON's family is refused
-/// rather than guessed.
-fn runtime_camp_id(value: &PyValue) -> Result<RuntimeValue, Failure> {
-    Ok(match value.peel() {
-        PyValue::None => RuntimeValue::None,
-        PyValue::Bool(flag) => RuntimeValue::Bool(*flag),
-        PyValue::Int(number) => RuntimeValue::Int(number.clone()),
-        PyValue::Float(number) => RuntimeValue::Float(*number),
-        PyValue::Str(text) => RuntimeValue::Str(runtime_text(text)),
-        PyValue::Bytes(bytes) => RuntimeValue::Bytes(bytes.clone()),
-        PyValue::List(items) => RuntimeValue::List(vec![RuntimeValue::None; items.len()]),
-        PyValue::Tuple(items) => RuntimeValue::Tuple(vec![RuntimeValue::None; items.len()]),
-        PyValue::Dict(map) => {
-            let mut stand_in = RuntimeDict::new();
-            if !map.is_empty() {
-                stand_in.set("_", RuntimeValue::None);
-            }
-            RuntimeValue::Dict(stand_in)
-        }
-        other => {
-            return Err(adapter_error(format!(
-                "a campaign id of type {} cannot be passed to the native owner",
-                other.type_name()
-            )))
-        }
-    })
+    Failure::from_external(crash.class, crash.message.clone())
 }
 
 /// The reviewed `campaign_init.py` answering in this process. Its module-global root is where the loaded file itself
@@ -187,30 +139,60 @@ impl NativeSession {
 }
 
 impl OwnerSession for NativeSession {
-    fn active_campaign_id(&mut self) -> Result<PyValue, Failure> {
+    fn active_campaign_id(&mut self) -> Result<Record, Failure> {
         campaign_read::active_campaign_id(None, &self.site.root, &self.site.file)
-            .map(|id| PyValue::Str(text_of(&id)))
+            .map(|id| record_text(&id))
             .map_err(|crash| failure_of(&crash))
     }
 
-    fn bootstrap_id(&mut self) -> Result<PyValue, Failure> {
-        Ok(PyValue::str(campaign_read::BOOTSTRAP))
+    fn bootstrap_id(&mut self) -> Result<Record, Failure> {
+        Ok(record_text(campaign_read::BOOTSTRAP))
     }
 
     /// The adapter's JSON erased the tuple: an array of the reserved ids.
-    fn reserved_ids(&mut self) -> Result<PyValue, Failure> {
-        Ok(PyValue::List(
+    fn reserved_ids(&mut self) -> Result<Record, Failure> {
+        Ok(Record::Array(
             campaign_read::RESERVED_IDS
                 .iter()
-                .map(|id| PyValue::str(id))
+                .map(|id| record_text(id))
                 .collect(),
         ))
     }
 
-    fn derive_root_path(&mut self, camp_id: &PyValue) -> Result<PyStr, Failure> {
-        campaign_read::derive_root_path(&runtime_camp_id(camp_id)?, self.site.as_site())
-            .map(|path| text_of(&path))
-            .map_err(|crash| failure_of(&crash))
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PathBuf, Failure> {
+        let field = CampaignField::Open(camp_id);
+        let name = field.text();
+        if name.is_none() && field.truthy() {
+            let failure = if field.type_name() == "str" {
+                Failure::builtin(
+                    ErrorKind::UnicodeEncodeError,
+                    "campaign ID is not valid UTF-8",
+                )
+            } else {
+                Failure::Builtin(
+                    ErrorKind::TypeError,
+                    format!(
+                        "unsupported operand type(s) for /: 'PosixPath' and '{}'",
+                        field.type_name()
+                    ),
+                )
+            };
+            return Err(failure);
+        }
+        match campaign_read::derive_path(
+            "root",
+            None,
+            None,
+            None,
+            name.as_deref(),
+            None,
+            self.site.as_site(),
+        )
+        .map_err(|crash| failure_of(&crash))?
+        {
+            Derived::Path(bytes) => Ok(OsString::from_vec(bytes).into()),
+            Derived::Refusal(refusal) => Err(Failure::CampaignOwnerAdapter(refusal.0)),
+        }
     }
 }
 
@@ -238,7 +220,7 @@ impl CampaignRoute {
 #[derive(Clone, Debug)]
 pub enum Selection {
     Absent,
-    Native { owner_path: PyStr },
+    Native { owner_path: PathBuf },
 }
 
 impl Selection {
@@ -278,13 +260,13 @@ impl ConfiguredCampaignOwner {
 
     /// The route of an open, decided before anything runs. The original's `is_file` comes first (the owner, then its
     /// launcher): absence of both is its answer and a `stat` failure it does not swallow propagates.
-    pub fn select(&self, repo_root: &PyStr) -> Result<Selection, Failure> {
-        let owner_path = pyfs::join_text(repo_root, &PyStr::new(CAMPAIGN_INIT_REL));
-        if pyfs::is_file(&owner_path)? {
+    pub fn select(&self, repo_root: &Path) -> Result<Selection, Failure> {
+        let owner_path = fs::join(repo_root, CAMPAIGN_INIT_REL);
+        if fs::is_file(&owner_path)? {
             return Ok(Selection::Native { owner_path });
         }
-        let launcher = pyfs::join_text(repo_root, &PyStr::new(CAMPAIGN_LAUNCHER_REL));
-        if pyfs::is_file(&launcher)? {
+        let launcher = fs::join(repo_root, CAMPAIGN_LAUNCHER_REL);
+        if fs::is_file(&launcher)? {
             return Ok(Selection::Native { owner_path });
         }
         Ok(Selection::Absent)
@@ -294,11 +276,8 @@ impl ConfiguredCampaignOwner {
         match selection {
             Selection::Absent => Ok(None),
             Selection::Native { owner_path } => {
-                let bytes = role_contract::pyprofile::fs_encode(&runtime_text(owner_path))
-                    .map_err(|why| {
-                        adapter_error(format!("the owner path cannot be encoded: {why:?}"))
-                    })?;
-                NativeSession::load(&bytes).map(|session| Some(Box::new(session) as _))
+                NativeSession::load(owner_path.as_os_str().as_encoded_bytes())
+                    .map(|session| Some(Box::new(session) as _))
             }
         }
     }
@@ -314,46 +293,44 @@ impl ConfiguredCampaignOwner {
             return Ok(());
         };
         let route = selection.route();
-        let mut line = PyDict::new();
-        line.set("route", PyValue::str(route.name()));
-        line.set("reason", PyValue::None);
-        line.set("pid", PyValue::int(std::process::id()));
-        line.set(
+        let mut line = CampaignRecord::object();
+        line.set("route", route.name().into());
+        line.set("reason", Value::Null);
+        line.set("pid", std::process::id().into());
+        line.set_record(
             "owner_path",
             match selection {
-                Selection::Absent => PyValue::None,
-                Selection::Native { owner_path } => PyValue::Str(owner_path.clone()),
+                Selection::Absent => CampaignRecord::Native(Value::Null),
+                Selection::Native { owner_path } => CampaignRecord::Open(record_path(owner_path)),
             },
         );
-        line.set("python_child", PyValue::Bool(false));
-        line.set("child_pid", PyValue::None);
-        line.set("opened", PyValue::Bool(matches!(outcome, Ok(Some(_)))));
-        line.set(
+        line.set("python_child", false.into());
+        line.set("child_pid", Value::Null);
+        line.set("opened", matches!(outcome, Ok(Some(_))).into());
+        line.set_record(
             "failure",
             match outcome {
-                Err(failure) => PyValue::Str(failure.line()),
-                Ok(_) => PyValue::None,
+                Err(failure) => CampaignRecord::from_text(failure.line()),
+                Ok(_) => CampaignRecord::Native(Value::Null),
             },
         );
-        let text = PyValue::Dict(line)
-            .dumps_ascii()
-            .map_err(|error| Failure::new(ROUTE_OBSERVER_ERROR, &error.to_string()))?;
+        let text = crate::repeat_api_cli::ascii_record(&line.into_open())
+            .map_err(|error| Failure::CampaignRouteObserver(error.line()))?;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .and_then(|mut file| writeln!(file, "{text}"))
             .map_err(|error| {
-                Failure::new(
-                    ROUTE_OBSERVER_ERROR,
-                    &format!("the route observation cannot be written: {error}"),
-                )
+                Failure::CampaignRouteObserver(format!(
+                    "the route observation cannot be written: {error}"
+                ))
             })
     }
 }
 
 impl CampaignOwner for ConfiguredCampaignOwner {
-    fn open(&self, repo_root: &PyStr) -> Result<Option<Box<dyn OwnerSession>>, Failure> {
+    fn open(&self, repo_root: &Path) -> Result<Option<Box<dyn OwnerSession>>, Failure> {
         let selection = self.select(repo_root)?;
         let outcome = Self::open_selected(&selection);
         self.record(&selection, &outcome)?;
@@ -367,64 +344,68 @@ impl CampaignOwner for ConfiguredCampaignOwner {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CampaignBudgets {
     /// The campaign whose declaration was read; `None` when there is no active campaign or no owner.
-    pub campaign: Option<PyValue>,
-    pub budgets: Option<PyDict>,
+    pub campaign: Option<Record>,
+    pub budgets: Option<Record>,
     /// Why nothing was read (empty when something was).
-    pub absence: PyStr,
+    pub absence: String,
 }
 
 impl CampaignBudgets {
-    fn absent(reason: PyStr) -> Self {
-        CampaignBudgets {
-            campaign: None,
-            budgets: None,
-            absence: reason,
-        }
-    }
-
     /// The Python return value `(campaign id | None, budgets | None, absence reason)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![
-            self.campaign.clone().unwrap_or(PyValue::None),
-            self.budgets.clone().map_or(PyValue::None, PyValue::Dict),
-            PyValue::Str(self.absence.clone()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            self.campaign.clone().unwrap_or(Record::Null),
+            self.budgets.clone().unwrap_or(Record::Null),
+            record_text(&self.absence),
         ])
     }
 }
 
+pub(crate) enum BudgetDeclaration {
+    Absent(String),
+    Read {
+        campaign: Record,
+        budgets: CampaignRecord,
+    },
+}
+
 /// Python `item in container` for the container types a JSON attribute can be: a sequence compares with `==`, a
 /// string tests for a substring (and needs a string item), a dict tests its keys (and needs a hashable item).
-fn contains(container: &PyValue, item: &PyValue) -> Result<bool, Failure> {
-    match container.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            Ok(items.iter().any(|own| py_eq(own, item)))
-        }
-        PyValue::Str(text) => match item.peel() {
-            PyValue::Str(needle) => {
-                let (haystack, needle) = (text.code_points(), needle.code_points());
+fn contains(container: &Record, item: &Record) -> Result<bool, Failure> {
+    let field = CampaignField::Open(item);
+    match container {
+        Record::Array(items) => Ok(items
+            .iter()
+            .any(|own| CampaignField::Open(own).same_value(field))),
+        Record::String(text) => match item {
+            Record::String(needle) => {
+                let haystack: Vec<u32> = text.code_points().collect();
+                let needle: Vec<u32> = needle.code_points().collect();
                 Ok(needle.is_empty()
                     || haystack
                         .windows(needle.len())
                         .any(|window| window == needle))
             }
-            other => Err(Failure::new(
-                "TypeError",
+            other => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!(
                     "'in <string>' requires string as left operand, not {}",
                     other.type_name()
                 ),
             )),
         },
-        PyValue::Dict(map) => match item.peel() {
-            PyValue::List(_) | PyValue::Dict(_) => Err(Failure::new(
-                "TypeError",
+        Record::Object(map) => match item {
+            Record::Array(_) | Record::Object(_) => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("unhashable type: '{}'", item.type_name()),
             )),
-            PyValue::Str(key) => Ok(map.iter().any(|(own, _)| own == key)),
+            Record::String(key) => Ok(map
+                .iter()
+                .any(|(own, _)| own.code_points().eq(key.code_points()))),
             _ => Ok(false),
         },
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("argument of type '{}' is not iterable", other.type_name()),
         )),
     }
@@ -437,12 +418,33 @@ fn contains(container: &PyValue, item: &PyValue) -> Result<bool, Failure> {
 /// * a declaration that exists but cannot be read (damaged, wrong shape, instance missing) is a `RepeatAxisError`;
 /// * no owner, or no active campaign, is `budgets = None` with the reason, for the caller to name in its output.
 pub fn load_campaign_budgets(
-    campaign_id: &PyValue,
+    campaign_id: &Record,
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignBudgets, Failure> {
+    Ok(
+        match read_budget_declaration(campaign_id, repo_root, owner)? {
+            BudgetDeclaration::Absent(absence) => CampaignBudgets {
+                campaign: None,
+                budgets: None,
+                absence,
+            },
+            BudgetDeclaration::Read { campaign, budgets } => CampaignBudgets {
+                campaign: Some(campaign),
+                budgets: Some(budgets.into_open()),
+                absence: String::default(),
+            },
+        },
+    )
+}
+
+pub(crate) fn read_budget_declaration(
+    campaign_id: &Record,
+    repo_root: &RepoRoot,
+    owner: &dyn CampaignOwner,
+) -> Result<BudgetDeclaration, Failure> {
     let Some(mut session) = owner.open(repo_root.get()?)? else {
-        return Ok(CampaignBudgets::absent(cat!(
+        return Ok(BudgetDeclaration::Absent(cat!(
             "캠페인 해소자 부재: ",
             CAMPAIGN_INIT_REL,
             " — 선언을 읽지 못했다"
@@ -454,10 +456,10 @@ pub fn load_campaign_budgets(
         session.active_campaign_id()?
     };
     let bootstrap = session.bootstrap_id()?;
-    if py_eq(&camp, &bootstrap) {
-        return Ok(CampaignBudgets::absent(cat!(
+    if CampaignField::Open(&camp).same_value(CampaignField::Open(&bootstrap)) {
+        return Ok(BudgetDeclaration::Absent(cat!(
             "활성 캠페인 없음(",
-            bootstrap.display_text(),
+            CampaignField::Open(&bootstrap).display_text(),
             ")"
         )));
     }
@@ -469,39 +471,37 @@ pub fn load_campaign_budgets(
         )));
     }
     let base = session.derive_root_path(&camp)?;
-    let declaration = pyfs::join(&base, "campaign.yaml");
-    if !pyfs::is_dir(&base)? {
+    let declaration = fs::join(&base, "campaign.yaml");
+    if !fs::is_dir(&base)? {
         return Err(repeat_axis_error(cat!(
             "campaigns/",
-            camp.display_text(),
+            CampaignField::Open(&camp).display_text(),
             " 인스턴스가 없다 — 반복 수를 물을 선언이 없다"
         )));
     }
-    let document = match pyfs::load_json_or_none(&declaration)? {
-        Some(PyValue::Dict(document)) => document,
-        _ => {
-            return Err(repeat_axis_error(cat!(
+    let document = CampaignRecord::load_path(&declaration)?
+        .filter(|record| record.value().is_object())
+        .ok_or_else(|| {
+            repeat_axis_error(cat!(
             "campaigns/",
-            camp.display_text(),
+            CampaignField::Open(&camp).display_text(),
             "/campaign.yaml 을 읽지 못했다(부재·파손) — 읽지 못한 선언을 '미선언' 으로 접지 않는다"
-        )))
-        }
-    };
-    let budgets = match document.get("budgets") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(budgets)) => budgets.clone(),
+        ))
+        })?;
+    let budgets = match document.value().get("budgets") {
+        None => CampaignRecord::object(),
+        Some(budgets) if budgets.is_object() => budgets.to_record(),
         Some(_) => {
             return Err(repeat_axis_error(cat!(
                 "campaigns/",
-                camp.display_text(),
+                CampaignField::Open(&camp).display_text(),
                 "/campaign.yaml budgets 가 객체가 아니다"
             )))
         }
     };
-    Ok(CampaignBudgets {
-        campaign: Some(camp),
-        budgets: Some(budgets),
-        absence: PyStr::default(),
+    Ok(BudgetDeclaration::Read {
+        campaign: camp,
+        budgets,
     })
 }
 
@@ -511,48 +511,56 @@ pub fn load_campaign_budgets(
 #[derive(Clone, Debug)]
 pub struct ResolveRequest {
     /// `--repeats`
-    pub argv_value: PyValue,
+    pub argv_value: Record,
     /// `--repeats-source`
-    pub argv_source: PyValue,
-    pub campaign_id: PyValue,
+    pub argv_source: Record,
+    pub campaign_id: Record,
     /// The preset's `knobs.repeats.default`, passed in by `bench_preset.py`.
-    pub preset_default: PyValue,
+    pub preset_default: Record,
     /// The preset's name, for the provenance text.
-    pub preset_source: PyValue,
+    pub preset_source: Record,
 }
 
 impl Default for ResolveRequest {
     fn default() -> Self {
         ResolveRequest {
-            argv_value: PyValue::None,
-            argv_source: PyValue::None,
-            campaign_id: PyValue::None,
-            preset_default: PyValue::None,
-            preset_source: PyValue::None,
+            argv_value: Record::Null,
+            argv_source: Record::Null,
+            campaign_id: Record::Null,
+            preset_default: Record::Null,
+            preset_source: Record::Null,
         }
     }
+}
+
+pub(crate) struct RepeatInputs<'a> {
+    pub argv_value: CampaignField<'a>,
+    pub argv_source: CampaignField<'a>,
+    pub campaign_id: &'a Record,
+    pub preset_default: CampaignField<'a>,
+    pub preset_source: CampaignField<'a>,
 }
 
 /// A repeat count and where it came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedRepeats {
     pub count: BigInt,
-    pub source: PyStr,
+    pub source: String,
 }
 
 impl ResolvedRepeats {
     /// The Python return value `(count, source)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![
-            PyValue::Int(self.count.clone()),
-            PyValue::Str(self.source.clone()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            Record::Integer(self.count.to_string()),
+            record_text(&self.source),
         ])
     }
 }
 
 /// The repeat count: argv, then the campaign declaration, then the preset default. The lowest source is the
 /// preset's alone (`config/<tool>/<preset>.yaml knobs.repeats.default`, passed in by `bench_preset.py`); a number
-/// is never invented here. The floor is the full definition and stays in [`parse_repeats`].
+/// is never invented here. The floor is the full definition and stays in the count parser.
 ///
 /// A declaration that cannot be read is a refusal. A missing owner is a loud substitution: the count is a
 /// measurement configuration, not a gate, and the preset default meets the definition, so measurement goes on
@@ -562,30 +570,44 @@ pub fn resolve_repeats(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<ResolvedRepeats, Failure> {
-    if !matches!(request.argv_value.peel(), PyValue::None)
-        && !request.argv_value.display_text().strip().is_empty()
-    {
-        let count = parse_repeats(&request.argv_value, &PyValue::str("--repeats"))?;
-        let suffix = if request.argv_source.is_truthy() {
+    resolve_repeat_inputs(
+        RepeatInputs {
+            argv_value: CampaignField::Open(&request.argv_value),
+            argv_source: CampaignField::Open(&request.argv_source),
+            campaign_id: &request.campaign_id,
+            preset_default: CampaignField::Open(&request.preset_default),
+            preset_source: CampaignField::Open(&request.preset_source),
+        },
+        repo_root,
+        owner,
+    )
+}
+
+pub(crate) fn resolve_repeat_inputs(
+    request: RepeatInputs<'_>,
+    repo_root: &RepoRoot,
+    owner: &dyn CampaignOwner,
+) -> Result<ResolvedRepeats, Failure> {
+    if !request.argv_value.is_null() && !request.argv_value.display_text().trim().is_empty() {
+        let count = parse_repeat_count(request.argv_value, || "--repeats".to_owned())?;
+        let suffix = if request.argv_source.truthy() {
             cat!(" · ", request.argv_source.display_text())
         } else {
-            PyStr::default()
+            String::default()
         };
         return Ok(ResolvedRepeats {
             count,
             source: cat!("declared(argv --repeats", suffix, ")"),
         });
     }
-    if request.argv_source.is_truthy() {
+    if request.argv_source.truthy() {
         return Err(repeat_axis_error(cat!(
             "--repeats-source 는 --repeats 와 함께만 쓴다(값 없는 출처는 거짓 표시다)"
         )));
     }
 
-    let defaulted = |why: PyStr| -> Result<ResolvedRepeats, Failure> {
-        if matches!(request.preset_default.peel(), PyValue::None)
-            || !request.preset_source.is_truthy()
-        {
+    let defaulted = |why: String| -> Result<ResolvedRepeats, Failure> {
+        if request.preset_default.is_null() || !request.preset_source.truthy() {
             return Err(repeat_axis_error(cat!(
                 "반복 수 선언이 없고(",
                 why,
@@ -593,8 +615,9 @@ pub fn resolve_repeats(
             )));
         }
         let preset = request.preset_source.display_text();
-        let where_ = PyValue::Str(cat!("preset ", preset, " knobs.repeats.default"));
-        let count = parse_repeats(&request.preset_default, &where_)?;
+        let count = parse_repeat_count(request.preset_default, || {
+            cat!("preset ", preset, " knobs.repeats.default")
+        })?;
         let source = cat!(
             "defaulted(preset ",
             preset,
@@ -607,24 +630,22 @@ pub fn resolve_repeats(
         Ok(ResolvedRepeats { count, source })
     };
 
-    let found = load_campaign_budgets(&request.campaign_id, repo_root, owner)?;
-    let Some(budgets) = &found.budgets else {
-        return defaulted(found.absence);
+    let (campaign, budgets) = match read_budget_declaration(request.campaign_id, repo_root, owner)?
+    {
+        BudgetDeclaration::Absent(reason) => return defaulted(reason),
+        BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
     };
-    let camp = found
-        .campaign
-        .as_ref()
-        .map(PyValue::display_text)
-        .unwrap_or_default();
-    let Some(declared) = budgets.get("repeats") else {
+    let camp = CampaignField::Open(&campaign).display_text();
+    let Some(declared) = budgets.value().get("repeats") else {
         return defaulted(cat!(
             "campaigns/",
             camp,
             "/campaign.yaml budgets.repeats 미선언"
         ));
     };
-    let where_ = PyValue::Str(cat!("campaigns/", camp, "/campaign.yaml budgets.repeats"));
-    let count = parse_repeats(declared, &where_)?;
+    let count = parse_repeat_count(declared, || {
+        cat!("campaigns/", camp, "/campaign.yaml budgets.repeats")
+    })?;
     Ok(ResolvedRepeats {
         count,
         source: cat!(

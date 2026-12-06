@@ -1,29 +1,27 @@
 //! Shell-level checks of the `manifest_contract` launcher and of its two callers (`run_bench.sh`, `lite_bench.sh`), run against
 //! owned fixture repositories under the system temporary directory. Every run stops before any workload side effect (before
-//! the environment file is read), no Docker/serving/download is reachable, and the canonical Python owner is never started:
-//! the owner file of a fixture is either a marker script that records a start (and must stay unrecorded) or the reviewed
-//! bytes (identical bytes route natively, so Python is never entered). `git` is replaced by a shim that always fails.
+//! the environment file is read), no Docker/serving/download is reachable, and legacy inputs can include a marker script whose start would be recorded. `git` is replaced by a shim that always fails.
 //!
-//! Checked: a missing or non-executable program is a visible exit 2 with build guidance before any legacy route, even when an
+//! Checked: a missing or non-executable program is exit 127 or 126, respectively, with build guidance before any legacy route, even when an
 //! explicit legacy interpreter is named; `MANIFEST_CONTRACT_VALIDATE_ONLY=1` is an availability check only (no program start,
 //! no observer line); the launcher exports the owner and treats an empty interpreter variable as unset; the callers show the
 //! launcher's guidance and propagate its status (outside the old discarded-status exit 4); a native run with an unissued Flag
 //! is still 4, an issued Flag passes the gate (the caller then stops at its own missing environment file with 2), and a
 //! caller whose owner file is absent keeps the old exit 4 without any availability check.
 
-use role_contract::source_identity::REVIEWED_MANIFEST_CONTRACT;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NATIVE: &str = env!("CARGO_BIN_EXE_manifest_contract");
+const BENCH_SHELL: &str = env!("CARGO_BIN_EXE_bench_shell");
 const SCRIPTS: &str = "../scripts";
 const LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.sh";
-/// The reviewed original lives beside the launcher as the compat owner (`manifest_contract.py` is the thin import adapter).
+/// Retired compatibility owner filename used by negative fixtures.
 const OWNER_REL: &str =
     ".claude/skills/terraforming_node/scripts/manifest_contract_compat_owner.py";
-/// The callers (`run_bench.sh`, `lite_bench.sh`) take the presence of `manifest_contract.py` (now the thin import adapter) as the gate's owner presence.
+/// Retired adapter filename used by negative fixtures.
 const ADAPTER_REL: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.py";
 
 fn installed(rel: &str) -> PathBuf {
@@ -91,7 +89,16 @@ impl Fixture {
         self.command(&self.root.join(LAUNCHER_REL))
     }
     fn caller(&self, name: &str) -> Command {
-        self.command(&installed(SCRIPTS).join(name))
+        let bench = self.root.join(".claude/skills/adversarial-benchmark");
+        let scripts = bench.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for file in [name, "bench_serve.sh", "bench_shell.sh"] {
+            std::fs::copy(installed(SCRIPTS).join(file), scripts.join(file)).unwrap();
+        }
+        let release = bench.join("rust/target/release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::copy(BENCH_SHELL, release.join("bench_shell")).unwrap();
+        self.command(&scripts.join(name))
     }
     /// A recording stand-in for the native program (the launcher only checks that the file is executable).
     fn recording_program(&self) -> PathBuf {
@@ -134,14 +141,14 @@ const EXACT: [&str; 6] = [
 ];
 
 #[test]
-fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_route() {
+fn a_launcher_reports_a_missing_or_unusable_program() {
     let f = fixture(Some(b"#!/bin/sh\necho started >> \"$MC_TEST_MARKER\"\n"));
     let absent = f.root.join("no-such-program");
     let (code, out, err) = run(f
         .launcher()
         .env("MANIFEST_CONTRACT_BIN", &absent)
         .args(EXACT));
-    assert_eq!(code, 2);
+    assert_eq!(code, 127);
     assert!(out.is_empty());
     assert!(
         err.contains("[manifest_contract] ERROR Rust 실행파일이 없다/실행 불가"),
@@ -154,7 +161,7 @@ fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_rou
         .launcher()
         .env("MANIFEST_CONTRACT_BIN", &plain_file)
         .args(EXACT));
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 126, "{err}");
     // An explicit legacy interpreter does not rescue a missing program, and a legacy shape does not either.
     for args in [&EXACT[..], &["-h"][..], &["--self-test"][..]] {
         let (code, _, err) = run(f
@@ -162,7 +169,7 @@ fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_rou
             .env("MANIFEST_CONTRACT_BIN", &absent)
             .env("MANIFEST_CONTRACT_PYTHON", "/bin/sh")
             .args(args));
-        assert_eq!(code, 2, "{err}");
+        assert_eq!(code, 127, "{err}");
         assert!(err.contains("실행파일이 없다"), "{err}");
     }
     assert_eq!(
@@ -191,7 +198,7 @@ fn validate_only_is_an_availability_check_and_nothing_else() {
         .env("MANIFEST_CONTRACT_BIN", f.root.join("missing"))
         .env("MANIFEST_CONTRACT_VALIDATE_ONLY", "1"));
     assert_eq!(
-        code, 2,
+        code, 127,
         "an unavailable program fails the availability check: {err}"
     );
     // Any other value is not an availability check: the program starts and does not see the variable.
@@ -254,6 +261,7 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
         ("lite_bench.sh", "[lite_bench]"),
     ] {
         let f = fixture(Some(b"#!/bin/sh\necho started >> \"$MC_TEST_MARKER\"\n"));
+        f.manifest("topology: single\n");
         let args: Vec<&str> = if script == "run_bench.sh" {
             RUN_BENCH.to_vec()
         } else {
@@ -263,7 +271,7 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
             .caller(script)
             .env("MANIFEST_CONTRACT_BIN", f.root.join("missing"))
             .args(&args));
-        assert_eq!(code, 2, "{script}: {err}");
+        assert_eq!(code, 127, "{script}: {err}");
         assert!(
             err.contains("[manifest_contract] ERROR Rust 실행파일이 없다/실행 불가"),
             "{script}: {err}"
@@ -295,8 +303,7 @@ fn a_native_gate_keeps_the_old_flag_statuses_and_stops_before_the_workload() {
         } else {
             vec!["cfg", "--topology", "single", "--backend", "openai"]
         };
-        // Reviewed owner bytes route natively: the Python program is never entered.
-        let f = fixture(Some(REVIEWED_MANIFEST_CONTRACT));
+        let f = fixture(None);
         f.manifest(&unissued);
         let (code, _, err) = run(f
             .caller(script)

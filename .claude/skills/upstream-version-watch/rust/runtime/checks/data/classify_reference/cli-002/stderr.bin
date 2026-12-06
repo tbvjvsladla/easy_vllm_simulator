@@ -1,2 +1,0 @@
-usage: classify_failure.sh [-h] [--log LOG] [--patterns PATTERNS]
-classify_failure.sh: error: unrecognized arguments: --not-an-option

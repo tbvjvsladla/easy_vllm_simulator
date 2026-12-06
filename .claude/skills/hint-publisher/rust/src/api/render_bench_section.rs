@@ -19,7 +19,9 @@ pub fn call(k: &Call) -> Option<crate::api::Res> {
         "parse_sweep_index" => r::parse_sweep_index(&k.j(0, "doc")),
         "render" => r::render(&k.j(0, "parsed"), &k.str(1, "source_name")).map(J::Str),
         "extract_section" => {
-            let title = k.opt_str(1, "title").unwrap_or_else(|| r::SECTION_TITLE.to_string());
+            let title = k
+                .opt_str(1, "title")
+                .unwrap_or_else(|| r::SECTION_TITLE.to_string());
             r::extract_section(&k.str(0, "text"), &title).map(J::from)
         }
         "_selftest" => Ok(J::Int(r::_selftest() as i64)),

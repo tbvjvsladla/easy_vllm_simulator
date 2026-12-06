@@ -6,11 +6,21 @@
 //! reader that is read only when the decoder needs another chunk ([`ReadSource`]: one `read(8192)` per fill, as `BufferedReader.read1(8192)` is
 //! asked by `TextIOWrapper`, so a pipe or FIFO gives short chunks and a line is delivered without waiting for the end of the stream).
 
+use agent_runtime_support::encoding::{decode_utf8, DecodeReason};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::io::Read;
 
 const BYTE_CHUNK: usize = 8192;
+
+pub(crate) fn decode_reason(reason: DecodeReason) -> &'static str {
+    match reason {
+        DecodeReason::InvalidStart => "invalid start byte",
+        DecodeReason::InvalidContinuation => "invalid continuation byte",
+        DecodeReason::UnexpectedEnd => "unexpected end of data",
+        DecodeReason::NonAscii => "ordinal not in range(128)",
+    }
+}
 
 /// A `UnicodeDecodeError` of the chunk being decoded: the bytes (an incomplete sequence of the chunk before included), the run and the reason.
 #[derive(Debug, Clone)]
@@ -154,14 +164,13 @@ impl<S: ByteSource> TextStream<S> {
                     .expect("validated prefix")
                     .to_string()
             }
-            Err(error) => {
-                let (start, length, reason) =
-                    agent_runtime_support::pyjson::utf8_error_parts(&input, &error);
+            Err(_) => {
+                let error = decode_utf8(&input).expect_err("invalid UTF-8");
                 return Err(StreamFailure::Decode(DecodeFailure {
                     object: input,
-                    start,
-                    end: start + length,
-                    reason,
+                    start: error.range.start,
+                    end: error.range.end,
+                    reason: decode_reason(error.reason),
                 }));
             }
         };

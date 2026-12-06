@@ -1,4 +1,0 @@
-usage: harness_verify.sh [-h] [--registry REGISTRY] [--schema SCHEMA]
-                         [--claim-bindings CLAIM_BINDINGS]
-                         [--repo-root REPO_ROOT]
-harness_verify.sh: error: unrecognized arguments: --frob

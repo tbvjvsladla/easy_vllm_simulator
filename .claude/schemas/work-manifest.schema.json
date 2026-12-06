@@ -34,7 +34,7 @@
       "$ref": "#/definitions/identity"
     },
     "runtime": {
-      "description": "Live service state at manifest-authoring time, for runtime-backed task classes (everything except capacity_rejection, which substitutes capacity_rejection for this block entirely). Reaching runtime-ready requires health_ok=true, no oom_killed container, functional_smoke_passed=true, AND identity present matching the top-level identity on all 6 strong fields -- structural shape here is intentionally permissive (all sub-fields optional in the schema); which sub-fields are mandatory for which task_class/state is operational policy enforced in .claude/policies/runtime/completion_gate.py, not duplicated schema constraints.",
+      "description": "Live service state at manifest-authoring time, for runtime-backed task classes (everything except capacity_rejection, which substitutes capacity_rejection for this block entirely, and a harness_change that has no runtime block and no conditions.actual_trial=true, which is not judged at the runtime tier and carries the informational reason code RUNTIME_TIER_NOT_APPLICABLE). Reaching runtime-ready requires health_ok=true, no oom_killed container, functional_smoke_passed=true, AND identity present matching the top-level identity on all 6 strong fields -- structural shape here is intentionally permissive (all sub-fields optional in the schema); which sub-fields are mandatory for which task_class/state is operational policy enforced in .claude/policies/runtime/completion_gate.py, not duplicated schema constraints.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -182,7 +182,7 @@
       }
     },
     "conditions": {
-      "description": "Task-class-specific dynamic-evidence-matrix switches (plan_26072506 required behaviors D3, D6). actual_trial: harness_change also requires simlog when true. report_requested: read_only_audit requires evidence.report when true (otherwise empty evidence may terminate at evidence-complete).",
+      "description": "Task-class-specific dynamic-evidence-matrix switches (plan_26072506 required behaviors D3, D6). actual_trial: harness_change also requires simlog and a runtime block when true (a harness_change without actual_trial and without a runtime block skips the runtime tier). report_requested: read_only_audit requires evidence.report when true (otherwise empty evidence may terminate at evidence-complete).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -418,6 +418,10 @@
         "work_dir": { "type": "string", "minLength": 1 },
         "planes": {
           "type": "array", "minItems": 1, "items": { "type": "string", "enum": ["overlay", "band2"] }
+        },
+        "c22_b_source_commit": {
+          "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "description": "Explicit c22 B profile overlay of the exact source commit to the approved existing target. The plan approval atoms must include the same commit."
         },
         "approved_utc": { "type": "string", "minLength": 1 },
         "approval_atoms": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }

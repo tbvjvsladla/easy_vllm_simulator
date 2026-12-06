@@ -149,7 +149,7 @@ fn last_line(s: &str) -> &str {
 }
 
 /// The three launchers are the files the documents, the ledger and the harness name; the override variable selects
-/// the executable; an absent one is exit 2 with nothing on stdout; `--help` is exit 0.
+/// the executable; an absent one is exit 127 with nothing on stdout; `--help` is exit 0.
 #[test]
 fn launchers_override_and_absent_executable() {
     let s = scratch("launchers");
@@ -163,7 +163,7 @@ fn launchers_override_and_absent_executable() {
             .env(var, "/nonexistent/bin")
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{rel}");
+        assert_eq!(out.status.code(), Some(127), "{rel}");
         assert_eq!(text(&out.stdout), "", "{rel}");
         let out = run(rel, &s.0, &["--help"]);
         assert_eq!(out.status.code(), Some(0), "{rel}");
@@ -395,6 +395,47 @@ fn antipattern_inventory_rows() {
     }
 }
 
+#[test]
+fn antipattern_inventory_keeps_shell_integer_defaults_exact() {
+    let s = scratch("inventory-numbers");
+    write(
+        &s.0.join("nums.sh"),
+        "BIG=\"${BIG:-123456789012345678901234567890}\"\nSMALL=\"${SMALL:-4321}\"\n",
+    );
+    write(&s.0.join("legacy.py"), "SKIPPED = 8765\n");
+    let inv = s.0.join("inv.jsonl");
+    let out = run(
+        ANTIPATTERN_REL,
+        &s.0,
+        &[
+            "--root",
+            s.0.to_str().unwrap(),
+            "--inventory",
+            inv.to_str().unwrap(),
+            "--files",
+            "nums.sh",
+            "legacy.py",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let body = std::fs::read_to_string(&inv).unwrap();
+    let rows: Vec<_> = body
+        .lines()
+        .map(|line| Json::parse(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2, "{body}");
+    for (index, (row, digits)) in rows
+        .iter()
+        .zip(["123456789012345678901234567890", "4321"])
+        .enumerate()
+    {
+        assert_eq!(row.at("file").str(), Some("nums.sh"));
+        assert_eq!(row.at("line"), &Json::Num((index + 1).to_string()));
+        assert_eq!(row.at("sub").str(), Some("shell-default"));
+        assert_eq!(row.at("value"), &Json::Num(digits.into()));
+    }
+}
+
 /// closing_sequence.sh: `constitution_lint.sh --repo R` is exit 0 with the report on stdout; `--format json` prints one
 /// JSON object (`schema_version`, `verdict` = `INFO`, `duplicate_sentences`, `always_loaded`, `ghost_policy_ids`,
 /// `skill_router`); a tree without CLAUDE.md is exit 2 with nothing on stdout.
@@ -431,9 +472,6 @@ fn constitution_lint_report_and_exit_codes() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -468,21 +506,9 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
-                _ => None,
-            }
-        }
-        pub fn arr(&self) -> Option<&[Json]> {
-            match self {
-                Json::Arr(a) => Some(a),
                 _ => None,
             }
         }
@@ -496,20 +522,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 

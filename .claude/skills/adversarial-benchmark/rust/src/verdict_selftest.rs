@@ -3,16 +3,16 @@
 //! The scenario ids and output lines match the original so transcripts can be compared; failure details are
 //! shortened to the scenario's own message.
 
-use crate::pyjson::loads;
-use crate::pyvalue::PyValue;
+use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
 use crate::verdict::{
     build_verdict, validate_cli, CliArguments, AUTHORITIES, REASON_SPEC_ACCEPT_LEN_MISSING, SRC_C,
     SRC_E, SRC_EXPECTED,
 };
+use agent_runtime_support::json::wire::{self, Record};
 
-fn json(text: &str) -> PyValue {
-    loads(text).expect("fixture JSON")
+fn json(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("fixture JSON").root())
 }
 
 const FIX_MEASURED: &str = r#"{"decode_tps": 34.0, "spec_on": true, "accept_len": 1.85, "completed": 16, "failed": 0, "measurement_ok": true}"#;
@@ -34,8 +34,8 @@ fn kw() -> Kw {
     }
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    Record::string(text)
 }
 
 impl Kw {
@@ -44,15 +44,15 @@ impl Kw {
         self
     }
     fn reference(mut self, v: f64) -> Self {
-        self.arguments.reference_tps = PyValue::Float(v);
+        self.arguments.reference_tps = Record::Float(v);
         self
     }
     fn target(mut self, v: f64) -> Self {
-        self.arguments.target_tps = PyValue::Float(v);
+        self.arguments.target_tps = Record::Float(v);
         self
     }
     fn tolerance(mut self, v: f64) -> Self {
-        self.arguments.tolerance = PyValue::Float(v);
+        self.arguments.tolerance = Record::Float(v);
         self
     }
     fn nodes(mut self, v: &str) -> Self {
@@ -60,7 +60,7 @@ impl Kw {
         self
     }
     fn balance(mut self, v: f64) -> Self {
-        self.arguments.balance_tol = PyValue::Float(v);
+        self.arguments.balance_tol = Record::Float(v);
         self
     }
     fn spec(mut self, v: &str) -> Self {
@@ -74,56 +74,50 @@ impl Kw {
 }
 
 /// `_st_opts`: options that really went through the validator (plus the two non-CLI keys).
-fn st_opts(kw: &Kw) -> (PyValue, Vec<String>) {
+fn st_opts(kw: &Kw) -> (Record, Vec<String>) {
     let (mut opts, errors) = validate_cli(&kw.arguments).expect("validation does not raise here");
-    opts.set("spec_supported", PyValue::Bool(kw.spec_supported));
+    opts.set("spec_supported", Record::Bool(kw.spec_supported));
     opts.set("e_search", s(kw.e_search));
-    (
-        PyValue::Dict(opts),
-        errors
-            .iter()
-            .map(|e| e.to_utf8().unwrap_or_default())
-            .collect(),
-    )
+    (opts, errors)
 }
 
-fn at<'a>(value: &'a PyValue, path: &[&str]) -> Option<&'a PyValue> {
+fn at<'a>(value: &'a Record, path: &[&str]) -> Option<&'a Record> {
     let mut current = value;
     for key in path {
         match current {
-            PyValue::Dict(map) => current = map.get(key)?,
+            Record::Object(_) => current = current.get(key)?,
             _ => return None,
         }
     }
     Some(current)
 }
 
-fn is(value: &PyValue, path: &[&str], text: &str) -> bool {
-    matches!(at(value, path), Some(PyValue::Str(own)) if own.equals(text))
+fn is(value: &Record, path: &[&str], text: &str) -> bool {
+    matches!(at(value, path), Some(Record::String(own)) if own.as_str() == Some(text))
 }
 
-fn num(value: &PyValue, path: &[&str]) -> Option<f64> {
+fn num(value: &Record, path: &[&str]) -> Option<f64> {
     match at(value, path)? {
-        PyValue::Float(n) => Some(*n),
-        PyValue::Int(n) => n.to_string().parse().ok(),
+        Record::Float(n) => Some(*n),
+        Record::Integer(n) => n.to_string().parse().ok(),
         _ => None,
     }
 }
 
-fn flag(value: &PyValue, path: &[&str]) -> Option<bool> {
+fn flag(value: &Record, path: &[&str]) -> Option<bool> {
     match at(value, path)? {
-        PyValue::Bool(b) => Some(*b),
+        Record::Bool(b) => Some(*b),
         _ => None,
     }
 }
 
-fn is_null(value: &PyValue, path: &[&str]) -> bool {
-    matches!(at(value, path), Some(PyValue::None))
+fn is_null(value: &Record, path: &[&str]) -> bool {
+    matches!(at(value, path), Some(Record::Null))
 }
 
-fn list<'a>(value: &'a PyValue, path: &[&str]) -> &'a [PyValue] {
+fn list<'a>(value: &'a Record, path: &[&str]) -> &'a [Record] {
     match at(value, path) {
-        Some(PyValue::List(items)) => items,
+        Some(Record::Array(items)) => items,
         _ => &[],
     }
 }
@@ -140,7 +134,7 @@ impl Recorder {
     }
 }
 
-fn run(measured: &str, roofline: &str, kw: &Kw) -> (Option<PyValue>, Vec<String>) {
+fn run(measured: &str, roofline: &str, kw: &Kw) -> (Option<Record>, Vec<String>) {
     let (opts, errors) = st_opts(kw);
     if !errors.is_empty() {
         return (None, errors);
@@ -177,7 +171,7 @@ const M_ON: &str = r#"{"decode_tps": 46.7, "spec_on": true, "accept_len": 2.4818
 const M_ABSENT: &str = r#"{"decode_tps": 46.7, "spec_on": false, "accept_len": null, "completed": 16, "failed": 0, "measurement_ok": true}"#;
 const M_OFF: &str = r#"{"decode_tps": 20.0, "spec_on": false, "accept_len": null, "completed": 16, "failed": 0, "measurement_ok": true}"#;
 
-fn nr_spec(v: &Option<PyValue>) -> bool {
+fn nr_spec(v: &Option<Record>) -> bool {
     v.as_ref().is_some_and(|v| {
         is(v, &["verdict"], "NEEDS_RUBRIC")
             && is(v, &["failure_axis"], "establish")
@@ -194,7 +188,7 @@ pub fn run_self_test() -> SelfTestReport {
         failures: Vec::new(),
     };
     let verdict_is =
-        |v: &Option<PyValue>, x: &str| v.as_ref().is_some_and(|v| is(v, &["verdict"], x));
+        |v: &Option<Record>, x: &str| v.as_ref().is_some_and(|v| is(v, &["verdict"], x));
 
     let (v, e) = run(
         FIX_MEASURED,
@@ -383,7 +377,7 @@ pub fn run_self_test() -> SelfTestReport {
         FIX_ROOFLINE,
         &kw().authority("explore").nodes("60.1,66.8").balance(0.10),
     );
-    rec.check("T16", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && !is(v, &["failure_axis"], "balance") && flag(v, &["balance", "pass"]) == Some(false) && flag(v, &["balance", "gates_verdict"]) == Some(false) && !list(v, &["refuted_claims"]).iter().any(|c| matches!(at(c, &["claim"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.contains("VRAM")))) && list(v, &["diagnosis_hint"]).iter().any(|h| matches!(h, PyValue::Str(t) if t.to_utf8().is_some_and(|t| t.contains("서술"))))), "explore 밸런스 서술 계약 실패");
+    rec.check("T16", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && !is(v, &["failure_axis"], "balance") && flag(v, &["balance", "pass"]) == Some(false) && flag(v, &["balance", "gates_verdict"]) == Some(false) && !list(v, &["refuted_claims"]).iter().any(|c| matches!(at(c, &["claim"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("VRAM")))) && list(v, &["diagnosis_hint"]).iter().any(|h| matches!(h, Record::String(t) if t.as_str().is_some_and(|t| t.contains("서술"))))), "explore 밸런스 서술 계약 실패");
     let (v, e) = run(
         FIX_MEASURED,
         FIX_ROOFLINE,
@@ -407,7 +401,7 @@ pub fn run_self_test() -> SelfTestReport {
         "node_vram 미지정인데 balance 키가 생겼다",
     );
     let (v, e) = run(FIX_MEASURED, FIX_ROOFLINE, &kw().reference(60.0));
-    rec.check("T17", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "NEEDS_RUBRIC") && is(v, &["failure_axis"], "establish") && flag(v, &["rubric", "physical", "exceeds"]) == Some(true) && is_null(v, &["rubric", "floor"]) && is_null(v, &["rubric", "ratio_M_over_primary"]) && matches!(at(v, &["ask_user"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.contains("like-with-like")))), "물리 초과 문턱이 NEEDS_RUBRIC 이 아니다");
+    rec.check("T17", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "NEEDS_RUBRIC") && is(v, &["failure_axis"], "establish") && flag(v, &["rubric", "physical", "exceeds"]) == Some(true) && is_null(v, &["rubric", "floor"]) && is_null(v, &["rubric", "ratio_M_over_primary"]) && matches!(at(v, &["ask_user"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("like-with-like")))), "물리 초과 문턱이 NEEDS_RUBRIC 이 아니다");
     let (v, e) = run(FIX_MEASURED, FIX_ROOFLINE, &kw().reference(44.0));
     rec.check(
         "T17b",
@@ -424,7 +418,7 @@ pub fn run_self_test() -> SelfTestReport {
         .replace("\"spec_on\": true", "\"spec_on\": false")
         .replace("1.85", "1.0");
     let (v, e) = run(&md_off, FIX_ROOFLINE, &kw().reference(44.0));
-    rec.check("T17c", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "NEEDS_RUBRIC") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_fp")))), "spec off 에서 R_fp 상한을 쓰지 않았다");
+    rec.check("T17c", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "NEEDS_RUBRIC") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_fp")))), "spec off 에서 R_fp 상한을 쓰지 않았다");
     for bad in ["null", "NaN", "Infinity"] {
         let md = FIX_MEASURED.replace("34.0", bad);
         let (v, e) = run(&md, FIX_ROOFLINE, &kw().reference(41.0));
@@ -456,7 +450,7 @@ pub fn run_self_test() -> SelfTestReport {
             .spec("on")
             .e_search("hit"),
     );
-    rec.check("T18", e.is_empty() && nr_spec(&v) && matches!(v.as_ref().and_then(|v| at(v, &["reason"])), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.contains("expected_achievable"))), "spec on ∧ 결손이 SPEC_ACCEPT_LEN_MISSING 이 아니다");
+    rec.check("T18", e.is_empty() && nr_spec(&v) && matches!(v.as_ref().and_then(|v| at(v, &["reason"])), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("expected_achievable"))), "spec on ∧ 결손이 SPEC_ACCEPT_LEN_MISSING 이 아니다");
     for bad in ["0.5", "NaN", "true"] {
         let rf = roof(1.0, Some("measured"), None)
             .replace("\"accept_len\": 1.0", &format!("\"accept_len\": {bad}"));
@@ -476,7 +470,7 @@ pub fn run_self_test() -> SelfTestReport {
         &roof(ACC, None, None),
         &kw().authority("explore").reference(53.7).spec("on"),
     );
-    rec.check("T18c", e.is_empty() && nr_spec(&v) && matches!(v.as_ref().and_then(|v| at(v, &["rubric", "spec_axis", "basis"])), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.contains("부재"))), "출처 없는 accept_len 이 실측으로 승격됐다");
+    rec.check("T18c", e.is_empty() && nr_spec(&v) && matches!(v.as_ref().and_then(|v| at(v, &["rubric", "spec_axis", "basis"])), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("부재"))), "출처 없는 accept_len 이 실측으로 승격됐다");
     let (v, e) = run(
         M_ON,
         &roof(ACC, Some("measured"), Some("level_01/measured.json")),
@@ -486,7 +480,7 @@ pub fn run_self_test() -> SelfTestReport {
             .spec("on")
             .e_search("hit"),
     );
-    rec.check("T18d", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is_null(v, &["reason_code"]) && num(v, &["rubric", "physical", "limit_tps"]).is_some_and(|x| (x - 111.75).abs() < 0.02) && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_token"))) && is(v, &["rubric", "spec_axis", "accept_len_source"], "measured") && num(v, &["rubric", "floor"]).is_some_and(|f| f > 0.0) && !is_null(v, &["rubric", "ratio_M_over_primary"])), "실측 승계가 R_token PASS 로 판정되지 않았다");
+    rec.check("T18d", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is_null(v, &["reason_code"]) && num(v, &["rubric", "physical", "limit_tps"]).is_some_and(|x| (x - 111.75).abs() < 0.02) && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_token"))) && is(v, &["rubric", "spec_axis", "accept_len_source"], "measured") && num(v, &["rubric", "floor"]).is_some_and(|f| f > 0.0) && !is_null(v, &["rubric", "ratio_M_over_primary"])), "실측 승계가 R_token PASS 로 판정되지 않았다");
     let (v, e) = run(
         M_OFF,
         &roof(
@@ -496,24 +490,24 @@ pub fn run_self_test() -> SelfTestReport {
         ),
         &kw().authority("explore").spec("off").e_search("empty"),
     );
-    rec.check("T19", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is_null(v, &["reason_code"]) && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_fp"))) && flag(v, &["rubric", "spec_axis", "missing"]) == Some(false) && is(v, &["rubric", "spec_axis", "accept_len_source"], "declared-absent") && num(v, &["rubric", "floor"]).is_some_and(|f| f > 0.0)), "spec off 가 R_fp 정상 판정이 아니다");
+    rec.check("T19", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is_null(v, &["reason_code"]) && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_fp"))) && flag(v, &["rubric", "spec_axis", "missing"]) == Some(false) && is(v, &["rubric", "spec_axis", "accept_len_source"], "declared-absent") && num(v, &["rubric", "floor"]).is_some_and(|f| f > 0.0)), "spec off 가 R_fp 정상 판정이 아니다");
     let (v, e) = run(
         M_ON,
         &roof(ACC, Some("measured"), None),
         &kw().authority("explore").reference(53.7).spec("off"),
     );
-    rec.check("T19b", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_token"))) && matches!(at(v, &["rubric", "spec_axis", "mismatch"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("YES")))), "선언 off ↔ 실측 on 불일치가 측정 우선·기재로 처리되지 않았다");
+    rec.check("T19b", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_token"))) && matches!(at(v, &["rubric", "spec_axis", "mismatch"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("YES")))), "선언 off ↔ 실측 on 불일치가 측정 우선·기재로 처리되지 않았다");
     let roof_c = r#"{"R_fp": 30.0, "R_token": 90.0, "expected_achievable": 31.5, "accept_len": 3.0, "accept_len_source": "declared", "accept_len_evidence": "argv(--accept-len)"}"#;
     let (v, e) = run(M_OFF, roof_c, &kw().authority("explore").spec("off"));
     let basis = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "basis"]))
-        .map(|b| b.display_text().to_utf8().unwrap_or_default())
+        .map(|b| b.display())
         .unwrap_or_default();
     let mismatch = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "mismatch"]))
-        .map(|b| b.display_text().to_utf8().unwrap_or_default())
+        .map(|b| b.display())
         .unwrap_or_default();
     rec.check(
         "T19c",
@@ -530,19 +524,19 @@ pub fn run_self_test() -> SelfTestReport {
         &roof(1.0, Some("declared-absent"), None),
         &kw().authority("explore").spec("off"),
     );
-    rec.check("T19d", e.is_empty() && v.as_ref().is_some_and(|v| is_null(v, &["rubric", "spec_axis", "mismatch"]) && matches!(at(v, &["rubric", "spec_axis", "basis"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.contains("정상")))), "off ∧ declared-absent 1.0 에 불일치가 잘못 기재됐다");
+    rec.check("T19d", e.is_empty() && v.as_ref().is_some_and(|v| is_null(v, &["rubric", "spec_axis", "mismatch"]) && matches!(at(v, &["rubric", "spec_axis", "basis"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("정상")))), "off ∧ declared-absent 1.0 에 불일치가 잘못 기재됐다");
     let (v, e) = run(
         M_ABSENT,
         &roof(ACC, Some("declared"), Some("argv(--accept-len)")),
         &kw().authority("explore").reference(53.7).spec("on"),
     );
-    rec.check("T20", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is(v, &["rubric", "spec_axis", "accept_len_source"], "declared") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_token")))), "declared provenance 가 R_token 판정으로 드러나지 않았다");
+    rec.check("T20", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is(v, &["rubric", "spec_axis", "accept_len_source"], "declared") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_token")))), "declared provenance 가 R_token 판정으로 드러나지 않았다");
     let (v, e) = run(
         M_ON,
         &roof(ACC, None, None),
         &kw().authority("explore").reference(53.7),
     );
-    rec.check("T21", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is(v, &["rubric", "spec_axis", "declared"], "unknown") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(PyValue::Str(t)) if t.to_utf8().is_some_and(|t| t.starts_with("R_token")))), "unknown 이 종전 동작(measured.spec_on → R_token)을 보존하지 않았다");
+    rec.check("T21", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && is(v, &["rubric", "spec_axis", "declared"], "unknown") && matches!(at(v, &["rubric", "physical", "limit_source"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.starts_with("R_token")))), "unknown 이 종전 동작(measured.spec_on → R_token)을 보존하지 않았다");
     let (v, e) = run(
         M_ON,
         &roof(1.0, None, None),

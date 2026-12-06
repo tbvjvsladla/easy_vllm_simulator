@@ -16,7 +16,7 @@
    grep 해 결여 심볼(`layout()`/6-arg `from_blob`)이 **그 후보 베이스엔 존재함**을 사전 증명한 뒤에만 승격(무증거 오버라이드 금지).
    절차 정본·HITL 레이어 = `.claude/rules/workflow.md` S3 Model-C NGC 오버라이드. NGC torch ↔ PyPI torch 의존성 충돌은
    `use_existing_torch.py` 로 pyproject 의 torch류 라인을 비활성화해 NGC torch 를 그대로 링크(설치 순서/충돌 해소). 선언 torch 충실(안정>성능).
-2. **인터랙티브 컨테이너**: `docker run -d` NGC 26.03, env `TORCH_CUDA_ARCH_LIST=12.1a MAX_JOBS=N`, ccache(`PATH=/usr/lib/ccache:$PATH`), repo·NAS·ccache 마운트.
+2. **인터랙티브 컨테이너**: 저장소 루트에서 `bash .claude/skills/terraforming_node/scripts/scan_node.sh --resolve-build-method --topology <single|multi> --build-method docker` 로 설치 manifest 를 확인한다(멀티는 메인에서 실행). 출력이 `docker` 이고 종료 코드가 0이면 `docker run -d` 로 NGC 26.03, env `TORCH_CUDA_ARCH_LIST=12.1a MAX_JOBS=N`, ccache(`PATH=/usr/lib/ccache:$PATH`), repo·NAS·ccache 마운트를 사용한다.
 3. **빌드 루프(무제한·HITL)**: `/etc/pip/constraint.txt` 비우기 → `git clone --branch v<버전> vllm` → `python3 use_existing_torch.py`(NGC torch 사용) →
    build-system.requires **수동 설치**(`--no-build-isolation` 전제) → `pip install --no-build-isolation -e .` 컴파일 →
    실패 시 `classify_failure` → LLM 패치 제안(bjk110 힌트) → **Model-C HITL** → 소스 패치 → ccache 증분 재컴파일.
@@ -115,6 +115,15 @@
 - **이미지 네이밍 불변식 보존**: 빌드-바깥 lib 은 범용(flashinfer 처럼) — DSA 안 쓰는 모델은 무시. 모델-키잉 이미지 ✗.
   첫 사례 = `10-deepgemm.sh`(DeepSeek-V4-Flash).
 
+### 4.2 슬롯 위상 오배정과 미검증 슬롯 (workflow.md §3+1+1 슬롯 판정에서 이동)
+
+- **위상 오배정의 실증**: 동일 게이트 완화를 런타임 `.pth`로 시도했으나 vllm/ray 워커가 site-init을 안 타 불발했고(발화 0회),
+  소스 패치는 전 프로세스에 균일하게 먹었다(`build_patches/30-mxfp4-triton-sm121.sh` 헤더). 런타임 슬롯은 "먹었는지"를
+  반드시 로그로 실증한다.
+- ⚠ **`build_patches_src/` 는 미검증 슬롯이다** — 배관(Dockerfile 스탠자·순서·fail-loud 게이트)은 동작함이 확인됐으나(적용 92파일·
+  무결성 검증 통과), 그 위에서 서빙에 성공한 사례가 아직 없다(첫 사용 = `testlog_26080223`, 이식 3회 실패). 쓰는 사람이 첫 검증자이며,
+  실패해도 슬롯 탓인지 이식 내용 탓인지 먼저 가른다. 성공 사례가 나오면 이 표기를 지운다.
+
 ### 4.1 빌드 원장(build ledger) — `/opt/easy-vllm/build_ledger.json` (2026-09-21 · plan_26092119 §4.5)
 
 **왜**: 패치는 skip 과 적용을 **둘 다 `exit 0`** 으로 끝낸다 — skip 은 `[50-…] skip — SM12X_PORT=0 …` 같은 자유 문장뿐이었다.
@@ -159,3 +168,15 @@
 `체크포인트-교체`. build_patches 로도 stock vLLM 이 **구조적 불가**(arch-wall, 예 GB10 sm_121 DeepSeek-V4)면 위 사다리로
 에스컬레이션한다(fork 핀 = 1급 HITL 오버라이드). 절차 정본 = `.claude/rules/workflow.md` S3 · 거버넌스 요약은
 SKILL.md §escalation(기존모델 회귀 재스모크·단일 변종-트랙·무증거 오버라이드 금지).
+
+### 5.1 자체 이식 칸 — 착수 전 선판정 (workflow.md §자체 이식 칸에서 이동)
+
+포크 전체를 핀하기 전에 참조 포크를 분석해 우리 빌드 패치안을 만든다. 단 아래 신호에 걸리면 착수하지 말고 포크 핀으로 간다
+(2026-08-02 실증 — `testlog_26080223`):
+
+1. **PR 이 상위 스택 리팩터를 전제**하는가 — PR 델타 밖 파일이 PR 변경의 호출자/피호출자면 스택 경계가 갈라진다.
+2. **되돌림 비율** — "드리프트 위에 얹힘"으로 제외해야 하는 파일이 많을수록 그 브랜치 상태에 깊이 묶여 있다.
+3. **merge-base 거리** — 목표 태그와 merge-base 사이 드리프트가 PR 델타보다 크게 우세하면 불리하다.
+
+착수 시 검증 순서(비용 절감용이며 가능성 판정은 못 한다): merge-base 분리 → 버킷 분류 → 3-way → 이식후 심볼 triage →
+pyflakes 기준선 대비 증분 → 부재 모듈 검사 → AST 시그니처 대조 → import 시험 → 서빙 스모크(유일한 중재자).

@@ -4,8 +4,7 @@
 //! with a trailing `?`). Matching is code-point based; `\d` is Unicode decimal, `\s` is `str.isspace()`, `\w` is
 //! alphanumeric or `_`. The first successful path in priority order is the match, as in CPython's engine.
 
-use crate::py;
-use agent_runtime_support::pystr::is_decimal_digit;
+use agent_runtime_support::decimal::is_decimal as is_decimal_digit;
 
 #[derive(Debug, Clone)]
 enum Item {
@@ -32,7 +31,15 @@ enum Node {
     Group(Box<Node>, Option<usize>),
     Seq(Vec<Node>),
     Alt(Vec<Node>),
-    Rep(Box<Node>, usize, usize, bool),
+    Rep(Repetition),
+}
+
+#[derive(Debug, Clone)]
+struct Repetition {
+    inner: Box<Node>,
+    min: usize,
+    max: usize,
+    greedy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -215,21 +222,30 @@ impl Parser<'_> {
         } else {
             true
         };
-        Node::Rep(Box::new(atom), min, max, greedy)
+        Node::Rep(Repetition {
+            inner: Box::new(atom),
+            min,
+            max,
+            greedy,
+        })
     }
 }
 
 type Caps = Vec<Option<(usize, usize)>>;
 type K<'k> = &'k mut dyn FnMut(&mut Caps, usize) -> bool;
 
+fn is_word(character: char) -> bool {
+    character == '_' || character.is_alphanumeric()
+}
+
 fn item_hit(it: &Item, c: char) -> bool {
     match it {
         Item::Ch(x) => c == *x,
         Item::Range(a, b) => c >= *a && c <= *b,
-        Item::Digit => is_decimal_digit(c as u32),
-        Item::Space => py::is_space(c),
-        Item::NotSpace => !py::is_space(c),
-        Item::Word => py::is_word(c),
+        Item::Digit => is_decimal_digit(c),
+        Item::Space => c.is_whitespace(),
+        Item::NotSpace => !c.is_whitespace(),
+        Item::Word => is_word(c),
     }
 }
 
@@ -238,10 +254,10 @@ fn atom_hit(n: &Node, c: char) -> Option<bool> {
         Node::Ch(x) => c == *x,
         Node::Any => c != '\n',
         Node::Class(items, neg) => items.iter().any(|it| item_hit(it, c)) != *neg,
-        Node::Digit => is_decimal_digit(c as u32),
-        Node::Space => py::is_space(c),
-        Node::NotSpace => !py::is_space(c),
-        Node::Word => py::is_word(c),
+        Node::Digit => is_decimal_digit(c),
+        Node::Space => c.is_whitespace(),
+        Node::NotSpace => !c.is_whitespace(),
+        Node::Word => is_word(c),
         _ => return None,
     })
 }
@@ -261,8 +277,8 @@ fn m(s: &[char], n: &Node, pos: usize, caps: &mut Caps, k: K) -> bool {
         Node::Start => pos == 0 && k(caps, pos),
         Node::End => (pos == s.len() || (pos + 1 == s.len() && s[pos] == '\n')) && k(caps, pos),
         Node::Boundary => {
-            let before = pos > 0 && py::is_word(s[pos - 1]);
-            let after = pos < s.len() && py::is_word(s[pos]);
+            let before = pos > 0 && is_word(s[pos - 1]);
+            let after = pos < s.len() && is_word(s[pos]);
             before != after && k(caps, pos)
         }
         Node::Seq(v) => seq(s, v, 0, pos, caps, k),
@@ -288,7 +304,7 @@ fn m(s: &[char], n: &Node, pos: usize, caps: &mut Caps, k: K) -> bool {
                 false
             })
         }
-        Node::Rep(inner, min, max, greedy) => rep(s, inner, *min, *max, *greedy, 0, pos, caps, k),
+        Node::Rep(repetition) => rep(s, repetition, 0, pos, caps, k),
     }
 }
 
@@ -301,34 +317,36 @@ fn seq(s: &[char], v: &[Node], idx: usize, pos: usize, caps: &mut Caps, k: K) ->
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rep(
     s: &[char],
-    n: &Node,
-    min: usize,
-    max: usize,
-    greedy: bool,
+    repetition: &Repetition,
     count: usize,
     pos: usize,
     caps: &mut Caps,
     k: K,
 ) -> bool {
     let more = |caps: &mut Caps, k: K| {
-        count < max
-            && m(s, n, pos, caps, &mut |c: &mut Caps, p: usize| {
-                if p == pos && count >= min {
-                    return false;
-                }
-                rep(s, n, min, max, greedy, count + 1, p, c, k)
-            })
+        count < repetition.max
+            && m(
+                s,
+                &repetition.inner,
+                pos,
+                caps,
+                &mut |c: &mut Caps, p: usize| {
+                    if p == pos && count >= repetition.min {
+                        return false;
+                    }
+                    rep(s, repetition, count + 1, p, c, k)
+                },
+            )
     };
-    if greedy {
+    if repetition.greedy {
         if more(caps, k) {
             return true;
         }
-        count >= min && k(caps, pos)
+        count >= repetition.min && k(caps, pos)
     } else {
-        if count >= min && k(caps, pos) {
+        if count >= repetition.min && k(caps, pos) {
             return true;
         }
         more(caps, k)

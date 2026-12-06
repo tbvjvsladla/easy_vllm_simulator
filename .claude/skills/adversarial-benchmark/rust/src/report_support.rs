@@ -2,250 +2,315 @@
 //! use (`na`, `fnum`, `scalar`, table cells), the small text readers (`_read_text`, the two key lookups, the
 //! manifest path labels), the JSON loader that ends the program with status 2, and the repository-root walk.
 //!
-//! All of it mirrors Python on dynamically typed [`PyValue`]s: a wrong-typed argument fails with the exception
+//! Report values use ordered JSON records. A wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
+use crate::error::ErrorKind;
 
-use crate::cli::os_error_text;
+use agent_runtime_support::decimal;
+
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::cli::os_path_error;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pyformat::{float_remainder, percent_float};
-use crate::pyfs;
-use crate::pynumber::float_call;
-use crate::pyops::num_of;
-use crate::pystr::{is_decimal_digit, is_python_space, lit, PyStr};
-use crate::pyvalue::PyValue;
-use crate::repeat_api_cli::load_failure;
-use crate::unicode_digit_tables::DIGIT_ONLY;
+use crate::pyfs as fs;
+use agent_runtime_support::json::wire::{EncodeError, Record, Text};
+use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
+use agent_runtime_support::serde_json::Value;
+use std::path::{Path, PathBuf};
+
+mod float_format;
+use self::float_format::{float_remainder, percent_float};
 
 pub type Res<T> = Result<T, Failure>;
 
-pub fn py(text: &str) -> PyStr {
-    PyStr::new(text)
+/// Text used by the existing reports for S1 JSON values. Only nested strings are quoted.
+pub(crate) fn display_json(value: &Value) -> String {
+    json_text(value, JsonText::Display)
 }
 
-/// `str(value)`.
-pub fn display(value: &PyValue) -> PyStr {
-    value.display_text()
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonText {
+    Display,
+    Wire,
+    AsciiWire,
+    AsciiTight,
+    AsciiSorted,
+    Pretty,
+}
+
+/// Preserve the established JSON spelling while walking native ordered values.
+pub(crate) fn json_text(value: &Value, style: JsonText) -> String {
+    format_json_text(value, style, None).expect("unbounded JSON layout")
+}
+
+/// The CLI pretty encoder has the same generator and float-call limits as the wire encoder.
+pub(crate) fn cli_pretty_json(value: &Value) -> Result<String, EncodeError> {
+    format_json_text(
+        value,
+        JsonText::Pretty,
+        Some(crate::json_stream::PYTHON_RECURSION_LIMIT - 5),
+    )
+}
+
+fn format_json_text(
+    value: &Value,
+    style: JsonText,
+    max_depth: Option<usize>,
+) -> Result<String, EncodeError> {
+    fn write_string(value: &str, text: &mut String, style: JsonText) {
+        if style == JsonText::Display {
+            text.push_str(&exact::repr_str(value));
+        } else {
+            agent_runtime_support::json::wire::push_json_str(
+                text,
+                value,
+                matches!(
+                    style,
+                    JsonText::AsciiWire | JsonText::AsciiTight | JsonText::AsciiSorted
+                ),
+            );
+        }
+    }
+
+    fn newline(text: &mut String, depth: usize) {
+        text.push('\n');
+        for _ in 0..depth {
+            text.push_str("  ");
+        }
+    }
+
+    fn separator(text: &mut String, position: usize, depth: usize, style: JsonText) {
+        if position != 0 {
+            text.push_str(
+                if matches!(style, JsonText::Pretty | JsonText::AsciiTight) {
+                    ","
+                } else {
+                    ", "
+                },
+            );
+        }
+        if style == JsonText::Pretty {
+            newline(text, depth);
+        }
+    }
+
+    fn write(
+        value: &Value,
+        text: &mut String,
+        depth: usize,
+        style: JsonText,
+        max_depth: Option<usize>,
+    ) -> Result<(), EncodeError> {
+        if max_depth.is_some_and(|limit| {
+            depth >= limit
+                && (value.is_array()
+                    || value.is_object()
+                    || value.as_number().is_some_and(|number| number.is_f64()))
+        }) {
+            return Err(EncodeError::TooDeep);
+        }
+        match value {
+            Value::Null => text.push_str(if style == JsonText::Display {
+                "None"
+            } else {
+                "null"
+            }),
+            Value::Bool(true) => text.push_str(if style == JsonText::Display {
+                "True"
+            } else {
+                "true"
+            }),
+            Value::Bool(false) => text.push_str(if style == JsonText::Display {
+                "False"
+            } else {
+                "false"
+            }),
+            Value::Number(number) => {
+                let spelling = if number.is_f64() {
+                    // Reports display historical exponents such as `1e-05` and `1e+16`.
+                    exact::float_repr(number.as_f64().expect("finite JSON number"))
+                } else {
+                    number.to_string()
+                };
+                text.push_str(&spelling);
+            }
+            Value::String(value) if depth != 0 || style != JsonText::Display => {
+                write_string(value, text, style);
+            }
+            Value::String(value) => text.push_str(value),
+            Value::Array(items) => {
+                text.push('[');
+                for (position, item) in items.iter().enumerate() {
+                    separator(text, position, depth + 1, style);
+                    write(item, text, depth + 1, style, max_depth)?;
+                }
+                if style == JsonText::Pretty && !items.is_empty() {
+                    newline(text, depth);
+                }
+                text.push(']');
+            }
+            Value::Object(fields) => {
+                text.push('{');
+                let mut write_member = |position, key: &str, value| {
+                    separator(text, position, depth + 1, style);
+                    write_string(key, text, style);
+                    text.push_str(if style == JsonText::AsciiTight {
+                        ":"
+                    } else {
+                        ": "
+                    });
+                    write(value, text, depth + 1, style, max_depth)
+                };
+                if style == JsonText::AsciiSorted {
+                    let mut ordered: Vec<_> = fields.iter().collect();
+                    ordered.sort_unstable_by_key(|(key, _)| *key);
+                    for (position, (key, value)) in ordered.into_iter().enumerate() {
+                        write_member(position, key, value)?;
+                    }
+                } else {
+                    for (position, (key, value)) in fields.iter().enumerate() {
+                        write_member(position, key, value)?;
+                    }
+                }
+                if style == JsonText::Pretty && !fields.is_empty() {
+                    newline(text, depth);
+                }
+                text.push('}');
+            }
+        }
+        Ok(())
+    }
+    let mut text = String::default();
+    write(value, &mut text, 0, style, max_depth)?;
+    Ok(text)
 }
 
 /// `SystemExit(code)` as the failure the API transport reports (`type` `SystemExit`, `message` the code).
 pub fn system_exit(code: i32) -> Failure {
-    Failure::new("SystemExit", &code.to_string())
+    Failure::Exit(code)
 }
 
 /// What a program writes to `sys.stderr` while it runs. Kept apart from stdout so a failing call still reports
 /// everything written before it failed.
 #[derive(Default, Clone)]
 pub struct Diagnostics {
-    text: PyStr,
+    text: String,
 }
 
 impl Diagnostics {
-    pub fn write(&mut self, text: &PyStr) {
-        self.text.push_py(text);
+    pub fn write(&mut self, text: impl std::fmt::Display) {
+        use std::fmt::Write;
+        let _ = write!(self.text, "{text}");
     }
 
     pub fn write_str(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
-    pub fn text(&self) -> &PyStr {
+    pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn into_text(self) -> PyStr {
+    pub fn into_text(self) -> String {
         self.text
     }
 }
 
-// ── whitespace and digit predicates ───────────────────────────────────────────
-
-fn is_digit_char(code_point: u32) -> bool {
-    is_decimal_digit(code_point)
-        || DIGIT_ONLY
-            .binary_search_by(|&(first, last)| {
-                if code_point < first {
-                    std::cmp::Ordering::Greater
-                } else if code_point > last {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
-}
-
 /// `text.strip().upper()` is one of the given upper-case ASCII spellings (no non-ASCII character upper-cases to an
 /// ASCII letter or `/`, so comparing the ASCII-folded form is exact). Nothing is allocated.
-fn stripped_upper_is(text: &PyStr, spellings: &[&str]) -> bool {
-    let points = text.code_points();
-    let start = points
+fn stripped_upper_is(text: &str, spellings: &[&str]) -> bool {
+    let text = text.trim();
+    spellings
         .iter()
-        .position(|&p| !is_python_space(p))
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| !is_python_space(p))
-        .map_or(start, |last| last + 1);
-    let core = &points[start..end];
-    spellings.iter().any(|spelling| {
-        spelling.len() == core.len()
-            && spelling
-                .bytes()
-                .zip(core)
-                .all(|(expected, &actual)| fold_ascii_upper(actual) == u32::from(expected))
-    })
+        .any(|spelling| text.eq_ignore_ascii_case(spelling))
 }
 
-fn fold_ascii_upper(code_point: u32) -> u32 {
-    if (u32::from('a')..=u32::from('z')).contains(&code_point) {
-        code_point - 32
-    } else {
-        code_point
-    }
-}
-
-/// `v is None or (isinstance(v, str) and v.strip().upper() in ("", "NA", "N/A"))`.
-fn is_missing(value: &PyValue) -> bool {
-    match value.peel() {
-        PyValue::None => true,
-        PyValue::Str(text) => stripped_upper_is(text, &["", "NA", "N/A"]),
-        _ => false,
-    }
-}
-
-/// `na(v, suffix)` of `render_report`: `N/A` for a missing value, else `"%s%s" % (v, suffix)`.
-pub fn na_with_suffix(value: &PyValue, suffix: &PyValue) -> PyStr {
-    if is_missing(value) {
-        return lit!("N/A");
-    }
-    let mut text = display(value);
-    text.push_py(&display(suffix));
-    text
-}
-
-/// `na(v)` of `render_report`/`render_max_report` without a suffix: `N/A` or `str(v)`.
-pub fn na(value: &PyValue) -> PyStr {
-    if is_missing(value) {
-        lit!("N/A")
-    } else {
-        display(value)
-    }
-}
-
-/// `_cell(v)`: `N/A` or the text with whitespace runs collapsed and `|` escaped, so a table row cannot break.
-pub fn table_cell(value: &PyValue) -> PyStr {
-    if is_missing(value) {
-        return lit!("N/A");
-    }
-    let shown = display(value);
-    let mut out: Vec<u32> = Vec::with_capacity(shown.len());
-    let mut first = true;
-    for word in shown
-        .code_points()
-        .split(|&p| is_python_space(p))
-        .filter(|word| !word.is_empty())
+pub(crate) fn na_field(value: CampaignField<'_>) -> String {
+    if value.is_null()
+        || value
+            .text()
+            .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
     {
-        if !first {
-            out.push(u32::from(' '));
-        }
-        first = false;
-        for &p in word {
-            if p == u32::from('|') {
-                out.push(u32::from('\\'));
-            }
-            out.push(p);
-        }
+        String::from("N/A")
+    } else {
+        value.display_text()
     }
-    PyStr::from_code_points(out)
 }
 
-/// `fnum(v, fmt, suffix)`: `(fmt % float(v)) + suffix`, or `N/A` when that raises `TypeError` or `ValueError`.
-/// Any other exception (an integer too large for a float, a zero divisor, ...) is not caught by the original.
-pub fn fnum(value: &PyValue, fmt: &PyValue, suffix: &PyValue) -> Res<PyValue> {
-    let not_available = || Ok(PyValue::Str(lit!("N/A")));
-    let number = match float_call(value.peel()) {
+pub(crate) fn na_json(value: &Value) -> String {
+    let missing = value.is_null()
+        || value.as_str().is_some_and(|text| {
+            let text = text.trim_matches(|ch: char| ch.is_whitespace());
+            text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("N/A")
+        });
+    if missing {
+        String::from("N/A")
+    } else {
+        display_json(value)
+    }
+}
+
+fn collapse_cell(shown: String) -> String {
+    let words: Vec<_> = shown.split_whitespace().collect();
+    words.join(" ").replace('|', "\\|")
+}
+
+pub(crate) fn format_numeric(
+    value: CampaignField<'_>,
+    fmt: CampaignField<'_>,
+    suffix: CampaignField<'_>,
+) -> Res<CampaignRecord> {
+    let not_available = || Ok(CampaignRecord::from_text(String::from("N/A")));
+    let number = match value.coerce_float() {
         Ok(number) => number,
         Err(error) if error.is_type_or_value_error() => return not_available(),
         Err(error) => return Err(error.into()),
     };
-    let formatted = match fmt.peel() {
-        PyValue::Str(layout) => match percent_float(layout.code_points(), number) {
-            Ok(points) => PyValue::Str(PyStr::from_code_points(points)),
+    if let Some(layout) = fmt.text() {
+        let mut head = match percent_float(&layout, number) {
+            Ok(text) => text,
             Err(failure) if is_type_or_value(&failure) => return not_available(),
             Err(failure) => return Err(failure),
-        },
-        other => match num_of(other) {
-            Some(left) => float_remainder(&left, number)?,
-            None => return not_available(),
-        },
-    };
-    match (formatted, suffix.peel()) {
-        (PyValue::Str(mut head), PyValue::Str(tail)) => {
-            head.push_py(tail);
-            Ok(PyValue::Str(head))
-        }
-        (PyValue::Float(head), tail) => match num_of(tail) {
-            Some(addend) => Ok(PyValue::Float(
-                head + addend.to_f64().map_err(Failure::from)?,
-            )),
+        };
+        let Some(tail) = suffix.text() else {
+            return not_available();
+        };
+        head.push_str(&tail);
+        Ok(CampaignRecord::Native(head.into()))
+    } else if let Some(left) = fmt.number() {
+        let head = float_remainder(&left, number)?;
+        match suffix.number() {
+            Some(addend) => Ok(CampaignRecord::from_float(head + addend.to_f64()?)),
             None => not_available(),
-        },
-        _ => not_available(),
+        }
+    } else {
+        not_available()
     }
 }
 
 fn is_type_or_value(failure: &Failure) -> bool {
-    matches!(failure.class, "TypeError" | "ValueError")
+    matches!(
+        failure,
+        Failure::Builtin(ErrorKind::TypeError | ErrorKind::ValueError, _)
+    )
 }
 
-/// `fnum(v)` with the default format `%.2f` and no suffix, as a string.
-pub fn fnum_default(value: &PyValue) -> Res<PyStr> {
-    match fnum(
-        value,
-        &PyValue::str("%.2f"),
-        &PyValue::Str(PyStr::default()),
-    )? {
-        PyValue::Str(text) => Ok(text),
-        other => Ok(display(&other)),
+fn format_report_number(value: CampaignField<'_>) -> Res<String> {
+    match value.coerce_float() {
+        Ok(number) => Ok(format_fixed_decimal(number, 2)),
+        Err(error) if error.is_type_or_value_error() => Ok(String::from("N/A")),
+        Err(error) => Err(error.into()),
     }
 }
 
-/// `scalar(v)` of the certificate writer: a flat-YAML scalar. `N/A` for missing, `true`/`false` for booleans, the
-/// text otherwise, double-quoted when it holds a character YAML would read as syntax (and is not a plain number).
-pub fn yaml_scalar(value: &PyValue) -> PyStr {
-    match value.peel() {
-        PyValue::None => return lit!("N/A"),
-        PyValue::Bool(flag) => return py(if *flag { "true" } else { "false" }),
-        _ => {}
-    }
-    let text = display(value);
+fn yaml_scalar_text(text: String) -> String {
     if stripped_upper_is(&text, &["", "NA"]) {
-        return lit!("N/A");
+        return "N/A".to_owned();
     }
-    let needs_quote = text
-        .code_points()
-        .iter()
-        .any(|&p| matches!(char::from_u32(p), Some(':' | '#' | ' ' | '\'' | '"')));
-    if needs_quote {
-        let digits_only: Vec<u32> = text
-            .code_points()
-            .iter()
-            .copied()
-            .filter(|&p| p != u32::from('.') && p != u32::from('-'))
-            .collect();
-        let is_plain_number =
-            !digits_only.is_empty() && digits_only.iter().all(|&p| is_digit_char(p));
-        if !is_plain_number {
-            let mut out = vec![u32::from('"')];
-            for &p in text.code_points() {
-                if p == u32::from('"') {
-                    out.push(u32::from('\\'));
-                }
-                out.push(p);
-            }
-            out.push(u32::from('"'));
-            return PyStr::from_code_points(out);
+    if text.contains([':', '#', ' ', '\'', '"']) {
+        let mut digits = text.chars().filter(|&c| c != '.' && c != '-').peekable();
+        if digits.peek().is_none() || !digits.all(decimal::is_digit) {
+            return format!("\"{}\"", text.replace('"', "\\\""));
         }
     }
     text
@@ -255,82 +320,55 @@ pub fn yaml_scalar(value: &PyValue) -> PyStr {
 
 /// `os.stat(value)`'s argument check for a value that is not a string: integers are file descriptors (never a
 /// directory here), anything else is the `TypeError` `os.path.isdir` lets through.
-pub fn stat_path_argument(value: &PyValue) -> Res<()> {
-    match value.peel() {
-        PyValue::Int(_) | PyValue::Bool(_) => Ok(()),
-        other => Err(Failure::new(
-            "TypeError",
+pub(crate) fn stat_path_argument(kind: &str) -> Res<()> {
+    match kind {
+        "int" | "bool" => Ok(()),
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "stat: path should be string, bytes, os.PathLike or integer, not {}",
-                other.type_name()
+                other
             ),
         )),
     }
 }
 
-fn current_directory() -> PyStr {
-    use std::os::unix::ffi::OsStrExt;
-    std::env::current_dir()
-        .map(|dir| PyStr::from_surrogateescape(dir.as_os_str().as_bytes()))
-        .unwrap_or_default()
-}
-
-/// `repo_root(start)`: the nearest ancestor of `abspath(start)` holding a `.git` directory, else the working
-/// directory. (The original loops forever on a path whose parent is itself, such as `//x`; this stops and returns
-/// the working directory.)
-pub fn repo_root(start: &PyValue) -> Res<PyStr> {
-    let mut directory = ospath::abspath(&ospath::fspath(start)?)?;
-    while !directory.equals("/") {
-        if ospath::isdir(&ospath::join_all(&directory, &[".git"])) {
+/// Find the nearest ancestor of `start` containing a Git directory.
+pub(crate) fn repo_root(start: &Path) -> Res<PathBuf> {
+    let mut directory = ospath::abspath(start)?;
+    while directory.as_os_str() != "/" {
+        if ospath::isdir(&directory.join(".git")) {
             return Ok(directory);
         }
         let parent = ospath::dirname(&directory);
-        if parent == directory {
+        if parent.as_os_str() == directory.as_os_str() {
             break;
         }
         directory = parent;
     }
-    Ok(current_directory())
+    Ok(std::env::current_dir().unwrap_or_default())
 }
 
 // ── reading text ──────────────────────────────────────────────────────────────
 
 /// Universal newlines: `\r\n` and a lone `\r` read as `\n`.
-fn universal_newlines(points: Vec<u32>) -> PyStr {
-    let mut out = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        if points[index] == 13 {
-            out.push(10);
-            if points.get(index + 1) == Some(&10) {
-                index += 1;
-            }
-        } else {
-            out.push(points[index]);
-        }
-        index += 1;
-    }
-    PyStr::from_code_points(out)
+fn universal_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// `open(path, encoding="utf-8", errors="ignore").read()`: undecodable bytes are dropped.
-pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> PyStr {
-    let mut points = Vec::with_capacity(bytes.len());
+pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
         match std::str::from_utf8(rest) {
-            Ok(text) => {
-                points.extend(text.chars().map(u32::from));
+            Ok(part) => {
+                text.push_str(part);
                 break;
             }
             Err(error) => {
                 let (valid, after) = rest.split_at(error.valid_up_to());
-                points.extend(
-                    std::str::from_utf8(valid)
-                        .expect("prefix is valid")
-                        .chars()
-                        .map(u32::from),
-                );
+                text.push_str(std::str::from_utf8(valid).expect("prefix is valid"));
                 match error.error_len() {
                     Some(length) => rest = &after[length..],
                     None => break,
@@ -338,83 +376,101 @@ pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> PyStr {
             }
         }
     }
-    universal_newlines(points)
+    universal_newlines(&text)
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: each undecodable run becomes `U+FFFD`.
-pub fn lossy_text_replacing_errors(bytes: &[u8]) -> PyStr {
+pub fn lossy_text_replacing_errors(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    universal_newlines(text.chars().map(u32::from).collect())
+    universal_newlines(&text)
 }
 
 /// `_read_text(path)`: the file's text (undecodable bytes replaced), or `""` for anything that is an `OSError` or a
 /// `TypeError` (a missing file, a directory, a path that is not text).
-pub fn read_text_or_empty(path: &PyValue) -> Res<PyStr> {
-    let Ok(path) = ospath::fspath(path) else {
-        return Ok(PyStr::default());
+pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<String> {
+    let Ok(path) = path.as_record_field().path() else {
+        return Ok(String::new());
     };
-    match pyfs::read_bytes(&path) {
+    match fs::read_bytes(&path) {
         Ok(bytes) => Ok(lossy_text_replacing_errors(&bytes)),
-        Err(failure) if failure.class == "ValueError" => Err(failure),
-        Err(_) => Ok(PyStr::default()),
+        Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
+        Err(_) => Ok(String::new()),
     }
 }
 
 /// `open(path, encoding="utf-8").read()` with strict decoding: `Ok(None)` for an `OSError`, the decoder's failure
 /// otherwise.
-pub fn read_text_strict_or_none(path: &PyValue) -> Res<Option<PyStr>> {
-    let path = ospath::fspath(path)?;
-    match pyfs::read_bytes(&path) {
-        Ok(bytes) => match crate::pyjson::decode_file_text(&bytes) {
-            Ok(text) => Ok(Some(text)),
-            Err(error) => Err(load_failure(&error)),
-        },
-        Err(failure) if failure.class == "ValueError" => Err(failure),
+pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<String>> {
+    let path = path.as_record_field().path()?;
+    match fs::read_bytes(&path) {
+        Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
+        Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
         Err(_) => Ok(None),
     }
 }
 
+fn parse_report_record(bytes: &[u8]) -> Res<CampaignRecord> {
+    CampaignRecord::parse_file(bytes)
+        .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
+}
+
+pub(crate) fn read_report_record(path: &Path) -> Res<CampaignRecord> {
+    parse_report_record(&fs::read_bytes(path)?)
+}
+
+pub(crate) fn load_report_record_or_exit(
+    path: &Path,
+    tag: &str,
+    label: &str,
+    diagnostics: &mut Diagnostics,
+) -> Res<CampaignRecord> {
+    report_load_outcome(
+        load_report_file(path, parse_report_record),
+        tag,
+        || label.to_owned(),
+        diagnostics,
+    )
+}
+
 /// `load(path, label)` of the three renderers: the JSON document of a file, or — for any exception — a line
 /// `"<tag> ERROR <label>: <reason>"` on stderr and `SystemExit(2)`.
-pub fn load_json_or_exit(
-    path: &PyValue,
+pub(crate) fn load_json_or_exit(
+    path: &Record,
     tag: &str,
-    label: &PyValue,
+    label: &Record,
     diagnostics: &mut Diagnostics,
-) -> Res<PyValue> {
-    let reason: PyStr = match ospath::fspath(path) {
-        Err(failure) => failure.message,
-        Ok(path) => match pyfs::read_bytes(&path) {
-            Err(failure) => {
-                if failure.class == "ValueError" {
-                    failure.message
-                } else {
-                    // the same text `str(OSError)` gives
-                    match crate::pyfs::os_string(&path) {
-                        Ok(os) => match std::fs::read(std::path::Path::new(&os)) {
-                            Err(error) => py(&os_error_text(&error, &path)),
-                            Ok(_) => failure.message,
-                        },
-                        Err(_) => failure.message,
-                    }
-                }
+) -> Res<Record> {
+    let result = CampaignField::Open(path)
+        .path()
+        .and_then(|path| load_report_file(&path, parse_report_record))
+        .map(CampaignRecord::into_open);
+    report_load_outcome(result, tag, || label.display(), diagnostics)
+}
+
+fn load_report_file<T>(path: &Path, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
+    let bytes = fs::read_bytes(path).map_err(|failure| {
+        if !matches!(failure, Failure::Builtin(ErrorKind::ValueError, _)) {
+            // Keep the historical second read for the str(OSError) diagnostic.
+            if let Err(error) = std::fs::read(path) {
+                return failure.with_diagnostic(os_path_error(&error, path));
             }
-            Ok(bytes) => match crate::pyjson::decode_file_text(&bytes) {
-                Err(error) => load_failure(&error).message,
-                Ok(text) => match crate::pyjson::loads_text(&text) {
-                    Ok(document) => return Ok(document),
-                    Err(error) => load_failure(&error).message,
-                },
-            },
-        },
+        }
+        failure
+    })?;
+    decode(&bytes)
+}
+
+fn report_load_outcome<T>(
+    result: Res<T>,
+    tag: &str,
+    label: impl FnOnce() -> String,
+    diagnostics: &mut Diagnostics,
+) -> Res<T> {
+    let failure = match result {
+        Ok(document) => return Ok(document),
+        Err(failure) => failure,
     };
-    let mut line = py(tag);
-    line.push_str(" ERROR ");
-    line.push_py(&display(label));
-    line.push_str(": ");
-    line.push_py(&reason);
-    line.push_str("\n");
-    diagnostics.write(&line);
+    diagnostics.write_str(&format!("{tag} ERROR {}: {}\n", label(), failure.message()));
     Err(system_exit(2))
 }
 
@@ -425,27 +481,17 @@ fn at_line_start(text: &[u32], position: usize) -> bool {
 }
 
 fn skip_space(text: &[u32], mut position: usize) -> usize {
-    while position < text.len() && is_python_space(text[position]) {
+    while position < text.len() && char::from_u32(text[position]).is_some_and(char::is_whitespace) {
         position += 1;
     }
     position
 }
 
-fn strip_quote_chars(text: &[u32], quote: u32) -> &[u32] {
-    let start = text.iter().position(|&p| p != quote).unwrap_or(text.len());
-    let end = text
-        .iter()
-        .rposition(|&p| p != quote)
-        .map_or(start, |i| i + 1);
-    &text[start..end.max(start)]
-}
-
 /// The value text with the surrounding blanks and one pass each of `"` and `'` stripped, as
 /// `.strip().strip('"').strip("'")` leaves it.
-fn unquoted(points: &[u32]) -> PyStr {
-    let stripped = PyStr::from_code_points(points.to_vec()).strip();
-    let inner = strip_quote_chars(stripped.code_points(), u32::from('"'));
-    PyStr::from_code_points(strip_quote_chars(inner, u32::from('\'')).to_vec())
+fn unquoted(points: &[u32]) -> String {
+    let text: String = points.iter().copied().filter_map(char::from_u32).collect();
+    text.trim().trim_matches('"').trim_matches('\'').to_owned()
 }
 
 /// Where `^\s*KEY\s*SEP\s*` ends for the first line start that has it, with the whitespace-run limits needed to
@@ -471,12 +517,15 @@ fn after_key_and_separator(
 /// `_grep_yaml(text, key)`: the first `KEY: value` (value = what is left of `#` on the line, at least one
 /// character) as stripped text, or `None`. Whitespace between the colon and the value may include line breaks, as
 /// the original's `\s*` does.
-pub fn grep_yaml(text: &PyStr, key: &PyStr) -> Option<PyStr> {
-    let text = text.code_points();
-    for start in (0..=text.len()).filter(|&p| at_line_start(text, p)) {
-        let Some((value_max, value_min)) =
-            after_key_and_separator(text, start, key.code_points(), ':')
-        else {
+pub fn grep_yaml(text: &str, key: &str) -> Option<String> {
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
+    for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
+        let Some((value_max, value_min)) = after_key_and_separator(
+            &text,
+            start,
+            &key.chars().map(u32::from).collect::<Vec<_>>(),
+            ':',
+        ) else {
             continue;
         };
         let is_value_char = |p: u32| p != 10 && p != u32::from('#');
@@ -498,11 +547,15 @@ pub fn grep_yaml(text: &PyStr, key: &PyStr) -> Option<PyStr> {
 
 /// `_grep_env(text, key)`: the first `KEY=value` (value possibly empty) as stripped text, `None` when absent or
 /// empty after stripping.
-pub fn grep_env(text: &PyStr, key: &PyStr) -> Option<PyStr> {
-    let text = text.code_points();
-    for start in (0..=text.len()).filter(|&p| at_line_start(text, p)) {
-        let Some((value_start, _)) = after_key_and_separator(text, start, key.code_points(), '=')
-        else {
+pub fn grep_env(text: &str, key: &str) -> Option<String> {
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
+    for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
+        let Some((value_start, _)) = after_key_and_separator(
+            &text,
+            start,
+            &key.chars().map(u32::from).collect::<Vec<_>>(),
+            '=',
+        ) else {
             continue;
         };
         let end = text[value_start..]
@@ -518,34 +571,34 @@ pub fn grep_env(text: &PyStr, key: &PyStr) -> Option<PyStr> {
 /// `manifest_path_labels(manifest_path)`: for each top-level `<name>_path: /absolute/value` of a manifest, the
 /// pair `(value without trailing slashes, "<manifest.<name>>")`, longest value first. A manifest that cannot be
 /// opened gives no labels; one that is not UTF-8 is the decoder's failure.
-pub fn manifest_path_labels(manifest_path: &PyValue) -> Res<Vec<(PyStr, PyStr)>> {
+pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(String, String)>> {
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
-    let text = text.code_points();
-    let mut found: Vec<(PyStr, PyStr)> = Vec::new();
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
+    let mut found = Vec::new();
     let mut position = 0;
     while position <= text.len() {
-        if !at_line_start(text, position) {
+        if !at_line_start(&text, position) {
             position += 1;
             continue;
         }
-        match label_match_at(text, position) {
+        match label_match_at(&text, position) {
             Some((name, value, end)) => {
-                let mut prefix = value.to_vec();
-                while prefix.last() == Some(&u32::from('/')) {
-                    prefix.pop();
-                }
-                let mut label = lit!("<manifest.");
-                label.push_py(&PyStr::from_code_points(name.to_vec()));
-                label.push_str(">");
-                found.push((PyStr::from_code_points(prefix), label));
+                let string = |points: &[u32]| {
+                    points
+                        .iter()
+                        .map(|&point| char::from_u32(point).expect("UTF-8 manifest"))
+                        .collect::<String>()
+                };
+                let prefix = string(value).trim_end_matches('/').to_owned();
+                found.push((prefix, format!("<manifest.{}>", string(name))));
                 position = end;
             }
             None => position += 1,
         }
     }
-    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.chars().count()));
     Ok(found)
 }
 
@@ -573,7 +626,11 @@ fn label_match_at(text: &[u32], start: usize) -> Option<(&[u32], &[u32], usize)>
     if text.get(at) != Some(&u32::from('/')) {
         return None;
     }
-    let is_value_char = |p: u32| p != u32::from('"') && p != u32::from('#') && !is_python_space(p);
+    let is_value_char = |p: u32| {
+        p != u32::from('"')
+            && p != u32::from('#')
+            && !char::from_u32(p).is_some_and(char::is_whitespace)
+    };
     let run = text[at + 1..]
         .iter()
         .take_while(|&&p| is_value_char(p))
@@ -583,4 +640,521 @@ fn label_match_at(text: &[u32], start: usize) -> Option<(&[u32], &[u32], usize)>
     }
     let end = at + 1 + run;
     Some((name, &text[at..end], end))
+}
+
+// The report layouts also accept the historical wire domain. Both implementations
+// below keep the same field access order and render the same layout.
+pub(crate) trait ReportValue: Clone + 'static {
+    fn null() -> &'static Self;
+    fn empty_object() -> &'static Self;
+    fn empty_array() -> &'static Self;
+    fn string(text: &str) -> Self;
+    fn from_text(text: String) -> Self;
+    fn int(number: i64) -> Self;
+    fn flag(value: bool) -> Self;
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self;
+    fn array(values: Vec<Self>) -> Self;
+
+    fn field(&self, key: &str) -> Option<&Self>;
+    fn entries(&self) -> Vec<(&str, &Self)>;
+    fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
+    fn is_object(&self) -> bool;
+    fn as_array(&self) -> Option<&[Self]>;
+    fn as_text(&self) -> Option<String>;
+    fn is_null(&self) -> bool;
+    fn truthy(&self) -> bool;
+    fn type_name(&self) -> &'static str;
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>>;
+    fn length(&self) -> Option<usize>;
+    fn display(&self) -> String;
+    fn na(&self) -> String;
+    fn format_number(&self) -> Res<String>;
+    fn decimal(&self) -> Res<String>;
+    fn dumps(&self) -> Res<String>;
+    fn same_value(&self, other: &Self) -> bool;
+    fn bench_mode_kind(&self) -> &'static str;
+    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_>;
+
+    fn checked_field(&self, key: &str) -> Res<Option<&Self>> {
+        if self.is_object() {
+            Ok(self.field(key))
+        } else {
+            Err(Failure::builtin(
+                ErrorKind::AttributeError,
+                &format!("'{}' object has no attribute 'get'", self.type_name()),
+            ))
+        }
+    }
+
+    fn required(&self, key: &str) -> Res<&Self> {
+        match self.type_name() {
+            "dict" => self.field(key).ok_or_else(|| {
+                Failure::builtin(
+                    ErrorKind::KeyError,
+                    &agent_runtime_support::repr_text::exact::repr_str(key),
+                )
+            }),
+            "list" => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                "list indices must be integers or slices, not str",
+            )),
+            "str" => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                "string indices must be integers, not 'str'",
+            )),
+            kind => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!("'{kind}' object is not subscriptable"),
+            )),
+        }
+    }
+
+    fn get_or_null(&self, key: &str) -> Res<&Self> {
+        Ok(self.checked_field(key)?.unwrap_or_else(|| Self::null()))
+    }
+
+    fn text_is(&self, expected: &str) -> bool {
+        self.as_text().as_deref() == Some(expected)
+    }
+
+    fn table_cell(&self) -> String {
+        collapse_cell(self.na())
+    }
+
+    fn na_with_suffix(&self, suffix: &str) -> String {
+        if self.is_missing() {
+            return String::from("N/A");
+        }
+        let mut text = self.display();
+        text.push_str(suffix);
+        text
+    }
+
+    fn is_missing(&self) -> bool {
+        self.is_null()
+            || self
+                .as_text()
+                .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
+    }
+
+    fn yaml_scalar(&self) -> String {
+        match self.type_name() {
+            "NoneType" => String::from("N/A"),
+            "bool" if self.truthy() => String::from("true"),
+            "bool" => String::from("false"),
+            _ => yaml_scalar_text(self.display()),
+        }
+    }
+}
+
+impl ReportValue for Value {
+    fn null() -> &'static Self {
+        &Value::Null
+    }
+
+    fn empty_object() -> &'static Self {
+        static EMPTY: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| Value::Object(Default::default()));
+        &EMPTY
+    }
+
+    fn empty_array() -> &'static Self {
+        static EMPTY: Value = Value::Array(Vec::new());
+        &EMPTY
+    }
+
+    fn string(text: &str) -> Self {
+        Value::String(text.to_owned())
+    }
+
+    fn from_text(text: String) -> Self {
+        Value::String(text)
+    }
+
+    fn int(number: i64) -> Self {
+        number.into()
+    }
+
+    fn flag(value: bool) -> Self {
+        Value::Bool(value)
+    }
+
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
+        Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    }
+
+    fn array(values: Vec<Self>) -> Self {
+        Value::Array(values)
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.as_object()?.get(key)
+    }
+
+    fn entries(&self) -> Vec<(&str, &Self)> {
+        self.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect()
+    }
+
+    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
+        self.as_object()
+            .expect("an object")
+            .iter()
+            .try_for_each(|(key, value)| visit(Some(key), value))
+    }
+
+    fn is_object(&self) -> bool {
+        Value::is_object(self)
+    }
+
+    fn as_array(&self) -> Option<&[Self]> {
+        Value::as_array(self).map(Vec::as_slice)
+    }
+
+    fn as_text(&self) -> Option<String> {
+        self.as_str().map(str::to_owned)
+    }
+
+    fn text_is(&self, expected: &str) -> bool {
+        self.as_str() == Some(expected)
+    }
+
+    fn is_null(&self) -> bool {
+        Value::is_null(self)
+    }
+
+    fn truthy(&self) -> bool {
+        policy_gate::completion_gate::truthy(Some(self))
+    }
+
+    fn type_name(&self) -> &'static str {
+        policy_publisher::json::type_name(self)
+    }
+
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
+        use std::borrow::Cow;
+        match self {
+            Value::Array(items) => Ok(Cow::Borrowed(items)),
+            Value::Object(fields) => Ok(Cow::Owned(
+                fields.keys().map(|key| Self::string(key)).collect(),
+            )),
+            Value::String(text) => Ok(Cow::Owned(
+                text.chars()
+                    .map(|ch| Value::String(ch.to_string()))
+                    .collect(),
+            )),
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!("'{}' object is not iterable", self.type_name()),
+            )),
+        }
+    }
+
+    fn length(&self) -> Option<usize> {
+        match self {
+            Value::Array(items) => Some(items.len()),
+            Value::Object(fields) => Some(fields.len()),
+            Value::String(text) => Some(text.chars().count()),
+            _ => None,
+        }
+    }
+
+    fn display(&self) -> String {
+        display_json(self)
+    }
+
+    fn na(&self) -> String {
+        na_json(self)
+    }
+
+    fn format_number(&self) -> Res<String> {
+        let number = match self {
+            Value::Number(number) => number.as_f64().expect("finite JSON number"),
+            Value::Bool(flag) => f64::from(u8::from(*flag)),
+            Value::String(text) => match agent_runtime_support::decimal::float_from_text(text) {
+                Ok(number) => number,
+                Err(error) if error.is_type_or_value_error() => return Ok(String::from("N/A")),
+                Err(error) => return Err(error.into()),
+            },
+            _ => return Ok(String::from("N/A")),
+        };
+        Ok(format_fixed_decimal(number, 2))
+    }
+
+    fn decimal(&self) -> Res<String> {
+        match self {
+            Value::Bool(flag) => Ok(if *flag { "1" } else { "0" }.to_owned()),
+            Value::Number(number) if number.is_f64() => {
+                decimal_float(number.as_f64().expect("finite JSON number"))
+            }
+            Value::Number(number) => Ok(number.to_string()),
+            _ => Err(decimal_type_error(self.type_name())),
+        }
+    }
+
+    fn dumps(&self) -> Res<String> {
+        // Markdown embeds the original JSON spelling, including Python float exponents.
+        Ok(json_text(self, JsonText::Wire))
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        // A verdict point can historically be a boolean or a float, including in
+        // nested arrays and objects. Compare with the original numeric equality.
+        match (self, other) {
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| left.same_value(right))
+            }
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(key, value)| {
+                        right.get(key).is_some_and(|other| value.same_value(other))
+                    })
+            }
+            (Value::Number(_) | Value::Bool(_), Value::Number(_) | Value::Bool(_)) => {
+                use crate::campaign_record::CampaignField;
+
+                CampaignField::Native(self)
+                    .number()
+                    .zip(CampaignField::Native(other).number())
+                    .is_some_and(|(left, right)| {
+                        left.order(&right).is_some_and(std::cmp::Ordering::is_eq)
+                    })
+            }
+            _ => self == other,
+        }
+    }
+
+    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_> {
+        crate::campaign_record::CampaignField::Native(self)
+    }
+
+    fn bench_mode_kind(&self) -> &'static str {
+        crate::classify_cell::bench_mode_kind_value(self)
+    }
+}
+
+impl ReportValue for Record {
+    fn null() -> &'static Self {
+        &Self::Null
+    }
+
+    fn empty_object() -> &'static Self {
+        static EMPTY: Record = Record::Object(Vec::new());
+        &EMPTY
+    }
+
+    fn empty_array() -> &'static Self {
+        static EMPTY: Record = Record::Array(Vec::new());
+        &EMPTY
+    }
+
+    fn string(text: &str) -> Self {
+        Self::String(text.to_owned().into())
+    }
+
+    fn from_text(text: String) -> Self {
+        Self::String(text.into())
+    }
+
+    fn int(number: i64) -> Self {
+        Self::Integer(number.to_string())
+    }
+
+    fn flag(value: bool) -> Self {
+        Self::Bool(value)
+    }
+
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
+        Self::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned().into(), value))
+                .collect(),
+        )
+    }
+
+    fn array(values: Vec<Self>) -> Self {
+        Self::Array(values)
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+
+    fn entries(&self) -> Vec<(&str, &Self)> {
+        self.members()
+            .iter()
+            .filter_map(|(key, value)| key.as_str().map(|key| (key, value)))
+            .collect()
+    }
+
+    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
+        self.members()
+            .iter()
+            .try_for_each(|(key, value)| visit(key.as_str(), value))
+    }
+
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+
+    fn as_array(&self) -> Option<&[Self]> {
+        Record::items(self)
+    }
+
+    fn as_text(&self) -> Option<String> {
+        self.text()?.as_str().map(str::to_owned)
+    }
+
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    fn truthy(&self) -> bool {
+        CampaignField::Open(self).truthy()
+    }
+
+    fn type_name(&self) -> &'static str {
+        Record::type_name(self)
+    }
+
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Array(items) => Ok(Cow::Borrowed(items)),
+            Self::Object(fields) => Ok(Cow::Owned(
+                fields
+                    .iter()
+                    .map(|(key, _)| Self::String(key.clone()))
+                    .collect(),
+            )),
+            Self::String(text) => Ok(Cow::Owned(
+                text.code_points()
+                    .map(|point| Self::String(Text::from_code_points(vec![point])))
+                    .collect(),
+            )),
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!("'{}' object is not iterable", self.type_name()),
+            )),
+        }
+    }
+
+    fn length(&self) -> Option<usize> {
+        CampaignField::Open(self).length()
+    }
+
+    fn display(&self) -> String {
+        CampaignField::Open(self).display_text()
+    }
+
+    fn na(&self) -> String {
+        if self.is_missing() {
+            String::from("N/A")
+        } else {
+            self.display()
+        }
+    }
+
+    fn format_number(&self) -> Res<String> {
+        format_report_number(CampaignField::Open(self))
+    }
+
+    fn decimal(&self) -> Res<String> {
+        match self {
+            Self::Bool(flag) => Ok(if *flag { "1" } else { "0" }.to_owned()),
+            Self::Integer(number) => Ok(number.clone()),
+            Self::Float(number) => decimal_float(*number),
+            _ => Err(decimal_type_error(self.type_name())),
+        }
+    }
+
+    fn dumps(&self) -> Res<String> {
+        crate::campaign_record::dump_open(self, None, false, false)
+            .map_err(crate::campaign_record::record_encode_failure)?
+            .into_utf8()
+            .ok_or_else(|| {
+                Failure::builtin(
+                    ErrorKind::UnicodeEncodeError,
+                    "report JSON text is not valid UTF-8",
+                )
+            })
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        CampaignField::Open(self).same_value(CampaignField::Open(other))
+    }
+
+    fn bench_mode_kind(&self) -> &'static str {
+        crate::classify_cell::bench_mode_kind_field(CampaignField::Open(self))
+    }
+
+    fn as_record_field(&self) -> CampaignField<'_> {
+        CampaignField::Open(self)
+    }
+}
+
+fn decimal_type_error(kind: &str) -> Failure {
+    Failure::builtin(
+        ErrorKind::TypeError,
+        &format!("%d format: a real number is required, not {kind}"),
+    )
+}
+
+fn decimal_float(number: f64) -> Res<String> {
+    if number.is_nan() {
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
+            "cannot convert float NaN to integer",
+        ));
+    }
+    if number.is_infinite() {
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
+            "cannot convert float infinity to integer",
+        ));
+    }
+    let integer = agent_runtime_support::decimal::int_from_float(number).map_err(Failure::from)?;
+    Ok(integer.to_string())
+}
+
+pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = String>) -> String {
+    let mut text = String::new();
+    for (index, line) in lines.into_iter().enumerate() {
+        if index != 0 {
+            text.push_str(separator);
+        }
+        text.push_str(&line);
+    }
+    text
+}
+
+pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<String> {
+    let items = value
+        .items()
+        .map_err(|_| Failure::builtin(ErrorKind::TypeError, "can only join an iterable"))?;
+    let strings = items.iter().enumerate().map(|(index, item)| {
+        item.as_text().ok_or_else(|| {
+            Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    item.type_name()
+                ),
+            )
+        })
+    });
+    Ok(join_text(separator, strings.collect::<Res<Vec<_>>>()?))
 }

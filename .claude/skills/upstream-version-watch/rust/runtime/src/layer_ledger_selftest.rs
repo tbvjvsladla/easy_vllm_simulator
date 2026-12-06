@@ -4,11 +4,11 @@ use super::*;
 
 type R = Result<(), String>;
 
-fn ck(name: &str, cond: bool, got: &PyValue) -> R {
+fn ck(name: &str, cond: bool, got: &Value) -> R {
     if cond {
         Ok(())
     } else {
-        Err(format!("[layer_ledger] self-test FAIL: {name} (got={})", dumps(got)))
+        Err(format!("[layer_ledger] self-test FAIL: {name} (got={})", json::pretty(got)))
     }
 }
 
@@ -20,36 +20,58 @@ fn ex(e: Exc) -> String {
     format!("{}: {}", e.kind, e.msg)
 }
 
-fn st(v: &PyValue, k: &str) -> String {
-    dstr(v, k).unwrap_or_default()
+fn dget<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key)
 }
 
-fn is_bool(v: &PyValue, k: &str, want: bool) -> bool {
-    matches!(dget(v, k).map(|x| x.peel()), Some(PyValue::Bool(b)) if *b == want)
+fn st(v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-fn strs(v: &PyValue, k: &str) -> Vec<String> {
-    match dget(v, k).map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.iter().map(text_of).collect(),
-        _ => vec![],
-    }
+fn is_bool(v: &Value, key: &str, want: bool) -> bool {
+    v.get(key).and_then(Value::as_bool) == Some(want)
 }
 
-fn is_none(v: &PyValue, k: &str) -> bool {
-    matches!(dget(v, k).map(|x| x.peel()), Some(PyValue::None))
+fn strs(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(text_of)
+        .collect()
 }
 
-fn ent(items: Vec<(&str, PyValue)>) -> PyValue {
-    obj(items)
+fn text_of(value: &Value) -> String {
+    Field::Native(value).display_utf8()
 }
 
-fn with(base: &PyValue, key: &str, val: PyValue) -> PyValue {
+fn is_none(v: &Value, key: &str) -> bool {
+    v.get(key).is_some_and(Value::is_null)
+}
+
+fn s(text: &str) -> Value {
+    Value::from(text)
+}
+
+fn str_list(items: &[String]) -> Value {
+    json!(items)
+}
+
+fn ent(items: Vec<(&str, Value)>) -> Value {
+    Value::Object(items.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+}
+
+fn native(report: ShellJson) -> Value {
+    report.into_record().project().expect("fixture reports fit native JSON")
+}
+
+fn with(base: &Value, key: &str, val: Value) -> Value {
     let mut b = base.clone();
     set_key(&mut b, key, val);
     b
 }
 
-fn good_entry() -> PyValue {
+fn good_entry() -> Value {
     ent(vec![
         ("entry_id", s("e1")),
         ("utc", s("2026-09-12T00:00:00Z")),
@@ -57,21 +79,21 @@ fn good_entry() -> PyValue {
         ("departure_commit", s("deadbee")),
         ("approved_by", s("maintainer")),
         ("approved_utc", s("2026-09-12T00:01:00Z")),
-        ("classification", PyValue::List(vec![row("CLAUDE.md", "common_promote", "양 토폴로지가 읽는다", "agent-judged")])),
+        ("classification", Value::Array(vec![row("CLAUDE.md", "common_promote", "양 토폴로지가 읽는다", "agent-judged")])),
     ])
 }
 
-fn row(file: &str, verdict: &str, reason: &str, prov: &str) -> PyValue {
+fn row(file: &str, verdict: &str, reason: &str, prov: &str) -> Value {
     ent(vec![("file", s(file)), ("verdict", s(verdict)), ("reason", s(reason)), ("provenance", s(prov))])
 }
 
-fn with_row(base: &PyValue, row_key: &str, val: &str) -> PyValue {
-    let mut r = match dget(base, "classification").map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l[0].clone(),
-        _ => PyValue::None,
+fn with_row(base: &Value, row_key: &str, val: &str) -> Value {
+    let mut r = match dget(base, "classification") {
+        Some(Value::Array(l)) => l[0].clone(),
+        _ => Value::Null,
     };
     set_key(&mut r, row_key, s(val));
-    with(base, "classification", PyValue::List(vec![r]))
+    with(base, "classification", Value::Array(vec![r]))
 }
 
 struct Fx {
@@ -136,11 +158,22 @@ pub fn self_test() -> i32 {
     }
 }
 
+fn set_key(doc: &mut Value, key: &str, value: Value) {
+    if let Value::Object(fields) = doc {
+        fields.insert(key.to_owned(), value);
+    }
+}
+
+fn append(repo: &Path, entry: &Value) -> Result<Value, Exc> {
+    append_report(repo, ShellJson::Native(entry.clone())).map(native)
+}
+
 fn body(td: &Path) -> R {
+    let validate_entry = |row: &Value| super::validate_entry(Field::Native(row));
     let good = good_entry();
     let vp = validate_entry(&good);
     ck("양성: 완전한 항목", vp.is_empty(), &str_list(&vp))?;
-    let negs: Vec<(PyValue, &str)> = vec![
+    let negs: Vec<(Value, &str)> = vec![
         (with_row(&good, "reason", ""), "근거 없음"),
         (with_row(&good, "verdict", "maybe"), "판정 값역"),
         (with_row(&good, "provenance", "human"), "provenance"),
@@ -164,7 +197,7 @@ fn body(td: &Path) -> R {
         ("departure_commit", s(&fm(": HEAD>"))),
         ("approved_by", s(&fm(": 사람>"))),
         ("approved_utc", s(&fm(">"))),
-        ("classification", PyValue::List(vec![row("CLAUDE.md", "<common_promote|branch_only>", &fm(">"), "agent-judged")])),
+        ("classification", Value::Array(vec![row("CLAUDE.md", "<common_promote|branch_only>", &fm(">"), "agent-judged")])),
     ]);
     let quoting = with_row(&good, "reason", "provenance 기본값을 <<FILL>> 빈칸으로 바꿔 precheck 가 막는다");
     let qp = validate_entry(&quoting);
@@ -185,7 +218,7 @@ fn body(td: &Path) -> R {
         let drifted = with(&good, "departure_commit", s("cafef00"));
         let r = append(&root, &drifted).map_err(ex)?;
         ck("내용 다른 중복 = 거부", st(&r, "status") == "rejected", &r)?;
-        let n_entries = |root: &Path| entries_of(&load(root).unwrap_or(PyValue::None)).len();
+        let n_entries = |root: &Path| open_records::rows(&open_records::load(root).unwrap()).len();
         ckb("적재", n_entries(&root) == 1)?;
         let r = append(&root, &skeleton).map_err(ex)?;
         ckb("★S4 음성: 자리표시자 항목은 원장에 들어가지 않는다", st(&r, "status") == "rejected" && n_entries(&root) == 1)?;
@@ -202,8 +235,14 @@ fn body(td: &Path) -> R {
         let dst = root.join(SYNC_SCRIPT_REL);
         std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::copy(&real_sync, &dst).map_err(|e| e.to_string())?;
-        let spec = common_layer(&root).map_err(ex)?;
-        ck("★S3 docs 판정 대상 = 복사∩미러(docs/*/example.md)", strs(&spec, "include_docs") == ["docs/*/example.md"], &spec)?;
+        let spec = common_layer(&root)
+            .map(native)
+            .map_err(ex)?;
+        ck(
+            "★S3 docs 판정 대상 = 복사∩미러(docs/*/example.md)",
+            strs(&spec, "include_docs") == ["docs/*/example.md"],
+            &spec,
+        )?;
         let ps = strs(&spec, "pathspec");
         ck("★S3 합집합 수렴(report·인증서)은 판정에서 뺀다", strs(&spec, "union_docs").iter().any(|x| x == "docs/report/*") && ps.iter().any(|x| x == ":(exclude)docs/report/*"), &spec)?;
         ck("★S3 pathspec 에 docs/*/example.md 가 실린다", ps.iter().any(|x| x == "docs/*/example.md"), &spec)?;
@@ -273,8 +312,16 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
     let differs = Command::new("git").args(&dargs).status().map(|s| s.code() != Some(0)).unwrap_or(false);
     ckb("픽스처가 사고의 형태다: 기록된 출발 커밋 B 와 착지 트리가 다르다", differs)?;
 
-    let sp_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| sync_point(p, br, cp, &refs).map_err(ex);
-    let dv_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| divergence(p, br, None, cp, &refs).map_err(ex);
+    let sp_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| {
+        sync_point(p, br, cp, &refs)
+            .map(native)
+            .map_err(ex)
+    };
+    let dv_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| {
+        divergence(p, br, None, cp, &refs)
+            .map(native)
+            .map_err(ex)
+    };
 
     let no_ref = dv_(&wt, "single-node", None, vec![])?;
     ck("★S1 음성대조: 대상 워크트리 원장만 보면 no-sync-point(empty-ledger)", st(&no_ref, "status") == "no-sync-point" && dget(&no_ref, "sync_point").map(|x| st(x, "status")) == Some("empty-ledger".into()), &no_ref)?;
@@ -297,7 +344,7 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
     ck("원장 E2 append", st(&r, "status") == "appended", &r)?;
     fx.commit(&repo, "ledger(sync-2)")?;
     let sp2 = sp_(&wt, "single-node", Some("multi-node"), mref())?;
-    let skipped_has = matches!(dget(&sp2, "skipped").map(|x| x.peel()), Some(PyValue::List(l)) if l.iter().any(|x| st(x, "entry_id") == "sync-2"));
+    let skipped_has = matches!(dget(&sp2, "skipped"), Some(Value::Array(l)) if l.iter().any(|x| st(x, "entry_id") == "sync-2"));
     ck("★S2 새것부터 거꾸로: 착지 전인 이번 항목(E2)을 건너뛰고 E1 착지를 찾는다", st(&sp2, "status") == "converged" && st(&sp2, "entry_id") == "sync-1" && st(&sp2, "commit") == landing && skipped_has, &sp2)?;
 
     fx.write(&wt, "docs/report/r2.md", "single 전용 발행본\n")?;
@@ -322,8 +369,8 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
     fx.commit(&repo, "D 출발 전용")?;
     fx.write(&repo, ".claude/rules/common.md", "single 전용\n")?;
     fx.commit(&repo, "cherry-pick(single 전용 → multi)")?;
-    let absorbed = |v: &PyValue| match dget(v, "absorbed").map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.iter().map(|a| st(a, "file")).collect::<Vec<_>>(),
+    let absorbed = |v: &Value| match dget(v, "absorbed") {
+        Some(Value::Array(l)) => l.iter().map(|a| st(a, "file")).collect::<Vec<_>>(),
         _ => vec![],
     };
     let dv_c = dv_(&wt, "single-node", Some("multi-node"), mref())?;
@@ -348,35 +395,35 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
 
     // ledger integrity
     let ledger_text = std::fs::read_to_string(repo.join(LEDGER_REL)).map_err(|e| e.to_string())?;
-    let mut forged = pyjson::loads(&ledger_text).map_err(|e| e.to_string())?;
-    if let Some(PyValue::List(l)) = match &mut forged {
-        PyValue::Dict(d) => d.get_mut("entries"),
+    let mut forged = agent_runtime_support::serde_json::from_str::<Value>(&ledger_text).map_err(|e| e.to_string())?;
+    if let Some(Value::Array(l)) = match &mut forged {
+        Value::Object(d) => d.get_mut("entries"),
         _ => None,
     } {
         set_key(&mut l[0], "approved_by", s("someone-else"));
     }
-    fx.write(&wt, LEDGER_REL, &dumps(&forged))?;
+    fx.write(&wt, LEDGER_REL, &json::pretty(&forged))?;
     let conf = sp_(&wt, "single-node", Some("multi-node"), mref())?;
     ck("★음성: 출처마다 다른 같은 entry_id → ledger-conflict", st(&conf, "status") == "ledger-conflict", &conf)?;
     let dconf = dv_(&wt, "single-node", Some("multi-node"), mref())?;
-    ck("★음성: 원장 충돌이면 갈라짐 판정은 unjudged(basis=ledger-integrity) -- blob 조상으로 접지 않는다", st(&dconf, "status") == "unjudged" && st(&dconf, "basis") == "ledger-integrity" && is_none(&dconf, "diverged"), &dconf)?;
+    ck("★음성: 원장 충돌이면 갈라짐 판정은 UNDETERMINED(basis=ledger-integrity) -- blob 조상으로 접지 않는다", st(&dconf, "status") == "UNDETERMINED" && st(&dconf, "basis") == "ledger-integrity" && is_none(&dconf, "diverged"), &dconf)?;
     std::fs::remove_file(wt.join(LEDGER_REL)).map_err(|e| e.to_string())?;
     let nosuch = || vec!["no-such-ref".to_string()];
     let unres = sp_(&wt, "single-node", Some("multi-node"), nosuch())?;
     ck("★음성: 풀리지 않는 ledger-ref → ledger-unreadable(빈 원장으로 접지 않는다)", st(&unres, "status") == "ledger-unreadable", &unres)?;
     let dunres = dv_(&wt, "single-node", Some("multi-node"), nosuch())?;
-    ck("★음성: 못 읽는 원장이면 갈라짐 판정은 unjudged(basis=ledger-integrity)", st(&dunres, "status") == "unjudged" && st(&dunres, "basis") == "ledger-integrity", &dunres)?;
+    ck("★음성: 못 읽는 원장이면 갈라짐 판정은 UNDETERMINED(basis=ledger-integrity)", st(&dunres, "status") == "UNDETERMINED" && st(&dunres, "basis") == "ledger-integrity", &dunres)?;
     fx.write(&wt, LEDGER_REL, "{\"entries\": [ {\"entry_id\"")?;
     let dbroken = dv_(&wt, "single-node", Some("multi-node"), mref())?;
-    ck("★음성: 깨진 JSON 원장이면 갈라짐 판정은 unjudged", st(&dbroken, "status") == "unjudged", &dbroken)?;
+    ck("★음성: 깨진 JSON 원장이면 갈라짐 판정은 UNDETERMINED", st(&dbroken, "status") == "UNDETERMINED", &dbroken)?;
     std::fs::remove_file(wt.join(LEDGER_REL)).map_err(|e| e.to_string())?;
 
     // blob ancestry
     let wb = fx.td.join("wt-blob");
     g(&repo, &["worktree", "add", "-q", "-b", "blob-probe", &wb.to_string_lossy(), &b])?;
     let ghost = ent_of("sync-ghost", "2026-09-14T01:00:00Z", &c);
-    let doc = obj(vec![("schema_version", PyValue::int(1)), ("entries", PyValue::List(vec![ghost]))]);
-    fx.write(&wb, LEDGER_REL, &dumps(&doc))?;
+    let doc = json!({"schema_version": 1, "entries": [ghost]});
+    fx.write(&wb, LEDGER_REL, &json::pretty(&doc))?;
     let nb = dv_(&wb, "blob-probe", Some("multi-node"), vec![])?;
     ck("★blob 조상: 착지 없음 → basis=blob-ancestry · 대상 바이트가 출발 이력에 있으면 clean", st(&nb, "basis") == "blob-ancestry" && st(&nb, "status") == "clean" && dget(&nb, "sync_point").map(|x| st(x, "status")) == Some("unresolved".into()), &nb)?;
     fx.write(&wb, ".claude/rules/common.md", "어디에도 없던 바이트\n")?;

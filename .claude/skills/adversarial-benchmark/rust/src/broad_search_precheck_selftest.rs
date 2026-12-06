@@ -3,7 +3,7 @@
 //!
 //! Why it exists (plan_26091407 §4.0, §7 O1): 11 of 11 campaign cells were measured from a hand-written yaml with no
 //! lockset and nothing marked that fact (F1). The correction is one precheck at the measurement entry: a missing or
-//! invalid provenance mark is exit 2, `hand-authored` passes, and a mismatch between the declaration and the served
+//! invalid provenance mark is exit 1, `hand-authored` passes, and a mismatch between the declaration and the served
 //! reality is *recorded* in `cell.status`. The precheck lives inside the shell script, so a unit test of the
 //! campaign owner (`campaign_init --selftest`) cannot show that the call stands in the real entry path. The deployed
 //! script itself is therefore run here.
@@ -19,10 +19,10 @@
 //!
 //! Cases (a positive control = must be blocked, a negative control = must pass):
 //!
-//! * A load path, no lockset: exit 2 before the health probe (shim not called).
-//! * B reassembly path, no lockset: exit 2.
-//! * C provenance outside the list: exit 2.
-//! * D skeleton copy (`provenance=<<FILL>>`): exit 2.
+//! * A load path, no lockset: exit 1 before the health probe (shim not called).
+//! * B reassembly path, no lockset: exit 1.
+//! * C provenance outside the list: exit 1.
+//! * D skeleton copy (`provenance=<<FILL>>`): exit 1.
 //! * E `hand-authored`: exit 0, the sweep record and `cell.status` carry the provenance, a gmu mismatch is recorded.
 //! * F load path with `hand-authored`: past the precheck to the health probe (shim called).
 //! * G `explorer-phase2`: exit 0.
@@ -34,24 +34,25 @@
 //! * L invalid pointer and a state file inside a campaign: judged by the state file's campaign.
 //! * M the judging reason code (`SPEC_ACCEPT_LEN_MISSING`) of `verdict.json` reaches the cell record's
 //!   `verdict_narrative`; negative control: with `reason_code=null` the narrative keeps its former shape.
+use crate::error::ErrorKind;
 
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{
     detail_json_ascii, dumps, dumps_unicode, exists, get, get_object, is_file, is_text,
     items_or_empty, list, load_json, object, or_default, read_bytes, repo_root_unknown_message,
     status_and_stderr_tail, tail, text, unlink, unlink_if_present, which, with_id, words,
-    write_bytes, write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
+    write_bytes, write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
 /// The program's name in its messages.
 pub const PROGRAM: &str = "selftest_broad_search_precheck";
 
 /// The deployed files the checkout needs, at their repository-relative paths.
-pub(crate) const COPIES: [&str; 27] = [
+pub(crate) const COPIES: [&str; 28] = [
     ".claude/skills/adversarial-benchmark/scripts/classify_cell.sh",
     ".claude/skills/adversarial-benchmark/scripts/classify_cell_api.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/classify_cell",
@@ -61,6 +62,7 @@ pub(crate) const COPIES: [&str; 27] = [
     ".claude/skills/adversarial-benchmark/rust/target/release/roofline",
     ".claude/skills/adversarial-benchmark/rust/target/release/verdict_rule",
     ".claude/skills/adversarial-benchmark/scripts/broad_search.sh",
+    ".claude/skills/adversarial-benchmark/scripts/bench_serve.sh",
     ".claude/skills/adversarial-benchmark/scripts/bench_shell.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/bench_shell",
     ".claude/skills/adversarial-benchmark/scripts/sweep_stop.sh",
@@ -140,7 +142,7 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
         ("levels", list(Vec::new())),
     ]);
     let sweep = checkout.sweep_directory();
-    write_text(&sweep.join("sweep_index.json"), &dumps(&sweep_index)?)?;
+    write_json_text(&sweep.join("sweep_index.json"), &dumps(&sweep_index)?)?;
     write_str(
         &sweep.join("level_01").join("measured.json"),
         "{\"measurement_ok\": true}",
@@ -150,11 +152,11 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
 }
 
 /// Writes (`Some`) or removes (`None`) the cell's lockset.
-fn set_lockset(checkout: &IsolatedCheckout, document: Option<&PyValue>) -> Result<(), Raised> {
+fn set_lockset(checkout: &IsolatedCheckout, document: Option<&Record>) -> Result<(), Raised> {
     let path = lockset_path(checkout);
     match document {
         None => unlink_if_present(&path),
-        Some(document) => write_text(&path, &dumps_unicode(document)?),
+        Some(document) => write_json_text(&path, &dumps_unicode(document)?),
     }
 }
 
@@ -168,7 +170,7 @@ fn lockset_path(checkout: &IsolatedCheckout) -> PathBuf {
         .join("lockset.json")
 }
 
-fn lockset_with(provenance: &str) -> PyValue {
+fn lockset_with(provenance: &str) -> Record {
     object(vec![("id", text(CELL)), ("provenance", text(provenance))])
 }
 
@@ -206,10 +208,10 @@ fn init_state(driver: &BroadSearchDriver, campaign: &str, name: &str) -> Result<
     ]));
     let run = driver.run(&[], arguments)?;
     if run.status != 0 {
-        return Err(Raised::new(
-            "SystemExit",
-            &format!("[{PROGRAM}] 픽스처 init 실패: {}", run.stderr),
-        ));
+        return Err(Raised::exit_reason(&format!(
+            "[{PROGRAM}] 픽스처 init 실패: {}",
+            run.stderr
+        )));
     }
     Ok(Sweep { state })
 }
@@ -241,7 +243,7 @@ fn run_cell(driver: &BroadSearchDriver, sweep: &Sweep, extra: &[&str]) -> Result
 }
 
 /// The last record of the fixture cell in the sweep file, or an empty object when there is none.
-fn cell_record(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn cell_record(sweep: &Sweep) -> Result<Record, Raised> {
     let document = load_json(&sweep.state)?;
     let mut last = None;
     for candidate in items_or_empty(get(&document, "cells")?)? {
@@ -253,7 +255,7 @@ fn cell_record(sweep: &Sweep) -> Result<PyValue, Raised> {
 }
 
 /// `(record.get("cell_provenance") or {})`.
-fn provenance_verdict(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn provenance_verdict(sweep: &Sweep) -> Result<Record, Raised> {
     get_object(&cell_record(sweep)?, "cell_provenance")
 }
 
@@ -311,8 +313,8 @@ fn run_cases(
     let sweep = init_state(driver, CAMPAIGN, "a")?;
     let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
     checks.check(
-        "A 부하 경로 · lockset 부재 → exit 2",
-        run.status == 2,
+        "A 부하 경로 · lockset 부재 → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
     checks.check(
@@ -332,7 +334,7 @@ fn run_cases(
     )?;
     checks.check(
         "A 거부된 셀은 스윕 기록에 들어가지 않는다",
-        py_equals(&cell_record(&sweep)?, &object(Vec::new())),
+        record_eq(&cell_record(&sweep)?, &object(Vec::new())),
         "",
     )?;
 
@@ -340,15 +342,15 @@ fn run_cases(
     let sweep = init_state(driver, CAMPAIGN, "b")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "B 재조립 경로 · lockset 부재 → exit 2",
-        run.status == 2,
+        "B 재조립 경로 · lockset 부재 → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
     set_lockset(checkout, Some(&lockset_with("explorer")))?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "C provenance 목록 밖 값 → exit 2 · 거부로 분류",
-        run.status == 2
+        "C provenance 목록 밖 값 → exit 1 · 거부로 분류",
+        run.status == 1
             && run.stderr.contains("precheck 거부")
             && !run.stderr.contains("판정 불가(rc="),
         &status_and_stderr_tail(&run, 400),
@@ -357,8 +359,8 @@ fn run_cases(
     set_lockset(checkout, Some(&with_id(&template, CELL)?))?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "D 뼈대 복사본(provenance=<<FILL>>) → exit 2",
-        run.status == 2,
+        "D 뼈대 복사본(provenance=<<FILL>>) → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
 
@@ -380,7 +382,7 @@ fn run_cases(
     let verdict = get_object(&record, "cell_provenance")?;
     checks.check(
         "E 스윕 셀 기록에 precheck 판정이 남는다",
-        is_text(&get(&verdict, "status")?, "passed")
+        is_text(&get(&verdict, "status")?, "PASS")
             && is_text(&get(&verdict, "provenance")?, "hand-authored"),
         &detail_json_ascii(&verdict)?,
     )?;
@@ -414,7 +416,7 @@ fn run_cases(
     )?;
     checks.check(
         "E 불일치는 셀 결과를 바꾸지 않는다(기재일 뿐)",
-        py_equals(
+        record_eq(
             &get(&cell_status, "cell_outcome")?,
             &get(&record, "cell_outcome")?,
         ),
@@ -504,7 +506,12 @@ fn run_cases(
                 && !exists(&marker)?
                 // the absence branch itself stopped it, not the later "cannot judge" branch
                 && !run.stderr.contains("판정 불가(rc="),
-            &format!("rc={} marker={} {}", run.status, python_bool(exists(&marker)?), tail(&run.stderr, 400)),
+            &format!(
+                "rc={} marker={} {}",
+                run.status,
+                python_bool(exists(&marker)?),
+                tail(&run.stderr, 400)
+            ),
         )
     })?;
 
@@ -513,32 +520,40 @@ fn run_cases(
     // problem would make an operator overwrite the lockset with a false label, so the classification must differ.
     // The stand-in fails only the precheck question (rc 1, empty stdout); every other campaign question reaches the real
     // launcher, kept beside it as `campaign_init.real.sh` for the duration of the case.
-    let real = checkout.root().join(CAMPAIGN_INIT).with_file_name("campaign_init.real.sh");
+    let real = checkout
+        .root()
+        .join(CAMPAIGN_INIT)
+        .with_file_name("campaign_init.real.sh");
     write_bytes(&real, &read_bytes(&checkout.root().join(CAMPAIGN_INIT))?)?;
     let stand_in = format!(
         "#!/bin/bash\ncase \" $* \" in *\" --lockset-precheck \"*) exit 1 ;; esac\nexec bash {} \"$@\"\n",
-        crate::pystr::PyStr::new(&real.to_string_lossy()).repr()
+        crate::cli::path_repr(&real)
     );
-    let k_outcome = while_replaced(&checkout.root().join(CAMPAIGN_INIT), stand_in.as_bytes(), &marker, || {
-        let sweep = init_state(driver, CAMPAIGN, "k")?;
-        let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
-        checks.check(
-            "K 판정자가 판정하지 못함(rc 1 · 빈 출력) → exit 2 '판정 불가' · health 프로브 전",
-            run.status == 2 && run.stderr.contains("판정 불가") && !exists(&marker)?,
-            &format!(
-                "rc={} marker={} {}",
-                run.status,
-                python_bool(exists(&marker)?),
-                tail(&run.stderr, 400)
-            ),
-        )?;
-        checks.check(
-            "K 판정 불가를 '출처 표시 없음' 으로 오분류하지 않는다(hand-authored 표시 안내 ✗)",
-            !run.stderr.contains("hand-authored 로 표시하라")
-                && !run.stderr.contains("precheck 거부"),
-            &tail(&run.stderr, 400),
-        )
-    });
+    let k_outcome = while_replaced(
+        &checkout.root().join(CAMPAIGN_INIT),
+        stand_in.as_bytes(),
+        &marker,
+        || {
+            let sweep = init_state(driver, CAMPAIGN, "k")?;
+            let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
+            checks.check(
+                "K 판정자가 판정하지 못함(rc 1 · 빈 출력) → exit 2 '판정 불가' · health 프로브 전",
+                run.status == 2 && run.stderr.contains("판정 불가") && !exists(&marker)?,
+                &format!(
+                    "rc={} marker={} {}",
+                    run.status,
+                    python_bool(exists(&marker)?),
+                    tail(&run.stderr, 400)
+                ),
+            )?;
+            checks.check(
+                "K 판정 불가를 '출처 표시 없음' 으로 오분류하지 않는다(hand-authored 표시 안내 ✗)",
+                !run.stderr.contains("hand-authored 로 표시하라")
+                    && !run.stderr.contains("precheck 거부"),
+                &tail(&run.stderr, 400),
+            )
+        },
+    );
     unlink(&real)?;
     k_outcome?;
 
@@ -549,8 +564,8 @@ fn run_cases(
     write_str(&active, "camp-typo\n")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "L 포인터 무효 ∧ 상태 파일 campaigns/<캠페인>/sweeps · lockset 부재 → exit 2(not_applicable 로 새지 않는다)",
-        run.status == 2 && run.stderr.contains("precheck 거부") && run.stderr.contains("활성 캠페인은"),
+        "L 포인터 무효 ∧ 상태 파일 campaigns/<캠페인>/sweeps · lockset 부재 → exit 1(not_applicable 로 새지 않는다)",
+        run.status == 1 && run.stderr.contains("precheck 거부") && run.stderr.contains("활성 캠페인은"),
         &status_and_stderr_tail(&run, 600),
     )?;
     set_lockset(checkout, Some(&lockset_with("hand-authored")))?;
@@ -559,7 +574,7 @@ fn run_cases(
     checks.check(
         "L 음성대조: 같은 조건에서 표시가 있으면 통과하고 판정 캠페인은 상태 파일의 캠페인이다",
         run.status == 0
-            && is_text(&get(&verdict, "status")?, "passed")
+            && is_text(&get(&verdict, "status")?, "PASS")
             && is_text(&get(&verdict, "campaign_id")?, CAMPAIGN),
         &format!(
             "rc={} {} {}",
@@ -582,12 +597,12 @@ fn run_cases(
             "rubric",
             object(vec![
                 ("authority", text("explore")),
-                ("source", PyValue::None),
-                ("floor", PyValue::None),
+                ("source", Record::Null),
+                ("floor", Record::Null),
             ]),
         ),
     ]);
-    write_text(&verdict_path, &dumps(&needs_rubric)?)?;
+    write_json_text(&verdict_path, &dumps(&needs_rubric)?)?;
     let sweep = init_state(driver, CAMPAIGN, "m")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     let narrative = verdict_narrative(&sweep)?;
@@ -607,24 +622,24 @@ fn run_cases(
     )?;
     let passing = object(vec![
         ("verdict", text("PASS")),
-        ("reason_code", PyValue::None),
+        ("reason_code", Record::Null),
         (
             "rubric",
             object(vec![
                 ("authority", text("explore")),
                 ("source", text("E")),
-                ("floor", PyValue::Float(1.0)),
+                ("floor", Record::Float(1.0)),
             ]),
         ),
     ]);
-    write_text(&verdict_path, &dumps(&passing)?)?;
+    write_json_text(&verdict_path, &dumps(&passing)?)?;
     let sweep = init_state(driver, CAMPAIGN, "m2")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     let narrative = verdict_narrative(&sweep)?;
     checks.check(
         "M 음성대조: reason_code=null 이면 서술은 종전 모양 그대로(사유 꼬리 없음)",
         run.status == 0
-            && py_equals(
+            && record_eq(
                 &narrative,
                 &text("PASS · authority=explore · source=E · floor=1.0"),
             ),
@@ -634,7 +649,7 @@ fn run_cases(
 }
 
 /// `(record.get("verdict_narrative") or "")`.
-fn verdict_narrative(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn verdict_narrative(sweep: &Sweep) -> Result<Record, Raised> {
     Ok(or_default(
         get(&cell_record(sweep)?, "verdict_narrative")?,
         text(""),
@@ -643,11 +658,11 @@ fn verdict_narrative(sweep: &Sweep) -> Result<PyValue, Raised> {
 
 /// The text of a value on which the program calls a `str` method (`endswith`, `startswith`): any other kind has no
 /// such method.
-fn string_method(value: &PyValue, method: &str) -> Result<String, Raised> {
-    match value.peel() {
-        PyValue::Str(own) => Ok(own.to_utf8().unwrap_or_default()),
+fn string_method(value: &Record, method: &str) -> Result<String, Raised> {
+    match value {
+        Record::String(own) => Ok(own.as_str().unwrap_or_default().to_owned()),
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute '{method}'", other.type_name()),
         )),
     }
@@ -655,8 +670,8 @@ fn string_method(value: &PyValue, method: &str) -> Result<String, Raised> {
 
 /// The record that serving gmu 0.80 differs from the declared 0.85: exactly one entry of the knob
 /// `gpu_memory_utilization`.
-fn recorded_gmu_mismatch(mismatch: &PyValue) -> Result<bool, Raised> {
-    let PyValue::List(entries) = mismatch.peel() else {
+fn recorded_gmu_mismatch(mismatch: &Record) -> Result<bool, Raised> {
+    let Record::Array(entries) = mismatch else {
         return Ok(false);
     };
     if entries.len() != 1 {
@@ -664,8 +679,8 @@ fn recorded_gmu_mismatch(mismatch: &PyValue) -> Result<bool, Raised> {
     }
     Ok(
         is_text(&get(&entries[0], "knob")?, "gpu_memory_utilization")
-            && py_equals(&get(&entries[0], "declared")?, &PyValue::Float(0.85))
-            && py_equals(&get(&entries[0], "observed")?, &PyValue::Float(0.8)),
+            && record_eq(&get(&entries[0], "declared")?, &Record::Float(0.85))
+            && record_eq(&get(&entries[0], "observed")?, &Record::Float(0.8)),
     )
 }
 

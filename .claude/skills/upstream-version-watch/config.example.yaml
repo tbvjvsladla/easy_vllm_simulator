@@ -7,7 +7,7 @@ target_vllm_version: "0.18.0"        # Phase 1 안정 앵커(torch 2.10, prebuil
 
 # === 스모크 대상 (트리플릿 config_name 으로 지정) ===
 # 스모크는 기존 서빙 트리플릿으로 컨테이너를 띄워 검증한다:
-#   docker compose --env-file envs/.env.<config_name> --profile serve up
+#   scripts/single_serve_up.sh <config_name> --build-method docker
 # config_name 은 세 파일의 공통 키:
 #   envs/.env.<config_name>  ·  configs/<config_name>.yaml  ·  configs/<config_name>.sh
 # 모델 경로는 configs/<config_name>.yaml 의 model:(/app/models/<벤더>/<모델>) 에 있고,

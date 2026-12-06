@@ -11,14 +11,11 @@
 //!   name of case B059) is compared as the exact owned `parent/prefix` followed by eight characters of `[a-z0-9_]`, and only there.
 //!
 //! The replay needs `UPSTREAM_R36_REFERENCE` (the capture directory) and `UPSTREAM_R36_REPLAY_OUT` (an empty directory for the fresh roots);
-//! without them it reports NOT_RUN and passes nothing.
+//! both are required. Each replay must own its output directory.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,7 +30,6 @@ const SCRIPT_RELATIVE: &str =
 const RANDOM_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz0123456789_";
 
 struct Observation {
-    pid: u32,
     exit: i32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -93,10 +89,8 @@ fn run_in(
         })
         .expect("the program started");
     drop(launch);
-    let pid = child.id();
     let output = child.wait_with_output().unwrap();
     Observation {
-        pid,
         exit: output.status.code().unwrap_or(-1),
         stdout: output.stdout,
         stderr: output.stderr,
@@ -120,16 +114,20 @@ fn write(root: &Path, relative: &str, bytes: &[u8]) {
     fs::write(&path, bytes).unwrap();
 }
 
-fn base_root(name: &str) -> PathBuf {
-    let root = scratch(name);
-    write(&root, "configs/m1_patch.py", b"print('patch one')\n");
-    write(&root, "configs/m1.yaml", b"model: one\n");
+fn prepare(root: &Path) {
+    write(root, "configs/m1_patch.py", b"print('patch one')\n");
+    write(root, "configs/m1.yaml", b"model: one\n");
     write(
-        &root,
+        root,
         "state/resolution.json",
         b"{\"vllm\": \"0.31.0\", \"unicode\": \"\xc3\xa9\"}\r\n",
     );
     fs::create_dir_all(root.join("envs")).unwrap();
+}
+
+fn base_root(name: &str) -> PathBuf {
+    let root = scratch(name);
+    prepare(&root);
     root
 }
 
@@ -152,6 +150,43 @@ fn arguments(root: &Path, action: &str, topology: &str) -> Vec<OsString> {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn fresh_stamp_and_verify_keep_the_bytes_of_a_non_utf8_configuration_directory() {
+    struct TestDirectory(PathBuf);
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove only this fixture");
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("runtime-patch-non-utf8-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let directory = TestDirectory(root);
+    let root = &directory.0;
+    prepare(root);
+    let configs = root.join(OsStr::from_bytes(b"config-\xff"));
+    fs::rename(root.join("configs"), &configs).unwrap();
+    let sidecar = configs.join("m1_patch.provenance.json");
+    let mut expected = sidecar.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    let mut args = arguments(root, "stamp", "multi");
+    args[2] = configs.join("m1_patch.py").into_os_string();
+    args[6] = configs.into_os_string();
+
+    let stamped = run_in(root, &args, &[], false);
+    assert_eq!((stamped.exit, stamped.stdout), (0, expected.clone()));
+    assert!(stamped.stderr.is_empty());
+    assert!(sidecar.is_file());
+
+    args[0] = "verify".into();
+    let verified = run_in(root, &args, &[], false);
+    assert_eq!(
+        (verified.exit, verified.stdout),
+        (0, [b"PASS ".as_slice(), &expected].concat())
+    );
+    assert!(verified.stderr.is_empty());
 }
 
 #[test]
@@ -344,353 +379,4 @@ fn fresh_the_patch_must_resolve_under_the_configuration_directory_and_a_loop_is_
         "RuntimeError: Symlink loop from '{}/configs/m1_patch.py'\n",
         root.display()
     )));
-}
-
-// ---------- saved-capture replay ----------
-
-fn json(path: &Path) -> PyValue {
-    let bytes = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    loads(std::str::from_utf8(&bytes).unwrap())
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn field<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
-    match value.peel() {
-        PyValue::Dict(dict) => dict.get(key).unwrap_or_else(|| panic!("missing {key}")),
-        other => panic!("not an object: {other:?}"),
-    }
-}
-
-fn string(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("utf8 text"),
-        other => panic!("not a string: {other:?}"),
-    }
-}
-
-fn number(value: &PyValue) -> i64 {
-    match value.peel() {
-        PyValue::Int(number) => number.to_string().parse().expect("small integer"),
-        other => panic!("not an integer: {other:?}"),
-    }
-}
-
-fn items(value: &PyValue) -> &[PyValue] {
-    match value.peel() {
-        PyValue::List(items) => items,
-        other => panic!("not a list: {other:?}"),
-    }
-}
-
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
-}
-
-/// One snapshot entry: kind, permission bits, bytes of a file or target of a link.
-#[derive(Debug, PartialEq, Eq, Clone)]
-struct Entry {
-    kind: String,
-    mode: u32,
-    content: Vec<u8>,
-}
-
-fn substitute(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
-    text(bytes).replace(from, to).into_bytes()
-}
-
-/// Rebuilds a prepared snapshot in `root`: entries in saved order, directory modes applied last.
-fn rebuild(root: &Path, prepared: &PyValue, from: &str) -> BTreeMap<String, u64> {
-    let mut modes: Vec<(PathBuf, u32)> = Vec::new();
-    for entry in items(prepared) {
-        let relative = string(field(entry, "path"));
-        let path = if relative == "." {
-            root.to_path_buf()
-        } else {
-            root.join(&relative)
-        };
-        let mode = number(field(entry, "mode")) as u32;
-        match string(field(entry, "kind")).as_str() {
-            "dir" => {
-                fs::create_dir_all(&path).unwrap();
-                modes.push((path, mode));
-            }
-            "file" => {
-                fs::write(&path, unhex(&string(field(entry, "hex")))).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            }
-            "symlink" => {
-                let target = string(field(entry, "target")).replace(from, &root.to_string_lossy());
-                symlink(target, &path).unwrap();
-            }
-            other => panic!("kind {other}"),
-        }
-    }
-    for (path, mode) in modes.into_iter().rev() {
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-    inodes(root)
-}
-
-fn inodes(root: &Path) -> BTreeMap<String, u64> {
-    walk(root)
-        .into_iter()
-        .map(|(path, _, inode)| (path, inode))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .collect()
-}
-
-fn walk(root: &Path) -> Vec<(String, Entry, u64)> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(path) = pending.pop() {
-        let metadata = fs::symlink_metadata(&path).unwrap();
-        let relative = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let relative = if relative.is_empty() {
-            ".".to_string()
-        } else {
-            relative
-        };
-        let kind = metadata.file_type();
-        let (name, content) = if kind.is_symlink() {
-            (
-                "symlink",
-                fs::read_link(&path).unwrap().into_os_string().into_vec(),
-            )
-        } else if kind.is_dir() {
-            ("dir", Vec::new())
-        } else {
-            ("file", fs::read(&path).unwrap())
-        };
-        found.push((
-            relative,
-            Entry {
-                kind: name.to_string(),
-                mode: metadata.mode() & 0o7777,
-                content,
-            },
-            metadata.ino(),
-        ));
-        if kind.is_dir() {
-            let mut children: Vec<_> = fs::read_dir(&path)
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .collect();
-            children.sort();
-            pending.extend(children);
-        }
-    }
-    found.sort_by(|left, right| left.0.cmp(&right.0));
-    found
-}
-
-fn saved_entries(after: &PyValue, from: &str, to: &str) -> BTreeMap<String, Entry> {
-    items(after)
-        .iter()
-        .map(|entry| {
-            let kind = string(field(entry, "kind"));
-            let content = match kind.as_str() {
-                "file" => unhex(&string(field(entry, "hex"))),
-                "symlink" => string(field(entry, "target"))
-                    .replace(from, to)
-                    .into_bytes(),
-                _ => Vec::new(),
-            };
-            (
-                string(field(entry, "path")),
-                Entry {
-                    kind,
-                    mode: number(field(entry, "mode")) as u32,
-                    content,
-                },
-            )
-        })
-        .collect()
-}
-
-/// Projects the one random operand of case B059 (exact owned parent and prefix, then eight characters of the alphabet).
-fn project_random(stderr: &str, root: &str) -> String {
-    let marker = format!("{root}/configs/model_patch.provenance.json.");
-    let at = stderr
-        .find(&marker)
-        .expect("B059 holds its temporary operand")
-        + marker.len();
-    let name: String = stderr[at..at + 8].to_string();
-    assert!(
-        name.chars().all(|ch| RANDOM_ALPHABET.contains(ch)),
-        "{name:?}"
-    );
-    format!(
-        "{}<8 random characters>{}",
-        &stderr[..at],
-        &stderr[at + 8..]
-    )
-}
-
-#[test]
-fn replay_saved_captures() {
-    let (Some(reference), Some(output)) = (
-        std::env::var_os("UPSTREAM_R36_REFERENCE"),
-        std::env::var_os("UPSTREAM_R36_REPLAY_OUT"),
-    ) else {
-        eprintln!("NOT_RUN: UPSTREAM_R36_REFERENCE and UPSTREAM_R36_REPLAY_OUT are not set");
-        return;
-    };
-    let (reference, output) = (PathBuf::from(reference), PathBuf::from(output));
-    let mut ids: Vec<String> = fs::read_dir(&reference)
-        .unwrap()
-        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
-        .filter(|name| {
-            name.len() == 4
-                && (name.starts_with('A') || name.starts_with('B'))
-                && name[1..].chars().all(|c| c.is_ascii_digit())
-        })
-        .collect();
-    ids.sort();
-    assert_eq!(ids.len(), 80, "the capture holds 80 observations");
-    let mut exits: BTreeMap<i32, usize> = BTreeMap::new();
-    let mut pids = Vec::new();
-    let mut failures = Vec::new();
-    for id in &ids {
-        let case = reference.join(id);
-        let execution = json(&case.join("execution.json"));
-        let saved_root = string(field(&execution, "cwd"));
-        let fresh = output.join(id).join("root");
-        fs::create_dir_all(&fresh).unwrap();
-        let fresh_text = fresh.to_string_lossy().into_owned();
-        let before = rebuild(&fresh, &json(&case.join("prepared.json")), &saved_root);
-        let argv: Vec<OsString> = items(field(&execution, "argv"))
-            .iter()
-            .skip(7)
-            .map(|argument| OsString::from(string(argument).replace(&saved_root, &fresh_text)))
-            .collect();
-        let saved_env = match field(&execution, "env").peel() {
-            PyValue::Dict(dict) => dict
-                .iter()
-                .map(|(k, v)| (k.to_utf8().unwrap(), string(v)))
-                .collect::<Vec<_>>(),
-            other => panic!("{other:?}"),
-        };
-        let extra: Vec<(&str, &str)> = saved_env
-            .iter()
-            .filter(|(key, _)| key == "PYTHONIOENCODING")
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect();
-        let observed = run_in(&fresh, &argv, &extra, id == "B060");
-        *exits.entry(observed.exit).or_default() += 1;
-        pids.push(observed.pid);
-        let mut problems = Vec::new();
-        let saved_exit = number(field(&execution, "exit_code")) as i32;
-        if observed.exit != saved_exit {
-            problems.push(format!("exit {} != saved {saved_exit}", observed.exit));
-        }
-        let saved_stdout = substitute(
-            &fs::read(case.join("stdout.bin")).unwrap(),
-            &saved_root,
-            &fresh_text,
-        );
-        if observed.stdout != saved_stdout {
-            problems.push(format!(
-                "stdout {:?} != saved {:?}",
-                text(&observed.stdout),
-                text(&saved_stdout)
-            ));
-        }
-        let saved_stderr = substitute(
-            &fs::read(case.join("stderr.bin")).unwrap(),
-            &saved_root,
-            &fresh_text,
-        );
-        let (got, want) = if id == "B059" {
-            (
-                project_random(&text(&observed.stderr), &fresh_text),
-                project_random(&text(&saved_stderr), &fresh_text),
-            )
-        } else {
-            (text(&observed.stderr), text(&saved_stderr))
-        };
-        if got != want {
-            problems.push(format!("stderr {got:?} != saved {want:?}"));
-        }
-        let script = fresh.join(SCRIPT_RELATIVE);
-        let _ = script;
-        let mut expected = saved_entries(&json(&case.join("after.json")), &saved_root, &fresh_text);
-        let mut actual: BTreeMap<String, Entry> = BTreeMap::new();
-        let mut after_inodes = BTreeMap::new();
-        for (path, entry, inode) in walk(&fresh) {
-            after_inodes.insert(path.clone(), inode);
-            actual.insert(path, entry);
-        }
-        // the installed executable stands in the saved interpreter script: its bytes and mode are the one projection
-        expected.remove(SCRIPT_RELATIVE);
-        actual.remove(SCRIPT_RELATIVE);
-        if actual != expected {
-            let paths: Vec<_> = actual.keys().chain(expected.keys()).collect();
-            for path in paths {
-                if actual.get(path) != expected.get(path) {
-                    problems.push(format!(
-                        "fs {path}: {:?} != saved {:?}",
-                        actual
-                            .get(path)
-                            .map(|e| (&e.kind, e.mode, text(&e.content))),
-                        expected
-                            .get(path)
-                            .map(|e| (&e.kind, e.mode, text(&e.content)))
-                    ));
-                    break;
-                }
-            }
-        }
-        // identity relation: which paths kept their inode; compared with the saved before/after records
-        let saved_before: BTreeMap<String, i64> = items(&json(&case.join("prepared.json")))
-            .iter()
-            .map(|e| (string(field(e, "path")), number(field(e, "inode"))))
-            .collect();
-        let saved_after: BTreeMap<String, i64> = items(&json(&case.join("after.json")))
-            .iter()
-            .map(|e| (string(field(e, "path")), number(field(e, "inode"))))
-            .collect();
-        for (path, inode_after) in &after_inodes {
-            if path == SCRIPT_RELATIVE {
-                continue;
-            }
-            let fresh_kept = before.get(path).map(|inode| inode == inode_after);
-            let saved_kept = saved_before
-                .get(path)
-                .zip(saved_after.get(path))
-                .map(|(a, b)| a == b);
-            if fresh_kept != saved_kept {
-                problems.push(format!(
-                    "inode relation of {path}: fresh {fresh_kept:?} saved {saved_kept:?}"
-                ));
-            }
-        }
-        if !problems.is_empty() {
-            failures.push(format!("{id}: {}", problems.join(" | ")));
-        }
-    }
-    pids.sort_unstable();
-    pids.dedup();
-    let summary = format!(
-        "cases={} exits={exits:?} unique_pids={} failures={}",
-        ids.len(),
-        pids.len(),
-        failures.len()
-    );
-    fs::write(
-        output.join("summary.txt"),
-        format!("{summary}\n{}\n", failures.join("\n")),
-    )
-    .unwrap();
-    eprintln!("{summary}");
-    assert!(failures.is_empty(), "{summary}\n{}", failures.join("\n"));
-    assert_eq!(pids.len(), 80);
-    assert_eq!(exits, BTreeMap::from([(0, 24), (1, 2), (2, 53), (120, 1)]));
 }

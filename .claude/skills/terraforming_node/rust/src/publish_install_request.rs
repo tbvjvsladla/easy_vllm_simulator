@@ -1,25 +1,33 @@
 //! `publish_install_request.py` — publishes the node blackbox install procedure as a `docs/request/` instruction document
 //! (plan_26081716). Same flags, exit codes, texts and document as the original. File naming stays with the naming SSOT
-//! (`wiki-desk/src/doc_naming.ts`, called through `node` exactly as the original calls it); the topology fallback is the
+//! (the delivered `wiki-doc-naming` JSON CLI); the topology fallback is the
 //! single owner `role_contract::manifest_gate::resolve_topology` (the Rust owner `manifest_contract.resolve_topology`
 //! delegates to), with the same branch probe (`git -C <repo> rev-parse --abbrev-ref HEAD`).
 //!
 //! Exit codes: 0 = published · 1 = argument/precondition error · 2 = naming collisions exhausted · 3 = installer/verifier
 //! interface mismatch (argparse usage errors are 2 as well).
 
+use crate::agent_control::pyhelp::{repr as repr_value, str_of, truthy, type_name};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, repr, Fail, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::{
+    json,
+    serde_json::{json, Value},
+};
 
 pub const LEVELS: [&str; 3] = ["L1", "L2", "L3"];
-const INSTALLER: &str = ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh";
-const VERIFIER: &str = ".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh";
+const INSTALLER: &str =
+    ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh";
+const VERIFIER: &str =
+    ".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh";
 const SUB_INSTALLER: &str = ".claude/runtime/node_blackbox/install_node_blackbox.sh";
 const CONTRACT: [(&str, &[&str]); 2] = [
-    ("install_node_blackbox.sh", &["--apply", "--level", "L1", "L2", "L3"]),
+    (
+        "install_node_blackbox.sh",
+        &["--apply", "--level", "L1", "L2", "L3"],
+    ),
     ("verify_node_blackbox.sh", &["--check", "--post-crash"]),
 ];
 
@@ -42,37 +50,36 @@ fn find_repo(start: &str) -> Option<String> {
     None
 }
 
-/// `_TsDocNaming._call(fn, *args)`: `node doc_naming.ts <fn> '<json args>'` → the JSON answer.
 enum Naming {
-    Value(PyValue),
+    Value(Value),
     Collision(String),
 }
 
-fn naming_call(ts: &str, func: &str, args: Vec<PyValue>) -> R<Naming> {
-    let payload = py::dumps_unicode(&PyValue::List(args));
-    let argv = vec!["node".to_string(), ts.to_string(), func.to_string(), payload];
+fn naming_call(owner: &str, func: &str, args: Value) -> R<Naming> {
+    let payload = json::python_default(&args);
+    let argv = vec![owner.to_string(), func.to_string(), payload];
     let cp = crate::proc::run(&argv, None, None)?;
-    let Ok(out) = agent_runtime_support::pyjson::loads(&cp.stdout) else {
+    let Ok(out) = agent_runtime_support::serde_json::from_str::<Value>(&cp.stdout) else {
         return Err(Fail::Exit(format!(
-            "[bb-request] FAIL: doc_naming.ts 실패(rc={}): {}",
+            "[bb-request] FAIL: wiki-doc-naming 실패(rc={}): {}",
             cp.returncode,
             py::strip(&cp.stderr)
         )));
     };
-    let get = |k: &str| -> Result<Option<PyValue>, Raised> {
-        match out.peel() {
-            PyValue::Dict(d) => Ok(d.get(k).cloned()),
-            other => Err(Raised::new(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'get'", other.type_name()),
-            )),
-        }
+    let Value::Object(mut fields) = out else {
+        return Err(Raised::new(
+            "AttributeError",
+            &format!("'{}' object has no attribute 'get'", type_name(&out)),
+        )
+        .into());
     };
-    if get("ok")?.is_some_and(|v| v.is_truthy()) {
-        return Ok(Naming::Value(get("value")?.unwrap_or(PyValue::None)));
+    if fields.get("ok").is_some_and(truthy) {
+        return Ok(Naming::Value(
+            fields.shift_remove("value").unwrap_or(Value::Null),
+        ));
     }
-    let message = get("message")?.map_or("None".to_string(), |v| bb::s(&v));
-    if get("error")?.is_some_and(|v| v == PyValue::str("NamingCollisionExhausted")) {
+    let message = fields.get("message").map_or("None".into(), str_of);
+    if fields.get("error").and_then(Value::as_str) == Some("NamingCollisionExhausted") {
         return Ok(Naming::Collision(message));
     }
     Err(Fail::Raise(Raised::new("ValueError", &message)))
@@ -119,7 +126,10 @@ fn level_desc(lv: &str) -> (&'static str, &'static str) {
             "재부팅 불필요 (peer 필요)",
             "netconsole 교차 스트리밍 — **멀티노드 전용**(단일은 `N/A` 로 정직 기록)",
         ),
-        _ => ("**재부팅 1회**", "사후 포착 = efi_pstore 확보 (crashkernel·ramoops **제거**)"),
+        _ => (
+            "**재부팅 1회**",
+            "사후 포착 = efi_pstore 확보 (crashkernel·ramoops **제거**)",
+        ),
     }
 }
 
@@ -129,11 +139,21 @@ fn levels_upto(level: &str) -> &'static [&'static str] {
 }
 
 /// `_render(level, topology, forced, generated_utc, basename)`.
-pub fn render(level: &str, topology: &str, forced: bool, generated_utc: &str, basename: &str) -> String {
+pub fn render(
+    level: &str,
+    topology: &str,
+    forced: bool,
+    generated_utc: &str,
+    basename: &str,
+) -> String {
     let levels = levels_upto(level);
     let multi = topology == "multi";
     let has_l3 = levels.contains(&"L3");
-    let nodes: &[&str] = if multi { &["메인", "서브"] } else { &["이 노드"] };
+    let nodes: &[&str] = if multi {
+        &["메인", "서브"]
+    } else {
+        &["이 노드"]
+    };
     let mut l: Vec<String> = vec![];
     let mut add = |s: &str| l.push(s.to_string());
     let stem: String = {
@@ -167,8 +187,12 @@ pub fn render(level: &str, topology: &str, forced: bool, generated_utc: &str, ba
         add("| 재부팅 | **1회 필요**(L3). 서빙 중이면 먼저 내려라 — 「부록 B」 참고 |");
     }
     if multi {
-        add("| 노드 | **메인·서브 각각** 수행. 메인이 서브의 `sudo` 를 대행하지 않는다(A2A 경계) |");
-        add(&format!("| 서브 경로 | 서브에서는 `{SUB_INSTALLER}` (런타임 배달분) |"));
+        add(
+            "| 노드 | **메인·서브 각각** 수행. 메인이 서브의 `sudo` 를 대행하지 않는다(A2A 경계) |",
+        );
+        add(&format!(
+            "| 서브 경로 | 서브에서는 `{SUB_INSTALLER}` (런타임 배달분) |"
+        ));
     }
     add("| 사전 확인 | 이 문서가 가리키는 스크립트가 실재하는지 — 발행 시점에 대조됨 |");
     add("");
@@ -256,7 +280,11 @@ pub fn render(level: &str, topology: &str, forced: bool, generated_utc: &str, ba
             add("");
         }
         for lv in levels {
-            let mark = if *lv == "L3" { " → **재부팅 필요** ← 여기서 세션이 끊긴다" } else { "" };
+            let mark = if *lv == "L3" {
+                " → **재부팅 필요** ← 여기서 세션이 끊긴다"
+            } else {
+                ""
+            };
             add(&format!("- [ ] {lv} 적용{mark}"));
         }
         if has_l3 {
@@ -326,7 +354,9 @@ pub fn render(level: &str, topology: &str, forced: bool, generated_utc: &str, ba
     add("- `plan_26081716` — 이 발행 배선의 근거");
     add("- `.claude/rules/docs.md` §request(7번째 산문형) · §명명 SSOT");
     add("- `.claude/skills/terraforming_node/SKILL.md` §2.6 — 호스트 안전체계 Y/N 선택조항");
-    add(&format!("- `{INSTALLER}` — 설치 명령의 **정본**(이 문서는 여기서 조립됐다)"));
+    add(&format!(
+        "- `{INSTALLER}` — 설치 명령의 **정본**(이 문서는 여기서 조립됐다)"
+    ));
     add(&format!("- `{VERIFIER}` — 검증 명령의 정본"));
     add("");
     l.join("\n") + "\n"
@@ -334,7 +364,7 @@ pub fn render(level: &str, topology: &str, forced: bool, generated_utc: &str, ba
 
 struct GitBranch;
 impl role_contract::manifest_gate::BranchProbe for GitBranch {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr> {
+    fn branch(&mut self, repo: &[u8]) -> Option<String> {
         use std::os::unix::ffi::OsStrExt;
         let o = std::process::Command::new("git")
             .arg("-C")
@@ -347,7 +377,7 @@ impl role_contract::manifest_gate::BranchProbe for GitBranch {
         if !o.status.success() {
             return None;
         }
-        Some(PyStr::new(&String::from_utf8(o.stdout).ok()?).strip())
+        Some(py::strip(&String::from_utf8(o.stdout).ok()?).to_owned())
     }
 }
 
@@ -365,7 +395,8 @@ fn read_topology(repo: &str) -> R<String> {
             )],
         ));
     }
-    let topo = role_contract::manifest_gate::resolve_topology(&mut GitBranch, repo.as_bytes(), None);
+    let topo =
+        role_contract::manifest_gate::resolve_topology(&mut GitBranch, repo.as_bytes(), None);
     match topo.as_deref() {
         Some(t @ ("single" | "multi")) => Ok(t.to_string()),
         _ => Err(die(
@@ -428,22 +459,30 @@ fn run(a: &argp::Parsed) -> R<i32> {
             Fail::Exit("[bb-request] FAIL(1): 리포 루트를 찾지 못했다(.claude + docs 마커).".into())
         })?,
     };
-    let ts = bb::join(&bb::join(&bb::join(&bb::join(&repo, ".claude"), "skills"), "wiki-desk"), "src/doc_naming.ts");
-    if !bb::is_file(&ts) {
+    let owner = bb::join(
+        &repo,
+        ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming",
+    );
+    if !bb::is_file(&owner) {
         return Err(Fail::Exit(format!(
-            "[bb-request] FAIL: doc_naming 을 불러오지 못했다. 기대 경로: {ts}"
+            "[bb-request] FAIL: doc_naming 을 불러오지 못했다. 기대 경로: {owner}"
         )));
     }
-    let tokens = match naming_call(&ts, "kst_tokens", vec![PyValue::str(&gen)])? {
+    let tokens = match naming_call(&owner, "kst_tokens", json!([gen]))? {
         Naming::Value(v) => v,
-        Naming::Collision(m) => return Err(Fail::Raise(Raised::new("NamingCollisionExhausted", &m))),
+        Naming::Collision(m) => {
+            return Err(Fail::Raise(Raised::new("NamingCollisionExhausted", &m)))
+        }
     };
-    let first = match tokens.peel() {
-        PyValue::List(l) | PyValue::Tuple(l) if l.len() == 3 => bb::s(&l[0]),
+    let first = match &tokens {
+        Value::Array(l) if l.len() == 3 => str_of(&l[0]),
         other => {
             return Err(Fail::Raise(Raised::new(
                 "ValueError",
-                &format!("not enough values to unpack (expected 3, got {})", other.repr()),
+                &format!(
+                    "not enough values to unpack (expected 3, got {})",
+                    repr_value(other)
+                ),
             )))
         }
     };
@@ -478,17 +517,11 @@ fn run(a: &argp::Parsed) -> R<i32> {
     existing.sort();
     let topic = format!("노드블랙박스_{level}_설치_수행절차");
     let basename = match naming_call(
-        &ts,
+        &owner,
         "dated_doc_basename",
-        vec![
-            PyValue::str("request"),
-            PyValue::str(&gen),
-            PyValue::str(&topic),
-            py::list_str(&existing),
-            PyValue::str("md"),
-        ],
+        json!(["request", gen, topic, existing, "md"]),
     )? {
-        Naming::Value(v) => bb::s(&v),
+        Naming::Value(v) => str_of(&v),
         Naming::Collision(m) => return Err(die(2, &[format!("[bb-request] FAIL(2): {m}")])),
     };
     let path = bb::join(&out_dir, &basename);

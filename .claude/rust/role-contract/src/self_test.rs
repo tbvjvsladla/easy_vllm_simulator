@@ -30,28 +30,29 @@ impl Runner {
     }
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Value {
+    Value::from(text)
 }
 
-fn dict(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
-    for (key, value) in pairs {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
+fn dict(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 
-fn node(role: &str) -> PyValue {
+fn node(role: &str) -> Value {
     dict(vec![("role", s(role))])
 }
 
-fn node_with(role: &str, key: &str, value: &str) -> PyValue {
+fn node_with(role: &str, key: &str, value: &str) -> Value {
     dict(vec![("role", s(role)), (key, s(value))])
 }
 
-fn list(items: Vec<PyValue>) -> PyValue {
-    PyValue::List(items)
+fn list(items: Vec<Value>) -> Value {
+    Value::Array(items)
 }
 
 fn code<T>(result: Result<T, ContractViolation>) -> Option<&'static str> {
@@ -60,16 +61,16 @@ fn code<T>(result: Result<T, ContractViolation>) -> Option<&'static str> {
 
 fn show(result: &Result<Verdict, ContractViolation>) -> String {
     match result {
-        Ok(verdict) => verdict.to_value().repr(),
-        Err(violation) => violation.as_dict().repr(),
+        Ok(verdict) => repr(&verdict.to_value()),
+        Err(violation) => repr(&violation.as_dict()),
     }
 }
 
-fn is(verdict: &Result<Verdict, ContractViolation>, value: PyValue, source: &str) -> bool {
-    matches!(verdict, Ok(v) if v.value == value && v.source.equals(source))
+fn is(verdict: &Result<Verdict, ContractViolation>, value: Value, source: &str) -> bool {
+    matches!(verdict, Ok(v) if v.value == value && v.source == source)
 }
 
-fn texts(items: &[&str]) -> PyValue {
+fn texts(items: &[&str]) -> Value {
     list(items.iter().map(|i| s(i)).collect())
 }
 
@@ -84,7 +85,7 @@ pub fn run() -> SelfTest {
         ran: 0,
         failures: 0,
     };
-    let none = PyValue::None;
+    let none = Value::Null;
     let role_sub = s("sub");
     let rsm = resolve_sub_mode;
 
@@ -124,7 +125,7 @@ pub fn run() -> SelfTest {
     );
     r.chk(
         "빈 선언은 미선언과 같다(공백 허용)",
-        matches!(rsm(&s("multi"), &s("   ")), Ok(v) if v.source.equals("derived-from-topology")),
+        matches!(rsm(&s("multi"), &s("   ")), Ok(v) if v.source == "derived-from-topology"),
         String::new,
     );
     r.chk(
@@ -138,19 +139,19 @@ pub fn run() -> SelfTest {
     let v = resolve_rank(&s("multi"), &nodes, &s("main"));
     r.chk(
         "multi rank(main)=0",
-        is(&v, PyValue::int(0), "manifest-nodes-index"),
+        is(&v, Value::from(0), "manifest-nodes-index"),
         String::new,
     );
     let v = resolve_rank(&s("multi"), &nodes, &role_sub);
     r.chk(
         "multi rank(sub)=1",
-        is(&v, PyValue::int(1), "manifest-nodes-index"),
+        is(&v, Value::from(1), "manifest-nodes-index"),
         String::new,
     );
     let v = resolve_rank(&s("single"), &nodes, &role_sub);
     r.chk(
         "single rank 은 None + 음성정직 출처",
-        is(&v, PyValue::None, "not-applicable:single-a2a-agent"),
+        is(&v, Value::Null, "not-applicable:single-a2a-agent"),
         || show(&v),
     );
     r.chk(
@@ -198,8 +199,8 @@ pub fn run() -> SelfTest {
         e.violations().is_empty()
             && e.delivery_plane().value == s("dormant")
             && e.sub_mode().is_some_and(|v| v.value == s("a2a-agent"))
-            && e.rank().is_some_and(|v| v.value == PyValue::None),
-        || e.to_value().repr(),
+            && e.rank().is_some_and(|v| v.value == Value::Null),
+        || repr(&e.to_value()),
     );
     let multi_with_sub = dict(vec![("topology", s("multi")), ("nodes", nodes.clone())]);
     let e = evaluate_manifest(&multi_with_sub, &none, &role_sub);
@@ -207,8 +208,8 @@ pub fn run() -> SelfTest {
         "multi + nodes[main,sub] → 배달 active · rank(sub)=1",
         e.violations().is_empty()
             && e.delivery_plane().value == s("active")
-            && e.rank().is_some_and(|v| v.value == PyValue::int(1)),
-        || e.to_value().repr(),
+            && e.rank().is_some_and(|v| v.value.as_i64() == Some(1)),
+        || repr(&e.to_value()),
     );
     let bad = dict(vec![
         ("topology", s("single")),
@@ -225,7 +226,7 @@ pub fn run() -> SelfTest {
         "single 에 ray-worker 선언 → 위반 보고 + 배달 fail-closed dormant",
         violation_codes(&e) == ["SUB_MODE_TOPOLOGY_CONFLICT"]
             && e.delivery_plane().value == s("dormant"),
-        || e.to_value().repr(),
+        || repr(&e.to_value()),
     );
     let e = evaluate_manifest(
         &dict(vec![("topology", s("single")), ("nodes", list(vec![]))]),
@@ -234,14 +235,14 @@ pub fn run() -> SelfTest {
     );
     r.chk(
         "서브 미등록 → dormant(no-sub-registered) · 위반 0",
-        e.violations().is_empty() && e.delivery_plane().source.equals("no-sub-registered"),
-        || e.to_value().repr(),
+        e.violations().is_empty() && e.delivery_plane().source == "no-sub-registered",
+        || repr(&e.to_value()),
     );
     let e = evaluate_manifest(&dict(vec![("nodes", nodes.clone())]), &none, &role_sub);
     r.chk(
         "topology 부재 → TOPOLOGY_UNKNOWN + 배달 fail-closed",
         violation_codes(&e) == ["TOPOLOGY_UNKNOWN"] && e.delivery_plane().value == s("dormant"),
-        || e.to_value().repr(),
+        || repr(&e.to_value()),
     );
     let e = evaluate_manifest(
         &dict(vec![
@@ -254,32 +255,32 @@ pub fn run() -> SelfTest {
     r.chk(
         "multi 에서 main 이 인덱스 0 이 아니면 note(위반 ✗)",
         e.violations().is_empty() && e.notes().len() == 1,
-        || e.to_value().repr(),
+        || repr(&e.to_value()),
     );
 
     // tool plane and self-publication, both directions
     let v = tool_plane(&s("single"), &s("a2a-agent"));
     r.chk(
         "single(a2a-agent) → 런타임 스킬 3종 + hint-publisher(2026-10-11 · plan_26101104) + wiki-desk(2026-10-19)",
-        matches!(&v, Ok(v) if v.source.equals("sub-mode:a2a-agent") && v.value == texts(&["vllm-recipe-explorer", "adversarial-benchmark", "upstream-version-watch", "hint-publisher", "wiki-desk"])),
+        matches!(&v, Ok(v) if v.source == "sub-mode:a2a-agent" && v.value == texts(&["vllm-recipe-explorer", "adversarial-benchmark", "upstream-version-watch", "hint-publisher", "wiki-desk"])),
         || show(&v),
     );
     let v = tool_plane(&s("multi"), &s("ray-worker"));
     r.chk(
         "multi(ray-worker) → 사서 1종(정본 재현 + 기록 입고 · hint-publisher 는 없다)",
-        matches!(&v, Ok(v) if v.value == texts(&["wiki-desk"]) && v.source.equals("sub-mode:ray-worker")),
+        matches!(&v, Ok(v) if v.value == texts(&["wiki-desk"]) && v.source == "sub-mode:ray-worker"),
         || show(&v),
     );
     let v = sub_self_publishes(&s("single"), &none);
     r.chk(
         "single 서브 → 자체 발행(파생 출처 tool_plane)",
-        matches!(&v, Ok(v) if v.value == PyValue::Bool(true) && v.source.equals("derived:tool_plane(single,a2a-agent)")),
+        matches!(&v, Ok(v) if v.value == Value::Bool(true) && v.source == "derived:tool_plane(single,a2a-agent)"),
         || show(&v),
     );
     let v = sub_self_publishes(&s("multi"), &none);
     r.chk(
         "multi 서브 → 자체 발행 ✗(Ray 워커는 셀을 소유하지 않는다)",
-        matches!(&v, Ok(v) if v.value == PyValue::Bool(false) && v.source.equals("derived:tool_plane(multi,ray-worker)")),
+        matches!(&v, Ok(v) if v.value == Value::Bool(false) && v.source == "derived:tool_plane(multi,ray-worker)"),
         || show(&v),
     );
     r.chk(
@@ -303,7 +304,7 @@ pub fn run() -> SelfTest {
     r.chk(
         "evaluate_manifest 가 tool_plane 을 함께 낸다(멀티=사서 1종)",
         e.tool_plane().value == texts(&["wiki-desk"]) && e.violations().is_empty(),
-        || e.tool_plane().to_value().repr(),
+        || repr(&e.tool_plane().to_value()),
     );
     let e = evaluate_manifest(
         &dict(vec![
@@ -315,8 +316,8 @@ pub fn run() -> SelfTest {
     );
     r.chk(
         "서브 미등록 → tool_plane 0종 + 출처 no-sub-registered",
-        e.tool_plane().value == texts(&[]) && e.tool_plane().source.equals("no-sub-registered"),
-        || e.tool_plane().to_value().repr(),
+        e.tool_plane().value == texts(&[]) && e.tool_plane().source == "no-sub-registered",
+        || repr(&e.tool_plane().to_value()),
     );
     let e = evaluate_manifest(
         &dict(vec![
@@ -335,9 +336,9 @@ pub fn run() -> SelfTest {
     r.chk(
         "정체성 위반이면 tool_plane 은 fail-closed 빈 집합(스킬을 주지 않는다)",
         e.tool_plane().value == texts(&[]) && !e.violations().is_empty(),
-        || e.tool_plane().to_value().repr(),
+        || repr(&e.tool_plane().to_value()),
     );
-    let again = |doc: &PyValue| evaluate_manifest(doc, &none, &role_sub).to_value().repr();
+    let again = |doc: &Value| evaluate_manifest(doc, &none, &role_sub).to_value();
     r.chk(
         "결정론(동일 입력 → 동일 출력)",
         again(&single_with_sub) == again(&single_with_sub),
@@ -350,16 +351,22 @@ pub fn run() -> SelfTest {
             "nodes",
             list(vec![
                 node("main"),
-                dict(vec![("role", s("sub")), ("node_id", s(node_id)), ("work_dir", s(work_dir))]),
+                dict(vec![
+                    ("role", s("sub")),
+                    ("node_id", s(node_id)),
+                    ("work_dir", s(work_dir)),
+                ]),
             ]),
         )])
     };
     let same = pair_doc("sub-node-a", "/work/sub-a");
-    let shared_is = |single: Option<&PyValue>, multi: Option<&PyValue>, want: &str| {
+    let shared_is = |single: Option<&Value>, multi: Option<&Value>, want: &str| {
         let verdict = sub_workspace_shared(single, multi);
-        verdict.value == s(want) && verdict.source.equals(SUB_WORKSPACE_SHARED_SOURCE)
+        verdict.value == s(want) && verdict.source == SUB_WORKSPACE_SHARED_SOURCE
     };
-    let shown = |single: Option<&PyValue>, multi: Option<&PyValue>| sub_workspace_shared(single, multi).to_value().repr();
+    let shown = |single: Option<&Value>, multi: Option<&Value>| {
+        repr(&sub_workspace_shared(single, multi).to_value())
+    };
     r.chk(
         "sub_workspace_shared: node_id·work_dir 같음 → shared(measured:manifest-pair)",
         shared_is(Some(&same), Some(&same), "shared"),
@@ -388,7 +395,12 @@ pub fn run() -> SelfTest {
         shared_is(Some(&same), Some(&blank), "unknown"),
         || shown(Some(&same), Some(&blank)),
     );
-    let printed = [shown(Some(&same), Some(&same)), shown(Some(&same), Some(&other_dir)), shown(Some(&same), None)].concat();
+    let printed = [
+        shown(Some(&same), Some(&same)),
+        shown(Some(&same), Some(&other_dir)),
+        shown(Some(&same), None),
+    ]
+    .concat();
     r.chk(
         "sub_workspace_shared: 출력에 경로·이름 0",
         !printed.contains("/work/") && !printed.contains("sub-node-"),

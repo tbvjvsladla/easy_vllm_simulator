@@ -2,7 +2,7 @@
 name = "policy-distribution"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of .claude/policies/runtime/verify_distribution.py: the fail-closed acceptance of the five-skill self-contained distribution (static contract checks + the named self-test runs + the clock scan + the policy audit), the original's JSON report with the differences listed in README.md"
+description = "The fail-closed acceptance of the five-skill self-contained distribution (verify_distribution.sh): static contract checks, the named self-test runs, the clock scan and the policy audit, as one JSON report"
 publish = false
 autotests = false
 
@@ -22,7 +22,18 @@ path = "checks/pure_goldens.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What an agent running verify_distribution.sh reads (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
+# The command line of `verify_distribution` (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 agent-runtime-support = { path = "../runtime-support" }
 fancy-regex = "=0.19.2"
+# Name patterns of the tombstone and index lists (`*` crosses `/`, as the patterns are written).
+glob = "=0.3.4"
 hint-publisher = { path = "../../skills/hint-publisher/rust" }
+# Reads `.codex/config.toml` as a table (parser only; no display, no order preservation).
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde"] }

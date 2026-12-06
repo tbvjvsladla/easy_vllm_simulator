@@ -2,9 +2,11 @@
 //! strings, and the loopback HTTP fixture the capture used (extended with two stalling answers for the timeout checks).
 //! A module of the `model_checks` target, shared by its three check modules.
 
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::run_trial_session::utc_iso;
 use std::io::{Read, Write};
@@ -112,9 +114,9 @@ pub fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-pub fn load(relative: &str) -> PyValue {
+pub fn load(relative: &str) -> Record {
     let text = std::fs::read_to_string(data(relative)).expect("saved data");
-    loads_text(&PyStr::new(&text)).expect("saved JSON")
+    loads_text(&text).expect("saved JSON")
 }
 
 pub fn copy_tree(from: &Path, to: &Path) {
@@ -154,59 +156,57 @@ impl Scratch {
 }
 
 /// Every string of the value with the token replaced (`token_value` for the capture directory, `base` for the HTTP base).
-pub fn rebased(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
-    let fix = |text: &PyStr| -> PyStr {
-        let mut owned = text.to_utf8().unwrap_or_default();
-        if text.to_utf8().is_none() {
-            return text.clone();
-        }
+pub fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
+    let fix = |text: &str| {
+        let mut owned = text.to_owned();
         for (from, to) in replacements {
             owned = owned.replace(from, to);
         }
-        PyStr::new(&owned)
+        owned
     };
     match value {
-        PyValue::Str(text) => PyValue::Str(fix(text)),
-        PyValue::List(items) => PyValue::List(
+        Record::String(text) => text.as_str().map_or_else(
+            || value.clone(),
+            |text| recipe_runtime::operation_record::string(&fix(text)),
+        ),
+        Record::Array(items) => Record::Array(
             items
                 .iter()
                 .map(|item| rebased(item, replacements))
                 .collect(),
         ),
-        PyValue::Tuple(items) => PyValue::Tuple(
-            items
-                .iter()
-                .map(|item| rebased(item, replacements))
-                .collect(),
-        ),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, item) in map.iter() {
-                copy.insert(fix(key), rebased(item, replacements));
+                copy.push((
+                    key.as_str()
+                        .map_or_else(|| key.clone(), |key| fix(key).into()),
+                    rebased(item, replacements),
+                ));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-pub fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+pub fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-pub fn items(value: &PyValue) -> &[PyValue] {
+pub fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-pub fn text_of(value: &PyValue) -> String {
+pub fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }

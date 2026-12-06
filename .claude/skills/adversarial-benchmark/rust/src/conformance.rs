@@ -10,15 +10,16 @@
 //!
 //! Failures are [`Raised`] values: the class and message that the transport reports, plus the `repr()` the original
 //! prints when it catches an exception and writes `repr(exc)` into a check's detail.
+use crate::error::ErrorKind;
 
+use crate::campaign_record::{record_int, CampaignField};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, LoadError};
-use crate::pystr::PyStr;
-use crate::pyvalue::{bytes_repr, PyDict, PyValue};
-use num_bigint::BigInt;
-use num_traits::Zero;
-use std::path::Path;
+use crate::typed_wire::bytes_repr;
+use agent_runtime_support::encoding::{decode_file_utf8, DecodeError};
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
+use std::path::{Path, PathBuf};
 
 /// The one environment variable that selects the scripts directory (`SDIR` of the original).
 pub const SCRIPTS_DIR_ENV: &str = "CONFORMANCE_SCRIPTS_DIR";
@@ -56,13 +57,13 @@ pub const CERT_LITE_FIELDS: [&str; 7] = [
 /// directory; that identity across different scripts directories in one process is not modelled.)
 #[derive(Clone, Debug)]
 pub struct Context {
-    scripts_dir: PyStr,
+    scripts_dir: PathBuf,
     modules: std::sync::Arc<crate::conformance_native::ModuleCache>,
 }
 
 impl Context {
     /// The context for a scripts directory; a relative path is made absolute against the current directory.
-    pub fn from_path(scripts_dir: &PyStr) -> Result<Context, Failure> {
+    pub fn from_path(scripts_dir: &Path) -> Result<Context, Failure> {
         Ok(Context {
             scripts_dir: crate::ospath::abspath(scripts_dir)?,
             modules: Default::default(),
@@ -71,19 +72,17 @@ impl Context {
 
     /// The directory named by `CONFORMANCE_SCRIPTS_DIR`, when it is set and not empty.
     pub fn from_environment() -> Option<Context> {
-        use std::os::unix::ffi::OsStrExt;
         let value = std::env::var_os(SCRIPTS_DIR_ENV)?;
         if value.is_empty() {
             return None;
         }
-        Context::from_path(&PyStr::from_surrogateescape(value.as_bytes())).ok()
+        Context::from_path(Path::new(&value)).ok()
     }
 
     /// The scripts directory of the installation a release binary sits in: a binary at
     /// `<skill>/rust/target/release/<name>` belongs to `<skill>/scripts`. A binary anywhere else (a copy, a test
     /// executable) names no installation.
     pub fn from_installed_binary(executable: &Path) -> Option<Context> {
-        use std::os::unix::ffi::OsStrExt;
         let release = executable.parent()?;
         let target = release.parent()?;
         let rust = target.parent()?;
@@ -93,7 +92,7 @@ impl Context {
             return None;
         }
         let scripts = skill.join("scripts");
-        Context::from_path(&PyStr::from_surrogateescape(scripts.as_os_str().as_bytes())).ok()
+        Context::from_path(&scripts).ok()
     }
 
     /// The explicit environment first, then the installation of the running binary.
@@ -110,22 +109,22 @@ impl Context {
     }
 
     /// `SDIR`.
-    pub fn scripts_dir(&self) -> &PyStr {
+    pub fn scripts_dir(&self) -> &Path {
         &self.scripts_dir
     }
 
     /// `os.path.join(SDIR, name)`.
-    pub fn join(&self, name: &PyStr) -> PyStr {
-        crate::ospath::join(&self.scripts_dir, &[name])
+    pub fn join(&self, name: &Path) -> PathBuf {
+        crate::ospath::join(&self.scripts_dir, &[name.as_os_str()])
     }
 
     /// `os.path.dirname(SDIR)`: the skill directory (the checker finds `fixtures/` and `rust/src/` there).
-    pub fn skill_dir(&self) -> PyStr {
+    pub fn skill_dir(&self) -> PathBuf {
         crate::ospath::dirname(&self.scripts_dir)
     }
 
     /// `os.path.dirname(os.path.dirname(SDIR))`: the directory holding all skills.
-    pub fn skills_dir(&self) -> PyStr {
+    pub fn skills_dir(&self) -> PathBuf {
         crate::ospath::dirname(&self.skill_dir())
     }
 }
@@ -146,19 +145,17 @@ pub struct Raised {
     owner: Option<OwnerHierarchy>,
     /// What an owner's `SystemExit` carried (its `code`), as the interpreter would end the process with it. `None`
     /// for everything else; see [`Raised::system_exit_outcome`].
-    exit: Option<SystemExitOutcome>,
+    exit: Option<Box<SystemExitOutcome>>,
 }
 
 /// How the interpreter ends a process on `SystemExit(code)`: an integer (a `bool` is one) or `None` is an exit
 /// status, anything else is printed (its `str`) with a newline to standard error and the status is 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemExitOutcome {
-    /// The status the process exits with, as the operating system sees it (0..=255): `None` is 0, `True` 1, an
-    /// integer its low eight bits as C's `exit` takes them, and an integer that does not fit a C `long` is 255
-    /// (CPython 3.12: `PyLong_AsLong` fails and answers -1).
+    /// The status recorded by the owner or the native exit status (0..=255).
     Status(u8),
     /// The reason text printed with a newline to standard error; the status is 1. An empty reason is still a reason.
-    Message(PyStr),
+    Message(String),
 }
 
 /// The two `isinstance` facts of an owner's exception, asked of the interpreter that raised it. They are
@@ -172,13 +169,21 @@ pub struct OwnerHierarchy {
 }
 
 impl Raised {
-    pub fn new(class: &'static str, message: &str) -> Raised {
-        Raised::from_failure(Failure::new(class, message))
+    pub fn new(kind: ErrorKind, message: &str) -> Raised {
+        Raised::from_failure(Failure::builtin(kind, message))
+    }
+
+    pub fn exit_reason(message: &str) -> Raised {
+        Raised::from_failure(Failure::ExitReason(message.to_owned()))
     }
 
     /// An exception built from one message argument: `Class('message')`.
     pub fn from_failure(failure: Failure) -> Raised {
-        let repr = format!("{}({})", failure.class, failure.message.repr());
+        let repr = format!(
+            "{}({})",
+            failure.class(),
+            agent_runtime_support::repr_text::exact::repr_str(&failure.message())
+        );
         Raised {
             failure,
             repr,
@@ -201,16 +206,16 @@ impl Raised {
 
     /// An `OSError` of the file `path`: its message is `[Errno N] text: 'path'` and its arguments are
     /// `(errno, text)` (the file name is an attribute, not an argument).
-    pub fn os_error(error: &std::io::Error, path: &PyStr) -> Raised {
-        let failure = Failure::new(
-            crate::pyfs::os_error_class(error),
-            &crate::cli::os_error_text(error, path),
+    pub fn os_error(error: &std::io::Error, path: &Path) -> Raised {
+        let failure = Failure::builtin(
+            crate::pyfs::os_error_kind(error),
+            &crate::cli::os_path_error(error, path),
         );
         let detail = error.to_string();
         let text = detail.split(" (os error").next().unwrap_or(&detail);
         let repr = match error.raw_os_error() {
-            Some(errno) => format!("{}({errno}, {})", failure.class, PyStr::new(text).repr()),
-            None => format!("{}({})", failure.class, PyStr::new(text).repr()),
+            Some(errno) => format!("{}({errno}, {})", failure.class(), repr_str(text)),
+            None => format!("{}({})", failure.class(), repr_str(text)),
         };
         Raised {
             failure,
@@ -223,10 +228,10 @@ impl Raised {
 
     /// The failure of decoding `bytes` (a stream or a file): a UTF-8 error carries its five arguments (codec,
     /// the bytes, start, end, reason) in its `repr()`; JSON errors are their class and message.
-    pub fn decoding(bytes: &[u8], error: &LoadError) -> Raised {
-        let failure = crate::repeat_api_cli::load_failure(error);
-        match (error, std::str::from_utf8(bytes)) {
-            (LoadError::Encoding(_), Err(utf8)) => {
+    pub fn decoding(bytes: &[u8], error: &DecodeError) -> Raised {
+        let failure = Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string());
+        match std::str::from_utf8(bytes) {
+            Err(utf8) => {
                 let start = utf8.valid_up_to();
                 let (length, reason) = match utf8.error_len() {
                     None => (bytes.len() - start, "unexpected end of data"),
@@ -276,7 +281,7 @@ impl Raised {
 
     /// Records the `SystemExit` payload the owner's interpreter reported.
     pub fn with_system_exit_outcome(mut self, outcome: SystemExitOutcome) -> Raised {
-        self.exit = Some(outcome);
+        self.exit = Some(Box::new(outcome));
         self
     }
 
@@ -284,8 +289,14 @@ impl Raised {
     /// in Rust (its message is the reason text) the message.
     pub fn system_exit_outcome(&self) -> SystemExitOutcome {
         self.exit
-            .clone()
-            .unwrap_or_else(|| SystemExitOutcome::Message(self.failure.message.clone()))
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| match &self.failure {
+                Failure::Exit(status) => {
+                    SystemExitOutcome::Status(u8::try_from(*status).unwrap_or(1))
+                }
+                _ => SystemExitOutcome::Message(self.failure.message()),
+            })
     }
 
     /// `isinstance(error, Exception)`: whether `except Exception` of the original catches it. The owner's fact when
@@ -304,7 +315,7 @@ impl Raised {
     pub fn is_system_exit(&self) -> bool {
         match self.owner {
             Some(hierarchy) => hierarchy.is_system_exit,
-            None => self.failure.class == "SystemExit",
+            None => matches!(self.failure, Failure::Exit(_) | Failure::ExitReason(_)),
         }
     }
 
@@ -320,10 +331,10 @@ impl Raised {
 
 // ── the two readers of the original ─────────────────────────────────────────────
 
-pub(crate) fn read_file_bytes(path: &PyStr) -> Result<Vec<u8>, Raised> {
-    let os = crate::pyfs::os_string(path)
+pub(crate) fn read_file_bytes(path: &Path) -> Result<Vec<u8>, Raised> {
+    crate::pyfs::check_path(path)
         .map_err(|failure| Raised::from_failure(failure.into_failure()))?;
-    std::fs::read(Path::new(&os)).map_err(|error| Raised::os_error(&error, path))
+    std::fs::read(path).map_err(|error| Raised::os_error(&error, path))
 }
 
 /// Universal newlines: `\r\n` and a lone `\r` read as `\n`.
@@ -348,7 +359,7 @@ fn translate_newlines(text: &str) -> String {
 
 /// `read(name)`: the text of `SDIR/name` (UTF-8 with undecodable bytes replaced, universal newlines), or `None`
 /// when it is not a regular file. Reading a file that exists but cannot be read is an error (`OSError`).
-pub fn read(context: &Context, name: &PyStr) -> Result<Option<String>, Raised> {
+pub fn read(context: &Context, name: &Path) -> Result<Option<String>, Raised> {
     let path = context.join(name);
     if !crate::ospath::isfile(&path) {
         return Ok(None);
@@ -360,50 +371,89 @@ pub fn read(context: &Context, name: &PyStr) -> Result<Option<String>, Raised> {
 /// The optional source reads of the original: `open(path, encoding="utf-8")` with a handler for `OSError` only.
 /// A file that cannot be opened or read gives the empty text; undecodable bytes are not an `OSError` and escape
 /// as `UnicodeDecodeError`.
-pub fn read_optional_strict(path: &PyStr) -> Result<String, Raised> {
+pub fn read_optional_strict(path: &Path) -> Result<String, Raised> {
     let Ok(bytes) = read_file_bytes(path) else {
         return Ok(String::new());
     };
-    match decode_file_text(&bytes) {
-        Ok(text) => Ok(text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates")),
+    match decode_file_utf8(&bytes) {
+        Ok(text) => Ok(text.into_owned()),
         Err(error) => Err(Raised::decoding(&bytes, &error)),
     }
 }
 
-// ── the report ──────────────────────────────────────────────────────────────────
-
-/// What `for name, good, detail in results` iterates: the items of a list or tuple, the characters of a string, the
-/// keys of a dict. Anything else is not iterable.
-pub fn iterate_values(value: &PyValue) -> Result<Vec<PyValue>, Raised> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect()),
-        PyValue::Dict(map) => Ok(map
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect()),
-        other => Err(Raised::new(
-            "TypeError",
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+pub(crate) fn read_record(text: &str) -> Result<Record, Raised> {
+    wire::from_str(text)
+        .map(|document| Record::decode(document.root()))
+        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))
 }
 
+/// Decode a nested JSON text value from the open transport.
+pub(crate) fn read_open_record(text: &wire::Text<'_>) -> Result<Record, Raised> {
+    wire::from_code_points(text.code_points(), false)
+        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))
+}
+
+pub(crate) fn record_items(value: &Record) -> Result<Vec<Record>, Raised> {
+    let mut items = Vec::new();
+    CampaignField::Open(value)
+        .visit_items(|item| {
+            items.push(item.to_record().into_open());
+            Ok(())
+        })
+        .map_err(Raised::from_failure)?;
+    Ok(items)
+}
+
+pub(crate) fn record_get(value: &Record, key: &str) -> Result<Record, Raised> {
+    CampaignField::Open(value)
+        .get_or_null(key)
+        .map(|field| field.to_record().into_open())
+        .map_err(Raised::from_failure)
+}
+
+pub(crate) fn record_index(value: &Record, key: &str) -> Result<Record, Raised> {
+    CampaignField::Open(value)
+        .required(key)
+        .map(|field| field.to_record().into_open())
+        .map_err(Raised::from_failure)
+}
+
+pub(crate) fn record_eq(left: &Record, right: &Record) -> bool {
+    CampaignField::Open(left).same_value(CampaignField::Open(right))
+}
+
+pub(crate) fn record_text_is(value: &Record, text: &str) -> bool {
+    CampaignField::Open(value).text_is(text)
+}
+
+pub(crate) fn record_int_is(value: &Record, number: i64) -> bool {
+    record_eq(value, &record_int(number))
+}
+
+pub(crate) fn record_join_error(value: &Record) -> Raised {
+    Raised::new(
+        ErrorKind::TypeError,
+        &format!(
+            "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+            value.type_name(),
+        ),
+    )
+}
+
+pub(crate) fn record_join(base: &Path, value: &Record) -> Result<PathBuf, Raised> {
+    let path = crate::conformance_native::path_argument(value)?;
+    Ok(crate::ospath::join(base, &[path.as_os_str()]))
+}
+
+// ── the report ──────────────────────────────────────────────────────────────────
+
 /// `name, good, detail = item`.
-fn unpack_triple(item: &PyValue) -> Result<[PyValue; 3], Raised> {
-    let parts = match item.peel() {
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Str(_) | PyValue::Dict(_) => {
-            iterate_values(item)?
-        }
+fn unpack_triple(item: &Record) -> Result<[Record; 3], Raised> {
+    let parts = match item {
+        Record::Array(_) | Record::String(_) | Record::Object(_) => record_items(item)?,
         other => {
             return Err(Raised::new(
-                "TypeError",
+                ErrorKind::TypeError,
                 &format!("cannot unpack non-iterable {} object", other.type_name()),
             ))
         }
@@ -418,11 +468,11 @@ fn unpack_triple(item: &PyValue) -> Result<[PyValue; 3], Raised> {
             ])
         }
         count if count < 3 => Err(Raised::new(
-            "ValueError",
+            ErrorKind::ValueError,
             &format!("not enough values to unpack (expected 3, got {count})"),
         )),
         _ => Err(Raised::new(
-            "ValueError",
+            ErrorKind::ValueError,
             "too many values to unpack (expected 3)",
         )),
     }
@@ -435,17 +485,17 @@ fn unpack_triple(item: &PyValue) -> Result<[PyValue; 3], Raised> {
 /// The detail of a failed row is appended with `"  — " + detail`: only a string can be, so a failed row whose detail is
 /// any other truthy value (the checks hand over a dict for the D1 verdicts) ends the report with a `TypeError`
 /// after the lines already printed. That is the original's behaviour and is kept.
-pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised> {
+pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised> {
     let mut all_good = true;
-    for item in iterate_values(results)? {
+    for item in record_items(results)? {
         let [name, good, detail] = unpack_triple(&item)?;
         let good = good.is_truthy();
-        let mut line = PyStr::new(if good { "PASS " } else { "FAIL " });
-        line.push_py(&name.display_text());
+        let mut line = if good { "PASS " } else { "FAIL " }.to_owned();
+        line.push_str(&CampaignField::Open(&name).display_text());
         if detail.is_truthy() && !good {
-            let PyValue::Str(text) = detail.peel() else {
+            let Some(text) = CampaignField::Open(&detail).text() else {
                 return Err(Raised::new(
-                    "TypeError",
+                    ErrorKind::TypeError,
                     &format!(
                         "can only concatenate str (not \"{}\") to str",
                         detail.type_name()
@@ -453,12 +503,12 @@ pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised
                 ));
             };
             line.push_str("  — ");
-            line.push_py(text);
+            line.push_str(&text);
         }
         console.print(&line).map_err(Raised::from_failure)?;
         all_good = all_good && good;
     }
-    let rows = iterate_values(results)?;
+    let rows = record_items(results)?;
     let passed = rows
         .iter()
         .filter(|row| unpack_triple(row).is_ok_and(|[_, good, _]| good.is_truthy()))
@@ -468,136 +518,8 @@ pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised
         rows.len(),
         if all_good { "PASS" } else { "FAIL" }
     );
-    console
-        .print(&PyStr::new(&summary))
-        .map_err(Raised::from_failure)?;
+    console.print(&summary).map_err(Raised::from_failure)?;
     Ok(all_good)
-}
-
-// ── Python behaviours the checks lean on ────────────────────────────────────────
-
-/// Python `==` between two JSON-shaped values: `int`, `float` and `bool` compare as numbers (`1 == True`,
-/// `6 == 6.0`), a list never equals a tuple, dicts compare without regard to order.
-pub fn py_equals(left: &PyValue, right: &PyValue) -> bool {
-    match (left.peel(), right.peel()) {
-        (PyValue::None, PyValue::None) => true,
-        (PyValue::Str(a), PyValue::Str(b)) => a == b,
-        (PyValue::List(a), PyValue::List(b)) | (PyValue::Tuple(a), PyValue::Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| py_equals(x, y))
-        }
-        (PyValue::Dict(a), PyValue::Dict(b)) => {
-            a.len() == b.len() && a.iter().all(|(key, value)| key_equals(b, key, value))
-        }
-        (PyValue::Bytes(a), PyValue::Bytes(b)) => a == b,
-        (a, b) => match (number_of(a), number_of(b)) {
-            (Some(x), Some(y)) => numbers_equal(&x, &y),
-            _ => false,
-        },
-    }
-}
-
-fn key_equals(other: &PyDict, key: &PyStr, value: &PyValue) -> bool {
-    key.to_utf8()
-        .and_then(|text| other.get(&text).map(|found| py_equals(value, found)))
-        .unwrap_or(false)
-}
-
-enum Number {
-    Whole(BigInt),
-    Fractional(f64),
-}
-
-fn number_of(value: &PyValue) -> Option<Number> {
-    match value {
-        PyValue::Bool(flag) => Some(Number::Whole(BigInt::from(u8::from(*flag)))),
-        PyValue::Int(number) => Some(Number::Whole(number.clone())),
-        PyValue::Float(number) => Some(Number::Fractional(*number)),
-        _ => None,
-    }
-}
-
-fn numbers_equal(left: &Number, right: &Number) -> bool {
-    match (left, right) {
-        (Number::Whole(a), Number::Whole(b)) => a == b,
-        (Number::Fractional(a), Number::Fractional(b)) => a == b,
-        (Number::Whole(whole), Number::Fractional(fraction))
-        | (Number::Fractional(fraction), Number::Whole(whole)) => {
-            fraction.is_finite()
-                && fraction.fract() == 0.0
-                && num_traits::FromPrimitive::from_f64(*fraction).as_ref() == Some(whole)
-        }
-    }
-}
-
-/// `value == 0`.
-pub fn equals_zero(value: &PyValue) -> bool {
-    py_equals(value, &PyValue::Int(BigInt::zero()))
-}
-
-/// `value == number`.
-pub fn equals_int(value: &PyValue, number: i64) -> bool {
-    py_equals(value, &PyValue::int(number))
-}
-
-/// `value == "text"`.
-pub fn equals_text(value: &PyValue, text: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(text))
-}
-
-/// `value["key"]`: a dict is indexed; every other kind raises the `TypeError` or `KeyError` Python does.
-pub fn subscript(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => map
-            .get(key)
-            .cloned()
-            .ok_or_else(|| Raised::new("KeyError", &PyStr::new(key).repr())),
-        PyValue::List(_) => Err(Raised::new(
-            "TypeError",
-            "list indices must be integers or slices, not str",
-        )),
-        PyValue::Tuple(_) => Err(Raised::new(
-            "TypeError",
-            "tuple indices must be integers or slices, not str",
-        )),
-        PyValue::Str(_) => Err(Raised::new(
-            "TypeError",
-            "string indices must be integers, not 'str'",
-        )),
-        other => Err(Raised::new(
-            "TypeError",
-            &format!("'{}' object is not subscriptable", other.type_name()),
-        )),
-    }
-}
-
-/// `value.get("key")`: only a dict has `get`.
-pub fn dict_get(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(PyValue::None)),
-        other => Err(Raised::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
-
-/// The `TypeError` of `os.path.join(str, value)` for a `value` that is not a string.
-pub fn join_argument_error(value: &PyValue) -> Raised {
-    Raised::new(
-        "TypeError",
-        &format!(
-            "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-            value.type_name()
-        ),
-    )
-}
-
-/// `os.path.join(base, value)` for a value read from JSON.
-pub fn join_value(base: &PyStr, value: &PyValue) -> Result<PyStr, Raised> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(crate::ospath::join(base, &[text])),
-        other => Err(join_argument_error(other)),
-    }
 }
 
 /// `text.find(needle)` as Python reports it: the position in characters (not bytes), `-1` when absent.
@@ -613,42 +535,44 @@ fn is_regex_space(c: char) -> bool {
 }
 
 /// `str.rstrip()` of the text.
-pub fn rstrip(text: &PyStr) -> PyStr {
-    let points = text.code_points();
-    let end = points
-        .iter()
-        .rposition(|&point| char::from_u32(point).is_none_or(|c| !is_regex_space(c)))
-        .map_or(0, |last| last + 1);
-    PyStr::from_code_points(points[..end].to_vec())
+pub fn rstrip(text: &str) -> &str {
+    text.trim_end_matches(is_regex_space)
 }
 
-/// `text[-count:]`.
-pub fn tail(text: &PyStr, count: usize) -> PyStr {
-    let points = text.code_points();
-    PyStr::from_code_points(points[points.len().saturating_sub(count)..].to_vec())
+/// Return the last `count` characters.
+pub fn tail(text: &str, count: usize) -> &str {
+    if count == 0 {
+        return "";
+    }
+    let start = text
+        .char_indices()
+        .rev()
+        .nth(count - 1)
+        .map_or(0, |(index, _)| index);
+    &text[start..]
 }
 
-/// `str.splitlines()` (no line ends kept): the separators Python splits on, `\r\n` as one.
-pub fn splitlines(text: &PyStr) -> Vec<PyStr> {
-    const SEPARATORS: [u32; 10] = [
-        0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029,
+/// Split on line boundaries, treating CRLF as one separator.
+pub fn splitlines(text: &str) -> Vec<&str> {
+    const SEPARATORS: [char; 10] = [
+        '\n', '\u{b}', '\u{c}', '\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
+        '\u{2029}',
     ];
-    let points = text.code_points();
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut index = 0;
-    while index < points.len() {
-        if SEPARATORS.contains(&points[index]) {
-            lines.push(PyStr::from_code_points(points[start..index].to_vec()));
-            if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
-                index += 1;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if SEPARATORS.contains(&character) {
+            lines.push(&text[start..index]);
+            start = index + character.len_utf8();
+            if character == '\r' && chars.peek().is_some_and(|&(_, next)| next == '\n') {
+                chars.next();
+                start += 1;
             }
-            start = index + 1;
         }
-        index += 1;
     }
-    if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     lines
 }
@@ -660,7 +584,7 @@ mod tests {
     #[test]
     fn an_owners_hierarchy_facts_override_the_class_name_and_a_rust_error_falls_back_to_it() {
         let named = |facts: Option<OwnerHierarchy>| {
-            let raised = Raised::new("SystemExit", "reason");
+            let raised = Raised::exit_reason("reason");
             match facts {
                 Some(hierarchy) => raised.with_owner_hierarchy(hierarchy),
                 None => raised,
@@ -689,7 +613,7 @@ mod tests {
         // the outcome: an owner's payload when it reported one, else the Rust error's message as a reason
         assert_eq!(
             named(None).system_exit_outcome(),
-            SystemExitOutcome::Message(PyStr::new("reason"))
+            SystemExitOutcome::Message("reason".to_owned())
         );
         let with_status = named(None).with_system_exit_outcome(SystemExitOutcome::Status(17));
         assert_eq!(
@@ -698,16 +622,26 @@ mod tests {
         );
         // any other name built in Rust is an ordinary exception
         assert!(
-            Raised::new("KeyError", "k").is_exception()
-                && !Raised::new("KeyError", "k").is_system_exit()
+            Raised::new(ErrorKind::KeyError, "k").is_exception()
+                && !Raised::new(ErrorKind::KeyError, "k").is_system_exit()
         );
     }
     use super::*;
     use crate::dataset_prep::Recorder;
-    use crate::pyjson::loads;
 
-    fn rows(text: &str) -> PyValue {
-        loads(text).expect("literal JSON")
+    fn rows(text: &str) -> Record {
+        read_record(text).expect("literal JSON")
+    }
+
+    #[test]
+    fn native_exit_status_folds_out_of_range_values_to_failure() {
+        for (status, expected) in [(-1, 1), (0, 0), (2, 2), (255, 255), (256, 1)] {
+            let raised = Raised::from_failure(Failure::Exit(status));
+            assert_eq!(
+                raised.system_exit_outcome(),
+                SystemExitOutcome::Status(expected)
+            );
+        }
     }
 
     #[test]
@@ -718,34 +652,32 @@ mod tests {
 
     #[test]
     fn python_equality_treats_numbers_and_containers_as_python_does() {
-        assert!(py_equals(&rows("6"), &rows("6.0")));
-        assert!(py_equals(&rows("true"), &rows("1")));
-        assert!(!py_equals(
-            &rows("[1]"),
-            &PyValue::Tuple(vec![PyValue::int(1)])
-        ));
-        assert!(py_equals(
+        assert!(record_eq(&rows("6"), &rows("6.0")));
+        assert!(record_eq(&rows("true"), &rows("1")));
+        assert_ne!(
+            crate::typed_wire::Argument::List(vec![]).type_name(),
+            crate::typed_wire::Argument::Tuple(vec![]).type_name()
+        );
+        assert!(record_eq(
             &rows("{\"a\": 1, \"b\": 2}"),
             &rows("{\"b\": 2.0, \"a\": 1}")
         ));
-        assert!(!py_equals(
+        assert!(!record_eq(
             &rows("{\"a\": 1}"),
             &rows("{\"a\": 1, \"b\": 2}")
         ));
-        assert!(!py_equals(&rows("\"1\""), &rows("1")));
-        assert!(equals_zero(&rows("false")));
-        assert!(!equals_zero(&PyValue::None));
+        assert!(!record_eq(&rows("\"1\""), &rows("1")));
+        assert!(record_int_is(&rows("false"), 0));
+        assert!(!record_int_is(&Record::Null, 0));
     }
 
     #[test]
     fn indexing_failures_carry_the_python_messages() {
         let message = |value: &str| {
-            subscript(&rows(value), "k")
+            record_index(&rows(value), "k")
                 .unwrap_err()
                 .failure()
-                .message
-                .to_utf8()
-                .unwrap()
+                .message()
         };
         assert_eq!(
             message("[]"),
@@ -759,12 +691,11 @@ mod tests {
         assert_eq!(message("null"), "'NoneType' object is not subscriptable");
         assert_eq!(message("{}"), "'k'");
         assert_eq!(
-            dict_get(&rows("[]"), "k")
+            record_get(&rows("[]"), "k")
                 .unwrap_err()
                 .failure()
-                .message
-                .to_utf8()
-                .unwrap(),
+                .message()
+                .as_str(),
             "'list' object has no attribute 'get'"
         );
     }
@@ -772,10 +703,7 @@ mod tests {
     #[test]
     fn splitlines_matches_python() {
         let lines = |text: &str| -> Vec<String> {
-            splitlines(&PyStr::new(text))
-                .iter()
-                .map(|l| l.to_utf8().unwrap())
-                .collect()
+            splitlines(text).into_iter().map(str::to_owned).collect()
         };
         assert_eq!(lines("a\nb"), ["a", "b"]);
         assert_eq!(lines("a\r\nb\n"), ["a", "b"]);
@@ -786,10 +714,10 @@ mod tests {
 
     #[test]
     fn rstrip_and_tail_follow_str_semantics() {
-        assert_eq!(rstrip(&PyStr::new("x \n\t")).to_utf8().unwrap(), "x");
-        assert_eq!(rstrip(&PyStr::new("  ")).to_utf8().unwrap(), "");
-        assert_eq!(tail(&PyStr::new("한글abc"), 4).to_utf8().unwrap(), "글abc");
-        assert_eq!(tail(&PyStr::new("ab"), 600).to_utf8().unwrap(), "ab");
+        assert_eq!(rstrip("x \n\t"), "x");
+        assert_eq!(rstrip("  "), "");
+        assert_eq!(tail("한글abc", 4), "글abc");
+        assert_eq!(tail("ab", 600), "ab");
     }
 
     #[test]
@@ -800,9 +728,9 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.to_utf8().unwrap(), "PASS a\n");
+        assert_eq!(console.stdout, "PASS a\n");
         assert_eq!(
-            error.failure().message.to_utf8().unwrap(),
+            error.failure().message().as_str(),
             "not enough values to unpack (expected 3, got 2)"
         );
     }
@@ -815,10 +743,10 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.to_utf8().unwrap(), "PASS a\n");
-        assert_eq!(error.failure().class, "TypeError");
+        assert_eq!(console.stdout, "PASS a\n");
+        assert_eq!(error.failure().class(), "TypeError");
         assert_eq!(
-            error.failure().message.to_utf8().unwrap(),
+            error.failure().message().as_str(),
             "can only concatenate str (not \"dict\") to str"
         );
     }
@@ -834,7 +762,7 @@ mod tests {
         .unwrap();
         assert!(!verdict);
         assert_eq!(
-            console.stdout.to_utf8().unwrap(),
+            console.stdout,
             "PASS a\nFAIL n  — why\nPASS m\n\nfull ⊇ lite conformance: 2/3 FAIL\n"
         );
     }
@@ -846,7 +774,7 @@ mod tests {
         ))
         .expect("installed layout");
         assert_eq!(
-            context.scripts_dir().to_utf8().unwrap(),
+            context.scripts_dir(),
             "/skills/adversarial-benchmark/scripts"
         );
         assert!(Context::from_installed_binary(Path::new("/elsewhere/deps/bin")).is_none());

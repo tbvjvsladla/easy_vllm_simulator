@@ -7,43 +7,70 @@ use crate::cliparse::{
     exit_with, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Positional, Spec,
     Value,
 };
-use crate::model_card::{self, with_commas, Fetch, Origin, HF_API_BASE};
+use crate::error::{Error, ErrorKind};
+use crate::model_card::{
+    self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
+};
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
-use crate::model_dyn::{is_os_error, is_value_error, Message};
+use crate::model_dyn::{is_value_error, Message};
 use crate::model_selftest;
+use crate::operation_record::{self, display, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn dumps(value: &Record) -> Res<Vec<u8>> {
+    operation_record::render_os(value, Layout::Pretty(2)).map_err(|error| {
+        let message = error.message();
+        let prefix = format!("{}: ", error.class());
+        Error::new(
+            error.kind(),
+            message.strip_prefix(&prefix).unwrap_or(&message),
+        )
+    })
+}
 
 /// What the program printed and ended with, built the way `print` and `sys.stderr.write` produce it.
 #[derive(Default)]
 pub struct Streams {
-    pub stdout: PyStr,
-    pub writes: Vec<PyStr>,
-    pub stderr: PyStr,
+    pub stdout: String,
+    pub writes: Vec<Vec<u8>>,
+    pub stderr: String,
 }
 
 impl Streams {
     /// `print(text)`: the text and then its newline, as two writes.
-    pub fn print(&mut self, text: &PyStr) {
-        self.stdout.push_py(text);
-        self.stdout.push_str("\n");
-        self.writes.push(text.clone());
-        self.writes.push(PyStr::new("\n"));
+    pub fn print(&mut self, text: &str) {
+        self.stdout.push_str(text);
+        self.stdout.push('\n');
+        self.writes.push(text.as_bytes().to_vec());
+        self.writes.push(b"\n".to_vec());
+    }
+
+    pub(crate) fn print_bytes(&mut self, bytes: Vec<u8>) {
+        self.stdout.push_str(&String::from_utf8_lossy(&bytes));
+        self.stdout.push('\n');
+        self.writes.push(bytes);
+        self.writes.push(b"\n".to_vec());
+    }
+
+    pub(crate) fn print_path(&mut self, prefix: &str, path: &std::path::Path) {
+        let mut line = prefix.as_bytes().to_vec();
+        line.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        self.print_bytes(line);
     }
 
     /// `sys.stdout.write(text)`.
-    pub fn write(&mut self, text: &PyStr) {
-        self.stdout.push_py(text);
-        self.writes.push(text.clone());
+    pub fn write(&mut self, text: &str) {
+        self.stdout.push_str(text);
+        self.writes.push(text.as_bytes().to_vec());
     }
 
     /// `print(text, file=sys.stderr)`.
-    pub fn eprint(&mut self, text: &PyStr) {
-        self.stderr.push_py(text);
-        self.stderr.push_str("\n");
+    pub fn eprint(&mut self, text: &str) {
+        self.stderr.push_str(text);
+        self.stderr.push('\n');
     }
 
     pub fn finish(self, status: i32) -> Run {
@@ -57,26 +84,30 @@ impl Streams {
 }
 
 /// The name Python prints for an exception class in a traceback.
-fn qualified(class: &str) -> &str {
-    match class {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        "error" => "struct.error",
-        "InvalidURL" => "http.client.InvalidURL",
-        "IncompleteRead" => "http.client.IncompleteRead",
-        other => other,
+fn qualified(error: &Error) -> &str {
+    let kind = match error.kind() {
+        kind @ ErrorKind::External(label) => ErrorKind::from_class(label).unwrap_or(kind),
+        kind => kind,
+    };
+    match kind {
+        ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
+        ErrorKind::BinaryLayout => "struct.error",
+        ErrorKind::InvalidUrl => "http.client.InvalidURL",
+        ErrorKind::IncompleteRead => "http.client.IncompleteRead",
+        _ => error.class(),
     }
 }
 
 /// The end of a run that raised an exception nothing handles: the complete final `Class: message` block of Python's report,
 /// whatever the message holds (several lines included), qualified as the interpreter qualifies it. The interpreter's own
 /// frames are not reproduced and no stand-in line is written for them; the rest of the report is the standard error as it is.
-pub fn uncaught(mut streams: Streams, failure: &Failure) -> Run {
-    streams.stderr.push_str(qualified(failure.class));
-    if !failure.message.is_empty() {
+pub fn uncaught(mut streams: Streams, failure: &Error) -> Run {
+    streams.stderr.push_str(qualified(failure));
+    if !failure.message().is_empty() {
         streams.stderr.push_str(": ");
-        streams.stderr.push_py(&failure.message);
+        streams.stderr.push_str(&failure.message());
     }
-    streams.stderr.push_str("\n");
+    streams.stderr.push('\n');
     streams.finish(1)
 }
 
@@ -107,7 +138,7 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![stdout.clone()]
+                vec![stdout.as_bytes().to_vec()]
             };
             Err(Run {
                 status,
@@ -119,26 +150,22 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
     }
 }
 
-fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
+fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<String> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Utf8(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn path_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PathBuf> {
+    match values.get(dest) {
+        Some(Value::Text(path)) => Some(PathBuf::from(path)),
         _ => None,
     }
 }
 
 fn flag(values: &BTreeMap<&'static str, Value>, dest: &str) -> bool {
     matches!(values.get(dest), Some(Value::Flag))
-}
-
-fn dumps(value: &PyValue) -> Res<PyStr> {
-    value.dumps_pretty().map_err(|error| {
-        let text = error.to_string();
-        let prefix = format!("{}: ", error.python_type());
-        Failure::new(
-            error.python_type(),
-            text.strip_prefix(&prefix).unwrap_or(&text),
-        )
-    })
 }
 
 // ── parse_model_config ──────────────────────────────────────────────────────────────────────────
@@ -172,7 +199,7 @@ fn parse_spec() -> Spec {
 }
 
 /// `parse_model_config.py ...`: `_main(argv)`.
-pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     let spec = parse_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
         Ok(values) => values,
@@ -181,7 +208,7 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
     if flag(&values, "self_test") {
         return model_selftest::parse_self_test();
     }
-    let path = text_value(&values, "path").filter(|path| !path.is_empty());
+    let path = path_value(&values, "path").filter(|path| !path.as_os_str().is_empty());
     let Some(path) = path else {
         let outcome = exit_with(
             &spec,
@@ -192,58 +219,60 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
     };
     let mut streams = Streams::default();
     let nas_root =
-        text_value(&values, "nas_root").unwrap_or_else(|| PyStr::new(DEFAULT_NAS_HOST_ROOT));
-    let result = model_config::parse(
-        &PyValue::Str(path),
-        &PyValue::Str(nas_root),
-        &PyValue::str("/app/models"),
-    );
+        path_value(&values, "nas_root").unwrap_or_else(|| PathBuf::from(DEFAULT_NAS_HOST_ROOT));
+    let result = model_config::parse_at(&path, &nas_root, Path::new("/app/models"));
     let result = match result {
         Ok(result) => result,
-        Err(failure) if failure.class == "FileNotFoundError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단: ")
-                    .text(&failure.message)
+                    .text(&failure.message())
                     .done(),
             );
             return streams.finish(2);
         }
-        Err(failure) if is_value_error(failure.class) => {
+        Err(failure) if is_value_error(failure.kind()) => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단(해소 실패): ")
-                    .text(&failure.message)
+                    .text(&failure.message())
                     .done(),
             );
             return streams.finish(2);
         }
         Err(failure) => return uncaught(streams, &failure),
     };
-    let report = PyValue::Dict(result);
+    let report = Record::Object(result.into_record(crate::operation_record::path_value(&path)));
     if flag(&values, "json") {
         match dumps(&report) {
-            Ok(text) => streams.print(&text),
+            Ok(bytes) => streams.print_bytes(bytes),
             Err(failure) => return uncaught(streams, &failure),
         }
-    } else if let PyValue::Dict(result) = &report {
+    } else if let Record::Object(result) = &report {
         for (key, value) in result.iter() {
-            if key.equals("warnings") {
+            if key.as_str() == Some("warnings") {
                 continue;
             }
-            let mut line = key.clone();
-            while line.len() < 28 {
-                line.push_str(" ");
+            let key = key.as_str().expect("model report field names are UTF-8");
+            if matches!(key, "model_path_container" | "model_path_host" | "model_id") {
+                let path = match crate::operation_record::os_operand(value) {
+                    Ok(Some(path)) => path,
+                    Err(failure) => return uncaught(streams, &failure),
+                    Ok(None) => unreachable!("model report path fields are strings"),
+                };
+                let mut line = format!("{key:<28} ").into_bytes();
+                line.extend_from_slice(path.as_encoded_bytes());
+                streams.print_bytes(line);
+            } else {
+                streams.print(&format!("{key:<28} {}", display(value)));
             }
-            line.push_str(" ");
-            line.push_py(&value.display_text());
-            streams.print(&line);
         }
-        if let Some(PyValue::List(warnings)) = result.get("warnings") {
+        if let Some(Record::Array(warnings)) = result.field("warnings") {
             if !warnings.is_empty() {
-                streams.print(&PyStr::new("--- warnings ---"));
+                streams.print(&String::from("--- warnings ---"));
                 for warning in warnings {
-                    streams.print(&Message::new().lit("  ! ").val(warning).done());
+                    streams.print(&Message::new().lit("  ! ").record(warning).done());
                 }
             }
         }
@@ -262,7 +291,7 @@ fn crosscheck_spec() -> Spec {
             opt(
                 &["--hf-repo-id"],
                 "hf_repo_id",
-                Kind::Text,
+                Kind::Utf8,
                 Some("HF repo id(예 google/gemma-3-1b-it) — managed: 로컬 실측 이중검증. --ephemeral-estimate 와 함께 쓰면 그게 곧 repo_id."),
             ),
             opt(
@@ -284,15 +313,36 @@ fn crosscheck_spec() -> Spec {
 /// What the cross-check command line depends on: how `parse_model_config.parse(path)` is run and how the external total
 /// is fetched. The real program uses the real ones; a self-test supplies stand-ins.
 pub struct Dependencies<'a> {
-    pub parse: &'a dyn Fn(&PyValue) -> Res<PyDict>,
+    pub parse: &'a dyn Fn(&Record) -> Res<Members>,
     pub fetch: Fetch<'a>,
 }
 
 /// `crosscheck_model_card.py ...`: `main()`.
 pub fn crosscheck_main(
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
     dependencies: &Dependencies<'_>,
+) -> Run {
+    let local_count = |path: &Path| {
+        (dependencies.parse)(&crate::operation_record::path_value(path))
+            .map(|report| report.field("num_params").cloned().unwrap_or(Record::Null))
+    };
+    let compare = |repo: &str, local: Option<&Record>| {
+        model_card::external_report(
+            local.unwrap_or(&Record::Null),
+            &crate::operation_record::string(repo),
+            &Record::Float(0.05),
+            dependencies.fetch,
+        )
+    };
+    crosscheck_with_count(args, columns, local_count, compare)
+}
+
+fn crosscheck_with_count<C>(
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    local_count: impl FnOnce(&Path) -> Res<C>,
+    compare: impl FnOnce(&str, Option<&C>) -> Res<ExternalReport>,
 ) -> Run {
     let spec = crosscheck_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
@@ -301,182 +351,253 @@ pub fn crosscheck_main(
     };
     let mut streams = Streams::default();
     let as_json = flag(&values, "json");
-    let repo = text_value(&values, "hf_repo_id");
-    let repo_value = repo.clone().map_or(PyValue::None, PyValue::Str);
+    let repo = text_value(&values, "hf_repo_id").filter(|repo| !repo.is_empty());
     if flag(&values, "ephemeral_estimate") {
-        if !repo.as_ref().is_some_and(|repo| !repo.is_empty()) {
-            streams.eprint(&PyStr::new(
+        let Some(repo) = repo else {
+            streams.eprint(&String::from(
                 "[crosscheck] STOP: --ephemeral-estimate 는 --hf-repo-id 필수",
             ));
             return streams.finish(3);
-        }
-        let report = match model_card::crosscheck_external_vram(
-            &PyValue::None,
-            &repo_value,
-            &PyValue::Float(0.05),
-            dependencies.fetch,
-        ) {
+        };
+        let report = match compare(&repo, None) {
             Ok(report) => report,
             Err(failure) => return uncaught(streams, &failure),
         };
-        let verdict = report.get("verdict").cloned().unwrap_or(PyValue::None);
-        let verdict_is =
-            |text: &str| matches!(verdict.peel(), PyValue::Str(own) if own.equals(text));
-        if as_json {
-            match dumps(&PyValue::Dict(report.clone())) {
-                Ok(text) => streams.print(&text),
-                Err(failure) => return uncaught(streams, &failure),
-            }
-        } else {
-            streams.print(
+        return print_ephemeral(streams, repo, &report, as_json);
+    }
+
+    let Some(path) = path_value(&values, "path").filter(|path| !path.as_os_str().is_empty()) else {
+        streams.eprint(&String::from(
+            "[crosscheck] STOP: managed 모드는 모델 디렉토리 경로 필수(또는 --ephemeral-estimate)",
+        ));
+        return streams.finish(3);
+    };
+    let count = repo.as_ref().map(|_| local_count(&path)).transpose();
+    if let Err(failure) = &count {
+        streams.eprint(
+            &Message::new()
+                .lit("[crosscheck] STOP: num_params 재측정 실패(")
+                .text(&failure.message())
+                .lit(") — managed 대조 불성립")
+                .done(),
+        );
+    }
+    let report = match model_card::crosscheck_at(&path, || {
+        let Some(repo) = repo else {
+            return Ok(ExternalCheck::Skipped);
+        };
+        match count {
+            Err(failure) => Ok(ExternalCheck::LocalParseFailed {
+                repo: crate::operation_record::string(&repo),
+                note: Record::String(failure.wire_message()),
+            }),
+            Ok(count) => Ok(ExternalCheck::Compared {
+                report: compare(&repo, count.as_ref())?,
+                repo: crate::operation_record::string(&repo),
+            }),
+        }
+    }) {
+        Ok(report) => report,
+        Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
+            streams.eprint(
                 &Message::new()
-                    .lit("# ephemeral 사전추정: ")
-                    .val(&repo_value)
-                    .lit(" → ")
-                    .val(&verdict)
+                    .lit("[crosscheck] STOP: ")
+                    .text(&failure.message())
                     .done(),
             );
-            if verdict_is("OK") {
-                let total =
-                    match with_commas(report.get("external_total").unwrap_or(&PyValue::None)) {
-                        Ok(total) => total,
-                        Err(failure) => return uncaught(streams, &failure),
-                    };
+            return streams.finish(3);
+        }
+        Err(failure) => return uncaught(streams, &failure),
+    };
+    let mismatch = report.verdict() == Verdict::Mismatch;
+    if as_json {
+        match dumps(&Record::Object(
+            report.wire(crate::operation_record::path_value(&path)),
+        )) {
+            Ok(bytes) => streams.print_bytes(bytes),
+            Err(failure) => return uncaught(streams, &failure),
+        }
+    } else {
+        streams.print_bytes(report.human_bytes());
+    }
+    streams.finish(if mismatch { 2 } else { 0 })
+}
+
+fn print_ephemeral(
+    mut streams: Streams,
+    repo: String,
+    report: &ExternalReport,
+    as_json: bool,
+) -> Run {
+    let verdict = report.verdict();
+    if as_json {
+        match dumps(&Record::Object(
+            report.wire(crate::operation_record::string(&repo)),
+        )) {
+            Ok(bytes) => streams.print_bytes(bytes),
+            Err(failure) => return uncaught(streams, &failure),
+        }
+    } else {
+        streams.print(
+            &Message::new()
+                .lit("# ephemeral 사전추정: ")
+                .text(&repo)
+                .lit(" → ")
+                .lit(verdict.text())
+                .done(),
+        );
+        match report {
+            ExternalReport::Ephemeral {
+                total,
+                estimated_gib,
+                ..
+            } => {
+                let total = match with_commas(total) {
+                    Ok(total) => total,
+                    Err(failure) => return uncaught(streams, &failure),
+                };
                 streams.print(
                     &Message::new()
                         .lit("  파라미터 총계: ")
                         .text(&total)
                         .lit(" · 예상 가중치: ")
-                        .val(
-                            report
-                                .get("external_native_weight_gib_est")
-                                .unwrap_or(&PyValue::None),
-                        )
+                        .record(&estimated_gib.map_or(Record::Null, Record::Float))
                         .lit(" GiB(dtype 혼합 시 근사)")
                         .done(),
                 );
-            } else {
-                streams.print(
-                    &Message::new()
-                        .lit("  조회 실패: ")
-                        .val(report.get("reason").unwrap_or(&PyValue::None))
-                        .done(),
-                );
             }
-        }
-        return streams.finish(if verdict_is("UNAVAILABLE") { 4 } else { 0 });
-    }
-    let path = text_value(&values, "path").filter(|path| !path.is_empty());
-    let Some(path) = path else {
-        streams.eprint(&PyStr::new(
-            "[crosscheck] STOP: managed 모드는 모델 디렉토리 경로 필수(또는 --ephemeral-estimate)",
-        ));
-        return streams.finish(3);
-    };
-    let path_value = PyValue::Str(path);
-    let (mut local_num_params, mut local_parse_error) = (PyValue::None, PyValue::None);
-    if repo.as_ref().is_some_and(|repo| !repo.is_empty()) {
-        match (dependencies.parse)(&path_value) {
-            Ok(parsed) => {
-                local_num_params = parsed.get("num_params").cloned().unwrap_or(PyValue::None)
+            ExternalReport::Unavailable { reason, .. } => {
+                streams.print(&Message::new().lit("  조회 실패: ").record(reason).done())
             }
-            Err(failure) => {
-                local_parse_error = PyValue::Str(failure.message.clone());
-                streams.eprint(
-                    &Message::new()
-                        .lit("[crosscheck] STOP: num_params 재측정 실패(")
-                        .text(&failure.message)
-                        .lit(") — managed 대조 불성립")
-                        .done(),
-                );
+            ExternalReport::Managed { .. } => {
+                unreachable!("ephemeral requests have no local count")
             }
         }
     }
-    let report = match model_card::crosscheck(
-        &path_value,
-        &repo_value,
-        &local_num_params,
-        &local_parse_error,
-        dependencies.fetch,
-    ) {
-        Ok(report) => report,
-        Err(failure) if failure.class == "FileNotFoundError" => {
-            streams.eprint(
-                &Message::new()
-                    .lit("[crosscheck] STOP: ")
-                    .text(&failure.message)
-                    .done(),
-            );
-            return streams.finish(3);
-        }
-        Err(failure) => return uncaught(streams, &failure),
-    };
-    let report = PyValue::Dict(report);
-    let rendered = if as_json {
-        dumps(&report)
+    streams.finish(if verdict == Verdict::Unavailable {
+        4
     } else {
-        model_card::human(&report)
-    };
-    match rendered {
-        Ok(text) => streams.print(&text),
-        Err(failure) => return uncaught(streams, &failure),
-    }
-    let mismatch =
-        matches!(report_verdict(&report).peel(), PyValue::Str(own) if own.equals("MISMATCH"));
-    streams.finish(if mismatch { 2 } else { 0 })
+        0
+    })
 }
 
-fn report_verdict(report: &PyValue) -> PyValue {
-    match report {
-        PyValue::Dict(map) => map.get("verdict").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
-}
-
-/// The real dependencies: `parse_model_config.parse(path)` with its defaults and the HF lookup at the default base.
-pub fn crosscheck_main_real(args: &[PyStr], columns: Option<&str>) -> Run {
-    let parse = |path: &PyValue| {
-        model_config::parse(
-            path,
-            &PyValue::str(DEFAULT_NAS_HOST_ROOT),
-            &PyValue::str("/app/models"),
-        )
-    };
-    let fetch = |repo: &PyValue| {
-        model_card::fetch_hf_safetensors_total(
+/// The real dependencies: the parsed model's exact count and the HF lookup at the default base.
+pub fn crosscheck_main_real(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
+    crosscheck_with_hf(args, columns, |repo| {
+        model_card::fetch_hf_total(
             repo,
-            &PyValue::Float(8.0),
+            &Record::Float(8.0),
             &Origin {
                 api_base: HF_API_BASE,
             },
         )
-    };
-    crosscheck_main(
-        args,
-        columns,
-        &Dependencies {
-            parse: &parse,
-            fetch: &fetch,
-        },
-    )
+    })
 }
 
-/// An operating-system or value failure the model scripts catch by class.
-pub fn is_caught_class(class: &str) -> bool {
-    is_os_error(class) || is_value_error(class)
+fn crosscheck_with_hf(
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    fetch: impl FnOnce(&str) -> Res<model_card::HfLookup>,
+) -> Run {
+    let local_count = |path: &Path| {
+        model_config::parse_at(
+            path,
+            Path::new(DEFAULT_NAS_HOST_ROOT),
+            Path::new("/app/models"),
+        )
+        .map(|report| report.num_params)
+    };
+    let compare = |repo: &str, local: Option<&Option<_>>| {
+        model_card::compare_hf_total(fetch(repo)?, local.and_then(Option::as_ref))
+    };
+    crosscheck_with_count(args, columns, local_count, compare)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn report(class: &'static str, message: &str) -> (i32, String, String) {
-        let run = uncaught(Streams::default(), &Failure::new(class, message));
-        (
-            run.status,
-            run.stdout.to_utf8().expect("text"),
-            run.stderr.to_utf8().expect("text"),
+    #[test]
+    fn typed_hf_reports_match_the_fixture_wire_and_keep_the_local_count_authority() {
+        use crate::model_card::hf_lookup_from_bytes;
+        use crate::model_files::PrivateDirectory;
+
+        let fixture = PrivateDirectory::create("card-report-").unwrap();
+        let path = fixture.path();
+        std::fs::write(
+            path.join("config.json"),
+            br#"{"torch_dtype":"bfloat16","architectures":["Example"],"max_position_embeddings":1000000}"#,
         )
+        .unwrap();
+        let header =
+            br#"{"weight":{"dtype":"BF16","shape":[18446744073709551617],"data_offsets":[0,4]}}"#;
+        let mut shard = (header.len() as u64).to_le_bytes().to_vec();
+        shard.extend(header);
+        std::fs::write(path.join("weights.safetensors"), shard).unwrap();
+
+        let expected_count = Record::Integer("18446744073709551617".to_owned());
+        let parse = |_: &Record| {
+            let mut report = Members::new();
+            report.set("num_params", expected_count.clone());
+            Ok(report)
+        };
+        let model = path.to_str().unwrap();
+        for body in [
+            br#"{"safetensors":{"total":"18446744073709551617","parameters":{"BF16":"10","U8":2,"F32":0}}}"#.as_slice(),
+            br#"{"safetensors":{"total":0,"parameters":{}}}"#,
+            br#"{"safetensors":{"total":2,"parameters":{"BF16":0}}}"#,
+            br#"{"safetensors":{"total":100,"parameters":"not a mapping"}}"#,
+            br#"{"safetensors":{"total":100,"parameters":{"BF16":"bad count"}}}"#,
+            br#"{"safetensors":{}}"#,
+            br#"{"safetensors":{"total":[]}}"#,
+            br#"{"safetensors":{"total":1e400}}"#,
+            br#"[1]"#,
+            b"\xff",
+        ] {
+            let fetch = |_: &Record| hf_lookup_from_bytes(body).map(model_card::HfLookup::wire);
+            let dependencies = Dependencies { parse: &parse, fetch: &fetch };
+            for (mode, format) in [
+                (model, "--json"),
+                (model, ""),
+                ("--ephemeral-estimate", "--json"),
+                ("--ephemeral-estimate", ""),
+            ] {
+                let args = [mode, "--hf-repo-id", "fixture/model", format]
+                    .into_iter()
+                    .filter(|arg| !arg.is_empty())
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>();
+                let expected = crosscheck_main(&args, Some("80"), &dependencies);
+                let actual = crosscheck_with_hf(&args, Some("80"), |_| hf_lookup_from_bytes(body));
+                assert_eq!(actual.status, expected.status, "{mode} {format} {body:?}");
+                assert_eq!(actual.stdout, expected.stdout, "{mode} {format} {body:?}");
+                assert_eq!(actual.stderr, expected.stderr, "{mode} {format} {body:?}");
+                assert_eq!(actual.writes, expected.writes, "{mode} {format} {body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hf_response_preserves_wide_parameter_counts() {
+        use crate::model_card::hf_lookup_from_bytes;
+
+        let lookup = hf_lookup_from_bytes(
+            br#"{"safetensors":{"total":184467440737095516170,
+                 "parameters":{"BF16":184467440737095516169,"U8":1}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::operation_record::render_line(&lookup.wire()).unwrap(),
+            r#"{"ok": true, "total": 184467440737095516170, "parameters": {"BF16": 184467440737095516169, "U8": 1}}"#,
+        );
+    }
+
+    fn report(class: &'static str, message: &str) -> (i32, String, String) {
+        let run = uncaught(
+            Streams::default(),
+            &Error::new(crate::error::ErrorKind::External(class), message),
+        );
+        (run.status, run.stdout, run.stderr)
     }
 
     #[test]

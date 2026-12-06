@@ -5,11 +5,10 @@
 //! by `R42_IDENTITY_REFERENCE` (one directory per observed row with `execution.json`, `stdout.bin`, `stderr.bin`); it
 //! is skipped, loudly, when the variable is not set. The saved bytes are the oracle: nothing here executes the original.
 
+use agent_runtime_support::json::wire::{self, Record};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::classify_cell_owner::{Owners, CONFIGURATION_ERROR};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use sweep_stop::classify_cell_owner::Owners;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_node_identity_resolve");
 
@@ -42,18 +41,14 @@ fn owners_layout(label: &str) -> (PathBuf, Owners) {
         b"# presence only: the native resolver does not execute this file\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(PyStr::new(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(PathBuf::from(HELPER));
+    let owners = Owners::new(Some(scripts.clone())).with_identity_helper(PathBuf::from(HELPER));
     (root, owners)
 }
 
 fn resolve(owners: &Owners, repo: &Path) -> (Option<String>, String) {
-    let repo = PyValue::str(repo.to_str().expect("UTF-8"));
+    let repo = string(repo.to_str().expect("UTF-8"));
     let (node, source) = owners.resolve_self_node(&repo).expect("resolve");
-    (
-        node.map(|n| n.to_utf8().expect("text")),
-        source.to_utf8().expect("text"),
-    )
+    (node, source)
 }
 
 #[test]
@@ -112,14 +107,11 @@ fn a_falsy_repo_returns_before_the_resolver_and_needs_no_helper() {
         b"",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(PyStr::new(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(root.join("no_such_helper"));
-    for repo in [PyValue::None, PyValue::str("")] {
+    let owners =
+        Owners::new(Some(scripts.clone())).with_identity_helper(root.join("no_such_helper"));
+    for repo in [Record::Null, string("")] {
         let (node, source) = owners.resolve_self_node(&repo).expect("resolve");
-        assert_eq!(
-            (node, source.to_utf8().expect("text").as_str()),
-            (None, "repo 미지정")
-        );
+        assert_eq!((node, source.as_str()), (None, "repo 미지정"));
     }
 }
 
@@ -137,13 +129,13 @@ fn a_missing_helper_is_a_named_configuration_error_never_a_bash_or_python_fallba
         b"#!/bin/bash\necho SHOULD_NOT_RUN\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(PyStr::new(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(root.join("no_such_helper"));
+    let owners =
+        Owners::new(Some(scripts.clone())).with_identity_helper(root.join("no_such_helper"));
     let failure = owners
-        .resolve_self_node(&PyValue::str(root.to_str().expect("UTF-8")))
+        .resolve_self_node(&string(root.to_str().expect("UTF-8")))
         .expect_err("a named configuration error");
-    assert_eq!(failure.class, CONFIGURATION_ERROR);
-    let message = failure.message.to_utf8().expect("text");
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
+    let message = failure.message();
     assert!(message.contains("node_identity_resolve"), "{message}");
 }
 
@@ -207,10 +199,10 @@ fn the_helper_reproduces_every_saved_observation_of_the_original() {
     for dir in dirs {
         let execution =
             std::fs::read_to_string(dir.join("execution.json")).expect("execution.json");
-        let value = sweep_stop::pyjson::loads(&execution).expect("JSON");
-        let get = |key: &str| -> PyValue { dict_get(&value, key) };
+        let value = Record::decode(wire::from_str(&execution).expect("JSON").root());
+        let get = |key: &str| -> Record { dict_get(&value, key) };
         let exit_code = match get("exit_code") {
-            PyValue::Int(code) => code.to_string(),
+            Record::Integer(code) => code.to_string(),
             _ => continue,
         };
         let argv = list_of_strings(&get("argv"));
@@ -218,11 +210,11 @@ fn the_helper_reproduces_every_saved_observation_of_the_original() {
         assert_eq!(&argv[2..4], ["--resolve", "--repo"], "{}", dir.display());
         let (repo, owner) = (&argv[4], &argv[1]);
         let cwd = match get("cwd") {
-            PyValue::Str(text) => text.to_utf8().expect("cwd"),
+            Record::String(text) => text.as_str().expect("cwd").to_owned(),
             other => panic!("cwd {other:?}"),
         };
         let locale = match dict_get(&get("environment"), "LC_ALL") {
-            PyValue::Str(text) => text.to_utf8().expect("LC_ALL"),
+            Record::String(text) => text.as_str().expect("LC_ALL").to_owned(),
             other => panic!("LC_ALL {other:?}"),
         };
         let out = Command::new(HELPER)
@@ -256,9 +248,13 @@ fn the_helper_reproduces_every_saved_observation_of_the_original() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn dict_get(value: &PyValue, key: &str) -> PyValue {
+fn string(value: &str) -> Record {
+    Record::String(value.to_owned().into())
+}
+
+fn dict_get(value: &Record, key: &str) -> Record {
     match value {
-        PyValue::Dict(dict) => dict
+        record @ Record::Object(_) => record
             .get(key)
             .cloned()
             .unwrap_or_else(|| panic!("missing key {key}")),
@@ -266,12 +262,12 @@ fn dict_get(value: &PyValue, key: &str) -> PyValue {
     }
 }
 
-fn list_of_strings(value: &PyValue) -> Vec<String> {
+fn list_of_strings(value: &Record) -> Vec<String> {
     match value {
-        PyValue::List(items) => items
+        Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                PyValue::Str(text) => text.to_utf8().expect("text"),
+                Record::String(text) => text.as_str().expect("text").to_owned(),
                 other => panic!("not a string {other:?}"),
             })
             .collect(),
@@ -295,14 +291,14 @@ fn the_helper_reproduces_the_two_targeted_observations() {
         let dir = PathBuf::from(&reference).join(case);
         let execution =
             std::fs::read_to_string(dir.join("execution.json")).expect("execution.json");
-        let value = sweep_stop::pyjson::loads(&execution).expect("JSON");
+        let value = Record::decode(wire::from_str(&execution).expect("JSON").root());
         let argv = list_of_strings(&dict_get(&value, "argv"));
         let cwd = match dict_get(&value, "cwd") {
-            PyValue::Str(text) => text.to_utf8().expect("cwd"),
+            Record::String(text) => text.as_str().expect("cwd").to_owned(),
             other => panic!("cwd {other:?}"),
         };
         let locale = match dict_get(&dict_get(&value, "environment"), "LC_ALL") {
-            PyValue::Str(text) => text.to_utf8().expect("LC_ALL"),
+            Record::String(text) => text.as_str().expect("LC_ALL").to_owned(),
             other => panic!("LC_ALL {other:?}"),
         };
         let out = Command::new(HELPER)

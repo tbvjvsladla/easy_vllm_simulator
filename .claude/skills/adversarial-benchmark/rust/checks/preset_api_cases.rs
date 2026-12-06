@@ -5,8 +5,7 @@
 #[path = "preset_common.rs"]
 mod preset_common;
 
-use preset_common::{command, data_path, real_repo, run};
-use sweep_stop::pyjson::loads;
+use preset_common::{command, data_path, dump, loads, real_repo, run, Record};
 
 const API: &str = env!("CARGO_BIN_EXE_bench_preset_api");
 
@@ -34,33 +33,24 @@ fn replay(file: &str, count: usize) {
     let mut expected = Vec::new();
     for line in &rows {
         let row = loads(line).expect("row is JSON");
-        let sweep_stop::pyvalue::PyValue::Dict(map) = &row else {
+        let map @ Record::Object(_) = &row else {
             panic!("row object")
         };
-        let mut request = sweep_stop::pyvalue::PyDict::new();
-        let mut record = sweep_stop::pyvalue::PyDict::new();
+        let mut request = Record::Object(Vec::new());
+        let mut record = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
             request.set(key, map.get(key).expect("field").clone());
         }
         record.set("id", map.get("id").expect("id").clone());
-        let sweep_stop::pyvalue::PyValue::Dict(want) = map.get("expected").expect("expected")
-        else {
+        let Record::Object(want) = map.get("expected").expect("expected") else {
             panic!("expected object")
         };
-        for (name, value) in want.iter() {
-            record.insert(name.clone(), value.clone());
+        for (name, value) in want {
+            record.set(name.as_str().expect("field name"), value.clone());
         }
-        payload.push_str(
-            &sweep_stop::pyvalue::PyValue::Dict(request)
-                .dumps_ascii()
-                .expect("dump request"),
-        );
+        payload.push_str(&dump(&request));
         payload.push('\n');
-        expected.push(
-            sweep_stop::pyvalue::PyValue::Dict(record)
-                .dumps_ascii()
-                .expect("dump expected"),
-        );
+        expected.push(dump(&record));
     }
     let mut cmd = command(API, &real_repo());
     cmd.arg("evaluate-jsonl");
@@ -78,10 +68,7 @@ fn replay(file: &str, count: usize) {
     assert_eq!(actual.len(), expected.len());
     let mut mismatches = Vec::new();
     for (index, (got, want)) in actual.iter().zip(&expected).enumerate() {
-        let got = loads(got)
-            .expect("answer is JSON")
-            .dumps_ascii()
-            .expect("re-dump");
+        let got = dump(&loads(got).expect("answer is JSON"));
         if &got != want {
             mismatches.push(index);
         }
@@ -101,7 +88,7 @@ fn constants_and_native_help_are_reachable() {
     assert!(out.status.success());
     let constants = loads(String::from_utf8(out.stdout).expect("ASCII").trim()).expect("JSON");
     let floor = preset_common::field(&constants, "FULL_REPEATS_MIN");
-    assert!(matches!(floor.peel(), sweep_stop::pyvalue::PyValue::Int(_)));
+    assert!(matches!(floor, Record::Integer(_)));
     let mut cmd = command(API, &real_repo());
     cmd.arg("native-help");
     assert!(String::from_utf8_lossy(&run(cmd, b"").stdout).contains("evaluate-jsonl"));

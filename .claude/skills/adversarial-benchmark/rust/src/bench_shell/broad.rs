@@ -2,39 +2,56 @@
 //! (`broad-cell`), and recording the cell a standalone `sweep_bench.sh --campaign-cell` measured
 //! (`campaign-cell-record` · plan_26111708 B L12) with the same record builder.
 
-use super::document::{get, get_or_empty_object, load_file, load_text, or_empty, write_pretty};
+use super::document::{load_failure, load_record, write_pretty_record};
 use super::{Console, Context, Done, Stop};
 use crate::assemble_sweep_meta::is_digit_text;
+use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::dataset_prep::dump_failure;
+use crate::error::ErrorKind;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pydyn::{as_get_target, iterate, key_error};
-use crate::pynumber::int_from_str;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
+use crate::report_support::ReportValue;
+use agent_runtime_support::decimal::int_from_text;
+use agent_runtime_support::repr_text::exact::repr_str;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
-fn text(value: PyStr) -> PyValue {
-    PyValue::Str(value)
+const NULL: Field<'static> = Field::Native(&Value::Null);
+
+fn or_empty_object(value: Option<Record>) -> Record {
+    value
+        .filter(|value| value.value().truthy())
+        .unwrap_or_else(Record::object)
+}
+
+fn get_or_empty_object<'a>(value: Field<'a>, key: &str) -> Result<Field<'a>, Failure> {
+    let field = value.get_or_null(key)?;
+    Ok(if field.truthy() {
+        field
+    } else {
+        Field::Native(Value::empty_object())
+    })
 }
 
 /// The value of a declared positive count variable: digits only, and above zero; anything else ends the run with 2.
 /// `isdigit()` also accepts superscripts, which `int()` then refuses with its own `ValueError`.
-fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<PyValue, Stop> {
+fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<Record, Stop> {
     let raw = context.required(name)?;
     let number = if is_digit_text(&raw) {
-        let number = int_from_str(&raw).map_err(Failure::from)?;
+        let number = int_from_text(&raw).map_err(Failure::from)?;
         (number > BigInt::from(0)).then_some(number)
     } else {
         None
     };
     match number {
-        Some(number) => Ok(PyValue::int(number)),
+        Some(number) => Ok(Record::from_integer(number)),
         None => {
             console.warn(&format!(
                 "[broad_search] ERROR {name} 는 양의 정수여야 한다(받은 값: {})\n",
-                raw.repr()
+                repr_str(&raw)
             ));
             Err(Stop::Exit(2))
         }
@@ -44,9 +61,9 @@ fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<
 /// `broad-init STATE`: the declared budget and the cells to run, written as a fresh state file.
 pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     let listed = context.required("CELLS")?;
-    let cells: Vec<PyStr> = split_commas(&listed)
-        .into_iter()
-        .map(|cell| cell.strip())
+    let cells: Vec<&str> = listed
+        .split(',')
+        .map(str::trim)
         .filter(|cell| !cell.is_empty())
         .collect();
     if cells.is_empty() {
@@ -58,71 +75,58 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     let control = context.required("CTRL")?;
     let authority = context.required("AUTHORITY")?;
     let started = context.required("NOW")?;
-    let mut budget = PyDict::new();
-    budget.set("max_cells", positive(context, console, "MAX_CELLS")?);
-    budget.set("wall_clock_budget_s", positive(context, console, "WALL")?);
-    budget.set(
-        "consecutive_failure_limit",
-        positive(context, console, "FAILLIMIT")?,
-    );
-    budget.set("repeats", positive(context, console, "REP_N")?);
-    budget.set("repeats_source", text(context.required("REP_SRC")?));
-    budget.set("declared_by", text(context.required("DECLARED_BY")?));
-    budget.set("basis", text(context.required("BASIS")?));
-    let budget = PyValue::Dict(budget);
+    let mut budget = Record::object();
+    for (key, variable) in [
+        ("max_cells", "MAX_CELLS"),
+        ("wall_clock_budget_s", "WALL"),
+        ("consecutive_failure_limit", "FAILLIMIT"),
+        ("repeats", "REP_N"),
+    ] {
+        budget.set_record(key, positive(context, console, variable)?);
+    }
+    for (key, variable) in [
+        ("repeats_source", "REP_SRC"),
+        ("declared_by", "DECLARED_BY"),
+        ("basis", "BASIS"),
+    ] {
+        budget.set_record(key, Record::from_text(context.required(variable)?));
+    }
     let planned = cells.len();
-    let mut state = PyDict::new();
-    state.set("schema_version", PyValue::int(1));
-    state.set("sweep_id", text(sweep_id.clone()));
-    state.set("topology", text(topology));
-    state.set("control_variable", text(control));
-    state.set("rubric_authority", text(authority));
-    state.set("started_utc", text(started));
-    state.set("declared_budget", budget.clone());
-    state.set("cells_planned", PyValue::int(planned));
-    state.set(
+    let mut state = Record::object();
+    state.set("schema_version", 1.into());
+    state.set_record("sweep_id", Record::from_text(sweep_id.clone()));
+    state.set_record("topology", Record::from_text(topology));
+    state.set_record("control_variable", Record::from_text(control));
+    state.set_record("rubric_authority", Record::from_text(authority));
+    state.set_record("started_utc", Record::from_text(started));
+    state.set_record("declared_budget", budget);
+    state.set("cells_planned", planned.into());
+    state.set_record(
         "cells_remaining",
-        PyValue::List(cells.into_iter().map(text).collect()),
+        Record::array(
+            cells
+                .into_iter()
+                .map(|name| Record::from_text(name.to_owned()))
+                .collect(),
+        ),
     );
-    state.set("cells", PyValue::List(Vec::new()));
-    write_pretty(context.argument(0)?, &PyValue::Dict(state), false)?;
-    let shown = budget.dumps_unicode().map_err(dump_failure)?;
-    console.print(cat!(
-        "[broad_search] init — sweep=",
-        sweep_id,
-        " cells=",
-        planned.to_string(),
-        " 예산=",
-        shown
-    ));
+    state.set("cells", Value::Array(Vec::new()));
+    write_pretty_record(context.path(0)?, &state, false)?;
+    let shown = state
+        .value()
+        .required("declared_budget")?
+        .dumps_compact()
+        .map_err(dump_failure)?;
+    console.print_json_with_prefix(
+        format!("[broad_search] init — sweep={sweep_id} cells={planned} 예산="),
+        &shown,
+    );
     Ok(())
 }
 
-/// `CELLS.split(",")`.
-fn split_commas(value: &PyStr) -> Vec<PyStr> {
-    let comma = u32::from(',');
-    value
-        .code_points()
-        .split(|&point| point == comma)
-        .map(|part| PyStr::from_code_points(part.to_vec()))
-        .collect()
-}
-
 /// `_load(name)`: a JSON document of the sweep directory, or nothing for an unreadable or damaged one.
-fn load_sweep_file(sweep_dir: &PyStr, name: &[&str]) -> Result<Option<PyValue>, Failure> {
-    let mut path = sweep_dir.clone();
-    for part in name {
-        path = ospath::join_all(&path, &[*part]);
-    }
-    crate::pyfs::load_json_or_none(&path)
-}
-
-/// `value or {}`.
-fn or_empty_object(value: Option<PyValue>) -> PyValue {
-    match value {
-        Some(found) if found.is_truthy() => found,
-        _ => PyValue::Dict(PyDict::new()),
-    }
+fn load_sweep_file(sweep_dir: &Path, name: &[&str]) -> Result<Option<Record>, Failure> {
+    Record::load_path(&ospath::join_all(sweep_dir, name))
 }
 
 const BENCH_MODE_KEYS: [&str; 5] = [
@@ -137,25 +141,19 @@ const BENCH_MODE_KEYS: [&str; 5] = [
 /// reason they are empty.
 fn bench_mode_fields(
     context: &Context<'_>,
-    classification: &PyValue,
-    sweep_dir: &PyStr,
-    index: &PyValue,
-) -> Result<Vec<(&'static str, PyValue)>, Failure> {
-    let outcome = get(classification, "cell_outcome")?;
-    let empty = |source: PyStr| -> Vec<(&'static str, PyValue)> {
-        BENCH_MODE_KEYS
-            .iter()
-            .map(|&key| {
-                let value = if key == "bench_mode_source" {
-                    text(source.clone())
-                } else {
-                    PyValue::None
-                };
-                (key, value)
-            })
-            .collect()
+    outcome: Field<'_>,
+    sweep_dir: &Path,
+    index: Field<'_>,
+) -> Result<Record, Failure> {
+    let empty = |source: String| {
+        let mut fields = Record::object();
+        for key in BENCH_MODE_KEYS {
+            fields.set(key, Value::Null);
+        }
+        fields.set_record("bench_mode_source", Record::from_text(source));
+        fields
     };
-    if !matches!(outcome.peel(), PyValue::Str(own) if own.equals("measured")) {
+    if !outcome.text_is("measured") {
         return Ok(empty(cat!(
             "not_applicable(cell_outcome=",
             outcome.display_text(),
@@ -163,65 +161,49 @@ fn bench_mode_fields(
         )));
     }
     // The original added the scripts directory to its import path here; the variable is still part of the contract.
-    context.required("SDIR")?;
+    context.required_path("SDIR")?;
     let index_path = ospath::join_all(sweep_dir, &["sweep_index.json"]);
-    let pair =
-        crate::classify_cell::read_bench_mode_record(&text(index_path), index, &PyValue::None)?;
-    let PyValue::Tuple(parts) = &pair else {
-        unreachable!("the record reader returns a pair")
-    };
-    let (record, status) = (&parts[0], &parts[1]);
-    if matches!(record, PyValue::None) {
+    let decision = crate::classify_cell::read_bench_mode_record_for(
+        Record::from_path(&index_path).value(),
+        Field::NULL,
+        index,
+    )?;
+    let Some(record) = decision.record else {
         return Ok(empty(cat!(
             "not_evaluated(판정 기록 ",
-            status.display_text(),
+            decision.status,
             ")"
         )));
-    }
-    let members = as_get_target(record)?;
-    Ok(BENCH_MODE_KEYS
-        .iter()
-        .map(|&key| (key, members.get(key).cloned().unwrap_or(PyValue::None)))
-        .collect())
+    };
+    pick(record.value(), &BENCH_MODE_KEYS)
 }
 
 /// `get(key)` of every key, in order, as a new object.
-fn pick(source: &PyValue, keys: &[&'static str]) -> Result<PyValue, Failure> {
-    let members = as_get_target(source)?;
-    let mut picked = PyDict::new();
-    for &key in keys {
-        picked.set(key, members.get(key).cloned().unwrap_or(PyValue::None));
+fn pick(source: Field<'_>, keys: &[&str]) -> Result<Record, Failure> {
+    let mut picked = Record::object();
+    for key in keys {
+        picked.set_record(key, source.get_or_null(key)?.to_record());
     }
-    Ok(PyValue::Dict(picked))
-}
-
-fn member(source: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    get(source, key)
+    Ok(picked)
 }
 
 /// The verdict line of a cell: `verdict · authority · source · floor` and the reason code when there is one.
-fn verdict_narrative(verdict: &PyValue) -> Result<PyValue, Failure> {
-    if !verdict.is_truthy() {
-        return Ok(PyValue::None);
+fn verdict_narrative(verdict: Field<'_>) -> Result<Record, Failure> {
+    if !verdict.truthy() {
+        return Ok(NULL.to_record());
     }
-    let headline = get(verdict, "verdict")?;
+    let headline = verdict.get_or_null("verdict")?;
     let rubric = get_or_empty_object(verdict, "rubric")?;
-    let authority = get(&rubric, "authority")?;
-    let rubric = get_or_empty_object(verdict, "rubric")?;
-    let source = get(&rubric, "source")?;
-    let rubric = get_or_empty_object(verdict, "rubric")?;
-    let floor = get(&rubric, "floor")?;
-    let code = get(verdict, "reason_code")?;
-    let suffix = if code.is_truthy() {
-        let code = as_get_target(verdict)?
-            .get("reason_code")
-            .cloned()
-            .ok_or_else(|| key_error("reason_code"))?;
+    let authority = rubric.get_or_null("authority")?;
+    let source = rubric.get_or_null("source")?;
+    let floor = rubric.get_or_null("floor")?;
+    let code = verdict.get_or_null("reason_code")?;
+    let suffix = if code.truthy() {
         cat!(" · reason_code=", code.display_text())
     } else {
-        PyStr::default()
+        String::new()
     };
-    Ok(text(cat!(
+    Ok(Record::from_text(cat!(
         headline.display_text(),
         " · authority=",
         authority.display_text(),
@@ -235,17 +217,17 @@ fn verdict_narrative(verdict: &PyValue) -> Result<PyValue, Failure> {
 
 /// `broad-cell STATE`: records one cell in the state file (a cell with the same key is replaced).
 pub(super) fn cell(context: &Context<'_>, console: &mut Console) -> Done {
-    let state_path = context.argument(0)?;
-    let mut state = load_file(state_path)?;
+    let state_path = context.path(0)?;
+    let mut state = load_record(state_path)?;
     let (cell, outcome) = cell_record(context, Citation::Declared)?;
     replace_cell(&mut state, cell)?;
-    write_pretty(state_path, &state, false)?;
+    write_pretty_record(state_path, &state, false)?;
     let key = context.required("CELL_KEY")?;
     console.print(cat!(
         "[broad_search] cell ",
         key,
         " → ",
-        outcome.display_text()
+        outcome.value().display_text()
     ));
     Ok(())
 }
@@ -274,178 +256,201 @@ const DECLARED_BUDGET_ABSENT: &str =
 /// `campaigns/<id>/sweeps/<name>.json`, and outside a campaign (`_bootstrap`) the writer is a no-op. A state that does not
 /// exist yet is opened as a standalone state whose absent budget says so.
 pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Done {
-    let state_path = context.argument(0)?;
+    let state_path = context.path(0)?;
     let campaign = match campaign_of_state(state_path) {
         Ok(campaign) => campaign,
         Err(reason) => {
-            console.warn(&format!("[sweep_bench] ERROR campaign-cell-record: {reason}\n"));
+            console.warn(&format!(
+                "[sweep_bench] ERROR campaign-cell-record: {reason}\n"
+            ));
             return Err(Stop::Exit(2));
         }
     };
     let Some(campaign) = campaign else {
-        console.print(cat!(
+        console.print_path(
             "[sweep_bench] ⓘ 캠페인 밖(ACTIVE=_bootstrap) — 캠페인 sweep 기록을 쓰지 않는다(writer no-op): ",
-            state_path.clone()
-        ));
+            state_path,
+            "",
+        );
         return Ok(());
     };
     let fresh = !ospath::lexists(state_path);
-    let mut state = if fresh { standalone_state(context, state_path)? } else { load_file(state_path)? };
+    let mut state = if fresh {
+        standalone_state(context, state_path)?
+    } else {
+        load_record(state_path)?
+    };
     let (mut cell, outcome) = cell_record(context, Citation::Absent)?;
-    cell.set("axis_citation_source", text(PyStr::new(AXIS_CITATION_ABSENT)));
+    cell.set("axis_citation_source", AXIS_CITATION_ABSENT.into());
     replace_cell(&mut state, cell)?;
     if fresh {
         crate::pyfs::mkdir_parents_exist_ok(&ospath::split(state_path).0)?;
     }
-    write_pretty(state_path, &state, false)?;
+    write_pretty_record(state_path, &state, false)?;
     let key = context.required("CELL_KEY")?;
-    let shown = ospath::relpath(state_path, &context.required("REPO")?)?;
-    console.print(cat!(
-        "[sweep_bench] 캠페인 sweep 기록(",
-        PyStr::new(&campaign),
-        "): ",
-        shown.clone(),
-        " · cell ",
-        key.clone(),
-        " → ",
-        outcome.display_text()
-    ));
-    console.print(cat!(
-        "[sweep_bench]   셀 상태는 이 기록에서 읽는다: campaign_init.sh --cell-set ",
-        key,
-        " --outcome ",
-        outcome.display_text(),
-        " --sweep-state ",
-        shown,
-        " --utc <UTC>"
-    ));
+    let shown = ospath::relpath(state_path, &context.required_path("REPO")?)?;
+    let outcome = outcome.value().display_text();
+    console.print_path(
+        &format!("[sweep_bench] 캠페인 sweep 기록({campaign}): "),
+        &shown,
+        &format!(" · cell {key} → {outcome}"),
+    );
+    console.print_path(
+        &format!("[sweep_bench]   셀 상태는 이 기록에서 읽는다: campaign_init.sh --cell-set {key} --outcome {outcome} --sweep-state "),
+        &shown,
+        " --utc <UTC>",
+    );
     Ok(())
 }
 
 /// The campaign a sweep state belongs to, from its place: `campaigns/<id>/sweeps/<name>.json` → `Some(id)`, the reserved
 /// `_bootstrap` instance → `None` (no campaign); any other place is refused (it was not derived from the declaration).
-fn campaign_of_state(path: &PyStr) -> Result<Option<String>, String> {
-    let shown = path.to_utf8().unwrap_or_default();
-    let parts: Vec<&str> = shown.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
-    let refuse = || format!("{shown:?} 는 campaigns/<id>/sweeps/<name>.json 이 아니다 — 자리는 campaign_init.sh --derive sweep 의 파생이다(호출자가 고르지 않는다)");
-    if parts.len() < 4 || parts.contains(&"..") {
+fn campaign_of_state(path: &Path) -> Result<Option<String>, String> {
+    let shown = crate::cli::path_display(path);
+    let refuse = || {
+        format!("{shown:?} 는 campaigns/<id>/sweeps/<name>.json 이 아니다 — 자리는 campaign_init.sh --derive sweep 의 파생이다(호출자가 고르지 않는다)")
+    };
+    if path.components().any(|part| part == Component::ParentDir) {
         return Err(refuse());
     }
-    let tail = &parts[parts.len() - 4..];
-    let named = tail[3].strip_suffix(".json").is_some_and(|stem| !stem.is_empty());
-    if tail[0] != "campaigns" || tail[2] != "sweeps" || !named {
+    let parts = path
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [.., campaigns, id, sweeps, name] = parts.as_slice() else {
+        return Err(refuse());
+    };
+    let named = name
+        .as_encoded_bytes()
+        .strip_suffix(b".json")
+        .is_some_and(|stem| !stem.is_empty());
+    if *campaigns != OsStr::new("campaigns") || *sweeps != OsStr::new("sweeps") || !named {
         return Err(refuse());
     }
-    match tail[1] {
-        "_bootstrap" => Ok(None),
-        "_template" => Err(format!("{shown:?} 는 뼈대(_template)다 — 인스턴스가 아니다")),
-        id => Ok(Some(id.to_string())),
+    match id.to_str() {
+        Some("_bootstrap") => Ok(None),
+        Some("_template") => Err(format!(
+            "{shown:?} 는 뼈대(_template)다 — 인스턴스가 아니다"
+        )),
+        Some(id) => Ok(Some(id.to_owned())),
+        None => Err("campaign ID is not valid UTF-8".into()),
     }
 }
 
 /// The state a standalone campaign-cell sweep opens: no declared budget (said so), no planned cells, the record list.
-fn standalone_state(context: &Context<'_>, state_path: &PyStr) -> Result<PyValue, Failure> {
-    let name = ospath::split(state_path).1.to_utf8().unwrap_or_default();
-    let sweep_id = name.strip_suffix(".json").unwrap_or(&name).to_string();
-    let mut state = PyDict::new();
-    state.set("schema_version", PyValue::int(1));
-    state.set("sweep_id", text(PyStr::new(&sweep_id)));
-    state.set("topology", text(context.required("TOPO")?));
-    state.set("origin", text(PyStr::new(STANDALONE_ORIGIN)));
-    state.set("started_utc", text(context.required("STARTED")?));
-    state.set("declared_budget", PyValue::None);
-    state.set("declared_budget_source", text(PyStr::new(DECLARED_BUDGET_ABSENT)));
-    state.set("cells_remaining", PyValue::List(Vec::new()));
-    state.set("cells", PyValue::List(Vec::new()));
-    Ok(PyValue::Dict(state))
+fn standalone_state(context: &Context<'_>, state_path: &Path) -> Result<Record, Failure> {
+    let (_, name) = ospath::split(state_path);
+    let name = name.to_str().ok_or_else(|| {
+        Failure::Builtin(
+            ErrorKind::UnicodeError,
+            "sweep ID is not valid UTF-8".into(),
+        )
+    })?;
+    let sweep_id = name.strip_suffix(".json").unwrap_or(name).to_owned();
+    let mut state = Record::object();
+    state.set("schema_version", 1.into());
+    state.set("sweep_id", sweep_id.into());
+    state.set_record("topology", Record::from_text(context.required("TOPO")?));
+    state.set("origin", STANDALONE_ORIGIN.into());
+    state.set_record(
+        "started_utc",
+        Record::from_text(context.required("STARTED")?),
+    );
+    state.set("declared_budget", Value::Null);
+    state.set("declared_budget_source", DECLARED_BUDGET_ABSENT.into());
+    state.set("cells_remaining", Value::Array(Vec::new()));
+    state.set("cells", Value::Array(Vec::new()));
+    Ok(state)
 }
 
 /// The record of one finished cell from the classification (`CLS`), the sweep directory and the shell's variables, and
 /// the outcome it carries. plan_26111708 B L12: the one record builder — `broad-cell` and `campaign-cell-record` both
 /// write what this returns (the citation is the only field whose source differs).
-fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(PyDict, PyValue), Failure> {
-    let classification = load_text(&context.required("CLS")?)?;
-    let sweep_dir = context.required("SWEEPDIR")?;
+fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Record), Failure> {
+    let classification =
+        Record::parse_stdin(context.required("CLS")?.as_bytes()).map_err(load_failure)?;
+    let classification = classification.value();
+    let sweep_dir = context.required_path("SWEEPDIR")?;
     let index = or_empty_object(load_sweep_file(&sweep_dir, &["sweep_index.json"])?);
     let verdict = or_empty_object(load_sweep_file(&sweep_dir, &["verdict.json"])?);
-    let outcome = get(&classification, "cell_outcome")?;
-    let carried = matches!(outcome.peel(), PyValue::Str(own) if own.equals("measured"));
+    let outcome = classification.get_or_null("cell_outcome")?;
+    let carried = outcome.text_is("measured");
     let (index, verdict) = if carried {
         (index, verdict)
     } else {
-        (PyValue::Dict(PyDict::new()), PyValue::Dict(PyDict::new()))
+        (Record::object(), Record::object())
     };
     let judged = if carried {
         or_empty_object(load_sweep_file(&sweep_dir, &["level_01", "measured.json"])?)
     } else {
-        PyValue::Dict(PyDict::new())
+        Record::object()
     };
-    let meta = get_or_empty_object(&index, "meta")?;
-    let mut vector = PyDict::new();
-    let levels = get(&index, "levels")?;
-    if levels.is_truthy() {
-        for level in iterate(&levels)? {
-            let measured = get_or_empty_object(&level, "measured")?;
-            let key = get(&level, "level")?.display_text();
-            vector.insert(key, get(&measured, "decode_tps")?);
-        }
-    }
-    let carried_text = |reason: PyStr| text(reason);
-    let mut cell = PyDict::new();
-    cell.set("cell_key", text(context.required("CELL_KEY")?));
-    cell.set(
+    let index = index.value();
+    let meta = get_or_empty_object(index, "meta")?;
+    let mut vector = Record::object();
+    let mut has_levels = false;
+    visit_present_items(index.get_or_null("levels")?, |level| {
+        let measured = get_or_empty_object(level, "measured")?;
+        let key = level.get_or_null("level")?.display_text();
+        vector.set_record(&key, measured.get_or_null("decode_tps")?.to_record());
+        has_levels = true;
+        Ok(())
+    })?;
+    let mut cell = Record::object();
+    cell.set_record("cell_key", Record::from_text(context.required("CELL_KEY")?));
+    cell.set_record(
         "sweep_dir",
         if carried {
-            text(ospath::relpath(&sweep_dir, &context.required("REPO")?)?)
+            Record::from_path(&ospath::relpath(
+                &sweep_dir,
+                &context.required_path("REPO")?,
+            )?)
         } else {
-            PyValue::None
+            NULL.to_record()
         },
     );
-    cell.set(
+    cell.set_record(
         "sweep_generated_utc",
         if carried {
-            get(&index, "generated_utc")?
+            index.get_or_null("generated_utc")?.to_record()
         } else {
-            PyValue::None
+            NULL.to_record()
         },
     );
-    cell.set("config", text(context.required("CONFIG")?));
-    cell.set("started_utc", text(context.required("STARTED")?));
-    cell.set("ended_utc", text(context.required("ENDED")?));
-    let outcome = as_get_target(&classification)?
-        .get("cell_outcome")
-        .cloned()
-        .ok_or_else(|| key_error("cell_outcome"))?;
-    cell.set("cell_outcome", outcome.clone());
-    cell.set("void_reason", get(&classification, "void_reason")?);
-    cell.set(
-        "void_reason_source",
-        get(&classification, "void_reason_source")?,
-    );
-    cell.set("note", get(&classification, "note")?);
-    cell.set("kill_events", get(&classification, "kill_events")?);
-    cell.set(
+    for (key, variable) in [
+        ("config", "CONFIG"),
+        ("started_utc", "STARTED"),
+        ("ended_utc", "ENDED"),
+    ] {
+        cell.set_record(key, Record::from_text(context.required(variable)?));
+    }
+    let outcome = classification.required("cell_outcome")?;
+    cell.set_record("cell_outcome", outcome.to_record());
+    for key in ["void_reason", "void_reason_source", "note", "kill_events"] {
+        cell.set_record(key, classification.get_or_null(key)?.to_record());
+    }
+    cell.set_record(
         "sweep_artifacts_carried",
         if carried {
-            PyValue::Bool(true)
+            Record::Native(Value::Bool(true))
         } else {
-            carried_text(cat!(
+            Record::from_text(cat!(
                 "false(cell_outcome=",
-                get(&classification, "cell_outcome")?.display_text(),
+                outcome.display_text(),
                 " — 이 셀은 index·판정점·verdict 를 쓰지 않았다 · 디렉터리의 것은 이전 스윕)"
             ))
         },
     );
-    cell.set("lite_verdict", get(&classification, "lite_verdict")?);
-    cell.set(
-        "lite_verdict_source",
-        get(&classification, "lite_verdict_source")?,
-    );
-    cell.set("lite_raw_status", get(&classification, "lite_raw_status")?);
-    cell.set(
+    for key in ["lite_verdict", "lite_verdict_source", "lite_raw_status"] {
+        cell.set_record(key, classification.get_or_null(key)?.to_record());
+    }
+    cell.set_record(
         "coordinates",
         pick(
-            &meta,
+            meta,
             &[
                 "quantization",
                 "max_model_len",
@@ -460,49 +465,43 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(PyDict, PyV
             ],
         )?,
     );
-    cell.set(
+    cell.set_record(
         "concurrency_vector",
-        if vector.is_empty() {
-            PyValue::None
-        } else {
-            PyValue::Dict(vector)
-        },
+        if has_levels { vector } else { NULL.to_record() },
     );
-    cell.set(
+    cell.set_record(
         "repetition",
-        if matches!(get(&classification, "cell_outcome")?.peel(), PyValue::Str(own) if own.equals("measured")) {
-            get(&index, "repetition")?
+        if carried {
+            index.get_or_null("repetition")?.to_record()
         } else {
-            PyValue::None
+            NULL.to_record()
         },
     );
-    for (key, value) in bench_mode_fields(context, &classification, &sweep_dir, &index)? {
-        cell.set(key, value);
+    let bench_mode = bench_mode_fields(context, outcome, &sweep_dir, index)?;
+    for key in BENCH_MODE_KEYS {
+        cell.set_record(key, bench_mode.value().required(key)?.to_record());
     }
-    let mut capacity = PyDict::new();
-    capacity.set(
-        "kv_cache_memory_bytes",
-        member(&meta, "kv_cache_memory_bytes")?,
+    cell.set_record(
+        "capacity",
+        pick(meta, &["kv_cache_memory_bytes", "max_model_len"])?,
     );
-    capacity.set("max_model_len", member(&meta, "max_model_len")?);
-    cell.set("capacity", PyValue::Dict(capacity));
-    let mut measurement = PyDict::new();
-    for key in [
-        "bench_tool",
-        "bench_tool_version",
-        "bench_tool_version_source",
-        "vllm_version",
-        "gpu_model",
-        "attention_backend_source",
-        "attention_backend_declared",
-        "attention_backend_mismatch",
-        "attention_backend_candidates",
-        "moe_backend_source",
-        "moe_backend_declared",
-        "moe_backend_mismatch",
-    ] {
-        measurement.set(key, member(&meta, key)?);
-    }
+    let mut measurement = pick(
+        meta,
+        &[
+            "bench_tool",
+            "bench_tool_version",
+            "bench_tool_version_source",
+            "vllm_version",
+            "gpu_model",
+            "attention_backend_source",
+            "attention_backend_declared",
+            "attention_backend_mismatch",
+            "attention_backend_candidates",
+            "moe_backend_source",
+            "moe_backend_declared",
+            "moe_backend_mismatch",
+        ],
+    )?;
     for (name, key) in [
         ("error_rate", "error_rate"),
         ("server_error_rate", "server_error_rate"),
@@ -512,106 +511,108 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(PyDict, PyV
         ("completed_requests", "completed"),
         ("num_prompts", "num_prompts"),
     ] {
-        measurement.set(name, member(&judged, key)?);
+        measurement.set_record(name, judged.value().get_or_null(key)?.to_record());
     }
-    cell.set("measurement", PyValue::Dict(measurement));
-    cell.set("verdict_narrative", verdict_narrative(&verdict)?);
-    cell.set(
+    cell.set_record("measurement", measurement);
+    cell.set_record("verdict_narrative", verdict_narrative(verdict.value())?);
+    cell.set_record(
         "axis_citation",
         match citation {
-            Citation::Declared => text(context.required("CITATION")?),
-            Citation::Absent => PyValue::None,
+            Citation::Declared => Record::from_text(context.required("CITATION")?),
+            Citation::Absent => NULL.to_record(),
         },
     );
-    cell.set(
+    cell.set_record(
         "next_intent",
-        context.non_empty("NEXT_INTENT").map_or(PyValue::None, text),
+        context
+            .non_empty("NEXT_INTENT")?
+            .map_or_else(|| NULL.to_record(), Record::from_text),
     );
-    cell.set("thermal_uncalibrated", uncalibrated(context));
+    cell.set_record("thermal_uncalibrated", uncalibrated(context)?);
     cell.set(
         "thermal_uncalibrated_ack",
-        PyValue::Bool(
-            context
-                .env
-                .get("ACK_UNCAL")
-                .is_some_and(|own| own.equals("1")),
-        ),
+        Value::Bool(context.variable("ACK_UNCAL")?.as_deref() == Some("1")),
     );
-    cell.set("cell_provenance", provenance(context)?);
-    if let Some(reason) = context.non_empty("SERVE_FAILED_REASON") {
-        cell.set("serve_failed_reason", text(reason.clone()));
-        let earlier = or_empty(&get_cell(&cell, "note"));
-        cell.set("note", text(cat!(earlier, " / ", reason)));
+    cell.set_record("cell_provenance", provenance(context)?);
+    if let Some(reason) = context.non_empty("SERVE_FAILED_REASON")? {
+        cell.set_record("serve_failed_reason", Record::from_text(reason.clone()));
+        let note = cell.value().required("note")?;
+        let earlier = if note.truthy() {
+            note.display_text()
+        } else {
+            String::new()
+        };
+        cell.set_record("note", Record::from_text(cat!(earlier, " / ", reason)));
     }
-    Ok((cell, outcome))
-}
-
-fn get_cell(cell: &PyDict, key: &str) -> PyValue {
-    cell.get(key).cloned().unwrap_or(PyValue::None)
+    Ok((cell, outcome.to_record()))
 }
 
 /// `[x for x in THERMAL_UNCAL.split(",") if x] or None`.
-fn uncalibrated(context: &Context<'_>) -> PyValue {
-    let listed = context.env.get("THERMAL_UNCAL").unwrap_or_default();
-    let names: Vec<PyValue> = split_commas(&listed)
-        .into_iter()
+fn uncalibrated(context: &Context<'_>) -> Result<Record, Failure> {
+    let listed = context.variable("THERMAL_UNCAL")?.unwrap_or_default();
+    let names = listed
+        .split(',')
         .filter(|name| !name.is_empty())
-        .map(text)
-        .collect();
-    if names.is_empty() {
-        PyValue::None
+        .map(|name| Record::from_text(name.to_owned()))
+        .collect::<Vec<_>>();
+    Ok(if names.is_empty() {
+        NULL.to_record()
     } else {
-        PyValue::List(names)
-    }
+        Record::array(names)
+    })
 }
 
 /// The precheck verdict of the cell as the shell passed it: its JSON, or an `unreadable` note holding the raw text.
-fn provenance(context: &Context<'_>) -> Result<PyValue, Failure> {
+fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
     let raw = context
-        .non_empty("CELL_PROV")
-        .unwrap_or_else(|| PyStr::new("null"));
-    match crate::pyjson::loads_text(&raw) {
+        .non_empty("CELL_PROV")?
+        .unwrap_or_else(|| "null".into());
+    match Record::parse_stdin(raw.as_bytes()) {
         Ok(parsed) => Ok(parsed),
         Err(error) if error.is_value_error() => {
-            let mut note = PyDict::new();
-            note.set("status", PyValue::str("unreadable"));
-            note.set(
+            let mut note = Record::object();
+            note.set("status", "unreadable".into());
+            note.set_record(
                 "raw",
-                context.env.get("CELL_PROV").map_or(PyValue::None, text),
+                context
+                    .variable("CELL_PROV")?
+                    .map_or_else(|| NULL.to_record(), Record::from_text),
             );
-            Ok(PyValue::Dict(note))
+            Ok(note)
         }
         Err(error) => Err(super::document::load_failure(error)),
     }
 }
 
 /// Replaces the cell with the same key (or appends it) and takes the key out of the remaining cells.
-fn replace_cell(state: &mut PyValue, cell: PyDict) -> Result<(), Failure> {
-    let key = cell.get("cell_key").cloned().unwrap_or(PyValue::None);
-    let cells = get(state, "cells")?;
+fn replace_cell(state: &mut Record, cell: Record) -> Result<(), Failure> {
+    let key = cell.value().required("cell_key")?;
     let mut kept = Vec::new();
-    if cells.is_truthy() {
-        for old in iterate(&cells)? {
-            let old_key = get(&old, "cell_key")?;
-            if old_key != key {
-                kept.push(old);
-            }
+    visit_present_items(state.value().get_or_null("cells")?, |old| {
+        if !old.get_or_null("cell_key")?.same_value(key) {
+            kept.push(old.to_record());
         }
-    }
-    kept.push(PyValue::Dict(cell));
-    let remaining = get(state, "cells_remaining")?;
+        Ok(())
+    })?;
     let mut still = Vec::new();
-    if remaining.is_truthy() {
-        for name in iterate(&remaining)? {
-            if name != key {
-                still.push(name);
-            }
+    visit_present_items(state.value().get_or_null("cells_remaining")?, |name| {
+        if !name.same_value(key) {
+            still.push(name.to_record());
         }
+        Ok(())
+    })?;
+    kept.push(cell);
+    state.set_record("cells", Record::array(kept));
+    state.set_record("cells_remaining", Record::array(still));
+    Ok(())
+}
+
+fn visit_present_items(
+    field: Field<'_>,
+    visit: impl FnMut(Field<'_>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    if field.truthy() {
+        field.visit_items(visit)?;
     }
-    let PyValue::Dict(members) = state else {
-        unreachable!("the state was read through `get`, so it is an object")
-    };
-    members.set("cells", PyValue::List(kept));
-    members.set("cells_remaining", PyValue::List(still));
     Ok(())
 }

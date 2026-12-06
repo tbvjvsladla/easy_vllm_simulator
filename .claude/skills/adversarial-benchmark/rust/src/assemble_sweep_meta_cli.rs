@@ -12,11 +12,9 @@
 use crate::assemble_sweep_meta::{
     assemble, current_utc_text, Ending, EnvSource, MapEnv, ProcessEnv,
 };
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
-use crate::repeat_text::cat;
 use std::path::Path;
 
 const PROGRAM: &str = crate::assemble_sweep_meta::PROGRAM;
@@ -24,38 +22,33 @@ const USAGE: &str = "usage: assemble_sweep_meta [--self-test]\n";
 
 /// The name a traceback prints for the class of a failure: an exception of the owners the original imported carries
 /// its module (`repeat_axis_native.RepeatAxisError`); the builtins are bare.
-fn traceback_class(class: &str) -> String {
-    match class {
-        "RepeatAxisError" => "repeat_axis_native.RepeatAxisError".to_string(),
-        "JSONDecodeError" => "json.decoder.JSONDecodeError".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = traceback_class(failure.class);
-    if failure.message.is_empty() {
-        PyStr::new(&class)
+fn traceback_line(failure: &Failure) -> String {
+    let class = match failure {
+        Failure::RepeatAxis(_) => "repeat_axis_native.RepeatAxisError",
+        Failure::Builtin(crate::error::ErrorKind::JsonDecodeError, _) => {
+            "json.decoder.JSONDecodeError"
+        }
+        _ => failure.class(),
+    };
+    let message = failure.message();
+    if message.is_empty() {
+        class.to_owned()
     } else {
-        cat!(class, ": ", failure.message)
+        format!("{class}: {message}")
     }
 }
 
 /// Runs the program and returns its exit status.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     match args {
         [] => produce(&ProcessEnv, io),
-        [flag] if flag.equals("--self-test") => self_test(io),
+        [flag] if flag == "--self-test" => self_test(io),
         _ => {
-            let shown: Vec<String> = args
-                .iter()
-                .map(|argument| argument.to_utf8().unwrap_or_default())
-                .collect();
             let text = format!(
                 "{USAGE}{PROGRAM}: error: unrecognized arguments: {}\n",
-                shown.join(" ")
+                args.join(" ")
             );
-            write_stderr(io, &PyStr::new(&text));
+            write_stderr(io, &text);
             2
         }
     }
@@ -65,17 +58,20 @@ fn produce(env: &dyn EnvSource, io: &mut Streams<'_>) -> i32 {
     let produced = assemble(env, &current_utc_text);
     write_stderr(io, &produced.stderr);
     let status = match produced.ending {
-        Ending::Done(line) => match io.print(&line) {
+        Ending::Done(line) => match io.print_encoded(&line.line_bytes()) {
             Ok(()) => 0,
             Err(failure) => crate::cli::print_failed(io, &failure, ""),
         },
         Ending::Status(status) => status,
         Ending::Reason(reason) => {
-            write_stderr(io, &cat!(reason, "\n"));
+            write_stderr(io, &format!("{reason}\n"));
             1
         }
         Ending::Uncaught(failure) => {
-            write_stderr(io, &cat!(TRACEBACK_HEADER, traceback_line(&failure), "\n"));
+            write_stderr(
+                io,
+                &format!("{TRACEBACK_HEADER}{}\n", traceback_line(&failure)),
+            );
             1
         }
     };
@@ -115,17 +111,16 @@ pub(crate) fn lay_out_cell(root: &Path, declared_quantization: &str) -> Result<M
         "level 2 truncated: run_bench exit 1\nnoise\n",
     )?;
     write(&root.join("knobs.json"), "{\"preset\": \"cell\"}")?;
-    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
     Ok(MapEnv::new()
         .with("CONFIG", "x")
         .with("TOPO", "single")
-        .with("CFGYAML", &path("cfg.yaml"))
-        .with("EF", &path(".env.x"))
-        .with("MANIFEST", &path("manifest.yaml"))
-        .with("SWEEPDIR", &sweep.to_string_lossy())
+        .with_os("CFGYAML", root.join("cfg.yaml"))
+        .with_os("EF", root.join(".env.x"))
+        .with_os("MANIFEST", root.join("manifest.yaml"))
+        .with_os("SWEEPDIR", &sweep)
         .with("COMPLETED", "1")
         .with("ILEN", "1024")
-        .with("KNOB_RECORD", &path("knobs.json")))
+        .with_os("KNOB_RECORD", root.join("knobs.json")))
 }
 
 fn self_test(io: &mut Streams<'_>) -> i32 {
@@ -135,7 +130,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             let line = format!(
                 "[{PROGRAM}] self-test OK — {count} checks of the real producer on a private cell"
             );
-            match io.print(&PyStr::new(&line)) {
+            match io.print(&line) {
                 Ok(()) => io.finish(0),
                 Err(failure) => {
                     let status = crate::cli::print_failed(io, &failure, "");
@@ -148,7 +143,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             for problem in &problems {
                 text.push_str(&format!("  - {problem}\n"));
             }
-            write_stderr(io, &PyStr::new(&text));
+            write_stderr(io, &text);
             io.finish(1)
         }
     }
@@ -162,30 +157,16 @@ fn run_self_test() -> Result<usize, Vec<String>> {
     outcome
 }
 
-fn index_of(root: &Path) -> Result<(String, PyValue), String> {
+fn index_of(root: &Path) -> Result<(String, CampaignRecord), String> {
     let path = root.join("sweep_x").join("sweep_index.json");
     let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-    let value = crate::pyjson::loads(&text).map_err(|error| error.to_string())?;
+    let value = CampaignRecord::parse(&text).map_err(|error| error.to_string())?;
     Ok((text, value))
 }
 
-/// `value == "text"` for a JSON value.
-trait SaysText {
-    fn equals_text(&self, text: &str) -> bool;
-}
-
-impl SaysText for PyValue {
-    fn equals_text(&self, text: &str) -> bool {
-        crate::pydyn::is_text(self, text)
-    }
-}
-
-fn member(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn member<'a>(value: CampaignField<'a>, key: &str) -> CampaignField<'a> {
+    value.get(key).unwrap_or(CampaignField::NULL)
 }
 
 fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
@@ -202,28 +183,21 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
     // 1. A fresh assembly: the line, the file layout, the clock reading, measured-over-declared.
     let produced = assemble(&env, &|| "2030-01-02T03:04:05Z".to_string());
     let line_ok = matches!(&produced.ending, Ending::Done(line)
-        if line.to_utf8().is_some_and(|own| own.starts_with("[sweep_bench] sweep_index.json → ")
+        if std::str::from_utf8(&line.line_bytes()).is_ok_and(|own| own.starts_with("[sweep_bench] sweep_index.json → ")
             && own.ends_with("(완료 레벨 [1] · 절삭 1건)")));
     expect(
         line_ok,
         "a fresh assembly prints the index line with the level list and the truncation count",
     );
     expect(
-        produced
-            .stderr
-            .to_utf8()
-            .is_some_and(|own| own.contains("선언↔실측 불일치") && own.contains("quantization:YES(measured=fp8 declared=none)")),
+        produced.stderr.contains("선언↔실측 불일치")
+            && produced.stderr.contains("quantization:YES(measured=fp8 declared=none)"),
         "a declaration that disagrees with the engine's own report is warned about on standard error",
     );
     match index_of(root) {
         Ok((text, index)) => {
-            let keys: Vec<String> = match index.peel() {
-                PyValue::Dict(map) => map
-                    .iter()
-                    .map(|(key, _)| key.to_utf8().unwrap_or_default())
-                    .collect(),
-                _ => Vec::new(),
-            };
+            let index = index.value();
+            let keys: Vec<_> = index.members().map(|(key, _)| key).collect();
             expect(
                 keys == [
                     "config",
@@ -246,20 +220,20 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
                 "indent 2 and no final newline",
             );
             expect(
-                member(&index, "generated_utc").equals_text("2030-01-02T03:04:05Z"),
+                member(index, "generated_utc").text_is("2030-01-02T03:04:05Z"),
                 "a fresh measurement carries the clock reading of the call",
             );
-            let meta = member(&index, "meta");
+            let meta = member(index, "meta");
             expect(
-                member(&meta, "quantization").equals_text("fp8")
-                    && member(&meta, "quantization_source").equals_text("measured(engine log)")
-                    && member(&meta, "gpu_key").equals_text("GB10")
-                    && member(&meta, "vllm_version").equals_text("9.9.9")
-                    && member(&meta, "model").equals_text("acme-7b"),
+                member(meta, "quantization").text_is("fp8")
+                    && member(meta, "quantization_source").text_is("measured(engine log)")
+                    && member(meta, "gpu_key").text_is("GB10")
+                    && member(meta, "vllm_version").text_is("9.9.9")
+                    && member(meta, "model").text_is("acme-7b"),
                 "measured beats declared, the GPU key and the model axis are derived, the version comes from the image line",
             );
             expect(
-                member(&index, "truncated").repr() == "['level 2 truncated: run_bench exit 1']",
+                member(index, "truncated").repr() == "['level 2 truncated: run_bench exit 1']",
                 "only lines that name a truncated level are kept",
             );
         }
@@ -280,11 +254,8 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
     );
     match index_of(root) {
         Ok((_, index)) => expect(
-            member(&index, "generated_utc").equals_text("2030-01-02T03:04:05Z")
-                && matches!(
-                    member(&index, "reassembled_from_raw").peel(),
-                    PyValue::Bool(true)
-                ),
+            member(index.value(), "generated_utc").text_is("2030-01-02T03:04:05Z")
+                && member(index.value(), "reassembled_from_raw").boolean() == Some(true),
             "a reassembly inherits generated_utc exactly and says it was reassembled",
         ),
         Err(error) => expect(
@@ -326,16 +297,13 @@ fn lay_out_again(root: &Path, fresh: &MapEnv) -> Result<MapEnv, Vec<String>> {
         "ILEN",
         "KNOB_RECORD",
     ] {
-        let value = fresh
-            .get(name)
-            .and_then(|own| own.to_utf8())
-            .ok_or_else(|| {
-                vec![format!(
-                    "the private cell lost {name} under {}",
-                    root.display()
-                )]
-            })?;
-        env = env.with(name, &value);
+        let value = fresh.get(name).ok_or_else(|| {
+            vec![format!(
+                "the private cell lost {name} under {}",
+                root.display()
+            )]
+        })?;
+        env = env.with_os(name, value);
     }
     Ok(env.with("REASSEMBLE", "1"))
 }

@@ -175,7 +175,8 @@ export function findContract(root: string): { wikiDir: string; contract: Contrac
     return fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
   });
   if (present.length !== 1) {
-    throw new Error(`계약 파일은 정확히 하나여야 한다(${WIKI_DIRS.join(", ")}): 발견 ${present.length}개`);
+    const hint = present.length === 0 ? " — 새 clone이면 서고가 없다: references/installation.md 「새 clone의 메인 서고」 절차로 재구축한다" : "";
+    throw new Error(`계약 파일은 정확히 하나여야 한다(${WIKI_DIRS.join(", ")}): 발견 ${present.length}개${hint}`);
   }
   const wikiDir = present[0]!;
   const contract = validateContract(JSON.parse(readRegular(root, `${wikiDir}/${CONTRACT_FILE}`).toString("utf8")));

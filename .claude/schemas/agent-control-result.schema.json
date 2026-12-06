@@ -180,6 +180,36 @@
         "type": "object"
       }
     },
+    "cli_native_stdout": {"type": "string", "minLength": 1, "maxLength": 4194304},
+    "cli_last_message": {
+      "type": "object",
+      "description": "Executor-owned Codex output captured for a completed c22 sub dispatch.",
+      "additionalProperties": false,
+      "required": ["dispatch_id", "request_digest", "policy_sha256", "session_id", "path", "size_bytes", "text"],
+      "properties": {
+        "dispatch_id": {"type": "string", "minLength": 1},
+        "request_digest": {"type": "string", "minLength": 1},
+        "policy_sha256": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "size_bytes": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "minLength": 1}
+      }
+    },
+    "cli_live_capture": {
+      "type": "object",
+      "description": "Post-exit launch evidence for a completed opt-in fresh c22 B sub probe. The provider enforces UTF-8 byte limits and dispatch binding.",
+      "additionalProperties": false,
+      "required": ["dispatch_id", "request_digest", "policy_sha256", "session_id", "rollout", "observation"],
+      "properties": {
+        "dispatch_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "request_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "policy_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "session_id": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+        "rollout": {"type": "string", "minLength": 1, "maxLength": 65536},
+        "observation": {"type": "string", "minLength": 1, "maxLength": 32768}
+      }
+    },
     "reasoning_selection": {
       "type": "object",
       "additionalProperties": false,
@@ -223,6 +253,17 @@
           ]
         }
       }
+    }
+  },
+  "if": {"required": ["cli_live_capture"]},
+  "then": {
+    "required": ["cli_last_message", "cli_native_stdout"],
+    "properties": {
+      "provider": {"const": "codex_cli"},
+      "intent": {"const": "probe"},
+      "status": {"const": "completed"},
+      "raw_exit_code": {"const": 0},
+      "execution_started": {"const": true}
     }
   },
   "oneOf": [

@@ -6,9 +6,16 @@
 //! result; `snapshot-resolutions` classifies every file the other way round and re-issues the resolutions spec and patch. Git and `diff` are
 //! external programs, called as the original did. The spec JSON is written the way Python's `json.dump(ensure_ascii=False, indent=1)` does.
 
-use crate::regen_patches_src::{as_dict, as_text, dict_get, fail, log, sha256_bytes, verify, walk, Fail, Opts, Provenance};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::regen_patches_src::{
+    fail, log, provenance_text, sha256_bytes, verify, walk, Fail, Opts, Provenance,
+};
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::{
+    json,
+    serde_json::{json, Map, Value},
+};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -58,19 +65,15 @@ fn run(cmd: &[&str], cwd: Option<&str>, check: bool, capture: bool) -> Result<Ra
     Ok(ran)
 }
 
-fn sha256_file(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|d| sha256_bytes(&d))
-}
-
 fn chmod(path: &Path, mode: u32) -> Result<(), Fail> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Fail(format!("{}: {e}", path.display())))
 }
 
-fn text_field(d: &PyDict, key: &str) -> Result<String, Fail> {
-    match dict_get(d, key) {
-        Some(v) => Ok(as_text(v).unwrap_or_else(|| v.display_text().to_utf8().unwrap_or_default())),
-        None => fail(format!("PROVENANCE.source.{key} 부재")),
-    }
+fn text_field(record: Field<'_>, key: &str) -> Result<String, Fail> {
+    record
+        .get(key)
+        .map(provenance_text)
+        .ok_or_else(|| Fail(format!("PROVENANCE.source.{key} 부재")))
 }
 
 struct Source {
@@ -81,14 +84,22 @@ struct Source {
     fork_pr: Option<String>,
 }
 
-fn source_of(man: &PyDict) -> Result<Source, Fail> {
-    let Some(src) = dict_get(man, "source").and_then(as_dict) else { return fail("PROVENANCE.source 부재") };
+fn source_of(man: Field<'_>) -> Result<Source, Fail> {
+    let Some(src) = man
+        .get("source")
+        .filter(|field| field.object_len().is_some())
+    else {
+        return fail("PROVENANCE.source 부재");
+    };
     Ok(Source {
         upstream_repo: text_field(src, "upstream_repo")?,
         upstream_base_sha: text_field(src, "upstream_base_sha")?,
         pr_base_sha: text_field(src, "pr_base_sha")?,
         fork_head_sha: text_field(src, "fork_head_sha")?,
-        fork_pr: dict_get(src, "fork_pr").filter(|v| !matches!(v, PyValue::None)).map(|v| v.display_text().to_utf8().unwrap_or_default()),
+        fork_pr: src
+            .get("fork_pr")
+            .filter(|field| !field.is_null())
+            .map(provenance_text),
     })
 }
 
@@ -241,21 +252,19 @@ fn file_set(root: &Path) -> BTreeSet<String> {
     found.into_iter().collect()
 }
 
-fn declared_files(prov: &Provenance) -> Vec<(String, String)> {
-    prov.files()
-}
-
-fn require_files_map(prov: &Provenance, operation: &str) -> Result<(), Fail> {
-    if prov.script_modules {
+fn require_files_map<'a>(
+    prov: &'a Provenance,
+    operation: &str,
+) -> Result<&'a [(String, String)], Fail> {
+    let Some(files) = prov.files() else {
         return fail(format!("{operation} is not applicable to script-modules: authored modules are verified and delivered directly; no files/ derivation or bundle"));
-    }
-    Ok(())
+    };
+    Ok(files)
 }
 
 fn cmd_unbundle(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
-    require_files_map(prov, "unbundle")?;
+    let files = require_files_map(prov, "unbundle")?;
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
-    let files = declared_files(prov);
     let bundle = o.bundle.clone().unwrap_or_default();
     if !Path::new(&bundle).is_file() {
         return fail(format!("번들 부재: {bundle}"));
@@ -270,7 +279,7 @@ fn cmd_unbundle(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
     let abs_files_root = std::path::absolute(&files_root).or_else(|e| io_fail(&files_root, e))?;
     let staging = abs_files_root.parent().unwrap_or(Path::new("/")).join(".files.incoming");
     let count = extract_bundle(Path::new(&bundle), &staging)?;
-    if verify(&staging.to_string_lossy(), &files, true) != 0 {
+    if verify(&staging.to_string_lossy(), files, true) != 0 {
         let _ = std::fs::remove_dir_all(&staging);
         return fail("해체분이 PROVENANCE 와 불일치 — 기존 payload 를 건드리지 않고 중단한다");
     }
@@ -301,13 +310,20 @@ fn cmd_unbundle(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
     }
     log(&format!("해체·검증 OK — {count}파일 → {files_root} (bundle sha256={digest})"));
     log(&format!("authority={path}"));
-    Ok(verify(&files_root, &files, false))
+    Ok(verify(&files_root, files, false))
 }
 
 // ── re-derivation ──
 
-fn resolutions_paths(man: &PyDict, repo: &str, must_exist: bool) -> Result<(String, String), Fail> {
-    let Some(res) = dict_get(man, "resolutions").filter(|v| !matches!(v, PyValue::None)).and_then(as_dict) else {
+fn resolutions_paths(
+    man: Field<'_>,
+    repo: &str,
+    must_exist: bool,
+) -> Result<(String, String), Fail> {
+    let Some(res) = man
+        .get("resolutions")
+        .filter(|field| field.object_len().is_some())
+    else {
         return fail("PROVENANCE.json 에 resolutions 포인터가 없다 — 잔차 자산 없이는 재파생이 결정론이 아니다");
     };
     let spec = format!("{repo}/{}", text_field(res, "spec")?);
@@ -351,19 +367,20 @@ fn ensure_source_clone(work: &str, src: &Source) -> Result<String, Fail> {
     Ok(repo_dir)
 }
 
-fn measurement(man: &PyDict, path: &[&str]) -> Option<PyValue> {
-    let mut cur = dict_get(man, path[0])?.clone();
-    for key in &path[1..] {
-        cur = dict_get(as_dict(&cur)?, key)?.clone();
-    }
-    if matches!(cur, PyValue::None) {
-        None
-    } else {
-        Some(cur)
-    }
+fn measurement<'a>(man: Field<'a>, path: &[&str]) -> Option<Field<'a>> {
+    path.iter()
+        .try_fold(man.get("measurements")?, |field, key| field.get(key))
+        .filter(|field| !field.is_null())
 }
 
-fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, String)], src: &Source, tree_name: &str) -> Result<(String, Vec<String>), Fail> {
+fn mechanical_tree(
+    work: &str,
+    repo_dir: &str,
+    man: Field<'_>,
+    files: &[(String, String)],
+    src: &Source,
+    tree_name: &str,
+) -> Result<(String, Vec<String>), Fail> {
     let tree = format!("{work}/{tree_name}");
     if Path::new(&tree).exists() {
         run(&["git", "worktree", "remove", "--force", &tree], Some(repo_dir), false, true)?;
@@ -372,19 +389,26 @@ fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, S
     run(&["git", "worktree", "prune"], Some(repo_dir), false, true)?;
     run(&["git", "worktree", "add", "--detach", "--quiet", &tree, &src.upstream_base_sha], Some(repo_dir), true, true)?;
 
-    let additions: BTreeSet<String> = dict_get(man, "scope_additions_beyond_pr_delta")
-        .and_then(as_dict)
-        .map(|d| d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect())
-        .unwrap_or_default();
-    let scope: Vec<String> = files.iter().map(|(r, _)| r.clone()).filter(|r| !additions.contains(r)).collect();
-    if let Some(declared) = measurement(man, &["measurements", "port_scope", "files"]) {
-        if !declared.equals_int(&scope.len().into()) {
-            return fail(format!(
-                "스코프 자기모순: measurements.port_scope.files={} 인데 유도값은 {}",
-                declared.display_text().to_utf8().unwrap_or_default(),
-                scope.len()
-            ));
-        }
+    let additions: BTreeSet<_> = man
+        .get("scope_additions_beyond_pr_delta")
+        .and_then(Field::object)
+        .into_iter()
+        .flatten()
+        .map(|(path, _)| path)
+        .collect();
+    let scope: Vec<String> = files
+        .iter()
+        .filter(|(path, _)| !additions.contains(path.as_str()))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if let Some(declared) =
+        measurement(man, &["port_scope", "files"]).filter(|field| !field.equals_count(scope.len()))
+    {
+        return fail(format!(
+            "스코프 자기모순: measurements.port_scope.files={} 인데 유도값은 {}",
+            provenance_text(declared),
+            scope.len()
+        ));
     }
     log(&format!("PR 스코프 {}파일 = files({}) − 폐포/드리프트추출({})", scope.len(), files.len(), additions.len()));
 
@@ -407,10 +431,10 @@ fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, S
     if apply.code != 0 && conflicts.is_empty() {
         return fail(format!("3-way 적용이 충돌이 아닌 이유로 실패했다:\n    {}", apply.err_text().trim()));
     }
-    match measurement(man, &["measurements", "conflict_files"]) {
-        Some(declared) if !declared.equals_int(&conflicts.len().into()) => log(&format!(
+    match measurement(man, &["conflict_files"]) {
+        Some(declared) if !declared.equals_count(conflicts.len()) => log(&format!(
             "⚠ 충돌 파일 수 불일치: PROVENANCE={} 실측={} (잔차 패치 적용이 실패할 수 있다)",
-            declared.display_text().to_utf8().unwrap_or_default(),
+            provenance_text(declared),
             conflicts.len()
         )),
         _ => log(&format!("3-way 적용 완료 — 충돌 {}파일(예상대로)", conflicts.len())),
@@ -422,16 +446,70 @@ fn git_version() -> Result<String, Fail> {
     Ok(run(&["git", "--version"], None, false, true)?.out_text().trim().to_string())
 }
 
-/// `spec["files"]` as `(path, strategy)` sorted by path.
-fn spec_strategies(spec: &PyValue) -> Result<Vec<(String, String)>, Fail> {
-    let Some(files) = as_dict(spec).and_then(|d| dict_get(d, "files")).and_then(as_dict) else { return fail("resolutions 스펙에 files 가 없다") };
-    let mut out = Vec::new();
-    for (rel, entry) in files.iter() {
-        let strategy = as_dict(entry).and_then(|e| dict_get(e, "strategy")).and_then(as_text).unwrap_or_default();
-        out.push((rel.to_utf8().unwrap_or_default(), strategy));
+#[derive(Clone, Copy)]
+enum ResolutionStrategy {
+    Mechanical,
+    ForkVerbatim,
+    ResidualPatch,
+}
+
+impl ResolutionStrategy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::ForkVerbatim => "fork-verbatim",
+            Self::ResidualPatch => "residual-patch",
+        }
     }
-    out.sort();
-    Ok(out)
+
+    fn report(self) -> Value {
+        let strategy = self.label();
+        match self {
+            Self::Mechanical => json!({ "strategy": strategy }),
+            Self::ForkVerbatim => json!({
+                "strategy": strategy,
+                "reason": "충돌 판정 = PR본 통째 채택(드리프트가 PR 재작성 대비 미미)",
+            }),
+            Self::ResidualPatch => json!({
+                "strategy": strategy,
+                "reason": "헝크 판정·드리프트 되돌림·폐포 최소추출 등 사람 판단",
+            }),
+        }
+    }
+}
+
+struct ResolutionPlan<'a> {
+    fork_verbatim: Vec<String>,
+    residual_files: usize,
+    derived_with_git: Option<Cow<'a, str>>,
+}
+
+impl<'a> ResolutionPlan<'a> {
+    fn from_spec(spec: &'a ShellJson) -> Result<Self, Fail> {
+        let root = spec.root();
+        let mut plan = Self {
+            fork_verbatim: Vec::new(),
+            residual_files: 0,
+            derived_with_git: root.get("derived_with_git").and_then(Field::string),
+        };
+        let Some(entries) = root.get("files").and_then(Field::object) else {
+            return fail("resolutions 스펙에 files 가 없다");
+        };
+        for (path, entry) in entries {
+            let strategy = entry.get("strategy").and_then(Field::string);
+            match strategy.as_deref() {
+                Some(label) if label == ResolutionStrategy::ForkVerbatim.label() => {
+                    plan.fork_verbatim.push(path.into_owned());
+                }
+                Some(label) if label == ResolutionStrategy::ResidualPatch.label() => {
+                    plan.residual_files += 1;
+                }
+                _ => {}
+            }
+        }
+        plan.fork_verbatim.sort();
+        Ok(plan)
+    }
 }
 
 fn place_fork_blob(tree: &str, repo_dir: &str, fork: &str, rel: &str) -> Result<(), Fail> {
@@ -444,36 +522,35 @@ fn place_fork_blob(tree: &str, repo_dir: &str, fork: &str, rel: &str) -> Result<
     Ok(())
 }
 
-fn apply_fork_verbatim(tree: &str, repo_dir: &str, fork: &str, spec: &PyValue) -> Result<usize, Fail> {
-    let rels: Vec<String> = spec_strategies(spec)?.into_iter().filter(|(_, s)| s == "fork-verbatim").map(|(r, _)| r).collect();
-    for rel in &rels {
+fn apply_fork_verbatim(tree: &str, repo_dir: &str, fork: &str, rels: &[String]) -> Result<(), Fail> {
+    for rel in rels {
         place_fork_blob(tree, repo_dir, fork, rel)?;
         let listing = run(&["git", "ls-tree", fork, "--", rel], Some(repo_dir), true, true)?.out_text();
         let mode = listing.split_whitespace().next().unwrap_or("");
         chmod(&Path::new(tree).join(rel), if mode == "100755" { EXEC_MODE } else { FILE_MODE })?;
     }
     log(&format!("fork-verbatim {}파일 배치(바이트 아닌 **결정**을 기록한다)", rels.len()));
-    Ok(rels.len())
+    Ok(())
 }
 
-fn apply_residual(tree: &str, patch_path: &str, spec: &PyValue) -> Result<(), Fail> {
-    let rels: Vec<String> = spec_strategies(spec)?.into_iter().filter(|(_, s)| s == "residual-patch").map(|(r, _)| r).collect();
-    if rels.is_empty() {
+fn apply_residual(tree: &str, patch_path: &str, plan: &ResolutionPlan<'_>) -> Result<(), Fail> {
+    let count = plan.residual_files;
+    if count == 0 {
         return Ok(());
     }
     if !Path::new(patch_path).is_file() {
-        return fail(format!("잔차 패치 부재: {patch_path} (스펙은 {}파일을 요구한다)", rels.len()));
+        return fail(format!("잔차 패치 부재: {patch_path} (스펙은 {count}파일을 요구한다)"));
     }
     let proc = run(&["git", "apply", "-p1", patch_path], Some(tree), false, true)?;
     if proc.code != 0 {
-        let recorded = as_dict(spec).and_then(|d| dict_get(d, "derived_with_git")).and_then(as_text).unwrap_or_else(|| "unknown".to_string());
+        let recorded = plan.derived_with_git.as_deref().unwrap_or("unknown");
         return fail(format!(
             "잔차 패치 적용 실패 — 대개 `git apply --3way` 의 충돌 마커가 달라진 경우다.\n    스펙 생성 git: {recorded} · 현재 git: {}\n    {}\n    → 같은 git 으로 재시도하거나 `snapshot-resolutions` 로 잔차를 재발행하라.",
             git_version()?,
             proc.err_text().trim()
         ));
     }
-    log(&format!("잔차 패치 적용 {}파일(사람 판단이 든 유일한 부분)", rels.len()));
+    log(&format!("잔차 패치 적용 {count}파일(사람 판단이 든 유일한 부분)"));
     Ok(())
 }
 
@@ -497,28 +574,28 @@ fn materialize(tree: &str, files_root: &str, files: &[(String, String)]) -> Resu
     Ok(())
 }
 
-fn load_spec(spec_path: &str) -> Result<PyValue, Fail> {
+fn load_spec(spec_path: &str) -> Result<ShellJson, Fail> {
     let bytes = std::fs::read(spec_path).or_else(|e| io_fail(spec_path, e))?;
-    let text = decode_file_text(&bytes).map_err(|e| Fail(format!("{spec_path}: {e:?}")))?;
-    loads_text(&text).map_err(|e| Fail(format!("{spec_path}: {e}")))
+    let text = decode_file_utf8(&bytes).map_err(|e| Fail(format!("{spec_path}: Encoding({:?})", e.to_string())))?;
+    ShellJson::text(&text).map_err(|e| Fail(format!("{spec_path}: {e}")))
 }
 
 fn cmd_derive(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
-    require_files_map(prov, "derive")?;
-    let man = prov.dict();
+    let files = require_files_map(prov, "derive")?;
+    let man = prov.record();
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
-    let files = declared_files(prov);
     let repo = repo_root(o);
     let (spec_path, patch_path) = resolutions_paths(man, &repo, true)?;
     let spec = load_spec(&spec_path)?;
     let work = abs_text(o.work.as_deref().unwrap_or_default())?;
     let src = source_of(man)?;
     let repo_dir = ensure_source_clone(&work, &src)?;
-    let (tree, _conflicts) = mechanical_tree(&work, &repo_dir, man, &files, &src, "derive-tree")?;
-    apply_fork_verbatim(&tree, &repo_dir, &src.fork_head_sha, &spec)?;
-    apply_residual(&tree, &patch_path, &spec)?;
-    materialize(&tree, &files_root, &files)?;
-    let rc = verify(&files_root, &files, false);
+    let (tree, _conflicts) = mechanical_tree(&work, &repo_dir, man, files, &src, "derive-tree")?;
+    let plan = ResolutionPlan::from_spec(&spec)?;
+    apply_fork_verbatim(&tree, &repo_dir, &src.fork_head_sha, &plan.fork_verbatim)?;
+    apply_residual(&tree, &patch_path, &plan)?;
+    materialize(&tree, &files_root, files)?;
+    let rc = verify(&files_root, files, false);
     if rc == 0 {
         log(&format!("재파생 완료 — {}파일이 좌표에서 결정론적으로 복원됐다", files.len()));
         log(&format!("authority={path}"));
@@ -556,75 +633,11 @@ fn repo_root(o: &Opts) -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".to_string())
 }
 
-// ── Python `json.dump(obj, ensure_ascii=False, indent=1)` ──
-
-enum Json {
-    Int(u64),
-    Str(String),
-    List(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-fn dump_str(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn dump(value: &Json, level: usize, out: &mut String) {
-    let pad = " ".repeat(level + 1);
-    match value {
-        Json::Int(n) => out.push_str(&n.to_string()),
-        Json::Str(s) => dump_str(s, out),
-        Json::List(items) if items.is_empty() => out.push_str("[]"),
-        Json::List(items) => {
-            out.push_str("[\n");
-            for (i, item) in items.iter().enumerate() {
-                out.push_str(&pad);
-                dump(item, level + 1, out);
-                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
-            }
-            out.push_str(&" ".repeat(level));
-            out.push(']');
-        }
-        Json::Obj(items) if items.is_empty() => out.push_str("{}"),
-        Json::Obj(items) => {
-            out.push_str("{\n");
-            for (i, (key, item)) in items.iter().enumerate() {
-                out.push_str(&pad);
-                dump_str(key, out);
-                out.push_str(": ");
-                dump(item, level + 1, out);
-                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
-            }
-            out.push_str(&" ".repeat(level));
-            out.push('}');
-        }
-    }
-}
-
-fn s(text: &str) -> Json {
-    Json::Str(text.to_string())
-}
-
 fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
-    require_files_map(prov, "snapshot-resolutions")?;
-    let man = prov.dict();
+    let files = require_files_map(prov, "snapshot-resolutions")?;
+    let man = prov.record();
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
-    let files = declared_files(prov);
-    if verify(&files_root, &files, true) != 0 {
+    if verify(&files_root, files, true) != 0 {
         return fail("현재 payload 가 PROVENANCE 와 불일치 — 잔차를 뜰 기준이 없다");
     }
     let repo = repo_root(o);
@@ -632,58 +645,57 @@ fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
     let work = abs_text(o.work.as_deref().unwrap_or_default())?;
     let src = source_of(man)?;
     let repo_dir = ensure_source_clone(&work, &src)?;
-    let (tree, conflicts) = mechanical_tree(&work, &repo_dir, man, &files, &src, "snapshot-tree")?;
+    let (tree, conflicts) = mechanical_tree(&work, &repo_dir, man, files, &src, "snapshot-tree")?;
     let fork = src.fork_head_sha.clone();
 
-    let mut classes: Vec<(String, Json)> = Vec::new();
+    let mut classes = Map::new();
     let (mut fork_rels, mut residual_rels) = (Vec::<String>::new(), Vec::<String>::new());
-    for (rel, want) in &files {
+    for (rel, want) in files {
         let cur = Path::new(&tree).join(rel);
-        let cur_sha = if cur.is_file() { sha256_file(&cur) } else { None };
-        if cur_sha.as_deref() == Some(want.as_str()) {
-            classes.push((rel.clone(), Json::Obj(vec![("strategy".into(), s("mechanical"))])));
+        let mechanical_bytes = if cur.is_file() {
+            std::fs::read(&cur).ok()
+        } else {
+            None
+        };
+        if mechanical_bytes
+            .as_ref()
+            .is_some_and(|bytes| sha256_bytes(bytes) == *want)
+        {
+            classes.insert(rel.clone(), ResolutionStrategy::Mechanical.report());
             continue;
         }
         let blob = run(&["git", "show", &format!("{fork}:{rel}")], Some(&repo_dir), false, true)?;
-        if blob.code == 0 && sha256_bytes(&blob.stdout) == *want {
-            classes.push((
-                rel.clone(),
-                Json::Obj(vec![("strategy".into(), s("fork-verbatim")), ("reason".into(), s("충돌 판정 = PR본 통째 채택(드리프트가 PR 재작성 대비 미미)"))]),
-            ));
+        // Identical bytes already failed the recorded digest check above.
+        if blob.code == 0
+            && mechanical_bytes.as_deref() != Some(blob.stdout.as_slice())
+            && sha256_bytes(&blob.stdout) == *want
+        {
+            classes.insert(rel.clone(), ResolutionStrategy::ForkVerbatim.report());
             fork_rels.push(rel.clone());
             continue;
         }
-        classes.push((
-            rel.clone(),
-            Json::Obj(vec![("strategy".into(), s("residual-patch")), ("reason".into(), s("헝크 판정·드리프트 되돌림·폐포 최소추출 등 사람 판단"))]),
-        ));
+        classes.insert(rel.clone(), ResolutionStrategy::ResidualPatch.report());
         residual_rels.push(rel.clone());
     }
     let mechanical = files.len() - fork_rels.len() - residual_rels.len();
-    let variant = dict_get(man, "resolutions")
-        .and_then(as_dict)
-        .and_then(|r| dict_get(r, "variant_id"))
-        .and_then(as_text)
-        .unwrap_or_else(|| "unknown".to_string());
-    let spec = Json::Obj(vec![
-        ("schema_version".into(), Json::Int(1)),
-        ("variant_id".into(), Json::Str(variant)),
-        (
-            "_note".into(),
-            s("① mechanical=유도식 그대로 · ② fork-verbatim=결정만 기록(바이트 ✗) · ③ residual-patch=사람 판단이 든 유일한 손작성 잔차. 최종 게이트는 PROVENANCE sha256."),
-        ),
-        ("derived_with_git".into(), Json::Str(git_version()?)),
-        ("mechanical_conflict_files".into(), Json::List(conflicts.iter().map(|c| Json::Str(c.clone())).collect())),
-        (
-            "counts".into(),
-            Json::Obj(vec![
-                ("mechanical".into(), Json::Int(mechanical as u64)),
-                ("fork_verbatim".into(), Json::Int(fork_rels.len() as u64)),
-                ("residual_patch".into(), Json::Int(residual_rels.len() as u64)),
-            ]),
-        ),
-        ("files".into(), Json::Obj(classes)),
-    ]);
+    let variant = man
+        .get("resolutions")
+        .and_then(|resolutions| resolutions.get("variant_id"))
+        .and_then(Field::string)
+        .unwrap_or(Cow::Borrowed("unknown"));
+    let spec = json!({
+        "schema_version": 1,
+        "variant_id": variant,
+        "_note": "① mechanical=유도식 그대로 · ② fork-verbatim=결정만 기록(바이트 ✗) · ③ residual-patch=사람 판단이 든 유일한 손작성 잔차. 최종 게이트는 PROVENANCE sha256.",
+        "derived_with_git": git_version()?,
+        "mechanical_conflict_files": conflicts,
+        "counts": {
+            "mechanical": mechanical,
+            "fork_verbatim": fork_rels.len(),
+            "residual_patch": residual_rels.len(),
+        },
+        "files": classes,
+    });
 
     // fork-verbatim goes first so the residual carries only the difference on top of it.
     for rel in &fork_rels {
@@ -711,8 +723,7 @@ fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
     if let Some(parent) = Path::new(&spec_path).parent() {
         std::fs::create_dir_all(parent).or_else(|e| io_fail(&parent.display().to_string(), e))?;
     }
-    let mut text = String::new();
-    dump(&spec, 0, &mut text);
+    let mut text = json::pretty_indent(&spec, 1);
     text.push('\n');
     std::fs::write(&spec_path, text).or_else(|e| io_fail(&spec_path, e))?;
     std::fs::write(&patch_path, chunks.concat()).or_else(|e| io_fail(&patch_path, e))?;

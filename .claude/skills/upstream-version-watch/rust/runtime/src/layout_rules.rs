@@ -4,11 +4,16 @@
 //! Nothing here reads a file or prints. Python's `re` semantics that matter: `\s` is `str.isspace`, `\d` is `str.isdecimal` (Unicode `Nd`), `.`
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
-use crate::pytext::is_decimal;
+use crate::pytext::{is_decimal, py_str};
+use crate::shell_json::{code_points, ShellJson};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+
+use crate::tagged::Argument;
+use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::BigInt;
+use std::borrow::Cow;
 
 /// `DSPARK_ONLY_MARKERS`: the parts only a DSpark speculator holds (a closed tripwire list; the source gives the reason).
 pub const DSPARK_ONLY_MARKERS: [&str; 9] = [
@@ -53,8 +58,8 @@ fn points_of(text: &str) -> Vec<u32> {
 }
 
 /// `text` with its code points taken from a slice.
-pub fn text_of(points: &[u32]) -> PyStr {
-    PyStr::from_code_points(points.to_vec())
+pub fn text_of(points: &[u32]) -> Text<'static> {
+    Text::from_code_points(points.to_vec())
 }
 
 fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
@@ -64,8 +69,12 @@ fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
         .then_some(at + wanted.len())
 }
 
+fn config_separator(point: u32) -> bool {
+    char::from_u32(point).is_some_and(char::is_whitespace)
+}
+
 fn skip_space(points: &[u32], mut at: usize) -> usize {
-    while points.get(at).is_some_and(|&c| is_python_space(c)) {
+    while points.get(at).is_some_and(|&point| config_separator(point)) {
         at += 1;
     }
     at
@@ -151,8 +160,12 @@ pub fn config_line_value(line: &[u32]) -> Option<Vec<u32>> {
 
 /// `group.strip().strip("'\"")`: surrounding whitespace, then any run of quote characters (single or double) at both ends.
 pub fn unquote_value(group: &[u32]) -> Vec<u32> {
-    let stripped = text_of(group).strip();
-    let points = stripped.code_points();
+    let start = skip_space(group, 0);
+    let end = group
+        .iter()
+        .rposition(|&point| !config_separator(point))
+        .map_or(start, |index| index + 1);
+    let points = &group[start..end];
     let is_quote = |c: &u32| *c == u32::from('\'') || *c == u32::from('"');
     let start = points
         .iter()
@@ -210,31 +223,173 @@ pub fn is_plain_component(component: &[u32]) -> bool {
         .any(|plain| points_of(plain) == component)
 }
 
-/// `nextn in (1, None)`: tuple membership uses `==`, so `True` and `1.0` are `1`.
-pub fn is_one_or_none(nextn: &PyValue) -> bool {
-    match nextn.peel() {
-        PyValue::None => true,
-        PyValue::Int(number) => *number == BigInt::from(1),
-        PyValue::Bool(flag) => *flag,
-        PyValue::Float(number) => *number == 1.0,
-        _ => false,
+pub(crate) enum Method {
+    Absent,
+    Text(String),
+    Other(ShellJson),
+}
+
+impl Method {
+    pub(crate) fn from_record(value: ShellJson) -> Self {
+        if value.root().is_null() {
+            Self::Absent
+        } else if let Some(text) = value
+            .root()
+            .code_point_text()
+            .and_then(|text| text.as_str().map(str::to_owned))
+        {
+            Self::Text(text)
+        } else {
+            Self::Other(value)
+        }
+    }
+
+    pub(crate) fn into_value(self) -> Argument {
+        match self {
+            Self::Absent => Argument::None,
+            Self::Text(text) => Argument::str(&text),
+            Self::Other(value) => fixture_value(value.into_record()),
+        }
+    }
+
+    pub(crate) fn is_truthy(&self) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Text(text) => !text.is_empty(),
+            Self::Other(value) => value.root().truthy(),
+        }
+    }
+
+    pub(crate) fn display(&self) -> String {
+        match self {
+            Self::Absent => "None".to_owned(),
+            Self::Text(text) => text.clone(),
+            Self::Other(value) => value.root().display(),
+        }
+    }
+
+    pub(crate) fn is(&self, name: &str) -> bool {
+        matches!(self, Self::Text(text) if text == name)
     }
 }
 
-/// `nextn - 1` for the value a JSON document holds: an `int`, a `float` or a `bool` subtract; any other type is the `TypeError` Python raises.
-pub fn minus_one(nextn: &PyValue) -> Done<PyValue> {
-    match nextn.peel() {
-        PyValue::Int(number) => Ok(PyValue::Int(number - 1)),
-        PyValue::Bool(flag) => Ok(PyValue::int(i64::from(*flag) - 1)),
-        PyValue::Float(number) => Ok(PyValue::Float(number - 1.0)),
-        other => Err(Thrown::builtin(
-            "TypeError",
-            &format!(
-                "unsupported operand type(s) for -: '{}' and 'int'",
-                other.type_name()
-            ),
-        )),
+pub(crate) enum Nextn<'a> {
+    Absent,
+    Integer(Cow<'a, BigInt>),
+    Boolean(bool),
+    Float(f64),
+    Other(&'a Argument),
+    Open(Record),
+}
+
+impl Nextn<'static> {
+    pub(crate) fn from_record(value: ShellJson) -> Self {
+        match value.into_record() {
+            Record::Null => Self::Absent,
+            Record::Integer(number) => {
+                Self::Integer(Cow::Owned(number.parse().expect("integer token")))
+            }
+            Record::Bool(flag) => Self::Boolean(flag),
+            Record::Float(number) => Self::Float(number),
+            other => Self::Open(other),
+        }
     }
+
+    pub(crate) fn into_value(self) -> Argument {
+        match self {
+            Self::Absent => Argument::None,
+            Self::Integer(number) => Argument::Int(number.into_owned()),
+            Self::Boolean(flag) => Argument::Bool(flag),
+            Self::Float(number) => Argument::Float(number),
+            Self::Other(value) => value.clone(),
+            Self::Open(value) => fixture_value(value),
+        }
+    }
+}
+
+impl<'a> Nextn<'a> {
+    fn borrowed(value: &'a Argument) -> Self {
+        match value.peel() {
+            Argument::None => Self::Absent,
+            Argument::Int(number) => Self::Integer(Cow::Borrowed(number)),
+            Argument::Bool(flag) => Self::Boolean(*flag),
+            Argument::Float(number) => Self::Float(*number),
+            other => Self::Other(other),
+        }
+    }
+
+    pub(crate) fn display(&self) -> String {
+        match self {
+            Self::Absent => "None".into(),
+            Self::Integer(number) => number.to_string(),
+            Self::Boolean(true) => "True".into(),
+            Self::Boolean(false) => "False".into(),
+            Self::Float(number) => float_repr(*number),
+            Self::Other(value) => py_str(value).to_string(),
+            Self::Open(Record::String(text)) => text.to_string(),
+            Self::Open(value) => value.repr(),
+        }
+    }
+
+    pub(crate) fn is_one_or_none(&self) -> bool {
+        match self {
+            Self::Absent => true,
+            Self::Integer(number) => **number == BigInt::from(1),
+            Self::Boolean(flag) => *flag,
+            Self::Float(number) => *number == 1.0,
+            Self::Other(_) | Self::Open(_) => false,
+        }
+    }
+
+    pub(crate) fn minus_one(&self) -> Done<Nextn<'static>> {
+        let non_numeric_type = match self {
+            Self::Integer(number) => return Ok(Nextn::Integer(Cow::Owned(number.as_ref() - 1))),
+            Self::Boolean(flag) => {
+                return Ok(Nextn::Integer(Cow::Owned(BigInt::from(
+                    i64::from(*flag) - 1,
+                ))))
+            }
+            Self::Float(number) => return Ok(Nextn::Float(number - 1.0)),
+            Self::Other(other) => other.type_name(),
+            Self::Open(other) => other.type_name(),
+            Self::Absent => "NoneType",
+        };
+        Err(Thrown::builtin(
+            "TypeError",
+            &format!("unsupported operand type(s) for -: '{non_numeric_type}' and 'int'"),
+        ))
+    }
+}
+
+// Fixture ABI uses tagged values to represent opaque observed result fields.
+fn fixture_value(record: Record) -> Argument {
+    use crate::tagged::ArgumentMap;
+
+    match record {
+        Record::Null => Argument::None,
+        Record::Bool(flag) => Argument::Bool(flag),
+        Record::Integer(number) => Argument::Int(number.parse().expect("integer token")),
+        Record::Float(number) => Argument::Float(number),
+        Record::String(text) => Argument::Str(code_points(&text)),
+        Record::Array(items) => Argument::List(items.into_iter().map(fixture_value).collect()),
+        Record::Object(fields) => {
+            let mut object = ArgumentMap::new();
+            for (key, value) in fields {
+                object.insert(code_points(&key), fixture_value(value));
+            }
+            Argument::Dict(object)
+        }
+    }
+}
+
+/// `nextn in (1, None)`: tuple membership uses `==`, so `True` and `1.0` are `1`.
+pub fn is_one_or_none(nextn: &Argument) -> bool {
+    Nextn::borrowed(nextn).is_one_or_none()
+}
+
+/// `nextn - 1` for the value a JSON document holds: an `int`, a `float` or a `bool` subtract; any other type is the `TypeError` Python raises.
+pub fn minus_one(nextn: &Argument) -> Done<Argument> {
+    Nextn::borrowed(nextn).minus_one().map(Nextn::into_value)
 }
 
 #[cfg(test)]
@@ -250,8 +405,11 @@ mod tests {
             (
                 found
                     .index
-                    .map(|digits| text_of(&digits).to_utf8().unwrap()),
-                text_of(&first_component(&found.rest)).to_utf8().unwrap(),
+                    .map(|digits| text_of(&digits).as_str().map(str::to_owned).unwrap()),
+                text_of(&first_component(&found.rest))
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap(),
             )
         })
     }
@@ -302,8 +460,9 @@ mod tests {
 
     #[test]
     fn a_config_line_gives_back_whitespace_until_the_group_can_match() {
-        let group =
-            |text: &str| config_line_value(&key(text)).map(|g| text_of(&g).to_utf8().unwrap());
+        let group = |text: &str| {
+            config_line_value(&key(text)).map(|g| text_of(&g).as_str().map(str::to_owned).unwrap())
+        };
         assert_eq!(
             group("speculative-config: {\"method\":\"mtp\"}\n"),
             Some("{\"method\":\"mtp\"}".into())
@@ -324,12 +483,19 @@ mod tests {
     #[test]
     fn values_are_stripped_of_whitespace_then_quote_runs_and_the_method_is_searched_by_the_source_pattern(
     ) {
-        let clean = |text: &str| text_of(&unquote_value(&key(text))).to_utf8().unwrap();
+        let clean = |text: &str| {
+            text_of(&unquote_value(&key(text)))
+                .as_str()
+                .map(str::to_owned)
+                .unwrap()
+        };
         assert_eq!(clean(" '\"{x}\"' \n"), "{x}");
         assert_eq!(clean("''''"), "");
         assert_eq!(clean("a'b"), "a'b");
-        let found =
-            |text: &str| search_quoted_method(&key(text)).map(|g| text_of(&g).to_utf8().unwrap());
+        let found = |text: &str| {
+            search_quoted_method(&key(text))
+                .map(|g| text_of(&g).as_str().map(str::to_owned).unwrap())
+        };
         assert_eq!(
             found("{\"method\" : \"mtp\", \"a\": 1}"),
             Some("mtp".into())
@@ -345,18 +511,18 @@ mod tests {
 
     #[test]
     fn the_nextn_tests_follow_python_equality_and_subtraction() {
-        assert!(is_one_or_none(&PyValue::None));
-        assert!(is_one_or_none(&PyValue::int(1)));
-        assert!(is_one_or_none(&PyValue::Bool(true)));
-        assert!(is_one_or_none(&PyValue::Float(1.0)));
-        assert!(!is_one_or_none(&PyValue::Bool(false)));
-        assert!(!is_one_or_none(&PyValue::str("1")));
-        assert_eq!(minus_one(&PyValue::int(3)).unwrap().repr(), "2");
-        assert_eq!(minus_one(&PyValue::Bool(false)).unwrap().repr(), "-1");
-        assert_eq!(minus_one(&PyValue::Float(2.5)).unwrap().repr(), "1.5");
-        let error = minus_one(&PyValue::str("2")).unwrap_err();
+        assert!(is_one_or_none(&Argument::None));
+        assert!(is_one_or_none(&Argument::int(1)));
+        assert!(is_one_or_none(&Argument::Bool(true)));
+        assert!(is_one_or_none(&Argument::Float(1.0)));
+        assert!(!is_one_or_none(&Argument::Bool(false)));
+        assert!(!is_one_or_none(&Argument::str("1")));
+        assert_eq!(minus_one(&Argument::int(3)).unwrap().repr(), "2");
+        assert_eq!(minus_one(&Argument::Bool(false)).unwrap().repr(), "-1");
+        assert_eq!(minus_one(&Argument::Float(2.5)).unwrap().repr(), "1.5");
+        let error = minus_one(&Argument::str("2")).unwrap_err();
         assert_eq!(
-            error.raised.message.to_utf8().unwrap(),
+            error.raised.message,
             "unsupported operand type(s) for -: 'str' and 'int'"
         );
     }

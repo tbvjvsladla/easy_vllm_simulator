@@ -13,83 +13,89 @@
 //! come before whatever follows them, as in the original.
 
 use crate::argv::{self, classify_args as arg, Outcome, CLASSIFY_CELL};
+use crate::campaign_record::{record_path, record_text, CampaignField, CampaignRecord};
 use crate::classify_cell::{
-    bench_mode_record_path, classify, classify_bench_mode, correlate_nodes, events_node_plan,
-    events_scan_summary, parse_utc, path_segment, read_cell_lite, read_events, scan_node_events,
-    write_bench_mode_record, BenchModeRequest, Diagnostics, Moment, GENERATED_BY,
+    bench_mode_path, classify, classify_bench_mode, correlate_nodes, events_node_plan, parse_utc,
+    path_segment, read_cell_lite, read_event_paths, scan_node_events, summarize_events_scan,
+    write_bench_mode_path, BenchModeRequest, Diagnostics, Moment, GENERATED_BY,
 };
 use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, print_failed, write_stderr, Streams, TRACEBACK_HEADER};
-use crate::guidellm::Failure;
+use crate::error::{ErrorKind, Failure};
 use crate::ospath;
-use crate::pydyn::{dict_of, or_none, Text};
-use crate::pyfs::os_string;
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
-use crate::pynumber::int_from_str;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::wire_load_failure;
+use crate::repeat_text::native_text as cat;
+use crate::report_support::ReportValue;
 use crate::terminal;
+use agent_runtime_support::decimal::int_from_code_points;
+use agent_runtime_support::json::wire::{self, Record, Text};
 use num_bigint::BigInt;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with, in
 /// order, then the stderr text and the status.
 struct Finished {
-    prints: Vec<PyStr>,
-    stderr: PyStr,
+    prints: Vec<Text<'static>>,
+    stderr: String,
     exit_code: i32,
 }
 
 /// The parsed command line, as plain values (the worker thread owns them).
 struct CliArgs {
     serve_rc: Option<BigInt>,
-    measure_rc: Option<PyStr>,
-    started_utc: Option<PyStr>,
-    ended_utc: Option<PyStr>,
-    events: Vec<PyStr>,
-    events_from_repo: Option<PyStr>,
-    topology: Option<PyStr>,
-    manifest: Option<PyStr>,
+    measure_rc: Option<String>,
+    started_utc: Option<String>,
+    ended_utc: Option<String>,
+    events: Vec<PathBuf>,
+    events_from_repo: Option<PathBuf>,
+    topology: Option<String>,
+    manifest: Option<PathBuf>,
     tolerance_s: BigInt,
     cross_node_tolerance_s: Option<BigInt>,
-    cross_node_tolerance_source: Option<PyStr>,
-    sweep_index: Option<PyStr>,
+    cross_node_tolerance_source: Option<String>,
+    sweep_index: Option<PathBuf>,
     write_bench_mode: bool,
-    lite_raw: Option<PyStr>,
+    lite_raw: Option<PathBuf>,
 }
 
 impl CliArgs {
     fn from_matches(matches: &argv::Matches) -> Self {
-        let text = |action: usize| matches.value(action).cloned();
+        let text = |action: usize| matches.value(action).map(str::to_owned);
+        let path = |action| matches.path(action).map(Path::to_path_buf);
         CliArgs {
             serve_rc: matches.int(arg::SERVE_RC).cloned(),
             measure_rc: text(arg::MEASURE_RC),
             started_utc: text(arg::STARTED_UTC),
             ended_utc: text(arg::ENDED_UTC),
-            events: matches.values_of(arg::EVENTS).to_vec(),
-            events_from_repo: text(arg::EVENTS_FROM_REPO),
+            events: matches
+                .paths_of(arg::EVENTS)
+                .map(Path::to_path_buf)
+                .collect(),
+            events_from_repo: path(arg::EVENTS_FROM_REPO),
             topology: text(arg::TOPOLOGY),
-            manifest: text(arg::MANIFEST),
+            manifest: path(arg::MANIFEST),
             tolerance_s: matches
                 .int(arg::TOLERANCE_S)
                 .cloned()
                 .unwrap_or_else(|| BigInt::from(0)),
             cross_node_tolerance_s: matches.int(arg::CROSS_NODE_TOLERANCE_S).cloned(),
             cross_node_tolerance_source: text(arg::CROSS_NODE_TOLERANCE_SOURCE),
-            sweep_index: text(arg::SWEEP_INDEX),
+            sweep_index: path(arg::SWEEP_INDEX),
             write_bench_mode: matches.flag(arg::WRITE_BENCH_MODE),
-            lite_raw: text(arg::LITE_RAW),
+            lite_raw: path(arg::LITE_RAW),
         }
     }
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let status = run_legacy(args, owners, io);
     io.finish(status)
 }
 
-fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&CLASSIFY_CELL, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -97,22 +103,22 @@ fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 CLASSIFY_CELL.usage(terminal::columns()),
                 CLASSIFY_CELL.prog
-            ));
-            text.push_py(&message);
-            text.push_str("\n");
+            );
+            text.push_str(&message);
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
     };
     if matches.flag(arg::SELF_TEST) {
         let report = on_large_stack(|| run_self_test(owners));
-        return match io.print_lines(&PyStr::new(&report.stdout)) {
+        return match io.print_lines(&report.stdout) {
             Ok(()) => {
-                write_stderr(io, &PyStr::new(&report.stderr));
+                write_stderr(io, &report.stderr);
                 report.exit_code
             }
             Err(failure) => print_failed(io, &failure, &report.stderr),
@@ -122,9 +128,8 @@ fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let owners_for_worker = owners.clone();
     let finished = on_large_stack(move || process(&parsed, &owners_for_worker));
     for line in &finished.prints {
-        if let Err(failure) = io.print(line) {
-            let so_far = finished.stderr.to_utf8().unwrap_or_default();
-            return print_failed(io, &failure, &so_far);
+        if let Err(failure) = io.print_wire(line) {
+            return print_failed(io, &failure, &finished.stderr);
         }
     }
     write_stderr(io, &finished.stderr);
@@ -143,8 +148,8 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
         Err(failure) => {
             let mut stderr = diagnostics.stderr;
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_py(&failure.line());
-            stderr.push_str("\n");
+            stderr.push_str(&failure.line());
+            stderr.push('\n');
             Finished {
                 prints: Vec::new(),
                 stderr,
@@ -154,52 +159,42 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
     }
 }
 
-fn error_line(diagnostics: &mut Diagnostics, message: &str) -> Result<(Vec<PyStr>, i32), Failure> {
-    error_text(diagnostics, &PyStr::new(message))
-}
-
-/// `sys.stderr.write("[classify_cell] ERROR %s\n" % message)` and exit 2.
-fn error_text(
+fn error_line(
     diagnostics: &mut Diagnostics,
-    message: &PyStr,
-) -> Result<(Vec<PyStr>, i32), Failure> {
-    diagnostics.write(
-        &Text::new()
-            .lit("[classify_cell] ERROR ")
-            .str(message)
-            .lit("\n")
-            .done(),
-    );
+    message: &str,
+) -> Result<(Vec<Text<'static>>, i32), Failure> {
+    diagnostics.write(&cat!("[classify_cell] ERROR ", message, "\n"));
     Ok((Vec::new(), 2))
 }
 
-fn truthy_text(text: &Option<PyStr>) -> bool {
-    text.as_ref().is_some_and(|value| !value.is_empty())
+fn nonempty_path(path: &Option<PathBuf>) -> bool {
+    path.as_ref()
+        .is_some_and(|path| !path.as_os_str().is_empty())
 }
 
-fn text_or_none(text: &Option<PyStr>) -> PyValue {
-    text.clone().map_or(PyValue::None, PyValue::Str)
+fn path_or_none(path: &Option<PathBuf>) -> Record {
+    path.as_deref().map_or(Record::Null, record_path)
 }
 
 /// `print(json.dumps(value, ensure_ascii=False, indent=2))`.
-fn json_print(value: &PyValue) -> Result<PyStr, Failure> {
-    value.dumps_pretty().map_err(|error| {
-        let rendered = error.to_string();
-        Failure::new(
-            error.python_type(),
-            rendered
-                .strip_prefix(&format!("{}: ", error.python_type()))
-                .unwrap_or(&rendered),
-        )
-    })
+fn json_print(value: &Record) -> Result<Text<'static>, Failure> {
+    crate::json_stream::render_indented(value, 2)
+}
+
+fn dict_of(value: &Record) -> Option<&Record> {
+    value.is_object().then_some(value)
+}
+
+fn or_none(value: Option<&Record>) -> Record {
+    value.cloned().unwrap_or(Record::Null)
 }
 
 fn program(
     args: &CliArgs,
     owners: &Owners,
     diagnostics: &mut Diagnostics,
-) -> Result<(Vec<PyStr>, i32), Failure> {
-    let sweep_index = truthy_text(&args.sweep_index);
+) -> Result<(Vec<Text<'static>>, i32), Failure> {
+    let sweep_index = nonempty_path(&args.sweep_index);
     let cell_args: Vec<&str> = [
         ("--serve-rc", args.serve_rc.is_some()),
         ("--measure-rc", args.measure_rc.is_some()),
@@ -219,7 +214,7 @@ fn program(
     let source_given = args
         .cross_node_tolerance_source
         .as_ref()
-        .is_some_and(|source| !source.strip().is_empty());
+        .is_some_and(|source| !source.trim().is_empty());
     if args.cross_node_tolerance_s.is_none() == source_given {
         return error_line(
             diagnostics,
@@ -236,55 +231,54 @@ fn program(
     let cross_s = args
         .cross_node_tolerance_s
         .clone()
-        .map_or(PyValue::None, PyValue::Int);
-    let cross_source = match args.cross_node_tolerance_source.as_ref().map(PyStr::strip) {
-        Some(stripped) if !stripped.is_empty() => PyValue::Str(stripped),
-        _ => PyValue::None,
+        .map_or(Record::Null, |number| Record::Integer(number.to_string()));
+    let cross_source = match args.cross_node_tolerance_source.as_deref().map(str::trim) {
+        Some(stripped) if !stripped.is_empty() => record_text(stripped),
+        _ => Record::Null,
     };
-    let tolerance = PyValue::Int(args.tolerance_s.clone());
+    let tolerance = Record::Integer(args.tolerance_s.to_string());
 
     // `gather(plan)`
-    let gather = |plan: &PyValue, diagnostics: &mut Diagnostics| -> Result<Vec<PyValue>, Failure> {
-        let mut scans = if matches!(plan.peel(), PyValue::None) {
+    let gather = |plan: &Record, diagnostics: &mut Diagnostics| -> Result<Vec<Record>, Failure> {
+        let mut scans = if matches!(plan, Record::Null) {
             Vec::new()
         } else {
-            match scan_node_events(&text_or_none(&args.events_from_repo), plan, diagnostics)? {
-                PyValue::List(items) => items,
+            match scan_node_events(&path_or_none(&args.events_from_repo), plan, diagnostics)? {
+                Record::Array(items) => items,
                 _ => Vec::new(),
             }
         };
         if !args.events.is_empty() {
-            let event_paths: Vec<PyValue> = args.events.iter().cloned().map(PyValue::Str).collect();
-            let (lines, read) = read_events(&event_paths, diagnostics)?;
-            let mut scan = PyDict::new();
-            scan.set("node", PyValue::str("explicit"));
-            scan.set("remote", PyValue::Bool(false));
-            scan.set("files", PyValue::List(read));
-            scan.set("lines", PyValue::List(lines));
-            scan.set("repo", PyValue::None);
-            scans.push(PyValue::Dict(scan));
+            let (lines, read) = read_event_paths(&args.events, diagnostics)?;
+            let mut scan = Record::Object(Vec::new());
+            scan.set("node", Record::string("explicit"));
+            scan.set("remote", Record::Bool(false));
+            scan.set("files", Record::Array(read));
+            scan.set("lines", Record::Array(lines));
+            scan.set("repo", Record::Null);
+            scans.push(scan);
         }
         Ok(scans)
     };
     // `_scan_desc(scans, plan)`
-    let scan_desc = |scans: &[PyValue]| -> (Vec<PyValue>, PyStr) {
-        let files: Vec<PyValue> = scans
+    let scan_desc = |scans: &[Record]| -> (Vec<Record>, String) {
+        let files: Vec<Record> = scans
             .iter()
             .filter_map(|scan| dict_of(scan).and_then(|map| map.get("files")))
-            .flat_map(|files| match files.peel() {
-                PyValue::List(items) => items.clone(),
+            .flat_map(|files| match files {
+                Record::Array(items) => items.clone(),
                 _ => Vec::new(),
             })
             .collect();
-        let mut text = PyStr::default();
+        let mut text = String::new();
         for (index, file) in files.iter().enumerate() {
             if index > 0 {
-                text.push_str(",");
+                text.push(',');
             }
-            text.push_py(&file.display_text());
+            text.push_str(&file.display());
         }
         if files.is_empty() {
-            text = PyStr::new("none");
+            text = String::from("none");
         }
         (files, text)
     };
@@ -311,80 +305,72 @@ fn program(
         let index_doc = match read_json_file(&index_path) {
             Ok(doc) => doc,
             Err(ReadFailure::Unreadable(why)) => {
-                return error_text(
+                return error_line(
                     diagnostics,
-                    &Text::new()
-                        .lit("sweep-index 판독 실패(")
-                        .str(&index_path)
-                        .lit("): ")
-                        .str(&why)
-                        .done(),
+                    &cat!(
+                        "sweep-index 판독 실패(",
+                        crate::cli::path_display(&index_path),
+                        "): ",
+                        &why
+                    ),
                 );
             }
             Err(ReadFailure::Raised(failure)) => return Err(failure),
         };
         if dict_of(&index_doc).is_none() {
-            return error_text(
+            return error_line(
                 diagnostics,
-                &Text::new()
-                    .lit("sweep-index 가 객체가 아니다(")
-                    .str(&index_path)
-                    .lit(")")
-                    .done(),
+                &cat!(
+                    "sweep-index 가 객체가 아니다(",
+                    crate::cli::path_display(&index_path),
+                    ")"
+                ),
             );
         }
         let index_map = dict_of(&index_doc).expect("checked");
-        let mut plan = PyValue::None;
-        if truthy_text(&args.events_from_repo) {
+        let mut plan = Record::Null;
+        if nonempty_path(&args.events_from_repo) {
             let meta_value = or_none(index_map.get("meta"));
-            let empty = PyDict::new();
+            let empty = Record::Object(Vec::new());
             let meta = dict_of(&meta_value).unwrap_or(&empty);
             let topology = or_none(meta.get("topology"));
             let repo = args.events_from_repo.clone().expect("checked");
             let manifest = match &args.manifest {
-                Some(manifest) if !manifest.is_empty() => PyValue::Str(manifest.clone()),
+                Some(manifest) if !manifest.as_os_str().is_empty() => record_path(manifest),
                 _ if path_segment(&topology) => {
-                    let PyValue::Str(topology_text) = topology.peel() else {
+                    let Some(topology_text) = topology.as_text() else {
                         unreachable!("a path segment is a string")
                     };
-                    PyValue::Str(ospath::join_all(
+                    record_path(&ospath::join_all(
                         &repo,
-                        &[
-                            "output",
-                            &topology_text.to_utf8().unwrap_or_default(),
-                            "manifest.yaml",
-                        ],
+                        &["output", &topology_text, "manifest.yaml"],
                     ))
                 }
-                _ => PyValue::None,
+                _ => Record::Null,
             };
             let made = events_node_plan(
                 &topology,
                 &or_none(meta.get("measured_node")),
                 &or_none(meta.get("measured_node_source")),
                 &manifest,
-                &PyValue::Str(repo),
+                &record_path(&repo),
                 owners,
             )?;
             if let Some(reason) = dict_of(&made).and_then(|map| map.get("undeterminable")) {
                 if reason.is_truthy() {
                     let map = dict_of(&made).expect("a dict");
                     let node = match map.get("self_node") {
-                        Some(node) if node.is_truthy() => node.display_text(),
-                        _ => Text::new()
-                            .lit("미해소(")
-                            .val(&or_none(map.get("self_node_source")))
-                            .lit(")")
-                            .done(),
+                        Some(node) if node.is_truthy() => node.display(),
+                        _ => format!("미해소({})", or_none(map.get("self_node_source")).display()),
                     };
                     diagnostics.write(
-                        &Text::new()
-                            .lit("[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ")
-                            .val(reason)
-                            .lit(" (이 노드 ")
-                            .str(&node)
-                            .lit(" 의 기록만 대조하고 나머지는 not_scanned 로 기록된다 · 대조 불가는 강등 트리거가 아니다)\n")
-                            .done(),
+                        &cat!(
+                            "[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ",
+                            (reason).display(),
+                            " (이 노드 ",
+                            &node,
+                            " 의 기록만 대조하고 나머지는 not_scanned 로 기록된다 · 대조 불가는 강등 트리거가 아니다)\n",
+                        ),
                     );
                 }
             }
@@ -392,17 +378,17 @@ fn program(
         }
         let scans = gather(&plan, diagnostics)?;
         let (files, _) = scan_desc(&scans);
-        let lines: Vec<PyValue> = scans
+        let lines: Vec<Record> = scans
             .iter()
             .filter_map(|scan| dict_of(scan).and_then(|map| map.get("lines")))
-            .flat_map(|lines| match lines.peel() {
-                PyValue::List(items) => items.clone(),
+            .flat_map(|lines| match lines {
+                Record::Array(items) => items.clone(),
                 _ => Vec::new(),
             })
             .collect();
-        let events_scanned = PyValue::List(files.clone());
-        let node_scans = PyValue::List(scans);
-        let lines_value = PyValue::List(lines);
+        let events_scanned = Record::Array(files.clone());
+        let node_scans = Record::Array(scans);
+        let lines_value = Record::Array(lines);
         let decided = classify_bench_mode(&BenchModeRequest {
             index: &index_doc,
             event_lines: &lines_value,
@@ -413,38 +399,31 @@ fn program(
             cross_node_tolerance_s: &cross_s,
             cross_node_tolerance_source: &cross_source,
         })?;
-        let PyValue::Dict(mut record) = decided else {
-            unreachable!("a bench-mode record is a dict")
-        };
-        record.set("schema_version", PyValue::int(1));
-        record.set("kind", PyValue::str("bench_mode_record"));
-        record.set("generated_by", PyValue::str(GENERATED_BY));
-        record.set("sweep_index", PyValue::Str(index_path.clone()));
+        let mut record = decided;
+        record.set("schema_version", Record::int(1));
+        record.set("kind", Record::string("bench_mode_record"));
+        record.set("generated_by", Record::string(GENERATED_BY));
+        record.set("sweep_index", record_path(&index_path));
         record.set(
             "sweep_index_generated_utc",
             or_none(index_map.get("generated_utc")),
         );
         record.set("events_scanned", events_scanned);
         record.set("tolerance_s", tolerance);
-        let mut record = PyValue::Dict(record);
         if args.write_bench_mode {
-            match write_bench_mode_record(&PyValue::Str(index_path.clone()), &record) {
+            match write_bench_mode_path(&index_path, &record) {
                 Ok(path) => {
-                    if let PyValue::Dict(map) = &mut record {
-                        map.set("record_path", PyValue::Str(path));
-                    }
+                    record.set("record_path", record_path(&path));
                 }
                 Err(failure) if is_os_error(&failure) => {
-                    let target = bench_mode_record_path(&PyValue::Str(index_path.clone()))?;
-                    diagnostics.write(
-                        &Text::new()
-                            .lit("[classify_cell] ERROR bench_mode 기록 실패(")
-                            .str(&target)
-                            .lit("): ")
-                            .str(&failure.message)
-                            .lit("\n")
-                            .done(),
-                    );
+                    let target = bench_mode_path(&index_path)?;
+                    diagnostics.write(&cat!(
+                        "[classify_cell] ERROR bench_mode 기록 실패(",
+                        crate::cli::path_display(&target),
+                        "): ",
+                        &failure.message(),
+                        "\n",
+                    ));
                     return Ok((vec![json_print(&record)?], 2));
                 }
                 Err(failure) => return Err(failure),
@@ -454,10 +433,10 @@ fn program(
     }
 
     // ── cell-closing mode ────────────────────────────────────────────────────────
-    let measure_rc: PyValue = match &args.measure_rc {
-        Some(text) if text.equals("absent") || text.is_empty() => PyValue::None,
-        Some(text) => match int_from_str(text) {
-            Ok(number) => PyValue::Int(number),
+    let measure_rc: Record = match &args.measure_rc {
+        Some(text) if text == "absent" || text.is_empty() => Record::Null,
+        Some(text) => match int_from_code_points(text.chars().map(u32::from)) {
+            Ok(number) => Record::Integer(number.to_string()),
             Err(_) => {
                 return error_line(diagnostics, "--measure-rc 는 정수 또는 `absent`");
             }
@@ -484,8 +463,8 @@ fn program(
             &format!("필수 인자 부재: {}", missing.join(", ")),
         );
     }
-    let mut plan = PyValue::None;
-    if truthy_text(&args.events_from_repo) {
+    let mut plan = Record::Null;
+    if nonempty_path(&args.events_from_repo) {
         let Some(topology) = &args.topology else {
             return error_line(
                 diagnostics,
@@ -494,22 +473,15 @@ fn program(
         };
         let repo = args.events_from_repo.clone().expect("checked");
         let manifest = match &args.manifest {
-            Some(manifest) if !manifest.is_empty() => manifest.clone(),
-            _ => ospath::join_all(
-                &repo,
-                &[
-                    "output",
-                    &topology.to_utf8().unwrap_or_default(),
-                    "manifest.yaml",
-                ],
-            ),
+            Some(manifest) if !manifest.as_os_str().is_empty() => manifest.clone(),
+            _ => ospath::join_all(&repo, &["output", topology, "manifest.yaml"]),
         };
         let made = events_node_plan(
-            &PyValue::Str(topology.clone()),
-            &PyValue::None,
-            &PyValue::None,
-            &PyValue::Str(manifest),
-            &PyValue::Str(repo),
+            &record_text(topology),
+            &Record::Null,
+            &Record::Null,
+            &record_path(&manifest),
+            &record_path(&repo),
             owners,
         )?;
         if let Some(map) = dict_of(&made) {
@@ -518,146 +490,122 @@ fn program(
                 .filter(|reason| reason.is_truthy())
             {
                 let node = match map.get("self_node") {
-                    Some(node) if node.is_truthy() => node.display_text(),
-                    _ => Text::new()
-                        .lit("미해소(")
-                        .val(&or_none(map.get("self_node_source")))
-                        .lit(")")
-                        .done(),
+                    Some(node) if node.is_truthy() => node.display(),
+                    _ => format!("미해소({})", or_none(map.get("self_node_source")).display()),
                 };
-                diagnostics.write(
-                    &Text::new()
-                        .lit("[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ")
-                        .val(reason)
-                        .lit(" (이 노드 ")
-                        .str(&node)
-                        .lit(" 의 기록만 대조하고 나머지는 not-scanned 로 기록된다)\n")
-                        .done(),
-                );
+                diagnostics.write(&cat!(
+                    "[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ",
+                    (reason).display(),
+                    " (이 노드 ",
+                    &node,
+                    " 의 기록만 대조하고 나머지는 not-scanned 로 기록된다)\n",
+                ));
             }
         }
         plan = made;
     }
     let scans = gather(&plan, diagnostics)?;
     let (files, scanned_text) = scan_desc(&scans);
-    let started_text = PyValue::Str(args.started_utc.clone().expect("checked"));
-    let ended_text = PyValue::Str(args.ended_utc.clone().expect("checked"));
+    let started_text = record_text(args.started_utc.as_deref().expect("checked"));
+    let ended_text = record_text(args.ended_utc.as_deref().expect("checked"));
     let bounds = parse_utc(&started_text, "--started-utc")
         .and_then(|started| parse_utc(&ended_text, "--ended-utc").map(|ended| (started, ended)));
     let (started, ended) = match bounds {
         Ok(bounds) => bounds,
-        Err(failure) if failure.class == "ClassifyError" => {
-            return error_text(diagnostics, &failure.message);
+        Err(failure @ Failure::Classify(_)) => {
+            return error_line(diagnostics, &failure.message());
         }
         Err(failure) => return Err(failure),
     };
     let (hits, correlation, per_node) = correlate_nodes(
-        &PyValue::List(scans),
+        &Record::Array(scans),
         Moment::At(started),
         Moment::At(ended),
         &tolerance,
         &cross_s,
         &cross_source,
     )?;
-    let plan_for_doc = if matches!(plan.peel(), PyValue::None) {
-        let mut explicit = PyDict::new();
+    let plan_for_doc = if matches!(plan, Record::Null) {
+        let mut explicit = Record::Object(Vec::new());
         explicit.set(
             "source",
-            PyValue::str("explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)"),
+            Record::string("explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)"),
         );
-        PyValue::Dict(explicit)
+        explicit
     } else {
         plan.clone()
     };
-    let mut scan_doc = PyDict::new();
+    let mut scan_doc = Record::Object(Vec::new());
     scan_doc.set("plan", plan_for_doc);
-    scan_doc.set("nodes", PyValue::List(per_node));
+    scan_doc.set("nodes", Record::Array(per_node));
     scan_doc.set("cross_node_tolerance_s", cross_s.clone());
     scan_doc.set("cross_node_tolerance_source", cross_source.clone());
-    let scan_doc = PyValue::Dict(scan_doc);
     let mut scanned_text = scanned_text;
-    if !matches!(plan.peel(), PyValue::None) {
-        scanned_text = Text::new()
-            .str(&scanned_text)
-            .lit(" · ")
-            .val(&events_scan_summary(&scan_doc)?)
-            .done();
+    if !matches!(plan, Record::Null) {
+        scanned_text = cat!(
+            &scanned_text,
+            " · ",
+            &summarize_events_scan(CampaignField::Open(&scan_doc))?
+                .unwrap_or_else(|| String::from("None")),
+        );
     }
-    let lite = read_cell_lite(&text_or_none(&args.lite_raw), Some(Moment::At(started)))?;
+    let lite = read_cell_lite(&path_or_none(&args.lite_raw), Some(Moment::At(started)))?;
     let out = classify(
-        &PyValue::Int(args.serve_rc.clone().expect("checked")),
+        &Record::Integer(args.serve_rc.as_ref().expect("checked").to_string()),
         &measure_rc,
-        &PyValue::List(hits),
-        &PyValue::Str(scanned_text),
-        &PyValue::str(correlation),
+        &Record::Array(hits),
+        &record_text(&scanned_text),
+        &Record::string(correlation),
         &lite,
     )?;
-    let PyValue::Dict(mut out) = out else {
-        unreachable!("a classification is a dict")
-    };
-    if let PyValue::Dict(lite_map) = &lite {
-        for (key, value) in lite_map.iter() {
-            out.insert(key.clone(), value.clone());
-        }
+    let mut out = out;
+    for (key, value) in lite.members() {
+        out.set(key.as_str().expect("fixed lite key"), value.clone());
     }
-    out.set("events_scanned", PyValue::List(files));
+    out.set("events_scanned", Record::Array(files));
     out.set("tolerance_s", tolerance);
-    out.set("downgrade_correlation", PyValue::str(correlation));
+    out.set("downgrade_correlation", Record::string(correlation));
     out.set("events_scan", scan_doc);
-    Ok((vec![json_print(&PyValue::Dict(out))?], 0))
+    Ok((vec![json_print(&out)?], 0))
 }
 
-/// An `OSError` of the original (an `os_error_class` family name).
+/// An `OSError` of the original (an `os_error_kind` family name).
 fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        failure.class,
-        "OSError"
-            | "FileNotFoundError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "FileExistsError"
-            | "BlockingIOError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "ConnectionError"
-            | "ProcessLookupError"
-            | "TimeoutError"
+        failure.kind(),
+        Some(
+            ErrorKind::OsError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::PermissionError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::FileExistsError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::ConnectionError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::TimeoutError
+        )
     )
 }
 
 enum ReadFailure {
     /// `OSError` or `ValueError` (the original's `except (OSError, ValueError)`): the text of `str(exception)`.
-    Unreadable(PyStr),
+    Unreadable(String),
     /// An exception the original does not catch.
     Raised(Failure),
 }
 
 /// `with open(path, encoding="utf-8") as handle: json.load(handle)`.
-fn read_json_file(path: &PyStr) -> Result<PyValue, ReadFailure> {
-    let os = match os_string(path) {
-        Ok(os) => os,
-        Err(error) => {
-            let failure = error.into_failure();
-            return Err(ReadFailure::Unreadable(failure.message));
+fn read_json_file(path: &Path) -> Result<Record, ReadFailure> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| ReadFailure::Unreadable(crate::cli::os_path_error(&error, path)))?;
+    match CampaignRecord::parse_file(&bytes) {
+        Ok(value) => Ok(value.into_open()),
+        Err(error @ wire::Error::TooDeep { .. }) => {
+            Err(ReadFailure::Raised(wire_load_failure(&error)))
         }
-    };
-    let bytes = std::fs::read(std::path::Path::new(&os)).map_err(|error| {
-        ReadFailure::Unreadable(PyStr::new(&crate::cli::os_error_text(&error, path)))
-    })?;
-    let text = decode_file_text(&bytes)
-        .map_err(|error| ReadFailure::Unreadable(PyStr::new(&error.to_string())))?;
-    match loads_text(&text) {
-        Ok(value) => Ok(value),
-        Err(error @ LoadError::TooDeep { .. }) => {
-            let rendered = error.to_string();
-            Err(ReadFailure::Raised(Failure::new(
-                "RecursionError",
-                rendered
-                    .strip_prefix("RecursionError: ")
-                    .unwrap_or(&rendered),
-            )))
-        }
-        Err(error) => Err(ReadFailure::Unreadable(PyStr::new(&error.to_string()))),
+        Err(error) => Err(ReadFailure::Unreadable(error.to_string())),
     }
 }

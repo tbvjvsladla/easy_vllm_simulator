@@ -8,19 +8,20 @@
 //! printed report ([`Checks`]) and the few Python behaviours the checks lean on (`dict.get`, `or`, `in`).
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
+use crate::error::ErrorKind;
+use agent_runtime_support::json::wire::Text;
 
+use crate::campaign_record::set_field;
+use crate::campaign_record::{record_int, record_text};
 use crate::captured_process::{captured_text, run_captured_in, ChildSettings};
-use crate::conformance::{dict_get, iterate_values, Raised};
+use crate::conformance::{read_record, record_get, record_items, Raised};
 use crate::dataset_commands::spawn_failure;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -92,14 +93,10 @@ pub fn repo_root_unknown_message(program: &str) -> String {
 
 // ── paths and files ──────────────────────────────────────────────────────────────
 
-pub fn path_text(path: &Path) -> PyStr {
-    PyStr::from_surrogateescape(path.as_os_str().as_bytes())
-}
-
 fn os_failure(error: &std::io::Error, path: &Path) -> Raised {
-    Raised::from_failure(Failure::new(
-        pyfs::os_error_class(error),
-        &crate::cli::os_error_text(error, &path_text(path)),
+    Raised::from_failure(Failure::builtin(
+        pyfs::os_error_kind(error),
+        &crate::cli::os_path_error(error, path),
     ))
 }
 
@@ -141,7 +138,7 @@ pub fn exists(path: &Path) -> Result<bool, Raised> {
 
 /// `Path.is_file()`.
 pub fn is_file(path: &Path) -> Result<bool, Raised> {
-    pyfs::is_file(&path_text(path)).map_err(from_failure)
+    pyfs::is_file(path).map_err(from_failure)
 }
 
 /// `Path.unlink(missing_ok=True)`: only the absence of the file is forgiven.
@@ -154,46 +151,54 @@ pub fn unlink_if_present(path: &Path) -> Result<(), Raised> {
 
 /// `Path.unlink()`.
 pub fn unlink(path: &Path) -> Result<(), Raised> {
-    pyfs::unlink(&path_text(path)).map_err(from_failure)
+    pyfs::unlink(path).map_err(from_failure)
 }
 
 /// `Path.read_text(encoding="utf-8")`: strict UTF-8, universal newlines.
 pub fn read_text(path: &Path) -> Result<String, Raised> {
-    let bytes = pyfs::read_bytes(&path_text(path)).map_err(from_failure)?;
-    let text = decode_file_text(&bytes)
-        .map_err(|error| from_failure(crate::repeat_api_cli::load_failure(&error)))?;
-    Ok(text
-        .to_utf8()
-        .expect("strictly decoded text holds no surrogates"))
+    let bytes = pyfs::read_bytes(path).map_err(from_failure)?;
+    agent_runtime_support::encoding::decode_file_utf8(&bytes)
+        .map(|text| text.into_owned())
+        .map_err(|error| {
+            from_failure(Failure::builtin(
+                ErrorKind::UnicodeDecodeError,
+                &error.to_string(),
+            ))
+        })
 }
 
 /// `Path.read_bytes()`.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, Raised> {
-    pyfs::read_bytes(&path_text(path)).map_err(from_failure)
+    pyfs::read_bytes(path).map_err(from_failure)
 }
 
 /// `Path.write_bytes(data)`.
 pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
-    pyfs::write_bytes(&path_text(path), data).map_err(from_failure)
+    pyfs::write_bytes(path, data).map_err(from_failure)
 }
 
 /// `json.loads(path.read_text(encoding="utf-8"))`.
-pub fn load_json(path: &Path) -> Result<PyValue, Raised> {
+pub fn load_json(path: &Path) -> Result<Record, Raised> {
     let text = read_text(path)?;
-    loads_text(&PyStr::new(&text))
-        .map_err(|error| from_failure(crate::repeat_api_cli::load_failure(&error)))
+    read_record(&text)
 }
 
 /// The fixtures' `_write`: parent folders first, then the text as UTF-8.
-pub fn write_text(path: &Path, text: &PyStr) -> Result<(), Raised> {
+pub fn write_json_text(
+    path: &Path,
+    text: &agent_runtime_support::json::wire::Text<'_>,
+) -> Result<(), Raised> {
     if let Some(parent) = path.parent() {
-        pyfs::mkdir_parents_exist_ok(&path_text(parent)).map_err(from_failure)?;
+        pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
     }
-    pyfs::write_text(&path_text(path), text).map_err(from_failure)
+    pyfs::write_json_text(path, text).map_err(from_failure)
 }
 
 pub fn write_str(path: &Path, text: &str) -> Result<(), Raised> {
-    write_text(path, &PyStr::new(text))
+    if let Some(parent) = path.parent() {
+        pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
+    }
+    pyfs::write_text(path, text).map_err(from_failure)
 }
 
 /// `Path.chmod(mode)`.
@@ -210,11 +215,11 @@ pub fn chmod(path: &Path, mode: u32) -> Result<(), Raised> {
 pub fn copy2(source: &Path, destination: &Path) -> Result<(), Raised> {
     if is_same_file(source, destination) {
         return Err(Raised::new(
-            "SameFileError",
+            ErrorKind::SameFileError,
             &format!(
                 "PosixPath({}) and PosixPath({}) are the same file",
-                path_text(source).repr(),
-                path_text(destination).repr()
+                crate::cli::path_repr(source),
+                crate::cli::path_repr(destination)
             ),
         )
         .with_qualified_class("shutil.SameFileError".to_string()));
@@ -281,8 +286,8 @@ impl TemporaryDirectory {
                 Err(error) => return Err(os_failure(&error, &path)),
             }
         }
-        Err(from_failure(Failure::new(
-            "FileExistsError",
+        Err(from_failure(Failure::builtin(
+            ErrorKind::FileExistsError,
             "[Errno 17] No usable temporary directory name found",
         )))
     }
@@ -368,14 +373,14 @@ fn first_usable_temporary_root(candidates: &[PathBuf]) -> Result<PathBuf, Raised
             return Ok(directory);
         }
     }
-    let shown = PyValue::List(
+    let shown = Record::Array(
         candidates
             .iter()
-            .map(|path| PyValue::Str(path_text(path)))
+            .map(|path| crate::campaign_record::record_path(path))
             .collect(),
     );
-    Err(from_failure(Failure::new(
-        "FileNotFoundError",
+    Err(from_failure(Failure::builtin(
+        ErrorKind::FileNotFoundError,
         &format!(
             "[Errno 2] No usable temporary directory found in {}",
             shown.repr()
@@ -422,19 +427,8 @@ pub struct TextRun {
     pub stderr: String,
 }
 
-fn command_words(words: &[OsString]) -> (Vec<PyValue>, Vec<OsString>) {
-    let shown = words
-        .iter()
-        .map(|word| PyValue::Str(PyStr::from_surrogateescape(word.as_bytes())))
-        .collect();
-    (shown, words.to_vec())
-}
-
 fn decode_stream(bytes: &[u8]) -> Result<String, Raised> {
-    let text = captured_text(bytes).map_err(from_failure)?;
-    Ok(text
-        .to_utf8()
-        .expect("strictly decoded text holds no surrogates"))
+    captured_text(bytes).map_err(from_failure)
 }
 
 /// `subprocess.run(command, cwd=..., env=..., capture_output=True, text=True, timeout=120)`.
@@ -449,16 +443,9 @@ pub fn run_text_within(
     settings: &ChildSettings,
     seconds: u64,
 ) -> Result<TextRun, Raised> {
-    let (shown, words) = command_words(command);
     let limit_text = seconds.to_string();
-    let captured = run_captured_in(
-        &words,
-        &shown,
-        Duration::from_secs(seconds),
-        &limit_text,
-        settings,
-    )
-    .map_err(from_failure)?;
+    let captured = run_captured_in(command, Duration::from_secs(seconds), &limit_text, settings)
+        .map_err(from_failure)?;
     // `communicate` decodes the output stream first, then the error stream.
     let stdout = decode_stream(&captured.stdout)?;
     let stderr = decode_stream(&captured.stderr)?;
@@ -472,29 +459,28 @@ pub fn run_text_within(
 /// `subprocess.run(command, check=True, timeout=60)`: the child shares this process's input and output. A child that
 /// ran past the limit is killed and reaped; a failing child is a `CalledProcessError`.
 pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
-    let (shown, words) = command_words(command);
-    let shown_command = PyValue::List(shown).repr();
-    let mut child = Command::new(&words[0])
-        .args(&words[1..])
+    let shown_command = crate::captured_process::command_repr(command);
+    let mut child = Command::new(&command[0])
+        .args(&command[1..])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|error| from_failure(spawn_failure(&error, &words[0])))?;
+        .map_err(|error| from_failure(spawn_failure(&error, &command[0])))?;
     let deadline = Instant::now() + Duration::from_secs(GIT_TIMEOUT_SECONDS);
     let mut delay = 0.0005_f64;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(error) => return Err(from_failure(spawn_failure(&error, &words[0]))),
+            Err(error) => return Err(from_failure(spawn_failure(&error, &command[0]))),
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(from_failure(Failure::new(
-                "TimeoutExpired",
+            return Err(from_failure(Failure::builtin(
+                ErrorKind::TimeoutExpired,
                 &format!("Command '{shown_command}' timed out after {GIT_TIMEOUT_SECONDS} seconds"),
             )));
         }
@@ -504,8 +490,8 @@ pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
     if status.success() {
         return Ok(());
     }
-    Err(from_failure(Failure::new(
-        "CalledProcessError",
+    Err(from_failure(Failure::builtin(
+        ErrorKind::CalledProcessError,
         &called_process_message(&shown_command, status),
     )))
 }
@@ -588,7 +574,7 @@ impl<'a> Checks<'a> {
     pub fn check(&mut self, label: &str, condition: bool, detail: &str) -> Result<(), Raised> {
         let verdict = if condition { "PASS" } else { "FAIL" };
         self.console
-            .print(&PyStr::new(&format!("  {verdict} {label}")))
+            .print(&format!("  {verdict} {label}"))
             .map_err(from_failure)?;
         if !condition {
             self.failures.push(if detail.is_empty() {
@@ -605,12 +591,12 @@ impl<'a> Checks<'a> {
     }
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
-        self.console.print(&PyStr::new(line)).map_err(from_failure)
+        self.console.print(line).map_err(from_failure)
     }
 
     /// `print(line, file=sys.stderr)`.
     pub fn print_error(&mut self, line: &str) {
-        self.console.error(&PyStr::new(&format!("{line}\n")));
+        self.console.error(&format!("{line}\n"));
     }
 }
 
@@ -637,65 +623,57 @@ pub fn status_and_stderr_tail(run: &TextRun, count: usize) -> String {
 
 // ── JSON values of the fixtures ──────────────────────────────────────────────────
 
-pub fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+pub fn text(value: &str) -> Record {
+    record_text(value)
 }
 
-pub fn list(items: Vec<PyValue>) -> PyValue {
-    PyValue::List(items)
+pub fn list(items: Vec<Record>) -> Record {
+    Record::Array(items)
 }
 
-pub fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::new();
+pub fn object(entries: Vec<(&str, Record)>) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in entries {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    map
 }
 
-fn dump_failure(error: &crate::pyvalue::DumpError) -> Raised {
-    let text = error.to_string();
-    let message = text
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&text);
-    Raised::new(error.python_type(), message)
-}
-
-/// `json.dumps(value)`: ASCII-escaped.
-pub fn dumps(value: &PyValue) -> Result<PyStr, Raised> {
+/// ASCII-escaped JSON using the default separators.
+pub fn dumps(value: &Record) -> Result<Text<'static>, Raised> {
     value
-        .dumps_ascii()
-        .map(|text| PyStr::new(&text))
-        .map_err(|error| dump_failure(&error))
+        .encode_text(agent_runtime_support::json::wire::Format::Ascii)
+        .map_err(crate::campaign_record::record_encode_failure)
+        .map_err(from_failure)
 }
 
-/// `json.dumps(value, ensure_ascii=False)`.
-pub fn dumps_unicode(value: &PyValue) -> Result<PyStr, Raised> {
-    value.dumps_unicode().map_err(|error| dump_failure(&error))
+pub fn dumps_unicode(value: &Record) -> Result<Text<'static>, Raised> {
+    crate::campaign_record::dump_open(value, None, false, false)
+        .map_err(crate::campaign_record::record_encode_failure)
+        .map_err(from_failure)
 }
 
-/// `json.dumps(value, ensure_ascii=False, indent=2)`.
-pub fn dumps_pretty(value: &PyValue) -> Result<PyStr, Raised> {
-    value.dumps_pretty().map_err(|error| dump_failure(&error))
+pub fn dumps_pretty(value: &Record) -> Result<Text<'static>, Raised> {
+    crate::json_stream::render_indented(value, 2).map_err(from_failure)
 }
 
 /// `json.dumps(value, ensure_ascii=False)` as text for a check's detail line.
-pub fn detail_json(value: &PyValue) -> Result<String, Raised> {
-    Ok(dumps_unicode(value)?.to_utf8().unwrap_or_default())
+pub fn detail_json(value: &Record) -> Result<String, Raised> {
+    Ok(dumps_unicode(value)?.into_utf8().unwrap_or_default())
 }
 
 /// `json.dumps(value)` (ASCII-escaped) as text for a check's detail line.
-pub fn detail_json_ascii(value: &PyValue) -> Result<String, Raised> {
-    Ok(dumps(value)?.to_utf8().unwrap_or_default())
+pub fn detail_json_ascii(value: &Record) -> Result<String, Raised> {
+    Ok(dumps(value)?.into_utf8().unwrap_or_default())
 }
 
 /// `value.get(key)`: only a dict has `get`; a missing key is `None`.
-pub fn get(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    dict_get(value, key)
+pub fn get(value: &Record, key: &str) -> Result<Record, Raised> {
+    record_get(value, key)
 }
 
 /// `value or default`.
-pub fn or_default(value: PyValue, default: PyValue) -> PyValue {
+pub fn or_default(value: Record, default: Record) -> Record {
     if value.is_truthy() {
         value
     } else {
@@ -704,85 +682,84 @@ pub fn or_default(value: PyValue, default: PyValue) -> PyValue {
 }
 
 /// `(value.get(key) or {})`.
-pub fn get_object(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    Ok(or_default(get(value, key)?, PyValue::Dict(PyDict::new())))
+pub fn get_object(value: &Record, key: &str) -> Result<Record, Raised> {
+    Ok(or_default(get(value, key)?, Record::Object(Vec::new())))
 }
 
 /// `for item in (value or [])`.
-pub fn items_or_empty(value: PyValue) -> Result<Vec<PyValue>, Raised> {
-    iterate_values(&or_default(value, PyValue::List(Vec::new())))
+pub fn items_or_empty(value: Record) -> Result<Vec<Record>, Raised> {
+    record_items(&or_default(value, Record::Array(Vec::new())))
 }
 
 /// `dict.pop(key, None)` on a loaded document: the document without that key (the order of the others kept). Only a
 /// dict has `pop`.
-pub fn without_key(document: PyValue, key: &str) -> Result<PyValue, Raised> {
-    match document.peel() {
-        PyValue::Dict(map) => {
-            let mut rest = PyDict::new();
-            for (name, value) in map.iter() {
-                if !name.equals(key) {
-                    rest.insert(name.clone(), value.clone());
-                }
-            }
-            Ok(PyValue::Dict(rest))
+pub fn without_key(document: Record, key: &str) -> Result<Record, Raised> {
+    match document {
+        Record::Object(mut fields) => {
+            fields.retain(|(name, _)| name.as_str() != Some(key));
+            Ok(Record::Object(fields))
         }
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'pop'", other.type_name()),
         )),
     }
 }
 
 /// `dict(template, id=value)` for a loaded JSON document: a copy with `id` set (an existing key keeps its place).
-pub fn with_id(template: &PyValue, id: &str) -> Result<PyValue, Raised> {
-    match template.peel() {
-        PyValue::Dict(map) => {
-            let mut copy = map.clone();
+pub fn with_id(template: &Record, id: &str) -> Result<Record, Raised> {
+    match template {
+        Record::Object(_) => {
+            let mut copy = template.clone();
             copy.set("id", text(id));
-            Ok(PyValue::Dict(copy))
+            Ok(copy)
         }
-        PyValue::Str(own) if own.code_points().is_empty() => Ok(object(vec![("id", text(id))])),
-        PyValue::List(items) if items.is_empty() => Ok(object(vec![("id", text(id))])),
-        PyValue::Str(_) => Err(Raised::new(
-            "ValueError",
+        Record::String(own) if own.code_points().next().is_none() => {
+            Ok(object(vec![("id", text(id))]))
+        }
+        Record::Array(items) if items.is_empty() => Ok(object(vec![("id", text(id))])),
+        Record::String(_) => Err(Raised::new(
+            ErrorKind::ValueError,
             "dictionary update sequence element #0 has length 1; 2 is required",
         )),
-        PyValue::List(items) => match items[0].peel() {
-            PyValue::List(pair) if pair.len() == 2 => {
-                let mut map = PyDict::new();
+        Record::Array(items) => match &items[0] {
+            Record::Array(pair) if pair.len() == 2 => {
+                let mut map = Record::Object(Vec::new());
                 for item in items {
-                    match item.peel() {
-                        PyValue::List(pair) if pair.len() == 2 => match pair[0].peel() {
-                            PyValue::Str(key) => map.insert(key.clone(), pair[1].clone()),
+                    match item {
+                        Record::Array(pair) if pair.len() == 2 => match &pair[0] {
+                            Record::String(key) => {
+                                set_field(&mut map, key.clone(), pair[1].clone())
+                            }
                             _ => return Err(unsupported_dictionary_source()),
                         },
                         _ => return Err(unsupported_dictionary_source()),
                     }
                 }
                 map.set("id", text(id));
-                Ok(PyValue::Dict(map))
+                Ok(map)
             }
-            PyValue::List(pair) => Err(Raised::new(
-                "ValueError",
+            Record::Array(pair) => Err(Raised::new(
+                ErrorKind::ValueError,
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
                     pair.len()
                 ),
             )),
-            PyValue::Str(own) => Err(Raised::new(
-                "ValueError",
+            Record::String(own) => Err(Raised::new(
+                ErrorKind::ValueError,
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
-                    own.code_points().len()
+                    own.code_points().count()
                 ),
             )),
             _ => Err(Raised::new(
-                "TypeError",
+                ErrorKind::TypeError,
                 "cannot convert dictionary update sequence element #0 to a sequence",
             )),
         },
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -790,29 +767,27 @@ pub fn with_id(template: &PyValue, id: &str) -> Result<PyValue, Raised> {
 
 fn unsupported_dictionary_source() -> Raised {
     Raised::new(
-        "TypeError",
+        ErrorKind::TypeError,
         "a template that is a list of pairs is not a lockset document",
     )
 }
 
 /// `needle in value` for a loaded JSON value: substring of a string, member of a list, key of a dict.
-pub fn contains(value: &PyValue, needle: &str) -> Result<bool, Raised> {
-    match value.peel() {
-        PyValue::Str(own) => Ok(own.to_utf8().is_some_and(|text| text.contains(needle))),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items
-            .iter()
-            .any(|item| matches!(item.peel(), PyValue::Str(own) if own.equals(needle)))),
-        PyValue::Dict(map) => Ok(map.contains_key(needle)),
+pub fn contains(value: &Record, needle: &str) -> Result<bool, Raised> {
+    match value {
+        Record::String(own) => Ok(own.as_str().is_some_and(|text| text.contains(needle))),
+        Record::Array(items) => Ok(items.iter().any(|item| is_text(item, needle))),
+        Record::Object(_) => Ok(value.get(needle).is_some()),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("argument of type '{}' is not iterable", other.type_name()),
         )),
     }
 }
 
 /// `value == "text"`.
-pub fn is_text(value: &PyValue, expected: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(expected))
+pub fn is_text(value: &Record, expected: &str) -> bool {
+    crate::campaign_record::CampaignField::Open(value).text_is(expected)
 }
 
 // ── the isolated checkout ────────────────────────────────────────────────────────
@@ -850,7 +825,7 @@ impl IsolatedCheckout {
         for relative in relative_paths {
             let destination = self.root.join(relative);
             if let Some(parent) = destination.parent() {
-                pyfs::mkdir_parents_exist_ok(&path_text(parent)).map_err(from_failure)?;
+                pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
             }
             copy2(&source_root.join(relative), &destination)?;
         }
@@ -879,7 +854,7 @@ impl IsolatedCheckout {
             &format!("{CAMPAIGN}\n"),
         )?;
         let declaration = object(vec![
-            ("schema_version", PyValue::int(1)),
+            ("schema_version", record_int(1)),
             ("id", text(CAMPAIGN)),
             ("plan_ref", text("docs/plan/fixture.md")),
             (
@@ -907,7 +882,7 @@ impl IsolatedCheckout {
                 ]),
             ),
         ]);
-        write_text(
+        write_json_text(
             &self
                 .root
                 .join("campaigns")
@@ -917,8 +892,12 @@ impl IsolatedCheckout {
         )
     }
 
-    /// The serving environment of the configuration the cells name.
+    /// The legacy installed manifest and the serving environment of the configuration the cells name.
     pub fn write_serving_env(&self) -> Result<(), Raised> {
+        write_str(
+            &self.root.join("output/single/manifest.yaml"),
+            "topology: single\n",
+        )?;
         write_str(
             &self
                 .root
@@ -1017,7 +996,7 @@ mod tests {
         std::fs::hard_link(&source, &alias).expect("alias");
         let inode = std::fs::metadata(&source).expect("metadata").ino();
         let refused = copy2(&source, &alias).expect_err("the same file is refused");
-        assert_eq!(refused.failure().class, "SameFileError");
+        assert_eq!(refused.failure().class(), "SameFileError");
         assert_eq!(refused.qualified_class(), Some("shutil.SameFileError"));
         let other = directory.path().join("other");
         copy2(&source, &other).expect("a different destination is written");
@@ -1045,14 +1024,17 @@ mod tests {
         ]);
         let copy = with_id(&template, "cell-a").expect("a document");
         assert_eq!(
-            dumps_unicode(&copy).expect("dump").to_utf8().expect("text"),
+            dumps_unicode(&copy)
+                .expect("dump")
+                .into_utf8()
+                .expect("text"),
             "{\"id\": \"cell-a\", \"provenance\": \"<<FILL>>\"}"
         );
         let bare = object(vec![("provenance", text("x"))]);
         assert_eq!(
             dumps_unicode(&with_id(&bare, "cell-a").expect("a document"))
                 .expect("dump")
-                .to_utf8()
+                .into_utf8()
                 .expect("text"),
             "{\"provenance\": \"x\", \"id\": \"cell-a\"}"
         );
@@ -1060,22 +1042,20 @@ mod tests {
 
     #[test]
     fn a_template_that_is_not_an_object_is_refused_like_dict_update() {
-        let message = |value: PyValue| {
+        let message = |value: Record| {
             with_id(&value, "c")
                 .expect_err("refused")
                 .failure()
-                .message
-                .to_utf8()
-                .expect("text")
+                .message()
         };
-        assert_eq!(message(PyValue::int(3)), "'int' object is not iterable");
-        assert_eq!(message(PyValue::None), "'NoneType' object is not iterable");
+        assert_eq!(message(record_int(3)), "'int' object is not iterable");
+        assert_eq!(message(Record::Null), "'NoneType' object is not iterable");
         assert_eq!(
             message(text("ab")),
             "dictionary update sequence element #0 has length 1; 2 is required"
         );
         assert_eq!(
-            message(list(vec![PyValue::int(1)])),
+            message(list(vec![record_int(1)])),
             "cannot convert dictionary update sequence element #0 to a sequence"
         );
         assert_eq!(
@@ -1089,14 +1069,12 @@ mod tests {
         assert!(contains(&text("needs PyYAML here"), "PyYAML").expect("a string"));
         assert!(contains(&list(vec![text("PyYAML")]), "PyYAML").expect("a list"));
         assert!(!contains(&list(vec![text("PyYAML here")]), "PyYAML").expect("a list"));
-        assert!(contains(&object(vec![("PyYAML", PyValue::None)]), "PyYAML").expect("a dict"));
+        assert!(contains(&object(vec![("PyYAML", Record::Null)]), "PyYAML").expect("a dict"));
         assert_eq!(
-            contains(&PyValue::None, "PyYAML")
+            contains(&Record::Null, "PyYAML")
                 .expect_err("not iterable")
                 .failure()
-                .message
-                .to_utf8()
-                .expect("text"),
+                .message(),
             "argument of type 'NoneType' is not iterable"
         );
     }
@@ -1104,22 +1082,23 @@ mod tests {
     #[test]
     fn a_dict_loses_one_key_and_keeps_the_order_of_the_rest() {
         let document = object(vec![
-            ("a", PyValue::int(1)),
+            ("a", record_int(1)),
             ("rubric_authority", text("weak")),
-            ("b", PyValue::int(2)),
+            ("b", record_int(2)),
         ]);
         let rest = without_key(document, "rubric_authority").expect("a dict");
         assert_eq!(
-            dumps_unicode(&rest).expect("dump").to_utf8().expect("text"),
+            dumps_unicode(&rest)
+                .expect("dump")
+                .into_utf8()
+                .expect("text"),
             "{\"a\": 1, \"b\": 2}"
         );
         assert_eq!(
             without_key(list(Vec::new()), "x")
                 .expect_err("no pop")
                 .failure()
-                .message
-                .to_utf8()
-                .expect("text"),
+                .message(),
             "'list' object has no attribute 'pop'"
         );
     }
@@ -1181,20 +1160,16 @@ mod tests {
 
         let missing = directory.path().join("missing");
         let error = copy2(&missing, &destination).expect_err("no source");
-        assert_eq!(error.failure().class, "FileNotFoundError");
+        assert_eq!(error.failure().class(), "FileNotFoundError");
         assert!(error
             .failure()
-            .message
-            .to_utf8()
-            .expect("text")
+            .message()
             .ends_with(&format!("'{}'", missing.display())));
         let into_missing_directory = directory.path().join("no-such-directory").join("file");
         let error = copy2(&source, &into_missing_directory).expect_err("no destination");
         assert!(error
             .failure()
-            .message
-            .to_utf8()
-            .expect("text")
+            .message()
             .ends_with(&format!("'{}'", into_missing_directory.display())));
     }
 
@@ -1272,15 +1247,15 @@ mod tests {
         );
         let error =
             first_usable_temporary_root(&[missing.clone(), file.clone()]).expect_err("none");
-        assert_eq!(error.failure().class, "FileNotFoundError");
+        assert_eq!(error.failure().class(), "FileNotFoundError");
         let expected = format!(
             "[Errno 2] No usable temporary directory found in {}",
-            PyValue::List(vec![
-                PyValue::Str(path_text(&missing)),
-                PyValue::Str(path_text(&file))
+            Record::Array(vec![
+                crate::campaign_record::record_path(&missing),
+                crate::campaign_record::record_path(&file)
             ])
             .repr()
         );
-        assert_eq!(error.failure().message.to_utf8().expect("text"), expected);
+        assert_eq!(error.failure().message(), expected);
     }
 }

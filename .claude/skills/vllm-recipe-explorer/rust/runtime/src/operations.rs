@@ -2,38 +2,22 @@
 //! (positional, keyword, defaults and the `TypeError`s of a wrong call). Used by the numeric API and the benchmark
 //! program; the business functions themselves live in their own modules.
 
+use crate::error::{Error, ErrorKind};
+use crate::operation_record::{integer, string, Members};
 use crate::pyexpr::Res;
 use crate::{estimate_vram as ev, quant_table as qt, rank_recipes as rr};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::call::{optional, required, Argument, Param, Signature, Source};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Array, Fields};
+use agent_runtime_support::serde_json::Value;
 use std::ops::Index;
 
-/// One parameter of an original function: its name and default (`None` = required).
-pub struct Param {
-    pub name: &'static str,
-    pub default: Option<fn() -> PyValue>,
+fn none() -> Value {
+    Value::Null
 }
 
-const fn required(name: &'static str) -> Param {
-    Param {
-        name,
-        default: None,
-    }
-}
-
-const fn optional(name: &'static str, default: fn() -> PyValue) -> Param {
-    Param {
-        name,
-        default: Some(default),
-    }
-}
-
-fn none() -> PyValue {
-    PyValue::None
-}
-
-fn two() -> PyValue {
-    PyValue::int(2)
+fn two() -> Value {
+    Value::from(2)
 }
 
 /// The most parameters any function has (`max_feasible_max_len` and `max_feasible_batch`); [`Arguments`] keeps them inline.
@@ -46,17 +30,17 @@ const MAX_DEFAULTS: usize = 3;
 /// read-only body. A default is created for this call and owned here for as long as the body runs; the borrowed references
 /// cannot outlive the call because the lifetime `'a` ties them to the caller's slices.
 pub struct Arguments<'a> {
-    supplied: [Option<&'a PyValue>; MAX_PARAMS],
+    supplied: [Option<&'a Record>; MAX_PARAMS],
     /// The index of the first defaulted parameter; `defaults[i - first_default]` is the default of parameter `i`.
     first_default: usize,
-    defaults: [Option<PyValue>; MAX_DEFAULTS],
+    defaults: [Option<Record>; MAX_DEFAULTS],
 }
 
 impl Index<usize> for Arguments<'_> {
-    type Output = PyValue;
+    type Output = Record;
 
     /// Parameter `index`: the supplied argument, else the default made for this call.
-    fn index(&self, index: usize) -> &PyValue {
+    fn index(&self, index: usize) -> &Record {
         match self.supplied[index] {
             Some(value) => value,
             None => self.defaults[index - self.first_default]
@@ -66,7 +50,7 @@ impl Index<usize> for Arguments<'_> {
     }
 }
 
-type Body = fn(&Arguments<'_>) -> Res<PyValue>;
+type Body = fn(&Arguments<'_>) -> Res<Record>;
 
 /// An original function: module, name, parameters and the native body.
 pub struct Function {
@@ -89,12 +73,12 @@ fn ceiling_of<'a>(a: &'a Arguments<'_>) -> ev::Ceiling<'a> {
     }
 }
 
-fn big(number: num_bigint::BigInt) -> PyValue {
-    PyValue::Int(number)
+fn big(number: num_bigint::BigInt) -> Record {
+    integer(number)
 }
 
-fn optional_big(number: Option<num_bigint::BigInt>) -> PyValue {
-    number.map_or(PyValue::None, PyValue::Int)
+fn optional_big(number: Option<num_bigint::BigInt>) -> Record {
+    number.map_or(Record::Null, integer)
 }
 
 pub const FUNCTIONS: &[Function] = &[
@@ -102,7 +86,7 @@ pub const FUNCTIONS: &[Function] = &[
         module: "quant_table",
         name: "is_offline_only_quant",
         params: &[required("quant")],
-        body: |a| qt::is_offline_only_quant(&a[0]).map(PyValue::Bool),
+        body: |a| qt::is_offline_only_quant(&a[0]).map(Record::Bool),
     },
     Function {
         module: "quant_table",
@@ -132,7 +116,7 @@ pub const FUNCTIONS: &[Function] = &[
         module: "estimate_vram",
         name: "kv_layers_source",
         params: &[required("parsed")],
-        body: |a| ev::kv_layers_source(&a[0]).map(PyValue::str),
+        body: |a| ev::kv_layers_source(&a[0]).map(string),
     },
     Function {
         module: "estimate_vram",
@@ -185,7 +169,7 @@ pub const FUNCTIONS: &[Function] = &[
         module: "estimate_vram",
         name: "weights_bytes_for",
         params: &[required("parsed"), required("quantization")],
-        body: |a| ev::weights_bytes_for(&a[0], &a[1]).map(PyValue::Float),
+        body: |a| ev::weights_bytes_for(&a[0], &a[1]).map(Record::Float),
     },
     Function {
         module: "estimate_vram",
@@ -252,7 +236,7 @@ pub const FUNCTIONS: &[Function] = &[
         module: "rank_recipes",
         name: "_fmt_num",
         params: &[required("value"), optional("ndigits", two)],
-        body: |a| rr::fmt_num(&a[0], &a[1]).map(PyValue::Str),
+        body: |a| rr::fmt_num(&a[0], &a[1]).map(|value| crate::operation_record::string(&value)),
     },
     Function {
         module: "rank_recipes",
@@ -264,7 +248,10 @@ pub const FUNCTIONS: &[Function] = &[
             required("margin"),
             required("tp"),
         ],
-        body: |a| rr::render_report(&a[0], &a[1], &a[2], &a[3], &a[4]).map(PyValue::Str),
+        body: |a| {
+            rr::render_report(&a[0], &a[1], &a[2], &a[3], &a[4])
+                .map(|value| crate::operation_record::string(&value))
+        },
     },
 ];
 
@@ -272,36 +259,23 @@ pub const FUNCTIONS: &[Function] = &[
 pub const MODULES: [&str; 3] = ["quant_table", "estimate_vram", "rank_recipes"];
 
 /// Resolves `module.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if !MODULES.contains(&module) {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.module == module && function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
-}
-
-fn join_names(names: &[&str]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
-    match quoted.len() {
-        1 => quoted[0].clone(),
-        2 => format!("{} and {}", quoted[0], quoted[1]),
-        _ => format!(
-            "{}, and {}",
-            quoted[..quoted.len() - 1].join(", "),
-            quoted[quoted.len() - 1]
-        ),
-    }
 }
 
 /// Every function fits the inline [`Arguments`] storage, and its defaulted parameters are the last ones.
@@ -331,75 +305,32 @@ const _: () = {
 impl Function {
     /// Binds positional and keyword arguments as a Python call does, borrowing what was supplied and creating the defaults
     /// that are needed; the failures are CPython 3.12's `TypeError`s.
-    pub fn bind_borrowed<'a>(&self, args: &'a [PyValue], kwargs: &'a PyDict) -> Res<Arguments<'a>> {
-        let name = self.name;
-        let total = self.params.len();
-        // CPython assigns the positional arguments that fit, then walks the keywords in order (an unexpected or repeated
-        // keyword is raised before anything else), and only then reports surplus positionals and missing parameters.
-        let mut supplied: [Option<&'a PyValue>; MAX_PARAMS] = [None; MAX_PARAMS];
-        for (slot, value) in supplied.iter_mut().zip(args.iter().take(total)) {
-            *slot = Some(value);
-        }
-        for (key, value) in kwargs.iter() {
-            let Some(position) = self.params.iter().position(|p| key.equals(p.name)) else {
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!("{name}() got an unexpected keyword argument {}", key.repr()),
-                ));
+    pub fn bind_borrowed<'a>(&self, args: &'a [Record], kwargs: &'a Members) -> Res<Arguments<'a>> {
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let sources = signature
+            .sources(args.len(), kwargs.iter().map(|(key, _)| key))
+            .map_err(crate::api::bind_failure)?;
+        let mut supplied: [Option<&'a Record>; MAX_PARAMS] = [None; MAX_PARAMS];
+        for (slot, source) in supplied.iter_mut().zip(sources) {
+            *slot = match source {
+                Source::Positional(index) => Some(&args[index]),
+                Source::Keyword(index) => Some(&kwargs[index].1),
+                Source::Default => None,
             };
-            if supplied[position].is_some() {
-                let key_text = key.to_utf8().unwrap_or_default();
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!("{name}() got multiple values for argument '{key_text}'"),
-                ));
-            }
-            supplied[position] = Some(value);
-        }
-        if args.len() > total {
-            let required_count = self.params.iter().filter(|p| p.default.is_none()).count();
-            let given = args.len();
-            let takes = if required_count == total {
-                format!(
-                    "{total} positional argument{}",
-                    if total == 1 { "" } else { "s" }
-                )
-            } else {
-                format!("from {required_count} to {total} positional arguments")
-            };
-            let verb = if given == 1 { "was" } else { "were" };
-            return Err(Failure::new(
-                "TypeError",
-                &format!("{name}() takes {takes} but {given} {verb} given"),
-            ));
-        }
-        let missing: Vec<&str> = self
-            .params
-            .iter()
-            .zip(&supplied)
-            .filter(|(p, value)| value.is_none() && p.default.is_none())
-            .map(|(p, _)| p.name)
-            .collect();
-        if !missing.is_empty() {
-            let count = missing.len();
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "{name}() missing {count} required positional argument{}: {}",
-                    if count == 1 { "" } else { "s" },
-                    join_names(&missing)
-                ),
-            ));
         }
         let first_default = self.params.partition_point(|p| p.default.is_none());
-        let mut defaults: [Option<PyValue>; MAX_DEFAULTS] = [const { None }; MAX_DEFAULTS];
+        let mut defaults: [Option<Record>; MAX_DEFAULTS] = [const { None }; MAX_DEFAULTS];
         for (slot, (param, value)) in defaults.iter_mut().zip(
             self.params[first_default..]
                 .iter()
                 .zip(&supplied[first_default..]),
         ) {
             if value.is_none() {
-                *slot = param.default.map(|make| make());
+                *slot = param.default.map(|make| Record::from(make()));
             }
         }
         Ok(Arguments {
@@ -411,15 +342,37 @@ impl Function {
 
     /// The bound arguments as owned values (a copy of what [`Function::bind_borrowed`] borrows); kept for callers that want
     /// them outside a call.
-    pub fn bind(&self, args: &[PyValue], kwargs: &PyDict) -> Res<Vec<PyValue>> {
+    pub fn bind(&self, args: &[Record], kwargs: &Members) -> Res<Vec<Record>> {
         let bound = self.bind_borrowed(args, kwargs)?;
         Ok((0..self.params.len())
             .map(|index| bound[index].clone())
             .collect())
     }
 
+    pub(crate) fn call_wire(&self, args: Array<'_>, kwargs: Fields<'_>) -> Res<Record> {
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let bound = signature
+            .bind(args, kwargs)
+            .map_err(crate::api::bind_failure)?;
+        let values: [Record; MAX_PARAMS] = std::array::from_fn(|index| match bound.get(index) {
+            Some(Argument::Supplied(value)) => Record::decode(value),
+            Some(Argument::Default(value)) => Record::from(value.clone()),
+            None => Record::Null,
+        });
+        let arguments = Arguments {
+            supplied: std::array::from_fn(|index| Some(&values[index])),
+            first_default: self.params.len(),
+            defaults: [const { None }; MAX_DEFAULTS],
+        };
+        (self.body)(&arguments)
+    }
+
     /// Binds (borrowing) and runs.
-    pub fn call(&self, args: &[PyValue], kwargs: &PyDict) -> Res<PyValue> {
+    pub fn call(&self, args: &[Record], kwargs: &Members) -> Res<Record> {
         (self.body)(&self.bind_borrowed(args, kwargs)?)
     }
 }

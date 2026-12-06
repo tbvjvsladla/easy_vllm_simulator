@@ -13,13 +13,12 @@
 //! 2 = self-test failed or argparse usage error.
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, pct, repr, Fail, R};
+use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::io::Write;
 
 pub const NORMAL: &str = "NORMAL";
@@ -44,7 +43,10 @@ pub fn decl_min_ceiling_mib() -> i64 {
 }
 
 fn level_index(l: &str) -> usize {
-    LEVEL_ORDER.iter().position(|x| *x == l).expect("known level")
+    LEVEL_ORDER
+        .iter()
+        .position(|x| *x == l)
+        .expect("known level")
 }
 
 /// `_parse_now(value)` as epoch seconds (UTC).
@@ -102,7 +104,10 @@ fn real_run(argv: &[String], t: u64) -> Result<(i32, String, String), String> {
             if r.0.starts_with("subprocess.TimeoutExpired") {
                 Err(timeout_text(argv, t))
             } else {
-                Err(r.0.split_once(": ").map_or(r.0.clone(), |x| x.1.to_string()))
+                Err(r
+                    .0
+                    .split_once(": ")
+                    .map_or(r.0.clone(), |x| x.1.to_string()))
             }
         }
     }
@@ -156,88 +161,99 @@ pub struct Env {
     pub source: String,
 }
 
-fn exc(e: pynumber::PyException) -> Raised {
-    Raised::new(e.class, &e.message)
-}
-
-/// `x.get(key)` on a JSON value (`AttributeError` on a non-dict, as Python raises).
-fn get(v: &PyValue, key: &str) -> Result<Option<PyValue>, Raised> {
-    match v.peel() {
-        PyValue::Dict(d) => Ok(d.get(key).cloned()),
-        other => Err(Raised::new(
+fn get<'a>(record: JsonRef<'a>, key: &str) -> Result<Option<JsonRef<'a>>, Raised> {
+    if record.is_object() {
+        Ok(record.get(key))
+    } else {
+        Err(Raised::new(
             "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
+            &format!("'{}' object has no attribute 'get'", record.type_name()),
+        ))
     }
 }
 
-/// `x or {}`.
-fn or_empty(v: Option<PyValue>) -> PyValue {
-    match v {
-        Some(x) if x.is_truthy() => x,
-        _ => PyValue::Dict(PyDict::new()),
-    }
-}
-
-fn not_none(v: Option<PyValue>) -> Option<PyValue> {
-    v.filter(|x| !matches!(x.peel(), PyValue::None))
+fn or_empty<'a>(value: Option<JsonRef<'a>>, empty: &'a Value) -> JsonRef<'a> {
+    value
+        .filter(|value| value.truthy())
+        .unwrap_or(JsonRef::Native(empty))
 }
 
 /// `load_envelope(node_dir)`: the contract values (fail-safe literal defaults), the source banner and the WARN when an
 /// envelope exists but lacks contract keys.
 pub fn load_envelope(node_dir: &str, err: &mut dyn Write) -> Result<Env, Raised> {
     let path = bb::join(node_dir, "envelope.json");
-    let env = match std::fs::read(&path) {
-        Err(_) => PyValue::Dict(PyDict::new()),
-        Ok(bytes) => match agent_runtime_support::pyjson::decode_file_text(&bytes) {
-            Err(_) => PyValue::Dict(PyDict::new()),
-            Ok(text) => match agent_runtime_support::pyjson::loads_text(&text) {
-                Ok(v) => or_empty(Some(v)),
-                Err(_) => PyValue::Dict(PyDict::new()),
-            },
-        },
-    };
-    let has_env = env.is_truthy();
-    let ep = or_empty(get(&env, "eta_params")?);
-    let k = or_empty(get(&env, "kill")?);
-    let derived = or_empty(get(&env, "derived")?);
+    let empty = json!({});
+    let env = OpenJson::read(&path).ok();
+    let env = or_empty(env.as_ref().map(OpenJson::as_ref), &empty);
+    let has_env = env.truthy();
+    let ep = or_empty(get(env, "eta_params")?, &empty);
+    let k = or_empty(get(env, "kill")?, &empty);
+    let derived = or_empty(get(env, "derived")?, &empty);
     let mut src: Vec<(&'static str, String)> = vec![];
     let mut missing: Vec<&'static str> = vec![];
-    let mut pick = |value: Option<PyValue>, default: PyValue, name: &'static str, origin: String| -> PyValue {
-        match not_none(value) {
+    let mut pick = |value: Option<JsonRef<'_>>,
+                    default: i64,
+                    name: &'static str,
+                    origin: String|
+     -> OpenJson {
+        match value.filter(|value| !value.is_null()) {
             None => {
                 if has_env {
                     missing.push(name);
                 }
                 src.push((name, LITERAL.into()));
-                default
+                native(default)
             }
             Some(v) => {
                 src.push((name, origin));
-                v
+                v.to_owned()
             }
         }
     };
-    let lat = get(&or_empty(get(&k, "latency_s")?), "max")?;
-    let notify = pick(get(&ep, "agent_notify_s")?, PyValue::int(900), "agent_notify_s", "envelope:eta_params".into());
-    let notify = blackbox_eta::fl(&notify)?;
-    let act = pick(get(&ep, "agent_act_s")?, PyValue::int(300), "agent_act_s", "envelope:eta_params".into());
-    let act = blackbox_eta::fl(&act)?;
+    let lat = get(or_empty(get(k, "latency_s")?, &empty), "max")?;
+    let notify = pick(
+        get(ep, "agent_notify_s")?,
+        900,
+        "agent_notify_s",
+        "envelope:eta_params".into(),
+    );
+    let notify = blackbox_eta::as_float(notify.as_ref())?;
+    let act = pick(
+        get(ep, "agent_act_s")?,
+        300,
+        "agent_act_s",
+        "envelope:eta_params".into(),
+    );
+    let act = blackbox_eta::as_float(act.as_ref())?;
     let dk = pick(
-        get(&ep, "kill_latency_s")?,
-        PyValue::int(6),
+        get(ep, "kill_latency_s")?,
+        6,
         "daemon_kill_s",
         "envelope:eta_params.kill_latency_s".into(),
     );
-    let dk = blackbox_eta::fl(&dk)?;
-    let band_src = match get(&derived, "abs_band_source")? {
-        Some(x) if x.is_truthy() => bb::s(&x),
+    let dk = blackbox_eta::as_float(dk.as_ref())?;
+    let band_src = match get(derived, "abs_band_source")? {
+        Some(x) if x.truthy() => x.display(),
         _ => "envelope:derived.abs_band_mib".into(),
     };
-    let kt = pick(get(&derived, "abs_band_mib")?, PyValue::int(10240), "kill_threshold_mib", band_src);
-    let kt = i64::try_from(pynumber::int_call(kt.peel()).map_err(exc)?).unwrap_or(i64::MAX);
-    let lm = pick(lat, PyValue::int(14), "kill_latency_max_s", "envelope:kill.latency_s.max".into());
-    let lm = blackbox_eta::fl(&lm)?;
+    let kt = pick(
+        get(derived, "abs_band_mib")?,
+        10240,
+        "kill_threshold_mib",
+        band_src,
+    );
+    let kt = kt
+        .as_ref()
+        .integer_text()?
+        .parse::<i64>()
+        .unwrap_or(i64::MAX);
+    let lm = pick(
+        lat,
+        14,
+        "kill_latency_max_s",
+        "envelope:kill.latency_s.max".into(),
+    );
+    let lm = blackbox_eta::as_float(lm.as_ref())?;
     let source = if has_env && !missing.is_empty() {
         let mut m = missing.clone();
         m.sort();
@@ -301,7 +317,11 @@ fn decl_field(text: &str, key: &str) -> String {
 
 /// `read_declared_ceiling_mib(node_dir, now_epoch)`: the arm ceiling from `serve_budget.env`, INF when absent/expired/
 /// refused (same safety contract as the daemon: never sourced, charset-limited, TTL required).
-pub fn read_declared_ceiling_mib(node_dir: &str, now_epoch: Option<i64>, wall: &mut dyn FnMut() -> i64) -> i64 {
+pub fn read_declared_ceiling_mib(
+    node_dir: &str,
+    now_epoch: Option<i64>,
+    wall: &mut dyn FnMut() -> i64,
+) -> i64 {
     let path = bb::join(node_dir, "serve_budget.env");
     let Ok(text) = bb::read_text(&path) else {
         return INF;
@@ -327,7 +347,12 @@ pub fn read_declared_ceiling_mib(node_dir: &str, now_epoch: Option<i64>, wall: &
 }
 
 /// `classify(eta_s, env, mem_avail_mib, arm_ceiling_mib)`.
-pub fn classify(eta: Option<f64>, env: &Env, mem: Option<i64>, arm_ceiling: Option<i64>) -> &'static str {
+pub fn classify(
+    eta: Option<f64>,
+    env: &Env,
+    mem: Option<i64>,
+    arm_ceiling: Option<i64>,
+) -> &'static str {
     let last_resort_s = env.daemon_kill_s + env.kill_latency_max_s + LAST_RESORT_MARGIN_S;
     if let Some(m) = mem {
         if m <= env.kill_threshold_mib {
@@ -364,15 +389,28 @@ pub fn promote_one_step(current: &str, target: &'static str) -> &'static str {
 }
 
 /// `append_event(node_dir, rec)`: never stops the loop, never fails silently.
-fn append_event(node_dir: &str, rec: &PyValue, err: &mut dyn Write) {
-    let ts = py::get_str(rec, "ts").unwrap_or_default();
+fn append_event(node_dir: &str, rec: &OpenJson, err: &mut dyn Write) {
+    let ts = rec
+        .as_ref()
+        .get("ts")
+        .and_then(JsonRef::text)
+        .unwrap_or_default();
     let month: String = ts.chars().take(7).collect();
     let d = bb::join(node_dir, "events");
-    let r = bb::makedirs(&d, 0o777)
-        .and_then(|_| bb::append(&bb::join(&d, &format!("{month}.jsonl")), &(bb::dumps_sorted(rec) + "\n")));
+    let r = bb::makedirs(&d, 0o777).and_then(|_| {
+        bb::append(
+            &bb::join(&d, &format!("{month}.jsonl")),
+            &(rec.sorted_spaced() + "\n"),
+        )
+    });
     if let Err(e) = r {
-        let msg = e.0.split_once(": ").map_or(e.0.clone(), |x| x.1.to_string());
-        let _ = writeln!(err, "[agent-guard] WARN: 이벤트 기록 실패({msg}) — 판정은 계속한다");
+        let msg =
+            e.0.split_once(": ")
+                .map_or(e.0.clone(), |x| x.1.to_string());
+        let _ = writeln!(
+            err,
+            "[agent-guard] WARN: 이벤트 기록 실패({msg}) — 판정은 계속한다"
+        );
     }
 }
 
@@ -390,11 +428,23 @@ fn head200(s: &str) -> String {
 /// ① demand cut: the stop-file the load driver watches.
 pub fn act_halt_load(stop_file: Option<&str>) -> Act {
     let Some(f) = stop_file.filter(|f| !f.is_empty()) else {
-        return Act { action: "halt_load", ok: false, detail: "stop-file 미지정 — 건너뜀".into() };
+        return Act {
+            action: "halt_load",
+            ok: false,
+            detail: "stop-file 미지정 — 건너뜀".into(),
+        };
     };
     match std::fs::write(f, "halted by agent_guard\n") {
-        Ok(()) => Act { action: "halt_load", ok: true, detail: f.into() },
-        Err(e) => Act { action: "halt_load", ok: false, detail: os_text(&e, f) },
+        Ok(()) => Act {
+            action: "halt_load",
+            ok: true,
+            detail: f.into(),
+        },
+        Err(e) => Act {
+            action: "halt_load",
+            ok: false,
+            detail: os_text(&e, f),
+        },
     }
 }
 
@@ -405,7 +455,11 @@ fn from_run(action: &'static str, r: Result<(i32, String, String), String>) -> A
             ok: rc == 0,
             detail: head200(if out.is_empty() { &err } else { &out }),
         },
-        Err(e) => Act { action, ok: false, detail: e },
+        Err(e) => Act {
+            action,
+            ok: false,
+            detail: e,
+        },
     }
 }
 
@@ -416,15 +470,21 @@ pub fn act_drop_caches(helper: &str, run: &mut Runner) -> Act {
 }
 
 /// ③ LAST_RESORT: `docker stop -t <grace> <container>` (graceful, to leave evidence).
-pub fn act_graceful_stop(
-    container: Option<&str>,
-    grace_s: i64,
-    run: &mut Runner,
-) -> Act {
+pub fn act_graceful_stop(container: Option<&str>, grace_s: i64, run: &mut Runner) -> Act {
     let Some(c) = container.filter(|c| !c.is_empty()) else {
-        return Act { action: "graceful_stop", ok: false, detail: "컨테이너 미지정 — 건너뜀".into() };
+        return Act {
+            action: "graceful_stop",
+            ok: false,
+            detail: "컨테이너 미지정 — 건너뜀".into(),
+        };
     };
-    let argv = vec!["docker".into(), "stop".into(), "-t".into(), grace_s.to_string(), c.to_string()];
+    let argv = vec![
+        "docker".into(),
+        "stop".into(),
+        "-t".into(),
+        grace_s.to_string(),
+        c.to_string(),
+    ];
     from_run("graceful_stop", run(&argv, (grace_s + 60).max(0) as u64))
 }
 
@@ -434,8 +494,14 @@ fn stamp(anchor: i64, elapsed: f64) -> String {
     crate::pytime::DateTime::from_epoch(anchor + us.div_euclid(1_000_000)).iso_z()
 }
 
-fn opt_round(x: Option<f64>, places: u32) -> PyValue {
-    x.map_or(PyValue::None, |v| PyValue::Float(pynumber::round_to_places(v, places)))
+fn opt_round(x: Option<f64>, places: usize) -> OpenJson {
+    x.map_or(OpenJson::Native(Value::Null), |v| {
+        OpenJson::float(bb::round_decimal(v, places))
+    })
+}
+
+fn native(value: impl Into<Value>) -> OpenJson {
+    OpenJson::Native(value.into())
 }
 
 /// The parsed command line.
@@ -455,18 +521,22 @@ pub struct Opts {
     pub dry_run: bool,
 }
 
-fn act_rec(a: &Act, extra: Vec<(&str, PyValue)>) -> PyValue {
+fn act_rec(a: &Act, extra: Vec<(&str, OpenJson)>) -> OpenJson {
     let mut v = vec![
-        ("action", py::s(a.action)),
-        ("ok", PyValue::Bool(a.ok)),
-        ("detail", py::s(&a.detail)),
+        ("action", native(a.action)),
+        ("ok", native(a.ok)),
+        ("detail", native(a.detail.as_str())),
     ];
     v.extend(extra);
-    py::dict(v)
+    OpenJson::object(v)
 }
 
 fn tf(b: bool) -> &'static str {
-    if b { "True" } else { "False" }
+    if b {
+        "True"
+    } else {
+        "False"
+    }
 }
 
 /// The guard loop (`_main` after argument parsing). `None` = a synthetic trace ran out of samples.
@@ -489,11 +559,11 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
     let _ = writeln!(
         h.out,
         "[agent-guard] 계약 로드: notify={}s act={}s daemon_kill={}s kill_thresh={}MiB kill_lat_max={}s  src={}",
-        pct("%.0f", env.agent_notify_s),
-        pct("%.0f", env.agent_act_s),
-        pct("%.0f", env.daemon_kill_s),
+        bb::fixed(env.agent_notify_s, 0),
+        bb::fixed(env.agent_act_s, 0),
+        bb::fixed(env.daemon_kill_s, 0),
         env.kill_threshold_mib,
-        pct("%.0f", env.kill_latency_max_s),
+        bb::fixed(env.kill_latency_max_s, 0),
         env.source
     );
     let mut samples: Vec<(f64, i64)> = vec![];
@@ -506,7 +576,10 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
             return Ok(None);
         };
         let Some(mem) = mem else {
-            let _ = writeln!(h.err, "[agent-guard] WARN: MemAvailable 판독 실패 — 다음 폴로 넘어간다");
+            let _ = writeln!(
+                h.err,
+                "[agent-guard] WARN: MemAvailable 판독 실패 — 다음 폴로 넘어간다"
+            );
             (h.sleep)(a.poll_s);
             continue;
         };
@@ -526,13 +599,21 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
         let eta = compute_eta_s(mem, rate, env.kill_threshold_mib);
         let arm_ceiling = read_declared_ceiling_mib(&node_dir, None, &mut *h.wall);
         let raw = classify(eta, &env, Some(mem), Some(arm_ceiling));
-        let eta_txt = eta.map_or("inf".to_string(), |e| format!("{}s", pct("%.1f", e)));
+        let eta_txt = eta.map_or("inf".to_string(), |e| format!("{}s", bb::fixed(e, 1)));
         let level: &'static str;
         if level_index(raw) > level_index(level_prev) {
-            streak = if Some(raw) == streak_level { streak + 1 } else { 1 };
+            streak = if Some(raw) == streak_level {
+                streak + 1
+            } else {
+                1
+            };
             streak_level = Some(raw);
             if streak < a.debounce_n {
-                (h.sleep)(if level_prev != NORMAL { a.poll_hot_s } else { a.poll_s });
+                (h.sleep)(if level_prev != NORMAL {
+                    a.poll_hot_s
+                } else {
+                    a.poll_s
+                });
                 continue;
             }
             level = promote_one_step(level_prev, raw);
@@ -546,21 +627,25 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
         let nonzero = rate.filter(|r| *r != 0.0);
         if level != level_prev {
             let ts = stamp(anchor, elapsed(h));
-            let rec = py::dict(vec![
-                ("ts", py::s(&ts)),
-                ("kind", py::s("agent_level")),
-                ("source", py::s("agent_guard")),
-                ("level", py::s(level)),
-                ("prev", py::s(level_prev)),
-                ("mem_avail_mib", PyValue::int(mem)),
+            let rec = OpenJson::object([
+                ("ts", native(ts.as_str())),
+                ("kind", native("agent_level")),
+                ("source", native("agent_guard")),
+                ("level", native(level)),
+                ("prev", native(level_prev)),
+                ("mem_avail_mib", native(mem)),
                 (
                     "rate_mib_s",
-                    PyValue::Float(nonzero.map_or(0.0, |r| pynumber::round_to_places(r, 2))),
+                    OpenJson::float(nonzero.map_or(0.0, |r| bb::round_decimal(r, 2))),
                 ),
                 ("eta_s", opt_round(eta, 1)),
                 (
                     "arm_ceiling_mib",
-                    if arm_ceiling >= INF { PyValue::None } else { PyValue::int(arm_ceiling) },
+                    if arm_ceiling >= INF {
+                        OpenJson::Native(Value::Null)
+                    } else {
+                        native(arm_ceiling)
+                    },
                 ),
             ]);
             append_event(&node_dir, &rec, &mut *h.err);
@@ -571,7 +656,7 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
                 level_prev,
                 level,
                 mem,
-                nonzero.map_or("0.0".to_string(), |r| pct("%.1f", r)),
+                nonzero.map_or("0.0".to_string(), |r| bb::fixed(r, 1)),
                 eta_txt,
                 ts2
             );
@@ -595,15 +680,21 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
                 let rec = act_rec(
                     &res,
                     vec![
-                        ("ts", py::s(&ts)),
-                        ("kind", py::s("agent_action")),
-                        ("source", py::s("agent_guard")),
-                        ("level", py::s(level)),
-                        ("mem_avail_mib", PyValue::int(mem)),
+                        ("ts", native(ts.as_str())),
+                        ("kind", native("agent_action")),
+                        ("source", native("agent_guard")),
+                        ("level", native(level)),
+                        ("mem_avail_mib", native(mem)),
                     ],
                 );
                 append_event(&node_dir, &rec, &mut *h.err);
-                let _ = writeln!(h.out, "[agent-guard] 행동 {} ok={} {}", res.action, tf(res.ok), res.detail);
+                let _ = writeln!(
+                    h.out,
+                    "[agent-guard] 행동 {} ok={} {}",
+                    res.action,
+                    tf(res.ok),
+                    res.detail
+                );
                 break;
             }
         }
@@ -613,26 +704,41 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
             let rec = act_rec(
                 &res,
                 vec![
-                    ("ts", py::s(&ts)),
-                    ("kind", py::s("agent_last_resort")),
-                    ("source", py::s("agent_guard")),
-                    ("mem_avail_mib", PyValue::int(mem)),
+                    ("ts", native(ts.as_str())),
+                    ("kind", native("agent_last_resort")),
+                    ("source", native("agent_guard")),
+                    ("mem_avail_mib", native(mem)),
                     ("eta_s", opt_round(eta, 1)),
                 ],
             );
             append_event(&node_dir, &rec, &mut *h.err);
-            let _ = writeln!(h.out, "[agent-guard] LAST_RESORT graceful_stop ok={} {}", tf(res.ok), res.detail);
+            let _ = writeln!(
+                h.out,
+                "[agent-guard] LAST_RESORT graceful_stop ok={} {}",
+                tf(res.ok),
+                res.detail
+            );
             return Ok(Some(3));
         }
         if a.once {
-            let _ = writeln!(h.out, "[agent-guard] --once: level={level} mem={mem}MiB eta={eta_txt}");
+            let _ = writeln!(
+                h.out,
+                "[agent-guard] --once: level={level} mem={mem}MiB eta={eta_txt}"
+            );
             return Ok(Some(0));
         }
         if a.max_s != 0.0 && elapsed(h) >= a.max_s {
-            let _ = writeln!(h.out, "[agent-guard] --max-s 도달 — 종료(마지막 준위={level})");
+            let _ = writeln!(
+                h.out,
+                "[agent-guard] --max-s 도달 — 종료(마지막 준위={level})"
+            );
             return Ok(Some(0));
         }
-        (h.sleep)(if level != NORMAL { a.poll_hot_s } else { a.poll_s });
+        (h.sleep)(if level != NORMAL {
+            a.poll_hot_s
+        } else {
+            a.poll_s
+        });
     }
 }
 
@@ -658,7 +764,14 @@ fn self_test() -> i32 {
         let shown = if literal.is_empty() {
             "없음".to_string()
         } else {
-            format!("[{}]", literal.iter().map(|k| repr(k)).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                literal
+                    .iter()
+                    .map(|k| repr(k))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
         chk(
             literal.is_empty(),
@@ -672,7 +785,10 @@ fn self_test() -> i32 {
                 && e.kill_threshold_mib == 9999,
             "envelope 값이 실제로 반영됨(리터럴 기본값과 다름)",
         );
-        chk(!e.source.contains('⚠'), "정상 envelope 에는 미해소 경고가 붙지 않는다");
+        chk(
+            !e.source.contains('⚠'),
+            "정상 envelope 에는 미해소 경고가 붙지 않는다",
+        );
         let _ = std::fs::write(
             bb::join(td.path(), "envelope.json"),
             r#"{"eta_params": {"daemon_kill_s": 6}, "kill": {"latency_upper_bound_s": {"max": 14}}}"#,
@@ -697,13 +813,24 @@ fn self_test() -> i32 {
     );
     chk(
         decl_margin_mib() == canon_margin,
-        &format!("margin 이 정본과 일치 (가드 {} / 정본 {})", decl_margin_mib(), canon_margin),
+        &format!(
+            "margin 이 정본과 일치 (가드 {} / 정본 {})",
+            decl_margin_mib(),
+            canon_margin
+        ),
     );
     chk(
         decl_min_ceiling_mib() == canon_min,
-        &format!("min_ceiling 이 정본과 일치 (가드 {} / 정본 {})", decl_min_ceiling_mib(), canon_min),
+        &format!(
+            "min_ceiling 이 정본과 일치 (가드 {} / 정본 {})",
+            decl_min_ceiling_mib(),
+            canon_min
+        ),
     );
-    chk(true, "선언 상수의 리터럴 사본이 되살아나지 않았다(정본 파생 단일 경로)");
+    chk(
+        true,
+        "선언 상수의 리터럴 사본이 되살아나지 않았다(정본 파생 단일 경로)",
+    );
     let env = Env {
         agent_notify_s: 900.0,
         agent_act_s: 300.0,
@@ -722,9 +849,18 @@ fn self_test() -> i32 {
         compute_eta_s(20480, Some(10.0), 0) != compute_eta_s(20480, Some(10.0), 10240),
         "바닥 0 과 데몬 임계는 다른 값(과대평가 방지)",
     );
-    chk(compute_eta_s(20480, Some(0.0), 10240).is_none(), "정체(rate=0) → ∞");
-    chk(compute_eta_s(20480, Some(-5.0), 10240).is_none(), "상승(rate<0) → ∞");
-    chk(compute_eta_s(9000, Some(10.0), 10240) == Some(0.0), "이미 임계 아래 → 0");
+    chk(
+        compute_eta_s(20480, Some(0.0), 10240).is_none(),
+        "정체(rate=0) → ∞",
+    );
+    chk(
+        compute_eta_s(20480, Some(-5.0), 10240).is_none(),
+        "상승(rate<0) → ∞",
+    );
+    chk(
+        compute_eta_s(9000, Some(10.0), 10240) == Some(0.0),
+        "이미 임계 아래 → 0",
+    );
     let cl = |e: Option<f64>| classify(e, &env, None, None);
     chk(cl(None) == NORMAL, "∞ → NORMAL");
     chk(cl(Some(901.0)) == NORMAL, "901s → NORMAL");
@@ -734,14 +870,24 @@ fn self_test() -> i32 {
     chk(cl(Some(lr + 0.1)) == ACT, "LAST_RESORT 경계 직상 → ACT");
     chk(cl(Some(lr)) == LAST_RESORT, "30s(경계) → LAST_RESORT");
     chk(cl(Some(0.0)) == LAST_RESORT, "0s → LAST_RESORT");
-    chk(lr > env.daemon_kill_s, "LAST_RESORT 가 데몬 kill 보다 **앞선다**");
-    chk(lr > env.kill_latency_max_s, "LAST_RESORT 가 kill latency 실측 상한보다 앞선다");
+    chk(
+        lr > env.daemon_kill_s,
+        "LAST_RESORT 가 데몬 kill 보다 **앞선다**",
+    );
+    chk(
+        lr > env.kill_latency_max_s,
+        "LAST_RESORT 가 kill latency 실측 상한보다 앞선다",
+    );
     chk(!act_halt_load(None).ok, "stop-file 미지정 → 거짓 성공 금지");
     let mut never = |_: &[String], _: u64| -> Result<(i32, String, String), String> {
         panic!("self-test must not start a process")
     };
-    chk(!act_graceful_stop(None, 5, &mut never).ok, "컨테이너 미지정 → 거짓 성공 금지");
-    let e2 = load_envelope("/nonexistent-node-dir-for-selftest", &mut err).expect("absent envelope");
+    chk(
+        !act_graceful_stop(None, 5, &mut never).ok,
+        "컨테이너 미지정 → 거짓 성공 금지",
+    );
+    let e2 =
+        load_envelope("/nonexistent-node-dir-for-selftest", &mut err).expect("absent envelope");
     chk(
         e2.agent_act_s == 300.0 && e2.kill_threshold_mib == 10240,
         "envelope 부재 → 계약 기본값으로 fail-safe",
@@ -759,17 +905,38 @@ fn self_test() -> i32 {
         c2(491.2, 111463, 37160) == NORMAL,
         "회귀: mem=111,463(eta 491s) — 선언 상한 위 → NORMAL (실패 당시 NOTIFY)",
     );
-    chk(c2(6.9, 74257, INF) == LAST_RESORT, "선언 부재(INF) → 현행 규칙 그대로 발동");
-    chk(c2(46.1, 30000, 37160) == ACT, "선언 상한 **아래**로 뚫으면 재무장");
+    chk(
+        c2(6.9, 74257, INF) == LAST_RESORT,
+        "선언 부재(INF) → 현행 규칙 그대로 발동",
+    );
+    chk(
+        c2(46.1, 30000, 37160) == ACT,
+        "선언 상한 **아래**로 뚫으면 재무장",
+    );
     chk(
         classify(None, &env, Some(10000), Some(37160)) == LAST_RESORT,
         "데몬 임계 아래 → 선언 무관 LAST_RESORT",
     );
-    chk(promote_one_step(NORMAL, LAST_RESORT) == NOTIFY, "NORMAL→LAST_RESORT 요구 시 NOTIFY 까지만");
-    chk(promote_one_step(NOTIFY, LAST_RESORT) == ACT, "NOTIFY→LAST_RESORT 요구 시 ACT 까지만");
-    chk(promote_one_step(ACT, LAST_RESORT) == LAST_RESORT, "ACT→LAST_RESORT 는 한 칸");
-    chk(promote_one_step(LAST_RESORT, NORMAL) == NORMAL, "강등은 즉시(회복은 빨라야 한다)");
-    chk(promote_one_step(ACT, NORMAL) == NORMAL, "ACT→NORMAL 즉시 강등");
+    chk(
+        promote_one_step(NORMAL, LAST_RESORT) == NOTIFY,
+        "NORMAL→LAST_RESORT 요구 시 NOTIFY 까지만",
+    );
+    chk(
+        promote_one_step(NOTIFY, LAST_RESORT) == ACT,
+        "NOTIFY→LAST_RESORT 요구 시 ACT 까지만",
+    );
+    chk(
+        promote_one_step(ACT, LAST_RESORT) == LAST_RESORT,
+        "ACT→LAST_RESORT 는 한 칸",
+    );
+    chk(
+        promote_one_step(LAST_RESORT, NORMAL) == NORMAL,
+        "강등은 즉시(회복은 빨라야 한다)",
+    );
+    chk(
+        promote_one_step(ACT, NORMAL) == NORMAL,
+        "ACT→NORMAL 즉시 강등",
+    );
     let mut wall = || -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -789,15 +956,26 @@ fn self_test() -> i32 {
             "TTL 만료 → INF",
         );
         let _ = std::fs::write(&bp, "floor_mib=$(rm -rf /)\nexpires_epoch=9999999999\n");
-        chk(read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == INF, "주입 시도 → INF(거부)");
+        chk(
+            read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == INF,
+            "주입 시도 → INF(거부)",
+        );
         let lo_accept = canon_min + canon_margin;
         for (floor, want) in [(lo_accept - 1, INF), (lo_accept, canon_min)] {
-            let _ = std::fs::write(&bp, format!("floor_mib={floor}\nexpires_epoch=9999999999\n"));
+            let wrote_fixture = std::fs::write(
+                &bp,
+                format!("floor_mib={floor}\nexpires_epoch=9999999999\n"),
+            );
             chk(
-                read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == want,
+                wrote_fixture.is_ok()
+                    && read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == want,
                 &format!(
                     "하한 가드 경계 floor={floor} → {}",
-                    if want == INF { "INF".to_string() } else { want.to_string() }
+                    if want == INF {
+                        "INF".to_string()
+                    } else {
+                        want.to_string()
+                    }
                 ),
             );
         }
@@ -810,7 +988,10 @@ fn self_test() -> i32 {
             ),
         );
     }
-    chk(read_declared_ceiling_mib("/nonexistent", None, &mut wall) == INF, "선언 부재 → INF");
+    chk(
+        read_declared_ceiling_mib("/nonexistent", None, &mut wall) == INF,
+        "선언 부재 → INF",
+    );
     let anchor = parse_now(Some("2026-08-01T00:00:00Z")).unwrap_or(0);
     let t0 = std::time::Instant::now();
     let s1 = stamp(anchor, t0.elapsed().as_secs_f64());
@@ -823,7 +1004,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 

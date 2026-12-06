@@ -3,10 +3,9 @@
 //! Same contract as the original: exit 0 = no violation, 1 = violations (or an unreadable transcript), 2 = input error.
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
+use crate::bb::{JsonRef, OpenJson};
 use crate::py;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use std::io::Write;
 use std::path::Path;
 
@@ -41,7 +40,7 @@ fn ident_end(c: &[char], i: usize) -> Option<usize> {
 }
 
 fn spaces(c: &[char], mut i: usize) -> usize {
-    while i < c.len() && py::is_space(c[i]) {
+    while i < c.len() && c[i].is_whitespace() {
         i += 1;
     }
     i
@@ -58,7 +57,7 @@ fn spaces1(c: &[char], i: usize) -> Option<usize> {
 }
 
 fn non_spaces(c: &[char], mut i: usize) -> usize {
-    while i < c.len() && !py::is_space(c[i]) {
+    while i < c.len() && !c[i].is_whitespace() {
         i += 1;
     }
     i
@@ -81,7 +80,7 @@ fn prefixed_ssh(c: &[char], i: usize, depth: usize) -> bool {
         return false;
     }
     if let Some(j) = lit(c, i, "ssh") {
-        if c.get(j).is_none_or(|&x| !py::is_word(x)) {
+        if c.get(j).is_none_or(|&x| x != '_' && !x.is_alphanumeric()) {
             return true;
         }
     }
@@ -208,14 +207,14 @@ pub enum Unread {
     Raised(crate::raise::Raised),
 }
 
-pub fn commands(path: &Path, raw: &[u8]) -> Result<Vec<(String, PyValue)>, Unread> {
+pub(crate) fn commands(path: &Path, raw: &[u8]) -> Result<Vec<(String, OpenJson)>, Unread> {
     let mut out = vec![];
     for line in py::splitlines(&py::decode_replace(raw)) {
         let line = py::strip(&line);
         if line.is_empty() {
             continue;
         }
-        let row = match pyjson::loads_text(&PyStr::new(line)) {
+        let row = match OpenJson::parse(line) {
             Ok(v) => v,
             Err(e) if e.is_value_error() => continue,
             Err(e) => {
@@ -225,32 +224,24 @@ pub fn commands(path: &Path, raw: &[u8]) -> Result<Vec<(String, PyValue)>, Unrea
                 )))
             }
         };
-        let mut stack = vec![row];
+        let mut stack = vec![row.as_ref()];
         while let Some(node) = stack.pop() {
-            match node.peel() {
-                PyValue::Dict(d) => {
-                    let is_tool = matches!(d.get("type").map(|v| v.peel()), Some(PyValue::Str(t)) if t.equals("tool_use"));
-                    if is_tool {
-                        if let Some(PyValue::Dict(input)) = d.get("input").map(|v| v.peel()) {
-                            if let Some(PyValue::Str(cmd)) = input.get("command").map(|v| v.peel())
-                            {
-                                out.push((
-                                    py::text(cmd),
-                                    d.get("name").cloned().unwrap_or(PyValue::None),
-                                ));
-                            }
-                        }
-                    }
-                    for (_, v) in d.iter() {
-                        stack.push(v.clone());
-                    }
+            if node.get("type").and_then(JsonRef::text).as_deref() == Some("tool_use") {
+                if let Some(command) = node
+                    .get("input")
+                    .and_then(|input| input.get("command"))
+                    .and_then(JsonRef::text)
+                {
+                    let tool = node
+                        .get("name")
+                        .map_or_else(|| OpenJson::Native(Value::Null), JsonRef::to_owned);
+                    out.push((command.into_owned(), tool));
                 }
-                PyValue::List(items) => {
-                    for v in items {
-                        stack.push(v.clone());
-                    }
-                }
-                _ => {}
+            }
+            if let Some(items) = node.items() {
+                stack.extend(items);
+            } else if node.is_object() {
+                stack.extend(node.fields().into_iter().map(|(_, value)| value));
             }
         }
     }
@@ -268,7 +259,7 @@ pub struct Violation {
     pub command: String,
 }
 
-pub fn violations(cmds: &[(String, PyValue)], sub_host: &str) -> Vec<Violation> {
+pub(crate) fn violations(cmds: &[(String, OpenJson)], sub_host: &str) -> Vec<Violation> {
     let mut out = vec![];
     for (raw, tool) in cmds {
         let cmd = strip_data_heredocs(raw);
@@ -282,7 +273,7 @@ pub fn violations(cmds: &[(String, PyValue)], sub_host: &str) -> Vec<Violation> 
             continue;
         }
         out.push(Violation {
-            tool: py::display(tool),
+            tool: tool.as_ref().display(),
             command: py::head(&py::split_ws(&cmd).join(" "), 220),
         });
     }

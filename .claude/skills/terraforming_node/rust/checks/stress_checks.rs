@@ -1,8 +1,8 @@
 //! `adversarial_stress` prompt and payload bytes against values captured once from the original Python
 //! (`random.Random(seed).choice` over CPython's MT19937, `json.dumps` of `_payload`): `checks/data/stress_*.json`.
 
-use agent_runtime_support::pyjson;
-use terraforming_runtime::{py, stress};
+use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire};
+use terraforming_runtime::stress;
 
 fn data(name: &str) -> String {
     std::fs::read_to_string(
@@ -15,7 +15,7 @@ fn data(name: &str) -> String {
 
 #[test]
 fn filler_matches_original() {
-    let want = pyjson::loads(&data("stress_filler.json")).unwrap();
+    let want = load_wire(&data("stress_filler.json")).unwrap();
     for (key, tokens, seed) in [
         ("f1", 100i64, 1u64),
         ("f7920", 10, 7920),
@@ -23,7 +23,7 @@ fn filler_matches_original() {
         ("zero", -5, 0),
     ] {
         assert_eq!(
-            py::get_str(&want, key).unwrap_or_default(),
+            get_text(&want, key).unwrap_or_default(),
             stress::filler(tokens, seed),
             "{key}"
         );
@@ -40,6 +40,6 @@ fn payload_matches_original() {
     };
     assert_eq!(
         data("stress_payload.json").trim_end(),
-        stress::payload(&p, 3).dumps_ascii().unwrap()
+        terraforming_runtime::agent_control::pyhelp::dumps_ascii(&stress::payload(&p, 3))
     );
 }

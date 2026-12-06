@@ -6,33 +6,31 @@ use crate::bench_tool_pin::{
     classify, default_pin_path, is_pin_error, load_pin, Classification, DEFAULT_TOOL, RC_ABSENT,
     RC_OK,
 };
+use crate::campaign_record::{record_path, record_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use std::path::PathBuf;
 
-fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+fn text(value: &str) -> Record {
+    record_text(value)
 }
 
-fn object(entries: &[(&str, PyValue)]) -> PyValue {
-    let mut map = PyDict::new();
+fn object(entries: &[(&str, Record)]) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in entries {
         map.set(key, value.clone());
     }
-    PyValue::Dict(map)
+    map
 }
 
-fn digests(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|item| text(item)).collect())
+fn digests(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|item| text(item)).collect())
 }
 
 fn is_digest(classification: &Classification, expected: &str) -> bool {
-    classification
-        .observed_digest
-        .as_ref()
-        .is_some_and(|seen| seen.equals(expected))
+    classification.observed_digest.as_deref() == Some(expected)
 }
 
 struct Report<'a> {
@@ -44,31 +42,22 @@ impl Report<'_> {
     /// `check(name, condition, detail="")`.
     fn check(&mut self, name: &str, condition: bool, detail: &str) -> Result<(), Failure> {
         if condition {
-            self.console.print(&PyStr::new(&format!("  [PASS] {name}")))
+            self.console.print(&format!("  [PASS] {name}"))
         } else {
             self.failures.push(name.to_string());
-            self.console
-                .print(&PyStr::new(&format!("  [FAIL] {name} {detail}")))
+            self.console.print(&format!("  [FAIL] {name} {detail}"))
         }
     }
 }
 
-fn classified(entry: &PyValue, observed: &PyValue) -> Result<Classification, Failure> {
+fn classified(entry: &Record, observed: &Record) -> Result<Classification, Failure> {
     classify(entry, observed)
 }
 
 /// The scratch file of the P7 checks: `$TMPDIR` (or `/tmp`) and `_pin_selftest.json`.
-fn scratch_pin_path() -> PyStr {
-    let folder = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    let folder =
-        PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()));
-    // `os.path.join`: an empty folder leaves the bare name; nothing is normalised.
-    let mut path = folder.clone();
-    if !path.is_empty() && !path.ends_with_code_point(u32::from('/')) {
-        path.push_str("/");
-    }
-    path.push_str("_pin_selftest.json");
-    path
+fn scratch_pin_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into()))
+        .join("_pin_selftest.json")
 }
 
 /// `_self_test()`: the exit status, 0 when every check passed.
@@ -91,7 +80,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         ),
     ]);
 
-    let result = classified(&entry, &PyValue::None)?;
+    let result = classified(&entry, &Record::Null)?;
     report.check(
         "P1 이미지 부재 → RC_ABSENT(자동 pull ✗)",
         result.resolution.code() == RC_ABSENT && result.observed_digest.is_none(),
@@ -147,7 +136,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         "",
     )?;
 
-    let broken_records: [(PyValue, &str); 3] = [
+    let broken_records: [(Record, &str); 3] = [
         (object(&[("tools", object(&[]))]), "도구"),
         (
             object(&[(
@@ -179,20 +168,18 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     for (broken, fragment) in &broken_records {
         let path = scratch_pin_path();
         let name = format!("P7 불량 핀 거부({fragment})");
-        let document = broken
-            .dumps_ascii()
-            .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
-        pyfs::write_text(&path, &PyStr::new(&document))?;
-        match load_pin(&PyValue::Str(path.clone()), &text("t"), &PyValue::None) {
+        let document = crate::repeat_api_cli::ascii_record(broken)?;
+        pyfs::write_text(&path, &document)?;
+        match load_pin(&record_path(&path), &text("t"), &Record::Null) {
             Err(failure) if is_pin_error(&failure) => {
-                let shown = failure.message.to_utf8().unwrap_or_default();
+                let shown = failure.message();
                 report.check(
                     &name,
-                    failure
-                        .message
-                        .to_utf8()
-                        .is_some_and(|m| m.contains(fragment)),
-                    &format!("(실제 {})", PyStr::new(&shown).repr()),
+                    failure.message().contains(fragment),
+                    &format!(
+                        "(실제 {})",
+                        agent_runtime_support::repr_text::exact::repr_str(&shown)
+                    ),
                 )?;
             }
             Err(failure) => return Err(failure),
@@ -201,14 +188,14 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         pyfs::unlink(&path)?;
     }
 
-    let shipped = PyValue::Str(default_pin_path());
-    match load_pin(&shipped, &text(DEFAULT_TOOL), &PyValue::None) {
+    let shipped = record_path(&default_pin_path());
+    match load_pin(&shipped, &text(DEFAULT_TOOL), &Record::Null) {
         Ok(real) => {
             let image_is_ghcr = matches!(
                 real.get("image_ref"),
-                Some(PyValue::Str(image)) if image.code_points().starts_with(PyStr::static_points("ghcr.io/"))
+                Some(Record::String(image)) if image.code_points().take(8).eq("ghcr.io/".chars().map(u32::from))
             );
-            let versioned = real.get("version").is_some_and(PyValue::is_truthy);
+            let versioned = real.get("version").is_some_and(Record::is_truthy);
             report.check(
                 "P8 배포 기록이 스키마를 만족한다(default_version 항목)",
                 image_is_ghcr && versioned,
@@ -218,7 +205,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         Err(failure) if is_pin_error(&failure) => report.check(
             "P8 배포 기록이 스키마를 만족한다",
             false,
-            &format!("({})", failure.message.to_utf8().unwrap_or_default()),
+            &format!("({})", failure.message()),
         )?,
         Err(failure) => return Err(failure),
     }
@@ -230,28 +217,22 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         )?,
         Err(failure) if is_pin_error(&failure) => report.check(
             "P9 스테이징하지 않은 버전 요청은 fail-loud",
-            failure
-                .message
-                .to_utf8()
-                .is_some_and(|m| m.contains("스테이징하라")),
+            failure.message().contains("스테이징하라"),
             "",
         )?,
         Err(failure) => return Err(failure),
     }
 
     if !report.failures.is_empty() {
-        let names: Vec<PyValue> = report.failures.iter().map(|name| text(name)).collect();
-        let mut line = PyStr::new(&format!(
-            "[resolve_bench_tool --self-test] FAIL {} 건: ",
-            names.len()
-        ));
-        line.push_str(&PyValue::List(names).repr());
-        line.push_str("\n");
+        let names: Vec<Record> = report.failures.iter().map(|name| text(name)).collect();
+        let mut line = format!("[resolve_bench_tool --self-test] FAIL {} 건: ", names.len());
+        line.push_str(&Record::Array(names).repr());
+        line.push('\n');
         report.console.error(&line);
         return Ok(1);
     }
-    report.console.print(&PyStr::new(
-        "[resolve_bench_tool --self-test] OK — P1~P9 전부 통과",
-    ))?;
+    report
+        .console
+        .print("[resolve_bench_tool --self-test] OK — P1~P9 전부 통과")?;
     Ok(0)
 }

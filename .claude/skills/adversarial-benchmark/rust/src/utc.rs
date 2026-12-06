@@ -8,8 +8,8 @@
 //! `notices/NOTICE.md`). A C string is modelled as bytes followed by an implicit NUL.
 
 use crate::error::SweepError;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -117,41 +117,30 @@ fn total_seconds(micros: i64) -> f64 {
 /// Judges one timestamp field the way the original `_parse_utc` does.
 ///
 /// `field` names the input in messages (`--now-utc`, `started_utc`).
-pub fn parse_utc(value: &PyValue, field: &str) -> Result<UtcInstant, SweepError> {
-    let not_a_timestamp = || {
-        SweepError::stop_eval(format!(
+pub fn parse_utc(value: &Record, field: &str) -> Result<UtcInstant, SweepError> {
+    parse_utc_field(crate::campaign_record::CampaignField::Open(value), field)
+}
+
+pub(crate) fn parse_utc_field(
+    value: crate::campaign_record::CampaignField<'_>,
+    field: &str,
+) -> Result<UtcInstant, SweepError> {
+    parse_instant_field(value).map_err(|error| match error {
+        InstantFailure::NotUtf8 => SweepError::stop_eval(format!("{field} is not valid UTF-8")),
+        InstantFailure::NotText => SweepError::stop_eval(format!(
             "{field} 는 ISO-8601 UTC 문자열이어야 한다(받은 값: {})",
             value.repr()
-        ))
-    };
-    let PyValue::Str(text) = value else {
-        return Err(not_a_timestamp());
-    };
-    let mut stripped = text.strip();
-    if stripped.is_empty() {
-        return Err(not_a_timestamp());
-    }
-    if stripped.ends_with_code_point('Z' as u32) {
-        let mut points = stripped.code_points().to_vec();
-        points.pop();
-        points.extend("+00:00".chars().map(u32::from));
-        stripped = PyStr::from_code_points(points);
-    }
-    let parsed = parse_iso_datetime(&stripped).map_err(|reason| {
-        SweepError::stop_eval(format!(
+        )),
+        InstantFailure::Unreadable(reason) => SweepError::stop_eval(format!(
             "{field} 를 시각으로 읽을 수 없다({}): {reason}",
             value.repr()
-        ))
-    })?;
-    let Some(offset_micros) = parsed.offset_micros else {
-        return Err(SweepError::stop_eval(format!(
+        )),
+        InstantFailure::NoTimezone => SweepError::stop_eval(format!(
             "{field} 에 타임존이 없다({}) — 벽시계 추정 금지",
             value.repr()
-        )));
-    };
-    let local = parsed.local_micros();
-    UtcInstant::from_micros(local - offset_micros)
-        .ok_or_else(|| SweepError::Overflow("date value out of range".to_string()))
+        )),
+        InstantFailure::OutOfRange => SweepError::Overflow("date value out of range".to_string()),
+    })
 }
 
 /// Result of `datetime.fromisoformat`: wall-clock fields plus the UTC offset when the text carried one.
@@ -176,36 +165,12 @@ impl ParsedDateTime {
 }
 
 /// `datetime.fromisoformat(text)`; the error is `str(ValueError)`.
-fn parse_iso_datetime(text: &PyStr) -> Result<ParsedDateTime, String> {
-    let invalid = || format!("Invalid isoformat string: {}", text.repr());
-    // CPython rejects anything shorter than 7 characters, then lets one surrogate stand as the date/time
-    // separator by replacing it with `T`: the separator is at character 7, 8 or 10 depending on the format, and
-    // only the first surrogate found there is replaced. Any other lone surrogate leaves the text unencodable.
-    if text.len() < 7 {
+fn parse_iso_datetime(text: &str) -> Result<ParsedDateTime, String> {
+    let invalid = || format!("Invalid isoformat string: {}", repr_str(text));
+    if text.chars().count() < 7 {
         return Err(invalid());
     }
-    let mut cleaned = text.clone();
-    if let Some(position) = [7, 8, 10]
-        .into_iter()
-        .take_while(|&position| position <= text.len())
-        .find(|&position| {
-            text.code_points()
-                .get(position)
-                .is_some_and(|&c| (0xD800..=0xDFFF).contains(&c))
-        })
-    {
-        cleaned = PyStr::from_code_points(
-            text.code_points()
-                .iter()
-                .enumerate()
-                .map(|(index, &c)| if index == position { u32::from('T') } else { c })
-                .collect(),
-        );
-    }
-    let Some(utf8) = cleaned.to_utf8() else {
-        return Err(invalid());
-    };
-    let bytes = utf8.as_bytes();
+    let bytes = text.as_bytes();
     let separator = find_datetime_separator(bytes).ok_or_else(invalid)?;
     let (year, month, day) = parse_date(bytes, separator).map_err(|_| invalid())?;
 
@@ -611,6 +576,8 @@ fn ordinal_to_ymd(ordinal: i64) -> (i64, i64, i64) {
 pub enum InstantFailure {
     /// Not a `str`, or nothing but whitespace.
     NotText,
+    /// The open JSON string contains a non-scalar code point.
+    NotUtf8,
     /// `datetime.fromisoformat` raised `ValueError` with this `str(exception)`.
     Unreadable(String),
     /// A well-formed text without a UTC offset (a naive `datetime`).
@@ -622,21 +589,29 @@ pub enum InstantFailure {
 /// `datetime.fromisoformat(text.strip()[:-1] + "+00:00" if it ends with "Z" else ...).astimezone(timezone.utc)`
 /// with the failure kinds kept apart. This is the same parse as [`parse_utc`] (same grammar, same `ValueError` text);
 /// only the wording around it is the caller's.
-pub fn parse_instant(value: &PyValue) -> Result<UtcInstant, InstantFailure> {
-    let PyValue::Str(text) = value.peel() else {
-        return Err(InstantFailure::NotText);
-    };
-    let mut stripped = text.strip();
+pub(crate) fn parse_instant_field(
+    value: crate::campaign_record::CampaignField<'_>,
+) -> Result<UtcInstant, InstantFailure> {
+    match value.text() {
+        Some(text) => parse_instant_text(&text),
+        None if value.type_name() == "str" => Err(InstantFailure::NotUtf8),
+        None => Err(InstantFailure::NotText),
+    }
+}
+
+pub fn parse_instant_text(text: &str) -> Result<UtcInstant, InstantFailure> {
+    let stripped = text.trim();
     if stripped.is_empty() {
         return Err(InstantFailure::NotText);
     }
-    if stripped.ends_with_code_point('Z' as u32) {
-        let mut points = stripped.code_points().to_vec();
-        points.pop();
-        points.extend("+00:00".chars().map(u32::from));
-        stripped = PyStr::from_code_points(points);
-    }
-    let parsed = parse_iso_datetime(&stripped).map_err(InstantFailure::Unreadable)?;
+    let utc_suffix;
+    let timestamp = if let Some(prefix) = stripped.strip_suffix('Z') {
+        utc_suffix = format!("{prefix}+00:00");
+        &utc_suffix
+    } else {
+        stripped
+    };
+    let parsed = parse_iso_datetime(timestamp).map_err(InstantFailure::Unreadable)?;
     let Some(offset_micros) = parsed.offset_micros else {
         return Err(InstantFailure::NoTimezone);
     };
@@ -671,7 +646,7 @@ mod tests {
     use super::*;
 
     fn utc(text: &str) -> Result<UtcInstant, SweepError> {
-        parse_utc(&PyValue::str(text), "--now-utc")
+        parse_utc(&Record::String(text.to_owned().into()), "--now-utc")
     }
 
     #[test]

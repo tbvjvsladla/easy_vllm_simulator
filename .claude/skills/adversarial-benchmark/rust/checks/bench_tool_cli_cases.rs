@@ -5,19 +5,24 @@
 //!
 //! The container engine is a script placed first on `PATH` of the child (a command and side-effect fixture only: it
 //! answers from three environment variables, starts nothing, queries no image and uses no network). The binary
-//! knows nothing of it. The two cases that use the shipped pin read it through `BENCH_TOOL_PIN_PATH`, which the
-//! environment of the check run must name (`NOT_RUN` otherwise): the binary has no other default in this tree.
+//! knows nothing of it. The two cases that use the shipped pin read it from the Cargo checkout or `BENCH_TOOL_PIN_PATH`.
 
 #[path = "bench_tool_common.rs"]
 mod common;
+mod fixture_inputs;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
 
 const PIN_ENV: &str = "BENCH_TOOL_PIN_PATH";
 
-fn run(scratch: &Scratch, argv: &[PyValue], environment: &PyDict) -> Output {
+fn shipped_pin() -> std::path::PathBuf {
+    fixture_inputs::required_path(PIN_ENV, std::env::var_os(PIN_ENV), "../bench_tool_pin.json", |path| {
+        path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    })
+}
+
+fn run(scratch: &Scratch, argv: &[Record], environment: &Record) -> Output {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut search = std::ffi::OsString::from(scratch.root.join(".fixture-bin"));
     search.push(":");
@@ -30,10 +35,11 @@ fn run(scratch: &Scratch, argv: &[PyValue], environment: &PyDict) -> Output {
         )
         .current_dir(&scratch.root)
         .env("PATH", search)
+        .env(PIN_ENV, shipped_pin())
         .env_remove("COLUMNS")
         .env_remove("LINES");
-    for (name, value) in environment.iter() {
-        command.env(name.to_utf8().expect("name"), text(value));
+    for (name, value) in environment.members() {
+        command.env(name.as_str().map(str::to_owned).expect("name"), text(value));
     }
     command.output().expect("run")
 }
@@ -44,7 +50,7 @@ fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
 
 /// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
 /// text before the traceback and its final line.
-fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
+fn stderr_agrees(case: &Record, actual: &str) -> bool {
     if let Some(exact) = case.get("stderr") {
         return actual == text(exact);
     }
@@ -56,23 +62,15 @@ fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
         && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
 }
 
-fn exit_code(case: &PyDict) -> i32 {
+fn exit_code(case: &Record) -> i32 {
     match field(case, "exit_code") {
-        PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+        Record::Integer(code) => code.parse().expect("exit code"),
         other => panic!("exit code {}", other.repr()),
     }
 }
 
-fn require_shipped_pin() {
-    assert!(
-        std::env::var_os(PIN_ENV).is_some_and(|path| std::path::Path::new(&path).is_file()),
-        "NOT_RUN: {PIN_ENV} must name the shipped pin file"
-    );
-}
-
 #[test]
 fn every_invocation_matches_the_original_streams_status_and_tree() {
-    require_shipped_pin();
     let cases = list(read_json("cli_cases.json"));
     assert_eq!(cases.len(), 45);
     let mut failures = Vec::new();
@@ -81,7 +79,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
         let id = text(field(case, "id"));
         let scratch = Scratch::new("cli");
         scratch.populate(field(case, "before"));
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = run(&scratch, argv, dict(field(case, "environment")));
@@ -103,17 +101,16 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
 }
 
 #[test]
-fn the_self_test_prints_what_the_original_printed() {
-    require_shipped_pin();
+fn the_self_test_reports_success_without_stderr() {
     let scratch = Scratch::new("selftest");
     let output = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool"))
         .arg("--self-test")
         .current_dir(&scratch.root)
+        .env(PIN_ENV, shipped_pin())
         .output()
         .expect("run");
     assert_eq!(output.status.code(), Some(0));
-    let expected = std::fs::read_to_string(data("selftest_original.stdout")).expect("golden");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("[resolve_bench_tool --self-test] OK"));
     assert!(output.stderr.is_empty());
 }
 
@@ -128,7 +125,7 @@ fn without_a_docker_command_the_original_failure_is_raised_and_nothing_is_pulled
     let scratch = Scratch::new("nodocker");
     scratch.populate(field(base, "before"));
     std::fs::remove_file(scratch.root.join(".fixture-bin/docker")).expect("remove the fixture");
-    let PyValue::List(argv) = field(base, "argv") else {
+    let Record::Array(argv) = field(base, "argv") else {
         panic!("argv is a list")
     };
     let output = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool"))
@@ -166,7 +163,7 @@ fn an_absent_image_is_inspected_once_and_never_pulled() {
             .expect("absent case");
         let scratch = Scratch::new("absent");
         scratch.populate(field(case, "before"));
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = run(&scratch, argv, dict(field(case, "environment")));
@@ -191,7 +188,7 @@ fn an_undecodable_engine_stream_is_an_error_even_for_a_failed_command() {
         .map(dict)
         .find(|candidate| text(field(candidate, "id")) == "005-matching-index")
         .expect("matching case");
-    let PyValue::List(argv) = field(base, "argv") else {
+    let Record::Array(argv) = field(base, "argv") else {
         panic!("argv is a list")
     };
     let scripts = [

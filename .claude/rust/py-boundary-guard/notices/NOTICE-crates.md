@@ -30,12 +30,21 @@
 | crc32fast | 1.5.3 | MIT OR Apache-2.0 | policy-audit, policy-predicates, policy-selftest, terraforming, upstream-runtime |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
 | digest | 0.10.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
+| equivalent | 1.0.3 | Apache-2.0 OR MIT | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
 | errno | 0.3.14 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
+| anstyle | 1.0.14 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap | 4.6.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap_builder | 4.6.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap_lex | 1.1.1 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| glob | 0.3.4 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-distribution, policy-predicates, policy-selftest, upstream-runtime |
 | fancy-regex | 0.19.2 | MIT | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, upstream-runtime |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | generic-array | 0.14.7 | MIT | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | http | 1.5.0 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
+| foldhash | 0.2.0 | Zlib | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| hashbrown | 0.17.1 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| indexmap | 2.14.2 | Apache-2.0 OR MIT | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | libc | 0.2.191 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, terraforming, upstream-runtime |
@@ -65,13 +74,19 @@
 | serde | 1.0.229 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
+| serde_json | 1.0.154 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | subtle | 2.6.1 | BSD-3-Clause | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | syn | 3.0.9 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates, py-boundary-guard |
+| toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
+| toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | wiki-desk |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | adversarial-benchmark, policy-predicates, py-boundary-guard |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | wiki-desk |
 | untrusted | 0.9.0 | ISC | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | ureq-proto | 0.6.5 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
@@ -91,5 +106,9 @@
 | windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
+| winnow | 1.0.5 | MIT | policy-distribution, policy-predicates, policy-selftest |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | zmij | 1.0.23 | MIT | adversarial-benchmark, policy-predicates |
+| yaml-rust2 | 0.13.0 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| hashlink | 0.12.2 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| arraydeque | 0.5.1 | MIT/Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |

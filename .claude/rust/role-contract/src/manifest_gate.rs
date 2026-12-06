@@ -1,30 +1,24 @@
 //! `manifest_contract.py` as a pure library: the terraforming-complete Flag gate (`evaluate_contract`), the manifest-derived tensor
 //! parallelism (`manifest_tp`), the per-node `model_source` resolution (`effective_model_source`) and the branch-to-topology
-//! helpers (`resolve_topology`, `branch_topology_conflict`), over Python-compatible values ([`PyValue`]).
+//! helpers (`resolve_topology`, `branch_topology_conflict`). Callers supply native YAML or JSON values. Results retain the
+//! owner's ordered dictionary, including arbitrary-size TP integers and non-string role keys.
 //!
 //! **What is reproduced.** The owner's operator semantics on values it does not control (a manifest is YAML): truthiness of
-//! `man.get(k) or default`, `is not True` (so `1` and `"true"` are not the flag), `int(raw)` caught for `TypeError`/`ValueError`
-//! only (so `.inf` raises an uncaught `OverflowError`), `len(nodes)` and `enumerate(nodes)` on whatever the YAML built, `%r` of
+//! `man.get(k) or default`, `is not True` (so `1` and `"true"` are not the flag), coercion of booleans, finite numbers and
+//! numeric text, `len(nodes)` and `enumerate(nodes)` on native YAML values, `%r` of
 //! arbitrary values and the key order of the result dictionary. An exception the owner does not handle is returned as data
 //! ([`Raised`]) with the owner frames below `main` that Python 3.12 prints for it; the command line builds the traceback text.
 //!
-//! **What is not claimed.** The captured original (Python 3.12.3, PyYAML 6.0.1) is the oracle; this module carries no second copy
-//! of an expectation. The branches it answers are a FINITE set that was captured raw (the 218 original observations of the CLI
-//! corpus, among them the unhashable role frame (X03/X04), the bytes `work_dir`/`tiktoken_host_path` branches (Y03-Y06) and the
-//! NaN role-key identity (Y07)); that is a list of observed branches, not a proof for every possible YAML shape. Known remaining
-//! limits are stated at their sites (the CLI's JSON-depth model for shapes without a raw, the in-process importers, Python
-//! objects the YAML port does not build). [`GateFailure::Unsupported`] stays in the contract for a shape a caller must state
-//! instead of guess; the gate itself currently has none.
-//!
-//! Each [`OwnerFrame`] row and each reason string is bound to the bytes of the reviewed owner by a unit check
-//! (`source_identity::REVIEWED_MANIFEST_CONTRACT`).
+//! The frozen CLI corpus comes from Python 3.12.3 with PyYAML 6.0.1. Native callers reach this gate after parsing; the C12 reader
+//! rejects nonfinite numbers and handles YAML scalars according to its own profile. Traceback rows preserve the captured owner
+//! locations, including rows for input shapes available in the legacy corpus.
 
-use agent_runtime_support::pynumber::int_call;
-use agent_runtime_support::pyops::{compare, multiply, Compare};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue, Typed};
-use agent_runtime_support::pyyaml::dict_key;
-use std::sync::Arc;
+use crate::{repr, truthy};
+use agent_runtime_support::decimal::int_from_float;
+use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
+use agent_runtime_support::serde_json::{Map, Value};
+use std::borrow::Cow;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -153,7 +147,7 @@ pub const OWNER_FRAMES: [&OwnerFrame; 12] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raised {
     pub class: &'static str,
-    pub message: PyStr,
+    pub message: String,
     pub frames: Vec<OwnerFrame>,
     /// `AttributeError.name`, when the exception carries one.
     pub name: Option<String>,
@@ -190,47 +184,20 @@ pub enum GateFailure {
     },
 }
 
-/// The `res` dictionary of `evaluate_contract` in the owner's key order.
-#[derive(Clone, Debug)]
-pub struct Evaluation {
-    pub res: PyDict,
-}
-
-impl Evaluation {
-    pub fn flag(&self) -> bool {
-        matches!(
-            self.res.get("flag").map(PyValue::peel),
-            Some(PyValue::Bool(true))
-        )
-    }
-    pub fn exit_code(&self) -> i32 {
-        match self.res.get("exit_code").map(PyValue::peel) {
-            Some(PyValue::Int(number)) => number.to_string().parse().unwrap_or(EXIT_NO_FLAG),
-            _ => EXIT_NO_FLAG,
-        }
-    }
-    pub fn reason(&self) -> PyStr {
-        match self.res.get("reason").map(PyValue::peel) {
-            Some(PyValue::Str(text)) => text.clone(),
-            _ => PyStr::new(""),
-        }
-    }
-}
-
 fn raised(class: &'static str, message: String, frames: Vec<OwnerFrame>) -> GateFailure {
     GateFailure::Raised(Raised {
         class,
-        message: PyStr::new(&message),
+        message,
         frames,
         name: None,
         obj: None,
     })
 }
 
-fn no_attribute(value: &PyValue, name: &str, frames: Vec<OwnerFrame>) -> GateFailure {
+fn no_attribute(type_name: &str, name: &str, frames: Vec<OwnerFrame>) -> GateFailure {
     match raised(
         "AttributeError",
-        format!("'{}' object has no attribute '{name}'", value.type_name()),
+        format!("'{type_name}' object has no attribute '{name}'"),
         frames,
     ) {
         GateFailure::Raised(mut raised) => {
@@ -241,114 +208,69 @@ fn no_attribute(value: &PyValue, name: &str, frames: Vec<OwnerFrame>) -> GateFai
     }
 }
 
-/// Builds a Python string out of literal pieces and arbitrary text (lone surrogates survive).
-struct Cat(PyStr);
-
-impl Cat {
-    fn new() -> Self {
-        Cat(PyStr::new(""))
-    }
-    fn lit(mut self, text: &str) -> Self {
-        self.0.push_str(text);
-        self
-    }
-    fn py(mut self, text: &PyStr) -> Self {
-        self.0.push_py(text);
-        self
-    }
-    fn done(self) -> PyStr {
-        self.0
+/// File readers apply the owner's `yaml.safe_load(...) or {}` before evaluating the gate.
+pub fn manifest_or_empty(value: Value) -> Value {
+    if truthy(&value) {
+        value
+    } else {
+        Value::Object(Map::new())
     }
 }
 
-// ── small Python helpers over values ────────────────────────────────────────────────────
-
-fn text_is(value: Option<&PyValue>, expected: &str) -> bool {
-    matches!(value.map(PyValue::peel), Some(PyValue::Str(text)) if text.equals(expected))
-}
-
-fn truthy(value: Option<&PyValue>) -> bool {
-    value.is_some_and(PyValue::is_truthy)
-}
-
-/// Python `str(value)`: text is itself; a `datetime.date` is its ISO date; a `datetime.datetime` is `isoformat(" ")`; every other
-/// value is its `repr`.
-pub fn py_str(value: &PyValue) -> PyStr {
-    match value.peel() {
-        PyValue::Opaque(opaque) => match &opaque.typed {
-            Typed::Date(iso) => PyStr::new(iso),
-            Typed::DateTime(iso) => PyStr::new(&iso.replacen('T', " ", 1)),
-            _ => value.display_text(),
-        },
-        _ => value.display_text(),
+fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
     }
 }
 
-/// Whether Python refuses the value as a dictionary key (`TypeError: unhashable type`).
-fn unhashable(value: &PyValue) -> bool {
-    match value.peel() {
-        PyValue::List(_) | PyValue::Dict(_) => true,
-        PyValue::Opaque(opaque) => matches!(opaque.typed, Typed::Set(_)),
-        _ => false,
-    }
-}
-
-/// `man.get(key) or default`.
-fn get_or(map: &PyDict, key: &str, default: PyValue) -> PyValue {
-    match map.get(key) {
-        Some(value) if value.is_truthy() => value.clone(),
-        _ => default,
-    }
-}
-
-fn as_dict(value: &PyValue) -> Option<&PyDict> {
-    match value.peel() {
-        PyValue::Dict(map) => Some(map),
+fn sized_len(value: &Value) -> Option<usize> {
+    match value {
+        Value::String(text) => Some(text.chars().count()),
+        Value::Array(items) => Some(items.len()),
+        Value::Object(map) => Some(map.len()),
         _ => None,
     }
 }
 
-/// `len(value)` for the sized types a YAML document can build; `None` for a type that has no length.
-pub fn py_len(value: &PyValue) -> Option<usize> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Some(items.len()),
-        PyValue::Str(text) => Some(text.len()),
-        PyValue::Dict(map) => Some(map.len()),
-        PyValue::Bytes(bytes) => Some(bytes.len()),
-        PyValue::Opaque(opaque) => match &opaque.typed {
-            Typed::Set(members) => Some(members.len()),
-            _ => None,
-        },
-        _ => None,
+// MODEL_ACQUISITION_TERNARY_GATE.C1 and the companion predicate match this expression.
+#[rustfmt::skip]
+fn valid_mode(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| VALID_MODES.contains(&text))
+}
+
+fn display(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => repr(value),
     }
 }
 
-/// What `enumerate(value)` visits that can be a dictionary: the dictionary items of a list or tuple, with their index (strings,
-/// dictionaries, byte strings and sets yield no dictionary member). `None` for a value that is not iterable.
-fn dict_members(value: &PyValue) -> Option<Vec<(usize, &PyDict)>> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Some(
+/// Enumerate only dictionary items, preserving their positions in the original sequence.
+fn dict_members(value: &Value) -> Option<Vec<(usize, &Map<String, Value>)>> {
+    match value {
+        Value::Array(items) => Some(
             items
                 .iter()
                 .enumerate()
-                .filter_map(|(at, item)| as_dict(item).map(|map| (at, map)))
+                .filter_map(|(index, item)| item.as_object().map(|node| (index, node)))
                 .collect(),
         ),
-        PyValue::Str(_) | PyValue::Dict(_) | PyValue::Bytes(_) => Some(Vec::new()),
-        PyValue::Opaque(opaque) if matches!(opaque.typed, Typed::Set(_)) => Some(Vec::new()),
+        Value::String(_) | Value::Object(_) => Some(Vec::new()),
         _ => None,
     }
-}
-
-fn mode_valid(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Str(text) if VALID_MODES.iter().any(|mode| text.equals(mode)))
 }
 
 // ── branch helpers ──────────────────────────────────────────────────────────────────────
 
 /// `_git_branch(repo)`: the stripped branch name of the checkout, `None` for every failure.
 pub trait BranchProbe {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr>;
+    fn branch(&mut self, repo: &[u8]) -> Option<String>;
 }
 
 /// `resolve_topology(repo, explicit)`: the explicit topology wins; otherwise the branch picks the lane.
@@ -361,9 +283,9 @@ pub fn resolve_topology(
         return Some(explicit.to_string());
     }
     let branch = probe.branch(repo)?;
-    if branch.equals("single-node") {
+    if branch == "single-node" {
         Some("single".to_string())
-    } else if branch.equals("multi-node") {
+    } else if branch == "multi-node" {
         Some("multi".to_string())
     } else {
         None
@@ -375,111 +297,114 @@ pub fn branch_topology_conflict(
     probe: &mut dyn BranchProbe,
     repo: &[u8],
     explicit: Option<&str>,
-) -> Option<PyStr> {
+) -> Option<String> {
     let explicit = explicit.filter(|text| !text.is_empty())?;
     let derived = resolve_topology(probe, repo, None)?;
     if derived == explicit {
         return None;
     }
-    Some(PyStr::new(&format!(
+    Some(format!(
         "요청 topology={} 이 체크아웃 브랜치가 고르는 통로 {} 와 다르다 — 브랜치를 바꾸거나 요청을 바꿔라(자동 교정하지 않는다). 정본 술어: topology_parity.sh",
-        PyStr::new(explicit).repr(),
-        PyStr::new(&derived).repr()
-    )))
+        repr_str(explicit),
+        repr_str(&derived)
+    ))
 }
 
 // ── effective_model_source / manifest_tp ────────────────────────────────────────────────
 
 /// `effective_model_source(node, top_level_ms)`: the node's own source when it has a truthy one, else the top-level value.
-pub fn effective_model_source(node: &PyValue, top_level: &PyValue) -> PyValue {
-    if let Some(map) = as_dict(node) {
-        if let Some(own) = map.get("model_source").filter(|value| value.is_truthy()) {
-            return own.clone();
-        }
-    }
-    top_level.clone()
+pub fn effective_model_source<'a>(node: &'a Value, top_level: &'a Value) -> &'a Value {
+    node.as_object()
+        .map_or(top_level, |node| effective_source(node, top_level))
+}
+
+fn effective_source<'a>(node: &'a Map<String, Value>, top_level: &'a Value) -> &'a Value {
+    node.get("model_source")
+        .filter(|value| truthy(value))
+        .unwrap_or(top_level)
 }
 
 /// Outcome of `manifest_tp`: the TP (a number or `None`), or the owner's `ValueError` text.
 enum Tp {
-    Value(PyValue),
+    Value(Option<BigInt>),
     ValueError(String),
 }
 
-fn manifest_tp(man: &PyDict, topology: &PyValue) -> Result<Tp, GateFailure> {
-    let raw = man.get("gpus_per_node").cloned().unwrap_or(PyValue::None);
-    let gpus = match int_call(raw.peel()) {
-        Ok(number) => Some(PyValue::Int(number)),
-        Err(error) if error.is_type_or_value_error() => None,
-        Err(error) => {
-            return Err(raised(
-                error.class,
-                error.message,
-                vec![CALL_MANIFEST_TP, TP_INT],
-            ))
+fn manifest_tp(
+    raw: Option<&Value>,
+    nodes: Option<&Value>,
+    topology: &Value,
+) -> Result<Tp, GateFailure> {
+    // Keep the original int coercion and arbitrary-size multiplication at the numeric boundary.
+    let raw = raw.unwrap_or(&Value::Null);
+    let gpus = match raw {
+        Value::Bool(flag) => Some(u8::from(*flag).into()),
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                Some(value.into())
+            } else if let Some(value) = number.as_u64() {
+                Some(value.into())
+            } else {
+                number
+                    .as_f64()
+                    .map(int_from_float)
+                    .transpose()
+                    .map_err(|error| {
+                        raised(error.class, error.message, vec![CALL_MANIFEST_TP, TP_INT])
+                    })?
+            }
         }
+        Value::String(text) => parse_integer(text, MAX_INT_DIGITS),
+        _ => None,
     };
     let gpus = match gpus {
-        Some(number) if !compare(Compare::Less, &number, &PyValue::int(1)).unwrap_or(false) => {
-            number
-        }
+        Some(number) if number > 0.into() => number,
         _ => {
             return Ok(Tp::ValueError(format!(
                 "gpus_per_node 부재/비정수({}) — TP 는 HW 사실이지 기본값이 아니다",
-                raw.repr()
+                repr(raw)
             )))
         }
     };
     // `(topology or "").startswith("single")`: the topology is whatever the caller passed
-    let single = if !topology.is_truthy() {
+    let single = if !truthy(topology) {
         false
+    } else if let Some(topology) = topology.as_str() {
+        topology.starts_with("single")
     } else {
-        match topology.peel() {
-            PyValue::Str(text) => text
-                .code_points()
-                .starts_with(&"single".chars().map(u32::from).collect::<Vec<u32>>()),
-            PyValue::Bytes(_) => {
-                return Err(raised(
-                    "TypeError",
-                    "startswith first arg must be bytes or a tuple of bytes, not str".to_string(),
-                    vec![CALL_MANIFEST_TP, TP_STARTSWITH],
-                ))
-            }
-            other => {
-                return Err(at(
-                    no_attribute(other, "startswith", vec![CALL_MANIFEST_TP, TP_STARTSWITH]),
-                    vec![Step::Arg(1)],
-                ))
-            }
-        }
+        return Err(at(
+            no_attribute(
+                type_name(topology),
+                "startswith",
+                vec![CALL_MANIFEST_TP, TP_STARTSWITH],
+            ),
+            vec![Step::Arg(1)],
+        ));
     };
     if single {
-        return Ok(Tp::Value(gpus));
+        return Ok(Tp::Value(Some(gpus)));
     }
-    let nodes = get_or(man, "nodes", PyValue::List(Vec::new()));
-    if !nodes.is_truthy() {
-        return Ok(Tp::Value(PyValue::None));
-    }
-    let Some(count) = py_len(&nodes) else {
+    let Some(nodes) = nodes.filter(|value| truthy(value)) else {
+        return Ok(Tp::Value(None));
+    };
+    let Some(count) = sized_len(nodes) else {
         return Err(raised(
             "TypeError",
-            format!("object of type '{}' has no len()", nodes.type_name()),
+            format!("object of type '{}' has no len()", type_name(nodes)),
             vec![CALL_MANIFEST_TP, TP_LEN],
         ));
     };
-    let factor = PyValue::int(i64::try_from(count.max(1)).unwrap_or(i64::MAX));
-    multiply(&factor, &gpus)
-        .map(Tp::Value)
-        .map_err(|error| raised(error.class, error.message, vec![CALL_MANIFEST_TP, TP_LEN]))
+    Ok(Tp::Value(Some(gpus * count)))
 }
 
 /// `manifest_tp(man, topology)` for a caller that only needs the number: `Ok(Ok(tp))` (a number or `None`), `Ok(Err(text))` for the
 /// owner's `ValueError`, `Err` for an exception the owner does not handle.
 pub fn manifest_tp_value(
-    man: &PyDict,
+    man: &Value,
     topology: &str,
-) -> Result<Result<PyValue, String>, GateFailure> {
-    manifest_tp(man, &PyValue::str(topology)).map(|tp| match tp {
+) -> Result<Result<Option<BigInt>, String>, GateFailure> {
+    let topology = Value::String(topology.to_owned());
+    manifest_tp(man.get("gpus_per_node"), man.get("nodes"), &topology).map(|tp| match tp {
         Tp::Value(value) => Ok(value),
         Tp::ValueError(text) => Err(text),
     })
@@ -487,205 +412,369 @@ pub fn manifest_tp_value(
 
 // ── evaluate_contract ───────────────────────────────────────────────────────────────────
 
-fn finish(mut res: PyDict, reason: &str, code: i32) -> Result<Evaluation, GateFailure> {
-    res.set("reason", PyValue::str(reason));
-    res.set("exit_code", PyValue::int(code));
-    Ok(Evaluation { res })
+#[derive(Clone, Debug)]
+pub struct ManifestEvaluation<'a> {
+    manifest: Cow<'a, Value>,
+    tp: Option<BigInt>,
+    pub(crate) reason: String,
+    pub(crate) exit_code: i32,
+    ready: Option<ReadyManifest>,
 }
 
-/// `evaluate_contract(man, topology)`: the pure Flag gate. `man` is whatever `yaml.safe_load(...) or {}` produced.
-pub fn evaluate_contract(man: &PyValue, topology: &str) -> Result<Evaluation, GateFailure> {
-    evaluate_contract_value(man, &PyValue::str(topology))
+pub type Evaluation = ManifestEvaluation<'static>;
+
+#[derive(Clone, Debug)]
+struct ReadyManifest {
+    warnings: Vec<String>,
+    sources: Vec<(ManifestKey, String)>,
 }
 
-/// `evaluate_contract(man, topology)` for a caller whose `topology` is any value (the importers pass `man.get("topology")`).
-pub fn evaluate_contract_value(
-    man: &PyValue,
-    topology: &PyValue,
-) -> Result<Evaluation, GateFailure> {
-    let Some(man) = as_dict(man) else {
+/// The original scalar key is retained even when two numeric keys compare equal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ManifestKey {
+    Text(String),
+    Bool(bool),
+    Int(BigInt),
+    Float(f64),
+}
+
+impl ManifestKey {
+    fn integer(&self) -> Option<Cow<'_, BigInt>> {
+        match self {
+            Self::Bool(value) => Some(Cow::Owned(u8::from(*value).into())),
+            Self::Int(value) => Some(Cow::Borrowed(value)),
+            Self::Float(value) if value.fract() == 0.0 => {
+                int_from_float(*value).ok().map(Cow::Owned)
+            }
+            _ => None,
+        }
+    }
+
+    fn same_key(&self, other: &Self) -> bool {
+        self == other || matches!((self.integer(), other.integer()), (Some(a), Some(b)) if a == b)
+    }
+
+    pub fn json_name(&self) -> Cow<'_, str> {
+        match self {
+            Self::Text(text) => Cow::Borrowed(text),
+            Self::Bool(value) => Cow::Borrowed(if *value { "true" } else { "false" }),
+            Self::Int(value) => Cow::Owned(value.to_string()),
+            Self::Float(value) => Cow::Owned(float_repr(*value)),
+        }
+    }
+}
+
+pub(crate) enum ReportField<'a> {
+    Json(Cow<'a, Value>),
+    Tp(&'a BigInt),
+    Warnings(&'a [String]),
+    Sources(&'a [(ManifestKey, String)]),
+}
+
+impl ManifestEvaluation<'_> {
+    pub fn flag(&self) -> bool {
+        self.ready.is_some()
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+
+    pub fn reason_text(&self) -> &str {
+        &self.reason
+    }
+
+    /// Compatibility spelling for callers that still format code-point text.
+    pub fn tp(&self) -> Option<&BigInt> {
+        self.tp.as_ref()
+    }
+
+    pub fn warnings(&self) -> Option<&[String]> {
+        self.ready.as_ref().map(|ready| ready.warnings.as_slice())
+    }
+
+    pub fn sources(&self) -> Option<&[(ManifestKey, String)]> {
+        self.ready.as_ref().map(|ready| ready.sources.as_slice())
+    }
+
+    pub fn text(&self, key: &str) -> Option<String> {
+        self.field(key)?.as_str().map(str::to_owned)
+    }
+
+    pub fn field(&self, key: &str) -> Option<Value> {
+        match self.fields().find(|(name, _)| *name == key)?.1 {
+            ReportField::Json(value) => Some(value.into_owned()),
+            ReportField::Tp(number) => i64::try_from(number)
+                .map(Value::from)
+                .or_else(|_| u64::try_from(number).map(Value::from))
+                .ok(),
+            ReportField::Warnings(warnings) => Some(Value::Array(
+                warnings.iter().cloned().map(Value::String).collect(),
+            )),
+            ReportField::Sources(sources) => {
+                let fields: Option<Map<String, Value>> = sources
+                    .iter()
+                    .map(|(key, mode)| {
+                        let ManifestKey::Text(key) = key else {
+                            return None;
+                        };
+                        Some((key.clone(), Value::String(mode.clone())))
+                    })
+                    .collect();
+                fields.map(Value::Object)
+            }
+        }
+    }
+
+    pub fn contains_field(&self, key: &str) -> bool {
+        self.fields().any(|(name, _)| name == key)
+    }
+
+    pub(crate) fn manifest_field(&self, key: &str) -> &Value {
+        &self.manifest[key]
+    }
+
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'static str, ReportField<'_>)> {
+        let owned = |value| ReportField::Json(Cow::Owned(value));
+        let raw = |key| ReportField::Json(Cow::Borrowed(self.manifest_field(key)));
+        let get_or = |key, default| {
+            if truthy(self.manifest_field(key)) {
+                raw(key)
+            } else {
+                owned(default)
+            }
+        };
+        [
+            ("flag", owned(Value::Bool(self.flag()))),
+            ("reason", owned(Value::String(self.reason.clone()))),
+            ("exit_code", owned(Value::from(self.exit_code))),
+            ("topology", raw("topology")),
+            ("gpus_per_node", raw("gpus_per_node")),
+            ("nodes", get_or("nodes", Value::Array(Vec::new()))),
+            ("model_source", raw("model_source")),
+            ("nas_model_path", raw("nas_model_path")),
+            (
+                "custom_model_paths",
+                get_or("custom_model_paths", Value::Object(Map::new())),
+            ),
+            (
+                "quant_model_path",
+                get_or("quant_model_path", Value::String(String::new())),
+            ),
+            (
+                "tiktoken_host_path",
+                get_or("tiktoken_host_path", Value::String(String::new())),
+            ),
+            (
+                "manifest_tp",
+                self.tp()
+                    .map_or_else(|| owned(Value::Null), ReportField::Tp),
+            ),
+        ]
+        .into_iter()
+        .chain(self.ready.as_ref().into_iter().flat_map(|ready| {
+            [
+                ("node_warnings", ReportField::Warnings(&ready.warnings)),
+                (
+                    "effective_model_source",
+                    ReportField::Sources(&ready.sources),
+                ),
+            ]
+        }))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.fields().map(|(name, _)| name)
+    }
+}
+
+fn finish(
+    mut evaluation: ManifestEvaluation<'_>,
+    reason: impl Into<String>,
+    code: i32,
+) -> Result<ManifestEvaluation<'_>, GateFailure> {
+    evaluation.reason = reason.into();
+    evaluation.exit_code = code;
+    Ok(evaluation)
+}
+
+/// Evaluate a C12 YAML manifest directly over S1 values. The ordered result can carry
+/// arbitrary-size TP integers and role keys whose JSON spelling is shared with a string key.
+pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluation, GateFailure> {
+    evaluate_contract(man, topology).map(|evaluation| Evaluation {
+        manifest: Cow::Owned(evaluation.manifest.into_owned()),
+        tp: evaluation.tp,
+        reason: evaluation.reason,
+        exit_code: evaluation.exit_code,
+        ready: evaluation.ready,
+    })
+}
+
+pub(crate) fn evaluate_contract<'a>(
+    man: &'a Value,
+    topology: &Value,
+) -> Result<ManifestEvaluation<'a>, GateFailure> {
+    if !man.is_object() {
         return Err(at(
-            no_attribute(man.peel(), "get", vec![MAN_GET]),
+            no_attribute(type_name(man), "get", vec![MAN_GET]),
             vec![Step::Arg(0)],
         ));
+    }
+    let (tp, tp_error) = match manifest_tp(man.get("gpus_per_node"), man.get("nodes"), topology)? {
+        Tp::Value(value) => (value, None),
+        Tp::ValueError(text) => (None, Some(text)),
     };
-    let mut res = PyDict::new();
-    res.set("flag", PyValue::Bool(false));
-    res.set("reason", PyValue::str(""));
-    res.set("exit_code", PyValue::int(EXIT_NO_FLAG));
-    let raw = |key: &str| man.get(key).cloned().unwrap_or(PyValue::None);
-    res.set("topology", raw("topology"));
-    res.set("gpus_per_node", raw("gpus_per_node"));
-    res.set("nodes", get_or(man, "nodes", PyValue::List(Vec::new())));
-    res.set("model_source", raw("model_source"));
-    res.set("nas_model_path", raw("nas_model_path"));
-    res.set(
-        "custom_model_paths",
-        get_or(man, "custom_model_paths", PyValue::Dict(PyDict::new())),
-    );
-    res.set(
-        "quant_model_path",
-        get_or(man, "quant_model_path", PyValue::str("")),
-    );
-    res.set(
-        "tiktoken_host_path",
-        get_or(man, "tiktoken_host_path", PyValue::str("")),
-    );
-
-    let tp_error = match manifest_tp(man, topology)? {
-        Tp::Value(value) => {
-            res.set("manifest_tp", value);
-            None
-        }
-        Tp::ValueError(text) => {
-            res.set("manifest_tp", PyValue::None);
-            Some(text)
-        }
+    let mut evaluation = ManifestEvaluation {
+        manifest: Cow::Borrowed(man),
+        tp,
+        reason: String::new(),
+        exit_code: EXIT_NO_FLAG,
+        ready: None,
     };
 
-    let terra_value = get_or(man, "terraforming", PyValue::Dict(PyDict::new()));
-    let Some(terra) = as_dict(&terra_value) else {
-        return Err(at(
-            no_attribute(terra_value.peel(), "get", vec![TERRA_GET]),
-            vec![Step::Arg(0), Step::Key("terraforming".to_string())],
-        ));
-    };
-    if !matches!(
-        terra.get("complete").map(PyValue::peel),
-        Some(PyValue::Bool(true))
-    ) {
+    let terra = man.get("terraforming").filter(|value| truthy(value));
+    if let Some(value) = terra {
+        if !value.is_object() {
+            return Err(at(
+                no_attribute(type_name(value), "get", vec![TERRA_GET]),
+                vec![Step::Arg(0), Step::Key("terraforming".to_string())],
+            ));
+        }
+    }
+    let terra_field = |key| terra.and_then(|value| value.get(key));
+    if !terra_field("complete").is_some_and(|value| value.as_bool() == Some(true)) {
         return finish(
-            res,
+            evaluation,
             "terraforming.complete != true (Flag 미발급 — info-only)",
             EXIT_NO_FLAG,
         );
     }
-    if !matches!(
-        terra.get("branch_verified").map(PyValue::peel),
-        Some(PyValue::Bool(true))
-    ) {
+    if !terra_field("branch_verified").is_some_and(|value| value.as_bool() == Some(true)) {
         return finish(
-            res,
+            evaluation,
             "terraforming.branch_verified != true (§1.5 3자일치 미통과 — info-only)",
             EXIT_NO_FLAG,
         );
     }
-    if text_is(man.get("self_role"), "sub") && !text_is(terra.get("issued_by"), "main") {
-        return finish(
-            res,
-            "self_role=sub 이지만 terraforming.issued_by != 'main' — 메인이 발급한 서브 manifest가 아니므로 readiness를 인정하지 않는다",
-            EXIT_NO_FLAG,
-        );
+    if man.get("self_role").and_then(Value::as_str) == Some("sub") {
+        if terra_field("issued_by").and_then(Value::as_str) != Some("sub") {
+            return finish(
+                evaluation,
+                "self_role=sub 이지만 terraforming.issued_by != 'sub' — 서브가 자기 manifest 를 조립·발급해야 하므로 readiness를 인정하지 않는다",
+                EXIT_NO_FLAG,
+            );
+        }
+        if terra_field("confirmed_by").and_then(Value::as_str) != Some("main") {
+            return finish(
+                evaluation,
+                "self_role=sub 이지만 terraforming.confirmed_by != 'main' — 메인 감독 대조 확인이 없는 서브 manifest 이므로 readiness를 인정하지 않는다(info-only)",
+                EXIT_NO_FLAG,
+            );
+        }
+        if !terra_field("confirmed_at").is_some_and(truthy) {
+            return finish(
+                evaluation,
+                "self_role=sub 이지만 terraforming.confirmed_at 누락 — 메인 확인 시각이 없으므로 readiness를 인정하지 않는다",
+                EXIT_NO_FLAG,
+            );
+        }
     }
 
     let missing: Vec<&str> = ["topology", "gpus_per_node"]
         .into_iter()
-        .filter(|key| !truthy(man.get(key)))
+        .filter(|key| !man.get(key).is_some_and(truthy))
         .collect();
     if !missing.is_empty() {
         let reason = format!("Flag true 이나 필수 HW필드 누락: {}", missing.join(", "));
-        return finish(res, &reason, EXIT_MISSING_FIELD);
+        return finish(evaluation, reason, EXIT_MISSING_FIELD);
     }
     if man
         .get("topology")
         .is_none_or(|declared| declared != topology)
     {
-        let declared = man
-            .get("topology")
-            .map_or_else(|| "None".to_string(), PyValue::repr);
+        let declared = man.get("topology").map_or_else(|| "None".to_string(), repr);
         let reason = format!(
             "manifest 선언 topology={} 과 요청 topology={} 이 다르다 — manifest 가 권위다",
             declared,
-            topology.repr()
+            repr(topology)
         );
-        return finish(res, &reason, EXIT_TOPOLOGY_MISMATCH);
+        return finish(evaluation, reason, EXIT_TOPOLOGY_MISMATCH);
     }
     if let Some(text) = tp_error.filter(|text| !text.is_empty()) {
-        return finish(res, &format!("Flag true 이나 {text}"), EXIT_MISSING_FIELD);
+        return finish(
+            evaluation,
+            format!("Flag true 이나 {text}"),
+            EXIT_MISSING_FIELD,
+        );
     }
 
-    let ms = raw("model_source");
-    if !mode_valid(&ms) {
+    let ms = man.get("model_source").filter(|value| valid_mode(value));
+    let Some(ms) = ms else {
         let reason = format!(
             "model_source 미설정/오류: {} (기대 {MODES_TEXT})",
-            ms.repr()
+            repr(man.get("model_source").unwrap_or(&Value::Null))
         );
-        return finish(res, &reason, EXIT_MISSING_FIELD);
-    }
-
-    let nodes = res.get("nodes").cloned().unwrap_or(PyValue::None);
-    let Some(members) = dict_members(&nodes) else {
-        return Err(raised(
-            "TypeError",
-            format!("'{}' object is not iterable", nodes.type_name()),
-            vec![ENUMERATE_NODES],
-        ));
+        return finish(evaluation, reason, EXIT_MISSING_FIELD);
     };
-    let mut warnings: Vec<PyValue> = Vec::new();
-    let mut bad: Vec<PyStr> = Vec::new();
+
+    let nodes = man.get("nodes").filter(|value| truthy(value));
+    let members = if let Some(nodes) = nodes {
+        dict_members(nodes).ok_or_else(|| {
+            raised(
+                "TypeError",
+                format!("'{}' object is not iterable", type_name(nodes)),
+                vec![ENUMERATE_NODES],
+            )
+        })?
+    } else {
+        Vec::new()
+    };
+    let mut warnings = Vec::new();
+    let mut bad = Vec::new();
     for (idx, node) in &members {
-        let role = node.get("role").map_or_else(|| PyStr::new("?"), py_str);
-        let Some(node_ms) = node
-            .get("model_source")
-            .filter(|value| !matches!(value.peel(), PyValue::None))
-        else {
+        let Some(node_ms) = node.get("model_source").filter(|value| !value.is_null()) else {
             continue;
         };
-        if !mode_valid(node_ms) {
-            bad.push(
-                Cat::new()
-                    .lit(&format!("nodes[{idx}]("))
-                    .py(&role)
-                    .lit(&format!(").model_source={}", node_ms.repr()))
-                    .done(),
-            );
-        } else if text_is(Some(topology), "multi") {
-            warnings.push(PyValue::Str(
-                Cat::new()
-                    .lit(&format!("nodes[{idx}]("))
-                    .py(&role)
-                    .lit(").model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)")
-                    .done(),
+        let role = node.get("role").map_or_else(|| "?".to_owned(), display);
+        if !valid_mode(node_ms) {
+            bad.push(format!(
+                "nodes[{idx}]({role}).model_source={}",
+                repr(node_ms)
+            ));
+        } else if topology.as_str() == Some("multi") {
+            warnings.push(format!(
+                "nodes[{idx}]({role}).model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)"
             ));
         }
     }
     if !bad.is_empty() {
-        let mut joined = Cat::new().lit("per-node model_source 오류: ");
-        for (at, entry) in bad.iter().enumerate() {
-            if at > 0 {
-                joined = joined.lit("; ");
+        return finish(
+            evaluation,
+            format!(
+                "per-node model_source 오류: {} (기대 {MODES_TEXT})",
+                bad.join("; ")
+            ),
+            EXIT_MISSING_FIELD,
+        );
+    }
+
+    if let Some(tik) = man.get("tiktoken_host_path").filter(|value| truthy(value)) {
+        if nodes.and_then(sized_len).is_some_and(|count| count > 1) {
+            if let Some(found) = first_tiktoken_owner(tik, &members)? {
+                warnings.push(format!(
+                    "tiktoken_host_path={} 가 노드 작업경로({}) 안이다 — 사전적재 자산은 노드-로컬에 두면 다른 노드가 얻을 수 없다(서브는 curl/wget/hf deny). 공유 스토리지(nas_model_path 와 같은 마운트)로 옮기고 이 포인터를 그리로 돌려라.",
+                    repr(tik), display(found),
+                ));
             }
-            joined = joined.py(entry);
-        }
-        let reason = joined.lit(&format!(" (기대 {MODES_TEXT})")).done();
-        res.set("reason", PyValue::Str(reason));
-        res.set("exit_code", PyValue::int(EXIT_MISSING_FIELD));
-        return Ok(Evaluation { res });
-    }
-
-    let tik = res
-        .get("tiktoken_host_path")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    if tik.is_truthy() && py_len(&nodes).is_some_and(|count| count > 1) {
-        if let Some(found) = first_tiktoken_owner(&tik, &members)? {
-            warnings.push(PyValue::Str(
-                Cat::new()
-                    .lit("tiktoken_host_path=")
-                    .lit(&tik.repr())
-                    .lit(" 가 노드 작업경로(")
-                    .py(&py_str(&found))
-                    .lit(") 안이다 — 사전적재 자산은 노드-로컬에 두면 다른 노드가 얻을 수 없다(서브는 curl/wget/hf deny). 공유 스토리지(nas_model_path 와 같은 마운트)로 옮기고 이 포인터를 그리로 돌려라.")
-                    .done(),
-            ));
         }
     }
 
-    res.set("node_warnings", PyValue::List(warnings));
-    res.set("effective_model_source", effective_sources(&nodes, &ms)?);
-    res.set("flag", PyValue::Bool(true));
+    evaluation.ready = Some(ReadyManifest {
+        warnings,
+        sources: effective_sources(&members, ms)?,
+    });
     finish(
-        res,
+        evaluation,
         "Flag valid (complete + branch_verified + HW사실 + model_source)",
         EXIT_OK,
     )
@@ -693,112 +782,91 @@ pub fn evaluate_contract_value(
 
 /// `next((w for w in _local_of if w and (tik == w or tik.startswith(w.rstrip("/") + "/"))), None)` over the `work_dir` values of
 /// the dictionary nodes, including the exceptions the generator raises for values that are not text.
-fn first_tiktoken_owner(
-    tik: &PyValue,
-    members: &[(usize, &PyDict)],
-) -> Result<Option<PyValue>, GateFailure> {
+fn first_tiktoken_owner<'a>(
+    tik: &Value,
+    members: &[(usize, &'a Map<String, Value>)],
+) -> Result<Option<&'a Value>, GateFailure> {
     let in_generator = |frame: OwnerFrame| vec![NEXT_CALL, frame];
     for (position, node) in members {
-        let work_dir = get_or(node, "work_dir", PyValue::str(""));
-        if !work_dir.is_truthy() {
+        let Some(work_dir) = node.get("work_dir").filter(|value| truthy(value)) else {
             continue;
-        }
-        if *tik == work_dir {
+        };
+        if tik == work_dir {
             return Ok(Some(work_dir));
         }
-        // `tik.startswith` is looked up first, then its argument `w.rstrip("/") + "/"` is evaluated, then the call is made.
-        if !matches!(tik.peel(), PyValue::Str(_) | PyValue::Bytes(_)) {
+        // Look up startswith before evaluating its argument, as the original does.
+        let Some(path) = tik.as_str() else {
             return Err(at(
                 no_attribute(
-                    tik.peel(),
+                    type_name(tik),
                     "startswith",
                     in_generator(GENEXPR_STARTSWITH_ATTR),
                 ),
                 vec![Step::Arg(0), Step::Key("tiktoken_host_path".to_string())],
             ));
-        }
-        let prefix = match work_dir.peel() {
-            PyValue::Str(text) => {
-                let mut points = text.code_points().to_vec();
-                while points.last() == Some(&u32::from(b'/')) {
-                    points.pop();
-                }
-                points.push(u32::from(b'/'));
-                points
-            }
-            PyValue::Bytes(_) => {
-                return Err(raised(
-                    "TypeError",
-                    "a bytes-like object is required, not 'str'".to_string(),
-                    in_generator(GENEXPR_RSTRIP_CALL),
-                ))
-            }
-            other => {
-                return Err(at(
-                    no_attribute(other, "rstrip", in_generator(GENEXPR_RSTRIP_ATTR)),
-                    vec![
-                        Step::Arg(0),
-                        Step::Key("nodes".to_string()),
-                        Step::Index(*position),
-                        Step::Key("work_dir".to_string()),
-                    ],
-                ))
-            }
         };
-        match tik.peel() {
-            PyValue::Str(text) => {
-                if text.code_points().starts_with(&prefix) {
-                    return Ok(Some(work_dir));
-                }
-            }
-            _ => {
-                return Err(raised(
-                    "TypeError",
-                    "startswith first arg must be bytes or a tuple of bytes, not str".to_string(),
-                    in_generator(GENEXPR_STARTSWITH_CALL),
-                ))
-            }
+        let Some(work_text) = work_dir.as_str() else {
+            return Err(at(
+                no_attribute(
+                    type_name(work_dir),
+                    "rstrip",
+                    in_generator(GENEXPR_RSTRIP_ATTR),
+                ),
+                vec![
+                    Step::Arg(0),
+                    Step::Key("nodes".to_string()),
+                    Step::Index(*position),
+                    Step::Key("work_dir".to_string()),
+                ],
+            ));
+        };
+        let prefix = work_text.trim_end_matches('/');
+        if path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return Ok(Some(work_dir));
         }
     }
     Ok(None)
 }
 
-/// Which Python object a NaN role is, for the dictionary key identity (`nan != nan`: only the same object is the same key). A
-/// loader that makes NaNs objects (`load_yaml_objects`) hands out one shared `.nan`, one object per other NaN node and the
-/// same object for an alias: the allocation is the identity. A plain float is an object nobody else refers to.
-fn nan_origin(role: &PyValue, index: usize) -> usize {
-    match role {
-        PyValue::Shared(object) => Arc::as_ptr(object) as *const () as usize,
-        _ => usize::MAX - index,
-    }
-}
-
-/// `{(node.get("role") or "node%d" % i): effective_model_source(node, ms) for i, node in enumerate(nodes) if isinstance(node, dict)}`.
-///
-/// A key is whatever Python hashes: text, numbers (`1`, `1.0` and `True` are one key), `None`-free (a falsy role falls back to
-/// `node<i>`), dates and byte strings (valid keys; only a later `json.dumps` refuses them); a list, dict or set is
-/// `TypeError: unhashable type`. A repeated key keeps its first position and the first key object and takes the last value.
-fn effective_sources(nodes: &PyValue, ms: &PyValue) -> Result<PyValue, GateFailure> {
-    let mut out = PyDict::new();
-    for (index, node) in dict_members(nodes).unwrap_or_default() {
-        let key = match node.get("role").filter(|value| value.is_truthy()) {
-            None => DictKey::Str(PyStr::new(&format!("node{index}"))),
-            Some(role) if unhashable(role) => {
+/// Resolve role keys in node order, retaining the first key and replacing its mode on a collision.
+fn effective_sources(
+    members: &[(usize, &Map<String, Value>)],
+    top_level: &Value,
+) -> Result<Vec<(ManifestKey, String)>, GateFailure> {
+    let mut sources: Vec<(ManifestKey, String)> = Vec::with_capacity(members.len());
+    for &(index, node) in members {
+        let key = match node.get("role").filter(|value| truthy(value)) {
+            None => ManifestKey::Text(format!("node{index}")),
+            Some(Value::String(role)) => ManifestKey::Text(role.clone()),
+            Some(Value::Bool(role)) => ManifestKey::Bool(*role),
+            Some(Value::Number(role)) => {
+                if let Some(value) = role.as_i64() {
+                    ManifestKey::Int(value.into())
+                } else if let Some(value) = role.as_u64() {
+                    ManifestKey::Int(value.into())
+                } else {
+                    ManifestKey::Float(role.as_f64().expect("a JSON float"))
+                }
+            }
+            Some(role) => {
                 return Err(raised(
                     "TypeError",
-                    format!("unhashable type: '{}'", role.type_name()),
+                    format!("unhashable type: '{}'", type_name(role)),
                     vec![EFFECTIVE_KEY],
-                ))
+                ));
             }
-            Some(role) => dict_key(role, nan_origin(role, index)),
         };
-        out.insert_key(
-            key,
-            effective_model_source(&PyValue::Dict(node.clone()), ms),
-        );
+        let mode = effective_source(node, top_level)
+            .as_str()
+            .expect("validated model source");
+        if let Some((_, previous)) = sources.iter_mut().find(|(role, _)| role.same_key(&key)) {
+            mode.clone_into(previous);
+        } else {
+            sources.push((key, mode.to_owned()));
+        }
     }
-    Ok(PyValue::Dict(out))
+    Ok(sources)
 }
-
-#[path = "manifest_gate_api.rs"]
-pub mod api;

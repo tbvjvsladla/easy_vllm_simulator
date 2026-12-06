@@ -1,23 +1,30 @@
-//! The command line shared by the normal JSON-lines programs of the fetch components: `<program> evaluate-jsonl [--input-fd FD]`.
+//! The command line shared by the upstream JSONL and synchronous event programs.
 //!
 //! `--input-fd FD` only chooses the channel the requests are read from: a readable descriptor the caller passed to this process, above 2;
 //! standard input is then left alone. Nothing else selects a file, a program or a provider.
 
-use agent_runtime_support::failure::Failure;
+use crate::events::read_request;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
+use recipe_runtime::operation_record::render_line;
 use recipe_runtime::stdio::os_failure;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
 
+const JSONL_USAGE: &str = "evaluate-jsonl [--input-fd FD]";
+const EVENT_USAGE: &str =
+    "constants | evaluate-jsonl [--input-fd FD] | evaluate-events --input-fd FD";
+
 /// What a program turns the request bytes into: all its response lines, or the failure to render them.
-pub type Evaluate = fn(&[u8]) -> Result<Vec<u8>, Failure>;
+pub type Evaluate = fn(&[u8]) -> Result<Vec<u8>, OperationError>;
 
 fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     let mut out = std::io::stdout().lock();
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line();
             let _ = writeln!(
                 std::io::stderr(),
                 "{program}: cannot write standard output: {line}"
@@ -27,10 +34,10 @@ fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     }
 }
 
-fn usage(program: &str, problem: &str) -> ExitCode {
+fn usage(program: &str, syntax: &str, problem: &str) -> ExitCode {
     let _ = writeln!(
         std::io::stderr(),
-        "{program}: {problem}\nusage: {program} evaluate-jsonl [--input-fd FD]"
+        "{program}: {problem}\nusage: {program} {syntax}"
     );
     ExitCode::from(2)
 }
@@ -42,16 +49,53 @@ fn failed(program: &str, problem: &str) -> ExitCode {
 
 /// Runs `program`'s command line over this process's arguments, standard streams and descriptors.
 pub fn run(program: &str, evaluate: Evaluate) -> ExitCode {
+    run_channel(program, |bytes| evaluate(&bytes).map_err(failure_line))
+}
+
+/// Runs an evaluator whose recursive wire decoder needs a larger stack.
+pub fn run_with_stack<E>(program: &str, prepare: impl FnOnce() -> E) -> ExitCode
+where
+    E: FnOnce(&[u8]) -> Result<Vec<u8>, OperationError> + Send + 'static,
+{
+    run_channel(program, |bytes| {
+        let evaluate = prepare();
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || evaluate(&bytes))
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "the evaluation panicked".to_string())?
+            .map_err(failure_line)
+    })
+}
+
+fn failure_line(failure: OperationError) -> String {
+    failure.line()
+}
+
+fn run_channel(
+    program: &str,
+    evaluate: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let Some((command, rest)) = arguments.split_first() else {
-        return usage(program, "a command is required");
+        return usage(program, JSONL_USAGE, "a command is required");
     };
     if command != "evaluate-jsonl" {
-        return usage(program, "unknown command or arguments");
+        return usage(program, JSONL_USAGE, "unknown command or arguments");
     }
+    evaluate_channel(program, JSONL_USAGE, rest, evaluate)
+}
+
+fn evaluate_channel(
+    program: &str,
+    syntax: &str,
+    rest: &[String],
+    evaluate: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+) -> ExitCode {
     let descriptor = match input_fd_option(rest) {
         Ok(descriptor) => descriptor,
-        Err(problem) => return usage(program, &problem),
+        Err(problem) => return usage(program, syntax, &problem),
     };
     let mut bytes = Vec::new();
     let read = match descriptor {
@@ -65,11 +109,65 @@ pub fn run(program: &str, evaluate: Evaluate) -> ExitCode {
         None => std::io::stdin().lock().read_to_end(&mut bytes),
     };
     if let Err(error) = read {
-        let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+        let line = os_failure(&error).line();
         return failed(program, &format!("cannot read the requests: {line}"));
     }
-    match evaluate(&bytes) {
+    match evaluate(bytes) {
         Ok(out) => deliver(program, &out),
-        Err(failure) => failed(program, &failure.line().to_utf8().unwrap_or_default()),
+        Err(problem) => failed(program, &problem),
+    }
+}
+
+/// Runs the resolver or layout wire. Event mode owns one inherited descriptor for the request and ACKs.
+pub fn run_with_events(
+    program: &str,
+    constants: impl FnOnce() -> Result<Record, String>,
+    evaluate: impl FnOnce(&[u8]) -> Result<Vec<u8>, OperationError>,
+    run_events: impl FnOnce(&[u8], &mut dyn Write, &mut dyn BufRead) -> Result<(), String>,
+) -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let Some((command, rest)) = arguments.split_first() else {
+        return usage(program, EVENT_USAGE, "a command is required");
+    };
+    match command.as_str() {
+        "constants" if rest.is_empty() => {
+            match constants()
+                .and_then(|value| render_line(&value).map_err(|error| error.to_string()))
+            {
+                Ok(text) => deliver(program, format!("{text}\n").as_bytes()),
+                Err(problem) => failed(program, &problem),
+            }
+        }
+        "evaluate-jsonl" => evaluate_channel(program, EVENT_USAGE, rest, |bytes| {
+            evaluate(&bytes).map_err(failure_line)
+        }),
+        "evaluate-events" => {
+            let number = match input_fd_option(rest) {
+                Ok(Some(number)) => number,
+                Ok(None) => {
+                    return usage(program, EVENT_USAGE, "evaluate-events needs --input-fd FD")
+                }
+                Err(problem) => return usage(program, EVENT_USAGE, &problem),
+            };
+            // SAFETY: the caller transferred this validated protocol descriptor, above 2, for
+            // a single adoption by the event command. Standard input remains caller-owned.
+            let mut channel = match unsafe { adopt_input_fd(number) } {
+                Ok(file) => BufReader::new(file),
+                Err(problem) => return failed(program, &problem),
+            };
+            let request = match read_request(&mut channel) {
+                Ok(request) => request,
+                Err(problem) => return failed(program, &problem),
+            };
+            let mut events = std::io::stdout().lock();
+            match run_events(&request, &mut events, &mut channel) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(problem) => {
+                    let _ = writeln!(std::io::stderr(), "{program}: {problem}");
+                    ExitCode::from(3)
+                }
+            }
+        }
+        _ => usage(program, EVENT_USAGE, "unknown command or arguments"),
     }
 }

@@ -21,6 +21,8 @@
 //! arguments · L7 a full sweep's lite leg does not publish · L8 naming key cross-check · L9 measurement configuration
 //! table of the full report · L10 contract constants between the two skills.
 
+use agent_runtime_support::decimal;
+
 use crate::bench_naming::{bench_filename, measurement_ts};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, int, is_none, py_lstrip, py_str, py_strip, st,
@@ -28,22 +30,23 @@ use crate::bench_verify_support::{
 };
 use crate::captured_process::ChildSettings;
 use crate::classify_cell::{
-    bench_mode_kind, BENCH_MODE_LITE, BENCH_MODE_RECORD_NAME, BENCH_MODE_SOURCE_DECLARED_PREFIX,
+    bench_mode_kind_value, BENCH_MODE_LITE, BENCH_MODE_RECORD_NAME,
+    BENCH_MODE_SOURCE_DECLARED_PREFIX,
 };
-use crate::conformance::{py_equals, splitlines, Raised};
+use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::owner_bridge::OwnerBridge;
-use crate::pystr::{is_decimal_digit, PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use crate::render_report::{
-    lite_identity, Environment, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,
+    lite_identity_with_environment, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS,
+    MEASUREMENT_CONFIG_TITLE,
 };
 use crate::selftest_sweep_meta::{engine_log_line, BuildMeta, SweepMeta};
 use crate::verify_fixture::{
-    chmod, contains, copy2, dumps, get, is_file, or_default, read_text, repo_root_unknown_message,
-    run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_str,
-    write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
+    chmod, contains, copy2, dumps, get, is_file, read_text, repo_root_unknown_message,
+    run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_json_text,
+    write_str, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -68,8 +71,9 @@ const GATE_LAUNCHER_STUB: &str = ".claude/skills/terraforming_node/scripts/manif
 const GATE_LAUNCHER_TEXT: &str = "#!/bin/bash\n# selftest-lite-report-shim — 테라포밍 Flag 게이트 stub(이 시험의 대상이 아니다 · 실 게이트는 benchmark_info_only_gate 가 지킨다).\n[ \"${MANIFEST_CONTRACT_VALIDATE_ONLY:-}\" = 1 ] && exit 0\nexit 0\n";
 
 /// Scripts copied as text (read as UTF-8, written back) in the original's order.
-const COPIED_SCRIPTS: [&str; 14] = [
+const COPIED_SCRIPTS: [&str; 15] = [
     "bench_shell.sh",
+    "bench_serve.sh",
     "render_report.sh",
     "render_sweep_map.sh",
     "render_max_report.sh",
@@ -144,7 +148,7 @@ fn path_str(path: &Path) -> String {
 }
 
 fn raised_io(error: &std::io::Error, path: &Path) -> Raised {
-    Raised::os_error(&error_clone(error), &crate::verify_fixture::path_text(path))
+    Raised::os_error(&error_clone(error), path)
 }
 
 fn error_clone(error: &std::io::Error) -> std::io::Error {
@@ -397,35 +401,32 @@ fn measured_utc_shape(text: &str) -> bool {
             .iter()
             .zip(shape)
             .all(|(character, kind)| match kind {
-                'd' => is_decimal_digit(u32::from(*character)),
+                'd' => decimal::is_decimal(*character),
                 other => *character == other,
             })
 }
 
-fn load_raw(path: &Path) -> Result<PyValue, Raised> {
+fn load_raw(path: &Path) -> Result<Record, Raised> {
     crate::verify_fixture::load_json(path)
 }
 
-fn names_value(names: &[String]) -> PyValue {
-    PyValue::List(names.iter().map(|name| st(name)).collect())
+fn names_value(names: &[String]) -> Record {
+    Record::Array(names.iter().map(|name| st(name)).collect())
 }
 
-fn is_dict(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Dict(_))
+fn is_dict(value: &Record) -> bool {
+    matches!(value, Record::Object(_))
 }
 
 /// `(value or {}).get("bench_mode")`.
-fn mode_of(config: &PyValue) -> Result<PyValue, Raised> {
-    get(
-        &or_default(config.clone(), PyValue::Dict(PyDict::new())),
-        "bench_mode",
-    )
+fn published_mode(config: Option<&agent_runtime_support::serde_json::Value>) -> Option<&str> {
+    config?.get("bench_mode")?.as_str()
 }
 
 /// `raw.get(key, default)`: the default only for an absent key (an explicit null stays `None`).
-fn get_or(value: &PyValue, key: &str, default: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or_else(|| st(default))),
+fn get_or(value: &Record, key: &str, default: &str) -> Result<Record, Raised> {
+    match value {
+        Record::Object(_) => Ok(value.get(key).cloned().unwrap_or_else(|| st(default))),
         _ => get(value, key),
     }
 }
@@ -557,9 +558,9 @@ fn run_sandbox_cases(
         run.status == 0 && names.len() == 1,
         || tuple_text(vec![int(run.status), names_value(&names), st(&run.stderr)]),
     )?;
-    let empty_environment = PyValue::Dict(PyDict::new());
+    let empty_environment = Record::Object(Vec::new());
     let identity = if raw.is_truthy() {
-        lite_identity(&raw, &Environment::Mapping(&empty_environment))
+        lite_identity_with_environment(&raw, Some(&empty_environment))
             .map_err(Raised::from_failure)?
     } else {
         dict_of(vec![])
@@ -570,11 +571,11 @@ fn run_sandbox_cases(
                 &st("bench_report"),
                 &identity,
                 &get(&raw, "measured_utc")?,
-                &PyValue::None,
-                &PyValue::None,
+                &Record::Null,
+                &Record::Null,
             )
             .map_err(Raised::from_failure)?;
-            expected.equals(&names[0])
+            expected == names[0]
         }
         && bridge.publisher_name_matches(checks.console(), "bench_report", &names[0])?;
     checks.check(
@@ -596,7 +597,7 @@ fn run_sandbox_cases(
         || identity.repr(),
     )?;
     let measurement_config = if report_text.is_empty() {
-        PyValue::None
+        Record::Null
     } else {
         bridge.parse_measurement_config(checks.console(), &report_text)?
     };
@@ -641,10 +642,8 @@ fn run_sandbox_cases(
     let accepted = if report_text.is_empty() {
         false
     } else {
-        let config = bridge.publisher_measurement_config(checks.console(), &report_text)?;
-        let mode = mode_of(&config)?;
-        let lite_mode = bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")?;
-        py_equals(&mode, &lite_mode)
+        let config = bridge.publisher_measurement_config(&report_text);
+        published_mode(config.as_ref()) == Some(policy_publisher::LITE_BENCH_MODE)
     };
     checks.check(
         "L2 publish-lite-report 수용 술어가 참이다(발행기가 표를 파싱해 lite 리포트만 바인딩한다)",
@@ -652,19 +651,15 @@ fn run_sandbox_cases(
         String::new,
     )?;
     let named_time = measurement_ts(&st(&report_text)).map_err(Raised::from_failure)?;
-    let cond = match (&named_time, get(&raw, "measured_utc")?.peel()) {
-        (Some(left), PyValue::Str(right)) => left == right,
-        (None, PyValue::None) => true,
+    let cond = match (&named_time, get(&raw, "measured_utc")?) {
+        (Some(left), Record::String(right)) => right.as_str() == Some(left.as_str()),
+        (None, Record::Null) => true,
         _ => false,
     };
     checks.check(
         "L2 본문 측정시각 = raw 측정시각(같은 측정 판정 근거 · doc_naming.measurement_ts)",
         cond,
-        || {
-            named_time.as_ref().map_or("None".to_string(), |value| {
-                value.to_utf8().unwrap_or_default()
-            })
-        },
+        || named_time.clone().unwrap_or_else(|| "None".to_owned()),
     )?;
     let sweep_header = bridge.reader_constant(checks.console(), "REPORT_HEADER")?;
     checks.check(
@@ -751,7 +746,7 @@ fn run_sandbox_cases(
     // ── L5 no measurement time ──────────────────────────────────────────────────────────
     let without_time =
         crate::verify_fixture::without_key(load_raw(&sandbox.raw_path())?, "measured_utc")?;
-    write_text(&sandbox.root().join("bad_raw.json"), &dumps(&without_time)?)?;
+    write_json_text(&sandbox.root().join("bad_raw.json"), &dumps(&without_time)?)?;
     let run5 = sandbox.render(&[
         "--lite-only",
         "--lite-raw-json",
@@ -801,9 +796,9 @@ fn run_remaining_cases(
 ) -> Result<(), Raised> {
     // ── L7 a full sweep's lite leg does not publish ─────────────────────────────────────
     let sweep_text = read_text(&scripts_dir.join("sweep_bench.sh"))?;
-    let lite_calls: Vec<String> = splitlines(&PyStr::new(&sweep_text))
-        .iter()
-        .map(|line| line.to_utf8().unwrap_or_default())
+    let lite_calls: Vec<String> = splitlines(&sweep_text)
+        .into_iter()
+        .map(str::to_owned)
         .filter(|line| line.contains("lite_bench.sh") && py_lstrip(line).starts_with("bash "))
         .collect();
     let cond = lite_calls.len() == 1 && !lite_calls[0].contains("--publish-report");
@@ -824,7 +819,7 @@ fn run_remaining_cases(
 
     // ── L8 naming key cross-check (embedded sweep program, executed, against lite_identity) ──
     let meta_source = SweepMeta::load(scripts_dir)?;
-    let empty_environment = PyValue::Dict(PyDict::new());
+    let empty_environment = Record::Object(Vec::new());
     for (label, engine) in [
         ("엔진 로그 있음", Some(("fp8", "fp8"))),
         ("엔진 로그 없음", None),
@@ -835,7 +830,7 @@ fn run_remaining_cases(
         };
         let meta = meta_source.build_meta(checks.console(), &arguments)?;
         let directory = TemporaryDirectory::create("lite-identity.")?;
-        let identity = (|| -> Result<PyValue, Raised> {
+        let identity = (|| -> Result<Record, Raised> {
             let base = directory.path();
             write_str(
                 &base.join("cfg.yaml"),
@@ -863,7 +858,7 @@ fn run_remaining_cases(
                 ("engine_log", st(&path_str(&base.join("engine.log")))),
                 ("topology", st("single")),
             ]);
-            lite_identity(&raw, &Environment::Mapping(&empty_environment))
+            lite_identity_with_environment(&raw, Some(&empty_environment))
                 .map_err(Raised::from_failure)
         })();
         directory.close()?;
@@ -871,7 +866,7 @@ fn run_remaining_cases(
         let keys = ["model", "model_source", "gpu_key", "vllm_version"];
         let mut same = true;
         for key in keys {
-            if !py_equals(&get(&meta, key)?, &get(&identity, key)?) {
+            if !record_eq(&get(&meta, key)?, &get(&identity, key)?) {
                 same = false;
                 break;
             }
@@ -882,7 +877,7 @@ fn run_remaining_cases(
             ),
             same,
             || -> Result<String, Raised> {
-                let pick = |document: &PyValue| -> Result<PyValue, Raised> {
+                let pick = |document: &Record| -> Result<Record, Raised> {
                     Ok(dict_of(
                         keys.iter()
                             .map(|key| Ok((*key, get(document, key)?)))
@@ -901,15 +896,15 @@ fn run_remaining_cases(
 
     // ── L10 the contract constants between the two skills ───────────────────────────────
     let title = bridge.reader_constant(checks.console(), "MEASUREMENT_CONFIG_TITLE")?;
-    let cond = py_equals(&title, &st(MEASUREMENT_CONFIG_TITLE)) && {
+    let cond = record_eq(&title, &st(MEASUREMENT_CONFIG_TITLE)) && {
         let keys = bridge.reader_constant(checks.console(), "MEASUREMENT_CONFIG_KEYS")?;
-        py_equals(
-            &PyValue::Tuple(match keys.peel() {
-                PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
+        record_eq(
+            &Record::Array(match &keys {
+                Record::Array(items) => items.clone(),
                 _ => Vec::new(),
             }),
-            &PyValue::Tuple(MEASUREMENT_CONFIG_KEYS.iter().map(|key| st(key)).collect()),
-        ) && matches!(keys.peel(), PyValue::List(_) | PyValue::Tuple(_))
+            &Record::Array(MEASUREMENT_CONFIG_KEYS.iter().map(|key| st(key)).collect()),
+        ) && matches!(keys, Record::Array(_))
     };
     checks.check(
         "L10 측정 구성 표 제목·키가 writer(render_report)와 reader(render_bench_section)에서 같다",
@@ -924,13 +919,13 @@ fn run_remaining_cases(
     )?;
     checks.check(
         "L10 lite 도구 토큰이 sweep_bench 조립부의 도구 기본 토큰과 같은 철자다",
-        py_equals(&default_tool, &st(LITE_BENCH_TOOL)),
+        record_eq(&default_tool, &st(LITE_BENCH_TOOL)),
         String::new,
     )?;
     let lite_mode = bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")?;
     checks.check(
         "L10 publish-lite-report 가 받는 bench_mode 토큰 = classify_cell 어휘의 lite",
-        py_equals(&lite_mode, &st(BENCH_MODE_LITE)),
+        record_eq(&lite_mode, &st(BENCH_MODE_LITE)),
         String::new,
     )?;
     Ok(())
@@ -960,7 +955,7 @@ fn full_report_cases(
         ),
         (
             "levels",
-            PyValue::List(vec![dict_of(vec![
+            Record::Array(vec![dict_of(vec![
                 ("level", int(1)),
                 ("status", st("ok")),
                 (
@@ -982,10 +977,10 @@ fn full_report_cases(
                 ("completed_by_level", dict_of(vec![("1", int(2))])),
             ]),
         ),
-        ("truncated", PyValue::List(vec![])),
+        ("truncated", Record::Array(vec![])),
     ]);
-    write_text(&base.join("sweep_index.json"), &dumps(&index)?)?;
-    write_text(
+    write_json_text(&base.join("sweep_index.json"), &dumps(&index)?)?;
+    write_json_text(
         &base.join("verdict.json"),
         &dumps(&dict_of(vec![
             ("verdict", st("PASS")),
@@ -995,15 +990,14 @@ fn full_report_cases(
 
     let full_render = |checks: &mut BracketChecks<'_>,
                        bridge: &mut OwnerBridge,
-                       record: Option<PyValue>|
-     -> Result<(TextRun, PyValue), Raised> {
+                       record: Option<Record>|
+     -> Result<(TextRun, Record), Raised> {
         let record_path = base.join(BENCH_MODE_RECORD_NAME);
         match record {
             None => unlink_if_present(&record_path)?,
-            Some(PyValue::Dict(map)) => {
-                let mut document = map.clone();
+            Some(mut document @ Record::Object(_)) => {
                 document.set("sweep_index_generated_utc", st(generated));
-                write_text(&record_path, &dumps(&PyValue::Dict(document))?)?;
+                write_json_text(&record_path, &dumps(&document)?)?;
             }
             Some(_) => unreachable!("the L9 records are objects"),
         }
@@ -1020,7 +1014,7 @@ fn full_report_cases(
         let config = if run.status == 0 {
             bridge.parse_measurement_config(checks.console(), &run.stdout)?
         } else {
-            PyValue::None
+            Record::Null
         };
         Ok((run, config))
     };
@@ -1046,16 +1040,12 @@ fn full_report_cases(
         cond,
         || tuple_text(vec![st(&run.stderr), down.clone()]),
     )?;
-    let lite_token = |bridge: &mut OwnerBridge, checks: &mut BracketChecks<'_>| {
-        bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")
-    };
-    let first = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-    let cond = py_equals(&mode_of(&first)?, &lite_token(bridge, checks)?)
-        && {
-            let second = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-            bench_mode_kind(&second) == "downgraded-lite"
-        }
-        && py_equals(
+    let config = bridge.publisher_measurement_config(&run.stdout);
+    let cond = published_mode(config.as_ref()) == Some(policy_publisher::LITE_BENCH_MODE)
+        && config
+            .as_ref()
+            .is_some_and(|config| bench_mode_kind_value(config) == "downgraded-lite")
+        && record_eq(
             &bridge.parse_report_level_count(checks.console(), &run.stdout)?,
             &int(1),
         )
@@ -1068,8 +1058,8 @@ fn full_report_cases(
     let full = dict_of(vec![
         ("bench_mode", st("full")),
         ("bench_mode_source", st("runs[] 집계(판정점 완주 3)")),
-        ("downgrade_reason", PyValue::None),
-        ("downgrade_reason_source", PyValue::None),
+        ("downgrade_reason", Record::Null),
+        ("downgrade_reason_source", Record::Null),
         ("downgrade_correlation", st("not_applicable")),
     ]);
     let (run, full_config) = full_render(checks, bridge, Some(full))?;
@@ -1077,9 +1067,8 @@ fn full_report_cases(
         && get_eq_text(&full_config, "bench_mode", "full")?
         && get_eq_text(&full_config, "bench_mode_kind", "full")?
         && {
-            let config = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-            let lite = lite_token(bridge, checks)?;
-            !py_equals(&mode_of(&config)?, &lite)
+            let config = bridge.publisher_measurement_config(&run.stdout);
+            published_mode(config.as_ref()) != Some(policy_publisher::LITE_BENCH_MODE)
         };
     checks.check(
         "★L9 음성대조 full 기록 → bench_mode=full · 발행기 표 판독도 lite 가 아니다(full 리포트를 lite 로 바인딩할 수 없다)",

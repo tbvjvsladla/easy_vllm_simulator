@@ -4,19 +4,35 @@
 use crate::gitx;
 use crate::pytext::{self, py_splitlines, py_strip, take_chars};
 use crate::tempdir::TempDir;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_UNREADABLE: i32 = 2;
-pub const ALWAYS_LOADED: [&str; 3] = ["CLAUDE.md", ".claude/rules/workflow.md", ".claude/rules/docs.md"];
+pub const ALWAYS_LOADED: [&str; 3] = [
+    "CLAUDE.md",
+    ".claude/rules/workflow.md",
+    ".claude/rules/docs.md",
+];
 pub const MIN_SENTENCE_CHARS: usize = 40;
 
-fn s(v: &str) -> PyValue {
-    PyValue::Str(PyStr::new(v))
+fn s(v: &str) -> Value {
+    Value::String(v.to_string())
+}
+
+/// `type(v).__name__` of a JSON value (the AttributeError text of the registry read names it).
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
 }
 
 fn layer_pathspec() -> &'static str {
@@ -34,19 +50,30 @@ fn git_ls(root: &str, specs: &[&str]) -> Vec<String> {
 }
 
 pub fn constitution_files(root: &str) -> Vec<String> {
-    let set: BTreeSet<String> = git_ls(root, &["CLAUDE.md", ".claude/rules/*.md", layer_pathspec()]).into_iter().collect();
+    let set: BTreeSet<String> =
+        git_ls(root, &["CLAUDE.md", ".claude/rules/*.md", layer_pathspec()])
+            .into_iter()
+            .collect();
     set.into_iter().collect()
 }
 
 pub fn prose_files(root: &str) -> Vec<String> {
     let mut v = constitution_files(root);
-    v.extend(git_ls(root, &[".claude/skills/*/SKILL.md", ".claude/skills/*/references/**/*.md"]));
+    v.extend(git_ls(
+        root,
+        &[
+            ".claude/skills/*/SKILL.md",
+            ".claude/skills/*/references/**/*.md",
+        ],
+    ));
     let set: BTreeSet<String> = v.into_iter().collect();
     set.into_iter().collect()
 }
 
 fn read_text(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok())
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
 }
 
 fn normalize(line: &str) -> String {
@@ -66,7 +93,9 @@ pub fn duplicate_lines(root: &str) -> Vec<Dup> {
     let contract = pytext::re_match(r"^\*\*topology:");
     let mut index: Vec<(String, BTreeSet<String>)> = Vec::new();
     for rel in constitution_files(root) {
-        let Some(text) = read_text(&Path::new(root).join(&rel)) else { continue };
+        let Some(text) = read_text(&Path::new(root).join(&rel)) else {
+            continue;
+        };
         for raw in py_splitlines(&text) {
             let norm = normalize(raw);
             if norm.chars().count() < MIN_SENTENCE_CHARS || pytext::search(&noise, raw) {
@@ -90,10 +119,18 @@ pub fn duplicate_lines(root: &str) -> Vec<Dup> {
     let mut out: Vec<Dup> = index
         .into_iter()
         .filter(|(_, f)| f.len() > 1)
-        .map(|(n, f)| Dup { sentence: take_chars(&n, 160), files: f.into_iter().collect() })
+        .map(|(n, f)| Dup {
+            sentence: take_chars(&n, 160),
+            files: f.into_iter().collect(),
+        })
         .collect();
     // sorted(key=(-len(files), sentence)): stable, Python str ordering = code point order
-    out.sort_by(|a, b| b.files.len().cmp(&a.files.len()).then_with(|| a.sentence.cmp(&b.sentence)));
+    out.sort_by(|a, b| {
+        b.files
+            .len()
+            .cmp(&a.files.len())
+            .then_with(|| a.sentence.cmp(&b.sentence))
+    });
     out
 }
 
@@ -108,10 +145,19 @@ pub fn always_loaded_bytes(root: &str) -> (Vec<(String, Option<u64>)>, u64) {
     };
     for rel in ALWAYS_LOADED {
         let p = Path::new(root).join(rel);
-        put(rel.to_string(), if p.is_file() { std::fs::metadata(&p).ok().map(|m| m.len()) } else { None });
+        put(
+            rel.to_string(),
+            if p.is_file() {
+                std::fs::metadata(&p).ok().map(|m| m.len())
+            } else {
+                None
+            },
+        );
     }
     for rel in git_ls(root, &[".claude/rules/*.topology.md"]) {
-        let size = std::fs::metadata(Path::new(root).join(&rel)).map(|m| m.len()).ok();
+        let size = std::fs::metadata(Path::new(root).join(&rel))
+            .map(|m| m.len())
+            .ok();
         put(rel, size);
     }
     let total = sizes.iter().filter_map(|(_, v)| *v).sum();
@@ -127,21 +173,36 @@ pub fn ghost_policy_ids(root: &str) -> Ghosts {
     let reg = Path::new(root).join(".claude/policies/registry.yaml");
     let declared: Result<BTreeSet<Option<String>>, String> = (|| {
         let bytes = std::fs::read(&reg).map_err(|e| {
-            format!("[Errno {}] {}: {}", e.raw_os_error().unwrap_or(0), os_message(&e), pytext::py_repr_str(&reg.to_string_lossy()))
+            format!(
+                "[Errno {}] {}: {}",
+                e.raw_os_error().unwrap_or(0),
+                os_message(&e),
+                pytext::py_repr_str(&reg.to_string_lossy())
+            )
         })?;
-        let text = pyjson::decode_file_text(&bytes).map_err(|e| e.to_string())?;
-        let doc = pyjson::loads_text(&text).map_err(|e| e.to_string())?;
-        let PyValue::Dict(d) = doc.peel() else { return Err("string indices must be integers, not 'str'".into()) };
-        let Some(pol) = d.get("policies") else { return Err("'policies'".into()) };
-        let PyValue::List(items) = pol.peel() else { return Err("'policies' is not a list".into()) };
+        let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let Value::Object(d) = &doc else {
+            return Err("string indices must be integers, not 'str'".into());
+        };
+        let Some(pol) = d.get("policies") else {
+            return Err("'policies'".into());
+        };
+        let Value::Array(items) = pol else {
+            return Err("'policies' is not a list".into());
+        };
         let mut out = BTreeSet::new();
         for p in items {
-            match p.peel() {
-                PyValue::Dict(pd) => out.insert(match pd.get("policy_id").map(|v| v.peel()) {
-                    Some(PyValue::Str(t)) => t.to_utf8(),
+            match p {
+                Value::Object(pd) => out.insert(match pd.get("policy_id") {
+                    Some(Value::String(t)) => Some(t.clone()),
                     _ => None,
                 }),
-                other => return Err(format!("'{}' object has no attribute 'get'", other.type_name())),
+                other => {
+                    return Err(format!(
+                        "'{}' object has no attribute 'get'",
+                        type_name(other)
+                    ))
+                }
             };
         }
         Ok(out)
@@ -151,9 +212,12 @@ pub fn ghost_policy_ids(root: &str) -> Ghosts {
         Err(e) => return Ghosts::Error(format!("registry 를 읽지 못했다({e}): {}", reg.display())),
     };
     let rx = pytext::re(r"policy:([A-Z][A-Z0-9_]{3,})");
-    let mut ghosts: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut ghosts: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for rel in prose_files(root) {
-        let Some(text) = read_text(&Path::new(root).join(&rel)) else { continue };
+        let Some(text) = read_text(&Path::new(root).join(&rel)) else {
+            continue;
+        };
         for id in pytext::findall(&rx, &text) {
             if !declared.contains(&Some(id.clone())) {
                 ghosts.entry(id).or_default().push(rel.clone());
@@ -182,7 +246,12 @@ fn os_message(e: &std::io::Error) -> String {
 
 pub enum Router {
     Error(String),
-    Obs { skill_md_lines: usize, dated: usize, ref_files: usize, ref_lines: usize },
+    Obs {
+        skill_md_lines: usize,
+        dated: usize,
+        ref_files: usize,
+        ref_lines: usize,
+    },
 }
 
 pub fn skill_router_observation(root: &str) -> Router {
@@ -194,7 +263,10 @@ pub fn skill_router_observation(root: &str) -> Router {
     let lines = py_splitlines(&text);
     let refs = git_ls(
         root,
-        &[".claude/skills/terraforming_node/references/**/*.md", ".claude/skills/terraforming_node/references/*.md"],
+        &[
+            ".claude/skills/terraforming_node/references/**/*.md",
+            ".claude/skills/terraforming_node/references/*.md",
+        ],
     );
     let mut ref_lines = 0;
     for rel in &refs {
@@ -225,81 +297,115 @@ pub fn lint(root: &str) -> Lint {
     let (sizes, total) = always_loaded_bytes(root);
     let ghosts = ghost_policy_ids(root);
     let router = skill_router_observation(root);
-    Lint { dups, sizes, total, ghosts, router }
+    Lint {
+        dups,
+        sizes,
+        total,
+        ghosts,
+        router,
+    }
 }
 
-fn strs(v: &[String]) -> PyValue {
-    PyValue::List(v.iter().map(|x| s(x)).collect())
+fn strs(v: &[String]) -> Value {
+    Value::Array(v.iter().map(|x| s(x)).collect())
 }
 
-pub fn to_value(r: &Lint) -> PyValue {
-    let mut d = PyDict::new();
-    d.set("schema_version", PyValue::int(1));
-    d.set("verdict", s("INFO"));
-    d.set(
+/// `d["k"] = v` on an insertion-ordered object.
+fn set(d: &mut Map<String, Value>, k: &str, v: Value) {
+    d.insert(k.to_string(), v);
+}
+
+pub fn to_value(r: &Lint) -> Value {
+    let mut d = Map::new();
+    set(&mut d, "schema_version", Value::from(1));
+    set(&mut d, "verdict", s("INFO"));
+    set(
+        &mut d,
         "duplicate_sentences",
-        PyValue::List(
+        Value::Array(
             r.dups
                 .iter()
                 .map(|x| {
-                    let mut e = PyDict::new();
-                    e.set("sentence", s(&x.sentence));
-                    e.set("files", strs(&x.files));
-                    PyValue::Dict(e)
+                    let mut e = Map::new();
+                    set(&mut e, "sentence", s(&x.sentence));
+                    set(&mut e, "files", strs(&x.files));
+                    Value::Object(e)
                 })
                 .collect(),
         ),
     );
-    let mut al = PyDict::new();
-    let mut files = PyDict::new();
+    let mut al = Map::new();
+    let mut files = Map::new();
     for (k, v) in &r.sizes {
-        files.set(k, v.map_or(PyValue::None, |n| PyValue::int(n as i64)));
+        set(
+            &mut files,
+            k,
+            v.map_or(Value::Null, |n| Value::from(n as i64)),
+        );
     }
-    al.set("files", PyValue::Dict(files));
-    al.set("total_bytes", PyValue::int(r.total as i64));
-    al.set("note", s("임계 없음 -- 숫자는 보여 주되 이 린트는 차단하지 않는다"));
-    d.set("always_loaded", PyValue::Dict(al));
-    d.set(
+    set(&mut al, "files", Value::Object(files));
+    set(&mut al, "total_bytes", Value::from(r.total as i64));
+    set(
+        &mut al,
+        "note",
+        s("임계 없음 -- 숫자는 보여 주되 이 린트는 차단하지 않는다"),
+    );
+    set(&mut d, "always_loaded", Value::Object(al));
+    set(
+        &mut d,
         "ghost_policy_ids",
         match &r.ghosts {
             Ghosts::Error(e) => {
-                let mut g = PyDict::new();
-                g.set("error", s(e));
-                PyValue::List(vec![PyValue::Dict(g)])
+                let mut g = Map::new();
+                set(&mut g, "error", s(e));
+                Value::Array(vec![Value::Object(g)])
             }
-            Ghosts::Found(v) => PyValue::List(
+            Ghosts::Found(v) => Value::Array(
                 v.iter()
                     .map(|(k, files, n)| {
-                        let mut g = PyDict::new();
-                        g.set("policy_id", s(k));
-                        g.set("referenced_in", strs(files));
-                        g.set("count", PyValue::int(*n as i64));
-                        PyValue::Dict(g)
+                        let mut g = Map::new();
+                        set(&mut g, "policy_id", s(k));
+                        set(&mut g, "referenced_in", strs(files));
+                        set(&mut g, "count", Value::from(*n as i64));
+                        Value::Object(g)
                     })
                     .collect(),
             ),
         },
     );
-    let mut sr = PyDict::new();
+    let mut sr = Map::new();
     match &r.router {
-        Router::Error(e) => sr.set("error", s(e)),
-        Router::Obs { skill_md_lines, dated, ref_files, ref_lines } => {
-            sr.set("skill_md_lines", PyValue::int(*skill_md_lines as i64));
-            sr.set("dated_narrative_lines", PyValue::int(*dated as i64));
-            sr.set("references_files", PyValue::int(*ref_files as i64));
-            sr.set("references_lines", PyValue::int(*ref_lines as i64));
-            sr.set("note", s("관측만 -- 줄 수·서사 비율은 합격 조건이 아니다(plan_26091210 §3.8)"));
+        Router::Error(e) => set(&mut sr, "error", s(e)),
+        Router::Obs {
+            skill_md_lines,
+            dated,
+            ref_files,
+            ref_lines,
+        } => {
+            set(
+                &mut sr,
+                "skill_md_lines",
+                Value::from(*skill_md_lines as i64),
+            );
+            set(&mut sr, "dated_narrative_lines", Value::from(*dated as i64));
+            set(&mut sr, "references_files", Value::from(*ref_files as i64));
+            set(&mut sr, "references_lines", Value::from(*ref_lines as i64));
+            set(
+                &mut sr,
+                "note",
+                s("관측만 -- 줄 수·서사 비율은 합격 조건이 아니다(plan_26091210 §3.8)"),
+            );
         }
     }
-    d.set("skill_router", PyValue::Dict(sr));
-    PyValue::Dict(d)
+    set(&mut d, "skill_router", Value::Object(sr));
+    Value::Object(d)
 }
 
 fn thousands(n: u64) -> String {
     let t = n.to_string();
     let mut out = String::new();
     for (i, c) in t.chars().enumerate() {
-        if i > 0 && (t.len() - i) % 3 == 0 {
+        if i > 0 && (t.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -317,7 +423,15 @@ pub fn render(r: &Lint) -> String {
         }
     }
     let n = r.dups.len();
-    out.push(format!("  파일 간 중복 문장 {}건{}", n, if n > 0 { " -- red flag: 같은 규칙이 두 층에 있다" } else { "" }));
+    out.push(format!(
+        "  파일 간 중복 문장 {}건{}",
+        n,
+        if n > 0 {
+            " -- red flag: 같은 규칙이 두 층에 있다"
+        } else {
+            ""
+        }
+    ));
     for d in r.dups.iter().take(20) {
         out.push(format!("    {}", d.files.join(" · ")));
         out.push(format!("      {}", d.sentence));
@@ -325,7 +439,13 @@ pub fn render(r: &Lint) -> String {
     if n > 20 {
         out.push(format!("    ... 외 {}건(전수는 --format json)", n - 20));
     }
-    if let Router::Obs { skill_md_lines, dated, ref_files, ref_lines } = &r.router {
+    if let Router::Obs {
+        skill_md_lines,
+        dated,
+        ref_files,
+        ref_lines,
+    } = &r.router
+    {
         out.push(format!(
             "  terraforming_node 라우터(관측) SKILL.md {skill_md_lines}줄 · 날짜 개정 서사 {dated}줄 · references {ref_files}파일/{ref_lines}줄"
         ));
@@ -346,14 +466,19 @@ pub fn render(r: &Lint) -> String {
 }
 
 fn fail(name: &str, got: &str) -> i32 {
-    eprintln!("Traceback (most recent call last):\nRuntimeError: [constitution_lint] self-test FAIL: {name} (got={got})");
+    eprintln!("constitution_lint: self-test failed: {name} (got={got})");
     1
 }
 
 pub fn self_test() -> i32 {
     let td = TempDir::new();
     let root = td.s();
-    let init = gitx::run("git", &["init", "-q", "-b", "single-node", &root], None, None);
+    let init = gitx::run(
+        "git",
+        &["init", "-q", "-b", "single-node", &root],
+        None,
+        None,
+    );
     if init.code != 0 {
         eprint!("{}", init.err_text());
         return 1;
@@ -363,14 +488,29 @@ pub fn self_test() -> i32 {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
         std::fs::write(p, text).expect("fixture");
     };
-    w(".claude/policies/registry.yaml", r#"{"schema_version": 2, "policies": [{"policy_id": "REAL_ONE"}]}"#);
+    w(
+        ".claude/policies/registry.yaml",
+        r#"{"schema_version": 2, "policies": [{"policy_id": "REAL_ONE"}]}"#,
+    );
     let shared = "이 문장은 두 파일에 똑같이 적혀 있어 중복으로 잡혀야 하는 충분히 긴 문장이다.";
-    w("CLAUDE.md", &format!("# c\n{shared}\npolicy:REAL_ONE 과 policy:GHOST_ONE 과 policy:REAL_ONE.C2 를 쓴다.\n"));
+    w(
+        "CLAUDE.md",
+        &format!(
+            "# c\n{shared}\npolicy:REAL_ONE 과 policy:GHOST_ONE 과 policy:REAL_ONE.C2 를 쓴다.\n"
+        ),
+    );
     w(".claude/rules/workflow.md", &format!("# w\n{shared}\n"));
-    let _ = gitx::git(&root, &["add", "-A"]);
+    let add = gitx::git(&root, &["add", "-A"]);
+    if add.code != 0 {
+        eprint!("{}", add.err_text());
+        return 1;
+    }
     let res = lint(&root);
     let dup_files: Vec<Vec<String>> = res.dups.iter().map(|d| d.files.clone()).collect();
-    let want = vec![".claude/rules/workflow.md".to_string(), "CLAUDE.md".to_string()];
+    let want = vec![
+        ".claude/rules/workflow.md".to_string(),
+        "CLAUDE.md".to_string(),
+    ];
     if !dup_files.contains(&want) {
         return fail("양성: 파일 간 중복 문장 검출", &format!("{dup_files:?}"));
     }
@@ -379,12 +519,18 @@ pub fn self_test() -> i32 {
         Ghosts::Error(_) => vec![],
     };
     if ids != ["GHOST_ONE"] {
-        return fail("유령 ID 는 GHOST_ONE 하나 -- 절 접미사 인용은 위양성이 아니다", &format!("{ids:?}"));
+        return fail(
+            "유령 ID 는 GHOST_ONE 하나 -- 절 접미사 인용은 위양성이 아니다",
+            &format!("{ids:?}"),
+        );
     }
     if res.total == 0 {
         return fail("상시 로드 바이트 > 0", "''");
     }
-    w(".claude/rules/workflow.md", "# w\n다른 내용이며 충분히 길지만 중복은 아닌 이 문장 하나만 남긴다.\n");
+    w(
+        ".claude/rules/workflow.md",
+        "# w\n다른 내용이며 충분히 길지만 중복은 아닌 이 문장 하나만 남긴다.\n",
+    );
     if !lint(&root).dups.is_empty() {
         return fail("음성: 중복이 없으면 0건", "''");
     }
@@ -392,36 +538,51 @@ pub fn self_test() -> i32 {
     EXIT_OK
 }
 
-pub const USAGE: &str = "usage: constitution_lint.sh [-h] [--repo REPO] [--format {json,text}]
-                            [--self-test]
-";
+fn command() -> clap::Command {
+    use clap::builder::PossibleValuesParser;
+    use clap::{Arg, ArgAction, Command};
+    Command::new("constitution_lint.sh")
+        .about(include_str!("constitution_lint_help.txt").trim())
+        .args_override_self(true)
+        .arg(
+            Arg::new("repo")
+                .long("repo")
+                .value_name("REPO")
+                .help("repository root (default: the working directory)"),
+        )
+        .arg(
+            Arg::new("format")
+                .long("format")
+                .value_name("FORMAT")
+                .value_parser(PossibleValuesParser::new(["json", "text"])),
+        )
+        .arg(
+            Arg::new("self_test")
+                .long("self-test")
+                .action(ArgAction::SetTrue)
+                .help("run the built-in self-test and exit"),
+        )
+}
 
 pub fn main(argv: &[String]) -> i32 {
-    use crate::argp::{self, Kind as K, Opt};
-    let opts = [
-        Opt { long: "--repo", kind: K::Value },
-        Opt { long: "--format", kind: K::Choice(&["json", "text"]) },
-        Opt { long: "--self-test", kind: K::Flag },
-    ];
-    let help = format!("{USAGE}{}", include_str!("constitution_lint_help.txt"));
-    let a = match argp::parse(argv, &opts, "constitution_lint.sh", USAGE, &help) {
+    let a = match crate::parse(command(), argv) {
         Ok(a) => a,
-        Err(e) => return argp::finish(e),
+        Err(code) => return code,
     };
-    if a.flag("--self-test") {
+    if a.get_flag("self_test") {
         return self_test();
     }
-    let repo = a.value("--repo").unwrap_or(".");
-    let root = std::fs::canonicalize(repo).unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(repo));
+    let repo = a.get_one::<String>("repo").map_or(".", String::as_str);
+    let root = std::fs::canonicalize(repo)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(repo));
     let root_s = root.to_string_lossy().into_owned();
     if !root.join("CLAUDE.md").is_file() {
         eprintln!("[constitution_lint] CLAUDE.md 가 없다: {root_s}");
         return EXIT_UNREADABLE;
     }
     let res = lint(&root_s);
-    if a.value("--format") == Some("json") {
-        let text = to_value(&res).dumps_indented(2).ok().and_then(|t| t.to_utf8()).unwrap_or_default();
-        println!("{text}");
+    if a.get_one::<String>("format").is_some_and(|f| f == "json") {
+        println!("{}", json::pretty(&to_value(&res)));
     } else {
         println!("{}", render(&res));
     }

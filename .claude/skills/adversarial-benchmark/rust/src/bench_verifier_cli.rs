@@ -18,21 +18,21 @@ use crate::conformance::{Raised, SystemExitOutcome};
 use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::pystr::PyStr;
 use crate::verify_fixture::resolve_repo_root;
 use crate::{
     selftest_judge_bench, selftest_lite_gate, selftest_lite_report, selftest_sweep_meta,
     selftest_sweep_repeats,
 };
+use std::ffi::OsString;
 use std::path::Path;
 
 /// `selftest_judge_bench`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_judge_bench(_args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_judge_bench(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(io, selftest_judge_bench::main)
 }
 
 /// `selftest_lite_report`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_lite_report(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_lite_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_lite_report::main(root, verbose, console)
@@ -40,12 +40,12 @@ pub fn run_lite_report(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `selftest_lite_gate`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_lite_gate(_args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_lite_gate(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(io, selftest_lite_gate::main)
 }
 
 /// `selftest_sweep_meta`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_sweep_meta(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_sweep_meta(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_sweep_meta::main(root, verbose, console)
@@ -53,15 +53,15 @@ pub fn run_sweep_meta(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `selftest_sweep_repeats`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_sweep_repeats(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run_sweep_repeats(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_sweep_repeats::main(root, verbose, console)
     })
 }
 
-fn has_verbose_flag(args: &[PyStr]) -> bool {
-    args.iter().any(|argument| argument.equals("-v"))
+fn has_verbose_flag(args: &[OsString]) -> bool {
+    args.iter().any(|argument| argument == "-v")
 }
 
 fn run_verifier(
@@ -78,15 +78,15 @@ fn run_verifier(
             SystemExitOutcome::Status(status) => i32::from(status),
             SystemExitOutcome::Message(reason) => {
                 let mut text = reason;
-                text.push_str("\n");
+                text.push('\n');
                 write_stderr(console.io, &text);
                 1
             }
         },
         Err(raised) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&raised));
-            text.push_str("\n");
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(traceback_line(&raised).as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }

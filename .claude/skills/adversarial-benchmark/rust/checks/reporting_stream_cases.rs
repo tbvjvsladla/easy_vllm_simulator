@@ -158,7 +158,10 @@ fn the_exported_constants_carry_the_original_title_and_lite_tool() {
         .arg("constants")
         .output()
         .unwrap();
-    let constants = sweep_stop::pyjson::loads(&String::from_utf8(output.stdout).unwrap()).unwrap();
+    let constants =
+        agent_runtime_support::json::wire::Record::decode(
+            agent_runtime_support::json::wire::from_slice(&output.stdout).unwrap().root(),
+        );
     let constants = dict(&constants);
     assert_eq!(
         text(field(constants, "MEASUREMENT_CONFIG_TITLE")),

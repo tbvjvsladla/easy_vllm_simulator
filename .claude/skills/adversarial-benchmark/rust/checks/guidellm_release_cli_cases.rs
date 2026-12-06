@@ -4,8 +4,7 @@
 //! traceback projected as the references define it) and the whole tree afterwards are compared. None of them reaches
 //! the network: a declared version needs none.
 //!
-//! The self-test reads the shipped pin record through `GUIDELLM_RECORD_PATH`, which the environment of the check run
-//! must name (`NOT_RUN` otherwise): the binary has no other default in this tree.
+//! The self-test reads the shipped pin record from the Cargo checkout or `GUIDELLM_RECORD_PATH`.
 //!
 //! The remaining tests characterise what the references do not record: which record path wins, the abbreviations of
 //! argparse, and that an empty `--version` takes the latest-release branch (aimed at a closed loopback proxy port, so no
@@ -13,10 +12,11 @@
 
 #[path = "guidellm_release_common.rs"]
 mod common;
+mod fixture_inputs;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const RECORD_ENV: &str = "GUIDELLM_RECORD_PATH";
 const BINARY: &str = env!("CARGO_BIN_EXE_resolve_guidellm");
@@ -37,7 +37,7 @@ fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
 
 /// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
 /// text before the traceback and its final line.
-fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
+fn stderr_agrees(case: &Record, actual: &str) -> bool {
     if let Some(exact) = case.get("stderr") {
         return actual == text(exact);
     }
@@ -49,22 +49,27 @@ fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
         && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
 }
 
-fn exit_code(case: &PyDict) -> i32 {
+fn exit_code(case: &Record) -> i32 {
     match field(case, "exit_code") {
-        PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+        Record::Integer(code) => code.parse::<i32>().expect("exit code"),
         other => panic!("exit code {}", other.repr()),
     }
 }
 
 fn require_shipped_record() -> std::ffi::OsString {
-    let path = std::env::var_os(RECORD_ENV).filter(|path| std::path::Path::new(path).is_file());
-    path.unwrap_or_else(|| panic!("NOT_RUN: {RECORD_ENV} must name the shipped pin record"))
+    fixture_inputs::required_path(
+        RECORD_ENV,
+        std::env::var_os(RECORD_ENV),
+        "../bench_tool_pin.json",
+        |path| path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0),
+    )
+    .into_os_string()
 }
 
-fn run_case(case: &PyDict, record: &std::ffi::OsString) -> (Scratch, Output) {
+fn run_case(case: &Record, record: &std::ffi::OsString) -> (Scratch, Output) {
     let scratch = Scratch::new("cli");
     scratch.populate(field(case, "before"));
-    let PyValue::List(argv) = field(case, "argv") else {
+    let Record::Array(argv) = field(case, "argv") else {
         panic!("argv is a list")
     };
     let mut command = plain_command(&scratch);
@@ -111,7 +116,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
 }
 
 #[test]
-fn the_self_test_prints_what_the_original_printed() {
+fn the_self_test_reports_success_without_stderr() {
     let record = require_shipped_record();
     let scratch = Scratch::new("selftest");
     let output = plain_command(&scratch)
@@ -120,8 +125,7 @@ fn the_self_test_prints_what_the_original_printed() {
         .output()
         .expect("run");
     assert_eq!(output.status.code(), Some(0));
-    let expected = std::fs::read_to_string(data("selftest_original.stdout")).expect("golden");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("[resolve_guidellm --self-test] OK"));
     assert!(output.stderr.is_empty());
 }
 

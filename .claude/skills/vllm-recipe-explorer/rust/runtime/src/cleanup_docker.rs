@@ -14,21 +14,24 @@
 //! Every file and process step is told to an [`Observe`] when the caller asks (the checks' control record); production tells nothing. The
 //! module's `REPO` is a value given to each call, never read from the environment. Nothing here knows a case, a provider or an answer.
 
-use crate::cleanup_process::run_text;
+use crate::cleanup_process::{run_command, CommandArg, CommandArg::Utf8};
 use crate::cliparse::{Kind, Opt, Spec, Value};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
-use crate::model_files::{fspath, join, os_failure, splitlines};
-use crate::pyexpr::{get, get_or};
+use crate::model_files::{join, os_failure, splitlines, wire_failure};
+use crate::operation_record::{
+    code_text, display, get, integer, object, optional_field, string, Members, ObjectFields,
+};
+use crate::operation_record::{os_value, path_value};
 use crate::transform_cli::{parse_command, Console};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text};
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue};
+use agent_runtime_support::encoding::{decode_utf8, DecodeError, EncodeError as StreamEncodeError};
+use agent_runtime_support::json::wire::{self, EncodeError, Format, Record};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 pub const MODULE: &str = "cleanup_docker";
 
@@ -38,8 +41,8 @@ pub const MODULE: &str = "cleanup_docker";
 #[derive(Clone, Debug)]
 pub enum Ctor {
     Json {
-        msg: PyStr,
-        doc: PyStr,
+        msg: String,
+        doc: String,
         pos: usize,
     },
     Unicode {
@@ -52,7 +55,7 @@ pub enum Ctor {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`: the encoder's own failure (the `str` that was being encoded).
     Encode {
         encoding: String,
-        object: PyStr,
+        object: Record,
         start: usize,
         end: usize,
         reason: String,
@@ -66,7 +69,7 @@ pub struct Thrown {
     pub ctors: Vec<Option<Ctor>>,
     /// The canonical builtin classes in the MRO of an exception the CALLER reported (`builtin_bases` of a write acknowledgement), in MRO order;
     /// `None` for an exception raised here. It classifies argparse's `except (AttributeError, OSError)` and is not part of the result chain.
-    pub bases: Option<Vec<String>>,
+    pub bases: Option<Vec<ErrorKind>>,
 }
 
 pub type Done<T> = Result<T, Box<Thrown>>;
@@ -81,7 +84,7 @@ impl Thrown {
     }
 
     /// `raise Class(message) from cause`.
-    fn from_cause(class: &str, message: PyStr, cause: &Thrown) -> Box<Thrown> {
+    fn from_cause(class: &str, message: String, cause: &Thrown) -> Box<Thrown> {
         let top = Raised::new(class, "builtins", message).from_cause(cause.raised.clone());
         let mut ctors = vec![None];
         ctors.extend(cause.ctors.iter().cloned());
@@ -96,21 +99,20 @@ impl Thrown {
     }
 
     /// The chain rows of `raised`, each with its `constructor` when it has one.
-    pub fn chain(&self) -> PyValue {
-        let mut chain = self.raised.chain_value();
-        if let PyValue::List(rows) = &mut chain {
+    pub fn chain(&self) -> Record {
+        let mut chain = self.raised.chain_record();
+        if let Record::Array(rows) = &mut chain {
             for (index, row) in rows.iter_mut().enumerate() {
                 let Some(Some(ctor)) = self.ctors.get(index) else {
                     continue;
                 };
-                let PyValue::Dict(row) = row else { continue };
-                let mut fields = PyDict::new();
+                let mut fields = Members::new();
                 match ctor {
                     Ctor::Json { msg, doc, pos } => {
-                        fields.set("kind", PyValue::str("json_decode"));
-                        fields.set("msg", PyValue::Str(msg.clone()));
-                        fields.set("doc", PyValue::Str(doc.clone()));
-                        fields.set("pos", PyValue::int(*pos));
+                        fields.set("kind", string("json_decode"));
+                        fields.set("msg", code_text(msg));
+                        fields.set("doc", code_text(doc));
+                        fields.set("pos", integer(*pos));
                     }
                     Ctor::Unicode {
                         encoding,
@@ -119,20 +121,20 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("kind", PyValue::str("unicode_decode"));
-                        fields.set("encoding", PyValue::str(encoding));
+                        fields.set("kind", string("unicode_decode"));
+                        fields.set("encoding", string(encoding));
                         fields.set(
                             "object_hex",
-                            PyValue::str(
+                            string(
                                 &object
                                     .iter()
                                     .map(|b| format!("{b:02x}"))
                                     .collect::<String>(),
                             ),
                         );
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                     Ctor::Encode {
                         encoding,
@@ -141,15 +143,15 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("kind", PyValue::str("unicode_encode"));
-                        fields.set("encoding", PyValue::str(encoding));
-                        fields.set("object", PyValue::Str(object.clone()));
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("kind", string("unicode_encode"));
+                        fields.set("encoding", string(encoding));
+                        fields.set("object", object.clone());
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                 }
-                row.set("constructor", PyValue::Dict(fields));
+                row.set("constructor", Record::Object(fields));
             }
         }
         chain
@@ -160,23 +162,23 @@ fn from_raised(raised: Raised) -> Box<Thrown> {
     Thrown::plain(raised)
 }
 
-fn from_failure(failure: Failure) -> Box<Thrown> {
+fn from_failure(failure: Error) -> Box<Thrown> {
     Thrown::plain(Raised::from(failure))
 }
 
-fn dump_error(error: DumpError) -> Box<Thrown> {
-    let class = error.python_type();
-    let shown = error.to_string();
-    let message = shown
-        .strip_prefix(&format!("{class}: "))
-        .unwrap_or(&shown)
-        .to_string();
-    Thrown::plain(Raised::plain(class, &message))
+fn dump_error(error: EncodeError) -> Box<Thrown> {
+    let (class, message) = match error {
+        EncodeError::IntegerTooLong => (
+            "ValueError",
+            "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
+        ),
+        EncodeError::TooDeep => ("RecursionError", "maximum recursion depth exceeded"),
+    };
+    Thrown::plain(Raised::plain(class, message))
 }
 
 fn exit_with(code: i64) -> Box<Thrown> {
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&code.to_string()));
-    raised.code = Some(Box::new(PyValue::int(code)));
+    let raised = Raised::exit(code);
     Thrown::plain(raised)
 }
 
@@ -185,9 +187,9 @@ fn exit_with(code: i64) -> Box<Thrown> {
 /// The console of a call: the parser's sinks ([`Console`]) and the two real writes the business code makes, each of which can fail.
 pub trait CleanupConsole: Console {
     /// One `sys.stdout.write(text)`. The failure is the exception of that write (a `print` propagates it into the business code).
-    fn out(&mut self, text: &PyStr) -> Done<()>;
+    fn out(&mut self, text: &str) -> Done<()>;
     /// One `sys.stderr.write(text)` of a `print(..., file=sys.stderr)`.
-    fn err(&mut self, text: &PyStr) -> Done<()>;
+    fn err(&mut self, text: &str) -> Done<()>;
     /// The exception an argparse output write raised that argparse does NOT swallow (see [`argparse_swallows`]): the parser stopped at that
     /// write, so the exception, not the `SystemExit`, is the outcome of the parse. Taken once; `None` when every write succeeded or failed
     /// with an `AttributeError` or an `OSError`.
@@ -204,13 +206,13 @@ pub fn argparse_swallows(thrown: &Thrown) -> bool {
     match &thrown.bases {
         Some(bases) => bases
             .iter()
-            .any(|base| base == "OSError" || base == "AttributeError"),
+            .any(|base| matches!(base, ErrorKind::Io | ErrorKind::Attribute)),
         None => {
             let raised = &thrown.raised;
             raised.module == "builtins"
-                && (raised.class == "AttributeError"
-                    || raised.class == "ConnectionError"
-                    || is_os_error(&raised.class))
+                && (raised.kind() == Some(ErrorKind::Attribute)
+                    || raised.kind() == Some(ErrorKind::Connection)
+                    || raised.kind().is_some_and(crate::model_dyn::is_os_error))
         }
     }
 }
@@ -231,76 +233,61 @@ impl Observe for World<'_> {
         self.tracing
     }
 
-    fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.console.observe(name, fields);
+    fn record_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
+        self.console.observe_wire(name, fields);
     }
 }
 
-fn note(world: &mut World<'_>, name: &str, fields: Vec<(&str, PyValue)>) {
+fn note(world: &mut World<'_>, name: &str, fields: Vec<(&str, Record)>) {
     if world.tracing {
-        world.console.observe(name, fields);
+        world.console.observe_wire(name, fields);
     }
 }
 
 /// `print(text)` to standard output: the text and then its newline are two writes, each of which can fail before the next step.
-fn print(world: &mut World<'_>, text: &PyStr) -> Done<()> {
+fn print(world: &mut World<'_>, text: &str) -> Done<()> {
     world.console.out(text)?;
-    world.console.out(&PyStr::new("\n"))
+    world.console.out(&String::from("\n"))
 }
 
 // ── paths and files ──────────────────────────────────────────────────────────────────────────────
 
-/// `os.path.join(repo, *parts)`: a `repo` that is not a path fails first (`os.fspath`).
-fn join_repo(repo: &PyValue, parts: &[&str]) -> Done<PyStr> {
-    let mut path = fspath(repo, false).map_err(from_failure)?.clone();
-    for part in parts {
-        path = join(&path, &PyStr::new(part));
-    }
-    Ok(path)
-}
-
-fn native(path: &PyStr) -> Option<std::path::PathBuf> {
-    let bytes = path.to_surrogateescape_bytes().ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
-        &bytes,
-    )))
+fn join_repo(repo: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(repo.to_owned(), |path, part| join(&path, part))
 }
 
 /// `os.path.isdir` / `os.path.isfile`, observed.
-fn exists_as(world: &mut World<'_>, name: &str, path: &PyStr) -> bool {
-    note(world, name, vec![("path", PyValue::Str(path.clone()))]);
-    let found = native(path)
-        .and_then(|native| std::fs::metadata(native).ok())
-        .is_some_and(|metadata| {
-            if name == "isdir" {
-                metadata.is_dir()
-            } else {
-                metadata.is_file()
-            }
-        });
+fn exists_as(world: &mut World<'_>, name: &str, path: &Path) -> bool {
+    note(world, name, vec![("path", path_value(path))]);
+    let found = std::fs::metadata(path).ok().is_some_and(|metadata| {
+        if name == "isdir" {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        }
+    });
     note(
         world,
         &format!("{name}_return"),
-        vec![("value", PyValue::Bool(found))],
+        vec![("value", Record::Bool(found))],
     );
     found
 }
 
 /// `os.listdir(path)` in the order the directory gives its entries, observed.
-fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
-    note(world, "listdir", vec![("path", PyValue::Str(path.clone()))]);
-    let outcome: Result<Vec<PyStr>, Failure> = match native(path) {
-        None => Err(Failure::new("ValueError", "embedded null byte")),
-        Some(native) => std::fs::read_dir(&native)
+fn list_dir(world: &mut World<'_>, path: &Path) -> Done<Vec<OsString>> {
+    note(world, "listdir", vec![("path", path_value(path))]);
+    let outcome: Result<Vec<OsString>, Error> = match crate::model_files::checked_path(path).ok() {
+        None => Err(Error::new(ErrorKind::Value, "embedded null byte")),
+        Some(native) => std::fs::read_dir(native)
             .map_err(|error| os_failure(&error, Some(path)))
             .and_then(|entries| {
                 entries
                     .map(|entry| {
                         entry
-                            .map(|entry| PyStr::from_surrogateescape(entry.file_name().as_bytes()))
+                            .map(|entry| entry.file_name())
                             .map_err(|error| os_failure(&error, Some(path)))
                     })
                     .collect()
@@ -311,10 +298,7 @@ fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
             note(
                 world,
                 "listdir_return",
-                vec![(
-                    "value",
-                    PyValue::List(names.iter().cloned().map(PyValue::Str).collect()),
-                )],
+                vec![("value", Record::Array(names.iter().map(os_value).collect()))],
             );
             Ok(names)
         }
@@ -324,9 +308,9 @@ fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
                 world,
                 "listdir_error",
                 vec![
-                    ("type", PyValue::str(&raised.class)),
-                    ("module", PyValue::str(&raised.module)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("type", string(raised.class())),
+                    ("module", string(&raised.module)),
+                    ("message", code_text(&raised.message)),
                 ],
             );
             Err(from_raised(raised))
@@ -343,33 +327,24 @@ enum Errors {
 }
 
 /// The `UnicodeDecodeError` of `bytes.decode("utf-8")` with its constructor fields.
-fn unicode_error(bytes: &[u8]) -> Option<Box<Thrown>> {
-    let error = std::str::from_utf8(bytes).err()?;
-    let start = error.valid_up_to();
-    let (length, reason) = match error.error_len() {
-        None => (bytes.len() - start, "unexpected end of data"),
-        Some(length) if (0xC2..=0xF4).contains(&bytes[start]) => {
-            (length, "invalid continuation byte")
-        }
-        Some(length) => (length, "invalid start byte"),
-    };
-    let message = agent_runtime_support::pyjson::utf8_error_text(bytes, &error);
-    Some(Box::new(Thrown {
+fn unicode_error(bytes: &[u8], error: DecodeError) -> Box<Thrown> {
+    let message = error.to_string();
+    Box::new(Thrown {
         bases: None,
         raised: Raised::plain("UnicodeDecodeError", &message),
         ctors: vec![Some(Ctor::Unicode {
             encoding: "utf-8".to_string(),
             object: bytes.to_vec(),
-            start,
-            end: start + length,
-            reason: reason.to_string(),
+            start: error.range.start,
+            end: error.range.end,
+            reason: error.reason.to_string(),
         })],
-    }))
+    })
 }
 
 /// Universal newlines of a text file opened without `newline=`.
-fn translate_newlines(text: PyStr) -> PyStr {
-    let points = text.code_points();
+fn translate_newlines(text: String) -> String {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     if !points.contains(&0x0D) {
         return text;
     }
@@ -386,26 +361,23 @@ fn translate_newlines(text: PyStr) -> PyStr {
         }
         at += 1;
     }
-    PyStr::from_code_points(out)
+    crate::pyexpr::points_to_text(out)
 }
 
-/// The `open(path)` of a text file. The path is converted for the operating system first (`os.fsencode`: UTF-8 with `surrogateescape`); a
-/// lone surrogate that cannot be escaped is the `UnicodeEncodeError` of that encoder, with the five constructor fields of its own failure.
-fn open_checked(path: &PyStr) -> Done<std::fs::File> {
-    if let Err(failure) = path.to_surrogateescape_bytes() {
-        return Err(encode_thrown(path, &failure));
-    }
-    open_text_file(path).map_err(from_failure)
+fn open_checked(path: &Path) -> Done<std::fs::File> {
+    crate::model_files::checked_path(path)
+        .and_then(open_text_file)
+        .map_err(from_failure)
 }
 
 /// The `UnicodeEncodeError` of encoding `object`: the class and message of the encoder's failure and its five constructor fields.
-pub fn encode_thrown(object: &PyStr, failure: &EncodeFailure) -> Box<Thrown> {
+pub fn encode_thrown(object: &str, failure: &StreamEncodeError) -> Box<Thrown> {
     Box::new(Thrown {
         bases: None,
-        raised: Raised::plain("UnicodeEncodeError", &failure.message()),
+        raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         ctors: vec![Some(Ctor::Encode {
             encoding: "utf-8".to_string(),
-            object: object.clone(),
+            object: string(object),
             start: failure.start,
             end: failure.end,
             reason: "surrogates not allowed".to_string(),
@@ -419,21 +391,21 @@ pub fn write_thrown(error: &std::io::Error) -> Box<Thrown> {
 }
 
 /// `open(path, encoding="utf-8"[, errors=...])` and `.read()`, observed as the collector observes them.
-fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr> {
-    let mut keywords = PyDict::new();
-    keywords.set("encoding", PyValue::str("utf-8"));
+fn read_file(world: &mut World<'_>, path: &Path, errors: Errors) -> Done<String> {
+    let mut keywords = Members::new();
+    keywords.set("encoding", string("utf-8"));
     match errors {
         Errors::Default => {}
-        Errors::Strict => keywords.set("errors", PyValue::str("strict")),
-        Errors::Replace => keywords.set("errors", PyValue::str("replace")),
+        Errors::Strict => keywords.set("errors", string("strict")),
+        Errors::Replace => keywords.set("errors", string("replace")),
     }
     note(
         world,
         "file_open",
         vec![
-            ("path", PyValue::Str(path.clone())),
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(keywords)),
+            ("path", path_value(path)),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(keywords)),
         ],
     );
     let mut file = match open_checked(path) {
@@ -443,9 +415,9 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
                 world,
                 "file_open_error",
                 vec![
-                    ("path", PyValue::Str(path.clone())),
-                    ("type", PyValue::str(&thrown.raised.class)),
-                    ("message", PyValue::Str(thrown.raised.message.clone())),
+                    ("path", path_value(path)),
+                    ("type", string(thrown.raised.class())),
+                    ("message", code_text(&thrown.raised.message)),
                 ],
             );
             return Err(thrown);
@@ -455,36 +427,29 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
         world,
         "file_read",
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(PyDict::new())),
-            ("path", PyValue::Str(path.clone())),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(Members::new())),
+            ("path", path_value(path)),
         ],
     );
     let mut bytes = Vec::new();
-    let outcome: Done<PyStr> = match file.read_to_end(&mut bytes) {
+    let outcome: Done<String> = match file.read_to_end(&mut bytes) {
         Err(error) => Err(from_failure(os_failure(&error, None))),
-        Ok(_) if errors == Errors::Replace => Ok(translate_newlines(PyStr::new(
-            &String::from_utf8_lossy(&bytes),
-        ))),
-        Ok(_) => match unicode_error(&bytes) {
-            Some(error) => Err(error),
-            None => Ok(translate_newlines(
-                decode_utf8_strict(&bytes).expect("valid UTF-8 was checked"),
-            )),
-        },
+        Ok(_) if errors == Errors::Replace => Ok(translate_newlines(
+            String::from_utf8_lossy(&bytes).to_string(),
+        )),
+        Ok(_) => decode_utf8(&bytes)
+            .map(|text| translate_newlines(text.to_string()))
+            .map_err(|error| unicode_error(&bytes, error)),
     };
     match &outcome {
-        Ok(text) => note(
-            world,
-            "file_read_return",
-            vec![("text", PyValue::Str(text.clone()))],
-        ),
+        Ok(text) => note(world, "file_read_return", vec![("text", code_text(text))]),
         Err(failure) => note(
             world,
             "file_read_error",
             vec![
-                ("type", PyValue::str(&failure.raised.class)),
-                ("message", PyValue::Str(failure.raised.message.clone())),
+                ("type", string(failure.raised.class())),
+                ("message", code_text(&failure.raised.message)),
             ],
         ),
     }
@@ -492,13 +457,13 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
 }
 
 /// `json.loads(text)`: the failure with the fields of `JSONDecodeError` when it is one.
-fn load_json(text: &PyStr) -> Done<PyValue> {
-    use agent_runtime_support::pyjson::LoadError;
-    loads_text(text).map_err(|error| match &error {
-        LoadError::Decode {
+fn load_json(text: &str) -> Done<Record> {
+    let decoded = wire::from_str(text).map(|document| Record::decode(document.root()));
+    decoded.map_err(|error| match &error {
+        wire::Error::Syntax {
             message, position, ..
         } => {
-            let mut raised = Raised::from(crate::model_files::load_failure(error.clone()));
+            let mut raised = Raised::from(wire_failure(error.clone()));
             if message.starts_with("Expecting value") {
                 raised.suppress_context = true;
             }
@@ -506,20 +471,20 @@ fn load_json(text: &PyStr) -> Done<PyValue> {
                 bases: None,
                 raised,
                 ctors: vec![Some(Ctor::Json {
-                    msg: PyStr::new(message),
-                    doc: text.clone(),
+                    msg: message.to_string(),
+                    doc: text.to_owned(),
                     pos: *position,
                 })],
             })
         }
-        _ => from_failure(crate::model_files::load_failure(error)),
+        _ => from_failure(wire_failure(error)),
     })
 }
 
 // ── the regular expressions of the original, by hand ─────────────────────────────────────────────
 
-fn space(point: u32) -> bool {
-    agent_runtime_support::pystr::is_python_space(point)
+fn reference_separator(point: u32) -> bool {
+    char::from_u32(point).is_some_and(char::is_whitespace)
 }
 
 fn line_starts(points: &[u32], at: usize) -> bool {
@@ -532,44 +497,46 @@ fn starts_with(points: &[u32], at: usize, literal: &str) -> bool {
 }
 
 /// `re.finditer(r"^IMAGE_TAG=(\S+)", text, re.M)`: the group of every match.
-fn image_tags(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
+fn image_tags(text: &str) -> Vec<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found = Vec::new();
     for at in 0..points.len() {
-        if !line_starts(points, at) || !starts_with(points, at, "IMAGE_TAG=") {
+        if !line_starts(&points, at) || !starts_with(&points, at, "IMAGE_TAG=") {
             continue;
         }
         let begin = at + "IMAGE_TAG=".len();
         let mut end = begin;
-        while end < points.len() && !space(points[end]) {
+        while end < points.len() && !reference_separator(points[end]) {
             end += 1;
         }
         if end > begin {
-            found.push(PyStr::from_code_points(points[begin..end].to_vec()));
+            found.push(crate::pyexpr::points_to_text(points[begin..end].to_vec()));
         }
     }
     found
 }
 
 /// `re.finditer(r"^FROM\s+(\S+)", text, re.M)`: the group of every match (`\s+` may cross line breaks; matching resumes after the match).
-fn from_refs(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
+fn from_refs(text: &str) -> Vec<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found = Vec::new();
     let mut at = 0;
     while at < points.len() {
-        if line_starts(points, at) && starts_with(points, at, "FROM") {
+        if line_starts(&points, at) && starts_with(&points, at, "FROM") {
             let mut cursor = at + 4;
             let spaces = cursor;
-            while cursor < points.len() && space(points[cursor]) {
+            while cursor < points.len() && reference_separator(points[cursor]) {
                 cursor += 1;
             }
             if cursor > spaces {
                 let begin = cursor;
-                while cursor < points.len() && !space(points[cursor]) {
+                while cursor < points.len() && !reference_separator(points[cursor]) {
                     cursor += 1;
                 }
                 if cursor > begin {
-                    found.push(PyStr::from_code_points(points[begin..cursor].to_vec()));
+                    found.push(crate::pyexpr::points_to_text(
+                        points[begin..cursor].to_vec(),
+                    ));
                     at = cursor;
                     continue;
                 }
@@ -581,7 +548,7 @@ fn from_refs(text: &PyStr) -> Vec<PyStr> {
 }
 
 /// `re.findall(r'"((?:easy-vllm|nvcr\.io/nvidia/pytorch)[^"]*)"', text)`.
-fn image_strings(text: &str) -> Vec<PyStr> {
+fn image_strings(text: &str) -> Vec<String> {
     let points: Vec<u32> = text.chars().map(u32::from).collect();
     let mut found = Vec::new();
     let mut at = 0;
@@ -594,7 +561,7 @@ fn image_strings(text: &str) -> Vec<PyStr> {
                         end += 1;
                     }
                     if end < points.len() {
-                        found.push(PyStr::from_code_points(points[at + 1..end].to_vec()));
+                        found.push(crate::pyexpr::points_to_text(points[at + 1..end].to_vec()));
                         at = end;
                         break;
                     }
@@ -611,30 +578,33 @@ fn image_strings(text: &str) -> Vec<PyStr> {
 /// `keep` (a set of `str`) and `why` (a dict from each ref to its first reason, in insertion order).
 #[derive(Clone, Debug, Default)]
 pub struct Keep {
-    set: HashSet<Vec<u32>>,
-    pub why: Vec<(PyStr, PyStr)>,
+    set: HashSet<String>,
+    pub why: Vec<(String, String)>,
 }
 
 impl Keep {
     /// `add(ref, reason)` of the original: the ref is stripped, a blank one is nothing.
-    fn add(&mut self, reference: &PyStr, reason: &PyStr) {
-        let reference = reference.strip();
+    fn add(&mut self, reference: &str, reason: &str) {
+        let reference = reference.trim();
         if reference.is_empty() {
             return;
         }
-        self.insert(reference, reason);
+        self.insert((reference).to_string(), reason);
     }
 
     /// `keep.add(ref); why.setdefault(ref, reason)`.
-    fn insert(&mut self, reference: PyStr, reason: &PyStr) {
-        self.set.insert(reference.code_points().to_vec());
-        if !self.why.iter().any(|(held, _)| *held == reference) {
-            self.why.push((reference, reason.clone()));
+    fn insert(&mut self, reference: String, reason: &str) {
+        if self.set.insert(reference.clone()) {
+            self.why.push((reference, reason.to_owned()));
         }
     }
 
-    pub fn contains(&self, reference: &PyStr) -> bool {
-        self.set.contains(reference.code_points())
+    pub fn contains(&self, reference: &str) -> bool {
+        self.set.contains(&String::from(reference))
+    }
+
+    fn contains_wire(&self, reference: &str) -> bool {
+        self.set.contains(reference)
     }
 
     pub fn len(&self) -> usize {
@@ -646,50 +616,52 @@ impl Keep {
     }
 
     /// `sorted(keep)`: by code point.
-    pub fn sorted(&self) -> Vec<PyStr> {
-        let mut all: Vec<Vec<u32>> = self.set.iter().cloned().collect();
-        all.sort();
-        all.into_iter().map(PyStr::from_code_points).collect()
+    pub fn sorted(&self) -> Vec<String> {
+        let mut all: Vec<_> = self.set.iter().cloned().collect();
+        all.sort_by(|left, right| {
+            left.chars()
+                .map(u32::from)
+                .cmp(right.chars().map(u32::from))
+        });
+        all
     }
 
-    fn reason_of(&self, reference: &PyStr) -> PyStr {
+    fn reason_of(&self, reference: &str) -> String {
         self.why
             .iter()
             .find(|(held, _)| held == reference)
-            .map_or_else(PyStr::default, |(_, reason)| reason.clone())
+            .map_or_else(String::new, |(_, reason)| reason.clone())
     }
 }
 
-fn is_os_error(class: &str) -> bool {
-    crate::model_dyn::is_os_error(class)
-}
-
 /// `except (OSError, UnicodeError, JSONDecodeError, KeyError, TypeError, ValueError)`.
-fn resolution_error(class: &str) -> bool {
-    is_os_error(class)
-        || crate::model_dyn::is_value_error(class)
-        || class == "KeyError"
-        || class == "TypeError"
+fn resolution_error(kind: ErrorKind) -> bool {
+    crate::model_dyn::is_os_error(kind)
+        || crate::model_dyn::is_value_error(kind)
+        || kind == ErrorKind::MissingKey
+        || kind == ErrorKind::Type
 }
 
 /// `except (OSError, UnicodeError)`.
-fn template_error(class: &str) -> bool {
-    is_os_error(class) || class == "UnicodeDecodeError" || class == "UnicodeEncodeError"
+fn template_error(kind: ErrorKind) -> bool {
+    crate::model_dyn::is_os_error(kind)
+        || kind == ErrorKind::TextDecode
+        || kind == ErrorKind::TextEncode
 }
 
-fn text(value: &str) -> PyStr {
-    PyStr::new(value)
+fn text(value: &str) -> String {
+    value.to_string()
 }
 
-fn with(prefix: &str, middle: &PyStr, suffix: &str) -> PyStr {
-    let mut out = PyStr::new(prefix);
-    out.push_py(middle);
+fn with(prefix: &str, middle: &str, suffix: &str) -> String {
+    let mut out = prefix.to_string();
+    out.push_str(middle);
     out.push_str(suffix);
     out
 }
 
 /// The mandatory canonical production resolution: every track's base image, or the `ValueError` the original raises.
-fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Done<()> {
+fn read_resolution(world: &mut World<'_>, repo: &Path, keep: &mut Keep) -> Done<()> {
     let path = join_repo(
         repo,
         &[
@@ -699,55 +671,46 @@ fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Do
             "assets",
             "current-production-resolution.json",
         ],
-    )?;
+    );
     let inner = |world: &mut World<'_>, keep: &mut Keep| -> Done<()> {
         let body = read_file(world, &path, Errors::Default)?;
         let resolution = load_json(&body)?;
-        let mut sources: Vec<(PyStr, PyValue)> = vec![(
+        let mut sources: Vec<(String, &Record)> = vec![(
             text("default"),
             get(&resolution, "ngc_base").map_err(from_failure)?,
         )];
         let tracks = get(&resolution, "tracks").map_err(from_failure)?;
-        let tracks = if tracks.is_truthy() {
-            tracks
-        } else {
-            PyValue::Dict(PyDict::new())
-        };
-        // `.items()`: only a mapping has it
-        let PyValue::Dict(entries) = tracks.peel() else {
+        if tracks.is_truthy() && !matches!(tracks, Record::Object(_)) {
             return Err(from_raised(Raised::plain(
                 "AttributeError",
                 &format!("'{}' object has no attribute 'items'", tracks.type_name()),
             )));
-        };
-        for (name, track) in entries.iter() {
-            if matches!(track.peel(), PyValue::Dict(_)) {
+        }
+        for (name, track) in tracks.members() {
+            if matches!(track, Record::Object(_)) {
                 sources.push((
-                    with("tracks.", name, ""),
+                    with("tracks.", &name.to_string(), ""),
                     get(track, "ngc_base").map_err(from_failure)?,
                 ));
             }
         }
         let mut seen = false;
         for (label, base) in &sources {
-            if !matches!(base.peel(), PyValue::Dict(_)) {
+            if !matches!(base, Record::Object(_)) {
                 continue;
             }
             let tag = get(base, "tag").map_err(from_failure)?;
-            let tag = match tag.peel() {
-                PyValue::Str(tag) if !tag.strip().is_empty() => tag.strip(),
+            let tag = match tag.text().and_then(|tag| tag.as_str()).map(str::trim) {
+                Some(tag) if !tag.is_empty() => tag,
                 _ => {
                     return Err(from_raised(Raised::plain(
                         "ValueError",
-                        &format!(
-                            "empty ngc_base.tag ({})",
-                            label.to_utf8().unwrap_or_default()
-                        ),
+                        &format!("empty ngc_base.tag ({})", label),
                     )))
                 }
             };
             keep.add(
-                &with("nvcr.io/nvidia/pytorch:", &tag, ""),
+                &with("nvcr.io/nvidia/pytorch:", tag, ""),
                 &with("shared production resolution (", label, ")"),
             );
             seen = true;
@@ -762,7 +725,7 @@ fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Do
     };
     match inner(world, keep) {
         Ok(()) => Ok(()),
-        Err(error) if resolution_error(&error.raised.class) => Err(Thrown::from_cause(
+        Err(error) if error.raised.kind().is_some_and(resolution_error) => Err(Thrown::from_cause(
             "RuntimeError",
             with(
                 "canonical shared production resolution invalid: ",
@@ -776,10 +739,10 @@ fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Do
 }
 
 /// `if not text.strip() or not re.search(r"^FROM\s+\S+", ...)` and the `FROM` refs of a canonical template.
-fn read_template(world: &mut World<'_>, path: &PyStr, label: &str, keep: &mut Keep) -> Done<()> {
+fn read_template(world: &mut World<'_>, path: &Path, label: &str, keep: &mut Keep) -> Done<()> {
     let body = match read_file(world, path, Errors::Strict) {
         Ok(body) => body,
-        Err(error) if template_error(&error.raised.class) => {
+        Err(error) if error.raised.kind().is_some_and(template_error) => {
             return Err(Thrown::from_cause(
                 "RuntimeError",
                 with(
@@ -793,7 +756,7 @@ fn read_template(world: &mut World<'_>, path: &PyStr, label: &str, keep: &mut Ke
         Err(error) => return Err(error),
     };
     let refs = from_refs(&body);
-    if body.strip().is_empty() || refs.is_empty() {
+    if body.trim().is_empty() || refs.is_empty() {
         return Err(from_raised(Raised::plain(
             "RuntimeError",
             &format!("canonical shared template invalid ({label}): missing FROM instruction"),
@@ -805,8 +768,8 @@ fn read_template(world: &mut World<'_>, path: &PyStr, label: &str, keep: &mut Ke
     Ok(())
 }
 
-fn add_from(keep: &mut Keep, reference: &PyStr, reason: &str) {
-    let points = reference.code_points();
+fn add_from(keep: &mut Keep, reference: &str, reason: &str) {
+    let points = reference.chars().map(u32::from).collect::<Vec<_>>();
     let placeholder = points.windows(2).any(|pair| pair == [0x7B, 0x7B]);
     if points.first() != Some(&u32::from('$')) && !placeholder {
         keep.add(reference, &text(reason));
@@ -814,8 +777,19 @@ fn add_from(keep: &mut Keep, reference: &PyStr, reason: &str) {
 }
 
 /// `preserve_set(canonical_only)`.
-pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyValue) -> Done<Keep> {
-    let canonical_only = canonical_only.is_truthy();
+pub fn preserve_set(
+    world: &mut World<'_>,
+    repo: &std::path::Path,
+    canonical_only: bool,
+) -> Done<Keep> {
+    preserve_set_wire(world, repo, canonical_only)
+}
+
+pub(crate) fn preserve_set_wire(
+    world: &mut World<'_>,
+    repo: &Path,
+    canonical_only: bool,
+) -> Done<Keep> {
     let mut keep = Keep::default();
     let topologies: &[&str] = if canonical_only {
         &[]
@@ -824,40 +798,51 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     };
     // ① the IMAGE_TAG lines of the delivered env files
     for topo in topologies {
-        let envdir = join_repo(repo, &["output", topo, "envs"])?;
+        let envdir = join_repo(repo, &["output", topo, "envs"]);
         if exists_as(world, "isdir", &envdir) {
             for name in list_dir(world, &envdir)? {
-                if !name.code_points().starts_with(&[0x2E, 0x65, 0x6E, 0x76]) {
+                if !name.as_encoded_bytes().starts_with(b".env") {
                     continue;
                 }
                 let path = join(&envdir, &name);
                 let body = match read_file(world, &path, Errors::Replace) {
                     Ok(body) => body,
-                    Err(error) if is_os_error(&error.raised.class) => continue,
+                    Err(error)
+                        if error
+                            .raised
+                            .kind()
+                            .is_some_and(crate::model_dyn::is_os_error) =>
+                    {
+                        continue
+                    }
                     Err(error) => return Err(error),
                 };
                 for value in image_tags(&body) {
-                    let points = value.code_points();
+                    let points = value.chars().map(u32::from).collect::<Vec<_>>();
                     let full = points.contains(&u32::from(':')) || points.contains(&u32::from('/'));
                     let reference = if full {
                         value.clone()
                     } else {
                         with("easy-vllm:", &value, "")
                     };
-                    let reason = with(&format!("env {topo}/"), &name, "");
+                    let reason = with(
+                        &format!("env {topo}/"),
+                        &crate::model_files::os_display(&name),
+                        "",
+                    );
                     keep.add(&reference, &reason);
                 }
             }
         }
     }
     // ② the image-like strings of the resolved.json files
-    let resolved: Vec<PyStr> = if canonical_only {
+    let resolved: Vec<PathBuf> = if canonical_only {
         Vec::new()
     } else {
         vec![
-            join_repo(repo, &["resolved.json"])?,
-            join_repo(repo, &["output", "multi", "resolved.json"])?,
-            join_repo(repo, &["output", "single", "resolved.json"])?,
+            join_repo(repo, &["resolved.json"]),
+            join_repo(repo, &["output", "multi", "resolved.json"]),
+            join_repo(repo, &["output", "single", "resolved.json"]),
         ]
     };
     for path in &resolved {
@@ -868,7 +853,8 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
             Ok(blob) => blob,
             Err(_) => continue,
         };
-        let dumped = blob.dumps_ascii().map_err(dump_error)?;
+        let dumped = blob.encode_text(Format::Ascii).map_err(dump_error)?;
+        let dumped = dumped.as_str().map(str::to_owned).expect("ASCII JSON");
         for reference in image_strings(&dumped) {
             keep.add(&reference, &text("resolved.json"));
         }
@@ -877,7 +863,7 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     let templates = join_repo(
         repo,
         &[".claude", "skills", "upstream-version-watch", "templates"],
-    )?;
+    );
     read_resolution(world, repo, &mut keep)?;
     for (name, label) in [
         ("Dockerfile.template", "shared/Dockerfile.template"),
@@ -886,15 +872,15 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
             "shared/Dockerfile.source-build.template",
         ),
     ] {
-        let path = join(&templates, &text(name));
+        let path = join(&templates, text(name));
         read_template(world, &path, label, &mut keep)?;
     }
     // the optional delivered Dockerfiles
-    let mut dockerfiles: Vec<(PyStr, String)> = Vec::new();
+    let mut dockerfiles: Vec<(PathBuf, String)> = Vec::new();
     for topo in topologies {
         for name in ["Dockerfile", "Dockerfile.source-build"] {
             dockerfiles.push((
-                join_repo(repo, &["output", topo, name])?,
+                join_repo(repo, &["output", topo, name]),
                 format!("{topo}/{name}"),
             ));
         }
@@ -909,48 +895,39 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
         }
     }
     // ④ the images of the containers that exist
-    let (code, out) = run_text(
+    let (code, out) = run_command(
         world,
-        &PyValue::List(
-            ["docker", "ps", "-a", "--format", "{{.Image}}"]
-                .iter()
-                .map(|part| PyValue::str(part))
-                .collect(),
-        ),
-        &PyValue::int(60),
+        &["docker", "ps", "-a", "--format", "{{.Image}}"].map(Utf8),
+        60,
     );
     if code == 0 {
         for line in splitlines(&out) {
-            keep.add(&line, &text("container in use"));
+            keep.add(line, &text("container in use"));
         }
     }
     Ok(keep)
 }
 
-fn strings(parts: &[&str]) -> PyValue {
-    PyValue::List(parts.iter().map(|part| PyValue::str(part)).collect())
-}
-
 /// `list_images()`.
-pub fn list_images(world: &mut World<'_>) -> Done<Vec<PyValue>> {
-    let (code, out) = run_text(
+pub fn list_images(world: &mut World<'_>) -> Done<Vec<Record>> {
+    let (code, out) = run_command(
         world,
-        &strings(&["docker", "image", "ls", "-a", "--format", "{{json .}}"]),
-        &PyValue::int(60),
+        &["docker", "image", "ls", "-a", "--format", "{{json .}}"].map(Utf8),
+        60,
     );
     if code != 0 {
-        let line = with("[cleanup] FAIL: docker image ls 실패 — ", &out.strip(), "");
+        let line = with("[cleanup] FAIL: docker image ls 실패 — ", out.trim(), "");
         // `print(..., file=sys.stderr)`: the text, then its newline, as two writes
         world.console.err(&line)?;
-        world.console.err(&PyStr::new("\n"))?;
+        world.console.err(&String::from("\n"))?;
         return Err(exit_with(2));
     }
     let mut images = Vec::new();
     for line in splitlines(&out) {
-        if line.strip().is_empty() {
+        if line.chars().map(u32::from).all(reference_separator) {
             continue;
         }
-        images.push(load_json(&line)?);
+        images.push(load_json(line)?);
     }
     Ok(images)
 }
@@ -991,11 +968,8 @@ fn intern(name: &str) -> &'static str {
 }
 
 /// `os.path.basename(path)`: what follows the last `/`.
-fn basename(path: &PyStr) -> String {
-    let shown = path.to_utf8().unwrap_or_else(|| {
-        String::from_utf8_lossy(&path.to_surrogateescape_bytes().unwrap_or_default()).into_owned()
-    });
-    shown.rsplit('/').next().unwrap_or("").to_string()
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
 }
 
 /// The parser of `main` for the program name `prog`.
@@ -1020,7 +994,7 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--keep"],
                 "keep",
-                Kind::TextAppend,
+                Kind::Utf8Append,
                 Some("추가 보존 이미지 ref(반복 지정 가능)"),
             ),
         ],
@@ -1030,48 +1004,80 @@ pub fn spec(prog: &str) -> Spec {
 }
 
 /// `"%-Ns" % value`: padded on the right to `width` code points.
-fn left(value: &PyStr, width: usize) -> PyStr {
-    let mut out = value.clone();
-    for _ in value.len()..width {
-        out.push_str(" ");
+fn left(value: &str, width: usize) -> String {
+    let mut out = value.to_owned();
+    for _ in value.chars().map(u32::from).count()..width {
+        out.push(' ');
     }
-    out
+    (out).to_owned()
 }
 
-fn lines_of(prefix: &str, out: &PyStr) -> PyStr {
-    let mut joined = PyStr::default();
+fn lines_of(prefix: &str, out: &str) -> String {
+    let mut joined = String::new();
     for (index, line) in splitlines(out).iter().enumerate() {
         if index > 0 {
-            joined.push_str("\n");
+            joined.push('\n');
         }
         joined.push_str(prefix);
-        joined.push_py(line);
+        joined.push_str(line);
     }
     joined
 }
 
-fn last_line(out: &PyStr) -> PyStr {
-    let stripped = out.strip();
+fn last_line(out: &str) -> String {
+    let stripped = out.trim();
     if stripped.is_empty() {
-        return PyStr::default();
+        return String::new();
     }
-    splitlines(&stripped).pop().unwrap_or_default()
+    (splitlines(stripped).pop().unwrap_or_default()).to_owned()
 }
 
 struct Candidate {
-    reference: PyStr,
-    size: PyValue,
-    created: PyValue,
-    target: PyValue,
+    reference: String,
+    size: String,
+    created: String,
+    target: RemovalTarget,
     dangling: bool,
 }
 
+enum RemovalTarget {
+    Text(String),
+    External(Record),
+}
+
+impl RemovalTarget {
+    fn argument(&self) -> CommandArg<'_> {
+        match self {
+            Self::Text(target) => CommandArg::Utf8(target),
+            Self::External(target) => CommandArg::NonPath(target),
+        }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Self::Text(target) => target.clone(),
+            Self::External(target) => display(target),
+        }
+    }
+}
+
 /// `main(canonical_only)` over `argv` (`sys.argv`, the program name first).
+/// A repository-path error is reported after parsing, so help and usage errors retain precedence.
 pub fn main(
     world: &mut World<'_>,
-    repo: &PyValue,
-    argv: &[PyStr],
-    canonical_only: &PyValue,
+    repo: Result<&std::path::Path, Error>,
+    argv: &[std::ffi::OsString],
+    canonical_only: bool,
+    columns: Option<&str>,
+) -> Done<()> {
+    main_with_repo(world, repo, argv, canonical_only, columns)
+}
+
+pub(crate) fn main_with_repo(
+    world: &mut World<'_>,
+    repo: Result<&std::path::Path, Error>,
+    argv: &[std::ffi::OsString],
+    canonical_only: bool,
     columns: Option<&str>,
 ) -> Done<()> {
     if argv.is_empty() {
@@ -1084,7 +1090,9 @@ pub fn main(
         inner: &mut *world.console,
         message: None,
     };
-    let parsed = parse_command(&mut tap, &spec(&basename(&argv[0])), &argv[1..], columns);
+    let shown = argv[0].to_string_lossy();
+    let program = basename(&shown);
+    let parsed = parse_command(&mut tap, &spec(program), &argv[1..], columns);
     let message = tap.message.take();
     // A parser output write that failed with an exception argparse does not swallow stopped the parse there: that exception is the
     // outcome, in place of the `SystemExit`. Raised inside the `except ArgumentError` handler it has that error as its implicit context.
@@ -1093,7 +1101,7 @@ pub fn main(
             Err(exit) => exit
                 .context
                 .clone()
-                .or_else(|| argument_error(message.as_ref())),
+                .or_else(|| argument_error(message.as_deref())),
             Ok(_) => None,
         };
         if let Some(context) = context {
@@ -1107,14 +1115,9 @@ pub fn main(
     let values = match parsed {
         Ok(values) => values,
         Err(exit) => {
-            let mut raised = Raised::new(
-                "SystemExit",
-                "builtins",
-                PyStr::new(&exit.status.to_string()),
-            );
-            raised.code = Some(Box::new(PyValue::int(exit.status)));
+            let mut raised = Raised::exit(exit.status);
             // `parse_known_args` turns an `ArgumentError` into `self.error(str(err))`: the exit is raised while it is handled
-            if let Some(cause) = exit.context.or_else(|| argument_error(message.as_ref())) {
+            if let Some(cause) = exit.context.or_else(|| argument_error(message.as_deref())) {
                 raised.cause = Some(Box::new(cause));
                 raised.via_context = true;
             }
@@ -1126,12 +1129,12 @@ pub fn main(
         Some(Value::Int(number)) => number.to_string(),
         _ => "336".to_string(),
     };
-    let extra: Vec<PyStr> = match values.get("keep") {
-        Some(Value::Texts(list)) => list.clone(),
+    let extra: Vec<String> = match values.get("keep") {
+        Some(Value::Utf8s(list)) => list.clone(),
         _ => Vec::new(),
     };
 
-    let mut keep = preserve_set(world, repo, canonical_only)?;
+    let mut keep = preserve_set_wire(world, repo.map_err(from_failure)?, canonical_only)?;
     for reference in &extra {
         keep.insert(reference.clone(), &text("--keep 수동"));
     }
@@ -1140,37 +1143,43 @@ pub fn main(
         &text(&format!("[cleanup] 보존리스트({}):", keep.len())),
     )?;
     for reference in keep.sorted() {
-        let mut line = PyStr::new("  KEEP  ");
-        line.push_py(&left(&reference, 60));
+        let mut line = String::from("  KEEP  ");
+        line.push_str(&left(&reference, 60));
         line.push_str(" (");
-        line.push_py(&keep.reason_of(&reference));
-        line.push_str(")");
+        line.push_str(&keep.reason_of(&reference));
+        line.push(')');
         print(world, &line)?;
     }
 
     let mut candidates: Vec<Candidate> = Vec::new();
     for image in list_images(world)? {
-        let repository = get_or(&image, "Repository", PyValue::str("")).map_err(from_failure)?;
-        let tag = get_or(&image, "Tag", PyValue::str("")).map_err(from_failure)?;
-        let mut reference = repository.display_text();
-        reference.push_str(":");
-        reference.push_py(&tag.display_text());
+        let repository = optional_field(&image, "Repository", string("")).map_err(from_failure)?;
+        let tag = optional_field(&image, "Tag", string("")).map_err(from_failure)?;
+        let mut reference = display(&repository);
+        reference.push(':');
+        reference.push_str(&display(&tag));
         let is_none =
-            |value: &PyValue| matches!(value.peel(), PyValue::Str(s) if s.equals("<none>"));
-        let dangling = is_none(&get(&image, "Repository").map_err(from_failure)?)
-            || is_none(&get(&image, "Tag").map_err(from_failure)?);
-        let target = if dangling {
-            get(&image, "ID").map_err(from_failure)?
-        } else {
-            PyValue::Str(reference.clone())
-        };
-        if !dangling && keep.contains(&reference) {
+            |value: &Record| value.text().and_then(|text| text.as_str()) == Some("<none>");
+        let dangling = is_none(get(&image, "Repository").map_err(from_failure)?)
+            || is_none(get(&image, "Tag").map_err(from_failure)?);
+        if !dangling && keep.contains_wire(&reference) {
             continue;
         }
+        let target = if dangling {
+            let id = get(&image, "ID").map_err(from_failure)?;
+            match id {
+                Record::String(text) => {
+                    RemovalTarget::Text(((text).clone().into_owned()).to_string())
+                }
+                other => RemovalTarget::External(other.clone()),
+            }
+        } else {
+            RemovalTarget::Text(reference.clone())
+        };
         candidates.push(Candidate {
             reference,
-            size: get(&image, "Size").map_err(from_failure)?,
-            created: get(&image, "CreatedSince").map_err(from_failure)?,
+            size: display(get(&image, "Size").map_err(from_failure)?),
+            created: display(get(&image, "CreatedSince").map_err(from_failure)?),
             target,
             dangling,
         });
@@ -1187,20 +1196,20 @@ pub fn main(
         print(world, &text("  (없음)"))?;
     }
     for candidate in &candidates {
-        let mut line = PyStr::new("  RM    ");
-        line.push_py(&left(&candidate.reference, 60));
-        line.push_str(" ");
-        line.push_py(&left(&candidate.size.display_text(), 10));
-        line.push_str(" ");
-        line.push_py(&candidate.created.display_text());
+        let mut line = String::from("  RM    ");
+        line.push_str(&left(&candidate.reference, 60));
+        line.push(' ');
+        line.push_str(&left(&candidate.size, 10));
+        line.push(' ');
+        line.push_str(&candidate.created);
         if candidate.dangling {
             line.push_str("  [dangling]");
         }
         print(world, &line)?;
     }
 
-    let df = strings(&["docker", "system", "df"]);
-    let (_, out) = run_text(world, &df, &PyValue::int(60));
+    let df = ["docker", "system", "df"].map(Utf8);
+    let (_, out) = run_command(world, &df, 60);
     print(
         world,
         &with("\n[cleanup] 현 사용량:\n", &lines_of("  ", &out), ""),
@@ -1222,30 +1231,28 @@ pub fn main(
 
     let mut fails = 0;
     for candidate in &candidates {
-        let command = PyValue::List(vec![
-            PyValue::str("docker"),
-            PyValue::str("rmi"),
-            candidate.target.clone(),
-        ]);
-        let (code, out) = run_text(world, &command, &PyValue::int(120));
+        let rmi = [Utf8("docker"), Utf8("rmi"), candidate.target.argument()];
+        let (code, out) = run_command(world, &rmi, 120);
         if code != 0 {
             fails += 1;
         }
-        let mut line = PyStr::new("[cleanup] rmi ");
-        line.push_py(&left(&candidate.target.display_text(), 60));
+        let mut line = String::from("[cleanup] rmi ");
+        line.push_str(&left(&candidate.target.display(), 60));
         line.push_str(if code == 0 { " OK " } else { " FAIL " });
-        line.push_py(&last_line(&out));
+        line.push_str(&last_line(&out));
         print(world, &line)?;
     }
-    let prune = PyValue::List(vec![
-        PyValue::str("docker"),
-        PyValue::str("builder"),
-        PyValue::str("prune"),
-        PyValue::str("-f"),
-        PyValue::str("--filter"),
-        PyValue::str(&format!("unused-for={hours}h")),
-    ]);
-    let (code, out) = run_text(world, &prune, &PyValue::int(600));
+    let unused_since = format!("unused-for={hours}h");
+    let prune = [
+        "docker",
+        "builder",
+        "prune",
+        "-f",
+        "--filter",
+        &unused_since,
+    ]
+    .map(Utf8);
+    let (code, out) = run_command(world, &prune, 600);
     print(
         world,
         &text(&format!(
@@ -1253,12 +1260,12 @@ pub fn main(
             if code == 0 { "OK" } else { "FAIL" }
         )),
     )?;
-    let tail: Vec<PyStr> = splitlines(&out.strip());
+    let tail = splitlines(out.trim());
     let from = tail.len().saturating_sub(3);
     for line in &tail[from..] {
         print(world, &with("  ", line, ""))?;
     }
-    let (_, out) = run_text(world, &df, &PyValue::int(60));
+    let (_, out) = run_command(world, &df, 60);
     print(
         world,
         &with("[cleanup] 정리 후 사용량:\n", &lines_of("  ", &out), ""),
@@ -1277,94 +1284,91 @@ pub fn main(
 /// The console the parser writes to, remembering the message of a usage error.
 struct Tap<'a> {
     inner: &'a mut dyn CleanupConsole,
-    message: Option<PyStr>,
+    message: Option<String>,
 }
 
 impl Console for Tap<'_> {
-    fn print_stderr(&mut self, text: &PyStr) -> crate::pyexpr::Res<()> {
+    fn print_stderr(&mut self, text: &str) -> crate::pyexpr::Res<()> {
         self.inner.print_stderr(text)
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &str) {
         self.inner.write_stdout(text);
     }
 
-    fn print_stdout(&mut self, text: &PyStr) {
+    fn print_stdout(&mut self, text: &str) {
         self.inner.print_stdout(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
-        self.message = Some(message.clone());
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.message = Some(message.to_owned());
         self.inner.parser_error(usage, message);
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &str) {
         self.inner.parser_help(help);
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &str) {
         self.inner.write_uncaught(text);
     }
 
-    fn observe(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.inner.observe(name, fields);
+    fn observe_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
+        self.inner.observe_wire(name, fields);
     }
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
+    fn read_stdin(&mut self) -> Result<String, Raised> {
         self.inner.read_stdin()
     }
 }
 
 /// The `ArgumentError` behind a usage error whose message names an argument (`cleanup_docker.py: error: argument --keep: ...`); the
 /// errors `parse_args` itself reports (`unrecognized arguments`) are not raised from one.
-fn argument_error(message: Option<&PyStr>) -> Option<Raised> {
-    let shown = message?.to_utf8()?;
+fn argument_error(message: Option<&str>) -> Option<Raised> {
+    let shown = message?;
     let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
     detail
         .starts_with("argument ")
-        .then(|| Raised::new("ArgumentError", "argparse", PyStr::new(detail)))
+        .then(|| Raised::new("ArgumentError", "argparse", detail.to_string()))
 }
 
 /// The typed values of the wire (`W/ABI.md`).
 pub mod dto {
     use super::*;
 
-    fn kind(name: &str) -> PyDict {
-        let mut map = PyDict::new();
-        map.set("kind", PyValue::str(name));
+    fn kind(name: &str) -> Members {
+        let mut map = Members::new();
+        map.set("kind", string(name));
         map
     }
 
-    pub fn run_tuple(code: i64, out: &PyStr) -> PyValue {
+    pub fn run_tuple(code: i64, out: &str) -> Record {
         let mut map = kind("run_tuple");
-        map.set(
-            "items",
-            PyValue::List(vec![PyValue::int(code), PyValue::Str(out.clone())]),
-        );
-        PyValue::Dict(map)
+        map.set("items", Record::Array(vec![integer(code), code_text(out)]));
+        Record::Object(map)
     }
 
-    pub fn preserve_tuple(keep: &Keep) -> PyValue {
+    pub fn preserve_tuple(keep: &Keep) -> Record {
         let mut map = kind("preserve_tuple");
         map.set(
             "keep",
-            PyValue::List(keep.sorted().into_iter().map(PyValue::Str).collect()),
+            Record::Array(keep.sorted().iter().map(|text| code_text(text)).collect()),
         );
-        let mut why = PyDict::new();
+        let mut why = Members::new();
         for (reference, reason) in &keep.why {
-            why.insert(reference.clone(), PyValue::Str(reason.clone()));
+            why.push((reference.clone().into(), code_text(reason)));
         }
-        map.set("why", PyValue::Dict(why));
-        PyValue::Dict(map)
+        map.set("why", Record::Object(why));
+        Record::Object(map)
     }
 
-    pub fn json(data: Vec<PyValue>) -> PyValue {
+    pub fn json(data: Vec<Record>) -> Record {
         let mut map = kind("json");
-        map.set("data", PyValue::List(data));
-        PyValue::Dict(map)
+        map.set("data", Record::Array(data));
+        Record::Object(map)
     }
 
-    pub fn none() -> PyValue {
-        PyValue::Dict(kind("none"))
+    pub fn none() -> Record {
+        object([("kind", string("none"))])
     }
 }

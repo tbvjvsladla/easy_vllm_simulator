@@ -15,8 +15,9 @@
 //! * The `ValueError` of a bad literal shows `%.200R`: for bytes the first 200 bytes are taken, their `repr` is cut at 200 characters; for text the
 //!   `repr` of the whole original text is cut at 200 code points.
 
-use agent_runtime_support::pystr::{decimal_digit_value, is_python_space, PyStr};
-use agent_runtime_support::pyvalue::bytes_repr;
+use agent_runtime_support::decimal::digit_value;
+use agent_runtime_support::repr_text::exact::repr_str;
+use crate::pytext::bytes_repr;
 use num_bigint::BigInt;
 
 /// The `-X int_max_str_digits` value of the interpreter profile the saved originals ran under.
@@ -40,7 +41,7 @@ impl IntOperand<'_> {
     /// The `%.200R` of the operand, as `int()` shows it in its `ValueError`.
     fn literal_repr(&self) -> String {
         match self {
-            IntOperand::Text(text) => limited(&PyStr::new(text).repr()),
+            IntOperand::Text(text) => limited(&repr_str(text)),
             IntOperand::Bytes(bytes) => {
                 limited(&bytes_repr(&bytes[..bytes.len().min(ERROR_LITERAL_LIMIT)]))
             }
@@ -58,10 +59,10 @@ impl IntOperand<'_> {
                     let point = u32::from(character);
                     if point < 127 {
                         transformed.push(point as u8);
-                    } else if is_python_space(point) {
+                    } else if character.is_whitespace() {
                         transformed.push(b' ');
-                    } else if let Some(digit) = decimal_digit_value(point) {
-                        transformed.push(b'0' + digit as u8);
+                    } else if let Some(digit) = digit_value(character) {
+                        transformed.push(b'0' + digit);
                     } else {
                         transformed.push(b'?');
                         break;

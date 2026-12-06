@@ -1,11 +1,11 @@
-# OKF 0.2 카드 형식과 보존 규칙 (TS판)
+# OKF 0.2 카드 형식과 보존 규칙
 
 ## 세 층의 구분
 | 층 | 위치 | 계층 |
 |---|---|---|
-| 스킬(코드·지침) | `.claude/skills/wiki-desk/` | Common — 모든 sync 브랜치에서 동일 |
-| 지식 bundle(포인터 카드) | `<wiki_dir>/` (`__llm-wiki/` 등) — `index.md`·`log.md`·`<cards_dir>/**` | Workflow-local — 브랜치별 |
-| 운영 상태 | `<wiki_dir>/contract.json`(합의 계약) · `<wiki_dir>/receipt.json`(생성물 소유 기록 — sync 보호·remove 판단 근거) · `<wiki_dir>/<cache_dir>/`(파생 색인) | 계약·receipt=Workflow-local(추적), 캐시=Machine-local(추적 제외) |
+| 스킬(코드·지침) | `.claude/skills/wiki-desk/` | Common, 모든 sync 브랜치에서 동일 |
+| 지식 bundle(포인터 카드) | `<wiki_dir>/` (`__llm-wiki/` 등), `index.md`·`log.md`·`<cards_dir>/**` | Workflow-local, 브랜치별 |
+| 운영 상태 | `<wiki_dir>/contract.json`(합의 계약) · `<wiki_dir>/receipt.json`(생성물 소유 기록, sync 보호·remove 판단 근거) · `<wiki_dir>/<cache_dir>/`(파생 색인) | 계약·receipt=Workflow-local(추적), 캐시=Machine-local(추적 제외) |
 
 `contract.json`·`receipt.json`과 캐시는 Markdown이 아니므로 OKF concept 분모에 들어가지 않는다. bundle 안의 그 밖의 `.md`는 모두 concept이며(`index.md`·`log.md`는 예약 파일) 임의 예외를 두지 않는다.
 
@@ -16,7 +16,7 @@
 |---|---|---|
 | `type` | 원문 `document_type` → 파일명 접두사 → 계약 authority의 `document_type` | 결정론 도출(OKF 필수) |
 | `title` | 원문 `title` 또는 파일명 한글제목 | 원문 값/경로 |
-| `description` | 원문 frontmatter의 `description` 값, 없으면 `null` | **원문 값 복사만** — 생성·요약 금지 |
+| `description` | 원문 frontmatter의 `description` 값, 없으면 `null` | **원문 값 복사만**, 생성·요약 금지 |
 | `resource` | 프로젝트 루트 상대 원문 경로 | 관측 |
 | `tags` | 문서 종류 + 원문 frontmatter `tags`의 문자열 원소 | 관측/원문 값 |
 | `authority` | 계약 `authority_rules` 첫 일치 또는 fallback의 `{document_type, authority_rank, role}` | 계약 도출(탐색 순서용, 승인 판정 아님) |

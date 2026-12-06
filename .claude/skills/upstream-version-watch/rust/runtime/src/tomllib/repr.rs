@@ -2,16 +2,15 @@
 //! `str.__repr__`, taken from the common package.
 
 use super::flags::Key;
-use agent_runtime_support::pystr::PyStr;
 
 /// `repr(text)` for a string given as code points.
 pub fn text_repr(points: &[u32]) -> String {
-    PyStr::from_code_points(points.to_vec()).repr()
+    agent_runtime_support::repr_text::exact::repr_code_points(points.iter().copied(), 0)
 }
 
 /// `repr(text)` for a string literal of the parser (an expected delimiter).
 pub fn string_repr(text: &str) -> String {
-    PyStr::new(text).repr()
+    agent_runtime_support::repr_text::exact::repr_str(text)
 }
 
 /// `repr(character)` for one code point.

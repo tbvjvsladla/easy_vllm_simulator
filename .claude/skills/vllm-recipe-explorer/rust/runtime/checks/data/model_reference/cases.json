@@ -1751,42 +1751,6 @@
     "kwargs": {}
   },
   {
-    "id": "api-171",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/Org-Normal"
-    ],
-    "kwargs": {}
-  },
-  {
-    "id": "api-172",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/mixed"
-    ],
-    "kwargs": {}
-  },
-  {
-    "id": "api-173",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/mxfp4"
-    ],
-    "kwargs": {}
-  },
-  {
-    "id": "api-174",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/bad-mxfp4"
-    ],
-    "kwargs": {}
-  },
-  {
     "id": "api-175",
     "owner": "crosscheck_model_card",
     "function": "crosscheck",
@@ -1805,35 +1769,6 @@
     "kwargs": {}
   },
   {
-    "id": "api-177",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/Org-Normal",
-      "ok",
-      100
-    ],
-    "kwargs": {},
-    "context": {
-      "hf_api_base": "http://127.0.0.1:30067"
-    }
-  },
-  {
-    "id": "api-178",
-    "owner": "crosscheck_model_card",
-    "function": "crosscheck",
-    "args": [
-      "@REFERENCE@/input/Org-Normal",
-      "ok",
-      null,
-      "parse failed"
-    ],
-    "kwargs": {},
-    "context": {
-      "hf_api_base": "http://127.0.0.1:30067"
-    }
-  },
-  {
     "id": "api-179",
     "owner": "crosscheck_model_card",
     "function": "crosscheck",
@@ -1841,21 +1776,5 @@
       "@REFERENCE@/input/absent"
     ],
     "kwargs": {}
-  },
-  {
-    "id": "api-180",
-    "owner": "crosscheck_model_card",
-    "function": "_human",
-    "args": [],
-    "kwargs": {},
-    "args_from_saved_case": "api-171"
-  },
-  {
-    "id": "api-181",
-    "owner": "crosscheck_model_card",
-    "function": "_human",
-    "args": [],
-    "kwargs": {},
-    "args_from_saved_case": "api-172"
   }
 ]

@@ -12,7 +12,10 @@ BIN="${CAMPAIGN_READ_BIN:-$SDIR/../../adversarial-benchmark/rust/target/release/
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[campaign_init] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[campaign_init] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../adversarial-benchmark/scripts/build_rust.sh" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 # `CAMPAIGN_READ_VALIDATE_ONLY=1` is an availability check for callers that must stop before their first side effect: it
 # returns 0 here, after the same file and executable-bit check, without any business. It proves the runtime is present, not

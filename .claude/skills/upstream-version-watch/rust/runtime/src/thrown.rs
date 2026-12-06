@@ -1,8 +1,14 @@
 //! An exception of a call with the constructor fields of each row of its chain, and the ancestry the caller reported for it.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::dto::encode_hex;
+use crate::tagged::Argument;
+use agent_runtime_support::json::wire::Text;
+
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
+use recipe_runtime::operation_record::{integer, string};
 
 /// The fields the classes whose constructor needs more than the message are rebuilt from (the ACTUAL ones: nothing is guessed from a message).
 #[derive(Clone, Debug)]
@@ -18,16 +24,20 @@ pub enum Ctor {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`.
     Encode {
         encoding: String,
-        object: PyStr,
+        object: Text<'static>,
         start: usize,
         end: usize,
         reason: String,
     },
     /// `json.decoder.JSONDecodeError(msg, doc, pos)`.
-    Json { msg: String, doc: PyStr, pos: usize },
+    Json {
+        msg: String,
+        doc: Text<'static>,
+        pos: usize,
+    },
     /// `yaml.reader.ReaderError(name, position, character, encoding, reason)`.
     Reader {
-        name: PyStr,
+        name: Text<'static>,
         position: usize,
         character: u32,
         encoding: String,
@@ -42,13 +52,13 @@ pub struct Thrown {
     pub ctors: Vec<Option<Ctor>>,
     /// The canonical builtin classes in the MRO of an exception the CALLER reported, in MRO order; `None` for one raised here. It classifies
     /// `except` clauses (argparse's, the loader's) and is not part of the result chain.
-    pub bases: Option<Vec<String>>,
+    pub bases: Option<Vec<ErrorKind>>,
 }
 
 pub type Done<T> = Result<T, Box<Thrown>>;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+pub(crate) fn from_failure(failure: OperationError) -> Box<Thrown> {
+    Thrown::plain(Raised::from(failure))
 }
 
 impl Thrown {
@@ -77,15 +87,15 @@ impl Thrown {
     }
 
     /// The chain rows of `raised`, each with its `constructor` (the saved shape, no `kind`) when it has one.
-    pub fn chain(&self) -> PyValue {
-        let mut chain = self.raised.chain_value();
-        if let PyValue::List(rows) = &mut chain {
+    pub fn chain_record(&self) -> Record {
+        let mut chain = self.raised.chain_record();
+        if let Record::Array(rows) = &mut chain {
             for (index, row) in rows.iter_mut().enumerate() {
                 let Some(Some(ctor)) = self.ctors.get(index) else {
                     continue;
                 };
-                let PyValue::Dict(row) = row else { continue };
-                let mut fields = PyDict::new();
+                let Record::Object(_) = row else { continue };
+                let mut fields = Record::Object(Vec::new());
                 match ctor {
                     Ctor::Decode {
                         encoding,
@@ -94,11 +104,11 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("encoding", PyValue::str(encoding));
-                        fields.set("object_hex", PyValue::str(&hex(object)));
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("encoding", string(encoding));
+                        fields.set("object_hex", string(&encode_hex(object)));
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                     Ctor::Encode {
                         encoding,
@@ -107,16 +117,16 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("encoding", PyValue::str(encoding));
-                        fields.set("object", PyValue::Str(object.clone()));
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("encoding", string(encoding));
+                        fields.set("object", Record::String(object.clone()));
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                     Ctor::Json { msg, doc, pos } => {
-                        fields.set("msg", PyValue::str(msg));
-                        fields.set("doc", PyValue::Str(doc.clone()));
-                        fields.set("pos", PyValue::int(*pos));
+                        fields.set("msg", string(msg));
+                        fields.set("doc", Record::String(doc.clone()));
+                        fields.set("pos", integer(*pos));
                     }
                     Ctor::Reader {
                         name,
@@ -125,63 +135,51 @@ impl Thrown {
                         encoding,
                         reason,
                     } => {
-                        fields.set("name", PyValue::Str(name.clone()));
-                        fields.set("position", PyValue::int(*position));
-                        fields.set("character", PyValue::int(*character));
-                        fields.set("encoding", PyValue::str(encoding));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("name", Record::String(name.clone()));
+                        fields.set("position", integer(*position));
+                        fields.set("character", integer(*character));
+                        fields.set("encoding", string(encoding));
+                        fields.set("reason", string(reason));
                     }
                 }
-                row.set("constructor", PyValue::Dict(fields));
+                row.set("constructor", fields);
             }
         }
         chain
     }
 
+    pub fn chain(&self) -> Argument {
+        Argument::from(self.chain_record())
+    }
+
     /// Whether a canonical builtin class is among the ancestors: by the reported descriptor, else (raised here) by the builtin class name.
-    pub fn is_a(&self, builtin: &str) -> bool {
+    pub fn is_a(&self, builtin: ErrorKind) -> bool {
         match &self.bases {
-            Some(bases) => bases.iter().any(|base| base == builtin),
+            Some(bases) => bases.contains(&builtin),
             None => {
                 self.raised.module == "builtins"
-                    && (self.raised.class == builtin
-                        || (builtin == "ImportError" && self.raised.class == "ModuleNotFoundError")
-                        || (builtin == "OSError" && is_os_error_name(&self.raised.class)))
+                    && self.raised.kind().is_some_and(|kind| {
+                        kind == builtin
+                            || (builtin == ErrorKind::Import && kind == ErrorKind::ModuleNotFound)
+                            || (builtin == ErrorKind::Io && is_os_error(kind))
+                    })
             }
         }
     }
 }
 
-fn is_os_error_name(class: &str) -> bool {
-    matches!(
-        class,
-        "OSError"
-            | "FileNotFoundError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "FileExistsError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "ProcessLookupError"
-            | "BrokenPipeError"
-            | "BlockingIOError"
-            | "ConnectionError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "ConnectionRefusedError"
-            | "TimeoutError"
-    )
+pub(crate) fn is_os_error(kind: ErrorKind) -> bool {
+    recipe_runtime::model_dyn::is_os_error(kind) || kind == ErrorKind::Connection
 }
 
 /// The `UnicodeEncodeError` of encoding `object` as UTF-8 (`surrogateescape`): the class and message of the common encoder's failure and
 /// its five constructor fields, taken from the failure itself.
 pub fn encode_thrown(
-    object: &PyStr,
-    failure: &agent_runtime_support::pystr::EncodeFailure,
+    object: &Text<'static>,
+    failure: &agent_runtime_support::encoding::EncodeError,
 ) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::plain("UnicodeEncodeError", &failure.message()),
+        raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         ctors: vec![Some(Ctor::Encode {
             encoding: "utf-8".to_string(),
             object: object.clone(),

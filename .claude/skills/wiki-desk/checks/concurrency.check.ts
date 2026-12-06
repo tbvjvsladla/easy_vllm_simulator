@@ -168,10 +168,18 @@ describe("게이트웨이 허용 목록", () => {
   const exitOf = (fn: () => unknown): number | string => {
     const orig = process.exit;
     let code: number | string = "returned";
-    (process as { exit: unknown }).exit = (c: number) => { code = c; throw new Error("exit"); };
+    const exitSignal = new Error("exit");
+    (process as { exit: unknown }).exit = (c: number) => { code = c; throw exitSignal; };
     const origErr = process.stderr.write.bind(process.stderr);
     (process.stderr as { write: unknown }).write = () => true;
-    try { fn(); } catch { /* exit 신호 */ } finally { (process as { exit: unknown }).exit = orig; (process.stderr as { write: unknown }).write = origErr; }
+    try {
+      fn();
+    } catch (err) {
+      if (err !== exitSignal) throw err;
+    } finally {
+      (process as { exit: unknown }).exit = orig;
+      (process.stderr as { write: unknown }).write = origErr;
+    }
     return code;
   };
   test("쓰기는 키의 node_id 로 못박힌다", () => {

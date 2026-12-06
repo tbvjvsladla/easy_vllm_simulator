@@ -10,11 +10,9 @@
 //! Exit codes: 0 = normal · 1 = precondition failed · 2 = self-test failed (argparse usage errors are 2 as well).
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, pct, Fail, R};
+use crate::bb::{self, Fail, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pystr::PyStr;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,7 +72,7 @@ pub fn read_mem_avail_mib(path: &str) -> Option<i64> {
 pub fn read_load1(path: &str) -> Option<f64> {
     let text = read_text_lossy(path)?;
     let f = py::split_ws(&text);
-    pynumber::float_from_str(&PyStr::new(f.first()?)).ok()
+    bb::parse_float(f.first()?).ok()
 }
 
 /// `parse_gpu_line(line)`: gpu_temp, gpu_pwr, gpu_sm, gpu_util, gpu_mem; None for `{}`.
@@ -89,7 +87,7 @@ pub fn parse_gpu_line(line: &str) -> Option<[V; 5]> {
     let mut out = [V::N; 5];
     for (i, v) in parts.iter().take(5).enumerate() {
         out[i] = if v.contains('.') {
-            pynumber::float_from_str(&PyStr::new(v)).map_or(V::N, V::F)
+            bb::parse_float(v).map_or(V::N, V::F)
         } else {
             bb::py_int_text(v).map_or(V::N, V::I)
         };
@@ -174,7 +172,7 @@ pub fn compute_rate(prev: Option<i64>, cur: Option<i64>, dt: Option<f64>) -> Opt
     if d == 0.0 || d <= 0.0 {
         return None;
     }
-    Some(pynumber::round_to_places((p - c) as f64 / d, 2))
+    Some(bb::round_decimal((p - c) as f64 / d, 2))
 }
 
 /// One sample (keys absent from the original's dict are `V::N`).
@@ -210,7 +208,7 @@ fn fv(v: V, absent: &str) -> String {
     match v {
         V::N => absent.to_string(),
         V::I(n) => n.to_string(),
-        V::F(x) => pct("%g", x),
+        V::F(x) => bb::significant(x),
     }
 }
 
@@ -273,16 +271,10 @@ pub struct GpuStream {
 pub const STALE_MULTIPLIER: i64 = 15;
 
 fn set_nonblocking(fd: i32) {
-    extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    }
-    const F_GETFL: i32 = 3;
-    const F_SETFL: i32 = 4;
-    const O_NONBLOCK: i32 = 0o4000;
     unsafe {
-        let fl = fcntl(fd, F_GETFL);
+        let fl = libc::fcntl(fd, libc::F_GETFL);
         if fl >= 0 {
-            fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
         }
     }
 }
@@ -383,7 +375,7 @@ impl GpuStream {
                 let age = t - lt;
                 eprintln!(
                     "[collect] 경고: GPU 스트림 {}s 무출력 — 자식을 재기동한다(낡은 값을 신선한 것처럼 싣지 않는다)",
-                    pct("%.0f", age)
+                    bb::fixed(age, 0)
                 );
                 self.last.clear();
                 self.respawn();
@@ -396,17 +388,18 @@ impl GpuStream {
         self.close();
         self.proc_ = None;
         self.spawn();
-        self.last_ts = if self.proc_.is_some() { Some(now()) } else { None };
+        self.last_ts = if self.proc_.is_some() {
+            Some(now())
+        } else {
+            None
+        };
     }
 
     /// terminate, wait up to 3 s, then kill.
     pub fn close(&mut self) {
         if let Some(Src::Real { child, .. }) = self.proc_.as_mut() {
-            extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
             unsafe {
-                kill(child.id() as i32, 15);
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
             }
             let start = std::time::Instant::now();
             loop {
@@ -434,7 +427,12 @@ pub fn container_count() -> Option<i64> {
         Some(5),
     )
     .ok()?;
-    Some(o.stdout.split('\n').filter(|x| !py::strip(x).is_empty()).count() as i64)
+    Some(
+        o.stdout
+            .split('\n')
+            .filter(|x| !py::strip(x).is_empty())
+            .count() as i64,
+    )
 }
 
 /// Daily rollover + fsync of every sample.
@@ -509,7 +507,11 @@ impl SampleWriter {
 
 /// `write_kmsg(text, path)`: False (never an exception) when it cannot be written.
 pub fn write_kmsg(text: &str, path: &str) -> bool {
-    match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         Ok(mut f) => f.write_all(format!("{text}\n").as_bytes()).is_ok(),
         Err(_) => false,
     }
@@ -522,11 +524,8 @@ extern "C" fn on_sigint(_: i32) {
 }
 
 fn install_sigint() {
-    extern "C" {
-        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    }
     unsafe {
-        signal(2, on_sigint);
+        libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
     }
 }
 
@@ -557,8 +556,16 @@ pub fn run(node_dir: &str, c: &RunCfg) -> Result<i64, Raised> {
     let mut gpu = GpuStream::new(c.interval.max(1.0) as i64, true);
     let soc = ThermalZones::new(c.thermal_root);
     if soc.enabled {
-        let list: Vec<String> = soc.types().iter().map(|(i, t)| format!("{i}:{t}")).collect();
-        eprintln!("[collect] SoC 열 zone {}개: {}", soc.zones.len(), list.join(", "));
+        let list: Vec<String> = soc
+            .types()
+            .iter()
+            .map(|(i, t)| format!("{i}:{t}"))
+            .collect();
+        eprintln!(
+            "[collect] SoC 열 zone {}개: {}",
+            soc.zones.len(),
+            list.join(", ")
+        );
     } else {
         eprintln!(
             "[collect] SoC 열 zone 없음({}) — soc_temp/soc_zone 은 상시 빈 칸(부재)",
@@ -612,8 +619,8 @@ pub fn run(node_dir: &str, c: &RunCfg) -> Result<i64, Raised> {
             if c.interval > 0.0 && elapsed > c.interval * 5.0 {
                 eprintln!(
                     "[collect] 경고: 한 샘플 주기가 {}s 걸렸다(간격 {}s) — 외부 호출 지연 의심",
-                    pct("%.1f", elapsed),
-                    pct("%.1f", c.interval)
+                    bb::fixed(elapsed, 1),
+                    bb::fixed(c.interval, 1)
                 );
             }
             prev_mem = mem;
@@ -638,11 +645,23 @@ fn self_test() -> i32 {
         let _ = std::fs::write(p, s);
     };
     let mi = bb::join(&t, "meminfo");
-    w(&mi, "MemTotal:  131072000 kB\nMemAvailable:  12058624 kB\nCached: 1 kB\n");
-    c("MemAvailable MiB 파싱", read_mem_avail_mib(&mi) == Some(12058624 / 1024));
+    w(
+        &mi,
+        "MemTotal:  131072000 kB\nMemAvailable:  12058624 kB\nCached: 1 kB\n",
+    );
+    c(
+        "MemAvailable MiB 파싱",
+        read_mem_avail_mib(&mi) == Some(12058624 / 1024),
+    );
     w(&mi, "MemTotal: 1 kB\n");
-    c("MemAvailable 부재 -> None(0 대체 금지)", read_mem_avail_mib(&mi).is_none());
-    c("파일 부재 -> None", read_mem_avail_mib(&bb::join(&t, "nope")).is_none());
+    c(
+        "MemAvailable 부재 -> None(0 대체 금지)",
+        read_mem_avail_mib(&mi).is_none(),
+    );
+    c(
+        "파일 부재 -> None",
+        read_mem_avail_mib(&bb::join(&t, "nope")).is_none(),
+    );
     let la = bb::join(&t, "loadavg");
     w(&la, "1.31 0.90 0.72 2/1234 5678\n");
     c("load1 파싱", read_load1(&la) == Some(1.31));
@@ -652,7 +671,10 @@ fn self_test() -> i32 {
         g == Some([V::I(54), V::F(31.2), V::I(1275), V::I(0), V::I(2048)]),
     );
     let g2 = parse_gpu_line("54, [N/A], 1275, 0, 2048");
-    c("GPU N/A -> None(정직 부재)", g2.is_some_and(|g| g[1] == V::N));
+    c(
+        "GPU N/A -> None(정직 부재)",
+        g2.is_some_and(|g| g[1] == V::N),
+    );
     c("GPU 빈 입력 -> {}", parse_gpu_line("").is_none());
     c("GPU 필드부족 -> {}", parse_gpu_line("54, 31.2").is_none());
 
@@ -671,9 +693,15 @@ fn self_test() -> i32 {
     c("SoC zone 열거(4개)", z.zones.len() == 4 && z.enabled);
     c(
         "SoC zone type 보존",
-        z.types().iter().find(|x| x.0 == 5).is_some_and(|x| x.1 == "acpitz"),
+        z.types()
+            .iter()
+            .find(|x| x.0 == 5)
+            .is_some_and(|x| x.1 == "acpitz"),
     );
-    c("SoC 최고 zone·온도(91C @zone5)", z.read_max() == (Some(91), Some(5)));
+    c(
+        "SoC 최고 zone·온도(91C @zone5)",
+        z.read_max() == (Some(91), Some(5)),
+    );
     let z0 = ThermalZones::new(&bb::join(&t, "no-thermal"));
     c(
         "SoC zone 부재 -> (None,None)·enabled False",
@@ -696,23 +724,35 @@ fn self_test() -> i32 {
         } else {
             true
         };
-        c("SoC 판독 불가 zone 은 건너뛰고 나머지로 판정", unreadable_ok);
+        c(
+            "SoC 판독 불가 zone 은 건너뛰고 나머지로 판정",
+            unreadable_ok,
+        );
         let _ = std::fs::set_permissions(&t5, std::fs::Permissions::from_mode(0o644));
     }
-    let _ = std::fs::create_dir_all(bb::join(&tz, "cooling_device0"));
-    c("cooling_device 는 zone 이 아니다", ThermalZones::new(&tz).zones.len() == 6);
+    let cooling_device = std::fs::create_dir_all(bb::join(&tz, "cooling_device0"));
+    c(
+        "cooling_device 는 zone 이 아니다",
+        cooling_device.is_ok() && ThermalZones::new(&tz).zones.len() == 6,
+    );
 
     c(
         "하강 -> 양수",
         compute_rate(Some(40104), Some(11419), Some(15.0))
-            == Some(pynumber::round_to_places(28685.0 / 15.0, 2)),
+            == Some(bb::round_decimal(28685.0 / 15.0, 2)),
     );
     c(
         "상승 -> 음수",
         compute_rate(Some(10186), Some(117283), Some(1.0)).is_some_and(|r| r < 0.0),
     );
-    c("prev 없음 -> None", compute_rate(None, Some(100), Some(1.0)).is_none());
-    c("dt 0 -> None", compute_rate(Some(200), Some(100), Some(0.0)).is_none());
+    c(
+        "prev 없음 -> None",
+        compute_rate(None, Some(100), Some(1.0)).is_none(),
+    );
+    c(
+        "dt 0 -> None",
+        compute_rate(Some(200), Some(100), Some(0.0)).is_none(),
+    );
 
     let row = format_csv_row(&Sample {
         ts: Some(1785),
@@ -731,14 +771,20 @@ fn self_test() -> i32 {
         "CSV 스키마에 soc_temp·soc_zone 존재",
         cols[cols.len() - 2..] == ["soc_temp", "soc_zone"],
     );
-    c("SoC 부재 -> 빈 칸 2개", rc(&row)[10..] == ["".to_string(), "".to_string()]);
+    c(
+        "SoC 부재 -> 빈 칸 2개",
+        rc(&row)[10..] == ["".to_string(), "".to_string()],
+    );
     let row2 = format_csv_row(&Sample {
         ts: Some(1785),
         soc_temp: V::I(91),
         soc_zone: V::I(5),
         ..Default::default()
     });
-    c("SoC 값 기록", rc(&row2)[10..] == ["91".to_string(), "5".to_string()]);
+    c(
+        "SoC 값 기록",
+        rc(&row2)[10..] == ["91".to_string(), "5".to_string()],
+    );
     let row3 = format_csv_row(&Sample {
         ts: Some(1),
         soc_temp: V::I(46),
@@ -803,13 +849,18 @@ fn self_test() -> i32 {
         d1.matches(CSV_HEADER).count() == 1 && d2.matches(CSV_HEADER).count() == 1,
     );
     c("행 append", d1.ends_with("a\nb\n"));
-    if let Ok(mut wr) = SampleWriter::new(&sd, true) {
-        let _ = wr.write("2026-07-31", "d\n");
+    let restart = SampleWriter::new(&sd, true).and_then(|mut wr| {
+        let wrote = wr.write("2026-07-31", "d\n");
         wr.close();
-    }
+        wrote
+    });
     c(
         "재기동 시 헤더 중복 없음",
-        rd(&bb::join(&sd, "2026-07-31.csv")).matches(CSV_HEADER).count() == 1,
+        restart.is_ok()
+            && rd(&bb::join(&sd, "2026-07-31.csv"))
+                .matches(CSV_HEADER)
+                .count()
+                == 1,
     );
     let legacy = bb::join(&sd, "2026-06-01.csv");
     let old_hdr = "ts,mem_avail,mem_rate,gpu_temp,gpu_pwr,gpu_sm,gpu_util,gpu_mem,load1,ctr_n\n";
@@ -823,13 +874,14 @@ fn self_test() -> i32 {
         "옛 헤더 파일 -> 새 헤더 1줄 삽입(경계 표시)",
         txt.matches(CSV_HEADER).count() == 1 && txt.starts_with(old_hdr) && txt.ends_with("x\n"),
     );
-    if let Ok(mut wr) = SampleWriter::new(&sd, true) {
-        let _ = wr.write("2026-06-01", "y\n");
+    let restart = SampleWriter::new(&sd, true).and_then(|mut wr| {
+        let wrote = wr.write("2026-06-01", "y\n");
         wr.close();
-    }
+        wrote
+    });
     c(
         "드리프트 없는 재기동은 헤더를 더 쓰지 않음",
-        rd(&legacy).matches(CSV_HEADER).count() == 1,
+        restart.is_ok() && rd(&legacy).matches(CSV_HEADER).count() == 1,
     );
     c(
         "kmsg 쓰기 불가 -> False(예외 아님)",
@@ -864,7 +916,10 @@ fn self_test() -> i32 {
         "kmsg 매 샘플 송출",
         py::strip(&kml).split('\n').count() == 3,
     );
-    let written = rd(&bb::join(&bb::join(&nd, "samples"), &format!("{}.csv", today())));
+    let written = rd(&bb::join(
+        &bb::join(&nd, "samples"),
+        &format!("{}.csv", today()),
+    ));
     let last: Vec<String> = py::strip(&written)
         .split('\n')
         .next_back()
@@ -908,9 +963,11 @@ fn self_test() -> i32 {
     .collect();
 
     // GPU stream freshness self-healing, with a stand-in child
-    let fake = |data: &str| Some(Src::Fake {
-        data: data.as_bytes().to_vec(),
-    });
+    let fake = |data: &str| {
+        Some(Src::Fake {
+            data: data.as_bytes().to_vec(),
+        })
+    };
     let mut gs = GpuStream {
         proc_: fake(""),
         last: "50, 90.0, 1000, 30, 1024".into(),
@@ -928,7 +985,10 @@ fn self_test() -> i32 {
     );
     gs.last_ts = Some(now() - 99.0);
     let stale = gs.poll();
-    c("무출력이 임계를 넘으면 낡은 값을 버린다(거짓 신선도 ✗)", stale.is_none());
+    c(
+        "무출력이 임계를 넘으면 낡은 값을 버린다(거짓 신선도 ✗)",
+        stale.is_none(),
+    );
     c(
         "무출력이 임계를 넘으면 자식을 되살린다",
         gs.respawns >= 1 && gs.proc_.is_some(),
@@ -964,7 +1024,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 

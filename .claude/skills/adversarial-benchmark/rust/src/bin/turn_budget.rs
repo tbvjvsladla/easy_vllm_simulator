@@ -1,10 +1,8 @@
-use std::io::{stderr, stdin, stdout, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::io::{stderr, stdin, stdout};
 use std::process::ExitCode;
 use sweep_stop::cli::{on_large_stack, Streams};
 use sweep_stop::stdout::StdoutProfile;
-use sweep_stop::turn_budget_bridge::{serve, BRIDGE_ENV};
-use sweep_stop::turn_budget_cli::{run, Environment, EXIT_CONTROL_FAILURE};
+use sweep_stop::turn_budget_cli::{run, Environment};
 
 /// Load-time constructor: records which standard descriptors the CALLER left closed, before Rust's start-up re-opens them as `/dev/null`
 /// (`sys.stdout` is `None` in a Python started with descriptor 1 closed, a real stream with `/dev/null`: the difference is observable).
@@ -18,39 +16,7 @@ extern "C" fn record_at_load() {
 
 fn main() -> ExitCode {
     let environment = Environment::from_process();
-    // Private transport of the in-process importers (selected by the environment so that the command line gains no argument).
-    if std::env::var_os(BRIDGE_ENV).is_some_and(|value| !value.is_empty()) {
-        let mut request = Vec::new();
-        if let Err(error) = stdin().lock().read_to_end(&mut request) {
-            let _ = writeln!(
-                stderr(),
-                "[turn_budget] ERROR the bridge request cannot be read: {error}"
-            );
-            return ExitCode::from(EXIT_CONTROL_FAILURE as u8);
-        }
-        return match on_large_stack(move || serve(&request, &environment)) {
-            Ok(answer) => {
-                let mut out = stdout().lock();
-                if out
-                    .write_all(answer.as_bytes())
-                    .and_then(|()| out.write_all(b"\n"))
-                    .is_err()
-                {
-                    return ExitCode::from(EXIT_CONTROL_FAILURE as u8);
-                }
-                ExitCode::SUCCESS
-            }
-            Err(message) => {
-                let _ = writeln!(stderr(), "[turn_budget] ERROR bridge: {message}");
-                ExitCode::from(EXIT_CONTROL_FAILURE as u8)
-            }
-        };
-    }
-    // The owner's argv is decoded with the file-system codec; the grammar sees the raw bytes.
-    let args: Vec<Vec<u8>> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.as_bytes().to_vec())
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let status = on_large_stack(move || {
         let (mut input, mut output, mut errors) =
             (stdin().lock(), stdout().lock(), stderr().lock());

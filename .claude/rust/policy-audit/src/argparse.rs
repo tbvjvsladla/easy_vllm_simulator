@@ -543,10 +543,8 @@ pub fn textwrap(text: &str, width: usize) -> Vec<String> {
             cur_len = cur.iter().map(|c| clen(c)).sum();
         }
         if cur.last().map_or(false, |c| c.trim().is_empty()) {
-            cur_len -= clen(cur.last().unwrap());
             cur.pop();
         }
-        let _ = cur_len;
         if !cur.is_empty() {
             lines.push(cur.concat());
         }

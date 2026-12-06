@@ -1,10 +1,9 @@
 //! Port of `.claude/policies/runtime/antipattern_scan.py`: harness antipattern inventory + removal tripwire +
 //! public-surface tripwire. Messages, exit codes and the JSONL inventory are the original's.
 use crate::gitx;
-use crate::pyast::{self, Const, Kind};
 use crate::pytext::{self, py_splitlines, py_strip, take_chars};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::Value;
 use fancy_regex::Regex;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,10 +21,10 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 9] = [
+pub const REMOVED_SHAPES: [Shape; 8] = [
     Shape {
         id: "G-A1-sonnet-gate",
-        path_re: r"^\.claude/skills/terraforming_node/scripts/(agent_control|providers/[a-z_]+)\.py$",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
         pattern: r#"request\[["']model["']\]\s*!=\s*["']sonnet["']|REQUESTED_MODEL_NOT_SONNET"#,
         why: "모델 게이트 — 모델은 요청의 선언이고 실행 모델은 기록한다(G-A1)",
     },
@@ -58,8 +57,7 @@ pub const REMOVED_SHAPES: [Shape; 9] = [
         id: "G-B2-ttl-mirror",
         path_re: concat!(
             r"^\.claude/(skills/upstream-version-watch/scripts/(single_serve_up|multinode_serve_smoke)\.sh",
-            r"|skills/vllm-recipe-explorer/scripts/run_trial\.py",
-            r"|skills/terraforming_node/scripts/node_blackbox/budget_renew_loop\.sh)$"
+            r"|skills/terraforming_node/rust/src/renew_loop\.rs)$"
         ),
         pattern: r"(TTL_S\s*=\s*7200|:-7200|BUDGET_TTL_MIN_S\s*=\s*7200)",
         why: "예산 TTL 손기재 — 단일 소유자(blackbox_session budget-defaults)에게 묻는다(G-B2)",
@@ -81,17 +79,8 @@ pub const REMOVED_SHAPES: [Shape; 9] = [
         why: "READY_MAX 기본값 — 로드 시간은 모델·HW 의 함수라 선언한다(G-B6)",
     },
     Shape {
-        id: "G-B8-topology-default",
-        path_re: concat!(
-            r"^\.claude/skills/(adversarial-benchmark/scripts/lite_metrics\.py",
-            r"|terraforming_node/scripts/library_access\.py)$"
-        ),
-        pattern: r#"get\(\s*["']topology["']\s*,\s*["']single["']|get\(\s*["']role["']\s*,\s*["']main["']"#,
-        why: "토폴로지·역할 기본값 — 인터뷰/manifest 만이 정한다(G-B8 · 헌법)",
-    },
-    Shape {
         id: "G-C1-worktree-drift-gate",
-        path_re: r"^\.claude/policies/runtime/policy_registry\.py$",
+        path_re: r"^\.claude/rust/policy-audit/src/registry\.rs$",
         pattern: r"worktree_drift|_git_worktree_blob_sha",
         why: "정책 증거의 워크트리 대조 — 드리프트는 git status 가 답한다(G-C1)",
     },
@@ -145,67 +134,69 @@ fn rx() -> &'static Rx {
     })
 }
 
-/// The `TRIVIAL` set membership of the original (`v not in TRIVIAL` with Python numeric equality).
-fn trivial(c: &Const) -> bool {
-    const INTS: [i64; 18] = [0, 1, 2, -1, 10, 100, 1000, 1024, 3, 4, 8, 16, 32, 64, 60, 0, 1, 0];
-    match c {
-        Const::Int(v) => INTS.iter().any(|i| num_bigint::BigInt::from(*i) == *v),
-        Const::Float(f) => *f == 0.5 || INTS.iter().any(|i| *i as f64 == *f),
-        _ => false,
-    }
+/// The trivial shell defaults the inventory does not list (the decimal digits of `${X:-N}`).
+fn trivial(digits: &str) -> bool {
+    const INTS: [u64; 14] = [0, 1, 2, 3, 4, 8, 10, 16, 32, 60, 64, 100, 1000, 1024];
+    digits.parse::<u64>().is_ok_and(|v| INTS.contains(&v))
 }
 
-pub type Hit = Vec<(&'static str, PyValue)>;
-
-fn s(v: &str) -> PyValue {
-    PyValue::Str(PyStr::new(v))
+/// One field of a hit (an inventory row).
+#[derive(Clone, Debug)]
+pub enum HitValue {
+    Json(Value),
+    /// JSON text of an integer `Value` cannot hold (beyond u64): written as it is.
+    Raw(String),
 }
 
-fn get<'a>(hit: &'a Hit, key: &str) -> Option<&'a PyValue> {
+pub type Hit = Vec<(&'static str, HitValue)>;
+
+fn s(v: &str) -> HitValue {
+    HitValue::Json(Value::String(v.to_string()))
+}
+
+fn n(v: i64) -> HitValue {
+    HitValue::Json(Value::from(v))
+}
+
+fn get<'a>(hit: &'a Hit, key: &str) -> Option<&'a HitValue> {
     hit.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 fn get_str(hit: &Hit, key: &str) -> String {
     match get(hit, key) {
-        Some(PyValue::Str(t)) => t.to_utf8().unwrap_or_default(),
+        Some(HitValue::Json(Value::String(t))) => t.clone(),
         _ => String::new(),
     }
 }
 
-/// Raised where the original would raise (a constant json.dumps cannot write).
-#[derive(Debug)]
-pub struct Crash(pub String);
-
-fn const_value(c: &Const) -> Result<PyValue, Crash> {
-    Ok(match c {
-        Const::None => PyValue::None,
-        Const::Bool(b) => PyValue::Bool(*b),
-        Const::Int(v) => PyValue::Int(v.clone()),
-        Const::Float(f) => PyValue::Float(*f),
-        Const::Str(t) => s(t),
-        // a value json.dumps cannot write: kept as a marker carrying its Python type name; writing it raises
-        Const::Bytes(_) => PyValue::Bytes(b"bytes".to_vec()),
-        Const::Complex => PyValue::Bytes(b"complex".to_vec()),
-        Const::Ellipsis => PyValue::Bytes(b"ellipsis".to_vec()),
-    })
-}
-
-/// The `TypeError` json.dumps raises for a hit holding an unserializable constant.
-pub fn unserializable(h: &Hit) -> Option<String> {
-    h.iter().find_map(|(_, v)| match v {
-        PyValue::Bytes(t) => Some(format!("TypeError: Object of type {} is not JSON serializable", String::from_utf8_lossy(t))),
-        _ => None,
-    })
+/// The decimal digits of a shell default as a row value: a number when it fits u64, else its digits as written
+/// (leading zeros dropped).
+fn int_value(digits: &str) -> HitValue {
+    match digits.parse::<u64>() {
+        Ok(u) => HitValue::Json(Value::from(u)),
+        Err(_) => {
+            let t = digits.trim_start_matches('0');
+            HitValue::Raw(if t.is_empty() { "0" } else { t }.to_string())
+        }
+    }
 }
 
 pub fn harness_files(root: &str) -> Result<Vec<String>, String> {
     let out = gitx::git(root, &["ls-files", "--", ".claude", "CLAUDE.md"]);
     if out.code != 0 {
-        return Err(format!("[antipattern_scan] FAIL: git ls-files 실패 — {}", take_chars(py_strip(&out.err_text()), 200)));
+        return Err(format!(
+            "[antipattern_scan] FAIL: git ls-files 실패 — {}",
+            take_chars(py_strip(&out.err_text()), 200)
+        ));
     }
     Ok(py_splitlines(&out.text())
         .into_iter()
-        .filter(|p| p.ends_with(".py") || p.ends_with(".sh") || p.ends_with(".rs") || p.ends_with("/pre-commit"))
+        .filter(|p| {
+            p.ends_with(".py")
+                || p.ends_with(".sh")
+                || p.ends_with(".rs")
+                || p.ends_with("/pre-commit")
+        })
         .map(String::from)
         .collect())
 }
@@ -220,18 +211,25 @@ pub fn disposition(hit: &Hit) -> &'static str {
     if path.contains("/fixtures/") || basename(&path).to_lowercase().contains("test") {
         return "fixture";
     }
-    if ["self_test", "_self_test", "selftest", "self-test", "fixture", "픽스처"].iter().any(|t| src.contains(t)) {
+    if [
+        "self_test",
+        "_self_test",
+        "selftest",
+        "self-test",
+        "fixture",
+        "픽스처",
+    ]
+    .iter()
+    .any(|t| src.contains(t))
+    {
         return "fixture";
     }
-    const LOUD: [&str; 14] =
-        ["print", "log", "warn", "error", "fail", "die", "exit", "diag", "raise", "abort", "stderr", "write", "emit", "report"];
+    const LOUD: [&str; 14] = [
+        "print", "log", "warn", "error", "fail", "die", "exit", "diag", "raise", "abort", "stderr",
+        "write", "emit", "report",
+    ];
     if LOUD.iter().any(|n| src.contains(n)) {
         return "diagnostic";
-    }
-    if matches!(get(hit, "cat"), Some(PyValue::Str(t)) if t.equals("MAGIC_NUM_CONST"))
-        && matches!(get(hit, "scope"), Some(PyValue::Str(t)) if t.equals("module"))
-    {
-        return "local-const";
     }
     "review"
 }
@@ -240,7 +238,13 @@ pub fn disposition(hit: &Hit) -> &'static str {
 /// start at the first digit of a digit run (the char before a digit inside a run is `\w`) and every `\d+` must be
 /// maximal (a shorter run is followed by a digit, which is neither `.` nor allowed by the lookahead).
 pub fn version_search(line: &str) -> bool {
-    use agent_runtime_support::pystr::{is_decimal_digit, is_python_word};
+    // `\d` is read as an ASCII digit and `\w` as an alphanumeric or `_` (std); the original's Unicode Nd/word tables are not copied.
+    fn is_decimal_digit(v: u32) -> bool {
+        char::from_u32(v).is_some_and(|c| c.is_ascii_digit())
+    }
+    fn is_python_word(v: u32) -> bool {
+        char::from_u32(v).is_some_and(|c| c.is_alphanumeric() || c == '_')
+    }
     let c: Vec<u32> = line.chars().map(|x| x as u32).collect();
     let dot = '.' as u32;
     let word_or_dot = |v: u32| v == dot || is_python_word(v);
@@ -288,83 +292,6 @@ fn hard_search(r: &Regex, sub: &str, line: &str) -> bool {
     pytext::search(r, line)
 }
 
-fn hardcode_hits(rel: &str, lines: &[&str], hits: &mut Vec<Hit>) {
-    for (i, line) in lines.iter().enumerate() {
-        for (r, sub) in &rx().hard {
-            let found = hard_search(r, sub, line);
-            if found {
-                hits.push(vec![
-                    ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
-                    ("cat", s("HARDCODE_STR")),
-                    ("sub", s(sub)),
-                    ("src", s(&take_chars(py_strip(line), 200))),
-                ]);
-            }
-        }
-    }
-}
-
-pub fn scan_py(rel: &str, text: &str) -> Result<Vec<Hit>, Crash> {
-    let mut hits = Vec::new();
-    let tree = match pyast::parse(text) {
-        Ok(t) => t,
-        Err(_) => return Ok(hits),
-    };
-    let lines = py_splitlines(text);
-    let src = |i: usize| -> String {
-        if i > 0 && i <= lines.len() {
-            take_chars(py_strip(lines[i - 1]), 200)
-        } else {
-            String::new()
-        }
-    };
-    for node in pyast::walk(&tree) {
-        if node.kind == Kind::Assign {
-            let value = &node.children[node.count];
-            if value.kind == Kind::Constant {
-                let c = value.constant.as_ref().unwrap();
-                if matches!(c, Const::Int(_) | Const::Float(_)) && !trivial(c) {
-                    for t in &node.children[..node.count] {
-                        if t.kind == Kind::Name {
-                            hits.push(vec![
-                                ("file", s(rel)),
-                                ("line", PyValue::int(node.line as i64)),
-                                ("cat", s("MAGIC_NUM_CONST")),
-                                ("sub", s("module")),
-                                ("name", s(&t.name)),
-                                ("value", const_value(c)?),
-                                ("src", s(&src(node.line))),
-                                ("scope", s("module")),
-                            ]);
-                        }
-                    }
-                }
-            }
-        }
-        if node.kind == Kind::Call {
-            let func = &node.children[0];
-            let fname = match func.kind {
-                Kind::Attribute | Kind::Name if !func.name.is_empty() => func.name.as_str(),
-                _ => "",
-            };
-            if (fname == "get" || fname == "getenv") && node.count == 2 && node.children[2].kind == Kind::Constant {
-                let c = node.children[2].constant.as_ref().unwrap();
-                hits.push(vec![
-                    ("file", s(rel)),
-                    ("line", PyValue::int(node.line as i64)),
-                    ("cat", s("DEFAULT_FALLBACK")),
-                    ("sub", s(fname)),
-                    ("value", const_value(c)?),
-                    ("src", s(&src(node.line))),
-                ]);
-            }
-        }
-    }
-    hardcode_hits(rel, &lines, &mut hits);
-    Ok(hits)
-}
-
 pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (i, line) in py_splitlines(text).iter().enumerate() {
@@ -372,7 +299,7 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
             if hard_search(r, sub, line) {
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
+                    ("line", n(i as i64 + 1)),
                     ("cat", s("HARDCODE_STR")),
                     ("sub", s(sub)),
                     ("src", s(&take_chars(py_strip(line), 200))),
@@ -381,14 +308,13 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
         }
         if let Ok(Some(m)) = rx().sh_default.captures(line) {
             let digits = m.get(1).unwrap().as_str();
-            let v: num_bigint::BigInt = digits.parse().unwrap();
-            if !trivial(&Const::Int(v.clone())) {
+            if !trivial(digits) {
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
+                    ("line", n(i as i64 + 1)),
                     ("cat", s("DEFAULT_FALLBACK")),
                     ("sub", s("shell-default")),
-                    ("value", PyValue::Int(v)),
+                    ("value", int_value(digits)),
                     ("src", s(&take_chars(py_strip(line), 200))),
                 ]);
             }
@@ -398,7 +324,9 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
 }
 
 fn read_replace(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    std::fs::read(path)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 pub fn inventory(root: &str, files: Option<Vec<String>>) -> Result<Vec<Hit>, String> {
@@ -412,12 +340,14 @@ pub fn inventory(root: &str, files: Option<Vec<String>>) -> Result<Vec<Hit>, Str
         if !full.is_file() {
             continue;
         }
-        let Some(text) = read_replace(&full) else { continue };
+        // A `.py` (none is tracked; py_boundary_guard admits none) has no inventory scan.
         if rel.ends_with(".py") {
-            hits.extend(scan_py(rel, &text).map_err(|c| c.0)?);
-        } else {
-            hits.extend(scan_sh(rel, &text));
+            continue;
         }
+        let Some(text) = read_replace(&full) else {
+            continue;
+        };
+        hits.extend(scan_sh(rel, &text));
     }
     for h in hits.iter_mut() {
         let d = disposition(h);
@@ -427,7 +357,10 @@ pub fn inventory(root: &str, files: Option<Vec<String>>) -> Result<Vec<Hit>, Str
 }
 
 pub fn staged_files(root: &str) -> Vec<String> {
-    let out = gitx::git(root, &["diff", "--cached", "--name-only", "--diff-filter=ACMR"]);
+    let out = gitx::git(
+        root,
+        &["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    );
     if out.code != 0 {
         return Vec::new();
     }
@@ -496,7 +429,9 @@ pub fn tripwire(root: &str, files: Option<Vec<String>>) -> Vec<Violation> {
         if !full.is_file() {
             continue;
         }
-        let Some(text) = read_replace(&full) else { continue };
+        let Some(text) = read_replace(&full) else {
+            continue;
+        };
         for (k, shape) in REMOVED_SHAPES.iter().enumerate() {
             let (path_re, pat) = &rx().shapes[k];
             if !pytext::search(path_re, rel) {
@@ -531,8 +466,11 @@ pub fn surface_entries(skill_text: &str) -> Option<Vec<String>> {
     if !skill_text.contains(SURFACE_HEADING) {
         return None;
     }
-    let after = skill_text.splitn(2, SURFACE_HEADING).nth(1).unwrap_or("");
-    let sect = after.splitn(2, "\n## ").next().unwrap_or("");
+    let after = skill_text
+        .split_once(SURFACE_HEADING)
+        .map(|x| x.1)
+        .unwrap_or("");
+    let sect = after.split("\n## ").next().unwrap_or("");
     let mut out: Vec<String> = Vec::new();
     for row in py_splitlines(sect) {
         if !row.starts_with("| ") {
@@ -549,10 +487,12 @@ pub fn surface_entries(skill_text: &str) -> Option<Vec<String>> {
             if let Some(rest) = tok.strip_prefix("scripts/") {
                 tok = rest.to_string();
             }
-            if !tok.is_empty() && (tok.contains('/') || tok.ends_with(".py") || tok.ends_with(".sh")) && !tok.contains(' ') {
-                if !out.contains(&tok) {
-                    out.push(tok);
-                }
+            if !tok.is_empty()
+                && (tok.contains('/') || tok.ends_with(".py") || tok.ends_with(".sh"))
+                && !tok.contains(' ')
+                && !out.contains(&tok)
+            {
+                out.push(tok);
             }
         }
     }
@@ -580,7 +520,11 @@ pub fn public_surface_violations(root: &str) -> Vec<String> {
             // UnicodeDecodeError is not an OSError: the original crashes
             Err(_) => panic!("UnicodeDecodeError reading {}", skill.display()),
         },
-        Err(_) => return vec![format!("{SURFACE_SKILL}SKILL.md 부재 — 공개 표면 표를 읽을 수 없다")],
+        Err(_) => {
+            return vec![format!(
+                "{SURFACE_SKILL}SKILL.md 부재 — 공개 표면 표를 읽을 수 없다"
+            )]
+        }
     };
     let entries = match entries {
         Some(e) if !e.is_empty() => e,
@@ -592,16 +536,15 @@ pub fn public_surface_violations(root: &str) -> Vec<String> {
         if rel.starts_with(SURFACE_SKILL) || rel.starts_with("docs/") || rel.starts_with("seed/") {
             continue;
         }
-        // parity golden data = captured bytes of a program's output/input trees (e.g. a rendered Sub CLAUDE.md), not
-        // callers: like docs/ and seed/ they are an inert plane (plan_26111615 · TB-09 first carried such a copy).
-        if rel.starts_with(".claude/rust/parity/data/") {
-            continue;
-        }
         if rel == ".claude/policies/branch_layer_ledger.json" {
             continue;
         }
-        let Ok(bytes) = std::fs::read(Path::new(root).join(&rel)) else { continue };
-        let Ok(text) = String::from_utf8(bytes) else { continue };
+        let Ok(bytes) = std::fs::read(Path::new(root).join(&rel)) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
         if !text.contains("terraforming_node") {
             continue;
         }
@@ -628,17 +571,23 @@ pub fn public_surface_violations(root: &str) -> Vec<String> {
         .collect()
 }
 
+/// One inventory row: `{"k": v, ...}` with Python's default `", "` / `": "` separators and non-ASCII text as UTF-8. A
+/// `Raw` field is written as its text.
 pub fn dumps_hit(h: &Hit) -> String {
-    let mut d = PyDict::new();
-    for (k, v) in h {
-        d.set(k, v.clone());
-    }
-    PyValue::Dict(d).dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default()
-}
-
-#[allow(dead_code)]
-fn _float_repr_used(f: f64) -> String {
-    float_repr(f)
+    let fields: Vec<String> = h
+        .iter()
+        .map(|(k, v)| {
+            let text = match v {
+                HitValue::Json(x) => json::python_default(x),
+                HitValue::Raw(t) => t.clone(),
+            };
+            format!(
+                "{}: {text}",
+                json::python_default(&Value::String(k.to_string()))
+            )
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 pub use crate::tempdir::TempDir;
@@ -659,7 +608,12 @@ fn shapes(v: &[Violation]) -> Vec<&'static str> {
 pub fn self_test(repo: &str) -> i32 {
     let mut failures: Vec<&str> = Vec::new();
     let mut check = |name: &'static str, cond: bool, detail: String| {
-        println!("  [{}] {} {}", if cond { "PASS" } else { "FAIL" }, name, detail);
+        println!(
+            "  [{}] {} {}",
+            if cond { "PASS" } else { "FAIL" },
+            name,
+            detail
+        );
         if !cond {
             failures.push(name);
         }
@@ -670,24 +624,60 @@ pub fn self_test(repo: &str) -> i32 {
         let rel = ".claude/skills/terraforming_node/scripts/turn_budget.py";
         write(d.path(), rel, "GRADES = {'S': {'max_turns': 10}}\n");
         let v = tripwire(&ds, Some(vec![rel.into()]));
-        check("T1 등급표 부활을 잡는다", v.len() == 1 && v[0].shape == "G-A2-grade-table", String::new());
-        write(d.path(), rel, "# GRADES 표는 2026-09-05 에 삭제됐다(G-A2)\n");
-        check("T2 주석의 서술은 잡지 않는다(제거 사실을 적을 수 있어야 한다)", tripwire(&ds, Some(vec![rel.into()])).is_empty(), String::new());
-        let rel2 = ".claude/skills/terraforming_node/scripts/providers/claude_code.py";
-        write(d.path(), rel2, "if request[\"model\"] != \"sonnet\":\n    pass\n");
-        check("T3 모델 게이트 부활을 잡는다", shapes(&tripwire(&ds, Some(vec![rel2.into()]))) == ["G-A1-sonnet-gate"], String::new());
+        check(
+            "T1 등급표 부활을 잡는다",
+            v.len() == 1 && v[0].shape == "G-A2-grade-table",
+            String::new(),
+        );
+        write(
+            d.path(),
+            rel,
+            "# GRADES 표는 2026-09-05 에 삭제됐다(G-A2)\n",
+        );
+        check(
+            "T2 주석의 서술은 잡지 않는다(제거 사실을 적을 수 있어야 한다)",
+            tripwire(&ds, Some(vec![rel.into()])).is_empty(),
+            String::new(),
+        );
+        let rel2 = ".claude/skills/terraforming_node/rust/src/provider_claude_code.rs";
+        write(
+            d.path(),
+            rel2,
+            "if model != \"sonnet\" {\n    return Err(\"REQUESTED_MODEL_NOT_SONNET\");\n}\n",
+        );
+        check(
+            "T3 모델 게이트 부활을 잡는다",
+            shapes(&tripwire(&ds, Some(vec![rel2.into()]))) == ["G-A1-sonnet-gate"],
+            String::new(),
+        );
         let rel3 = ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh";
         write(d.path(), rel3, "READY_MAX=\"${READY_MAX:-180}\"\n");
-        check("T4 READY_MAX 기본값 부활을 잡는다", shapes(&tripwire(&ds, Some(vec![rel3.into()]))) == ["G-B6-ready-max-default"], String::new());
+        check(
+            "T4 READY_MAX 기본값 부활을 잡는다",
+            shapes(&tripwire(&ds, Some(vec![rel3.into()]))) == ["G-B6-ready-max-default"],
+            String::new(),
+        );
         let rel4 = ".claude/policies/runtime/doc_naming.py";
         write(d.path(), rel4, "GRADES = {\"a\": 1}\n");
-        check("T5 무관 경로의 같은 문자열은 잡지 않는다", tripwire(&ds, Some(vec![rel4.into()])).is_empty(), String::new());
+        check(
+            "T5 무관 경로의 같은 문자열은 잡지 않는다",
+            tripwire(&ds, Some(vec![rel4.into()])).is_empty(),
+            String::new(),
+        );
         let rust_rel = ".claude/skills/adversarial-benchmark/rust/src/bench_tool_pin.rs";
         write(d.path(), rust_rel, "pub const RC_DRIFT: i32 = 4;\n");
-        check("T13 Rust resolver drift gate revival is rejected", shapes(&tripwire(&ds, Some(vec![rust_rel.into()]))) == ["G-C3-bench-drift-gate"], String::new());
+        check(
+            "T13 Rust resolver drift gate revival is rejected",
+            shapes(&tripwire(&ds, Some(vec![rust_rel.into()]))) == ["G-C3-bench-drift-gate"],
+            String::new(),
+        );
         let other_rs = ".claude/skills/adversarial-benchmark/rust/src/unrelated.rs";
         write(d.path(), other_rs, "pub const RC_DRIFT: i32 = 4;\n");
-        check("T14 unrelated Rust path is outside the resolver guard", tripwire(&ds, Some(vec![other_rs.into()])).is_empty(), String::new());
+        check(
+            "T14 unrelated Rust path is outside the resolver guard",
+            tripwire(&ds, Some(vec![other_rs.into()])).is_empty(),
+            String::new(),
+        );
         let init = gitx::run("git", &["init", "-q", &ds], None, None);
         let add = gitx::git(&ds, &["add", "--", rust_rel, other_rs]);
         if init.code != 0 || add.code != 0 {
@@ -701,14 +691,25 @@ pub fn self_test(repo: &str) -> i32 {
             String::new(),
         );
         let hits = inventory(&ds, Some(vec![rel3.into(), rel4.into()])).unwrap_or_default();
-        check("T6 인벤토리 모든 행에 disposition 이 있다", !hits.is_empty() && hits.iter().all(|h| !get_str(h, "disposition").is_empty()), String::new());
+        check(
+            "T6 인벤토리 모든 행에 disposition 이 있다",
+            !hits.is_empty() && hits.iter().all(|h| !get_str(h, "disposition").is_empty()),
+            String::new(),
+        );
         check(
             "T7 처분 어휘가 닫혀 있다",
-            hits.iter().all(|h| ["fixture", "diagnostic", "local-const", "review"].contains(&get_str(h, "disposition").as_str())),
+            hits.iter().all(|h| {
+                ["fixture", "diagnostic", "local-const", "review"]
+                    .contains(&get_str(h, "disposition").as_str())
+            }),
             String::new(),
         );
     }
-    check("T7b 스캐너 자신은 대상에서 빠진다(형태의 정의 ≠ 형태의 사례)", tripwire(repo, Some(vec![SELF_REL.into()])).is_empty(), String::new());
+    check(
+        "T7b 스캐너 자신은 대상에서 빠진다(형태의 정의 ≠ 형태의 사례)",
+        tripwire(repo, Some(vec![SELF_REL.into()])).is_empty(),
+        String::new(),
+    );
     let live = match harness_files(repo) {
         Ok(f) => tripwire(repo, Some(f)),
         Err(e) => {
@@ -717,47 +718,92 @@ pub fn self_test(repo: &str) -> i32 {
         }
     };
     let live_shapes: Vec<String> = live.iter().take(5).map(|v| v.shape.to_string()).collect();
-    check("T8 저장소 현재 상태가 제거 tripwire 를 통과한다", live.is_empty(), format!("(위반 {})", pytext::py_repr_list(&live_shapes)));
+    check(
+        "T8 저장소 현재 상태가 제거 tripwire 를 통과한다",
+        live.is_empty(),
+        format!("(위반 {})", pytext::py_repr_list(&live_shapes)),
+    );
     let tbl = "x\n## 4. 공개 표면 — 전수\n\n| 진입점 | 소유 |\n|---|---|\n| `scripts/a.py` | §1 |\n| `scripts/sub/` | §2 |\n\n## 5. 금지\n";
     let ents = surface_entries(tbl).unwrap_or_default();
     let mut sorted = ents.clone();
     sorted.sort();
     // a Python set repr: element order is hash-seed dependent in the original; written sorted here
-    let set_repr = format!("{{{}}}", sorted.iter().map(|x| pytext::py_repr_str(x)).collect::<Vec<_>>().join(", "));
-    check("T9 공개 표면 표를 읽는다(파일·디렉터리 항목)", sorted == ["a.py", "sub/"], set_repr);
+    let set_repr = format!(
+        "{{{}}}",
+        sorted
+            .iter()
+            .map(|x| pytext::py_repr_str(x))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    check(
+        "T9 공개 표면 표를 읽는다(파일·디렉터리 항목)",
+        sorted == ["a.py", "sub/"],
+        set_repr,
+    );
     check(
         "T10 표 안 호출은 통과 · 디렉터리 항목은 하위를 덮는다 · 정규식 리터럴 접두도 덮는다",
-        surface_covered("a.py", &ents) && surface_covered("sub/x.sh", &ents) && surface_covered("a", &ents),
+        surface_covered("a.py", &ents)
+            && surface_covered("sub/x.sh", &ents)
+            && surface_covered("a", &ents),
         String::new(),
     );
-    check("T11 표 밖 호출은 잡는다", !surface_covered("b.py", &ents), String::new());
+    check(
+        "T11 표 밖 호출은 잡는다",
+        !surface_covered("b.py", &ents),
+        String::new(),
+    );
     let live_surf = public_surface_violations(repo);
     let first3: Vec<String> = live_surf.iter().take(3).cloned().collect();
-    check("T12 저장소 현재 상태가 공개 표면 tripwire 를 통과한다", live_surf.is_empty(), pytext::py_repr_list(&first3));
+    check(
+        "T12 저장소 현재 상태가 공개 표면 tripwire 를 통과한다",
+        live_surf.is_empty(),
+        pytext::py_repr_list(&first3),
+    );
     if failures.is_empty() {
         println!("[antipattern_scan --self-test] OK — T1~T15 전부 통과");
         0
     } else {
         let f: Vec<String> = failures.iter().map(|s| s.to_string()).collect();
-        println!("[antipattern_scan --self-test] FAIL {}", pytext::py_repr_list(&f));
+        println!(
+            "[antipattern_scan --self-test] FAIL {}",
+            pytext::py_repr_list(&f)
+        );
         1
     }
 }
 
-pub const USAGE: &str = "usage: antipattern_scan.sh [-h] [--root ROOT] [--inventory OUT.jsonl]
-                           [--tripwire] [--files [FILES ...]] [--self-test]
-";
-pub const HELP_TAIL: &str = "
-하네스 안티패턴 인벤토리 + 제거 tripwire
-
-options:
-  -h, --help            show this help message and exit
-  --root ROOT
-  --inventory OUT.jsonl
-  --tripwire
-  --files [FILES ...]
-  --self-test
-";
+/// The command line: one of `--self-test`, `--tripwire`, `--inventory OUT` (in that order of precedence), with
+/// `--root` (default `.`) and `--files [FILES ...]` (absent = the staged or harness files; present without a value =
+/// an empty list).
+fn command() -> clap::Command {
+    use clap::{Arg, ArgAction, Command};
+    Command::new("antipattern_scan.sh")
+        .about("하네스 안티패턴 인벤토리 + 제거 tripwire")
+        .args_override_self(true)
+        .arg(Arg::new("root").long("root").value_name("ROOT"))
+        .arg(
+            Arg::new("inventory")
+                .long("inventory")
+                .value_name("OUT.jsonl"),
+        )
+        .arg(
+            Arg::new("tripwire")
+                .long("tripwire")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("files")
+                .long("files")
+                .value_name("FILES")
+                .num_args(0..),
+        )
+        .arg(
+            Arg::new("self_test")
+                .long("self-test")
+                .action(ArgAction::SetTrue),
+        )
+}
 
 /// The `--tripwire` branch of `main()`: (exit code, stderr text).
 pub fn tripwire_run(root: &str, files: Option<Vec<String>>) -> (i32, String) {
@@ -772,10 +818,16 @@ pub fn tripwire_run(root: &str, files: Option<Vec<String>>) -> (i32, String) {
     // `--files` with no values is `[]` (scan nothing), absent is None (staged files)
     let v = tripwire(root, files);
     for x in &v {
-        err.push_str(&format!("[antipattern_scan] REVIVED {} — {}:{}\n    {}\n    사유: {}\n", x.shape, x.file, x.line, x.src, x.why));
+        err.push_str(&format!(
+            "[antipattern_scan] REVIVED {} — {}:{}\n    {}\n    사유: {}\n",
+            x.shape, x.file, x.line, x.src, x.why
+        ));
     }
     if !v.is_empty() {
-        err.push_str(&format!("[antipattern_scan] ③ 에서 제거한 형태가 {}건 되돌아왔다 — 우회하지 말고 고쳐라(D3).\n", v.len()));
+        err.push_str(&format!(
+            "[antipattern_scan] ③ 에서 제거한 형태가 {}건 되돌아왔다 — 우회하지 말고 고쳐라(D3).\n",
+            v.len()
+        ));
         return (RC_REVIVED, err);
     }
     (RC_OK, err)
@@ -788,30 +840,25 @@ pub fn tripwire_cli(root: &str) -> (i32, String) {
 
 /// `main()` of the original; returns the exit code.
 pub fn main(argv: &[String], repo: &str) -> i32 {
-    use crate::argp::{self, Kind as K, Opt};
-    let opts = [
-        Opt { long: "--root", kind: K::Value },
-        Opt { long: "--inventory", kind: K::Value },
-        Opt { long: "--tripwire", kind: K::Flag },
-        Opt { long: "--files", kind: K::Star },
-        Opt { long: "--self-test", kind: K::Flag },
-    ];
-    let help = format!("{USAGE}{HELP_TAIL}");
-    let a = match argp::parse(argv, &opts, "antipattern_scan.sh", USAGE, &help) {
+    let mut cmd = command();
+    let a = match crate::parse(cmd.clone(), argv) {
         Ok(a) => a,
-        Err(e) => return argp::finish(e),
+        Err(code) => return code,
     };
-    let root = a.value("--root").unwrap_or(".").to_string();
-    let files = a.list("--files").cloned();
-    if a.flag("--self-test") {
+    let root = a
+        .get_one::<String>("root")
+        .map_or(".", String::as_str)
+        .to_string();
+    let files: Option<Vec<String>> = a.get_many::<String>("files").map(|v| v.cloned().collect());
+    if a.get_flag("self_test") {
         return self_test(repo);
     }
-    if a.flag("--tripwire") {
+    if a.get_flag("tripwire") {
         let (rc, err) = tripwire_run(&root, files);
         eprint!("{err}");
         return rc;
     }
-    if let Some(out_path) = a.value("--inventory") {
+    if let Some(out_path) = a.get_one::<String>("inventory") {
         let hits = match inventory(&root, files) {
             Ok(h) => h,
             Err(e) => {
@@ -820,22 +867,12 @@ pub fn main(argv: &[String], repo: &str) -> i32 {
             }
         };
         let mut body = String::new();
-        let mut crash = None;
         for h in &hits {
-            if let Some(e) = unserializable(h) {
-                crash = Some(e);
-                break;
-            }
             body.push_str(&dumps_hit(h));
             body.push('\n');
         }
-        // the original opens the file first and writes row by row: a crash leaves the rows before it
         if let Err(e) = std::fs::write(out_path, body) {
             eprintln!("OSError: {e}: '{out_path}'");
-            return 1;
-        }
-        if let Some(e) = crash {
-            eprintln!("Traceback (most recent call last):\n  File \"antipattern_scan.py\", line 461, in main\n{e}");
             return 1;
         }
         let mut c: BTreeMap<String, usize> = BTreeMap::new();
@@ -853,6 +890,6 @@ pub fn main(argv: &[String], repo: &str) -> i32 {
         }
         return RC_OK;
     }
-    print!("{help}");
+    print!("{}", cmd.render_help());
     RC_ARGS
 }

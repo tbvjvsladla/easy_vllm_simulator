@@ -17,6 +17,8 @@ use common::{command, open_pty};
 use rustix::pty::{grantpt, openpt, unlockpt, OpenptFlags};
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 /// A child that has exec'd (`spawn` returns after the exec succeeded) and stays alive until its stdin closes.
@@ -36,12 +38,17 @@ fn release(mut child: Child) {
 }
 
 /// Descriptors of `pid` that refer to the terminal multiplexer (a master PTY).
-fn master_descriptors(pid: u32) -> Vec<String> {
+fn master_descriptors(pid: u32) -> Vec<PathBuf> {
+    let device = std::fs::metadata("/dev/ptmx")
+        .expect("PTY multiplexer")
+        .rdev();
     std::fs::read_dir(format!("/proc/{pid}/fd"))
         .expect("/proc/<pid>/fd")
-        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
-        .map(|target| target.to_string_lossy().to_string())
-        .filter(|target| target == "/dev/ptmx")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let metadata = std::fs::metadata(&path).ok()?;
+            (metadata.file_type().is_char_device() && metadata.rdev() == device).then_some(path)
+        })
         .collect()
 }
 

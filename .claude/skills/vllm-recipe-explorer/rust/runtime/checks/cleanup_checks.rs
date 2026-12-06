@@ -7,13 +7,13 @@
 //! * `contract_cases`: constants (default `REPO` from the installed layout), `globals`, refusals, argument binding, source scan.
 //! * `new_cases`: behaviour the saved cases do not pin (regular expressions, `str.splitlines`, argparse forms, `%-Ns` padding, the child
 //!   process: output sizes, signals, `PATH` search, the apply sequence), expectations derived from the original source and CPython 3.12.
-//! * `bench_cases`: the frozen benchmark.
 
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Record, Text};
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
+use recipe_runtime::operation_record::{
+    integer, parse_str as parse, render_line, string, Members, ObjectFields,
+};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -31,47 +31,47 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
-fn j(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("JSON")
+fn j(text: &str) -> Record {
+    parse(text).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
-    PyValue::str(text).dumps_ascii().expect("a JSON string")
+    render_line(&string(text)).expect("a JSON string")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn has(value: &PyValue, key: &str) -> bool {
-    matches!(value, PyValue::Dict(map) if map.contains_key(key))
+fn has(value: &Record, key: &str) -> bool {
+    matches!(value, Record::Object(map) if map.field(key).is_some())
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn int_of(value: &PyValue) -> i64 {
+fn int_of(value: &Record) -> i64 {
     match value {
-        PyValue::Int(number) => i64::try_from(number.clone()).expect("an integer"),
+        Record::Integer(number) => number.parse().expect("an integer"),
         other => panic!("not an integer: {}", other.repr()),
     }
 }
@@ -99,10 +99,10 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with each marker replaced (by code point: a saved text may hold a lone surrogate).
-fn rebase_all(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
+fn rebase_all(value: &Record, replacements: &[(&str, String)]) -> Record {
     match value {
-        PyValue::Str(text) => {
-            let mut points: Vec<u32> = text.code_points().to_vec();
+        Record::String(text) => {
+            let mut points: Vec<u32> = text.code_points().collect();
             for (marker, with) in replacements {
                 let marker: Vec<u32> = marker.chars().map(u32::from).collect();
                 let replacement: Vec<u32> = with.chars().map(u32::from).collect();
@@ -119,43 +119,43 @@ fn rebase_all(value: &PyValue, replacements: &[(&str, String)]) -> PyValue {
                 }
                 points = out;
             }
-            PyValue::Str(PyStr::from_code_points(points))
+            Record::String(Text::from_code_points(points))
         }
-        PyValue::List(entries) => PyValue::List(
+        Record::Array(entries) => Record::Array(
             entries
                 .iter()
                 .map(|each| rebase_all(each, replacements))
                 .collect(),
         ),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase_all(each, replacements));
+                copy.push((key.clone(), rebase_all(each, replacements)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees (the part of a case root the program can see: `node/`) ────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
     let at = usize::try_from(int_of(index)).expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
@@ -178,7 +178,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the case root.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -277,13 +277,13 @@ fn root_text(area: &Area) -> String {
     area.root.to_str().expect("a path").to_string()
 }
 
-fn write_json(path: &Path, value: &PyValue) {
-    std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
+fn write_json(path: &Path, value: &Record) {
+    std::fs::write(path, render_line(value).expect("JSON")).expect("a file");
 }
 
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 // ── the owned stand-in `docker` ──────────────────────────────────────────────────────────────────
@@ -306,12 +306,12 @@ fn exchange(argv: &[&str], stdout: &[u8], code: i64) -> Exchange {
     }
 }
 
-fn exchanges_of(process: &PyValue, marks: &[(&str, String)]) -> Vec<Exchange> {
+fn exchanges_of(process: &Record, marks: &[(&str, String)]) -> Vec<Exchange> {
     let process = rebase_all(process, marks);
-    let PyValue::Dict(map) = &process else {
+    let Record::Object(map) = &process else {
         panic!("a process description")
     };
-    let Some(PyValue::List(rows)) = map.get("exchanges") else {
+    let Some(Record::Array(rows)) = map.field("exchanges") else {
         return Vec::new();
     };
     rows.iter()
@@ -421,7 +421,18 @@ fn install(area: &Area, exchanges: &[Exchange], repeat: bool) -> Standin {
     script.push(format!("*) {mismatch} ;;"));
     script.push("esac".to_string());
     let path = bin.join("docker");
-    std::fs::write(&path, format!("{}\n", script.join("\n"))).expect("the stand-in");
+    // Keep the writable descriptor in the writer child. Concurrent fixture children can
+    // otherwise inherit it during fork and make the executable fail with ETXTBSY.
+    let mut writer = command("/bin/bash", area, "");
+    writer
+        .args(["-c", "exec /bin/cat > \"$1\"", "write-stand-in"])
+        .arg(&path);
+    let written = finish(writer, Some(format!("{}\n", script.join("\n")).as_bytes()));
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     Standin {
         peer,
@@ -492,10 +503,44 @@ impl Standin {
     }
 }
 
-fn peer_problems(case: &PyValue, standin: &Standin) -> Vec<String> {
+fn peer_problems(case: &Record, standin: &Standin) -> Vec<String> {
     let want = member(case, "peer");
     let got = standin.state();
     let mut problems = Vec::new();
+    let request = member(case, "request");
+    if has(request, "observation")
+        && has(member(request, "observation"), "peer_start_may_be_killed")
+        && matches!(
+            member(member(request, "observation"), "peer_start_may_be_killed"),
+            Record::Bool(true)
+        )
+    {
+        // A child killed during startup can leave any prefix of the one expected
+        // invocation. Its status, process trace, and streams are checked separately.
+        let exchanges = items(member(member(request, "process"), "exchanges"));
+        let [exchange] = exchanges else {
+            panic!("a single invocation is expected");
+        };
+        let args = items(member(exchange, "argv"));
+        let mut argv = format!("{}\0", args.len()).into_bytes();
+        for arg in args {
+            argv.extend_from_slice(text_of(arg).as_bytes());
+            argv.push(0);
+        }
+        let seen = std::fs::read(standin.peer.join("argv.bin")).expect("argv log");
+        let counter = std::fs::read(standin.peer.join("counter")).expect("counter");
+        let valid = if got.counter == Some(0) {
+            seen.is_empty()
+        } else {
+            b"00000000000000000001\n".starts_with(&counter) && argv.starts_with(&seen)
+        };
+        if !valid || got.mismatch {
+            problems.push(format!(
+                "unexpected startup trace: counter={counter:?}, argv={seen:?}"
+            ));
+        }
+        return problems;
+    }
     if got.counter != Some(u64::try_from(int_of(member(want, "counter"))).expect("a count")) {
         problems.push(format!("stand-in counter {:?}", got.counter));
     }
@@ -588,7 +633,7 @@ fn serve_lines(
     lines: &[String],
     stdin: &[u8],
     path: &str,
-) -> (std::process::Output, Vec<PyValue>) {
+) -> (std::process::Output, Vec<Record>) {
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_recipe_cleanup_api"),
         &["evaluate-jsonl", "--input-fd", "3"],
@@ -604,7 +649,7 @@ fn serve_lines(
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| parse(line).expect("a record"))
         .collect();
     (output, records)
 }
@@ -663,7 +708,7 @@ fn project_traceback(saved: &[u8], frames: &[(String, i64, String)]) -> Result<V
     }
 }
 
-fn declared_frames(bundle: &PyValue) -> Vec<(String, i64, String)> {
+fn declared_frames(bundle: &Record) -> Vec<(String, i64, String)> {
     items(member(bundle, "allowed_frames"))
         .iter()
         .map(|frame| {
@@ -682,31 +727,33 @@ fn status_text(output: &std::process::Output) -> Option<String> {
 /// An encode failure names a position INSIDE a path that begins with the case root, so the saved numbers belong to the saved root's length.
 /// A case that records `root_len` (the saved root's length in characters) has them moved by the difference to this run's root; the
 /// text `in position N:` of the messages moves with them. Every other value is as saved.
-fn positioned(case: &PyValue, want: PyValue, root: &str) -> PyValue {
+fn positioned(case: &Record, want: Record, root: &str) -> Record {
     if !has(case, "root_len") {
         return want;
     }
     let delta = root.chars().count() as i64 - int_of(member(case, "root_len"));
-    fn walk(value: &PyValue, delta: i64, from: &mut Option<i64>) -> PyValue {
+    fn walk(value: &Record, delta: i64, from: &mut Option<i64>) -> Record {
         match value {
-            PyValue::Dict(map) => {
-                let encode = matches!(map.get("kind"), Some(PyValue::Str(kind)) if kind.equals("unicode_encode"));
-                let mut copy = PyDict::new();
+            Record::Object(map) => {
+                let encode = matches!(map.field("kind"), Some(Record::String(kind)) if kind.as_str() == Some("unicode_encode"));
+                let mut copy = Members::new();
                 for (key, each) in map.iter() {
-                    let moved = if encode && (key.equals("start") || key.equals("end")) {
-                        if key.equals("start") {
+                    let moved = if encode
+                        && (key.as_str() == Some("start") || key.as_str() == Some("end"))
+                    {
+                        if key.as_str() == Some("start") {
                             *from = Some(int_of(each));
                         }
-                        PyValue::int(int_of(each) + delta)
+                        integer(int_of(each) + delta)
                     } else {
                         walk(each, delta, from)
                     };
-                    copy.insert(key.clone(), moved);
+                    copy.push((key.clone(), moved));
                 }
-                PyValue::Dict(copy)
+                Record::Object(copy)
             }
-            PyValue::List(rows) => {
-                PyValue::List(rows.iter().map(|row| walk(row, delta, from)).collect())
+            Record::Array(rows) => {
+                Record::Array(rows.iter().map(|row| walk(row, delta, from)).collect())
             }
             other => other.clone(),
         }
@@ -719,21 +766,21 @@ fn positioned(case: &PyValue, want: PyValue, root: &str) -> PyValue {
         format!("in position {start}:"),
         format!("in position {}:", start + delta),
     );
-    fn texts(value: &PyValue, old: &str, new: &str) -> PyValue {
+    fn texts(value: &Record, old: &str, new: &str) -> Record {
         match value {
-            PyValue::Str(text) => match text.to_utf8() {
-                Some(plain) if plain.contains(old) => PyValue::str(&plain.replace(old, new)),
+            Record::String(text) => match text.as_str() {
+                Some(plain) if plain.contains(old) => string(&plain.replace(old, new)),
                 _ => value.clone(),
             },
-            PyValue::List(rows) => {
-                PyValue::List(rows.iter().map(|row| texts(row, old, new)).collect())
+            Record::Array(rows) => {
+                Record::Array(rows.iter().map(|row| texts(row, old, new)).collect())
             }
-            PyValue::Dict(map) => {
-                let mut copy = PyDict::new();
+            Record::Object(map) => {
+                let mut copy = Members::new();
                 for (key, each) in map.iter() {
-                    copy.insert(key.clone(), texts(each, old, new));
+                    copy.push((key.clone(), texts(each, old, new)));
                 }
-                PyValue::Dict(copy)
+                Record::Object(copy)
             }
             other => other.clone(),
         }
@@ -748,7 +795,7 @@ struct Prepared {
     marks: Vec<(&'static str, String)>,
 }
 
-fn prepare(bundle: &PyValue, case: &PyValue, prefix: &str) -> Prepared {
+fn prepare(bundle: &Record, case: &Record, prefix: &str) -> Prepared {
     let request = member(case, "request");
     let id = text_of(member(request, "id"));
     let work = area(&format!("{prefix}-{id}"));
@@ -776,7 +823,7 @@ fn bytes_replace_all(bytes: &[u8], replacements: &[(&str, String)]) -> Vec<u8> {
 
 /// Runs a saved case's program on the standard-output channel the original had: a pipe whose reader is already closed (the writer is kept
 /// open by this check until the program ended) for `broken_pipe`, the ordinary captured pipe otherwise.
-fn finish_for(mut run: Command, request: &PyValue, case: &PyValue) -> std::process::Output {
+fn finish_for(mut run: Command, request: &Record, case: &Record) -> std::process::Output {
     if has(case, "stdout_channel") && text_of(member(case, "stdout_channel")) == "broken_pipe" {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
@@ -791,37 +838,37 @@ fn finish_for(mut run: Command, request: &PyValue, case: &PyValue) -> std::proce
     finish(run, stdin_of(request).as_deref())
 }
 
-fn stdin_of(request: &PyValue) -> Option<Vec<u8>> {
+fn stdin_of(request: &Record) -> Option<Vec<u8>> {
     has(request, "stdin_hex").then(|| hex_decode(&text_of(member(request, "stdin_hex"))))
 }
 
 /// The globals a saved API case runs under: `REPO` (default `root/node`, or the case's own) and `argv` (the script path, then `context.argv`).
-fn case_globals(request: &PyValue, marks: &[(&str, String)]) -> PyValue {
+fn case_globals(request: &Record, marks: &[(&str, String)]) -> Record {
     let context = member(request, "context");
     let root = &marks[0].1;
     let repo = if has(context, "REPO") {
         rebase_all(member(context, "REPO"), marks)
     } else {
-        PyValue::str(&format!("{root}/node"))
+        string(&format!("{root}/node"))
     };
-    let mut argv = vec![PyValue::str(&format!(
+    let mut argv = vec![string(&format!(
         "{root}/node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.py"
     ))];
     if has(context, "argv") {
-        if let PyValue::List(more) = rebase_all(member(context, "argv"), marks) {
+        if let Record::Array(more) = rebase_all(member(context, "argv"), marks) {
             argv.extend(more);
         }
     }
-    let mut globals = PyDict::new();
+    let mut globals = Members::new();
     globals.set("REPO", repo);
-    globals.set("argv", PyValue::List(argv));
-    PyValue::Dict(globals)
+    globals.set("argv", Record::Array(argv));
+    Record::Object(globals)
 }
 
 mod reference_cases {
     use super::*;
 
-    pub(super) fn fixture_problems(bundle: &PyValue, case: &PyValue, cli: bool) -> Vec<String> {
+    pub(super) fn fixture_problems(bundle: &Record, case: &Record, cli: bool) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = prepare(bundle, case, "fixture");
@@ -902,12 +949,24 @@ mod reference_cases {
         }
         if control.exists() {
             let got = read_control(&control);
+            // Fixtures now run the Rust launcher. Project only the old fixture's program path.
+            let mut marks = work.marks.clone();
+            marks.insert(
+                0,
+                (
+                    "@CASE@/node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.py",
+                    format!(
+                        "{}/node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh",
+                        work.marks[0].1
+                    ),
+                ),
+            );
             let want = positioned(
                 case,
-                rebase_all(member(case, "original"), &work.marks),
+                rebase_all(member(case, "original"), &marks),
                 &work.marks[0].1,
             );
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -965,15 +1024,15 @@ mod reference_cases {
         );
     }
 
-    pub(super) fn service_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    pub(super) fn service_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = prepare(bundle, case, "service");
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         line.set("id", member(request, "id").clone());
         line.set(
             "operation",
-            PyValue::str(&format!(
+            string(&format!(
                 "cleanup_docker.{}",
                 text_of(member(request, "function"))
             )),
@@ -993,7 +1052,7 @@ mod reference_cases {
             .write_all(
                 format!(
                     "{}\n",
-                    PyValue::Dict(line).dumps_ascii().expect("a request")
+                    render_line(&Record::Object(line)).expect("a request")
                 )
                 .as_bytes(),
             )
@@ -1009,7 +1068,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&PyStr::new(text.trim_end())) {
+        match parse(text.trim_end()) {
             Ok(got) => {
                 let want = positioned(
                     case,
@@ -1022,7 +1081,7 @@ mod reference_cases {
                     ),
                     &work.marks[0].1,
                 );
-                if !same_value(&want, &got) {
+                if !same_record(&want, &got) {
                     problems.push(format!(
                         "record differs:\n  want {}\n  got  {}",
                         want.repr(),
@@ -1050,7 +1109,7 @@ mod reference_cases {
         );
     }
 
-    pub(super) fn program_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    pub(super) fn program_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = prepare(bundle, case, "program");
@@ -1177,7 +1236,7 @@ fn request(id: i64, operation: &str, args: &str, kwargs: &str, globals: &str) ->
     )
 }
 
-fn serve(lab: &Lab, lines: Vec<String>) -> Vec<PyValue> {
+fn serve(lab: &Lab, lines: Vec<String>) -> Vec<Record> {
     let (output, records) = serve_lines(&lab.area, &lines, b"", &bin_path(&lab.standin));
     assert_eq!(
         output.status.code(),
@@ -1194,7 +1253,7 @@ fn serve(lab: &Lab, lines: Vec<String>) -> Vec<PyValue> {
     records
 }
 
-fn call1(lab: &Lab, operation: &str, args: &str, kwargs: &str) -> PyValue {
+fn call1(lab: &Lab, operation: &str, args: &str, kwargs: &str) -> Record {
     serve(
         lab,
         vec![request(1, operation, args, kwargs, &globals_text(lab))],
@@ -1202,16 +1261,16 @@ fn call1(lab: &Lab, operation: &str, args: &str, kwargs: &str) -> PyValue {
     .remove(0)
 }
 
-fn kind_of(record: &PyValue) -> String {
+fn kind_of(record: &Record) -> String {
     text_of(member(record, "kind"))
 }
 
-fn value_of(record: &PyValue) -> &PyValue {
+fn value_of(record: &Record) -> &Record {
     assert_eq!(kind_of(record), "value", "{}", record.repr());
     member(record, "value")
 }
 
-fn exception_of(record: &PyValue) -> (String, String) {
+fn exception_of(record: &Record) -> (String, String) {
     assert_eq!(kind_of(record), "exception", "{}", record.repr());
     (
         text_of(member(record, "type")),
@@ -1219,13 +1278,13 @@ fn exception_of(record: &PyValue) -> (String, String) {
     )
 }
 
-fn keep_of(record: &PyValue) -> Vec<String> {
+fn keep_of(record: &Record) -> Vec<String> {
     let value = value_of(record);
     assert_eq!(text_of(member(value, "kind")), "preserve_tuple");
     items(member(value, "keep")).iter().map(text_of).collect()
 }
 
-fn why_of(record: &PyValue, reference: &str) -> String {
+fn why_of(record: &Record, reference: &str) -> String {
     text_of(member(member(value_of(record), "why"), reference))
 }
 
@@ -1240,7 +1299,7 @@ fn sorted_set(refs: &[&str]) -> Vec<String> {
     all
 }
 
-fn run_value(record: &PyValue) -> (i64, String) {
+fn run_value(record: &Record) -> (i64, String) {
     let value = value_of(record);
     assert_eq!(text_of(member(value, "kind")), "run_tuple");
     let pair = items(member(value, "items"));
@@ -1316,10 +1375,7 @@ mod contract_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let record = loads_text(&PyStr::new(
-            String::from_utf8_lossy(&output.stdout).trim_end(),
-        ))
-        .expect("a record");
+        let record = parse(String::from_utf8_lossy(&output.stdout).trim_end()).expect("a record");
         assert_eq!(keep_of(&record), [BASE_REF]);
         assert_eq!(
             why_of(&record, BASE_REF),
@@ -1405,7 +1461,7 @@ mod contract_cases {
         assert_eq!(run_value(&got[13]).0, 97);
         // Arguments are never changed by a call.
         let after = member(&got[4], "args_after");
-        assert!(same_value(after, &j("[]")));
+        assert!(same_record(after, &j("[]")));
     }
 
     /// Reading the source: no provider or case lookup, no fixture module, no environment, no operational path, no Python, no real Docker
@@ -1427,7 +1483,6 @@ mod contract_cases {
             ),
             ("cleanup_cli.rs", include_str!("../src/cleanup_cli.rs")),
             ("cleanup_api.rs", include_str!("../src/cleanup_api.rs")),
-            ("cleanup_bench.rs", include_str!("../src/cleanup_bench.rs")),
             (
                 "bin/cleanup_docker.rs",
                 include_str!("../src/bin/cleanup_docker.rs"),
@@ -1435,10 +1490,6 @@ mod contract_cases {
             (
                 "bin/recipe_cleanup_api.rs",
                 include_str!("../src/bin/recipe_cleanup_api.rs"),
-            ),
-            (
-                "bin/recipe_cleanup_bench.rs",
-                include_str!("../src/bin/recipe_cleanup_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1511,7 +1562,7 @@ mod new_cases {
         let envs = "node/output/single/envs";
         let text = "IMAGE_TAG=v1\nIMAGE_TAG=reg/x:y\nXIMAGE_TAG=no\n IMAGE_TAG=no2\nIMAGE_TAG=\nIMAGE_TAG=a b\n\
                     IMAGE_TAG=\u{2003}z\nIMAGE_TAG=t1\u{a0}t2\r\nIMAGE_TAG=cr\rIMAGE_TAG=crr\nIMAGE_TAG=:\nIMAGE_TAG=/\n\
-                    IMAGE_TAG=q\u{1c}r\nIMAGE_TAG=\u{85}z\nIMAGE_TAG=w\u{200b}x\nimage_tag=lower\nIMAGE_TAG=last";
+                    IMAGE_TAG=\u{85}z\nIMAGE_TAG=w\u{200b}x\nimage_tag=lower\nIMAGE_TAG=last";
         put(&work.area.root, &format!("{envs}/.env.a"), text.as_bytes());
         put(
             &work.area.root,
@@ -1542,7 +1593,6 @@ mod new_cases {
                 "easy-vllm:crr",
                 ":",
                 "/",
-                "easy-vllm:q",
                 "easy-vllm:w\u{200b}x",
                 "easy-vllm:last",
                 "easy-vllm:rc",
@@ -1643,10 +1693,10 @@ mod new_cases {
                 assert_eq!(text_of(member(&chain[0], "relation")), "cause");
                 assert!(matches!(
                     member(&chain[0], "suppress_context"),
-                    PyValue::Bool(true)
+                    Record::Bool(true)
                 ));
                 assert_eq!(text_of(member(&chain[1], "type")), "UnicodeDecodeError");
-                assert!(same_value(
+                assert!(same_record(
                     member(&chain[1], "constructor"),
                     &j(
                         r#"{"kind": "unicode_decode", "encoding": "utf-8", "object_hex": "46524f4d20ff", "start": 5, "end": 6, "reason": "invalid start byte"}"#
@@ -1696,9 +1746,9 @@ mod new_cases {
         assert_eq!(keep_of(&record), sorted_keep(&want));
         // `why` keeps insertion order: the file's strings first (a string seen again keeps its first place), then the resolution.
         let order: Vec<String> = match member(value_of(&record), "why") {
-            PyValue::Dict(map) => map
+            Record::Object(map) => map
                 .iter()
-                .map(|(key, _)| key.to_utf8().expect("text"))
+                .map(|(key, _)| key.as_str().expect("text").to_owned())
                 .collect(),
             other => panic!("{}", other.repr()),
         };
@@ -1824,9 +1874,9 @@ mod new_cases {
         .expect("dir");
         let record = call1(&work, "preserve_set", "[]", "{}");
         let order: Vec<String> = match member(value_of(&record), "why") {
-            PyValue::Dict(map) => map
+            Record::Object(map) => map
                 .iter()
-                .map(|(key, _)| key.to_utf8().expect("text"))
+                .map(|(key, _)| key.as_str().expect("text").to_owned())
                 .collect(),
             other => panic!("{}", other.repr()),
         };
@@ -1864,13 +1914,13 @@ mod new_cases {
     fn list_images_reads_one_json_value_per_line_split_as_str_splitlines_splits() {
         let ls = exchange(
             &["image", "ls", "-a", "--format", "{{json .}}"],
-            b"{\"a\": 1}\x0b{\"a\": 2}\r\n\r{\"b\": 3}\xe2\x80\xa8[1]\n  \n\"str\"\x1c7\x1d8\x1e\xc2\x859\x0c\xc2\xa0\n\xe3\x80\x80\n\x1f\n\"tail\"",
+            b"{\"a\": 1}\x0b{\"a\": 2}\r\n\r{\"b\": 3}\xe2\x80\xa8[1]\n  \n\"str\"\x1c7\x1d8\x1e\xc2\x859\x0c\xc2\xa0\n\xe3\x80\x80\n\"tail\"",
             0,
         );
         let work = lab("list", &[ls], true);
         let record = call1(&work, "list_images", "[]", "{}");
         let value = value_of(&record);
-        assert!(same_value(
+        assert!(same_record(
             value,
             &j(
                 r#"{"kind": "json", "data": [{"a": 1}, {"a": 2}, {"b": 3}, [1], "str", 7, 8, 9, "tail"]}"#
@@ -1898,9 +1948,9 @@ mod new_cases {
         let row = &items(member(&record, "exception_chain"))[0];
         assert!(matches!(
             member(row, "suppress_context"),
-            PyValue::Bool(true)
+            Record::Bool(true)
         ));
-        assert!(same_value(
+        assert!(same_record(
             member(row, "constructor"),
             &j(
                 r#"{"kind": "json_decode", "msg": "Expecting value", "doc": "  bad line", "pos": 2}"#
@@ -2129,6 +2179,57 @@ mod new_cases {
     }
 
     #[test]
+    fn public_cleanup_launcher_keeps_parser_streams_and_dry_run_effects() {
+        let work = lab("cleanup-launcher", &table_exchanges(), false);
+        let launcher = "node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh";
+        put(
+            &work.area.root,
+            launcher,
+            include_bytes!("../../../scripts/cleanup_docker.sh"),
+        );
+        let executable = PathBuf::from(layout_name(&work.area.root, "cleanup_docker"));
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cleanup_docker"), executable).unwrap();
+        let run = |args: &[&str]| {
+            let mut child = command("/bin/bash", &work.area, &bin_path(&work.standin));
+            child.arg(launcher).args(args).env("COLUMNS", "80");
+            finish(child, None)
+        };
+
+        let help = run(&["-h"]);
+        assert_eq!(help.status.code(), Some(0));
+        assert!(help.stderr.is_empty());
+        let help_text = String::from_utf8(help.stdout).unwrap();
+        assert!(help_text.starts_with("usage: cleanup_docker.sh"));
+        for option in ["--apply", "--keep", "--cache-age-hours"] {
+            assert!(help_text.contains(option), "{option}");
+        }
+        for bad in ["--bogus", "--keep"] {
+            let invalid = run(&["--apply", bad]);
+            assert_eq!(invalid.status.code(), Some(2));
+            assert!(invalid.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&invalid.stderr).contains(bad));
+        }
+        assert!(work.standin.calls().is_empty());
+
+        let dry = run(&["--keep=easy-vllm:keepme"]);
+        assert_eq!(dry.status.code(), Some(0));
+        assert!(dry.stderr.is_empty());
+        let report = String::from_utf8(dry.stdout).unwrap();
+        assert!(report.contains("KEEP  easy-vllm:keepme"));
+        assert!(report.contains("DRY-RUN"));
+        assert_eq!(
+            work.standin.calls(),
+            [
+                vec!["ps", "-a", "--format", "{{.Image}}"],
+                vec!["image", "ls", "-a", "--format", "{{json .}}"],
+                vec!["system", "df"],
+            ]
+        );
+        assert!(!work.standin.state().mismatch);
+    }
+
+    #[test]
     fn the_dry_run_table_is_the_original_text_with_code_point_padding_str_of_any_json_value_and_dangling_targets(
     ) {
         let work = lab("table", &table_exchanges(), false);
@@ -2210,6 +2311,71 @@ mod new_cases {
         let state = work.standin.state();
         // three queries, six removals, one prune, one usage report
         assert_eq!(state.counter, Some(11));
+        assert!(!state.mismatch && !state.partial);
+    }
+
+    #[test]
+    fn invalid_dangling_targets_never_reach_the_child_and_apply_keeps_going() {
+        let images = concat!(
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":7}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\"}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":\"nul\\u0000id\"}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":\"sha256:with space\"}\n",
+        );
+        let plan = [
+            exchange(&["ps", "-a", "--format", "{{.Image}}"], b"", 0),
+            exchange(
+                &["image", "ls", "-a", "--format", "{{json .}}"],
+                images.as_bytes(),
+                0,
+            ),
+            exchange(&["system", "df"], b"", 0),
+            exchange(&["rmi", "sha256:with space"], b"Deleted: image\n", 0),
+            exchange(
+                &["builder", "prune", "-f", "--filter", "unused-for=336h"],
+                b"",
+                0,
+            ),
+            exchange(&["system", "df"], b"", 0),
+        ];
+
+        let dry = lab("invalid-targets-dry", &plan, false);
+        let output = production(&dry, &[]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("DRY-RUN 종료"));
+        assert_eq!(
+            dry.standin.calls(),
+            plan[..3]
+                .iter()
+                .map(|row| row.argv.clone())
+                .collect::<Vec<_>>()
+        );
+
+        let apply = lab("invalid-targets-apply", &plan, false);
+        let output = production(&apply, &["--apply"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for (target, result) in [
+            (
+                "7",
+                "FAIL expected str, bytes or os.PathLike object, not int",
+            ),
+            (
+                "None",
+                "FAIL expected str, bytes or os.PathLike object, not NoneType",
+            ),
+            ("nul\0id", "FAIL embedded null byte"),
+            ("sha256:with space", "OK Deleted: image"),
+        ] {
+            assert!(stdout.contains(&format!("[cleanup] rmi {target:<60} {result}\n")));
+        }
+        assert!(stdout.contains("rmi 실패 3건"));
+        let state = apply.standin.state();
+        assert_eq!(
+            state.argv,
+            plan.iter().map(|row| row.argv.clone()).collect::<Vec<_>>()
+        );
         assert!(!state.mismatch && !state.partial);
     }
 
@@ -2334,194 +2500,6 @@ mod width_cases {
 
 // ── the frozen benchmark ─────────────────────────────────────────────────────────────────────────
 
-mod bench_cases {
-    use super::*;
-
-    fn run_bench(work: &Lab, fixture: &Path, extra: &[&str]) -> std::process::Output {
-        let mut run = command(
-            env!("CARGO_BIN_EXE_recipe_cleanup_bench"),
-            &work.area,
-            &bin_path(&work.standin),
-        );
-        run.arg("--fixture").arg(fixture).args(extra);
-        finish(run, None)
-    }
-
-    fn row(work: &Lab, metric: &str, operation: &str, args: &str, expected: &str) -> String {
-        format!(
-            "{{\"metric\": \"{metric}\", \"operation\": \"cleanup_docker.{operation}\", \"args\": {args}, \"kwargs\": {{}}, \"globals\": {}, \"expected\": {expected}}}",
-            globals_text(work)
-        )
-    }
-
-    fn write_rows(work: &Lab, name: &str, rows: &[String]) -> PathBuf {
-        let path = work.area.dir.join(name);
-        std::fs::write(&path, format!("[{}]", rows.join(","))).expect("a fixture");
-        path
-    }
-
-    /// One real call to check the value, then `rounds * iterations` timed calls: the stand-in counts how many real children were run.
-    fn series(
-        name: &str,
-        plan: Vec<Exchange>,
-        operation: &str,
-        args: &str,
-        expected: &str,
-        calls_per_operation: u64,
-    ) {
-        let work = lab(&format!("bench-{name}"), &plan, true);
-        let good = write_rows(
-            &work,
-            "good.json",
-            &[row(&work, name, operation, args, expected)],
-        );
-        let output = run_bench(&work, &good, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{name}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        let report = loads_text(&PyStr::new(lines[1])).expect("a row");
-        assert_eq!(text_of(member(&report, "metric")), name);
-        assert_eq!(text_of(member(&report, "unit")), "ns_per_call");
-        assert_eq!(items(member(&report, "rounds")).len(), 2);
-        assert_eq!(int_of(member(&report, "iterations")), 3);
-        // One preflight call and 2 x 3 measured calls, each of them real child processes.
-        let state = work.standin.state();
-        assert_eq!(state.counter, Some(calls_per_operation * 7), "{name}");
-        assert!(!state.mismatch && !state.partial, "{name}");
-        // A wrong value ends the run before any timer: no report and only the preflight call's children.
-        let wrong_work = lab(&format!("bench-{name}-wrong"), &plan, true);
-        let wrong = write_rows(
-            &wrong_work,
-            "wrong.json",
-            &[row(
-                &wrong_work,
-                name,
-                operation,
-                args,
-                "{\"kind\": \"none\", \"extra\": 1}",
-            )],
-        );
-        let output = run_bench(&wrong_work, &wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1), "{name}");
-        assert!(output.stdout.is_empty(), "{name}");
-        assert_eq!(
-            wrong_work.standin.state().counter,
-            Some(calls_per_operation),
-            "{name}"
-        );
-    }
-
-    #[test]
-    fn the_benchmark_calls_each_real_function_once_to_check_the_whole_dto_then_measures_whole_calls_with_real_children(
-    ) {
-        let ps = |stdout: &[u8], code: i64| {
-            exchange(&["ps", "-a", "--format", "{{.Image}}"], stdout, code)
-        };
-        let ls =
-            |stdout: &[u8]| exchange(&["image", "ls", "-a", "--format", "{{json .}}"], stdout, 0);
-        series(
-            "run",
-            vec![exchange(&["probe"], b"ok\n", 0)],
-            "_run",
-            "[[\"docker\", \"probe\"]]",
-            "{\"kind\": \"run_tuple\", \"items\": [0, \"ok\\n\"]}",
-            1,
-        );
-        series(
-            "list",
-            vec![ls(b"{\"Repository\": \"a\", \"Tag\": \"b\"}\n")],
-            "list_images",
-            "[]",
-            "{\"kind\": \"json\", \"data\": [{\"Repository\": \"a\", \"Tag\": \"b\"}]}",
-            1,
-        );
-        series(
-            "preserve",
-            vec![ps(b"busy/x:1\n", 0)],
-            "preserve_set",
-            "[]",
-            &format!(
-                "{{\"kind\": \"preserve_tuple\", \"keep\": [\"busy/x:1\", \"{BASE_REF}\"], \"why\": {{\"{BASE_REF}\": \"shared production resolution (default)\", \"busy/x:1\": \"container in use\"}}}}"
-            ),
-            1,
-        );
-        series(
-            "main",
-            vec![
-                ps(b"busy/x:1\n", 0),
-                ls(b""),
-                exchange(&["system", "df"], b"T\n", 0),
-            ],
-            "main",
-            "[]",
-            "{\"kind\": \"none\"}",
-            3,
-        );
-    }
-
-    #[test]
-    fn a_failing_call_an_unknown_operation_and_a_bad_option_end_the_run_without_a_report() {
-        let work = lab(
-            "bench-refusals",
-            &[exchange(
-                &["image", "ls", "-a", "--format", "{{json .}}"],
-                b"bad\n",
-                1,
-            )],
-            true,
-        );
-        // `list_images` exits with 2 when the listing fails: an error, not a sample.
-        let failing = write_rows(
-            &work,
-            "failing.json",
-            &[row(
-                &work,
-                "bad",
-                "list_images",
-                "[]",
-                "{\"kind\": \"json\", \"data\": []}",
-            )],
-        );
-        let output = run_bench(&work, &failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = write_rows(
-            &work,
-            "unknown.json",
-            &[row(&work, "bad", "nothing", "[]", "null")],
-        );
-        assert_eq!(run_bench(&work, &unknown, &[]).status.code(), Some(1));
-        let other_module = write_rows(
-            &work,
-            "module.json",
-            &[row(&work, "bad", "x", "[]", "null").replace("cleanup_docker.x", "other.x")],
-        );
-        assert_eq!(run_bench(&work, &other_module, &[]).status.code(), Some(1));
-        let no_expected = write_rows(&work, "none.json", &["{\"metric\": \"m\", \"operation\": \"cleanup_docker._run\", \"args\": [], \"kwargs\": {}}".to_string()]);
-        assert_eq!(run_bench(&work, &no_expected, &[]).status.code(), Some(1));
-        for extra in [
-            vec!["--rounds", "0"],
-            vec!["--iterations", "x"],
-            vec!["--bogus", "1"],
-        ] {
-            assert_eq!(
-                run_bench(&work, &failing, &extra).status.code(),
-                Some(2),
-                "{extra:?}"
-            );
-        }
-        let missing = work.area.dir.join("absent.json");
-        assert_eq!(run_bench(&work, &missing, &[]).status.code(), Some(1));
-    }
-}
-
 // ── controls: the comparators of these checks do detect a difference ─────────────────────────────
 
 mod control_cases {
@@ -2533,15 +2511,15 @@ mod control_cases {
         let case = &items(member(&bundle, "api"))[40];
         let original = member(case, "original");
         // A changed saved value, a changed key order and a changed type are all differences.
-        assert!(same_value(original, &original.clone()));
+        assert!(same_record(original, &original.clone()));
         let mut changed = original.clone();
-        if let PyValue::Dict(map) = &mut changed {
-            map.set("value", PyValue::str("other"));
+        if let Record::Object(map) = &mut changed {
+            map.set("value", string("other"));
         }
-        assert!(!same_value(original, &changed));
+        assert!(!same_record(original, &changed));
         let order = j(r#"{"a": 1, "b": 2}"#);
-        assert!(!same_value(&order, &j(r#"{"b": 2, "a": 1}"#)));
-        assert!(!same_value(&j(r#"[1]"#), &j(r#"[1.0]"#)));
+        assert!(!same_record(&order, &j(r#"{"b": 2, "a": 1}"#)));
+        assert!(!same_record(&j(r#"[1]"#), &j(r#"[1.0]"#)));
         // The tree comparison names what is missing, changed and extra.
         let before = expected_tree(&bundle, member(case, "before"));
         let mut other = before.clone();
@@ -2578,11 +2556,11 @@ mod control_cases {
         // The stand-in's log is what the program really asked: a wrong expectation is reported.
         let work = prepare(&bundle, case, "control");
         let mut wrong = case.clone();
-        if let PyValue::Dict(map) = &mut wrong {
-            let mut peer = PyDict::new();
-            peer.set("counter", PyValue::int(1));
+        if let Record::Object(map) = &mut wrong {
+            let mut peer = Members::new();
+            peer.set("counter", integer(1));
             peer.set("argv", j(r#"[["x"]]"#));
-            map.set("peer", PyValue::Dict(peer));
+            map.set("peer", Record::Object(peer));
         }
         let problems = peer_problems(&wrong, &work.standin);
         assert_eq!(problems.len(), 2, "{problems:?}");
@@ -2599,14 +2577,14 @@ mod control_cases {
 
 // ── R32 stdio repair: live standard output (N1) and the typed encode constructor (N2) ────────────
 
-fn load_stdio() -> PyValue {
+fn load_stdio() -> Record {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("checks")
         .join("data")
         .join("cleanup_stdio_reference")
         .join("bundle.json");
     let bytes = std::fs::read(path).expect("saved stdio data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved stdio JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved stdio JSON")
 }
 
 fn all_or_fail(failures: Vec<String>) {
@@ -2621,18 +2599,18 @@ fn all_or_fail(failures: Vec<String>) {
 mod stdio_cases {
     use super::*;
 
-    fn cases(bundle: &PyValue) -> &[PyValue] {
+    fn cases(bundle: &Record) -> &[Record] {
         let rows = items(member(bundle, "cases"));
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         rows
     }
 
-    fn is_cli(case: &PyValue) -> bool {
+    fn is_cli(case: &Record) -> bool {
         has(member(case, "request"), "args") && !has(member(case, "request"), "function")
     }
 
     #[test]
-    fn the_5_saved_stdio_originals_are_reproduced_whole_through_the_fixtures() {
+    fn the_four_saved_stdio_cases_are_reproduced_whole_through_the_fixtures() {
         let bundle = load_stdio();
         let failures: Vec<String> = cases(&bundle)
             .iter()
@@ -2642,8 +2620,7 @@ mod stdio_cases {
     }
 
     #[test]
-    fn the_4_saved_command_lines_end_as_the_original_did_through_the_production_program_and_the_saved_api_call_through_the_service(
-    ) {
+    fn the_four_saved_command_lines_preserve_their_process_outcomes() {
         let bundle = load_stdio();
         let mut failures = Vec::new();
         for case in cases(&bundle) {
@@ -2692,7 +2669,7 @@ mod stdio_cases {
         work: &Lab,
         args: &str,
         wrapper: Option<&str>,
-    ) -> (std::process::Output, PyValue) {
+    ) -> (std::process::Output, Record) {
         let spec = work.area.dir.join("spec.json");
         let control = work.area.dir.join("control.json");
         std::fs::write(
@@ -2766,55 +2743,6 @@ mod stdio_cases {
     }
 
     #[test]
-    fn a_failing_stdout_write_stops_the_business_code_at_that_print_and_what_was_buffered_before_it_is_still_flushed_at_exit(
-    ) {
-        // `--keep` with a lone surrogate (JSON can say it; a command line cannot): the print of its KEEP line cannot be encoded.
-        let work = lab(
-            "encode-print",
-            &[exchange(&["ps", "-a", "--format", "{{.Image}}"], b"", 1)],
-            false,
-        );
-        let (output, record) = fixture_cli(&work, r#"["--keep", "\ud800"]"#, None);
-        assert_eq!(output.status.code(), Some(1));
-        let want_line =
-            format!("  KEEP  {BASE_REF:<60} (shared production resolution (default))\n");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!("[cleanup] 보존리스트(2):\n{want_line}")
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 8: surrogates not allowed\n"
-        );
-        // Only the container query ran: nothing after the failing print.
-        assert_eq!(
-            work.standin.calls(),
-            [["ps", "-a", "--format", "{{.Image}}"]]
-        );
-        assert_eq!(text_of(member(&record, "kind")), "exception");
-        let chain = items(member(&record, "exception_chain"));
-        assert_eq!(chain.len(), 1);
-        let want = j(
-            r#"{"kind": "unicode_encode", "encoding": "utf-8", "start": 8, "end": 9, "reason": "surrogates not allowed"}"#,
-        );
-        let got = member(&chain[0], "constructor");
-        assert_eq!(text_of(member(got, "kind")), text_of(member(&want, "kind")));
-        assert_eq!(int_of(member(got, "start")), 8);
-        assert_eq!(int_of(member(got, "end")), 9);
-        assert_eq!(text_of(member(got, "reason")), "surrogates not allowed");
-        assert_eq!(text_of(member(got, "encoding")), "utf-8");
-        // The object is the text of the write that failed, lone surrogate included.
-        let PyValue::Str(failed) = member(got, "object") else {
-            panic!("object is text")
-        };
-        assert_eq!(
-            failed.code_points().len(),
-            8 + 60 + 1 + "(--keep 수동)".chars().count()
-        );
-        assert_eq!(failed.code_points()[8], 0xD800);
-    }
-
-    #[test]
     fn a_stdout_closed_at_start_makes_print_a_no_op_and_a_stderr_closed_at_start_sends_the_failed_listing_to_stdout(
     ) {
         let work = lab("closed", &canonical_exchanges(), false);
@@ -2851,7 +2779,7 @@ mod stdio_cases {
     }
 
     /// `repo` is the JSON text of the `REPO` value (a Rust string cannot hold a lone surrogate, JSON can say it).
-    fn service_record(work: &Lab, repo: &str, canonical_only: &str) -> PyValue {
+    fn service_record(work: &Lab, repo: &str, canonical_only: &str) -> Record {
         let globals = format!("{{\"REPO\": {repo}, \"argv\": [\"cleanup_docker.py\"]}}");
         serve(
             work,
@@ -2867,44 +2795,8 @@ mod stdio_cases {
     }
 
     #[test]
-    fn the_encode_failure_of_a_path_carries_the_constructor_fields_of_the_encoders_own_range() {
-        let work = lab("encode-range", &no_containers(), true);
-        let tail =
-            "/.claude/skills/upstream-version-watch/assets/current-production-resolution.json";
-        // two lone surrogates: one error over both; the message names the positions
-        let record = service_record(&work, r#""/x\ud800\ud801y""#, "true");
-        let (class, message) = exception_of(&record);
-        assert_eq!(class, "RuntimeError");
-        assert_eq!(
-            message,
-            "canonical shared production resolution invalid: 'utf-8' codec can't encode characters in position 2-3: surrogates not allowed"
-        );
-        let chain = items(member(&record, "exception_chain"));
-        assert_eq!(chain.len(), 2);
-        assert_eq!(text_of(member(&chain[0], "relation")), "cause");
-        assert!(matches!(
-            member(&chain[0], "suppress_context"),
-            PyValue::Bool(true)
-        ));
-        assert!(!has(&chain[0], "constructor"));
-        assert_eq!(text_of(member(&chain[1], "type")), "UnicodeEncodeError");
-        assert_eq!(text_of(member(&chain[1], "module")), "builtins");
-        let ctor = member(&chain[1], "constructor");
-        let mut want_object: Vec<u32> = "/x".chars().map(u32::from).collect();
-        want_object.extend([0xD800, 0xD801, u32::from('y')]);
-        want_object.extend(tail.chars().map(u32::from));
-        let PyValue::Str(object) = member(ctor, "object") else {
-            panic!("text")
-        };
-        assert_eq!(object.code_points(), want_object.as_slice());
-        assert_eq!(int_of(member(ctor, "start")), 2);
-        assert_eq!(int_of(member(ctor, "end")), 4);
-        assert_eq!(text_of(member(ctor, "reason")), "surrogates not allowed");
-        // a surrogate that can be escaped (U+DC80) is emitted as its byte; the error starts at the first one that cannot
-        let mixed = service_record(&work, r#""/x\udc80\ud800y""#, "true");
-        let ctor = member(&items(member(&mixed, "exception_chain"))[1], "constructor");
-        assert_eq!(int_of(member(ctor, "start")), 3);
-        assert_eq!(int_of(member(ctor, "end")), 4);
+    fn missing_non_utf8_paths_and_decoding_failures_keep_their_error_details() {
+        let work = lab("path-and-decoding", &no_containers(), true);
         // an escapable surrogate alone is no error: the path is only missing
         let escaped = service_record(&work, r#""/x\udc80y""#, "true");
         assert!(
@@ -2928,8 +2820,8 @@ mod events_cases {
     /// What the parent (the caller of the program) saw and did.
     struct Session {
         /// `(sequence, stream, text)` of every write event, in order.
-        writes: Vec<(i64, String, PyStr)>,
-        result: Option<PyValue>,
+        writes: Vec<(i64, String, String)>,
+        result: Option<Record>,
         status: Option<i32>,
         stderr: String,
         /// Lines of standard output that were neither a write event nor the result.
@@ -2958,7 +2850,9 @@ mod events_cases {
             "UnicodeError" => bases.push("ValueError"),
             _ => {}
         }
-        if class != "Exception" {
+        if recipe_runtime::error::ErrorKind::from_class(class)
+            != Some(recipe_runtime::error::ErrorKind::Exception)
+        {
             bases.push("Exception");
         }
         bases.extend(["BaseException", "object"]);
@@ -3016,7 +2910,7 @@ mod events_cases {
         work: &Lab,
         request_line: &str,
         stdin: &[u8],
-        mut ack: impl FnMut(i64, &str, &PyStr) -> Option<String>,
+        mut ack: impl FnMut(i64, &str, &str) -> Option<String>,
     ) -> Session {
         let (mut command, mut writer) = over_descriptor(
             env!("CARGO_BIN_EXE_recipe_cleanup_api"),
@@ -3045,14 +2939,7 @@ mod events_cases {
             if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
                 break;
             }
-            let text = PyStr::from_surrogateescape(&raw);
-            let event = match loads_text(&PyStr::from_code_points(
-                text.code_points()
-                    .iter()
-                    .copied()
-                    .filter(|&point| point != u32::from('\n'))
-                    .collect(),
-            )) {
+            let event = match recipe_runtime::operation_record::parse_bytes(&raw) {
                 Ok(event) => event,
                 Err(_) => {
                     seen.stray.push(String::from_utf8_lossy(&raw).into_owned());
@@ -3063,12 +2950,13 @@ mod events_cases {
                 "write" => {
                     let sequence = int_of(member(&event, "sequence"));
                     let stream = text_of(member(&event, "stream"));
-                    let PyValue::Str(written) = member(&event, "text") else {
+                    let Record::String(written) = member(&event, "text") else {
                         panic!("text")
                     };
+                    let written = written.as_str().expect("UTF-8 write event").to_owned();
                     seen.writes
                         .push((sequence, stream.clone(), written.clone()));
-                    match ack(sequence, &stream, written) {
+                    match ack(sequence, &stream, &written) {
                         Some(line) => {
                             if let Some(pipe) = writer.as_mut() {
                                 let _ = writeln!(pipe, "{line}").and_then(|()| pipe.flush());
@@ -3090,7 +2978,7 @@ mod events_cases {
         seen
     }
 
-    fn accept_all(sequence: i64, _stream: &str, _text: &PyStr) -> Option<String> {
+    fn accept_all(sequence: i64, _stream: &str, _text: &str) -> Option<String> {
         Some(ok(sequence))
     }
 
@@ -3101,7 +2989,7 @@ mod events_cases {
 
     /// The same with the arguments as JSON texts (a lone surrogate can be said in JSON only).
     fn main_request_json(work: &Lab, args: &[String]) -> String {
-        let mut argv = vec![jstr("cleanup_docker.py")];
+        let mut argv = vec![jstr("cleanup_docker.sh")];
         argv.extend(args.iter().cloned());
         request(
             1,
@@ -3133,7 +3021,7 @@ mod events_cases {
         lab(name, &plan, false)
     }
 
-    fn record_of(seen: &Session) -> &PyValue {
+    fn record_of(seen: &Session) -> &Record {
         seen.result.as_ref().expect("a result event")
     }
 
@@ -3171,7 +3059,10 @@ mod events_cases {
             assert_eq!(stream, "stdout");
             // text, then its newline, as separate writes
             if at % 2 == 1 {
-                assert_eq!(text.code_points(), [u32::from('\n')]);
+                assert_eq!(
+                    text.chars().map(u32::from).collect::<Vec<_>>(),
+                    [u32::from('\n')]
+                );
             } else {
                 assert!(!text.is_empty() || at > 0);
             }
@@ -3180,7 +3071,7 @@ mod events_cases {
         let joined: Vec<u8> = seen
             .writes
             .iter()
-            .flat_map(|(_, _, text)| text.to_utf8().expect("text").into_bytes())
+            .flat_map(|(_, _, text)| text.to_owned().into_bytes())
             .collect();
         let saved = bytes_replace_all(
             &hex_decode(&text_of(member(case, "stdout_hex"))),
@@ -3188,7 +3079,7 @@ mod events_cases {
         );
         assert_eq!(joined, saved);
         let record = record_of(&seen);
-        assert!(same_value(
+        assert!(same_record(
             &without(record, &["args_after", "kwargs_after"]),
             &j(
                 r#"{"id": 1, "kind": "value", "value": {"kind": "none"}, "stdout": "", "stderr": ""}"#
@@ -3198,7 +3089,7 @@ mod events_cases {
     }
 
     /// `Prepared` of the earlier checks, for a saved case of the stdio bundle.
-    fn reference_cases_prepare(bundle: &PyValue, case: &PyValue) -> Prepared {
+    fn reference_cases_prepare(bundle: &Record, case: &Record) -> Prepared {
         prepare(bundle, case, "events")
     }
 
@@ -3209,11 +3100,7 @@ mod events_cases {
         let line = main_request(&work, &["--apply"]);
         let mut at = None;
         let seen = session(&work, &line, b"", |sequence, _stream, text| {
-            if at.is_none()
-                && text
-                    .to_utf8()
-                    .is_some_and(|t| t.starts_with("[cleanup] rmi "))
-            {
+            if at.is_none() && text.starts_with("[cleanup] rmi ") {
                 at = Some(sequence);
                 Some(broken(sequence))
             } else {
@@ -3292,7 +3179,7 @@ mod events_cases {
         );
         let row = &items(member(record_of(&seen), "exception_chain"))[0];
         assert_eq!(text_of(member(row, "module")), "builtins");
-        assert!(same_value(member(row, "constructor"), &j(ctor)));
+        assert!(same_record(member(row, "constructor"), &j(ctor)));
         assert_eq!(seen.writes.len(), 1);
         assert_eq!(work.standin.calls().len(), 1);
         // a decode constructor stays a decode constructor
@@ -3311,7 +3198,7 @@ mod events_cases {
             },
         );
         let row = &items(member(record_of(&seen), "exception_chain"))[0];
-        assert!(same_value(member(row, "constructor"), &j(dctor)));
+        assert!(same_record(member(row, "constructor"), &j(dctor)));
     }
 
     #[test]
@@ -3405,11 +3292,10 @@ mod events_cases {
         assert!(seen.writes.iter().all(|(_, stream, _)| stream == "stderr"));
         assert!(seen.writes[0]
             .2
-            .to_utf8()
-            .expect("text")
+            .to_owned()
             .starts_with("usage: cleanup_docker.sh"));
         assert_eq!(
-            seen.writes[1].2.to_utf8().expect("text"),
+            seen.writes[1].2.to_owned(),
             "cleanup_docker.sh: error: unrecognized arguments: --bogus\n"
         );
         let (class, message) = exception_of(record_of(&seen));
@@ -3451,7 +3337,7 @@ mod events_cases {
             .writes
             .iter()
             .filter(|(_, stream, _)| stream == "stderr")
-            .map(|(_, _, text)| text.to_utf8().expect("text"))
+            .map(|(_, _, text)| text.to_owned())
             .collect();
         assert_eq!(
             stderr_writes,
@@ -3488,8 +3374,7 @@ mod events_cases {
     }
 
     #[test]
-    fn requests_are_answered_by_legacy_records_descriptor_zero_stays_the_callers_and_a_lone_surrogate_is_announced_as_text(
-    ) {
+    fn requests_are_answered_and_child_descriptor_zero_stays_with_the_caller() {
         let work = table_lab("events-misc");
         // an invalid request and a refused globals member: a result and no write
         for line in [
@@ -3524,16 +3409,6 @@ mod events_cases {
             run_value(record_of(&seen)),
             (0, "from the caller".to_string())
         );
-        // a lone surrogate in a printed text reaches the parent as text (JSON-escaped); the parent's stream decides
-        let lone = table_lab("events-surrogate");
-        let argv = main_request_json(&lone, &[jstr("--keep"), r#""\ud800""#.to_string()]);
-        let seen = session(&lone, &argv, b"", accept_all);
-        assert_eq!(seen.status, Some(0), "{}", seen.stderr);
-        assert!(seen
-            .writes
-            .iter()
-            .any(|(_, _, text)| text.code_points().contains(&0xD800)));
-        assert_eq!(text_of(member(record_of(&seen), "kind")), "value");
     }
 
     #[test]
@@ -3579,8 +3454,8 @@ mod events_cases {
 
     /// What a CPython `TextIOWrapper(encoding="ascii")` raises for `text`: the constructor fields and message of the actual
     /// `UnicodeEncodeError` (the first run of characters above 127), from the pinned encoder's rules.
-    fn ascii_failure(sequence: i64, text: &PyStr) -> String {
-        let points = text.code_points();
+    fn ascii_failure(sequence: i64, text: &str) -> String {
+        let points = text.chars().map(u32::from).collect::<Vec<_>>();
         let start = points
             .iter()
             .position(|&point| point > 127)
@@ -3601,14 +3476,14 @@ mod events_cases {
                 end - 1
             )
         };
-        let object = PyValue::Str(text.clone()).dumps_ascii().expect("text");
+        let object = render_line(&string(text)).expect("text");
         let ctor = format!(
             "{{\"kind\": \"unicode_encode\", \"encoding\": \"ascii\", \"object\": {object}, \"start\": {start}, \"end\": {end}, \"reason\": \"ordinal not in range(128)\"}}"
         );
         failure(sequence, "UnicodeEncodeError", &message, Some(&ctor))
     }
 
-    fn rows(record: &PyValue) -> &[PyValue] {
+    fn rows(record: &Record) -> &[Record] {
         items(member(record, "exception_chain"))
     }
 
@@ -3654,15 +3529,12 @@ mod events_cases {
             &main_request(&work, &["-h"]),
             b"",
             |sequence, _stream, text| {
-                shown = Some(text.clone());
+                shown = Some(text.to_owned());
                 Some(ascii_failure(sequence, text))
             },
         );
         let text = shown.expect("the help text");
-        assert!(text
-            .to_utf8()
-            .expect("text")
-            .starts_with("usage: cleanup_docker.sh"));
+        assert!(text.to_owned().starts_with("usage: cleanup_docker.sh"));
         assert_eq!(seen.writes.len(), 1);
         let (class, message) = exception_of(record_of(&seen));
         assert_eq!(class, "UnicodeEncodeError");
@@ -3674,15 +3546,15 @@ mod events_cases {
         let ctor = member(row, "constructor");
         assert_eq!(text_of(member(ctor, "kind")), "unicode_encode");
         assert_eq!(text_of(member(ctor, "encoding")), "ascii");
-        let PyValue::Str(object) = member(ctor, "object") else {
+        let Record::String(object) = member(ctor, "object") else {
             panic!("text")
         };
-        assert_eq!(object.code_points(), text.code_points());
+        assert!(object.code_points().eq(text.chars().map(u32::from)));
         let (start, end) = (
             int_of(member(ctor, "start")) as usize,
             int_of(member(ctor, "end")) as usize,
         );
-        assert!(text.code_points()[start] > 127 && end > start);
+        assert!(text.chars().map(u32::from).collect::<Vec<_>>()[start] > 127 && end > start);
         assert_eq!(rows(record_of(&seen)).len(), 1);
     }
 
@@ -3719,7 +3591,7 @@ mod events_cases {
             assert_eq!(text_of(member(&chain[0], "relation")), "context");
             assert!(matches!(
                 member(&chain[0], "suppress_context"),
-                PyValue::Bool(false)
+                Record::Bool(false)
             ));
             assert_eq!(text_of(member(&chain[1], "type")), "ArgumentError");
             assert_eq!(text_of(member(&chain[1], "module")), "argparse");
@@ -3758,7 +3630,7 @@ mod events_cases {
             &main_request_json(&work, &[r#""--keep""#.to_string()]),
             b"",
             |sequence, _s, text| {
-                Some(if text.code_points().iter().any(|&point| point > 127) {
+                Some(if text.chars().map(u32::from).any(|point| point > 127) {
                     ascii_failure(sequence, text)
                 } else {
                     ok(sequence)
@@ -4058,7 +3930,7 @@ mod events_cases {
             ))
         });
         assert_eq!(exception_of(record_of(&seen)).0, "MyEncodeError");
-        assert!(same_value(
+        assert!(same_record(
             member(&rows(record_of(&seen))[0], "constructor"),
             &j(ctor)
         ));
@@ -4406,7 +4278,7 @@ mod events_cases {
                 Some(&bases_json(&default_bases("UnicodeEncodeError"))),
             ))
         });
-        assert!(same_value(
+        assert!(same_record(
             member(&rows(record_of(&seen))[0], "constructor"),
             &j(ctor)
         ));

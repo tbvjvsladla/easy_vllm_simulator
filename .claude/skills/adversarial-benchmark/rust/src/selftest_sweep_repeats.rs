@@ -19,22 +19,21 @@
 //! search wiring · O explicit new sweep paths · M multi-node. The groups of this file are N P R G F V A; B O M are
 //! in [`crate::sweep_repeats_broad`]. Every check is evaluated as the original evaluates it: the condition and then the
 //! detail, both eagerly, a failing detail propagating as the program's exception.
+use crate::error::ErrorKind;
 
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, get_or_empty, int, is_none, py_len, py_str, py_strip, st,
-    starts_with, tuple, BracketChecks, DetailStyle,
+    starts_with, tuple, tuple_text, BracketChecks, DetailStyle,
 };
-use crate::conformance::{iterate_values, py_equals, splitlines, Raised};
+use crate::conformance::{record_eq, record_items, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::owner_bridge::OwnerBridge;
-use crate::pyjson::loads_text;
-use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::sweep_repeats_fixture::{Sandbox, CAMPAIGN, SKILL};
 use crate::verify_fixture::{
     contains, detail_json_ascii, exists, get, is_file, or_default, read_text,
     repo_root_unknown_message, run_text_within, tail, words, write_str, TextRun,
 };
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -49,81 +48,81 @@ pub(crate) type Outcome = Result<(), Raised>;
 
 // ── Python evaluations of the conditions and details ────────────────────────────────
 
-pub(crate) fn tup(items: Vec<PyValue>) -> PyValue {
+pub(crate) fn tup(items: Vec<Record>) -> Record {
     tuple(items)
 }
 
-pub(crate) fn strings(items: &[String]) -> PyValue {
-    PyValue::List(items.iter().map(|item| st(item)).collect())
+pub(crate) fn strings(items: &[String]) -> Record {
+    Record::Array(items.iter().map(|item| st(item)).collect())
 }
 
 /// `text[-count:]` as a detail value.
-pub(crate) fn tl(text: &str, count: usize) -> PyValue {
+pub(crate) fn tl(text: &str, count: usize) -> Record {
     st(&tail(text, count))
 }
 
-pub(crate) fn status(run: &TextRun) -> PyValue {
+pub(crate) fn status(run: &TextRun) -> Record {
     int(run.status)
 }
 
-pub(crate) fn empty_object() -> PyValue {
-    PyValue::Dict(PyDict::new())
+pub(crate) fn empty_object() -> Record {
+    Record::Object(Vec::new())
 }
 
 /// `value.get(key, default)`: the default only for a missing key.
-pub(crate) fn get_default(value: &PyValue, key: &str, default: PyValue) -> Result<PyValue, Raised> {
+pub(crate) fn get_default(value: &Record, key: &str, default: Record) -> Result<Record, Raised> {
     let found = get(value, key)?;
-    Ok(match value.peel() {
-        PyValue::Dict(map) if !map.contains_key(key) => default,
+    Ok(match value {
+        Record::Object(_) if value.get(key).is_none() => default,
         _ => found,
     })
 }
 
 /// `value.get(key) or {}`.
-pub(crate) fn get_obj(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
+pub(crate) fn get_obj(value: &Record, key: &str) -> Result<Record, Raised> {
     get_or_empty(value, key)
 }
 
 /// `value.get(key) == "text"`.
-pub(crate) fn is_text_at(value: &PyValue, key: &str, expected: &str) -> Result<bool, Raised> {
+pub(crate) fn is_text_at(value: &Record, key: &str, expected: &str) -> Result<bool, Raised> {
     get_eq_text(value, key, expected)
 }
 
-pub(crate) fn is_int_at(value: &PyValue, key: &str, expected: i64) -> Result<bool, Raised> {
+pub(crate) fn is_int_at(value: &Record, key: &str, expected: i64) -> Result<bool, Raised> {
     get_eq(value, key, &int(expected))
 }
 
-pub(crate) fn is_none_at(value: &PyValue, key: &str) -> Result<bool, Raised> {
+pub(crate) fn is_none_at(value: &Record, key: &str) -> Result<bool, Raised> {
     Ok(is_none(&get(value, key)?))
 }
 
 /// `str(value.get(key)).startswith(prefix)`.
-pub(crate) fn str_at_starts(value: &PyValue, key: &str, prefix: &str) -> Result<bool, Raised> {
+pub(crate) fn str_at_starts(value: &Record, key: &str, prefix: &str) -> Result<bool, Raised> {
     Ok(py_str(&get(value, key)?).starts_with(prefix))
 }
 
 /// `needle in (value.get(key) or "")`.
 pub(crate) fn contained_in_or_empty(
     needle: &str,
-    value: &PyValue,
+    value: &Record,
     key: &str,
 ) -> Result<bool, Raised> {
     contains(&or_default(get(value, key)?, st("")), needle)
 }
 
 /// `(value.get(key) or []) ` as a list value.
-pub(crate) fn get_list(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    Ok(or_default(get(value, key)?, PyValue::List(Vec::new())))
+pub(crate) fn get_list(value: &Record, key: &str) -> Result<Record, Raised> {
+    Ok(or_default(get(value, key)?, Record::Array(Vec::new())))
 }
 
 /// `[lv.get("level") for lv in index.get("levels", [])]`.
-pub(crate) fn level_numbers(index: &PyValue) -> Result<PyValue, Raised> {
-    let levels = get_default(index, "levels", PyValue::List(Vec::new()))?;
+pub(crate) fn level_numbers(index: &Record) -> Result<Record, Raised> {
+    let levels = get_default(index, "levels", Record::Array(Vec::new()))?;
     let mut numbers = Vec::new();
-    for level in iterate_values(&levels)? {
+    for level in record_items(&levels)? {
         numbers.push(get(&level, "level")?);
     }
-    Ok(PyValue::List(numbers))
+    Ok(Record::Array(numbers))
 }
 
 /// `[c for c in calls if "level=" in c]`.
@@ -139,30 +138,29 @@ fn lite_calls(calls: &[String]) -> usize {
     calls.iter().filter(|call| call.ends_with(" lite")).count()
 }
 
-pub(crate) fn int_list(numbers: &[i64]) -> PyValue {
-    PyValue::List(numbers.iter().map(|number| int(*number)).collect())
+pub(crate) fn int_list(numbers: &[i64]) -> Record {
+    Record::Array(numbers.iter().map(|number| int(*number)).collect())
 }
 
 /// `Sandbox.load(path) or {}`.
-pub(crate) fn load_object(path: &Path) -> PyValue {
-    or_default(Sandbox::load(path).unwrap_or(PyValue::None), empty_object())
+pub(crate) fn load_object(path: &Path) -> Record {
+    or_default(Sandbox::load(path).unwrap_or(Record::Null), empty_object())
 }
 
 /// `json.dumps(value)` as text.
-pub(crate) fn json_line(value: &PyValue) -> Result<String, Raised> {
+pub(crate) fn json_line(value: &Record) -> Result<String, Raised> {
     detail_json_ascii(value)
 }
 
 /// `value > limit` for a loaded value (`int`, `float`, `bool`); anything else is the `TypeError` Python raises.
-fn number_above(value: &PyValue, limit: i64) -> Result<bool, Raised> {
-    use num_traits::ToPrimitive;
+fn number_above(value: &Record, limit: i64) -> Result<bool, Raised> {
     let limit_value = i64_to_f64(limit);
-    match value.peel() {
-        PyValue::Bool(flag) => Ok(f64::from(u8::from(*flag)) > limit_value),
-        PyValue::Int(number) => Ok(number.to_f64().is_none_or(|plain| plain > limit_value)),
-        PyValue::Float(number) => Ok(*number > limit_value),
+    match value {
+        Record::Bool(flag) => Ok(f64::from(u8::from(*flag)) > limit_value),
+        Record::Integer(number) => Ok(number.parse::<f64>().is_ok_and(|plain| plain > limit_value)),
+        Record::Float(number) => Ok(*number > limit_value),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!(
                 "'>' not supported between instances of '{}' and 'int'",
                 other.type_name()
@@ -188,14 +186,14 @@ pub(crate) struct Program<'a, 'c> {
     pub verbose: bool,
     /// N1: the sweep directory of `cfg-n`, its index and the first level's measurement.
     n_dir: PathBuf,
-    n_index: PyValue,
-    n_measured: PyValue,
+    n_index: Record,
+    n_measured: Record,
     verdict_pass: PathBuf,
 }
 
 impl Program<'_, '_> {
     /// `ck(name, cond, detail)`.
-    pub(crate) fn ck(&mut self, name: &str, cond: bool, detail: &PyValue) -> Outcome {
+    pub(crate) fn ck(&mut self, name: &str, cond: bool, detail: &Record) -> Outcome {
         self.checks.check(name, cond, || py_str(detail))
     }
 
@@ -207,22 +205,22 @@ impl Program<'_, '_> {
         &self,
         config: &str,
         extra: &[&str],
-        plan: Option<&PyValue>,
+        plan: Option<&Record>,
         levels: &str,
     ) -> Result<TextRun, Raised> {
         self.sb.sweep(config, extra, plan, levels)
     }
 
-    pub(crate) fn calls_value(&self) -> Result<PyValue, Raised> {
+    pub(crate) fn calls_value(&self) -> Result<Record, Raised> {
         Ok(strings(&self.sb.calls()?))
     }
 
     /// `side(cfg)`: the decision record next to the sweep (`bench_mode.json`), `{}` when unreadable.
-    pub(crate) fn side(&self, config: &str) -> PyValue {
+    pub(crate) fn side(&self, config: &str) -> Record {
         load_object(&self.sb.sweep_dir(config, "single").join("bench_mode.json"))
     }
 
-    pub(crate) fn index_of(&self, config: &str) -> PyValue {
+    pub(crate) fn index_of(&self, config: &str) -> Record {
         load_object(&self.sb.sweep_dir(config, "single").join("sweep_index.json"))
     }
 
@@ -269,8 +267,8 @@ impl Program<'_, '_> {
     pub(crate) fn classify(
         &self,
         config: &str,
-        events: &[PyValue],
-    ) -> Result<(PyValue, TextRun), Raised> {
+        events: &[Record],
+    ) -> Result<(Record, TextRun), Raised> {
         let mut arguments = vec![
             OsString::from("--sweep-index"),
             self.sb
@@ -288,16 +286,17 @@ impl Program<'_, '_> {
         arguments.push(OsString::from("--events"));
         arguments.push(events_file.into_os_string());
         let run = self.bash("classify_cell.sh", arguments)?;
-        let decision = loads_text(&PyStr::new(&run.stdout)).unwrap_or_else(|_| empty_object());
+        let decision =
+            crate::conformance::read_record(&run.stdout).unwrap_or_else(|_| empty_object());
         Ok((decision, run))
     }
 }
 
 /// `bench_mode_line(md)`: the first line with `bench_mode: `, else `""`.
 pub(crate) fn bench_mode_line(markdown: &str) -> String {
-    splitlines(&PyStr::new(markdown))
-        .iter()
-        .map(|line| line.to_utf8().unwrap_or_default())
+    splitlines(markdown)
+        .into_iter()
+        .map(str::to_owned)
         .find(|line| line.contains("bench_mode: "))
         .unwrap_or_default()
 }
@@ -394,11 +393,11 @@ impl Program<'_, '_> {
             dict_of(vec![
                 (
                     "1",
-                    PyValue::List(vec![float(25.0), float(24.0), float(26.0)]),
+                    Record::Array(vec![float(25.0), float(24.0), float(26.0)]),
                 ),
                 (
                     "2",
-                    PyValue::List(vec![float(30.0), float(30.0), float(30.0)]),
+                    Record::Array(vec![float(30.0), float(30.0), float(30.0)]),
                 ),
             ]),
         )]);
@@ -432,7 +431,7 @@ impl Program<'_, '_> {
         let cond = py_len(&get_list(&measured, "runs")?)? == 3
             && is_int_at(&measured, "repeats_completed", 3)?
             && is_text_at(&measured, "repro_band_source", "measured(n=3)")?
-            && matches!(get(&measured, "repro_band_pct")?.peel(), PyValue::Float(_))
+            && matches!(get(&measured, "repro_band_pct")?, Record::Float(_))
             && band_between(&get(&measured, "repro_band_pct")?, 7.0, 9.0)
             && is_text_at(&measured, "repeat_kind", "warm-rerun")?;
         self.ck(
@@ -547,7 +546,7 @@ impl Program<'_, '_> {
             ("measured_decode_tps", decode),
             ("rubric", rubric),
         ]);
-        crate::verify_fixture::write_text(&self.verdict_pass, &PyStr::new(&json_line(&verdict)?))?;
+        crate::verify_fixture::write_str(&self.verdict_pass, &json_line(&verdict)?)?;
         let run = self.report("cfg-n", &[])?;
         let markdown = run.stdout.clone();
         let cond = run.status == 0
@@ -579,13 +578,13 @@ impl Program<'_, '_> {
         // A value that cannot be carried over is fatal; only an exception the reader raised reaches the match below.
         match outcome? {
             Ok(parsed) => {
-                let levels_match = py_equals(&parsed.levels, &int_list(&[1, 2]));
+                let levels_match = record_eq(&parsed.levels, &int_list(&[1, 2]));
                 if !levels_match {
                     return Ok((false, parsed.shown));
                 }
                 match parsed.truncated {
                     Some(truncated) => Ok((
-                        py_equals(&truncated, &PyValue::List(Vec::new())),
+                        record_eq(&truncated, &Record::Array(Vec::new())),
                         parsed.shown,
                     )),
                     None => Ok((false, "'truncated'".to_string())),
@@ -593,10 +592,7 @@ impl Program<'_, '_> {
             }
             // `except Exception`: what is not an `Exception` by its own hierarchy ends the run.
             Err(raised) if !raised.is_exception() => Err(raised),
-            Err(raised) => Ok((
-                false,
-                raised.failure().message.to_utf8().unwrap_or_default(),
-            )),
+            Err(raised) => Ok((false, raised.failure().message())),
         }
     }
 
@@ -622,8 +618,7 @@ impl Program<'_, '_> {
     fn damaged_decision_record(&mut self) -> Outcome {
         let record_path = self.n_dir.join("bench_mode.json");
         let good = read_text(&record_path)?;
-        let loaded = loads_text(&PyStr::new(&good))
-            .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
+        let loaded = crate::conformance::read_record(&good)?;
         let stale = with_key(
             &loaded,
             "sweep_index_generated_utc",
@@ -745,7 +740,7 @@ impl Program<'_, '_> {
             && py_len(&get_list(&measured, "runs")?)? == 3
             && is_int_at(&measured, "repeats_requested", 3)?;
         let mut run_numbers = Vec::new();
-        for entry in iterate_values(&get_list(&measured, "runs")?)? {
+        for entry in record_items(&get_list(&measured, "runs")?)? {
             run_numbers.push(get(&entry, "run")?);
         }
         self.ck(
@@ -753,29 +748,29 @@ impl Program<'_, '_> {
             cond,
             &tup(vec![
                 status(&first),
-                PyValue::Bool(had_fourth),
+                Record::Bool(had_fourth),
                 status(&second),
-                PyValue::List(run_numbers),
+                Record::Array(run_numbers),
             ]),
         )
     }
 }
 
 /// `7.0 < value < 9.0` for a loaded number.
-fn band_between(value: &PyValue, low: f64, high: f64) -> bool {
-    matches!(value.peel(), PyValue::Float(number) if low < *number && *number < high)
+fn band_between(value: &Record, low: f64, high: f64) -> bool {
+    matches!(value, Record::Float(number) if low < *number && *number < high)
 }
 
 /// `dict(value, key=new)`: a copy of a loaded object with `key` set (an existing key keeps its place).
-fn with_key(value: &PyValue, key: &str, new: PyValue) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => {
-            let mut copy = map.clone();
+fn with_key(value: &Record, key: &str, new: Record) -> Result<Record, Raised> {
+    match value {
+        Record::Object(_) => {
+            let mut copy = value.clone();
             copy.set(key, new);
-            Ok(PyValue::Dict(copy))
+            Ok(copy)
         }
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -798,24 +793,28 @@ impl Program<'_, '_> {
             && is_text_at(&get_obj(&knobs, "input_len")?, "source", "preset")?
             && is_int_at(&index, "input_len", 1024)?
             && !exists(&pending)?;
-        let mut shown = PyDict::new();
-        if let PyValue::Dict(map) = knobs.peel() {
-            for (name, value) in map.iter() {
-                shown.insert(
-                    name.clone(),
-                    tup(vec![get(value, "source")?, get(value, "reason")?]),
-                );
-            }
-        } else {
+        let Record::Object(map) = &knobs else {
             return Err(Raised::new(
-                "AttributeError",
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'items'", knobs.type_name()),
             ));
-        }
+        };
+        let shown = map
+            .iter()
+            .map(|(name, value)| {
+                Ok(format!(
+                    "{}: {}",
+                    Record::String(name.clone()).repr(),
+                    tuple_text(vec![get(value, "source")?, get(value, "reason")?])
+                ))
+            })
+            .collect::<Result<Vec<_>, Raised>>()?
+            .join(", ");
+        let preset = get(&knobs_record, "preset")?.repr();
         self.ck(
             "P1★ sweep_index.bench_knobs = 프리셋 이름 · levels Agent 선택+근거 코드 · 반복 수 캠페인 선언 · 기본값 출처 preset",
             cond,
-            &tup(vec![get(&knobs_record, "preset")?, PyValue::Dict(shown)]),
+            &st(&format!("({preset}, {{{shown}}})")),
         )?;
         self.sb.reset_calls()?;
         let run = self.sweep(
@@ -883,10 +882,10 @@ impl Program<'_, '_> {
         let rebuilt = self.index_of("cfg-r");
         let cond = first.status == 0
             && second.status == 0
-            && py_equals(&middle_levels, &int_list(&[1]))
+            && record_eq(&middle_levels, &int_list(&[1]))
             && stale_on_disk
             && third.status == 0
-            && py_equals(&level_numbers(&rebuilt)?, &int_list(&[1]))
+            && record_eq(&level_numbers(&rebuilt)?, &int_list(&[1]))
             && get_eq(
                 &get_obj(&rebuilt, "repetition")?,
                 "completed_by_level",
@@ -900,7 +899,7 @@ impl Program<'_, '_> {
                 status(&first),
                 status(&second),
                 middle_levels,
-                PyValue::Bool(stale_on_disk),
+                Record::Bool(stale_on_disk),
                 status(&third),
                 level_numbers(&rebuilt)?,
                 tl(&third.stderr, 300),
@@ -910,12 +909,13 @@ impl Program<'_, '_> {
 
     /// G: a lite result that does not pass keeps the run out of GuideLLM (lite ⊂ full).
     fn lite_gate(&mut self) -> Outcome {
-        let cases: [(&str, &str, i64, i64); 5] = [
+        let cases: [(&str, &str, i64, i64); 6] = [
             ("mpf", "measurement_path_failed", 6, 6),
             ("srv", "server_failed", 7, 7),
             ("abs", "absent", 0, 6),
-            ("unk", "pass", 9, 6),
+            ("unk", "PASS", 9, 6),
             ("voc", "ok", 0, 6),
+            ("old", "pass", 0, 6),
         ];
         for (tag, verdict, shim_rc, want) in cases {
             self.sb.reset_calls()?;
@@ -1040,9 +1040,9 @@ impl Program<'_, '_> {
     }
 
     /// F2: the same stopped window with a kill, a trip alone, and a kill outside the window.
-    fn classification_controls(&mut self, stop: &PyValue) -> Outcome {
+    fn classification_controls(&mut self, stop: &Record) -> Outcome {
         let window_end = get(stop, "window_end_utc")?;
-        let event = |ts: PyValue, kind: &str| {
+        let event = |ts: Record, kind: &str| {
             dict_of(vec![("ts", ts), ("kind", st(kind)), ("mode", st("armed"))])
         };
         let (decision, _) =
@@ -1083,7 +1083,7 @@ impl Program<'_, '_> {
             && !out.contains("benchmark_mode: full")
             && out.contains("benchmark_mode: lite")
             && out.contains("verdict: not_applicable")
-            && out.contains("lite_verdict: pass")
+            && out.contains("lite_verdict: PASS")
             && out.contains("entry_path: gamma_demoted_lite");
         self.ck(
             "F3★ 강등 셀(판정 기록 lite)에는 PASS 여도 full 인증서를 내지 않고 lite 등급 인증서(γ)를 낸다",
@@ -1144,7 +1144,7 @@ impl Program<'_, '_> {
         let record = self.side("cfg-k");
         let published = self.publish("cfg-k")?;
         let cond = run.status == 0
-            && py_equals(&level_numbers(&index)?, &int_list(&[1]))
+            && record_eq(&level_numbers(&index)?, &int_list(&[1]))
             && is_text_at(&get_obj(&repetition, "stop")?, "kind", "clamp")?
             && is_int_at(&repetition, "runs_attempted", 4)?
             && is_text_at(&record, "bench_mode", "lite")?
@@ -1226,7 +1226,7 @@ impl Program<'_, '_> {
             "tpot",
             dict_of(vec![(
                 "1",
-                PyValue::List(vec![float(20.0), float(30.0), float(45.0)]),
+                Record::Array(vec![float(20.0), float(30.0), float(45.0)]),
             )]),
         )]);
         let run = self.sweep("cfg-v", &[], Some(&plan), "1")?;
@@ -1309,6 +1309,6 @@ impl Program<'_, '_> {
 }
 
 /// `{"fail": {key: action}}`: the shim plan that fails one run.
-fn fail_plan(key: &str, action: &str) -> PyValue {
+fn fail_plan(key: &str, action: &str) -> Record {
     dict_of(vec![("fail", dict_of(vec![(key, st(action))]))])
 }

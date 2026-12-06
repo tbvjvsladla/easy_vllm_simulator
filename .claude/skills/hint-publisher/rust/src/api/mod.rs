@@ -1,4 +1,4 @@
-//! `hint_api`: the JSON-lines library bridge the golden checks drive. One request per stdin line:
+//! `hint_api`: the typed JSONL interface exercised by native contract tests. One request per stdin line:
 //!
 //! ```text
 //! {"id": "n1", "fn": "naming.parse_tag", "args": [...], "kwargs": {...}}
@@ -12,18 +12,17 @@
 //! {"id": "n1", "kind": "exception", "type": "ValueError", "message": "<str(exc)>"}
 //! ```
 //!
-//! The Python counterpart is the capture shim `.claude/rust/parity/cases/shims/hint_api.py`; both sides must agree on the
-//! value encoding (`to_json` there):
+//! The response uses the following value encoding:
 //! - `None/bool/int/float/str` as JSON; `dict` keeps order; `list`/`tuple` = array; `set`/`frozenset` = sorted array;
 //! - `Path` = `{"__path__": "<str(path)>"}`; a dataclass = `{"__class__": "<Name>", <fields in declaration order>}`;
 //! - a compiled pattern = `{"__re__": "<pattern>"}`; `bytes` = `{"__bytes__": "<hex>"}`; anything else `{"__repr__": repr}`.
 //!
 //! Argument encoding: `{"__path__": s}` = `Path(s)`; `{"__tuple__": [...]}`; `{"__set__": [...]}`; `{"__bytes__": hex}`;
 //! `{"__call__": {<request without id>}}` = the result of that call (so a dataclass made by one function can be handed to
-//! another). Pseudo-functions (same on both sides): `__sh__` (`sh -c CMD` → `{"rc", "stdout", "stderr"}`), `__write__`
+//! another). Pseudo-functions: `__sh__` (`sh -c CMD` → `{"rc", "stdout", "stderr"}`), `__write__`
 //! (`path, text` → `None`), `__read__` (`path` → text), `__env__` (`name, value|None` → `None`, sets/unsets an env var).
 //! A request with `"hex": true` is answered `{"id", "hex": <hex of the UTF-8 JSON of the response without its id>}` (keeps
-//! PII-shaped scanner results out of tracked goldens as text).
+//! PII-shaped scanner results out of plain-text test output).
 use std::path::PathBuf;
 
 use crate::core::HintError;
@@ -66,7 +65,10 @@ impl Call {
         self.arg(i, name).is_some()
     }
     pub fn str(&self, i: usize, name: &str) -> String {
-        self.arg(i, name).and_then(J::as_str).unwrap_or_default().to_string()
+        self.arg(i, name)
+            .and_then(J::as_str)
+            .unwrap_or_default()
+            .to_string()
     }
     pub fn opt_str(&self, i: usize, name: &str) -> Option<String> {
         self.arg(i, name).and_then(J::as_str).map(str::to_string)
@@ -86,7 +88,14 @@ impl Call {
     }
     /// A list argument as strings (`{"__tuple__": [...]}` and `{"__set__": [...]}` accepted).
     pub fn strs(&self, i: usize, name: &str) -> Vec<String> {
-        self.arg(i, name).map(|v| unwrap_seq(v).iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+        self.arg(i, name)
+            .map(|v| {
+                unwrap_seq(v)
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
     pub fn j(&self, i: usize, name: &str) -> J {
         self.arg(i, name).cloned().unwrap_or(J::Null)
@@ -106,7 +115,11 @@ pub fn decode_path(v: &J) -> PathBuf {
 pub fn unwrap_seq(v: &J) -> Vec<J> {
     match v {
         J::List(l) => l.clone(),
-        J::Dict(m) => m.get("__tuple__").or_else(|| m.get("__set__")).map(|x| x.items().to_vec()).unwrap_or_default(),
+        J::Dict(m) => m
+            .get("__tuple__")
+            .or_else(|| m.get("__set__"))
+            .map(|x| x.items().to_vec())
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -144,7 +157,12 @@ fn dispatch_inner(req: &J) -> Res {
         Some((m, f)) => (m.to_string(), f.to_string()),
         None => (String::new(), qual.clone()),
     };
-    let call = Call { module, func, args, kwargs };
+    let call = Call {
+        module,
+        func,
+        args,
+        kwargs,
+    };
     run(&call, &qual)
 }
 
@@ -154,8 +172,14 @@ fn resolve_arg(a: &J) -> Result<J, HintError> {
         J::Dict(m) if m.len() == 1 && m.contains_key("__call__") => {
             dispatch_inner(&m.get("__call__").cloned().unwrap_or_default())
         }
-        J::List(v) => Ok(J::List(v.iter().map(resolve_arg).collect::<Result<_, _>>()?)),
-        J::Dict(m) if m.len() == 1 && ["__path__", "__bytes__"].iter().any(|k| m.contains_key(k)) => Ok(a.clone()),
+        J::List(v) => Ok(J::List(
+            v.iter().map(resolve_arg).collect::<Result<_, _>>()?,
+        )),
+        J::Dict(m)
+            if m.len() == 1 && ["__path__", "__bytes__"].iter().any(|k| m.contains_key(k)) =>
+        {
+            Ok(a.clone())
+        }
         J::Dict(m) => {
             let mut out = Map::new();
             for (k, v) in m.iter() {
@@ -186,7 +210,15 @@ fn run(c: &Call, qual: &str) -> Res {
         "hint" => cli::call(c),
         _ => None,
     };
-    r.unwrap_or_else(|| Err(HintError::py("AttributeError", format!("module {:?} has no attribute {:?} (not bridged)", c.module, c.func))))
+    r.unwrap_or_else(|| {
+        Err(HintError::py(
+            "AttributeError",
+            format!(
+                "module {:?} has no attribute {:?} (not bridged)",
+                c.module, c.func
+            ),
+        ))
+    })
 }
 
 fn pseudo(c: &Call, qual: &str) -> Res {
@@ -213,7 +245,9 @@ fn pseudo(c: &Call, qual: &str) -> Res {
         }
         "__read__" => {
             let p = c.path(0, "path");
-            crate::core::read_text(&p).map(J::Str).map_err(|e| HintError::py("OSError", e))
+            crate::core::read_text(&p)
+                .map(J::Str)
+                .map_err(|e| HintError::py("OSError", e))
         }
         "__env__" => {
             let name = c.str(0, "name");
@@ -223,7 +257,10 @@ fn pseudo(c: &Call, qual: &str) -> Res {
             }
             Ok(J::Null)
         }
-        _ => Err(HintError::py("NameError", format!("name {qual:?} is not defined"))),
+        _ => Err(HintError::py(
+            "NameError",
+            format!("name {qual:?} is not defined"),
+        )),
     }
 }
 
@@ -243,7 +280,14 @@ pub fn response(id: &J, r: &Res, out: &str, err: &str) -> J {
         }
         Err(e) => {
             m.insert("kind", "exception");
-            m.insert("type", if e.problems.is_some() { "HintProblemsError" } else { "HintError" });
+            m.insert(
+                "type",
+                if e.problems.is_some() {
+                    "HintProblemsError"
+                } else {
+                    "HintError"
+                },
+            );
             m.insert("code", e.code.clone());
             m.insert("message", e.message.clone());
             m.insert("remedy", J::from(e.remedy.clone()));

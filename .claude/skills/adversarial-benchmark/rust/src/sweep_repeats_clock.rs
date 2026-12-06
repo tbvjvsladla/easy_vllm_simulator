@@ -9,9 +9,11 @@
 //! the compact UTC form; the Unicode decimal digits a `str` pattern would also accept do not occur in it). The
 //! writer leaves the year unpadded, as the C library's `%Y` does.
 
+#[cfg(test)]
+use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
-use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
+use crate::error::ErrorKind;
+use agent_runtime_support::json::wire::Record;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -122,27 +124,32 @@ fn match_pattern(
 }
 
 fn value_error(message: &str) -> Raised {
-    Raised::new("ValueError", message)
+    Raised::new(ErrorKind::ValueError, message)
 }
 
 /// `datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")` for a loaded JSON value.
-pub fn strptime(value: &PyValue) -> Result<WholeSecondTime, Raised> {
-    let PyValue::Str(shown) = value.peel() else {
+pub fn strptime(value: &Record) -> Result<WholeSecondTime, Raised> {
+    let Record::String(shown) = value else {
         return Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!(
                 "strptime() argument 1 must be str, not {}",
                 value.type_name()
             ),
         ));
     };
-    let characters: Vec<char> = shown.to_utf8().unwrap_or_default().chars().collect();
+    let characters: Vec<char> = shown
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+        .chars()
+        .collect();
     let mut numbers = Vec::new();
     let Some(end) = match_pattern(&characters, 0, 0, &mut numbers) else {
         return Err(value_error(&format!(
             "time data {} does not match format {}",
-            shown.repr(),
-            PyStr::new(FORMAT).repr()
+            value.repr(),
+            agent_runtime_support::repr_text::exact::repr_str(FORMAT)
         )));
     };
     if end != characters.len() {
@@ -177,7 +184,10 @@ impl WholeSecondTime {
         if (FIRST_YEAR..=LAST_YEAR).contains(&year) {
             Ok(moved)
         } else {
-            Err(Raised::new("OverflowError", "date value out of range"))
+            Err(Raised::new(
+                ErrorKind::OverflowError,
+                "date value out of range",
+            ))
         }
     }
 
@@ -242,7 +252,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Result<WholeSecondTime, Raised> {
-        strptime(&PyValue::str(text))
+        strptime(&record_text(text))
     }
 
     #[test]
@@ -286,14 +296,7 @@ mod tests {
 
     #[test]
     fn a_text_that_does_not_fit_is_the_value_error_python_raises() {
-        let message = |text: &str| {
-            read(text)
-                .expect_err("refused")
-                .failure()
-                .message
-                .to_utf8()
-                .expect("text")
-        };
+        let message = |text: &str| read(text).expect_err("refused").failure().message();
         assert_eq!(
             message("not-a-time"),
             "time data 'not-a-time' does not match format '%Y-%m-%dT%H:%M:%SZ'"
@@ -317,11 +320,14 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_text_is_a_type_error_and_the_range_is_checked() {
-        let refused = strptime(&PyValue::int(5)).expect_err("not text");
-        assert_eq!(refused.failure().class, "TypeError");
+        let refused = strptime(&record_int(5)).expect_err("not text");
+        assert_eq!(refused.failure().class(), "TypeError");
         let edge = read("9999-12-31T23:59:59Z").expect("a time");
         assert_eq!(
-            edge.plus_seconds(1).expect_err("overflow").failure().class,
+            edge.plus_seconds(1)
+                .expect_err("overflow")
+                .failure()
+                .class(),
             "OverflowError"
         );
         assert_eq!(

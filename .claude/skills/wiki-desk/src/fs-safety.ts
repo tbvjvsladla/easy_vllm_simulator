@@ -26,7 +26,7 @@ export type Write =
 
 export type Preimage =
   | Readonly<{ kind: "missing" }>
-  | Readonly<{ kind: "file"; sha256: string; mode: number; size: number }>;
+  | Readonly<{ kind: "file"; data: Buffer; mode: number }>;
 
 /** plan()이 확정한 쓰기 1건: 쓰기는 mode가 반드시 정해져 있다. */
 export type PlannedWrite =
@@ -35,7 +35,6 @@ export type PlannedWrite =
 
 /** plan()이 발행한 계획(동결). 쓰기 대상의 preimage와 지문을 묶는다. */
 export type Plan = Readonly<{
-  fingerprint: string;
   /** rel 정렬 */
   writes: readonly PlannedWrite[];
   preimages: Readonly<Record<string, Preimage>>;
@@ -125,16 +124,12 @@ function preimageOf(root: string, rel: string): Preimage {
   if (st === undefined) return { kind: "missing" };
   if (!st.isFile()) throw new Error(`쓰기 대상이 디렉터리다: ${rel}`);
   const data = readRegular(root, rel);
-  return { kind: "file", sha256: sha256(data), mode: st.mode & PERMISSION_BITS, size: data.length };
+  return { kind: "file", data, mode: st.mode & PERMISSION_BITS };
 }
 
 function samePreimage(a: Preimage, b: Preimage): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function fingerprintOf(writes: readonly PlannedWrite[], preimages: Readonly<Record<string, Preimage>>): string {
-  const body = writes.map((w) => (w.data === null ? [w.rel, null, null] : [w.rel, sha256(w.data), w.mode]));
-  return sha256(JSON.stringify([body, preimages]));
+  if (a.kind === "missing") return b.kind === "missing";
+  return b.kind === "file" && a.mode === b.mode && a.data.equals(b.data);
 }
 
 function fsyncDir(dir: string): void {
@@ -181,7 +176,7 @@ export class Transaction {
   readonly root: string;
   readonly scopes: readonly string[];
   /** 이 트랜잭션이 발행한 계획만 적용 가능(직렬화·복제 계획 거부) */
-  #issued = new WeakMap<Plan, string>();
+  #issued = new WeakMap<Plan, Plan>();
 
   /** scopes: 쓰기 허용 상대경로 접두(이 밖의 쓰기는 plan 단계에서 거부) */
   constructor(root: string, scopes: string[]) {
@@ -217,29 +212,34 @@ export class Transaction {
         ? { rel: w.rel, data: null }
         : { rel: w.rel, data: Buffer.from(w.data), mode: w.mode ?? (pre.kind === "file" ? pre.mode : DEFAULT_FILE_MODE) });
     }
-    const fingerprint = fingerprintOf(planned, preimages);
-    const plan: Plan = { fingerprint, writes: planned, preimages };
+    const plan: Plan = { writes: planned, preimages };
     Object.freeze(plan);
     Object.freeze(planned);
     planned.forEach((w) => Object.freeze(w));
+    Object.values(preimages).forEach((pre) => Object.freeze(pre));
     Object.freeze(preimages);
-    this.#issued.set(plan, fingerprint);
+    this.#issued.set(plan, {
+      writes: planned.map((w) => w.data === null ? w : { ...w, data: Buffer.from(w.data) }),
+      preimages: Object.fromEntries(Object.entries(preimages).map(([rel, pre]) => [
+        rel, pre.kind === "missing" ? pre : { ...pre, data: Buffer.from(pre.data) },
+      ])),
+    });
     return plan;
   }
 
   /** 적용 직전 preimage 재검증 → 원자 쓰기 → 읽기 재확인. 실패 시 전체 롤백 후 원 예외를 다시 던진다. */
-  apply(plan: Plan, options: ApplyOptions = {}): ApplyResult {
-    const sealed = this.#issued.get(plan);
-    if (sealed === undefined) throw new Error("이 트랜잭션이 발행한 계획만 적용할 수 있다");
-    if (fingerprintOf(plan.writes, plan.preimages) !== sealed || plan.fingerprint !== sealed) {
-      throw new Error("계획 변조 감지");
-    }
-    // 변경 전 전수 재검증(경합 감지). 롤백용 원본 바이트도 이때 확보한다.
-    const original = new Map<string, Buffer>();
-    for (const w of plan.writes) {
-      const now = preimageOf(this.root, w.rel);
-      if (!samePreimage(now, plan.preimages[w.rel]!)) throw new Error(`계획 이후 경합 변경: ${w.rel}`);
-      if (now.kind === "file") original.set(w.rel, readRegular(this.root, w.rel));
+  apply(issued: Plan, options: ApplyOptions = {}): ApplyResult {
+    const plan = this.#issued.get(issued);
+    if (plan === undefined) throw new Error("이 트랜잭션이 발행한 계획만 적용할 수 있다");
+    for (const [index, w] of plan.writes.entries()) {
+      const data = issued.writes[index]!.data;
+      if ((w.data !== null && (data === null || !w.data.equals(data)))
+          || !samePreimage(plan.preimages[w.rel]!, issued.preimages[w.rel]!)) {
+        throw new Error("계획 변조 감지");
+      }
+      if (!samePreimage(preimageOf(this.root, w.rel), plan.preimages[w.rel]!)) {
+        throw new Error(`계획 이후 경합 변경: ${w.rel}`);
+      }
     }
 
     if (options.journal !== undefined) {
@@ -253,7 +253,7 @@ export class Transaction {
           if (fs.lstatSync(resolveInside(this.root, dirRel), { throwIfNoEntry: false }) === undefined) willCreate.add(dirRel);
         }
       }
-      writeJournal(this.root, options.journal.wikiDir, plan.fingerprint, plan.writes.map((w) => w.rel), [...willCreate]);
+      writeJournal(this.root, options.journal.wikiDir, plan.writes.map((w) => w.rel), [...willCreate]);
     }
     const created: string[] = [];
     const touched: string[] = [];
@@ -280,8 +280,8 @@ export class Transaction {
     try {
       for (const w of plan.writes) {
         if (w.data === null) continue; // 삭제는 쓰기 다음
-        const want: Preimage = { kind: "file", sha256: sha256(w.data), mode: w.mode, size: w.data.length };
-        if (samePreimage(plan.preimages[w.rel]!, want)) continue; // 동일 → 변경 없음
+        const pre = plan.preimages[w.rel]!;
+        if (pre.kind === "file" && pre.mode === w.mode && pre.data.equals(w.data)) continue;
         ensureParents(w.rel);
         touched.push(w.rel);
         atomicWrite(resolveInside(this.root, w.rel), w.data, w.mode);
@@ -300,11 +300,11 @@ export class Transaction {
       for (const w of plan.writes) {
         const want: Preimage = w.data === null
           ? { kind: "missing" }
-          : { kind: "file", sha256: sha256(w.data), mode: w.mode, size: w.data.length };
+          : { kind: "file", data: w.data, mode: w.mode };
         if (!samePreimage(preimageOf(this.root, w.rel), want)) throw new Error(`읽기 재확인 불일치: ${w.rel}`);
       }
     } catch (failure) {
-      const errors = this.#rollback(plan, original, touched, created);
+      const errors = this.#rollback(plan, touched, created);
       // 롤백이 불완전하면 저널을 남긴다 — 다음 배타 보유자가 마저 되돌린다
       if (errors.length > 0) throw new Error(`롤백 불완전: ${errors.join("; ")}`, { cause: failure });
       if (options.journal !== undefined) clearJournal(this.root, options.journal.wikiDir);
@@ -315,7 +315,7 @@ export class Transaction {
   }
 
   /** 필수 롤백 경로: 단계별 실패를 모아 끝까지 진행하고, 남은 불일치를 보고한다. */
-  #rollback(plan: Plan, original: Map<string, Buffer>, touched: string[], created: string[]): string[] {
+  #rollback(plan: Plan, touched: string[], created: string[]): string[] {
     const errors: string[] = [];
     const attempt = (label: string, action: () => void): void => {
       try {
@@ -328,7 +328,7 @@ export class Transaction {
       const pre = plan.preimages[rel]!;
       attempt(rel, () => {
         const target = resolveInside(this.root, rel);
-        if (pre.kind === "file") atomicWrite(target, original.get(rel)!, pre.mode);
+        if (pre.kind === "file") atomicWrite(target, pre.data, pre.mode);
         else if (fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined) {
           fs.unlinkSync(target);
           fsyncDir(path.dirname(target));

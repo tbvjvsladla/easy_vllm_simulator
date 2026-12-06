@@ -26,15 +26,15 @@
 //! * N5★ no `rubric_authority` in the state file: exit 2, measurer not called (no default is invented).
 //! * N6 negative control: reassembly (`--reassemble-only`) is not blocked without `--backend` (it is no load path).
 
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{
     chmod, detail_json, dumps_pretty, exists, get, head, load_json, object,
     repo_root_unknown_message, status_and_stderr_tail, tail, text, unlink_if_present, which, words,
-    write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
-    CAMPAIGN, CELL, CONFIG, NOW_UTC,
+    write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
+    BENCHMARK_SCRIPTS, CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
 /// The program's name in its messages.
@@ -43,7 +43,7 @@ pub const PROGRAM: &str = "selftest_broad_search_cell_args";
 /// The deployed files the checkout needs, at their repository-relative paths. `broad_search.sh` and what `init` and
 /// `cell` call after it: the cell classifier and the parser/verdict chain, the repeat axis and the measurement
 /// preset (init takes the repeat count default from the preset), and the campaign owner.
-pub(crate) const COPIES: [&str; 27] = [
+pub(crate) const COPIES: [&str; 28] = [
     ".claude/skills/adversarial-benchmark/scripts/classify_cell.sh",
     ".claude/skills/adversarial-benchmark/scripts/classify_cell_api.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/classify_cell",
@@ -53,6 +53,7 @@ pub(crate) const COPIES: [&str; 27] = [
     ".claude/skills/adversarial-benchmark/rust/target/release/roofline",
     ".claude/skills/adversarial-benchmark/rust/target/release/verdict_rule",
     ".claude/skills/adversarial-benchmark/scripts/broad_search.sh",
+    ".claude/skills/adversarial-benchmark/scripts/bench_serve.sh",
     ".claude/skills/adversarial-benchmark/scripts/bench_shell.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/bench_shell",
     ".claude/skills/adversarial-benchmark/scripts/sweep_stop.sh",
@@ -86,7 +87,7 @@ struct Sweep {
 }
 
 impl Sweep {
-    fn load(&self) -> Result<PyValue, Raised> {
+    fn load(&self) -> Result<Record, Raised> {
         load_json(&self.state)
     }
 }
@@ -133,7 +134,7 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
     write_load_stubs(checkout)?;
     checkout.git_init()?;
     checkout.write_campaign()?;
-    write_text(
+    write_json_text(
         &checkout
             .root()
             .join("campaigns")
@@ -193,10 +194,10 @@ fn init_sweep(driver: &BroadSearchDriver, name: &str, authority: &str) -> Result
     ]));
     let run = driver.run(&[], arguments)?;
     if run.status != 0 {
-        return Err(Raised::new(
-            "SystemExit",
-            &format!("[{PROGRAM}] 픽스처 init 실패: {}", run.stderr),
-        ));
+        return Err(Raised::exit_reason(&format!(
+            "[{PROGRAM}] 픽스처 init 실패: {}",
+            run.stderr
+        )));
     }
     Ok(Sweep { state })
 }
@@ -262,7 +263,7 @@ fn run_cases(
     )?;
     checks.check(
         "N1★ 상태 파일 불변(셀 기록 0 · 예산 불변)",
-        py_equals(&sweep.load()?, &before),
+        record_eq(&sweep.load()?, &before),
         "",
     )?;
 
@@ -287,8 +288,8 @@ fn run_cases(
         "",
     )?;
     let after = sweep.load()?;
-    let unchanged = py_equals(&get(&after, "cells")?, &get(&before, "cells")?)
-        && py_equals(
+    let unchanged = record_eq(&get(&after, "cells")?, &get(&before, "cells")?)
+        && record_eq(
             &get(&after, "cells_remaining")?,
             &get(&before, "cells_remaining")?,
         );
@@ -324,7 +325,7 @@ fn run_cases(
         ],
     )?;
     let judge_argv = recorded_argv(&markers.judge_argv)?;
-    let shown_argv = crate::pystr::PyStr::new(&judge_argv).repr();
+    let shown_argv = agent_runtime_support::repr_text::exact::repr_str(&judge_argv);
     checks.check(
         "N3★ 판정기가 상태 파일 권한 weak 를 받는다",
         judge_argv.contains("--authority weak"),
@@ -371,7 +372,7 @@ fn run_cases(
     markers.clear()?;
     let sweep = init_sweep(driver, "n5", "weak")?;
     let without_authority = crate::verify_fixture::without_key(sweep.load()?, "rubric_authority")?;
-    write_text(&sweep.state, &dumps_pretty(&without_authority)?)?;
+    write_json_text(&sweep.state, &dumps_pretty(&without_authority)?)?;
     let run = run_cell(
         driver,
         &sweep,

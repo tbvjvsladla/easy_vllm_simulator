@@ -37,7 +37,7 @@ Aumasson (credited by the csiphash notice), Christian Heimes (CPython modificati
   are omitted.
 * The hash secret is a plain value (`HashSecret`) built by a pure function from an explicit seed; there is no global `_Py_HashSecret`, no environment or
   entropy reading.
-* Strings are `PyStr` code-point vectors encoded to the PEP 393 1/2/4-byte little-endian buffer before hashing.
+* Strings are text encoded from code points encoded to the PEP 393 1/2/4-byte little-endian buffer before hashing.
 * The set table keeps input indexes instead of object pointers, supports additions only (no deletion, dummies or merge fast paths), and compares items with
   `PartialEq` only when the stored hashes are equal.
 * `frozenset_iteration_order` is new API that returns the retained input positions in slot order; CPython has no such function.

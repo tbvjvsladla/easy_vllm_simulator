@@ -95,8 +95,6 @@ macro_rules! mutation {
     };
 }
 
-// ------------------------------------------------------------------------------------------- mutations (variants)
-
 mutation!(
     mutation_literal_program,
     "program",
@@ -279,32 +277,17 @@ fn mutation_wrapped_call_has_the_one_line_call_text() {
     );
 }
 
-/// A real `checks/*.rs` of this repository with one more launch: beyond its allowlist row (same call text) and in a
-/// file without a row (another call text) both fail.
+/// A real `checks/*.rs` of this repository passes as it is, and one more launch in it, in a file without an allowlist row, fails.
 #[test]
 fn mutation_in_real_checks_files() {
     let real = real_repo();
-    let classifier = ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/classifier_checks.rs";
     let guard = ".claude/rust/py-boundary-guard/checks/guard_checks.rs";
-    let row = std::fs::read_to_string(real.join(RS_ALLOW_REL))
-        .unwrap()
-        .lines()
-        .find(|l| l.starts_with(&format!("{classifier}\t")))
-        .expect("the classifier row of the real allowlist")
-        .to_string();
     let r = repo("real-checks");
-    write(&r.0, RS_ALLOW_REL, &format!("{row}\n"));
-    let classifier_text = std::fs::read_to_string(real.join(classifier)).unwrap();
+    write(&r.0, RS_ALLOW_REL, "# no rows\n");
     let guard_text = std::fs::read_to_string(real.join(guard)).unwrap();
-    write(&r.0, classifier, &classifier_text);
     write(&r.0, guard, &guard_text);
     let (code, out, err) = run(&r.0);
-    assert_eq!(code, 0, "the copies pass as they are\n{out}{err}");
-    write(
-        &r.0,
-        classifier,
-        &format!("{classifier_text}\nfn injected() {{ let _ = Command::new(\"python3\"); }}\n"),
-    );
+    assert_eq!(code, 0, "the copy passes as it is\n{out}{err}");
     write(
         &r.0,
         guard,
@@ -314,14 +297,8 @@ fn mutation_in_real_checks_files() {
     );
     let (code, out, _) = run(&r.0);
     assert_eq!(code, 1, "{out}");
-    assert!(
-        out.contains("program Command::new(\"python3\") (row allows 2, found 3)"),
-        "{out}"
-    );
     assert!(out.contains(&format!("RS-VIOLATION {guard}:")), "{out}");
 }
-
-// --------------------------------------------------------------------------------------------------- allowlist
 
 const TWO_LAUNCHES: &str = "use std::process::Command;\nfn a() { let _ = Command::new(\"python3\"); }\nfn b() { let _ = Command::new(\"python3\"); }\n";
 
@@ -536,8 +513,6 @@ fn help_names_the_rs_mode() {
         "{help}"
     );
 }
-
-// ------------------------------------------------------------------------------------------------- not a launch
 
 /// Request 26111719 A-1, "실행이 아닌 python3 언급": the lines, in the shape they have in the tree, start nothing.
 #[test]

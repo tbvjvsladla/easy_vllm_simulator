@@ -8,8 +8,8 @@
 use super::pyre::Pattern;
 use super::Rejection;
 use crate::pep440::{Refusal, Version};
-use crate::pyhash::{frozenset_iteration_order, hash_str, hash_tuple, HashSecret, PyHash};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use crate::pyhash::{frozenset_iteration_order, hash_points, hash_tuple, HashSecret, PyHash};
+
 use std::sync::LazyLock;
 
 /// `Specifier._operator_regex_str`.
@@ -126,11 +126,11 @@ static SPECIFIER_REGEX: LazyLock<Pattern> = LazyLock::new(|| {
 fn strip(text: &[u32]) -> &[u32] {
     let start = text
         .iter()
-        .position(|&c| !is_python_space(c))
+        .position(|&c| !char::from_u32(c).is_some_and(char::is_whitespace))
         .unwrap_or(text.len());
     let end = text
         .iter()
-        .rposition(|&c| !is_python_space(c))
+        .rposition(|&c| !char::from_u32(c).is_some_and(char::is_whitespace))
         .map_or(start, |last| last + 1);
     &text[start..end]
 }
@@ -186,11 +186,8 @@ impl Specifier {
     /// `hash(self._canonical_spec)`.
     fn hash(&self, secret: &HashSecret) -> PyHash {
         hash_tuple(&[
-            hash_str(&PyStr::from_code_points(self.operator.clone()), secret),
-            hash_str(
-                &PyStr::from_code_points(self.canonical_version.clone()),
-                secret,
-            ),
+            hash_points(&self.operator, secret),
+            hash_points(&self.canonical_version, secret),
         ])
     }
 

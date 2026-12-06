@@ -1,4 +1,0 @@
-usage: resolve_ngc_tag.sh [-h] [--arch ARCH] [--start START] [--months MONTHS]
-                          [--candidates CANDIDATES]
-                          torch_pin
-resolve_ngc_tag.sh: error: the following arguments are required: torch_pin

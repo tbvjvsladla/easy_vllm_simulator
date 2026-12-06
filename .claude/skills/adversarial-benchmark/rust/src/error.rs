@@ -1,6 +1,268 @@
-//! The failures the original program can raise, kept as distinct kinds so callers can map them to exit codes.
+//! Typed benchmark failures and their external diagnostic spelling.
 
+use agent_runtime_support::decimal::NumberError;
 use std::fmt;
+
+macro_rules! error_kinds {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        /// Standard and library errors carried by benchmark adapters.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ErrorKind {
+            $($kind),+
+        }
+
+        impl ErrorKind {
+            pub(crate) fn from_external_class(class: &str) -> Option<Self> {
+                match class {
+                    $($name => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+
+            pub(crate) fn class(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)+
+                }
+            }
+        }
+    };
+}
+
+error_kinds! {
+    ArgumentError => "ArgumentError",
+    ArithmeticError => "ArithmeticError",
+    AssertionError => "AssertionError",
+    AttributeError => "AttributeError",
+    BenchSectionFailure => "BenchSectionFailure",
+    BlockingIOError => "BlockingIOError",
+    BrokenPipeError => "BrokenPipeError",
+    BufferError => "BufferError",
+    BytesWarning => "BytesWarning",
+    CalledProcessError => "CalledProcessError",
+    ChildProcessError => "ChildProcessError",
+    ConnectionAbortedError => "ConnectionAbortedError",
+    ConnectionError => "ConnectionError",
+    ConnectionRefusedError => "ConnectionRefusedError",
+    ConnectionResetError => "ConnectionResetError",
+    DeprecationWarning => "DeprecationWarning",
+    EofError => "EOFError",
+    EncodingWarning => "EncodingWarning",
+    EnvironmentError => "EnvironmentError",
+    Exception => "Exception",
+    ExceptionGroup => "ExceptionGroup",
+    FileExistsError => "FileExistsError",
+    FileNotFoundError => "FileNotFoundError",
+    FloatingPointError => "FloatingPointError",
+    FutureWarning => "FutureWarning",
+    HttpError => "HTTPError",
+    IoError => "IOError",
+    ImportError => "ImportError",
+    ImportWarning => "ImportWarning",
+    IncompleteRead => "IncompleteRead",
+    IndentationError => "IndentationError",
+    IndexError => "IndexError",
+    InterruptedError => "InterruptedError",
+    InvalidUrl => "InvalidURL",
+    IsADirectoryError => "IsADirectoryError",
+    JsonDecodeError => "JSONDecodeError",
+    KeyError => "KeyError",
+    LookupError => "LookupError",
+    MemoryError => "MemoryError",
+    ModuleNotFoundError => "ModuleNotFoundError",
+    NameError => "NameError",
+    NativeGuideLlmError => "NativeGuideLlmError",
+    NotADirectoryError => "NotADirectoryError",
+    NotImplementedError => "NotImplementedError",
+    OsError => "OSError",
+    OverflowError => "OverflowError",
+    OwnerBridgeError => "OwnerBridgeError",
+    PendingDeprecationWarning => "PendingDeprecationWarning",
+    PermissionError => "PermissionError",
+    ProcessLookupError => "ProcessLookupError",
+    RecursionError => "RecursionError",
+    ReferenceError => "ReferenceError",
+    ResourceWarning => "ResourceWarning",
+    RoleContractBridgeError => "RoleContractBridgeError",
+    RuntimeError => "RuntimeError",
+    RuntimeWarning => "RuntimeWarning",
+    SameFileError => "SameFileError",
+    StopAsyncIteration => "StopAsyncIteration",
+    StopIteration => "StopIteration",
+    SyntaxError => "SyntaxError",
+    SyntaxWarning => "SyntaxWarning",
+    SystemError => "SystemError",
+    TabError => "TabError",
+    TimeoutError => "TimeoutError",
+    TimeoutExpired => "TimeoutExpired",
+    TypeError => "TypeError",
+    UrlError => "URLError",
+    UnboundLocalError => "UnboundLocalError",
+    UnicodeDecodeError => "UnicodeDecodeError",
+    UnicodeEncodeError => "UnicodeEncodeError",
+    UnicodeError => "UnicodeError",
+    UnicodeTranslateError => "UnicodeTranslateError",
+    UnicodeWarning => "UnicodeWarning",
+    UnsupportedInput => "UnsupportedInput",
+    UserWarning => "UserWarning",
+    ValueError => "ValueError",
+    Warning => "Warning",
+    YamlError => "YAMLError",
+    ZeroDivisionError => "ZeroDivisionError",
+}
+
+/// Benchmark failures shared by readers and CLI adapters.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    Preset(String),
+    RepeatAxis(String),
+    Classify(String),
+    Render(String),
+    LiteIdentity(String),
+    NamingCollisionExhausted(String),
+    NamingSourceUnreadable(String),
+    Pin(String),
+    BenchPresetConfiguration(String),
+    ClassifyCellConfiguration(String),
+    RepeatAxisConfiguration(String),
+    ResolveTopologyConfiguration(String),
+    CampaignRouteObserver(String),
+    CampaignOwnerAdapter(String),
+    Exit(i32),
+    ExitReason(String),
+    Builtin(ErrorKind, String),
+}
+
+impl Failure {
+    pub(crate) fn builtin(kind: ErrorKind, message: &str) -> Self {
+        Self::Builtin(kind, message.to_owned())
+    }
+
+    /// Translate a class supplied by an owner or a shared decoder at its boundary.
+    pub(crate) fn from_external(class: &str, message: String) -> Self {
+        match class {
+            "PresetError" => Self::Preset(message),
+            "RepeatAxisError" => Self::RepeatAxis(message),
+            "ClassifyError" => Self::Classify(message),
+            "RenderError" => Self::Render(message),
+            "LiteIdentityError" => Self::LiteIdentity(message),
+            "NamingCollisionExhausted" => Self::NamingCollisionExhausted(message),
+            "NamingSourceUnreadable" => Self::NamingSourceUnreadable(message),
+            "PinError" => Self::Pin(message),
+            "BenchPresetConfigurationError" => Self::BenchPresetConfiguration(message),
+            "ClassifyCellConfigurationError" => Self::ClassifyCellConfiguration(message),
+            "RepeatAxisConfigurationError" => Self::RepeatAxisConfiguration(message),
+            "ResolveTopologyConfigurationError" => Self::ResolveTopologyConfiguration(message),
+            "CampaignRouteObserverError" => Self::CampaignRouteObserver(message),
+            "CampaignOwnerAdapterError" => Self::CampaignOwnerAdapter(message),
+            "SystemExit" => Self::ExitReason(message),
+            _ => match ErrorKind::from_external_class(class) {
+                Some(kind) => Self::Builtin(kind, message),
+                None => Self::Builtin(ErrorKind::RuntimeError, format!("{class}: {message}")),
+            },
+        }
+    }
+
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Preset(_) => "PresetError",
+            Self::RepeatAxis(_) => "RepeatAxisError",
+            Self::Classify(_) => "ClassifyError",
+            Self::Render(_) => "RenderError",
+            Self::LiteIdentity(_) => "LiteIdentityError",
+            Self::NamingCollisionExhausted(_) => "NamingCollisionExhausted",
+            Self::NamingSourceUnreadable(_) => "NamingSourceUnreadable",
+            Self::Pin(_) => "PinError",
+            Self::BenchPresetConfiguration(_) => "BenchPresetConfigurationError",
+            Self::ClassifyCellConfiguration(_) => "ClassifyCellConfigurationError",
+            Self::RepeatAxisConfiguration(_) => "RepeatAxisConfigurationError",
+            Self::ResolveTopologyConfiguration(_) => "ResolveTopologyConfigurationError",
+            Self::CampaignRouteObserver(_) => "CampaignRouteObserverError",
+            Self::CampaignOwnerAdapter(_) => "CampaignOwnerAdapterError",
+            Self::Exit(_) | Self::ExitReason(_) => "SystemExit",
+            Self::Builtin(kind, _) => kind.class(),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Preset(message)
+            | Self::RepeatAxis(message)
+            | Self::Classify(message)
+            | Self::Render(message)
+            | Self::LiteIdentity(message)
+            | Self::NamingCollisionExhausted(message)
+            | Self::NamingSourceUnreadable(message)
+            | Self::Pin(message)
+            | Self::BenchPresetConfiguration(message)
+            | Self::ClassifyCellConfiguration(message)
+            | Self::RepeatAxisConfiguration(message)
+            | Self::ResolveTopologyConfiguration(message)
+            | Self::CampaignRouteObserver(message)
+            | Self::CampaignOwnerAdapter(message)
+            | Self::ExitReason(message)
+            | Self::Builtin(_, message) => message.clone(),
+            Self::Exit(status) => status.to_string(),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> Option<ErrorKind> {
+        match self {
+            Self::Builtin(kind, _) => Some(*kind),
+            _ => None,
+        }
+    }
+
+    pub fn is_value_error(&self) -> bool {
+        matches!(self, Self::Builtin(ErrorKind::ValueError, _))
+    }
+
+    pub(crate) fn with_diagnostic(mut self, diagnostic: String) -> Self {
+        match &mut self {
+            Self::Preset(message)
+            | Self::RepeatAxis(message)
+            | Self::Classify(message)
+            | Self::Render(message)
+            | Self::LiteIdentity(message)
+            | Self::NamingCollisionExhausted(message)
+            | Self::NamingSourceUnreadable(message)
+            | Self::Pin(message)
+            | Self::BenchPresetConfiguration(message)
+            | Self::ClassifyCellConfiguration(message)
+            | Self::RepeatAxisConfiguration(message)
+            | Self::ResolveTopologyConfiguration(message)
+            | Self::CampaignRouteObserver(message)
+            | Self::CampaignOwnerAdapter(message)
+            | Self::ExitReason(message)
+            | Self::Builtin(_, message) => *message = diagnostic,
+            Self::Exit(_) => {}
+        }
+        self
+    }
+
+    pub fn line(&self) -> String {
+        let mut line = self.class().to_owned();
+        let message = self.message();
+        if !message.is_empty() {
+            line.push_str(": ");
+            line.push_str(&message);
+        }
+        line
+    }
+}
+
+impl From<NumberError> for Failure {
+    fn from(error: NumberError) -> Self {
+        Self::from_external(error.class, error.message)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.line())
+    }
+}
+
+impl std::error::Error for Failure {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SweepError {

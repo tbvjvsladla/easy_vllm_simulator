@@ -14,7 +14,7 @@ use crate::wheel_traceback::{
     exception_block, handshake_frames, script, stdlib, traceback, Frame, Underline, CALL_CHAIN,
     DO_OPEN_RAISE, HTTPS_OPEN, OPENER_OPEN, OPENER_OPEN_UNDERSCORE, REQUEST, URLOPEN,
 };
-use agent_runtime_support::pystr::PyStr;
+use recipe_runtime::error::ErrorKind;
 
 const ZIPFILE: &str = "zipfile/__init__.py";
 
@@ -205,9 +205,8 @@ const PRINT_CEILINGS: Frame = script(
     Underline::None,
 );
 
-fn is(error: &PyException, class: &str, message: Option<&str>) -> bool {
-    error.class == class
-        && message.is_none_or(|text| error.message.to_utf8().as_deref() == Some(text))
+fn is(error: &PyException, kind: ErrorKind, message: Option<&str>) -> bool {
+    error.kind == kind && message.is_none_or(|text| error.message == text)
 }
 
 /// The urllib frames from `urlretrieve` upwards (script frames included), innermost first, below `below`.
@@ -231,11 +230,8 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
         Site::Installed { .. } => None,
         Site::Wheel { stage, scheme } => match stage {
             Stage::Urlretrieve => {
-                if is(error, "ValueError", None)
-                    && error
-                        .message
-                        .to_utf8()
-                        .is_some_and(|text| text.starts_with("unknown url type"))
+                if is(error, ErrorKind::Value, None)
+                    && error.message.starts_with("unknown url type")
                 {
                     return Some(through_urlretrieve(vec![
                         REQUEST_PARSE,
@@ -246,7 +242,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                     ]));
                 }
                 match (scheme, &error.link) {
-                    (Scheme::File, Some(Link::Context(_))) if error.class == "URLError" => {
+                    (Scheme::File, Some(Link::Context(_))) if error.kind == ErrorKind::Url => {
                         Some(through_urlretrieve(vec![
                             OPEN_LOCAL_RAISE,
                             FILE_OPEN,
@@ -257,8 +253,8 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                         ]))
                     }
                     (Scheme::Https, Some(Link::Context(reason)))
-                        if error.class == "URLError"
-                            && reason.class == "SSLCertVerificationError" =>
+                        if error.kind == ErrorKind::Url
+                            && reason.kind == ErrorKind::Certificate =>
                     {
                         Some(through_urlretrieve(vec![
                             DO_OPEN_RAISE,
@@ -272,7 +268,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                     _ => None,
                 }
             }
-            Stage::ZipOpen if is(error, "BadZipFile", Some("File is not a zip file")) => {
+            Stage::ZipOpen if is(error, ErrorKind::BadZip, Some("File is not a zip file")) => {
                 Some(vec![
                     ZIP_REAL_CONTENTS,
                     ZIP_INIT,
@@ -284,13 +280,13 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
             Stage::ZipMember
                 if is(
                     error,
-                    "RuntimeError",
+                    ErrorKind::Runtime,
                     Some(crate::regen_flow::NO_UNIQUE_METADATA),
                 ) =>
             {
                 Some(vec![WHEEL_UNIQUE, MAIN_WHEEL, MODULE_ENTRY])
             }
-            Stage::ZipMember if error.class == "UnicodeDecodeError" => {
+            Stage::ZipMember if error.kind == ErrorKind::TextDecode => {
                 Some(vec![WHEEL_DECODE, MAIN_WHEEL, MODULE_ENTRY])
             }
             Stage::WheelIdentity => {
@@ -302,7 +298,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
 }
 
 /// The chained first traceback of a failure raised while another was handled, with the interpreter's linking sentence, when that applies.
-fn chained_first(error: &PyException, site: &Site, script: &PyStr, out: &mut PyStr) {
+fn chained_first(error: &PyException, site: &Site, script: &str, out: &mut String) {
     let Site::Wheel {
         stage: Stage::Urlretrieve,
         scheme,
@@ -313,9 +309,9 @@ fn chained_first(error: &PyException, site: &Site, script: &PyStr, out: &mut PyS
     let Some(Link::Context(reason)) = &error.link else {
         return;
     };
-    let first = match (scheme, error.class) {
-        (Scheme::File, "URLError") => vec![OPEN_LOCAL_STAT],
-        (Scheme::Https, "URLError") if reason.class == "SSLCertVerificationError" => {
+    let first = match (scheme, error.kind) {
+        (Scheme::File, ErrorKind::Url) => vec![OPEN_LOCAL_STAT],
+        (Scheme::Https, ErrorKind::Url) if reason.kind == ErrorKind::Certificate => {
             handshake_frames()
         }
         _ => return,
@@ -325,10 +321,10 @@ fn chained_first(error: &PyException, site: &Site, script: &PyStr, out: &mut PyS
 }
 
 /// The whole report of an uncaught exception.
-pub fn report(error: &PyException, site: &Site, script: &PyStr) -> PyStr {
-    let mut out = PyStr::default();
+pub fn report(error: &PyException, site: &Site, script: &str) -> String {
+    let mut out = String::default();
     let Some(frames) = frames_for(error, site) else {
-        out.push_py(&exception_block(error));
+        out.push_str(&exception_block(error));
         return out;
     };
     chained_first(error, site, script, &mut out);
@@ -337,14 +333,14 @@ pub fn report(error: &PyException, site: &Site, script: &PyStr) -> PyStr {
 }
 
 /// The report of a failed `print` of one of the run's report lines.
-pub fn print_report(print: PrintSite, block: &PyStr, script: &PyStr) -> PyStr {
+pub fn print_report(print: PrintSite, block: &str, script: &str) -> String {
     let frame = match print {
         PrintSite::Written => PRINT_WRITTEN,
         PrintSite::Version => PRINT_VERSION,
         PrintSite::Exemption => PRINT_EXEMPTION,
         PrintSite::Ceilings => PRINT_CEILINGS,
     };
-    let mut out = PyStr::default();
+    let mut out = String::default();
     traceback(&[frame, MODULE_ENTRY], script, block, &mut out);
     out
 }
@@ -352,46 +348,49 @@ pub fn print_report(print: PrintSite, block: &PyStr, script: &PyStr) -> PyStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text(report: String) -> String {
+        report
+    }
     use crate::py_errors::{builtin, with_message};
 
     const SCRIPT: &str = "/x/regen_requirements.py";
 
-    fn text(report: PyStr) -> String {
-        report.to_utf8().unwrap()
-    }
-
     #[test]
     fn the_identity_failure_of_a_wheel_shows_the_three_script_frames_with_carets_on_the_call() {
-        let error = builtin("RuntimeError", crate::requirements_rules::IDENTITY_FAILURE);
+        let error = builtin(
+            ErrorKind::Runtime,
+            crate::requirements_rules::IDENTITY_FAILURE,
+        );
         let site = Site::Wheel {
             stage: Stage::WheelIdentity,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, SCRIPT));
         let expected = "Traceback (most recent call last):\n  File \"/x/regen_requirements.py\", line 188, in <module>\n    main()\n  File \"/x/regen_requirements.py\", line 164, in main\n    (reqs, version), src = wheel_metadata(a.from_wheel_url), a.from_wheel_url\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 101, in wheel_metadata\n    return _metadata_fields(Parser().parsestr(txt))\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 77, in _metadata_fields\n    raise RuntimeError(\"vLLM METADATA Name/Version missing, malformed or ambiguous\")\nRuntimeError: vLLM METADATA Name/Version missing, malformed or ambiguous\n";
         assert_eq!(shown, expected);
     }
 
     #[test]
     fn a_non_zip_file_is_reported_through_zipfile_without_carets_on_whole_line_statements() {
-        let error = with_message("BadZipFile", "zipfile", "File is not a zip file");
+        let error = with_message(ErrorKind::BadZip, "zipfile", "File is not a zip file");
         let site = Site::Wheel {
             stage: Stage::ZipOpen,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, SCRIPT));
         assert!(shown.contains("  File \"/usr/lib/python3.12/zipfile/__init__.py\", line 1432, in _RealGetContents\n    raise BadZipFile(\"File is not a zip file\")\nzipfile.BadZipFile: File is not a zip file\n"));
         assert!(shown.contains("line 1365, in __init__\n    self._RealGetContents()\n  File"));
     }
 
     #[test]
     fn an_unknown_url_type_shows_the_request_constructor_frames_with_forced_carets() {
-        let error = builtin("ValueError", "unknown url type: ''");
+        let error = builtin(ErrorKind::Value, "unknown url type: ''");
         let site = Site::Wheel {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Other,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, SCRIPT));
         assert!(
             shown.contains("line 318, in __init__\n    self.full_url = url\n    ^^^^^^^^^^^^^\n")
         );
@@ -402,14 +401,14 @@ mod tests {
     #[test]
     fn a_missing_local_file_chains_the_file_not_found_traceback_before_the_url_error() {
         let reason = with_message(
-            "FileNotFoundError",
+            ErrorKind::FileNotFound,
             "builtins",
             "[Errno 2] No such file or directory: 'm.whl'",
         );
         let error = PyException {
             link: Some(Link::Context(Box::new(reason))),
             ..with_message(
-                "URLError",
+                ErrorKind::Url,
                 "urllib.error",
                 "<urlopen error [Errno 2] No such file or directory: 'm.whl'>",
             )
@@ -418,7 +417,7 @@ mod tests {
             stage: Stage::Urlretrieve,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, SCRIPT));
         let first = shown.find("line 1506, in open_local_file").unwrap();
         let link = shown
             .find("During handling of the above exception, another exception occurred:")
@@ -432,13 +431,13 @@ mod tests {
 
     #[test]
     fn sites_without_a_table_entry_print_the_block_alone() {
-        let error = builtin("OSError", "Tunnel connection failed: 403 Forbidden");
+        let error = builtin(ErrorKind::Io, "Tunnel connection failed: 403 Forbidden");
         let site = Site::Wheel {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Https,
         };
         assert_eq!(
-            text(report(&error, &site, &PyStr::new(SCRIPT))),
+            text(report(&error, &site, SCRIPT)),
             "OSError: Tunnel connection failed: 403 Forbidden\n"
         );
     }
@@ -446,18 +445,14 @@ mod tests {
     #[test]
     fn output_and_print_failures_have_their_own_frames() {
         let error = with_message(
-            "IsADirectoryError",
+            ErrorKind::IsDirectory,
             "builtins",
             "[Errno 21] Is a directory: 'output-dir'",
         );
-        let shown = text(report(&error, &Site::OpenOutput, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &Site::OpenOutput, SCRIPT));
         assert!(shown.contains("line 176, in main\n    with open(a.out, \"w\", encoding=\"utf-8\") as f:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"));
-        let block = PyStr::new("BrokenPipeError: [Errno 32] Broken pipe\n");
-        let shown = text(print_report(
-            PrintSite::Written,
-            &block,
-            &PyStr::new(SCRIPT),
-        ));
+        let block = ("BrokenPipeError: [Errno 32] Broken pipe\n").to_owned();
+        let shown = text(print_report(PrintSite::Written, &block, SCRIPT));
         assert!(shown.contains("line 178, in main\n    print(f\"[regen] {a.out} : {len(lines)} packages (source: {src})\")\nBrokenPipeError"));
     }
 }

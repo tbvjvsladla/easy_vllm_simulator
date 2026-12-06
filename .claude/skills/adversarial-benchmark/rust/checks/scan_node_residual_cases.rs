@@ -8,8 +8,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+#[path = "common.rs"]
+mod common;
+
+use agent_runtime_support::json::wire::Record;
+use common::{json_str, wire_record, wire_string};
 
 struct Scratch {
     root: PathBuf,
@@ -32,8 +35,7 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reaches_the_owner()
-{
+fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reaches_the_owner() {
     let scratch = Scratch::new("route");
     let elf = env!("CARGO_BIN_EXE_scan_node");
     let native_cases: [(&[&str], i32); 17] = [
@@ -67,7 +69,12 @@ fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reache
             .output()
             .expect("run");
         // the native program itself answers every shape (there is no original owner to reach any more)
-        assert_eq!(output.status.code(), Some(*rc), "{argv:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(*rc),
+            "{argv:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
@@ -75,26 +82,27 @@ fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reache
 fn ambiguous_and_invalid_prefixes_end_in_the_stdlib_parser_errors_byte_for_byte_before_any_business(
 ) {
     let elf = env!("CARGO_BIN_EXE_scan_node");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/scan_node/residual_prefix_stderr.json");
-    let text = std::fs::read_to_string(&golden).unwrap_or_else(|e| panic!("NOT_RUN: {}: {e}", golden.display()));
-    let PyValue::Dict(doc) = loads(&text).expect("golden JSON") else { panic!("golden is an object") };
-    let Some(PyValue::List(rows)) = doc.get("rows") else { panic!("golden rows") };
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("checks/data/scan_node/residual_prefix_stderr.json");
+    let text = std::fs::read_to_string(&golden)
+        .unwrap_or_else(|e| panic!("NOT_RUN: {}: {e}", golden.display()));
+    let doc = wire_record(&text);
+    let rows = doc
+        .get("rows")
+        .and_then(Record::items)
+        .expect("golden rows");
     assert_eq!(rows.len(), 5);
     for row in rows {
-        let PyValue::Dict(row) = row else { panic!("row") };
-        let argv: Vec<String> = match row.get("argv") {
-            Some(PyValue::List(words)) => words.iter().map(|w| match w {
-                PyValue::Str(t) => t.to_utf8().expect("UTF-8"),
-                _ => panic!("argv word"),
-            }).collect(),
-            _ => panic!("argv"),
-        };
-        assert!(matches!(row.get("kind"), Some(PyValue::Str(k)) if k.equals("exit2")), "{argv:?}");
-        let expected_text = match row.get("stderr") {
-            Some(PyValue::Str(t)) => t.to_utf8().expect("UTF-8"),
-            _ => panic!("stderr"),
-        };
-        let expected = format!("{}}}", serde_like(&expected_text));
+        let argv: Vec<String> = row
+            .get("argv")
+            .and_then(Record::items)
+            .expect("argv")
+            .iter()
+            .map(|word| wire_string(Some(word)))
+            .collect();
+        assert_eq!(json_str(row.get("kind")), "exit2", "{argv:?}");
+        let expected_text = json_str(row.get("stderr"));
+        let expected = format!("{}}}", serde_like(expected_text));
         let output = Command::new(elf)
             .env_clear()
             .env("COLUMNS", "80")

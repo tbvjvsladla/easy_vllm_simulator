@@ -1,13 +1,14 @@
 //! `resolve_build_track.py`: the build-track proposal, the torch CUDA arch mapping and the module's small helpers, as the original computes them
 //! (Python truthiness, `str()`, tuple comparison, `str.isdigit`/`isalpha`/`strip`, `int()` of digit strings).
 
-use crate::pytext::{int_of_digits, is_alpha, is_digit, py_str, text_of};
-use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pydyn::as_get_target;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use num_bigint::BigInt;
 use recipe_runtime::escalation::Raised;
+
+use crate::pytext::{argument_text, int_of_digits, is_alpha, is_digit, py_str};
+use crate::shell_json::Field;
+use crate::tagged::{Argument, ArgumentMap};
+use crate::thrown::{Done, Thrown};
+use agent_runtime_support::serde_json::Value;
+use num_bigint::BigInt;
 
 /// `SOURCE_BUILD_MIN`: torch from this (major, minor) on is proposed as `source-build`.
 pub const SOURCE_BUILD_MIN: (i64, i64) = (2, 11);
@@ -20,33 +21,41 @@ pub const MANIFEST_SM_KEYS: [&str; 4] = [
     "cuda_arch",
 ];
 
-fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+fn text(value: &str) -> Argument {
+    Argument::str(value)
 }
 
 /// `SOURCE_BUILD_MIN` as the value Python holds.
-pub fn source_build_min() -> PyValue {
-    PyValue::Tuple(vec![
-        PyValue::int(SOURCE_BUILD_MIN.0),
-        PyValue::int(SOURCE_BUILD_MIN.1),
+pub fn source_build_min() -> Argument {
+    Argument::Tuple(vec![
+        Argument::int(SOURCE_BUILD_MIN.0),
+        Argument::int(SOURCE_BUILD_MIN.1),
     ])
 }
 
 /// `_MANIFEST_SM_KEYS` as the value Python holds.
-pub fn manifest_sm_keys() -> PyValue {
-    PyValue::Tuple(MANIFEST_SM_KEYS.iter().map(|key| text(key)).collect())
+pub fn manifest_sm_keys() -> Argument {
+    Argument::Tuple(MANIFEST_SM_KEYS.iter().map(|key| text(key)).collect())
 }
 
 /// `norm_release(v)`: `(major, minor)` of a torch pin, `(major, 0)` for one number, `None` when nothing parses or `v` is falsy. Only the first two
 /// numeric parts are read; a character that is a digit but not a decimal digit makes `int()` raise where it is read.
-pub fn norm_release(v: &PyValue) -> Done<PyValue> {
+pub fn norm_release(v: &Argument) -> Done<Argument> {
     if !v.is_truthy() {
-        return Ok(PyValue::None);
+        return Ok(Argument::None);
     }
-    let head = py_str(v).strip();
+    Ok(
+        release_parts(&argument_text(v)?)?.map_or(Argument::None, |(major, minor)| {
+            Argument::Tuple(vec![Argument::Int(major), Argument::Int(minor)])
+        }),
+    )
+}
+
+fn release_parts(pin: &str) -> Done<Option<(BigInt, BigInt)>> {
+    let head = pin.trim();
     let mut digits: Vec<BigInt> = Vec::new();
     let mut current: Vec<u32> = Vec::new();
-    for &ch in head.code_points() {
+    for ch in head.chars().map(u32::from) {
         if is_digit(ch) {
             current.push(ch);
         } else if ch == u32::from('.') && !current.is_empty() {
@@ -62,28 +71,14 @@ pub fn norm_release(v: &PyValue) -> Done<PyValue> {
     if !current.is_empty() && digits.len() < 2 {
         digits.push(int_of_digits(&current)?);
     }
-    Ok(match digits.as_slice() {
-        [major, minor, ..] => PyValue::Tuple(vec![
-            PyValue::Int(major.clone()),
-            PyValue::Int(minor.clone()),
-        ]),
-        [major] => PyValue::Tuple(vec![PyValue::Int(major.clone()), PyValue::int(0)]),
-        [] => PyValue::None,
-    })
+    let mut digits = digits.into_iter();
+    Ok(digits
+        .next()
+        .map(|major| (major, digits.next().unwrap_or_default())))
 }
 
-fn release_pair(release: &PyValue) -> Option<(BigInt, BigInt)> {
-    match release {
-        PyValue::Tuple(items) => match items.as_slice() {
-            [PyValue::Int(major), PyValue::Int(minor)] => Some((major.clone(), minor.clone())),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn dict(entries: Vec<(&str, PyValue)>) -> PyDict {
-    let mut map = PyDict::new();
+fn dict(entries: Vec<(&str, Argument)>) -> ArgumentMap {
+    let mut map = ArgumentMap::new();
     for (key, value) in entries {
         map.set(key, value);
     }
@@ -91,22 +86,43 @@ fn dict(entries: Vec<(&str, PyValue)>) -> PyDict {
 }
 
 /// `propose_track(torch_pin)`: `{"decision", "rationale"}` (a proposal; the smoke arbitrates).
-pub fn propose_track(torch_pin: &PyValue) -> Done<PyValue> {
-    let release = norm_release(torch_pin)?;
-    let Some((major, minor)) = release_pair(&release) else {
-        let mut rationale = PyStr::new("torch 핀 '");
-        rationale.push_py(&py_str(torch_pin));
-        rationale.push_str("' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재.");
-        return Ok(PyValue::Dict(dict(vec![
-            ("decision", text("source-build")),
-            ("rationale", PyValue::Str(rationale)),
-        ])));
+pub fn propose_track(torch_pin: &Argument) -> Done<Argument> {
+    let pin = argument_text(torch_pin)?;
+    let release = if torch_pin.is_truthy() {
+        release_parts(&pin)?
+    } else {
+        None
+    };
+    let TrackProposal {
+        decision,
+        rationale,
+    } = proposal(&pin, release);
+    Ok(Argument::Dict(dict(vec![
+        ("decision", text(decision)),
+        ("rationale", Argument::str(&rationale)),
+    ])))
+}
+
+pub(crate) struct TrackProposal {
+    pub(crate) decision: &'static str,
+    pub(crate) rationale: String,
+}
+
+fn proposal(pin: &str, release: Option<(BigInt, BigInt)>) -> TrackProposal {
+    let Some((major, minor)) = release else {
+        let rationale = format!(
+            "torch 핀 '{pin}' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재."
+        );
+        return TrackProposal {
+            decision: "source-build",
+            rationale,
+        };
     };
     let (min_major, min_minor) = (
         BigInt::from(SOURCE_BUILD_MIN.0),
         BigInt::from(SOURCE_BUILD_MIN.1),
     );
-    let source_build = (major.clone(), minor.clone()) >= (min_major, min_minor);
+    let source_build = (&major, &minor) >= (&min_major, &min_minor);
     let (decision, rationale) = if source_build {
         (
             "source-build",
@@ -124,20 +140,24 @@ pub fn propose_track(torch_pin: &PyValue) -> Done<PyValue> {
             ),
         )
     };
-    Ok(PyValue::Dict(dict(vec![
-        ("decision", text(decision)),
-        ("rationale", text(&rationale)),
-    ])))
+    TrackProposal {
+        decision,
+        rationale,
+    }
 }
 
 /// `map_torch_cuda_arch(sm)`: `sm_121a` → `12.1a`, `sm_90a` → `9.0a`, `89` → `8.9`; a dotted value passes; the last character of a digit string is the
 /// minor version as written; anything unrecognised is returned as `str(sm).strip()`.
-pub fn map_torch_cuda_arch(sm: &PyValue) -> Done<PyValue> {
+pub fn map_torch_cuda_arch(sm: &Argument) -> Done<Argument> {
     if !sm.is_truthy() {
-        return Ok(PyValue::None);
+        return Ok(Argument::None);
     }
-    let original = py_str(sm).strip();
-    let mut s: Vec<u32> = original.code_points().to_vec();
+    cuda_arch(&argument_text(sm)?).map(|text| Argument::str(&text))
+}
+
+fn cuda_arch(sm: &str) -> Done<String> {
+    let original = sm.trim();
+    let mut s: Vec<u32> = original.chars().map(u32::from).collect();
     // `s.lower().startswith("sm_")`: only ASCII `S`/`M` lower to `s`/`m`
     if s.len() >= 3
         && matches!(s[0], 0x53 | 0x73)
@@ -153,95 +173,118 @@ pub fn map_torch_cuda_arch(sm: &PyValue) -> Done<PyValue> {
             s.pop();
         }
     }
-    let join = |parts: &[&[u32]]| text_of(&parts.concat());
+    let join = |parts: &[&[u32]]| {
+        parts
+            .iter()
+            .flat_map(|part| part.iter().copied())
+            .filter_map(char::from_u32)
+            .collect::<String>()
+    };
     let dot = [u32::from('.')];
     if s.contains(&dot[0]) {
-        return Ok(PyValue::Str(join(&[&s, &suffix])));
+        return Ok(join(&[&s, &suffix]));
     }
     if !s.is_empty() && s.iter().all(|&c| is_digit(c)) {
         if s.len() >= 2 {
             let (head, last) = (&s[..s.len() - 1], &s[s.len() - 1..]);
             let major = int_of_digits(head)?;
-            let mut out = PyStr::new(&format!("{major}."));
-            out.push_py(&join(&[last, &suffix]));
-            return Ok(PyValue::Str(out));
+            return Ok(format!("{major}.{}", join(&[last, &suffix])));
         }
         let mut out = join(&[&s]);
         out.push_str(".0");
-        out.push_py(&text_of(&suffix));
-        return Ok(PyValue::Str(out));
+        out.push_str(&join(&[&suffix]));
+        return Ok(out);
     }
-    Ok(PyValue::Str(original))
+    Ok(original.to_owned())
+}
+
+pub(crate) fn resolve_text(pin: &str, sm: Option<&str>) -> Done<(TrackProposal, Option<String>)> {
+    let track = proposal(pin, release_parts(pin)?);
+    let arch = sm.filter(|sm| !sm.is_empty()).map(cuda_arch).transpose()?;
+    Ok((track, arch))
+}
+
+pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(String, &'static str)>> {
+    let Some(fields) = manifest.as_object() else {
+        return Err(Thrown::builtin(
+            "AttributeError",
+            &format!(
+                "'{}' object has no attribute 'get'",
+                Argument::from(manifest).type_name()
+            ),
+        ));
+    };
+    Ok(MANIFEST_SM_KEYS.iter().find_map(|&key| {
+        let value = Field::Native(fields.get(key)?);
+        value.truthy().then(|| (value.display(), key))
+    }))
 }
 
 /// `sm_from_manifest(manifest)`: `(str(value), key)` of the first truthy alias in priority order, else `(None, None)`; a manifest that is not a mapping has
 /// no `.get`.
-pub fn sm_from_manifest(manifest: &PyValue) -> Done<PyValue> {
+pub fn sm_from_manifest(manifest: &Argument) -> Done<Argument> {
     for key in MANIFEST_SM_KEYS {
-        let map =
-            as_get_target(manifest).map_err(|failure| Thrown::plain(Raised::from(failure)))?;
+        let Argument::Dict(map) = manifest.peel() else {
+            return Err(Thrown::builtin(
+                "AttributeError",
+                &format!("'{}' object has no attribute 'get'", manifest.type_name()),
+            ));
+        };
         if let Some(value) = map.get(key) {
             if value.is_truthy() {
-                return Ok(PyValue::Tuple(vec![PyValue::Str(py_str(value)), text(key)]));
+                return Ok(Argument::Tuple(vec![
+                    Argument::Str(py_str(value)),
+                    text(key),
+                ]));
             }
         }
     }
-    Ok(PyValue::Tuple(vec![PyValue::None, PyValue::None]))
+    Ok(Argument::Tuple(vec![Argument::None, Argument::None]))
 }
 
 /// `resolve(torch_pin, sm_arch)`: the fragment merged into `resolved.json`.
-pub fn resolve(torch_pin: &PyValue, sm_arch: &PyValue) -> Done<PyValue> {
-    let PyValue::Dict(mut track) = propose_track(torch_pin)? else {
+pub fn resolve(torch_pin: &Argument, sm_arch: &Argument) -> Done<Argument> {
+    let Argument::Dict(mut track) = propose_track(torch_pin)? else {
         unreachable!("propose_track returns a dict")
     };
     track.set("arbiter", text("smoke"));
     let arch = map_torch_cuda_arch(sm_arch)?;
-    Ok(PyValue::Dict(dict(vec![
-        ("build_track", PyValue::Dict(track)),
+    Ok(Argument::Dict(dict(vec![
+        ("build_track", Argument::Dict(track)),
         (
             "source_build",
-            PyValue::Dict(dict(vec![("torch_cuda_arch", arch)])),
+            Argument::Dict(dict(vec![("torch_cuda_arch", arch)])),
         ),
     ])))
 }
 
 /// `_require(condition, message)`: `AssertionError(message)` unless the condition is truthy.
-pub fn require(condition: &PyValue, message: &PyValue) -> Done<PyValue> {
+pub fn require(condition: &Argument, message: &Argument) -> Done<Argument> {
     if condition.is_truthy() {
-        return Ok(PyValue::None);
+        return Ok(Argument::None);
     }
-    let mut raised = Raised::new("AssertionError", "builtins", py_str(message));
+    let mut raised = Raised::new("AssertionError", "builtins", py_str(message).to_string());
     raised.module = "builtins".to_string();
     Err(Thrown::plain(raised))
 }
 
 /// `_strip_inline_comment(val)`: `val` without a `#` that is outside quotes and follows a space (not at index 0). The quote state toggles on
 /// the same quote character and opens on either; there is no escape.
-pub fn strip_inline_comment(val: &PyValue) -> Done<PyValue> {
+pub fn strip_inline_comment(val: &Argument) -> Done<Argument> {
     match val.peel() {
-        PyValue::Str(text) => {
-            let points = text.code_points();
-            let mut quote: Option<u32> = None;
-            for (index, &ch) in points.iter().enumerate() {
-                if ch == u32::from('\'') || ch == u32::from('"') {
-                    quote = if quote == Some(ch) {
-                        None
-                    } else {
-                        quote.or(Some(ch))
-                    };
-                } else if ch == u32::from('#')
-                    && quote.is_none()
-                    && index > 0
-                    && points[index - 1] == u32::from(' ')
-                {
-                    return Ok(PyValue::Str(text_of(&points[..index])));
-                }
-            }
-            Ok(val.clone())
-        }
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            let is_text = |item: &PyValue, wanted: &str| matches!(item.peel(), PyValue::Str(text) if text.equals(wanted));
-            let mut quote: Option<PyValue> = None;
+        Argument::Str(text) => Ok(
+            text_comment_index(text.code_points().enumerate()).map_or_else(
+                || val.clone(),
+                |index| {
+                    Argument::Str(agent_runtime_support::json::wire::Text::from_code_points(
+                        text.code_points().take(index).collect(),
+                    ))
+                },
+            ),
+        ),
+        Argument::List(items) | Argument::Tuple(items) => {
+            let is_text = |item: &Argument, wanted: &str| matches!(item.peel(), Argument::Str(text) if text.as_str() == Some(wanted));
+            let mut quote: Option<Argument> = None;
             for (index, item) in items.iter().enumerate() {
                 if is_text(item, "'") || is_text(item, "\"") {
                     quote = match &quote {
@@ -255,24 +298,24 @@ pub fn strip_inline_comment(val: &PyValue) -> Done<PyValue> {
                     && is_text(&items[index - 1], " ")
                 {
                     let head = items[..index].to_vec();
-                    return Ok(if matches!(val.peel(), PyValue::Tuple(_)) {
-                        PyValue::Tuple(head)
+                    return Ok(if matches!(val.peel(), Argument::Tuple(_)) {
+                        Argument::Tuple(head)
                     } else {
-                        PyValue::List(head)
+                        Argument::List(head)
                     });
                 }
             }
             Ok(val.clone())
         }
-        PyValue::Dict(map) => {
+        Argument::Dict(map) => {
             // iterating a dict is its keys; `val[i - 1]` is a lookup by an integer, which a JSON object never holds
-            let keys: Vec<PyValue> = map
+            let keys: Vec<Argument> = map
                 .iter()
-                .map(|(key, _)| PyValue::Str(key.clone()))
+                .map(|(key, _)| Argument::Str(key.clone()))
                 .collect();
-            let mut quote: Option<PyValue> = None;
+            let mut quote: Option<Argument> = None;
             for (index, key) in keys.iter().enumerate() {
-                let is = |wanted: &str| matches!(key, PyValue::Str(text) if text.equals(wanted));
+                let is = |wanted: &str| matches!(key, Argument::Str(text) if text.as_str() == Some(wanted));
                 if is("'") || is("\"") {
                     quote = match &quote {
                         Some(open) if open == key => None,
@@ -290,4 +333,22 @@ pub fn strip_inline_comment(val: &PyValue) -> Done<PyValue> {
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
+}
+
+pub(crate) fn text_comment_index(points: impl Iterator<Item = (usize, u32)>) -> Option<usize> {
+    let mut quote = None;
+    let mut previous = None;
+    for (index, ch) in points {
+        if ch == u32::from('\'') || ch == u32::from('"') {
+            quote = if quote == Some(ch) {
+                None
+            } else {
+                quote.or(Some(ch))
+            };
+        } else if ch == u32::from('#') && quote.is_none() && previous == Some(u32::from(' ')) {
+            return Some(index);
+        }
+        previous = Some(ch);
+    }
+    None
 }

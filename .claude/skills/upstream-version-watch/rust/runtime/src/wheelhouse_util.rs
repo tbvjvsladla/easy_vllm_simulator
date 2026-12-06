@@ -1,6 +1,6 @@
 //! Support pieces of `native_wheelhouse` (the Rust port of `native_wheelhouse.py`'s `build`): an order-preserving JSON value with the
 //! `json.dumps(indent=1, ensure_ascii=False)` layout of the original, URL-safe base64 digests (SHA-1/256/384/512 through `ring`, MD5 here),
-//! the POSIX `os.path` pieces the original relies on, `csv`, `fnmatch`, an ustar/pax/GNU tar stream reader (for `docker export`) and a
+//! the POSIX `os.path` pieces the original relies on, `csv`, name-pattern matching, an ustar/pax/GNU tar stream reader (for `docker export`) and a
 //! streaming zip writer (zip64 local headers like `ZipFile.open(..., force_zip64=True)`, raw DEFLATE level 1 through `miniz_oxide`).
 
 use miniz_oxide::deflate::core::{compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus};
@@ -573,60 +573,13 @@ pub fn splitlines(text: &str) -> Vec<&str> {
     out
 }
 
-/// `fnmatch.fnmatch` on POSIX (`*` crosses `/`).
-pub fn fnmatch(name: &str, pat: &str) -> bool {
-    let n: Vec<char> = name.chars().collect();
-    let p: Vec<char> = pat.chars().collect();
-    fn go(n: &[char], p: &[char]) -> bool {
-        match p.first() {
-            None => n.is_empty(),
-            Some('*') => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
-            Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
-            Some('[') => {
-                // find the closing bracket the way fnmatch.translate does
-                let mut j = 1;
-                if p.get(j) == Some(&'!') {
-                    j += 1;
-                }
-                if p.get(j) == Some(&']') {
-                    j += 1;
-                }
-                while j < p.len() && p[j] != ']' {
-                    j += 1;
-                }
-                if j >= p.len() {
-                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
-                }
-                let mut body = &p[1..j];
-                let neg = body.first() == Some(&'!');
-                if neg {
-                    body = &body[1..];
-                }
-                if n.is_empty() {
-                    return false;
-                }
-                let c = n[0];
-                let mut hit = false;
-                let mut k = 0;
-                while k < body.len() {
-                    if k + 2 < body.len() && body[k + 1] == '-' {
-                        if body[k] <= c && c <= body[k + 2] {
-                            hit = true;
-                        }
-                        k += 3;
-                    } else {
-                        if body[k] == c {
-                            hit = true;
-                        }
-                        k += 1;
-                    }
-                }
-                hit != neg && go(&n[1..], &p[j + 1..])
-            }
-            Some(&c) => !n.is_empty() && n[0] == c && go(&n[1..], &p[1..]),
-        }
+/// The paths among `names` that match a name pattern (`*` crosses `/`). The pattern comes from image data (an `include` line of an
+/// `ld.so.conf`): one that does not parse matches nothing.
+pub fn matching_names<'a>(names: impl Iterator<Item = &'a String>, pattern: &str) -> Vec<String> {
+    match glob::Pattern::new(pattern) {
+        Ok(compiled) => names.filter(|name| compiled.matches(name)).cloned().collect(),
+        Err(_) => Vec::new(),
     }
-    go(&n, &p)
 }
 
 // ───────────────────────────── csv ─────────────────────────────

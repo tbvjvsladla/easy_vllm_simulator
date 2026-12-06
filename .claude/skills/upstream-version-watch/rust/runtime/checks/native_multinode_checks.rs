@@ -81,17 +81,15 @@ fn argv_builders() {
 fn launch_pii_matches_hintlib() {
     // Address literals are assembled so this tracked file carries no operator-looking IPv4 (the deploy PII tripwire).
     let fx = |s: &str| s.replace("<L>", &["192", "168", ""].join(".")).replace("<Q>", &["172", "20", ""].join("."));
-    use agent_runtime_support::pystr::PyStr;
     use upstream_runtime::native_multinode::pii::{scan_deploy, substitute, substitution_table};
-    // Fixed root: the repo path enters the substitution table, so it must not depend on TMPDIR or HOME.
-    let d = std::path::PathBuf::from("/tmp").join(format!("nm-pii-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("nm-pii-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let repo = std::fs::canonicalize(&d).unwrap();
     std::fs::create_dir_all(repo.join(".claude")).unwrap();
     std::fs::write(repo.join(".claude/pii_terms.txt"), "# terms\nzzperson\n").unwrap();
     let man_src = &fx("nas_model_path: /mnt/nas/models\ninterconnect:\n  socket_iface: enP2p1s0f1np1\n  hca_devices: [rocep1s0f1, rocep1s0f1]\nlan: <L>5.9\nhostx: spark-1a2b\nnodes:\n  - role: main\n    host: <L>5.10\n    ssh_user: alice\n    work_dir: /home/alice/ws/repo\n    nic_name: eth7\n  - role: sub\n    hostname: node-b.lab\n    host_ip: 10.0.0.2\n    ssh_user: alice\n    work_dir: /home/alice/ws/sub\n    nic: eth7\n    other_nic: ib0\n");
-    let man = agent_runtime_support::pyyaml::safe_load(man_src.as_bytes(), &PyStr::new("m.yaml")).ok().unwrap();
+    let man = agent_runtime_support::yaml::from_str(man_src).map(agent_runtime_support::json::wire::Record::from).ok().unwrap();
     let rp = repo.to_string_lossy().into_owned();
     let want: Vec<(String, String)> = [
         ("/home/alice/ws/repo", "<manifest.nodes[main].work_dir>"),
@@ -114,7 +112,11 @@ fn launch_pii_matches_hintlib() {
     .map(|(a, b)| (fx(a), b.to_string()))
     .collect();
     let mut want = want;
+    if let Some(home) = repo.ancestors().find(|p| p.parent() == Some(std::path::Path::new("/home"))) {
+        want.push((home.display().to_string(), "<home>".into()));
+    }
     want.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
+    want.dedup();
     let table = substitution_table(&repo, Some(&man)).ok().unwrap();
     assert_eq!(table, want);
     let txt = fx(&format!("x /mnt/nas/models/a <L>5.10:80 <L>5.100 enP2p1s0f1np1 eth7 eth70 zzperson@x.io {rp}/z <Q>1.1 §10.2.3 spark-ffff1 /home/bob/q ib0\n## 10.1.2 v==10.4.5 host=10.4.5\n"));

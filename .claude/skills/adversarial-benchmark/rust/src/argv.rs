@@ -14,9 +14,25 @@
 //! [`crate::terminal`].
 
 use crate::help_layouts::Layout;
-use crate::pynumber::{float_from_str, int_from_str};
-use crate::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::decimal::is_decimal;
+use agent_runtime_support::decimal::{float_from_code_points, int_from_code_points};
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+/// Read the arguments of a command that accepts only text operands.
+pub fn text_cli_args() -> Result<Vec<String>, String> {
+    std::env::args_os()
+        .skip(1)
+        .enumerate()
+        .map(|(index, arg)| {
+            arg.into_string()
+                .map_err(|_| format!("argument {} is not valid UTF-8", index + 1))
+        })
+        .collect()
+}
 
 /// The program name argparse derives from `sys.argv[0]` of the original `sweep_stop.py`.
 pub const PROG: &str = "sweep_stop.sh";
@@ -35,6 +51,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conversion {
     Text,
+    Path,
     Float,
     Int,
 }
@@ -73,6 +90,13 @@ const fn text_option(name: &'static str, required: bool) -> ActionDef {
         kind: Kind::Value,
         required,
         ..PLAIN
+    }
+}
+
+const fn path_option(name: &'static str, required: bool) -> ActionDef {
+    ActionDef {
+        conversion: Conversion::Path,
+        ..text_option(name, required)
     }
 }
 
@@ -146,11 +170,11 @@ impl Spec {
         self.layout_for(columns).help
     }
 
-    fn lookup(&self, option_string: &[u32]) -> Option<usize> {
+    fn lookup(&self, option_string: &[u8]) -> Option<(&'static str, usize)> {
         self.options
             .iter()
-            .find(|(name, _)| equals(option_string, name))
-            .map(|&(_, action)| action)
+            .copied()
+            .find(|(name, _)| name.as_bytes() == option_string)
     }
 }
 
@@ -168,7 +192,7 @@ pub const SWEEP_STOP: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--state", false),
+        path_option("--state", false),
         text_option("--now-utc", false),
         flag("--self-test"),
     ],
@@ -198,8 +222,8 @@ pub const PARSE_BENCH: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--bench-json", true),
-        text_option("--engine-log", false),
+        path_option("--bench-json", true),
+        path_option("--engine-log", false),
         flag("--json"),
     ],
     options: &[
@@ -228,7 +252,7 @@ pub const LITE_METRICS: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--raw-json", true),
+        path_option("--raw-json", true),
         flag("--json"),
         flag("--judge"),
     ],
@@ -264,7 +288,7 @@ pub const BENCH_TOOL: Spec = Spec {
         },
         text_option("--tool", false),
         text_option("--tool-version", false),
-        text_option("--pin", false),
+        path_option("--pin", false),
         text_option("--platform", false),
         flag("--json"),
         flag("--self-test"),
@@ -305,7 +329,7 @@ pub const RESOLVE_GUIDELLM: Spec = Spec {
         text_option("--version", false),
         text_option("--repo", false),
         flag("--record"),
-        text_option("--record-path", false),
+        path_option("--record-path", false),
         flag("--json"),
         flag("--self-test"),
     ],
@@ -338,7 +362,7 @@ pub const RESOLVE_TOPOLOGY: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--repo", false),
+        path_option("--repo", false),
         flag("--self-test"),
     ],
     options: &[
@@ -421,16 +445,19 @@ pub const CLASSIFY_CELL: Spec = Spec {
         text_option("--measure-rc", false),
         text_option("--started-utc", false),
         text_option("--ended-utc", false),
-        append_option("--events"),
-        text_option("--events-from-repo", false),
+        ActionDef {
+            conversion: Conversion::Path,
+            ..append_option("--events")
+        },
+        path_option("--events-from-repo", false),
         choice("--topology", &["single", "multi"]),
-        text_option("--manifest", false),
+        path_option("--manifest", false),
         number("--tolerance-s", Conversion::Int),
         number("--cross-node-tolerance-s", Conversion::Int),
         text_option("--cross-node-tolerance-source", false),
-        text_option("--sweep-index", false),
+        path_option("--sweep-index", false),
         flag("--write-bench-mode"),
-        text_option("--lite-raw", false),
+        path_option("--lite-raw", false),
         flag("--json"),
         flag("--self-test"),
     ],
@@ -486,13 +513,13 @@ pub const PARSE_GUIDELLM: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--benchmarks-json", false),
-        text_option("--engine-log", false),
+        path_option("--benchmarks-json", false),
+        path_option("--engine-log", false),
         number("--benchmark-index", Conversion::Int),
-        text_option("--accept-len-src", false),
+        path_option("--accept-len-src", false),
         flag("--spec-axis-absent"),
-        text_option("--post-health-json", false),
-        text_option("--prefix-cache-json", false),
+        path_option("--post-health-json", false),
+        path_option("--prefix-cache-json", false),
         number("--max-error-rate", Conversion::Float),
         flag("--json"),
         flag("--self-test"),
@@ -544,10 +571,10 @@ pub const ROOFLINE: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--model-path", true),
-        text_option("--nas-root", false),
-        text_option("--quant-root", false),
-        text_option("--manifest", false),
+        path_option("--model-path", true),
+        path_option("--nas-root", false),
+        path_option("--quant-root", false),
+        path_option("--manifest", false),
         number("--tp", Conversion::Int),
         number("--accept-len", Conversion::Float),
         choice("--accept-len-source", ACCEPT_LEN_SOURCE_NAMES),
@@ -610,8 +637,8 @@ pub const VERDICT_RULE: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--measured", false),
-        text_option("--roofline", false),
+        path_option("--measured", false),
+        path_option("--roofline", false),
         number("--reference-tps", Conversion::Float),
         number("--target-tps", Conversion::Float),
         choice("--authority", AUTHORITY_NAMES),
@@ -733,7 +760,7 @@ pub const REPEAT_AXIS_RECORD_RUN: Spec = Spec {
     prog: "repeat_axis.sh record-run",
     actions: &[
         HELP_DEFINITION,
-        text_option("--run-dir", true),
+        path_option("--run-dir", true),
         required_option("--level", Conversion::Int),
         required_option("--run", Conversion::Int),
         text_option("--started-utc", true),
@@ -760,7 +787,7 @@ pub const REPEAT_AXIS_AGGREGATE_LEVEL: Spec = Spec {
     prog: "repeat_axis.sh aggregate-level",
     actions: &[
         HELP_DEFINITION,
-        text_option("--level-dir", true),
+        path_option("--level-dir", true),
         required_option("--requested", Conversion::Int),
         text_option("--requested-source", true),
         text_option("--kind", false),
@@ -828,7 +855,7 @@ pub const BENCH_PRESET: Spec = Spec {
 /// The `validate` subparser.
 pub const BENCH_PRESET_VALIDATE: Spec = Spec {
     prog: "bench_preset.sh validate",
-    actions: &[HELP_DEFINITION, text_option("--preset", false)],
+    actions: &[HELP_DEFINITION, path_option("--preset", false)],
     options: &[
         ("-h", HELP_ACTION),
         ("--help", HELP_ACTION),
@@ -843,7 +870,7 @@ pub const BENCH_PRESET_DEFAULT: Spec = Spec {
     actions: &[
         HELP_DEFINITION,
         required_option("--knob", Conversion::Text),
-        text_option("--preset", false),
+        path_option("--preset", false),
     ],
     options: &[
         ("-h", HELP_ACTION),
@@ -860,10 +887,10 @@ pub const BENCH_PRESET_RESOLVE: Spec = Spec {
     actions: &[
         HELP_DEFINITION,
         required_option("--tool", Conversion::Text),
-        text_option("--preset", false),
-        text_option("--serving-yaml", false),
+        path_option("--preset", false),
+        path_option("--serving-yaml", false),
         flag("--dry-run"),
-        required_option("--record-out", Conversion::Text),
+        required_option("--record-out", Conversion::Path),
         text_option("--levels", false),
         text_option("--input-len", false),
         text_option("--output-len", false),
@@ -918,11 +945,15 @@ pub fn help(columns: u32) -> &'static str {
 /// The values a successful parse produced, indexed by action: the last value given, and whether it was seen.
 #[derive(Debug)]
 pub struct Matches {
-    values: Vec<Option<PyStr>>,
-    /// Every value of an `append` action, in command-line order.
-    appended: Vec<Vec<PyStr>>,
+    values: Vec<Vec<Argument>>,
     seen: Vec<bool>,
     numbers: Vec<Option<ArgNumber>>,
+}
+
+#[derive(Clone, Debug)]
+enum Argument {
+    Text(String),
+    Path(PathBuf),
 }
 
 /// The converted value of a `type=float` / `type=int` option.
@@ -935,21 +966,46 @@ pub enum ArgNumber {
 impl Matches {
     fn new(spec: &Spec) -> Self {
         Matches {
-            values: vec![None; spec.actions.len()],
-            appended: vec![Vec::new(); spec.actions.len()],
+            values: vec![Vec::new(); spec.actions.len()],
             seen: vec![false; spec.actions.len()],
             numbers: vec![None; spec.actions.len()],
         }
     }
 
-    /// The value of a `Kind::Value` action, if given.
-    pub fn value(&self, action: usize) -> Option<&PyStr> {
-        self.values[action].as_ref()
+    /// The last text value given for this option.
+    pub fn value(&self, action: usize) -> Option<&str> {
+        match self.values[action].last()? {
+            Argument::Text(text) => Some(text),
+            Argument::Path(_) => None,
+        }
     }
 
-    /// Every value an `append` action collected, in command-line order (empty when it was not given).
-    pub fn values_of(&self, action: usize) -> &[PyStr] {
-        &self.appended[action]
+    /// The last path value given for this option.
+    pub fn path(&self, action: usize) -> Option<&Path> {
+        match self.values[action].last()? {
+            Argument::Path(path) => Some(path),
+            Argument::Text(_) => None,
+        }
+    }
+
+    /// Paths from all occurrences of an append option, in command-line order.
+    pub fn paths_of(&self, action: usize) -> impl Iterator<Item = &Path> {
+        self.values[action]
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Path(path) => Some(path.as_path()),
+                Argument::Text(_) => None,
+            })
+    }
+
+    /// Text values from all occurrences of an append option, in command-line order.
+    pub fn values_of(&self, action: usize) -> impl Iterator<Item = &str> {
+        self.values[action]
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Text(text) => Some(text.as_str()),
+                Argument::Path(_) => None,
+            })
     }
 
     /// The converted value of a `type=float` option, if given.
@@ -980,13 +1036,13 @@ pub enum Outcome {
     /// `-h` was reached before any error: print help and exit 0.
     Help,
     /// `parser.error(message)`: usage and `prog: error: message` on stderr, exit 2.
-    Error(PyStr),
+    Error(String),
 }
 
 #[derive(Debug, Default)]
 pub struct LegacyArgs {
-    pub state: Option<PyStr>,
-    pub now_utc: Option<PyStr>,
+    pub state: Option<PathBuf>,
+    pub now_utc: Option<String>,
     pub self_test: bool,
 }
 
@@ -996,186 +1052,152 @@ pub enum Parsed {
     /// `-h` was reached before any error: print help and exit 0.
     Help,
     /// `parser.error(message)`: usage and `prog: error: message` on stderr, exit 2.
-    Error(PyStr),
+    Error(String),
 }
-
-type Points = Vec<u32>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Separator {
     Absent,
-    /// A short option followed directly by more characters (`-hx`): argparse's empty string.
     Joined,
     Equals,
 }
 
 struct OptionTuple {
     action: Option<usize>,
-    option_string: Points,
+    option_string: &'static str,
     separator: Separator,
-    explicit: Option<Points>,
+    explicit: Option<OsString>,
 }
 
-fn points(text: &str) -> Points {
-    text.chars().map(u32::from).collect()
+fn attached_value(arg: &OsStr) -> Option<(&str, OsString)> {
+    let bytes = arg.as_bytes();
+    let at = bytes.iter().position(|&byte| byte == b'=')?;
+    let option = std::str::from_utf8(&bytes[..at]).ok()?;
+    let value = &bytes[at + 1..];
+    Some((option, OsString::from_vec(value.to_vec())))
 }
 
-fn equals(candidate: &[u32], text: &str) -> bool {
-    candidate.iter().copied().eq(text.chars().map(u32::from))
+pub(crate) fn quote_argument(arg: &OsStr) -> String {
+    arg.to_str()
+        .map_or_else(|| "non-UTF-8 argument".to_owned(), repr_str)
 }
 
-fn starts_with(candidate: &[u32], prefix: &[u32]) -> bool {
-    candidate.starts_with(prefix)
-}
-
-fn text(parts: &[&[u32]]) -> PyStr {
-    PyStr::from_code_points(parts.concat())
-}
-
-fn quoted(value: &[u32]) -> String {
-    PyStr::from_code_points(value.to_vec()).repr()
-}
-
-/// `^-\d+$|^-\d*\.\d+$` with Unicode digits; `$` also matches before one trailing newline.
-fn is_negative_number(arg: &[u32]) -> bool {
-    let candidates = [arg, arg.strip_suffix(&[0x0A]).unwrap_or(arg)];
-    candidates.iter().any(|body| {
-        let Some(rest) = body.strip_prefix(&[u32::from('-')]) else {
-            return false;
-        };
-        let digits = |slice: &[u32]| slice.iter().all(|&c| is_decimal_digit(c));
-        match rest.iter().position(|&c| c == u32::from('.')) {
-            None => !rest.is_empty() && digits(rest),
-            Some(dot) => {
-                digits(&rest[..dot]) && !rest[dot + 1..].is_empty() && digits(&rest[dot + 1..])
-            }
-        }
-    })
-}
-
-/// `_get_option_tuples` for an argument that starts with `-` and is at least two characters long.
-fn option_tuples(spec: &Spec, arg: &[u32]) -> Vec<OptionTuple> {
-    let dash = u32::from('-');
-    let mut result = Vec::new();
-    if arg[1] == dash {
-        let (prefix, separator, explicit) = match arg.iter().position(|&c| c == u32::from('=')) {
-            Some(at) => (&arg[..at], Separator::Equals, Some(arg[at + 1..].to_vec())),
-            None => (arg, Separator::Absent, None),
-        };
-        for &(name, action) in spec.options {
-            if starts_with(&points(name), prefix) {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: points(name),
-                    separator,
-                    explicit: explicit.clone(),
-                });
-            }
-        }
-    } else {
-        let (short_prefix, short_explicit) = arg.split_at(2);
-        for &(name, action) in spec.options {
-            let name_points = points(name);
-            if name_points == short_prefix {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: name_points,
-                    separator: Separator::Joined,
-                    explicit: Some(short_explicit.to_vec()),
-                });
-            } else if starts_with(&name_points, arg) {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: name_points,
-                    separator: Separator::Absent,
-                    explicit: None,
-                });
-            }
+/// A leading minus before Unicode decimal digits, optionally a fraction, is positional.
+fn is_negative_number(arg: &str) -> bool {
+    let arg = arg.strip_suffix('\n').unwrap_or(arg);
+    let Some(rest) = arg.strip_prefix('-') else {
+        return false;
+    };
+    match rest.split_once('.') {
+        None => !rest.is_empty() && rest.chars().all(is_decimal),
+        Some((whole, fraction)) => {
+            whole.chars().all(is_decimal)
+                && !fraction.is_empty()
+                && fraction.chars().all(is_decimal)
         }
     }
-    result
 }
 
-/// `_parse_optional`: `Ok(None)` means the argument is positional-like. An ambiguous prefix is a parser error.
-fn parse_optional(spec: &Spec, arg: &[u32]) -> Result<Option<OptionTuple>, PyStr> {
-    if arg.first() != Some(&u32::from('-')) {
+fn option_tuples(spec: &Spec, arg: &OsStr) -> Vec<OptionTuple> {
+    let second = arg.as_bytes().get(1).copied();
+    let long = second == Some(b'-');
+    let attached = long.then(|| attached_value(arg)).flatten();
+    let prefix = attached
+        .as_ref()
+        .map(|(name, _)| *name)
+        .or_else(|| arg.to_str());
+    let mut matches = Vec::new();
+    for &(option_string, action) in spec.options {
+        let candidate =
+            if !long && option_string.len() == 2 && second == Some(option_string.as_bytes()[1]) {
+                (
+                    Separator::Joined,
+                    Some(OsString::from_vec(arg.as_bytes()[2..].to_vec())),
+                )
+            } else if prefix.is_some_and(|prefix| option_string.starts_with(prefix)) {
+                attached
+                    .as_ref()
+                    .map_or((Separator::Absent, None), |(_, value)| {
+                        (Separator::Equals, Some(value.clone()))
+                    })
+            } else {
+                continue;
+            };
+        matches.push(OptionTuple {
+            action: Some(action),
+            option_string,
+            separator: candidate.0,
+            explicit: candidate.1,
+        });
+    }
+    matches
+}
+
+fn parse_optional(spec: &Spec, arg: &OsStr) -> Result<Option<OptionTuple>, String> {
+    if !arg.as_bytes().starts_with(b"-") || arg == "-" {
         return Ok(None);
     }
-    if let Some(action) = spec.lookup(arg) {
+    let plain = arg.to_str();
+    if let Some((name, action)) = spec.lookup(arg.as_bytes()) {
         return Ok(Some(OptionTuple {
             action: Some(action),
-            option_string: arg.to_vec(),
+            option_string: name,
             separator: Separator::Absent,
             explicit: None,
         }));
     }
-    if arg.len() == 1 {
-        return Ok(None);
-    }
-    if let Some(at) = arg.iter().position(|&c| c == u32::from('=')) {
-        if let Some(action) = spec.lookup(&arg[..at]) {
+    if let Some((name, value)) = attached_value(arg) {
+        if let Some((name, action)) = spec.lookup(name.as_bytes()) {
             return Ok(Some(OptionTuple {
                 action: Some(action),
-                option_string: arg[..at].to_vec(),
+                option_string: name,
                 separator: Separator::Equals,
-                explicit: Some(arg[at + 1..].to_vec()),
+                explicit: Some(value),
             }));
         }
     }
     let mut candidates = option_tuples(spec, arg);
     if candidates.len() > 1 {
-        let names: Vec<String> = candidates
-            .iter()
-            .map(|tuple| {
-                PyStr::from_code_points(tuple.option_string.clone())
-                    .to_utf8()
-                    .unwrap_or_default()
-            })
-            .collect();
-        let joined = points(&names.join(", "));
-        return Err(text(&[
-            &points("ambiguous option: ")[..],
-            arg,
-            &points(" could match ")[..],
-            &joined[..],
-        ]));
+        let names: Vec<&str> = candidates.iter().map(|tuple| tuple.option_string).collect();
+        let option = plain.ok_or_else(|| "option is not valid UTF-8".to_owned())?;
+        return Err(format!(
+            "ambiguous option: {option} could match {}",
+            names.join(", ")
+        ));
     }
     if let Some(only) = candidates.pop() {
         return Ok(Some(only));
     }
-    if is_negative_number(arg) || arg.contains(&u32::from(' ')) {
+    if plain.is_some_and(is_negative_number) || arg.as_bytes().contains(&b' ') {
         return Ok(None);
     }
     Ok(Some(OptionTuple {
         action: None,
-        option_string: arg.to_vec(),
+        option_string: "",
         separator: Separator::Absent,
         explicit: None,
     }))
 }
 
-fn argument_error(spec: &Spec, action: usize, message: &str) -> PyStr {
-    PyStr::new(&format!(
-        "argument {}: {message}",
-        spec.actions[action].name
-    ))
+fn argument_error(spec: &Spec, action: usize, message: &str) -> String {
+    format!("argument {}: {message}", spec.actions[action].name)
 }
 
 /// What `consume_optional` decided for one option argument.
 enum Consumed {
     Next(usize),
     Help,
-    Error(PyStr),
+    Error(String),
 }
 
 /// Parses the arguments of the original `sweep_stop.py` (without the program name).
-pub fn parse(args: &[PyStr]) -> Parsed {
+pub fn parse(args: &[OsString]) -> Parsed {
     match parse_with(&SWEEP_STOP, args) {
         Outcome::Help => Parsed::Help,
         Outcome::Error(message) => Parsed::Error(message),
         Outcome::Run(matches) => Parsed::Run(LegacyArgs {
-            state: matches.values[STATE].clone(),
-            now_utc: matches.values[NOW_UTC].clone(),
+            state: matches.path(STATE).map(Path::to_path_buf),
+            now_utc: matches.value(NOW_UTC).map(str::to_owned),
             self_test: matches.flag(SELF_TEST),
         }),
     }
@@ -1183,12 +1205,12 @@ pub fn parse(args: &[PyStr]) -> Parsed {
 
 /// Whether `argparse` classifies the argument as an option string (`O`) rather than a value (`A`) for this parser, or
 /// refuses it (an ambiguous abbreviation).
-pub(crate) fn is_option_like(spec: &Spec, argument: &PyStr) -> Result<bool, PyStr> {
-    parse_optional(spec, argument.code_points()).map(|found| found.is_some())
+pub(crate) fn is_option_like(spec: &Spec, argument: &OsStr) -> Result<bool, String> {
+    parse_optional(spec, argument).map(|found| found.is_some())
 }
 
 /// Parses `args` (without the program name) the way `ArgumentParser.parse_args` of the given parser does.
-pub fn parse_with(spec: &Spec, args: &[PyStr]) -> Outcome {
+pub fn parse_with(spec: &Spec, args: &[OsString]) -> Outcome {
     match parse_known_with(spec, args) {
         Known::Help => Outcome::Help,
         Known::Error(message) => Outcome::Error(message),
@@ -1204,33 +1226,32 @@ pub fn parse_with(spec: &Spec, args: &[PyStr]) -> Outcome {
 /// What `ArgumentParser.parse_known_args` of one parser leaves: the values, and the arguments it did not recognise.
 #[derive(Debug)]
 pub enum Known {
-    Run(Matches, Vec<PyStr>),
+    Run(Matches, Vec<OsString>),
     /// `-h` was reached before any error.
     Help,
     /// `parser.error(message)`.
-    Error(PyStr),
+    Error(String),
 }
 
 /// `parser.error("unrecognized arguments: ...")` text for the leftover arguments.
-pub fn unrecognized(extras: &[PyStr]) -> PyStr {
-    let mut message = PyStr::new("unrecognized arguments: ");
-    for (position, extra) in extras.iter().enumerate() {
-        if position > 0 {
-            message.push_str(" ");
-        }
-        message.push_py(extra);
+pub fn unrecognized(extras: &[OsString]) -> String {
+    match extras
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()
+    {
+        Some(extras) => format!("unrecognized arguments: {}", extras.join(" ")),
+        None => "unrecognized argument is not valid UTF-8".to_owned(),
     }
-    message
 }
 
 /// `parse_known_args`: required actions are checked, leftover arguments are returned instead of refused.
-pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
-    let args: Vec<&[u32]> = args.iter().map(PyStr::code_points).collect();
+pub fn parse_known_with(spec: &Spec, args: &[OsString]) -> Known {
     let mut pattern: Vec<char> = Vec::with_capacity(args.len());
     let mut tuples: Vec<Option<OptionTuple>> = Vec::with_capacity(args.len());
     let mut index = 0;
     while index < args.len() {
-        if equals(args[index], "--") {
+        if args[index] == "--" {
             pattern.push('-');
             tuples.push(None);
             for _ in index + 1..args.len() {
@@ -1239,7 +1260,7 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
             }
             break;
         }
-        match parse_optional(spec, args[index]) {
+        match parse_optional(spec, &args[index]) {
             Err(message) => return Known::Error(message),
             Ok(None) => {
                 pattern.push('A');
@@ -1254,23 +1275,19 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
     }
 
     let mut parsed = Matches::new(spec);
-    let mut extras: Vec<PyStr> = Vec::new();
+    let mut extras: Vec<OsString> = Vec::new();
     let last_option = tuples.iter().rposition(Option::is_some);
     let mut start = 0;
     while last_option.is_some_and(|last| start <= last) {
         let next = (start..tuples.len())
             .find(|&i| tuples[i].is_some())
             .expect("an option remains");
-        extras.extend(
-            args[start..next]
-                .iter()
-                .map(|a| PyStr::from_code_points(a.to_vec())),
-        );
+        extras.extend(args[start..next].iter().cloned());
         start = next;
         match consume_optional(
             spec,
             start,
-            &args,
+            args,
             &pattern,
             &mut tuples,
             &mut extras,
@@ -1281,11 +1298,7 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
             Consumed::Error(message) => return Known::Error(message),
         }
     }
-    extras.extend(
-        args[start..]
-            .iter()
-            .map(|a| PyStr::from_code_points(a.to_vec())),
-    );
+    extras.extend(args[start..].iter().cloned());
     // argparse checks required actions before `parse_args` looks at the leftover arguments.
     let missing: Vec<&str> = spec
         .actions
@@ -1295,46 +1308,45 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
         .map(|(_, action)| action.name)
         .collect();
     if !missing.is_empty() {
-        return Known::Error(PyStr::new(&format!(
+        return Known::Error(format!(
             "the following arguments are required: {}",
             missing.join(", ")
-        )));
+        ));
     }
     Known::Run(parsed, extras)
 }
 
 /// `_get_values` for a value option: the `type=` conversion, then the `choices` check.
-fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumber>, PyStr> {
+fn convert_value(definition: &ActionDef, text: &str) -> Result<Option<ArgNumber>, String> {
     let invalid = |kind: &str| {
-        PyStr::new(&format!(
+        format!(
             "argument {}: invalid {kind} value: {}",
             definition.name,
-            text.repr()
-        ))
+            repr_str(text)
+        )
     };
+    let points = || text.chars().map(u32::from);
     let number = match definition.conversion {
-        Conversion::Text => None,
+        Conversion::Text | Conversion::Path => None,
         Conversion::Float => Some(ArgNumber::Float(
-            float_from_str(text).map_err(|_| invalid("float"))?,
+            float_from_code_points(points()).map_err(|_| invalid("float"))?,
         )),
         Conversion::Int => Some(ArgNumber::Int(
-            int_from_str(text).map_err(|_| invalid("int"))?,
+            int_from_code_points(points()).map_err(|_| invalid("int"))?,
         )),
     };
-    if !definition.choices.is_empty()
-        && !definition.choices.iter().any(|choice| text.equals(choice))
-    {
-        let allowed: Vec<String> = definition
+    if !definition.choices.is_empty() && !definition.choices.contains(&text) {
+        let allowed: Vec<_> = definition
             .choices
             .iter()
-            .map(|choice| PyStr::new(choice).repr())
+            .map(|choice| repr_str(choice))
             .collect();
-        return Err(PyStr::new(&format!(
+        return Err(format!(
             "argument {}: invalid choice: {} (choose from {})",
             definition.name,
-            text.repr(),
+            repr_str(text),
             allowed.join(", ")
-        )));
+        ));
     }
     Ok(number)
 }
@@ -1342,10 +1354,10 @@ fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumbe
 fn consume_optional(
     spec: &Spec,
     start: usize,
-    args: &[&[u32]],
+    args: &[OsString],
     pattern: &[char],
     tuples: &mut [Option<OptionTuple>],
-    extras: &mut Vec<PyStr>,
+    extras: &mut Vec<OsString>,
     parsed: &mut Matches,
 ) -> Consumed {
     let tuple = tuples[start].take().expect("start indexes an option");
@@ -1355,56 +1367,59 @@ fn consume_optional(
         tuple.separator,
         tuple.explicit,
     );
-    let mut queued: Vec<(usize, Vec<PyStr>)> = Vec::new();
+    let mut queued: Vec<(usize, Option<OsString>)> = Vec::new();
     let stop;
     loop {
         let Some(current) = action else {
-            extras.push(PyStr::from_code_points(args[start].to_vec()));
+            extras.push(args[start].clone());
             return Consumed::Next(start + 1);
         };
-        if let Some(value) = explicit.clone() {
+        if let Some(value) = explicit.take() {
             let takes = usize::from(matches!(
                 spec.actions[current].kind,
                 Kind::Value | Kind::Append
             ));
-            if takes == 0 && option_string[1] != u32::from('-') && !value.is_empty() {
-                if separator == Separator::Equals || value[0] == u32::from('-') {
+            if takes == 0 && !option_string.starts_with("--") && !value.is_empty() {
+                if separator == Separator::Equals || value.as_bytes().starts_with(b"-") {
                     return Consumed::Error(argument_error(
                         spec,
                         current,
-                        &format!("ignored explicit argument {}", quoted(&value)),
+                        &format!("ignored explicit argument {}", quote_argument(&value)),
                     ));
                 }
-                queued.push((current, Vec::new()));
-                let dash = option_string[0];
-                option_string = vec![dash, value[0]];
-                if let Some(next_action) = spec.lookup(&option_string) {
+                queued.push((current, None));
+                let next = value.as_bytes().first().copied();
+                if let Some((name, next_action)) =
+                    next.and_then(|short| spec.lookup(&[b'-', short]))
+                {
+                    option_string = name;
                     action = Some(next_action);
-                    let rest = value[1..].to_vec();
+                    let rest = &value.as_bytes()[1..];
                     if rest.is_empty() {
                         separator = Separator::Absent;
-                        explicit = None;
-                    } else if rest[0] == u32::from('=') {
+                    } else if rest.starts_with(b"=") {
                         separator = Separator::Equals;
-                        explicit = Some(rest[1..].to_vec());
+                        explicit = Some(OsString::from_vec(rest[1..].to_vec()));
                     } else {
                         separator = Separator::Joined;
-                        explicit = Some(rest);
+                        explicit = Some(OsString::from_vec(rest.to_vec()));
                     }
                 } else {
-                    extras.push(PyStr::from_code_points([&[dash][..], &value].concat()));
+                    let mut unknown = OsString::from("-");
+                    unknown.push(value);
+                    extras.push(unknown);
                     stop = start + 1;
                     break;
                 }
             } else if takes == 1 {
                 stop = start + 1;
-                queued.push((current, vec![PyStr::from_code_points(value)]));
+                queued.push((current, Some(value)));
                 break;
             } else {
                 return Consumed::Error(argument_error(
                     spec,
                     current,
-                    &format!("ignored explicit argument {}", quoted(&value)),
+                    &format!("ignored explicit argument {}", quote_argument(&value)),
                 ));
             }
         } else {
@@ -1416,32 +1431,37 @@ fn consume_optional(
                 return Consumed::Error(argument_error(spec, current, "expected one argument"));
             }
             stop = start + 1 + wanted;
-            let values = args[start + 1..stop]
-                .iter()
-                .map(|a| PyStr::from_code_points(a.to_vec()))
-                .collect();
-            queued.push((current, values));
+            let value = (wanted == 1).then(|| args[start + 1].clone());
+            queued.push((current, value));
             break;
         }
     }
-    for (action, mut values) in queued {
+    for (action, value) in queued {
         let definition = &spec.actions[action];
-        match definition.kind {
-            Kind::Help => return Consumed::Help,
-            Kind::Value | Kind::Append => {
-                let value = values.pop();
-                if let Some(text) = &value {
-                    match convert_value(definition, text) {
-                        Ok(number) => parsed.numbers[action] = number,
-                        Err(message) => return Consumed::Error(message),
-                    }
-                    if definition.kind == Kind::Append {
-                        parsed.appended[action].push(text.clone());
-                    }
+        if definition.kind == Kind::Help {
+            return Consumed::Help;
+        }
+        if let Some(raw) = value {
+            let value = if definition.conversion == Conversion::Path {
+                Argument::Path(PathBuf::from(raw))
+            } else {
+                let Ok(text) = raw.into_string() else {
+                    return Consumed::Error(argument_error(
+                        spec,
+                        action,
+                        "value is not valid UTF-8",
+                    ));
+                };
+                match convert_value(definition, &text) {
+                    Ok(number) => parsed.numbers[action] = number,
+                    Err(message) => return Consumed::Error(message),
                 }
-                parsed.values[action] = value;
+                Argument::Text(text)
+            };
+            if definition.kind != Kind::Append {
+                parsed.values[action].clear();
             }
-            Kind::Flag => {}
+            parsed.values[action].push(value);
         }
         parsed.seen[action] = true;
     }
@@ -1453,12 +1473,12 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Parsed {
-        parse(&args.iter().map(|a| PyStr::new(a)).collect::<Vec<_>>())
+        parse(&args.iter().map(OsString::from).collect::<Vec<_>>())
     }
 
     fn error_of(args: &[&str]) -> String {
         match parse_strs(args) {
-            Parsed::Error(message) => message.to_utf8().unwrap(),
+            Parsed::Error(message) => message,
             Parsed::Help => "HELP".to_string(),
             Parsed::Run(_) => "RUN".to_string(),
         }
@@ -1539,13 +1559,13 @@ pub const RENDER_REPORT: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--sweep-index", false),
-        text_option("--verdict-json", false),
+        path_option("--sweep-index", false),
+        path_option("--verdict-json", false),
         flag("--lite-only"),
-        text_option("--lite-raw-json", false),
-        text_option("--roofline-json", false),
-        text_option("--bench-mode-json", false),
-        text_option("--out-dir", false),
+        path_option("--lite-raw-json", false),
+        path_option("--roofline-json", false),
+        path_option("--bench-mode-json", false),
+        path_option("--out-dir", false),
         flag("--stdout"),
     ],
     options: &[
@@ -1581,10 +1601,10 @@ pub const RENDER_SWEEP_MAP: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--state", false),
-        text_option("--stop-json", false),
-        text_option("--out-md", false),
-        text_option("--out-json", false),
+        path_option("--state", false),
+        path_option("--stop-json", false),
+        path_option("--out-md", false),
+        path_option("--out-json", false),
         flag("--self-test"),
     ],
     options: &[
@@ -1615,8 +1635,8 @@ pub const RENDER_MAX_REPORT: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--max-index", true),
-        text_option("--out-dir", false),
+        path_option("--max-index", true),
+        path_option("--out-dir", false),
         flag("--stdout"),
     ],
     options: &[
@@ -1647,10 +1667,10 @@ pub const PUBLISH_BENCHMARK_RECORD: Spec = Spec {
             kind: Kind::Help,
             ..PLAIN
         },
-        text_option("--sweep-index", false),
-        text_option("--verdict-json", false),
-        text_option("--lite-raw-json", false),
-        text_option("--out-dir", false),
+        path_option("--sweep-index", false),
+        path_option("--verdict-json", false),
+        path_option("--lite-raw-json", false),
+        path_option("--out-dir", false),
         flag("--stdout"),
     ],
     options: &[
@@ -1698,9 +1718,9 @@ pub const DATASET_PREPARE: Spec = Spec::with_layouts(
     "dataset_prep.sh prepare",
     &[
         HELP_DEF,
-        text_option("--spec", true),
-        text_option("--tokstage", true),
-        text_option("--cache", true),
+        path_option("--spec", true),
+        path_option("--tokstage", true),
+        path_option("--cache", true),
         text_option("--image", true),
         text_option("--budget-mib", true),
         text_option("--input-len", true),
@@ -1722,6 +1742,38 @@ pub const DATASET_PREPARE: Spec = Spec::with_layouts(
     crate::help_layouts_dataset_prep::LAYOUTS_PREPARE,
 );
 
+pub const DATASET_PREPARE_NATIVE: Spec = Spec::with_layouts(
+    "dataset_prep.sh prepare-native",
+    &[
+        HELP_DEF,
+        path_option("--spec", true),
+        path_option("--tokstage", true),
+        path_option("--cache", true),
+        text_option("--version", true),
+        text_option("--budget-mib", true),
+        text_option("--input-len", true),
+        text_option("--output-len", true),
+        text_option("--timeout-s", false),
+    ],
+    &[
+        ("-h", HELP_ACTION),
+        ("--help", HELP_ACTION),
+        ("--spec", dataset_prepare_args::SPEC),
+        ("--tokstage", dataset_prepare_args::TOKSTAGE),
+        ("--cache", dataset_prepare_args::CACHE),
+        ("--version", dataset_prepare_args::IMAGE),
+        ("--budget-mib", dataset_prepare_args::BUDGET_MIB),
+        ("--input-len", dataset_prepare_args::INPUT_LEN),
+        ("--output-len", dataset_prepare_args::OUTPUT_LEN),
+        ("--timeout-s", dataset_prepare_args::TIMEOUT_S),
+    ],
+    &[crate::help_layouts::Layout {
+        from_columns: 0,
+        usage: "usage: dataset_prep.sh prepare-native --spec SPEC --tokstage DIR --cache DIR --version VERSION --budget-mib MIB --input-len N --output-len N [--timeout-s N]\n",
+        help: "usage: dataset_prep.sh prepare-native --spec SPEC --tokstage DIR --cache DIR --version VERSION --budget-mib MIB --input-len N --output-len N [--timeout-s N]\n",
+    }],
+);
+
 /// Indices of the `slice` subcommand's actions.
 pub mod dataset_slice_args {
     pub const SPEC: usize = 1;
@@ -1740,14 +1792,14 @@ pub const DATASET_SLICE: Spec = Spec::with_layouts(
     "dataset_prep.sh slice",
     &[
         HELP_DEF,
-        text_option("--spec", true),
-        text_option("--cache", true),
+        path_option("--spec", true),
+        path_option("--cache", true),
         text_option("--run-index", true),
         text_option("--count", true),
         text_option("--input-len", true),
         text_option("--output-len", true),
-        text_option("--out", true),
-        text_option("--sidecar", true),
+        path_option("--out", true),
+        path_option("--sidecar", true),
         text_option("--tokenizer-label", true),
         text_option("--sweep-salt", false),
     ],
@@ -1781,7 +1833,7 @@ pub const DATASET_SYNTHETIC_SIDECAR: Spec = Spec::with_layouts(
         HELP_DEF,
         text_option("--input-len", true),
         text_option("--output-len", true),
-        text_option("--sidecar", true),
+        path_option("--sidecar", true),
     ],
     &[
         ("-h", HELP_ACTION),

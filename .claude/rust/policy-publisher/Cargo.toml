@@ -2,7 +2,7 @@
 name = "policy-publisher"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of .claude/policies/runtime/evidence_publisher.py (hybrid evidence publisher: init, append-raw, set-narrative, record-capacity-rejection, publish-benchmark, publish-lite-report, set-promotion-target, finalize, --self-test)"
+description = "The hybrid evidence publisher (evidence_publisher.sh): init, append-raw, set-narrative, record-capacity-rejection, publish-benchmark, publish-lite-report, set-promotion-target, finalize, --self-test"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -15,19 +15,26 @@ path = "src/lib.rs"
 name = "evidence_publisher"
 path = "src/bin/evidence_publisher.rs"
 
-[[test]]
-name = "golden_scenarios"
-path = "checks/golden_scenarios.rs"
-
 # Contract checks of the fixed surface (plan 26111805, cell c21c-contract-tests).
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# finalize without a runtime block for a non-serving harness_change, and a failed ingest on stderr (evs-rust-261122 c10).
+[[test]]
+name = "finalize_contract"
+path = "checks/finalize_contract.rs"
+
+# The command line as its callers read it (evs-rust-261122 c7).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
+# The command line of `evidence_publisher` (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Python-compatible JSON values, repr and text semantics (local path dependency).
 agent-runtime-support = { path = "../runtime-support" }
 # The completion gate and the naming shim this publisher delegates to (never re-implemented here).
 policy-gate = { path = "../policy-gate" }
-num-bigint = "0.4"
 libc = "=0.2.191"

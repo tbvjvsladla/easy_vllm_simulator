@@ -56,6 +56,7 @@ usage() {
   --overlay-only  update an existing sub's rendered agent environment without buildkit,
                source-port or runtime-patch delivery; topology/authorization guards still apply
   --provision  allow missing remote work directory creation with --apply
+  --c22-b      deliver only the rendered C22 B Codex config and release inline_json to the approved existing sub
   --hint-write-scopes  explicit observed/approved single-sub hint scope JSON for the renderer;
                relative paths use the caller's original CWD; never inferred from the main HOME
   --retire-residue  retire main-only residue the canonical render does NOT deliver for this
@@ -75,7 +76,7 @@ EOF
 ORIGINAL_CWD="$(pwd)"
 GATE_MODE=""; HAVE_MODE=0
 MANIFEST_ARG=""; HAVE_MANIFEST=0
-MODE="dryrun"; PROVISION=0; BRANCH="multi"; OVERLAY_ONLY=0
+MODE="dryrun"; PROVISION=0; BRANCH="multi"; OVERLAY_ONLY=0; C22_B=0
 HINT_WRITE_SCOPES=""
 # 토폴로지-aware 은퇴(2026-09-11). **기본 미집행** — 잔재 삭제는 배달의 부수효과가 아니라
 #   사람이 숫자로 승인하는 별도 행위다(D5: 안내문이 분류를 잘못 말하면 가드가 있어도 사고가 난다).
@@ -92,6 +93,7 @@ while [ $# -gt 0 ]; do
         --apply) MODE="apply"; shift ;;
         --overlay-only) OVERLAY_ONLY=1; shift ;;
         --provision) PROVISION=1; shift ;;
+        --c22-b) C22_B=1; shift ;;
         --hint-write-scopes)
             [ $# -ge 2 ] || { echo "[sync] FAIL: --hint-write-scopes requires a path" >&2; exit 2; }
             [ -n "$2" ] || { echo "[sync] FAIL: empty hint scope path" >&2; exit 2; }
@@ -405,18 +407,27 @@ if [ -z "${SUB_HOST:-}" ]; then
     exit 4
 fi
 DEST="${SUB_WORK_DIR}/"
+if [ "$C22_B" = "1" ]; then
+    expected_host="$(_resolve_sub_host_from_manifest "$BRANCH" || true)"
+    expected_work_dir="$(_resolve_sub_work_dir_from_manifest "$BRANCH" || true)"
+    if [ "$SUB_HOST" != "$expected_host" ] || [ "$SUB_WORK_DIR" != "$expected_work_dir" ]; then
+        echo "[sync] STOP(C22_SUB_DESTINATION): the c22 profile requires the declared sub host and work directory" >&2
+        exit 4
+    fi
+fi
 
 # An approved propagation scope is exact, not an ambient permission.  Caller overrides are
 # allowed only when they repeat the registered destination verbatim; neither host nor work_dir
 # may silently redirect an established authorization.
 PROPAGATION_SCOPE=0
 PA_TOPOLOGY=""; PA_NODE_ID=""; PA_SSH_HOST=""; PA_WORK_DIR=""; PA_PLANES=""
+C22_APPROVED_SOURCE=""
 if [ -n "$RESOLVED_MANIFEST" ]; then
     # Gate owns scope validation and returns the scope from the exact manifest bytes it read.
     # Do not reread the caller path here: that would permit an authorization/transport TOCTOU.
     pa_fields="$(printf '%s' "$gate_stdout" | "$IJ" propagation-fields)"
     if [ -n "$pa_fields" ]; then
-        IFS=$'\t' read -r PA_STATUS PA_TOPOLOGY PA_NODE_ID PA_SSH_HOST PA_WORK_DIR PA_PLANES <<< "$pa_fields"
+        IFS=$'\t' read -r PA_STATUS PA_TOPOLOGY PA_NODE_ID PA_SSH_HOST PA_WORK_DIR PA_PLANES C22_APPROVED_SOURCE <<< "$pa_fields"
         [ "$PA_STATUS" = "approved" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_STATUS): status must be approved" >&2; exit 4; }
         [ "$PA_TOPOLOGY" = "$BRANCH" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_TOPOLOGY): approved topology=$PA_TOPOLOGY differs from --branch $BRANCH" >&2; exit 4; }
         [ "$PA_SSH_HOST" = "$SUB_HOST" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_HOST): approved ssh_host differs from resolved destination" >&2; exit 4; }
@@ -430,6 +441,24 @@ if [ -n "$RESOLVED_MANIFEST" ]; then
         PROPAGATION_SCOPE=1
         echo "[sync] propagation authorization: approved node=$PA_NODE_ID topology=$PA_TOPOLOGY planes=$PA_PLANES (same-scope non-destructive only)" >&2
     fi
+fi
+if [ "$C22_B" = "1" ]; then
+    if [ "$GATE_MODE" != "experimental" ] || [ "$OVERLAY_ONLY" != "1" ] || [ "$PROVISION" != "0" ] \
+        || [ "$RETIRE_RESIDUE" != "0" ] || [ "$PROPAGATION_SCOPE" != "1" ] \
+        || [ "$PA_PLANES" != "overlay" ] || [ -z "$C22_APPROVED_SOURCE" ] || [ -n "$HINT_WRITE_SCOPES" ]; then
+        echo "[sync] STOP(C22_SUB_APPROVAL): c22 requires an explicit existing-sub overlay and source commit in the approved plan" >&2
+        exit 5
+    fi
+    c22_source=$(realpath -e -- "$SRC") || exit 5
+    if [ "$c22_source" != "$REPO_ROOT" ] || [ "$(git -C "$c22_source" rev-parse --verify HEAD)" != "$C22_APPROVED_SOURCE" ] \
+        || ! git --no-optional-locks -C "$c22_source" diff --cached --quiet "$C22_APPROVED_SOURCE" -- \
+        || ! git --no-optional-locks -C "$c22_source" diff --quiet --; then
+        echo "[sync] STOP(C22_SUB_APPROVAL): the current clean tracked source must match the approved c22 commit" >&2
+        exit 5
+    fi
+elif [ -n "$C22_APPROVED_SOURCE" ]; then
+    echo "[sync] STOP(C22_SUB_APPROVAL): this approval requires --c22-b" >&2
+    exit 5
 fi
 
 # ── S4 Band2 빌드킷 keying(전파 = output/<t>/ 의 Band2 만 · plan_26062417 rev3 R1) ──
@@ -473,7 +502,7 @@ SOURCE_PORT_BUNDLE_SHA=""                          # materialize 단계에서 �
 #     처방은 전파 경로 신설이 아니라 **공유 스토리지 + manifest 포인터**다(사용자 결정 — NAS 배치).
 #       자산 정본 = `manifest.tiktoken_host_path` 가 가리키는 공유 경로. 그러면 전파가 불필요해지므로
 #       이 제외 목록은 그대로 옳다. 되돌아감 방지는 `manifest_contract.py` 의 노드-로컬 경고가 맡는다.
-BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_manifest.yaml)
+BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_manifest.yaml sub_main_values.yaml)
 #   Legacy build_patches_src remains excluded dynamically; only verified script-modules
 #   enter Band2. files/ never enters this direct-file plane.
 #   build_patches is admitted by snapshot_post_build_patches; absent/empty slots stay
@@ -482,6 +511,9 @@ BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cac
 #   abandoned key directory can never reach a sub; it is not a render input or runtime dependency.
 #   sub_manifest.yaml=서브 manifest 의 **발급 원본**(서브 사본은 오버레이가 output/<t>/manifest.yaml 로 나른다).
 #   여기 등재는 배달 제외 + 삭제 보호 + 밴드 분류를 동시에 준다.
+#   sub_main_values.yaml=서브가 자기 manifest 를 조립할 때 읽는 **메인 값 파일**(2026-11-22 · evs-rust-261122 b0a-sub-manifest-fix).
+#   render_sub_env 가 스테이징(sub_provision)에 만들고 오버레이 배달이 output/<t>/ 로 나른다. 여기 등재 = 서브에 도착한 사본의
+#   삭제 보호 + 밴드 분류(직접 rsync 대상은 아님). 메인 manifest.yaml 은 여전히 배달하지 않는다.
 BAND2_RUNTIME_PATCH_STEMS=(exaone45-33b hy3 solar31-nv4-1m-tp2 solar032-nv4-safe-tp2 q38fn31-nv4-mmap-1m-tp2 q38fn31-fp8-1m-tp2)          # owner-local provenance-bound runtime patches; wildcard authority 금지
 # ↑ Dockerfile.source-build-upstage = Solar-Open2 변종 트랙(UpstageAI 포크 @ v0.22.0-solar-open2).
 #   Band2 편입 근거 = **빌드-평면**: 멀티는 클러스터-와이드 이미지라 슬레이브도 동일 이미지를 빌드해야 한다
@@ -996,9 +1028,9 @@ render_topology() {
     _tracked_list="$(mktemp)"
     git -C "$REPO_ROOT" ls-files -z > "$_tracked_list" || {
         rm -f "$_tracked_list"; echo "[sync] FAIL: tracked 목록 생성 실패 — 런타임블럭 배달 중단" >&2; return 9; }
-    local hint_scope_args=()
+    local role_args=()
     if [ -n "$HINT_WRITE_SCOPES" ]; then
-        hint_scope_args=(--hint-write-scopes "$HINT_WRITE_SCOPES")
+        role_args+=(--hint-write-scopes "$HINT_WRITE_SCOPES")
     fi
     # 소스-온리 스냅샷은 의도적으로 빌드 산출물(무시되는 ELF·cargo 캐시)을 담지 않는다 — 복사도 빌드도 하지 않는다. 그런데 스테이징된
     #   (옛 render_sub_env.py 는 manifest_contract.py(얇은 import 어댑터)를 import 했고 — Rust render_sub_env 는 계약 리더를 in-process 로 든다 · 바인딩은 무해하게 남는다 — 그 어댑터는 **자기 트리의**
@@ -1015,7 +1047,7 @@ render_topology() {
         mc_root="$(CDPATH='' cd "$CANONICAL_SRC" && pwd)" || { rm -f "$_tracked_list"; return 9; }
         mc_env=("MANIFEST_CONTRACT_BIN=$mc_root/.claude/skills/adversarial-benchmark/rust/target/release/manifest_contract")
     fi
-    env "${mc_env[@]}" bash "$RENDER" --topology "$1" --tracked-list "$_tracked_list" "${hint_scope_args[@]}" >/dev/null || {
+    env "${mc_env[@]}" bash "$RENDER" --topology "$1" --tracked-list "$_tracked_list" "${role_args[@]}" >/dev/null || {
         rm -f "$_tracked_list"; return 9; }
     rm -f "$_tracked_list"
     if [ "$1" != "multi" ] && [ -d "$output_dir/envs" ] \
@@ -1744,7 +1776,7 @@ RUNTIME_BLOCK_OWNED_ROOTS=(
     .codex
     # ★ 2026-11-17(plan_26111615 P6): 하네스 Rust 이식으로 서브가 crate 소스(`.claude/rust/**`)를 받고,
     #   blackbox 런처는 render_sub_env 가 `.claude/runtime/node_blackbox/` 에 둔다. 두 루트가 여기 없어서
-    #   그 아래 옛 `.py`(parity shim 10 · gen_yaml_sites · sub_na · blackbox 10 = 22건)가 잔재 리포트·은퇴
+    #   그 아래 구 설치의 하네스 파일이 잔재 리포트·은퇴
     #   모두에서 **구조적으로 보이지 않았다**. 노드-로컬 빌드(`target/`)는 비추적이라 대상이 아니다.
     .claude/rust
     .claude/runtime/node_blackbox
@@ -2117,7 +2149,7 @@ verify_checksums() {  # $1=topology  $2(선택)=skip_buildkit(1이면 빌드킷 
         fail=1
     else
         if sub_run "[ -f '.claude/a2a_delegation.json' ]" 2>/dev/null; then
-            echo "  ⚠ 서브에 폐기된 위임 키 잔재 발견 — 회수한다(정체성은 이제 SSH 키 · unsigned 카드 · 메인 발급 서브 manifest 가 증명한다)."
+            echo "  ⚠ 서브에 폐기된 위임 키 잔재 발견 — 회수한다(정체성은 이제 SSH 키 · unsigned 카드 · 자기조립·메인 확인 서브 manifest 가 증명한다)."
             sub_run "rm -f -- '.claude/a2a_delegation.json'" \
                 || { echo "[sync] FAIL(S4): 위임 키 회수 실패 — 자격이 남은 채로 배달하지 않는다" >&2; return 9; }
             if sub_run "[ -f '.claude/a2a_delegation.json' ]" 2>/dev/null; then
@@ -2150,11 +2182,8 @@ verify_destination_host_safety_modes() {
     local fail=0 f expected mode
     for f in \
         .claude/runtime/host_safety/mem_watchdog.sh \
-        .claude/runtime/host_safety/install_host_safety.sh \
-        .claude/runtime/host_safety/install_netconsole.sh \
-        .claude/runtime/host_safety/host/vllm-drop-caches.sh \
-        .claude/runtime/host_safety/systemd/easy-vllm-memwatch.service; do
-        case "$f" in *.service) expected=644;; *) expected=755;; esac
+        .claude/runtime/host_safety/install_host_safety.sh; do
+        expected=755
         mode="$(ssh_run "$SUB_HOST" "stat -c '%a' '$SUB_WORK_DIR/$f' 2>/dev/null" || true)"
         if [ "$mode" != "$expected" ]; then
             echo "  ❌ destination host-safety mode $f=${mode:-missing}, expected=$expected" >&2
@@ -2178,6 +2207,236 @@ preflight_topology() {  # $1=active topology
     validate_runtime_patches "$t" || return 9
 }
 
+# ── 매 동기화 원격 0 확증 (plan_26112012 #3 M1-① · policy:SUB_GIT_LOCAL_ONLY C1·C2) ──
+# 서브 작업 폴더 git 에 원격이 없음을 매 동기화마다 확증한다 — B0 와 B1 각 타겟 시작(dirty 검사 앞)에서 부른다.
+#   원격 판독은 이 함수 한 곳뿐이다(C2 술어: 원격 디스패치는 맨 판독 1개). 판독 실패는 "원격 없음"이 아니다(F9) —
+#   판독 실패와 원격 존재 모두 exit 7 로 멈춘다. $1 = 표시 라벨(B1 = 타겟 · B0 = 없음, 옛 B0 출력 그대로).
+assert_sub_origin_zero() {
+    REMOTES="$(sub_run 'git remote')" \
+        || { echo "[sync] FAIL(F9): 서브 origin 판독 실패${1:+($1)} — 로컬 전용(D12)을 확증할 수 없으므로 거부." >&2; exit 7; }
+    [ -z "$REMOTES" ] && echo "[sync] ${1:+[$1] }✅ origin 0 (로컬 전용 확증)" || { echo "[sync] FAIL: 서브에 원격 존재${1:+($1)}($REMOTES) — D12 위반"; exit 7; }
+}
+
+# C22 is an in-place update of two installed files. The ordinary B1 transaction
+# rolls back with checkout/reset and restores directory metadata. Here the A2A
+# workspace lock covers the probe, replacement, verification and file-only rollback.
+deliver_c22() (
+    set -euo pipefail
+    umask 077
+    local config=.codex/config.toml helper="$SUB_ELF_REL/inline_json"
+    local legacy=.claude/skills/terraforming_node/sub_node/codex.config.template.toml
+    local source="$REPO_ROOT/$helper" render_out remote_script arg quoted cmd= magic= rc=0 output
+    local legacy_sha config_sha helper_sha
+    assert_sub_delegation_authorized "$BRANCH" || exit 10
+    assert_sub_origin_zero "$BRANCH" >&2
+
+    TRANSACTIONAL_SRC=$(mktemp -d "${TMPDIR:-/tmp}/easy-vllm-c22.XXXXXX")
+    trap cleanup_transactional_source EXIT
+    trap 'exit 130' INT TERM
+    render_out="$TRANSACTIONAL_SRC/render"
+    git -C "$REPO_ROOT" show "$C22_APPROVED_SOURCE:$legacy" >"$TRANSACTIONAL_SRC/legacy"
+    git -C "$REPO_ROOT" ls-files -z >"$TRANSACTIONAL_SRC/tracked"
+    bash "$REPO_ROOT/.claude/skills/terraforming_node/scripts/render_sub_env.sh" \
+        --topology "$BRANCH" --out "$render_out" --tracked-list "$TRANSACTIONAL_SRC/tracked" \
+        --no-runtime-block --c22-b >/dev/null || exit 9
+    if [[ ! -f $render_out/$config || -L $render_out/$config ]] \
+        || ! cmp -s -n "$(wc -c <"$TRANSACTIONAL_SRC/legacy")" "$TRANSACTIONAL_SRC/legacy" "$render_out/$config" \
+        || ! grep -Fq '[permissions.c22-b-sub.' "$render_out/$config"; then
+        echo '[sync] STOP(C22_SUB_RENDER): expected the canonical legacy config with the named C22 B profile' >&2
+        exit 9
+    fi
+    if [[ ! -f $source || ! -x $source || $(realpath -e -- "$source") != "$source" ]]; then
+        echo "[sync] STOP(C22_SUB_RELEASE): expected W release executable $source" >&2
+        exit 9
+    fi
+    mkdir -p -- "$render_out/$SUB_ELF_REL"
+    install -m 0755 -- "$source" "$render_out/$helper"
+    IFS= read -r -N 4 magic <"$render_out/$helper" || :
+    if [[ $magic != $'\177ELF' ]]; then
+        echo '[sync] STOP(C22_SUB_RELEASE): W release inline_json has no ELF header' >&2
+        exit 9
+    fi
+    output=$("$source" c22-fresh-rollout 2>&1) || rc=$?
+    if [[ $rc != 2 || $output != 'usage: inline_json c22-fresh-rollout SESSIONS_ROOT SESSION_UUID WORKSPACE DAY [DAY ...]' ]] \
+        || ! cmp -s -- "$source" "$render_out/$helper"; then
+        echo '[sync] STOP(C22_SUB_RELEASE): W release inline_json lacks the C22 rollout command' >&2
+        exit 9
+    fi
+    legacy_sha=$(sha256sum <"$TRANSACTIONAL_SRC/legacy"); legacy_sha=${legacy_sha%% *}
+    config_sha=$(sha256sum <"$render_out/$config"); config_sha=${config_sha%% *}
+    helper_sha=$(sha256sum <"$render_out/$helper"); helper_sha=${helper_sha%% *}
+
+    read -r -d '' remote_script <<'BASH' || :
+set -euo pipefail
+umask 077
+mode=$1 workspace=$2 branch=$3 arch=$4 legacy=$5 name=$6 email=$7
+paths=("$8" "$9"); sums=("${10}" "${11}"); modes=(644 755)
+stop() { printf '[sync] STOP(C22_SUB_%s): %s\n' "$1" "$2" >&2; exit "${3:-9}"; }
+file_state() {
+    local path=$1
+    [[ -f $path && $(realpath -e -- "$path") == "$workspace/$path" ]] || return 1
+    stat -c '%a %d:%i:%s:%h:%u:%g' -- "$path"
+}
+[[ $(pwd -P) == "$workspace" && -d .git && ! -L .git ]] || stop PRESTATE 'expected the canonical existing Git worktree'
+lock=output/.a2a-worker.lock
+[[ -f $lock && $(realpath -e -- "$lock") == "$workspace/$lock" ]] || stop LOCK "expected the installed A2A lock at $lock"
+exec 9<"$lock"
+flock -n 9 || stop LOCK "A2A workspace lock is busy or unavailable: $lock" 75
+[[ $(git symbolic-ref --quiet HEAD) == "refs/heads/$branch" ]] || stop PRESTATE "expected the installed $branch branch" 8
+[[ $(uname -m) == "$arch" ]] || stop RELEASE 'W and sub architectures differ'
+head=$(git rev-parse --verify HEAD)
+
+tx=; touched=(); pending=(); staged_inode=(); committed=0
+original_matches() {
+    local i=$1 p=${paths[$1]}
+    [[ $(file_state "$p") == "${original_state[i]}" ]] && cmp -s -- "$tx/old.$i" "$p"
+}
+finish() {
+    local rc=$? i p failed=0
+    trap - EXIT
+    if (( rc != 0 && ! committed )); then
+        for i in "${touched[@]}"; do
+            p=${paths[i]}
+            if original_matches "$i"; then continue; fi
+            if [[ $(realpath -e -- "$p") != "$workspace/$p" || $(stat -c '%d:%i' -- "$p") != "${staged_inode[i]}" \
+                || $(git rev-parse --verify HEAD) != "$head" ]] \
+                || ! cmp -s -- "$tx/$p" "$p" \
+                || ! cp -p -- "$tx/old.$i" "${pending[i]}" \
+                || ! mv -fT -- "${pending[i]}" "$p" \
+                || [[ $(stat -c '%a' -- "$p") != "${original_state[i]%% *}" ]] \
+                || ! cmp -s -- "$tx/old.$i" "$p"; then
+                echo "[sync] C22 rollback needs review for $p; backup retained in $tx" >&2
+                failed=1
+            fi
+        done
+    fi
+    if (( ${#pending[@]} )); then rm -f -- "${pending[@]}" || :; fi
+    if (( failed )); then exit 11; fi
+    rm -rf -- "$tx" || echo "[sync] C22 scratch cleanup needed: $tx" >&2
+    exit "$rc"
+}
+if [[ $mode != dryrun ]]; then
+    # Compare local bytes to a private snapshot through delivery and rollback.
+    tx=$(mktemp -d "${TMPDIR:-/tmp}/easy-vllm-c22-sub.XXXXXX")
+    trap finish EXIT
+    trap 'exit 130' INT TERM HUP
+fi
+
+before=(); original_state=(); expected=(); changes=(); tracked=0
+for i in 0 1; do
+    p=${paths[i]}
+    original_state[i]=$(file_state "$p") || stop PRESTATE "expected an existing, readable, canonical regular file at $p"
+    # Check the installed sub bytes against the W reference before receiving any payload.
+    inspected=$p
+    if [[ -n $tx ]]; then
+        inspected=$tx/old.$i
+        cp -p -- "$p" "$inspected" || stop PRESTATE "could not copy $p"
+    fi
+    hash=$(sha256sum <"$inspected") || stop PRESTATE "could not read $p"
+    if [[ -n $tx ]]; then
+        original_matches "$i" || stop PRESTATE "$p changed during inspection" 8
+    else
+        [[ $(file_state "$p") == "${original_state[i]}" ]] || stop PRESTATE "$p changed during inspection" 8
+    fi
+    before[i]="${original_state[i]%% *} ${hash%% *}"
+    expected[i]="${modes[i]} ${sums[i]}"
+    index_entry=$(git ls-files -v --stage -- "$p")
+    head_entry=$(git ls-tree --full-tree "$head" -- "$p")
+    if (( i == 0 )); then
+        hash=${before[i]#* }
+        [[ $hash == "$legacy" || $hash == "${sums[i]}" ]] \
+            || stop PRESTATE "$p differs from both canonical legacy and C22 bytes; observed SHA-256 $hash" 8
+        if [[ -n $index_entry || -n $head_entry ]]; then
+            [[ $index_entry == 'H 100644 '* || $index_entry == 'H 100755 '* ]] \
+                || stop PRESTATE "$p has an unsupported Git index entry" 8
+            status=$(git --no-optional-locks status --porcelain=v1 --untracked-files=no -- "$p")
+            [[ -n $head_entry && -z $status && $index_entry != *$'\n'* && $index_entry == *" 0"$'\t'"$p" ]] \
+                || stop PRESTATE "$p has staged or unstaged changes" 8
+            tracked=1
+            echo "[sync] C22 prestate: $p is tracked and clean" >&2
+        elif git check-ignore -q -- "$p"; then
+            echo "[sync] C22 prestate: $p is ignored" >&2
+        else
+            stop PRESTATE "$p is neither tracked nor confirmed ignored" 8
+        fi
+    else
+        [[ -z $index_entry && -z $head_entry ]] || stop PRESTATE "$p must be outside Git tracking" 8
+    fi
+    if [[ ${before[i]} != "${expected[i]}" ]]; then
+        [[ -w ${p%/*} ]] || stop PRESTATE "cannot replace $p in its existing directory" 8
+        changes+=("$i")
+    fi
+done
+if (( tracked )) && [[ ${before[0]} != "${expected[0]}" && ( -e .git/index.lock || -L .git/index.lock ) ]]; then
+    stop PRESTATE 'the Git index is locked for the tracked config' 8
+fi
+report() {
+    local i status
+    for i in 0 1; do
+        status=unchanged
+        if [[ ${before[i]} != "${expected[i]}" ]]; then status=$1; fi
+        printf '%s %s sha256=%s mode=%s\n' "$status" "${paths[i]}" "${sums[i]}" "${modes[i]}"
+    done
+}
+if [[ $mode == dryrun ]]; then report would-update; exit 0; fi
+if (( ${#changes[@]} == 0 )); then report updated; exit 0; fi
+
+tar -xf - -C "$tx" --no-same-owner --no-same-permissions -- "${paths[@]}"
+for i in 0 1; do
+    p=${paths[i]}
+    [[ -f $tx/$p && ! -L $tx/$p ]] || stop INTEGRITY "missing regular payload for $p"
+    hash=$(sha256sum <"$tx/$p")
+    [[ ${hash%% *} == "${sums[i]}" ]] || stop INTEGRITY "payload SHA-256 mismatch for $p"
+done
+for i in "${changes[@]}"; do
+    p=${paths[i]}
+    pending[i]=$(mktemp -- "${p%/*}/.c22-install.XXXXXX")
+    install -m "${modes[i]}" -- "$tx/$p" "${pending[i]}"
+    staged_inode[i]=$(stat -c '%d:%i' -- "${pending[i]}")
+done
+for i in "${changes[@]}"; do
+    original_matches "$i" || stop PRESTATE "${paths[i]} changed before replacement" 8
+    touched+=("$i")
+    mv -fT -- "${pending[i]}" "${paths[i]}"
+done
+for i in 0 1; do
+    p=${paths[i]}
+    final_state=$(file_state "$p") || stop INTEGRITY "could not inspect installed $p"
+    if [[ ${before[i]} == "${expected[i]}" ]]; then
+        original_matches "$i" || stop INTEGRITY "unchanged file was modified during delivery: $p"
+    else
+        [[ ${final_state%% *} == "${modes[i]}" ]] && cmp -s -- "$tx/$p" "$p" \
+            || stop INTEGRITY "installed bytes or mode mismatch for $p"
+    fi
+done
+if (( tracked )) && [[ ${before[0]} != "${expected[0]}" ]]; then
+    [[ $(git rev-parse --verify HEAD) == "$head" ]] || stop PRESTATE 'Git HEAD changed during delivery' 8
+    git --no-optional-locks diff --cached --quiet -- "${paths[0]}" \
+        || stop PRESTATE "${paths[0]} acquired staged changes during delivery" 8
+    status=$(git --no-optional-locks status --porcelain=v1 --untracked-files=no -- "${paths[0]}")
+    if [[ -n $status ]]; then
+        # --only leaves unrelated staged entries out of the commit and in the index.
+        git -c "user.name=$name" -c "user.email=$email" commit --only -q -m '[sync] C22 B Codex config' -- "${paths[0]}" >&2
+    fi
+fi
+committed=1
+report updated
+BASH
+    # Quote every remote argument for the login shell. The stream has exactly
+    # the two fixed members and carries no directory metadata.
+    for arg in "$remote_script" c22-sync "$MODE" "$SUB_WORK_DIR" "$BRANCH" "$(uname -m)" \
+        "$legacy_sha" "$GIT_NAME" "$GIT_EMAIL" "$config" "$helper" "$config_sha" "$helper_sha"; do
+        quoted="${arg//\'/\'\\\'\'}"
+        cmd+=" '$quoted'"
+    done
+    if [[ $MODE == dryrun ]]; then
+        sub_run "bash -c$cmd" </dev/null
+    else
+        tar -cf "$TRANSACTIONAL_SRC/payload.tar" -C "$render_out" -- "$config" "$helper"
+        sub_run "bash -c$cmd" <"$TRANSACTIONAL_SRC/payload.tar"
+    fi
+)
+
 # ── pre-flight ──
 if ! ssh_run "$SUB_HOST" 'echo ok' >/dev/null 2>&1; then
     echo "[sync] FAIL: $SUB_HOST 에 SSH 불가 (키 인증·네트워크 확인)"; exit 3
@@ -2189,6 +2448,20 @@ case "$_hg_rc" in
     *) echo "[sync] STOP(F6): 서브 .git 존재 여부 판독 불가(rc=$_hg_rc) — 모르는 상태에서 B0 를 발동하지 않는다." >&2
        echo "       확인: ssh_run '$SUB_HOST' \"ls -d '$SUB_WORK_DIR/.git'\"" >&2; exit 3 ;;
 esac
+if [ "$HAS_GIT" = "1" ] && [ "$C22_B" = "0" ]; then
+    c22_state="$(sub_run 'if [ ! -e .codex/config.toml ] && [ ! -L .codex/config.toml ]; then
+        printf absent
+    elif [ -f .codex/config.toml ] && [ -r .codex/config.toml ]; then
+        grep -Eq "^\[permissions\.c22-b-sub\." .codex/config.toml
+        case $? in 0) printf installed ;; 1) printf absent ;; *) exit 3 ;; esac
+    else
+        exit 3
+    fi')" || { echo "[sync] STOP(C22_SUB_CONFIG_UNREADABLE): the existing Codex profile could not be checked" >&2; exit 3; }
+    if [ "$c22_state" != "absent" ]; then
+        echo "[sync] STOP(C22_SUB_CONFIG_REPLACEMENT): an installed c22 profile requires explicit --c22-b delivery" >&2
+        exit 5
+    fi
+fi
 if [ "$OVERLAY_ONLY" = "1" ] && [ "$HAS_GIT" = "0" ]; then
     echo "[sync] STOP(OVERLAY_ONLY_B0): --overlay-only requires an existing sub git; use the normal bootstrap path for a new sub." >&2
     exit 5
@@ -2208,6 +2481,10 @@ if [ "$HAS_GIT" != "0" ]; then
         echo "[sync] STOP(PROPAGATION_SCOPE_BRANCH_TRANSITION): established scope permits no remote branch transition (current=$REMOTE_ORIGINAL_BRANCH target=$BRANCH); obtain fresh explicit approval." >&2
         exit 8
     fi
+fi
+if [ "$C22_B" = "1" ]; then
+    deliver_c22
+    exit 0
 fi
 SINGLE_PLANE_SOURCE="fail-closed:unevaluated"
 SINGLE_ACTIVE=0; _single_extension_active && SINGLE_ACTIVE=1
@@ -2346,16 +2623,6 @@ if ! ssh_run "$SUB_HOST" "[ -d '$SUB_WORK_DIR' ]" 2>/dev/null; then
     echo "[sync] PROVISION(승인됨): mkdir -p $SUB_HOST:$SUB_WORK_DIR"; sub_run_mk || { echo "[sync] FAIL: work_dir 신설 실패"; exit 5; }
     PROVISIONED_BY_SYNC=1
 fi
-
-# ── 매 동기화 원격 0 확증 (plan_26112012 #3 M1-① · policy:SUB_GIT_LOCAL_ONLY C1·C2) ──
-# 서브 작업 폴더 git 에 원격이 없음을 매 동기화마다 확증한다 — B0 와 B1 각 타겟 시작(dirty 검사 앞)에서 부른다.
-#   원격 판독은 이 함수 한 곳뿐이다(C2 술어: 원격 디스패치는 맨 판독 1개). 판독 실패는 "원격 없음"이 아니다(F9) —
-#   판독 실패와 원격 존재 모두 exit 7 로 멈춘다. $1 = 표시 라벨(B1 = 타겟 · B0 = 없음, 옛 B0 출력 그대로).
-assert_sub_origin_zero() {
-    REMOTES="$(sub_run 'git remote')" \
-        || { echo "[sync] FAIL(F9): 서브 origin 판독 실패${1:+($1)} — 로컬 전용(D12)을 확증할 수 없으므로 거부." >&2; exit 7; }
-    [ -z "$REMOTES" ] && echo "[sync] ${1:+[$1] }✅ origin 0 (로컬 전용 확증)" || { echo "[sync] FAIL: 서브에 원격 존재${1:+($1)}($REMOTES) — D12 위반"; exit 7; }
-}
 
 # ── 배달 뒤 관측·판정 (plan_26112012 #2b · #3 M1-②) — B1 각 타겟의 verify_checksums 다음에 부른다 ──
 # 둘 다 그 자리에서 동기화를 끝내지 않는다. 배달 거래 중(begin_remote_transaction 뒤 · finalize_remote_transactions 앞)의

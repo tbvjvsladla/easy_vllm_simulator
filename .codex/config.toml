@@ -1,5 +1,25 @@
-# Main and sub use the same built-in permissions; roles come from manifest and node contracts.
+# Main and sub default to the same built-in permissions. Roles come from manifest and node contracts.
+# The approved C22 named profiles are c22-b-main in this main config and
+# c22-b-sub rendered for the sub by render_sub_env.sh --c22-b (h66, h75).
 # https://learn.chatgpt.com/docs/permissions
 # Do not add legacy sandbox_mode / sandbox_workspace_write overrides.
 default_permissions = ":danger-full-access"
 approval_policy = "never"
+
+[permissions.c22-b-main.filesystem]
+":root" = "read"
+
+[permissions.c22-b-main.filesystem.":workspace_roots"]
+".claude/rules" = "write"
+".claude/rust" = "write"
+".claude/schemas" = "write"
+".claude/skills" = "write"
+".claude/policies" = "write"
+".claude/runtime" = "write"
+".git" = "write"
+".git/config" = "read"
+".git/config.worktree" = "read"
+".git/hooks" = "read"
+
+[permissions.c22-b-main.network]
+enabled = false
