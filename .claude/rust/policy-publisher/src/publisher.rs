@@ -1393,7 +1393,7 @@ fn ensure_report_scaffold(
 // ── raw-evidence source resolution ───────────────────────────────────────────────────────────────────────────
 
 /// `_resolve_src` -> (bytes, sha256).
-fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<(Vec<u8>, String)> {
+fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<Vec<u8>> {
     if gate::is_absolute_path_string(src) {
         return fail(
             &format!("{prefix}_ABSOLUTE_SRC"),
@@ -1467,7 +1467,7 @@ fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<(Vec<u8>, String)
             format!("src file is not valid UTF-8: {e}"),
         );
     }
-    Ok((content, r.sha256.unwrap_or_default()))
+    Ok(content)
 }
 
 fn utf8_text(bytes: &[u8]) -> Option<String> {
@@ -1650,7 +1650,7 @@ pub fn cmd_append_raw(ctx: &Ctx, a: &Args) -> R<Exit> {
         );
     }
     let src = req(a, "--src");
-    let (content, sha) = resolve_src(&repo_root, src, "RAW_EVIDENCE")?;
+    let content = resolve_src(&repo_root, src, "RAW_EVIDENCE")?;
     if kind == "simlog" {
         let simlog_rel = match sub_str(&record, "scaffolded", "simlog").filter(|x| !x.is_empty()) {
             Some(x) => x,
@@ -1727,11 +1727,7 @@ pub fn cmd_append_raw(ctx: &Ctx, a: &Args) -> R<Exit> {
         save_record(&repo_root, topic, &record)?;
         return Ok(success(
             topic,
-            vec![
-                ("kind", s(kind)),
-                ("recorded_path", s(&recorded_rel)),
-                ("sha256", s(&sha)),
-            ],
+            vec![("kind", s(kind)), ("recorded_path", s(&recorded_rel))],
         ));
     }
     let sidecar = repo_root
@@ -1744,11 +1740,7 @@ pub fn cmd_append_raw(ctx: &Ctx, a: &Args) -> R<Exit> {
     let seq = append_jsonl_locked(
         &dir,
         &sidecar_name,
-        vec![
-            ("src", s(src)),
-            ("sha256", s(&sha)),
-            ("recorded_utc", s(recorded)),
-        ],
+        vec![("src", s(src)), ("recorded_utc", s(recorded))],
         prefix,
     )?;
     drop(dir);
@@ -1763,7 +1755,6 @@ pub fn cmd_append_raw(ctx: &Ctx, a: &Args) -> R<Exit> {
         vec![
             ("kind", s(kind)),
             ("recorded_path", s(&rel)),
-            ("sha256", s(&sha)),
             ("seq", int(seq)),
         ],
     ))
@@ -1831,7 +1822,7 @@ fn bind_existing_narrative(
 ) -> R<Exit> {
     let kind = req(a, "--kind");
     let topic = req(a, "--topic");
-    let (content, _) = resolve_src(repo_root, bind_rel, "NARRATIVE")?;
+    let content = resolve_src(repo_root, bind_rel, "NARRATIVE")?;
     let t = utf8_text(&content).unwrap_or_default();
     if t.contains(PLACEHOLDER_MARK) || t.contains(NARRATIVE_BEGIN) {
         return fail(
@@ -1958,7 +1949,7 @@ pub fn cmd_set_narrative(ctx: &Ctx, a: &Args) -> R<Exit> {
             ),
         );
     }
-    let (content, _) = resolve_src(&repo_root, nfile, "NARRATIVE")?;
+    let content = resolve_src(&repo_root, nfile, "NARRATIVE")?;
     let narrative = utf8_text(&content).unwrap_or_default();
     if narrative.contains(NARRATIVE_BEGIN) || narrative.contains(NARRATIVE_END) {
         return fail(
@@ -2054,7 +2045,7 @@ pub fn cmd_record_capacity_rejection(ctx: &Ctx, a: &Args) -> R<Exit> {
             ),
         );
     }
-    let (content, _) = resolve_src(
+    let content = resolve_src(
         &repo_root,
         req(a, "--gate-evidence-src"),
         "CAPACITY_REJECTION_GATE_EVIDENCE",
@@ -2186,7 +2177,7 @@ fn rubric_from_verdict_json(
     cli_verdict: &str,
     prefix: &str,
 ) -> R<Vec<(&'static str, V)>> {
-    let (content, _) = resolve_src(repo_root, src, prefix)?;
+    let content = resolve_src(repo_root, src, prefix)?;
     let t = std::str::from_utf8(&content);
     let doc = match t.map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string())) {
         Ok(d) => d,

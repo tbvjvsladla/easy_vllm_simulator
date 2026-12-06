@@ -158,7 +158,6 @@ pub fn lexical_components(manifest_dir: &Path, repo_root: &Path, rel: &str) -> O
 
 pub struct Resolved {
     pub status: String,
-    pub sha256: Option<String>,
     pub content: Option<Vec<u8>>,
 }
 pub fn resolve_and_stat_evidence(
@@ -174,7 +173,6 @@ pub fn resolve_and_stat_evidence(
         Err(_) => {
             return Resolved {
                 status: "os_error".into(),
-                sha256: None,
                 content: None,
             }
         }
@@ -184,7 +182,6 @@ pub fn resolve_and_stat_evidence(
         cg::resolve_and_stat_evidence(&theirs, repo_root, manifest_dir, rel, expect_dir, capture);
     Resolved {
         status: r.status.to_string(),
-        sha256: r.sha256,
         content: r.content_bytes,
     }
 }

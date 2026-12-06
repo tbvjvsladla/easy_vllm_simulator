@@ -285,7 +285,6 @@ fn init_append_raw_and_finalize_relay_the_gate() {
         let doc = envelope(&out);
         assert_eq!(doc.at("kind").str(), Some(kind));
         assert_eq!(doc.at("seq"), &Json::Num("1".into()));
-        assert_eq!(doc.at("sha256").str().map(str::len), Some(64));
         assert_eq!(
             doc.at("recorded_path").str(),
             Some(format!("docs/_evidence/t1.{kind}.raw.jsonl").as_str())
