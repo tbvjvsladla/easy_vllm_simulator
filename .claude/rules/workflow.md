@@ -107,7 +107,7 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 포크 전체를 핀하기 전에 참조 포크를 분석해 우리 빌드 패치안을 만든다. 상위 스택 리팩터 전제·되돌림 비율·merge-base 거리 세 신호 중 하나에 걸리면 착수하지 말고 포크 핀으로 간다. 신호 정의와 착수 시 검증 순서는 upstream `references/source-build.md` §5.1이 소유한다.
 
-## 메인↔서브 노드 제어 (정본 `terraforming_node` SKILL.md §2.7)
+## 메인↔서브 노드 제어. 정본은 `terraforming_node` SKILL.md §2.7
 
 메인↔서브 노드 제어의 *어떻게*(B0–B3 · 평면 A/B · 3범주 · 권위 평면 · sync 평면 분리 · node-identity · A2A 제어명령)는
 `terraforming_node` SKILL.md §2.7(본문 `references/orchestration/`)이 소유하고, 이 문서는 S2.5 와 §공통 진입 게이트의 *언제*만 갖는다.

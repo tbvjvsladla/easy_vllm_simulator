@@ -22,7 +22,7 @@
 
 ## 캠페인 워크스페이스 — `campaigns/` (9번째, 두 번째 비-문서)
 
-> `terraforming_node`가 소유한다. 경로와 수명 표는 `references/campaign/layout.md`에 있다. 정책은 `policy:ROOT_SURFACE_REGISTRY`다.
+> `terraforming_node`가 소유한다. `references/campaign/`의 `layout.md`에 경로와 수명 표가 있다. 정책은 `policy:ROOT_SURFACE_REGISTRY`다.
 > **`docs/logs/` 와 같은 성격의 예외다**. 산문이 아니라 **단계 사이에서 정보를 나르는 기계판독
 > 아티팩트**이므로 §명명 SSOT·§공통 발행 계약·evidence chain 규약을 적용하지 않는다.
 
