@@ -8,7 +8,7 @@
 //! `adapter.worker_exited`, exit 124 / the worker's status). The sub therefore needs bash, coreutils `base64` and
 //! util-linux `setsid`/`flock`, never Python.
 
-use crate::agent_control::process::{returncode, spawn, OsErr};
+use crate::agent_control::process::{returncode, spawn, OsErr, OsErrorKind};
 use crate::agent_control::pyhelp::truthy;
 use crate::agent_control::pyhelp::{
     as_int, b64decode_strict, b64encode, dict, dumps_ascii, dumps_sorted_tight_unicode,
@@ -1334,7 +1334,7 @@ pub fn invoke(request: &Value) -> Value {
 }
 
 fn launch_failure(request: &Value, e: &OsErr, local: bool, cwd: Option<&str>) -> Value {
-    let missing = e.class == "FileNotFoundError"
+    let missing = e.kind() == OsErrorKind::NotFound
         && e.filename == "codex"
         && local
         && Some(e.filename.as_str()) != cwd;
@@ -1565,12 +1565,8 @@ pub(crate) fn invoke_with_digest<'a>(
     if local {
         let exe = &inner[0];
         if crate::agent_control::process::resolve(exe, None).is_err() {
-            let e = OsErr {
-                class: "FileNotFoundError",
-                errno: 2,
-                strerror: "runner executable not found".into(),
-                filename: exe.clone(),
-            };
+            let mut e = OsErr::new(libc::ENOENT, exe);
+            e.strerror = "runner executable not found".into();
             return launch_failure(request, &e, local, cwd.as_deref());
         }
     }
@@ -1653,4 +1649,42 @@ pub(crate) fn invoke_with_digest<'a>(
         capture.record(digest(), &mut res, &profile);
     }
     res
+}
+
+#[cfg(test)]
+mod launch_failure_tests {
+    use super::*;
+
+    #[test]
+    fn rotates_only_when_the_local_codex_binary_is_missing() {
+        for (errno, filename, local, cwd, rotates) in [
+            (libc::ENOENT, "codex", true, None, true),
+            (libc::ENOENT, "codex", true, Some("codex"), false),
+            (libc::ENOENT, "codex", false, None, false),
+            (libc::ENOENT, "ssh", true, None, false),
+            (libc::EACCES, "codex", true, None, false),
+        ] {
+            let error = OsErr::new(errno, filename);
+            let outcome = launch_failure(&Value::Null, &error, local, cwd);
+            let evidence = &outcome["failure_evidence"];
+            let (signal, reason) = if rotates {
+                ("missing_binary", "RUNNER_UNAVAILABLE")
+            } else {
+                ("launch_failure", "NONZERO_EXIT")
+            };
+            assert_eq!(evidence["signal"], signal);
+            assert_eq!(evidence["rotate"], rotates);
+            assert_eq!(evidence["detail"], error.text());
+            assert_eq!(outcome["reason_codes"], Value::Array(vec![s(reason)]));
+            assert_eq!(
+                evidence
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["signal", "rotate", "detail", "filename"]
+            );
+        }
+    }
 }

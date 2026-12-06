@@ -15,7 +15,7 @@ use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
 use agent_runtime_support::serde_json::{Map, Value};
 use agent_runtime_support::yaml;
-use role_contract::turn_budget::Failure;
+use role_contract::turn_budget::{Failure, RaisedKind};
 use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -110,9 +110,11 @@ fn traceback(line: &str) -> Exit {
 }
 
 fn failure(f: Failure) -> Exit {
-    match f {
-        Failure::Raised(r) if r.class == "SystemExit" => Exit::Msg(r.message_text()),
-        Failure::Raised(r) => traceback(&format!("{}: {}", r.class, r.message_text())),
+    let Failure::Raised(r) = f;
+    match r.kind() {
+        RaisedKind::Exit(1) => Exit::Msg(r.message_text()),
+        RaisedKind::Exit(status) => Exit::Code(status),
+        _ => traceback(&format!("{}: {}", r.class, r.message_text())),
     }
 }
 
@@ -1546,4 +1548,31 @@ fn run(args: &[String]) -> Res<i32> {
 
 pub fn main(args: &[String]) -> i32 {
     crate::sysexit::run(run(args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use role_contract::turn_budget::schema_cap_at;
+
+    #[test]
+    fn budget_refusal_prints_its_message_and_read_failure_keeps_traceback_status() {
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../.claude/schemas/agent-control-request.schema.json");
+        let Err(refused) = schema_cap_at("missing_cap", &schema) else {
+            panic!("an absent schema cap must be refused");
+        };
+        assert_eq!(
+            failure(refused),
+            Exit::Msg(format!(
+                "[turn-budget] FAIL: 요청 스키마에서 missing_cap 상한을 읽지 못했다 — {}",
+                schema.display()
+            ))
+        );
+
+        let Err(unreadable) = schema_cap_at("max_turns", Path::new("\0")) else {
+            panic!("a path with a NUL byte must be rejected");
+        };
+        assert_eq!(failure(unreadable), Exit::Code(1));
+    }
 }

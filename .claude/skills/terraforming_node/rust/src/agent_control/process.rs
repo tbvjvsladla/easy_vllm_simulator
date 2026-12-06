@@ -15,10 +15,18 @@ pub struct Completed {
     pub stderr: Vec<u8>,
 }
 
-/// An `OSError` the original would see: class name, errno, strerror and `filename`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsErrorKind {
+    NotFound,
+    PermissionDenied,
+    NotADirectory,
+    Io,
+}
+
+/// A process launch error with the original errno, strerror and filename.
 #[derive(Debug, Clone)]
 pub struct OsErr {
-    pub class: &'static str,
+    kind: OsErrorKind,
     pub errno: i32,
     pub strerror: String,
     pub filename: String,
@@ -26,20 +34,34 @@ pub struct OsErr {
 
 impl OsErr {
     pub fn new(errno: i32, filename: &str) -> Self {
-        let (class, strerror) = match errno {
-            2 => ("FileNotFoundError", "No such file or directory"),
-            13 => ("PermissionError", "Permission denied"),
-            20 => ("NotADirectoryError", "Not a directory"),
-            8 => ("OSError", "Exec format error"),
-            _ => ("OSError", "Unknown error"),
+        let (kind, strerror) = match errno {
+            2 => (OsErrorKind::NotFound, "No such file or directory"),
+            13 => (OsErrorKind::PermissionDenied, "Permission denied"),
+            20 => (OsErrorKind::NotADirectory, "Not a directory"),
+            8 => (OsErrorKind::Io, "Exec format error"),
+            _ => (OsErrorKind::Io, "Unknown error"),
         };
         OsErr {
-            class,
+            kind,
             errno,
             strerror: strerror.into(),
             filename: filename.into(),
         }
     }
+
+    pub fn kind(&self) -> OsErrorKind {
+        self.kind
+    }
+
+    pub fn class(&self) -> &'static str {
+        match self.kind {
+            OsErrorKind::NotFound => "FileNotFoundError",
+            OsErrorKind::PermissionDenied => "PermissionError",
+            OsErrorKind::NotADirectory => "NotADirectoryError",
+            OsErrorKind::Io => "OSError",
+        }
+    }
+
     /// `str(exc)`: `[Errno N] strerror: 'filename'`.
     pub fn text(&self) -> String {
         format!(

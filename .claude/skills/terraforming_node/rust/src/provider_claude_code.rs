@@ -5,7 +5,7 @@
 //! `BACKEND_DEFAULT_MODEL`). The model is the caller's declaration; the model that ran is RECORDED (`model_used`).
 //! Same argv, result envelopes (key order), stderr diagnostics and classification as the original.
 
-use crate::agent_control::process::{subprocess_run, Completed, RunError, RunFn};
+use crate::agent_control::process::{subprocess_run, Completed, OsErrorKind, RunError, RunFn};
 use crate::agent_control::pyhelp::{
     as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int,
     py_in, repr, repr_str, s, shlex_quote, str_of, tail_chars,
@@ -775,7 +775,7 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
         }
         Err(RunError::Os(e)) => {
             let argv0 = argv.first().cloned().unwrap_or_default();
-            if e.class == "FileNotFoundError"
+            if e.kind() == OsErrorKind::NotFound
                 && e.filename == argv0
                 && Some(&e.filename) != cwd.as_ref()
             {
@@ -815,7 +815,7 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                 "NONZERO_EXIT",
                 &format!(
                     "provider could not be executed: {}: {} · argv[0]={}",
-                    e.class,
+                    e.class(),
                     e.text(),
                     repr_str(&argv0)
                 ),

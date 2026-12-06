@@ -515,21 +515,23 @@ fn test_runner_ladder() -> T {
     req(rotate_of(&cls(Some(&absent), 1)) == Some(false), || {
         "missing HTTP status was confused with an observed connection-failure null".into()
     })?;
-    for (filename, transport, rotates) in [
-        ("/missing/workspace", "local", false),
-        ("claude", "local", true),
-        ("ssh", "ssh", false),
+    check_claude_launch_errors()
+}
+
+fn check_claude_launch_errors() -> T {
+    for (errno, filename, transport, rotates) in [
+        (libc::ENOENT, "/missing/workspace", "local", false),
+        (libc::ENOENT, "claude", "local", true),
+        (libc::ENOENT, "ssh", "ssh", false),
+        (libc::EACCES, "claude", "local", false),
     ] {
-        let missing =
+        let failed_launch =
             move |_: &[String], _: Option<&str>, _: Option<f64>| -> Result<Completed, RunError> {
-                Err(RunError::Os(OsErr {
-                    class: "FileNotFoundError",
-                    errno: 2,
-                    strerror: "fixture missing path".into(),
-                    filename: filename.into(),
-                }))
+                let mut error = OsErr::new(errno, filename);
+                error.strerror = "fixture missing path".into();
+                Err(RunError::Os(error))
             };
-        let value = claude::invoke_with(&request(transport), &missing);
+        let value = claude::invoke_with(&request(transport), &failed_launch);
         let codes = get(&value, "reason_codes").cloned().unwrap_or(Value::Null);
         let has_ru = matches!(&codes, Value::Array(l) if l.iter().any(|c| py_eq(c, &s("RUNNER_UNAVAILABLE"))));
         req(has_ru == rotates, || {
@@ -541,6 +543,11 @@ fn test_runner_ladder() -> T {
         })?;
     }
     Ok(())
+}
+
+#[test]
+fn claude_only_rotates_for_a_missing_local_runner() {
+    check_claude_launch_errors().unwrap();
 }
 
 fn rsv(v: &Value) -> Vec<String> {
