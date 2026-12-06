@@ -12,7 +12,7 @@ use crate::pytext::{py_repr_list, py_strip};
 use crate::tempdir::TempDir;
 use crate::tripwires::{self as tw, require, Fail, R};
 use agent_runtime_support::json;
-use agent_runtime_support::schema_value;
+use agent_runtime_support::schema_value::{self, SchemaErrorKind};
 use agent_runtime_support::serde_json::{self, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -349,9 +349,10 @@ pub fn completion_gate(repo: &Path) -> R<()> {
     })?;
     let refschema = obj(vec![("$ref", s("https://invalid.example/ref"))]);
     let out = schema_value::validate_against_schema(&Value::Null, &refschema);
-    require(matches!(&out, Err(e) if e.class == "ValueError"), || {
-        "completion gate accepted a non-local $ref".into()
-    })?;
+    require(
+        matches!(&out, Err(e) if e.kind() == SchemaErrorKind::Value),
+        || "completion gate accepted a non-local $ref".into(),
+    )?;
     let bad = obj(vec![
         ("title", s("runtime-selftest")),
         ("type", s("object")),
@@ -2405,4 +2406,15 @@ pub fn run(repo: &Path) -> i32 {
     }
     println!("[runtime_selftest] PASS");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_gate_checks_schema_refusal() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        completion_gate(&repo).unwrap();
+    }
 }
