@@ -90,12 +90,16 @@ fn main() {
     );
     match std::env::var_os("PY_EXEC_TRAP_LOG") {
         Some(p) => {
-            if let Ok(mut f) = std::fs::OpenOptions::new()
+            if let Err(e) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&p)
+                .and_then(|mut f| f.write_all(line.as_bytes()))
             {
-                let _ = f.write_all(line.as_bytes());
+                eprintln!(
+                    "[py_exec_trap] 기록 실패 {}: {e}",
+                    std::path::Path::new(&p).display()
+                );
             }
         }
         None => eprintln!("[py_exec_trap] PY_EXEC_TRAP_LOG 미설정 — 기록 없이 거부한다"),
