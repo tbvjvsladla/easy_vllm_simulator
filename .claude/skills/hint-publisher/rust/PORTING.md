@@ -2,7 +2,7 @@
 
 plan_26111615 D1(하네스 py 전부 Rust 이식) 의 hint-publisher 묶음. 원본 `scripts/hint.py` · `scripts/hintlib/*.py` ·
 `scripts/render_bench_section.py` 는 라이브 1회 증거 전까지 **대조용으로 보존**한다(삭제는 P6). 이 패키지는 Python 을
-띄우지 않는다 — 소유자가 다른 기능은 그 소유자의 native 진입점으로만 부르고, 없으면 `HINT_OWNER_LAUNCHER_MISSING`
+띄우지 않는다. 소유자가 다른 기능은 그 소유자의 native 진입점으로만 부르고, 없으면 `HINT_OWNER_LAUNCHER_MISSING`
 으로 fail-closed 한다(대체 구현 ✗ · Python 대체 ✗).
 
 ## 빌드 · 진입점
@@ -30,7 +30,7 @@ bash .claude/skills/hint-publisher/scripts/render_bench_section.sh    # 원본 r
 - 실패: `core::HintError`/`HR<T>`. `core.fail(...)` → `return core::fail(code, msg, remedy)`. 원본이 번역하지 않고
   흘려보내는 내장 예외(`ValueError` 등)는 `HintError::py("ValueError", str(e))`.
 - 정규식: 소스 리터럴은 fancy-regex 문법을 쓴다. 끝 앞 마지막 LF 허용은 `(?=\n?\z)`, 절대 끝은 `\z`로 적는다.
-- 출력: `println!`/`eprintln!` 금지 — `io::out/outln/err/errln`(다리가 출력을 캡처한다).
+- 출력: `println!`/`eprintln!` 금지, `io::out/outln/err/errln`(다리가 출력을 캡처한다).
 - JSON 쓰기: `core::dumps`(sort_keys · indent 2 · ensure_ascii=False) · 다른 모양은 `value::dumps_with`.
 - 시각은 주입만. 벽시계를 읽지 않는다.
 - 소유자 경계: 다른 스킬·정책의 Python 모듈을 in-process 로 부르던 자리(`core.load_owner_module`)는
@@ -58,5 +58,5 @@ bash .claude/skills/hint-publisher/scripts/render_bench_section.sh    # 원본 r
 
 ## 의도된 차이
 
-- `core.REL_HINT_CLI` = `scripts/hint.sh`(원본 `scripts/hint.py`) — 안내문이 사람을 Python 진입점으로 보내지 않는다.
+- `core.REL_HINT_CLI` = `scripts/hint.sh`(원본 `scripts/hint.py`), 안내문이 사람을 Python 진입점으로 보내지 않는다.
 - `core.load_owner_module` 없음(위 소유자 경계). `core.run_python` → `core::run_owner`(소유자의 `<stem>.sh` launcher).
