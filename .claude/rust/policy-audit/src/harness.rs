@@ -81,7 +81,8 @@ fn err_line(text: &str) {
 }
 
 /// Run a launcher with bash in `repo` (stdio inherited); the returncode as Python reports it (negative = signal).
-fn run_stage(repo: &Path, launcher: &Path, args: &[String], out: &mut Out) -> i32 {
+/// Pending harness lines stay buffered while the child runs, as in CPython.
+fn run_stage(repo: &Path, launcher: &Path, args: &[String]) -> i32 {
     if !launcher.is_file() {
         err_line(&format!(
             "[harness_verify] ERROR stage launcher is missing (no Python fallback): {}",
@@ -89,7 +90,6 @@ fn run_stage(repo: &Path, launcher: &Path, args: &[String], out: &mut Out) -> i3
         ));
         return 2;
     }
-    let _ = out; // pending harness lines stay buffered, like CPython's
     match Command::new("bash")
         .arg(launcher)
         .args(args)
@@ -146,18 +146,13 @@ pub fn main_with(args: &[String], repo: &Path) -> i32 {
         out.flush();
         code
     };
-    let audit = run_stage(
-        repo,
-        &runtime.join("policy_registry.sh"),
-        &audit_args,
-        &mut out,
-    );
+    let audit = run_stage(repo, &runtime.join("policy_registry.sh"), &audit_args);
     if audit != 0 {
         err_line(&format!("[harness_verify] BLOCKED: policy audit exited {audit} -- correction-cycle completion refused before runtime/predicate probes run."));
         return finish(&mut out, audit);
     }
     out.line("[harness_verify] stage 2/3: constitution-owned runtime regression probe");
-    let rt = run_stage(repo, &runtime.join("runtime_selftest.sh"), &[], &mut out);
+    let rt = run_stage(repo, &runtime.join("runtime_selftest.sh"), &[]);
     if rt != 0 {
         err_line(&format!(
             "[harness_verify] BLOCKED: runtime regression probe exited {rt}."
@@ -165,10 +160,10 @@ pub fn main_with(args: &[String], repo: &Path) -> i32 {
         return finish(&mut out, 4);
     }
     out.line("[harness_verify] stage 3/3: constitution-owned production predicates");
-    let mut pred = run_stage(repo, &predicates.join("claim_predicates.sh"), &[], &mut out);
+    let mut pred = run_stage(repo, &predicates.join("claim_predicates.sh"), &[]);
     if pred == 0 {
         for name in PREDICATE_LAUNCHERS {
-            let rc = run_stage(repo, &predicates.join(name), &[], &mut out);
+            let rc = run_stage(repo, &predicates.join(name), &[]);
             if rc != 0 && pred == 0 {
                 pred = rc;
             }
