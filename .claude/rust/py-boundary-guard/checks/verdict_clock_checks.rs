@@ -231,7 +231,7 @@ fn self_test_passes() {
         String::from_utf8_lossy(&out.stdout)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("--self-test PASS 69 planted findings"), "{stdout}");
+    assert!(stdout.contains("--self-test PASS 72 planted findings"), "{stdout}");
 }
 
 #[test]

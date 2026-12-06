@@ -293,15 +293,25 @@ fn starts_with_year(tokens: &[Token]) -> bool {
 }
 
 fn time(tokens: &[Token], bindings: &Bindings) -> Time {
-    if let Some(at) = tokens.iter().position(|token| token.text == "-") {
+    if let Some(at) = tokens
+        .iter()
+        .rposition(|token| matches!(token.text.as_str(), "+" | "-"))
+    {
         let (left, right) = (
             time(&tokens[..at], bindings),
             time(&tokens[at + 1..], bindings),
         );
-        if left.calendar && right.calendar {
-            return left.elapsed();
-        }
-        return left.merge(right);
+        return match tokens[at].text.as_str() {
+            "+" => left.add_offset(right),
+            _ if left.calendar && right.calendar => left.elapsed(),
+            _ => left.merge(right),
+        };
+    }
+    if let Some(at) = tokens
+        .iter()
+        .rposition(|token| matches!(token.text.as_str(), "*" | "/" | "%"))
+    {
+        return time(&tokens[..at], bindings).scaled(time(&tokens[at + 1..], bindings));
     }
     let mut value = Time::default();
     for (at, token) in tokens.iter().enumerate() {

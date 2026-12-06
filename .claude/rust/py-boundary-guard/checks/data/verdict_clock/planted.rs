@@ -112,3 +112,23 @@ fn clock_types(start: Wall, recorded: Steady) {
     let _ = OffsetDateTime::now_utc() >= time::macros::datetime!(2027-01-01 0:00 UTC);
     let _ = Steady::now().elapsed() > Duration::from_secs(REVIEW_DAYS * 86_400);
 }
+
+fn record_rollover(last_day: &str, FIRST_YEAR: i32, year_month: &str) {
+    let today = Utc::now();
+    let _ = today.format("%Y%m%d").to_string() != last_day;
+    let _ = today.year() != FIRST_YEAR;
+    let _ = today.format("%Y-%m").to_string() != year_month;
+    let _ = today.format("%Y%m%d").to_string() >= "20270101".to_string();
+}
+
+fn record_deadlines(last_ns: u64, peer_us: u128, last_day: u64) {
+    const SECS_PER_DAY: u64 = 86_400;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now_ns = now.as_secs() * 1_000_000_000 + u64::from(now.subsec_nanos());
+    let _ = now_ns > last_ns;
+    let deadline_us = now.as_micros() + 20_000_000;
+    let _ = peer_us >= deadline_us;
+    let _ = now.as_secs() / SECS_PER_DAY != last_day;
+    let until_ms = 1_798_761_600_u64.saturating_sub(now.as_secs()) * 1000;
+    let _ = until_ms == 0;
+}

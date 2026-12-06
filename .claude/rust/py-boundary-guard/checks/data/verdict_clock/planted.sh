@@ -29,9 +29,9 @@ if (( $(date +%s) - run_start > 30 )); then notify_timeout; fi
 
 if [ "$(date +%Y)" -ge 2027 ]; then enable; fi
 if [ "$(date +%Y%m)" -ge 202701 ]; then enable; fi
-year_month=$(date "+%Y-%m")
-cutover_month=2027-01
-if [[ "$year_month" > "$cutover_month" ]]; then enable; fi
+ym=$(date "+%Y-%m")
+cut=2027-01
+if [[ "$ym" > "$cut" ]]; then enable; fi
 case "$(date -u +%F)" in
   2027-*) enable ;;
   202[7-9]*) enable ;;
@@ -50,3 +50,10 @@ if (( run_start - $(date +%s) <= 0 )); then measure; fi
 case "$(date -d "$reference" +%F)" in
   2027-*) decide ;;
 esac
+
+run_day=$(date -u +%Y/%m/%d)
+before_day=$(date -d "@$((before_us / 1000000))" +%Y/%m/%d)
+if [[ "$run_day" != "$before_day" ]]; then rotate_log; fi
+if [[ "$run_day" != "$last_day" ]]; then rotate_log; fi
+year_month=$(date -u +%Y-%m)
+if [[ "$year_month" != "$last_month" ]]; then rotate_log; fi

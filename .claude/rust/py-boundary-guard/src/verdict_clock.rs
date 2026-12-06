@@ -88,6 +88,21 @@ impl Time {
         }
     }
 
+    fn scaled(self, other: Self) -> Self {
+        match (self.calendar, other.calendar) {
+            (true, false) => self,
+            (false, true) => other,
+            _ => self.merge(other),
+        }
+    }
+
+    fn add_offset(self, other: Self) -> Self {
+        Self {
+            period: self.period || other.period,
+            ..self.scaled(other)
+        }
+    }
+
     fn is_calendar(self) -> bool {
         self.calendar && !self.elapsed
     }
@@ -134,6 +149,8 @@ fn date_literal(text: &str) -> bool {
     bytes.len() == 8
         && (bytes.starts_with(b"19") || bytes.starts_with(b"20"))
         && bytes.iter().all(u8::is_ascii_digit)
+        && ("01"..="12").contains(&&text[4..6])
+        && ("01"..="31").contains(&&text[6..8])
 }
 
 fn epoch_literal(text: &str) -> bool {
@@ -163,10 +180,21 @@ pub fn is_period_name(name: &str) -> bool {
     let Some((prefix, suffix)) = upper.rsplit_once('_') else {
         return false;
     };
-    !prefix.is_empty() && matches!(suffix, "DAYS" | "WEEKS" | "MONTHS" | "YEARS")
-        || upper
-            .split('_')
-            .any(|unit| matches!(unit, "DAY" | "WEEK" | "MONTH" | "YEAR"))
+    if !prefix.is_empty() && matches!(suffix, "DAYS" | "WEEKS" | "MONTHS" | "YEARS") {
+        return true;
+    }
+    let singular = upper
+        .split('_')
+        .any(|unit| matches!(unit, "DAY" | "WEEK" | "MONTH" | "YEAR"));
+    singular
+        && (upper.starts_with("ONE_")
+            || upper.split('_').any(|unit| {
+                matches!(
+                    unit,
+                    "PER" | "MS" | "US" | "NS" | "MILLIS" | "MICROS" | "NANOS" | "SEC" | "SECS"
+                        | "SECOND" | "SECONDS" | "MILLISECONDS" | "MICROSECONDS" | "NANOSECONDS"
+                )
+            }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -97,10 +97,14 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
         Expr::Binary(binary) => {
             let left = time(&binary.left, bindings);
             let right = time(&binary.right, bindings);
-            if matches!(binary.op, BinOp::Sub(_)) && left.calendar && right.calendar {
-                return left.elapsed();
+            match binary.op {
+                BinOp::Sub(_) if left.calendar && right.calendar => left.elapsed(),
+                BinOp::Add(_) => left.add_offset(right),
+                BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) | BinOp::Shl(_) | BinOp::Shr(_) => {
+                    left.scaled(right)
+                }
+                _ => left.merge(right),
             }
-            left.merge(right)
         }
         Expr::Path(path) => {
             let name = last_name(&path.path);

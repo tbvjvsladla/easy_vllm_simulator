@@ -32,3 +32,10 @@ if (new Date().getFullYear() >= 2027) enable();
 if (new Date().getUTCFullYear() >= 2027) enable();
 if (new Date(injectedNow).getUTCFullYear() >= 2027) decide();
 if (performance.now() >= 2027) notifyTimeout();
+
+const nowNs = Date.now() * 1_000_000_000;
+if (nowNs > lastNs) record();
+const deadlineUs = Date.now() * 1000 + 20_000_000;
+if (peerUs >= deadlineUs) notifyTimeout();
+if (Date.now() / DAY_MS !== last_day) rotateLog();
+if ((1798761600000 - Date.now()) * 1000 <= 0) enable();
