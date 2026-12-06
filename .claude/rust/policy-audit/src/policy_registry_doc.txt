@@ -26,11 +26,9 @@ Design (cycle2):
     component) repo-relative path; no path component (including the leaf) is a symlink
     (checked component-by-component from repo_root, fail-closed on any stat error -- git does
     NOT check this for us, which is why the symlink gate survives the rewrite); it exists as a
-    regular file; it is TRACKED in the repo_root's own git index; and its working-tree bytes
-    hash to exactly the blob that index holds (a tampered-after-review file is caught, not
-    silently trusted because the path still resolves). No usable git -- no executable, or a
-    repo_root that is not a work tree -- is EVIDENCE_GIT_UNAVAILABLE: fail-closed, never a
-    silent pass.
+    regular file; and it is TRACKED in the repo_root's own git index
+    (checked with `git ls-files --stage`). If git is unavailable or repo_root is not a work
+    tree, the check fails closed with EVIDENCE_GIT_UNAVAILABLE.
   - Evidence RELEVANCE is no longer keyword corroboration (cycle1's `EVIDENCE_NOT_RELEVANT`,
     which a single appended keyword could satisfy, and which returned zero violations on Korean-
     only clause text with zero extracted keywords). Cycle2 requires each evidence entry to name
