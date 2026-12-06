@@ -1,10 +1,10 @@
-# agent-control adapter — provider 전용 실행문법 경계 (조건부 reference)
+# agent-control adapter의 provider 전용 실행문법 경계 (조건부 reference)
 
 > **이 파일과 `scripts/providers/`만 provider-specific 평면이다.** public SKILL 본문과 다른 reference는
 > 위임 의도만 선언한다. 실행은 provider-neutral `.claude/skills/terraforming_node/scripts/agent_control.sh`(Rust `terraforming_node/rust` `agent_control`)가 request schema를 검증한 뒤
 > adapter로 라우팅한다. 정본 계약: `agent-control-request.schema.json`, `agent-control-result.schema.json`.
-> **소유 = terraforming_node**(plan_26093022 — 07-25 "agent_control = Constitution-owned" 결정은 폐기됐다: 호출자가 이 스킬의
-> relay·canary 뿐이라 기초층 런타임이 아니다). **Claude CLI 구문 격리 경계는 그대로다** — `claude` argv 의
+> **소유 = terraforming_node**(plan_26093022, 07-25 "agent_control = Constitution-owned" 결정은 폐기됐다: 호출자가 이 스킬의
+> relay·canary 뿐이라 기초층 런타임이 아니다). **Claude CLI 구문 격리 경계는 그대로다**. `claude` argv 의
 > 유일한 발행처는 `rust/src/provider_claude_code.rs` 이고, `scripts/agent_control.sh --self-test` 가 그 경계를 검사한다.
 
 ## 1. provider-neutral request
@@ -64,9 +64,9 @@ claude -p '<task>' --model <요청이 선언한 model> --output-format json --ma
 이때만 adapter가 `--output-format stream-json --verbose`로 실행하고 native 이벤트를 `raw_events`에 보존한다.
 증거용 위임은 Bash 전체를 열지 않고 선택 필드 `allowed_commands`(Claude 전용 · `Bash(...)` 괄호 안 패턴의 배열,
 예 `git status:*`)로 허용할 호출만 적는다. 그 줄이 없으면 거부됐을 명령을 고르고, 차단 명령의
-`PERMISSION_DENIED`(exit 4)는 기대 결과로 읽는다 — 허용 명령의 `tool_use`/`tool_result` 와 마지막 result 이벤트의
+`PERMISSION_DENIED`(exit 4)는 기대 결과로 읽는다. 허용 명령의 `tool_use`/`tool_result` 와 마지막 result 이벤트의
 `permission_denials` 가 함께 `raw_events` 에 남는다(계약 시험 `rust/checks/agent_control_native_events.rs`).
-요청 쪽 좁힘은 노드 settings 의 allow 와 합집합이라 허용을 줄이지 못한다 — 넓은 allow 가 있는 노드에서는 deny 에
+요청 쪽 좁힘은 노드 settings 의 allow 와 합집합이라 허용을 줄이지 못한다. 넓은 allow 가 있는 노드에서는 deny 에
 걸리는 명령을 차단 명령으로 고른다.
 최종 result·session·turn/budget 판정은 동일하며, 잘린 stream·중복 terminal result를 성공으로 바꾸지 않는다.
 필드 부재/false인 일반 호출은 기존 JSON 계약을 유지한다. 두 옵션은 Claude v1 전용이며 Codex v2에는 싣지 않는다
@@ -80,25 +80,25 @@ native tool_use/tool_result 결속과 실제 출력은 실행 증거이지, 해�
 request 의 선택 필드 `backend`(`anthropic`|`kimi`, 기본 anthropic)가 어댑터의 닫힌 열거
 `BACKEND_TO_BINARY` 를 통해 실행 바이너리를 고른다: `anthropic → claude` · `kimi → kimi-claude`.
 
-**2026-09-08 확장 — 백엔드 3종 + 러너 사다리.** `minimax` 가 더해져 열거는
+**2026-09-08 확장, 백엔드 3종 + 러너 사다리.** `minimax` 가 더해져 열거는
 `anthropic|kimi|minimax` 이고, 별칭 표 `RUNNER_ALIASES` 가 짧은 이름을 **(backend, model) 쌍**으로
 편다(`opus`·`sonnet`·`haiku` → anthropic · `kimi-claude` → kimi/`k3[1m]` · `minimax-claude` →
-minimax/`MiniMax-M3`). 백엔드별 기본 모델은 `BACKEND_DEFAULT_MODEL` 이 단일 소유한다 — 종전
+minimax/`MiniMax-M3`). 백엔드별 기본 모델은 `BACKEND_DEFAULT_MODEL` 이 단일 소유한다. 종전
 `k3[1m]` 리터럴이 `bootstrap_canary` 에 손으로 적혀 있던 것을 걷어냈다. 중립 통로는
 `agent_control.sh runners` 이며 relay 는 이것을 읽고 자기 사본을 두지 않는다.
 회전·소진의 정본은 `SKILL.md` §2.7.11 이다.
 
-**러너 평면 실패 판정**(`classify_runner_failure`) — 이 파일이 소유한다(provider 어휘). 판정은
+**러너 평면 실패 판정**(`classify_runner_failure`), 이 파일이 소유한다(provider 어휘). 판정은
 문구가 아니라 **구조**를 읽는다: `terminal_reason == "api_error"` 가 1차 신호이고
 `api_error_status`(HTTP)가 회전 여부를 가른다. ★ 실패 봉투도 `subtype == "success"` 이므로 봉투
 형태로는 갈리지 않는다(2026-09-08 실측). rc 127 = 바이너리 부재(회전 ○) · rc 255 = ssh 전송
 실패(회전 ✗). 결과는 `RUNNER_UNAVAILABLE` 이며 증거는 `output` 에 JSON 으로 실린다(스키마를
-넓히지 않는다 — PERMISSION_DENIED 선례). **모르면 회전하지 않는다.**
+넓히지 않는다. PERMISSION_DENIED 선례). **모르면 회전하지 않는다.**
 
-**2026-09-15 — 백엔드 4종.** `meta`(`meta-claude` shim · 기본 모델 `muse-spark-1.3`)가 더해졌다. 백엔드
+**2026-09-15, 백엔드 4종.** `meta`(`meta-claude` shim · 기본 모델 `muse-spark-1.3`)가 더해졌다. 백엔드
 어휘는 바이너리 표·기본모델 표·요청 스키마 enum 세 자리에 있고 `runtime_selftest` 가 셋의 일치를
 교차검증한다. `relay.sh`·`bootstrap_canary.sh` 의 `--backend` 선택지는 스키마 enum 에서 읽는다.
-⚠ shim 은 auto mode 판정 호출까지 자기 모델로 보낸다 — 대화형 세션을 shim 으로 띄울 때는 auto mode 를
+⚠ shim 은 auto mode 판정 호출까지 자기 모델로 보낸다. 대화형 세션을 shim 으로 띄울 때는 auto mode 를
 쓰지 않는다(판정 불가 오류는 권한 거부가 아니다 · 정본 `SKILL.md` §2.7.11).
 
 - 외부 backend는 현재 adapter가 `bash -ic`에서 위치 인자로 호출하므로 노드 로컬 실행 파일과
@@ -106,19 +106,19 @@ minimax/`MiniMax-M3`). 백엔드별 기본 모델은 `BACKEND_DEFAULT_MODEL` 이
   사례는 현재 interactive shell 경로의 실행 파일 필수 근거가 아니다. 엔드포인트·키·모델 슬롯은
   대상 노드 로컬 launcher가 소유하며 개인 설정과 자격증명을 메인 추적물에 복사하지 않는다.
 - backend 별 model 기본 선언은 어댑터의 `BACKEND_DEFAULT_MODEL` 이 준다(선언일 뿐이며, 실제 실행 모델은
-  결과의 `model_used` 가 기록한다 — G-A1 계약 불변).
-- shim 부재는 provider 실행 실패(`NONZERO_EXIT` + stderr 진단)로 표면화된다 — 조용한 anthropic
+  결과의 `model_used` 가 기록한다. G-A1 계약 불변).
+- shim 부재는 provider 실행 실패(`NONZERO_EXIT` + stderr 진단)로 표면화된다. 조용한 anthropic
   폴백은 없다(폴백이면 어느 모델이 돌았는지가 섞인다).
 
 - main은 explicit `work_dir`에서 local subprocess로 실행한다.
 - sub는 `ssh -- <user@host> 'cd <quoted-work_dir> && CLAUDE_CODE_RETRY_WATCHDOG=1 timeout <N> <quoted-provider-command>'`로 실행한다.
-  env 대입은 **`timeout` 앞**에 온다(뒤에 두면 `timeout` 이 `VAR=1` 을 실행 파일로 알고 즉사한다 —
+  env 대입은 **`timeout` 앞**에 온다(뒤에 두면 `timeout` 이 `VAR=1` 을 실행 파일로 알고 즉사한다.
   `runtime_selftest` 가 이 순서를 계약으로 고정한다). 자동 재개는 공식적으로 대화형 claude.ai 로그인에만
-  있고 `-p`/게이트웨이 경로에는 없다 — 있는 것은 이 재시도 변수뿐이라 서브 위임에만 켠다(2026-09-05).
+  있고 `-p`/게이트웨이 경로에는 없다. 있는 것은 이 재시도 변수뿐이라 서브 위임에만 켠다(2026-09-05).
 - `bypassPermissions`와 `--dangerously-skip-permissions`는 어떤 경로에서도 허용하지 않는다.
 - `capabilities`는 adapter 내부에서만 `Read`, `Bash`, `Edit`, `Write`로 매핑한다. `allowed_commands`가 있으면
   `execute`는 맨 `Bash` 대신 항목마다 `Bash(<패턴>)` 하나로 매핑되고, `execute`가 `capabilities`에 있어야 한다
-  (패턴에 괄호·쉼표·제어문자를 두지 않는다 — 쉼표로 잇는 도구 목록에 규칙이 더해지지 않게).
+  (패턴에 괄호·쉼표·제어문자를 두지 않는다. 쉼표로 잇는 도구 목록에 규칙이 더해지지 않게).
 - 긴 build/serve는 agent-control에 위임하지 않고 별도 감독 실행계약을 사용한다.
 
 ## 3. result와 fail-closed 판정
@@ -156,7 +156,7 @@ stdout은 항상 `agent-control-result.schema.json`의 정렬된 JSON이다. 성
 - 실패: 잘린 JSONL, 빈 최종 메시지, native failure, 권한 거부, timeout을 성공으로 바꾸지 않는다.
   미지 오류·권한 거부·효과가 발생했을 수 있는 실패는 자동 회전하지 않는다.
 
-### 3.2 추론 강도 — 슬롯 선택과 native 정책 출처
+### 3.2 추론 강도 슬롯 선택과 native 정책 출처
 
 `relay.sh --runner-effort <러너별칭>=<강도>`를 반복하여 슬롯별로 지정한다. 선택 순서는 슬롯 선언 →
 `--reasoning-effort` 공통 선언 → `default`다. 사다리·전역 선언·슬롯 선언은 각각 원장에 보존되며,

@@ -1,4 +1,4 @@
-# 오케스트레이션 — 서고 접근자 (그라운딩)
+# 그라운딩을 위한 서고 접근자
 
 > terraforming_node 스킬 reference로, SKILL.md §2.7.8의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 둔다.
 > **2026-10-19 개정(plan_26101912)**: A2A 3메시지 서고 교환(`library_request` → relay → export → attestation ·
@@ -6,20 +6,20 @@
 
 ## 목차
 
-- 무엇이 바뀌었나 — 같은 CLI, 다른 경로
-- 접근자 — manifest `library` 블록(메인·서브 동일 스키마)
-- 게이트웨이 — 서브가 얻는 것은 셸이 아니라 사서 명령 하나
-- 발급·회수 — `scripts/library_access.sh` (HITL)
-- 재발급 — 메인·서브 manifest 를 처음부터 다시 낼 때(순서)
-- 그라운딩 게이트 — 메인·서브 대칭
-- 동시성 — 정본은 `.claude/skills/wiki-desk/references/concurrency.md`
+- 동일한 CLI와 노드별 접근 경로
+- manifest `library` 접근자 블록 (메인·서브 동일 스키마)
+- 사서 명령 하나만 여는 게이트웨이
+- `scripts/library_access.sh`로 발급과 회수 (HITL)
+- 메인·서브 manifest 재발행 시 접근자 재발급
+- 메인·서브에 공통인 그라운딩 게이트
+- 동시성 정본은 `.claude/skills/wiki-desk/references/concurrency.md`
 
-### 2.7.8 서고 접근자 — 서브 wiki-desk ↔ 메인 서고 (2026-10-19 · `plan_26101912`)
+### 2.7.8 서브 wiki-desk의 메인 서고 접근 (2026-10-19 · `plan_26101912`)
 
 > 헌법 **불변식 B**의 "어떻게"다. 헌법은 *인용 없는 결정은 성립하지 않으며, 서고는 하나이고 접근점은 N개*라고 말한다.
 > 이 절은 *그 접근점이 무엇이고 누가 발급하는가*를 정한다.
 
-#### 무엇이 바뀌었나 — 같은 CLI, 다른 경로
+#### 동일한 CLI와 노드별 접근 경로
 
 | | 옛(은퇴) | 지금 |
 |---|---|---|
@@ -30,7 +30,7 @@
 
 메인 wiki-desk와 서고의 관계는 **경로만 다르고 같다**. 패키지 바이트도 같다(무결성 권위 = git · 렌더가 추적물만 복제한다).
 
-#### 접근자 — manifest `library` 블록
+#### manifest `library` 접근자 블록
 
 ```yaml
 # 메인 output/<t>/manifest.yaml
@@ -58,7 +58,7 @@ library:
 - wiki-desk `rust/src/accessor.rs`가 이 블록을 읽는다. 특화헌법 헤더 `**topology: X**` 로 `output/X/manifest.yaml`을 고르고, 브랜치에서 추론하지 않는다.
 - 블록이 없으면 local로 둔다(출처 `default:no-library-block`). 블록이 있는데 형식이 틀리면 거부한다(침묵 폴백 ✗).
 
-#### 게이트웨이 — 서브가 얻는 것은 셸이 아니라 사서 명령 하나
+#### 사서 명령 하나만 여는 게이트웨이
 
 메인 `~/.ssh/authorized_keys`에 서브 전용 키 1줄이 들어간다.
 
@@ -66,12 +66,12 @@ library:
 command="<repo>/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node <node_id>",restrict ssh-ed25519 <키> wiki-desk-gateway:<node_id>
 ```
 
-- 허용은 두 모양뿐이다. ① `wiki-desk-v1 <base64url(JSON argv)>` — 닫힌 명령 목록(query·read·tree·check·status·contract·sync)과 플래그 목록만 받는다. ② `rsync --server` 수신 — `rrsync -wo <자기 미러>`가 받는다. 그 밖(셸·임의 명령·`--sender` 반출용 rsync)은 exit 126으로 거부한다.
+- 허용은 두 모양뿐이다. ① `wiki-desk-v1 <base64url(JSON argv)>`, 닫힌 명령 목록(query·read·tree·check·status·contract·sync)과 플래그 목록만 받는다. ② `rsync --server` 수신, `rrsync -wo <자기 미러>`가 받는다. 그 밖(셸·임의 명령·`--sender` 반출용 rsync)은 exit 126으로 거부한다.
 - **node_id는 이 줄이 정한다.** 게이트웨이는 쓰기(`sync`)에 `--as <node_id>`를 못박는다. 서브는 자기 미러 `sync_staging/library_mirror/<node_id>/**`의 카드만 쓸 수 있다(C12 키별 단일 소유).
 - argv는 셸을 거치지 않는다(JSON → base64url 토큰 하나). 그래서 인용·주입 문제가 생길 자리가 없다.
 - `restrict`는 pty·포트포워딩·에이전트포워딩·X11을 모두 끈다.
 
-#### 발급·회수 — `scripts/library_access.sh`
+#### `scripts/library_access.sh`로 발급과 회수
 
 ```bash
 bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> --node <id> --plan
@@ -89,24 +89,24 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 - 이것은 노드 제어 불변식 1(무단 스캔 금지)과 충돌하지 않는다. 서브가 메인에 *쓰는* 것은 자기 문서(반입)와 자기 카드뿐이고, 상향 회수는 여전히 문서 기반이다. 메인이 서브를 읽는 통로는 이 절과 무관하다.
 - **가상 접근점**(`--node <id> --host-of <실노드>`): 실노드 호스트에 node_id가 다른 별도 키를 발급한다(한 호스트의 사서 여럿 · N-writer 실측용). 메인 `access_points.<id>.host_of`로 출처가 남고, 서브 발급본은 건드리지 않는다. 가상 사서가 쓸 library 블록은 출력 `virtual_library_block`이다. `--revoke`는 그 호스트의 가상 키 파일도 지운다.
 
-#### 재발급 — 메인·서브 manifest 를 처음부터 다시 낼 때 (2026-10-19 · `plan_26101913` 실측)
+#### 메인·서브 manifest 재발행 시 접근자 재발급 (2026-10-19 · `plan_26101913` 실측)
 
 HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선다. 순서가 판정을 바꾸므로 아래 순서를 지킨다.
 
 1. **메인 스캔**: `scan_node.sh --topology <t> --peer-ssh <user>@<sub 관리 hostname> --sub-work-dir <dir> --model-source <m> --emit-manifest --emit-sub-manifest output/<t>/sub_manifest.yaml`.
-   - multi 는 `--peer-ip <sub RoCE IP>` 와 **성능 실측**(`--bandwidth-gbps <합산> --per-port-gbps <포트당>` · onboarding §1.4 `ib_write_bw`)도 필수다 — 없으면 `pending-perf` 로 서브 manifest 발행이 거부된다(정상 차단 · 옛 실측값을 다시 넣지 않는다).
-   - `--peer-ssh` 의 host 부분이 서브 `nodes[].hostname`(서브 CLAUDE.md `SUB_HOSTNAME`)이 된다 — IP 를 넘기면 hostname 자리에 IP 가 들어간다.
+   - multi 는 `--peer-ip <sub RoCE IP>` 와 **성능 실측**(`--bandwidth-gbps <합산> --per-port-gbps <포트당>` · onboarding §1.4 `ib_write_bw`)도 필수다. 없으면 `pending-perf` 로 서브 manifest 발행이 거부된다(정상 차단 · 옛 실측값을 다시 넣지 않는다).
+   - `--peer-ssh` 의 host 부분이 서브 `nodes[].hostname`(서브 CLAUDE.md `SUB_HOSTNAME`)이 된다. IP 를 넘기면 hostname 자리에 IP 가 들어간다.
 2. **메인 manifest 병합(HITL)**: emit 블록이 **가진 키만**(중첩 키 포함) 바꾸고 나머지는 보존한다.
-   - 최상위: `library`·`host_safety`·`propagation_authorization`·`network`·모델 경로 등은 emit 블록에 없다 — 통째로 덮으면 접근자가 사라진다.
-   - 중첩: 사람이 덧붙인 하위 키도 보존한다(실측: multi `interconnect.nccl_transport: rdma` 는 emit 에 없다 — 최상위 키째 바꾸면 NCCL 전송이 socket 으로 돌아간다).
-   - ⚠ single 의 메인 `nodes[].host` 는 스캔 값(`platform.node()` = hostname)이다 — 손으로 IP 를 적어 두었다면 여기서 바뀐다. multi 는 인터커넥트 iface IP 가 나온다.
-3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다 — 1 의 서브 발급본은 병합 *전* nodes 로 library 블록을 파생했으므로(옛 host), 이 단계가 병합된 nodes 에서 서브 블록·known_hosts host 줄을 다시 쓴다. 실노드 키는 재사용한다(D11 — 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
+   - 최상위: `library`·`host_safety`·`propagation_authorization`·`network`·모델 경로 등은 emit 블록에 없다. 통째로 덮으면 접근자가 사라진다.
+   - 중첩: 사람이 덧붙인 하위 키도 보존한다(실측: multi `interconnect.nccl_transport: rdma` 는 emit 에 없다. 최상위 키째 바꾸면 NCCL 전송이 socket 으로 돌아간다).
+   - single 의 메인 `nodes[].host` 는 스캔 값(`platform.node()` = hostname)이다. 손으로 IP 를 적어 두었다면 여기서 바뀐다. multi 는 인터커넥트 iface IP 가 나온다.
+3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다. 1 의 서브 발급본은 병합 *전* nodes 로 library 블록을 파생했으므로(옛 host), 이 단계가 병합된 nodes 에서 서브 블록·known_hosts host 줄을 다시 쓴다. 실노드 키는 재사용한다(D11, 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
 4. **배달**: `render_sub_env.sh --topology <t> --sub-manifest output/<t>/sub_manifest.yaml` → `sync_to_sub.sh --branch <t> --apply`(인가 work-manifest).
 5. **확인(서브 A2A)**. wiki-desk `status`를 확인한다. 원격 `read` 출력을 메인으로 받아 메인 로컬 `read` 출력과 `cmp`로 대조한다. `sync --apply` 뒤에 질의 결과도 확인한다.
 
-회수 창(1~3 사이 접근점이 없는 동안)에 서브의 `status`·`query` 는 `{"error":"library-unreachable"}` + exit 4, `sync` 는 `not-yet-ingested` + exit 4 로 표시된다 — 발행은 막히지 않고, 재발급 뒤 다음 입고가 따라잡는다.
+회수 창(1~3 사이 접근점이 없는 동안)에 서브의 `status`·`query` 는 `{"error":"library-unreachable"}` + exit 4, `sync` 는 `not-yet-ingested` + exit 4 로 표시된다. 발행은 막히지 않고, 재발급 뒤 다음 입고가 따라잡는다.
 
-#### 그라운딩 게이트 — 메인·서브 대칭
+#### 메인·서브에 공통인 그라운딩 게이트
 
 - `campaign_init.sh --ground --utc <t>` 는 통제변인에서 파생한 질의로 사서를 부른다. 그리고 `campaigns/<id>/grounding/<utc>.json`에 request·export·attestation 모양으로 기록한다. 서브는 같은 함수가 접근자(ssh)로 메인 서고에 묻는다.
 - 판정은 `campaign_init.sh --grounding-check`(exit 4)가 한다. 이 판정은 `single_serve_up.sh`·`run_trial.sh` 진입 백스톱에서 돈다. **못 찾음(unresolved)은 통과**한다(정직한 공백은 기재 후 진행). **거절(refused = 게이트웨이 exit 126)만 차단**한다. 서고에 닿지 못한 경우는 사유를 단 unresolved로 기재한다.

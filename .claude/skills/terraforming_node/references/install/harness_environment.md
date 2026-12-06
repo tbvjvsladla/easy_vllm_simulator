@@ -1,4 +1,4 @@
-# 하네스 실행환경과 업무 권한 — §2.5.2
+# §2.5.2 하네스 실행환경과 업무 권한
 
 이 절차의 owner는 `terraforming_node`다. 신규 설치 및 provider·설정·프로젝트 신뢰·호스트 실행환경 변경 때
 적용한다. HW Flag가 FRESH여도 하네스 검증을 대신하지 않는다. 기존 manifest·캠페인·유효 승인·인증을
@@ -89,7 +89,7 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
 
 공식 계약: [Codex permissions](https://learn.chatgpt.com/docs/permissions).
 
-## 호출자 평면 — 메인 하네스가 위임 진입점을 실행할 권한 (2026-11-02 · plan_26110216)
+## 호출자 평면에서 메인 하네스가 위임을 실행할 권한 (2026-11-02 · plan_26110216)
 
 헌장 불변식("A2A 위임 권한은 두 평면")의 *어떻게*다. 위 절들은 **워커 평면**(서브 하네스가 무엇을 하는가)을
 설치한다. 이 절은 **호출자 평면**(메인 하네스가 `relay.sh` 를 사람 대행 없이 실행할 수 있는가)을 설치한다.
@@ -108,6 +108,6 @@ Claude Code auto mode 분류기가 `--permission-profile :danger-full-access` �
 - **권한 값을 호출 인자로 다시 적지 않는다.** 워커 평면 값은 relay 가 설치값에서 파생한다(§설치와 검증 4).
   위험 리터럴이 명령줄에 보이지 않으므로 호출자 분류기의 오판 표면도 줄어든다.
 - 사용자별·운영자별 추가 허용은 비추적 `settings.local.json` 에 둔다. 추적 파일에는 프로젝트 상대 경로만 쓴다(PII 4종).
-- **정적 전제**: `bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --phase caller` — 추적 여부와 누락 규칙을 낸다(exit 0 = 충족 · 4 = 사람 설치 필요).
+- **정적 전제**: `bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --phase caller`, 추적 여부와 누락 규칙을 낸다(exit 0 = 충족 · 4 = 사람 설치 필요).
 - **검증**: 새 세션(auto mode)에서 에이전트가 권한 인자 없는 relay 위임을 직접 실행하고 거부 0 으로 서브 회신을 받는다.
   거부되면 그 출처(분류기·규칙·managed)와 원문을 기록하고 사람에게 올린다. 이 검증은 실제 위임 1회로 하며 별도 ready flag 를 만들지 않는다.

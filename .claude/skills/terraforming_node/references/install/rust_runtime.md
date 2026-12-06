@@ -1,4 +1,4 @@
-# Rust 설치·빌드·기동 — §2.5.2
+# §2.5.2 Rust 설치·빌드·기동
 
 새 Linux PC와 기존 노드의 Rust pin 변경·도구 결손을 이 절차로 처리한다. HW Flag와 독립된 하네스 실행환경이다.
 main 및 등록된 sub가 각자 실행하며, topology별 서브 역할·기존 승인·캠페인·native 권한을 보존한다.
@@ -43,7 +43,7 @@ bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh
 # 배달된 공유 Q/T library와 recipe P/upstream U 정상 release 실행파일을 빌드하고 순수 native CLI를 기동한다.
 ```
 
-owner의 build 진입점은 위 helper의 동일 관리 환경으로(상속된 `EASY_VLLM_SOURCE_ROOT` 는 비운다 — 프로토타입 빌드는 cargo 를 명시 실행한다) `cargo build --release --locked`를 실행하고
+owner의 build 진입점은 위 helper의 동일 관리 환경으로(상속된 `EASY_VLLM_SOURCE_ROOT` 는 비운다. 프로토타입 빌드는 cargo 를 명시 실행한다) `cargo build --release --locked`를 실행하고
 위 자체검사와 native 건강 probe 를 수행한다. 어느 probe 가 실제로 돌았는지는 출력(`[native_probe] RAN/SKIPPED/NOT claimed`)에 남는다. Cargo.lock의 공개 의존성을 첫 빌드 때 내려받을 수 있어야 한다.
 캐시가 준비된 환경에서는 `build_rust.sh --offline`을 쓸 수 있으며, 캐시 결손은 실패로 반환한다.
 다른 관리 runtime 위치가 필요한 검증은 `--runtime-home DIR`로 명시한다.
@@ -93,7 +93,7 @@ T의 `topology_parity` 판정은 Rust 라이브러리가 처리한다. 캠페인
 옛 설정 `REPEAT_AXIS_CAMPAIGN_ADAPTER`·`REPEAT_AXIS_PYTHON`·`REPEAT_AXIS_COMPAT_ADAPTER`와 그 adapter는 쓰지 않는다(값이 있어도 읽지 않는다 · plan_26111615).
 Rust 기본 경로의 오류가 발생하면 Python으로 재시도하지 않는다. 임시 검증 probe는 배포하지 않는다.
 
-`campaign_init.sh` 런처(옛 `campaign_init` 명령줄)는 같은 B 빌드의 `campaign_init` 실행파일로 모든 인자 형태를 처리한다 —
+`campaign_init.sh` 런처(옛 `campaign_init` 명령줄)는 같은 B 빌드의 `campaign_init` 실행파일로 모든 인자 형태를 처리한다.
 읽기 두 형태(`--active`, `--derive KIND [--cell|--sweep|--context|--campaign-id VALUE]...`)·모든 writer·수명 동사·`--selftest`·`-h`·사용 오류.
 어떤 형태도 Python을 시작하지 않는다. 호출부(`broad_search.sh`·`fetch_sub_docs.sh`)는 이 런처를 부른다. 런처는 실행파일이 없거나
 실행 불가면 종료 상태 2와 빌드 안내를 반환하고, 체크아웃 루트를 파생할 프로그램 위치 `CAMPAIGN_READ_COMPAT_OWNER`(기본 이 런처)를
@@ -107,7 +107,7 @@ Rust 기본 경로의 오류가 발생하면 Python으로 재시도하지 않는
 가용성을 한 번 확인하고, 런타임이 없으면 런처의 안내를 보이며 종료 상태 2를 전파한다(게이트 호출은 출력과 상태를 버리고 비0을
 모두 info-only 4로 읽으므로 부재가 "Flag 미발급"으로 가려지지 않게 한다). 런처는 traceback 프레임이 이름 붙일 프로그램 위치
 `MANIFEST_CONTRACT_COMPAT_OWNER`(기본 이 런처)만 전달하고 인터프리터 변수(`MANIFEST_CONTRACT_PYTHON`·`MANIFEST_CONTRACT_COMPAT_PYTHON`)는
-지운다. `MANIFEST_CONTRACT_ROUTE_OBSERVER=<파일>`이 실행마다 한 줄을 남긴다. 네이티브 처리가 시작된 뒤에는 재시도하지 않는다 —
+지운다. `MANIFEST_CONTRACT_ROUTE_OBSERVER=<파일>`이 실행마다 한 줄을 남긴다. 네이티브 처리가 시작된 뒤에는 재시도하지 않는다.
 거절·미처리 예외 traceback·인코딩/쓰기 실패는 네이티브가 답한다.
 프로세스 안 판정 사용자(`render_sub_env`·`publish_install_request`·`render_dockerfile`·claim predicates)는 Rust로 옮겨 공유 T
 `role_contract::manifest_gate`를 직접 링크하므로 이 실행파일을 부르지 않는다. 실행파일의 비공개 브리지(`MANIFEST_CONTRACT_BRIDGE`, 타입 그래프 JSON)는
@@ -116,7 +116,7 @@ Rust 기본 경로의 오류가 발생하면 Python으로 재시도하지 않는
 
 턴 예산 선언 검증기의 공개 CLI 는 `terraforming_node/scripts/turn_budget.sh` 런처 → 같은 B 빌드의 `turn_budget` 실행파일이다(순수 업무는 공유 T `role-contract::turn_budget`). 예전의 Python importer(`relay`·`bootstrap_canary`)는 Rust 로 옮겨 같은 T 라이브러리를 직접 링크하므로 이 실행파일을 거치지 않는다. 실행파일이 없거나 실행 불가면 런처가 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 대체 경로는 없다. 소유자 경로 미설정·모델링되지 않은 텍스트 프로필은 업무 전에 보이는 제어 실패(상태 2)이고 `TURN_BUDGET_ROUTE_OBSERVER=<파일>` 이 실행마다 경로·PID 를 JSON 한 줄로 남긴다. 기본 스키마는 `TURN_BUDGET_OWNER_PATH`(기본 이 런처의 위치)의 어휘적 위 네 단계이며 호출마다 다시 읽는다. 실행파일의 비공개 브리지(`TURN_BUDGET_BRIDGE`)는 남아 있으나 그것을 부르던 Python 어댑터는 원본과 함께 지워졌다.
 
-`scan_node.sh` 런처는 같은 B 빌드의 `scan_node` 실행파일로 스캐너 전체를 처리한다: P1(순수 판정·manifest 조립·파일 판독 — 공유 T `role-contract::scan_node`·`scan_node_manifest`·`scan_node_files`), P2 probe(`role-contract::scan_node_probe` · 실제 호스트 명령), 명령줄(옛 argparse 인터페이스 · `--emit-manifest` 게이트·인터커넥트 스캔·피어 검사), `--self-test`(`role-contract::scan_node_selftest`), 자기 검사 `--p1-self-check`(내장된 저장 raw · `build_rust.sh` 가 빌드 뒤 실행 · `verify_distribution` 의 `terraform_scan_p1_native_selfcheck`). `verify_distribution` 의 `terraform_scan_selftest_legacy` 도 같은 런처의 `--self-test` 다. 런처는 실행파일이 없거나 실행 불가·ELF 가 아니면 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 경로·compat 원본 소유자는 없다. 실행파일 복사·일반 시작 중 암묵 빌드는 없다. 두 경계는 명시 인자다: 파일은 실제 OS, 시계는 시스템 로컬 시간대의 `%Y%m%d%H`(`localtime_r`). **미이식 경계**: `--emit-sub-manifest` 는 원본의 세 가드(명시 topology·`--peer-ssh` · gate ok·서브 관측 · `model_source`)를 지난 뒤에도 서브 manifest 를 쓰지 않고 상태 3 의 이름 붙은 오류로 멈춘다(YAML 기록과 Flag 계약을 이 단계가 모델링하지 않았다). 업무가 던진 예외는 traceback 표지와 마지막 `Class: message` 줄만 낸다(프레임 미재현). 비공개 브리지(`SCAN_NODE_BRIDGE`)·`SCAN_NODE_ROUTE_OBSERVER` 는 실행파일에 남아 있으나 그것을 부르던 Python 어댑터는 지워졌고, 지금 프로세스 안 사용자(claim predicates)는 T 라이브러리를 직접 링크한다. 정책 문구 바인딩은 T·B Rust 소스(`scan_node_manifest.rs`·`scan_node_cli.rs`)를 읽는다.
+`scan_node.sh` 런처는 같은 B 빌드의 `scan_node` 실행파일로 스캐너 전체를 처리한다: P1(순수 판정·manifest 조립·파일 판독, 공유 T `role-contract::scan_node`·`scan_node_manifest`·`scan_node_files`), P2 probe(`role-contract::scan_node_probe` · 실제 호스트 명령), 명령줄(옛 argparse 인터페이스 · `--emit-manifest` 게이트·인터커넥트 스캔·피어 검사), `--self-test`(`role-contract::scan_node_selftest`), 자기 검사 `--p1-self-check`(내장된 저장 raw · `build_rust.sh` 가 빌드 뒤 실행 · `verify_distribution` 의 `terraform_scan_p1_native_selfcheck`). `verify_distribution` 의 `terraform_scan_selftest_legacy` 도 같은 런처의 `--self-test` 다. 런처는 실행파일이 없거나 실행 불가·ELF 가 아니면 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 경로·compat 원본 소유자는 없다. 실행파일 복사·일반 시작 중 암묵 빌드는 없다. 두 경계는 명시 인자다: 파일은 실제 OS, 시계는 시스템 로컬 시간대의 `%Y%m%d%H`(`localtime_r`). **미이식 경계**: `--emit-sub-manifest` 는 원본의 세 가드(명시 topology·`--peer-ssh` · gate ok·서브 관측 · `model_source`)를 지난 뒤에도 서브 manifest 를 쓰지 않고 상태 3 의 이름 붙은 오류로 멈춘다(YAML 기록과 Flag 계약을 이 단계가 모델링하지 않았다). 업무가 던진 예외는 traceback 표지와 마지막 `Class: message` 줄만 낸다(프레임 미재현). 비공개 브리지(`SCAN_NODE_BRIDGE`)·`SCAN_NODE_ROUTE_OBSERVER` 는 실행파일에 남아 있으나 그것을 부르던 Python 어댑터는 지워졌고, 지금 프로세스 안 사용자(claim predicates)는 T 라이브러리를 직접 링크한다. 정책 문구 바인딩은 T·B Rust 소스(`scan_node_manifest.rs`·`scan_node_cli.rs`)를 읽는다.
 
 호출부의 가용성 확인: `CAMPAIGN_READ_VALIDATE_ONLY=1`은 런처의 조건부 환경 변수로, 같은 ELF·실행 비트 검사 뒤에
 네이티브·Python 업무 없이 0을 반환한다(값 1일 때만 · 다른 값과 모든 인자 형태는 종전 경로). 호출부 둘(`broad_search.sh`의
@@ -161,20 +161,20 @@ Rust/C probe 통과는 어플리케이션 이행 완료가 아니다.
 
 ## 명령 순서와 ELF 의존 (새 클론)
 
-Rust 설치(`rust_bootstrap.sh install|check`)는 어떤 검증기·Flag·ELF 에도 의존하지 않는다 — 순환이 없다. 호스트에는 `/bin/bash` 와 이 helper 가 직접 부르는 외부 명령이 있어야 한다: coreutils(`uname`·`head`·`tr`·`cat`·`env`·`realpath`·`mktemp`·`mkdir`·`rm`·`chmod`) · `grep` · `sed` · `awk`, 그리고 install 의 `curl`·`sha256sum`, check/설치 링크의 `cc`·`ar`(`ldd` 는 있을 때만 musl 판별에 쓴다). 최소 호스트라는 주장이 아니라 **실제 선행조건 목록**이며, 쓰기 직전의 가드가 부족한 도구를 이름으로 알리고 rc 4 로 멈춘다(호스트 전수 스캔은 하지 않는다). 스크립트 위치는 `dirname` 없이 bash 내장(`BASH_SOURCE`·`cd`·`pwd`)으로 해소하며 `/` 직하 절대경로도 처리한다 — 이 규약은 `rust_bootstrap.sh`·`build_rust.sh`·`build_rust_packages.sh`·`native_health_probes.sh` 와 네 launcher(`scan_node.sh`·`turn_budget.sh`·`campaign_init.sh`·`manifest_contract.sh`)에만 적용된다(기존 다른 스크립트는 그대로 `dirname` 을 쓴다). 표의 "ELF 필요" 명령은 해당 노드에서 정상 빌드를 마친 뒤에만 쓴다. 없으면 상태 2 의 빌드 안내로 눈에 띄게 실패하며 Python 대체는 없다. 진입 명령도 ELF 가 필요하므로 새 클론의 순서는 **설치 → 빌드 → 진입**이다(§0.5 토폴로지 인터뷰는 명령이 아니라 판단이므로 그 앞에 와도 된다). 빌드 전 클론에서 세 진입 런처는 업무 없이 상태 2 로 멈춘다: `scan_node.sh` 는 `[scan_node] ERROR Rust 실행파일이 없다/실행 불가: <adversarial-benchmark/rust/target/release/scan_node>` 와 `build_rust.sh` 안내, `node_role_contract.sh` 는 `[node_role_contract] ERROR normal Rust ELF missing/non-executable: <upstream-version-watch/rust/runtime/target/release/node_role_contract>`(빌드 안내 없음), `topology_parity.sh` 는 `[topology_parity] ERROR Rust 실행파일이 없다/실행 불가: <adversarial-benchmark/rust/target/release/topology_parity>`(빌드 안내 없음).
+Rust 설치(`rust_bootstrap.sh install|check`)는 어떤 검증기·Flag·ELF 에도 의존하지 않는다. 순환이 없다. 호스트에는 `/bin/bash` 와 이 helper 가 직접 부르는 외부 명령이 있어야 한다: coreutils(`uname`·`head`·`tr`·`cat`·`env`·`realpath`·`mktemp`·`mkdir`·`rm`·`chmod`) · `grep` · `sed` · `awk`, 그리고 install 의 `curl`·`sha256sum`, check/설치 링크의 `cc`·`ar`(`ldd` 는 있을 때만 musl 판별에 쓴다). 최소 호스트라는 주장이 아니라 **실제 선행조건 목록**이며, 쓰기 직전의 가드가 부족한 도구를 이름으로 알리고 rc 4 로 멈춘다(호스트 전수 스캔은 하지 않는다). 스크립트 위치는 `dirname` 없이 bash 내장(`BASH_SOURCE`·`cd`·`pwd`)으로 해소하며 `/` 직하 절대경로도 처리한다. 이 규약은 `rust_bootstrap.sh`·`build_rust.sh`·`build_rust_packages.sh`·`native_health_probes.sh` 와 네 launcher(`scan_node.sh`·`turn_budget.sh`·`campaign_init.sh`·`manifest_contract.sh`)에만 적용된다(기존 다른 스크립트는 그대로 `dirname` 을 쓴다). 표의 "ELF 필요" 명령은 해당 노드에서 정상 빌드를 마친 뒤에만 쓴다. 없으면 상태 2 의 빌드 안내로 눈에 띄게 실패하며 Python 대체는 없다. 진입 명령도 ELF 가 필요하므로 새 클론의 순서는 **설치 → 빌드 → 진입**이다(§0.5 토폴로지 인터뷰는 명령이 아니라 판단이므로 그 앞에 와도 된다). 빌드 전 클론에서 세 진입 런처는 업무 없이 상태 2 로 멈춘다: `scan_node.sh` 는 `[scan_node] ERROR Rust 실행파일이 없다/실행 불가: <adversarial-benchmark/rust/target/release/scan_node>` 와 `build_rust.sh` 안내, `node_role_contract.sh` 는 `[node_role_contract] ERROR normal Rust ELF missing/non-executable: <upstream-version-watch/rust/runtime/target/release/node_role_contract>`(빌드 안내 없음), `topology_parity.sh` 는 `[topology_parity] ERROR Rust 실행파일이 없다/실행 불가: <adversarial-benchmark/rust/target/release/topology_parity>`(빌드 안내 없음).
 
 | 단계 | 명령 | Rust ELF |
 |---|---|---|
 | 설치 | `rust_bootstrap.sh install → check` | 불필요 |
 | 빌드 | `build_rust.sh`(B) → `build_rust_packages.sh`(terraforming_node/rust · Q/T 라이브러리 · P · U · 정책 crate) | 산출 |
-| 진입 | `scan_node.sh --topology single\|multi [--emit-manifest]` · `node_role_contract.sh` · `topology_parity.sh` | **B**(`scan_node`·`topology_parity` — `build_rust.sh`) · **U**(`node_role_contract` — `build_rust_packages.sh`). 빌드 전 클론에서는 셋 다 업무 없이 상태 2 로 멈춘다(아래) |
+| 진입 | `scan_node.sh --topology single\|multi [--emit-manifest]` · `node_role_contract.sh` · `topology_parity.sh` | **B**(`scan_node`·`topology_parity`, `build_rust.sh`) · **U**(`node_role_contract`, `build_rust_packages.sh`). 빌드 전 클론에서는 셋 다 업무 없이 상태 2 로 멈춘다(아래) |
 | 진입(조건부 preflight) | `staleness_gate.sh` | **terraforming_node/rust**(`staleness_gate` ELF · `build_rust_packages.sh`) |
-| 서브 manifest·렌더 | `scan_node.sh --assemble-sub-manifest|--confirm-sub-manifest`(서브 자기조립·확인 적기) · `render_sub_env.sh --verify-sub-assembly`(메인 감독 대조) · `scan_node.sh --emit-sub-manifest`(메인 쪽 경계 — 세 가드 뒤 상태 3 · 퇴역 후보) · `render_sub_env.sh --sub-manifest\|--self-test` · `render_dockerfile.sh` · `publish_install_request.sh` | **B**(`scan_node`) · **terraforming_node/rust**(`render_sub_env`·`publish_install_request`) · **U**(`render_dockerfile`) — 계약 판정은 각 ELF 안의 T `role_contract::manifest_gate` |
+| 서브 manifest·렌더 | `scan_node.sh --assemble-sub-manifest|--confirm-sub-manifest`(서브 자기조립·확인 적기) · `render_sub_env.sh --verify-sub-assembly`(메인 감독 대조) · `scan_node.sh --emit-sub-manifest`(메인 쪽 경계, 세 가드 뒤 상태 3 · 퇴역 후보) · `render_sub_env.sh --sub-manifest\|--self-test` · `render_dockerfile.sh` · `publish_install_request.sh` | **B**(`scan_node`) · **terraforming_node/rust**(`render_sub_env`·`publish_install_request`) · **U**(`render_dockerfile`), 계약 판정은 각 ELF 안의 T `role_contract::manifest_gate` |
 | 카나리·위임 | `bootstrap_canary.sh --phase discovery\|permissions` · `relay.sh` | **terraforming_node/rust**(`bootstrap_canary`·`relay` ELF · 턴 예산은 그 안의 T `role_contract::turn_budget`) |
 | 벤치 Flag 게이트 | `run_bench.sh` · `lite_bench.sh` (`manifest_contract.sh`) | **manifest_contract**(B · 그 노드) |
 | 정책·배포 검사 | `claim_predicates.sh` · `verify_distribution.sh` 의 render/turn_budget/relay/canary/scan 자체검사 | **policy-predicates**(`claim_predicates`) · **policy-distribution**(`verify_distribution`) · 그리고 자체검사 목록이 부르는 각 런처의 ELF(B `manifest_contract`·`turn_budget`·`scan_node` · terraforming_node/rust `render_sub_env`·`relay`·`bootstrap_canary` 등) |
-| pre-commit 훅 | `.claude/hooks/pre-commit` → `runtime_selftest.sh --tripwires-only` (crate `.claude/rust/policy-selftest` 의 `runtime_selftest` ELF · 2026-11-16 Rust 이식 — Python 을 띄우지 않는다) · `py_boundary_guard.sh check --staged-additions`(crate `.claude/rust/py-boundary-guard`) | **policy-selftest** · **py-boundary-guard**(둘 다 `build_rust_packages.sh` 정상 빌드) — 훅 배선(onboarding 0.5.9)은 그 노드의 정상 빌드 뒤에 한다. 미빌드 노드에서 훅을 켠 채 커밋이 거부되는 것은 정상 차단이며 `--no-verify` 로 우회하지 않는다 |
-| 서브 권한 카나리 | `harness_permission_probe.sh` | **terraforming_node/rust**(그 노드 · `harness_permission_probe` ELF) — 2026-11-16 Rust 이식: manifest·compose YAML 은 ELF 가 직접 읽는다(예전의 배달 Python 리더 `manifest_contract_compat_owner.py` 실행·무결성 핀은 실행할 Python 이 없어져 걷혔다). ELF 가 없거나 실행 불가면 런처가 status 2 + 빌드 안내로 멈춘다 — `unobserved` 로 가리지 않는다 |
+| pre-commit 훅 | `.claude/hooks/pre-commit` → `runtime_selftest.sh --tripwires-only` (crate `.claude/rust/policy-selftest` 의 `runtime_selftest` ELF · 2026-11-16 Rust 이식, Python 을 띄우지 않는다) · `py_boundary_guard.sh check --staged-additions`(crate `.claude/rust/py-boundary-guard`) | **policy-selftest** · **py-boundary-guard**(둘 다 `build_rust_packages.sh` 정상 빌드), 훅 배선(onboarding 0.5.9)은 그 노드의 정상 빌드 뒤에 한다. 미빌드 노드에서 훅을 켠 채 커밋이 거부되는 것은 정상 차단이며 `--no-verify` 로 우회하지 않는다 |
+| 서브 권한 카나리 | `harness_permission_probe.sh` | **terraforming_node/rust**(그 노드 · `harness_permission_probe` ELF), 2026-11-16 Rust 이식: manifest·compose YAML 은 ELF 가 직접 읽는다(예전의 배달 Python 리더 `manifest_contract_compat_owner.py` 실행·무결성 핀은 실행할 Python 이 없어져 걷혔다). ELF 가 없거나 실행 불가면 런처가 status 2 + 빌드 안내로 멈춘다. `unobserved` 로 가리지 않는다 |
 
 wiki-desk가 도구 평면에 있는 서브는 배달된 wiki-desk 소스와 Q 의존으로 `build_rust_packages.sh --offline`을 실행한다. 서고 질의는 현지에서 빌드된 wiki-desk ELF를 시작한다. 서브의 권한 카나리 ELF(`harness_permission_probe`)가 없으면 런처는 분명한 오류(status 2)로 멈춘다.
 
