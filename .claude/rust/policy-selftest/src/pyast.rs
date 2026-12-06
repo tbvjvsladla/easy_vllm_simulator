@@ -410,7 +410,6 @@ fn scan_string(s: &[char], i: usize, end: usize, prefix: &str, line: usize) -> R
     let q = s[i];
     let triple = i + 2 < end && s[i + 1] == q && s[i + 2] == q;
     let qlen = if triple { 3 } else { 1 };
-    let raw = prefix.contains('r');
     let fstr = prefix.contains('f');
     let mut j = i + qlen;
     let mut line = line;
@@ -459,8 +458,7 @@ fn scan_string(s: &[char], i: usize, end: usize, prefix: &str, line: usize) -> R
             continue;
         }
         if c == q && (!triple || (j + 2 < end && s[j + 1] == q && s[j + 2] == q)) {
-            let _ = raw;
-            return Ok((bs, j, j + qlen, line));
+                    return Ok((bs, j, j + qlen, line));
         }
         j += 1;
     }
@@ -2073,7 +2071,6 @@ impl<'a> Parser<'a> {
             j += 1;
             let spec_line = l;
             let mut spec_parts = Vec::new();
-            let spec_start = j;
             // format spec until the matching `}` with nested fields
             loop {
                 if j >= end {
@@ -2094,7 +2091,6 @@ impl<'a> Parser<'a> {
                     _ => j += 1,
                 }
             }
-            let _ = spec_start;
             ch.push(Node::new(Kind::JoinedStr, spec_line, l, spec_parts));
         }
         if j < end && s[j] == '}' {
@@ -2113,15 +2109,10 @@ fn is_keyword(n: &str) -> bool {
     )
 }
 
-fn line_of(s: &[char], idx: usize, base_idx: usize, base_line: usize) -> usize {
-    base_line + s[base_idx..idx].iter().filter(|&&c| c == '\n').count()
-}
-
 /// Parse the expression text `s[st..end]` (an f-string field) whose first char is on `line`.
 fn parse_expr_range(s: &[char], st: usize, end: usize, line: usize) -> R<Node> {
     let lex = Lexer { s, i: st, end, line, toks: Vec::new(), depth: 0, indents: vec![0], at_line_start: false, expr_mode: true };
     let toks = lex.run()?;
-    let _ = line_of;
     let mut p = Parser { src: s, t: toks, p: 0 };
     let e = if p.is_kw("yield") { p.yield_expr()? } else { p.star_expressions()? };
     if !matches!(p.tk(), Tk::End) {

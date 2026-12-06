@@ -500,7 +500,11 @@ pub fn self_test() -> i32 {
         ),
     );
     w(".claude/rules/workflow.md", &format!("# w\n{shared}\n"));
-    let _ = gitx::git(&root, &["add", "-A"]);
+    let add = gitx::git(&root, &["add", "-A"]);
+    if add.code != 0 {
+        eprint!("{}", add.err_text());
+        return 1;
+    }
     let res = lint(&root);
     let dup_files: Vec<Vec<String>> = res.dups.iter().map(|d| d.files.clone()).collect();
     let want = vec![

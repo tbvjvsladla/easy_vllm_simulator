@@ -493,11 +493,6 @@ pub fn digest_identity_literals(text: &str, rel: &str) -> BTreeSet<String> {
         return raw;
     }
     let full = pytext::re(r"\A(?:(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64}))\z");
-    let full = {
-        // `_HEX_CONST_RE.fullmatch(...)`
-        let _ = &full;
-        full
-    };
     let mut material: Vec<String> = parsed.numeric_tokens.clone();
     for row in rows {
         let mut row = row.clone();

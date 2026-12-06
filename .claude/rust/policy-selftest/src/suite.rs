@@ -241,7 +241,8 @@ pub fn nested_worktree_isolation() -> R<()> {
                 "backup scan did not catch current-tree violation".into(),
             ));
         }
-        let _ = std::fs::remove_file(&cb);
+        std::fs::remove_file(&cb)
+            .map_err(|e| Fail::Selftest(format!("remove {}: {e}", cb.display())))?;
         let pb = root.join(".claude/policies/runtime/current.orig");
         write(&pb, "canonical violation\n");
         if expect_fail(tw::no_backup_artifacts(&root))?.is_none() {
