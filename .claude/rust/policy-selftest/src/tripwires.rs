@@ -891,15 +891,12 @@ pub fn no_duplicate_certificates(root: &Path) -> R<()> {
     dups.sort_by(|a, b| a.1[0].cmp(&b.1[0]));
     let mut lines = Vec::new();
     for (key, rels) in &dups {
-        let digests: BTreeSet<String> = rels
+        let texts: BTreeSet<&str> = certs
             .iter()
-            .map(|r| {
-                hex(&Sha256::digest(
-                    std::fs::read(root.join(r)).unwrap_or_default(),
-                ))
-            })
+            .filter(|(rel, _)| rels.binary_search(rel).is_ok())
+            .map(|(_, text)| text.as_str())
             .collect();
-        let kind = if digests.len() == 1 {
+        let kind = if texts.len() == 1 {
             "byte-identical (duplicate layer — delete all but one)"
         } else {
             "DIFFERENT bytes for the same measurement (publication-chain defect)"
