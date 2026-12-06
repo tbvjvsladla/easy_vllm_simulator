@@ -60,9 +60,11 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | 바이트 스트림 경로(stdin→stdout 원문 전달, 파일 목록을 줄로 나르는 파이프, 해시·복사 대상) | `std::io::Read`/`Write`·`Vec<u8>`, 줄 나눔은 `split(b'\n')` | 텍스트로 디코딩하지 않는다. 원문 바이트를 그대로 나른다 |
 | 로그·진단에 외부 텍스트를 담을 때(자식 프로세스 stderr 꼬리 등) | `String::from_utf8_lossy` | 허용(L3). 단 그 줄을 소비자가 기계로 읽으면(L1) 손실 변환을 쓰지 않는다 |
 
-Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`). `crosscheck_model_card`의 `model`,
+Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-261122:h89`).
+`crosscheck_model_card`의 `model`·`model_dir`,
 `parse_model_config`의 `model_path_container`·`model_path_host`·`model_id`, `escalation_predicate`의 `evidence_source`,
-`parse_vllm_log`의 `attention_backend_used`와 `raw_matched.attention_backend_used`는 비UTF-8 원시 바이트를 출력에 그대로 쓴다.
+`parse_vllm_log`의 `attention_backend_used`·`raw_matched.attention_backend_used`,
+`run_trial`의 `log_path`(실제 세션·mock)는 비UTF-8 원시 바이트를 출력에 그대로 쓴다.
 
 - 지금은 세 관례가 섞여 있다: surrogateescape `PyStr`(sweep-stop 41·recipe 17·upstream 10 파일), `to_string_lossy`(policy-gate·policy-selftest·terraforming),
   `std::env::args()`(policy-audit·distribution·publisher·predicates·hint-publisher와 `*_api`·`*_bench` bin들). 이전한 크레이트는 위 표 하나로 맞춘다.
