@@ -2949,8 +2949,7 @@ pub fn derive_j(
                 continue;
             }
         }
-        if let Some(n) = node.as_ref().filter(|n| n.is_document()) {
-            let _ = n;
+        if node.as_ref().is_some_and(|n| n.is_document()) {
             if !exempt && !corpus.slug_hit(path, &pat)? {
                 rej_filter.insert(path.clone());
                 continue;
@@ -3614,7 +3613,6 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
         );
     };
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-    let mut counts_order: Vec<String> = Vec::new();
     match excerpt_counts {
         J::Dict(m) => {
             for (k, v) in m.iter() {
@@ -3624,9 +3622,6 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
                     _ => continue,
                 };
                 if n > 0 {
-                    if !counts.contains_key(k) {
-                        counts_order.push(k.to_string());
-                    }
                     counts.insert(k.to_string(), n);
                 }
             }
@@ -3639,7 +3634,6 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
             ))
         }
     }
-    let _ = counts_order;
     let mut docs = Vec::new();
     let mut doc_paths: BTreeSet<String> = BTreeSet::new();
     for d in full["documents"].items() {

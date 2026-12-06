@@ -750,8 +750,6 @@ fn _selftest_collect_late_naming(c: &mut Ck) -> HR<()> {
             &docker,
         )
     };
-    let nfj = |v: &J| -> J { v.clone() };
-    let _ = nfj;
     super::hooks::with(
         |h| h.collect = Some(observed.clone()),
         || -> HR<()> {

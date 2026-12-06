@@ -3307,7 +3307,6 @@ pub fn _build_context_map(c: &_Ctx, slots: &J, sel: &J, native_triplet: &J) -> H
                 continue;
             }
             if let Some(part) = rel_f.strip_prefix(_PARENT_PREFIX) {
-                let _ = _parent_build(c)?;
                 let mut cp = part.strip_prefix("context/").map(str::to_string);
                 let mut croot: Option<String> = cp
                     .as_ref()

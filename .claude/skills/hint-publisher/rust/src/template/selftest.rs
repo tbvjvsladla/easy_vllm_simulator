@@ -4003,6 +4003,5 @@ sweep verdict.json(fixture) |",
     st.ck("cited_sources: 발췌 수(계보 문서) · 출처 경로(서명 · hint-event) — 봉인 스냅샷 · LINEAGE 요약 입력",
         cs["excerpt_counts"].get(plan_p).and_then(J::as_i64).unwrap_or(0) >= 1 && csp.iter().any(|p| p == tl_p) && csp.iter().any(|p| p == log_p)
             && csp.iter().all(|p| !p.starts_with("artifacts/")));
-    let _ = (&t01, &t03, &l00);
     Ok(())
 }

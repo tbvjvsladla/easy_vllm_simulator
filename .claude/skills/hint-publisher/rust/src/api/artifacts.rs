@@ -445,9 +445,6 @@ pub fn call(c: &Call) -> Option<Res> {
             &J::Null,
         ),
         "selftest" => Ok(J::from(a::selftest())),
-        _ => {
-            let _ = enc_path;
-            return None;
-        }
+        _ => return None,
     })
 }

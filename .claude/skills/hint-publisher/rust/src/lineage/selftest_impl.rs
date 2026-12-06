@@ -258,8 +258,8 @@ pub fn selftest() -> Vec<String> {
     }
     let w = |rel_path: &str, text: &str| {
         let p = repo.join(rel_path);
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(&p, text);
+        std::fs::create_dir_all(p.parent().unwrap()).expect("create lineage fixture directory");
+        std::fs::write(&p, text).expect("write lineage fixture");
     };
     let dumps = |v: &J| crate::value::dumps_unicode(v);
     let dumps_ascii = |v: &J| crate::value::dumps_default(v);
@@ -1017,7 +1017,9 @@ pub fn selftest() -> Vec<String> {
         };
         *corp.sf.borrow_mut() = Some(SiblingFilter::new(&[J::from("c1-a")]));
         for (i, tok) in order.iter().enumerate() {
-            let _ = corp.sf_keep(&format!("src{i}"), tok, &mem2);
+            if let Err(e) = corp.sf_keep(&format!("src{i}"), tok, &mem2) {
+                c.ck(&format!("형제 필터 픽스처 {tok}: {e}"), false);
+            }
         }
         let sf = corp.sf.borrow();
         recs2.push(

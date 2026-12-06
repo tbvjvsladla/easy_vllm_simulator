@@ -3317,7 +3317,6 @@ pub fn drive_publisher(
     let gu = core::require_utc(generated_utc.as_str(), "--generated-utc")?;
     let topic = ps(topic);
     let inputs = draft_dir.join("inputs");
-    let cell = ps(&ev["cell"]);
     // ── 판정(부수효과 0) ──
     let qual = qualification(ev)?;
     let narr = _narratives(ev)?;
@@ -3611,7 +3610,6 @@ pub fn drive_publisher(
         }
         _publisher(&repo, "publish-lite-report", &a, &[0])?;
     }
-    let _ = cell;
     let record = _record(&repo, &topic)?;
     _write_pii_and_runtime(&repo, &record, &inputs, &terms, &qual, &rt_ident, &rt_src)?;
     _finalize(&repo, &topic, &inputs)

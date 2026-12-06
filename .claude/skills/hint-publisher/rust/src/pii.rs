@@ -1873,7 +1873,7 @@ pub fn selftest() -> Vec<String> {
     let base = td.path().to_path_buf();
     // ── 용어 파일
     let repo = base.join("repo");
-    let _ = std::fs::create_dir_all(repo.join(".claude"));
+    std::fs::create_dir_all(repo.join(".claude")).expect("create terms fixture directory");
     ck(
         "용어 파일 부재 = None",
         matches!(load_pii_terms(&repo), Ok(None)),
@@ -1882,10 +1882,11 @@ pub fn selftest() -> Vec<String> {
         "★용어 파일 부재 = 배포면 차단(K11)",
         code_of(require_terms(&repo)).as_deref() == Some("HINT_PII_TERMS_ABSENT"),
     );
-    let _ = std::fs::write(
+    std::fs::write(
         repo.join(core::REL_PII_TERMS),
         "# 주석\n\n  forbidden-secret-token  \nOpFixtureName\n",
-    );
+    )
+    .expect("write terms fixture");
     let parsed = sv(&["forbidden-secret-token", "OpFixtureName"]);
     ck(
         "용어 파일 파싱(주석·빈 줄·공백)",
@@ -1896,15 +1897,18 @@ pub fn selftest() -> Vec<String> {
         require_terms(&repo).ok() == Some(parsed.clone()),
     );
     let broken = base.join("broken");
-    let _ = std::fs::create_dir_all(broken.join(".claude"));
-    let _ = std::fs::write(broken.join(core::REL_PII_TERMS), b"\xff\xfe\x00bad");
+    std::fs::create_dir_all(broken.join(".claude"))
+        .expect("create malformed terms fixture directory");
+    std::fs::write(broken.join(core::REL_PII_TERMS), b"\xff\xfe\x00bad")
+        .expect("write malformed terms fixture");
     ck(
         "★깨진 용어 파일은 부재가 아니라 결함",
         code_of(load_pii_terms(&broken)).as_deref() == Some("HINT_PII_TERMS_UNREADABLE"),
     );
     let empty = base.join("empty");
-    let _ = std::fs::create_dir_all(empty.join(".claude"));
-    let _ = std::fs::write(empty.join(core::REL_PII_TERMS), "# 리터럴 없음\n");
+    std::fs::create_dir_all(empty.join(".claude")).expect("create empty terms fixture directory");
+    std::fs::write(empty.join(core::REL_PII_TERMS), "# 리터럴 없음\n")
+        .expect("write empty terms fixture");
     ck(
         "빈 용어 파일은 '있음'(선언)",
         require_terms(&empty).ok() == Some(Vec::new()),
@@ -1912,19 +1916,22 @@ pub fn selftest() -> Vec<String> {
 
     // ── 트리 스캔
     let pay = base.join("payload");
-    let _ = std::fs::create_dir_all(pay.join("artifacts").join("compose"));
-    let _ = std::fs::write(
+    std::fs::create_dir_all(pay.join("artifacts").join("compose"))
+        .expect("create payload fixture directory");
+    std::fs::write(
         pay.join("00-hint.md"),
         format!("# 지도\n§{sec} 참조\n경로 {nas}\n"),
-    );
-    let _ = std::fs::write(
+    )
+    .expect("write payload hint fixture");
+    std::fs::write(
         pay.join("artifacts/compose/docker-compose.yaml"),
         &compose_line,
-    );
+    )
+    .expect("write payload compose fixture");
     let mut blob = b"\xff\xfe\x00".to_vec();
     blob.extend_from_slice(nas.as_bytes());
-    let _ = std::fs::write(pay.join("artifacts/blob.bin"), blob);
-    let _ = std::fs::write(pay.join("clean.md"), "정상 문서\n");
+    std::fs::write(pay.join("artifacts/blob.bin"), blob).expect("write payload blob fixture");
+    std::fs::write(pay.join("clean.md"), "정상 문서\n").expect("write clean payload fixture");
     let tree = |root: &Path,
                 terms: Option<&[String]>,
                 prof: &str,
@@ -1973,10 +1980,11 @@ pub fn selftest() -> Vec<String> {
         tree(&pay, None, "deploy", true, None, Some(&mut sink2)).ok()
             == tree(&pay, None, "deploy", true, None, Some(&mut sink2)).ok(),
     );
-    let _ = std::os::unix::fs::symlink(
+    std::os::unix::fs::symlink(
         format!("/{}/{}", "home", "op-fixture/secret"),
         pay.join("link"),
-    );
+    )
+    .expect("create payload symlink fixture");
     ck(
         "★심링크는 링크 문자열(git 이 싣는 바이트)을 스캔한다",
         tree(&pay, None, "deploy", true, None, Some(&mut sink2))
@@ -2340,8 +2348,9 @@ pub fn selftest() -> Vec<String> {
 
     // ★용어가 표지 안에 들어가면 차단(멱등 붕괴 · 치환된 본문이 다시 걸림)
     let coll = base.join("coll");
-    let _ = std::fs::create_dir_all(coll.join(".claude"));
-    let _ = std::fs::write(coll.join(core::REL_PII_TERMS), "node\n");
+    std::fs::create_dir_all(coll.join(".claude")).expect("create substitution fixture directory");
+    std::fs::write(coll.join(core::REL_PII_TERMS), "node\n")
+        .expect("write substitution collision fixture");
     let r = substitution_table(&coll, &manifest);
     ck(
         "★용어-표지 충돌 차단",

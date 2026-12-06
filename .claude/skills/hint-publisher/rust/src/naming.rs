@@ -4227,23 +4227,25 @@ pub fn selftest() -> Vec<String> {
             "★어휘표 부재 = HINT_VOCAB_ABSENT",
             code(load_vocab(r)).as_deref() == Some("HINT_VOCAB_ABSENT")
         );
-        let _ = std::fs::create_dir_all(r.join("hints"));
-        let _ = std::fs::write(r.join(core::REL_VOCAB), "{not json");
+        let malformed_fixture = std::fs::create_dir_all(r.join("hints"))
+            .and_then(|()| std::fs::write(r.join(core::REL_VOCAB), "{not json"));
         ck!(
             "★어휘표 깨짐 = HINT_VOCAB_ABSENT",
-            code(load_vocab(r)).as_deref() == Some("HINT_VOCAB_ABSENT")
+            malformed_fixture.is_ok()
+                && code(load_vocab(r)).as_deref() == Some("HINT_VOCAB_ABSENT")
         );
         let mut broken = _fixture_vocab();
         if let Some(J::List(l)) = broken.get_mut("kv").and_then(|k| k.get_mut("fp8e5m2")) {
             l.push(J::from("FP8_E4M3"));
         }
-        let _ = std::fs::write(
+        let duplicate_fixture = std::fs::write(
             r.join(core::REL_VOCAB),
             crate::value::dumps_default(&broken),
         );
         ck!(
             "★원문 하나가 두 토큰에 걸리면 HINT_VOCAB_ABSENT",
-            code(load_vocab(r)).as_deref() == Some("HINT_VOCAB_ABSENT")
+            duplicate_fixture.is_ok()
+                && code(load_vocab(r)).as_deref() == Some("HINT_VOCAB_ABSENT")
         );
         let push_alias = |axis: &str, tok: &str, a: &str| {
             let mut b = _fixture_vocab();

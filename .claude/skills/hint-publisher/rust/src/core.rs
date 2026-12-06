@@ -991,13 +991,14 @@ pub fn selftest() -> Vec<String> {
     );
     let td = TempDir::new("hintlib-core-");
     let d = td.path();
-    let _ = std::fs::write(d.join("bench_c.json"), "{}");
-    let _ = std::fs::write(d.join("guidellm_c.json"), "{}");
+    std::fs::write(d.join("bench_c.json"), "{}").expect("write benchmark fixture");
+    std::fs::write(d.join("guidellm_c.json"), "{}").expect("write GuideLLM fixture");
     ck(
         "도구 기록 없음 → 판정 안 함(옛 배치)",
         level_raw_is_measured_tool(&d.join("bench_c.json"), "c"),
     );
-    let _ = std::fs::write(d.join("bench_tool_c.json"), "{\"tool\": \"guidellm\"}");
+    std::fs::write(d.join("bench_tool_c.json"), "{\"tool\": \"guidellm\"}")
+        .expect("write benchmark tool fixture");
     ck(
         "★음성대조 GuideLLM 레벨의 옛 vllm 원시 → 이 측정 아님",
         !level_raw_is_measured_tool(&d.join("bench_c.json"), "c"),

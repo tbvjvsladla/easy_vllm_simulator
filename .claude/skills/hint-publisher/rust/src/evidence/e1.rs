@@ -3533,10 +3533,7 @@ pub fn dataset_provenance(repo: &Path, ev: &J) -> HR<J> {
 pub fn _surface(v: &J) -> HR<Option<String>> {
     Ok(match v {
         J::Null => None,
-        J::Str(s) if unobs(v) => {
-            let _ = s;
-            None
-        }
+        J::Str(_) if unobs(v) => None,
         J::Bool(b) => Some(if *b { "true" } else { "false" }.into()),
         J::Int(_) | J::Float(_) => Some(v.repr()),
         other => Some(pstrip(&other.display()).to_string()).filter(|s| !s.is_empty()),

@@ -2894,7 +2894,8 @@ fn _selftest_git(tmp: &Path, c: &mut Ck) -> HR<()> {
         "★allowlist 밖 파일 = HINT_PAYLOAD_TREE_OUTSIDE_ALLOWLIST",
         expect_code(|| payload_files(pay), "HINT_PAYLOAD_TREE_OUTSIDE_ALLOWLIST"),
     );
-    let _ = std::fs::remove_file(pay.join("notes.txt"));
+    let notes = pay.join("notes.txt");
+    std::fs::remove_file(&notes).map_err(|e| core::io_err(&e, &notes))?;
     mkdirs(&pay.join("artifacts/unknown"))?;
     write_text(&pay.join("artifacts/unknown/x.sh"), "x\n")?;
     c.ck(
@@ -2918,7 +2919,8 @@ fn _selftest_git(tmp: &Path, c: &mut Ck) -> HR<()> {
         "★필수 부재 = HINT_PAYLOAD_REQUIRED_ABSENT",
         expect_code(|| payload_files(pay), "HINT_PAYLOAD_REQUIRED_ABSENT"),
     );
-    let _ = std::fs::write(pay.join("LINEAGE.json"), &lin);
+    let lineage = pay.join("LINEAGE.json");
+    std::fs::write(&lineage, &lin).map_err(|e| core::io_err(&e, &lineage))?;
     let b03 = std::fs::read(pay.join("03-benchmark.md")).unwrap_or_default();
     let pj = std::fs::read(pay.join(PAYLOAD_JSON)).unwrap_or_default();
     let _ = std::fs::remove_file(pay.join("03-benchmark.md"));
@@ -2947,8 +2949,10 @@ fn _selftest_git(tmp: &Path, c: &mut Ck) -> HR<()> {
             && required_top(&J::Null)? == full
             && required_top(&jd! {"cell_grade" => "full"})? == full,
     );
-    let _ = std::fs::write(pay.join(PAYLOAD_JSON), &pj);
-    let _ = std::fs::write(pay.join("03-benchmark.md"), &b03);
+    let payload_json = pay.join(PAYLOAD_JSON);
+    std::fs::write(&payload_json, &pj).map_err(|e| core::io_err(&e, &payload_json))?;
+    let benchmark = pay.join("03-benchmark.md");
+    std::fs::write(&benchmark, &b03).map_err(|e| core::io_err(&e, &benchmark))?;
 
     let msg = commit_message(pay, _FX_UTC)?;
     c.ck(

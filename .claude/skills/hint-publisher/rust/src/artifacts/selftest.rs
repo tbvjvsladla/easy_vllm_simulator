@@ -323,14 +323,21 @@ impl DockerRunner for FakeImage {
             let dest = PathBuf::from(&a[a.len() - 1]);
             match self.fs.iter().find(|(k, _)| *k == src).map(|x| x.1.clone()) {
                 Some(FsEnt::Dir(files)) => {
-                    let _ = std::fs::create_dir_all(&dest);
+                    if let Err(e) = std::fs::create_dir_all(&dest) {
+                        return Ok(proc_(1, "", &format!("create {}: {e}", dest.display())));
+                    }
                     for (n, b) in files {
-                        let _ = std::fs::write(dest.join(n), b);
+                        let path = dest.join(n);
+                        if let Err(e) = std::fs::write(&path, b) {
+                            return Ok(proc_(1, "", &format!("write {}: {e}", path.display())));
+                        }
                     }
                     return Ok(proc_(0, "", ""));
                 }
                 Some(FsEnt::File(b)) => {
-                    let _ = std::fs::write(&dest, b);
+                    if let Err(e) = std::fs::write(&dest, b) {
+                        return Ok(proc_(1, "", &format!("write {}: {e}", dest.display())));
+                    }
                     return Ok(proc_(0, "", ""));
                 }
                 None => {
@@ -3623,7 +3630,6 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         fx.cell.clone(),
     );
     let docker_old = fx.docker_old.clone();
-    let assets = fx.assets.clone();
     let decl = fx.decl.clone();
     let genv = genv_at("2026-01-01T00:00:00Z")?;
     git(&repo, &["init", "-q"], &genv)?;
@@ -4088,7 +4094,6 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         steps_ == want_steps && hist5 == rev_steps,
     );
     sec_git_compose(st, fx, &genv, &genv3)?;
-    let _ = assets;
     Ok(())
 }
 

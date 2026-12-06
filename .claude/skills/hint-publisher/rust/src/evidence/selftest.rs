@@ -1120,7 +1120,7 @@ fn st_main(c: &mut Ck, td: &Path) -> HR<()> {
     );
     _selftest_round2(c, &repo, td, &ev, &ident)?;
     _selftest_round3(c, &repo, td, &ev, &fx, dk)?;
-    _selftest_v7(c, &repo, td, &ev, &fx, dk)?;
+    _selftest_v7(c, &repo, td, &ev)?;
     _selftest_fix2(c, td, &ev)?;
     st_main2(c, &repo, td, &ev, &fx, dk, &dn.tag)
 }
@@ -1941,11 +1941,10 @@ fn st_main2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk, tag: &st
         .as_deref()
             == Some("HINT_REMOTE_SHA_INVALID"),
     );
-    st_main3(c, repo, td, fx, dk, &idx)
+    st_main3(c, repo, fx, dk, &idx)
 }
 
-fn st_main3(c: &mut Ck, repo: &Path, td: &Path, fx: &J, dk: Dk, idx: &J) -> HR<()> {
-    let _ = td;
+fn st_main3(c: &mut Ck, repo: &Path, fx: &J, dk: Dk, idx: &J) -> HR<()> {
     let out = repo.join("output/multi");
     wr0(&out.join("configs/c1-b.yaml"), "model: /app/quant_models/Org/Fixture-Model-NVFP4\ntensor-parallel-size: 2\nmax-model-len: 2048\n")?;
     wr0(&out.join("configs/c1-b.sh"), "vllm serve\n")?;
@@ -4773,8 +4772,7 @@ fn round3c(c: &mut Ck, repo: &Path, td: &Path, ev: &J, env: &[J]) -> HR<()> {
     Ok(())
 }
 
-fn _selftest_v7(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk) -> HR<()> {
-    let _ = (fx, dk);
+fn _selftest_v7(c: &mut Ck, repo: &Path, td: &Path, ev: &J) -> HR<()> {
     let sw = if ev["sweep"].is_dict() {
         ev["sweep"].clone()
     } else {
@@ -5644,16 +5642,13 @@ fn _selftest_fix2(c: &mut Ck, td: &Path, ev: &J) -> HR<()> {
         }) && eqs(&ban1["value"], "9.9.9rc1.dev0")
             && has(&ban1["source"], "같은 실행의 전체 사본"),
     );
-    let cp_empty = |c_: &Ck| -> HR<bool> {
-        let _ = c_;
-        Ok(measured_engine_logs_ex_t(r, &ev1)?.2.is_empty())
-    };
+    let cp_empty = || -> HR<bool> { Ok(measured_engine_logs_ex_t(r, &ev1)?.2.is_empty()) };
     let mut fl = full_lines.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     fl[3] = fl[3].replace("353.23", "300.00");
     wr0(&full, &(fl.join("\n") + "\n"))?;
     c.ck(
         "★G1 음성대조: 로드 줄(시각·초)이 다르면 같은 실행이 아니다(pid 만으로 묶지 않는다)",
-        cp_empty(c)?,
+        cp_empty()?,
     );
     wr0(
         &full,
@@ -5664,10 +5659,7 @@ fn _selftest_fix2(c: &mut Ck, td: &Path, ev: &J) -> HR<()> {
             .join("\n")
             + "\n"),
     )?;
-    c.ck(
-        "★G1 음성대조: EngineCore pid 가 다르면 사본 ✗",
-        cp_empty(c)?,
-    );
+    c.ck("★G1 음성대조: EngineCore pid 가 다르면 사본 ✗", cp_empty()?);
     wr0(
         &full,
         &([
@@ -5681,10 +5673,10 @@ fn _selftest_fix2(c: &mut Ck, td: &Path, ev: &J) -> HR<()> {
     )?;
     c.ck(
         "★G1 음성대조: 사본이 꼬리보다 늦게 시작하면(더 긴 머리가 아니다) 사본 ✗",
-        cp_empty(c)?,
+        cp_empty()?,
     );
     wr0(&bl.join("watchdog_cx.log"), &(full_lines.join("\n") + "\n"))?;
-    c.ck("★G1 음성대조: 워치독 로그는 후보가 아니다", cp_empty(c)?);
+    c.ck("★G1 음성대조: 워치독 로그는 후보가 아니다", cp_empty()?);
     rm(&full)?;
     rm(&bl.join("watchdog_cx.log"))?;
     // ── G6 ──
