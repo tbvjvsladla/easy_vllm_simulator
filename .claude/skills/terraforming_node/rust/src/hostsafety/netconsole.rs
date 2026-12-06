@@ -16,7 +16,10 @@ pub fn manifest_host(manifest: &str, role: &str) -> Option<String> {
             let rest = rest.trim_start();
             if let Some(v) = rest.strip_prefix("role:") {
                 let v = v.trim_start();
-                let name = v.split(|c: char| c.is_whitespace() || c == '#').next().unwrap_or("");
+                let name = v
+                    .split(|c: char| c.is_whitespace() || c == '#')
+                    .next()
+                    .unwrap_or("");
                 inside = name == role;
                 continue;
             }
@@ -24,7 +27,10 @@ pub fn manifest_host(manifest: &str, role: &str) -> Option<String> {
         if inside {
             if let Some(v) = t.strip_prefix("host:") {
                 let v = v.split('#').next().unwrap_or("");
-                let v: String = v.chars().filter(|c| !matches!(c, ' ' | '"' | '\r' | '\t')).collect();
+                let v: String = v
+                    .chars()
+                    .filter(|c| !matches!(c, ' ' | '"' | '\r' | '\t'))
+                    .collect();
                 return Some(v);
             }
         }
@@ -35,7 +41,10 @@ pub fn manifest_host(manifest: &str, role: &str) -> Option<String> {
 /// `ip route get <peer>` → the word after `dev` (or after `src`).
 pub fn route_field(out: &str, key: &str) -> Option<String> {
     let w: Vec<&str> = out.split_whitespace().collect();
-    w.iter().position(|x| *x == key).and_then(|i| w.get(i + 1)).map(|s| s.to_string())
+    w.iter()
+        .position(|x| *x == key)
+        .and_then(|i| w.get(i + 1))
+        .map(|s| s.to_string())
 }
 
 const RSYSLOG: &str = "\
@@ -56,7 +65,8 @@ pub fn install(host: &Host, apply: bool, manifest: &Path) -> bool {
         eprintln!("FAIL: manifest 부재: {}", manifest.display());
         return false;
     };
-    let (Some(main_ip), Some(sub_ip)) = (manifest_host(&text, "main"), manifest_host(&text, "sub")) else {
+    let (Some(main_ip), Some(sub_ip)) = (manifest_host(&text, "main"), manifest_host(&text, "sub"))
+    else {
         eprintln!("FAIL: manifest nodes[] 에 main/sub host 해소 불가");
         return false;
     };
@@ -64,10 +74,16 @@ pub fn install(host: &Host, apply: bool, manifest: &Path) -> bool {
         eprintln!("FAIL: manifest nodes[] 에 main/sub host 해소 불가");
         return false;
     }
-    let addrs = host.run(&["ip", "-4", "-o", "addr", "show", "scope", "global"]).stdout;
+    let addrs = host
+        .run(&["ip", "-4", "-o", "addr", "show", "scope", "global"])
+        .stdout;
     let local: Vec<String> = addrs
         .lines()
-        .filter_map(|l| l.split_whitespace().nth(3).map(|a| a.split('/').next().unwrap_or("").to_string()))
+        .filter_map(|l| {
+            l.split_whitespace()
+                .nth(3)
+                .map(|a| a.split('/').next().unwrap_or("").to_string())
+        })
         .collect();
     let joined = local.join("\n");
     let (self_ip, peer_ip) = if joined.contains(&main_ip) {
@@ -79,17 +95,27 @@ pub fn install(host: &Host, apply: bool, manifest: &Path) -> bool {
         return false;
     };
     let route = host.run(&["ip", "route", "get", &peer_ip]);
-    let Some(iface) = route.ok().then(|| route_field(&route.stdout, "dev")).flatten() else {
+    let Some(iface) = route
+        .ok()
+        .then(|| route_field(&route.stdout, "dev"))
+        .flatten()
+    else {
         eprintln!("FAIL: {peer_ip} 행 인터페이스 해소 불가");
         return false;
     };
-    say(&format!("role: self={self_ip} peer={peer_ip} iface={iface} (manifest={})", manifest.display()));
+    say(&format!(
+        "role: self={self_ip} peer={peer_ip} iface={iface} (manifest={})",
+        manifest.display()
+    ));
     let options = format!("options netconsole netconsole=@{self_ip}/{iface},514@{peer_ip}/\n");
     if !apply {
         println!("[dry-run] 아래를 설치한다(적용은 --apply + sudo):");
         println!("  /etc/rsyslog.d/49-netconsole-remote.conf  (imudp 514 → /var/log/remote-kmsg-<peer>.log)");
         println!("  /etc/modules-load.d/netconsole.conf       (부팅 자동 로드)");
-        println!("  /etc/modprobe.d/netconsole.conf           ({})", options.trim_end());
+        println!(
+            "  /etc/modprobe.d/netconsole.conf           ({})",
+            options.trim_end()
+        );
         println!("  /etc/sysctl.d/90-netconsole-printk.conf   (kernel.printk = 7 4 1 7)");
         println!("  ufw 활성 시: allow {peer_ip} udp/514");
         println!("  + rsyslog 재시작, netconsole 재로드, /proc/modules 검증");
@@ -97,10 +123,19 @@ pub fn install(host: &Host, apply: bool, manifest: &Path) -> bool {
     }
     // Target port before the IP: `@IP/514` parses 514 as the MAC and the module fails to load (2026-07-30).
     let writes = [
-        ("/etc/rsyslog.d/49-netconsole-remote.conf", RSYSLOG.to_string()),
-        ("/etc/modules-load.d/netconsole.conf", "netconsole\n".to_string()),
+        (
+            "/etc/rsyslog.d/49-netconsole-remote.conf",
+            RSYSLOG.to_string(),
+        ),
+        (
+            "/etc/modules-load.d/netconsole.conf",
+            "netconsole\n".to_string(),
+        ),
         ("/etc/modprobe.d/netconsole.conf", options),
-        ("/etc/sysctl.d/90-netconsole-printk.conf", "kernel.printk = 7 4 1 7\n".to_string()),
+        (
+            "/etc/sysctl.d/90-netconsole-printk.conf",
+            "kernel.printk = 7 4 1 7\n".to_string(),
+        ),
     ];
     for (abs, body) in &writes {
         if let Err(e) = host.write(abs, body, 0o644) {
@@ -108,22 +143,48 @@ pub fn install(host: &Host, apply: bool, manifest: &Path) -> bool {
             return false;
         }
     }
-    let printk = host.p("/etc/sysctl.d/90-netconsole-printk.conf").display().to_string();
+    let printk = host
+        .p("/etc/sysctl.d/90-netconsole-printk.conf")
+        .display()
+        .to_string();
     if !host.run(&["sysctl", "--system"]).ok() {
         host.run(&["sysctl", "-p", &printk]);
     }
-    if host.which("ufw").is_some() && host.run(&["ufw", "status"]).stdout.contains("Status: active") {
-        host.run(&["ufw", "allow", "from", &peer_ip, "to", "any", "port", "514", "proto", "udp", "comment", "netconsole peer"]);
+    if host.which("ufw").is_some()
+        && host
+            .run(&["ufw", "status"])
+            .stdout
+            .contains("Status: active")
+    {
+        host.run(&[
+            "ufw",
+            "allow",
+            "from",
+            &peer_ip,
+            "to",
+            "any",
+            "port",
+            "514",
+            "proto",
+            "udp",
+            "comment",
+            "netconsole peer",
+        ]);
         say(&format!("ufw allow {peer_ip} udp/514"));
     }
     host.run(&["systemctl", "restart", "rsyslog"]);
     host.run(&["modprobe", "-r", "netconsole"]);
     host.run(&["modprobe", "netconsole"]);
-    if !host.read("/proc/modules").is_some_and(|m| m.lines().any(|l| l.starts_with("netconsole "))) {
+    if !host
+        .read("/proc/modules")
+        .is_some_and(|m| m.lines().any(|l| l.starts_with("netconsole ")))
+    {
         eprintln!("FAIL: netconsole not loaded");
         return false;
     }
-    say(&format!("OK: {self_ip} -> {peer_ip}:514 (수신 로그: /var/log/remote-kmsg-{peer_ip}.log)"));
+    say(&format!(
+        "OK: {self_ip} -> {peer_ip}:514 (수신 로그: /var/log/remote-kmsg-{peer_ip}.log)"
+    ));
     say("자체시험: echo \"netconsole-selftest\" | sudo tee /dev/kmsg → 상대 노드 파일에 도착해야 함");
     true
 }
@@ -134,7 +195,10 @@ mod tests {
     fn manifest_hosts_by_role() {
         // Documentation addresses (RFC 5737 TEST-NET-1), not an operator network.
         let m = "nodes:\n  - role: main\n    host: 192.0.2.1  # m\n  - role: sub # x\n    name: s\n    host: \"192.0.2.2\"\n";
-        assert_eq!(super::manifest_host(m, "main").as_deref(), Some("192.0.2.1"));
+        assert_eq!(
+            super::manifest_host(m, "main").as_deref(),
+            Some("192.0.2.1")
+        );
         assert_eq!(super::manifest_host(m, "sub").as_deref(), Some("192.0.2.2"));
         assert_eq!(super::manifest_host(m, "other"), None);
         assert_eq!(

@@ -30,7 +30,10 @@ pub fn load_wire(text: &str) -> Result<Value, WireReadError> {
         return Ok(value);
     }
     let decoded = wire::from_str(text).map_err(WireReadError::Syntax)?;
-    Exact::decode(decoded.root()).as_ref().project().map_err(WireReadError::Value)
+    Exact::decode(decoded.root())
+        .as_ref()
+        .project()
+        .map_err(WireReadError::Value)
 }
 
 /// A framed native event remains part of the result value. Preserve its
@@ -224,7 +227,9 @@ fn write_json(
         match number {
             crate::bb::ScalarNumber::Float(n) if n.is_nan() => out.push_str("NaN"),
             crate::bb::ScalarNumber::Float(n) if n == f64::INFINITY => out.push_str("Infinity"),
-            crate::bb::ScalarNumber::Float(n) if n == f64::NEG_INFINITY => out.push_str("-Infinity"),
+            crate::bb::ScalarNumber::Float(n) if n == f64::NEG_INFINITY => {
+                out.push_str("-Infinity")
+            }
             _ => out.push_str(&number.repr()),
         }
     } else if let Some(flag) = value.boolean() {

@@ -59,7 +59,10 @@ fn write(path: &Path, body: &str) {
 
 /// The directory of this build's executables (`TERRAFORMING_BIN_DIR`).
 fn bin_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_relay")).parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_BIN_EXE_relay"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 /// `bash scripts/<launcher> <args>` with the launcher pointed at this build's executables, stdin closed.
@@ -138,7 +141,11 @@ fn canary_verifies_the_extracted_task_report() {
     });
 
     for (output, status, error_path) in [
-        (format!("```json\n{}\n```", report_fixture("other")), "PASS", None),
+        (
+            format!("```json\n{}\n```", report_fixture("other")),
+            "PASS",
+            None,
+        ),
         (
             format!("```json\n{}\n```", report_fixture("manifest")),
             "unproven",
@@ -154,7 +161,8 @@ fn canary_verifies_the_extracted_task_report() {
             &["--verify-request", "r.json", "--verify-result", "s.json"],
         );
         assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
-        let verification: Value = agent_runtime_support::serde_json::from_slice(&out.stdout).unwrap();
+        let verification: Value =
+            agent_runtime_support::serde_json::from_slice(&out.stdout).unwrap();
         let report = &verification["task_report"];
         assert_eq!(report["status"], status, "{verification}");
         let errors = report["schema_errors"].as_array().unwrap();
@@ -189,11 +197,20 @@ fn copy_from_checkout(rel: &str, dst_root: &Path) -> Vec<String> {
         std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
         return vec![rel.to_string()];
     }
-    assert!(meta.is_dir(), "{} is neither a file nor a directory", src.display());
-    let mut names: Vec<String> =
-        std::fs::read_dir(&src).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(
+        meta.is_dir(),
+        "{} is neither a file nor a directory",
+        src.display()
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&src)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     names.sort();
-    names.iter().flat_map(|n| copy_from_checkout(&format!("{rel}/{n}"), dst_root)).collect()
+    names
+        .iter()
+        .flat_map(|n| copy_from_checkout(&format!("{rel}/{n}"), dst_root))
+        .collect()
 }
 
 /// A tree to render from: `repo/` with [`FIXTURE_COPIES`] and `.claude/rules/strategy.topology.md` declaring `topology`,
@@ -207,14 +224,20 @@ struct Fixture {
 fn fixture(tag: &str, topology: &str) -> Fixture {
     let s = scratch(tag);
     let repo = s.0.join("repo");
-    let mut copied: Vec<String> = FIXTURE_COPIES.iter().flat_map(|rel| copy_from_checkout(rel, &repo)).collect();
+    let mut copied: Vec<String> = FIXTURE_COPIES
+        .iter()
+        .flat_map(|rel| copy_from_checkout(rel, &repo))
+        .collect();
     let rules = ".claude/rules/strategy.topology.md";
     write(&repo.join(rules), &format!("# fixture constitution layer\n\n**topology: {topology}** · layer: topology · written by sub_assembly_contract\n"));
     copied.push(rules.to_string());
     let tracked = s.0.join("tracked.txt");
     write(&tracked, &(copied.join("\n") + "\n"));
     let here = repo.join(".claude/skills/terraforming_node/scripts");
-    let ctx = Ctx { here: here.display().to_string(), repo: repo.display().to_string() };
+    let ctx = Ctx {
+        here: here.display().to_string(),
+        repo: repo.display().to_string(),
+    };
     Fixture { s, ctx, tracked }
 }
 
@@ -222,8 +245,17 @@ impl Fixture {
     /// `render_sub_env --topology T --manifest M --sub-manifest S --out O --no-runtime-block --tracked-list <fixture list>`.
     fn render(&self, topology: &str, main: &Path, sub: &Path, out: &Path) -> i32 {
         let argv: Vec<String> = [
-            "--topology", topology, "--manifest", main.to_str().unwrap(), "--sub-manifest", sub.to_str().unwrap(), "--out",
-            out.to_str().unwrap(), "--no-runtime-block", "--tracked-list", self.tracked.to_str().unwrap(),
+            "--topology",
+            topology,
+            "--manifest",
+            main.to_str().unwrap(),
+            "--sub-manifest",
+            sub.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--no-runtime-block",
+            "--tracked-list",
+            self.tracked.to_str().unwrap(),
         ]
         .iter()
         .map(|s| s.to_string())
@@ -268,24 +300,53 @@ fn render_without_a_sub_manifest_follows_the_trees_topology() {
         let absent_sub = f.s.0.join("no-sub-manifest.yaml");
         let wrong = other_topology(t);
         let refused_out = f.s.0.join("out-refused");
-        assert_eq!(f.render(wrong, &main, &absent_sub, &refused_out), 5, "--topology {wrong} on a {t} tree");
-        assert!(!refused_out.exists(), "{t}: a refused render writes nothing");
+        assert_eq!(
+            f.render(wrong, &main, &absent_sub, &refused_out),
+            5,
+            "--topology {wrong} on a {t} tree"
+        );
+        assert!(
+            !refused_out.exists(),
+            "{t}: a refused render writes nothing"
+        );
         let o = f.s.0.join("out");
         assert_eq!(f.render(t, &main, &absent_sub, &o), 0, "{t}");
-        assert!(!o.join("output").join(t).join("manifest.yaml").exists(), "{t}: the main manifest is not delivered, and no sub manifest exists yet");
-        let delivered_rules = std::fs::read_to_string(o.join(".claude/rules/strategy.topology.md")).unwrap();
-        assert!(delivered_rules.contains(&format!("**topology: {t}**")), "{t}: the tree's own rules are delivered: {delivered_rules}");
+        assert!(
+            !o.join("output").join(t).join("manifest.yaml").exists(),
+            "{t}: the main manifest is not delivered, and no sub manifest exists yet"
+        );
+        let delivered_rules =
+            std::fs::read_to_string(o.join(".claude/rules/strategy.topology.md")).unwrap();
+        assert!(
+            delivered_rules.contains(&format!("**topology: {t}**")),
+            "{t}: the tree's own rules are delivered: {delivered_rules}"
+        );
         let values = o.join("output").join(t).join("sub_main_values.yaml");
         let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
         if t == "single" {
             let values = std::fs::read_to_string(&values).unwrap();
-            assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
+            assert!(
+                values.contains("nas_model_path: /srv/test-models"),
+                "{values}"
+            );
             assert!(values.contains("role: sub"), "{values}");
-            assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
-            assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+            assert!(
+                !values.contains("gpu_model"),
+                "main hardware facts are not in the values file: {values}"
+            );
+            assert!(
+                !identity.contains("TEST-GPU"),
+                "the main's GPU model is not written into the sub identity"
+            );
         } else {
-            assert!(!values.exists(), "only the single bootstrap render delivers a values file");
-            assert!(identity.contains("TEST-GPU"), "without a bootstrap the sub identity carries the main manifest's GPU model");
+            assert!(
+                !values.exists(),
+                "only the single bootstrap render delivers a values file"
+            );
+            assert!(
+                identity.contains("TEST-GPU"),
+                "without a bootstrap the sub identity carries the main manifest's GPU model"
+            );
         }
     }
 }
@@ -298,7 +359,10 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     let main = s.0.join("manifest.yaml");
     write(
         &main,
-        &render_main_manifest("single").replace("    host: sub.invalid\n", "    host: sub.invalid\n    hw_verified: true\n"),
+        &render_main_manifest("single").replace(
+            "    host: sub.invalid\n",
+            "    host: sub.invalid\n    hw_verified: true\n",
+        ),
     );
     let report = s.0.join("report.json");
     let peer = s.0.join("peer.json");
@@ -309,19 +373,38 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
         format!("{{\"task_id\":\"t1\",\"context_id\":\"c1\",\"turn\":1,\"phase\":\"inspect\",\"status\":\"completed\",\"node_id\":\"sub\",\"self_verification\":{{\"checks_run\":[\"identity\"]}}{extra}}}")
     };
     // The relay stores each attempt as {attempt, control, raw_output, report}; --verify-sub-assembly takes that stored file as it is.
-    let stored = |report: &str| format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}");
-    let summary = |driver: &str| stored(&relay_report(&format!(",\"assembly_summary\":{}", summary_body(driver))));
+    let stored = |report: &str| {
+        format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}")
+    };
+    let summary = |driver: &str| {
+        stored(&relay_report(&format!(
+            ",\"assembly_summary\":{}",
+            summary_body(driver)
+        )))
+    };
     write(&peer, "{\"homogeneity\":{\"peer\":{\"gpu_model\":\"SUB-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}}}");
     let run = |extra: &[&str]| {
-        let mut args = vec!["--verify-sub-assembly", report.to_str().unwrap(), "--manifest", main.to_str().unwrap(), "--peer-facts", peer.to_str().unwrap()];
+        let mut args = vec![
+            "--verify-sub-assembly",
+            report.to_str().unwrap(),
+            "--manifest",
+            main.to_str().unwrap(),
+            "--peer-facts",
+            peer.to_str().unwrap(),
+        ];
         args.extend_from_slice(extra);
         launch(&s.0, "render_sub_env.sh", &args)
     };
     write(&report, &summary("580.0.1"));
-    let relay_schema = terraforming_runtime::agent_control::load_schema(&skill().join("sub_node/task-report.schema.json")).unwrap();
+    let relay_schema = terraforming_runtime::agent_control::load_schema(
+        &skill().join("sub_node/task-report.schema.json"),
+    )
+    .unwrap();
     let stored_file: agent_runtime_support::serde_json::Value =
         agent_runtime_support::serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-    let parsed = stored_file.get("report").expect("stored attempt has a report");
+    let parsed = stored_file
+        .get("report")
+        .expect("stored attempt has a report");
     assert_eq!(
         terraforming_runtime::agent_control::schema_violations(parsed, &relay_schema, "$"),
         Vec::<String>::new(),
@@ -330,27 +413,70 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     let ok = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
     let record = text(&ok.stdout);
-    assert!(record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"), "{record}");
+    assert!(
+        record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"),
+        "{record}"
+    );
     write(&report, &summary("999.9.9"));
     let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
-    assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
-    assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
+    assert!(
+        text(&bad.stderr).contains("driver_version"),
+        "{}",
+        text(&bad.stderr)
+    );
+    assert_eq!(
+        text(&bad.stdout),
+        "",
+        "a mismatch produces no confirmation record"
+    );
     write(&report, &summary_body("580.0.1"));
     let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bare.status.code(), Some(2), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
-    assert_eq!(text(&bare.stdout), "", "no confirmation record for an input outside the stored shape");
-    write(&report, &stored(&format!("{{\"assembly_summary\":{},\"task_id\":\"t1\"}}", summary_body("580.0.1"))));
+    assert_eq!(
+        bare.status.code(),
+        Some(2),
+        "a bare summary is not a stored relay attempt: {}",
+        text(&bare.stderr)
+    );
+    assert_eq!(
+        text(&bare.stdout),
+        "",
+        "no confirmation record for an input outside the stored shape"
+    );
+    write(
+        &report,
+        &stored(&format!(
+            "{{\"assembly_summary\":{},\"task_id\":\"t1\"}}",
+            summary_body("580.0.1")
+        )),
+    );
     let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(off_schema.status.code(), Some(2), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
+    assert_eq!(
+        off_schema.status.code(),
+        Some(2),
+        "a report missing the schema's required fields is not confirmed: {}",
+        text(&off_schema.stderr)
+    );
     assert_eq!(text(&off_schema.stdout), "");
     write(&report, &stored(&relay_report("")));
     let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
-    assert!(text(&missing.stderr).contains("assembly_summary"), "{}", text(&missing.stderr));
-    assert_eq!(text(&missing.stdout), "", "no confirmation record without the summary");
+    assert!(
+        text(&missing.stderr).contains("assembly_summary"),
+        "{}",
+        text(&missing.stderr)
+    );
+    assert_eq!(
+        text(&missing.stdout),
+        "",
+        "no confirmation record without the summary"
+    );
     write(&report, &summary("580.0.1"));
-    assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
+    assert_eq!(
+        run(&[]).status.code(),
+        Some(2),
+        "the confirmation time is required"
+    );
 }
 
 /// A sub manifest shape with addresses and a dotted version, written by the YAML writer the sub's assembly and the main's
@@ -365,14 +491,37 @@ fn written_manifests_keep_addresses_readable_to_the_netconsole_reader() {
         "nodes": [{"role": "main", "host": "192.0.2.1"}, {"role": "sub", "host": "192.0.2.2"}],
     });
     let text = agent_runtime_support::yaml::to_block_text(&assembled);
-    assert_eq!(manifest_host(&text, "main").as_deref(), Some("192.0.2.1"), "{text}");
-    assert_eq!(manifest_host(&text, "sub").as_deref(), Some("192.0.2.2"), "{text}");
+    assert_eq!(
+        manifest_host(&text, "main").as_deref(),
+        Some("192.0.2.1"),
+        "{text}"
+    );
+    assert_eq!(
+        manifest_host(&text, "sub").as_deref(),
+        Some("192.0.2.2"),
+        "{text}"
+    );
     let s = scratch("values-ip");
     let main = s.0.join("manifest.yaml");
-    write(&main, &render_main_manifest("single").replace("main.invalid", "192.0.2.1").replace("sub.invalid", "192.0.2.2"));
-    let values = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single").unwrap();
-    assert_eq!(manifest_host(&values, "main").as_deref(), Some("192.0.2.1"), "{values}");
-    assert_eq!(manifest_host(&values, "sub").as_deref(), Some("192.0.2.2"), "{values}");
+    write(
+        &main,
+        &render_main_manifest("single")
+            .replace("main.invalid", "192.0.2.1")
+            .replace("sub.invalid", "192.0.2.2"),
+    );
+    let values =
+        terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single")
+            .unwrap();
+    assert_eq!(
+        manifest_host(&values, "main").as_deref(),
+        Some("192.0.2.1"),
+        "{values}"
+    );
+    assert_eq!(
+        manifest_host(&values, "sub").as_deref(),
+        Some("192.0.2.2"),
+        "{values}"
+    );
 }
 
 /// A main manifest whose anchors alias one another into a value far deeper than the reader's cap (a small file) ends the
@@ -387,9 +536,11 @@ fn an_alias_chain_manifest_fails_the_values_file_like_malformed_yaml() {
         chain.push_str(&format!("a{n}: &a{n} {}\n", wrap(&format!("*a{}", n - 1))));
     }
     write(&main, &chain);
-    let chained = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
+    let chained =
+        terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
     write(&main, "topology: single\nnodes: [\n");
-    let malformed = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
+    let malformed =
+        terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
     assert!(malformed.is_err(), "{malformed:?}");
     assert_eq!(chained, malformed);
 }
@@ -407,27 +558,45 @@ fn render_sub_env_delivers_only_a_sub_issued_sub_manifest() {
         let sub_text = sub_manifest(t);
         let delivered = |out: &Path| out.join("output").join(t).join("manifest.yaml");
         for (name, body) in [
-            ("sub-main", sub_text.replace("self_role: sub", "self_role: main")),
-            ("main-issued", sub_text.replace("issued_by: sub", "issued_by: main")),
+            (
+                "sub-main",
+                sub_text.replace("self_role: sub", "self_role: main"),
+            ),
+            (
+                "main-issued",
+                sub_text.replace("issued_by: sub", "issued_by: main"),
+            ),
         ] {
             let bad = f.s.0.join(format!("{name}.yaml"));
             write(&bad, &body);
             let out_bad = f.s.0.join(format!("out-{name}"));
             let code = f.render(t, &main, &bad, &out_bad);
             assert!(!matches!(code, 0 | 5), "{t} {name}: exit {code}");
-            assert!(!delivered(&out_bad).exists(), "{t} {name}: a refused sub manifest is not delivered");
+            assert!(
+                !delivered(&out_bad).exists(),
+                "{t} {name}: a refused sub manifest is not delivered"
+            );
         }
         let sub = f.s.0.join("sub_manifest.yaml");
         write(&sub, &sub_text);
         let o = f.s.0.join("out");
         assert_eq!(f.render(t, &main, &sub, &o), 0, "{t}");
-        assert_eq!(std::fs::read_to_string(delivered(&o)).unwrap(), sub_text, "{t}: the sub manifest is delivered as written");
+        assert_eq!(
+            std::fs::read_to_string(delivered(&o)).unwrap(),
+            sub_text,
+            "{t}: the sub manifest is delivered as written"
+        );
         let resolved = Command::new("bash")
             .arg(skill().join("scripts/node_blackbox/node_identity.sh"))
             .args(["--resolve", "--repo", o.to_str().unwrap()])
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert_eq!((resolved.status.code(), text(&resolved.stdout).trim()), (Some(0), "sub"), "{t}: {}", text(&resolved.stderr));
+        assert_eq!(
+            (resolved.status.code(), text(&resolved.stdout).trim()),
+            (Some(0), "sub"),
+            "{t}: {}",
+            text(&resolved.stderr)
+        );
     }
 }

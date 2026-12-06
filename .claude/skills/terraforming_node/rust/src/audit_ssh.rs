@@ -227,11 +227,14 @@ pub(crate) fn commands(path: &Path, raw: &[u8]) -> Result<Vec<(String, OpenJson)
         let mut stack = vec![row.as_ref()];
         while let Some(node) = stack.pop() {
             if node.get("type").and_then(JsonRef::text).as_deref() == Some("tool_use") {
-                if let Some(command) = node.get("input")
+                if let Some(command) = node
+                    .get("input")
                     .and_then(|input| input.get("command"))
                     .and_then(JsonRef::text)
                 {
-                    let tool = node.get("name").map_or_else(|| OpenJson::Native(Value::Null), JsonRef::to_owned);
+                    let tool = node
+                        .get("name")
+                        .map_or_else(|| OpenJson::Native(Value::Null), JsonRef::to_owned);
                     out.push((command.into_owned(), tool));
                 }
             }

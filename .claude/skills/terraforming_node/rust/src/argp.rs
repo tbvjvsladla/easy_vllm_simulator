@@ -321,12 +321,10 @@ fn classify(spec: &Spec, s: &str) -> Result<Classified, String> {
     Ok(Classified::Opt(None, s.to_string(), None))
 }
 
+type ParseKnown = Result<Result<(Parsed, Vec<String>), i32>, (String, &'static Spec)>;
+
 /// Parses like `parse_known_args`; `Err(message)` is an argparse error of THIS parser; extras are returned.
-#[allow(clippy::type_complexity)]
-fn parse_known(
-    spec: &'static Spec,
-    args: &[String],
-) -> Result<Result<(Parsed, Vec<String>), i32>, (String, &'static Spec)> {
+fn parse_known(spec: &'static Spec, args: &[String]) -> ParseKnown {
     let me = spec;
     let n = spec.args.len();
     let mut p = Parsed::new(n);
@@ -403,7 +401,11 @@ fn parse_known(
                     }
                     Act::Store if a.nargs != 0 => {
                         // `nargs=n` / `nargs="+"`: the following non-option strings, as argparse's pattern match takes them
-                        let want = if a.nargs > 0 { a.nargs as usize } else { usize::MAX };
+                        let want = if a.nargs > 0 {
+                            a.nargs as usize
+                        } else {
+                            usize::MAX
+                        };
                         let mut vals: Vec<String> = vec![];
                         if let Some(e) = explicit {
                             vals.push(e);
@@ -412,7 +414,9 @@ fn parse_known(
                             let mut j = i + 1;
                             while j < args.len() && vals.len() < want {
                                 let nx = &args[j];
-                                if nx == "--" || !matches!(classify(spec, nx), Ok(Classified::Positional)) {
+                                if nx == "--"
+                                    || !matches!(classify(spec, nx), Ok(Classified::Positional))
+                                {
                                     break;
                                 }
                                 vals.push(nx.clone());

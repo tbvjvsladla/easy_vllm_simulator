@@ -5,13 +5,13 @@
 //! `BACKEND_DEFAULT_MODEL`). The model is the caller's declaration; the model that ran is RECORDED (`model_used`).
 //! Same argv, result envelopes (key order), stderr diagnostics and classification as the original.
 
-use crate::agent_control::pyhelp::{number_lt, truthy, type_name, WireReadError};
-pub use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use crate::agent_control::process::{subprocess_run, Completed, RunError, RunFn};
 use crate::agent_control::pyhelp::{
-    as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int, py_in, repr,
-    repr_str, s, shlex_quote, str_of, tail_chars,
+    as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int,
+    py_in, repr, repr_str, s, shlex_quote, str_of, tail_chars,
 };
+use crate::agent_control::pyhelp::{number_lt, truthy, type_name, WireReadError};
+pub use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use agent_runtime_support::json::wire;
 use agent_runtime_support::serde_json::Value;
 use std::time::Instant;
@@ -77,11 +77,17 @@ pub const RUNNER_ALIASES: &[(&str, (&str, &str))] = &[
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub fn backend_binary(backend: &str) -> Option<&'static str> {
-    BACKEND_TO_BINARY.iter().find(|(b, _)| *b == backend).map(|(_, x)| *x)
+    BACKEND_TO_BINARY
+        .iter()
+        .find(|(b, _)| *b == backend)
+        .map(|(_, x)| *x)
 }
 
 pub fn backend_default_model(backend: &str) -> Option<&'static str> {
-    BACKEND_DEFAULT_MODEL.iter().find(|(b, _)| *b == backend).map(|(_, x)| *x)
+    BACKEND_DEFAULT_MODEL
+        .iter()
+        .find(|(b, _)| *b == backend)
+        .map(|(_, x)| *x)
 }
 
 /// `reasoning_violations(request)`.
@@ -94,7 +100,10 @@ pub fn reasoning_violations(request: &Value) -> Vec<String> {
             if py_in(e, &ok) {
                 vec![]
             } else {
-                vec!["$.reasoning_effort: Claude supports default, low, medium, high, xhigh, max".into()]
+                vec![
+                    "$.reasoning_effort: Claude supports default, low, medium, high, xhigh, max"
+                        .into(),
+                ]
             }
         }
     }
@@ -106,7 +115,11 @@ pub const RC_MISSING_BINARY: i32 = 127;
 pub const RC_SSH_TRANSPORT: i32 = 255;
 
 /// `classify_runner_failure(payload, returncode, transport)`: evidence dict for a runner-plane failure, else `None`.
-pub fn classify_runner_failure(payload: Option<&Value>, returncode: i32, transport: &str) -> Option<Value> {
+pub fn classify_runner_failure(
+    payload: Option<&Value>,
+    returncode: i32,
+    transport: &str,
+) -> Option<Value> {
     if transport == "ssh" && returncode == RC_SSH_TRANSPORT {
         return None;
     }
@@ -116,17 +129,23 @@ pub fn classify_runner_failure(payload: Option<&Value>, returncode: i32, transpo
             ("returncode", int(returncode.into())),
             ("provenance", s("measured")),
             ("rotate", Value::Bool(true)),
-            ("detail", s("러너 바이너리를 실행할 수 없다(원격 PATH 부재)")),
+            (
+                "detail",
+                s("러너 바이너리를 실행할 수 없다(원격 PATH 부재)"),
+            ),
         ]));
     }
     let payload = match payload {
         Some(p @ Value::Object(_)) => p,
         _ => return None,
     };
-    if !matches!(get(payload, "terminal_reason"), Some(Value::String(t)) if t.eq(TERMINAL_REASON_API_ERROR)) {
+    if !matches!(get(payload, "terminal_reason"), Some(Value::String(t)) if t.eq(TERMINAL_REASON_API_ERROR))
+    {
         return None;
     }
-    let status = get(payload, "api_error_status").cloned().unwrap_or(Value::Null);
+    let status = get(payload, "api_error_status")
+        .cloned()
+        .unwrap_or(Value::Null);
     let rc = int(returncode.into());
     if !has(payload, "api_error_status") || !(status.is_null() || is_plain_int(Some(&status))) {
         return Some(dict(vec![
@@ -135,7 +154,10 @@ pub fn classify_runner_failure(payload: Option<&Value>, returncode: i32, transpo
             ("rotate", Value::Bool(false)),
             ("provenance", s("measured")),
             ("returncode", rc),
-            ("detail", s("API error status is missing or has an unsupported type")),
+            (
+                "detail",
+                s("API error status is missing or has an unsupported type"),
+            ),
         ]));
     }
     let code = as_int(Some(&status));
@@ -190,7 +212,10 @@ fn text_of(v: Option<&Value>) -> String {
 }
 
 fn capture(request: &Value) -> bool {
-    matches!(get(request, "capture_native_events"), Some(Value::Bool(true)))
+    matches!(
+        get(request, "capture_native_events"),
+        Some(Value::Bool(true))
+    )
 }
 
 /// `_inner_argv(request)`.
@@ -222,7 +247,11 @@ pub fn inner_argv(request: &Value) -> Vec<String> {
         "--model".into(),
         text_of(get(request, "model")),
         "--output-format".into(),
-        if capture(request) { "stream-json".into() } else { "json".into() },
+        if capture(request) {
+            "stream-json".into()
+        } else {
+            "json".into()
+        },
         "--max-turns".into(),
         text_of(get(request, "max_turns")),
         "--allowedTools".into(),
@@ -251,7 +280,12 @@ pub fn inner_argv(request: &Value) -> Vec<String> {
         v.extend(args);
         return v;
     }
-    let mut v = vec!["bash".to_string(), "-ic".into(), format!("{runner} \"$@\""), runner];
+    let mut v = vec![
+        "bash".to_string(),
+        "-ic".into(),
+        format!("{runner} \"$@\""),
+        runner,
+    ];
     v.extend(args);
     v
 }
@@ -265,8 +299,22 @@ fn ssh_destination(target: &Value) -> String {
 }
 
 pub const SSH_HARDENING: &[&str] = &[
-    "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=yes", "-o",
-    "IdentitiesOnly=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
+    "-F",
+    "/dev/null",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=8",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "RequestTTY=no",
 ];
 pub const REMOTE_ENV: &[&str] = &["CLAUDE_CODE_RETRY_WATCHDOG=1"];
 
@@ -279,7 +327,11 @@ pub fn build_argv(request: &Value) -> Result<Vec<String>, String> {
         return Ok(inner);
     }
     if transport == "ssh" {
-        let mut remote_inner = inner.iter().map(|t| shlex_quote(t)).collect::<Vec<_>>().join(" ");
+        let mut remote_inner = inner
+            .iter()
+            .map(|t| shlex_quote(t))
+            .collect::<Vec<_>>()
+            .join(" ");
         if let Some(timeout) = get(request, "timeout_seconds").filter(|v| number_lt(&int(0), v)) {
             let seconds = match timeout.as_f64().filter(|_| timeout.is_f64()) {
                 Some(f) => (f.trunc() as i64).to_string(),
@@ -303,15 +355,28 @@ pub fn build_argv(request: &Value) -> Result<Vec<String>, String> {
 }
 
 /// `_diag`: one diagnosis line (+ provider tails) on standard error; never fails.
-pub fn diag(request: &Value, code: &str, message: &str, stderr: Option<&str>, stdout: Option<&str>) {
+pub fn diag(
+    request: &Value,
+    code: &str,
+    message: &str,
+    stderr: Option<&str>,
+    stdout: Option<&str>,
+) {
     let target = get(request, "target").cloned().unwrap_or(Value::Null);
-    let role = get(&target, "role").map(str_of).unwrap_or_else(|| "None".into());
-    let transport = get(&target, "transport").map(str_of).unwrap_or_else(|| "None".into());
+    let role = get(&target, "role")
+        .map(str_of)
+        .unwrap_or_else(|| "None".into());
+    let transport = get(&target, "transport")
+        .map(str_of)
+        .unwrap_or_else(|| "None".into());
     eprintln!("[agent-control] {code}: {message} (target={role}/{transport})");
     for (label, blob) in [("stderr", stderr), ("stdout", stdout)] {
         let t = crate::py::strip(blob.unwrap_or(""));
         if !t.is_empty() {
-            eprintln!("[agent-control]   provider {label} tail: {}", tail_chars(t, 2000));
+            eprintln!(
+                "[agent-control]   provider {label} tail: {}",
+                tail_chars(t, 2000)
+            );
         }
     }
 }
@@ -326,7 +391,10 @@ fn nonneg_int(v: Option<&Value>) -> Value {
 /// `_durations(payload)`.
 fn durations(payload: Option<&Value>) -> (Value, Value) {
     match payload {
-        Some(p @ Value::Object(_)) => (nonneg_int(get(p, "duration_ms")), nonneg_int(get(p, "duration_api_ms"))),
+        Some(p @ Value::Object(_)) => (
+            nonneg_int(get(p, "duration_ms")),
+            nonneg_int(get(p, "duration_api_ms")),
+        ),
         _ => (Value::Null, Value::Null),
     }
 }
@@ -344,14 +412,29 @@ pub struct Res {
 /// `_result(request, status=..., exit_code=..., reason_codes=..., ...)`.
 pub fn result(request: &Value, status: &str, exit_code: i64, reasons: &[&str], r: Res) -> Value {
     dict(vec![
-        ("schema_version", get(request, "schema_version").cloned().unwrap_or(int(1))),
+        (
+            "schema_version",
+            get(request, "schema_version").cloned().unwrap_or(int(1)),
+        ),
         ("provider", s(PROVIDER_NAME)),
-        ("intent", get(request, "intent").cloned().unwrap_or(Value::Null)),
+        (
+            "intent",
+            get(request, "intent").cloned().unwrap_or(Value::Null),
+        ),
         ("status", s(status)),
         ("exit_code", int(exit_code)),
-        ("model_requested", get(request, "model").cloned().unwrap_or(Value::Null)),
-        ("model_used", Value::Array(r.model_used.iter().map(|m| s(m)).collect())),
-        ("reason_codes", Value::Array(reasons.iter().map(|x| s(x)).collect())),
+        (
+            "model_requested",
+            get(request, "model").cloned().unwrap_or(Value::Null),
+        ),
+        (
+            "model_used",
+            Value::Array(r.model_used.iter().map(|m| s(m)).collect()),
+        ),
+        (
+            "reason_codes",
+            Value::Array(reasons.iter().map(|x| s(x)).collect()),
+        ),
         ("output", r.output.map_or(Value::Null, |o| s(&o))),
         ("session_id", r.session_id),
         ("num_turns", r.num_turns),
@@ -386,7 +469,12 @@ fn sess_turns(p: &Value) -> (Value, Value) {
     (sess, turns)
 }
 
-fn runner_unavailable(request: &Value, evidence: &Value, payload: Option<&Value>, stderr: Option<&str>) -> Value {
+fn runner_unavailable(
+    request: &Value,
+    evidence: &Value,
+    payload: Option<&Value>,
+    stderr: Option<&str>,
+) -> Value {
     let p = match payload {
         Some(x @ Value::Object(_)) => x.clone(),
         _ => dict(vec![]),
@@ -397,9 +485,15 @@ fn runner_unavailable(request: &Value, evidence: &Value, payload: Option<&Value>
         Some(b) if truthy(b) => str_of(b),
         _ => "anthropic".into(),
     };
-    let model = get(request, "model").map(str_of).unwrap_or_else(|| "None".into());
-    let detail = get(evidence, "detail").map(str_of).unwrap_or_else(|| "None".into());
-    let rotate = get(evidence, "rotate").map(str_of).unwrap_or_else(|| "None".into());
+    let model = get(request, "model")
+        .map(str_of)
+        .unwrap_or_else(|| "None".into());
+    let detail = get(evidence, "detail")
+        .map(str_of)
+        .unwrap_or_else(|| "None".into());
+    let rotate = get(evidence, "rotate")
+        .map(str_of)
+        .unwrap_or_else(|| "None".into());
     diag(
         request,
         "RUNNER_UNAVAILABLE",
@@ -413,7 +507,14 @@ fn runner_unavailable(request: &Value, evidence: &Value, payload: Option<&Value>
         STATUS_EXECUTION_FAILED,
         EXIT_EXECUTION_FAILED,
         &[REASON_RUNNER_UNAVAILABLE],
-        Res { output: Some(note), session_id: sess, num_turns: turns, duration_ms: d, duration_api_ms: da, ..res0() },
+        Res {
+            output: Some(note),
+            session_id: sess,
+            num_turns: turns,
+            duration_ms: d,
+            duration_api_ms: da,
+            ..res0()
+        },
     )
 }
 
@@ -424,7 +525,11 @@ struct NativeStream {
 }
 
 fn native_stream(stdout: &str) -> NativeStream {
-    let mut stream = NativeStream { terminal: None, events: Vec::new(), malformed: false };
+    let mut stream = NativeStream {
+        terminal: None,
+        events: Vec::new(),
+        malformed: false,
+    };
     let mut result_count = 0;
     for line in crate::py::splitlines(stdout) {
         if crate::py::strip(&line).is_empty() {
@@ -451,7 +556,12 @@ fn native_stream(stdout: &str) -> NativeStream {
         stream.terminal = None;
     }
     stream.malformed |= stream.terminal.is_none()
-        || stream.events.last().and_then(|event| get(event, "type")).and_then(Value::as_str) != Some("result");
+        || stream
+            .events
+            .last()
+            .and_then(|event| get(event, "type"))
+            .and_then(Value::as_str)
+            != Some("result");
     stream
 }
 
@@ -473,7 +583,11 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
     let mut selection = None;
     let with_events = |mut result: Value, events: &[Value], req: &Value| {
         if capture(req) {
-            crate::agent_control::pyhelp::set(&mut result, "raw_events", Value::Array(events.to_vec()));
+            crate::agent_control::pyhelp::set(
+                &mut result,
+                "raw_events",
+                Value::Array(events.to_vec()),
+            );
         }
         result
     };
@@ -497,8 +611,10 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
         };
         let m = effort_match(crate::py::strip(&status));
         let resume = get(&request, "resume_session_id").cloned();
-        let completed = matches!(get(&policy, "status"), Some(Value::String(t)) if t.eq(STATUS_COMPLETED));
-        let local_effort = matches!(get(&terminal, "local_command"), Some(Value::String(t)) if t.eq("effort"));
+        let completed =
+            matches!(get(&policy, "status"), Some(Value::String(t)) if t.eq(STATUS_COMPLETED));
+        let local_effort =
+            matches!(get(&terminal, "local_command"), Some(Value::String(t)) if t.eq("effort"));
         let resume_bad = match &resume {
             Some(r) if truthy(r) => !crate::agent_control::pyhelp::py_eq(
                 get(&policy, "session_id").unwrap_or(&Value::Null),
@@ -510,9 +626,21 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
             if !completed {
                 return with_events(policy, &events, &request);
             }
-            diag(&request, "PROVIDER_RESULT_INVALID", "Native effort policy could not be resolved from /effort status", None, None);
+            diag(
+                &request,
+                "PROVIDER_RESULT_INVALID",
+                "Native effort policy could not be resolved from /effort status",
+                None,
+                None,
+            );
             return with_events(
-                result(&request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["PROVIDER_RESULT_INVALID"], res0()),
+                result(
+                    &request,
+                    STATUS_MALFORMED_OUTPUT,
+                    EXIT_MALFORMED_OUTPUT,
+                    &["PROVIDER_RESULT_INVALID"],
+                    res0(),
+                ),
                 &events,
                 &request,
             );
@@ -535,13 +663,25 @@ pub fn invoke_with(request: &Value, run: RunFn) -> Value {
         let remaining = timeout.unwrap_or(0.0) - started.elapsed().as_secs_f64();
         if remaining < 1.0 {
             return with_events(
-                result(&request, STATUS_TIMEOUT, EXIT_TIMEOUT, &["TIMEOUT"],
-                       Res { budget_outcome: Some("external_interruption"), ..res0() }),
+                result(
+                    &request,
+                    STATUS_TIMEOUT,
+                    EXIT_TIMEOUT,
+                    &["TIMEOUT"],
+                    Res {
+                        budget_outcome: Some("external_interruption"),
+                        ..res0()
+                    },
+                ),
                 &events,
                 &request,
             );
         }
-        crate::agent_control::pyhelp::set(&mut request, "timeout_seconds", int((remaining as i64).max(1)));
+        crate::agent_control::pyhelp::set(
+            &mut request,
+            "timeout_seconds",
+            int((remaining as i64).max(1)),
+        );
     }
     let mut events = vec![];
     let cap = capture(&request);
@@ -564,7 +704,10 @@ fn effort_match(text: &str) -> Option<(String, Option<String>)> {
             if after.is_empty() {
                 return Some((m.into(), None));
             }
-            if let Some(inner) = after.strip_prefix(" (currently ").and_then(|x| x.strip_suffix(')')) {
+            if let Some(inner) = after
+                .strip_prefix(" (currently ")
+                .and_then(|x| x.strip_suffix(')'))
+            {
                 if modes[1..].contains(&inner) {
                     return Some((m.into(), Some(inner.into())));
                 }
@@ -588,14 +731,13 @@ fn opt_repr(v: Option<&Value>) -> String {
 
 /// `_invoke(request, observation)`: runs the provider binary; fail-closed (never raises).
 fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunFn) -> Value {
-    let argv = match build_argv(request) {
-        Ok(a) => a,
-        Err(_) => vec![],
-    };
+    let argv = build_argv(request).unwrap_or_default();
     let target = get(request, "target").cloned().unwrap_or(Value::Null);
     let transport = text_of(get(&target, "transport"));
     let cwd = if transport == "local" {
-        get(&target, "work_dir").filter(|w| !matches!(w, Value::Null)).map(str_of)
+        get(&target, "work_dir")
+            .filter(|w| !matches!(w, Value::Null))
+            .map(str_of)
     } else {
         None
     };
@@ -610,46 +752,127 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                     None => vec![],
                 };
             }
-            diag(request, "TIMEOUT", &format!("provider exceeded timeout_seconds={}", opt_repr(get(request, "timeout_seconds"))), None, None);
-            return result(request, STATUS_TIMEOUT, EXIT_TIMEOUT, &["TIMEOUT"],
-                          Res { budget_outcome: Some("external_interruption"), ..res0() });
+            diag(
+                request,
+                "TIMEOUT",
+                &format!(
+                    "provider exceeded timeout_seconds={}",
+                    opt_repr(get(request, "timeout_seconds"))
+                ),
+                None,
+                None,
+            );
+            return result(
+                request,
+                STATUS_TIMEOUT,
+                EXIT_TIMEOUT,
+                &["TIMEOUT"],
+                Res {
+                    budget_outcome: Some("external_interruption"),
+                    ..res0()
+                },
+            );
         }
         Err(RunError::Os(e)) => {
             let argv0 = argv.first().cloned().unwrap_or_default();
-            if e.class == "FileNotFoundError" && e.filename == argv0 && Some(&e.filename) != cwd.as_ref() {
+            if e.class == "FileNotFoundError"
+                && e.filename == argv0
+                && Some(&e.filename) != cwd.as_ref()
+            {
                 if transport == "ssh" {
-                    diag(request, "NONZERO_EXIT", "SSH executable is unavailable", None, None);
-                    return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"], res0());
+                    diag(
+                        request,
+                        "NONZERO_EXIT",
+                        "SSH executable is unavailable",
+                        None,
+                        None,
+                    );
+                    return result(
+                        request,
+                        STATUS_EXECUTION_FAILED,
+                        EXIT_EXECUTION_FAILED,
+                        &["NONZERO_EXIT"],
+                        res0(),
+                    );
                 }
                 let ev = dict(vec![
                     ("signal", s("missing_binary")),
                     ("rotate", Value::Bool(true)),
                     ("provenance", s("measured")),
                     ("binary", s(&argv0)),
-                    ("detail", s(&format!("{} 를 실행할 수 없다(PATH 부재)", repr_str(&argv0)))),
+                    (
+                        "detail",
+                        s(&format!(
+                            "{} 를 실행할 수 없다(PATH 부재)",
+                            repr_str(&argv0)
+                        )),
+                    ),
                 ]);
                 return runner_unavailable(request, &ev, None, None);
             }
-            diag(request, "NONZERO_EXIT",
-                 &format!("provider could not be executed: {}: {} · argv[0]={}", e.class, e.text(), repr_str(&argv0)),
-                 None, None);
-            return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"], res0());
+            diag(
+                request,
+                "NONZERO_EXIT",
+                &format!(
+                    "provider could not be executed: {}: {} · argv[0]={}",
+                    e.class,
+                    e.text(),
+                    repr_str(&argv0)
+                ),
+                None,
+                None,
+            );
+            return result(
+                request,
+                STATUS_EXECUTION_FAILED,
+                EXIT_EXECUTION_FAILED,
+                &["NONZERO_EXIT"],
+                res0(),
+            );
         }
     };
     let (mut stdout, stderr) = match (text_mode(&completed.stdout), text_mode(&completed.stderr)) {
         (Some(o), Some(e)) => (o, e),
         _ => {
-            diag(request, "MALFORMED_JSON", "provider stdout was not valid UTF-8", None, None);
-            return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
+            diag(
+                request,
+                "MALFORMED_JSON",
+                "provider stdout was not valid UTF-8",
+                None,
+                None,
+            );
+            return result(
+                request,
+                STATUS_MALFORMED_OUTPUT,
+                EXIT_MALFORMED_OUTPUT,
+                &["MALFORMED_JSON"],
+                res0(),
+            );
         }
     };
     let rc = completed.returncode;
     if let Some(obs) = observation {
-        let NativeStream { terminal, events, malformed } = native_stream(&stdout);
+        let NativeStream {
+            terminal,
+            events,
+            malformed,
+        } = native_stream(&stdout);
         *obs = events;
         if malformed {
-            diag(request, "MALFORMED_JSON", "native event stream is incomplete or malformed", None, None);
-            return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
+            diag(
+                request,
+                "MALFORMED_JSON",
+                "native event stream is incomplete or malformed",
+                None,
+                None,
+            );
+            return result(
+                request,
+                STATUS_MALFORMED_OUTPUT,
+                EXIT_MALFORMED_OUTPUT,
+                &["MALFORMED_JSON"],
+                res0(),
+            );
         }
         stdout = dumps_unicode(&terminal.unwrap_or(Value::Null));
     }
@@ -665,12 +888,29 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
             let (sess, turns) = sess_turns(p);
             let (d, da) = durations(Some(p));
             if subtype_is(p, "error_during_execution") {
-                diag(request, "NONZERO_EXIT",
-                     &format!("provider 가 실행 도중 중단됐다(subtype=error_during_execution · rc={rc})."),
-                     Some(&stderr), None);
-                return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"],
-                              Res { session_id: sess, num_turns: turns, budget_outcome: Some("external_interruption"),
-                                    duration_ms: d, duration_api_ms: da, ..res0() });
+                diag(
+                    request,
+                    "NONZERO_EXIT",
+                    &format!(
+                        "provider 가 실행 도중 중단됐다(subtype=error_during_execution · rc={rc})."
+                    ),
+                    Some(&stderr),
+                    None,
+                );
+                return result(
+                    request,
+                    STATUS_EXECUTION_FAILED,
+                    EXIT_EXECUTION_FAILED,
+                    &["NONZERO_EXIT"],
+                    Res {
+                        session_id: sess,
+                        num_turns: turns,
+                        budget_outcome: Some("external_interruption"),
+                        duration_ms: d,
+                        duration_api_ms: da,
+                        ..res0()
+                    },
+                );
             }
             if subtype_is(p, "error_max_turns") {
                 diag(request, "TURN_BUDGET_EXHAUSTED",
@@ -678,27 +918,73 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                                관측과 남은 작업에 맞게 다음 호출 예산을 선언한다(scope ⊥ budget).",
                               text_or_none(get(request, "max_turns")), str_of(&turns)),
                      None, None);
-                return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"],
-                              Res { session_id: sess, num_turns: turns, budget_outcome: Some("exhausted"),
-                                    duration_ms: d, duration_api_ms: da, ..res0() });
+                return result(
+                    request,
+                    STATUS_EXECUTION_FAILED,
+                    EXIT_EXECUTION_FAILED,
+                    &["NONZERO_EXIT"],
+                    Res {
+                        session_id: sess,
+                        num_turns: turns,
+                        budget_outcome: Some("exhausted"),
+                        duration_ms: d,
+                        duration_api_ms: da,
+                        ..res0()
+                    },
+                );
             }
-            diag(request, "NONZERO_EXIT",
-                 &format!("provider exited {rc} · subtype={} errors={}", opt_repr(get(p, "subtype")),
-                          text_or_none(get(p, "errors"))),
-                 Some(&stderr), None);
-            return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"],
-                          Res { session_id: sess, num_turns: turns, budget_outcome: Some("aborted"),
-                                duration_ms: d, duration_api_ms: da, ..res0() });
+            diag(
+                request,
+                "NONZERO_EXIT",
+                &format!(
+                    "provider exited {rc} · subtype={} errors={}",
+                    opt_repr(get(p, "subtype")),
+                    text_or_none(get(p, "errors"))
+                ),
+                Some(&stderr),
+                None,
+            );
+            return result(
+                request,
+                STATUS_EXECUTION_FAILED,
+                EXIT_EXECUTION_FAILED,
+                &["NONZERO_EXIT"],
+                Res {
+                    session_id: sess,
+                    num_turns: turns,
+                    budget_outcome: Some("aborted"),
+                    duration_ms: d,
+                    duration_api_ms: da,
+                    ..res0()
+                },
+            );
         }
         let note = if transport == "ssh" && rc == 255 {
             " (ssh transport: 255 = 전송 실패, host key/키인증/네트워크를 먼저 본다)"
         } else {
             ""
         };
-        diag(request, "NONZERO_EXIT", &format!("provider exited {rc}{note}"), Some(&stderr), Some(&stdout));
-        return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"],
-                      Res { budget_outcome: if rc == 124 || rc == 143 { Some("external_interruption") } else { None },
-                            ..res0() });
+        diag(
+            request,
+            "NONZERO_EXIT",
+            &format!("provider exited {rc}{note}"),
+            Some(&stderr),
+            Some(&stdout),
+        );
+        return result(
+            request,
+            STATUS_EXECUTION_FAILED,
+            EXIT_EXECUTION_FAILED,
+            &["NONZERO_EXIT"],
+            Res {
+                budget_outcome: if rc == 124 || rc == 143 {
+                    Some("external_interruption")
+                } else {
+                    None
+                },
+                ..res0()
+            },
+        );
     }
     let payload = match crate::agent_control::pyhelp::load_wire(&stdout) {
         Ok(p) => p,
@@ -709,35 +995,85 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                 _ => "ValueError",
             };
             let msg = match &e {
-                WireReadError::Syntax(wire::Error::TooDeep { .. }) => e.to_string().trim_start_matches("RecursionError: ").to_string(),
+                WireReadError::Syntax(wire::Error::TooDeep { .. }) => e
+                    .to_string()
+                    .trim_start_matches("RecursionError: ")
+                    .to_string(),
                 _ => e.to_string(),
             };
-            diag(request, "MALFORMED_JSON", &format!("provider stdout 을 JSON 으로 읽지 못했다: {class}: {msg}"),
-                 Some(&stderr), Some(&stdout));
-            return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
+            diag(
+                request,
+                "MALFORMED_JSON",
+                &format!("provider stdout 을 JSON 으로 읽지 못했다: {class}: {msg}"),
+                Some(&stderr),
+                Some(&stdout),
+            );
+            return result(
+                request,
+                STATUS_MALFORMED_OUTPUT,
+                EXIT_MALFORMED_OUTPUT,
+                &["MALFORMED_JSON"],
+                res0(),
+            );
         }
     };
     if !matches!(payload, Value::Object(_)) {
-        diag(request, "MALFORMED_JSON", &format!("provider stdout 이 JSON 객체가 아니다(type={})", type_name(&payload)),
-             Some(&stderr), Some(&stdout));
-        return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
+        diag(
+            request,
+            "MALFORMED_JSON",
+            &format!(
+                "provider stdout 이 JSON 객체가 아니다(type={})",
+                type_name(&payload)
+            ),
+            Some(&stderr),
+            Some(&stdout),
+        );
+        return result(
+            request,
+            STATUS_MALFORMED_OUTPUT,
+            EXIT_MALFORMED_OUTPUT,
+            &["MALFORMED_JSON"],
+            res0(),
+        );
     }
     if !is_type(&payload, "result") {
         let mut keys: Vec<_> = payload.as_object().unwrap().keys().collect();
         keys.sort_unstable();
         let keys: Vec<_> = keys.into_iter().take(12).map(|key| repr_str(key)).collect();
-        diag(request, "PROVIDER_RESULT_INVALID",
-             &format!("봉투가 result 가 아니다 — type={} subtype={} keys=[{}]", opt_repr(get(&payload, "type")),
-                      opt_repr(get(&payload, "subtype")), keys.join(", ")),
-             Some(&stderr), Some(&stdout));
-        return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["PROVIDER_RESULT_INVALID"], res0());
+        diag(
+            request,
+            "PROVIDER_RESULT_INVALID",
+            &format!(
+                "봉투가 result 가 아니다 — type={} subtype={} keys=[{}]",
+                opt_repr(get(&payload, "type")),
+                opt_repr(get(&payload, "subtype")),
+                keys.join(", ")
+            ),
+            Some(&stderr),
+            Some(&stdout),
+        );
+        return result(
+            request,
+            STATUS_MALFORMED_OUTPUT,
+            EXIT_MALFORMED_OUTPUT,
+            &["PROVIDER_RESULT_INVALID"],
+            res0(),
+        );
     }
     let (sess, turns) = sess_turns(&payload);
     let (dur, dur_api) = durations(Some(&payload));
     if has(&payload, "permission_denials") {
-        let denials = get(&payload, "permission_denials").cloned().unwrap_or(Value::Null);
+        let denials = get(&payload, "permission_denials")
+            .cloned()
+            .unwrap_or(Value::Null);
         let Value::Array(list) = denials else {
-            return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["PROVIDER_RESULT_INVALID"], res0());
+            return result(
+                request,
+                STATUS_MALFORMED_OUTPUT,
+                EXIT_MALFORMED_OUTPUT,
+                &["PROVIDER_RESULT_INVALID"],
+                res0(),
+            );
         };
         if !list.is_empty() {
             let mut det = vec![];
@@ -751,21 +1087,39 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                         Some(i) if truthy(i) => i.clone(),
                         _ => dict(vec![]),
                     };
-                    det.push(format!("{name} {}", head_chars(&dumps_unicode(&input), 240)));
+                    det.push(format!(
+                        "{name} {}",
+                        head_chars(&dumps_unicode(&input), 240)
+                    ));
                 } else {
                     det.push(head_chars(&str_of(d), 240));
                 }
             }
-            let mut note = format!("[permission_denials] {}건 — 거부된 도구 호출:\n  - {}", list.len(), det.join("\n  - "));
+            let mut note = format!(
+                "[permission_denials] {}건 — 거부된 도구 호출:\n  - {}",
+                list.len(),
+                det.join("\n  - ")
+            );
             if let Some(Value::String(said)) = get(&payload, "result") {
                 if !said.is_empty() {
                     note.push_str("\n\n[서브가 남긴 말]\n");
                     note.push_str(&said.to_string());
                 }
             }
-            return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["PERMISSION_DENIED"],
-                          Res { output: Some(note), session_id: sess, num_turns: turns, duration_ms: dur,
-                                duration_api_ms: dur_api, ..res0() });
+            return result(
+                request,
+                STATUS_EXECUTION_FAILED,
+                EXIT_EXECUTION_FAILED,
+                &["PERMISSION_DENIED"],
+                Res {
+                    output: Some(note),
+                    session_id: sess,
+                    num_turns: turns,
+                    duration_ms: dur,
+                    duration_api_ms: dur_api,
+                    ..res0()
+                },
+            );
         }
     }
     if matches!(get(&payload, "is_error"), Some(Value::Bool(true))) {
@@ -773,12 +1127,30 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
             return runner_unavailable(request, &ev, Some(&payload), Some(&stderr));
         }
         let res_text = head_chars(&text_or_none(get(&payload, "result")), 300);
-        diag(request, "IS_ERROR",
-             &format!("provider 가 is_error=true 로 끝냈다 — terminal_reason={} result={}",
-                      opt_repr(get(&payload, "terminal_reason")), repr_str(&res_text)),
-             Some(&stderr), None);
-        return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["IS_ERROR"],
-                      Res { session_id: sess, num_turns: turns, duration_ms: dur, duration_api_ms: dur_api, ..res0() });
+        diag(
+            request,
+            "IS_ERROR",
+            &format!(
+                "provider 가 is_error=true 로 끝냈다 — terminal_reason={} result={}",
+                opt_repr(get(&payload, "terminal_reason")),
+                repr_str(&res_text)
+            ),
+            Some(&stderr),
+            None,
+        );
+        return result(
+            request,
+            STATUS_EXECUTION_FAILED,
+            EXIT_EXECUTION_FAILED,
+            &["IS_ERROR"],
+            Res {
+                session_id: sess,
+                num_turns: turns,
+                duration_ms: dur,
+                duration_api_ms: dur_api,
+                ..res0()
+            },
+        );
     }
     if subtype_is(&payload, "error_max_turns") {
         diag(request, "TURN_BUDGET_EXHAUSTED",
@@ -786,15 +1158,27 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                        checkpoint와 남은 과업을 확인하고 관측에 맞게 다음 호출 예산을 선언해 이어라(scope ⊥ budget).",
                       text_or_none(get(request, "max_turns")), str_of(&turns)),
              None, None);
-        return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["NONZERO_EXIT"],
-                      Res { session_id: sess, num_turns: turns, budget_outcome: Some("exhausted"), duration_ms: dur,
-                            duration_api_ms: dur_api, ..res0() });
+        return result(
+            request,
+            STATUS_EXECUTION_FAILED,
+            EXIT_EXECUTION_FAILED,
+            &["NONZERO_EXIT"],
+            Res {
+                session_id: sess,
+                num_turns: turns,
+                budget_outcome: Some("exhausted"),
+                duration_ms: dur,
+                duration_api_ms: dur_api,
+                ..res0()
+            },
+        );
     }
     let result_text = match get(&payload, "result") {
         Some(Value::String(t)) if !t.is_empty() => Some(t.to_string()),
         _ => None,
     };
-    if !matches!(get(&payload, "is_error"), Some(Value::Bool(false))) || !subtype_is(&payload, "success")
+    if !matches!(get(&payload, "is_error"), Some(Value::Bool(false)))
+        || !subtype_is(&payload, "success")
         || result_text.is_none()
     {
         let rtype = get(&payload, "result").map(type_name).unwrap_or("NoneType");
@@ -803,9 +1187,20 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                       opt_repr(get(&payload, "is_error")), opt_repr(get(&payload, "subtype")), str_of(&sess),
                       str_of(&turns)),
              Some(&stderr), Some(&stdout));
-        return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["PROVIDER_RESULT_INVALID"],
-                      Res { session_id: sess, num_turns: turns, budget_outcome: Some("unknown"), duration_ms: dur,
-                            duration_api_ms: dur_api, ..res0() });
+        return result(
+            request,
+            STATUS_MALFORMED_OUTPUT,
+            EXIT_MALFORMED_OUTPUT,
+            &["PROVIDER_RESULT_INVALID"],
+            Res {
+                session_id: sess,
+                num_turns: turns,
+                budget_outcome: Some("unknown"),
+                duration_ms: dur,
+                duration_api_ms: dur_api,
+                ..res0()
+            },
+        );
     }
     let mut model_ids = vec![];
     match get(&payload, "modelUsage") {
@@ -817,14 +1212,28 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                   "provider 가 modelUsage 를 주지 않았다 — 어느 모델이 돌았는지 기록할 수 없다(차단하지 않는다 · model_used=[]).",
                   None, None),
     }
-    let budget = if is_plain_int(get(&payload, "num_turns")) || matches!(get(&payload, "num_turns"), Some(Value::Bool(_))) {
+    let budget = if is_plain_int(get(&payload, "num_turns"))
+        || matches!(get(&payload, "num_turns"), Some(Value::Bool(_)))
+    {
         "within_budget"
     } else {
         "unknown"
     };
-    result(request, STATUS_COMPLETED, EXIT_SUCCESS, &[],
-           Res { model_used: model_ids, output: result_text, session_id: sess, num_turns: turns,
-                 budget_outcome: Some(budget), duration_ms: dur, duration_api_ms: dur_api })
+    result(
+        request,
+        STATUS_COMPLETED,
+        EXIT_SUCCESS,
+        &[],
+        Res {
+            model_used: model_ids,
+            output: result_text,
+            session_id: sess,
+            num_turns: turns,
+            budget_outcome: Some(budget),
+            duration_ms: dur,
+            duration_api_ms: dur_api,
+        },
+    )
 }
 
 fn text_or_none(v: Option<&Value>) -> String {

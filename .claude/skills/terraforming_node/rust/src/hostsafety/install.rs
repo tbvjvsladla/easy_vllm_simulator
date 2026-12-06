@@ -44,13 +44,21 @@ pub fn run(a: Args) -> i32 {
             return 1;
         }
     };
-    let mut ctx = Ctx { host: Host::new(&a.root), apply: a.apply, prefix: PREFIX, fail: false };
+    let mut ctx = Ctx {
+        host: Host::new(&a.root),
+        apply: a.apply,
+        prefix: PREFIX,
+        fail: false,
+    };
     let me = assets.nb_launcher("install_node_blackbox.sh");
     if a.suggest_ramoops {
         return suggest_ramoops(&ctx);
     }
     if ctx.apply && !ctx.host.privileged() {
-        ctx.say(common::privilege_refusal(&ctx, &format!("sudo bash {me} --apply --level={}", a.level)));
+        ctx.say(common::privilege_refusal(
+            &ctx,
+            &format!("sudo bash {me} --apply --level={}", a.level),
+        ));
         return 1;
     }
     if let Some(hint) = systemd_hint(&ctx.host) {
@@ -58,18 +66,26 @@ pub fn run(a: Args) -> i32 {
             ctx.say(format!("FAIL: PID 1 이 systemd 가 아니다(/run/systemd/system 부재) — 유닛이 돌지 않는다. {hint}"));
             return 1;
         }
-        ctx.say(format!("⚠ PID 1 이 systemd 가 아니다 — --apply 는 거부된다. {hint}"));
+        ctx.say(format!(
+            "⚠ PID 1 이 systemd 가 아니다 — --apply 는 거부된다. {hint}"
+        ));
     }
     // L3 handles the host kernel and boot loader; under WSL2 those belong to Windows (Hyper-V).
     if super::host::is_wsl(&ctx.host) && a.level == "L3" {
-        ctx.say("FAIL: --level=L3 은 WSL2 에서 적용 불가(커널·부트로더가 Windows 소유) — L1 을 쓴다");
+        ctx.say(
+            "FAIL: --level=L3 은 WSL2 에서 적용 불가(커널·부트로더가 Windows 소유) — L1 을 쓴다",
+        );
         return 1;
     }
     // node_id: fail-loud, no default (a hostname fallback baked wrong paths into the units).
     let repo = assets.repo();
-    let Some(node_id) = common::node_id(repo.as_deref(), a.node_id.as_deref()) else { return 1 };
+    let Some(node_id) = common::node_id(repo.as_deref(), a.node_id.as_deref()) else {
+        return 1;
+    };
     let logs_root = a.logs_root.clone().unwrap_or_else(|| {
-        repo.as_ref().map(|r| r.join("docs/logs").display().to_string()).unwrap_or_else(|| "docs/logs".into())
+        repo.as_ref()
+            .map(|r| r.join("docs/logs").display().to_string())
+            .unwrap_or_else(|| "docs/logs".into())
     });
     let node_dir = format!("{logs_root}/{node_id}");
     let user = a.user.clone().unwrap_or_else(invoking_user);
@@ -80,28 +96,43 @@ pub fn run(a: Args) -> i32 {
         let ok = std::fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false);
         if !ok {
             let build = assets.rust.join("../../../scripts/build_rust_packages.sh");
-            ctx.say(format!("FAIL: Rust 실행파일 부재: {} — 먼저 bash {}", p.display(), build.display()));
+            ctx.say(format!(
+                "FAIL: Rust 실행파일 부재: {} — 먼저 bash {}",
+                p.display(),
+                build.display()
+            ));
             return 1;
         }
     }
 
-    ctx.say(format!("노드={node_id} · 레벨={} · 모드={}", a.level, if ctx.apply { "APPLY" } else { "DRY-RUN" }));
+    ctx.say(format!(
+        "노드={node_id} · 레벨={} · 모드={}",
+        a.level,
+        if ctx.apply { "APPLY" } else { "DRY-RUN" }
+    ));
     ctx.say(format!("로그 루트={node_dir} · 위임 사용자={user}"));
 
     // 0. placement (every level).
-    ctx.say(format!("0. 스크립트 배치 → {BIN} · 설정 → {ETC} · 로그 루트 준비"));
-    ctx.step(&format!("install -d -m 0755 {ETC}"), |h| h.mkdir(ETC, 0o755, None).map_err(|e| e.to_string()));
+    ctx.say(format!(
+        "0. 스크립트 배치 → {BIN} · 설정 → {ETC} · 로그 루트 준비"
+    ));
+    ctx.step(&format!("install -d -m 0755 {ETC}"), |h| {
+        h.mkdir(ETC, 0o755, None).map_err(|e| e.to_string())
+    });
     align_ancestors(&mut ctx, &node_dir, &user);
     for d in ["", "/samples", "/events", "/rollup"] {
         let dir = format!("{node_dir}{d}");
-        ctx.step(&format!("install -d -m 0775 -o {user} -g {user} {dir}"), |h| {
-            h.mkdir(&dir, 0o775, Some(&user)).map_err(|e| e.to_string())
-        });
+        ctx.step(
+            &format!("install -d -m 0775 -o {user} -g {user} {dir}"),
+            |h| h.mkdir(&dir, 0o775, Some(&user)).map_err(|e| e.to_string()),
+        );
     }
     // Files already in the tree are re-owned too: whoever writes `events/<month>.jsonl` first owns it, and a root owner
     // makes `blackbox_session declare-budget` die with EACCES (2026-08-01 Sub).
     let nd = node_dir.clone();
-    ctx.step(&format!("chown -R {user}:{user} {node_dir}"), |h| chown_tree(&h.p(&nd), &user).map_err(|e| e.to_string()));
+    ctx.step(&format!("chown -R {user}:{user} {node_dir}"), |h| {
+        chown_tree(&h.p(&nd), &user).map_err(|e| e.to_string())
+    });
     for (name, src) in units::BLACKBOX_ASSETS {
         let p = assets.source(src);
         let dst = format!("{BIN}/{name}");
@@ -118,7 +149,9 @@ pub fn run(a: Args) -> i32 {
             let reason = match &meta {
                 Err(_) => Some("미설치"),
                 Ok(m) if !m.is_file() => Some("미설치"),
-                Ok(m) if std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 == 0 => Some("실행권한 없음"),
+                Ok(m) if std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 == 0 => {
+                    Some("실행권한 없음")
+                }
                 Ok(m) if m.len() == 0 => Some("빈 파일"),
                 Ok(_) => None,
             };
@@ -129,33 +162,75 @@ pub fn run(a: Args) -> i32 {
             }
         }
         if missing == 0 {
-            ctx.say(format!("   ✓ {BIN} 배치 {}종 실재·실행권한 확인", units::BLACKBOX_ASSETS.len()));
+            ctx.say(format!(
+                "   ✓ {BIN} 배치 {}종 실재·실행권한 확인",
+                units::BLACKBOX_ASSETS.len()
+            ));
         } else {
             ctx.say(format!("   ✗ {BIN} 배치 {missing} 종 결손 — 위 ✗ 확인"));
         }
     }
 
     // ETA constants from the envelope (feedback wiring, plan_26081415 C2-4); an unknown key is refused by blackbox_eta.
-    let etc_eta = ctx.host.p(&format!("{ETC}/eta_params.env")).display().to_string();
-    let etc_tp = ctx.host.p(&format!("{ETC}/thermal_params.env")).display().to_string();
+    let etc_eta = ctx
+        .host
+        .p(&format!("{ETC}/eta_params.env"))
+        .display()
+        .to_string();
+    let etc_tp = ctx
+        .host
+        .p(&format!("{ETC}/thermal_params.env"))
+        .display()
+        .to_string();
     let node_dir_host = ctx.host.p(&node_dir).display().to_string();
-    ctx.say(format!("   ETA 상수 생성 → {ETC}/eta_params.env (envelope 환류 + 하한 가드 통과 시에만 기록)"));
+    ctx.say(format!(
+        "   ETA 상수 생성 → {ETC}/eta_params.env (envelope 환류 + 하한 가드 통과 시에만 기록)"
+    ));
     if ctx.apply {
-        let eta = assets.node_blackbox.join("blackbox_eta.sh").display().to_string();
-        if ctx.host.run(&["bash", &eta, "--node-dir", &node_dir_host, "--emit-params", &etc_eta]).ok() {
-            ctx.say(format!("   ✓ eta_params.env (envelope={node_dir}/envelope.json 반영)"));
+        let eta = assets
+            .node_blackbox
+            .join("blackbox_eta.sh")
+            .display()
+            .to_string();
+        if ctx
+            .host
+            .run(&[
+                "bash",
+                &eta,
+                "--node-dir",
+                &node_dir_host,
+                "--emit-params",
+                &etc_eta,
+            ])
+            .ok()
+        {
+            ctx.say(format!(
+                "   ✓ eta_params.env (envelope={node_dir}/envelope.json 반영)"
+            ));
         } else {
             ctx.say("   ✗ ETA 파라미터 거부(하한 가드 또는 envelope 키 불일치) — 설치 중단");
             ctx.say(format!("     키 불일치면: {BIN}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now <ISO>"));
             return 1;
         }
     }
-    ctx.say(format!("   열·전력 상수 생성 → {ETC}/thermal_params.env (하한 가드 통과 시에만 기록)"));
+    ctx.say(format!(
+        "   열·전력 상수 생성 → {ETC}/thermal_params.env (하한 가드 통과 시에만 기록)"
+    ));
     if ctx.apply {
         // The GPU power axis is armed for the calibrated GPU only; the model name is a host fact (nvidia-smi).
-        let gpu = ctx.host.run(&["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]);
-        let gpu_model = if gpu.ok() { gpu.stdout.lines().next().unwrap_or("").to_string() } else { String::new() };
-        let thermal = assets.node_blackbox.join("blackbox_thermal.sh").display().to_string();
+        let gpu = ctx
+            .host
+            .run(&["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]);
+        let gpu_model = if gpu.ok() {
+            gpu.stdout.lines().next().unwrap_or("").to_string()
+        } else {
+            String::new()
+        };
+        let thermal = assets
+            .node_blackbox
+            .join("blackbox_thermal.sh")
+            .display()
+            .to_string();
         let mut argv = vec!["bash", thermal.as_str(), "--emit-params", etc_tp.as_str()];
         if !gpu_model.is_empty() {
             argv.extend(["--gpu-model", gpu_model.as_str()]);
@@ -192,12 +267,20 @@ pub fn run(a: Args) -> i32 {
     for u in units::L1_RESTART {
         ctx.cmd(&["systemctl", "try-restart", u]);
     }
-    ctx.say(format!("   sudoers 단일 NOPASSWD 엔트리({user} → vllm-drop-caches)"));
+    ctx.say(format!(
+        "   sudoers 단일 NOPASSWD 엔트리({user} → vllm-drop-caches)"
+    ));
     common::place_sudoers(&mut ctx, &user, "   ");
     ctx.say("   earlyoom (프로세스-레벨 최후선 — 빌드 평면까지 커버)");
     let offline = assets.node_blackbox.join("offline");
     let deb = common::staged_deb(&offline);
-    common::ensure_earlyoom(&mut ctx, deb.as_deref(), true, "   ", &format!("오프라인이면 {}/ 에 .deb 스테이징", offline.display()));
+    common::ensure_earlyoom(
+        &mut ctx,
+        deb.as_deref(),
+        true,
+        "   ",
+        &format!("오프라인이면 {}/ 에 .deb 스테이징", offline.display()),
+    );
 
     // L2.
     if a.level == "L2" || a.level == "L3" {
@@ -228,7 +311,10 @@ pub fn run(a: Args) -> i32 {
     ctx.say("═══ 설치 직후 검증 ═══");
     if !ctx.apply {
         println!();
-        ctx.say(format!("DRY-RUN 종료. 실제 설치: sudo bash {me} --apply --level={}", a.level));
+        ctx.say(format!(
+            "DRY-RUN 종료. 실제 설치: sudo bash {me} --apply --level={}",
+            a.level
+        ));
         return 0;
     }
     for u in ["easy-vllm-blackbox-collect", "easy-vllm-blackbox-watchdog"] {
@@ -239,7 +325,10 @@ pub fn run(a: Args) -> i32 {
             ctx.fail = true;
         }
     }
-    for t in ["easy-vllm-blackbox-events.timer", "easy-vllm-blackbox-lifecycle.timer"] {
+    for t in [
+        "easy-vllm-blackbox-events.timer",
+        "easy-vllm-blackbox-lifecycle.timer",
+    ] {
         if ctx.host.run(&["systemctl", "is-active", "--quiet", t]).ok() {
             ctx.say(format!("  ✓ {t} active"));
         } else {
@@ -247,7 +336,10 @@ pub fn run(a: Args) -> i32 {
             ctx.fail = true;
         }
     }
-    if std::fs::metadata(ctx.host.p(&format!("{ETC}/eta_params.env"))).map(|m| m.len() > 0).unwrap_or(false) {
+    if std::fs::metadata(ctx.host.p(&format!("{ETC}/eta_params.env")))
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+    {
         ctx.say(format!("  ✓ {ETC}/eta_params.env"));
     } else {
         ctx.say("  ✗ eta_params.env 없음");
@@ -261,16 +353,25 @@ pub fn run(a: Args) -> i32 {
     };
     let today = format!("{node_dir}/samples/{day}.csv");
     match ctx.host.read(&today).filter(|s| !s.is_empty()) {
-        Some(body) => ctx.say(format!("  ✓ 샘플 기록 확인: {} 줄 — {today}", body.lines().count())),
+        Some(body) => ctx.say(format!(
+            "  ✓ 샘플 기록 확인: {} 줄 — {today}",
+            body.lines().count()
+        )),
         None => {
             ctx.say("  ✗ 샘플 미기록 — journalctl -u easy-vllm-blackbox-collect");
             ctx.fail = true;
         }
     }
     // The reservation is judged == 0, not printed for a human to read.
-    match ctx.host.read_trim("/sys/kernel/kexec_crash_size").filter(|s| !s.is_empty()) {
+    match ctx
+        .host
+        .read_trim("/sys/kernel/kexec_crash_size")
+        .filter(|s| !s.is_empty())
+    {
         None => {
-            ctx.say("  ✗ /sys/kernel/kexec_crash_size 를 읽지 못했다 — 예약 여부를 **판정할 수 없다**");
+            ctx.say(
+                "  ✗ /sys/kernel/kexec_crash_size 를 읽지 못했다 — 예약 여부를 **판정할 수 없다**",
+            );
             ctx.fail = true;
         }
         Some(v) if v.trim().parse::<i64>() == Ok(0) => {
@@ -279,7 +380,10 @@ pub fn run(a: Args) -> i32 {
         Some(v) => {
             ctx.say(format!("  ✗ kdump 예약 잔존: {v} bytes (kexec_crash_size≠0 — panic 이 kexec 로 점프해 pstore 차단)"));
             ctx.say("    L3 는 crashkernel 을 GRUB 에서 걷어냈으므로 **재부팅 1회** 뒤 0 이 되어야 한다.");
-            ctx.say(format!("    재부팅 뒤 재판정: bash {} --check", assets.nb_launcher("verify_node_blackbox.sh")));
+            ctx.say(format!(
+                "    재부팅 뒤 재판정: bash {} --check",
+                assets.nb_launcher("verify_node_blackbox.sh")
+            ));
             ctx.fail = true;
         }
     }
@@ -307,24 +411,38 @@ pub fn run(a: Args) -> i32 {
 /// The project path's ancestors are the delegated user's: `install -d` creates missing parents as root, and a root daemon
 /// re-creating `work_dir/docs/logs` as root:root after the user removed the project locked the user out (2026-09-03).
 fn align_ancestors(ctx: &mut Ctx, node_dir: &str, user: &str) {
-    let Some(idx) = node_dir.find("/docs/logs/") else { return };
+    let Some(idx) = node_dir.find("/docs/logs/") else {
+        return;
+    };
     let root_dir = &node_dir[..idx];
     if root_dir.is_empty() {
         return;
     }
-    let chain = [root_dir.to_string(), format!("{root_dir}/docs"), format!("{root_dir}/docs/logs")];
+    let chain = [
+        root_dir.to_string(),
+        format!("{root_dir}/docs"),
+        format!("{root_dir}/docs/logs"),
+    ];
     for x in &chain {
         if !ctx.host.exists(x) {
-            ctx.step(&format!("install -d -m 0775 -o {user} -g {user} {x}"), |h| {
-                h.mkdir(x, 0o775, Some(user)).map_err(|e| e.to_string())
-            });
+            ctx.step(
+                &format!("install -d -m 0775 -o {user} -g {user} {x}"),
+                |h| h.mkdir(x, 0o775, Some(user)).map_err(|e| e.to_string()),
+            );
         }
     }
     for x in &chain {
         let p = ctx.host.p(x);
-        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) && owner_name(&p).as_deref() != Some(user) {
-            ctx.say(format!("   소유권 정렬: {x} ({}) → {user}", owner_name(&p).unwrap_or_default()));
-            ctx.step(&format!("chown {user}:{user} {x}"), |_| super::host::chown(&p, user).map_err(|e| e.to_string()));
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir())
+            && owner_name(&p).as_deref() != Some(user)
+        {
+            ctx.say(format!(
+                "   소유권 정렬: {x} ({}) → {user}",
+                owner_name(&p).unwrap_or_default()
+            ));
+            ctx.step(&format!("chown {user}:{user} {x}"), |_| {
+                super::host::chown(&p, user).map_err(|e| e.to_string())
+            });
         }
     }
 }
@@ -379,7 +497,8 @@ fn l3(ctx: &mut Ctx) {
             }
         }
         // These two rcs cannot tell "package absent" (fine) from "disarm failed"; the verdict is the result state.
-        ctx.host.run(&["systemctl", "disable", "--now", "kdump-tools"]);
+        ctx.host
+            .run(&["systemctl", "disable", "--now", "kdump-tools"]);
         ctx.host.run(&["kdump-config", "unload"]);
         match ctx.host.read_trim("/sys/kernel/kexec_crash_loaded").filter(|s| !s.is_empty()) {
             None => {
@@ -400,7 +519,9 @@ fn l3(ctx: &mut Ctx) {
             ctx.say(format!("   ✗ 실패({e}): {PANIC_PROMOTE}"));
             ctx.fail = true;
         }
-        let _ = ctx.host.remove("/etc/sysctl.d/99-easy-vllm-kdump-trigger.conf");
+        let _ = ctx
+            .host
+            .remove("/etc/sysctl.d/99-easy-vllm-kdump-trigger.conf");
         let pp = ctx.host.p(PANIC_PROMOTE).display().to_string();
         let sp = ctx.host.run(&["sysctl", "-p", &pp]);
         // Expected values are derived from the file just written (restating them by hand would split the two).
@@ -409,17 +530,32 @@ fn l3(ctx: &mut Ctx) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let Some((k, want)) = line.split_once('=') else { continue };
+            let Some((k, want)) = line.split_once('=') else {
+                continue;
+            };
             let got = ctx.host.run(&["sysctl", "-n", k]);
-            let got = if got.ok() { got.stdout.trim().to_string() } else { String::new() };
+            let got = if got.ok() {
+                got.stdout.trim().to_string()
+            } else {
+                String::new()
+            };
             if got != want {
-                let shown = if got.is_empty() { "<읽기실패>".to_string() } else { got };
+                let shown = if got.is_empty() {
+                    "<읽기실패>".to_string()
+                } else {
+                    got
+                };
                 bad.push_str(&format!(" {k}={shown}(기대 {want})"));
             }
         }
         if !bad.is_empty() {
-            ctx.say(format!("   ✗ hang→panic 승격 미반영(sysctl -p rc={}):{bad}", sp.code));
-            ctx.say("     무음 hang 이 panic 으로 승격되지 않으면 efi_pstore 가 잡을 순간 자체가 없다");
+            ctx.say(format!(
+                "   ✗ hang→panic 승격 미반영(sysctl -p rc={}):{bad}",
+                sp.code
+            ));
+            ctx.say(
+                "     무음 hang 이 panic 으로 승격되지 않으면 efi_pstore 가 잡을 순간 자체가 없다",
+            );
             ctx.fail = true;
         } else if !sp.ok() {
             ctx.say(format!("   ✗ hang→panic 승격 값은 맞지만 sysctl -p 가 실패했다(rc={}) — 재부팅 후 재적용이 보장되지 않는다", sp.code));
@@ -428,19 +564,31 @@ fn l3(ctx: &mut Ctx) {
             ctx.say("   ✓ hang→panic 승격 sysctl 적용 확인 (이제 efi_pstore 를 먹인다)");
         }
         // ③ systemd-pstore archives pstore at boot and empties NVRAM; judged by is-enabled.
-        let en_rc = ctx.host.run(&["systemctl", "enable", "systemd-pstore"]).code;
-        let en = ctx.host.run(&["systemctl", "is-enabled", "systemd-pstore"]).stdout.trim().to_string();
+        let en_rc = ctx
+            .host
+            .run(&["systemctl", "enable", "systemd-pstore"])
+            .code;
+        let en = ctx
+            .host
+            .run(&["systemctl", "is-enabled", "systemd-pstore"])
+            .stdout
+            .trim()
+            .to_string();
         match en.as_str() {
-            "enabled" | "enabled-runtime" | "static" | "indirect" | "generated" => {
-                ctx.say(format!("   ✓ systemd-pstore 아카이브 활성(is-enabled={en} · NVRAM 누적 방지)"))
-            }
+            "enabled" | "enabled-runtime" | "static" | "indirect" | "generated" => ctx.say(
+                format!("   ✓ systemd-pstore 아카이브 활성(is-enabled={en} · NVRAM 누적 방지)"),
+            ),
             "" => {
                 ctx.say(format!("   ✗ systemd-pstore 유닛을 찾을 수 없다(enable rc={en_rc}) — NVRAM 이 비워지지 않아"));
-                ctx.say("     EFI 변수가 누적되면 결국 패닉 로그 기록 자체가 실패한다(2026-07-31 근거)");
+                ctx.say(
+                    "     EFI 변수가 누적되면 결국 패닉 로그 기록 자체가 실패한다(2026-07-31 근거)",
+                );
                 ctx.fail = true;
             }
             _ => {
-                ctx.say(format!("   ✗ systemd-pstore 미활성(is-enabled={en} · enable rc={en_rc})"));
+                ctx.say(format!(
+                    "   ✗ systemd-pstore 미활성(is-enabled={en} · enable rc={en_rc})"
+                ));
                 ctx.say("     확인: systemctl status systemd-pstore");
                 ctx.fail = true;
             }
@@ -453,15 +601,23 @@ fn l3(ctx: &mut Ctx) {
     }
     let mut grub_ok = true;
     if !ctx.host.is_file(GRUB_CFG) {
-        ctx.say(format!("   ✗ {GRUB_CFG} 부재 — GRUB 갱신 전제가 성립하지 않는다"));
+        ctx.say(format!(
+            "   ✗ {GRUB_CFG} 부재 — GRUB 갱신 전제가 성립하지 않는다"
+        ));
         ctx.fail = true;
         grub_ok = false;
     } else {
-        let size = ctx.host.backup_file(GRUB_CFG, GRUB_BAK).map(|bytes| bytes.len()).unwrap_or(0);
+        let size = ctx
+            .host
+            .backup_file(GRUB_CFG, GRUB_BAK)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
         if size > 0 {
             ctx.say(format!("   ✓ GRUB 백업 확보: {GRUB_BAK} ({size} bytes)"));
         } else {
-            ctx.say(format!("   ✗ GRUB 백업 실패: {GRUB_BAK} — 되돌릴 수단 없이 grub.cfg 를 갱신하지 않는다"));
+            ctx.say(format!(
+                "   ✗ GRUB 백업 실패: {GRUB_BAK} — 되돌릴 수단 없이 grub.cfg 를 갱신하지 않는다"
+            ));
             ctx.fail = true;
             grub_ok = false;
         }
@@ -487,18 +643,27 @@ fn l3(ctx: &mut Ctx) {
         } else {
             ctx.host.run(&["grub-mkconfig", "-o", &cfg])
         };
-        let nonempty = std::fs::metadata(ctx.host.p(GRUB_CFG)).map(|m| m.len() > 0).unwrap_or(false);
+        let nonempty = std::fs::metadata(ctx.host.p(GRUB_CFG))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
         if !gr.ok() {
-            ctx.say(format!("   ✗ GRUB 재생성 실패(rc={}) — 복원: cp -a {GRUB_BAK} {GRUB_CFG}", gr.code));
+            ctx.say(format!(
+                "   ✗ GRUB 재생성 실패(rc={}) — 복원: cp -a {GRUB_BAK} {GRUB_CFG}",
+                gr.code
+            ));
             ctx.fail = true;
         } else if !nonempty {
-            ctx.say(format!("   ✗ 재생성 후 {GRUB_CFG} 가 비었다 — 복원: cp -a {GRUB_BAK} {GRUB_CFG}"));
+            ctx.say(format!(
+                "   ✗ 재생성 후 {GRUB_CFG} 가 비었다 — 복원: cp -a {GRUB_BAK} {GRUB_CFG}"
+            ));
             ctx.fail = true;
         } else {
             ctx.say(format!("   ✓ GRUB 갱신 · 백업={GRUB_BAK}"));
         }
     }
-    let _ = ctx.host.remove("/etc/modules-load.d/easy-vllm-ramoops.conf");
+    let _ = ctx
+        .host
+        .remove("/etc/modules-load.d/easy-vllm-ramoops.conf");
 }
 
 /// `sed 's/ *crashkernel=[^ "]*//g'`.
@@ -527,15 +692,40 @@ fn suggest_ramoops(ctx: &Ctx) -> i32 {
     ctx.say("ramoops 예약 방식 판정 (플랫폼 실측 — 주소를 고르지 않는다)");
     println!();
     let has_dt = ctx.host.is_dir("/proc/device-tree");
-    let has_reserve = ctx.host.read("/proc/kallsyms").is_some_and(|s| s.contains("reserve_mem_find_by_name"));
+    let has_reserve = ctx
+        .host
+        .read("/proc/kallsyms")
+        .is_some_and(|s| s.contains("reserve_mem_find_by_name"));
     let mi = ctx.host.run(&["modinfo", "ramoops"]).stdout;
-    let has_mem_name = mi.lines().any(|l| l.strip_prefix("parm:").is_some_and(|r| r.trim_start().starts_with("mem_name")));
-    let yn = |b: bool, no: &str| if b { "있음".to_string() } else { no.to_string() };
-    println!("  device-tree(reserved-memory 경로) : {}", yn(has_dt, "없음 → ACPI 부팅"));
-    println!("  커널 reserve_mem 지원             : {}", yn(has_reserve, "없음"));
-    println!("  ramoops mem_name 파라미터         : {}", yn(has_mem_name, "없음"));
+    let has_mem_name = mi.lines().any(|l| {
+        l.strip_prefix("parm:")
+            .is_some_and(|r| r.trim_start().starts_with("mem_name"))
+    });
+    let yn = |b: bool, no: &str| {
+        if b {
+            "있음".to_string()
+        } else {
+            no.to_string()
+        }
+    };
+    println!(
+        "  device-tree(reserved-memory 경로) : {}",
+        yn(has_dt, "없음 → ACPI 부팅")
+    );
+    println!(
+        "  커널 reserve_mem 지원             : {}",
+        yn(has_reserve, "없음")
+    );
+    println!(
+        "  ramoops mem_name 파라미터         : {}",
+        yn(has_mem_name, "없음")
+    );
     let un = |f: &str| ctx.host.run(&["uname", f]).stdout.trim().to_string();
-    println!("  커널                              : {} / {}", un("-r"), un("-m"));
+    println!(
+        "  커널                              : {} / {}",
+        un("-r"),
+        un("-m")
+    );
     println!();
     if has_reserve && has_mem_name {
         ctx.say("예약 문법 판정: reserve_mem 방식 사용 **가능**(reserve_mem=…:4096:oops + ramoops.mem_name=oops).");
@@ -545,11 +735,16 @@ fn suggest_ramoops(ctx: &Ctx) -> i32 {
         ctx.say("                cmdline 생주소 지정은 금지(예약되지 않은 RAM 을 덮어쓴다).");
     } else {
         ctx.say("예약 문법 판정: **불가** — reserve_mem 미지원 + device-tree 부재(ACPI).");
-        ctx.say("                arm64 는 x86 의 memmap= 이 없어 생주소 지정은 커널 메모리를 덮어쓴다.");
+        ctx.say(
+            "                arm64 는 x86 의 memmap= 이 없어 생주소 지정은 커널 메모리를 덮어쓴다.",
+        );
     }
     println!();
     ctx.say("★ 잔존성 판정(별개 축 — 이쪽이 실제 쓸모를 결정한다)");
-    let product = ctx.host.read_trim("/sys/devices/virtual/dmi/id/product_name").unwrap_or_else(|| "unknown".into());
+    let product = ctx
+        .host
+        .read_trim("/sys/devices/virtual/dmi/id/product_name")
+        .unwrap_or_else(|| "unknown".into());
     if product.contains("DGX_Spark") || product.contains("DGX Spark") {
         ctx.say("   이 플랫폼(DGX Spark/GB10) = **ramoops 사용 금지**. 2026-07-31 직접 반증:");
         ctx.say("     · 같은 물리주소(0x1f68f8c000)로 3회 부팅 · 마커 기록 후 **정상** 재부팅");
@@ -558,8 +753,12 @@ fn suggest_ramoops(ctx: &Ctx) -> i32 {
         ctx.say("   설치: --level=L3 (crashkernel·ramoops 를 제거하고 efi_pstore 를 확보한다)");
     } else {
         ctx.say("   미검증 플랫폼. ramoops 를 쓰려면 크래시 없이 먼저 확인하라(비용 0):");
-        ctx.say("     ① pstore.backend=ramoops 로 부팅 → ② echo MARKER > /dev/kmsg → ③ **정상** reboot");
-        ctx.say("     ④ 부팅 로그에 'error in header' 가 없고 /sys/fs/pstore 에 내용이 있으면 잔존 OK.");
+        ctx.say(
+            "     ① pstore.backend=ramoops 로 부팅 → ② echo MARKER > /dev/kmsg → ③ **정상** reboot",
+        );
+        ctx.say(
+            "     ④ 부팅 로그에 'error in header' 가 없고 /sys/fs/pstore 에 내용이 있으면 잔존 OK.",
+        );
         ctx.say("   확인 못 했으면 efi_pstore 를 쓰라 — NVRAM 이라 리셋·전원차단을 견딘다.");
     }
     0

@@ -104,9 +104,16 @@ fn utc_timestamp(value: &str) -> Result<String, &'static str> {
     // The sample path uses the first ten bytes and the verifier records the original value.
     const SHAPE: &[u8] = b"0000-00-00T00:00:00Z";
     let matches_shape = value.len() == SHAPE.len()
-        && value.bytes().zip(SHAPE.iter().copied()).all(|(actual, expected)| {
-            if expected == b'0' { actual.is_ascii_digit() } else { actual == expected }
-        });
+        && value
+            .bytes()
+            .zip(SHAPE.iter().copied())
+            .all(|(actual, expected)| {
+                if expected == b'0' {
+                    actual.is_ascii_digit()
+                } else {
+                    actual == expected
+                }
+            });
     if matches_shape && crate::pytime::strptime(value, "%Y-%m-%dT%H:%M:%SZ").is_some() {
         Ok(value.to_owned())
     } else {
@@ -121,7 +128,8 @@ fn s(m: &ArgMatches, k: &str) -> Option<String> {
 /// Parses `argv` (without the program name) and runs the subcommand; the return value is the exit code. Usage errors
 /// are exit 2, help is exit 0.
 pub fn main_with(argv: impl IntoIterator<Item = OsString>) -> i32 {
-    let m = match cli().try_get_matches_from(std::iter::once(OsString::from("bb_host")).chain(argv)) {
+    let m = match cli().try_get_matches_from(std::iter::once(OsString::from("bb_host")).chain(argv))
+    {
         Ok(m) => m,
         Err(e) => {
             let code = if e.use_stderr() { 2 } else { 0 };
@@ -132,7 +140,9 @@ pub fn main_with(argv: impl IntoIterator<Item = OsString>) -> i32 {
     let root = PathBuf::from(s(&m, "root").unwrap_or_else(|| "/".into()));
     match m.subcommand() {
         Some(("install", sm)) => {
-            let level = s(sm, "level").or_else(|| s(sm, "level_word")).unwrap_or_else(|| "L1".into());
+            let level = s(sm, "level")
+                .or_else(|| s(sm, "level_word"))
+                .unwrap_or_else(|| "L1".into());
             install::run(install::Args {
                 root,
                 apply: sm.get_flag("apply"),

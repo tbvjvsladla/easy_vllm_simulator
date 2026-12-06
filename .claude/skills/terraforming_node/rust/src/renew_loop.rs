@@ -94,7 +94,9 @@ fn digits(s: &str) -> bool {
 /// `--main` entry: parses, validates (fail-closed: a loop with an empty value guards nothing) and runs. `argv` is
 /// the command line after the sub-command name.
 pub fn main(argv: &[String]) -> i32 {
-    let m = match cli().try_get_matches_from(std::iter::once("renew-loop".to_string()).chain(argv.iter().cloned())) {
+    let m = match cli()
+        .try_get_matches_from(std::iter::once("renew-loop".to_string()).chain(argv.iter().cloned()))
+    {
         Ok(m) => m,
         Err(e) => {
             let code = if e.use_stderr() { 2 } else { 0 };
@@ -128,7 +130,9 @@ pub fn main(argv: &[String]) -> i32 {
             return usage_fail(format!("--pgid 범위 밖(got=[{pgid}])"));
         }
         if !digits(&starttime) || (starttime.len() > 1 && starttime.starts_with('0')) {
-            return usage_fail(format!("--starttime 은 선행 0 없는 정수(got=[{starttime}])"));
+            return usage_fail(format!(
+                "--starttime 은 선행 0 없는 정수(got=[{starttime}])"
+            ));
         }
         if starttime.len() > 20 {
             return usage_fail("--starttime 이 너무 길다");
@@ -161,8 +165,17 @@ pub fn main(argv: &[String]) -> i32 {
         println!("{TAG} interval 을 TTL 의 절반({interval_s} s)으로 낮춘다 — 만료 후 갱신은 거부되므로 여유가 필요하다.");
     }
     let fixed_now = g("now");
-    let cfg = Cfg { node_dir, target, ttl_s, interval_s, once: m.get_flag("once") };
-    let mut env = RealEnv { proc_root: PathBuf::from("/proc"), fixed_now };
+    let cfg = Cfg {
+        node_dir,
+        target,
+        ttl_s,
+        interval_s,
+        once: m.get_flag("once"),
+    };
+    let mut env = RealEnv {
+        proc_root: PathBuf::from("/proc"),
+        fixed_now,
+    };
     run(&cfg, &mut env)
 }
 
@@ -229,7 +242,10 @@ fn renew_or_end(cfg: &Cfg, label: Option<&str>, env: &mut dyn Env) -> Option<i32
 /// A missing or unreadable declaration pins nothing (the loop then renews without an expectation).
 fn pin_label(node_dir: &str) -> Option<String> {
     let cur = blackbox_session::read_budget(node_dir).ok().flatten()?;
-    cur.get("label")?.as_str().filter(|label| !label.is_empty()).map(str::to_owned)
+    cur.get("label")?
+        .as_str()
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
 }
 
 /// The loop proper. Returns the exit code.
@@ -286,16 +302,20 @@ pub struct RealEnv {
 impl Env for RealEnv {
     fn alive(&mut self, target: &Target) -> Alive {
         match target {
-            Target::Pgid { pgid, starttime } => match pgid_running(&self.proc_root, pgid, starttime) {
-                Ok(()) => Alive::Yes,
-                Err(why) => Alive::Gone(why),
-            },
+            Target::Pgid { pgid, starttime } => {
+                match pgid_running(&self.proc_root, pgid, starttime) {
+                    Ok(()) => Alive::Yes,
+                    Err(why) => Alive::Gone(why),
+                }
+            }
             Target::Container(name) => container_running(name),
         }
     }
 
     fn now(&mut self) -> String {
-        self.fixed_now.clone().unwrap_or_else(|| clock::iso(clock::epoch_secs()))
+        self.fixed_now
+            .clone()
+            .unwrap_or_else(|| clock::iso(clock::epoch_secs()))
     }
 
     fn sleep(&mut self, secs: i64) {
@@ -311,7 +331,14 @@ pub fn container_running(name: &str) -> Alive {
 /// [`container_running`] with the docker client given (looked up on `PATH` when it has no directory part).
 pub fn container_running_via(docker: &Path, name: &str) -> Alive {
     let out = std::process::Command::new(docker)
-        .args(["ps", "--filter", &format!("name=^{name}$"), "--filter", "status=running", "-q"])
+        .args([
+            "ps",
+            "--filter",
+            &format!("name=^{name}$"),
+            "--filter",
+            "status=running",
+            "-q",
+        ])
         .stdin(std::process::Stdio::null())
         .output();
     match out {
@@ -350,24 +377,36 @@ fn stat_fields(raw: &str) -> Option<Vec<&str>> {
 /// Process-group liveness from `/proc` only (no names): `Ok` = alive, `Err(reason)` = the serving ended — the leader is
 /// absent, its start time changed (PID reuse), it is not a group leader, or it is a zombie with no live group member.
 pub fn pgid_running(proc_root: &Path, pgid: &str, starttime: &str) -> Result<(), String> {
-    let raw = std::fs::read_to_string(proc_root.join(pgid).join("stat")).map_err(|_| format!("리더 pid={pgid} 부재"))?;
-    let f = stat_fields(&raw).filter(|f| f.len() >= 20).ok_or_else(|| format!("/proc/{pgid}/stat 판독 불완전"))?;
+    let raw = std::fs::read_to_string(proc_root.join(pgid).join("stat"))
+        .map_err(|_| format!("리더 pid={pgid} 부재"))?;
+    let f = stat_fields(&raw)
+        .filter(|f| f.len() >= 20)
+        .ok_or_else(|| format!("/proc/{pgid}/stat 판독 불완전"))?;
     if f[19] != starttime {
-        return Err(format!("리더 starttime 변경(want={starttime} got={} — PID 재사용)", f[19]));
+        return Err(format!(
+            "리더 starttime 변경(want={starttime} got={} — PID 재사용)",
+            f[19]
+        ));
     }
     if f[2] != pgid {
         return Err(format!("pid={pgid} 이 그룹 리더가 아니다(pgrp={})", f[2]));
     }
     if f[0] == "Z" {
         // A zombie leader: the serving is alive while a group member is.
-        let member = std::fs::read_dir(proc_root).map_err(|_| "리더 좀비 · 살아 있는 그룹 멤버 0".to_string())?.flatten().any(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            digits(&name)
-                && std::fs::read_to_string(e.path().join("stat")).ok().is_some_and(|s| {
-                    stat_fields(&s).is_some_and(|g| g.len() > 2 && g[2] == pgid && g[0] != "Z")
-                })
-        });
+        let member = std::fs::read_dir(proc_root)
+            .map_err(|_| "리더 좀비 · 살아 있는 그룹 멤버 0".to_string())?
+            .flatten()
+            .any(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                digits(&name)
+                    && std::fs::read_to_string(e.path().join("stat"))
+                        .ok()
+                        .is_some_and(|s| {
+                            stat_fields(&s)
+                                .is_some_and(|g| g.len() > 2 && g[2] == pgid && g[0] != "Z")
+                        })
+            });
         if !member {
             return Err("리더 좀비 · 살아 있는 그룹 멤버 0".into());
         }
@@ -377,11 +416,26 @@ pub fn pgid_running(proc_root: &Path, pgid: &str, starttime: &str) -> Result<(),
 
 fn self_test() -> i32 {
     let cases: [(&str, bool); 5] = [
-        ("기본 interval = TTL/4", clamp_interval(7200, None) == (1800, false)),
-        ("interval 하한 60s", clamp_interval(7200, Some(1)) == (60, false)),
-        ("interval 상한 = TTL/2", clamp_interval(7200, Some(99999)) == (3600, true)),
-        ("stat 판독: comm 의 공백·괄호는 마지막 ')' 뒤부터 센다", stat_fields("42 (a) b) S 1 42 42").is_some_and(|f| f == ["S", "1", "42", "42"])),
-        ("없는 /proc 리더 → 종료", pgid_running(Path::new("/nonexistent-proc-root"), "12345", "5").is_err()),
+        (
+            "기본 interval = TTL/4",
+            clamp_interval(7200, None) == (1800, false),
+        ),
+        (
+            "interval 하한 60s",
+            clamp_interval(7200, Some(1)) == (60, false),
+        ),
+        (
+            "interval 상한 = TTL/2",
+            clamp_interval(7200, Some(99999)) == (3600, true),
+        ),
+        (
+            "stat 판독: comm 의 공백·괄호는 마지막 ')' 뒤부터 센다",
+            stat_fields("42 (a) b) S 1 42 42").is_some_and(|f| f == ["S", "1", "42", "42"]),
+        ),
+        (
+            "없는 /proc 리더 → 종료",
+            pgid_running(Path::new("/nonexistent-proc-root"), "12345", "5").is_err(),
+        ),
     ];
     let mut failed = false;
     for (name, ok) in cases {

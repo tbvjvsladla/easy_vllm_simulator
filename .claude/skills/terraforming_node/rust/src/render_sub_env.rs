@@ -21,11 +21,11 @@ mod selftest;
 pub mod textre;
 pub mod toml;
 
+use crate::agent_control::pyhelp::{repr, truthy, type_name};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
+use crate::bb::{Exact, JsonRef, OpenJson, TextRef};
 use crate::raise::Raised;
 use crate::sysexit::Exit;
-use crate::agent_control::pyhelp::{repr, truthy, type_name};
-use crate::bb::{Exact, JsonRef, OpenJson, TextRef};
 use agent_runtime_support::json::{self, wire};
 use agent_runtime_support::serde_json::{Map, Value};
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
@@ -58,15 +58,24 @@ pub const SUB_RUST_BUILD_INPUTS: [&str; 1] = [".claude/policies/runtime/topology
 /// asked (`render_bench_section.py`) is the hint-publisher Rust library, delivered as [`HINT_RUST_LIBRARY`].
 pub const SUB_B_CHECK_INPUTS: [&str; 0] = [];
 pub fn sub_b_evidence_deps() -> Vec<&'static str> {
-    HINT_ENGINE_DEPENDENCIES.iter().copied().filter(|r| !r.starts_with("hints/")).collect()
+    HINT_ENGINE_DEPENDENCIES
+        .iter()
+        .copied()
+        .filter(|r| !r.starts_with("hints/"))
+        .collect()
 }
 pub const SUB_BENCH_FOUNDATION_RUNTIME: [&str; 3] = [
     ".claude/policies/runtime/topology_parity.sh",
     ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
     ".claude/skills/terraforming_node/scripts/scan_node.sh",
 ];
-pub const HINT_NEVER_DELIVER: [&str; 5] =
-    ["hints/index.json", "HINTS.md", "hints/.central_authority", "hints/.push_authority", "hints/.drafts"];
+pub const HINT_NEVER_DELIVER: [&str; 5] = [
+    "hints/index.json",
+    "HINTS.md",
+    "hints/.central_authority",
+    "hints/.push_authority",
+    "hints/.drafts",
+];
 pub const HINT_ENGINE_TOLERATED_ABSENT: [&str; 1] = [".claude/rules/docs.md"];
 /// The hint-equip judge, delivered as its Rust launcher (was `check_sub_hint_equip.py`).
 pub const SUB_HINT_EQUIP_TOOLS: [&str; 1] = ["check_sub_hint_equip.sh"];
@@ -78,24 +87,46 @@ pub const CAMPAIGN_TOOLS: [&str; 2] = ["campaign_init.sh", "campaign_template_va
 pub const SUB_CONTRACT_READERS: [&str; 2] = ["manifest_contract.sh", "node_role_contract.sh"];
 /// The local permission canary, delivered as its Rust launcher (was `harness_permission_probe.py`).
 pub const SUB_PERMISSION_PROBES: [&str; 1] = ["harness_permission_probe.sh"];
-pub const SUB_RUST_BOOTSTRAP: [&str; 3] = ["rust_bootstrap.sh", "rust_toolchain.pin", "build_rust_packages.sh"];
+pub const SUB_RUST_BOOTSTRAP: [&str; 3] = [
+    "rust_bootstrap.sh",
+    "rust_toolchain.pin",
+    "build_rust_packages.sh",
+];
 pub const RUST_OWNER_MANIFESTS: [(&str, &str); 3] = [
-    ("adversarial-benchmark", ".claude/skills/adversarial-benchmark/rust/Cargo.toml"),
-    ("vllm-recipe-explorer", ".claude/skills/vllm-recipe-explorer/rust/runtime/Cargo.toml"),
-    ("upstream-version-watch", ".claude/skills/upstream-version-watch/rust/runtime/Cargo.toml"),
+    (
+        "adversarial-benchmark",
+        ".claude/skills/adversarial-benchmark/rust/Cargo.toml",
+    ),
+    (
+        "vllm-recipe-explorer",
+        ".claude/skills/vllm-recipe-explorer/rust/runtime/Cargo.toml",
+    ),
+    (
+        "upstream-version-watch",
+        ".claude/skills/upstream-version-watch/rust/runtime/Cargo.toml",
+    ),
 ];
 pub const SHARED_RUST_SUPPORT: &str = ".claude/rust/runtime-support";
 pub const ROLE_RUST_SUPPORT: &str = ".claude/rust/role-contract";
 /// The terraforming_node Rust crate (launchers of the delivered terraforming programs + `rust_package_check`).
 pub const TERRAFORMING_RUST: &str = ".claude/skills/terraforming_node/rust";
 /// Policy crates the adversarial-benchmark crate path-depends on.
-pub const POLICY_RUST_LIBRARIES: [&str; 2] = [".claude/rust/policy-gate", ".claude/rust/policy-publisher"];
+pub const POLICY_RUST_LIBRARIES: [&str; 2] =
+    [".claude/rust/policy-gate", ".claude/rust/policy-publisher"];
 /// The hint-publisher crate (library `hintlib`): the adversarial-benchmark crate path-depends on it for the hint reader its
 /// lite/sweep self-checks ask (plan_26111615 pass 3), so it is delivered with the B crate whether or not the hint-publisher
 /// skill (its scripts and the `hints/` plane) is.
 pub const HINT_RUST_LIBRARY: &str = ".claude/skills/hint-publisher/rust";
 pub const WIKI_RUST_LIBRARY: &str = ".claude/skills/wiki-desk/rust";
-const WIKI_NATIVE_FILES: &[&str] = &["rust/", "assets/", "checks/fixtures/", "reference/", "references/", "SKILL.md", "LICENSE"];
+const WIKI_NATIVE_FILES: &[&str] = &[
+    "rust/",
+    "assets/",
+    "checks/fixtures/",
+    "reference/",
+    "references/",
+    "SKILL.md",
+    "LICENSE",
+];
 pub const RUST_ONLY_PREFIXES: [&str; 2] = ["rust/", "scripts/"];
 pub fn rust_only_inputs(name: &str) -> &'static [&'static str] {
     match name {
@@ -117,7 +148,8 @@ pub fn shared_rust_libraries() -> Vec<&'static str> {
     v.push(TERRAFORMING_RUST);
     v
 }
-pub const RUST_RUNTIME_REFERENCE: &str = ".claude/skills/terraforming_node/references/install/rust_runtime.md";
+pub const RUST_RUNTIME_REFERENCE: &str =
+    ".claude/skills/terraforming_node/references/install/rust_runtime.md";
 const NATIVE_RUNTIME_DELIVERY: &[&str] = &[
     ".claude/skills/terraforming_node/references/install/native_runtime.md",
     // The Terraforming crate embeds this tracked sub template at compile time.
@@ -225,7 +257,11 @@ pub fn read_text(p: &str) -> Res<String> {
     let s = String::from_utf8(b).map_err(|e| {
         Fail::Raise(Raised::new(
             "UnicodeDecodeError",
-            &format!("'utf-8' codec can't decode byte 0x{:02x} in position {}: invalid start byte", e.as_bytes()[e.utf8_error().valid_up_to()], e.utf8_error().valid_up_to()),
+            &format!(
+                "'utf-8' codec can't decode byte 0x{:02x} in position {}: invalid start byte",
+                e.as_bytes()[e.utf8_error().valid_up_to()],
+                e.utf8_error().valid_up_to()
+            ),
         ))
     })?;
     Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
@@ -323,7 +359,10 @@ pub fn walk(top: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
     for d in dirs {
         let p = pj(top, &d);
         // os.walk does not follow directory symlinks by default
-        if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        if std::fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
             continue;
         }
         out.extend(walk(&p));
@@ -341,7 +380,7 @@ pub fn relpath(path: &str, start: &str) -> String {
     while i < pp.len() && i < sp.len() && pp[i] == sp[i] {
         i += 1;
     }
-    let mut parts: Vec<&str> = std::iter::repeat("..").take(sp.len() - i).collect();
+    let mut parts: Vec<&str> = std::iter::repeat_n("..", sp.len() - i).collect();
     parts.extend(&pp[i..]);
     if parts.is_empty() {
         ".".into()
@@ -368,8 +407,15 @@ impl Ctx {
     pub fn from_owner() -> Ctx {
         let owner = crate::owner::owner_path("render_sub_env.sh");
         let here = owner.parent().map(Path::to_path_buf).unwrap_or_default();
-        let repo: PathBuf = here.ancestors().nth(4).map(Path::to_path_buf).unwrap_or_default();
-        Ctx { here: here.display().to_string(), repo: repo.display().to_string() }
+        let repo: PathBuf = here
+            .ancestors()
+            .nth(4)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        Ctx {
+            here: here.display().to_string(),
+            repo: repo.display().to_string(),
+        }
     }
     pub fn skill_dir(&self) -> String {
         dirname(&self.here)
@@ -387,18 +433,34 @@ impl Ctx {
         pj(&self.skill_dir(), "templates/document_skeletons")
     }
     pub fn runtime_block_path(&self, name: &str) -> Option<String> {
-        RUNTIME_BLOCK_NAMES.contains(&name).then(|| pj(&self.repo, &format!(".claude/skills/{name}")))
+        RUNTIME_BLOCK_NAMES
+            .contains(&name)
+            .then(|| pj(&self.repo, &format!(".claude/skills/{name}")))
     }
 }
 
 // ── MODE blocks / prefixes ───────────────────────────────────────────────────────────────────────────────────────────
 
 fn tuple_repr(items: &[&str]) -> String {
-    format!("({})", items.iter().map(|s| crate::bb::repr(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "({})",
+        items
+            .iter()
+            .map(|s| crate::bb::repr(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 pub fn list_repr<S: AsRef<str>>(items: &[S]) -> String {
-    format!("[{}]", items.iter().map(|s| crate::bb::repr(s.as_ref())).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| crate::bb::repr(s.as_ref()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// `apply_mode_blocks(text, sub_mode)`.
@@ -414,7 +476,11 @@ pub fn apply_mode_blocks(text: &str, sub_mode: &str) -> Res<String> {
                 tuple_repr(&KNOWN_SUB_MODES)
             )));
         }
-        Ok(if mode == sub_mode { body.to_string() } else { String::new() })
+        Ok(if mode == sub_mode {
+            body.to_string()
+        } else {
+            String::new()
+        })
     })?;
     if !seen.is_empty() && !seen.iter().any(|s| s == sub_mode) {
         let mut sorted = seen.clone();
@@ -429,7 +495,9 @@ pub fn apply_mode_blocks(text: &str, sub_mode: &str) -> Res<String> {
 
 // None means the list item has no mode marker. An empty replacement drops it.
 fn mode_list_entry(text: &str, sub_mode: &str) -> Res<Option<Option<String>>> {
-    let Some((mode, rest)) = textre::mode_prefix(text) else { return Ok(None) };
+    let Some((mode, rest)) = textre::mode_prefix(text) else {
+        return Ok(None);
+    };
     if !KNOWN_SUB_MODES.contains(&mode.as_str()) {
         return Err(sys(format!(
             "[render] FAIL: 미지의 MODE 접두 '{mode}' — 알려진 모드 {}",
@@ -471,7 +539,8 @@ fn apply_exact_mode_prefixes(obj: Exact, sub_mode: &str) -> Res<Exact> {
     Ok(match obj {
         Exact::Object(mut fields) => {
             for (_, value) in &mut fields {
-                *value = apply_exact_mode_prefixes(std::mem::replace(value, Exact::Null), sub_mode)?;
+                *value =
+                    apply_exact_mode_prefixes(std::mem::replace(value, Exact::Null), sub_mode)?;
             }
             Exact::Object(fields)
         }
@@ -479,7 +548,9 @@ fn apply_exact_mode_prefixes(obj: Exact, sub_mode: &str) -> Res<Exact> {
             let mut out = Vec::new();
             for item in items {
                 if let Exact::String(text) = &item {
-                    if let Some(replacement) = mode_list_entry(&TextRef::Exact(text).lossy(), sub_mode)? {
+                    if let Some(replacement) =
+                        mode_list_entry(&TextRef::Exact(text).lossy(), sub_mode)?
+                    {
                         out.extend(replacement.map(|text| Exact::String(text.into())));
                         continue;
                     }
@@ -550,7 +621,10 @@ impl Man {
     }
     /// `_node(data, role)` (a copy; `node_mut` for in-place changes).
     pub fn node(&self, role: &str) -> Vec<(String, MVal)> {
-        self.nodes().into_iter().find(|n| map_str(n, "role") == role).unwrap_or_default()
+        self.nodes()
+            .into_iter()
+            .find(|n| map_str(n, "role") == role)
+            .unwrap_or_default()
     }
     pub fn node_mut(&mut self, role: &str) -> Option<&mut Vec<(String, MVal)>> {
         match self.0.iter_mut().find(|(a, _)| a == "nodes") {
@@ -636,14 +710,22 @@ pub fn parse_manifest_text(text: &str) -> Res<Man> {
                 map_set(m, pystrip(k), MVal::Str(clean(v)));
             } else {
                 // the section key was overwritten by a later top-level key: `data[section][k] = ...` on a str
-                return Err(Fail::Raise(Raised::new("TypeError", "'str' object does not support item assignment")));
+                return Err(Fail::Raise(Raised::new(
+                    "TypeError",
+                    "'str' object does not support item assignment",
+                )));
             }
         } else if section == Some("nodes") {
             if s.starts_with("- role:") {
                 let role = clean(s.split_once(':').map(|x| x.1).unwrap_or(""));
                 match data.0.iter_mut().find(|(a, _)| a == "nodes") {
                     Some((_, MVal::List(l))) => l.push(vec![("role".into(), MVal::Str(role))]),
-                    _ => return Err(Fail::Raise(Raised::new("AttributeError", "'str' object has no attribute 'append'"))),
+                    _ => {
+                        return Err(Fail::Raise(Raised::new(
+                            "AttributeError",
+                            "'str' object has no attribute 'append'",
+                        )))
+                    }
                 }
                 have_cur = true;
             } else if have_cur && s.contains(':') {
@@ -682,10 +764,15 @@ fn or(a: String, b: &str) -> String {
 pub const SELF_MANIFEST_POINTER: &str = "자기 manifest 참조";
 
 /// `build_placeholders(data, sub_manifest)` → (placeholders, missing_required).
-pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> Res<(Ph, Vec<String>)> {
+pub fn build_placeholders(
+    ctx: &Ctx,
+    data: &Man,
+    sub_manifest: Option<&Man>,
+) -> Res<(Ph, Vec<String>)> {
     // single without a sub manifest = the bootstrap render: the sub assembles its own manifest after install, so the main's hardware
     // facts are never written into the sub's identity (the sub reads them from its own manifest).
-    let bootstrap = data.s("topology") == "single" && !sub_manifest.is_some_and(|m| !m.0.is_empty());
+    let bootstrap =
+        data.s("topology") == "single" && !sub_manifest.is_some_and(|m| !m.0.is_empty());
     let hw = match sub_manifest {
         Some(m) if !m.0.is_empty() => m,
         _ => data,
@@ -707,7 +794,14 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     put("WORKSPACE_PATH", work_dir);
     // `nas_model_path` is the shared model store path (a main value the values file carries), not a hardware fact of the sub.
     put("NAS_MOUNT", hw.s("nas_model_path"));
-    put("CPU_ARCH", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { hw.s("cpu_arch") });
+    put(
+        "CPU_ARCH",
+        if bootstrap {
+            SELF_MANIFEST_POINTER.to_string()
+        } else {
+            hw.s("cpu_arch")
+        },
+    );
     put("TOPOLOGY", data.s("topology"));
     put("INTERCONNECT", map_str(&ic, "type"));
     put("INTERCONNECT_IFACE", map_str(&ic, "socket_iface"));
@@ -716,25 +810,49 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     put("HCA_DEVICES", or(map_str(&ic, "hca_devices"), "[]"));
     put("PLATFORM_PRESET", map_str(&ic, "platform_preset"));
     put("RAY_PORT", or(data.s("ray_port"), "6379"));
-    put("GPU_MODEL", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { hw.s("gpu_model") });
+    put(
+        "GPU_MODEL",
+        if bootstrap {
+            SELF_MANIFEST_POINTER.to_string()
+        } else {
+            hw.s("gpu_model")
+        },
+    );
     put("SUB_HW_VERIFIED", map_str(&sub, "hw_verified"));
     // `(hw.get("network") or {}).get("egress") or "unknown"`
     let egress = match hw.get("network") {
         Some(MVal::Map(m)) => map_str(m, "egress"),
         _ => String::new(),
     };
-    put("EGRESS_STATE", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { or(egress, "unknown") });
+    put(
+        "EGRESS_STATE",
+        if bootstrap {
+            SELF_MANIFEST_POINTER.to_string()
+        } else {
+            or(egress, "unknown")
+        },
+    );
     for (k, v) in contract_placeholders(ctx, data)? {
         ph.insert(k, v);
     }
     let required = [
-        "SUB_HOST", "MASTER_HOST", "SSH_USER", "WORKSPACE_PATH", "NAS_MOUNT", "CPU_ARCH", "GPU_MODEL",
-        "INTERCONNECT", "INTERCONNECT_IFACE", "SUB_MODE", "SUB_MODE_SOURCE", "SUB_RANK_SOURCE",
+        "SUB_HOST",
+        "MASTER_HOST",
+        "SSH_USER",
+        "WORKSPACE_PATH",
+        "NAS_MOUNT",
+        "CPU_ARCH",
+        "GPU_MODEL",
+        "INTERCONNECT",
+        "INTERCONNECT_IFACE",
+        "SUB_MODE",
+        "SUB_MODE_SOURCE",
+        "SUB_RANK_SOURCE",
     ];
     let missing = required
         .iter()
         .filter(|k| !(bootstrap && matches!(**k, "CPU_ARCH" | "GPU_MODEL")))
-        .filter(|k| ph.get(**k).map_or(true, |v| v.is_empty()))
+        .filter(|k| ph.get(**k).is_none_or(|v| v.is_empty()))
         .map(|k| k.to_string())
         .collect();
     Ok((ph, missing))
@@ -742,7 +860,12 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
 
 /// `node_role_contract.evaluate_manifest(data, topology=data.get("topology") or None, role="sub")` as a dict.
 pub fn evaluate_contract_manifest(data: &Man, topology: Option<&str>) -> Value {
-    role_contract::evaluate_manifest(&data.to_value(), &Value::from(topology), &Value::from("sub")).to_value()
+    role_contract::evaluate_manifest(
+        &data.to_value(),
+        &Value::from(topology),
+        &Value::from("sub"),
+    )
+    .to_value()
 }
 
 /// `_contract_placeholders(data)`.
@@ -751,22 +874,41 @@ pub fn contract_placeholders(ctx: &Ctx, data: &Man) -> Res<Vec<(String, String)>
     let res = evaluate_contract_manifest(data, Some(&topo));
     let text = |section: &str, key: &str| res[section][key].as_str().unwrap_or_default().to_owned();
     let tp_value: Vec<String> = res["tool_plane"]["value"]
-        .as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let rank_text = res["rank"]["value"].to_string();
     let support = support_delivery(ctx, &tp_value)?;
-    let viol = res["violations"].as_array().into_iter().flatten()
-        .map(|v| v["code"].as_str().unwrap_or("?")).collect::<Vec<_>>().join(",");
+    let viol = res["violations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| v["code"].as_str().unwrap_or("?"))
+        .collect::<Vec<_>>()
+        .join(",");
     Ok(vec![
         ("SUB_MODE".into(), text("sub_mode", "value")),
         ("SUB_MODE_SOURCE".into(), text("sub_mode", "source")),
-        ("IDENTITY_AUTHORITY".into(), text("identity_authority", "value")),
+        (
+            "IDENTITY_AUTHORITY".into(),
+            text("identity_authority", "value"),
+        ),
         ("DELIVERY_PLANE".into(), text("delivery_plane", "value")),
-        ("TOOL_PLANE_JSON".into(), json::python_default(&res["tool_plane"]["value"])),
+        (
+            "TOOL_PLANE_JSON".into(),
+            json::python_default(&res["tool_plane"]["value"]),
+        ),
         ("TOOL_PLANE".into(), tp_value.join(",")),
         ("TOOL_PLANE_SOURCE".into(), text("tool_plane", "source")),
         ("SUB_RANK".into(), rank_text),
         ("SUB_RANK_SOURCE".into(), text("rank", "source")),
-        ("SUPPORT_DELIVERY_JSON".into(), json::python_default(&Value::from(support))),
+        (
+            "SUPPORT_DELIVERY_JSON".into(),
+            json::python_default(&Value::from(support)),
+        ),
         ("SUB_CONTRACT_VIOLATIONS".into(), viol),
     ])
 }
@@ -794,7 +936,11 @@ fn delivered_tn_tools() -> Vec<&'static str> {
 pub fn support_delivery(ctx: &Ctx, tool_plane: &[String]) -> Res<Vec<String>> {
     let mut out: Vec<String> = delivered_tn_tools().iter().map(|t| tn_script(t)).collect();
     out.push(RUST_RUNTIME_REFERENCE.into());
-    out.extend(native_runtime_delivery(tool_plane).iter().map(|path| path.to_string()));
+    out.extend(
+        native_runtime_delivery(tool_plane)
+            .iter()
+            .map(|path| path.to_string()),
+    );
     out.push(format!("{TERRAFORMING_RUST}/"));
     out.extend(SUB_RUST_BUILD_INPUTS.iter().map(|s| s.to_string()));
     let rules = ctx.topology_rules();
@@ -823,7 +969,10 @@ pub fn support_delivery(ctx: &Ctx, tool_plane: &[String]) -> Res<Vec<String>> {
 }
 
 fn native_runtime_delivery(tool_plane: &[String]) -> &'static [&'static str] {
-    if tool_plane.iter().any(|name| name == "upstream-version-watch") {
+    if tool_plane
+        .iter()
+        .any(|name| name == "upstream-version-watch")
+    {
         NATIVE_RUNTIME_DELIVERY
     } else {
         &[]
@@ -840,7 +989,9 @@ fn git(repo: &str, args: &[&str]) -> Result<crate::proc::Completed, Raised> {
 pub fn tracked_or_die(ctx: &Ctx, rel: &str, tracked: Option<&[String]>) -> Res<()> {
     if let Some(list) = tracked {
         if !list.iter().any(|x| x == rel) {
-            return Err(sys(format!("[render] FAIL: hint 엔진 의존이 추적물이 아니다(주입 목록에 없음): {rel}")));
+            return Err(sys(format!(
+                "[render] FAIL: hint 엔진 의존이 추적물이 아니다(주입 목록에 없음): {rel}"
+            )));
         }
         return Ok(());
     }
@@ -860,7 +1011,10 @@ pub fn render_text(text: &str, ph: &Ph) -> String {
 
 /// `_unrendered(text)`: sorted unique placeholder keys left.
 pub fn unrendered(text: &str) -> Vec<String> {
-    let mut v: Vec<String> = textre::placeholders(text).into_iter().map(|(_, _, k)| k).collect();
+    let mut v: Vec<String> = textre::placeholders(text)
+        .into_iter()
+        .map(|(_, _, k)| k)
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -924,7 +1078,20 @@ fn iso_utc_zero(value: &str) -> bool {
         }
     };
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let mdays = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mdays = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if y < 1 || !(1..=12).contains(&mo) || d < 1 || d > mdays[mo as usize - 1] {
         return false;
     }
@@ -941,7 +1108,11 @@ fn iso_utc_zero(value: &str) -> bool {
     let tc: Vec<char> = time.chars().collect();
     let tnum = |a: usize| -> Option<u32> {
         let t: String = tc.get(a..a + 2)?.iter().collect();
-        if t.chars().all(|c| c.is_ascii_digit()) { t.parse().ok() } else { None }
+        if t.chars().all(|c| c.is_ascii_digit()) {
+            t.parse().ok()
+        } else {
+            None
+        }
     };
     let ok_time = (|| {
         let h = tnum(0)?;
@@ -985,7 +1156,11 @@ fn iso_utc_zero(value: &str) -> bool {
     let z: Vec<char> = tz[1..].chars().collect();
     let zn = |a: usize| -> Option<u32> {
         let t: String = z.get(a..a + 2)?.iter().collect();
-        if t.chars().all(|c| c.is_ascii_digit()) { t.parse().ok() } else { None }
+        if t.chars().all(|c| c.is_ascii_digit()) {
+            t.parse().ok()
+        } else {
+            None
+        }
     };
     let parsed = (|| {
         let hh = zn(0)?;
@@ -999,10 +1174,10 @@ fn iso_utc_zero(value: &str) -> bool {
                 ss = 0;
             } else if z.get(5) == Some(&':') && z.len() >= 8 {
                 ss = zn(6)?;
-                if z.len() > 8 {
-                    if z[8] != '.' || z.len() == 9 || !z[9..].iter().all(|c| c.is_ascii_digit()) {
-                        return None;
-                    }
+                if z.len() > 8
+                    && (z[8] != '.' || z.len() == 9 || !z[9..].iter().all(|c| c.is_ascii_digit()))
+                {
+                    return None;
                 }
             } else {
                 return None;
@@ -1028,9 +1203,15 @@ impl From<Value> for HintScopeDeclaration {
 }
 
 /// `validate_hint_write_scopes(ph, declaration)`.
-pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclaration>) -> Res<Scopes> {
+pub fn validate_hint_write_scopes(
+    ph: &Ph,
+    declaration: Option<&HintScopeDeclaration>,
+) -> Res<Scopes> {
     let Some(decl) = declaration else {
-        return Ok(Scopes { status: "not-declared", write_paths: vec![] });
+        return Ok(Scopes {
+            status: "not-declared",
+            write_paths: vec![],
+        });
     };
     let require = |ok: bool, reason: &str| -> Res<()> {
         if ok {
@@ -1040,29 +1221,61 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclara
         }
     };
     const KEYS: [&str; 12] = [
-        "schema_version", "topology", "target", "observed_home_dir", "hint_clone_dir", "git_dir",
-        "git_common_dir", "observation_source", "observed_utc", "approved_by", "approved_utc", "evidence",
+        "schema_version",
+        "topology",
+        "target",
+        "observed_home_dir",
+        "hint_clone_dir",
+        "git_dir",
+        "git_common_dir",
+        "observation_source",
+        "observed_utc",
+        "approved_by",
+        "approved_utc",
+        "evidence",
     ];
     let decl = decl.0.as_ref();
-    let keys_ok = decl.entries().count() == KEYS.len() && KEYS.iter().all(|key| decl.get(key).is_some());
-    require(keys_ok, "explicit observation, target and existing approval fields are required")?;
-    let version_is_one = decl.get("schema_version")
+    let keys_ok =
+        decl.entries().count() == KEYS.len() && KEYS.iter().all(|key| decl.get(key).is_some());
+    require(
+        keys_ok,
+        "explicit observation, target and existing approval fields are required",
+    )?;
+    let version_is_one = decl
+        .get("schema_version")
         .is_some_and(|version| version.strict_eq(JsonRef::Native(&Value::from(1))));
     require(version_is_one, "schema_version must be 1")?;
-    let gs = |key: &str| decl.get(key).and_then(JsonRef::text).map(|text| text.into_owned());
+    let gs = |key: &str| {
+        decl.get(key)
+            .and_then(JsonRef::text)
+            .map(|text| text.into_owned())
+    };
     let phg = |k: &str| ph.get(k).cloned().unwrap_or_default();
     require(
-        phg("TOPOLOGY") == "single" && phg("SUB_MODE") == "a2a-agent" && gs("topology").as_deref() == Some("single"),
+        phg("TOPOLOGY") == "single"
+            && phg("SUB_MODE") == "a2a-agent"
+            && gs("topology").as_deref() == Some("single"),
         "external hint writes are single a2a-agent only",
     )?;
-    let expected = [("host", phg("SUB_HOST")), ("ssh_user", phg("SSH_USER")), ("work_dir", phg("WORKSPACE_PATH"))];
+    let expected = [
+        ("host", phg("SUB_HOST")),
+        ("ssh_user", phg("SSH_USER")),
+        ("work_dir", phg("WORKSPACE_PATH")),
+    ];
     let target_ok = decl.get("target").is_some_and(|target| {
         target.entries().count() == expected.len()
             && expected.iter().all(|(key, value)| {
-                target.get(key).and_then(JsonRef::string).and_then(TextRef::as_str) == Some(value.as_str())
+                target
+                    .get(key)
+                    .and_then(JsonRef::string)
+                    .and_then(TextRef::as_str)
+                    == Some(value.as_str())
             })
     });
-    require(target_ok, "target must match this exact manifest sub endpoint/workspace")?;
+    require(
+        target_ok,
+        "target must match this exact manifest sub endpoint/workspace",
+    )?;
     for key in ["observation_source", "approved_by", "evidence"] {
         let ok = match gs(key) {
             Some(v) => {
@@ -1100,8 +1313,24 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclara
     };
     let workspace = path(Some(phg("WORKSPACE_PATH")), "target.work_dir")?;
     let home = path(gs("observed_home_dir"), "observed_home_dir")?;
-    require(!["/", "/home", "/srv", "/tmp", "/var"].contains(&home.as_str()), "home must be the reported account home")?;
-    let roots = ["/", "/home", "/root", "/Users", "/tmp", "/var", "/var/lib", "/var/cache", "/srv", "/mnt", "/media", "/opt"];
+    require(
+        !["/", "/home", "/srv", "/tmp", "/var"].contains(&home.as_str()),
+        "home must be the reported account home",
+    )?;
+    let roots = [
+        "/",
+        "/home",
+        "/root",
+        "/Users",
+        "/tmp",
+        "/var",
+        "/var/lib",
+        "/var/cache",
+        "/srv",
+        "/mnt",
+        "/media",
+        "/opt",
+    ];
     let mut protected = vec![workspace];
     for p in [".ssh", ".aws", ".codex", ".claude", ".config"] {
         protected.push(join_posix(&home, p));
@@ -1120,9 +1349,12 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclara
             &format!("{key} cannot grant a root or whole account home"),
         )?;
         require(
-            !["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev", "/boot", "/run"]
-                .iter()
-                .any(|pre| inside(&p, pre)),
+            ![
+                "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev",
+                "/boot", "/run",
+            ]
+            .iter()
+            .any(|pre| inside(&p, pre)),
             &format!("{key} cannot grant system policy/runtime trees"),
         )?;
         require(
@@ -1142,13 +1374,20 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclara
             uniq.push(w.clone());
         }
     }
-    Ok(Scopes { status: "declared", write_paths: uniq })
+    Ok(Scopes {
+        status: "declared",
+        write_paths: uniq,
+    })
 }
 
 /// `load_hint_write_scopes(path)`.
 pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<HintScopeDeclaration>> {
     let Some(path) = path else { return Ok(None) };
-    let fail = |cls: &str| sys(format!("[render] HINT_WRITE_SCOPES_INVALID: cannot read declaration ({cls})"));
+    let fail = |cls: &str| {
+        sys(format!(
+            "[render] HINT_WRITE_SCOPES_INVALID: cannot read declaration ({cls})"
+        ))
+    };
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -1162,7 +1401,9 @@ pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<HintScopeDeclara
             return Err(fail(cls));
         }
     };
-    let Ok(text) = String::from_utf8(bytes) else { return Err(fail("UnicodeDecodeError")) };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Err(fail("UnicodeDecodeError"));
+    };
     let text = crate::bb::universal_newlines(&text);
     // The native fast path retains its existing acceptance and duplicate-key limits.
     if let Ok(value) = json::from_str_unique(&text) {
@@ -1172,24 +1413,36 @@ pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<HintScopeDeclara
             Err(fail("ValueError"))
         };
     }
-    let document = wire::from_str_unique(&text).map_err(|e| fail(match e {
-        wire::Error::Syntax { .. } => "JSONDecodeError",
-        wire::Error::TooDeep { .. } => "RecursionError",
-        _ => "ValueError",
-    }))?;
+    let document = wire::from_str_unique(&text).map_err(|e| {
+        fail(match e {
+            wire::Error::Syntax { .. } => "JSONDecodeError",
+            wire::Error::TooDeep { .. } => "RecursionError",
+            _ => "ValueError",
+        })
+    })?;
     if document.root().as_object().is_none() {
         return Err(fail("ValueError"));
     }
-    Ok(Some(HintScopeDeclaration(OpenJson::Historical(Exact::decode(document.root())))))
+    Ok(Some(HintScopeDeclaration(OpenJson::Historical(
+        Exact::decode(document.root()),
+    ))))
 }
 
 // ── topology rules ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// `topology_rules_mismatch(topology, rules_path)`.
-pub fn topology_rules_mismatch(ctx: &Ctx, topology: &str, rules_path: Option<&str>) -> Option<String> {
-    let path = rules_path.map(String::from).unwrap_or_else(|| ctx.topology_rules());
+pub fn topology_rules_mismatch(
+    ctx: &Ctx,
+    topology: &str,
+    rules_path: Option<&str>,
+) -> Option<String> {
+    let path = rules_path
+        .map(String::from)
+        .unwrap_or_else(|| ctx.topology_rules());
     if !isfile(&path) {
-        return Some(format!("특화헌법이 없다({path}) — 서브 '{topology}' 브랜치에 배달할 자기선언이 없다"));
+        return Some(format!(
+            "특화헌법이 없다({path}) — 서브 '{topology}' 브랜치에 배달할 자기선언이 없다"
+        ));
     }
     let (declared, why) = role_contract::topology::read_layer_header(path.as_bytes());
     match declared {
@@ -1217,7 +1470,13 @@ pub fn copy_tracked(
     let src_skill = pj(repo, &rel);
     let (files, source): (Vec<String>, &'static str) = if let Some(list) = tracked {
         let prefix = format!("{}/", rel.trim_end_matches('/'));
-        (list.iter().filter(|f| **f == rel || f.starts_with(&prefix)).cloned().collect(), "injected:tracked-list")
+        (
+            list.iter()
+                .filter(|f| **f == rel || f.starts_with(&prefix))
+                .cloned()
+                .collect(),
+            "injected:tracked-list",
+        )
     } else {
         let out = match git(repo, &["ls-files", "-z", "--", &rel]) {
             Ok(o) => o,
@@ -1237,12 +1496,18 @@ pub fn copy_tracked(
             )));
         }
         (
-            out.stdout.split('\0').filter(|f| !pystrip(f).is_empty()).map(String::from).collect(),
+            out.stdout
+                .split('\0')
+                .filter(|f| !pystrip(f).is_empty())
+                .map(String::from)
+                .collect(),
             "measured:git-ls-files",
         )
     };
     if files.is_empty() {
-        return Err(sys(format!("[render] FAIL: 런타임블럭 {rel} 의 tracked 파일이 0개 — 배달할 것이 없다(계약 위반).")));
+        return Err(sys(format!(
+            "[render] FAIL: 런타임블럭 {rel} 의 tracked 파일이 0개 — 배달할 것이 없다(계약 위반)."
+        )));
     }
     let mut cnt = 0;
     for rf in &files {
@@ -1251,7 +1516,7 @@ pub fn copy_tracked(
             continue;
         }
         let sub_rel = relpath(&srcf, &src_skill);
-        if excludes.map_or(false, |ex| ex.contains(&sub_rel.as_str())) {
+        if excludes.is_some_and(|ex| ex.contains(&sub_rel.as_str())) {
             continue;
         }
         if let Some(only) = only {
@@ -1272,10 +1537,19 @@ pub fn resolve_path(p: &str) -> String {
     let abs = if p.starts_with('/') {
         p.to_string()
     } else {
-        pj(&std::env::current_dir().unwrap_or_default().display().to_string(), p)
+        pj(
+            &std::env::current_dir()
+                .unwrap_or_default()
+                .display()
+                .to_string(),
+            p,
+        )
     };
     let mut out = PathBuf::from("/");
-    let parts: Vec<&str> = abs.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+    let parts: Vec<&str> = abs
+        .split('/')
+        .filter(|x| !x.is_empty() && *x != ".")
+        .collect();
     let mut real = true;
     for part in parts {
         if part == ".." {
@@ -1296,7 +1570,10 @@ pub fn resolve_path(p: &str) -> String {
 /// `_assert_rust_path_closure(out_dir, names)`.
 pub fn assert_rust_path_closure(out_dir: &str) -> Res<()> {
     let root = resolve_path(out_dir);
-    let mut pending: Vec<String> = RUST_OWNER_MANIFESTS.iter().map(|(_, m)| pj(&root, m)).collect();
+    let mut pending: Vec<String> = RUST_OWNER_MANIFESTS
+        .iter()
+        .map(|(_, m)| pj(&root, m))
+        .collect();
     // every delivered crate is a root: each is built on the Sub, so each one's own path dependencies must be delivered too
     for lib in shared_rust_libraries() {
         pending.push(pj(&root, &format!("{lib}/Cargo.toml")));
@@ -1304,16 +1581,20 @@ pub fn assert_rust_path_closure(out_dir: &str) -> Res<()> {
     let mut seen: Vec<String> = vec![];
     while let Some(m) = pending.pop() {
         let manifest = resolve_path(&m);
-        let rel_ok = manifest == root || manifest.starts_with(&format!("{}/", root.trim_end_matches('/')));
+        let rel_ok =
+            manifest == root || manifest.starts_with(&format!("{}/", root.trim_end_matches('/')));
         if !rel_ok || !isfile(&manifest) {
-            return Err(sys(format!("[render] FAIL: Rust path dependency missing/outside delivery: {manifest}")));
+            return Err(sys(format!(
+                "[render] FAIL: Rust path dependency missing/outside delivery: {manifest}"
+            )));
         }
         if seen.contains(&manifest) {
             continue;
         }
         seen.push(manifest.clone());
         let text = String::from_utf8_lossy(&read_bytes(&manifest)?).into_owned();
-        let data = toml::loads(&text).map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
+        let data = toml::loads(&text)
+            .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
         let mut tables = vec![data.clone()];
         if let Some(toml::Toml::Table(t)) = data.get("target") {
             tables.extend(t.iter().map(|(_, v)| v.clone()));
@@ -1377,54 +1658,72 @@ pub fn render_tree(
     let sub_mode = ph.get("SUB_MODE").cloned().unwrap_or_default();
     let subnode = ctx.subnode_dir();
 
-    let render_file = |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
-        let mut raw = read_text(&pj(&subnode, tmpl))?;
-        if kind == "md" || kind == "toml" {
-            raw = textre::strip_template_header(&raw);
-            raw = apply_mode_blocks(&raw, &sub_mode)?;
-        }
-        let mut txt = render_text(&raw, ph);
-        let left = unrendered(&txt);
-        if !left.is_empty() {
-            return Err(sys(format!("[render] FAIL: 미치환 placeholder {} in {tmpl}", list_repr(&left))));
-        }
-        if kind == "json" {
-            let template = crate::bb::OpenJson::parse(&txt)
-                .map_err(|e| Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string())))?;
-            let body = match template {
-                crate::bb::OpenJson::Native(value) => {
-                    let mut value = apply_native_mode_prefixes(value, &sub_mode)?;
-                    if let Value::Object(fields) = &mut value {
-                        fields.retain(|key, _| !key.starts_with('_'));
+    let render_file =
+        |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
+            let mut raw = read_text(&pj(&subnode, tmpl))?;
+            if kind == "md" || kind == "toml" {
+                raw = textre::strip_template_header(&raw);
+                raw = apply_mode_blocks(&raw, &sub_mode)?;
+            }
+            let mut txt = render_text(&raw, ph);
+            let left = unrendered(&txt);
+            if !left.is_empty() {
+                return Err(sys(format!(
+                    "[render] FAIL: 미치환 placeholder {} in {tmpl}",
+                    list_repr(&left)
+                )));
+            }
+            if kind == "json" {
+                let template = crate::bb::OpenJson::parse(&txt).map_err(|e| {
+                    Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string()))
+                })?;
+                let body = match template {
+                    crate::bb::OpenJson::Native(value) => {
+                        let mut value = apply_native_mode_prefixes(value, &sub_mode)?;
+                        if let Value::Object(fields) = &mut value {
+                            fields.retain(|key, _| !key.starts_with('_'));
+                        }
+                        crate::agent_control::pyhelp::dumps_pretty(&value)
                     }
-                    crate::agent_control::pyhelp::dumps_pretty(&value)
-                }
-                OpenJson::Historical(value) => {
-                    let mut value = apply_exact_mode_prefixes(value, &sub_mode)?;
-                    if let Exact::Object(fields) = &mut value {
-                        fields.retain(|(key, _)| !TextRef::Exact(key).lossy().starts_with('_'));
+                    OpenJson::Historical(value) => {
+                        let mut value = apply_exact_mode_prefixes(value, &sub_mode)?;
+                        if let Exact::Object(fields) = &mut value {
+                            fields.retain(|(key, _)| !TextRef::Exact(key).lossy().starts_with('_'));
+                        }
+                        OpenJson::Historical(value).pretty()
                     }
-                    OpenJson::Historical(value).pretty()
-                }
-            };
-            txt = body + "\n";
-        }
-        if kind == "toml" {
-            toml::loads(&txt).map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
-        }
-        let dest = pj(out_dir, dest_rel);
-        makedirs(&dirname(&dest))?;
-        write_text(&dest, &txt)?;
-        produced.push(dest_rel.to_string());
-        Ok(dest)
-    };
+                };
+                txt = body + "\n";
+            }
+            if kind == "toml" {
+                toml::loads(&txt)
+                    .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
+            }
+            let dest = pj(out_dir, dest_rel);
+            makedirs(&dirname(&dest))?;
+            write_text(&dest, &txt)?;
+            produced.push(dest_rel.to_string());
+            Ok(dest)
+        };
 
     // 1) capability metadata and local policy
     render_file("CLAUDE.template.md", "CLAUDE.md", "md", &mut produced)?;
     render_file("AGENTS.template.md", "AGENTS.md", "md", &mut produced)?;
+    // The A2A_IDENTITY_PROOF_FAIL_CLOSED.C4 negative control matches this call.
+    #[rustfmt::skip]
     let card_path = render_file("Agent_Card.template.json", "Agent_Card.json", "json", &mut produced)?;
-    render_file("settings.local.template.json", ".claude/settings.local.json", "json", &mut produced)?;
-    render_file("codex.config.template.toml", ".codex/config.toml", "toml", &mut produced)?;
+    render_file(
+        "settings.local.template.json",
+        ".claude/settings.local.json",
+        "json",
+        &mut produced,
+    )?;
+    render_file(
+        "codex.config.template.toml",
+        ".codex/config.toml",
+        "toml",
+        &mut produced,
+    )?;
     let codex_rules = pj(out_dir, ".codex/rules/sub.rules");
     makedirs(&dirname(&codex_rules))?;
     copyfile(&pj(&subnode, "codex.sub.rules"), &codex_rules)?;
@@ -1461,7 +1760,8 @@ pub fn render_tree(
             )));
         }
         let fallback_topo = Value::String(ph.get("TOPOLOGY").cloned().unwrap_or_default());
-        let topo = fields.get("topology")
+        let topo = fields
+            .get("topology")
             .filter(|value| truthy(value))
             .unwrap_or(&fallback_topo);
         let res = evaluate_manifest_value(&sub_man, topo).map_err(|e| {
@@ -1479,7 +1779,10 @@ pub fn render_tree(
         let Some(topo_text) = topo.as_str() else {
             return Err(Fail::Raise(Raised::new(
                 "TypeError",
-                &format!("join() argument must be str, bytes, or os.PathLike object, not '{}'", type_name(topo)),
+                &format!(
+                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+                    type_name(topo)
+                ),
             )));
         };
         let dest_rel = pj(&pj("output", topo_text), "manifest.yaml");
@@ -1493,7 +1796,8 @@ pub fn render_tree(
     let comms = apply_mode_blocks(&read_text(&pj(&subnode, "comms.md"))?, &sub_mode)?;
     write_text(&pj(&claude, "rules/comms.md"), &comms)?;
     produced.push(".claude/rules/comms.md".into());
-    for schema_name in ["task-report.schema.json"] {
+    {
+        let schema_name = "task-report.schema.json";
         let schema_dst = pj(&claude, &format!("schemas/{schema_name}"));
         copyfile(&pj(&subnode, schema_name), &schema_dst)?;
         crate::agent_card::load_card(&schema_dst)?;
@@ -1515,15 +1819,29 @@ pub fn render_tree(
     // 3) runtime blocks (tracked only) — what to give is the contract's tool_plane
     if copy_runtime_block {
         let wanted = ph.get("TOOL_PLANE").cloned().unwrap_or_default();
-        let names: Vec<String> = wanted.split(',').map(pystrip).filter(|x| !x.is_empty()).map(String::from).collect();
+        let names: Vec<String> = wanted
+            .split(',')
+            .map(pystrip)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect();
         for name in &names {
             let Some(_rb) = ctx.runtime_block_path(name) else {
-                return Err(sys(format!("[render] FAIL: tool_plane 이 지목한 런타임블럭 경로를 모른다: {name}")));
+                return Err(sys(format!(
+                    "[render] FAIL: tool_plane 이 지목한 런타임블럭 경로를 모른다: {name}"
+                )));
             };
             let dst_skill = pj(&claude, &format!("skills/{name}"));
             let ex = runtime_block_excludes(name);
             let only = (name == "wiki-desk").then_some(WIKI_NATIVE_FILES);
-            let (n, _) = copy_tracked(&ctx.repo, &format!(".claude/skills/{name}"), &dst_skill, tracked, ex, only)?;
+            let (n, _) = copy_tracked(
+                &ctx.repo,
+                &format!(".claude/skills/{name}"),
+                &dst_skill,
+                tracked,
+                ex,
+                only,
+            )?;
             produced.push(format!(
                 ".claude/skills/{name}/ ({n} tracked files{}",
                 match ex {
@@ -1532,22 +1850,36 @@ pub fn render_tree(
                 }
             ));
             let wrapper_dst = pj(out_dir, &format!(".agents/skills/{name}"));
-            copy_tracked(&ctx.repo, &format!(".agents/skills/{name}"), &wrapper_dst, tracked, None, None)?;
+            copy_tracked(
+                &ctx.repo,
+                &format!(".agents/skills/{name}"),
+                &wrapper_dst,
+                tracked,
+                None,
+                None,
+            )?;
             let wrapper_path = pj(&wrapper_dst, "SKILL.md");
             let canonical_path = pj(&dst_skill, "SKILL.md");
             if !isfile(&wrapper_path) || !isfile(&canonical_path) {
-                return Err(sys(format!("[render] FAIL: skill discovery closure missing for {name}")));
+                return Err(sys(format!(
+                    "[render] FAIL: skill discovery closure missing for {name}"
+                )));
             }
             let expected_link = format!("../../../.claude/skills/{name}/SKILL.md");
             if !read_text(&wrapper_path)?.contains(&expected_link) {
-                return Err(sys(format!("[render] FAIL: wrapper does not link to canonical skill: {name}")));
+                return Err(sys(format!(
+                    "[render] FAIL: wrapper does not link to canonical skill: {name}"
+                )));
             }
             produced.push(format!(".agents/skills/{name}/SKILL.md"));
             if name == "vllm-recipe-explorer" {
                 let feedback_rel = ".claude/skills/vllm-recipe-explorer/feedback/.gitkeep";
                 let marker = pj(out_dir, feedback_rel);
                 makedirs(&dirname(&marker))?;
-                write_text(&marker, "Node-local generated recipe feedback; ignored by git.\n")?;
+                write_text(
+                    &marker,
+                    "Node-local generated recipe feedback; ignored by git.\n",
+                )?;
                 produced.push(feedback_rel.into());
             }
         }
@@ -1565,13 +1897,22 @@ pub fn render_tree(
                 runtime_block_excludes(name),
                 Some(&only),
             )?;
-            produced.push(format!(".claude/skills/{name}/ (Rust 전용 · {n} tracked files · 스킬 아님)"));
+            produced.push(format!(
+                ".claude/skills/{name}/ (Rust 전용 · {n} tracked files · 스킬 아님)"
+            ));
         }
         for support in shared_rust_libraries() {
             if support == WIKI_RUST_LIBRARY && names.iter().any(|name| name == "wiki-desk") {
                 continue;
             }
-            let (count, _) = copy_tracked(&ctx.repo, support, &pj(out_dir, support), tracked, None, None)?;
+            let (count, _) = copy_tracked(
+                &ctx.repo,
+                support,
+                &pj(out_dir, support),
+                tracked,
+                None,
+                None,
+            )?;
             produced.push(format!("{support}/ ({count} tracked files)"));
         }
         for &rel in native_runtime_delivery(&names) {
@@ -1596,7 +1937,9 @@ pub fn render_tree(
         for rel in SUB_BENCH_FOUNDATION_RUNTIME {
             let src = pj(&ctx.repo, rel);
             if !isfile(&src) {
-                return Err(sys(format!("[render] FAIL: 벤치 owner 자체검사 의존이 없다 — {rel}")));
+                return Err(sys(format!(
+                    "[render] FAIL: 벤치 owner 자체검사 의존이 없다 — {rel}"
+                )));
             }
             tracked_or_die(ctx, rel, tracked)?;
             let dst = pj(out_dir, rel);
@@ -1607,7 +1950,9 @@ pub fn render_tree(
         for rel in SUB_B_CHECK_INPUTS {
             let src = pj(&ctx.repo, rel);
             if !isfile(&src) {
-                return Err(sys(format!("[render] FAIL: B 자체검사 입력이 없다 — {rel}")));
+                return Err(sys(format!(
+                    "[render] FAIL: B 자체검사 입력이 없다 — {rel}"
+                )));
             }
             tracked_or_die(ctx, rel, tracked)?;
             let dst = pj(out_dir, rel);
@@ -1636,7 +1981,9 @@ pub fn render_tree(
             for tool in SUB_HINT_EQUIP_TOOLS {
                 let src = pj(&ctx.here, tool);
                 if !isfile(&src) {
-                    return Err(sys(format!("[render] FAIL: hint 장착 판정 도구가 없다 — {src}")));
+                    return Err(sys(format!(
+                        "[render] FAIL: hint 장착 판정 도구가 없다 — {src}"
+                    )));
                 }
                 let dst = pj(&claude, &format!("skills/terraforming_node/scripts/{tool}"));
                 makedirs(&dirname(&dst))?;
@@ -1644,7 +1991,11 @@ pub fn render_tree(
                 produced.push(tn_script(tool));
             }
         }
-        let leaked: Vec<&str> = HINT_NEVER_DELIVER.iter().copied().filter(|r| exists(&pj(out_dir, r))).collect();
+        let leaked: Vec<&str> = HINT_NEVER_DELIVER
+            .iter()
+            .copied()
+            .filter(|r| exists(&pj(out_dir, r)))
+            .collect();
         if !leaked.is_empty() {
             return Err(sys(format!(
                 "[render] FAIL: 서브로 가면 안 되는 hint 평면 경로가 스테이징에 있다: {}\n   색인·카탈로그는 메인 단독 파생물이고 역할 마커는 각 체크아웃의 자기 선언이다.",
@@ -1655,7 +2006,11 @@ pub fn render_tree(
             let src = ph.get("TOOL_PLANE_SOURCE").cloned().unwrap_or_default();
             produced.push(format!(
                 ".claude/skills/ (런타임블럭 0종 — tool_plane={})",
-                if src.is_empty() { "unknown".to_string() } else { src }
+                if src.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    src
+                }
             ));
         }
     }
@@ -1712,8 +2067,14 @@ pub fn render_tree(
     // 4.5) host safety: the installer launcher (`bb_host host-safety` of the terraforming crate built on the Sub, which
     // embeds the memwatch unit and runs netconsole as an internal L2 step) and the launcher of the narrow memwatch. The
     // installed copies (memwatch, drop-caches helper) are executables of that crate, not files delivered here.
-    let hs_src = pj(&ctx.repo, ".claude/skills/terraforming_node/scripts/host_safety");
-    let hs_files: [(&str, u32); 2] = [("mem_watchdog.sh", 0o755), ("install_host_safety.sh", 0o755)];
+    let hs_src = pj(
+        &ctx.repo,
+        ".claude/skills/terraforming_node/scripts/host_safety",
+    );
+    let hs_files: [(&str, u32); 2] = [
+        ("mem_watchdog.sh", 0o755),
+        ("install_host_safety.sh", 0o755),
+    ];
     for (rel_src, mode) in hs_files {
         let src = pj(&hs_src, rel_src);
         if !isfile(&src) {
@@ -1729,7 +2090,10 @@ pub fn render_tree(
         produced.push(rel);
     }
     // 4.6) node blackbox
-    let bb_src = pj(&ctx.repo, ".claude/skills/terraforming_node/scripts/node_blackbox");
+    let bb_src = pj(
+        &ctx.repo,
+        ".claude/skills/terraforming_node/scripts/node_blackbox",
+    );
     for (rel_src, mode) in BLACKBOX_FILES {
         let src = pj(&bb_src, rel_src);
         if !isfile(&src) {
@@ -1761,7 +2125,11 @@ pub fn render_tree(
         copyfile(&ex, &dst)?;
     }
     produced.push(format!("docs/*/example.md ({} skeletons)", DOC_TYPES.len()));
-    Ok(RenderOut { out_dir: out_dir.to_string(), produced, scopes })
+    Ok(RenderOut {
+        out_dir: out_dir.to_string(),
+        produced,
+        scopes,
+    })
 }
 
 /// The node blackbox delivered to a Sub under `.claude/runtime/node_blackbox/`: shell tools and the Rust launchers (plan_26111615
@@ -1835,7 +2203,9 @@ pub fn run_with(ctx: &Ctx, argv: &[String]) -> i32 {
 fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     if a.flag(10) {
         if a.flag(9) {
-            return Err(sys("[render] choose either --c22-b or --c22-b-main-profile"));
+            return Err(sys(
+                "[render] choose either --c22-b or --c22-b-main-profile",
+            ));
         }
         let text = crate::c22_permissions::main_profile(Path::new(&ctx.repo)).map_err(sys)?;
         print!("{text}");
@@ -1843,7 +2213,9 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     }
     let topology = a.text(1).unwrap_or("multi").to_string();
     let mut mismatch = topology_rules_mismatch(ctx, &topology, None);
-    if mismatch.is_none() && read_text(&ctx.topology_rules())?.contains("handoff_exception.topology.md") {
+    if mismatch.is_none()
+        && read_text(&ctx.topology_rules())?.contains("handoff_exception.topology.md")
+    {
         mismatch = topology_rules_mismatch(ctx, &topology, Some(&ctx.handoff_reference()));
     }
     if let Some(m) = mismatch {
@@ -1852,14 +2224,23 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         );
         return Ok(5);
     }
-    let manifest = a.text(2).map(String::from).unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/manifest.yaml")));
-    let out_dir = a.text(3).map(String::from).unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_provision")));
+    let manifest = a
+        .text(2)
+        .map(String::from)
+        .unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/manifest.yaml")));
+    let out_dir = a
+        .text(3)
+        .map(String::from)
+        .unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_provision")));
     if !isfile(&manifest) {
         eprintln!("[render] FAIL: manifest 없음 — {manifest} (terraforming_node 스캔/인터뷰로 먼저 채우세요)");
         return Ok(3);
     }
-    let mut sub_manifest =
-        Some(a.text(6).map(String::from).unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_manifest.yaml"))));
+    let mut sub_manifest = Some(
+        a.text(6)
+            .map(String::from)
+            .unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_manifest.yaml"))),
+    );
     if !isfile(sub_manifest.as_deref().unwrap()) {
         sub_manifest = None;
     }
@@ -1873,8 +2254,14 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     };
     let (ph, missing) = build_placeholders(ctx, &data, sub_parsed.as_ref())?;
     if !missing.is_empty() {
-        eprintln!("[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.", list_repr(&missing));
-        let v = ph.get("SUB_CONTRACT_VIOLATIONS").cloned().unwrap_or_default();
+        eprintln!(
+            "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",
+            list_repr(&missing)
+        );
+        let v = ph
+            .get("SUB_CONTRACT_VIOLATIONS")
+            .cloned()
+            .unwrap_or_default();
         if !v.is_empty() {
             eprintln!(
                 "[render]       ↳ 토폴로지 축 계약 위반: {v} (bash .claude/skills/terraforming_node/scripts/node_role_contract.sh evaluate --manifest {manifest} 로 상세 확인)"
@@ -1890,7 +2277,12 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
             } else {
                 crate::py::splitlines(&blob)
             };
-            Some(items.into_iter().filter(|x| !pystrip(x).is_empty()).collect())
+            Some(
+                items
+                    .into_iter()
+                    .filter(|x| !pystrip(x).is_empty())
+                    .collect(),
+            )
         }
         None => None,
     };
@@ -1899,7 +2291,10 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         if ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
             return Err(sys("[render] c22 B requires the A2A sub role"));
         }
-        Some(crate::c22_permissions::sub_profile(Path::new(&ph["WORKSPACE_PATH"]), &topology).map_err(sys)?)
+        Some(
+            crate::c22_permissions::sub_profile(Path::new(&ph["WORKSPACE_PATH"]), &topology)
+                .map_err(sys)?,
+        )
     } else {
         None
     };
@@ -1920,16 +2315,28 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     }
     let mut produced = res.produced.clone();
     if sub_manifest.is_none() && topology == "single" {
-        let rel = pj(&pj("output", &topology), crate::sub_supervision::VALUES_FILE);
-        let text = crate::sub_supervision::values_file_text(&manifest, &topology)
-            .map_err(|m| Raised::new("RuntimeError", &format!("[render] FAIL: 메인 값 파일 — {m}")))?;
+        let rel = pj(
+            &pj("output", &topology),
+            crate::sub_supervision::VALUES_FILE,
+        );
+        let text = crate::sub_supervision::values_file_text(&manifest, &topology).map_err(|m| {
+            Raised::new(
+                "RuntimeError",
+                &format!("[render] FAIL: 메인 값 파일 — {m}"),
+            )
+        })?;
         let dest = pj(&res.out_dir, &rel);
         makedirs(&dirname(&dest))?;
         write_text(&dest, &text)?;
-        produced.push(format!("{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"));
+        produced.push(format!(
+            "{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"
+        ));
     }
     println!("[render] OK → {}", res.out_dir);
-    println!("[render] external hint write scopes: {} (native access unverified)", res.scopes.status);
+    println!(
+        "[render] external hint write scopes: {} (native access unverified)",
+        res.scopes.status
+    );
     for p in &produced {
         println!("   + {p}");
     }

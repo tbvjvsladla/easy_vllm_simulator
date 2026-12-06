@@ -1,7 +1,6 @@
 //! The regular expressions of `render_sub_env.py`, hand-matched with CPython `re` semantics (leftmost match, greedy and
 //! lazy quantifiers with backtracking, `re.sub` / `re.findall` scanning). Only these exact patterns are implemented.
 
-
 fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
@@ -338,7 +337,9 @@ pub fn find_rel_constants(text: &str) -> Vec<String> {
             let m = (|| {
                 let j = lit(&c, i, "REL_")?;
                 let mut k = j;
-                while k < c.len() && (c[k].is_ascii_uppercase() || c[k].is_ascii_digit() || c[k] == '_') {
+                while k < c.len()
+                    && (c[k].is_ascii_uppercase() || c[k].is_ascii_digit() || c[k] == '_')
+                {
                     k += 1;
                 }
                 if k == j {
@@ -395,16 +396,29 @@ pub fn find_load_schema(text: &str) -> Vec<String> {
 pub fn find_rust_rel_constants(text: &str) -> Vec<String> {
     let mut out = vec![];
     for line in text.lines() {
-        let rest = line.strip_prefix("pub const REL_").or_else(|| line.strip_prefix("const REL_"));
+        let rest = line
+            .strip_prefix("pub const REL_")
+            .or_else(|| line.strip_prefix("const REL_"));
         let Some(rest) = rest else { continue };
-        let name_len = rest.chars().take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_').count();
+        let name_len = rest
+            .chars()
+            .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+            .count();
         if name_len == 0 {
             continue;
         }
-        let Some(rest) = rest[name_len..].trim_start().strip_prefix(':') else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix("&str") else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix('=') else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix('"') else { continue };
+        let Some(rest) = rest[name_len..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix("&str") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
         if let Some(end) = rest.find('"') {
             if end > 0 {
                 out.push(rest[..end].to_string());
@@ -442,22 +456,41 @@ mod tests {
     #[test]
     fn mode_blocks() {
         let t = "a\n  <!-- MODE:x -->\nX\n  <!-- /MODE:x -->\nb<!--MODE:y-->\nY\n<!-- /MODE:y -->c";
-        let r = sub_mode_blocks::<()>(t, |m, b| Ok(if m == "x" { b.to_string() } else { String::new() })).unwrap();
+        let r = sub_mode_blocks::<()>(t, |m, b| {
+            Ok(if m == "x" {
+                b.to_string()
+            } else {
+                String::new()
+            })
+        })
+        .unwrap();
         assert_eq!(r, "a\nX\nbc");
     }
 
     #[test]
     fn prefix() {
-        assert_eq!(mode_prefix("MODE:a2a-agent Edit(x)"), Some(("a2a-agent".into(), "Edit(x)".into())));
+        assert_eq!(
+            mode_prefix("MODE:a2a-agent Edit(x)"),
+            Some(("a2a-agent".into(), "Edit(x)".into()))
+        );
         assert_eq!(mode_prefix("MODE:x"), None);
         assert_eq!(mode_prefix("MODE:x  "), Some(("x".into(), " ".into())));
     }
 
     #[test]
     fn regex_scans() {
-        assert_eq!(find_sdir_parent_refs("$SDIR/../rust/a.b.rs-x"), vec!["rust/a.b.rs"]);
-        assert_eq!(find_sdir_scripts("$SDIR/run.shx $SDIR/a.txt $SDIR/b.py"), vec!["run.sh", "b.py"]);
-        assert_eq!(find_rel_constants("REL_A = \"x/y\"\n  REL_B = \"z\"\nREL_C=\"w\""), vec!["x/y", "w"]);
+        assert_eq!(
+            find_sdir_parent_refs("$SDIR/../rust/a.b.rs-x"),
+            vec!["rust/a.b.rs"]
+        );
+        assert_eq!(
+            find_sdir_scripts("$SDIR/run.shx $SDIR/a.txt $SDIR/b.py"),
+            vec!["run.sh", "b.py"]
+        );
+        assert_eq!(
+            find_rel_constants("REL_A = \"x/y\"\n  REL_B = \"z\"\nREL_C=\"w\""),
+            vec!["x/y", "w"]
+        );
         assert_eq!(placeholders("{{ A_B }} {{x}} {{C}}").len(), 2);
     }
 }

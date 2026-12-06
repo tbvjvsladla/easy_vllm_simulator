@@ -44,7 +44,14 @@ fn node_dir(s: &Scratch) -> PathBuf {
 fn declare(s: &Scratch, label: &str, expires: i64) {
     let dir = node_dir(s);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("serve_budget.env"), format!("floor_mib={}\nexpires_epoch={expires}\nlabel={label}\n", 91030)).unwrap();
+    std::fs::write(
+        dir.join("serve_budget.env"),
+        format!(
+            "floor_mib={}\nexpires_epoch={expires}\nlabel={label}\n",
+            91030
+        ),
+    )
+    .unwrap();
 }
 
 fn budget(s: &Scratch) -> String {
@@ -52,23 +59,38 @@ fn budget(s: &Scratch) -> String {
 }
 
 fn expires(s: &Scratch) -> i64 {
-    budget(s).lines().rev().find_map(|l| l.strip_prefix("expires_epoch=")).unwrap().trim().parse().unwrap()
+    budget(s)
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("expires_epoch="))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 fn renewals(s: &Scratch) -> usize {
-    budget(s).lines().filter(|l| l.starts_with("# 갱신 ")).count()
+    budget(s)
+        .lines()
+        .filter(|l| l.starts_with("# 갱신 "))
+        .count()
 }
 
 /// A `docker` stub answering `answer` (stdout) and exiting `rc`; with `log`, it records its parent's command line.
 fn docker_stub(dir: &Path, answer: &str, rc: i32, log: Option<&Path>) {
     std::fs::create_dir_all(dir).unwrap();
-    let record = log.map_or(String::new(), |l| format!("tr '\\0' ' ' < /proc/$PPID/cmdline > '{}'\n", l.display()));
+    let record = log.map_or(String::new(), |l| {
+        format!("tr '\\0' ' ' < /proc/$PPID/cmdline > '{}'\n", l.display())
+    });
     let body = format!("#!/bin/sh\n{record}printf '%s' '{answer}'\nexit {rc}\n");
     exec_gate::write_exec(&dir.join("docker"), &body);
 }
 
 fn bin_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_blackbox_session")).parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_BIN_EXE_blackbox_session"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 fn launcher() -> PathBuf {
@@ -111,10 +133,32 @@ fn a_gone_container_ends_the_loop_without_renewing_and_says_why() {
     declare(&s, "model-a", NOW_EPOCH + 1000);
     docker_stub(&s.0.join("bin"), "", 0, None);
     let before = budget(&s);
-    let o = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--container", "ghost", "--ttl-s", "600", "--interval-s", "60", "--now", NOW]);
+    let o = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--container",
+            "ghost",
+            "--ttl-s",
+            "600",
+            "--interval-s",
+            "60",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
-    assert!(out(&o).contains("종료 — 컨테이너 부재(ghost)"), "{}", out(&o));
-    assert!(out(&o).contains("label=model-a"), "the label of the declaration is pinned at start: {}", out(&o));
+    assert!(
+        out(&o).contains("종료 — 컨테이너 부재(ghost)"),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        out(&o).contains("label=model-a"),
+        "the label of the declaration is pinned at start: {}",
+        out(&o)
+    );
     assert_eq!(budget(&s), before, "no renewal once the serving is gone");
 }
 
@@ -124,10 +168,32 @@ fn a_gone_process_group_ends_the_loop_without_renewing() {
     declare(&s, "model-a", NOW_EPOCH + 1000);
     docker_stub(&s.0.join("bin"), "", 0, None);
     let before = budget(&s);
-    let o = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--pgid", "999999999", "--starttime", "5", "--ttl-s", "600", "--now", NOW]);
+    let o = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--pgid",
+            "999999999",
+            "--starttime",
+            "5",
+            "--ttl-s",
+            "600",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
-    assert!(out(&o).contains("표적 프로세스그룹 종료(target=pgid:999999999"), "{}", out(&o));
-    assert!(out(&o).contains("target=pgid:999999999 starttime=5"), "{}", out(&o));
+    assert!(
+        out(&o).contains("표적 프로세스그룹 종료(target=pgid:999999999"),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        out(&o).contains("target=pgid:999999999 starttime=5"),
+        "{}",
+        out(&o)
+    );
     assert_eq!(budget(&s), before);
 }
 
@@ -136,7 +202,20 @@ fn once_renews_a_live_declaration_and_pushes_the_expiry() {
     let s = scratch();
     declare(&s, "model-a", NOW_EPOCH + 1000);
     docker_stub(&s.0.join("bin"), "", 0, None);
-    let o = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--container", "c", "--ttl-s", "600", "--once", "--now", NOW]);
+    let o = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--container",
+            "c",
+            "--ttl-s",
+            "600",
+            "--once",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     assert!(out(&o).contains("[budget-renew] 선언 갱신:"), "{}", out(&o));
     assert!(out(&o).contains("--once 완료."), "{}", out(&o));
@@ -148,16 +227,54 @@ fn once_renews_a_live_declaration_and_pushes_the_expiry() {
 fn a_refused_renewal_is_loud_and_an_expired_declaration_is_not_revived() {
     let s = scratch();
     docker_stub(&s.0.join("bin"), "", 0, None);
-    let no_decl = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--container", "c", "--ttl-s", "600", "--once", "--now", NOW]);
+    let no_decl = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--container",
+            "c",
+            "--ttl-s",
+            "600",
+            "--once",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&no_decl), 5, "{}{}", out(&no_decl), err(&no_decl));
-    assert!(err(&no_decl).contains("renew-budget 거부"), "{}", err(&no_decl));
+    assert!(
+        err(&no_decl).contains("renew-budget 거부"),
+        "{}",
+        err(&no_decl)
+    );
 
     declare(&s, "model-a", NOW_EPOCH - 1);
     let before = budget(&s);
-    let expired = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--container", "c", "--ttl-s", "600", "--once", "--now", NOW]);
+    let expired = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--container",
+            "c",
+            "--ttl-s",
+            "600",
+            "--once",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&expired), 5, "{}{}", out(&expired), err(&expired));
-    assert!(err(&expired).contains("이미 만료된 선언은 갱신하지 않는다"), "{}", err(&expired));
-    assert_eq!(budget(&s), before, "an expired declaration is left as it was");
+    assert!(
+        err(&expired).contains("이미 만료된 선언은 갱신하지 않는다"),
+        "{}",
+        err(&expired)
+    );
+    assert_eq!(
+        budget(&s),
+        before,
+        "an expired declaration is left as it was"
+    );
 }
 
 #[test]
@@ -165,16 +282,28 @@ fn a_superseded_declaration_ends_the_loop_with_exit_zero() {
     let s = scratch();
     // The loop pins model-a at start; the declaration then carries another label (a co-resident model stacked on it).
     declare(&s, "model-a", NOW_EPOCH + 1000);
-    let cfg = Cfg { node_dir: nd(&s), target: Target::Container("c".into()), ttl_s: 600, interval_s: 60, once: false };
+    let cfg = Cfg {
+        node_dir: nd(&s),
+        target: Target::Container("c".into()),
+        ttl_s: 600,
+        interval_s: 60,
+        once: false,
+    };
     let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes, Alive::Yes]);
     let dir = node_dir(&s);
     env.on_sleep = Some(Box::new(move || {
         let path = dir.join("serve_budget.env");
-        let text = std::fs::read_to_string(&path).unwrap().replace("label=model-a", "label=model-b");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("label=model-a", "label=model-b");
         std::fs::write(path, text).unwrap();
     }));
     assert_eq!(renew_loop::run(&cfg, &mut env), 0);
-    assert_eq!(env.sleeps, vec![60], "one renewal, one wait, then the label changed and the second renewal ended the loop");
+    assert_eq!(
+        env.sleeps,
+        vec![60],
+        "one renewal, one wait, then the label changed and the second renewal ended the loop"
+    );
     assert_eq!(renewals(&s), 1, "the superseded declaration is not renewed");
 }
 
@@ -185,13 +314,25 @@ fn a_container_that_cannot_be_read_is_not_absent() {
     docker_stub(&s.0.join("bin"), "abc123", 0, None);
     assert_eq!(renew_loop::container_running_via(&docker, "c"), Alive::Yes);
     docker_stub(&s.0.join("bin"), "", 0, None);
-    assert!(matches!(renew_loop::container_running_via(&docker, "c"), Alive::Gone(_)), "an empty answer is absence");
+    assert!(
+        matches!(
+            renew_loop::container_running_via(&docker, "c"),
+            Alive::Gone(_)
+        ),
+        "an empty answer is absence"
+    );
     docker_stub(&s.0.join("bin"), "daemon down", 1, None);
     assert!(
         matches!(renew_loop::container_running_via(&docker, "c"), Alive::Unknown(w) if w.contains("rc=1") && w.contains("daemon down")),
         "a failing query is undecidable, never absence"
     );
-    assert!(matches!(renew_loop::container_running_via(&s.0.join("no-docker"), "c"), Alive::Unknown(_)), "no client is undecidable too");
+    assert!(
+        matches!(
+            renew_loop::container_running_via(&s.0.join("no-docker"), "c"),
+            Alive::Unknown(_)
+        ),
+        "no client is undecidable too"
+    );
 }
 
 // ── the loop's turns, through the library ────────────────────────────────────────────────────────────────────────────
@@ -204,7 +345,11 @@ struct Scripted {
 
 impl Scripted {
     fn new(alive: Vec<Alive>) -> Scripted {
-        Scripted { alive, sleeps: Vec::new(), on_sleep: None }
+        Scripted {
+            alive,
+            sleeps: Vec::new(),
+            on_sleep: None,
+        }
     }
 }
 
@@ -231,20 +376,48 @@ impl Env for Scripted {
 fn an_undecidable_probe_keeps_renewing_and_a_gone_one_stops() {
     let s = scratch();
     declare(&s, "model-a", NOW_EPOCH + 1000);
-    let cfg = Cfg { node_dir: nd(&s), target: Target::Container("c".into()), ttl_s: 600, interval_s: 120, once: false };
-    let mut env = Scripted::new(vec![Alive::Unknown("docker down".into()), Alive::Yes, Alive::Gone("x".into())]);
+    let cfg = Cfg {
+        node_dir: nd(&s),
+        target: Target::Container("c".into()),
+        ttl_s: 600,
+        interval_s: 120,
+        once: false,
+    };
+    let mut env = Scripted::new(vec![
+        Alive::Unknown("docker down".into()),
+        Alive::Yes,
+        Alive::Gone("x".into()),
+    ]);
     assert_eq!(renew_loop::run(&cfg, &mut env), 0);
-    assert_eq!(env.sleeps, vec![120, 120], "one wait of the interval after each renewal");
-    assert_eq!(renewals(&s), 2, "the unreadable turn renewed too; the gone turn did not");
+    assert_eq!(
+        env.sleeps,
+        vec![120, 120],
+        "one wait of the interval after each renewal"
+    );
+    assert_eq!(
+        renewals(&s),
+        2,
+        "the unreadable turn renewed too; the gone turn did not"
+    );
     assert_eq!(expires(&s), NOW_EPOCH + 600);
 }
 
 #[test]
 fn a_failed_renewal_ends_the_loop_with_exit_five() {
     let s = scratch();
-    let cfg = Cfg { node_dir: nd(&s), target: Target::Container("c".into()), ttl_s: 600, interval_s: 60, once: false };
+    let cfg = Cfg {
+        node_dir: nd(&s),
+        target: Target::Container("c".into()),
+        ttl_s: 600,
+        interval_s: 60,
+        once: false,
+    };
     let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes]);
-    assert_eq!(renew_loop::run(&cfg, &mut env), 5, "no declaration to renew");
+    assert_eq!(
+        renew_loop::run(&cfg, &mut env),
+        5,
+        "no declaration to renew"
+    );
     assert!(env.sleeps.is_empty());
 }
 
@@ -253,7 +426,11 @@ fn the_interval_is_floored_capped_and_defaults_to_a_quarter_of_the_ttl() {
     assert_eq!(renew_loop::clamp_interval(7200, None), (1800, false));
     assert_eq!(renew_loop::clamp_interval(7200, Some(1)), (60, false));
     assert_eq!(renew_loop::clamp_interval(7200, Some(99999)), (3600, true));
-    assert_eq!(renew_loop::clamp_interval(100, Some(60)), (50, true), "a short TTL caps below the floor");
+    assert_eq!(
+        renew_loop::clamp_interval(100, Some(60)),
+        (50, true),
+        "a short TTL caps below the floor"
+    );
 }
 
 #[test]
@@ -262,10 +439,18 @@ fn the_start_line_shows_the_resolved_interval() {
     docker_stub(&s.0.join("bin"), "", 0, None);
     for (args, want) in [
         (vec!["--ttl-s", "7200", "--interval-s", "1"], "interval=60s"),
-        (vec!["--ttl-s", "7200", "--interval-s", "99999"], "interval=3600s"),
+        (
+            vec!["--ttl-s", "7200", "--interval-s", "99999"],
+            "interval=3600s",
+        ),
         (vec!["--ttl-s", "7200"], "interval=1800s"),
     ] {
-        let mut all = vec!["--node-dir", "/nonexistent-node-dir", "--container", "ghost"];
+        let mut all = vec![
+            "--node-dir",
+            "/nonexistent-node-dir",
+            "--container",
+            "ghost",
+        ];
         all.extend(args);
         let o = run(&s.0.join("bin"), &all);
         assert!(out(&o).contains(want), "{want}: {}", out(&o));
@@ -282,16 +467,52 @@ fn bad_target_options_are_usage_errors() {
     let cases: Vec<(&str, Vec<&str>)> = vec![
         ("no node dir", vec!["--container", "c"]),
         ("no target", vec!["--node-dir", &n]),
-        ("container with pgid", vec!["--node-dir", &n, "--container", "c", "--pgid", "12345", "--starttime", "5"]),
+        (
+            "container with pgid",
+            vec![
+                "--node-dir",
+                &n,
+                "--container",
+                "c",
+                "--pgid",
+                "12345",
+                "--starttime",
+                "5",
+            ],
+        ),
         ("a flag without its value", vec!["--node-dir", &n, "--pgid"]),
-        ("pgid without starttime", vec!["--node-dir", &n, "--pgid", "12345"]),
-        ("starttime alone", vec!["--node-dir", &n, "--starttime", "5"]),
-        ("pgid not an integer", vec!["--node-dir", &n, "--pgid", "x;id", "--starttime", "5"]),
-        ("pgid 1", vec!["--node-dir", &n, "--pgid", "1", "--starttime", "5"]),
-        ("starttime with a leading zero", vec!["--node-dir", &n, "--pgid", "12345", "--starttime", "05"]),
-        ("ttl not an integer", vec!["--node-dir", &n, "--container", "c", "--ttl-s", "x"]),
-        ("ttl zero", vec!["--node-dir", &n, "--container", "c", "--ttl-s", "0"]),
-        ("interval not an integer", vec!["--node-dir", &n, "--container", "c", "--interval-s", "-5"]),
+        (
+            "pgid without starttime",
+            vec!["--node-dir", &n, "--pgid", "12345"],
+        ),
+        (
+            "starttime alone",
+            vec!["--node-dir", &n, "--starttime", "5"],
+        ),
+        (
+            "pgid not an integer",
+            vec!["--node-dir", &n, "--pgid", "x;id", "--starttime", "5"],
+        ),
+        (
+            "pgid 1",
+            vec!["--node-dir", &n, "--pgid", "1", "--starttime", "5"],
+        ),
+        (
+            "starttime with a leading zero",
+            vec!["--node-dir", &n, "--pgid", "12345", "--starttime", "05"],
+        ),
+        (
+            "ttl not an integer",
+            vec!["--node-dir", &n, "--container", "c", "--ttl-s", "x"],
+        ),
+        (
+            "ttl zero",
+            vec!["--node-dir", &n, "--container", "c", "--ttl-s", "0"],
+        ),
+        (
+            "interval not an integer",
+            vec!["--node-dir", &n, "--container", "c", "--interval-s", "-5"],
+        ),
     ];
     for (name, args) in cases {
         let o = run(&s.0.join("bin"), &args);
@@ -299,7 +520,11 @@ fn bad_target_options_are_usage_errors() {
     }
     let help = run(&s.0.join("bin"), &["--help"]);
     assert_eq!(code(&help), 0);
-    assert!(out(&help).contains("--pgid") && out(&help).contains("--once"), "{}", out(&help));
+    assert!(
+        out(&help).contains("--pgid") && out(&help).contains("--once"),
+        "{}",
+        out(&help)
+    );
 }
 
 #[test]
@@ -307,12 +532,27 @@ fn the_process_carries_the_launcher_name_in_its_argv() {
     let s = scratch();
     let log = s.0.join("parent.cmdline");
     docker_stub(&s.0.join("bin"), "", 0, Some(&log));
-    let o = run(&s.0.join("bin"), &["--node-dir", &nd(&s), "--container", "ghost", "--ttl-s", "600", "--now", NOW]);
+    let o = run(
+        &s.0.join("bin"),
+        &[
+            "--node-dir",
+            &nd(&s),
+            "--container",
+            "ghost",
+            "--ttl-s",
+            "600",
+            "--now",
+            NOW,
+        ],
+    );
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     let argv = std::fs::read_to_string(&log).unwrap();
     let mut words = argv.split_whitespace();
     let first = words.next().unwrap();
-    assert!(first.ends_with("/budget_renew_loop.sh"), "argv[0] is the launcher path (a teardown finds the loop by it): {argv}");
+    assert!(
+        first.ends_with("/budget_renew_loop.sh"),
+        "argv[0] is the launcher path (a teardown finds the loop by it): {argv}"
+    );
     assert_eq!(words.next(), Some("renew-loop"), "{argv}");
 }
 
@@ -338,11 +578,20 @@ fn a_missing_executable_is_an_explicit_error_not_a_silent_start() {
 fn stat(proc_root: &Path, pid: u32, comm: &str, state: &str, pgrp: u32, start: u64) {
     let dir = proc_root.join(pid.to_string());
     std::fs::create_dir_all(&dir).unwrap();
-    let mut tail = vec![state.to_string(), "1".into(), pgrp.to_string(), pgrp.to_string()];
+    let mut tail = vec![
+        state.to_string(),
+        "1".into(),
+        pgrp.to_string(),
+        pgrp.to_string(),
+    ];
     tail.extend((0..15).map(|_| "0".to_string()));
     tail.push(start.to_string());
     tail.extend((0..5).map(|_| "0".to_string()));
-    std::fs::write(dir.join("stat"), format!("{pid} ({comm}) {}\n", tail.join(" "))).unwrap();
+    std::fs::write(
+        dir.join("stat"),
+        format!("{pid} ({comm}) {}\n", tail.join(" ")),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -350,7 +599,11 @@ fn process_group_identity_is_read_from_the_leader_only() {
     let s = scratch();
     let p = &s.0;
     stat(p, 4000, "serve (x) y", "S", 4000, 777);
-    assert_eq!(renew_loop::pgid_running(p, "4000", "777"), Ok(()), "a comm with blanks and parentheses is counted from the last ')'");
+    assert_eq!(
+        renew_loop::pgid_running(p, "4000", "777"),
+        Ok(()),
+        "a comm with blanks and parentheses is counted from the last ')'"
+    );
     let moved = renew_loop::pgid_running(p, "4000", "778").unwrap_err();
     assert!(moved.contains("PID 재사용"), "{moved}");
     stat(p, 4001, "worker", "S", 4000, 800);
@@ -368,7 +621,10 @@ fn a_zombie_leader_is_alive_while_a_group_member_is() {
     let dead = renew_loop::pgid_running(p, "5000", "900").unwrap_err();
     assert!(dead.contains("좀비"), "{dead}");
     stat(p, 5001, "worker", "Z", 5000, 901);
-    assert!(renew_loop::pgid_running(p, "5000", "900").is_err(), "a zombie member does not count");
+    assert!(
+        renew_loop::pgid_running(p, "5000", "900").is_err(),
+        "a zombie member does not count"
+    );
     stat(p, 5002, "worker", "R", 5000, 902);
     assert_eq!(renew_loop::pgid_running(p, "5000", "900"), Ok(()));
 }

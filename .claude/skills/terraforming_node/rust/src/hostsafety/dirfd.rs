@@ -14,7 +14,14 @@ fn c_name(name: &OsStr) -> io::Result<CString> {
 
 fn open(dir: RawFd, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
     // SAFETY: name is NUL-terminated; openat returns a new descriptor on success.
-    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC | libc::O_NOFOLLOW, mode) };
+    let fd = unsafe {
+        libc::openat(
+            dir,
+            name.as_ptr(),
+            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            mode,
+        )
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -23,7 +30,10 @@ fn open(dir: RawFd, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::
 }
 
 pub(in crate::hostsafety) fn open_at(
-    dir: &File, name: &OsStr, flags: libc::c_int, mode: libc::mode_t,
+    dir: &File,
+    name: &OsStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
 ) -> io::Result<File> {
     open(dir.as_raw_fd(), &c_name(name)?, flags, mode)
 }
@@ -89,7 +99,11 @@ impl DirEntries {
                 *errno = 0;
                 let entry = libc::readdir(self.0);
                 if entry.is_null() {
-                    return if *errno == 0 { Ok(None) } else { Err(io::Error::from_raw_os_error(*errno)) };
+                    return if *errno == 0 {
+                        Ok(None)
+                    } else {
+                        Err(io::Error::from_raw_os_error(*errno))
+                    };
                 }
                 let name = CStr::from_ptr((*entry).d_name.as_ptr());
                 if !matches!(name.to_bytes(), b"." | b"..") {

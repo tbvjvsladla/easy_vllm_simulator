@@ -27,8 +27,16 @@ impl PrivateTempFile {
         }
         template.pop();
         let directory = PathBuf::from(OsString::from_vec(template));
-        let mut temp = Self { path: directory.join(name), directory, created: false };
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temp.path)?;
+        let mut temp = Self {
+            path: directory.join(name),
+            directory,
+            created: false,
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&temp.path)?;
         temp.created = true;
         file.write_all(body)?;
         Ok(temp)
@@ -112,9 +120,16 @@ impl Assets {
         let owner = std::env::var_os("TERRAFORMING_OWNER_PATH")
             .filter(|v| !v.is_empty())
             .ok_or("TERRAFORMING_OWNER_PATH 미설정 — install_*.sh·verify_*.sh·purge_*.sh 런처로 실행하라")?;
-        let launcher_dir = Path::new(&owner).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-        let base = launcher_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".."));
-        let exe = std::env::current_exe().map_err(|e| format!("실행파일 위치를 알 수 없다: {e}"))?;
+        let launcher_dir = Path::new(&owner)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = launcher_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(".."));
+        let exe =
+            std::env::current_exe().map_err(|e| format!("실행파일 위치를 알 수 없다: {e}"))?;
         let rust = exe.parent().map(Path::to_path_buf).unwrap_or_default();
         Ok(Assets {
             host_safety: base.join("host_safety"),
@@ -164,7 +179,9 @@ pub fn node_id(repo: Option<&Path>, explicit: Option<&str>) -> Option<String> {
     if r.status != 0 {
         return None;
     }
-    let v = String::from_utf8_lossy(&r.stdout).trim_end_matches('\n').to_string();
+    let v = String::from_utf8_lossy(&r.stdout)
+        .trim_end_matches('\n')
+        .to_string();
     (!v.is_empty()).then_some(v)
 }
 
@@ -178,9 +195,12 @@ pub fn place_sudoers(ctx: &mut Ctx, user: &str, indent: &str) {
         println!("            (dry-run) sudoers {frag} ← {}", line.trim_end());
         return;
     }
-    let cand_ok = PrivateTempFile::write("bb-host-sudoers", "candidate", line.as_bytes(), 0o600).is_ok_and(|cand| {
-        cand.path().to_str().is_some_and(|path| ctx.host.run(&["visudo", "-cf", path]).ok())
-    });
+    let cand_ok = PrivateTempFile::write("bb-host-sudoers", "candidate", line.as_bytes(), 0o600)
+        .is_ok_and(|cand| {
+            cand.path()
+                .to_str()
+                .is_some_and(|path| ctx.host.run(&["visudo", "-cf", path]).ok())
+        });
     if cand_ok {
         let placed = ctx.host.write(frag, &line, 0o440);
         let placed_s = ctx.host.p(frag).display().to_string();
@@ -189,7 +209,9 @@ pub fn place_sudoers(ctx: &mut Ctx, user: &str, indent: &str) {
             && ctx.host.mode(frag).as_deref() == Some("440")
             && ctx.host.run(&["visudo", "-cf", &placed_s]).ok();
         if ok {
-            ctx.say(format!("{indent}✓ sudoers(visudo 검증 통과 · {frag} 0440 배치 확인)"));
+            ctx.say(format!(
+                "{indent}✓ sudoers(visudo 검증 통과 · {frag} 0440 배치 확인)"
+            ));
         } else {
             if let Err(e) = placed {
                 ctx.say(format!("{indent}✗ 실패({e}): install -m 0440 → {frag}"));
@@ -206,14 +228,23 @@ pub fn place_sudoers(ctx: &mut Ctx, user: &str, indent: &str) {
 
 /// earlyoom as the process-level last line: installed from a staged `.deb` when one is given (dpkg, then apt as the
 /// fallback) or from apt, its defaults written, enabled and restarted, then judged by `is-active`.
-pub fn ensure_earlyoom(ctx: &mut Ctx, deb: Option<&Path>, blackbox: bool, indent: &str, missing_hint: &str) {
+pub fn ensure_earlyoom(
+    ctx: &mut Ctx,
+    deb: Option<&Path>,
+    blackbox: bool,
+    indent: &str,
+    missing_hint: &str,
+) {
     if !ctx.apply {
         return;
     }
     if ctx.host.which("earlyoom").is_none() {
         let deb_ok = deb.map(|d| d.display().to_string());
         let installed = match deb_ok {
-            Some(d) => ctx.host.run(&["dpkg", "-i", &d]).ok() || ctx.host.run(&["apt-get", "install", "-y", "earlyoom"]).ok(),
+            Some(d) => {
+                ctx.host.run(&["dpkg", "-i", &d]).ok()
+                    || ctx.host.run(&["apt-get", "install", "-y", "earlyoom"]).ok()
+            }
             None => ctx.host.run(&["apt-get", "install", "-y", "earlyoom"]).ok(),
         };
         if !installed {
@@ -221,17 +252,27 @@ pub fn ensure_earlyoom(ctx: &mut Ctx, deb: Option<&Path>, blackbox: bool, indent
         }
     }
     if ctx.host.which("earlyoom").is_none() {
-        ctx.say(format!("{indent}✗ earlyoom 없음 — 설치되지 않았다({missing_hint})"));
+        ctx.say(format!(
+            "{indent}✗ earlyoom 없음 — 설치되지 않았다({missing_hint})"
+        ));
         ctx.fail = true;
         return;
     }
-    if let Err(e) = ctx.host.write("/etc/default/earlyoom", units::earlyoom_defaults(blackbox), 0o644) {
+    if let Err(e) = ctx.host.write(
+        "/etc/default/earlyoom",
+        units::earlyoom_defaults(blackbox),
+        0o644,
+    ) {
         ctx.say(format!("{indent}✗ /etc/default/earlyoom 기록 실패: {e}"));
         ctx.fail = true;
     }
     ctx.host.run(&["systemctl", "enable", "--now", "earlyoom"]);
     ctx.host.run(&["systemctl", "restart", "earlyoom"]);
-    if ctx.host.run(&["systemctl", "is-active", "--quiet", "earlyoom"]).ok() {
+    if ctx
+        .host
+        .run(&["systemctl", "is-active", "--quiet", "earlyoom"])
+        .ok()
+    {
         ctx.say(format!("{indent}✓ earlyoom active"));
     } else {
         ctx.say(format!("{indent}✗ earlyoom 비활성"));
@@ -247,7 +288,9 @@ pub fn staged_deb(dir: &Path) -> Option<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("earlyoom_") && n.ends_with(".deb"))
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("earlyoom_") && n.ends_with(".deb"))
         })
         .collect();
     found.sort();
@@ -257,7 +300,10 @@ pub fn staged_deb(dir: &Path) -> Option<PathBuf> {
 /// `--apply` refused for lack of privilege: the live host needs root, a staging root must be writable.
 pub fn privilege_refusal(ctx: &Ctx, live_hint: &str) -> String {
     if ctx.host.staged {
-        format!("FAIL: --apply 는 스테이징 루트 쓰기 권한 필요 — {} 에 쓸 수 없다", ctx.host.root.display())
+        format!(
+            "FAIL: --apply 는 스테이징 루트 쓰기 권한 필요 — {} 에 쓸 수 없다",
+            ctx.host.root.display()
+        )
     } else {
         format!("FAIL: --apply 는 root 필요 — {live_hint}")
     }

@@ -88,7 +88,11 @@ pub fn emit_event(path: &str, source: &str, mode: &str, kind: &str, fragment: &s
         kind,
         source,
         mode,
-        if fragment.is_empty() { String::new() } else { format!(",{fragment}") }
+        if fragment.is_empty() {
+            String::new()
+        } else {
+            format!(",{fragment}")
+        }
     );
     let _ = append_event(Path::new(path), &line);
 }
@@ -100,11 +104,14 @@ fn append_event(path: &Path, line: &str) -> io::Result<()> {
     let dir = dirfd::open_dir(parent, false)?;
     // A non-regular entry must not block the watchdog or become its controlling terminal on open.
     let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let (mut file, created) = match dirfd::open_at(&dir, name, flags | libc::O_CREAT | libc::O_EXCL, 0o666) {
-        Ok(file) => (file, true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (dirfd::open_at(&dir, name, flags, 0)?, false),
-        Err(e) => return Err(e),
-    };
+    let (mut file, created) =
+        match dirfd::open_at(&dir, name, flags | libc::O_CREAT | libc::O_EXCL, 0o666) {
+            Ok(file) => (file, true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                (dirfd::open_at(&dir, name, flags, 0)?, false)
+            }
+            Err(e) => return Err(e),
+        };
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.nlink() != 1 {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -130,13 +137,18 @@ pub fn read_settings(path: &str) -> Option<Vec<(String, String)>> {
         if line.starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let k = k.trim();
         if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let v = v.trim();
-        let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+        let v = v
+            .strip_prefix('"')
+            .and_then(|x| x.strip_suffix('"'))
+            .unwrap_or(v);
         out.push((k.to_string(), v.to_string()));
     }
     Some(out)
@@ -144,7 +156,10 @@ pub fn read_settings(path: &str) -> Option<Vec<(String, String)>> {
 
 /// The value of `key` (the last assignment wins, as a sourced file would leave it).
 pub fn setting<'a>(all: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    all.iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 /// `${v%%.*}` then an integer: the whole part of a number a settings file may have written with a fraction.
@@ -158,7 +173,13 @@ pub fn whole_part(v: &str) -> Option<i64> {
 pub fn targets(docker: &str, filter: &str) -> Vec<String> {
     if filter == super::target::DEFAULT_FILTER {
         let out = Command::new(docker)
-            .args(["ps", "--filter", "status=running", "--format", "{{.ID}}|{{.Image}}|{{.Names}}"])
+            .args([
+                "ps",
+                "--filter",
+                "status=running",
+                "--format",
+                "{{.ID}}|{{.Image}}|{{.Names}}",
+            ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output();
@@ -170,24 +191,40 @@ pub fn targets(docker: &str, filter: &str) -> Vec<String> {
                 let id = it.next().unwrap_or("");
                 let image = it.next().unwrap_or("");
                 let names = it.next().unwrap_or("");
-                (!id.is_empty() && super::target::bb_target_match(image, names)).then(|| id.to_string())
+                (!id.is_empty() && super::target::bb_target_match(image, names))
+                    .then(|| id.to_string())
             })
             .collect()
     } else {
         let out = Command::new(docker)
-            .args(["ps", "--filter", &format!("name={filter}"), "--filter", "status=running", "-q"])
+            .args([
+                "ps",
+                "--filter",
+                &format!("name={filter}"),
+                "--filter",
+                "status=running",
+                "-q",
+            ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output();
         let Ok(o) = out else { return Vec::new() };
-        String::from_utf8_lossy(&o.stdout).split_whitespace().map(str::to_string).collect()
+        String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
     }
 }
 
 /// `docker kill <ids>`: (exit code, its output). The only call a watchdog makes to kill a container; -1 when `docker`
 /// could not be started.
 pub fn docker_kill(docker: &str, ids: &[String]) -> (i32, String) {
-    match Command::new(docker).arg("kill").args(ids).stdin(Stdio::null()).output() {
+    match Command::new(docker)
+        .arg("kill")
+        .args(ids)
+        .stdin(Stdio::null())
+        .output()
+    {
         Ok(o) => {
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&o.stderr));

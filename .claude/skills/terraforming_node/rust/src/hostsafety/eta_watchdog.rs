@@ -64,7 +64,10 @@ impl Params {
 
     /// The fallback overridden by the settings of a parameter file and, for the declaration constants, by the environment
     /// where the file is silent. Returns the parameters and the keys whose value was not a number (kept at the fallback).
-    pub fn load(settings: &[(String, String)], env: &dyn Fn(&str) -> Option<String>) -> (Params, Vec<String>) {
+    pub fn load(
+        settings: &[(String, String)],
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> (Params, Vec<String>) {
         let mut p = Params::fallback();
         let mut bad = Vec::new();
         let mut num = |key: &str, slot: &mut i64| {
@@ -81,11 +84,18 @@ impl Params {
         num("BB_MIN_RATE_MIB_S", &mut p.min_rate_mib_s);
         num("BB_MAX_RATE_MIB_S", &mut p.max_rate_mib_s);
         num("BB_ABS_BAND_MIB", &mut p.abs_band_mib);
-        let from = |key: &str| daemon::setting(settings, key).map(str::to_string).or_else(|| env(key)).and_then(|v| daemon::whole_part(&v));
+        let from = |key: &str| {
+            daemon::setting(settings, key)
+                .map(str::to_string)
+                .or_else(|| env(key))
+                .and_then(|v| daemon::whole_part(&v))
+        };
         p.decl_margin_mib = from("BB_DECL_MARGIN_MIB");
         p.decl_min_ceiling_mib = from("BB_DECL_MIN_CEILING_MIB");
         let notify = from("BB_AGENT_NOTIFY_S").unwrap_or(900);
-        p.expiring_s = env("BB_DECL_EXPIRING_S").and_then(|v| daemon::whole_part(&v)).unwrap_or(notify);
+        p.expiring_s = env("BB_DECL_EXPIRING_S")
+            .and_then(|v| daemon::whole_part(&v))
+            .unwrap_or(notify);
         (p, bad)
     }
 }
@@ -110,10 +120,17 @@ pub fn trip_now(p: &Params, ceiling: i64, mem: i64, rate: i64) -> (bool, &'stati
 /// One field of the declaration file: the value of the first line `key = value` whose value is 1..64 of `[A-Za-z0-9._-]`.
 pub fn decl_field(text: &str, key: &str) -> Option<String> {
     for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix(key) else { continue };
-        let Some(v) = rest.trim_start().strip_prefix('=') else { continue };
+        let Some(rest) = line.trim_start().strip_prefix(key) else {
+            continue;
+        };
+        let Some(v) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
         let v = v.trim();
-        if (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-') {
+        if (1..=64).contains(&v.len())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        {
             return Some(v.to_string());
         }
     }
@@ -132,12 +149,23 @@ pub struct DeclView {
 
 /// Evaluates the declaration file at `path` as of `now` (epoch seconds). Every failure restores the plain rule.
 pub fn evaluate_decl(p: &Params, path: &str, now: i64) -> DeclView {
-    let plain = |state: &'static str, reason: String| DeclView { state, ceiling: NO_CEILING, reason, extra: String::new() };
+    let plain = |state: &'static str, reason: String| DeclView {
+        state,
+        ceiling: NO_CEILING,
+        reason,
+        extra: String::new(),
+    };
     let (Some(margin), Some(min_ceiling)) = (p.decl_margin_mib, p.decl_min_ceiling_mib) else {
         return plain("params_missing", String::new());
     };
-    let Ok(text) = std::fs::read_to_string(path) else { return plain("none", String::new()) };
-    let num = |k: &str| decl_field(&text, k).filter(|v| v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse::<i64>().ok());
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return plain("none", String::new());
+    };
+    let num = |k: &str| {
+        decl_field(&text, k)
+            .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<i64>().ok())
+    };
     let (Some(floor), Some(exp)) = (num("floor_mib"), num("expires_epoch")) else {
         return plain("rejected", "floor_mib/expires_epoch 파싱 실패".into());
     };
@@ -146,17 +174,33 @@ pub fn evaluate_decl(p: &Params, path: &str, now: i64) -> DeclView {
     }
     let ceiling = floor - margin;
     if ceiling < min_ceiling {
-        return plain("rejected", format!("arm 상한 {ceiling}MiB < 최소 {min_ceiling}MiB — 선언이 게이트를 실명시킨다"));
+        return plain(
+            "rejected",
+            format!("arm 상한 {ceiling}MiB < 최소 {min_ceiling}MiB — 선언이 게이트를 실명시킨다"),
+        );
     }
     let remaining = exp - now;
     let label = decl_field(&text, "label").unwrap_or_default();
     // `arm_ceiling_mib` is already a base field of the event; repeating it would give parsers two values.
     let extra = format!(",\"floor_mib\":{floor},\"expires_epoch\":{exp},\"remaining_s\":{remaining},\"label\":\"{label}\"");
     if remaining <= p.expiring_s {
-        let reason = format!("만료 임박(잔여 {remaining}s <= {}s) — 갱신: blackbox_session.sh renew-budget", p.expiring_s);
-        return DeclView { state: "expiring", ceiling, reason, extra };
+        let reason = format!(
+            "만료 임박(잔여 {remaining}s <= {}s) — 갱신: blackbox_session.sh renew-budget",
+            p.expiring_s
+        );
+        return DeclView {
+            state: "expiring",
+            ceiling,
+            reason,
+            extra,
+        };
     }
-    DeclView { state: "honored", ceiling, reason: String::new(), extra }
+    DeclView {
+        state: "honored",
+        ceiling,
+        reason: String::new(),
+        extra,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -209,21 +253,56 @@ impl Watch {
                 self.cfg.params_path,
                 daemon::ts()
             );
-            self.event("budget_params_missing", &format!("\"params_src\":\"{}\"", daemon::json_escape(&self.params_src)));
+            self.event(
+                "budget_params_missing",
+                &format!(
+                    "\"params_src\":\"{}\"",
+                    daemon::json_escape(&self.params_src)
+                ),
+            );
         } else {
-            let paren = if v.reason.is_empty() { String::new() } else { format!("({}) ", v.reason) };
-            println!("{P} DECL {} {paren}상한={}MiB file={} {}", v.state, v.ceiling, self.cfg.decl_path, daemon::ts());
-            let reason = if v.reason.is_empty() { String::new() } else { format!(",\"reason\":\"{}\"", daemon::json_escape(&v.reason)) };
-            self.event(&format!("budget_{}", v.state), &format!("\"arm_ceiling_mib\":{}{reason}{}", v.ceiling, v.extra));
+            let paren = if v.reason.is_empty() {
+                String::new()
+            } else {
+                format!("({}) ", v.reason)
+            };
+            println!(
+                "{P} DECL {} {paren}상한={}MiB file={} {}",
+                v.state,
+                v.ceiling,
+                self.cfg.decl_path,
+                daemon::ts()
+            );
+            let reason = if v.reason.is_empty() {
+                String::new()
+            } else {
+                format!(",\"reason\":\"{}\"", daemon::json_escape(&v.reason))
+            };
+            self.event(
+                &format!("budget_{}", v.state),
+                &format!("\"arm_ceiling_mib\":{}{reason}{}", v.ceiling, v.extra),
+            );
         }
         self.decl_state = v.state.to_string();
     }
 
     /// What a trip does. Returns 0 killed · 1 dry-run (nothing killed) · 2 no target matched.
-    pub fn fire(&self, mem: i64, rate: i64, rule: &str, streak: i64, ids: &[String], kill: &mut dyn FnMut(&[String]) -> (i32, String)) -> i32 {
+    pub fn fire(
+        &self,
+        mem: i64,
+        rate: i64,
+        rule: &str,
+        streak: i64,
+        ids: &[String],
+        kill: &mut dyn FnMut(&[String]) -> (i32, String),
+    ) -> i32 {
         let list = ids.join(" ");
         if self.cfg.dry_run {
-            let shown = if list.is_empty() { "<매칭 0>".to_string() } else { list.clone() };
+            let shown = if list.is_empty() {
+                "<매칭 0>".to_string()
+            } else {
+                list.clone()
+            };
             println!("{P} TRIP-DRYRUN mem={mem}MiB rate={rate}MiB/s rule={rule} streak={streak} → 실무장이었으면 docker kill {shown} {}", daemon::ts());
             self.event(
                 "watchdog_trip_dryrun",
@@ -233,7 +312,10 @@ impl Watch {
         }
         if ids.is_empty() {
             println!("{P} TRIP-nomatch mem={mem}MiB rate={rate}MiB/s rule={rule} (filter='{}' 매칭 0) {}", self.cfg.filter, daemon::ts());
-            self.event("watchdog_trip_nomatch", &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"rule\":\"{rule}\""));
+            self.event(
+                "watchdog_trip_nomatch",
+                &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"rule\":\"{rule}\""),
+            );
             return 2;
         }
         println!("{P} TRIP mem={mem}MiB rate={rate}MiB/s rule={rule} streak={streak} → docker kill {list} {}", daemon::ts());
@@ -249,8 +331,14 @@ impl Watch {
         if rc == 0 {
             self.event("watchdog_kill_ack", &format!("\"targets\":\"{list}\""));
         } else {
-            println!("{P} KILL-FAILED rc={rc} targets={list} — 방어가 성립하지 않았다 {}", daemon::ts());
-            self.event("watchdog_kill_failed", &format!("\"targets\":\"{list}\",\"rc\":{rc}"));
+            println!(
+                "{P} KILL-FAILED rc={rc} targets={list} — 방어가 성립하지 않았다 {}",
+                daemon::ts()
+            );
+            self.event(
+                "watchdog_kill_failed",
+                &format!("\"targets\":\"{list}\",\"rc\":{rc}"),
+            );
         }
         0
     }
@@ -275,7 +363,11 @@ pub fn sequence_fires(p: &Params, ceiling: i64, polls: &[(i64, i64)]) -> bool {
 
 fn mem_available_mib() -> Result<i64, String> {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let raw = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")).map(|r| r.split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    let raw = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .map(|r| r.split_whitespace().next().unwrap_or("").to_string())
+        .unwrap_or_default();
     raw.parse::<i64>().map(|kb| kb / 1024).map_err(|_| raw)
 }
 
@@ -297,7 +389,10 @@ fn run_loop(w: &mut Watch) -> i32 {
             Ok(m) => m,
             Err(raw) => {
                 println!("{P} READ-FAIL /proc/meminfo MemAvailable 판독 실패(raw=[{raw}]) — 이 폴은 판정하지 않는다 {}", daemon::ts());
-                w.event("watchdog_read_fail", "\"source\":\"/proc/meminfo\",\"field\":\"MemAvailable\"");
+                w.event(
+                    "watchdog_read_fail",
+                    "\"source\":\"/proc/meminfo\",\"field\":\"MemAvailable\"",
+                );
                 daemon::sleep_secs(w.cfg.interval_s as f64);
                 continue;
             }
@@ -319,7 +414,11 @@ fn run_loop(w: &mut Watch) -> i32 {
         }
         let p = &w.params;
         // The dual rule holds a trip the plain rule would have fired; that hold is recorded once per episode.
-        if p.max_rate_mib_s > 0 && rate >= p.max_rate_mib_s && mem > p.abs_band_mib && mem > p.hard_floor_mib {
+        if p.max_rate_mib_s > 0
+            && rate >= p.max_rate_mib_s
+            && mem > p.abs_band_mib
+            && mem > p.hard_floor_mib
+        {
             if !highrate_ep {
                 highrate_ep = true;
                 println!(
@@ -343,12 +442,19 @@ fn run_loop(w: &mut Watch) -> i32 {
         if trip {
             streak += 1;
             if streak == 1 {
-                println!("{P} TRIP-ARM[{}] mem={mem}MiB rate={rate}MiB/s rule={rule} (디바운스 1/{}) {}", w.cfg.mode(), w.params.debounce_n, daemon::ts());
+                println!(
+                    "{P} TRIP-ARM[{}] mem={mem}MiB rate={rate}MiB/s rule={rule} (디바운스 1/{}) {}",
+                    w.cfg.mode(),
+                    w.params.debounce_n,
+                    daemon::ts()
+                );
             }
             if streak >= w.params.debounce_n {
                 let ids = daemon::targets(&w.cfg.docker, &w.cfg.filter);
                 let docker = w.cfg.docker.clone();
-                match w.fire(mem, rate, rule, streak, &ids, &mut |t| daemon::docker_kill(&docker, t)) {
+                match w.fire(mem, rate, rule, streak, &ids, &mut |t| {
+                    daemon::docker_kill(&docker, t)
+                }) {
                     0 => {
                         streak = 0;
                         prev_mem = None;
@@ -373,15 +479,27 @@ fn run_loop(w: &mut Watch) -> i32 {
 /// Builds the configuration from the command line (`[--dry-run] [name_filter|@vllm] [interval_sec]`) and the environment.
 pub fn config(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Cfg, String> {
     let mut rest: Vec<&String> = args.iter().collect();
-    let mut dry = matches!(env("BB_DRY_RUN").as_deref(), Some("1" | "true" | "TRUE" | "yes"));
+    let mut dry = matches!(
+        env("BB_DRY_RUN").as_deref(),
+        Some("1" | "true" | "TRUE" | "yes")
+    );
     if rest.first().map(|s| s.as_str()) == Some("--dry-run") {
         dry = true;
         rest.remove(0);
     }
-    let filter = rest.first().map(|s| s.as_str()).filter(|s| !s.is_empty()).unwrap_or(target::DEFAULT_FILTER).to_string();
+    let filter = rest
+        .first()
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target::DEFAULT_FILTER)
+        .to_string();
     let interval_s = match rest.get(1) {
         None => 1,
-        Some(s) => s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("interval_sec 는 양의 정수여야 한다(got=[{s}])"))?,
+        Some(s) => s
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("interval_sec 는 양의 정수여야 한다(got=[{s}])"))?,
     };
     let events = env("BB_EVENTS").unwrap_or_default();
     let decl_path = env("BB_DECL").filter(|v| !v.is_empty()).unwrap_or_else(|| {
@@ -389,7 +507,11 @@ pub fn config(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<C
             "/run/easy-vllm/serve_budget.env".to_string()
         } else {
             // `<node_dir>/events/<file>.jsonl` → `<node_dir>/serve_budget.env`
-            let node_dir = Path::new(&events).parent().and_then(|d| d.parent()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+            let node_dir = Path::new(&events)
+                .parent()
+                .and_then(|d| d.parent())
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default();
             format!("{node_dir}/serve_budget.env")
         }
     });
@@ -397,8 +519,12 @@ pub fn config(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<C
         filter,
         interval_s,
         dry_run: dry,
-        hb_sec: env("MEMWATCH_HEARTBEAT_SEC").and_then(|v| v.trim().parse().ok()).unwrap_or(15),
-        params_path: env("BB_PARAMS").filter(|v| !v.is_empty()).unwrap_or_else(|| "/etc/easy-vllm/eta_params.env".into()),
+        hb_sec: env("MEMWATCH_HEARTBEAT_SEC")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(15),
+        params_path: env("BB_PARAMS")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "/etc/easy-vllm/eta_params.env".into()),
         events,
         decl_path,
         docker: "docker".into(),
@@ -418,9 +544,18 @@ pub fn self_test() -> i32 {
     p.decl_margin_mib = Some(8192);
     p.decl_min_ceiling_mib = Some(16384);
     chk("최후 바닥 밑 → TRIP", trip_now(&p, NO_CEILING, 4000, 0).0);
-    chk("바닥 위·정지 → 무트립", !trip_now(&p, NO_CEILING, 6000, 0).0);
-    chk("7/22 오발 지점(10186@44) → 무트립", !trip_now(&p, NO_CEILING, 10186, 44).0);
-    chk("급락 6.2GiB/s·잔량 37GiB → TRIP", trip_now(&p, NO_CEILING, 37000, 6241).0);
+    chk(
+        "바닥 위·정지 → 무트립",
+        !trip_now(&p, NO_CEILING, 6000, 0).0,
+    );
+    chk(
+        "7/22 오발 지점(10186@44) → 무트립",
+        !trip_now(&p, NO_CEILING, 10186, 44).0,
+    );
+    chk(
+        "급락 6.2GiB/s·잔량 37GiB → TRIP",
+        trip_now(&p, NO_CEILING, 37000, 6241).0,
+    );
     for (label, image, names, want) in target::TARGET_CASES {
         chk(label, target::bb_target_match(image, names) == want);
     }
@@ -450,17 +585,32 @@ pub fn main_with(args: Vec<String>) -> i32 {
     }
     let (settings, params_src) = match daemon::read_settings(&cfg.params_path) {
         Some(s) => (s, cfg.params_path.clone()),
-        None => (Vec::new(), format!("(내장 기본값 — {} 부재)", cfg.params_path)),
+        None => (
+            Vec::new(),
+            format!("(내장 기본값 — {} 부재)", cfg.params_path),
+        ),
     };
     let (params, bad) = Params::load(&settings, &env);
     daemon::install_stop_handlers();
-    let mut w = Watch { cfg, params, params_src, ceiling: NO_CEILING, decl_state: String::new() };
+    let mut w = Watch {
+        cfg,
+        params,
+        params_src,
+        ceiling: NO_CEILING,
+        decl_state: String::new(),
+    };
     for k in &bad {
-        println!("{P} PARAMS-INVALID {k} 는 숫자가 아니다 — 보수 기본값을 쓴다 {}", daemon::ts());
+        println!(
+            "{P} PARAMS-INVALID {k} 는 숫자가 아니다 — 보수 기본값을 쓴다 {}",
+            daemon::ts()
+        );
     }
     let p = &w.params;
     let dual = if p.max_rate_mib_s > 0 {
-        format!("이중규칙 ON(상한={}MiB/s 위는 밴드 {}MiB 판정)", p.max_rate_mib_s, p.abs_band_mib)
+        format!(
+            "이중규칙 ON(상한={}MiB/s 위는 밴드 {}MiB 판정)",
+            p.max_rate_mib_s, p.abs_band_mib
+        )
     } else {
         "이중규칙 OFF(mem_total 미상 — 상한 위도 옛 규칙=무조건 트립)".to_string()
     };
@@ -496,6 +646,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
     );
     let rc = run_loop(&mut w);
     let sig = daemon::stop_requested().map(|(_, n)| n).unwrap_or("EXIT");
-    w.event("watchdog_stop", &format!("\"rc\":{rc},\"signal\":\"{sig}\""));
+    w.event(
+        "watchdog_stop",
+        &format!("\"rc\":{rc},\"signal\":\"{sig}\""),
+    );
     rc
 }

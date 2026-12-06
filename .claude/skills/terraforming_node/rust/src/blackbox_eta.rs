@@ -7,7 +7,7 @@
 //! Exit codes: 0 = success · 1 = argument/input refused · 2 = self-test failed (argparse usage errors are 2 as well).
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{ScalarNumber, self, fr, repr, JsonRef, OpenJson, R};
+use crate::bb::{self, fr, repr, JsonRef, OpenJson, ScalarNumber, R};
 use crate::py;
 use crate::raise::Raised;
 use agent_runtime_support::serde_json::{json, Value};
@@ -108,7 +108,10 @@ pub(crate) fn as_float(value: JsonRef<'_>) -> Result<f64, Raised> {
         return match number {
             ScalarNumber::Integer(n) => Ok(n as f64),
             ScalarNumber::Float(n) => Ok(n),
-            ScalarNumber::Wide(n) => n.parse::<f64>().ok().filter(|x| x.is_finite())
+            ScalarNumber::Wide(n) => n
+                .parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
                 .ok_or_else(|| Raised::new("OverflowError", "int too large to convert to float")),
         };
     }
@@ -118,14 +121,19 @@ pub(crate) fn as_float(value: JsonRef<'_>) -> Result<f64, Raised> {
     if let Some(text) = value.string() {
         return match text.as_str() {
             Some(text) => bb::parse_float(text),
-            None => Err(Raised::new("ValueError", &format!(
-                "could not convert string to float: {}", text.repr()
-            ))),
+            None => Err(Raised::new(
+                "ValueError",
+                &format!("could not convert string to float: {}", text.repr()),
+            )),
         };
     }
-    Err(Raised::new("TypeError", &format!(
-        "float() argument must be a string or a real number, not '{}'", value.type_name()
-    )))
+    Err(Raised::new(
+        "TypeError",
+        &format!(
+            "float() argument must be a string or a real number, not '{}'",
+            value.type_name()
+        ),
+    ))
 }
 
 pub(crate) fn numeric_value(value: JsonRef<'_>) -> Result<f64, Raised> {
@@ -268,9 +276,8 @@ pub fn compute_eta(
         return Ok(mk(ez, None, "trip", true, "hard_floor", "hard_floor"));
     }
     // `not (rate < min_rate)` on purpose: a NaN rate goes on to the ETA rule, as in the original.
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     let r = match rate {
-        Some(r) if !(r < min_rate) => r,
+        Some(r) if r.partial_cmp(&min_rate) != Some(std::cmp::Ordering::Less) => r,
         _ => return Ok(mk(None, None, "green", false, "rate_below_min", "min_rate")),
     };
     let eta_zero = mem / r;

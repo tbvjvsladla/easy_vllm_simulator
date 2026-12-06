@@ -23,6 +23,8 @@ pub fn bb_target_match(image: &str, names: &str) -> bool {
 
 /// (label, image, names, is a target). The negative controls are the measurement tool and an unrelated base image; the
 /// image literals are a closed list on purpose (a changed benchmark image turns this table red first).
+// HOST_SAFETY_LAYERED_DEFENSE.C1 matches the rows of this table.
+#[rustfmt::skip]
 pub const TARGET_CASES: [(&str, &str, &str, bool); 8] = [
     ("serve_image_local_build", "easy-vllm:0.19.1-cu130-aarch64-wheel", "vllm-serve-container", true),
     ("serve_image_name_without_vllm", "easy-vllm:0.27.1-cu133-aarch64-source", "mn-hy3-master", true),

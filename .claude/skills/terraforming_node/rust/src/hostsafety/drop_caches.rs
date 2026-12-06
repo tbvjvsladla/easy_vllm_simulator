@@ -19,7 +19,10 @@ pub fn run_with(euid: u32, drop_file: &str) -> i32 {
         eprintln!("[vllm-drop-caches] {drop_file} 쓰기 실패: {e}");
         return 1;
     }
-    println!("[vllm-drop-caches] done {}", clock::iso(clock::epoch_secs()));
+    println!(
+        "[vllm-drop-caches] done {}",
+        clock::iso(clock::epoch_secs())
+    );
     0
 }
 

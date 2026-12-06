@@ -60,12 +60,18 @@ fn cli() -> Command {
 
 /// The environment the daemon reads: the heartbeat period and the TERM grace of pgid mode.
 fn env_int(name: &str, default: i64) -> i64 {
-    std::env::var(name).ok().and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v >= 0).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(default)
 }
 
 /// The configuration of an invocation, or the exit code of a usage error (the message is already printed).
 pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
-    let m = match cli().try_get_matches_from(std::iter::once("mem_watchdog".to_string()).chain(argv.iter().cloned())) {
+    let m = match cli().try_get_matches_from(
+        std::iter::once("mem_watchdog".to_string()).chain(argv.iter().cloned()),
+    ) {
         Ok(m) => m,
         Err(e) => {
             let code = if e.use_stderr() { 2 } else { 0 };
@@ -74,8 +80,12 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
         }
     };
     let get = |k: &str| m.get_one::<String>(k).cloned();
-    let pgid_flags = ["pgid", "starttime", "thresh_mib", "interval_s"].iter().any(|k| m.contains_id(k));
-    let positional = ["filter", "thresh", "interval"].iter().any(|k| m.contains_id(k));
+    let pgid_flags = ["pgid", "starttime", "thresh_mib", "interval_s"]
+        .iter()
+        .any(|k| m.contains_id(k));
+    let positional = ["filter", "thresh", "interval"]
+        .iter()
+        .any(|k| m.contains_id(k));
     if m.get_flag("self_test") {
         if pgid_flags || positional {
             return Err(usage_fail("--self-test 는 단독으로만 쓴다"));
@@ -93,7 +103,9 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
             return Err(usage_fail("--pgid 값 누락"));
         }
         if !digits(&pgid_s) || pgid_s.starts_with('0') {
-            return Err(usage_fail(&format!("--pgid 는 선행 0 없는 양의 정수여야 한다(got=[{pgid_s}])")));
+            return Err(usage_fail(&format!(
+                "--pgid 는 선행 0 없는 양의 정수여야 한다(got=[{pgid_s}])"
+            )));
         }
         if pgid_s.len() > 9 {
             return Err(usage_fail(&format!("--pgid 가 너무 길다(got=[{pgid_s}])")));
@@ -103,36 +115,60 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
             return Err(usage_fail("--pgid 1 은 금지(kill -- -1 = 전 프로세스)"));
         }
         if st.is_empty() {
-            return Err(usage_fail("--starttime 필수(PID 재사용 가드 없이 그룹을 죽이지 않는다)"));
+            return Err(usage_fail(
+                "--starttime 필수(PID 재사용 가드 없이 그룹을 죽이지 않는다)",
+            ));
         }
         if !digits(&st) {
-            return Err(usage_fail(&format!("--starttime 은 정수여야 한다(got=[{st}])")));
+            return Err(usage_fail(&format!(
+                "--starttime 은 정수여야 한다(got=[{st}])"
+            )));
         }
         if st.starts_with('0') {
-            return Err(usage_fail(&format!("--starttime 에 선행 0 금지(got=[{st}])")));
+            return Err(usage_fail(&format!(
+                "--starttime 에 선행 0 금지(got=[{st}])"
+            )));
         }
         if st.len() > 20 {
             return Err(usage_fail("--starttime 이 너무 길다"));
         }
         let t = get("thresh_mib").unwrap_or_default();
         if !t.is_empty() && !digits(&t) {
-            return Err(usage_fail(&format!("--thresh-mib 는 정수여야 한다(got=[{t}])")));
+            return Err(usage_fail(&format!(
+                "--thresh-mib 는 정수여야 한다(got=[{t}])"
+            )));
         }
         let i = get("interval_s").unwrap_or_default();
         if !i.is_empty() && (!digits(&i) || i.starts_with('0')) {
-            return Err(usage_fail(&format!("--interval-s 는 양의 정수여야 한다(got=[{i}])")));
+            return Err(usage_fail(&format!(
+                "--interval-s 는 양의 정수여야 한다(got=[{i}])"
+            )));
         }
-        (format!("pgid:{pgid}"), Kind::Pgid { pgid, starttime: st }, t, i)
+        (
+            format!("pgid:{pgid}"),
+            Kind::Pgid {
+                pgid,
+                starttime: st,
+            },
+            t,
+            i,
+        )
     } else {
         let t = get("thresh").unwrap_or_default();
         if !t.is_empty() && !digits(&t) {
-            return Err(usage_fail(&format!("threshold_mib 는 정수여야 한다(got=[{t}])")));
+            return Err(usage_fail(&format!(
+                "threshold_mib 는 정수여야 한다(got=[{t}])"
+            )));
         }
         let i = get("interval").unwrap_or_default();
         if !i.is_empty() && (!digits(&i) || i.starts_with('0')) {
-            return Err(usage_fail(&format!("interval_sec 는 양의 정수여야 한다(got=[{i}])")));
+            return Err(usage_fail(&format!(
+                "interval_sec 는 양의 정수여야 한다(got=[{i}])"
+            )));
         }
-        let filter = get("filter").filter(|s| !s.is_empty()).unwrap_or_else(|| target::DEFAULT_FILTER.to_string());
+        let filter = get("filter")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| target::DEFAULT_FILTER.to_string());
         (filter, Kind::Container, t, i)
     };
     Ok(Some(Cfg {
@@ -162,15 +198,23 @@ pub fn proc_ident(proc_dir: &Path, pid: i32) -> Option<Ident> {
     if f.len() < 20 {
         return None;
     }
-    Some(Ident { pgrp: f[2].parse().ok()?, starttime: f[19].to_string(), state: f[0].chars().next()? })
+    Some(Ident {
+        pgrp: f[2].parse().ok()?,
+        starttime: f[19].to_string(),
+        state: f[0].chars().next()?,
+    })
 }
 
 /// The live (not zombie) members of a process group, by pid.
 pub fn group_live_pids(proc_dir: &Path, pgid: i32) -> Vec<i32> {
     let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(proc_dir) else { return found };
+    let Ok(entries) = std::fs::read_dir(proc_dir) else {
+        return found;
+    };
     for e in entries.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+            continue;
+        };
         if let Some(id) = proc_ident(proc_dir, pid) {
             if id.pgrp == pgid && id.state != 'Z' {
                 found.push(pid);
@@ -195,10 +239,16 @@ pub fn target_state(proc_dir: &Path, pgid: i32, starttime: &str) -> TargetState 
         return TargetState::Gone(format!("리더 pid={pgid} 부재"));
     };
     if id.starttime != starttime {
-        return TargetState::Mismatch(format!("리더 starttime 불일치(want={starttime} got={} — PID 재사용)", id.starttime));
+        return TargetState::Mismatch(format!(
+            "리더 starttime 불일치(want={starttime} got={} — PID 재사용)",
+            id.starttime
+        ));
     }
     if id.pgrp != pgid {
-        return TargetState::Mismatch(format!("pid={pgid} 이 그룹 리더가 아니다(pgrp={})", id.pgrp));
+        return TargetState::Mismatch(format!(
+            "pid={pgid} 이 그룹 리더가 아니다(pgrp={})",
+            id.pgrp
+        ));
     }
     if id.state == 'Z' && group_live_pids(proc_dir, pgid).is_empty() {
         return TargetState::Gone("리더 좀비 · 살아 있는 그룹 멤버 0".into());
@@ -216,7 +266,10 @@ fn pids_text(pids: &[i32], sep_after_each: bool) -> String {
     if sep_after_each {
         pids.iter().map(|p| format!("{p} ")).collect()
     } else {
-        pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")
+        pids.iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -226,11 +279,17 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
     let proc_dir = cfg.proc_dir.as_path();
     match target_state(proc_dir, pgid, starttime) {
         TargetState::Gone(why) => {
-            println!("{P} KILL-SKIP target_kind=pgid pgid={pgid} — 표적 이미 종료({why}) {}", daemon::ts());
+            println!(
+                "{P} KILL-SKIP target_kind=pgid pgid={pgid} — 표적 이미 종료({why}) {}",
+                daemon::ts()
+            );
             return 4;
         }
         TargetState::Mismatch(why) => {
-            eprintln!("{P} KILL-REFUSED target_kind=pgid pgid={pgid} — {why}. 죽이지 않는다 {}", daemon::ts());
+            eprintln!(
+                "{P} KILL-REFUSED target_kind=pgid pgid={pgid} — {why}. 죽이지 않는다 {}",
+                daemon::ts()
+            );
             return 3;
         }
         TargetState::Alive => {}
@@ -243,14 +302,20 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
     signal_group(pgid, libc::SIGTERM);
     for _ in 0..cfg.grace_s * 4 {
         if group_live_pids(proc_dir, pgid).is_empty() {
-            println!("{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}", daemon::ts());
+            println!(
+                "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
+                daemon::ts()
+            );
             return 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let live = group_live_pids(proc_dir, pgid);
     if live.is_empty() {
-        println!("{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}", daemon::ts());
+        println!(
+            "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
+            daemon::ts()
+        );
         return 0;
     }
     if proc_ident(proc_dir, pgid).is_some() {
@@ -268,7 +333,10 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
     signal_group(pgid, libc::SIGKILL);
     for _ in 0..8 {
         if group_live_pids(proc_dir, pgid).is_empty() {
-            println!("{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGKILL {}", daemon::ts());
+            println!(
+                "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGKILL {}",
+                daemon::ts()
+            );
             return 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -279,7 +347,11 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
 /// `MemAvailable` in MiB, or the raw text that could not be read as one.
 fn mem_available_mib() -> Result<i64, String> {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let raw = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")).map(|r| r.split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    let raw = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .map(|r| r.split_whitespace().next().unwrap_or("").to_string())
+        .unwrap_or_default();
     match raw.parse::<i64>() {
         Ok(kb) => Ok(kb / 1024),
         Err(_) => Err(raw),
@@ -295,14 +367,23 @@ fn watch(cfg: &Cfg) -> i32 {
             return code;
         }
         if let Kind::Pgid { pgid, starttime } = &cfg.kind {
-            if let state @ (TargetState::Gone(_) | TargetState::Mismatch(_)) = target_state(&cfg.proc_dir, *pgid, starttime) {
+            if let state @ (TargetState::Gone(_) | TargetState::Mismatch(_)) =
+                target_state(&cfg.proc_dir, *pgid, starttime)
+            {
                 let why = match state {
                     TargetState::Gone(w) | TargetState::Mismatch(w) => w,
                     TargetState::Alive => unreachable!(),
                 };
                 let left = pids_text(&group_live_pids(&cfg.proc_dir, *pgid), true);
-                let extra = if left.is_empty() { String::new() } else { format!(" · ⚠ 그룹 잔존 멤버: {left}(정리는 down 의 몫)") };
-                println!("{P} 표적 종료 target_kind=pgid pgid={pgid} — {why}{extra} {}", daemon::ts());
+                let extra = if left.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · ⚠ 그룹 잔존 멤버: {left}(정리는 down 의 몫)")
+                };
+                println!(
+                    "{P} 표적 종료 target_kind=pgid pgid={pgid} — {why}{extra} {}",
+                    daemon::ts()
+                );
                 return 0;
             }
         }
@@ -317,7 +398,10 @@ fn watch(cfg: &Cfg) -> i32 {
         min_since_hb = min_since_hb.min(avail);
         let now = clock::epoch_secs() as i64;
         if cfg.hb_sec > 0 && now - last_hb >= cfg.hb_sec {
-            println!("{P} HB MemAvailable={avail}MiB min={min_since_hb}MiB {}", daemon::ts());
+            println!(
+                "{P} HB MemAvailable={avail}MiB min={min_since_hb}MiB {}",
+                daemon::ts()
+            );
             last_hb = now;
             min_since_hb = avail;
         }
@@ -347,16 +431,30 @@ fn watch(cfg: &Cfg) -> i32 {
         } else if avail < cfg.thresh_mib {
             let ids = daemon::targets(&cfg.docker, &cfg.filter);
             if ids.is_empty() {
-                println!("{P} TRIP-nomatch MemAvailable={avail}MiB < {}MiB (filter='{}' 매칭 0) {}", cfg.thresh_mib, cfg.filter, daemon::ts());
+                println!(
+                    "{P} TRIP-nomatch MemAvailable={avail}MiB < {}MiB (filter='{}' 매칭 0) {}",
+                    cfg.thresh_mib,
+                    cfg.filter,
+                    daemon::ts()
+                );
                 daemon::sleep_secs(5.0);
             } else {
-                println!("{P} TRIP MemAvailable={avail}MiB < {}MiB → docker kill {} {}", cfg.thresh_mib, ids.join(" "), daemon::ts());
+                println!(
+                    "{P} TRIP MemAvailable={avail}MiB < {}MiB → docker kill {} {}",
+                    cfg.thresh_mib,
+                    ids.join(" "),
+                    daemon::ts()
+                );
                 let (rc, out) = daemon::docker_kill(&cfg.docker, &ids);
                 for l in out.lines() {
                     println!("{P} {l}");
                 }
                 if rc != 0 {
-                    eprintln!("{P} KILL-FAILED rc={rc} targets={} — 방어가 성립하지 않았다 {}", ids.join(" "), daemon::ts());
+                    eprintln!(
+                        "{P} KILL-FAILED rc={rc} targets={} — 방어가 성립하지 않았다 {}",
+                        ids.join(" "),
+                        daemon::ts()
+                    );
                 }
             }
         }
@@ -374,10 +472,16 @@ fn self_test() -> i32 {
         }
     };
     for (label, image, names, want) in target::TARGET_CASES {
-        chk(format!("킬 대상 술어: {label}"), target::bb_target_match(image, names) == want);
+        chk(
+            format!("킬 대상 술어: {label}"),
+            target::bb_target_match(image, names) == want,
+        );
     }
     chk("기본 필터 @vllm".into(), target::DEFAULT_FILTER == "@vllm");
-    chk("기본 임계 10240 MiB".into(), target::DEFAULT_THRESH_MIB == 10240);
+    chk(
+        "기본 임계 10240 MiB".into(),
+        target::DEFAULT_THRESH_MIB == 10240,
+    );
     println!("self-test: {}", if fails == 0 { "PASS" } else { "FAIL" });
     if fails == 0 {
         0
@@ -400,14 +504,19 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     }
     if let Kind::Pgid { pgid, starttime } = &cfg.kind {
         let Some(me) = proc_ident(&cfg.proc_dir, std::process::id() as i32) else {
-            return fail(&format!("자기 /proc/{}/stat 판독 실패", std::process::id()), 1);
+            return fail(
+                &format!("자기 /proc/{}/stat 판독 실패", std::process::id()),
+                1,
+            );
         };
         if me.pgrp == *pgid {
             return usage_fail(&format!("표적 pgid={pgid} 가 워치독 자신의 프로세스그룹이다 — 서빙은 setsid 로 별도 그룹에서 띄워라"));
         }
         match target_state(&cfg.proc_dir, *pgid, starttime) {
             TargetState::Alive => {}
-            TargetState::Gone(why) | TargetState::Mismatch(why) => return fail(&format!("무장 거부 — {why}"), 1),
+            TargetState::Gone(why) | TargetState::Mismatch(why) => {
+                return fail(&format!("무장 거부 — {why}"), 1)
+            }
         }
     }
     daemon::install_stop_handlers();

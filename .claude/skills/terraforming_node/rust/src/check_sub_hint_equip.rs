@@ -15,8 +15,8 @@
 //! * #2 — `checks.env_file_mode` reports the file's kind and mode (lstat only); `--narrow-env-mode` narrows it to `mode & 0o600`
 //!   (`role_contract::env_file_mode`, shared with the main's `scan_node --narrow-env-mode`).
 
-use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::agent_control::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
+use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use role_contract::env_file_mode::{self, NarrowAction};
 use std::path::{Component, Path, PathBuf};
@@ -29,7 +29,8 @@ const PUSH_FLAG_REL: &str = "hints/.push_authority";
 const CENTRAL_FLAG_REL: &str = "hints/.central_authority";
 const PII_TERMS_REL: &str = ".claude/pii_terms.txt";
 const HINT_BRANCH: &str = "hint";
-const REQUEST_TEMPLATE_REL: &str = ".claude/skills/terraforming_node/templates/requests/sub_hint_push_equip.md";
+const REQUEST_TEMPLATE_REL: &str =
+    ".claude/skills/terraforming_node/templates/requests/sub_hint_push_equip.md";
 const EXIT_READY: i32 = 0;
 const EXIT_USAGE: i32 = 2;
 const EXIT_NOT_READY: i32 = 3;
@@ -54,7 +55,11 @@ fn default_workspace() -> PathBuf {
 
 /// `Path.resolve()` (non-strict): the longest existing prefix is canonicalised, the rest is appended lexically.
 pub fn resolve(p: &Path) -> PathBuf {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
     let mut out = PathBuf::from("/");
     let mut exists = true;
     for c in abs.components() {
@@ -104,9 +109,18 @@ fn read_env_key(ws: &Path, key: &str) -> Result<Option<String>, Fail> {
     let text = match std::fs::read(&f) {
         Ok(b) => match agent_runtime_support::encoding::decode_file_utf8(&b) {
             Ok(t) => t.into_owned(),
-            Err(_) => return Err(Fail::Usage(format!("{ENV_FILE_REL} 를 읽을 수 없다(UnicodeDecodeError) — 값은 출력하지 않는다"))),
+            Err(_) => {
+                return Err(Fail::Usage(format!(
+                    "{ENV_FILE_REL} 를 읽을 수 없다(UnicodeDecodeError) — 값은 출력하지 않는다"
+                )))
+            }
         },
-        Err(e) => return Err(Fail::Usage(format!("{ENV_FILE_REL} 를 읽을 수 없다({}) — 값은 출력하지 않는다", io_class(&e)))),
+        Err(e) => {
+            return Err(Fail::Usage(format!(
+                "{ENV_FILE_REL} 를 읽을 수 없다({}) — 값은 출력하지 않는다",
+                io_class(&e)
+            )))
+        }
     };
     let prefix = format!("{key}=");
     for line in crate::py::splitlines(&text) {
@@ -114,7 +128,9 @@ fn read_env_key(ws: &Path, key: &str) -> Result<Option<String>, Fail> {
         if st.starts_with('#') || !st.starts_with(&prefix) {
             continue;
         }
-        let val = crate::py::strip(st.split_once('=').unwrap().1).trim_matches('"').trim_matches('\'');
+        let val = crate::py::strip(st.split_once('=').unwrap().1)
+            .trim_matches('"')
+            .trim_matches('\'');
         if !val.is_empty() {
             return Ok(Some(val.to_string()));
         }
@@ -130,20 +146,39 @@ struct G {
 /// `_git(cwd, *args)`: repository/index/config redirection removed from the environment; never prompts.
 fn git(cwd: &Path, args: &[&str]) -> G {
     let mut c = Command::new("git");
-    c.args(args).current_dir(cwd).stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy().into_owned();
-        if ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES"].contains(&k.as_str()) || k.starts_with("GIT_CONFIG")
+        if [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ]
+        .contains(&k.as_str())
+            || k.starts_with("GIT_CONFIG")
         {
             c.env_remove(&k);
         }
     }
-    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0");
+    c.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
     match c.output() {
-        Ok(o) => G { code: o.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o.stdout).into_owned() },
+        Ok(o) => G {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        },
         // the original lets FileNotFoundError (no git binary / cwd gone) escape; the port reports a failed read
-        Err(_) => G { code: -1, stdout: String::new() },
+        Err(_) => G {
+            code: -1,
+            stdout: String::new(),
+        },
     }
 }
 
@@ -162,7 +197,9 @@ fn scheme(url: &str) -> &'static str {
 
 /// `re.match(r"^[^/:@]+@[^/:]+:", url)`.
 fn scp_like(url: &str) -> bool {
-    let Some(at) = url.find('@') else { return false };
+    let Some(at) = url.find('@') else {
+        return false;
+    };
     let user = &url[..at];
     if user.is_empty() || user.contains(['/', ':']) {
         return false;
@@ -174,10 +211,14 @@ fn scp_like(url: &str) -> bool {
 
 /// `_CRED_IN_URL.match(url)`: `^[a-z][a-z0-9+.-]*://[^/@]+@` (case-insensitive).
 fn cred_in_url(url: &str) -> bool {
-    let Some(i) = url.find("://") else { return false };
+    let Some(i) = url.find("://") else {
+        return false;
+    };
     let sch = &url[..i];
     let mut ch = sch.chars();
-    if !ch.next().is_some_and(|c| c.is_ascii_alphabetic()) || !ch.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) {
+    if !ch.next().is_some_and(|c| c.is_ascii_alphabetic())
+        || !ch.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    {
         return false;
     }
     let rest = &url[i + 3..];
@@ -202,7 +243,9 @@ struct OriginUrls {
 enum OriginRead {
     OriginAbsent,
     /// The fetch URL was read; the push URLs or the pin were not.
-    Unreadable { fetch: String },
+    Unreadable {
+        fetch: String,
+    },
 }
 
 fn origin_urls(clone: &Path) -> Result<OriginUrls, OriginRead> {
@@ -212,8 +255,12 @@ fn origin_urls(clone: &Path) -> Result<OriginUrls, OriginRead> {
         return Err(OriginRead::OriginAbsent);
     }
     let push = git(clone, &["remote", "get-url", "--push", "--all", "origin"]);
-    let push_urls: Vec<String> =
-        push.stdout.lines().map(|l| crate::py::strip(l).to_string()).filter(|l| !l.is_empty()).collect();
+    let push_urls: Vec<String> = push
+        .stdout
+        .lines()
+        .map(|l| crate::py::strip(l).to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
     if push.code != 0 || push_urls.is_empty() {
         return Err(OriginRead::Unreadable { fetch: fetch_url });
     }
@@ -222,16 +269,28 @@ fn origin_urls(clone: &Path) -> Result<OriginUrls, OriginRead> {
         G { code: 1, .. } => false,
         _ => return Err(OriginRead::Unreadable { fetch: fetch_url }),
     };
-    Ok(OriginUrls { fetch: fetch_url, push: push_urls, pinned })
+    Ok(OriginUrls {
+        fetch: fetch_url,
+        push: push_urls,
+        pinned,
+    })
 }
 
 /// The push transport over every push URL: `https` only when all are https, otherwise the first other scheme.
 fn push_scheme(urls: &[String]) -> &'static str {
-    urls.iter().map(|u| scheme(u)).find(|sch| *sch != "https").unwrap_or("https")
+    urls.iter()
+        .map(|u| scheme(u))
+        .find(|sch| *sch != "https")
+        .unwrap_or("https")
 }
 
 /// The hint clone's verdict over its transports (S1 · #7): fetch and push https with a pinned push URL is the only `ok`.
-fn clone_verdict(fetch: &str, push: &str, pinned: bool, hint_ref_present: bool) -> (&'static str, Option<&'static str>) {
+fn clone_verdict(
+    fetch: &str,
+    push: &str,
+    pinned: bool,
+    hint_ref_present: bool,
+) -> (&'static str, Option<&'static str>) {
     if fetch == "ssh" || push == "ssh" {
         return ("violation", Some("hint 클론의 fetch·push 가 ssh 다 — 서브는 GitHub 에 ssh 로 닿지 않는다(h53 · S1 https 재장착 · 메인 HITL)"));
     }
@@ -245,7 +304,10 @@ fn clone_verdict(fetch: &str, push: &str, pinned: bool, hint_ref_present: bool) 
         return ("invalid", Some("hint 클론 원격이 https 가 아니다(로컬 경로) — 자격 없는 https URL 로 재장착한다(S1)"));
     }
     if !pinned {
-        return ("pushurl_unpinned", Some("push 주소(remote.origin.pushurl)가 고정되지 않았다 — 재장착한다(S1 · 멱등)"));
+        return (
+            "pushurl_unpinned",
+            Some("push 주소(remote.origin.pushurl)가 고정되지 않았다 — 재장착한다(S1 · 멱등)"),
+        );
     }
     ("ok", None)
 }
@@ -253,7 +315,10 @@ fn clone_verdict(fetch: &str, push: &str, pinned: bool, hint_ref_present: bool) 
 type D = Vec<(&'static str, Value)>;
 
 fn status_of(d: &D) -> String {
-    d.iter().find(|(k, _)| *k == "status").map(|(_, v)| str_of(v)).unwrap_or_default()
+    d.iter()
+        .find(|(k, _)| *k == "status")
+        .map(|(_, v)| str_of(v))
+        .unwrap_or_default()
 }
 fn field<'a>(d: &'a D, k: &str) -> Option<&'a Value> {
     d.iter().find(|(x, _)| *x == k).map(|(_, v)| v)
@@ -261,24 +326,43 @@ fn field<'a>(d: &'a D, k: &str) -> Option<&'a Value> {
 
 fn check_clone(ws: &Path) -> Result<D, Fail> {
     let raw = read_env_key(ws, CLONE_DIR_KEY)?;
-    let mut out: D = vec![("path_source", s(&format!("{ENV_FILE_REL}:{CLONE_DIR_KEY}"))), ("declared", Value::Bool(raw.is_some()))];
+    let mut out: D = vec![
+        ("path_source", s(&format!("{ENV_FILE_REL}:{CLONE_DIR_KEY}"))),
+        ("declared", Value::Bool(raw.is_some())),
+    ];
     let st = |mut out: D, status: &str, reason: &str| {
         out.push(("status", s(status)));
         out.push(("reason", s(reason)));
         out
     };
     let Some(raw) = raw else {
-        return Ok(st(out, "missing", &format!("{CLONE_DIR_KEY} 미선언 — {ENV_FILE_REL} 에 절대경로 한 줄을 둔다")));
+        return Ok(st(
+            out,
+            "missing",
+            &format!("{CLONE_DIR_KEY} 미선언 — {ENV_FILE_REL} 에 절대경로 한 줄을 둔다"),
+        ));
     };
     let p = PathBuf::from(&raw);
     if !p.is_absolute() {
-        return Ok(st(out, "invalid", &format!("{CLONE_DIR_KEY} 는 절대경로여야 한다")));
+        return Ok(st(
+            out,
+            "invalid",
+            &format!("{CLONE_DIR_KEY} 는 절대경로여야 한다"),
+        ));
     }
     if inside(&p, ws) {
-        return Ok(st(out, "invalid", "hint 클론이 워크스페이스 안이다 — 워크스페이스 git 밖이어야 한다(SUB_GIT_LOCAL_ONLY)"));
+        return Ok(st(
+            out,
+            "invalid",
+            "hint 클론이 워크스페이스 안이다 — 워크스페이스 git 밖이어야 한다(SUB_GIT_LOCAL_ONLY)",
+        ));
     }
     if !p.is_dir() {
-        return Ok(st(out, "missing", "선언된 경로에 클론이 없다 — --clone 으로 장착한다"));
+        return Ok(st(
+            out,
+            "missing",
+            "선언된 경로에 클론이 없다 — --clone 으로 장착한다",
+        ));
     }
     let top = git(&p, &["rev-parse", "--show-toplevel"]);
     if top.code != 0 || resolve(Path::new(crate::py::strip(&top.stdout))) != resolve(&p) {
@@ -292,24 +376,49 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
             return Ok(out);
         }
         Err(OriginRead::Unreadable { fetch }) => {
-            out = st(out, "invalid", "hint 클론의 push 주소를 읽을 수 없다(git 판독 실패)");
+            out = st(
+                out,
+                "invalid",
+                "hint 클론의 push 주소를 읽을 수 없다(git 판독 실패)",
+            );
             out.push(("origin_scheme", s(scheme(&fetch))));
             return Ok(out);
         }
     };
     let (fetch_scheme, push_sch) = (scheme(&urls.fetch), push_scheme(&urls.push));
     if cred_in_url(&urls.fetch) || urls.push.iter().any(|u| cred_in_url(u)) {
-        out = st(out, "invalid", "origin URL 에 자격증명이 박혀 있다 — 토큰은 envs/.env 로만");
+        out = st(
+            out,
+            "invalid",
+            "origin URL 에 자격증명이 박혀 있다 — 토큰은 envs/.env 로만",
+        );
         out.push(("origin_scheme", s(fetch_scheme)));
         out.push(("push_scheme", s(push_sch)));
         return Ok(out);
     }
-    let mut r = git(&p, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{HINT_BRANCH}")]);
+    let mut r = git(
+        &p,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/origin/{HINT_BRANCH}"),
+        ],
+    );
     if r.code != 0 {
-        r = git(&p, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{HINT_BRANCH}")]);
+        r = git(
+            &p,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{HINT_BRANCH}"),
+            ],
+        );
     }
     let hint_ref = if r.code == 0 { "present" } else { "absent" };
-    let (status, reason) = clone_verdict(fetch_scheme, push_sch, urls.pinned, hint_ref == "present");
+    let (status, reason) =
+        clone_verdict(fetch_scheme, push_sch, urls.pinned, hint_ref == "present");
     out.push(("status", s(status)));
     out.push(("reason", reason.map_or(Value::Null, s)));
     out.push(("origin_scheme", s(fetch_scheme)));
@@ -317,15 +426,27 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
     out.push(("pushurl_pinned", Value::Bool(urls.pinned)));
     out.push(("hint_ref", s(hint_ref)));
     out.push(("hint_clone_dir", s(&disp(&resolve(&p)))));
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     out.push(("observed_home_dir", s(&disp(&resolve(&home)))));
     for (key, args) in [
         ("git_dir", &["rev-parse", "--absolute-git-dir"][..]),
-        ("git_common_dir", &["rev-parse", "--path-format=absolute", "--git-common-dir"][..]),
+        (
+            "git_common_dir",
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"][..],
+        ),
     ] {
         let o = git(&p, args);
         let v = crate::py::strip(&o.stdout).to_string();
-        out.push((key, if o.code == 0 && Path::new(&v).is_absolute() { s(&disp(&resolve(Path::new(&v)))) } else { Value::Null }));
+        out.push((
+            key,
+            if o.code == 0 && Path::new(&v).is_absolute() {
+                s(&disp(&resolve(Path::new(&v))))
+            } else {
+                Value::Null
+            },
+        ));
     }
     Ok(out)
 }
@@ -365,20 +486,37 @@ fn check_push_authority(ws: &Path) -> D {
             ("reason", s("역할 선언이 추적 대상이다 — 커밋되면 배포·복사된다(.gitignore 에 hints/.push_authority)"))];
     }
     if ign.is_none() {
-        return vec![("status", s("invalid")), ("ignored", Value::Null),
-            ("reason", s("git check-ignore 판독 불가 — 워크스페이스 git 을 확인한다"))];
+        return vec![
+            ("status", s("invalid")),
+            ("ignored", Value::Null),
+            (
+                "reason",
+                s("git check-ignore 판독 불가 — 워크스페이스 git 을 확인한다"),
+            ),
+        ];
     }
     if !ws.join(PUSH_FLAG_REL).is_file() {
-        return vec![("status", s("missing")), ("ignored", Value::Bool(true)), ("reason", s("--write-push-authority 로 장착한다"))];
+        return vec![
+            ("status", s("missing")),
+            ("ignored", Value::Bool(true)),
+            ("reason", s("--write-push-authority 로 장착한다")),
+        ];
     }
     vec![("status", s("ok")), ("ignored", Value::Bool(true))]
 }
 
 /// `environ`: `None` = the process environment.
-fn check_token(ws: &Path, origin_scheme: Option<&str>, environ: Option<&[(&str, &str)]>) -> Result<D, Fail> {
+fn check_token(
+    ws: &Path,
+    origin_scheme: Option<&str>,
+    environ: Option<&[(&str, &str)]>,
+) -> Result<D, Fail> {
     let env_val = match environ {
         None => std::env::var(TOKEN_KEY).ok(),
-        Some(e) => e.iter().find(|(k, _)| *k == TOKEN_KEY).map(|(_, v)| v.to_string()),
+        Some(e) => e
+            .iter()
+            .find(|(k, _)| *k == TOKEN_KEY)
+            .map(|(_, v)| v.to_string()),
     };
     let src = if env_val.is_some_and(|v| !crate::py::strip(&v).is_empty()) {
         Some("env")
@@ -406,23 +544,45 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
     let clone = check_clone(&ws)?;
     let remotes = git(&ws, &["remote"]);
     let local_only: D = if remotes.code != 0 {
-        vec![("status", s("invalid")), ("reason", s("워크스페이스 git 판독 불가"))]
+        vec![
+            ("status", s("invalid")),
+            ("reason", s("워크스페이스 git 판독 불가")),
+        ]
     } else {
         let n = remotes.stdout.split_whitespace().count();
-        vec![("status", s(if n == 0 { "ok" } else { "violation" })), ("remotes", Value::from(n as i64))]
+        vec![
+            ("status", s(if n == 0 { "ok" } else { "violation" })),
+            ("remotes", Value::from(n as i64)),
+        ]
     };
     let push = check_push_authority(&ws);
     let central: D = if ws.join(CENTRAL_FLAG_REL).exists() {
-        vec![("status", s("present_violation")), ("reason", s("카탈로그 권위는 메인 단독이다 — 서브에 이 선언이 있으면 안 된다"))]
+        vec![
+            ("status", s("present_violation")),
+            (
+                "reason",
+                s("카탈로그 권위는 메인 단독이다 — 서브에 이 선언이 있으면 안 된다"),
+            ),
+        ]
     } else {
         vec![("status", s("absent"))]
     };
     let origin = field(&clone, "origin_scheme").map(str_of);
     let token = check_token(&ws, origin.as_deref(), environ)?;
-    let pii: D = vec![("status", s(if ws.join(PII_TERMS_REL).is_file() { "present" } else { "absent" }))];
+    let pii: D = vec![(
+        "status",
+        s(if ws.join(PII_TERMS_REL).is_file() {
+            "present"
+        } else {
+            "absent"
+        }),
+    )];
     let env_mode = env_file_mode::observe(&ws);
     // kind and mode class only (lstat): the octal digits belong to the correction record (`--narrow-env-mode`), not to the verdict
-    let env: D = vec![("path_rel", s(ENV_FILE_REL)), ("status", s(env_mode.status()))];
+    let env: D = vec![
+        ("path_rel", s(ENV_FILE_REL)),
+        ("status", s(env_mode.status())),
+    ];
     let checks: Vec<(&str, D)> = vec![
         ("hint_clone", clone),
         ("push_authority", push),
@@ -432,10 +592,22 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
         ("workspace_git_local_only", local_only),
         ("env_file_mode", env),
     ];
-    let st = |k: &str| checks.iter().find(|(n, _)| *n == k).map(|(_, d)| status_of(d)).unwrap();
+    let st = |k: &str| {
+        checks
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, d)| status_of(d))
+            .unwrap()
+    };
     // `env_file_mode` is reported and acted on (next_actions) but is not a readiness condition of the hint equipment.
-    let good: [(&str, &[&str]); 6] = [("hint_clone", &["ok"]), ("push_authority", &["ok"]), ("central_authority", &["absent"]),
-        ("token", &["present"]), ("pii_terms", &["present"]), ("workspace_git_local_only", &["ok"])];
+    let good: [(&str, &[&str]); 6] = [
+        ("hint_clone", &["ok"]),
+        ("push_authority", &["ok"]),
+        ("central_authority", &["absent"]),
+        ("token", &["present"]),
+        ("pii_terms", &["present"]),
+        ("workspace_git_local_only", &["ok"]),
+    ];
     let ready = good.iter().all(|(k, v)| v.contains(&st(k).as_str()));
     let mut actions = vec![];
     match st("hint_clone").as_str() {
@@ -445,11 +617,21 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
             ("how", s(&format!("{ENV_FILE_REL} 에 {CLONE_DIR_KEY}=<워크스페이스 밖 절대경로> 를 두고 `--clone --remote-url <메인이 Task Message 로 준 자격 없는 https 프로젝트 원격>`")))])),
     }
     if st("push_authority") != "ok" {
-        actions.push(obj(vec![("actor", s("sub-agent")), ("step", s("push_authority")), ("how", s("--write-push-authority"))]));
+        actions.push(obj(vec![
+            ("actor", s("sub-agent")),
+            ("step", s("push_authority")),
+            ("how", s("--write-push-authority")),
+        ]));
     }
     if st("env_file_mode") == "wide" {
-        actions.push(obj(vec![("actor", s("sub-agent")), ("step", s("narrow_env_mode")),
-            ("how", s("--narrow-env-mode (mode & 0o600 · 넓히지 않는다 · 내용 비열람)"))]));
+        actions.push(obj(vec![
+            ("actor", s("sub-agent")),
+            ("step", s("narrow_env_mode")),
+            (
+                "how",
+                s("--narrow-env-mode (mode & 0o600 · 넓히지 않는다 · 내용 비열람)"),
+            ),
+        ]));
     }
     let tok_abs = st("token") == "absent";
     let pii_abs = st("pii_terms") == "absent";
@@ -465,9 +647,18 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
             ("request_template", s(REQUEST_TEMPLATE_REL)),
             ("how", s("testlog 로 보고만 한다 — 메인이 docs/request/ 수행지시서를 발행하고 사람이 둔다"))]));
     }
-    if st("central_authority") != "absent" || st("workspace_git_local_only") != "ok" || st("hint_clone") == "violation" {
-        actions.push(obj(vec![("actor", s("main")), ("step", s("escalate")),
-            ("how", s("역할·원격 위반은 서브가 스스로 고치지 않는다 — 보고하고 메인 HITL"))]));
+    if st("central_authority") != "absent"
+        || st("workspace_git_local_only") != "ok"
+        || st("hint_clone") == "violation"
+    {
+        actions.push(obj(vec![
+            ("actor", s("main")),
+            ("step", s("escalate")),
+            (
+                "how",
+                s("역할·원격 위반은 서브가 스스로 고치지 않는다 — 보고하고 메인 HITL"),
+            ),
+        ]));
     }
     if st("env_file_mode") == "unknown" {
         actions.push(obj(vec![("actor", s("main")), ("step", s("escalate_env_mode")),
@@ -478,8 +669,14 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
         cd.insert(k.to_owned(), obj(d));
     }
     Ok((
-        obj(vec![("schema_version", Value::from(1)), ("tool", s("check_sub_hint_equip")), ("provenance", s("measured")),
-            ("checks", Value::Object(cd)), ("ready", Value::Bool(ready)), ("next_actions", Value::Array(actions))]),
+        obj(vec![
+            ("schema_version", Value::from(1)),
+            ("tool", s("check_sub_hint_equip")),
+            ("provenance", s("measured")),
+            ("checks", Value::Object(cd)),
+            ("ready", Value::Bool(ready)),
+            ("next_actions", Value::Array(actions)),
+        ]),
         ready,
     ))
 }
@@ -488,7 +685,9 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool)
 
 fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
     if remote_url.is_empty() || cred_in_url(remote_url) {
-        return Err(Fail::Usage("--remote-url 이 비었거나 자격증명이 박혀 있다 — 토큰은 envs/.env 로만".into()));
+        return Err(Fail::Usage(
+            "--remote-url 이 비었거나 자격증명이 박혀 있다 — 토큰은 envs/.env 로만".into(),
+        ));
     }
     match scheme(remote_url) {
         "https" => {}
@@ -505,7 +704,8 @@ fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
         return Err(Fail::Usage(format!("{CLONE_DIR_KEY} 는 워크스페이스 밖 절대경로여야 한다(SUB_GIT_LOCAL_ONLY — 워크스페이스 git 에 원격 ✗)")));
     }
     if p.exists() {
-        let mut rd = std::fs::read_dir(&p).map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &raw)))?;
+        let mut rd =
+            std::fs::read_dir(&p).map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &raw)))?;
         if rd.next().is_some() {
             if repinnable(&check_clone(ws)?) {
                 pin_push_url(&p, remote_url)?;
@@ -515,10 +715,22 @@ fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
         }
     }
     if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(parent))))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(parent))))?;
     }
     let r = Command::new("git")
-        .args(["clone", "--single-branch", "--branch", HINT_BRANCH, "--depth", "1", "--no-tags", "--quiet", remote_url, &raw])
+        .args([
+            "clone",
+            "--single-branch",
+            "--branch",
+            HINT_BRANCH,
+            "--depth",
+            "1",
+            "--no-tags",
+            "--quiet",
+            remote_url,
+            &raw,
+        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -526,7 +738,10 @@ fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
         .map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, "git")))?;
     let code = r.status.code().unwrap_or(-1);
     if code != 0 {
-        let err: String = crate::py::strip(&String::from_utf8_lossy(&r.stderr)).chars().take(300).collect();
+        let err: String = crate::py::strip(&String::from_utf8_lossy(&r.stderr))
+            .chars()
+            .take(300)
+            .collect();
         return Err(Fail::Equip(format!("git clone rc={code}: {err}")));
     }
     pin_push_url(&p, remote_url)?;
@@ -548,7 +763,10 @@ fn repinnable(clone: &D) -> bool {
 fn pin_push_url(clone: &Path, url: &str) -> Result<(), Fail> {
     let r = git(clone, &["config", "--replace-all", PUSHURL_KEY, url]);
     if r.code != 0 {
-        return Err(Fail::Equip(format!("push 주소 고정 실패(git config {PUSHURL_KEY} rc={})", r.code)));
+        return Err(Fail::Equip(format!(
+            "push 주소 고정 실패(git config {PUSHURL_KEY} rc={})",
+            r.code
+        )));
     }
     Ok(())
 }
@@ -572,12 +790,27 @@ fn declared_clone_dir(ws: &Path) -> Result<Option<String>, ()> {
 /// unreadable origin) is a block, never a usage error.
 pub fn push_transport(ws: &Path) -> (Value, i32) {
     let answer = |declared: Value, fetch: Value, push: Value, pinned: Value| {
-        obj(vec![("hint_clone_declared", declared), ("fetch_scheme", fetch), ("push_scheme", push), ("pushurl_pinned", pinned)])
+        obj(vec![
+            ("hint_clone_declared", declared),
+            ("fetch_scheme", fetch),
+            ("push_scheme", push),
+            ("pushurl_pinned", pinned),
+        ])
     };
-    let unreadable = |declared: Value| (answer(declared, Value::Null, Value::Null, Value::Null), EXIT_PUSH_TRANSPORT_BLOCKED);
+    let unreadable = |declared: Value| {
+        (
+            answer(declared, Value::Null, Value::Null, Value::Null),
+            EXIT_PUSH_TRANSPORT_BLOCKED,
+        )
+    };
     let raw = match declared_clone_dir(ws) {
         Ok(Some(raw)) => raw,
-        Ok(None) => return (answer(Value::Bool(false), Value::Null, Value::Null, Value::Null), EXIT_READY),
+        Ok(None) => {
+            return (
+                answer(Value::Bool(false), Value::Null, Value::Null, Value::Null),
+                EXIT_READY,
+            )
+        }
         Err(()) => return unreadable(Value::Null),
     };
     let p = PathBuf::from(&raw);
@@ -588,12 +821,23 @@ pub fn push_transport(ws: &Path) -> (Value, i32) {
     if top.code != 0 || resolve(Path::new(crate::py::strip(&top.stdout))) != resolve(&p) {
         return unreadable(Value::Bool(true));
     }
-    let Ok(urls) = origin_urls(&p) else { return unreadable(Value::Bool(true)) };
+    let Ok(urls) = origin_urls(&p) else {
+        return unreadable(Value::Bool(true));
+    };
     let (fetch, push) = (scheme(&urls.fetch), push_scheme(&urls.push));
     let ok = fetch == "https" && push == "https" && urls.pinned;
     (
-        answer(Value::Bool(true), s(fetch), s(push), Value::Bool(urls.pinned)),
-        if ok { EXIT_READY } else { EXIT_PUSH_TRANSPORT_BLOCKED },
+        answer(
+            Value::Bool(true),
+            s(fetch),
+            s(push),
+            Value::Bool(urls.pinned),
+        ),
+        if ok {
+            EXIT_READY
+        } else {
+            EXIT_PUSH_TRANSPORT_BLOCKED
+        },
     )
 }
 
@@ -622,12 +866,15 @@ fn equip_push_authority(ws: &Path, utc: Option<&str>) -> Result<&'static str, Fa
         "missing" => {}
         _ => {
             let reason = field(&st, "reason").map_or("None".to_string(), str_of);
-            return Err(Fail::Usage(format!("push 역할 선언을 쓰지 않는다 — {reason}")));
+            return Err(Fail::Usage(format!(
+                "push 역할 선언을 쓰지 않는다 — {reason}"
+            )));
         }
     }
     let f = ws.join(PUSH_FLAG_REL);
     let parent = f.parent().unwrap();
-    std::fs::create_dir_all(parent).map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(parent))))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| Fail::Raised(crate::raise::Raised::os(&e, &disp(parent))))?;
     let body = format!(
         "# hint 태그 push 역할 선언(비추적 · 배달 ✗ · 카탈로그 권위 아님) — check_sub_hint_equip.sh 가 썼다{}\n",
         utc.filter(|u| !u.is_empty()).map_or(String::new(), |u| format!(" · {u}"))
@@ -639,8 +886,13 @@ fn equip_push_authority(ws: &Path, utc: Option<&str>) -> Result<&'static str, Fa
 // ── self-test ────────────────────────────────────────────────────────────────────────────────
 
 fn tempdir(prefix: &str) -> PathBuf {
-    let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = base.join(format!("{prefix}{}{n:x}", std::process::id()));
     std::fs::create_dir_all(&p).expect("tempdir");
     p
@@ -656,9 +908,15 @@ impl InsteadOf {
     const KEYS: [&'static str; 3] = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
 
     fn set(local_bare: &Path, https_url: &str) -> InsteadOf {
-        let saved = Self::KEYS.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        let saved = Self::KEYS
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
         std::env::set_var("GIT_CONFIG_COUNT", "1");
-        std::env::set_var("GIT_CONFIG_KEY_0", format!("url.{}.insteadOf", disp(local_bare)));
+        std::env::set_var(
+            "GIT_CONFIG_KEY_0",
+            format!("url.{}.insteadOf", disp(local_bare)),
+        );
         std::env::set_var("GIT_CONFIG_VALUE_0", https_url);
         InsteadOf { saved }
     }
@@ -680,23 +938,42 @@ fn self_test() -> i32 {
     let mut ran = 0;
     let mut ck = |name: &str, cond: bool, detail: &str| {
         ran += 1;
-        println!("  [{}] {name}{}", if cond { "PASS" } else { "FAIL" }, if cond { String::new() } else { format!(" — {detail}") });
+        println!(
+            "  [{}] {name}{}",
+            if cond { "PASS" } else { "FAIL" },
+            if cond {
+                String::new()
+            } else {
+                format!(" — {detail}")
+            }
+        );
         if !cond {
             fails.push(name.to_string());
         }
     };
     let g = |cwd: &Path, a: &[&str]| {
-        let st = Command::new("git").args(a).current_dir(cwd)
-            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t.invalid")
-            .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t.invalid").env("GIT_TERMINAL_PROMPT", "0")
-            .stdout(Stdio::null()).stderr(Stdio::null()).status().expect("git");
+        let st = Command::new("git")
+            .args(a)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t.invalid")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git");
         assert!(st.success(), "git {a:?} failed");
     };
     let secret = "ghp_SELFTEST_SECRET_VALUE_9f2c";
     let empty: &[(&str, &str)] = &[];
     let ev = |ws: &Path, env: &[(&str, &str)]| evaluate(ws, Some(env)).ok().map(|x| x.0);
     let at = |v: &Option<Value>, path: &[&str]| -> String {
-        let mut cur = match v { Some(x) => x, None => return "<err>".into() };
+        let mut cur = match v {
+            Some(x) => x,
+            None => return "<err>".into(),
+        };
         for k in path {
             match cur.get(k) {
                 Some(x) => cur = x,
@@ -705,11 +982,16 @@ fn self_test() -> i32 {
         }
         str_of(cur)
     };
-    let ready = |v: &Option<Value>| v.as_ref().is_some_and(|x| x["ready"].as_bool() == Some(true));
+    let ready = |v: &Option<Value>| {
+        v.as_ref()
+            .is_some_and(|x| x["ready"].as_bool() == Some(true))
+    };
     let actors = |v: &Option<Value>| -> Vec<(String, String)> {
         match v.as_ref().and_then(|x| x.get("next_actions")) {
-            Some(Value::Array(l)) => l.iter().map(|a| (str_of(&a["actor"]),
-                str_of(&a["request_template"]))).collect(),
+            Some(Value::Array(l)) => l
+                .iter()
+                .map(|a| (str_of(&a["actor"]), str_of(&a["request_template"])))
+                .collect(),
             _ => vec![],
         }
     };
@@ -729,33 +1011,65 @@ fn self_test() -> i32 {
     std::fs::write(seed.join("README.md"), "<!-- hint-branch-format: v7 -->\n").unwrap();
     g(&seed, &["add", "README.md"]);
     g(&seed, &["commit", "-q", "-m", "guide"]);
-    g(&td, &["clone", "-q", "--bare", &disp(&seed), &disp(&origin)]);
+    g(
+        &td,
+        &["clone", "-q", "--bare", &disp(&seed), &disp(&origin)],
+    );
     let ws = td.join("ws");
     std::fs::create_dir_all(ws.join("envs")).unwrap();
     g(&ws, &["init", "-q"]);
-    std::fs::write(ws.join(".gitignore"), "envs/.env\nhints/.push_authority\nhints/.drafts/\n.claude/pii_terms.txt\n").unwrap();
+    std::fs::write(
+        ws.join(".gitignore"),
+        "envs/.env\nhints/.push_authority\nhints/.drafts/\n.claude/pii_terms.txt\n",
+    )
+    .unwrap();
     let clone_dir = td.join("hint-clone");
     let o = disp(&origin);
     let https = "https://example.invalid/proj.git";
     let scp = "git@example.invalid:x/proj.git";
-    let pushurl = |c: &Path| git(c, &["config", "--get-all", PUSHURL_KEY]).stdout.trim().to_string();
+    let pushurl = |c: &Path| {
+        git(c, &["config", "--get-all", PUSHURL_KEY])
+            .stdout
+            .trim()
+            .to_string()
+    };
     let _net = InsteadOf::set(&origin, https);
     let r0 = ev(&ws, empty);
-    ck("미장착 → ready=False · 클론 missing(미선언) · 토큰 absent · 마커 missing",
-        r0.is_some() && !ready(&r0) && at(&r0, &["checks", "hint_clone", "status"]) == "missing"
+    ck(
+        "미장착 → ready=False · 클론 missing(미선언) · 토큰 absent · 마커 missing",
+        r0.is_some()
+            && !ready(&r0)
+            && at(&r0, &["checks", "hint_clone", "status"]) == "missing"
             && at(&r0, &["checks", "hint_clone", "declared"]) == "False"
             && at(&r0, &["checks", "token", "status"]) == "absent"
-            && at(&r0, &["checks", "push_authority", "status"]) == "missing", &dump(&r0));
-    ck("미장착 → 다음 행동에 사람 요청(템플릿 경로 포함)",
-        actors(&r0).iter().any(|(a, t)| a == "human" && t == REQUEST_TEMPLATE_REL), "");
+            && at(&r0, &["checks", "push_authority", "status"]) == "missing",
+        &dump(&r0),
+    );
+    ck(
+        "미장착 → 다음 행동에 사람 요청(템플릿 경로 포함)",
+        actors(&r0)
+            .iter()
+            .any(|(a, t)| a == "human" && t == REQUEST_TEMPLATE_REL),
+        "",
+    );
     let (pt0, pt0_code) = push_transport(&ws);
-    ck("--push-transport 미선언 → exit 0(not_applicable) · hint_clone_declared=False",
-        pt0_code == EXIT_READY && at(&Some(pt0.clone()), &["hint_clone_declared"]) == "False", &dumps_unicode(&pt0));
+    ck(
+        "--push-transport 미선언 → exit 0(not_applicable) · hint_clone_declared=False",
+        pt0_code == EXIT_READY && at(&Some(pt0.clone()), &["hint_clone_declared"]) == "False",
+        &dumps_unicode(&pt0),
+    );
     // review r1-c83-B2: only an absent envs/.env (or a readable one without the line) is "not declared"; a path that is there but no
     // readable regular file is a read failure (exit 3, the four values null).
     let env_path = ws.join(ENV_FILE_REL);
     let all_null = |v: &Value| {
-        ["hint_clone_declared", "fetch_scheme", "push_scheme", "pushurl_pinned"].iter().all(|k| at(&Some(v.clone()), &[*k]) == "None")
+        [
+            "hint_clone_declared",
+            "fetch_scheme",
+            "push_scheme",
+            "pushurl_pinned",
+        ]
+        .iter()
+        .all(|k| at(&Some(v.clone()), &[*k]) == "None")
     };
     std::fs::write(&env_path, "# 선언 줄 없음\n").unwrap();
     let (pt_plain, pt_plain_code) = push_transport(&ws);
@@ -777,20 +1091,74 @@ fn self_test() -> i32 {
     ck("★--push-transport envs/.env 디렉터리 → exit 3(판독 실패 · 미선언으로 접지 않는다) · 네 값 null",
         pt_dir_code == EXIT_PUSH_TRANSPORT_BLOCKED && all_null(&pt_dir), &dumps_unicode(&pt_dir));
     std::fs::remove_dir(&env_path).unwrap();
-    ck("미선언 --clone 거부", matches!(equip_clone(&ws, https), Err(Fail::Usage(_))), "통과했다");
-    std::fs::write(ws.join("envs/.env"), format!("{CLONE_DIR_KEY}={}\n", disp(&ws.join("inner")))).unwrap();
-    ck("워크스페이스 안 클론 경로 거부", matches!(equip_clone(&ws, https), Err(Fail::Usage(_))), "통과했다");
-    ck("워크스페이스 안 선언 → 판정 invalid", check_clone(&ws).ok().is_some_and(|d| status_of(&d) == "invalid"), "");
-    std::fs::write(ws.join("envs/.env"), format!("{CLONE_DIR_KEY}={}\n", disp(&clone_dir))).unwrap();
-    ck("자격증명 박힌 URL 거부", matches!(equip_clone(&ws, "https://user:tok@example.invalid/x.git"), Err(Fail::Usage(_))), "통과했다");
-    ck("★--remote-url ssh·scp형·로컬 경로 → 사용 오류(S1) · 클론 미생성",
-        [scp, "ssh://git@example.invalid/x/proj.git", o.as_str()].iter().all(|u| matches!(equip_clone(&ws, u), Err(Fail::Usage(_))))
-            && !clone_dir.exists(), "통과했다");
-    ck("★--clone 정상(https · 네트워크 없이 insteadOf 로 로컬 bare) → push 주소 고정",
-        matches!(equip_clone(&ws, https), Ok("cloned")) && clone_dir.is_dir() && pushurl(&clone_dir) == https, &pushurl(&clone_dir));
-    ck("--clone 멱등(already)", matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https, "");
-    ck("--write-push-authority 정상", matches!(equip_push_authority(&ws, Some("2026-10-11T00:00:00Z")), Ok("written")), "");
-    ck("--write-push-authority 멱등", matches!(equip_push_authority(&ws, None), Ok("already")), "");
+    ck(
+        "미선언 --clone 거부",
+        matches!(equip_clone(&ws, https), Err(Fail::Usage(_))),
+        "통과했다",
+    );
+    std::fs::write(
+        ws.join("envs/.env"),
+        format!("{CLONE_DIR_KEY}={}\n", disp(&ws.join("inner"))),
+    )
+    .unwrap();
+    ck(
+        "워크스페이스 안 클론 경로 거부",
+        matches!(equip_clone(&ws, https), Err(Fail::Usage(_))),
+        "통과했다",
+    );
+    ck(
+        "워크스페이스 안 선언 → 판정 invalid",
+        check_clone(&ws)
+            .ok()
+            .is_some_and(|d| status_of(&d) == "invalid"),
+        "",
+    );
+    std::fs::write(
+        ws.join("envs/.env"),
+        format!("{CLONE_DIR_KEY}={}\n", disp(&clone_dir)),
+    )
+    .unwrap();
+    ck(
+        "자격증명 박힌 URL 거부",
+        matches!(
+            equip_clone(&ws, "https://user:tok@example.invalid/x.git"),
+            Err(Fail::Usage(_))
+        ),
+        "통과했다",
+    );
+    ck(
+        "★--remote-url ssh·scp형·로컬 경로 → 사용 오류(S1) · 클론 미생성",
+        [scp, "ssh://git@example.invalid/x/proj.git", o.as_str()]
+            .iter()
+            .all(|u| matches!(equip_clone(&ws, u), Err(Fail::Usage(_))))
+            && !clone_dir.exists(),
+        "통과했다",
+    );
+    ck(
+        "★--clone 정상(https · 네트워크 없이 insteadOf 로 로컬 bare) → push 주소 고정",
+        matches!(equip_clone(&ws, https), Ok("cloned"))
+            && clone_dir.is_dir()
+            && pushurl(&clone_dir) == https,
+        &pushurl(&clone_dir),
+    );
+    ck(
+        "--clone 멱등(already)",
+        matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https,
+        "",
+    );
+    ck(
+        "--write-push-authority 정상",
+        matches!(
+            equip_push_authority(&ws, Some("2026-10-11T00:00:00Z")),
+            Ok("written")
+        ),
+        "",
+    );
+    ck(
+        "--write-push-authority 멱등",
+        matches!(equip_push_authority(&ws, None), Ok("already")),
+        "",
+    );
     let _ = std::fs::create_dir(ws.join(".claude"));
     std::fs::write(ws.join(PII_TERMS_REL), "").unwrap();
     let r1 = ev(&ws, empty);
@@ -802,49 +1170,101 @@ fn self_test() -> i32 {
             && at(&r1, &["checks", "token", "status"]) == "absent", &dump(&r1));
     {
         use std::io::Write;
-        let mut fh = std::fs::OpenOptions::new().append(true).open(ws.join("envs/.env")).unwrap();
+        let mut fh = std::fs::OpenOptions::new()
+            .append(true)
+            .open(ws.join("envs/.env"))
+            .unwrap();
         write!(fh, "# 주석\n{TOKEN_KEY}='{secret}'\n").unwrap();
     }
     let r3 = ev(&ws, empty);
-    let tok = r3.as_ref().and_then(|x| x.get("checks")).and_then(|x| x.get("token")).map(dumps_unicode);
-    ck("토큰 present(envs/.env) · ready",
-        ready(&r3) && tok.as_deref() == Some("{\"status\": \"present\", \"source\": \"envs/.env\"}"), &dump(&r3));
-    ck("★토큰 값은 출력 어디에도 없다", !dump(&r3).contains(secret), "");
-    ck("환경변수 토큰 → source=env", at(&ev(&ws, &[(TOKEN_KEY, "x")]), &["checks", "token", "source"]) == "env", "");
+    let tok = r3
+        .as_ref()
+        .and_then(|x| x.get("checks"))
+        .and_then(|x| x.get("token"))
+        .map(dumps_unicode);
+    ck(
+        "토큰 present(envs/.env) · ready",
+        ready(&r3)
+            && tok.as_deref() == Some("{\"status\": \"present\", \"source\": \"envs/.env\"}"),
+        &dump(&r3),
+    );
+    ck(
+        "★토큰 값은 출력 어디에도 없다",
+        !dump(&r3).contains(secret),
+        "",
+    );
+    ck(
+        "환경변수 토큰 → source=env",
+        at(
+            &ev(&ws, &[(TOKEN_KEY, "x")]),
+            &["checks", "token", "source"],
+        ) == "env",
+        "",
+    );
     // Cross-check with the hint publisher's rule: its Rust owner `hint-publisher/rust/src/tag.rs` (the port of `hintlib/tag.py`,
     // plan_26111615 pass 3) must declare the same key and file and keep its reader (read as text — the publisher is not run
     // here), and this port's reader must return the secret it reads.
     let tag = default_workspace().join(".claude/skills/hint-publisher/rust/src/tag.rs");
     let tag_ok = std::fs::read_to_string(&tag).is_ok_and(|t| {
         t.contains(&format!("pub const TOKEN_KEY: &str = \"{TOKEN_KEY}\";"))
-            && t.contains(&format!("pub const TOKEN_ENV_FILE_REL: &str = \"{ENV_FILE_REL}\";"))
+            && t.contains(&format!(
+                "pub const TOKEN_ENV_FILE_REL: &str = \"{ENV_FILE_REL}\";"
+            ))
             && t.contains("pub fn read_push_token(")
     });
-    ck("hintlib.tag 와 토큰 키·파일·판독 규칙 일치(교차검증)",
-        tag_ok && read_env_key(&ws, TOKEN_KEY).ok().flatten().as_deref() == Some(secret), "hintlib 적재 실패 또는 규칙 불일치");
+    ck(
+        "hintlib.tag 와 토큰 키·파일·판독 규칙 일치(교차검증)",
+        tag_ok && read_env_key(&ws, TOKEN_KEY).ok().flatten().as_deref() == Some(secret),
+        "hintlib 적재 실패 또는 규칙 불일치",
+    );
     let (pt1, pt1_code) = push_transport(&ws);
     let pt1_text = dumps_unicode(&pt1);
     let keys = |v: &Value| {
-        v.as_object().map_or(vec![], |m| m.keys().cloned().collect::<Vec<_>>())
+        v.as_object()
+            .map_or(vec![], |m| m.keys().cloned().collect::<Vec<_>>())
     };
-    ck("★--push-transport https+고정 → exit 0 · 네 키뿐 · URL·경로·토큰 0",
+    ck(
+        "★--push-transport https+고정 → exit 0 · 네 키뿐 · URL·경로·토큰 0",
         pt1_code == EXIT_READY
-            && keys(&pt1) == ["hint_clone_declared", "fetch_scheme", "push_scheme", "pushurl_pinned"]
-            && at(&Some(pt1.clone()), &["push_scheme"]) == "https" && at(&Some(pt1.clone()), &["pushurl_pinned"]) == "True"
-            && !pt1_text.contains("example.invalid") && !pt1_text.contains(&disp(&td)) && !pt1_text.contains(secret), &pt1_text);
+            && keys(&pt1)
+                == [
+                    "hint_clone_declared",
+                    "fetch_scheme",
+                    "push_scheme",
+                    "pushurl_pinned",
+                ]
+            && at(&Some(pt1.clone()), &["push_scheme"]) == "https"
+            && at(&Some(pt1.clone()), &["pushurl_pinned"]) == "True"
+            && !pt1_text.contains("example.invalid")
+            && !pt1_text.contains(&disp(&td))
+            && !pt1_text.contains(secret),
+        &pt1_text,
+    );
     g(&clone_dir, &["config", "--unset-all", PUSHURL_KEY]);
     let r_unpinned = ev(&ws, empty);
-    ck("★push 주소 없음 → pushurl_unpinned · ready=False · 다음 행동 sub-agent 재장착",
-        !ready(&r_unpinned) && at(&r_unpinned, &["checks", "hint_clone", "status"]) == "pushurl_unpinned"
+    ck(
+        "★push 주소 없음 → pushurl_unpinned · ready=False · 다음 행동 sub-agent 재장착",
+        !ready(&r_unpinned)
+            && at(&r_unpinned, &["checks", "hint_clone", "status"]) == "pushurl_unpinned"
             && at(&r_unpinned, &["checks", "hint_clone", "pushurl_pinned"]) == "False"
-            && steps(&r_unpinned).iter().any(|x| x == "reinstall"), &dump(&r_unpinned));
+            && steps(&r_unpinned).iter().any(|x| x == "reinstall"),
+        &dump(&r_unpinned),
+    );
     let (pt2, pt2_code) = push_transport(&ws);
-    ck("--push-transport 미고정 → exit 3(차단, usage 2 아님)",
-        pt2_code == EXIT_PUSH_TRANSPORT_BLOCKED && pt2_code != EXIT_USAGE && at(&Some(pt2.clone()), &["pushurl_pinned"]) == "False",
-        &dumps_unicode(&pt2));
-    ck("★재장착(already 경로)이 push 주소를 다시 고정 → ok",
-        matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https
-            && check_clone(&ws).ok().is_some_and(|d| status_of(&d) == "ok"), &pushurl(&clone_dir));
+    ck(
+        "--push-transport 미고정 → exit 3(차단, usage 2 아님)",
+        pt2_code == EXIT_PUSH_TRANSPORT_BLOCKED
+            && pt2_code != EXIT_USAGE
+            && at(&Some(pt2.clone()), &["pushurl_pinned"]) == "False",
+        &dumps_unicode(&pt2),
+    );
+    ck(
+        "★재장착(already 경로)이 push 주소를 다시 고정 → ok",
+        matches!(equip_clone(&ws, https), Ok("already"))
+            && pushurl(&clone_dir) == https
+            && check_clone(&ws).ok().is_some_and(|d| status_of(&d) == "ok"),
+        &pushurl(&clone_dir),
+    );
     g(&clone_dir, &["config", "--replace-all", PUSHURL_KEY, scp]);
     let r_ssh_push = ev(&ws, empty);
     let (pt3, pt3_code) = push_transport(&ws);
@@ -854,52 +1274,101 @@ fn self_test() -> i32 {
             && actors(&r_ssh_push).iter().any(|(a, _)| a == "main")
             && pt3_code == EXIT_PUSH_TRANSPORT_BLOCKED && at(&Some(pt3.clone()), &["push_scheme"]) == "ssh"
             && !dumps_unicode(&pt3).contains("example.invalid"), &dump(&r_ssh_push));
-    ck("재장착이 ssh push 주소를 https 로 바꾼다(fetch 가 https 일 때)",
-        matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https, &pushurl(&clone_dir));
+    ck(
+        "재장착이 ssh push 주소를 https 로 바꾼다(fetch 가 https 일 때)",
+        matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https,
+        &pushurl(&clone_dir),
+    );
     g(&clone_dir, &["remote", "set-url", "origin", scp]);
     let r_ssh = ev(&ws, empty);
-    ck("★ssh origin 픽스처 → violation · ready: false",
-        !ready(&r_ssh) && at(&r_ssh, &["checks", "hint_clone", "status"]) == "violation"
+    ck(
+        "★ssh origin 픽스처 → violation · ready: false",
+        !ready(&r_ssh)
+            && at(&r_ssh, &["checks", "hint_clone", "status"]) == "violation"
             && at(&r_ssh, &["checks", "hint_clone", "origin_scheme"]) == "ssh"
-            && at(&r_ssh, &["checks", "token", "status"]) == "present", &dump(&r_ssh));
-    ck("ssh fetch 클론은 재장착이 고정하지 않는다(사람·메인)", matches!(equip_clone(&ws, https), Err(Fail::Usage(_))), "통과했다");
+            && at(&r_ssh, &["checks", "token", "status"]) == "present",
+        &dump(&r_ssh),
+    );
+    ck(
+        "ssh fetch 클론은 재장착이 고정하지 않는다(사람·메인)",
+        matches!(equip_clone(&ws, https), Err(Fail::Usage(_))),
+        "통과했다",
+    );
     g(&clone_dir, &["remote", "set-url", "origin", &o]);
     g(&clone_dir, &["config", "--replace-all", PUSHURL_KEY, &o]);
     let r_local = ev(&ws, &[]);
     let r_local_notoken = {
         let saved = std::fs::read_to_string(ws.join("envs/.env")).unwrap();
-        std::fs::write(ws.join("envs/.env"), format!("{CLONE_DIR_KEY}={}\n", disp(&clone_dir))).unwrap();
+        std::fs::write(
+            ws.join("envs/.env"),
+            format!("{CLONE_DIR_KEY}={}\n", disp(&clone_dir)),
+        )
+        .unwrap();
         let r = ev(&ws, empty);
         std::fs::write(ws.join("envs/.env"), saved).unwrap();
         r
     };
-    ck("로컬 경로 원격 → invalid · ready=False · 토큰 없으면 not_required(로컬만 · #7)",
-        !ready(&r_local) && at(&r_local, &["checks", "hint_clone", "status"]) == "invalid"
-            && at(&r_local_notoken, &["checks", "token", "status"]) == "not_required", &dump(&r_local_notoken));
-    g(&clone_dir, &["remote", "set-url", "origin", &format!("https://x:{secret}@example.invalid/p.git")]);
+    ck(
+        "로컬 경로 원격 → invalid · ready=False · 토큰 없으면 not_required(로컬만 · #7)",
+        !ready(&r_local)
+            && at(&r_local, &["checks", "hint_clone", "status"]) == "invalid"
+            && at(&r_local_notoken, &["checks", "token", "status"]) == "not_required",
+        &dump(&r_local_notoken),
+    );
+    g(
+        &clone_dir,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("https://x:{secret}@example.invalid/p.git"),
+        ],
+    );
     g(&clone_dir, &["config", "--replace-all", PUSHURL_KEY, https]);
     let r4 = ev(&ws, empty);
-    ck("origin URL 자격증명 → invalid · 출력 무비밀",
-        at(&r4, &["checks", "hint_clone", "status"]) == "invalid" && !dump(&r4).contains(secret), "");
+    ck(
+        "origin URL 자격증명 → invalid · 출력 무비밀",
+        at(&r4, &["checks", "hint_clone", "status"]) == "invalid" && !dump(&r4).contains(secret),
+        "",
+    );
     g(&clone_dir, &["remote", "set-url", "origin", https]);
     std::fs::write(ws.join(CENTRAL_FLAG_REL), "x\n").unwrap();
     let r5 = ev(&ws, empty);
-    ck("서브의 .central_authority → present_violation · ready=False · 메인 에스컬레이션",
-        !ready(&r5) && at(&r5, &["checks", "central_authority", "status"]) == "present_violation"
-            && actors(&r5).iter().any(|(a, _)| a == "main"), "");
+    ck(
+        "서브의 .central_authority → present_violation · ready=False · 메인 에스컬레이션",
+        !ready(&r5)
+            && at(&r5, &["checks", "central_authority", "status"]) == "present_violation"
+            && actors(&r5).iter().any(|(a, _)| a == "main"),
+        "",
+    );
     let _ = std::fs::remove_file(ws.join(CENTRAL_FLAG_REL));
     g(&ws, &["remote", "add", "origin", &o]);
     let r6 = ev(&ws, empty);
-    let lo = r6.as_ref().and_then(|x| x.get("checks")).and_then(|x| x.get("workspace_git_local_only")).map(dumps_unicode);
-    ck("워크스페이스 원격 → violation(SUB_GIT_LOCAL_ONLY)",
-        !ready(&r6) && lo.as_deref() == Some("{\"status\": \"violation\", \"remotes\": 1}"), "");
+    let lo = r6
+        .as_ref()
+        .and_then(|x| x.get("checks"))
+        .and_then(|x| x.get("workspace_git_local_only"))
+        .map(dumps_unicode);
+    ck(
+        "워크스페이스 원격 → violation(SUB_GIT_LOCAL_ONLY)",
+        !ready(&r6) && lo.as_deref() == Some("{\"status\": \"violation\", \"remotes\": 1}"),
+        "",
+    );
     g(&ws, &["remote", "remove", "origin"]);
     let ws2 = td.join("ws2");
     std::fs::create_dir(&ws2).unwrap();
     g(&ws2, &["init", "-q"]);
-    ck("비-ignore 워크스페이스 마커 쓰기 거부",
-        matches!(equip_push_authority(&ws2, None), Err(Fail::Usage(_))) && !ws2.join(PUSH_FLAG_REL).exists(), "통과했다");
-    ck("판정 결정론(같은 입력 → 같은 JSON)", dump(&ev(&ws, empty)) == dump(&ev(&ws, empty)), "");
+    ck(
+        "비-ignore 워크스페이스 마커 쓰기 거부",
+        matches!(equip_push_authority(&ws2, None), Err(Fail::Usage(_)))
+            && !ws2.join(PUSH_FLAG_REL).exists(),
+        "통과했다",
+    );
+    ck(
+        "판정 결정론(같은 입력 → 같은 JSON)",
+        dump(&ev(&ws, empty)) == dump(&ev(&ws, empty)),
+        "",
+    );
     // #2 envs/.env mode (stat only, narrow only): fresh fixture files whose mode alone is changed.
     let env_secret = "HF_TOKEN=hf_SELFTEST_ENV_VALUE_77aa";
     let mode_ws = td.join("mode-ws");
@@ -912,7 +1381,9 @@ fn self_test() -> i32 {
     };
     let mode_of = || {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::symlink_metadata(&env_file).map(|m| m.permissions().mode() & 0o7777).ok()
+        std::fs::symlink_metadata(&env_file)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .ok()
     };
     let record = |shared: Option<&str>| narrow_env_record(&mode_ws, shared);
     let field_of = |v: &Value, k: &str| str_of(&v[k]);
@@ -922,21 +1393,37 @@ fn self_test() -> i32 {
         at(&r_wide, &["checks", "env_file_mode", "status"]) == "wide"
             && steps(&r_wide).iter().any(|x| x == "narrow_env_mode") && mode_of() == Some(0o664), &dump(&r_wide));
     let mut outputs = String::new();
-    for (from, to, action) in [(0o664, 0o600, "narrowed"), (0o640, 0o600, "narrowed"), (0o700, 0o600, "narrowed"),
-                               (0o600, 0o600, "unchanged"), (0o400, 0o400, "unchanged")] {
+    for (from, to, action) in [
+        (0o664, 0o600, "narrowed"),
+        (0o640, 0o600, "narrowed"),
+        (0o700, 0o600, "narrowed"),
+        (0o600, 0o600, "unchanged"),
+        (0o400, 0o400, "unchanged"),
+    ] {
         set_mode(from);
         let (rec, acted) = record(None);
         outputs.push_str(&dumps_unicode(&rec));
-        ck(&format!("--narrow-env-mode {from:o} → {to:o} {action}"),
-            acted && field_of(&rec, "action") == action && field_of(&rec, "before") == format!("{from:o}")
-                && field_of(&rec, "after") == format!("{to:o}") && mode_of() == Some(to)
-                && field_of(&rec, "provenance") == "measured" && field_of(&rec, "path_rel") == ENV_FILE_REL,
-            &dumps_unicode(&rec));
+        ck(
+            &format!("--narrow-env-mode {from:o} → {to:o} {action}"),
+            acted
+                && field_of(&rec, "action") == action
+                && field_of(&rec, "before") == format!("{from:o}")
+                && field_of(&rec, "after") == format!("{to:o}")
+                && mode_of() == Some(to)
+                && field_of(&rec, "provenance") == "measured"
+                && field_of(&rec, "path_rel") == ENV_FILE_REL,
+            &dumps_unicode(&rec),
+        );
     }
     std::fs::remove_file(&env_file).unwrap();
     let (rec_absent, acted_absent) = record(None);
-    ck("--narrow-env-mode 부재 → absent", acted_absent && field_of(&rec_absent, "action") == "absent"
-        && field_of(&rec_absent, "before") == "None", &dumps_unicode(&rec_absent));
+    ck(
+        "--narrow-env-mode 부재 → absent",
+        acted_absent
+            && field_of(&rec_absent, "action") == "absent"
+            && field_of(&rec_absent, "before") == "None",
+        &dumps_unicode(&rec_absent),
+    );
     let target = mode_ws.join("real.env");
     std::fs::write(&target, format!("{env_secret}\n")).unwrap();
     {
@@ -947,11 +1434,18 @@ fn self_test() -> i32 {
     let (rec_link, acted_link) = record(None);
     let target_mode = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).ok()
+        std::fs::metadata(&target)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .ok()
     };
-    ck("--narrow-env-mode 심볼릭 링크 → unknown · 따라가지 않는다(대상 664 그대로) · 교정 ✗",
-        !acted_link && field_of(&rec_link, "action") == "unknown" && target_mode == Some(0o664)
-            && at(&ev(&mode_ws, empty), &["checks", "env_file_mode", "status"]) == "unknown", &dumps_unicode(&rec_link));
+    ck(
+        "--narrow-env-mode 심볼릭 링크 → unknown · 따라가지 않는다(대상 664 그대로) · 교정 ✗",
+        !acted_link
+            && field_of(&rec_link, "action") == "unknown"
+            && target_mode == Some(0o664)
+            && at(&ev(&mode_ws, empty), &["checks", "env_file_mode", "status"]) == "unknown",
+        &dumps_unicode(&rec_link),
+    );
     outputs.push_str(&dumps_unicode(&rec_absent));
     outputs.push_str(&dumps_unicode(&rec_link));
     std::fs::remove_file(&env_file).unwrap();
@@ -960,21 +1454,38 @@ fn self_test() -> i32 {
     let (rec_single, _) = record(Some("distinct"));
     outputs.push_str(&dumps_unicode(&rec_shared));
     outputs.push_str(&dump(&r_wide));
-    ck("covers_topologies: 메인 판정 shared → [single, multi] · 그 밖 → [single] · 출처 relayed",
+    ck(
+        "covers_topologies: 메인 판정 shared → [single, multi] · 그 밖 → [single] · 출처 relayed",
         str_of(&rec_shared["covers_topologies"]) == "['single', 'multi']"
             && field_of(&rec_shared, "covers_source") == "relayed:sub_workspace_shared=shared"
             && str_of(&rec_single["covers_topologies"]) == "['single']"
-            && field_of(&record(None).0, "covers_source") == "not-relayed", &dumps_unicode(&rec_shared));
-    ck("★envs/.env 내용(키 이름·값) 0바이트 출력 · 경로 값 0",
-        !outputs.contains("HF_TOKEN") && !outputs.contains("hf_SELFTEST") && !outputs.contains(&disp(&td)), &outputs);
+            && field_of(&record(None).0, "covers_source") == "not-relayed",
+        &dumps_unicode(&rec_shared),
+    );
+    ck(
+        "★envs/.env 내용(키 이름·값) 0바이트 출력 · 경로 값 0",
+        !outputs.contains("HF_TOKEN")
+            && !outputs.contains("hf_SELFTEST")
+            && !outputs.contains(&disp(&td)),
+        &outputs,
+    );
     drop(_net);
     let _ = std::fs::remove_dir_all(&td);
     let dw = default_workspace();
-    let main_tree = dw.join(".claude/skills/terraforming_node/SKILL.md").is_file();
-    ck("사람 요청 템플릿이 실재한다(메인 트리 · 서브 렌더 트리는 메인 전용이라 부재 정상)",
-        dw.join(REQUEST_TEMPLATE_REL).is_file() || !main_tree, REQUEST_TEMPLATE_REL);
+    let main_tree = dw
+        .join(".claude/skills/terraforming_node/SKILL.md")
+        .is_file();
+    ck(
+        "사람 요청 템플릿이 실재한다(메인 트리 · 서브 렌더 트리는 메인 전용이라 부재 정상)",
+        dw.join(REQUEST_TEMPLATE_REL).is_file() || !main_tree,
+        REQUEST_TEMPLATE_REL,
+    );
     println!("--- {}/{} PASS", ran - fails.len(), ran);
-    if fails.is_empty() { 0 } else { 1 }
+    if fails.is_empty() {
+        0
+    } else {
+        1
+    }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────
@@ -1006,14 +1517,20 @@ pub fn main(args: &[String]) -> i32 {
     if a.flag(6) {
         return self_test();
     }
-    let ws = resolve(&a.text(1).map(PathBuf::from).unwrap_or_else(default_workspace));
+    let ws = resolve(
+        &a.text(1)
+            .map(PathBuf::from)
+            .unwrap_or_else(default_workspace),
+    );
     let (push_transport_mode, narrow_mode) = (a.flag(7), a.flag(8));
     let run = || -> Result<i32, Fail> {
         if push_transport_mode && (a.flag(2) || a.flag(4) || narrow_mode) {
             return Err(Fail::Usage("--push-transport 는 읽기 전용 판정이다 — 장착 플래그(--clone·--write-push-authority·--narrow-env-mode)와 함께 쓰지 않는다".into()));
         }
         if a.text(9).is_some() && !narrow_mode {
-            return Err(Fail::Usage("--sub-workspace-shared 는 --narrow-env-mode 의 기록에만 실린다".into()));
+            return Err(Fail::Usage(
+                "--sub-workspace-shared 는 --narrow-env-mode 의 기록에만 실린다".into(),
+            ));
         }
         if push_transport_mode {
             let (answer, code) = push_transport(&ws);
@@ -1035,7 +1552,11 @@ pub fn main(args: &[String]) -> i32 {
             corrected = acted;
         }
         if a.flag(2) || a.flag(4) || narrow_mode {
-            return Ok(if corrected { EXIT_READY } else { EXIT_EQUIP_FAILED });
+            return Ok(if corrected {
+                EXIT_READY
+            } else {
+                EXIT_EQUIP_FAILED
+            });
         }
         let (res, ready) = evaluate(&ws, None)?;
         println!("{}", dumps_pretty(&res));

@@ -20,7 +20,7 @@
 
 use crate::agent_control::pyhelp::{dumps_sorted_pretty, dumps_sorted_unicode};
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
-use crate::bb::{JsonRef, OpenJson, self, repr, Fail, R};
+use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
@@ -91,12 +91,19 @@ fn session_path(node_dir: &str, session_id: Option<&str>) -> R<String> {
             session_id.map_or("None".into(), repr)
         )));
     }
-    Ok(bb::join(&bb::join(node_dir, "sessions"), &format!("{sid}.json")))
+    Ok(bb::join(
+        &bb::join(node_dir, "sessions"),
+        &format!("{sid}.json"),
+    ))
 }
 
 /// `_append_event(node_dir, rec)`: `events/<YYYY-MM>.jsonl`, one sorted-key JSON object per line.
 fn append_event(node_dir: &str, rec: &Value) -> Result<String, Raised> {
-    append_event_line(node_dir, rec["ts"].as_str().unwrap_or(""), &dumps_sorted_unicode(rec))
+    append_event_line(
+        node_dir,
+        rec["ts"].as_str().unwrap_or(""),
+        &dumps_sorted_unicode(rec),
+    )
 }
 
 fn append_event_line(node_dir: &str, ts: &str, line: &str) -> Result<String, Raised> {
@@ -203,8 +210,12 @@ pub fn cmd_stop(a: &A) -> R<i32> {
     if !doc.as_ref().is_object() {
         return Err(Raised::new(
             "TypeError",
-            &format!("'{}' object does not support item assignment", doc.as_ref().type_name()),
-        ).into());
+            &format!(
+                "'{}' object does not support item assignment",
+                doc.as_ref().type_name()
+            ),
+        )
+        .into());
     }
     let stop_e = epoch(&now)?;
     doc.set("stopped_utc", OpenJson::Native(json!(now)));
@@ -214,13 +225,23 @@ pub fn cmd_stop(a: &A) -> R<i32> {
         let prev = doc.as_ref().get("notes").filter(|value| value.truthy());
         let items = match prev {
             None => Vec::new(),
-            Some(value) => value.items().ok_or_else(|| Raised::new(
-                "TypeError",
-                &format!("can only concatenate {} (not \"list\") to {}", value.type_name(), value.type_name()),
-            ))?,
+            Some(value) => value.items().ok_or_else(|| {
+                Raised::new(
+                    "TypeError",
+                    &format!(
+                        "can only concatenate {} (not \"list\") to {}",
+                        value.type_name(),
+                        value.type_name()
+                    ),
+                )
+            })?,
         };
-        let notes = OpenJson::array(items.into_iter().map(JsonRef::to_owned)
-            .chain(notes.iter().map(|note| OpenJson::Native(json!(note)))));
+        let notes = OpenJson::array(
+            items
+                .into_iter()
+                .map(JsonRef::to_owned)
+                .chain(notes.iter().map(|note| OpenJson::Native(json!(note)))),
+        );
         doc.set("notes", notes);
     }
     let duration = if let Some(started) = doc.as_ref().get("started_epoch") {
@@ -234,7 +255,10 @@ pub fn cmd_stop(a: &A) -> R<i32> {
     };
     doc.set("duration_s", OpenJson::Native(json!(duration)));
     bb::write(&path, &(doc.sorted_pretty() + "\n"))?;
-    let model = doc.as_ref().get("model").map_or(OpenJson::Native(Value::Null), JsonRef::to_owned);
+    let model = doc
+        .as_ref()
+        .get("model")
+        .map_or(OpenJson::Native(Value::Null), JsonRef::to_owned);
     let record = OpenJson::object([
         ("kind", OpenJson::Native(json!("serve_stop"))),
         ("ts", OpenJson::Native(json!(now))),
@@ -309,10 +333,7 @@ pub fn watchdog_trip_mib() -> (Option<i64>, String) {
         .code()
         .unwrap_or_else(|| -status.signal().unwrap_or(0));
     if rc != 0 || py::strip(&stdout).is_empty() {
-        return (
-            None,
-            format!("유닛 {WD_UNIT} 를 조회하지 못했다(rc={rc})"),
-        );
+        return (None, format!("유닛 {WD_UNIT} 를 조회하지 못했다(rc={rc})"));
     }
     let re = Regex::new(r"easy-vllm-memwatch\s+(\S+)\s+(\d+)");
     let Some(m) = re.search(&stdout) else {
@@ -445,7 +466,8 @@ pub fn parse_meminfo(text: &str, source: &str) -> Result<Meminfo, String> {
 }
 
 pub fn read_meminfo() -> Result<Meminfo, String> {
-    let text = bb::read_text(MEMINFO_PATH).map_err(|e| format!("{MEMINFO_PATH} 판독 실패({})", e.0))?;
+    let text =
+        bb::read_text(MEMINFO_PATH).map_err(|e| format!("{MEMINFO_PATH} 판독 실패({})", e.0))?;
     parse_meminfo(&text, MEMINFO_SOURCE)
 }
 
@@ -491,7 +513,9 @@ fn record_declare_rejection(a: &A, now: &str, reason: &str) {
     });
     if let Err(e) = append_event(&a.node_dir, &rec) {
         // the OSError text as `str(e)` (the class name is not part of it)
-        let msg = e.0.split_once(": ").map_or(e.0.clone(), |x| x.1.to_string());
+        let msg =
+            e.0.split_once(": ")
+                .map_or(e.0.clone(), |x| x.1.to_string());
         eprintln!("⚠ 거부 이벤트 기록 실패({msg}): {reason}");
     }
 }
@@ -523,7 +547,13 @@ fn unreadable_budget(path: &str, error: Raised) -> Fail {
 /// Fail closed — the live declaration is left as it is: the declaration file cannot be read (the watchdog's `sed` may
 /// still honour it), the node memory cannot be read, MemAvailable is outside [0, MemTotal], or `--mem-total-mib` is not
 /// the measured MemTotal (facts of two different nodes or moments must not be combined).
-fn co_resident_stack(a: &A, now: &str, mt: i64, own_oh: i64, mem_fn: MeminfoFn) -> R<Option<Stack>> {
+fn co_resident_stack(
+    a: &A,
+    now: &str,
+    mt: i64,
+    own_oh: i64,
+    mem_fn: MeminfoFn,
+) -> R<Option<Stack>> {
     let label = a
         .label
         .as_deref()
@@ -606,10 +636,18 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     if lock.is_some()
         && exclusive_budget_present(&path, a.exclusive).map_err(|e| unreadable_budget(&path, e))?
     {
-        return Err(exit("an existing declaration prevents exclusive serving budget acquisition".into()));
+        return Err(exit(
+            "an existing declaration prevents exclusive serving budget acquisition".into(),
+        ));
     }
-    if a.exclusive && a.label.as_deref().is_none_or(|label| label.is_empty() || label.len() > 64) {
-        return Err(exit("an exclusive budget requires an explicit run label".into()));
+    if a.exclusive
+        && a.label
+            .as_deref()
+            .is_none_or(|label| label.is_empty() || label.len() > 64)
+    {
+        return Err(exit(
+            "an exclusive budget requires an explicit run label".into(),
+        ));
     }
     // plan_26111708 B L6: another model's live declaration → the overhead also carries what is resident now. None = the
     // single-model path (oh stays the caller's value and every text below is unchanged).
@@ -748,9 +786,12 @@ pub fn cmd_budget_status(a: &A) -> R<i32> {
     let cur = read_budget(&a.node_dir)?;
     let path = budget_path(&a.node_dir);
     let Some(cur) = cur else {
-        println!("{}", agent_runtime_support::json::python_default(&json!({
-            "declared": false, "path": path,
-        })));
+        println!(
+            "{}",
+            agent_runtime_support::json::python_default(&json!({
+                "declared": false, "path": path,
+            }))
+        );
         return Ok(3);
     };
     let now_epoch = match a.now.as_deref().filter(|n| !n.is_empty()) {
@@ -794,9 +835,7 @@ fn subn_expires(raw: &str, new_exp: i64) -> (String, usize) {
                 }
                 let prefix_end = j;
                 let mut k = j;
-                while k < chars.len()
-                    && bb::decimal_digit(chars[k]).is_some()
-                {
+                while k < chars.len() && bb::decimal_digit(chars[k]).is_some() {
                     k += 1;
                 }
                 if k > j {
@@ -847,7 +886,9 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
         )));
     };
     if a.expect_label.is_none() && cur.get("exclusive").and_then(Value::as_str) == Some("1") {
-        return Err(exit("renewing an exclusive budget requires the owning run label".into()));
+        return Err(exit(
+            "renewing an exclusive budget requires the owning run label".into(),
+        ));
     }
     let now_epoch = epoch(&now)?;
     let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
@@ -863,8 +904,8 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
         }
         let have = cur
             .get("label")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
             .unwrap_or_else(|| "unlabeled".into());
         if have != want {
             append_event(
@@ -982,7 +1023,9 @@ pub fn cmd_budget_block(a: &A) -> R<i32> {
             Some((k, v)) => (k, Some(v)),
             None => (item.as_str(), None),
         };
-        let Some(v) = v.filter(|_| safe_id(k) && rec.get(k).is_none() && !oversized.iter().any(|(key, _)| *key == k)) else {
+        let Some(v) = v.filter(|_| {
+            safe_id(k) && rec.get(k).is_none() && !oversized.iter().any(|(key, _)| *key == k)
+        }) else {
             return Err(exit(format!(
                 "--detail 은 예약키가 아닌 key=value 여야 한다(key 문자셋 [A-Za-z0-9._-]): {}",
                 repr(item)
@@ -1025,7 +1068,12 @@ pub fn cmd_budget_defaults(a: &A) -> R<i32> {
     match a.field.as_deref().filter(|f| !f.is_empty()) {
         Some(f) => {
             let value = doc.get(f).unwrap();
-            println!("{}", value.as_str().map_or_else(|| value.to_string(), str::to_owned));
+            println!(
+                "{}",
+                value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned)
+            );
         }
         None => println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc)),
     }
@@ -1038,9 +1086,9 @@ fn exclusive_budget_present(path: &str, any: bool) -> Result<bool, Raised> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(Raised::os(&e, path)),
         Ok(_) if any => Ok(true),
-        Ok(meta) if meta.is_file() => {
-            Ok(bb::read_text(path)?.lines().any(|line| line == "exclusive=1"))
-        }
+        Ok(meta) if meta.is_file() => Ok(bb::read_text(path)?
+            .lines()
+            .any(|line| line == "exclusive=1")),
         // Preserve the historical legacy handling of entries such as a directory.
         Ok(_) => Ok(false),
     }
@@ -1080,7 +1128,9 @@ pub fn cmd_clear_budget(a: &A) -> R<i32> {
         (None, _) => false,
         (Some(_), None) => {
             if exclusive_budget_present(&path, false)? {
-                return Err(exit("clearing an exclusive budget requires the owning run label".into()));
+                return Err(exit(
+                    "clearing an exclusive budget requires the owning run label".into(),
+                ));
             }
             bb::is_file(&path)
         }
@@ -1112,13 +1162,19 @@ pub fn cmd_clear_budget(a: &A) -> R<i32> {
     println!(
         "선언 해제: {} ({})",
         path,
-        if existed { "제거함" } else { "원래 없음" }
+        if existed {
+            "제거함"
+        } else {
+            "원래 없음"
+        }
     );
     Ok(0)
 }
 
 fn or_q(value: Option<JsonRef<'_>>) -> String {
-    value.filter(|value| value.truthy()).map_or_else(|| "?".into(), JsonRef::display)
+    value
+        .filter(|value| value.truthy())
+        .map_or_else(|| "?".into(), JsonRef::display)
 }
 
 pub fn cmd_list(a: &A) -> R<i32> {
@@ -1164,9 +1220,13 @@ pub fn cmd_list(a: &A) -> R<i32> {
     );
     for r in &rows {
         let record = r.as_ref();
-        let sid = record.get("session_id").map_or("?".into(), JsonRef::display);
+        let sid = record
+            .get("session_id")
+            .map_or("?".into(), JsonRef::display);
         let model: String = or_q(record.get("model")).chars().take(22).collect();
-        let dur = record.get("duration_s").filter(|value| !value.is_null())
+        let dur = record
+            .get("duration_s")
+            .filter(|value| !value.is_null())
             .map_or_else(|| "(진행중)".into(), JsonRef::display);
         let verdict = match record.get("verdict") {
             Some(x) if x.truthy() => x.display(),
@@ -1194,12 +1254,16 @@ pub fn cmd_slice(a: &A) -> R<i32> {
         return Err(exit(format!("세션 파일이 없다: {path}")));
     }
     let doc = OpenJson::read(&path)?;
-    let lo = doc.as_ref().get("started_epoch").filter(|value| !value.is_null());
-    let hi = doc.as_ref().get("stopped_epoch").filter(|value| !value.is_null());
+    let lo = doc
+        .as_ref()
+        .get("started_epoch")
+        .filter(|value| !value.is_null());
+    let hi = doc
+        .as_ref()
+        .get("stopped_epoch")
+        .filter(|value| !value.is_null());
     let Some(lo) = lo else {
-        return Err(exit(format!(
-            "started_epoch 이 없다(손상된 세션): {path}"
-        )));
+        return Err(exit(format!("started_epoch 이 없다(손상된 세션): {path}")));
     };
     let lo = blackbox_eta::numeric_value(lo)?;
     let hi = match hi {
@@ -1226,11 +1290,7 @@ pub fn cmd_slice(a: &A) -> R<i32> {
                 continue;
             }
             let ts = line.split(',').next().unwrap_or("");
-            if ts.is_empty()
-                || !ts
-                    .chars()
-                    .all(|c| bb::decimal_digit(c).is_some())
-            {
+            if ts.is_empty() || !ts.chars().all(|c| bb::decimal_digit(c).is_some()) {
                 continue;
             }
             let Some(t) = bb::py_int_text(ts) else {
@@ -1258,7 +1318,9 @@ pub fn cmd_slice(a: &A) -> R<i32> {
     eprintln!(
         "# {} 행 · 구간 [{}, {}]",
         out.len(),
-        doc.as_ref().get("started_utc").map_or_else(|| "None".into(), JsonRef::display),
+        doc.as_ref()
+            .get("started_utc")
+            .map_or_else(|| "None".into(), JsonRef::display),
         stopped
     );
     Ok(0)
@@ -1284,7 +1346,10 @@ fn self_test() -> i32 {
         for t in [100, 150, 200, 250, 300] {
             body.push_str(&format!("{t},{t}\n"));
         }
-        let _ = std::fs::write(bb::join(&bb::join(&node, "samples"), "2026-07-31.csv"), body);
+        let _ = std::fs::write(
+            bb::join(&bb::join(&node, "samples"), "2026-07-31.csv"),
+            body,
+        );
     }
     let base = A {
         node_dir: node.clone(),
@@ -1400,7 +1465,9 @@ fn self_test() -> i32 {
     };
     c(
         "★floor 가 트립선 이하면 선언을 거부한다",
-        raised.as_deref().is_some_and(|m| m.contains("워치독 트립 임계")),
+        raised
+            .as_deref()
+            .is_some_and(|m| m.contains("워치독 트립 임계")),
     );
     let ok2 = quiet(cmd_declare_budget_with(
         &bud(&|x| {
@@ -1503,37 +1570,57 @@ fn self_test() -> i32 {
             .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
-    let kind = |e: &OpenJson| e.as_ref().get("kind").and_then(JsonRef::text).unwrap_or_default().into_owned();
+    let kind = |e: &OpenJson| {
+        e.as_ref()
+            .get("kind")
+            .and_then(JsonRef::text)
+            .unwrap_or_default()
+            .into_owned()
+    };
     let rej: Vec<OpenJson> = events()
         .into_iter()
         .filter(|e| kind(e) == "budget_declare_rejected")
         .collect();
-    c("★ declare 거부가 events 에 남는다(7건 전부)", rej.len() == 7);
+    c(
+        "★ declare 거부가 events 에 남는다(7건 전부)",
+        rej.len() == 7,
+    );
     c(
         "거부 이벤트가 사유를 담는다",
-        rej.iter().all(|e| e.as_ref().get("reason").is_some_and(JsonRef::truthy)),
+        rej.iter()
+            .all(|e| e.as_ref().get("reason").is_some_and(JsonRef::truthy)),
     );
     c(
         "거부 이벤트가 입력값을 담는다(재현 가능)",
-        rej.iter()
-            .all(|e| e.as_ref().get("mem_total_mib").is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(124610))))),
+        rej.iter().all(|e| {
+            e.as_ref()
+                .get("mem_total_mib")
+                .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(124610))))
+        }),
     );
     c(
         "TTL 하한 미달 거부가 식별 가능",
         rej.iter().any(|e| {
-            e.as_ref().get("reason").and_then(JsonRef::text)
+            e.as_ref()
+                .get("reason")
+                .and_then(JsonRef::text)
                 .unwrap_or_default()
                 .contains("로드 도중 만료")
         }),
     );
     c(
         "불량 라벨 거부가 그 라벨 원문을 남긴다",
-        rej.iter()
-            .any(|e| e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("bad label$(id)")),
+        rej.iter().any(|e| {
+            e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("bad label$(id)")
+        }),
     );
     c(
         "수락된 선언은 거부로 세지 않는다",
-        events().iter().filter(|e| kind(e) == "budget_declare").count() >= 1,
+        events()
+            .iter()
+            .filter(|e| kind(e) == "budget_declare")
+            .count()
+            >= 1,
     );
     let blk = |f: &dyn Fn(&mut A)| -> A {
         let mut x = A {
@@ -1560,7 +1647,13 @@ fn self_test() -> i32 {
         .collect();
     let mut stages: Vec<String> = blkev
         .iter()
-        .map(|e| e.as_ref().get("stage").and_then(JsonRef::text).unwrap_or_default().into_owned())
+        .map(|e| {
+            e.as_ref()
+                .get("stage")
+                .and_then(JsonRef::text)
+                .unwrap_or_default()
+                .into_owned()
+        })
         .collect();
     stages.sort();
     let mut want: Vec<String> = BLOCK_STAGES.iter().map(|s| s.to_string()).collect();
@@ -1568,23 +1661,37 @@ fn self_test() -> i32 {
     c("★ 진입 차단이 events 에 남는다(3단계)", stages == want);
     c(
         "차단 detail 이 정수로 기록",
-        blkev
-            .iter()
-            .all(|e| e.as_ref().get("kv_mib").is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(16384))))),
+        blkev.iter().all(|e| {
+            e.as_ref()
+                .get("kv_mib")
+                .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(16384))))
+        }),
     );
     c(
         "차단은 skipped 와 다른 kind",
         blkev.iter().all(|e| kind(e) != "budget_skipped"),
     );
-    #[allow(clippy::type_complexity)]
-    let bads: [(&dyn Fn(&mut A), &str); 4] = [
-        (&|x: &mut A| x.stage = Some("whatever".into()), "미등록 stage"),
-        (&|x: &mut A| x.reason = Some("공백 있는 사유".into()), "비-slug reason"),
-        (&|x: &mut A| x.detail = vec!["kind=x".into()], "예약키 detail"),
-        (&|x: &mut A| x.detail = vec!["novalue".into()], "형식 위반 detail"),
+    type InvalidBudgetBlock = (fn(&mut A), &'static str);
+    let bads: [InvalidBudgetBlock; 4] = [
+        (
+            |x: &mut A| x.stage = Some("whatever".into()),
+            "미등록 stage",
+        ),
+        (
+            |x: &mut A| x.reason = Some("공백 있는 사유".into()),
+            "비-slug reason",
+        ),
+        (
+            |x: &mut A| x.detail = vec!["kind=x".into()],
+            "예약키 detail",
+        ),
+        (
+            |x: &mut A| x.detail = vec!["novalue".into()],
+            "형식 위반 detail",
+        ),
     ];
     for (f, why) in bads {
-        let r = quiet(cmd_budget_block(&blk(f)));
+        let r = quiet(cmd_budget_block(&blk(&f)));
         c(&format!("차단 기록 {why} 거부"), !r);
     }
     let a2 = A {
@@ -1617,13 +1724,22 @@ fn self_test() -> i32 {
         )
     }
     fn fix_mem_idle() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 127600640 kB\nMemAvailable: 120832000 kB\n", "fixture-idle")
+        parse_meminfo(
+            "MemTotal: 127600640 kB\nMemAvailable: 120832000 kB\n",
+            "fixture-idle",
+        )
     }
     fn fix_mem_big_up() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 127600640 kB\nMemAvailable: 40960000 kB\n", "fixture-big-settled")
+        parse_meminfo(
+            "MemTotal: 127600640 kB\nMemAvailable: 40960000 kB\n",
+            "fixture-big-settled",
+        )
     }
     fn fix_mem_other_node() -> Result<Meminfo, String> {
-        parse_meminfo("MemTotal: 130023424 kB\nMemAvailable: 88366080 kB\n", "fixture-other-node")
+        parse_meminfo(
+            "MemTotal: 130023424 kB\nMemAvailable: 88366080 kB\n",
+            "fixture-other-node",
+        )
     }
     fn fix_mem_no_avail() -> Result<Meminfo, String> {
         parse_meminfo("MemTotal: 127600640 kB\n", "fixture-no-avail")
@@ -1631,24 +1747,25 @@ fn self_test() -> i32 {
     fn fix_mem_unread() -> Result<Meminfo, String> {
         Err("fixture: 이 경로는 노드 메모리를 읽지 않아야 한다".into())
     }
-    let decl = |nd: &str, label: &str, wkvoh: (i64, i64, i64), mt: i64, now: &str, mem: MeminfoFn| {
-        cmd_declare_budget_with_sources(
-            &A {
-                node_dir: nd.to_string(),
-                mem_total_mib: Some(mt),
-                weights_mib: Some(wkvoh.0),
-                kv_mib: Some(wkvoh.1),
-                overhead_mib: Some(wkvoh.2),
-                ttl_s: Some(7200),
-                expected_load_s: Some(0),
-                label: Some(label.into()),
-                now: Some(now.into()),
-                ..Default::default()
-            },
-            fix_10240,
-            mem,
-        )
-    };
+    let decl =
+        |nd: &str, label: &str, wkvoh: (i64, i64, i64), mt: i64, now: &str, mem: MeminfoFn| {
+            cmd_declare_budget_with_sources(
+                &A {
+                    node_dir: nd.to_string(),
+                    mem_total_mib: Some(mt),
+                    weights_mib: Some(wkvoh.0),
+                    kv_mib: Some(wkvoh.1),
+                    overhead_mib: Some(wkvoh.2),
+                    ttl_s: Some(7200),
+                    expected_load_s: Some(0),
+                    label: Some(label.into()),
+                    now: Some(now.into()),
+                    ..Default::default()
+                },
+                fix_10240,
+                mem,
+            )
+        };
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
     let evs = |nd: &str| -> Vec<OpenJson> {
         let t = read(&bb::join(&bb::join(nd, "events"), "2026-07.jsonl"));
@@ -1661,13 +1778,27 @@ fn self_test() -> i32 {
     let small = (13123, 8192, 12265); // 상주 33580 → 단독 바닥 91030
     let co = bb::join(td.path(), "node-co");
     let cbp = budget_path(&co);
-    let r = quiet(decl(&co, "model-a", small, 124610, "2026-07-31T00:00:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &co,
+        "model-a",
+        small,
+        124610,
+        "2026-07-31T00:00:00Z",
+        fix_mem_unread,
+    ));
     let txt = read(&cbp);
     c(
         "★ 단일 경로: 선언이 없으면 적층하지 않고 노드 메모리도 읽지 않는다",
         r && txt.contains("floor_mib=91030\n") && !txt.contains("stack"),
     );
-    let r = quiet(decl(&co, "model-a", small, 124610, "2026-07-31T00:05:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &co,
+        "model-a",
+        small,
+        124610,
+        "2026-07-31T00:05:00Z",
+        fix_mem_unread,
+    ));
     c(
         "★ 단일 경로: 같은 라벨 재선언(같은 모델)은 개정 전 바이트 그대로",
         r && read(&cbp)
@@ -1676,7 +1807,14 @@ fn self_test() -> i32 {
                 e0 + 300 + 7200
             ),
     );
-    let r = quiet(decl(&co, "model-b", small, 124610, "2026-07-31T00:10:00Z", fix_mem_a_up));
+    let r = quiet(decl(
+        &co,
+        "model-b",
+        small,
+        124610,
+        "2026-07-31T00:10:00Z",
+        fix_mem_a_up,
+    ));
     let txt = read(&cbp);
     c(
         "★ 공존 적층: 둘째 overhead = 자기 + (MemTotal − MemAvailable) → 바닥 = MemAvailable − 자기 상주",
@@ -1688,28 +1826,56 @@ fn self_test() -> i32 {
     );
     c(
         "적층 provenance(대상 라벨·상주·자기 overhead·출처)",
-        ["stacked_on=model-a\n", "stack_used_mib=38315\n", "stack_own_overhead_mib=12265\n", "stack_source=fixture-a-settled\n"]
-            .iter()
-            .all(|k| txt.contains(k)),
+        [
+            "stacked_on=model-a\n",
+            "stack_used_mib=38315\n",
+            "stack_own_overhead_mib=12265\n",
+            "stack_source=fixture-a-settled\n",
+        ]
+        .iter()
+        .all(|k| txt.contains(k)),
     );
     c(
         "★ 적층 선언도 워치독이 읽는 키가 각 1줄(head -1 오독 ✗)",
-        ["floor_mib=", "expires_epoch=", "label="]
-            .iter()
-            .all(|k| py::splitlines(&txt).iter().filter(|l| l.starts_with(k)).count() == 1),
+        ["floor_mib=", "expires_epoch=", "label="].iter().all(|k| {
+            py::splitlines(&txt)
+                .iter()
+                .filter(|l| l.starts_with(k))
+                .count()
+                == 1
+        }),
     );
     c("적층 선언 값도 워치독 문자셋 준수", vals_ok(&txt));
-    let ev_b = evs(&co)
-        .into_iter()
-        .rfind(|e| kind(e) == "budget_declare" && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b"));
+    let ev_b = evs(&co).into_iter().rfind(|e| {
+        kind(e) == "budget_declare"
+            && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b")
+    });
     c(
         "적층 이벤트: overhead 는 바닥 재현값 · 구성(자기·상주·측정)은 따로",
         ev_b.as_ref().is_some_and(|e| {
-            [("overhead_mib", 50580), ("own_overhead_mib", 12265), ("stack_used_mib", 38315), ("meminfo_available_mib", 86295), ("stacked_on_floor_mib", 91030)]
-                .iter()
-                .all(|(k, v)| e.as_ref().get(k).is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(*v)))))
-                && e.as_ref().get("stacked_on").and_then(JsonRef::text).as_deref() == Some("model-a")
-                && e.as_ref().get("stack_source").and_then(JsonRef::text).as_deref() == Some("fixture-a-settled")
+            [
+                ("overhead_mib", 50580),
+                ("own_overhead_mib", 12265),
+                ("stack_used_mib", 38315),
+                ("meminfo_available_mib", 86295),
+                ("stacked_on_floor_mib", 91030),
+            ]
+            .iter()
+            .all(|(k, v)| {
+                e.as_ref()
+                    .get(k)
+                    .is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(*v))))
+            }) && e
+                .as_ref()
+                .get("stacked_on")
+                .and_then(JsonRef::text)
+                .as_deref()
+                == Some("model-a")
+                && e.as_ref()
+                    .get("stack_source")
+                    .and_then(JsonRef::text)
+                    .as_deref()
+                    == Some("fixture-a-settled")
         }),
     );
     c(
@@ -1738,7 +1904,11 @@ fn self_test() -> i32 {
         "대체 거부가 events 에 남는다",
         evs(&co).iter().any(|e| {
             kind(e) == "budget_renew_superseded"
-                && e.as_ref().get("expected_label").and_then(JsonRef::text).as_deref() == Some("model-a")
+                && e.as_ref()
+                    .get("expected_label")
+                    .and_then(JsonRef::text)
+                    .as_deref()
+                    == Some("model-a")
                 && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b")
         }),
     );
@@ -1759,7 +1929,14 @@ fn self_test() -> i32 {
 
     let cf = bb::join(td.path(), "node-cf");
     let fbp = budget_path(&cf);
-    let _ = quiet(decl(&cf, "model-a", (59556, 16384, 12288), 124610, "2026-07-31T00:00:00Z", fix_mem_unread));
+    let _ = quiet(decl(
+        &cf,
+        "model-a",
+        (59556, 16384, 12288),
+        124610,
+        "2026-07-31T00:00:00Z",
+        fix_mem_unread,
+    ));
     let live = read(&fbp);
     let t10 = "2026-07-31T00:10:00Z";
     let r = decl(&cf, "model-b", small, 124610, t10, fix_mem_no_avail);
@@ -1772,7 +1949,14 @@ fn self_test() -> i32 {
         "★ --mem-total-mib ≠ 측정 MemTotal → 거부 · 불변",
         rejected(&r, "측정 MemTotal") && read(&fbp) == live,
     );
-    let r = decl(&cf, "model-b", (4000, 2048, 8192), 124610, t10, fix_mem_idle);
+    let r = decl(
+        &cf,
+        "model-b",
+        (4000, 2048, 8192),
+        124610,
+        t10,
+        fix_mem_idle,
+    );
     c(
         "★ 적층 바닥 ≥ 기존 바닥(기존 모델 로드 중·stale) → 거부 · 불변",
         rejected(&r, "기존 선언(label=model-a) 바닥 36382") && read(&fbp) == live,
@@ -1789,26 +1973,44 @@ fn self_test() -> i32 {
     );
     c(
         "적층 거부도 events 에 남는다(5건)",
-        evs(&cf).iter().filter(|e| kind(e) == "budget_declare_rejected").count() == 5,
+        evs(&cf)
+            .iter()
+            .filter(|e| kind(e) == "budget_declare_rejected")
+            .count()
+            == 5,
     );
-    let r = quiet(decl(&cf, "model-b", small, 124610, "2026-07-31T03:00:00Z", fix_mem_unread));
+    let r = quiet(decl(
+        &cf,
+        "model-b",
+        small,
+        124610,
+        "2026-07-31T03:00:00Z",
+        fix_mem_unread,
+    ));
     let txt = read(&fbp);
     c(
         "★ 만료된(stale) 다른 라벨 선언 위에는 적층하지 않는다(단일 경로 · 노드 메모리 미판독)",
-        r && txt.contains("floor_mib=91030\n") && txt.contains("label=model-b\n") && !txt.contains("stack"),
+        r && txt.contains("floor_mib=91030\n")
+            && txt.contains("label=model-b\n")
+            && !txt.contains("stack"),
     );
     let bin = bb::join(td.path(), "node-bin");
     let _ = std::fs::create_dir_all(&bin);
     let raw: Vec<u8> = [
         &b"# \xff\n"[..],
-        format!("floor_mib=40000\nexpires_epoch={}\nlabel=model-a\n", e0 + 7200).as_bytes(),
+        format!(
+            "floor_mib=40000\nexpires_epoch={}\nlabel=model-a\n",
+            e0 + 7200
+        )
+        .as_bytes(),
     ]
     .concat();
     let _ = std::fs::write(budget_path(&bin), &raw);
     let r = decl(&bin, "model-b", small, 124610, t10, fix_mem_a_up);
     c(
         "★ 읽지 못하는 기존 선언(워치독 sed 는 읽는다) → 거부 · 바이트 불변",
-        rejected(&r, "기존 예산 선언을 읽지 못했다") && std::fs::read(budget_path(&bin)).ok() == Some(raw),
+        rejected(&r, "기존 예산 선언을 읽지 못했다")
+            && std::fs::read(budget_path(&bin)).ok() == Some(raw),
     );
     drop(td);
     let mut o = std::io::stdout().lock();
@@ -1831,7 +2033,9 @@ static START_ARGS: [Arg; 12] = [
     store(&["--model"]).required(),
     store(&["--model-path"]),
     store(&["--recipe"]),
-    store(&["--topology"]).choices(&["single", "multi"]).required(),
+    store(&["--topology"])
+        .choices(&["single", "multi"])
+        .required(),
     store(&["--tp"]).int(),
     store(&["--config-file"]),
     store(&["--image"]),
@@ -1870,7 +2074,11 @@ static DEFAULTS_ARGS: [Arg; 2] = [
     HELP,
     store(&["--field"]).choices(&["ttl_s", "max_ttl_s", "ttl_safety_mult"]),
 ];
-static CLEAR_ARGS: [Arg; 3] = [HELP, store(&["--now"]).required(), store(&["--expect-label"])];
+static CLEAR_ARGS: [Arg; 3] = [
+    HELP,
+    store(&["--now"]).required(),
+    store(&["--expect-label"]),
+];
 static SKIP_ARGS: [Arg; 4] = [
     HELP,
     store(&["--reason"]).required(),
@@ -1903,13 +2111,48 @@ macro_rules! sub_spec {
 }
 sub_spec!(START, "blackbox_session.sh start", "start", START_ARGS);
 sub_spec!(STOP, "blackbox_session.sh stop", "stop", STOP_ARGS);
-sub_spec!(DECLARE, "blackbox_session.sh declare-budget", "declare-budget", DECLARE_ARGS);
-sub_spec!(STATUS, "blackbox_session.sh budget-status", "budget-status", STATUS_ARGS);
-sub_spec!(RENEW, "blackbox_session.sh renew-budget", "renew-budget", RENEW_ARGS);
-sub_spec!(DEFAULTS_S, "blackbox_session.sh budget-defaults", "budget-defaults", DEFAULTS_ARGS);
-sub_spec!(CLEAR, "blackbox_session.sh clear-budget", "clear-budget", CLEAR_ARGS);
-sub_spec!(SKIP, "blackbox_session.sh budget-skip", "budget-skip", SKIP_ARGS);
-sub_spec!(BLOCK, "blackbox_session.sh budget-block", "budget-block", BLOCK_ARGS);
+sub_spec!(
+    DECLARE,
+    "blackbox_session.sh declare-budget",
+    "declare-budget",
+    DECLARE_ARGS
+);
+sub_spec!(
+    STATUS,
+    "blackbox_session.sh budget-status",
+    "budget-status",
+    STATUS_ARGS
+);
+sub_spec!(
+    RENEW,
+    "blackbox_session.sh renew-budget",
+    "renew-budget",
+    RENEW_ARGS
+);
+sub_spec!(
+    DEFAULTS_S,
+    "blackbox_session.sh budget-defaults",
+    "budget-defaults",
+    DEFAULTS_ARGS
+);
+sub_spec!(
+    CLEAR,
+    "blackbox_session.sh clear-budget",
+    "clear-budget",
+    CLEAR_ARGS
+);
+sub_spec!(
+    SKIP,
+    "blackbox_session.sh budget-skip",
+    "budget-skip",
+    SKIP_ARGS
+);
+sub_spec!(
+    BLOCK,
+    "blackbox_session.sh budget-block",
+    "budget-block",
+    BLOCK_ARGS
+);
 sub_spec!(LIST, "blackbox_session.sh list", "list", LIST_ARGS);
 sub_spec!(SLICE, "blackbox_session.sh slice", "slice", SLICE_ARGS);
 
@@ -2022,9 +2265,7 @@ fn run(p: &Parsed) -> R<i32> {
         return Ok(2);
     };
     let Some(nd) = p.text(1).filter(|s| !s.is_empty()) else {
-        return Err(exit(
-            "--node-dir 이 필요하다(docs/logs/<node_id>)".into(),
-        ));
+        return Err(exit("--node-dir 이 필요하다(docs/logs/<node_id>)".into()));
     };
     let a = to_a(nd.to_string(), name, sp);
     match name.as_str() {

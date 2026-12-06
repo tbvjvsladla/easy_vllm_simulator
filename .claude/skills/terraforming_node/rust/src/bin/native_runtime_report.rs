@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 #[path = "native_runtime/report_attempt.rs"]
 mod report_attempt;
-use report_attempt::{uuid, valid_id, valid_run, RECORD_LIMIT, REPORT_LIMIT};
+use report_attempt::{uuid, valid_id, valid_run, RECORD_LIMIT};
 
 const SERVING: &str = ".claude/runtime/native-serving/single";
 const PIN: &str = ".claude/skills/adversarial-benchmark/native_guidellm_pin.json";
@@ -469,6 +469,13 @@ fn export(
     )?;
     let digests = &receipt.record["evidence_sha256"];
     let file = |prefix| report_attempt::evidence_path(&dir, prefix, scope.cell);
+    let record_evidence = |prefix| {
+        let (_, limit) = report_attempt::evidence(scope.mode)
+            .iter()
+            .find(|(name, _)| *name == prefix)
+            .ok_or("invalid native benchmark evidence kind")?;
+        runtime.record(file(prefix), *limit)
+    };
     let other = if scope.mode == "full" {
         "lite_raw"
     } else {
@@ -480,9 +487,9 @@ fn export(
         "report attempt contains conflicting benchmark grades",
     )?;
     let (source, report) = if scope.mode == "full" {
-        let source = runtime.record(file("guidellm"), REPORT_LIMIT)?;
-        let tool = runtime.record(file("bench_tool"), RECORD_LIMIT)?;
-        let health = runtime.record(file("post_health"), RECORD_LIMIT)?;
+        let source = record_evidence("guidellm")?;
+        let tool = record_evidence("bench_tool")?;
+        let health = record_evidence("post_health")?;
         let pin = runtime.record(PIN, RECORD_LIMIT)?;
         let report = full_report(
             scope,
@@ -497,7 +504,7 @@ fn export(
         runtime.unchanged(&pin)?;
         (source, report)
     } else {
-        let source = runtime.record(file("lite_raw"), RECORD_LIMIT)?;
+        let source = record_evidence("lite_raw")?;
         let report = lite_report(scope, &source.record, &binding, boot)?;
         require(
             report["lite_exit"] == receipt_exit,

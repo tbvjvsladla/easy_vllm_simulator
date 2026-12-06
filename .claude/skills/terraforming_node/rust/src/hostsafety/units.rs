@@ -54,7 +54,10 @@ pub const BLACKBOX_ASSETS: [(&str, &str); 9] = [
 
 /// The host-safety installer's copies. `vllm-drop-caches` is the single-purpose helper the sudoers line delegates by
 /// path without arguments, so it is an executable of its own (no sub-commands).
-pub const HOST_SAFETY_ASSETS: [(&str, &str); 2] = [("easy-vllm-memwatch", "mem_watchdog"), ("vllm-drop-caches", "vllm_drop_caches")];
+pub const HOST_SAFETY_ASSETS: [(&str, &str); 2] = [
+    ("easy-vllm-memwatch", "mem_watchdog"),
+    ("vllm-drop-caches", "vllm_drop_caches"),
+];
 
 /// The single sudoers line: `<user>` may run the drop-caches helper (that one fixed path, no arguments) as root
 /// without a password. It is the only place the line is spelled.
@@ -200,7 +203,9 @@ WantedBy=timers.target
 
 /// The `ExecStart=` values of a unit text, in order.
 pub fn exec_starts(unit: &str) -> Vec<&str> {
-    unit.lines().filter_map(|l| l.strip_prefix("ExecStart=")).collect()
+    unit.lines()
+        .filter_map(|l| l.strip_prefix("ExecStart="))
+        .collect()
 }
 
 /// The blackbox units L1 enables, and the long-running ones a reinstall restarts (`enable --now` does not restart a
@@ -233,7 +238,8 @@ pub fn narrow_memwatch_args(argv: &[String]) -> Option<&[String]> {
     if argv.first().is_some_and(|a| base(a) == script) {
         return Some(&argv[1..]);
     }
-    (argv.len() >= 2 && base(&argv[0]) == NARROW_MEMWATCH_ARGV.0 && base(&argv[1]) == script).then(|| &argv[2..])
+    (argv.len() >= 2 && base(&argv[0]) == NARROW_MEMWATCH_ARGV.0 && base(&argv[1]) == script)
+        .then(|| &argv[2..])
 }
 
 pub fn is_narrow_memwatch(argv: &[String]) -> bool {
@@ -243,12 +249,21 @@ pub fn is_narrow_memwatch(argv: &[String]) -> bool {
 /// The processes whose argv passes [`is_narrow_memwatch`]: (pid, argv), read from `<proc>/<pid>/cmdline`.
 pub fn narrow_memwatch_pids(proc_dir: &std::path::Path) -> Vec<(i32, Vec<String>)> {
     let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(proc_dir) else { return found };
+    let Ok(entries) = std::fs::read_dir(proc_dir) else {
+        return found;
+    };
     for e in entries.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else { continue };
-        let argv: Vec<String> =
-            raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else {
+            continue;
+        };
+        let argv: Vec<String> = raw
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
         if is_narrow_memwatch(&argv) {
             found.push((pid, argv));
         }

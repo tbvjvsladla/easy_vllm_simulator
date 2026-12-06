@@ -19,9 +19,22 @@ pub const REASON_MANIFEST_INVALID: &str = "MANIFEST_INVALID";
 pub const REASON_OBSERVED_INVALID: &str = "OBSERVED_INVALID";
 pub const REASON_FRESH: &str = "FRESH";
 
-const HW_FIELDS: [&str; 6] = ["topology", "cpu_arch", "cuda_version", "gpus_per_node", "gpu_model", "driver_version"];
-const INTERCONNECT_FIELDS: [&str; 6] =
-    ["type", "hca_devices", "gid_index", "socket_iface", "bandwidth_gbps", "platform_preset"];
+const HW_FIELDS: [&str; 6] = [
+    "topology",
+    "cpu_arch",
+    "cuda_version",
+    "gpus_per_node",
+    "gpu_model",
+    "driver_version",
+];
+const INTERCONNECT_FIELDS: [&str; 6] = [
+    "type",
+    "hca_devices",
+    "gid_index",
+    "socket_iface",
+    "bandwidth_gbps",
+    "platform_preset",
+];
 const NODE_FIELDS: [&str; 2] = ["role", "host"];
 const NODE_COMPARE_FIELDS: [&str; 3] = ["role", "host", "driver_version"];
 const IC_NOTE: &str =
@@ -33,7 +46,11 @@ fn as_str(v: Option<JsonRef<'_>>) -> Option<std::borrow::Cow<'_, str>> {
 fn plain_int(v: Option<JsonRef<'_>>) -> Option<i128> {
     match v?.number()? {
         bb::ScalarNumber::Integer(n) => Some(n),
-        bb::ScalarNumber::Wide(n) => Some(n.parse().unwrap_or(if n.starts_with('-') { i128::MIN } else { i128::MAX })),
+        bb::ScalarNumber::Wide(n) => Some(n.parse().unwrap_or(if n.starts_with('-') {
+            i128::MIN
+        } else {
+            i128::MAX
+        })),
         bb::ScalarNumber::Float(_) => None,
     }
 }
@@ -127,8 +144,13 @@ fn is_stamp_date(raw: Option<JsonRef<'_>>) -> bool {
     } else {
         return false;
     };
-    let (Some(y), Some(m), Some(d)) = ymd else { return false };
-    (1..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m as u32) as i64
+    let (Some(y), Some(m), Some(d)) = ymd else {
+        return false;
+    };
+    (1..=9999).contains(&y)
+        && (1..=12).contains(&m)
+        && d >= 1
+        && d <= days_in_month(y, m as u32) as i64
 }
 
 fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&str>) -> Vec<String> {
@@ -136,7 +158,11 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
         return vec!["$".into()];
     }
     let mut inv: Vec<String> = vec![];
-    let tkey = if kind == "manifest" { "topology" } else { "topology_declared" };
+    let tkey = if kind == "manifest" {
+        "topology"
+    } else {
+        "topology_declared"
+    };
     let topology = doc.get(tkey).or_else(|| doc.get("topology"));
     let topo = as_str(topology);
     if !matches!(topo.as_deref(), Some("single") | Some("multi")) {
@@ -185,7 +211,9 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
             }
             let hca_list = ic.get("hca_devices").and_then(JsonRef::items);
             if !hca_list.as_ref().is_some_and(|items| {
-                items.iter().all(|item| item.text().is_some_and(|s| token_ok(&s)))
+                items
+                    .iter()
+                    .all(|item| item.text().is_some_and(|s| token_ok(&s)))
             }) {
                 inv.push("interconnect.hca_devices".into());
             }
@@ -193,8 +221,10 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
             let scalar_ok = is_none(gid) || plain_int(gid).is_some_and(|n| n >= 0);
             let list_ok = match gid.and_then(JsonRef::items) {
                 Some(l) if l.len() >= 2 => {
-                    let ints: Option<Vec<i128>> =
-                        l.into_iter().map(|x| plain_int(Some(x)).filter(|n| *n >= 0)).collect();
+                    let ints: Option<Vec<i128>> = l
+                        .into_iter()
+                        .map(|x| plain_int(Some(x)).filter(|n| *n >= 0))
+                        .collect();
                     ints.is_some_and(|v| v.windows(2).all(|w| w[0] < w[1]))
                 }
                 _ => false,
@@ -203,9 +233,7 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
                 inv.push("interconnect.gid_index".into());
             }
             let sock = ic.get("socket_iface");
-            if sock.is_none()
-                || (!is_none(sock) && !as_str(sock).is_some_and(|s| token_ok(&s)))
-            {
+            if sock.is_none() || (!is_none(sock) && !as_str(sock).is_some_and(|s| token_ok(&s))) {
                 inv.push("interconnect.socket_iface".into());
             }
             let bw = ic.get("bandwidth_gbps");
@@ -217,7 +245,9 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
                 inv.push("interconnect.bandwidth_gbps".into());
             }
             let preset = ic.get("platform_preset");
-            if preset.is_none() || (!is_none(preset) && !as_str(preset).is_some_and(|s| preset_ok(&s))) {
+            if preset.is_none()
+                || (!is_none(preset) && !as_str(preset).is_some_and(|s| preset_ok(&s)))
+            {
                 inv.push("interconnect.platform_preset".into());
             }
             if itype.as_deref() == Some("RoCE v2") {
@@ -263,9 +293,13 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
             _ => inv.push("nodes".into()),
         }
     }
-    let count = |role: &str| nodes.iter().flatten()
-        .filter(|node| as_str(node.get("role")).as_deref() == Some(role))
-        .count();
+    let count = |role: &str| {
+        nodes
+            .iter()
+            .flatten()
+            .filter(|node| as_str(node.get("role")).as_deref() == Some(role))
+            .count()
+    };
     let top = as_str(doc.get("topology"));
     if kind == "manifest" && top.as_deref() == Some("single") {
         if let Some(n) = &nodes {
@@ -274,7 +308,10 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
             }
         }
     }
-    if kind == "manifest" && top.as_deref() == Some("multi") && (count("main") != 1 || count("sub") < 1) {
+    if kind == "manifest"
+        && top.as_deref() == Some("multi")
+        && (count("main") != 1 || count("sub") < 1)
+    {
         inv.push("nodes.roster".into());
     }
     inv.sort();
@@ -366,8 +403,12 @@ fn hw_facts(doc: JsonRef<'_>) -> Facts {
     for f in INTERCONNECT_FIELDS {
         let v = ic_doc.and_then(|d| d.get(f));
         let c = if f == "hca_devices" {
-            let mut items: Vec<String> = v.and_then(JsonRef::items).into_iter().flatten()
-                .map(|x| scalar(Some(x))).collect();
+            let mut items: Vec<String> = v
+                .and_then(JsonRef::items)
+                .into_iter()
+                .flatten()
+                .map(|x| scalar(Some(x)))
+                .collect();
             items.sort();
             Canon::L(items)
         } else if let (true, Some(items)) = (f == "gid_index", v.and_then(JsonRef::items)) {
@@ -384,10 +425,23 @@ fn hw_facts(doc: JsonRef<'_>) -> Facts {
         ic.push((f, c));
     }
     let nodes = doc.get("nodes");
-    let roster = nodes.and_then(JsonRef::items).into_iter().flatten()
-        .map(|n| NODE_COMPARE_FIELDS.iter().map(|f| scalar(n.get(f))).collect())
+    let roster = nodes
+        .and_then(JsonRef::items)
+        .into_iter()
+        .flatten()
+        .map(|n| {
+            NODE_COMPARE_FIELDS
+                .iter()
+                .map(|f| scalar(n.get(f)))
+                .collect()
+        })
         .collect();
-    Facts { top, ic, nodes_present: nodes.is_some(), nodes: roster }
+    Facts {
+        top,
+        ic,
+        nodes_present: nodes.is_some(),
+        nodes: roster,
+    }
 }
 
 fn interconnect_compared(a: &Facts, o: &Facts) -> bool {
@@ -451,7 +505,8 @@ fn evaluate(
         None => reasons.push(REASON_MANIFEST_ABSENT.into()),
         Some(m) => {
             let t = m.get("terraforming");
-            let is_true = |k: &str| t.and_then(|t| t.get(k)).and_then(JsonRef::boolean) == Some(true);
+            let is_true =
+                |k: &str| t.and_then(|t| t.get(k)).and_then(JsonRef::boolean) == Some(true);
             if !is_true("complete") || !is_true("branch_verified") {
                 reasons.push(REASON_FLAG_ABSENT.into());
             }
@@ -497,11 +552,17 @@ fn with(base: &Value, pairs: &[(&str, Value)]) -> Value {
 }
 fn without(base: &Value, key: &str) -> Value {
     let mut updated = base.clone();
-    updated.as_object_mut().expect("fixture object").shift_remove(key);
+    updated
+        .as_object_mut()
+        .expect("fixture object")
+        .shift_remove(key);
     updated
 }
 fn plist(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|s| repr_str(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        v.iter().map(|s| repr_str(s)).collect::<Vec<_>>().join(", ")
+    )
 }
 fn ev(m: Option<&Value>, o: Option<&Value>) -> Out {
     evaluate(m.map(JsonRef::Native), o.map(JsonRef::Native), "", None)
@@ -513,111 +574,349 @@ fn json_sorted(o: &Out) -> String {
 fn self_test() -> i32 {
     let mut cases: Vec<(String, bool, String)> = vec![];
     let mut chk = |n: &str, ok: bool, d: String| cases.push((n.to_string(), ok, d));
-    let base = j(r#"{"topology": "single", "cpu_arch": "aarch64", "cuda_version": "132", "gpus_per_node": 1,
+    let base = j(
+        r#"{"topology": "single", "cpu_arch": "aarch64", "cuda_version": "132", "gpus_per_node": 1,
         "gpu_model": "NVIDIA GB10", "interconnect": {"type": "generic-ethernet", "hca_devices": [], "gid_index": null,
         "socket_iface": null, "bandwidth_gbps": null, "platform_preset": null}, "nodes": [],
-        "terraforming": {"complete": true, "branch_verified": true, "scanned_at": "2026072000"}}"#);
+        "terraforming": {"complete": true, "branch_verified": true, "scanned_at": "2026072000"}}"#,
+    );
     let mut observed = json!({});
-    for k in ["topology", "cpu_arch", "cuda_version", "gpus_per_node", "gpu_model", "interconnect", "nodes"] {
+    for k in [
+        "topology",
+        "cpu_arch",
+        "cuda_version",
+        "gpus_per_node",
+        "gpu_model",
+        "interconnect",
+        "nodes",
+    ] {
         observed[k] = base[k].clone();
     }
     let fresh = ev(Some(&base), Some(&observed));
-    chk("fresh → preflight 불요", fresh.reasons == [REASON_FRESH] && !fresh.preflight_required, plist(&fresh.reasons));
-    chk("manifest 부재 → MANIFEST_ABSENT", ev(None, Some(&observed)).reasons == [REASON_MANIFEST_ABSENT], String::new());
-    let no_flag = with(&base, &[("terraforming", j(r#"{"complete": false, "branch_verified": true, "scanned_at": "2026072000"}"#))]);
-    chk("Flag 미발급 → FLAG_ABSENT", ev(Some(&no_flag), Some(&observed)).has_reason(REASON_FLAG_ABSENT), String::new());
-    let drifted = ev(Some(&base), Some(&with(&observed, &[("gpus_per_node", Value::from(2))])));
-    chk("HW 드리프트 → HW_DRIFT + 필드명 보고",
-        drifted.has_reason(REASON_HW_DRIFT) && drifted.drift_fields == ["gpus_per_node"], plist(&drifted.drift_fields));
-    let roce = j(r#"{"type": "RoCE v2", "hca_devices": ["roceP2p1s0f1", "rocep1s0f1"], "gid_index": 3,
-        "socket_iface": "enp1s0f1np1", "bandwidth_gbps": null, "platform_preset": null}"#);
-    let single_ic = ev(Some(&base), Some(&with(&observed, &[("interconnect", roce.clone())])));
-    chk("single + interconnect 발산(미사용 선언 ↔ 실측 RoCE) → HW_DRIFT 미발생",
-        single_ic.reasons == [REASON_FRESH] && single_ic.drift_fields.is_empty() && single_ic.hw_check == "evaluated"
+    chk(
+        "fresh → preflight 불요",
+        fresh.reasons == [REASON_FRESH] && !fresh.preflight_required,
+        plist(&fresh.reasons),
+    );
+    chk(
+        "manifest 부재 → MANIFEST_ABSENT",
+        ev(None, Some(&observed)).reasons == [REASON_MANIFEST_ABSENT],
+        String::new(),
+    );
+    let no_flag = with(
+        &base,
+        &[(
+            "terraforming",
+            j(r#"{"complete": false, "branch_verified": true, "scanned_at": "2026072000"}"#),
+        )],
+    );
+    chk(
+        "Flag 미발급 → FLAG_ABSENT",
+        ev(Some(&no_flag), Some(&observed)).has_reason(REASON_FLAG_ABSENT),
+        String::new(),
+    );
+    let drifted = ev(
+        Some(&base),
+        Some(&with(&observed, &[("gpus_per_node", Value::from(2))])),
+    );
+    chk(
+        "HW 드리프트 → HW_DRIFT + 필드명 보고",
+        drifted.has_reason(REASON_HW_DRIFT) && drifted.drift_fields == ["gpus_per_node"],
+        plist(&drifted.drift_fields),
+    );
+    let roce = j(
+        r#"{"type": "RoCE v2", "hca_devices": ["roceP2p1s0f1", "rocep1s0f1"], "gid_index": 3,
+        "socket_iface": "enp1s0f1np1", "bandwidth_gbps": null, "platform_preset": null}"#,
+    );
+    let single_ic = ev(
+        Some(&base),
+        Some(&with(&observed, &[("interconnect", roce.clone())])),
+    );
+    chk(
+        "single + interconnect 발산(미사용 선언 ↔ 실측 RoCE) → HW_DRIFT 미발생",
+        single_ic.reasons == [REASON_FRESH]
+            && single_ic.drift_fields.is_empty()
+            && single_ic.hw_check == "evaluated"
             && single_ic.notes.iter().any(|n| n.contains("interconnect")),
-        format!("{} drift={} notes={}", plist(&single_ic.reasons), plist(&single_ic.drift_fields), plist(&single_ic.notes)));
-    let plus = ev(Some(&base), Some(&with(&observed, &[("interconnect", roce.clone()), ("gpus_per_node", Value::from(2))])));
-    chk("single interconnect 제외가 다른 HW 축을 가리지 않음",
-        plus.has_reason(REASON_HW_DRIFT) && plus.drift_fields == ["gpus_per_node"], plist(&plus.drift_fields));
+        format!(
+            "{} drift={} notes={}",
+            plist(&single_ic.reasons),
+            plist(&single_ic.drift_fields),
+            plist(&single_ic.notes)
+        ),
+    );
+    let plus = ev(
+        Some(&base),
+        Some(&with(
+            &observed,
+            &[
+                ("interconnect", roce.clone()),
+                ("gpus_per_node", Value::from(2)),
+            ],
+        )),
+    );
+    chk(
+        "single interconnect 제외가 다른 HW 축을 가리지 않음",
+        plus.has_reason(REASON_HW_DRIFT) && plus.drift_fields == ["gpus_per_node"],
+        plist(&plus.drift_fields),
+    );
     let m = ev(Some(&base), Some(&observed));
-    chk("single + interconnect 일치 → 제외 note 는 그대로 표기(침묵 아님)",
-        m.notes.iter().any(|n| n.contains("interconnect")), plist(&m.notes));
+    chk(
+        "single + interconnect 일치 → 제외 note 는 그대로 표기(침묵 아님)",
+        m.notes.iter().any(|n| n.contains("interconnect")),
+        plist(&m.notes),
+    );
     let sk = ev(Some(&base), None);
-    chk("축 생략은 음성정직 표기", sk.hw_check == "skipped:no-observed", String::new());
-    let unk = ev(Some(&with(&base, &[("terraforming", j(r#"{"complete": true, "branch_verified": true, "scanned_at": "언젠가"}"#))])),
-        Some(&observed));
-    chk("불명 scanned_at 은 fail-closed",
-        unk.reasons == [REASON_MANIFEST_INVALID] && unk.preflight_required
-            && unk.invalid_fields.as_ref().is_some_and(|f| f.iter().any(|x| x == "terraforming.scanned_at")),
-        String::new());
-    let roster = j(r#"[{"role": "main", "host": "192.0.2.10"}, {"role": "sub", "host": "192.0.2.11"}]"#);
+    chk(
+        "축 생략은 음성정직 표기",
+        sk.hw_check == "skipped:no-observed",
+        String::new(),
+    );
+    let unk = ev(
+        Some(&with(
+            &base,
+            &[(
+                "terraforming",
+                j(r#"{"complete": true, "branch_verified": true, "scanned_at": "언젠가"}"#),
+            )],
+        )),
+        Some(&observed),
+    );
+    chk(
+        "불명 scanned_at 은 fail-closed",
+        unk.reasons == [REASON_MANIFEST_INVALID]
+            && unk.preflight_required
+            && unk
+                .invalid_fields
+                .as_ref()
+                .is_some_and(|f| f.iter().any(|x| x == "terraforming.scanned_at")),
+        String::new(),
+    );
+    let roster =
+        j(r#"[{"role": "main", "host": "192.0.2.10"}, {"role": "sub", "host": "192.0.2.11"}]"#);
     let obs_nn = without(&observed, "nodes");
     let inv_of = |o: &Out| o.invalid_fields.clone().unwrap_or_default();
-    let inv_disp = |o: &Out| o.invalid_fields.as_ref().map_or("None".to_string(), |f| plist(f));
-    let active = ev(Some(&with(&base, &[("nodes", roster.clone())])), Some(&obs_nn));
-    chk("single + sub-control 로스터 → 유효(HW 축 도달)",
+    let inv_disp = |o: &Out| {
+        o.invalid_fields
+            .as_ref()
+            .map_or("None".to_string(), |f| plist(f))
+    };
+    let active = ev(
+        Some(&with(&base, &[("nodes", roster.clone())])),
+        Some(&obs_nn),
+    );
+    chk(
+        "single + sub-control 로스터 → 유효(HW 축 도달)",
         active.reasons == [REASON_FRESH] && active.hw_check == "evaluated",
-        format!("{} hw={}", plist(&active.reasons), active.hw_check));
-    chk("single dormant(nodes:[]) → 여전히 유효", ev(Some(&base), Some(&observed)).reasons == [REASON_FRESH], String::new());
-    let main_only = ev(Some(&with(&base, &[("nodes", j(r#"[{"role": "main", "host": "192.0.2.10"}]"#))])), Some(&obs_nn));
-    chk("★single main 단독 로스터(서브 미등록) → 유효 · HW 축 도달",
+        format!("{} hw={}", plist(&active.reasons), active.hw_check),
+    );
+    chk(
+        "single dormant(nodes:[]) → 여전히 유효",
+        ev(Some(&base), Some(&observed)).reasons == [REASON_FRESH],
+        String::new(),
+    );
+    let main_only = ev(
+        Some(&with(
+            &base,
+            &[("nodes", j(r#"[{"role": "main", "host": "192.0.2.10"}]"#))],
+        )),
+        Some(&obs_nn),
+    );
+    chk(
+        "★single main 단독 로스터(서브 미등록) → 유효 · HW 축 도달",
         main_only.reasons == [REASON_FRESH] && main_only.hw_check == "evaluated",
-        format!("{} hw={} inv={}", plist(&main_only.reasons), main_only.hw_check, inv_disp(&main_only)));
-    let no_main = ev(Some(&with(&base, &[("nodes", j(r#"[{"role": "sub", "host": "192.0.2.11"}]"#))])), Some(&obs_nn));
-    chk("single 로스터에 main 부재 → nodes.roster fail-closed",
-        no_main.reasons == [REASON_MANIFEST_INVALID] && inv_of(&no_main).iter().any(|x| x == "nodes.roster"),
-        inv_disp(&no_main));
-    let two = ev(Some(&with(&base, &[("nodes", j(r#"[{"role": "main", "host": "192.0.2.10"}, {"role": "main", "host": "192.0.2.11"}]"#))])),
-        Some(&obs_nn));
-    chk("single 로스터 main 중복 → nodes.roster fail-closed", inv_of(&two).iter().any(|x| x == "nodes.roster"), inv_disp(&two));
-    let multi_ok = ev(Some(&with(&base, &[("topology", Value::from("multi")), ("nodes", roster.clone())])), None);
-    chk("multi 정상 로스터 → 유효(규칙 불변)", multi_ok.reasons == [REASON_FRESH], plist(&multi_ok.reasons));
-    let multi_no_sub = ev(Some(&with(&base, &[("topology", Value::from("multi")),
-        ("nodes", j(r#"[{"role": "main", "host": "192.0.2.10"}]"#))])), None);
-    chk("multi 로스터에 sub 부재 → fail-closed(완화되지 않음)",
-        inv_of(&multi_no_sub).iter().any(|x| x == "nodes.roster"), inv_disp(&multi_no_sub));
-    let ma = with(&base, &[("topology", Value::from("multi")), ("nodes", roster.clone())]);
+        format!(
+            "{} hw={} inv={}",
+            plist(&main_only.reasons),
+            main_only.hw_check,
+            inv_disp(&main_only)
+        ),
+    );
+    let no_main = ev(
+        Some(&with(
+            &base,
+            &[("nodes", j(r#"[{"role": "sub", "host": "192.0.2.11"}]"#))],
+        )),
+        Some(&obs_nn),
+    );
+    chk(
+        "single 로스터에 main 부재 → nodes.roster fail-closed",
+        no_main.reasons == [REASON_MANIFEST_INVALID]
+            && inv_of(&no_main).iter().any(|x| x == "nodes.roster"),
+        inv_disp(&no_main),
+    );
+    let two = ev(
+        Some(&with(
+            &base,
+            &[(
+                "nodes",
+                j(
+                    r#"[{"role": "main", "host": "192.0.2.10"}, {"role": "main", "host": "192.0.2.11"}]"#,
+                ),
+            )],
+        )),
+        Some(&obs_nn),
+    );
+    chk(
+        "single 로스터 main 중복 → nodes.roster fail-closed",
+        inv_of(&two).iter().any(|x| x == "nodes.roster"),
+        inv_disp(&two),
+    );
+    let multi_ok = ev(
+        Some(&with(
+            &base,
+            &[
+                ("topology", Value::from("multi")),
+                ("nodes", roster.clone()),
+            ],
+        )),
+        None,
+    );
+    chk(
+        "multi 정상 로스터 → 유효(규칙 불변)",
+        multi_ok.reasons == [REASON_FRESH],
+        plist(&multi_ok.reasons),
+    );
+    let multi_no_sub = ev(
+        Some(&with(
+            &base,
+            &[
+                ("topology", Value::from("multi")),
+                ("nodes", j(r#"[{"role": "main", "host": "192.0.2.10"}]"#)),
+            ],
+        )),
+        None,
+    );
+    chk(
+        "multi 로스터에 sub 부재 → fail-closed(완화되지 않음)",
+        inv_of(&multi_no_sub).iter().any(|x| x == "nodes.roster"),
+        inv_disp(&multi_no_sub),
+    );
+    let ma = with(
+        &base,
+        &[
+            ("topology", Value::from("multi")),
+            ("nodes", roster.clone()),
+        ],
+    );
     let mo = with(&obs_nn, &[("topology", Value::from("multi"))]);
-    let mic = ev(Some(&ma), Some(&with(&mo, &[("interconnect", roce.clone())])));
-    let mut want = vec!["interconnect.gid_index", "interconnect.hca_devices", "interconnect.socket_iface", "interconnect.type"];
+    let mic = ev(
+        Some(&ma),
+        Some(&with(&mo, &[("interconnect", roce.clone())])),
+    );
+    let mut want = vec![
+        "interconnect.gid_index",
+        "interconnect.hca_devices",
+        "interconnect.socket_iface",
+        "interconnect.type",
+    ];
     want.sort();
     let mut got: Vec<&str> = mic.drift_fields.iter().map(|s| s.as_str()).collect();
     got.sort();
     got.dedup();
-    chk("multi + interconnect 발산 → 여전히 HW_DRIFT(4필드 보고)",
-        mic.has_reason(REASON_HW_DRIFT) && got == want && !mic.notes.iter().any(|n| n.contains("interconnect")),
-        format!("{} notes={}", plist(&mic.drift_fields), plist(&mic.notes)));
-    chk("multi + interconnect 일치 → FRESH", ev(Some(&ma), Some(&mo)).reasons == [REASON_FRESH], String::new());
-    let mixed = ev(Some(&base), Some(&with(&observed, &[("topology", Value::from("multi")), ("interconnect", roce.clone())])));
-    chk("topology 갈림(single 선언 ↔ multi 관측) → 제외 미적용·fail-closed",
-        mixed.has_reason(REASON_HW_DRIFT) && mixed.drift_fields.iter().any(|x| x == "topology")
+    chk(
+        "multi + interconnect 발산 → 여전히 HW_DRIFT(4필드 보고)",
+        mic.has_reason(REASON_HW_DRIFT)
+            && got == want
+            && !mic.notes.iter().any(|n| n.contains("interconnect")),
+        format!("{} notes={}", plist(&mic.drift_fields), plist(&mic.notes)),
+    );
+    chk(
+        "multi + interconnect 일치 → FRESH",
+        ev(Some(&ma), Some(&mo)).reasons == [REASON_FRESH],
+        String::new(),
+    );
+    let mixed = ev(
+        Some(&base),
+        Some(&with(
+            &observed,
+            &[
+                ("topology", Value::from("multi")),
+                ("interconnect", roce.clone()),
+            ],
+        )),
+    );
+    chk(
+        "topology 갈림(single 선언 ↔ multi 관측) → 제외 미적용·fail-closed",
+        mixed.has_reason(REASON_HW_DRIFT)
+            && mixed.drift_fields.iter().any(|x| x == "topology")
             && mixed.drift_fields.iter().any(|x| x == "interconnect.type"),
-        plist(&mixed.drift_fields));
+        plist(&mixed.drift_fields),
+    );
     let drv_att = with(&base, &[("driver_version", Value::from("580.159.03"))]);
-    let drv_top = ev(Some(&drv_att), Some(&with(&observed, &[("driver_version", Value::from("580.173.02"))])));
-    chk("top-level driver bump → HW_DRIFT + 필드명 보고",
-        drv_top.has_reason(REASON_HW_DRIFT) && drv_top.drift_fields == ["driver_version"], plist(&drv_top.drift_fields));
-    let drv_same = ev(Some(&drv_att), Some(&with(&observed, &[("driver_version", Value::from("580.159.03"))])));
-    chk("driver 일치 → 드리프트 아님(비교가 실제로 물린다의 음성 대조)", drv_same.reasons == [REASON_FRESH], plist(&drv_same.reasons));
-    let rdrv = j(r#"[{"role": "main", "host": "192.0.2.10", "driver_version": "580.159.03"},
-        {"role": "sub", "host": "192.0.2.11", "driver_version": "580.159.03"}]"#);
-    let rbump = j(r#"[{"role": "main", "host": "192.0.2.10", "driver_version": "580.159.03"},
-        {"role": "sub", "host": "192.0.2.11", "driver_version": "580.173.02"}]"#);
-    let nd = ev(Some(&with(&base, &[("nodes", rdrv.clone())])), Some(&with(&observed, &[("nodes", rbump)])));
-    chk("서브 driver bump → nodes[1].driver_version HW_DRIFT",
-        nd.has_reason(REASON_HW_DRIFT) && nd.drift_fields == ["nodes[1].driver_version"], plist(&nd.drift_fields));
-    let one = ev(Some(&with(&base, &[("nodes", rdrv)])), Some(&with(&observed, &[("nodes", roster)])));
-    chk("한쪽만 driver_version 보유 → 무드리프트가 아니라 드리프트(침묵 폴드 금지)",
-        one.drift_fields == ["nodes[0].driver_version", "nodes[1].driver_version"], plist(&one.drift_fields));
-    let twice: Vec<String> = (0..2).map(|_| json_sorted(&ev(Some(&base), Some(&observed)))).collect();
-    chk("결정론(동일 입력 → 동일 출력)", twice[0] == twice[1], String::new());
+    let drv_top = ev(
+        Some(&drv_att),
+        Some(&with(
+            &observed,
+            &[("driver_version", Value::from("580.173.02"))],
+        )),
+    );
+    chk(
+        "top-level driver bump → HW_DRIFT + 필드명 보고",
+        drv_top.has_reason(REASON_HW_DRIFT) && drv_top.drift_fields == ["driver_version"],
+        plist(&drv_top.drift_fields),
+    );
+    let drv_same = ev(
+        Some(&drv_att),
+        Some(&with(
+            &observed,
+            &[("driver_version", Value::from("580.159.03"))],
+        )),
+    );
+    chk(
+        "driver 일치 → 드리프트 아님(비교가 실제로 물린다의 음성 대조)",
+        drv_same.reasons == [REASON_FRESH],
+        plist(&drv_same.reasons),
+    );
+    let rdrv = j(
+        r#"[{"role": "main", "host": "192.0.2.10", "driver_version": "580.159.03"},
+        {"role": "sub", "host": "192.0.2.11", "driver_version": "580.159.03"}]"#,
+    );
+    let rbump = j(
+        r#"[{"role": "main", "host": "192.0.2.10", "driver_version": "580.159.03"},
+        {"role": "sub", "host": "192.0.2.11", "driver_version": "580.173.02"}]"#,
+    );
+    let nd = ev(
+        Some(&with(&base, &[("nodes", rdrv.clone())])),
+        Some(&with(&observed, &[("nodes", rbump)])),
+    );
+    chk(
+        "서브 driver bump → nodes[1].driver_version HW_DRIFT",
+        nd.has_reason(REASON_HW_DRIFT) && nd.drift_fields == ["nodes[1].driver_version"],
+        plist(&nd.drift_fields),
+    );
+    let one = ev(
+        Some(&with(&base, &[("nodes", rdrv)])),
+        Some(&with(&observed, &[("nodes", roster)])),
+    );
+    chk(
+        "한쪽만 driver_version 보유 → 무드리프트가 아니라 드리프트(침묵 폴드 금지)",
+        one.drift_fields == ["nodes[0].driver_version", "nodes[1].driver_version"],
+        plist(&one.drift_fields),
+    );
+    let twice: Vec<String> = (0..2)
+        .map(|_| json_sorted(&ev(Some(&base), Some(&observed))))
+        .collect();
+    chk(
+        "결정론(동일 입력 → 동일 출력)",
+        twice[0] == twice[1],
+        String::new(),
+    );
     let failed = cases.iter().filter(|c| !c.1).count();
     for (name, ok, detail) in &cases {
-        let tail = if detail.is_empty() { String::new() } else { format!(" — {detail}") };
+        let tail = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" — {detail}")
+        };
         println!("{} {name}{tail}", if *ok { "PASS" } else { "FAIL" });
     }
     println!("--- {}/{} PASS", cases.len() - failed, cases.len());
-    if failed == 0 { EXIT_OK } else { 1 }
+    if failed == 0 {
+        EXIT_OK
+    } else {
+        1
+    }
 }
 
 pub static SPEC: Spec = Spec {
@@ -656,7 +955,9 @@ pub fn main(args: &[String]) -> i32 {
         return self_test();
     }
     let Some(topology) = a.text(1) else {
-        eprintln!("usage: --topology single|multi 필요(브랜치 추론 ✗ — 토폴로지는 manifest 통로 선택자)");
+        eprintln!(
+            "usage: --topology single|multi 필요(브랜치 추론 ✗ — 토폴로지는 manifest 통로 선택자)"
+        );
         return EXIT_USAGE;
     };
     let repo = a.text(2).unwrap_or(".");
@@ -687,7 +988,10 @@ pub fn main(args: &[String]) -> i32 {
         let loaded = match std::fs::read(op) {
             Ok(b) => encoding::decode_utf8(&b)
                 .map_err(|e| e.to_string())
-                .and_then(|t| OpenJson::parse(&crate::agent_control::pyhelp::file_text(t)).map_err(|e| e.to_string())),
+                .and_then(|t| {
+                    OpenJson::parse(&crate::agent_control::pyhelp::file_text(t))
+                        .map_err(|e| e.to_string())
+                }),
             Err(e) => Err(crate::pathfmt::os_error(&e, op)),
         };
         match loaded {
@@ -701,7 +1005,12 @@ pub fn main(args: &[String]) -> i32 {
             }
         }
     }
-    let r = evaluate(manifest.as_ref().map(JsonRef::Native), observed.as_ref().map(OpenJson::as_ref), &path, Some(topology));
+    let r = evaluate(
+        manifest.as_ref().map(JsonRef::Native),
+        observed.as_ref().map(OpenJson::as_ref),
+        &path,
+        Some(topology),
+    );
     print_json(&r);
     if r.has_reason(REASON_OBSERVED_INVALID) {
         return EXIT_USAGE;
@@ -723,9 +1032,18 @@ mod tests {
 
     #[test]
     fn retired_age_options_are_usage_errors() {
-        assert_eq!(run(&["--topology", "single", "--now", "2026-07-25"]), EXIT_USAGE);
-        assert_eq!(run(&["--topology", "single", "--max-age-days", "30"]), EXIT_USAGE);
-        assert_eq!(run(&["--topology", "single", "--now=2026-07-25"]), EXIT_USAGE);
+        assert_eq!(
+            run(&["--topology", "single", "--now", "2026-07-25"]),
+            EXIT_USAGE
+        );
+        assert_eq!(
+            run(&["--topology", "single", "--max-age-days", "30"]),
+            EXIT_USAGE
+        );
+        assert_eq!(
+            run(&["--topology", "single", "--now=2026-07-25"]),
+            EXIT_USAGE
+        );
     }
 
     #[test]
@@ -735,10 +1053,25 @@ mod tests {
 
     #[test]
     fn a_stamp_date_is_a_calendar_day_or_a_day_and_hour() {
-        for good in ["2026-07-20", "2024-02-29", "2026-12-31", "2026072000", "2026072023"] {
+        for good in [
+            "2026-07-20",
+            "2024-02-29",
+            "2026-12-31",
+            "2026072000",
+            "2026072023",
+        ] {
             assert!(is_stamp_date(Some(JsonRef::Native(&json!(good)))), "{good}");
         }
-        for bad in ["2026-02-30", "2025-02-29", "2026-13-01", "2026-00-10", "2026072024", "2026130100", "2026-7-20", "20260720"] {
+        for bad in [
+            "2026-02-30",
+            "2025-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026072024",
+            "2026130100",
+            "2026-7-20",
+            "20260720",
+        ] {
             assert!(!is_stamp_date(Some(JsonRef::Native(&json!(bad)))), "{bad}");
         }
         assert!(!is_stamp_date(None));

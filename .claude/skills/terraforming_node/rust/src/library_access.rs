@@ -5,13 +5,16 @@
 //! change the Main's authorized_keys and need the human approval transcript (`--approved-by`, HITL every time).
 //! Exit: 0 success · 2 input error · 3 blocked (preflight failure · approval missing) · 1 uncaught exception of the original.
 
+use crate::agent_control::pyhelp::{dict, dumps_unicode, get, s, str_of, truthy, type_name};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::proc;
-use crate::agent_control::pyhelp::{dict, dumps_unicode, get, s, str_of, truthy, type_name};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::{json, serde_json::{json, Map, Value}};
 use agent_runtime_support::yaml;
+use agent_runtime_support::{
+    json,
+    serde_json::{json, Map, Value},
+};
 use std::path::{Path, PathBuf};
 
 pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway";
@@ -59,11 +62,7 @@ pub fn repo() -> PathBuf {
 /// The ssh transport (replaceable in the self-test, like the original's module-level `_ssh`).
 pub type Ssh<'a> = &'a dyn Fn(&Value, &str, Option<&str>) -> Result<proc::Completed, Raised>;
 
-pub fn real_ssh(
-    sub: &Value,
-    remote: &str,
-    stdin: Option<&str>,
-) -> Result<proc::Completed, Raised> {
+pub fn real_ssh(sub: &Value, remote: &str, stdin: Option<&str>) -> Result<proc::Completed, Raised> {
     let mut argv: Vec<String> = vec!["ssh".into()];
     argv.extend(SSH_HARDENING.iter().map(|x| x.to_string()));
     argv.push(SSH_LAST.into());
@@ -101,8 +100,7 @@ fn nodes(man: &Value, node_id: &str) -> Result<(Value, Value), Stop> {
             return Err(not_dict(n).into());
         }
     }
-    let role =
-        |n: &Value, r: &str| n.get("role").and_then(Value::as_str) == Some(r);
+    let role = |n: &Value, r: &str| n.get("role").and_then(Value::as_str) == Some(r);
     let main = list.iter().find(|n| role(n, "main")).cloned();
     let subs: Vec<&Value> = list.iter().filter(|n| role(n, "sub")).collect();
     let id_of = |n: &Value| match get(n, "node_id") {
@@ -140,14 +138,17 @@ fn executable_elf(path: &Path) -> bool {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
 
-    let Ok(metadata) = path.metadata() else { return false };
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
     if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
         return false;
     }
     let mut magic = [0; 4];
     std::fs::File::open(path)
         .and_then(|mut file| file.read_exact(&mut magic))
-        .is_ok() && &magic == b"\x7fELF"
+        .is_ok()
+        && &magic == b"\x7fELF"
 }
 fn home_of(l: &str) -> Option<&str> {
     let r = l.strip_prefix("HOME=")?;
@@ -167,12 +168,18 @@ fn tail_chars(t: &str, n: usize) -> String {
 pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value>, Raised> {
     let mut reasons: Vec<String> = vec![];
     let mut facts = Map::new();
-    for (fact, rel) in [("main_gateway", GATEWAY_REL), ("main_wiki_desk", WIKI_CLI_REL)] {
+    for (fact, rel) in [
+        ("main_gateway", GATEWAY_REL),
+        ("main_wiki_desk", WIKI_CLI_REL),
+    ] {
         let path = repo.join(rel);
         let ready = executable_elf(&path);
         facts.insert(fact.into(), if ready { json!(path) } else { Value::Null });
         if !ready {
-            reasons.push(format!("메인 wiki-desk 실행 ELF 부재/비정상: {} — build_rust_packages.sh 선행", path.display()));
+            reasons.push(format!(
+                "메인 wiki-desk 실행 ELF 부재/비정상: {} — build_rust_packages.sh 선행",
+                path.display()
+            ));
         }
     }
     for tool in ["flock", "rsync", "rrsync"] {
@@ -186,7 +193,10 @@ pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value
                 .into(),
         );
     }
-    let sub_cli = shquote(&format!("{}/{WIKI_CLI_REL}", display_opt(get(sub, "work_dir"))));
+    let sub_cli = shquote(&format!(
+        "{}/{WIKI_CLI_REL}",
+        display_opt(get(sub, "work_dir"))
+    ));
     let probe = format!(
         r#"tool={sub_cli}; if [[ -f "$tool" && -x "$tool" ]] && IFS= read -r -N 4 magic < "$tool" && [[ "$magic" = $'\177ELF' ]]; then echo wiki-desk-ok; fi; command -v rsync >/dev/null && echo rsync-ok; printf 'HOME=%s\n' "$HOME""#
     );
@@ -202,7 +212,8 @@ pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value
         let ready = out.lines().any(|line| line == "wiki-desk-ok");
         facts.insert("sub_wiki_desk".into(), json!(ready));
         if !ready {
-            reasons.push("서브 wiki-desk 실행 ELF 부재/비정상 — build_rust_packages.sh 선행".into());
+            reasons
+                .push("서브 wiki-desk 실행 ELF 부재/비정상 — build_rust_packages.sh 선행".into());
         }
         if !out.contains("rsync-ok") {
             reasons.push("서브에 rsync 가 없다(반입 불가)".into());
@@ -227,11 +238,7 @@ fn is_node_id(id: &str) -> bool {
 }
 
 /// One authorized_keys line — only values that cannot carry shell metacharacters.
-pub fn gateway_line(
-    repo: &Path,
-    node_id: &str,
-    pubkey: &str,
-) -> Result<String, String> {
+pub fn gateway_line(repo: &Path, node_id: &str, pubkey: &str) -> Result<String, String> {
     if !is_node_id(node_id) || node_id == "main" {
         return Err(format!("node_id 형식 오류: {}", crate::bb::repr(node_id)));
     }
@@ -240,7 +247,9 @@ pub fn gateway_line(
         return Err("서브 공개키가 ed25519 한 줄이 아니다".into());
     }
     let path = repo.join(GATEWAY_REL);
-    let path = path.to_str().ok_or("게이트웨이 명령 경로가 UTF-8 이 아니다")?;
+    let path = path
+        .to_str()
+        .ok_or("게이트웨이 명령 경로가 UTF-8 이 아니다")?;
     if path.contains(['"', '\'', '\\', '\r', '\n']) {
         return Err("게이트웨이 명령 경로에 인용 문자가 있다".into());
     }
@@ -457,7 +466,10 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     let sub_man_path = man_path.parent().unwrap().join("sub_manifest.yaml");
     if a.plan {
         let facts = preflight(&sub, repo, ssh)?;
-        let blocked = facts.get("blocked").and_then(Value::as_array).is_some_and(|reasons| !reasons.is_empty());
+        let blocked = facts
+            .get("blocked")
+            .and_then(Value::as_array)
+            .is_some_and(|reasons| !reasons.is_empty());
         let will = vec![
             "서브 전용 키 생성(없으면) · 공개키 회수".to_string(),
             "메인 호스트 키 → 서브 known_hosts".into(),
@@ -485,8 +497,9 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         if ak.is_file() {
             write_text(&ak, &replace_marked(&read_text(&ak)?, &a.node, None))?;
         }
-        let gone = aps.shift_remove(&a.node)
-            .filter(|x| truthy(x))
+        let gone = aps
+            .shift_remove(&a.node)
+            .filter(truthy)
             .unwrap_or(Value::Object(Map::new()));
         if virtual_ {
             let kf = match get(&gone, "identity_file") {
@@ -515,11 +528,18 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         return Ok(0);
     }
     let facts = preflight(&sub, repo, ssh)?;
-    if let Some(reasons) = facts.get("blocked").and_then(Value::as_array).filter(|reasons| !reasons.is_empty()) {
+    if let Some(reasons) = facts
+        .get("blocked")
+        .and_then(Value::as_array)
+        .filter(|reasons| !reasons.is_empty())
+    {
         let reasons: Vec<_> = reasons.iter().filter_map(Value::as_str).collect();
         return Err(Stop::Blocked(reasons.join("; ")));
     }
-    let home_sub = facts.get("sub_home").and_then(Value::as_str).unwrap_or("None");
+    let home_sub = facts
+        .get("sub_home")
+        .and_then(Value::as_str)
+        .unwrap_or("None");
     let key = format!("{home_sub}/.ssh/{}", key_name(&a.node, virtual_));
     let r = ssh(
         &sub,
@@ -708,7 +728,11 @@ fn self_test(repo: &Path) -> i32 {
         ("node_id", s("sub")),
     ]);
     chk(lib.as_ref() == Some(&want), "서브 library 블록 = wiki-desk accessor.rs 스키마(transport·host·user·repo_root·wiki_dir·identity_file·known_hosts·node_id)");
-    let fake_sub = dict(vec![("ssh_user", s("u")), ("host", s("h")), ("work_dir", s("/w/sub"))]);
+    let fake_sub = dict(vec![
+        ("ssh_user", s("u")),
+        ("host", s("h")),
+        ("work_dir", s("/w/sub")),
+    ]);
     for (out, want) in [
         ("rsync-ok\nHOME=/h\n", "서브 wiki-desk 실행 ELF 부재/비정상"),
         ("wiki-desk-ok\nHOME=/h\n", "서브에 rsync 가 없다"),
@@ -724,7 +748,15 @@ fn self_test(repo: &Path) -> i32 {
         let blocked = preflight(&fake_sub, repo, &fake)
             .ok()
             .and_then(|f| f.get("blocked").cloned());
-        let hit = blocked.as_ref().and_then(Value::as_array).is_some_and(|items| items.iter().filter_map(Value::as_str).any(|reason| reason.contains(want)));
+        let hit = blocked
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|reason| reason.contains(want))
+            });
         chk(
             hit,
             &format!("사전검사 차단 사유: {want} ({})", py::split_ws(out)[0]),
@@ -740,7 +772,15 @@ fn self_test(repo: &Path) -> i32 {
     let blocked = preflight(&fake_sub, repo, &fine)
         .ok()
         .and_then(|f| f.get("blocked").cloned());
-    let none_sub = blocked.as_ref().and_then(Value::as_array).is_some_and(|items| !items.iter().filter_map(Value::as_str).any(|reason| reason.contains("서브")));
+    let none_sub = blocked
+        .as_ref()
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|reason| reason.contains("서브"))
+        });
     chk(none_sub, "서브 조건 충족 → 서브 쪽 차단 사유 없음");
     chk(
         key_name("sub", false) == KEY_NAME && key_name("sub2", true) == "wiki_desk_sub2_ed25519",

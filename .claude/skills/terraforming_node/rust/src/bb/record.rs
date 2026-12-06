@@ -30,13 +30,20 @@ impl Exact {
         match value.kind() {
             Kind::Null => Self::Null,
             Kind::Bool(flag) => Self::Bool(flag),
-            Kind::Number(Number::Integer(digits)) => Self::Integer(normalize_integer(digits).into()),
-            Kind::Number(Number::Float(text)) => Self::Float(text.parse().expect("validated float")),
+            Kind::Number(Number::Integer(digits)) => {
+                Self::Integer(normalize_integer(digits).into())
+            }
+            Kind::Number(Number::Float(text)) => {
+                Self::Float(text.parse().expect("validated float"))
+            }
             Kind::String(text) => Self::String(text.clone().into_owned()),
             Kind::Array(items) => Self::Array(items.iter().map(Self::decode).collect()),
-            Kind::Object(fields) => Self::Object(fields.iter().map(|(key, item)| {
-                (key.clone().into_owned(), Self::decode(item))
-            }).collect()),
+            Kind::Object(fields) => Self::Object(
+                fields
+                    .iter()
+                    .map(|(key, item)| (key.clone().into_owned(), Self::decode(item)))
+                    .collect(),
+            ),
         }
     }
 
@@ -48,7 +55,11 @@ impl Exact {
             Value::Number(n) if n.is_f64() => Self::Float(n.as_f64().unwrap()),
             Value::Number(n) => Self::Integer(n.to_string()),
             Value::Array(v) => Self::Array(v.into_iter().map(Self::from_native).collect()),
-            Value::Object(v) => Self::Object(v.into_iter().map(|(k, v)| (k.into(), Self::from_native(v))).collect()),
+            Value::Object(v) => Self::Object(
+                v.into_iter()
+                    .map(|(k, v)| (k.into(), Self::from_native(v)))
+                    .collect(),
+            ),
         }
     }
 
@@ -66,7 +77,11 @@ impl Exact {
 }
 
 pub(crate) fn normalize_integer(text: &str) -> &str {
-    if text == "-0" { "0" } else { text }
+    if text == "-0" {
+        "0"
+    } else {
+        text
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -88,14 +103,21 @@ impl<'a> TextRef<'a> {
             Self::Native(text) => (text, None),
             Self::Exact(text) => ("", Some(text)),
         };
-        native.chars().map(u32::from).chain(exact.into_iter().flat_map(Text::code_points))
+        native
+            .chars()
+            .map(u32::from)
+            .chain(exact.into_iter().flat_map(Text::code_points))
     }
 
     pub(crate) fn lossy(self) -> Cow<'a, str> {
         if let Some(text) = self.as_str() {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(self.code_points().map(|p| char::from_u32(p).unwrap_or('\u{fffd}')).collect())
+            Cow::Owned(
+                self.code_points()
+                    .map(|p| char::from_u32(p).unwrap_or('\u{fffd}'))
+                    .collect(),
+            )
         }
     }
 
@@ -171,17 +193,25 @@ impl OpenJson {
         for item in items.by_ref() {
             match item {
                 Self::Native(value) => native.push(value),
-                Self::Historical(value) => return Self::Historical(Exact::Array(
-                    native.into_iter().map(Exact::from_native).chain([value])
-                        .chain(items.map(Self::into_exact)).collect(),
-                )),
+                Self::Historical(value) => {
+                    return Self::Historical(Exact::Array(
+                        native
+                            .into_iter()
+                            .map(Exact::from_native)
+                            .chain([value])
+                            .chain(items.map(Self::into_exact))
+                            .collect(),
+                    ))
+                }
             }
         }
         Self::Native(Value::Array(native))
     }
 
     pub(crate) fn float(value: f64) -> Self {
-        JsonNumber::from_f64(value).map_or(Self::Historical(Exact::Float(value)), |n| Self::Native(Value::Number(n)))
+        JsonNumber::from_f64(value).map_or(Self::Historical(Exact::Float(value)), |n| {
+            Self::Native(Value::Number(n))
+        })
     }
 
     pub(crate) fn integer(digits: String) -> Self {
@@ -198,7 +228,9 @@ impl OpenJson {
             }
             (record @ Self::Native(Value::Object(_)), Self::Historical(value)) => {
                 let mut exact = std::mem::replace(record, Self::Native(Value::Null)).into_exact();
-                let Exact::Object(fields) = &mut exact else { unreachable!() };
+                let Exact::Object(fields) = &mut exact else {
+                    unreachable!()
+                };
                 Exact::set(fields, key.to_owned().into(), value);
                 *record = Self::Historical(exact);
             }
@@ -220,7 +252,11 @@ impl OpenJson {
 }
 
 fn native_integer(digits: &str) -> Option<Value> {
-    digits.parse::<i64>().ok().map(Value::from).or_else(|| digits.parse::<u64>().ok().map(Value::from))
+    digits
+        .parse::<i64>()
+        .ok()
+        .map(Value::from)
+        .or_else(|| digits.parse::<u64>().ok().map(Value::from))
 }
 
 #[derive(Clone, Copy)]
@@ -235,11 +271,12 @@ impl ScalarNumber<'_> {
         match (self, other) {
             (Self::Float(a), Self::Float(b)) => a == b,
             (Self::Float(float), integer) | (integer, Self::Float(float)) => {
-                float.fract() == 0.0 && match integer {
-                    Self::Integer(value) => float as i128 == value,
-                    Self::Wide(digits) => normalize_integer(&format!("{float:.0}")) == digits,
-                    Self::Float(_) => unreachable!(),
-                }
+                float.fract() == 0.0
+                    && match integer {
+                        Self::Integer(value) => float as i128 == value,
+                        Self::Wide(digits) => normalize_integer(&format!("{float:.0}")) == digits,
+                        Self::Float(_) => unreachable!(),
+                    }
             }
             _ => self.strict_eq(other),
         }
@@ -249,8 +286,8 @@ impl ScalarNumber<'_> {
         match (self, other) {
             (Self::Integer(a), Self::Integer(b)) => a == b,
             (Self::Wide(a), Self::Wide(b)) => a == b,
-            (Self::Wide(digits), Self::Integer(value)) | (Self::Integer(value), Self::Wide(digits)) =>
-                digits.parse::<i128>() == Ok(value),
+            (Self::Wide(digits), Self::Integer(value))
+            | (Self::Integer(value), Self::Wide(digits)) => digits.parse::<i128>() == Ok(value),
             (Self::Float(a), Self::Float(b)) => a == b,
             _ => false,
         }
@@ -269,7 +306,8 @@ impl<'a> JsonRef<'a> {
     pub(crate) fn get(self, key: &str) -> Option<Self> {
         match self {
             Self::Native(value) => value.get(key).map(Self::Native),
-            Self::Historical(Exact::Object(fields)) => fields.iter()
+            Self::Historical(Exact::Object(fields)) => fields
+                .iter()
                 .find(|(name, _)| name.as_str() == Some(key))
                 .map(|(_, value)| Self::Historical(value)),
             _ => None,
@@ -346,7 +384,10 @@ impl<'a> JsonRef<'a> {
         }
         match self {
             Self::Historical(Exact::Object(_)) => {
-                let entries: Vec<_> = self.entries().map(|(k,v)| format!("{}: {}", k.repr(), v.repr())).collect();
+                let entries: Vec<_> = self
+                    .entries()
+                    .map(|(k, v)| format!("{}: {}", k.repr(), v.repr()))
+                    .collect();
                 format!("{{{}}}", entries.join(", "))
             }
             Self::Historical(Exact::Array(_)) => {
@@ -365,15 +406,24 @@ impl<'a> JsonRef<'a> {
     }
 
     pub(crate) fn is_object(self) -> bool {
-        matches!(self, Self::Native(Value::Object(_)) | Self::Historical(Exact::Object(_)))
+        matches!(
+            self,
+            Self::Native(Value::Object(_)) | Self::Historical(Exact::Object(_))
+        )
     }
 
     pub(crate) fn is_array(self) -> bool {
-        matches!(self, Self::Native(Value::Array(_)) | Self::Historical(Exact::Array(_)))
+        matches!(
+            self,
+            Self::Native(Value::Array(_)) | Self::Historical(Exact::Array(_))
+        )
     }
 
     pub(crate) fn is_null(self) -> bool {
-        matches!(self, Self::Native(Value::Null) | Self::Historical(Exact::Null))
+        matches!(
+            self,
+            Self::Native(Value::Null) | Self::Historical(Exact::Null)
+        )
     }
 
     pub(crate) fn entries(self) -> impl Iterator<Item = (TextRef<'a>, Self)> + 'a {
@@ -382,12 +432,22 @@ impl<'a> JsonRef<'a> {
             Self::Historical(Exact::Object(fields)) => (None, Some(fields)),
             _ => (None, None),
         };
-        native.into_iter().flatten().map(|(k, v)| (TextRef::Native(k), Self::Native(v)))
-            .chain(exact.into_iter().flatten().map(|(k, v)| (TextRef::Exact(k), Self::Historical(v))))
+        native
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (TextRef::Native(k), Self::Native(v)))
+            .chain(
+                exact
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (TextRef::Exact(k), Self::Historical(v))),
+            )
     }
 
     pub(crate) fn fields(self) -> Vec<(Cow<'a, str>, Self)> {
-        self.entries().map(|(key, value)| (key.lossy(), value)).collect()
+        self.entries()
+            .map(|(key, value)| (key.lossy(), value))
+            .collect()
     }
 
     pub(crate) fn elements(self) -> impl Iterator<Item = Self> + 'a {
@@ -396,7 +456,10 @@ impl<'a> JsonRef<'a> {
             Self::Historical(Exact::Array(items)) => (None, Some(items)),
             _ => (None, None),
         };
-        native.into_iter().flatten().map(Self::Native)
+        native
+            .into_iter()
+            .flatten()
+            .map(Self::Native)
             .chain(exact.into_iter().flatten().map(Self::Historical))
     }
 
@@ -409,7 +472,11 @@ impl<'a> JsonRef<'a> {
             return match number {
                 ScalarNumber::Float(n) => {
                     let n = trunc_float(n)?;
-                    Ok(if n == 0.0 { "0".into() } else { format!("{n:.0}") })
+                    Ok(if n == 0.0 {
+                        "0".into()
+                    } else {
+                        format!("{n:.0}")
+                    })
                 }
                 _ => Ok(number.repr()),
             };
@@ -420,14 +487,22 @@ impl<'a> JsonRef<'a> {
         if let Some(text) = self.string() {
             return match text.as_str() {
                 Some(text) => parse_integer(text),
-                None => Err(Raised::new("ValueError", &format!(
-                    "invalid literal for int() with base 10: {}", text.repr().chars().take(200).collect::<String>()
-                ))),
+                None => Err(Raised::new(
+                    "ValueError",
+                    &format!(
+                        "invalid literal for int() with base 10: {}",
+                        text.repr().chars().take(200).collect::<String>()
+                    ),
+                )),
             };
         }
-        Err(Raised::new("TypeError", &format!(
-            "int() argument must be a string, a bytes-like object or a real number, not '{}'", self.type_name()
-        )))
+        Err(Raised::new(
+            "TypeError",
+            &format!(
+                "int() argument must be a string, a bytes-like object or a real number, not '{}'",
+                self.type_name()
+            ),
+        ))
     }
 
     pub(crate) fn to_owned(self) -> OpenJson {
@@ -436,7 +511,7 @@ impl<'a> JsonRef<'a> {
             Self::Historical(value) => match self.project() {
                 Ok(native) => OpenJson::Native(native),
                 Err(_) => OpenJson::Historical(value.clone()),
-            }
+            },
         }
     }
 
@@ -445,14 +520,24 @@ impl<'a> JsonRef<'a> {
             return a.code_points().eq(b.code_points());
         }
         let number = |value: Self| {
-            value.number().or_else(|| numeric.then(|| value.boolean()).flatten()
-                .map(|flag| ScalarNumber::Integer(i128::from(flag))))
+            value.number().or_else(|| {
+                numeric
+                    .then(|| value.boolean())
+                    .flatten()
+                    .map(|flag| ScalarNumber::Integer(i128::from(flag)))
+            })
         };
         if let (Some(a), Some(b)) = (number(self), number(other)) {
-            return if numeric { a.numeric_eq(b) } else { a.strict_eq(b) };
+            return if numeric {
+                a.numeric_eq(b)
+            } else {
+                a.strict_eq(b)
+            };
         }
         self.is_null() && other.is_null()
-            || self.boolean().is_some_and(|flag| other.boolean() == Some(flag))
+            || self
+                .boolean()
+                .is_some_and(|flag| other.boolean() == Some(flag))
     }
 
     pub(crate) fn strict_eq(self, other: Self) -> bool {
@@ -473,16 +558,20 @@ impl<'a> JsonRef<'a> {
         }
         if self.is_object() && other.is_object() {
             return self.entries().count() == other.entries().count()
-                && self.entries().all(|(key, value)| other.entries().any(|(other_key, item)| {
-                    key.code_points().eq(other_key.code_points()) && value.numeric_eq(item)
-                }));
+                && self.entries().all(|(key, value)| {
+                    other.entries().any(|(other_key, item)| {
+                        key.code_points().eq(other_key.code_points()) && value.numeric_eq(item)
+                    })
+                });
         }
         self.scalar_eq(other, true)
     }
 
     pub(crate) fn has_surrogate(self) -> bool {
         self.string().is_some_and(|text| text.as_str().is_none())
-            || self.entries().any(|(key, value)| key.as_str().is_none() || value.has_surrogate())
+            || self
+                .entries()
+                .any(|(key, value)| key.as_str().is_none() || value.has_surrogate())
             || self.elements().any(Self::has_surrogate)
     }
 
@@ -492,18 +581,32 @@ impl<'a> JsonRef<'a> {
 
     fn project_at(self, path: &mut String) -> Result<Value, ProjectionError> {
         let Self::Historical(value) = self else {
-            let Self::Native(value) = self else { unreachable!() };
+            let Self::Native(value) = self else {
+                unreachable!()
+            };
             return Ok(value.clone());
         };
-        let error = |path: &str, kind| ProjectionError { path: path.into(), kind };
+        let error = |path: &str, kind| ProjectionError {
+            path: path.into(),
+            kind,
+        };
         match value {
             Exact::Null => Ok(Value::Null),
             Exact::Bool(flag) => Ok(Value::Bool(*flag)),
-            Exact::Integer(n) => native_integer(n).ok_or_else(|| error(path,
-                ProjectionKind::Integer { digits: n.trim_start_matches('-').len() })),
-            Exact::Float(n) => JsonNumber::from_f64(*n).map(Value::Number)
+            Exact::Integer(n) => native_integer(n).ok_or_else(|| {
+                error(
+                    path,
+                    ProjectionKind::Integer {
+                        digits: n.trim_start_matches('-').len(),
+                    },
+                )
+            }),
+            Exact::Float(n) => JsonNumber::from_f64(*n)
+                .map(Value::Number)
                 .ok_or_else(|| error(path, ProjectionKind::NonFinite)),
-            Exact::String(t) => t.as_str().map(|t| Value::String(t.into()))
+            Exact::String(t) => t
+                .as_str()
+                .map(|t| Value::String(t.into()))
                 .ok_or_else(|| error(path, ProjectionKind::Surrogate)),
             Exact::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -519,7 +622,9 @@ impl<'a> JsonRef<'a> {
             Exact::Object(fields) => {
                 let mut out = Map::new();
                 for (key, value) in fields {
-                    let key = key.as_str().ok_or_else(|| error(path, ProjectionKind::Surrogate))?;
+                    let key = key
+                        .as_str()
+                        .ok_or_else(|| error(path, ProjectionKind::Surrogate))?;
                     let end = path.len();
                     path.push('.');
                     path.push_str(key);
@@ -532,10 +637,18 @@ impl<'a> JsonRef<'a> {
     }
 }
 
-fn same_sequence<T>(mut a: impl Iterator<Item = T>, mut b: impl Iterator<Item = T>, equal: impl Fn(T, T) -> bool) -> bool {
+fn same_sequence<T>(
+    mut a: impl Iterator<Item = T>,
+    mut b: impl Iterator<Item = T>,
+    equal: impl Fn(T, T) -> bool,
+) -> bool {
     loop {
         match (a.next(), b.next()) {
-            (Some(a), Some(b)) => { if !equal(a, b) { return false; } }
+            (Some(a), Some(b)) => {
+                if !equal(a, b) {
+                    return false;
+                }
+            }
             (None, None) => return true,
             _ => return false,
         }
@@ -559,9 +672,14 @@ impl fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let at = &self.path;
         match self.kind {
-            ProjectionKind::Integer { digits } => write!(f, "{at}: an integer of {digits} digits does not fit i64 or u64"),
+            ProjectionKind::Integer { digits } => write!(
+                f,
+                "{at}: an integer of {digits} digits does not fit i64 or u64"
+            ),
             ProjectionKind::NonFinite => write!(f, "{at}: a NaN or infinite float is not JSON"),
-            ProjectionKind::Surrogate => write!(f, "{at}: a string with a lone surrogate is not UTF-8"),
+            ProjectionKind::Surrogate => {
+                write!(f, "{at}: a string with a lone surrogate is not UTF-8")
+            }
         }
     }
 }

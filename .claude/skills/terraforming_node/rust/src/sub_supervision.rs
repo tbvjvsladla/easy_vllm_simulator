@@ -62,7 +62,8 @@ pub fn selects(argv: &[String]) -> bool {
 }
 
 fn read_json(path: &str) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(path).map_err(|error| format!("{path} 를 읽을 수 없다: {error}"))?;
+    let raw = std::fs::read_to_string(path)
+        .map_err(|error| format!("{path} 를 읽을 수 없다: {error}"))?;
     serde_json::from_str(&raw).map_err(|_| format!("{path} 가 JSON 이 아니다"))
 }
 
@@ -91,18 +92,27 @@ pub fn verify_main(argv: &[String]) -> i32 {
             }
         };
         let Some(value) = argv.get(index + 1) else {
-            eprintln!("[verify-sub-assembly] {} 의 값이 없다 — {USAGE}", argv[index]);
+            eprintln!(
+                "[verify-sub-assembly] {} 의 값이 없다 — {USAGE}",
+                argv[index]
+            );
             return 2;
         };
         *slot = Some(value.clone());
         index += 2;
     }
     let (Some(manifest), Some(peer), Some(at)) = (manifest, peer, at) else {
-        eprintln!("[verify-sub-assembly] --manifest·--peer-facts·--confirmed-at 가 필요하다 — {USAGE}");
+        eprintln!(
+            "[verify-sub-assembly] --manifest·--peer-facts·--confirmed-at 가 필요하다 — {USAGE}"
+        );
         return 2;
     };
     let inputs = (|| -> Result<(Value, Value, Value), String> {
-        Ok((read_json(&report_path)?, load_manifest(&manifest)?, read_json(&peer)?))
+        Ok((
+            read_json(&report_path)?,
+            load_manifest(&manifest)?,
+            read_json(&peer)?,
+        ))
     })();
     let (report, main_manifest, peer_facts) = match inputs {
         Ok(inputs) => inputs,

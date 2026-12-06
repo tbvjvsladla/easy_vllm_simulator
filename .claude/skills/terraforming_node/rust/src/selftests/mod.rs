@@ -26,7 +26,11 @@ pub struct Checks {
 
 impl Checks {
     pub fn new(suite: &'static str) -> Checks {
-        Checks { suite, failures: vec![], count: 0 }
+        Checks {
+            suite,
+            failures: vec![],
+            count: 0,
+        }
     }
     /// One assertion (or one assertion group): `label` and whether it held; `detail` is shown only on failure.
     pub fn ck(&mut self, label: &str, cond: bool, detail: impl FnOnce() -> String) {
@@ -35,7 +39,14 @@ impl Checks {
             println!("  PASS {label}");
         } else {
             let d = detail();
-            println!("  FAIL {label}{}", if d.is_empty() { String::new() } else { format!(" — {d}") });
+            println!(
+                "  FAIL {label}{}",
+                if d.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {d}")
+                }
+            );
             self.failures.push(label.to_string());
         }
     }
@@ -48,7 +59,13 @@ impl Checks {
             println!("[{}] PASS ({} checks)", self.suite, self.count);
             0
         } else {
-            println!("[{}] FAIL {} of {}: {:?}", self.suite, self.failures.len(), self.count, self.failures);
+            println!(
+                "[{}] FAIL {} of {}: {:?}",
+                self.suite,
+                self.failures.len(),
+                self.count,
+                self.failures
+            );
             1
         }
     }
@@ -65,7 +82,10 @@ impl TempDir {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         for k in 0..10000u32 {
-            let p = base.join(format!("{prefix}{:08x}", seed.wrapping_add(k.wrapping_mul(2654435761)) ^ std::process::id()));
+            let p = base.join(format!(
+                "{prefix}{:08x}",
+                seed.wrapping_add(k.wrapping_mul(2654435761)) ^ std::process::id()
+            ));
             if std::fs::create_dir(&p).is_ok() {
                 return TempDir(std::fs::canonicalize(&p).unwrap_or(p));
             }
@@ -116,13 +136,21 @@ pub fn dumps(v: &Value) -> String {
 
 /// `PATH` with `dir` first.
 pub fn path_with(dir: &Path) -> String {
-    format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default())
+    format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
 }
 
 /// The repository under test: four levels above the scripts directory the launcher names (`TERRAFORMING_OWNER_PATH`),
 /// else derived from this executable's place (`<repo>/.claude/skills/terraforming_node/rust/target/<profile>/<bin>`).
 pub fn repo_root() -> PathBuf {
-    crate::owner::owner_path("selftest.py").ancestors().nth(5).map(Path::to_path_buf).unwrap_or_default()
+    crate::owner::owner_path("selftest.py")
+        .ancestors()
+        .nth(5)
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 /// The terraforming scripts directory of this repository.
@@ -141,7 +169,11 @@ pub fn snapshot(roots: &[&Path], base: &Path) -> Vec<(String, Vec<u8>)> {
             if ft.is_dir() {
                 walk(&path, base, out);
             } else if ft.is_file() {
-                let rel = path.strip_prefix(base).unwrap_or(&path).display().to_string();
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
                 out.push((rel, std::fs::read(&path).unwrap_or_default()));
             }
         }
@@ -166,6 +198,10 @@ pub fn git(cwd: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "fixture@invalid")
         .output()
         .expect("git");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

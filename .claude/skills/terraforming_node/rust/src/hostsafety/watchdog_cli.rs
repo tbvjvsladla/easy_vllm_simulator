@@ -4,10 +4,14 @@ use super::{eta_watchdog, thermal_watchdog};
 use clap::{Arg, ArgAction, Command};
 
 fn sub(name: &'static str, about: &'static str) -> Command {
-    Command::new(name)
-        .about(about)
-        .disable_help_flag(true)
-        .arg(Arg::new("args").num_args(0..).trailing_var_arg(true).allow_hyphen_values(true).action(ArgAction::Append).value_name("[--dry-run] [name_filter|@vllm] [interval_sec] | --self-test"))
+    Command::new(name).about(about).disable_help_flag(true).arg(
+        Arg::new("args")
+            .num_args(0..)
+            .trailing_var_arg(true)
+            .allow_hyphen_values(true)
+            .action(ArgAction::Append)
+            .value_name("[--dry-run] [name_filter|@vllm] [interval_sec] | --self-test"),
+    )
 }
 
 fn cli() -> Command {
@@ -21,7 +25,9 @@ fn cli() -> Command {
 
 /// Parses `argv` (without the program name) and runs the daemon; the return value is the exit code.
 pub fn main_with(argv: Vec<String>) -> i32 {
-    let m = match cli().try_get_matches_from(std::iter::once("blackbox_watchdog".to_string()).chain(argv)) {
+    let m = match cli()
+        .try_get_matches_from(std::iter::once("blackbox_watchdog".to_string()).chain(argv))
+    {
         Ok(m) => m,
         Err(e) => {
             let code = if e.use_stderr() { 2 } else { 0 };
@@ -30,7 +36,10 @@ pub fn main_with(argv: Vec<String>) -> i32 {
         }
     };
     let (name, sm) = m.subcommand().expect("subcommand is required");
-    let rest: Vec<String> = sm.get_many::<String>("args").map(|v| v.cloned().collect()).unwrap_or_default();
+    let rest: Vec<String> = sm
+        .get_many::<String>("args")
+        .map(|v| v.cloned().collect())
+        .unwrap_or_default();
     match name {
         "mem" => eta_watchdog::main_with(rest),
         _ => thermal_watchdog::main_with(rest),

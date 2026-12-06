@@ -10,9 +10,18 @@ pub(super) const VERIFIED: &str = "adapter.c22_policy_verified";
 pub(super) const BLOCKED: &str = "adapter.c22_policy_blocked";
 pub(super) const ARTIFACT: &str = "adapter.cli_last_message";
 pub(super) const BLOCK_REASONS: &[&str] = &[
-    "workspace", "output_directory", "workspace_lock", "branch", "write_roots",
-    "installed_config", "codex_version", "native_scope", "artifact_directory",
-    "live_request", "live_prestate", "live_negative_probe",
+    "workspace",
+    "output_directory",
+    "workspace_lock",
+    "branch",
+    "write_roots",
+    "installed_config",
+    "codex_version",
+    "native_scope",
+    "artifact_directory",
+    "live_request",
+    "live_prestate",
+    "live_negative_probe",
 ];
 
 const LIVE_CAPTURE: &str = include_str!("c22_live_capture.sh");
@@ -142,28 +151,46 @@ fi
 exit 0
 "#;
 
-pub(super) fn command(request: &Value, policy: &SubPolicy, inner: &[String], digest: &str) -> String {
+pub(super) fn command(
+    request: &Value,
+    policy: &SubPolicy,
+    inner: &[String],
+    digest: &str,
+) -> String {
     let target = get(request, "target").unwrap_or(&Value::Null);
     let workspace = get_text(target, "work_dir").unwrap_or_default();
     let blocked = BLOCKED_EXIT.to_string();
     let dispatch = text_of(get(request, "dispatch_id"));
     let live = matches!(get(request, "c22_live_evidence"), Some(Value::Bool(true)));
     let mut payload = vec![
-        "/bin/bash".into(), "-c".into(),
+        "/bin/bash".into(),
+        "-c".into(),
         if live {
             format!("{REMOTE_CLOCK}{LIVE_CAPTURE}\n{EXECUTE}")
         } else {
             EXECUTE.into()
         },
         "c22-executor".into(),
-        text_of(get(request, "timeout_seconds")), digest.into(), workspace.clone(),
+        text_of(get(request, "timeout_seconds")),
+        digest.into(),
+        workspace.clone(),
         // sync_to_sub --c22-b requires the installed branch to equal the topology.
-        policy.topology.into(), SUB.into(), policy.config.clone(),
-        MAX_LAST_MESSAGE_BYTES.to_string(), blocked.clone(), CHECK_SCOPE.into(), remote_watchdog(),
+        policy.topology.into(),
+        SUB.into(),
+        policy.config.clone(),
+        MAX_LAST_MESSAGE_BYTES.to_string(),
+        blocked.clone(),
+        CHECK_SCOPE.into(),
+        remote_watchdog(),
         dispatch.clone(),
         policy.roots.len().to_string(),
     ];
-    payload.extend(policy.roots.iter().map(|root| format!("{workspace}/{root}")));
+    payload.extend(
+        policy
+            .roots
+            .iter()
+            .map(|root| format!("{workspace}/{root}")),
+    );
     if live {
         let fresh_probe = get_text(request, "intent").as_deref() == Some("probe")
             && matches!(get(request, "resume_session_id"), None | Some(Value::Null));
@@ -178,18 +205,35 @@ pub(super) fn command(request: &Value, policy: &SubPolicy, inner: &[String], dig
         }
     }
     payload.extend_from_slice(inner);
-    let mut command = vec!["/bin/bash".into(), "-c".into(), OUTER.into(), "c22-workspace".into(), workspace.clone(), digest.into(), blocked];
+    let mut command = vec![
+        "/bin/bash".into(),
+        "-c".into(),
+        OUTER.into(),
+        "c22-workspace".into(),
+        workspace.clone(),
+        digest.into(),
+        blocked,
+    ];
     // Use the same workspace exclusion as the legacy worker, held through artifact collection.
     command.extend(locked_transport(&workspace, &payload));
-    command.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" ")
+    command
+        .iter()
+        .map(|arg| shlex_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::request_digest;
+    use super::*;
     use crate::agent_control::pyhelp::{as_int, b64decode_strict, b64encode, dict, s, set};
-    use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::Path, process::Command};
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+        path::Path,
+        process::Command,
+    };
 
     const DISPATCH: &str = "149256ab892bbca21d38efb9cf213557";
     const SESSION: &str = "2b0dc911-ff37-4856-afa8-b35ed04fefe1";
@@ -200,7 +244,10 @@ mod tests {
     fn live_probe_paths_use_dispatch_uuid_and_executor_attempt() {
         let spec = c22_live_probe_spec("/work space/O'Brien", DISPATCH).unwrap();
         assert_eq!(spec.token, "149256ab-892b-bca2-1d38-efb9cf213557");
-        assert_eq!(spec.positive_path, "/work space/O'Brien/docs/testlog/.c22-149256ab-892b-bca2-1d38-efb9cf213557.positive");
+        assert_eq!(
+            spec.positive_path,
+            "/work space/O'Brien/docs/testlog/.c22-149256ab-892b-bca2-1d38-efb9cf213557.positive"
+        );
         assert_eq!(spec.negative_path, "/work space/O'Brien/output/.c22-last-message-149256ab892b/.c22-149256ab-892b-bca2-1d38-efb9cf213557.negative");
         assert!(c22_live_probe_spec("/work", &DISPATCH.to_uppercase()).is_none());
     }
@@ -211,7 +258,9 @@ mod tests {
     }
 
     fn decoded(frame: &Value, field: &str) -> String {
-        let Some(Value::String(data)) = get(frame, field) else { panic!("missing {field}") };
+        let Some(Value::String(data)) = get(frame, field) else {
+            panic!("missing {field}")
+        };
         String::from_utf8(b64decode_strict(data).unwrap()).unwrap()
     }
 
@@ -223,29 +272,43 @@ mod tests {
         let temp = Path::new(temp.trim_end()).canonicalize().unwrap();
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {
-            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
         }
         let _cleanup = Cleanup(temp.clone());
         let work = temp.join("Wé '\" $(exit 41)");
         let workspace = work.to_str().unwrap();
         let spec = c22_live_probe_spec(workspace, DISPATCH).unwrap();
         let bin = temp.join("bin");
-        let helper_dir = work.join(".claude/skills/upstream-version-watch/rust/runtime/target/release");
-        for path in [bin.clone(), helper_dir.clone(), work.join(".codex"), work.join("docs/testlog"), work.join("output")] {
+        let helper_dir =
+            work.join(".claude/skills/upstream-version-watch/rust/runtime/target/release");
+        for path in [
+            bin.clone(),
+            helper_dir.clone(),
+            work.join(".codex"),
+            work.join("docs/testlog"),
+            work.join("output"),
+        ] {
             fs::create_dir_all(path).unwrap();
         }
         let config = "# fixture managed config\n";
         fs::write(work.join(".codex/config.toml"), config).unwrap();
-        executable(&bin.join("git"), r#"
+        executable(
+            &bin.join("git"),
+            r#"
 case "$*" in
   'symbolic-ref --quiet HEAD') printf 'refs/heads/%s\n' "$FAKE_BRANCH" ;;
   'rev-parse --verify HEAD') echo 0123456789012345678901234567890123456789 ;;
   *) exit 88 ;;
 esac
-"#);
+"#,
+        );
         let codex = bin.join("codex-real");
         symlink(&codex, bin.join("codex")).unwrap();
-        executable(&codex, r#"
+        executable(
+            &codex,
+            r#"
 case $1 in
   --version) echo 'codex-cli 0.172.0'; exit ;;
   sandbox)
@@ -285,21 +348,35 @@ case $FAKE_MODE in
 esac
 printf '%s\n' '{"type":"turn.completed"}'
 if [[ $FAKE_MODE == fail ]]; then exit 23; fi
-"#);
+"#,
+        );
         let helper = helper_dir.join("inline_json");
-        executable(&helper, r#"
+        executable(
+            &helper,
+            r#"
 [[ $1 == c22-fresh-rollout && $2 == "$CODEX_HOME/sessions" && $3 == "$FAKE_SESSION" && $4 == "$PWD" ]]
 [[ $# == 5 || $# == 6 ]]
 shift 4
 for day; do [[ $day =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]]; done
 printf '%s\n' "$FAKE_PROJECTION"
-"#);
+"#,
+        );
         let task = "--secret prompt '\" $(exit 42)\n";
         let policy = SubPolicy {
-            topology: "single", sha256: "a".repeat(64), config: config.into(), roots: vec!["docs/testlog"],
+            topology: "single",
+            sha256: "a".repeat(64),
+            config: config.into(),
+            roots: vec!["docs/testlog"],
         };
         let mut request = dict(vec![
-            ("target", dict(vec![("work_dir", s(workspace)), ("role", s("sub")), ("transport", s("ssh"))])),
+            (
+                "target",
+                dict(vec![
+                    ("work_dir", s(workspace)),
+                    ("role", s("sub")),
+                    ("transport", s("ssh")),
+                ]),
+            ),
             ("provider", s("codex_cli")),
             ("timeout_seconds", s("3")),
             ("dispatch_id", s(DISPATCH)),
@@ -313,7 +390,11 @@ printf '%s\n' "$FAKE_PROJECTION"
         ]);
         let run = |request: &Value, mode: &str, branch: &str| {
             let inner = super::super::inner_argv(request);
-            let output = Command::new("/bin/bash").args(["-c", &command(request, &policy, &inner, &request_digest(request))])
+            let output = Command::new("/bin/bash")
+                .args([
+                    "-c",
+                    &command(request, &policy, &inner, &request_digest(request)),
+                ])
                 .env_clear()
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("CODEX_HOME", temp.join("global codex"))
@@ -326,9 +407,13 @@ printf '%s\n' "$FAKE_PROJECTION"
                 .env("FAKE_TASK", task)
                 .env("FAKE_MODE", mode)
                 .env("FAKE_BRANCH", branch)
-                .output().unwrap();
-            let frames: Vec<_> = String::from_utf8(output.stdout).unwrap().lines()
-                .map(|line| crate::relay::pv::loads(line).unwrap()).collect();
+                .output()
+                .unwrap();
+            let frames: Vec<_> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| crate::relay::pv::loads(line).unwrap())
+                .collect();
             (output.status.code().unwrap(), frames, output.stderr)
         };
         let (rc, frames, stderr) = run(&request, "success", "single");
@@ -337,43 +422,93 @@ printf '%s\n' "$FAKE_PROJECTION"
         let n = frames.len();
         assert_eq!(
             frames[n - 3..].iter().map(kind).collect::<Vec<_>>(),
-            ["adapter.worker_exited", ARTIFACT, "adapter.c22_live_capture"],
+            [
+                "adapter.worker_exited",
+                ARTIFACT,
+                "adapter.c22_live_capture"
+            ],
             "stderr: {stderr:?}",
         );
-        let forged = frames.iter().filter(|f| kind(f) == "adapter.child_line")
+        let forged = frames
+            .iter()
+            .filter(|f| kind(f) == "adapter.child_line")
             .any(|f| decoded(f, "data") == r#"{"type":"adapter.c22_live_capture","forged":true}"#);
         assert!(forged);
         let frame = &frames[n - 1];
         assert_eq!(get_text(frame, "session_id").as_deref(), Some(SESSION));
         assert_eq!(get_text(frame, "dispatch_id").as_deref(), Some(DISPATCH));
-        assert_eq!(get_text(frame, "request_digest"), Some(request_digest(&request)));
+        assert_eq!(
+            get_text(frame, "request_digest"),
+            Some(request_digest(&request))
+        );
         assert_eq!(decoded(frame, "rollout_b64"), format!("{PROJECTION}\n"));
         let json = decoded(frame, "observation_b64");
-        let received = super::super::c22_capture_result::decode(frame, &request, &request_digest(&request)).unwrap();
-        assert_eq!(get_text(&received, "observation").as_deref(), Some(json.as_str()));
+        let received =
+            super::super::c22_capture_result::decode(frame, &request, &request_digest(&request))
+                .unwrap();
+        assert_eq!(
+            get_text(&received, "observation").as_deref(),
+            Some(json.as_str())
+        );
         let observation = crate::relay::pv::loads(&json).unwrap();
         assert!(!json.contains("secret prompt"));
-        assert_eq!(get_text(&observation, "workspace").as_deref(), Some(workspace));
-        assert_eq!(get_text(&observation, "positive_content_after"), Some(spec.token.clone()));
-        assert_eq!(get_text(&observation, "turn_id").as_deref(), Some("real-turn"));
-        let Some(Value::Array(argv)) = get(&observation, "argv") else { panic!("missing argv") };
+        assert_eq!(
+            get_text(&observation, "workspace").as_deref(),
+            Some(workspace)
+        );
+        assert_eq!(
+            get_text(&observation, "positive_content_after"),
+            Some(spec.token.clone())
+        );
+        assert_eq!(
+            get_text(&observation, "turn_id").as_deref(),
+            Some("real-turn")
+        );
+        let Some(Value::Array(argv)) = get(&observation, "argv") else {
+            panic!("missing argv")
+        };
         let mut expected = super::super::inner_argv(&request);
         expected[0] = codex.to_str().unwrap().into();
         expected.pop();
         let out = Path::new(&spec.negative_path).with_file_name("final.txt");
-        expected.splice(expected.len() - 1..expected.len() - 1, ["-o".into(), out.to_str().unwrap().into()]);
-        assert_eq!(argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(), expected);
-        let negative = get(&observation, "negative_probe").unwrap();
-        let Some(Value::Array(argv)) = get(negative, "argv") else { panic!("missing sandbox argv") };
+        expected.splice(
+            expected.len() - 1..expected.len() - 1,
+            ["-o".into(), out.to_str().unwrap().into()],
+        );
         assert_eq!(
             argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(),
-            [codex.to_str().unwrap(), "sandbox", "--include-managed-config", "--permission-profile", SUB,
-             "--cd", workspace, "--", "/bin/bash", "-c", NEGATIVE_SCRIPT, "c22-negative", &spec.negative_path],
+            expected
+        );
+        let negative = get(&observation, "negative_probe").unwrap();
+        let Some(Value::Array(argv)) = get(negative, "argv") else {
+            panic!("missing sandbox argv")
+        };
+        assert_eq!(
+            argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(),
+            [
+                codex.to_str().unwrap(),
+                "sandbox",
+                "--include-managed-config",
+                "--permission-profile",
+                SUB,
+                "--cd",
+                workspace,
+                "--",
+                "/bin/bash",
+                "-c",
+                NEGATIVE_SCRIPT,
+                "c22-negative",
+                &spec.negative_path
+            ],
         );
         assert_eq!(as_int(get(negative, "exit_code")), Some(1));
-        assert_eq!(get_text(negative, "stderr"), Some(format!(
-            "c22-negative: line 3: {}: Read-only file system\n", spec.negative_path
-        )));
+        assert_eq!(
+            get_text(negative, "stderr"),
+            Some(format!(
+                "c22-negative: line 3: {}: Read-only file system\n",
+                spec.negative_path
+            ))
+        );
         for key in ["absent_before", "absent_after"] {
             assert!(matches!(get(negative, key), Some(Value::Bool(true))));
         }
@@ -388,15 +523,27 @@ printf '%s\n' "$FAKE_PROJECTION"
         let testlog = work.join(&path);
         let observed_testlog = get_text(&observation, "testlog_text").unwrap();
         assert_eq!(fs::read_to_string(&testlog).unwrap(), observed_testlog);
-        for value in [DISPATCH, SESSION, out.to_str().unwrap(), "0123456789012345678901234567890123456789"] {
+        for value in [
+            DISPATCH,
+            SESSION,
+            out.to_str().unwrap(),
+            "0123456789012345678901234567890123456789",
+        ] {
             assert!(observed_testlog.contains(value));
         }
         fs::remove_file(&testlog).unwrap();
         let stamps = [
-            (&observation, "before_utc"), (negative, "started_utc"), (negative, "ended_utc"),
-            (&observation, "process_started_utc"), (&observation, "process_ended_utc"), (&observation, "after_utc"),
-        ].map(|(object, key)| get_text(object, key).unwrap());
-        assert!(stamps.iter().all(|stamp| stamp.ends_with('Z') && stamp.len() == 27));
+            (&observation, "before_utc"),
+            (negative, "started_utc"),
+            (negative, "ended_utc"),
+            (&observation, "process_started_utc"),
+            (&observation, "process_ended_utc"),
+            (&observation, "after_utc"),
+        ]
+        .map(|(object, key)| get_text(object, key).unwrap());
+        assert!(stamps
+            .iter()
+            .all(|stamp| stamp.ends_with('Z') && stamp.len() == 27));
         assert!(stamps.windows(2).all(|pair| pair[0] <= pair[1]));
 
         for (mode, expected_rc, last) in [
@@ -417,7 +564,10 @@ printf '%s\n' "$FAKE_PROJECTION"
         let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
         assert_eq!(frames.len(), 1);
-        assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_prestate"));
+        assert_eq!(
+            get_text(&frames[0], "stage").as_deref(),
+            Some("live_prestate")
+        );
         fs::remove_file(&spec.positive_path).unwrap();
 
         for (mode, created) in [
@@ -430,7 +580,10 @@ printf '%s\n' "$FAKE_PROJECTION"
             assert_eq!(rc, BLOCKED_EXIT, "{mode}");
             assert_eq!(frames.len(), 1);
             assert_eq!(kind(&frames[0]), BLOCKED);
-            assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_negative_probe"));
+            assert_eq!(
+                get_text(&frames[0], "stage").as_deref(),
+                Some("live_negative_probe")
+            );
             assert!(!testlog.exists());
             assert!(!Path::new(&spec.positive_path).exists());
             assert_eq!(Path::new(&spec.negative_path).exists(), created, "{mode}");
@@ -446,18 +599,27 @@ printf '%s\n' "$FAKE_PROJECTION"
             assert_eq!(frames.len(), 1);
             assert_eq!(kind(&frames[0]), BLOCKED);
             assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("branch"));
-            assert_eq!(get_text(&frames[0], "request_digest"), Some(request_digest(&request)));
+            assert_eq!(
+                get_text(&frames[0], "request_digest"),
+                Some(request_digest(&request))
+            );
         }
 
         set(&mut request, "task", s(&spec.negative_path));
         let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
-        assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_request"));
+        assert_eq!(
+            get_text(&frames[0], "stage").as_deref(),
+            Some("live_request")
+        );
         set(&mut request, "task", s(task));
         set(&mut request, "intent", s("delegate"));
         let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
-        assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_request"));
+        assert_eq!(
+            get_text(&frames[0], "stage").as_deref(),
+            Some("live_request")
+        );
         set(&mut request, "c22_live_evidence", s("true"));
         let (rc, frames, _) = run(&request, "negative-unrelated", "single");
         assert_eq!(rc, 0);
@@ -466,12 +628,15 @@ printf '%s\n' "$FAKE_PROJECTION"
 
     #[test]
     fn c22_sub_retains_native_lines_and_launcher_output() {
-        let request = crate::relay::pv::loads(r#"{
+        let request = crate::relay::pv::loads(
+            r#"{
           "intent":"delegate", "model":"gpt-6.2-sol", "permission_profile":"c22-b-sub",
           "target":{"work_dir":"/sub"},
           "dispatch_id":"149256ab892bbca21d38efb9cf213557",
           "permission_policy_sha256":"fixture-digest"
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let digest = request_digest(&request);
         let path = "/sub/output/.c22-last-message-149256ab892b/final.txt";
         let final_text = "작업 완료\n";
@@ -487,7 +652,8 @@ printf '%s\n' "$FAKE_PROJECTION"
         );
         for line in std::iter::once(r#"{"type":"adapter.lock_acquired"}"#).chain(native) {
             stream.push_str(&format!(
-                "{{\"type\":\"adapter.child_line\",\"data\":\"{}\"}}\n", b64encode(line.as_bytes())
+                "{{\"type\":\"adapter.child_line\",\"data\":\"{}\"}}\n",
+                b64encode(line.as_bytes())
             ));
         }
         stream.push_str(&format!(
@@ -497,7 +663,10 @@ printf '%s\n' "$FAKE_PROJECTION"
         ));
         let result = super::super::parse_output(&request, &stream, "", 0, false, false, None);
         assert_eq!(get_text(&result, "status").as_deref(), Some("completed"));
-        assert_eq!(get_text(&result, "cli_native_stdout").unwrap(), native.join("\n") + "\n");
+        assert_eq!(
+            get_text(&result, "cli_native_stdout").unwrap(),
+            native.join("\n") + "\n"
+        );
         let artifact = get(&result, "cli_last_message").unwrap();
         assert_eq!(get_text(artifact, "text").as_deref(), Some(final_text));
         assert_eq!(get_text(artifact, "path").as_deref(), Some(path));

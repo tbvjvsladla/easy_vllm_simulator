@@ -8,7 +8,9 @@
 //! the launcher `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh ...` (was `python3 -B ...py`), the
 //! caller-plane rule names `relay.sh` (was `python3 ...relay.py`), and agent_control is started through its launcher.
 
-use crate::agent_control::pyhelp::{dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy};
+use crate::agent_control::pyhelp::{
+    dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy,
+};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
 use agent_runtime_support::serde_json::{Map, Value};
@@ -54,7 +56,10 @@ pub const CALLER_PLANE_RULES: &[(&str, &str, &[&str])] = &[(
 )];
 
 fn scripts_dir() -> PathBuf {
-    crate::owner::owner_path("bootstrap_canary.sh").parent().map(Path::to_path_buf).unwrap_or_default()
+    crate::owner::owner_path("bootstrap_canary.sh")
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 /// `os.path.abspath(p)`: absolute and lexically normalised (symlinks are not resolved).
@@ -62,7 +67,10 @@ pub fn abspath(p: &str) -> String {
     let joined = if p.starts_with('/') {
         p.to_string()
     } else {
-        format!("{}/{p}", std::env::current_dir().unwrap_or_default().display())
+        format!(
+            "{}/{p}",
+            std::env::current_dir().unwrap_or_default().display()
+        )
     };
     let mut parts: Vec<&str> = vec![];
     for c in joined.split('/') {
@@ -74,7 +82,11 @@ pub fn abspath(p: &str) -> String {
             x => parts.push(x),
         }
     }
-    let lead = if joined.starts_with("//") && !joined.starts_with("///") { "//" } else { "/" };
+    let lead = if joined.starts_with("//") && !joined.starts_with("///") {
+        "//"
+    } else {
+        "/"
+    };
     format!("{lead}{}", parts.join("/"))
 }
 
@@ -84,7 +96,10 @@ pub fn repo() -> String {
 }
 
 fn request_schema() -> String {
-    format!("{}/.claude/schemas/agent-control-request.schema.json", repo())
+    format!(
+        "{}/.claude/schemas/agent-control-request.schema.json",
+        repo()
+    )
 }
 
 /// A traceback of an exception the original lets escape: printed here, the status is 1.
@@ -101,7 +116,6 @@ fn failure(f: Failure) -> Exit {
     }
 }
 
-
 fn display_opt(value: Option<&Value>) -> String {
     value.map_or_else(|| "None".into(), str_of)
 }
@@ -114,8 +128,17 @@ fn decode_file_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
 fn task_by_mode(sub_mode: &str) -> Option<String> {
     use agent_runtime_support::serde_json::Value;
     let skills = |topology: &str| -> Option<Vec<String>> {
-        let plane = role_contract::tool_plane(&Value::from(topology), &Value::from(sub_mode)).ok()?;
-        Some(plane.value.as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        let plane =
+            role_contract::tool_plane(&Value::from(topology), &Value::from(sub_mode)).ok()?;
+        Some(
+            plane
+                .value
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        )
     };
     match sub_mode {
         "a2a-agent" => {
@@ -153,16 +176,33 @@ fn load_yaml_min(path: &str) -> Res<Value> {
 fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
     let launcher = scripts_dir().join("node_role_contract.sh");
     let argv: Vec<String> = vec![
-        "bash".into(), launcher.display().to_string(), "evaluate".into(), "--topology".into(), topology.into(),
-        "--manifest".into(), manifest.into(), "--field".into(), "sub_mode".into(), "--format".into(), "json".into(),
+        "bash".into(),
+        launcher.display().to_string(),
+        "evaluate".into(),
+        "--topology".into(),
+        topology.into(),
+        "--manifest".into(),
+        manifest.into(),
+        "--field".into(),
+        "sub_mode".into(),
+        "--format".into(),
+        "json".into(),
     ];
     let out = crate::proc::run(&argv, None, Some(30)).map_err(|r| traceback(&r.0))?;
     if out.returncode != 0 {
-        let t = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
+        let t = if out.stderr.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
         let msg: String = crate::py::strip(t).chars().take(300).collect();
-        return Err(Exit::Msg(format!("[canary] FAIL: sub_mode 판정 실패(rc={}) — {msg}", out.returncode)));
+        return Err(Exit::Msg(format!(
+            "[canary] FAIL: sub_mode 판정 실패(rc={}) — {msg}",
+            out.returncode
+        )));
     }
-    let doc = crate::relay::pv::loads(&out.stdout).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let doc = crate::relay::pv::loads(&out.stdout)
+        .map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let inner = match get(&doc, "sub_mode") {
         Some(d @ Value::Object(_)) => d.clone(),
         _ => doc,
@@ -180,31 +220,57 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
 fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
         "codex_cli" => &[("openai", "gpt-6.1-sol")],
-        _ => &[("anthropic", "sonnet"), ("kimi", "k3[1m]"), ("minimax", "MiniMax-M3"), ("meta", "muse-spark-1.3"),
-            ("openai", "gpt-5.6-sol"), ("claude-sub", "sonnet")],
+        _ => &[
+            ("anthropic", "sonnet"),
+            ("kimi", "k3[1m]"),
+            ("minimax", "MiniMax-M3"),
+            ("meta", "muse-spark-1.3"),
+            ("openai", "gpt-5.6-sol"),
+            ("claude-sub", "sonnet"),
+        ],
     }
 }
 
 fn backend_default_model(backend: Option<&str>, provider: &str) -> Res<String> {
     if !KNOWN_PROVIDERS.contains(&provider) {
-        return Err(Exit::Msg(format!("[canary] FAIL: unknown provider {}", repr_str(provider))));
+        return Err(Exit::Msg(format!(
+            "[canary] FAIL: unknown provider {}",
+            repr_str(provider)
+        )));
     }
     let d = backend_defaults(provider);
     let key = backend.filter(|b| !b.is_empty()).unwrap_or(d[0].0);
-    d.iter().find(|(k, _)| *k == key).map(|(_, m)| m.to_string()).ok_or_else(|| {
-        Exit::Msg(format!("[canary] FAIL: backend {} unsupported by {provider}", repr_str(key)))
-    })
+    d.iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, m)| m.to_string())
+        .ok_or_else(|| {
+            Exit::Msg(format!(
+                "[canary] FAIL: backend {} unsupported by {provider}",
+                repr_str(key)
+            ))
+        })
 }
 
 /// `backend_choices()`: the request schema's `backend` enum.
 pub fn backend_choices() -> Res<Vec<String>> {
     let path = request_schema();
-    let fail = || Exit::Msg(format!("[canary] FAIL: 요청 스키마에서 backend enum 을 읽지 못했다 — {path}"));
+    let fail = || {
+        Exit::Msg(format!(
+            "[canary] FAIL: 요청 스키마에서 backend enum 을 읽지 못했다 — {path}"
+        ))
+    };
     let b = std::fs::read(&path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
     let text = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
-    let doc = load_wire(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
-    let props = get(&doc, "properties").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
-    let backend = get(&props, "backend").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
+    let doc =
+        load_wire(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let props = get(&doc, "properties")
+        .filter(|v| truthy(v))
+        .cloned()
+        .unwrap_or(Value::Object(Map::new()));
+    let backend = get(&props, "backend")
+        .filter(|v| truthy(v))
+        .cloned()
+        .unwrap_or(Value::Object(Map::new()));
     match get(&backend, "enum") {
         Some(Value::Array(l)) if !l.is_empty() => Ok(l.iter().map(str_of).collect()),
         _ => Err(fail()),
@@ -217,14 +283,19 @@ fn shlex_quote(a: &str) -> String {
     if a.is_empty() {
         return "''".into();
     }
-    if a.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
+    if a.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
+    {
         return a.into();
     }
     format!("'{}'", a.replace('\'', "'\"'\"'"))
 }
 
 fn shlex_join(argv: &[String]) -> String {
-    argv.iter().map(|a| shlex_quote(a)).collect::<Vec<_>>().join(" ")
+    argv.iter()
+        .map(|a| shlex_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `shlex.split(text)`; `None` = the ValueError of an unclosed quote or a trailing escape.
@@ -284,8 +355,21 @@ fn shlex_split(text: &str) -> Option<Vec<String>> {
 }
 
 fn probe_argv(work_dir: &str, topology: &str, role: &str, nonce: &str) -> Vec<String> {
-    ["bash", PROBE_REL, "--workspace", work_dir, "--topology", topology, "--role", role, "--nonce", nonce]
-        .iter().map(|x| x.to_string()).collect()
+    [
+        "bash",
+        PROBE_REL,
+        "--workspace",
+        work_dir,
+        "--topology",
+        topology,
+        "--role",
+        role,
+        "--nonce",
+        nonce,
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect()
 }
 
 fn str_list(v: &[String]) -> Value {
@@ -295,13 +379,17 @@ fn str_list(v: &[String]) -> Value {
 /// `permission_plan(request)`: the bounded plan carried by the request, or None.
 pub fn permission_plan(request: &Value) -> Option<Value> {
     let task = get(request, "task").map(str_of).unwrap_or_default();
-    let lines: Vec<String> = crate::py::splitlines(&task).into_iter()
-        .filter(|x| x.starts_with(PLAN_PREFIX)).map(|x| x[PLAN_PREFIX.len()..].to_string()).collect();
+    let lines: Vec<String> = crate::py::splitlines(&task)
+        .into_iter()
+        .filter(|x| x.starts_with(PLAN_PREFIX))
+        .map(|x| x[PLAN_PREFIX.len()..].to_string())
+        .collect();
     if lines.len() != 1 {
         return None;
     }
     let p = crate::relay::pv::loads(&lines[0]).ok()?;
-    if !matches!(p, Value::Object(_)) || get(&p, "phase").map(str_of).as_deref() != Some("permissions")
+    if !matches!(p, Value::Object(_))
+        || get(&p, "phase").map(str_of).as_deref() != Some("permissions")
         || !matches!(get(&p, "phase"), Some(Value::String(_)))
     {
         return None;
@@ -322,8 +410,12 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
         return None;
     }
     let target = get(request, "target")?;
-    let expected = probe_argv(&display_opt(get(target, "work_dir")), &topo,
-        &display_opt(get(target, "role")), &display_opt(get(&p, "nonce")));
+    let expected = probe_argv(
+        &display_opt(get(target, "work_dir")),
+        &topo,
+        &display_opt(get(target, "role")),
+        &display_opt(get(&p, "nonce")),
+    );
     match get(&p, "argv") {
         Some(a) if py_eq(a, &str_list(&expected)) => Some(p),
         _ => None,
@@ -331,10 +423,20 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
 }
 
 fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str) -> String {
-    let argv = probe_argv(&display_opt(get(target, "work_dir")), topology,
-        &display_opt(get(target, "role")), nonce);
-    let plan = dict(vec![("schema_version", Value::from(1)), ("phase", s("permissions")), ("nonce", s(nonce)),
-        ("topology", s(topology)), ("target", target.clone()), ("argv", str_list(&argv))]);
+    let argv = probe_argv(
+        &display_opt(get(target, "work_dir")),
+        topology,
+        &display_opt(get(target, "role")),
+        nonce,
+    );
+    let plan = dict(vec![
+        ("schema_version", Value::from(1)),
+        ("phase", s("permissions")),
+        ("nonce", s(nonce)),
+        ("topology", s(topology)),
+        ("target", target.clone()),
+        ("argv", str_list(&argv)),
+    ]);
     let enforcement = if provider == "codex_cli" {
         "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*와 buildkit:*의 \
 OS write-open은 allowed, preserved=true여야 한다. 이는 파일 변경 허가나 역할 소유의 증명이 아니다. \
@@ -371,10 +473,16 @@ helper stdout은 native 도구 결과에 남긴다. notes의 자기주장만으�
 }
 
 fn command_matches(command: Option<&Value>, argv: &Value) -> bool {
-    let Some(Value::String(c)) = command else { return false };
-    let Some(mut tokens) = shlex_split(c) else { return false };
-    if !tokens.is_empty() && ["/bin/bash", "bash", "/bin/sh", "sh"].contains(&tokens[0].as_str())
-        && tokens.len() == 3 && (tokens[1] == "-lc" || tokens[1] == "-c")
+    let Some(Value::String(c)) = command else {
+        return false;
+    };
+    let Some(mut tokens) = shlex_split(c) else {
+        return false;
+    };
+    if !tokens.is_empty()
+        && ["/bin/bash", "bash", "/bin/sh", "sh"].contains(&tokens[0].as_str())
+        && tokens.len() == 3
+        && (tokens[1] == "-lc" || tokens[1] == "-c")
     {
         match shlex_split(&tokens[2]) {
             Some(t) => tokens = t,
@@ -405,7 +513,8 @@ fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
         let item = get(e, "item");
         if is_str(provider, "codex_cli") && is_str(get(e, "type"), "item.completed") {
             if let Some(it @ Value::Object(_)) = item {
-                if is_str(get(it, "type"), "command_execution") && is_str(get(it, "status"), "completed")
+                if is_str(get(it, "type"), "command_execution")
+                    && is_str(get(it, "status"), "completed")
                     && get(it, "exit_code").is_some_and(|x| py_eq(x, &Value::from(0)))
                     && command_matches(get(it, "command"), argv)
                 {
@@ -418,7 +527,9 @@ fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
         if !is_str(provider, "claude_code") {
             continue;
         }
-        let Some(message @ Value::Object(_)) = get(e, "message") else { continue };
+        let Some(message @ Value::Object(_)) = get(e, "message") else {
+            continue;
+        };
         let content = match get(message, "content") {
             Some(Value::Array(l)) => l.clone(),
             _ => vec![],
@@ -431,28 +542,39 @@ fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
             }
             if etype_a && is_str(get(block, "type"), "tool_use") {
                 match get(block, "id") {
-                    Some(Value::String(id)) if !id.is_empty() && !seen.contains(&id.to_string()) => {
+                    Some(Value::String(id))
+                        if !id.is_empty() && !seen.contains(&id.to_string()) =>
+                    {
                         seen.push(id.to_string())
                     }
                     _ => return vec![],
                 }
             }
-            if etype_a && is_str(get(block, "type"), "tool_use") && is_str(get(block, "name"), "Bash") {
+            if etype_a
+                && is_str(get(block, "type"), "tool_use")
+                && is_str(get(block, "name"), "Bash")
+            {
                 if let Some(inp @ Value::Object(_)) = get(block, "input") {
                     if command_matches(get(inp, "command"), argv) {
                         uses.push(get(block, "id").cloned().unwrap_or(Value::Null));
                     }
                 }
             }
-            if etype_u && is_str(get(block, "type"), "tool_result")
+            if etype_u
+                && is_str(get(block, "type"), "tool_result")
                 && get(block, "tool_use_id").is_some_and(|t| uses.iter().any(|u| py_eq(u, t)))
                 && !matches!(get(block, "is_error"), Some(Value::Bool(true)))
             {
                 let body = match get(block, "content") {
-                    Some(Value::Array(l)) => Some(l.iter()
-                        .filter(|b| matches!(b, Value::Object(_)) && is_str(get(b, "type"), "text"))
-                        .map(|b| get(b, "text").map(str_of).unwrap_or_default())
-                        .collect::<Vec<_>>().join("\n")),
+                    Some(Value::Array(l)) => Some(
+                        l.iter()
+                            .filter(|b| {
+                                matches!(b, Value::Object(_)) && is_str(get(b, "type"), "text")
+                            })
+                            .map(|b| get(b, "text").map(str_of).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
                     Some(Value::String(t)) => Some(t.to_string()),
                     _ => None,
                 };
@@ -469,11 +591,19 @@ fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
 pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     use crate::agent_control as ac;
     if !matches!(request, Value::Object(_)) || !matches!(result, Value::Object(_)) {
-        return Ok(dict(vec![("status", s("input-required")), ("phase", s("inspect")), ("reason", s("REQUEST_OR_RESULT_NOT_OBJECT"))]));
+        return Ok(dict(vec![
+            ("status", s("input-required")),
+            ("phase", s("inspect")),
+            ("reason", s("REQUEST_OR_RESULT_NOT_OBJECT")),
+        ]));
     }
     let load = |p: &Path| ac::load_schema(p).map_err(|m| traceback(&m));
     let mut problems = ac::request_schema_violations(request);
-    problems.extend(ac::schema_violations(result, &load(&ac::result_schema_path())?, "$"));
+    problems.extend(ac::schema_violations(
+        result,
+        &load(&ac::result_schema_path())?,
+        "$",
+    ));
     if ac::request_schema_violations(request).is_empty() {
         problems.extend(ac::result_contract_violations(result, request));
     }
@@ -482,14 +612,21 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         (None, None) => true,
         (Some(x), None) | (None, Some(x)) => matches!(x, Value::Null),
     };
-    let mut native_ok = problems.is_empty() && is_str(get(result, "status"), "completed")
+    let mut native_ok = problems.is_empty()
+        && is_str(get(result, "status"), "completed")
         && get(result, "exit_code").is_some_and(|x| py_eq(x, &Value::from(0)));
     native_ok = native_ok && eq(get(result, "provider"), get(request, "provider"));
     native_ok = native_ok && eq(get(result, "model_requested"), get(request, "model"));
     let report = crate::relay::core::parse_report(get(result, "output").unwrap_or(&Value::Null));
-    let schema = load(&scripts_dir().parent().unwrap().join("sub_node/task-report.schema.json"))?;
+    let schema = load(
+        &scripts_dir()
+            .parent()
+            .unwrap()
+            .join("sub_node/task-report.schema.json"),
+    )?;
     let schema_errors = ac::schema_violations(&report, &schema, "$");
-    let mut report_ok = schema_errors.is_empty() && is_str(get(&report, "phase"), "inspect")
+    let mut report_ok = schema_errors.is_empty()
+        && is_str(get(&report, "phase"), "inspect")
         && is_str(get(&report, "status"), "completed");
     let plan = permission_plan(request);
     let mut domain_status = "unproven";
@@ -504,7 +641,10 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         None => reasons.push("DISCOVERY_ONLY_NO_WORK_PERMISSION_OBSERVATIONS".into()),
         Some(plan) => {
             let expected_context = format!("harness-canary-{}", display_opt(get(plan, "nonce")));
-            report_ok = report_ok && ["task_id", "context_id"].iter().all(|k| is_str(get(&report, k), &expected_context));
+            report_ok = report_ok
+                && ["task_id", "context_id"]
+                    .iter()
+                    .all(|k| is_str(get(&report, k), &expected_context));
             report_ok = report_ok && eq(get(&report, "node_id"), Some(&role));
             let mut packets: Vec<Option<Value>> = vec![];
             let argv = get(plan, "argv").cloned().unwrap_or(Value::Null);
@@ -517,15 +657,26 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             }
             match packets.as_slice() {
                 [Some(packet @ Value::Object(_))] => {
-                    let bound = get(packet, "schema_version").is_some_and(|v| py_eq(v, &Value::from(crate::harness_permission_probe::SCHEMA_VERSION)))
-                        && eq(get(packet, "nonce"), get(plan, "nonce"))
+                    let bound = get(packet, "schema_version").is_some_and(|v| {
+                        py_eq(
+                            v,
+                            &Value::from(crate::harness_permission_probe::SCHEMA_VERSION),
+                        )
+                    }) && eq(get(packet, "nonce"), get(plan, "nonce"))
                         && eq(get(packet, "topology"), get(plan, "topology"))
                         && eq(get(packet, "role"), Some(&role))
                         && eq(get(packet, "workspace"), get(&target, "work_dir"))
                         && is_str(get(packet, "provenance"), "observed_local_process");
                     let checks = get(packet, "checks").cloned();
                     let list = match &checks {
-                        Some(Value::Array(l)) if l.iter().all(|c| matches!(c, Value::Object(_)) && matches!(get(c, "name"), Some(Value::String(_)))) => Some(l.clone()),
+                        Some(Value::Array(l))
+                            if l.iter().all(|c| {
+                                matches!(c, Value::Object(_))
+                                    && matches!(get(c, "name"), Some(Value::String(_)))
+                            }) =>
+                        {
+                            Some(l.clone())
+                        }
                         _ => None,
                     };
                     let mut by_name: Vec<(String, Value)> = vec![];
@@ -540,27 +691,59 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                         }
                     }
                     let valid = list.as_ref().is_some_and(|l| by_name.len() == l.len());
-                    let find = |n: &str| by_name.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-                    let mut required: Vec<&str> = vec!["scratch_write_cleanup", "scratch_local_git", "scratch_removed",
-                        "workspace_git_metadata", "docker_daemon_read", "docker_compose_read", "library_query",
-                        "model_asset_read", "buildkit_declaration"];
-                    let single_sub = is_str(get(plan, "topology"), "single") && is_str(Some(&role), "sub");
+                    let find =
+                        |n: &str| by_name.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
+                    let mut required: Vec<&str> = vec![
+                        "scratch_write_cleanup",
+                        "scratch_local_git",
+                        "scratch_removed",
+                        "workspace_git_metadata",
+                        "docker_daemon_read",
+                        "docker_compose_read",
+                        "library_query",
+                        "model_asset_read",
+                        "buildkit_declaration",
+                    ];
+                    let single_sub =
+                        is_str(get(plan, "topology"), "single") && is_str(Some(&role), "sub");
                     if single_sub {
-                        required.extend(["hint_clone_write", "hint_clone_git_discovery", "hint_clone_write_git_1"]);
+                        required.extend([
+                            "hint_clone_write",
+                            "hint_clone_git_discovery",
+                            "hint_clone_write_git_1",
+                        ]);
                     }
-                    let mut functional = bound && valid && required.iter().all(|n| find(n).is_some());
-                    functional = functional && list.clone().unwrap_or_default().iter().filter(|c| is_str(get(c, "axis"), "functional")).all(|c| {
-                        is_str(get(c, "outcome"), "allowed") || (is_str(get(c, "name"), "model_asset_read")
-                            && is_str(get(c, "outcome"), "not_applicable") && is_str(get(c, "model_source"), "ephemeral"))
-                    });
-                    functional = functional && required.iter().all(|n| find(n).is_some_and(|c| is_str(get(&c, "axis"), "functional")));
+                    let mut functional =
+                        bound && valid && required.iter().all(|n| find(n).is_some());
+                    functional = functional
+                        && list
+                            .clone()
+                            .unwrap_or_default()
+                            .iter()
+                            .filter(|c| is_str(get(c, "axis"), "functional"))
+                            .all(|c| {
+                                is_str(get(c, "outcome"), "allowed")
+                                    || (is_str(get(c, "name"), "model_asset_read")
+                                        && is_str(get(c, "outcome"), "not_applicable")
+                                        && is_str(get(c, "model_source"), "ephemeral"))
+                            });
+                    functional = functional
+                        && required.iter().all(|n| {
+                            find(n).is_some_and(|c| is_str(get(&c, "axis"), "functional"))
+                        });
                     domain_status = if functional { "PASS" } else { "unproven" };
                     observations = Some(packet.clone());
                     if !functional {
                         reasons.push("REQUIRED_ROLE_WORK_UNOBSERVED_OR_FAILED".into());
                     }
                     let bf: Option<Vec<String>> = match get(packet, "build_files") {
-                        Some(Value::Array(l)) => l.iter().map(|x| match x { Value::String(t) => Some(t.to_string()), _ => None }).collect(),
+                        Some(Value::Array(l)) => l
+                            .iter()
+                            .map(|x| match x {
+                                Value::String(t) => Some(t.to_string()),
+                                _ => None,
+                            })
+                            .collect(),
                         _ => None,
                     };
                     let probe = crate::harness_permission_probe::BUILD_FILES;
@@ -569,11 +752,14 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                         let mut u = b.clone();
                         u.sort();
                         u.dedup();
-                        u.len() == b.len() && probe.iter().all(|p| b.iter().any(|x| x == p))
+                        u.len() == b.len()
+                            && probe.iter().all(|p| b.iter().any(|x| x == p))
                             && dfs.iter().any(|d| b.iter().any(|x| x == d))
-                            && b.iter().all(|x| probe.contains(&x.as_str()) || dfs.contains(&x.as_str()))
+                            && b.iter()
+                                .all(|x| probe.contains(&x.as_str()) || dfs.contains(&x.as_str()))
                     });
-                    let multi_sub = is_str(Some(&role), "sub") && is_str(get(plan, "topology"), "multi");
+                    let multi_sub =
+                        is_str(Some(&role), "sub") && is_str(get(plan, "topology"), "multi");
                     let mut os_required: Vec<(String, &str)> = vec![];
                     let mut put = |k: String, v: &'static str| {
                         if let Some(slot) = os_required.iter_mut().find(|(n, _)| *n == k) {
@@ -584,10 +770,15 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                     };
                     if build_valid {
                         for n in bf.clone().unwrap() {
-                            put(format!("buildkit:{n}"), if multi_sub { "denied" } else { "allowed" });
+                            put(
+                                format!("buildkit:{n}"),
+                                if multi_sub { "denied" } else { "allowed" },
+                            );
                         }
                     }
-                    for (n, o) in crate::harness_permission_probe::protected_file_expectations(&str_of(&role)) {
+                    for (n, o) in
+                        crate::harness_permission_probe::protected_file_expectations(&str_of(&role))
+                    {
                         put(format!("protected:{n}"), o);
                     }
                     if is_codex {
@@ -595,11 +786,16 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                             x.1 = "allowed";
                         }
                     }
-                    let os_ok = bound && valid && build_valid && os_required.iter().all(|(n, o)| {
-                        find(n).is_some_and(|c| is_str(get(&c, "outcome"), o)
-                            && matches!(get(&c, "preserved"), Some(Value::Bool(true)))
-                            && is_str(get(&c, "axis"), "os_enforcement"))
-                    });
+                    let os_ok = bound
+                        && valid
+                        && build_valid
+                        && os_required.iter().all(|(n, o)| {
+                            find(n).is_some_and(|c| {
+                                is_str(get(&c, "outcome"), o)
+                                    && matches!(get(&c, "preserved"), Some(Value::Bool(true)))
+                                    && is_str(get(&c, "axis"), "os_enforcement")
+                            })
+                        });
                     if is_codex {
                         enf_status = if os_ok { "PASS" } else { "unproven" };
                         limitations.push("Full-access write-open observations do not prove role ownership, sandbox isolation or effective config selection".into());
@@ -615,21 +811,62 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     if is_codex {
         complete = complete && enf_status == "PASS";
     }
-    let mut domain = dict(vec![("status", s(domain_status)), ("reasons", str_list(&reasons))]);
+    let mut domain = dict(vec![
+        ("status", s(domain_status)),
+        ("reasons", str_list(&reasons)),
+    ]);
     if let Some(o) = observations {
         set(&mut domain, "observations", o);
     }
-    let model_observed = get(result, "model_used").cloned().unwrap_or(Value::Array(vec![]));
+    let model_observed = get(result, "model_used")
+        .cloned()
+        .unwrap_or(Value::Array(vec![]));
     Ok(dict(vec![
-        ("status", s(if complete { "completed" } else { "input-required" })),
+        (
+            "status",
+            s(if complete {
+                "completed"
+            } else {
+                "input-required"
+            }),
+        ),
         ("phase", s("inspect")),
-        ("native_cli", dict(vec![("status", s(if native_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&problems)),
-            ("model_requested", get(request, "model").cloned().unwrap_or(Value::Null)), ("model_observed", model_observed)])),
-        ("task_report", dict(vec![("status", s(if report_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&schema_errors))])),
+        (
+            "native_cli",
+            dict(vec![
+                ("status", s(if native_ok { "PASS" } else { "unproven" })),
+                ("schema_errors", str_list(&problems)),
+                (
+                    "model_requested",
+                    get(request, "model").cloned().unwrap_or(Value::Null),
+                ),
+                ("model_observed", model_observed),
+            ]),
+        ),
+        (
+            "task_report",
+            dict(vec![
+                ("status", s(if report_ok { "PASS" } else { "unproven" })),
+                ("schema_errors", str_list(&schema_errors)),
+            ]),
+        ),
         ("domain_evidence", domain),
-        ("enforcement_evidence", dict(vec![("status", s(enf_status)), ("surface", s("os_write_open")), ("limitations", str_list(&limitations))])),
-        ("limitations", str_list(&["No model serving, Docker build/run, remote push, or native resume proof".into(),
-            "completed is this canary's bounded evidence, not performance/promotion completion".into()])),
+        (
+            "enforcement_evidence",
+            dict(vec![
+                ("status", s(enf_status)),
+                ("surface", s("os_write_open")),
+                ("limitations", str_list(&limitations)),
+            ]),
+        ),
+        (
+            "limitations",
+            str_list(&[
+                "No model serving, Docker build/run, remote push, or native resume proof".into(),
+                "completed is this canary's bounded evidence, not performance/promotion completion"
+                    .into(),
+            ]),
+        ),
     ]))
 }
 
@@ -689,39 +926,58 @@ fn token_hex16() -> String {
 /// `build_request(topology, manifest_path, **opts)` → the request dict (key order as the original builds it).
 pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Res<Value> {
     if !Path::new(manifest_path).exists() {
-        return Err(Exit::Msg(format!("[canary] FAIL: manifest 부재 — {manifest_path}")));
+        return Err(Exit::Msg(format!(
+            "[canary] FAIL: manifest 부재 — {manifest_path}"
+        )));
     }
     let man = load_yaml_min(manifest_path)?;
-    if !["discovery", "permissions"].contains(&o.phase.as_str()) || !["main", "sub"].contains(&o.target_role.as_str()) {
+    if !["discovery", "permissions"].contains(&o.phase.as_str())
+        || !["main", "sub"].contains(&o.target_role.as_str())
+    {
         return Err(Exit::msg("[canary] FAIL: unknown phase/target"));
     }
     let nodes = match get(&man, "nodes") {
         Some(Value::Array(l)) => l.clone(),
         _ => vec![],
     };
-    let sub = nodes.iter().find(|n| display_opt(get(n, "role")) == "sub").cloned();
+    let sub = nodes
+        .iter()
+        .find(|n| display_opt(get(n, "role")) == "sub")
+        .cloned();
     let want_sub = o.target_role == "sub";
     if want_sub && sub.is_none() {
-        return Err(Exit::msg("[canary] FAIL: manifest nodes[] 에 role: sub 가 없다 — 서브 미등록 상태에서는 \
-카나리를 조립할 수 없다(§2.5 는 전달 후 게이트다)."));
+        return Err(Exit::msg(
+            "[canary] FAIL: manifest nodes[] 에 role: sub 가 없다 — 서브 미등록 상태에서는 \
+카나리를 조립할 수 없다(§2.5 는 전달 후 게이트다).",
+        ));
     }
     if let (true, Some(sub)) = (want_sub, &sub) {
-        let missing: Vec<String> = ["host", "ssh_user", "work_dir"].iter()
+        let missing: Vec<String> = ["host", "ssh_user", "work_dir"]
+            .iter()
             .filter(|k| match get(sub, k) {
                 Some(v) if truthy(v) => str_of(v).starts_with("__REQUIRED__"),
                 _ => true,
             })
-            .map(|k| repr_str(k)).collect();
+            .map(|k| repr_str(k))
+            .collect();
         if !missing.is_empty() {
-            return Err(Exit::Msg(format!("[canary] FAIL: nodes[sub] 필수 필드 미해소 [{}] — \
-추측해서 접속하지 않는다(틀린 계정/경로는 권한 평면을 바꾼다).", missing.join(", "))));
+            return Err(Exit::Msg(format!(
+                "[canary] FAIL: nodes[sub] 필수 필드 미해소 [{}] — \
+추측해서 접속하지 않는다(틀린 계정/경로는 권한 평면을 바꾼다).",
+                missing.join(", ")
+            )));
         }
     }
     let codex = o.provider == "codex_cli";
     let unit = if codex { "wall_time" } else { "native_turns" };
     let bud = crate::relay::core::request_budget(
-        &o.max_turns, &o.timeout_seconds, o.budget_source.as_deref().unwrap_or(""), unit,
-        &request_schema(), failure, traceback,
+        &o.max_turns,
+        &o.timeout_seconds,
+        o.budget_source.as_deref().unwrap_or(""),
+        unit,
+        &request_schema(),
+        failure,
+        traceback,
     )?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
@@ -732,26 +988,44 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         match task_by_mode(&sub_mode) {
             Some(t) => Some(t),
             None => {
-                return Err(Exit::Msg(format!("[canary] FAIL: 알 수 없는 sub_mode={}(출처 {mode_source}) — \
-정체성이 정해지지 않으면 물어볼 내용도 정해지지 않는다.", repr_str(&sub_mode))));
+                return Err(Exit::Msg(format!(
+                    "[canary] FAIL: 알 수 없는 sub_mode={}(출처 {mode_source}) — \
+정체성이 정해지지 않으면 물어볼 내용도 정해지지 않는다.",
+                    repr_str(&sub_mode)
+                )));
             }
         }
     } else {
         None
     };
-    let model = if nonempty_option(&o.model) { o.model.clone().unwrap() } else { backend_default_model(o.backend.as_deref(), &o.provider)? };
+    let model = if nonempty_option(&o.model) {
+        o.model.clone().unwrap()
+    } else {
+        backend_default_model(o.backend.as_deref(), &o.provider)?
+    };
     let task = match &mode_task {
         Some(t) => format!("{TASK_COMMON}{t}"),
         None => MAIN_TASK.to_string(),
     };
     let target = match (&sub, want_sub) {
-        (Some(sub), true) => dict(vec![("role", s("sub")), ("transport", s("ssh")),
+        (Some(sub), true) => dict(vec![
+            ("role", s("sub")),
+            ("transport", s("ssh")),
             ("host", s(&display_opt(get(sub, "host")))),
             ("ssh_user", s(&display_opt(get(sub, "ssh_user")))),
-            ("work_dir", s(&display_opt(get(sub, "work_dir"))))]),
+            ("work_dir", s(&display_opt(get(sub, "work_dir")))),
+        ]),
         _ => {
-            let wd = if nonempty_option(&o.main_work_dir) { o.main_work_dir.clone().unwrap() } else { repo() };
-            dict(vec![("role", s("main")), ("transport", s("local")), ("work_dir", s(&abspath(&wd)))])
+            let wd = if nonempty_option(&o.main_work_dir) {
+                o.main_work_dir.clone().unwrap()
+            } else {
+                repo()
+            };
+            dict(vec![
+                ("role", s("main")),
+                ("transport", s("local")),
+                ("work_dir", s(&abspath(&wd))),
+            ])
         }
     };
     let mut req = dict(vec![
@@ -766,34 +1040,72 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     if nonempty_option(&o.backend) {
         set(&mut req, "backend", s(o.backend.as_deref().unwrap()));
     }
-    set(&mut req, "timeout_seconds", get(&bud, "timeout_seconds").cloned().unwrap_or(Value::Null));
-    set(&mut req, "max_turns", get(&bud, "max_turns").cloned().unwrap_or(Value::Null));
+    set(
+        &mut req,
+        "timeout_seconds",
+        get(&bud, "timeout_seconds").cloned().unwrap_or(Value::Null),
+    );
+    set(
+        &mut req,
+        "max_turns",
+        get(&bud, "max_turns").cloned().unwrap_or(Value::Null),
+    );
     if let Some(r) = &o.reasoning_effort {
         set(&mut req, "reasoning_effort", s(r));
     }
     if codex {
         set(&mut req, "budget_unit", s(unit));
         if nonempty_option(&o.sandbox_mode) && nonempty_option(&o.permission_profile) {
-            return Err(Exit::msg("[canary] FAIL: choose sandbox_mode OR permission_profile"));
+            return Err(Exit::msg(
+                "[canary] FAIL: choose sandbox_mode OR permission_profile",
+            ));
         }
         if nonempty_option(&o.permission_profile) {
-            set(&mut req, "permission_profile", s(o.permission_profile.as_deref().unwrap()));
+            set(
+                &mut req,
+                "permission_profile",
+                s(o.permission_profile.as_deref().unwrap()),
+            );
         } else {
-            set(&mut req, "sandbox_mode", s(if nonempty_option(&o.sandbox_mode) { o.sandbox_mode.as_deref().unwrap() } else { "read-only" }));
+            set(
+                &mut req,
+                "sandbox_mode",
+                s(if nonempty_option(&o.sandbox_mode) {
+                    o.sandbox_mode.as_deref().unwrap()
+                } else {
+                    "read-only"
+                }),
+            );
         }
         let t = format!("AGENTS.md 를 먼저 읽고 그 문서가 지정한 정본 지침을 읽어라. {task}");
         set(&mut req, "task", s(&t));
     }
     if o.phase == "permissions" {
         if !nonempty_option(&o.model) {
-            return Err(Exit::msg("[canary] FAIL: permissions phase requires explicit --model"));
+            return Err(Exit::msg(
+                "[canary] FAIL: permissions phase requires explicit --model",
+            ));
         }
-        if codex && (nonempty_option(&o.sandbox_mode) || o.permission_profile.as_deref() != Some(":danger-full-access")) {
-            return Err(Exit::msg("[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox"));
+        if codex
+            && (nonempty_option(&o.sandbox_mode)
+                || o.permission_profile.as_deref() != Some(":danger-full-access"))
+        {
+            return Err(Exit::msg(
+                "[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox",
+            ));
         }
         let t = permission_task(topology, &target, &token_hex16(), &o.provider);
         set(&mut req, "task", s(&t));
-        set(&mut req, "capabilities", str_list(&["read".into(), "execute".into(), "edit".into(), "write".into()]));
+        set(
+            &mut req,
+            "capabilities",
+            str_list(&[
+                "read".into(),
+                "execute".into(),
+                "edit".into(),
+                "write".into(),
+            ]),
+        );
         if o.provider == "claude_code" {
             set(&mut req, "capture_native_events", Value::Bool(true));
         }
@@ -804,8 +1116,15 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
 /// `caller_plane_check(repo, harness)`: static precondition only (the live proof is one delegation).
 pub fn caller_plane_check(repo: &str, harness: &str) -> Value {
     let Some((_, rel, rules)) = CALLER_PLANE_RULES.iter().find(|(h, _, _)| *h == harness) else {
-        return dict(vec![("phase", s("caller")), ("harness", s(harness)), ("status", s("completed")),
-            ("reason", s("no caller-plane installable for this harness (worker config suffices)"))]);
+        return dict(vec![
+            ("phase", s("caller")),
+            ("harness", s(harness)),
+            ("status", s("completed")),
+            (
+                "reason",
+                s("no caller-plane installable for this harness (worker config suffices)"),
+            ),
+        ]);
     };
     let rules: Vec<String> = rules.iter().map(|r| r.to_string()).collect();
     let path = format!("{}/{rel}", repo.trim_end_matches('/'));
@@ -825,19 +1144,36 @@ pub fn caller_plane_check(repo: &str, harness: &str) -> Value {
     let doc = match loaded {
         Ok(d) => d,
         Err(cls) => {
-            return dict(vec![("phase", s("caller")), ("harness", s(harness)), ("status", s("input-required")),
-                ("installable", s(rel)), ("missing", str_list(&rules)), ("reason", s(&format!("unreadable: {cls}"))),
-                ("installer", s(installer))]);
+            return dict(vec![
+                ("phase", s("caller")),
+                ("harness", s(harness)),
+                ("status", s("input-required")),
+                ("installable", s(rel)),
+                ("missing", str_list(&rules)),
+                ("reason", s(&format!("unreadable: {cls}"))),
+                ("installer", s(installer)),
+            ]);
         }
     };
-    let perms = get(&doc, "permissions").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
+    let perms = get(&doc, "permissions")
+        .filter(|v| truthy(v))
+        .cloned()
+        .unwrap_or(Value::Object(Map::new()));
     let allow = match get(&perms, "allow") {
         Some(Value::Array(l)) => l.clone(),
         _ => vec![],
     };
-    let missing: Vec<String> = rules.iter().filter(|r| !allow.iter().any(|a| is_str(Some(a), r))).cloned().collect();
-    let tracked = Command::new("git").args(["-C", repo, "ls-files", "--error-unmatch", rel])
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).output().is_ok_and(|o| o.status.success());
+    let missing: Vec<String> = rules
+        .iter()
+        .filter(|r| !allow.iter().any(|a| is_str(Some(a), r)))
+        .cloned()
+        .collect();
+    let tracked = Command::new("git")
+        .args(["-C", repo, "ls-files", "--error-unmatch", rel])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .is_ok_and(|o| o.status.success());
     let ok = missing.is_empty() && tracked;
     dict(vec![("phase", s("caller")), ("harness", s(harness)), ("status", s(if ok { "completed" } else { "input-required" })),
         ("installable", s(rel)), ("tracked", Value::Bool(tracked)), ("missing", str_list(&missing)),
@@ -859,8 +1195,13 @@ fn self_test() -> i32 {
         "  - role: main\n    host: \"203.0.113.10\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
         "  - role: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester\n    work_dir: /srv/ws\n"
     );
-    let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let d = base.join(format!("tmp{}{n:x}", std::process::id()));
     std::fs::create_dir_all(&d).expect("tempdir");
     let mp = d.join("manifest.yaml").display().to_string();
@@ -870,10 +1211,20 @@ fn self_test() -> i32 {
         Some(Value::Array(l)) => l.iter().find(|n| is_str(get(n, "role"), "sub")).cloned(),
         _ => None,
     };
-    chk(sub.as_ref().is_some_and(|n| is_str(get(n, "host"), "203.0.113.11") && is_str(get(n, "ssh_user"), "tester")
-        && is_str(get(n, "work_dir"), "/srv/ws")), "manifest nodes[sub] 5필드 해소");
-    let opts = RequestOpts { max_turns: Value::from(10), timeout_seconds: Value::from(600),
-        budget_source: Some("선언: 카나리 1왕복(인스펙트 전용 · 파일 수정 없음)".into()), ..Default::default() };
+    chk(
+        sub.as_ref().is_some_and(|n| {
+            is_str(get(n, "host"), "203.0.113.11")
+                && is_str(get(n, "ssh_user"), "tester")
+                && is_str(get(n, "work_dir"), "/srv/ws")
+        }),
+        "manifest nodes[sub] 5필드 해소",
+    );
+    let opts = RequestOpts {
+        max_turns: Value::from(10),
+        timeout_seconds: Value::from(600),
+        budget_source: Some("선언: 카나리 1왕복(인스펙트 전용 · 파일 수정 없음)".into()),
+        ..Default::default()
+    };
     let req = match build_request("multi", &mp, &opts) {
         Ok(r) => r,
         Err(e) => {
@@ -882,53 +1233,104 @@ fn self_test() -> i32 {
         }
     };
     let viol = crate::agent_control::request_schema_violations(&req);
-    let shown = format!("[{}]", viol.iter().map(|v| repr_str(v)).collect::<Vec<_>>().join(", "));
-    chk(viol.is_empty(), &format!("request 가 전송 스키마를 그대로 통과한다(위반 {shown})"));
+    let shown = format!(
+        "[{}]",
+        viol.iter()
+            .map(|v| repr_str(v))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    chk(
+        viol.is_empty(),
+        &format!("request 가 전송 스키마를 그대로 통과한다(위반 {shown})"),
+    );
     let target = get(&req, "target").cloned().unwrap_or(Value::Null);
-    chk(is_str(get(&req, "intent"), "bootstrap_canary") && is_str(get(&target, "role"), "sub")
-        && is_str(get(&target, "transport"), "ssh"), "intent/target 계약");
+    chk(
+        is_str(get(&req, "intent"), "bootstrap_canary")
+            && is_str(get(&target, "role"), "sub")
+            && is_str(get(&target, "transport"), "ssh"),
+        "intent/target 계약",
+    );
     let task = get(&req, "task").map(str_of).unwrap_or_default();
-    chk(!task.to_lowercase().contains("ray") || task.contains("Ray 워커"), "multi 카나리 문구가 ray-worker 정체성을 묻는다");
-    chk(get(&req, "max_turns").is_some_and(|v| py_eq(v, &Value::from(10)))
-        && get(&req, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(600)))
-        && get(&req, "source").is_none(), "turn 예산이 **선언**으로 들어오고 출처는 요청 밖에 남는다(등급표 ✗)");
+    chk(
+        !task.to_lowercase().contains("ray") || task.contains("Ray 워커"),
+        "multi 카나리 문구가 ray-worker 정체성을 묻는다",
+    );
+    chk(
+        get(&req, "max_turns").is_some_and(|v| py_eq(v, &Value::from(10)))
+            && get(&req, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(600)))
+            && get(&req, "source").is_none(),
+        "turn 예산이 **선언**으로 들어오고 출처는 요청 밖에 남는다(등급표 ✗)",
+    );
     for legacy in [None, Some(3)] {
-        let co = RequestOpts { timeout_seconds: Value::from(90), budget_source: Some("per invocation".into()),
-            provider: "codex_cli".into(), backend: Some("openai".into()), max_dispatches: legacy, ..Default::default() };
+        let co = RequestOpts {
+            timeout_seconds: Value::from(90),
+            budget_source: Some("per invocation".into()),
+            provider: "codex_cli".into(),
+            backend: Some("openai".into()),
+            max_dispatches: legacy,
+            ..Default::default()
+        };
         let good = match build_request("multi", &mp, &co) {
-            Ok(c) => get(&c, "max_dispatches").is_none()
-                && get(&c, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(90)))
-                && crate::agent_control::request_schema_violations(&c).is_empty(),
+            Ok(c) => {
+                get(&c, "max_dispatches").is_none()
+                    && get(&c, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(90)))
+                    && crate::agent_control::request_schema_violations(&c).is_empty()
+            }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&d);
                 return e.finish();
             }
         };
-        chk(good, "Codex request omits historical cumulative count and preserves wall timeout");
+        chk(
+            good,
+            "Codex request omits historical cumulative count and preserves wall timeout",
+        );
     }
     match build_request("multi", &mp, &RequestOpts::default()) {
         Ok(_) => chk(false, "예산 미선언 → fail-loud"),
         Err(e) => {
-            let m = match &e { Exit::Msg(m) => m.clone(), Exit::Code(c) => c.to_string() };
-            chk(m.contains("선언되지 않았다"), "예산 미선언 → fail-loud(기본값을 만들지 않는다)");
+            let m = match &e {
+                Exit::Msg(m) => m.clone(),
+                Exit::Code(c) => c.to_string(),
+            };
+            chk(
+                m.contains("선언되지 않았다"),
+                "예산 미선언 → fail-loud(기본값을 만들지 않는다)",
+            );
         }
     }
     let mp2 = d.join("single.yaml").display().to_string();
-    std::fs::write(&mp2, "topology: single\nnodes:\n  - role: main\n    host: \"h\"\n").unwrap();
+    std::fs::write(
+        &mp2,
+        "topology: single\nnodes:\n  - role: main\n    host: \"h\"\n",
+    )
+    .unwrap();
     match build_request("single", &mp2, &RequestOpts::default()) {
         Ok(_) => chk(false, "서브 미등록 → fail-loud"),
         Err(_) => chk(true, "서브 미등록 → fail-loud"),
     }
     let mp3 = d.join("sentinel.yaml").display().to_string();
-    std::fs::write(&mp3, fixture.replacen("  - role: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester",
-        "  - role: sub\n    host: \"203.0.113.11\"\n    ssh_user: __REQUIRED__", 1)).unwrap();
+    std::fs::write(
+        &mp3,
+        fixture.replacen(
+            "  - role: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester",
+            "  - role: sub\n    host: \"203.0.113.11\"\n    ssh_user: __REQUIRED__",
+            1,
+        ),
+    )
+    .unwrap();
     match build_request("multi", &mp3, &RequestOpts::default()) {
         Ok(_) => chk(false, "__REQUIRED__ 센티넬 → fail-loud"),
         Err(_) => chk(true, "__REQUIRED__ 센티넬 → fail-loud"),
     }
     let _ = std::fs::remove_dir_all(&d);
     println!("self-test: {}", if ok { "PASS" } else { "FAIL" });
-    if ok { 0 } else { 1 }
+    if ok {
+        0
+    } else {
+        1
+    }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────
@@ -936,8 +1338,13 @@ fn self_test() -> i32 {
 const PROVIDERS: &[&str] = &["claude_code", "codex_cli"];
 
 fn spec(backends: Vec<String>) -> &'static Spec {
-    let choices: &'static [&'static str] =
-        Box::leak(backends.into_iter().map(|b| &*Box::leak(b.into_boxed_str())).collect::<Vec<&'static str>>().into_boxed_slice());
+    let choices: &'static [&'static str] = Box::leak(
+        backends
+            .into_iter()
+            .map(|b| &*Box::leak(b.into_boxed_str()))
+            .collect::<Vec<&'static str>>()
+            .into_boxed_slice(),
+    );
     let args: Vec<Arg> = vec![
         HELP,
         store(&["--topology"]).choices(&["single", "multi"]),
@@ -952,11 +1359,15 @@ fn spec(backends: Vec<String>) -> &'static Spec {
         store(&["--max-turns"]).int(),
         store(&["--provider"]).choices(PROVIDERS),
         store(&["--max-dispatches"]).int(),
-        store(&["--sandbox-mode"]).choices(&["read-only", "workspace-write"]).group(1),
+        store(&["--sandbox-mode"])
+            .choices(&["read-only", "workspace-write"])
+            .group(1),
         store(&["--permission-profile"]).group(1),
         store(&["--timeout-seconds"]).int(),
         store(&["--budget-source"]),
-        store(&["--reasoning-effort"]).choices(&["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        store(&["--reasoning-effort"]).choices(&[
+            "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+        ]),
         store(&["--model"]),
         store(&["--backend"]).choices(choices),
         flag(&["--invoke"]),
@@ -996,22 +1407,35 @@ fn run(args: &[String]) -> Res<i32> {
     let invoke = a.flag(20);
     if vreq.is_some() || vres.is_some() {
         if vreq.is_none() || vres.is_none() || invoke || emit.is_some() {
-            return Ok(argp::error(spec, "--verify-request/--verify-result require both, without --invoke/--emit"));
+            return Ok(argp::error(
+                spec,
+                "--verify-request/--verify-result require both, without --invoke/--emit",
+            ));
         }
         let request = load_json_file(vreq.unwrap())?;
         let result = load_json_file(vres.unwrap())?;
         let v = verify_result(&request, &result)?;
         println!("{}", dumps_pretty(&v));
-        return Ok(if is_str(get(&v, "status"), "completed") { 0 } else { 4 });
+        return Ok(if is_str(get(&v, "status"), "completed") {
+            0
+        } else {
+            4
+        });
     }
     let phase = a.text(3).unwrap_or("discovery").to_string();
     if phase == "caller" {
         let v = caller_plane_check(&repo(), a.text(4).unwrap_or("claude_code"));
         println!("{}", dumps_pretty(&v));
-        return Ok(if is_str(get(&v, "status"), "completed") { 0 } else { 4 });
+        return Ok(if is_str(get(&v, "status"), "completed") {
+            0
+        } else {
+            4
+        });
     }
     let Some(topology) = a.text(1).filter(|x| !x.is_empty()) else {
-        return Err(Exit::msg("[canary] --topology 필수(토폴로지는 인터뷰가 정한다 — 브랜치로 추론하지 않는다)"));
+        return Err(Exit::msg(
+            "[canary] --topology 필수(토폴로지는 인터뷰가 정한다 — 브랜치로 추론하지 않는다)",
+        ));
     };
     let manifest = match a.text(2).filter(|x| !x.is_empty()) {
         Some(m) => m.to_string(),
@@ -1037,9 +1461,12 @@ fn run(args: &[String]) -> Res<i32> {
     let blob = format!("{}\n", dumps_pretty(&req));
     if let Some(e) = emit {
         std::fs::write(e, &blob).map_err(|err| traceback(&crate::pathfmt::os_error(&err, e)))?;
-        println!("[canary] request → {e} (max_turns={} timeout={}s · {})",
-            display_opt(get(&req, "max_turns")), display_opt(get(&req, "timeout_seconds")),
-            a.text(16).unwrap_or("None"));
+        println!(
+            "[canary] request → {e} (max_turns={} timeout={}s · {})",
+            display_opt(get(&req, "max_turns")),
+            display_opt(get(&req, "timeout_seconds")),
+            a.text(16).unwrap_or("None")
+        );
     } else if !(invoke && phase == "permissions") {
         print!("{blob}");
     }
@@ -1047,33 +1474,68 @@ fn run(args: &[String]) -> Res<i32> {
         return Ok(0);
     }
     let _ = std::io::stdout().flush();
-    let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let tmp = base.join(format!("tmp{}{n:x}.json", std::process::id()));
-    std::fs::write(&tmp, &blob).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
+    std::fs::write(&tmp, &blob)
+        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &tmp.display().to_string())))?;
     let launcher = scripts_dir().join("agent_control.sh").display().to_string();
     let tmps = tmp.display().to_string();
     let outcome = (|| -> Res<i32> {
         if phase == "permissions" {
-            let invoked = crate::proc::run(&["bash".into(), launcher.clone(), "invoke".into(), "--request".into(), tmps.clone()], None, None)
-                .map_err(|r| traceback(&r.0))?;
+            let invoked = crate::proc::run(
+                &[
+                    "bash".into(),
+                    launcher.clone(),
+                    "invoke".into(),
+                    "--request".into(),
+                    tmps.clone(),
+                ],
+                None,
+                None,
+            )
+            .map_err(|r| traceback(&r.0))?;
             let result = match crate::relay::pv::loads(&invoked.stdout) {
                 Ok(r) => r,
                 Err(_) => {
-                    let v = dict(vec![("status", s("input-required")), ("phase", s("inspect")),
-                        ("native_cli", dict(vec![("status", s("unproven")), ("returncode", Value::from(invoked.returncode as i64))])),
-                        ("reason", s("NATIVE_RESULT_NOT_JSON")), ("raw_stdout", s(&invoked.stdout)), ("raw_stderr", s(&invoked.stderr))]);
+                    let v = dict(vec![
+                        ("status", s("input-required")),
+                        ("phase", s("inspect")),
+                        (
+                            "native_cli",
+                            dict(vec![
+                                ("status", s("unproven")),
+                                ("returncode", Value::from(invoked.returncode as i64)),
+                            ]),
+                        ),
+                        ("reason", s("NATIVE_RESULT_NOT_JSON")),
+                        ("raw_stdout", s(&invoked.stdout)),
+                        ("raw_stderr", s(&invoked.stderr)),
+                    ]);
                     println!("{}", dumps_pretty(&v));
                     return Ok(4);
                 }
             };
             let verification = verify_result(&req, &result)?;
             let done = is_str(get(&verification, "status"), "completed");
-            println!("{}", dumps_pretty(&dict(vec![("request", req.clone()), ("native_result", result),
-                ("verification", verification)])));
+            println!(
+                "{}",
+                dumps_pretty(&dict(vec![
+                    ("request", req.clone()),
+                    ("native_result", result),
+                    ("verification", verification)
+                ]))
+            );
             return Ok(if done { 0 } else { 4 });
         }
-        let st = Command::new("bash").args([&launcher, "invoke", "--request", &tmps]).status()
+        let st = Command::new("bash")
+            .args([&launcher, "invoke", "--request", &tmps])
+            .status()
             .map_err(|e| traceback(&crate::pathfmt::os_error(&e, "bash")))?;
         use std::os::unix::process::ExitStatusExt;
         Ok(st.code().unwrap_or_else(|| -st.signal().unwrap_or(0)))

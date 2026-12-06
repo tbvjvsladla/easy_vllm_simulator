@@ -3,8 +3,8 @@
 
 use super::pv::{self, eq, g, has, is, is_any, items, ne, obj, py_str, s, set, truthy, V};
 use super::stored::{StoredJson, CONTROLS, ECHO, REPORT_ECHO, REQUEST_CONTROLS};
-use crate::sysexit::{Exit, Res};
 use crate::bb::{JsonRef, OpenJson};
+use crate::sysexit::{Exit, Res};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -20,27 +20,41 @@ pub const CAMPAIGN_CONTROLS: [(&str, &str); 5] = [
     ("abandon", "closed"),
     ("reslice", "active"),
 ];
-pub const CONTROL_CLOSE_REASON: [(&str, &str); 2] = [("close", "completed"), ("abandon", "abandoned")];
+pub const CONTROL_CLOSE_REASON: [(&str, &str); 2] =
+    [("close", "completed"), ("abandon", "abandoned")];
 pub const DOC_PLANE_SKEW_S: f64 = 120.0;
 /// The campaign_init command the A2A task bodies tell a sub to run (its Rust launcher; the original named `campaign_init.py`).
 pub const CI: &str = "bash .claude/skills/terraforming_node/scripts/campaign_init.sh";
 
 pub fn control_state(c: &str) -> Option<&'static str> {
-    CAMPAIGN_CONTROLS.iter().find(|(k, _)| *k == c).map(|(_, v)| *v)
+    CAMPAIGN_CONTROLS
+        .iter()
+        .find(|(k, _)| *k == c)
+        .map(|(_, v)| *v)
 }
 pub fn close_reason_of(c: &str) -> Option<&'static str> {
-    CONTROL_CLOSE_REASON.iter().find(|(k, _)| *k == c).map(|(_, v)| *v)
+    CONTROL_CLOSE_REASON
+        .iter()
+        .find(|(k, _)| *k == c)
+        .map(|(_, v)| *v)
 }
 
 // ── locations ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// `HERE` — the scripts directory (`os.path.dirname(os.path.abspath(__file__))`).
 pub fn here() -> PathBuf {
-    crate::owner::owner_path("relay.sh").parent().map(Path::to_path_buf).unwrap_or_default()
+    crate::owner::owner_path("relay.sh")
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 /// `REPO` — four levels above `HERE`.
 pub fn repo() -> String {
-    here().ancestors().nth(4).map(|p| p.display().to_string()).unwrap_or_default()
+    here()
+        .ancestors()
+        .nth(4)
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
 }
 pub fn agent_control_sh() -> String {
     here().join("agent_control.sh").display().to_string()
@@ -50,10 +64,18 @@ pub fn campaign_init_sh() -> String {
 }
 /// `turn_budget.REQUEST_SCHEMA`.
 pub fn request_schema() -> String {
-    format!("{}/.claude/schemas/agent-control-request.schema.json", repo())
+    format!(
+        "{}/.claude/schemas/agent-control-request.schema.json",
+        repo()
+    )
 }
 pub fn task_report_schema() -> PathBuf {
-    crate::agent_control::runtime_dir().parent().map(Path::to_path_buf).unwrap_or_default().join("sub_node").join("task-report.schema.json")
+    crate::agent_control::runtime_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join("sub_node")
+        .join("task-report.schema.json")
 }
 
 thread_local! {
@@ -106,8 +128,12 @@ pub fn tb(line: &str) -> Exit {
 
 pub fn active_campaign_id(repo_root: &str) -> Res<String> {
     let site = format!("{}/campaign_init.py", here().display());
-    role_contract::campaign::active_campaign_id(Some(repo_root.as_bytes()), repo().as_bytes(), site.as_bytes())
-        .map_err(|c| tb(&format!("{c:?}")))
+    role_contract::campaign::active_campaign_id(
+        Some(repo_root.as_bytes()),
+        repo().as_bytes(),
+        site.as_bytes(),
+    )
+    .map_err(|c| tb(&format!("{c:?}")))
 }
 
 /// `relay_root(repo_root)` — `campaign_init.derive_path("relay-root", ...)`.
@@ -116,14 +142,20 @@ pub fn relay_root(repo_root: &str) -> Res<String> {
         Some(c) if !c.is_empty() => c,
         _ => active_campaign_id(repo_root)?,
     };
-    let base = Path::new(repo_root).join("campaigns").join(camp).join("relay");
+    let base = Path::new(repo_root)
+        .join("campaigns")
+        .join(camp)
+        .join("relay");
     Ok(norm_path(&base.display().to_string()))
 }
 
 /// `str(Path(p))`: collapse `//`, drop `.` components and a trailing `/`.
 pub fn norm_path(p: &str) -> String {
     let abs = p.starts_with('/');
-    let parts: Vec<&str> = p.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+    let parts: Vec<&str> = p
+        .split('/')
+        .filter(|x| !x.is_empty() && *x != ".")
+        .collect();
     let j = parts.join("/");
     if abs {
         format!("/{j}")
@@ -149,7 +181,13 @@ pub fn relpath(path: &str, start: &str) -> String {
         if x.starts_with('/') {
             norm_path(x)
         } else {
-            norm_path(&join(&std::env::current_dir().unwrap_or_default().display().to_string(), x))
+            norm_path(&join(
+                &std::env::current_dir()
+                    .unwrap_or_default()
+                    .display()
+                    .to_string(),
+                x,
+            ))
         }
     };
     let (p, s0) = (abs(path), abs(start));
@@ -175,12 +213,21 @@ pub fn load_json_or_raise(path: &str) -> Res<V> {
 }
 
 fn json_read_error((class, msg): (String, String)) -> Exit {
-    if class == "OSError" { tb(&msg) } else { tb(&format!("{class}: {msg}")) }
+    if class == "OSError" {
+        tb(&msg)
+    } else {
+        tb(&format!("{class}: {msg}"))
+    }
 }
 
 pub fn load_ledger(path: &str) -> Res<StoredJson> {
     if !Path::new(path).exists() {
-        return Ok(obj(vec![("schema_version", pv::i(1)), ("context_id", V::Null), ("attempts", pv::list(vec![]))]).into());
+        return Ok(obj(vec![
+            ("schema_version", pv::i(1)),
+            ("context_id", V::Null),
+            ("attempts", pv::list(vec![])),
+        ])
+        .into());
     }
     let text = pv::load_text(Path::new(path)).map_err(json_read_error)?;
     StoredJson::read_ledger(&text).map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))
@@ -204,12 +251,18 @@ pub fn state_lock(path: &str, blocking: bool) -> Res<StateLock> {
         let _ = std::fs::create_dir_all(d);
     }
     let lp = format!("{path}.lock");
-    let f = std::fs::OpenOptions::new().append(true).create(true).open(&lp).map_err(|e| tb(&crate::pathfmt::os_error(&e, &lp)))?;
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&lp)
+        .map_err(|e| tb(&crate::pathfmt::os_error(&e, &lp)))?;
     let rc = unsafe { flock(f.as_raw_fd(), LOCK_EX | if blocking { 0 } else { LOCK_NB }) };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(11) {
-            return Err(Exit::msg("[relay] STOP: another writer owns this workspace; inspect its ledger"));
+            return Err(Exit::msg(
+                "[relay] STOP: another writer owns this workspace; inspect its ledger",
+            ));
         }
         return Err(tb(&format!("OSError: {err}")));
     }
@@ -227,12 +280,19 @@ pub(super) fn atomic_stored_json(path: &str, doc: &StoredJson) -> Res<()> {
 
 fn atomic_json_body(path: &str, mut body: String) -> Res<()> {
     use std::io::Write;
-    let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir).map_err(|e| tb(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
+    let dir = Path::new(path)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| tb(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
     let tmp = dir.join(format!(".relay-{}", pv::uuid4_hex()));
     body.push('\n');
     let r = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.flush()?;
         f.sync_all()?;
@@ -250,10 +310,20 @@ fn atomic_json_body(path: &str, mut body: String) -> Res<()> {
 pub fn save_ledger(path: &str, doc: &mut StoredJson) -> Res<()> {
     let _l = state_lock(path, true)?;
     let current = load_ledger(path)?;
-    let cur_rev = if has(&current, "revision") { g(&current, "revision").clone() } else { pv::i(0) };
-    let doc_rev = if has(doc, "revision") { g(doc, "revision").clone() } else { pv::i(0) };
+    let cur_rev = if has(&current, "revision") {
+        g(&current, "revision").clone()
+    } else {
+        pv::i(0)
+    };
+    let doc_rev = if has(doc, "revision") {
+        g(doc, "revision").clone()
+    } else {
+        pv::i(0)
+    };
     if ne(&cur_rev, &doc_rev) {
-        return Err(Exit::msg("[relay] STOP: stale ledger revision; reload before changing state"));
+        return Err(Exit::msg(
+            "[relay] STOP: stale ledger revision; reload before changing state",
+        ));
     }
     set(doc, "revision", pv::i(pv::int(&doc_rev).unwrap_or(0) + 1));
     atomic_stored_json(path, doc)
@@ -320,42 +390,59 @@ pub fn provider_of(runner: &V) -> String {
 }
 
 pub fn codex_recovery_requirement(att: &V) -> Option<V> {
-    let provider = if truthy(g(att, "provider")) { g(att, "provider") } else { g(g(att, "runner"), "provider") };
+    let provider = if truthy(g(att, "provider")) {
+        g(att, "provider")
+    } else {
+        g(g(att, "runner"), "provider")
+    };
     if !is(provider, "codex_cli") {
         return None;
     }
     let codes = g(att, "reason_codes");
     let evidence = g(att, "failure_evidence");
     let raw = g(att, "raw_exit_code");
-    let kind;
-    if is_any(g(evidence, "signal"), &["process_signal", "execution_interrupted"])
-        || (!is(g(att, "control_status"), "timeout")
-            && (pv::is_int(raw) || raw.is_boolean())
-            && pv::num(raw).or(if pv::is_true(raw) { Some(1.0) } else if pv::is_false(raw) { Some(0.0) } else { None })
-                .map_or(false, |n| n < 0.0 || n == 130.0 || n == 137.0 || n == 143.0))
+
+    let kind = if is_any(
+        g(evidence, "signal"),
+        &["process_signal", "execution_interrupted"],
+    ) || (!is(g(att, "control_status"), "timeout")
+        && (pv::is_int(raw) || raw.is_boolean())
+        && pv::num(raw)
+            .or(if pv::is_true(raw) {
+                Some(1.0)
+            } else if pv::is_false(raw) {
+                Some(0.0)
+            } else {
+                None
+            })
+            .is_some_and(|n| n < 0.0 || n == 130.0 || n == 137.0 || n == 143.0))
     {
-        kind = "process_interrupted";
+        "process_interrupted"
     } else if pv::contains_str(codes, "PERMISSION_DENIED") {
         if is(g(att, "status"), "completed") {
             return None;
         }
-        kind = "permission_denied";
-    } else if is(g(att, "control_status"), "timeout")
+        "permission_denied"
+    } else if (is(g(att, "control_status"), "timeout")
         && pv::contains_str(codes, "TIMEOUT")
-        && is_any(g(evidence, "signal"), &["controlled_local_deadline", "controlled_remote_deadline"])
-    {
-        return None;
-    } else if is(g(att, "control_status"), "completed") {
-        return None;
-    } else if pv::contains_str(codes, RUNNER_UNAVAILABLE)
-        && pv::is_true(g(evidence, "rotate"))
-        && !pv::is_true(g(att, "execution_started"))
+        && is_any(
+            g(evidence, "signal"),
+            &["controlled_local_deadline", "controlled_remote_deadline"],
+        ))
+        || is(g(att, "control_status"), "completed")
+        || (pv::contains_str(codes, RUNNER_UNAVAILABLE)
+            && pv::is_true(g(evidence, "rotate"))
+            && !pv::is_true(g(att, "execution_started")))
     {
         return None;
     } else {
-        kind = "control_failure";
-    }
-    let signal = if truthy(g(evidence, "signal")) { g(evidence, "signal").clone() } else { s("unclassified_control_failure") };
+        "control_failure"
+    };
+    let signal = if truthy(g(evidence, "signal")) {
+        g(evidence, "signal").clone()
+    } else {
+        s("unclassified_control_failure")
+    };
     Some(obj(vec![
         ("kind", s(kind)),
         ("provider", s("codex_cli")),
@@ -376,7 +463,11 @@ pub fn end_reason(att: &V) -> &'static str {
         }
     }
     if pv::contains_str(codes, "PERMISSION_DENIED") {
-        return if is(sub, "completed") { "completed_with_denials" } else { "permission_denied" };
+        return if is(sub, "completed") {
+            "completed_with_denials"
+        } else {
+            "permission_denied"
+        };
     }
     if pv::contains_str(codes, RUNNER_UNAVAILABLE) {
         return "runner_unavailable";
@@ -453,8 +544,12 @@ pub fn fmt_g(x: f64) -> String {
         }
     }
     // general format with 6 significant digits
-    let e = if x == 0.0 { 0 } else { x.abs().log10().floor() as i32 };
-    if e < -4 || e >= 6 {
+    let e = if x == 0.0 {
+        0
+    } else {
+        x.abs().log10().floor() as i32
+    };
+    if !(-4..6).contains(&e) {
         let m = format!("{:.5e}", x);
         let (mant, exp) = m.split_once('e').unwrap();
         let mant = mant.trim_end_matches('0').trim_end_matches('.');
@@ -490,7 +585,15 @@ pub fn budget_failure(f: role_contract::turn_budget::Failure) -> Exit {
 
 /// `turn_budget.declare(max_turns, timeout_seconds, source=..., unit=...)`.
 pub fn declare(max_turns: V, timeout_seconds: V, source: &str, unit: &str) -> Res<V> {
-    request_budget(&max_turns, &timeout_seconds, source, unit, &request_schema(), budget_failure, tb)
+    request_budget(
+        &max_turns,
+        &timeout_seconds,
+        source,
+        unit,
+        &request_schema(),
+        budget_failure,
+        tb,
+    )
 }
 
 pub(crate) fn request_budget(
@@ -503,8 +606,13 @@ pub(crate) fn request_budget(
     traceback: fn(&str) -> Exit,
 ) -> Res<V> {
     let budget = role_contract::turn_budget::declare_request(
-        max_turns, timeout_seconds, source, unit, std::path::Path::new(schema),
-    ).map_err(failure)?;
+        max_turns,
+        timeout_seconds,
+        source,
+        unit,
+        std::path::Path::new(schema),
+    )
+    .map_err(failure)?;
     let mut fields = OpenJson::object([
         (
             "max_turns",
@@ -526,10 +634,18 @@ pub(crate) fn request_budget(
     if budget.wall_time {
         fields.set("budget_unit", OpenJson::Native(s("wall_time")));
     }
-    fields.as_ref().project().map_err(|e| traceback(&e.to_string()))
+    fields
+        .as_ref()
+        .project()
+        .map_err(|e| traceback(&e.to_string()))
 }
 
-pub fn continuation_budget_preview(doc: &V, ladder: &[V], last: Option<&V>, next_timeout: Option<i64>) -> Res<(String, String)> {
+pub fn continuation_budget_preview(
+    doc: &V,
+    ladder: &[V],
+    last: Option<&V>,
+    next_timeout: Option<i64>,
+) -> Res<(String, String)> {
     let runner = &ladder[next_runner_index(doc, ladder)];
     let provider = provider_of(runner);
     if provider == "codex_cli" {
@@ -543,9 +659,14 @@ pub fn continuation_budget_preview(doc: &V, ladder: &[V], last: Option<&V>, next
         let elapsed = match pv::num(duration) {
             Some(d) if d > 0.0 => format!("{}초(provider duration_ms)", fmt_g(d / 1000.0)),
             _ => {
-                let (st, en) = (utc_epoch(g(&previous, "started_utc")), utc_epoch(g(&previous, "ended_utc")));
+                let (st, en) = (
+                    utc_epoch(g(&previous, "started_utc")),
+                    utc_epoch(g(&previous, "ended_utc")),
+                );
                 match (st, en) {
-                    (Some(a), Some(b)) if b > a => format!("{}초(main 시작/종료 시각)", fmt_g(b - a)),
+                    (Some(a), Some(b)) if b > a => {
+                        format!("{}초(main 시작/종료 시각)", fmt_g(b - a))
+                    }
                     _ => "미관측".into(),
                 }
             }
@@ -556,7 +677,8 @@ pub fn continuation_budget_preview(doc: &V, ladder: &[V], last: Option<&V>, next
         };
         let mut flags = "--timeout-seconds/--budget-source 와 --resume".to_string();
         if ladder.iter().any(|r| provider_of(r) != "codex_cli") {
-            flags += " (혼합 사다리의 Claude fallback용 --max-turns 도 선언 · Codex native turn 아님)";
+            flags +=
+                " (혼합 사다리의 Claude fallback용 --max-turns 도 선언 · Codex native turn 아님)";
         }
         return Ok((
             format!(
@@ -598,22 +720,33 @@ pub fn stalled_attempts(doc: &V) -> i64 {
 pub fn campaign_control_block(campaign_id: Option<&str>, control: &V) -> String {
     let mut keys = pv::keys(control);
     keys.sort();
-    render_campaign_controls(campaign_id, truthy(control), keys.into_iter().map(|key| {
-        let value = py_str(g(control, &key));
-        (key, value)
-    }))
+    render_campaign_controls(
+        campaign_id,
+        truthy(control),
+        keys.into_iter().map(|key| {
+            let value = py_str(g(control, &key));
+            (key, value)
+        }),
+    )
 }
 
-pub(super) fn campaign_control_block_exact(campaign_id: Option<&str>, control: &StoredJson) -> String {
+pub(super) fn campaign_control_block_exact(
+    campaign_id: Option<&str>,
+    control: &StoredJson,
+) -> String {
     let Some(exact) = control.exact("") else {
         return campaign_control_block(campaign_id, control);
     };
     let exact = exact.as_ref();
     let mut entries: Vec<_> = exact.entries().collect();
     entries.sort_by(|(a, _), (b, _)| a.code_points().cmp(b.code_points()));
-    render_campaign_controls(campaign_id, exact.truthy(), entries.into_iter().map(|(key, value)| {
-        (key.lossy().into_owned(), value.display())
-    }))
+    render_campaign_controls(
+        campaign_id,
+        exact.truthy(),
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.lossy().into_owned(), value.display())),
+    )
 }
 
 fn render_campaign_controls(
@@ -625,10 +758,15 @@ fn render_campaign_controls(
     if camp.is_none() && !has_controls {
         return String::new();
     }
-    let mut lines = vec!["## [relay] 캠페인 정체성 — 서브는 이 id 로 자기 인스턴스를 만든다(이름을 짓지 않는다)\n".to_string()];
+    let mut lines = vec![
+        "## [relay] 캠페인 정체성 — 서브는 이 id 로 자기 인스턴스를 만든다(이름을 짓지 않는다)\n"
+            .to_string(),
+    ];
     if let Some(c) = camp {
         lines.push(format!("- campaign_id: {c}\n"));
-        lines.push(format!("- 서브 인스턴스 경로: campaigns/{c}/  (디렉터리명 = campaign_id)\n"));
+        lines.push(format!(
+            "- 서브 인스턴스 경로: campaigns/{c}/  (디렉터리명 = campaign_id)\n"
+        ));
     }
     if has_controls {
         lines.push("- layer-1 통제변인(메인 단일 창구 · 서브는 **그대로 echo** 한다):\n".into());
@@ -640,7 +778,13 @@ fn render_campaign_controls(
     lines.concat()
 }
 
-pub fn relay_header(context_id: &str, attempt: i64, allocated: &V, budget_source: &str, timeout_seconds: &V) -> String {
+pub fn relay_header(
+    context_id: &str,
+    attempt: i64,
+    allocated: &V,
+    budget_source: &str,
+    timeout_seconds: &V,
+) -> String {
     format!(
         "## [relay] 위임 헤더 — 메인이 결정론으로 붙였다. 서브는 이 값을 그대로 회신한다.\n- context_id: {context_id}\n- attempt: {attempt}\n- max_turns_allocated: {}\n{}- 예산 근거(메인 선언): {budget_source}\n- 규약: 리포트 `context_id` 에 위 값을 그대로 적는다. 예산이 모자라면 **소진하지 말고**\n  `input-required` 로 끊고 남은 일을 `next_steps` 에 적어라(scope ⊥ budget).\n- 외부지식을 검색했다면 `external_search[]` 에 질의·출처·요지를 남겨라 — 그 기록이\n  메인의 자산이 되고, 인용 없는 결정은 거짓이 아니라 **누락**이다(헌법 불변식 B).\n\n",
         pv::dumps_a(allocated),
@@ -657,11 +801,18 @@ pub struct Out {
 }
 
 /// `subprocess.run(argv, capture_output=True, text=True, cwd=..., input=...)`; `Err` = the program could not start.
-pub fn run(argv: &[String], cwd: Option<&str>, input: Option<&str>, stdin_null: bool) -> std::io::Result<Out> {
+pub fn run(
+    argv: &[String],
+    cwd: Option<&str>,
+    input: Option<&str>,
+    stdin_null: bool,
+) -> std::io::Result<Out> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&argv[1..])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
@@ -683,7 +834,10 @@ pub fn run(argv: &[String], cwd: Option<&str>, input: Option<&str>, stdin_null: 
     let o = child.wait_with_output()?;
     use std::os::unix::process::ExitStatusExt;
     Ok(Out {
-        code: o.status.code().unwrap_or_else(|| -o.status.signal().unwrap_or(0)),
+        code: o
+            .status
+            .code()
+            .unwrap_or_else(|| -o.status.signal().unwrap_or(0)),
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
     })
@@ -704,17 +858,29 @@ pub fn strip(t: &str) -> String {
 }
 
 pub fn runner_table(repo_root: &str) -> Res<Vec<(String, V)>> {
-    let argv = vec!["bash".to_string(), agent_control_sh(), "runners".into(), "--provider".into(), "all".into()];
-    let out = run(&argv, Some(repo_root), None, false).map_err(|e| tb(&crate::pathfmt::os_error(&e, "bash")))?;
+    let argv = vec![
+        "bash".to_string(),
+        agent_control_sh(),
+        "runners".into(),
+        "--provider".into(),
+        "all".into(),
+    ];
+    let out = run(&argv, Some(repo_root), None, false)
+        .map_err(|e| tb(&crate::pathfmt::os_error(&e, "bash")))?;
     if out.code != 0 {
-        let msg = if !out.stderr.is_empty() { &out.stderr } else { &out.stdout };
+        let msg = if !out.stderr.is_empty() {
+            &out.stderr
+        } else {
+            &out.stdout
+        };
         return Err(Exit::msg(format!(
             "[relay] STOP: 러너 표를 읽지 못했다(rc={}) — {}",
             out.code,
             head(&strip(msg), 300)
         )));
     }
-    let doc = pv::loads(&out.stdout).map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let doc =
+        pv::loads(&out.stdout).map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let mut table: Vec<(String, V)> = vec![];
     for r in items(g(&doc, "runners")) {
         let name = py_str(g(r, "name"));
@@ -733,18 +899,34 @@ fn sorted_names(table: &[(String, V)]) -> String {
     pv::py_repr(&pv::strs(&names))
 }
 
-pub fn resolve_ladder(repo_root: &str, spec: Option<&str>, backend: Option<&str>, model: Option<&str>, provider: Option<&str>) -> Res<Vec<V>> {
+pub fn resolve_ladder(
+    repo_root: &str,
+    spec: Option<&str>,
+    backend: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> Res<Vec<V>> {
     if let Some(h) = super::selftest::hook_resolve_ladder() {
         return Ok(h);
     }
     let table = runner_table(repo_root)?;
     let lookup = |n: &str| table.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
     if let Some(spec) = spec.filter(|x| !x.is_empty()) {
-        let names: Vec<String> = spec.split(',').map(strip).filter(|x| !x.is_empty()).collect();
+        let names: Vec<String> = spec
+            .split(',')
+            .map(strip)
+            .filter(|x| !x.is_empty())
+            .collect();
         if names.is_empty() {
-            return Err(Exit::msg("[relay] STOP: --runners 가 비었다 — 빈 사다리는 실행자가 0이다."));
+            return Err(Exit::msg(
+                "[relay] STOP: --runners 가 비었다 — 빈 사다리는 실행자가 0이다.",
+            ));
         }
-        let unknown: Vec<String> = names.iter().filter(|n| lookup(n).is_none()).cloned().collect();
+        let unknown: Vec<String> = names
+            .iter()
+            .filter(|n| lookup(n).is_none())
+            .cloned()
+            .collect();
         if !unknown.is_empty() {
             return Err(Exit::msg(format!(
                 "[relay] STOP: 등재되지 않은 러너 {} — 아는 이름은 {} 다. 새 러너는 어댑터 RUNNER_ALIASES 에 등재한다(닫힌 목록이라 오타가 조용히 통과하지 않는다).",
@@ -754,17 +936,32 @@ pub fn resolve_ladder(repo_root: &str, spec: Option<&str>, backend: Option<&str>
         }
         return Ok(names.iter().map(|n| lookup(n).unwrap()).collect());
     }
-    let (backend, model, provider) = (backend.filter(|x| !x.is_empty()), model.filter(|x| !x.is_empty()), provider.filter(|x| !x.is_empty()));
+    let (backend, model, provider) = (
+        backend.filter(|x| !x.is_empty()),
+        model.filter(|x| !x.is_empty()),
+        provider.filter(|x| !x.is_empty()),
+    );
     if backend.is_some() || model.is_some() || provider.is_some() {
         let p = provider.unwrap_or("claude_code");
-        let eligible: Vec<&V> = table.iter().map(|(_, v)| v).filter(|r| provider_of(r) == p).collect();
+        let eligible: Vec<&V> = table
+            .iter()
+            .map(|(_, v)| v)
+            .filter(|r| provider_of(r) == p)
+            .collect();
         let b: V = match backend {
             Some(b) => s(b),
-            None => eligible.first().map(|r| g(r, "backend").clone()).unwrap_or(V::Null),
+            None => eligible
+                .first()
+                .map(|r| g(r, "backend").clone())
+                .unwrap_or(V::Null),
         };
         let m: V = match model {
             Some(m) => s(m),
-            None => eligible.iter().find(|r| eq(g(r, "backend"), &b)).map(|r| g(r, "model").clone()).unwrap_or(V::Null),
+            None => eligible
+                .iter()
+                .find(|r| eq(g(r, "backend"), &b))
+                .map(|r| g(r, "model").clone())
+                .unwrap_or(V::Null),
         };
         if !truthy(&m) {
             return Err(Exit::msg(format!(
@@ -772,7 +969,10 @@ pub fn resolve_ladder(repo_root: &str, spec: Option<&str>, backend: Option<&str>
                 pv::py_repr(&b)
             )));
         }
-        if let Some(named) = eligible.iter().find(|r| eq(g(r, "backend"), &b) && eq(g(r, "model"), &m)) {
+        if let Some(named) = eligible
+            .iter()
+            .find(|r| eq(g(r, "backend"), &b) && eq(g(r, "model"), &m))
+        {
             return Ok(vec![(*named).clone()]);
         }
         return Ok(vec![obj(vec![
@@ -789,7 +989,11 @@ pub fn resolve_ladder(repo_root: &str, spec: Option<&str>, backend: Option<&str>
 }
 
 pub fn ladder_names(ladder: &[V]) -> String {
-    ladder.iter().map(|r| py_str(g(r, "name"))).collect::<Vec<_>>().join(" → ")
+    ladder
+        .iter()
+        .map(|r| py_str(g(r, "name")))
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 pub fn next_runner_index(doc: &V, ladder: &[V]) -> usize {
@@ -798,7 +1002,11 @@ pub fn next_runner_index(doc: &V, ladder: &[V]) -> usize {
         let used = g(g(att, "runner"), "name");
         if let Some(u) = pv::st(used) {
             if let Some(i) = names.iter().position(|n| *n == u) {
-                return if is(g(att, "end_reason"), "runner_unavailable") { (i + 1) % names.len() } else { i };
+                return if is(g(att, "end_reason"), "runner_unavailable") {
+                    (i + 1) % names.len()
+                } else {
+                    i
+                };
             }
         }
     }
@@ -820,12 +1028,23 @@ pub fn consecutive_runner_unavailable(doc: &V) -> i64 {
 // ── campaign axis ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// `campaign_init.py <args>` through its launcher; `Err` = (status, stderr/stdout text).
-pub fn campaign_init(args: &[&str], cwd: &str, input: Option<&str>) -> Result<String, (i32, String)> {
+pub fn campaign_init(
+    args: &[&str],
+    cwd: &str,
+    input: Option<&str>,
+) -> Result<String, (i32, String)> {
     let mut argv = vec!["bash".to_string(), campaign_init_sh()];
     argv.extend(args.iter().map(|x| x.to_string()));
     match run(&argv, Some(cwd), input, false) {
         Ok(o) if o.code == 0 => Ok(o.stdout),
-        Ok(o) => Err((o.code, strip(if o.stderr.trim().is_empty() { &o.stdout } else { &o.stderr }))),
+        Ok(o) => Err((
+            o.code,
+            strip(if o.stderr.trim().is_empty() {
+                &o.stdout
+            } else {
+                &o.stderr
+            }),
+        )),
         Err(e) => Err((127, e.to_string())),
     }
 }
@@ -838,17 +1057,35 @@ fn declares_sub(base: &str, node_id: &str) -> bool {
             matches!(node.as_object().and_then(|fields| fields.get(key)).map(|value| value.kind()),
                 Some(Kind::String(text)) if text.as_str() == Some(expected))
         };
-        let nodes = declaration.get("nodes").and_then(|nodes| nodes.as_array()).unwrap_or_default();
-        Ok(nodes.iter().find(|&node| matches(node, "node_id", node_id))
+        let nodes = declaration
+            .get("nodes")
+            .and_then(|nodes| nodes.as_array())
+            .unwrap_or_default();
+        Ok(nodes
+            .iter()
+            .find(|&node| matches(node, "node_id", node_id))
             .is_some_and(|node| matches(node, "role", "sub")))
-    }).unwrap_or(false)
+    })
+    .unwrap_or(false)
 }
 
 /// `campaign_init.emit_slice(base, node, utc="delegated-task-body")` through the command line (`--emit-slice`).
 pub fn emit_slice(repo_root: &str, campaign_id: &str, node: &str) -> Res<StoredJson> {
-    let out = campaign_init(&["--emit-slice", node, "--campaign-id", campaign_id, "--utc", "delegated-task-body"], repo_root, None)
-        .map_err(|(_, m)| Exit::msg(m))?;
-    StoredJson::read_campaign(&out, false).map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))
+    let out = campaign_init(
+        &[
+            "--emit-slice",
+            node,
+            "--campaign-id",
+            campaign_id,
+            "--utc",
+            "delegated-task-body",
+        ],
+        repo_root,
+        None,
+    )
+    .map_err(|(_, m)| Exit::msg(m))?;
+    StoredJson::read_campaign(&out, false)
+        .map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))
 }
 
 /// `campaign_init.fold_lifecycle(base, active=active_campaign_id(repo_root))` through `--lifecycle CAMP`.
@@ -857,8 +1094,16 @@ pub fn fold_lifecycle(repo_root: &str, camp: &str) -> Result<V, String> {
     pv::loads(&out).map_err(|e| e.to_string())
 }
 
-pub fn campaign_slice_block(repo_root: &str, topology: &str, campaign_id: Option<&str>, delegated_node: Option<&str>) -> Res<String> {
-    let (Some(camp), Some(node)) = (campaign_id.filter(|c| !c.is_empty()), delegated_node.filter(|n| !n.is_empty())) else {
+pub fn campaign_slice_block(
+    repo_root: &str,
+    topology: &str,
+    campaign_id: Option<&str>,
+    delegated_node: Option<&str>,
+) -> Res<String> {
+    let (Some(camp), Some(node)) = (
+        campaign_id.filter(|c| !c.is_empty()),
+        delegated_node.filter(|n| !n.is_empty()),
+    ) else {
         return Ok(String::new());
     };
     if topology != "single" {
@@ -876,7 +1121,13 @@ pub fn campaign_slice_block(repo_root: &str, topology: &str, campaign_id: Option
     ))
 }
 
-pub fn campaign_control_task(campaign_id: &str, control: &str, preempt: bool, reason: Option<&str>, slice_doc: Option<&StoredJson>) -> Res<String> {
+pub fn campaign_control_task(
+    campaign_id: &str,
+    control: &str,
+    preempt: bool,
+    reason: Option<&str>,
+    slice_doc: Option<&StoredJson>,
+) -> Res<String> {
     if control_state(control).is_none() {
         return Err(Exit::msg(format!(
             "[relay] STOP: --campaign-control 은 ('suspend', 'resume', 'close', 'abandon', 'reslice') 중 하나다: {}",
@@ -958,7 +1209,11 @@ pub fn orphan_sweep_task(campaign_ids: &[String], reason: &str) -> String {
 }
 
 pub fn orphan_sweep_echo_ok(report: &V, campaign_ids: &[String]) -> (bool, String) {
-    let echo = if pv::is_dict(report) { g(report, "campaign_control_echo") } else { &pv::NONE };
+    let echo = if pv::is_dict(report) {
+        g(report, "campaign_control_echo")
+    } else {
+        &pv::NONE
+    };
     if !pv::is_dict(echo) || !is(g(echo, "control"), "orphan_sweep") {
         return (false, "리포트에 orphan_sweep echo 가 없다".into());
     }
@@ -973,7 +1228,12 @@ pub fn orphan_sweep_echo_ok(report: &V, campaign_ids: &[String]) -> (bool, Strin
             }
         }
     }
-    let find = |c: &str| got.iter().find(|(k, _)| is(k, c)).map(|(_, v)| v.clone()).unwrap_or_else(pv::empty);
+    let find = |c: &str| {
+        got.iter()
+            .find(|(k, _)| is(k, c))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(pv::empty)
+    };
     let left: Vec<&String> = campaign_ids
         .iter()
         .filter(|c| {
@@ -981,20 +1241,37 @@ pub fn orphan_sweep_echo_ok(report: &V, campaign_ids: &[String]) -> (bool, Strin
             !is(g(&r, "state"), "closed") || !is(g(&r, "close_reason"), "abandoned")
         })
         .collect();
-    let mut extra: Vec<V> = got.iter().map(|(k, _)| k.clone()).filter(|k| !campaign_ids.iter().any(|c| is(k, c))).collect();
+    let mut extra: Vec<V> = got
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| !campaign_ids.iter().any(|c| is(k, c)))
+        .collect();
     extra.sort_by(|a, b| pv::py_str(a).chars().cmp(pv::py_str(b).chars()));
     if !extra.is_empty() {
-        return (false, format!("목록 밖 캠페인을 건드렸다: {}", pv::py_repr(&V::Array(extra))));
+        return (
+            false,
+            format!(
+                "목록 밖 캠페인을 건드렸다: {}",
+                pv::py_repr(&V::Array(extra))
+            ),
+        );
     }
     if !left.is_empty() {
         let parts: Vec<String> = left
             .iter()
             .map(|c| {
                 let r = find(c);
-                format!("{c}={}({})", py_str(g(&r, "state")), py_str(g(&r, "refusal")))
+                format!(
+                    "{c}={}({})",
+                    py_str(g(&r, "state")),
+                    py_str(g(&r, "refusal"))
+                )
             })
             .collect();
-        return (false, format!("미정리 {}건: {}", left.len(), parts.join("; ")));
+        return (
+            false,
+            format!("미정리 {}건: {}", left.len(), parts.join("; ")),
+        );
     }
     (
         true,
@@ -1007,8 +1284,17 @@ pub fn orphan_sweep_echo_ok(report: &V, campaign_ids: &[String]) -> (bool, Strin
     )
 }
 
-pub fn campaign_control_echo_ok(report: &V, campaign_id: &str, control: &str, slice_doc: &V) -> (bool, String) {
-    let echo = if pv::is_dict(report) { g(report, "campaign_control_echo") } else { &pv::NONE };
+pub fn campaign_control_echo_ok(
+    report: &V,
+    campaign_id: &str,
+    control: &str,
+    slice_doc: &V,
+) -> (bool, String) {
+    let echo = if pv::is_dict(report) {
+        g(report, "campaign_control_echo")
+    } else {
+        &pv::NONE
+    };
     if !pv::is_dict(echo) {
         return (false, "리포트에 campaign_control_echo 가 없다".into());
     }
@@ -1016,11 +1302,22 @@ pub fn campaign_control_echo_ok(report: &V, campaign_id: &str, control: &str, sl
     if !is(g(echo, "campaign_id"), campaign_id) || !is(g(echo, "control"), control) {
         return (
             false,
-            format!("echo 정체성 불일치: {}/{}", pv::py_repr(g(echo, "campaign_id")), pv::py_repr(g(echo, "control"))),
+            format!(
+                "echo 정체성 불일치: {}/{}",
+                pv::py_repr(g(echo, "campaign_id")),
+                pv::py_repr(g(echo, "control"))
+            ),
         );
     }
     if !is(g(echo, "state"), want) {
-        return (false, format!("서브 상태가 {} 다(기대 {})", pv::py_repr(g(echo, "state")), pv::repr_s(want)));
+        return (
+            false,
+            format!(
+                "서브 상태가 {} 다(기대 {})",
+                pv::py_repr(g(echo, "state")),
+                pv::repr_s(want)
+            ),
+        );
     }
     if control == "reslice" {
         let mut want_cells = vec![];
@@ -1058,13 +1355,27 @@ pub fn campaign_control_echo_ok(report: &V, campaign_id: &str, control: &str, sl
             );
         }
     }
-    (true, format!("서브 {control} echo 수렴 · 첫 줄: {}", py_str(g(echo, "first_line"))))
+    (
+        true,
+        format!(
+            "서브 {control} echo 수렴 · 첫 줄: {}",
+            py_str(g(echo, "first_line"))
+        ),
+    )
 }
 
-pub fn bind_campaign_context(doc: &mut V, node: Option<&str>, kind: Option<&str>, cell: Option<&str>) -> Res<()> {
+pub fn bind_campaign_context(
+    doc: &mut V,
+    node: Option<&str>,
+    kind: Option<&str>,
+    cell: Option<&str>,
+) -> Res<()> {
     if let Some(k) = kind {
         if !CONTEXT_KINDS.contains(&k) {
-            return Err(Exit::msg(format!("[relay] STOP: --context-kind 는 ('build', 'cell') 중 하나다: {}", pv::repr_s(k))));
+            return Err(Exit::msg(format!(
+                "[relay] STOP: --context-kind 는 ('build', 'cell') 중 하나다: {}",
+                pv::repr_s(k)
+            )));
         }
     }
     for (key, val) in [("campaign_node", node), ("campaign_context_kind", kind)] {
@@ -1096,7 +1407,14 @@ pub fn bind_campaign_context(doc: &mut V, node: Option<&str>, kind: Option<&str>
 /// `datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")` as UTC epoch seconds.
 pub fn parse_utc(t: &str) -> Option<i64> {
     let b = t.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
         return None;
     }
     let n = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -1107,12 +1425,32 @@ pub fn parse_utc(t: &str) -> Option<i64> {
             None
         }
     };
-    let (y, mo, d, h, mi, se) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let (y, mo, d, h, mi, se) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
     if !(1..=12).contains(&mo) || d < 1 || h > 23 || mi > 59 || se > 61 {
         return None;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let mdays = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mdays = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if d > mdays[(mo - 1) as usize] || se > 59 {
         return None;
     }
@@ -1141,22 +1479,45 @@ pub fn fmt_utc(epoch: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / HOUR, secs % HOUR / 60, secs % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / HOUR,
+        secs % HOUR / 60,
+        secs % 60
+    )
 }
 /// `_utc_epoch(v)` (`str(v)` parsed; None when it does not parse).
 pub fn utc_epoch(v: &V) -> Option<f64> {
     parse_utc(&py_str(v)).map(|x| x as f64)
 }
 
-pub fn derive_timeout(repo_root: &str, campaign_id: Option<&str>, node: Option<&str>, margin: f64) -> Res<(Option<i64>, String)> {
+pub fn derive_timeout(
+    repo_root: &str,
+    campaign_id: Option<&str>,
+    node: Option<&str>,
+    margin: f64,
+) -> Res<(Option<i64>, String)> {
     let cap = schema_cap("timeout_seconds")?;
-    let (Some(camp), Some(node)) = (campaign_id.filter(|c| !c.is_empty() && *c != "_bootstrap"), node.filter(|n| !n.is_empty())) else {
-        return Ok((None, format!("실측 파생 불가(캠페인·노드 미선언) — 스키마 상한 {cap} 사용")));
+    let (Some(camp), Some(node)) = (
+        campaign_id.filter(|c| !c.is_empty() && *c != "_bootstrap"),
+        node.filter(|n| !n.is_empty()),
+    ) else {
+        return Ok((
+            None,
+            format!("실측 파생 불가(캠페인·노드 미선언) — 스키마 상한 {cap} 사용"),
+        ));
     };
-    let pdir = Path::new(repo_root).join("campaigns").join(camp).join("phases").join(node);
+    let pdir = Path::new(repo_root)
+        .join("campaigns")
+        .join(camp)
+        .join("phases")
+        .join(node);
     let mut spans: Vec<(i64, String)> = vec![];
     let mut names: Vec<String> = match std::fs::read_dir(&pdir) {
-        Ok(rd) if pdir.is_dir() => rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+        Ok(rd) if pdir.is_dir() => rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
         _ => vec![],
     };
     names.sort();
@@ -1164,37 +1525,68 @@ pub fn derive_timeout(repo_root: &str, campaign_id: Option<&str>, node: Option<&
         if !name.ends_with(".status.json") {
             continue;
         }
-        let Ok(st) = pv::load_file(&pdir.join(&name)) else { continue };
-        let a = if truthy(g(&st, "first_started_utc")) { g(&st, "first_started_utc") } else { g(&st, "started_utc") };
+        let Ok(st) = pv::load_file(&pdir.join(&name)) else {
+            continue;
+        };
+        let a = if truthy(g(&st, "first_started_utc")) {
+            g(&st, "first_started_utc")
+        } else {
+            g(&st, "started_utc")
+        };
         let b = g(&st, "ended_utc");
-        let (Some(a), Some(b)) = (pv::st(a), pv::st(b)) else { continue };
-        let (Some(t0), Some(t1)) = (parse_utc(&a), parse_utc(&b)) else { continue };
+        let (Some(a), Some(b)) = (pv::st(a), pv::st(b)) else {
+            continue;
+        };
+        let (Some(t0), Some(t1)) = (parse_utc(&a), parse_utc(&b)) else {
+            continue;
+        };
         let secs = t1 - t0;
         if secs > 0 {
             spans.push((secs, name));
         }
     }
     if spans.is_empty() {
-        return Ok((None, format!("{node} 의 phase 실측이 없다(진행표에 시각 없음) — 스키마 상한 {cap} 사용")));
+        return Ok((
+            None,
+            format!("{node} 의 phase 실측이 없다(진행표에 시각 없음) — 스키마 상한 {cap} 사용"),
+        ));
     }
     let (worst, wher) = spans.iter().max().cloned().unwrap();
     let want = (worst as f64 * margin) as i64;
     let used = want.min(cap);
-    let note = if used == want { String::new() } else { format!(" · 스키마 상한 {cap} 으로 clamp") };
+    let note = if used == want {
+        String::new()
+    } else {
+        format!(" · 스키마 상한 {cap} 으로 clamp")
+    };
     Ok((
         Some(used),
-        format!("{node}/{wher} 실측 {worst}s x {} = {want}s{note} (campaigns/{camp}/phases 파생)", fmt_g(margin)),
+        format!(
+            "{node}/{wher} 실측 {worst}s x {} = {want}s{note} (campaigns/{camp}/phases 파생)",
+            fmt_g(margin)
+        ),
     ))
 }
 
-pub fn echo_stop_reasons(att: &V, context_id: &V, campaign_id: &V, control_variables: &V) -> Vec<String> {
+pub fn echo_stop_reasons(
+    att: &V,
+    context_id: &V,
+    campaign_id: &V,
+    control_variables: &V,
+) -> Vec<String> {
     let mut reasons = context_echo_stop_reasons(att, context_id, campaign_id);
     if truthy(g(att, "sub_reported")) && truthy(control_variables) {
         let echo = g(att, "control_variables_echo");
         let missing = !pv::is_dict(echo) || !truthy(echo);
         let differences = pv::entries(control_variables).filter_map(|(key, want)| {
             let got = g(echo, key);
-            (py_str(got) != py_str(want)).then(|| format!("{key}: 메인 {} vs 서브 {}", pv::py_repr(want), pv::py_repr(got)))
+            (py_str(got) != py_str(want)).then(|| {
+                format!(
+                    "{key}: 메인 {} vs 서브 {}",
+                    pv::py_repr(want),
+                    pv::py_repr(got)
+                )
+            })
         });
         reasons.extend(control_echo_reason(missing, differences));
     }
@@ -1213,7 +1605,11 @@ fn context_echo_stop_reasons(att: &V, context_id: &V, campaign_id: &V) -> Vec<St
             py_str(context_id)
         ));
     } else if ne(got_ctx, context_id) {
-        reasons.push(format!("context_id 불일치 — 메인 '{}' vs 서브 '{}'", py_str(context_id), py_str(got_ctx)));
+        reasons.push(format!(
+            "context_id 불일치 — 메인 '{}' vs 서브 '{}'",
+            py_str(context_id),
+            py_str(got_ctx)
+        ));
     }
     if truthy(campaign_id) {
         let got = g(att, "campaign_id_reported");
@@ -1223,7 +1619,11 @@ fn context_echo_stop_reasons(att: &V, context_id: &V, campaign_id: &V) -> Vec<St
                 py_str(campaign_id)
             ));
         } else if ne(got, campaign_id) {
-            reasons.push(format!("campaign_id 불일치 — 메인 '{}' vs 서브 '{}'", py_str(campaign_id), py_str(got)));
+            reasons.push(format!(
+                "campaign_id 불일치 — 메인 '{}' vs 서브 '{}'",
+                py_str(campaign_id),
+                py_str(got)
+            ));
         }
     }
     reasons
@@ -1234,10 +1634,12 @@ fn control_echo_reason(missing: bool, differences: impl Iterator<Item = String>)
         return Some("control_variables echo 부재 — layer-1 선언은 메인 단일 창구이고 서브는 그대로 되받아야 한다(2026-09-05: 모델 행이 빠져 서브가 다른 모델을 집었다)".into());
     }
     let differences = differences.collect::<Vec<_>>();
-    (!differences.is_empty()).then(|| format!(
-        "control_variables 불일치 — {}. 서브가 선언을 바꿨다면 그것은 개정이 아니라 드리프트다",
-        differences.join(", ")
-    ))
+    (!differences.is_empty()).then(|| {
+        format!(
+            "control_variables 불일치 — {}. 서브가 선언을 바꿨다면 그것은 개정이 아니라 드리프트다",
+            differences.join(", ")
+        )
+    })
 }
 
 pub(super) fn ledger_echo_stop_reasons(
@@ -1255,16 +1657,22 @@ pub(super) fn ledger_echo_stop_reasons(
         return echo_stop_reasons(att, context, campaign, controls);
     }
     let mut reasons = context_echo_stop_reasons(att, context, campaign);
-    controls.with_exact(|exact| echo.with_exact(|seen| {
-        if exact.is_object() && exact.truthy() && truthy(g(att, "sub_reported")) {
-            let differences = exact.entries().filter_map(|(key, want)| {
-                let key = key.as_str().expect("stored control key is UTF-8");
-                let got = seen.get(key).unwrap_or(JsonRef::Native(&V::Null));
-                (got.display() != want.display()).then(|| format!("{key}: 메인 {} vs 서브 {}", want.repr(), got.repr()))
-            });
-            reasons.extend(control_echo_reason(!seen.is_object() || !seen.truthy(), differences));
-        }
-    }));
+    controls.with_exact(|exact| {
+        echo.with_exact(|seen| {
+            if exact.is_object() && exact.truthy() && truthy(g(att, "sub_reported")) {
+                let differences = exact.entries().filter_map(|(key, want)| {
+                    let key = key.as_str().expect("stored control key is UTF-8");
+                    let got = seen.get(key).unwrap_or(JsonRef::Native(&V::Null));
+                    (got.display() != want.display())
+                        .then(|| format!("{key}: 메인 {} vs 서브 {}", want.repr(), got.repr()))
+                });
+                reasons.extend(control_echo_reason(
+                    !seen.is_object() || !seen.truthy(),
+                    differences,
+                ));
+            }
+        })
+    });
     reasons
 }
 
@@ -1276,8 +1684,12 @@ pub fn parse_runner_evidence(result: &V) -> V {
         return g(result, "failure_evidence").clone();
     }
     let unparsed = || obj(vec![("signal", s("unparsed")), ("rotate", V::Bool(false))]);
-    let text = pv::st(g(result, "output")).filter(|t| !t.is_empty()).unwrap_or_default();
-    let Some(i) = text.find('{') else { return unparsed() };
+    let text = pv::st(g(result, "output"))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_default();
+    let Some(i) = text.find('{') else {
+        return unparsed();
+    };
     match pv::loads(&text[i..]) {
         Ok(ev) if pv::is_dict(&ev) => ev,
         Ok(_) => unparsed(),
@@ -1290,7 +1702,9 @@ pub fn denial_block(result: &V) -> V {
         return V::Null;
     }
     match pv::st(g(result, "output")) {
-        Some(out) if out.starts_with("[permission_denials]") => s(out.split("\n\n[서브가 남긴 말]").next().unwrap_or("")),
+        Some(out) if out.starts_with("[permission_denials]") => {
+            s(out.split("\n\n[서브가 남긴 말]").next().unwrap_or(""))
+        }
         _ => V::Null,
     }
 }
@@ -1314,15 +1728,37 @@ pub fn or_list(v: &V) -> V {
     }
 }
 
-pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report: &V, m: &AttemptMeta) -> V {
+pub fn record_attempt(
+    doc: &mut V,
+    context_id: &str,
+    bud: &V,
+    result: &V,
+    report: &V,
+    m: &AttemptMeta,
+) -> V {
     let report_present = truthy(report);
-    let report = if report_present { report.clone() } else { pv::empty() };
-    let resume_requested = if pv::is_none(&m.resume_declared) || is(&m.resume_declared, "new") { V::Null } else { m.resume_declared.clone() };
+    let report = if report_present {
+        report.clone()
+    } else {
+        pv::empty()
+    };
+    let resume_requested = if pv::is_none(&m.resume_declared) || is(&m.resume_declared, "new") {
+        V::Null
+    } else {
+        m.resume_declared.clone()
+    };
     let session = g(result, "session_id").clone();
     let evidence = g(result, "failure_evidence");
     let compact = if pv::is_dict(evidence) {
         let mut d = pv::empty();
-        for k in ["signal", "rotate", "returncode", "termination", "lock_acquired", "malformed_jsonl"] {
+        for k in [
+            "signal",
+            "rotate",
+            "returncode",
+            "termination",
+            "lock_acquired",
+            "malformed_jsonl",
+        ] {
             if has(evidence, k) {
                 set(&mut d, k, g(evidence, k).clone());
             }
@@ -1331,8 +1767,16 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
     } else {
         V::Null
     };
-    let provider = if truthy(g(result, "provider")) { g(result, "provider").clone() } else { g(&m.runner, "provider").clone() };
-    let budget_unit = if has(bud, "budget_unit") { g(bud, "budget_unit").clone() } else { s("native_turns") };
+    let provider = if truthy(g(result, "provider")) {
+        g(result, "provider").clone()
+    } else {
+        g(&m.runner, "provider").clone()
+    };
+    let budget_unit = if has(bud, "budget_unit") {
+        g(bud, "budget_unit").clone()
+    } else {
+        s("native_turns")
+    };
     let model_used = or_list(g(result, "model_used"));
     let artifact_paths = if report_present {
         V::Array(
@@ -1345,12 +1789,19 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
     } else {
         V::Null
     };
-    let resume_honored = if pv::is_none(&resume_requested) { V::Null } else { V::Bool(eq(&session, &resume_requested)) };
+    let resume_honored = if pv::is_none(&resume_requested) {
+        V::Null
+    } else {
+        V::Bool(eq(&session, &resume_requested))
+    };
     let n = attempts(doc).len() as i64 + 1;
     let mut att = obj(vec![
         ("attempt", pv::i(n)),
         ("max_turns_allocated", g(bud, "max_turns").clone()),
-        ("timeout_seconds_allocated", g(bud, "timeout_seconds").clone()),
+        (
+            "timeout_seconds_allocated",
+            g(bud, "timeout_seconds").clone(),
+        ),
         ("budget_source", g(bud, "source").clone()),
         ("budget_unit", budget_unit),
         ("execution_started", g(result, "execution_started").clone()),
@@ -1360,7 +1811,10 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
         ("failure_evidence", compact),
         ("session_binding", m.session_binding.clone()),
         ("dispatch_id", m.dispatch_id.clone()),
-        ("budget_recommended", g(&report, "budget_recommendation").clone()),
+        (
+            "budget_recommended",
+            g(&report, "budget_recommendation").clone(),
+        ),
         ("request_path", m.request_path.clone()),
         ("started_utc", m.started_utc.clone()),
         ("ended_utc", m.ended_utc.clone()),
@@ -1374,8 +1828,18 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
         ("resume_honored", resume_honored),
         ("model_declared", g(result, "model_requested").clone()),
         ("model_used", model_used),
-        ("reasoning_selection", g(result, "reasoning_selection").clone()),
-        ("runner", if pv::is_dict(&m.runner) { m.runner.clone() } else { V::Null }),
+        (
+            "reasoning_selection",
+            g(result, "reasoning_selection").clone(),
+        ),
+        (
+            "runner",
+            if pv::is_dict(&m.runner) {
+                m.runner.clone()
+            } else {
+                V::Null
+            },
+        ),
         ("runner_evidence", parse_runner_evidence(result)),
         ("control_status", g(result, "status").clone()),
         ("reason_codes", or_list(g(result, "reason_codes"))),
@@ -1385,12 +1849,29 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
         ("context_id_reported", g(&report, "context_id").clone()),
         ("campaign_id_reported", g(&report, "campaign_id").clone()),
         ("running_services", g(&report, "running_services").clone()),
-        ("control_variables_echo", g(&report, "control_variables_echo").clone()),
+        (
+            "control_variables_echo",
+            g(&report, "control_variables_echo").clone(),
+        ),
         ("external_search", or_list(g(&report, "external_search"))),
         ("sub_reported", V::Bool(report_present)),
-        ("next_steps", if report_present { g(&report, "next_steps").clone() } else { V::Null }),
+        (
+            "next_steps",
+            if report_present {
+                g(&report, "next_steps").clone()
+            } else {
+                V::Null
+            },
+        ),
         ("artifact_paths", artifact_paths),
-        ("hitl_needed", if report_present { V::Bool(truthy(g(g(&report, "hitl"), "needed"))) } else { V::Null }),
+        (
+            "hitl_needed",
+            if report_present {
+                V::Bool(truthy(g(g(&report, "hitl"), "needed")))
+            } else {
+                V::Null
+            },
+        ),
         (
             "budget_recommendation",
             if report_present && pv::is_dict(g(&report, "budget_recommendation")) {
@@ -1406,7 +1887,10 @@ pub fn record_attempt(doc: &mut V, context_id: &str, bud: &V, result: &V, report
         set(&mut att, "recovery_required", r);
     }
     set(doc, "context_id", s(context_id));
-    pv::append(pv::setdefault(doc, "attempts", pv::list(vec![])), att.clone());
+    pv::append(
+        pv::setdefault(doc, "attempts", pv::list(vec![])),
+        att.clone(),
+    );
     att
 }
 
@@ -1419,8 +1903,16 @@ pub fn sort_pending(pending: Vec<V>) -> Vec<V> {
         .iter()
         .enumerate()
         .map(|(n, e)| {
-            let att = if truthy(g(e, "attempt")) { pv::num(g(e, "attempt")).unwrap_or(0.0) } else { 0.0 };
-            let rid = if truthy(g(e, "request_id")) { py_str(g(e, "request_id")) } else { String::new() };
+            let att = if truthy(g(e, "attempt")) {
+                pv::num(g(e, "attempt")).unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let rid = if truthy(g(e, "request_id")) {
+                py_str(g(e, "request_id"))
+            } else {
+                String::new()
+            };
             (!entry_blocking(e), att, rid, n)
         })
         .collect();
@@ -1429,20 +1921,41 @@ pub fn sort_pending(pending: Vec<V>) -> Vec<V> {
             .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
             .then(a.2.chars().cmp(b.2.chars()))
     });
-    idx.into_iter().map(|(_, _, _, n)| pending[n].clone()).collect()
+    idx.into_iter()
+        .map(|(_, _, _, n)| pending[n].clone())
+        .collect()
 }
 
-pub fn surface_requests(repo_root: &str, context_id: &str, report: &V, attempt: i64, crash: &V) -> Res<Option<String>> {
+pub fn surface_requests(
+    repo_root: &str,
+    context_id: &str,
+    report: &V,
+    attempt: i64,
+    crash: &V,
+) -> Res<Option<String>> {
     let path = join(&relay_root(repo_root)?, PENDING_HITL);
     let _l = state_lock(&path, true)?;
     surface_requests_unlocked(repo_root, context_id, report, attempt, crash)
 }
 
-fn surface_requests_unlocked(repo_root: &str, context_id: &str, report: &V, attempt: i64, crash: &V) -> Res<Option<String>> {
+fn surface_requests_unlocked(
+    repo_root: &str,
+    context_id: &str,
+    report: &V,
+    attempt: i64,
+    crash: &V,
+) -> Res<Option<String>> {
     let hitl = g(report, "hitl");
-    let hitl = if truthy(hitl) { hitl.clone() } else { pv::empty() };
+    let hitl = if truthy(hitl) {
+        hitl.clone()
+    } else {
+        pv::empty()
+    };
     let path = join(&relay_root(repo_root)?, PENDING_HITL);
-    let mut doc = obj(vec![("schema_version", pv::i(1)), ("pending", pv::list(vec![]))]);
+    let mut doc = obj(vec![
+        ("schema_version", pv::i(1)),
+        ("pending", pv::list(vec![])),
+    ]);
     if Path::new(&path).exists() {
         doc = load_json_or_raise(&path)?;
     }
@@ -1458,14 +1971,31 @@ fn surface_requests_unlocked(repo_root: &str, context_id: &str, report: &V, atte
             }
         }
     }
-    let prior = |rid: &V| previous.iter().find(|(k, _)| eq(k, rid)).map(|(_, e)| g(e, "answer").clone()).unwrap_or(V::Null);
-    let mut kept: Vec<V> = pending_all.into_iter().filter(|e| !is(g(e, "context_id"), context_id)).collect();
+    let prior = |rid: &V| {
+        previous
+            .iter()
+            .find(|(k, _)| eq(k, rid))
+            .map(|(_, e)| g(e, "answer").clone())
+            .unwrap_or(V::Null)
+    };
+    let mut kept: Vec<V> = pending_all
+        .into_iter()
+        .filter(|e| !is(g(e, "context_id"), context_id))
+        .collect();
     let mut entry: Option<V> = None;
     let recovery = g(crash, "recovery_required");
     if truthy(recovery) {
         let rid = format!("relay-recovery-a{attempt:02}");
-        let old = previous.iter().find(|(k, _)| is(k, &rid)).map(|(_, e)| e.clone()).unwrap_or_else(pv::empty);
-        let answer = if eq(g(&old, "recovery_required"), recovery) { g(&old, "answer").clone() } else { V::Null };
+        let old = previous
+            .iter()
+            .find(|(k, _)| is(k, &rid))
+            .map(|(_, e)| e.clone())
+            .unwrap_or_else(pv::empty);
+        let answer = if eq(g(&old, "recovery_required"), recovery) {
+            g(&old, "answer").clone()
+        } else {
+            V::Null
+        };
         let mut prompt = format!(
             "Codex execution remains unresolved ({}; signal={}). Inspect the preserved outcome and effects. Record the human recovery decision in answer, then explicitly use --continue --apply --resume <session_id|new>. A signal does not identify who stopped the process, and this answer grants no additional tool permissions.",
             py_str(g(recovery, "kind")),
@@ -1492,7 +2022,11 @@ fn surface_requests_unlocked(repo_root: &str, context_id: &str, report: &V, atte
             g(crash, "prompt").clone()
         } else {
             let codes: Vec<String> = items(g(crash, "reason_codes")).iter().map(py_str).collect();
-            let codes = if codes.join(",").is_empty() { "코드 없음".to_string() } else { codes.join(",") };
+            let codes = if codes.join(",").is_empty() {
+                "코드 없음".to_string()
+            } else {
+                codes.join(",")
+            };
             let lks = g(crash, "last_known_session");
             s(&format!(
                 "attempt {} 가 리포트 없이 끝났다(end_reason={} · control={} · {}). 마지막 알려진 세션 = {}. 이어받으려면 `--resume <session_id>`, 새로 열려면 `--resume new` 를 선언하라.",
@@ -1518,7 +2052,11 @@ fn surface_requests_unlocked(repo_root: &str, context_id: &str, report: &V, atte
         entry = Some(e);
     } else if truthy(g(&hitl, "needed")) {
         let rid = g(&hitl, "request_id").clone();
-        let source = if truthy(g(&hitl, "source")) { g(&hitl, "source").clone() } else { s("sub-relay") };
+        let source = if truthy(g(&hitl, "source")) {
+            g(&hitl, "source").clone()
+        } else {
+            s("sub-relay")
+        };
         let mut e = obj(vec![
             ("context_id", s(context_id)),
             ("attempt", pv::i(attempt)),
@@ -1544,14 +2082,21 @@ pub fn pending_for(repo_root: &str, context_id: &V) -> Res<Vec<V>> {
         return Ok(vec![]);
     }
     let doc = load_json_or_raise(&path)?;
-    Ok(sort_pending(items(g(&doc, "pending")).iter().filter(|e| eq(g(e, "context_id"), context_id)).cloned().collect()))
+    Ok(sort_pending(
+        items(g(&doc, "pending"))
+            .iter()
+            .filter(|e| eq(g(e, "context_id"), context_id))
+            .cloned()
+            .collect(),
+    ))
 }
 
 pub fn dispatch_crash(att: &V, report: &V) -> V {
     let recovery = codex_recovery_requirement(att);
     if recovery.is_none()
         && truthy(report)
-        && (is(g(att, "control_status"), "completed") || is(g(att, "end_reason"), "completed_with_denials"))
+        && (is(g(att, "control_status"), "completed")
+            || is(g(att, "end_reason"), "completed_with_denials"))
     {
         return V::Null;
     }
@@ -1578,7 +2123,10 @@ pub fn ensure_recovery_pending(repo_root: &str, doc: &V) -> Res<Vec<V>> {
     let last = last_attempt(doc).filter(|a| truthy(a));
     let recovery = last.and_then(codex_recovery_requirement);
     if let (Some(recovery), Some(last)) = (recovery, last) {
-        if !pending.iter().any(|e| eq(g(e, "recovery_required"), &recovery) && entry_blocking(e)) {
+        if !pending
+            .iter()
+            .any(|e| eq(g(e, "recovery_required"), &recovery) && entry_blocking(e))
+        {
             let report = load_report(repo_root, last)?;
             surface_requests(
                 repo_root,
@@ -1603,7 +2151,11 @@ pub(super) fn parse_stored_report(output: &V, historical: bool) -> StoredJson {
 }
 
 /// Extract a stored report and return any schema violations that prevented its acceptance.
-pub fn checked_task_report(output: &V, schema_path: &Path, historical: bool) -> Res<(StoredJson, Vec<String>)> {
+pub fn checked_task_report(
+    output: &V,
+    schema_path: &Path,
+    historical: bool,
+) -> Res<(StoredJson, Vec<String>)> {
     let report = parse_stored_report(output, historical);
     if pv::is_none(&report) {
         return Ok((report, Vec::new()));
@@ -1623,7 +2175,12 @@ fn decode_report<T: std::borrow::Borrow<V>>(
 ) -> Option<T> {
     let text = output.as_str()?;
     let c: Vec<char> = text.chars().collect();
-    let find = |from: usize| c.iter().skip(from).position(|&x| x == '{').map(|p| p + from);
+    let find = |from: usize| {
+        c.iter()
+            .skip(from)
+            .position(|&x| x == '{')
+            .map(|p| p + from)
+    };
     let mut best = None;
     let mut i = find(0);
     while let Some(st) = i {
@@ -1683,13 +2240,22 @@ pub fn load_report(repo_root: &str, att: &V) -> Res<StoredJson> {
         return Ok(StoredJson::default());
     }
     let text = pv::load_text(Path::new(&path)).map_err(json_read_error)?;
-    let doc = StoredJson::read(&text, &[REPORT_ECHO]).map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let doc = StoredJson::read(&text, &[REPORT_ECHO])
+        .map_err(|e| tb(&format!("json.decoder.JSONDecodeError: {e}")))?;
     Ok(doc.subtree("/report"))
 }
 
 pub fn instruction_scope(doc: &V) -> V {
     let mut d = pv::empty();
-    for k in ["context_id", "campaign_id", "topology", "campaign_node", "campaign_context_kind", "campaign_cell", "control_variables"] {
+    for k in [
+        "context_id",
+        "campaign_id",
+        "topology",
+        "campaign_node",
+        "campaign_context_kind",
+        "campaign_cell",
+        "control_variables",
+    ] {
         set(&mut d, k, g(doc, k).clone());
     }
     d
@@ -1705,15 +2271,27 @@ pub fn instruction_refusal(reason: &str) -> Exit {
 pub fn owned_artifact(repo_root: &str, relative: &str) -> Res<PathBuf> {
     let root = std::fs::canonicalize(repo_root).unwrap_or_else(|_| PathBuf::from(repo_root));
     let rel = Path::new(relative);
-    if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err(Exit::msg("[relay] STOP: recovery artifact must be workspace-relative"));
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Exit::msg(
+            "[relay] STOP: recovery artifact must be workspace-relative",
+        ));
     }
     let mut path = root.clone();
     for part in rel.components() {
         if let std::path::Component::Normal(p) = part {
             path = path.join(p);
-            if path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                return Err(Exit::msg("[relay] STOP: recovery artifact path cannot contain symlinks"));
+            if path
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(Exit::msg(
+                    "[relay] STOP: recovery artifact path cannot contain symlinks",
+                ));
             }
         }
     }
@@ -1726,8 +2304,15 @@ pub fn owned_artifact(repo_root: &str, relative: &str) -> Res<PathBuf> {
 
 /// `permission_binding(request)`.
 pub fn permission_binding(request: &V) -> V {
-    let mut d = obj(vec![("provider", g(request, "provider").clone()), ("target", g(request, "target").clone())]);
-    for k in ["sandbox_mode", "permission_profile", "permission_policy_sha256"] {
+    let mut d = obj(vec![
+        ("provider", g(request, "provider").clone()),
+        ("target", g(request, "target").clone()),
+    ]);
+    for k in [
+        "sandbox_mode",
+        "permission_profile",
+        "permission_policy_sha256",
+    ] {
         if has(request, k) {
             set(&mut d, k, g(request, k).clone());
         }
@@ -1741,13 +2326,24 @@ pub fn instruction_request(repo_root: &str, doc: &StoredJson, att: &V) -> Res<St
     let ok_num = pv::int(number).is_some_and(|n| n >= 1);
     let ctx = pv::st(context).filter(|c| !c.is_empty());
     if !ok_num || ctx.is_none() {
-        return Err(instruction_refusal("instruction attempt/context is absent or malformed"));
+        return Err(instruction_refusal(
+            "instruction attempt/context is absent or malformed",
+        ));
     }
     let n = pv::int(number).unwrap();
-    let camp = if truthy(g(doc, "campaign_id")) { py_str(g(doc, "campaign_id")) } else { "_bootstrap".into() };
-    let expected = norm_path(&format!("campaigns/{camp}/relay/{}.requests/attempt-{n:02}.json", ctx.unwrap()));
+    let camp = if truthy(g(doc, "campaign_id")) {
+        py_str(g(doc, "campaign_id"))
+    } else {
+        "_bootstrap".into()
+    };
+    let expected = norm_path(&format!(
+        "campaigns/{camp}/relay/{}.requests/attempt-{n:02}.json",
+        ctx.unwrap()
+    ));
     if !is(g(att, "request_path"), &expected) {
-        return Err(instruction_refusal("instruction request path does not belong to this context/attempt"));
+        return Err(instruction_refusal(
+            "instruction request path does not belong to this context/attempt",
+        ));
     }
     let loaded = (|| -> Result<(Vec<u8>, StoredJson), String> {
         let path = owned_artifact(repo_root, &expected).map_err(|_| "SystemExit".to_string())?;
@@ -1758,17 +2354,29 @@ pub fn instruction_request(repo_root: &str, doc: &StoredJson, att: &V) -> Res<St
     })();
     let (raw, request) = match loaded {
         Ok(x) => x,
-        Err(k) => return Err(instruction_refusal(&format!("issued instruction request is unavailable: {k}"))),
+        Err(k) => {
+            return Err(instruction_refusal(&format!(
+                "issued instruction request is unavailable: {k}"
+            )))
+        }
     };
     let digest = g(att, "request_digest");
     if !pv::is_none(digest) {
         if !is(digest, &pv::sha256_hex(&raw)) {
-            return Err(instruction_refusal("issued instruction request bytes changed"));
+            return Err(instruction_refusal(
+                "issued instruction request bytes changed",
+            ));
         }
     } else if !pv::is_none(g(att, "task_instruction")) {
-        return Err(instruction_refusal("issued instruction request digest is absent"));
+        return Err(instruction_refusal(
+            "issued instruction request digest is absent",
+        ));
     } else {
-        let op = if truthy(g(att, "outcome_path")) { py_str(g(att, "outcome_path")) } else { String::new() };
+        let op = if truthy(g(att, "outcome_path")) {
+            py_str(g(att, "outcome_path"))
+        } else {
+            String::new()
+        };
         let wrapper = (|| -> Result<StoredJson, String> {
             let p = owned_artifact(repo_root, &op).map_err(|_| "SystemExit".to_string())?;
             let b = std::fs::read(&p).map_err(|_| "OSError".to_string())?;
@@ -1777,7 +2385,11 @@ pub fn instruction_request(repo_root: &str, doc: &StoredJson, att: &V) -> Res<St
         })();
         let wrapper = match wrapper {
             Ok(w) => w,
-            Err(k) => return Err(instruction_refusal(&format!("legacy instruction outcome is unavailable: {k}"))),
+            Err(k) => {
+                return Err(instruction_refusal(&format!(
+                    "legacy instruction outcome is unavailable: {k}"
+                )))
+            }
         };
         if !pv::is_dict(&wrapper)
             || !eq(g(&wrapper, "schema_version"), &pv::i(1))
@@ -1785,7 +2397,9 @@ pub fn instruction_request(repo_root: &str, doc: &StoredJson, att: &V) -> Res<St
             || !truthy(g(att, "dispatch_id"))
             || !wrapper.subtree("/request").equals(&request)
         {
-            return Err(instruction_refusal("legacy instruction outcome does not match the issued dispatch"));
+            return Err(instruction_refusal(
+                "legacy instruction outcome does not match the issued dispatch",
+            ));
         }
     }
     if !pv::is_dict(&request)
@@ -1797,7 +2411,9 @@ pub fn instruction_request(repo_root: &str, doc: &StoredJson, att: &V) -> Res<St
         || !request.subtree(CONTROLS).equals(&doc.subtree(CONTROLS))
         || !pv::is_str(g(&request, "task"))
     {
-        return Err(instruction_refusal("issued instruction target/provider/campaign binding differs"));
+        return Err(instruction_refusal(
+            "issued instruction target/provider/campaign binding differs",
+        ));
     }
     Ok(request)
 }
@@ -1808,20 +2424,34 @@ pub fn continuation_instruction(repo_root: &str, doc: &StoredJson) -> Res<V> {
     if atts.is_empty() {
         return Err(instruction_refusal("there is no issued task"));
     }
-    if atts.iter().enumerate().any(|(i, a)| !pv::is_dict(a) || !eq(g(a, "attempt"), &pv::i(i as i64 + 1))) {
-        return Err(instruction_refusal("instruction attempt sequence is malformed"));
+    if atts
+        .iter()
+        .enumerate()
+        .any(|(i, a)| !pv::is_dict(a) || !eq(g(a, "attempt"), &pv::i(i as i64 + 1)))
+    {
+        return Err(instruction_refusal(
+            "instruction attempt sequence is malformed",
+        ));
     }
     let latest = atts.last().unwrap();
     let instruction = g(latest, "task_instruction");
     if pv::is_none(instruction) {
         if atts.len() != 1 {
-            return Err(instruction_refusal("legacy multiple attempts have no explicit task-source declaration"));
+            return Err(instruction_refusal(
+                "legacy multiple attempts have no explicit task-source declaration",
+            ));
         }
         let request = instruction_request(repo_root, doc, latest)?;
         let body = g(doc, "task");
-        let ok = pv::st(body).filter(|b| !b.is_empty()).is_some_and(|b| pv::st(g(&request, "task")).unwrap_or_default().ends_with(&b));
+        let ok = pv::st(body).filter(|b| !b.is_empty()).is_some_and(|b| {
+            pv::st(g(&request, "task"))
+                .unwrap_or_default()
+                .ends_with(&b)
+        });
         if !ok {
-            return Err(instruction_refusal("legacy initial task does not match its issued request"));
+            return Err(instruction_refusal(
+                "legacy initial task does not match its issued request",
+            ));
         }
         return Ok(obj(vec![
             ("attempt", pv::i(1)),
@@ -1843,7 +2473,9 @@ pub fn continuation_instruction(repo_root: &str, doc: &StoredJson) -> Res<V> {
     let scope = instruction_scope(doc);
     let resolved = if pv::is_none(declared) {
         if src != 1 {
-            return Err(instruction_refusal("a legacy feedback attempt cannot be selected implicitly"));
+            return Err(instruction_refusal(
+                "a legacy feedback attempt cannot be selected implicitly",
+            ));
         }
         let mut sub = doc.clone();
         set(&mut sub, "attempts", V::Array(vec![origin.clone()]));
@@ -1855,16 +2487,22 @@ pub fn continuation_instruction(repo_root: &str, doc: &StoredJson) -> Res<V> {
             || !eq(g(declared, "source_attempt"), &pv::i(src as i64))
             || !instruction_scope_matches(doc, src - 1, &scope)
         {
-            return Err(instruction_refusal("explicit task source scope/kind is invalid"));
+            return Err(instruction_refusal(
+                "explicit task source scope/kind is invalid",
+            ));
         }
         let body = g(declared, "body");
         let request = instruction_request(repo_root, doc, &origin)?;
         let ok = pv::st(body).filter(|b| !b.is_empty()).is_some_and(|b| {
             is(g(declared, "body_digest"), &pv::sha256_hex(b.as_bytes()))
-                && pv::st(g(&request, "task")).unwrap_or_default().ends_with(&b)
+                && pv::st(g(&request, "task"))
+                    .unwrap_or_default()
+                    .ends_with(&b)
         });
         if !ok {
-            return Err(instruction_refusal("explicit task body differs from its issued request"));
+            return Err(instruction_refusal(
+                "explicit task body differs from its issued request",
+            ));
         }
         obj(vec![
             ("attempt", pv::i(src as i64)),
@@ -1885,11 +2523,18 @@ pub fn continuation_instruction(repo_root: &str, doc: &StoredJson) -> Res<V> {
             || !eq(g(r, "source_attempt"), &pv::i(src as i64))
             || !instruction_scope_matches(doc, index, &scope)
         {
-            return Err(instruction_refusal("later task source is missing, stale, or ambiguous"));
+            return Err(instruction_refusal(
+                "later task source is missing, stale, or ambiguous",
+            ));
         }
         let request = instruction_request(repo_root, doc, att)?;
-        if ne(g(&request, "target"), g(g(&origin, "session_binding"), "target")) {
-            return Err(instruction_refusal("continuation target differs from its instruction source"));
+        if ne(
+            g(&request, "target"),
+            g(g(&origin, "session_binding"), "target"),
+        ) {
+            return Err(instruction_refusal(
+                "continuation target differs from its instruction source",
+            ));
         }
     }
     Ok(resolved)
@@ -1910,7 +2555,10 @@ pub fn assemble_continuation(repo_root: &str, doc: &StoredJson, pending: &[V]) -
         Some(l) => load_report(repo_root, l)?,
         None => StoredJson::default(),
     };
-    let mut out: Vec<String> = vec!["## 이어받기 — 아래는 메인이 원장에서 **그대로 옮긴** 사실이다(추측 없음).".into(), String::new()];
+    let mut out: Vec<String> = vec![
+        "## 이어받기 — 아래는 메인이 원장에서 **그대로 옮긴** 사실이다(추측 없음).".into(),
+        String::new(),
+    ];
     if let Some(l) = last {
         out.push(format!(
             "- 직전 attempt {}: status={} · phase={} · turns={}/{} · budget={}",
@@ -1929,7 +2577,11 @@ pub fn assemble_continuation(repo_root: &str, doc: &StoredJson, pending: &[V]) -
         out.push("- ⚠ 직전 리포트(JSON)가 없다 — 서브가 산문만 보냈거나 전송이 실패했다. 무엇이 끝났는지 **실물로 확인한 뒤** 진행하라.".into());
     }
     for art in items(g(&report, "artifacts")) {
-        out.push(format!("  - 산출물[{}]: {}", py_str(g(art, "kind")), py_str(g(art, "path"))));
+        out.push(format!(
+            "  - 산출물[{}]: {}",
+            py_str(g(art, "kind")),
+            py_str(g(art, "path"))
+        ));
     }
     for step in items(g(&report, "next_steps")) {
         out.push(format!("  - 직전 턴이 남긴 다음 단계: {}", py_str(step)));
@@ -1948,15 +2600,23 @@ pub fn assemble_continuation(repo_root: &str, doc: &StoredJson, pending: &[V]) -
             out.push(format!("- **(답)** {}", py_str(g(e, "answer"))));
         }
     }
-    let open: Vec<&V> = pending.iter().filter(|e| !truthy(g(e, "answer")) && !entry_blocking(e)).collect();
+    let open: Vec<&V> = pending
+        .iter()
+        .filter(|e| !truthy(g(e, "answer")) && !entry_blocking(e))
+        .collect();
     if !open.is_empty() {
         out.push(String::new());
-        out.push("## 아직 답이 없는 비차단 질문(진행을 막지 않는다 — 없이 갈 수 있으면 가라)".into());
+        out.push(
+            "## 아직 답이 없는 비차단 질문(진행을 막지 않는다 — 없이 갈 수 있으면 가라)".into(),
+        );
         for e in open {
             let p = if truthy(g(e, "prompt")) {
                 py_str(g(e, "prompt"))
             } else {
-                format!("(질문 문구 없음 · request_id={})", py_str(g(e, "request_id")))
+                format!(
+                    "(질문 문구 없음 · request_id={})",
+                    py_str(g(e, "request_id"))
+                )
             };
             out.push(format!("- {p}"));
         }
@@ -1971,7 +2631,10 @@ pub fn assemble_continuation(repo_root: &str, doc: &StoredJson, pending: &[V]) -
         py_str(g(&instruction, "attempt")),
         py_str(g(&instruction, "request_path"))
     ));
-    out.push("- 최초 지시는 원장 이력에 보존돼 있다. 이번 재개에는 아래 최신 명시 원문을 적용한다.".into());
+    out.push(
+        "- 최초 지시는 원장 이력에 보존돼 있다. 이번 재개에는 아래 최신 명시 원문을 적용한다."
+            .into(),
+    );
     out.push(String::new());
     out.push(py_str(g(&instruction, "body")));
     Ok(out.join("\n") + "\n")
@@ -1981,19 +2644,32 @@ pub fn last_reached(doc: &V) -> Option<V> {
     attempts(doc).iter().rev().find(|x| reached_sub(x)).cloned()
 }
 
-pub fn continuation_stop_reasons(doc: &StoredJson, allow_control_recovery: bool, historical: Option<&StoredJson>) -> Vec<String> {
+pub fn continuation_stop_reasons(
+    doc: &StoredJson,
+    allow_control_recovery: bool,
+    historical: Option<&StoredJson>,
+) -> Vec<String> {
     if truthy(g(doc, "inflight")) {
         return vec!["unresolved in-flight dispatch; reconcile before replay".into()];
     }
     let mut reasons = vec![];
     if let Some(latest) = last_attempt(doc) {
-        if truthy(latest) && codex_recovery_requirement(latest).is_some() && !allow_control_recovery {
+        if truthy(latest) && codex_recovery_requirement(latest).is_some() && !allow_control_recovery
+        {
             reasons.push("unresolved Codex control outcome requires a human answer and explicit manual resume".into());
         }
     }
-    let Some(index) = attempts(doc).iter().rposition(reached_sub) else { return reasons };
+    let Some(index) = attempts(doc).iter().rposition(reached_sub) else {
+        return reasons;
+    };
     let last = &attempts(doc)[index];
-    reasons.extend(ledger_echo_stop_reasons(doc, index, g(doc, "context_id"), g(doc, "campaign_id"), historical));
+    reasons.extend(ledger_echo_stop_reasons(
+        doc,
+        index,
+        g(doc, "context_id"),
+        g(doc, "campaign_id"),
+        historical,
+    ));
     if pv::is_list(g(last, "running_services")) && !items(g(last, "running_services")).is_empty() {
         reasons.push("previous attempt left running services; use explicit A2A cleanup or a declared new context".into());
     }
@@ -2010,20 +2686,34 @@ pub fn ledger_progress(last: &V, prev: Option<&V>) -> Option<String> {
         return None;
     }
     let Some(prev) = prev else {
-        let used = if truthy(g(last, "max_turns_used")) { pv::num(g(last, "max_turns_used")).unwrap_or(0.0) } else { 0.0 };
+        let used = if truthy(g(last, "max_turns_used")) {
+            pv::num(g(last, "max_turns_used")).unwrap_or(0.0)
+        } else {
+            0.0
+        };
         if used > 0.0 && (truthy(arts) || truthy(steps)) {
             return Some("첫 중단 · 산출물/남은 일 기록".into());
         }
         return None;
     };
-    let prev_arts: Vec<String> = items(g(prev, "artifact_paths")).iter().map(py_str).collect();
-    let mut new_arts: Vec<String> = items(arts).iter().map(py_str).filter(|a| !prev_arts.contains(a)).collect();
+    let prev_arts: Vec<String> = items(g(prev, "artifact_paths"))
+        .iter()
+        .map(py_str)
+        .collect();
+    let mut new_arts: Vec<String> = items(arts)
+        .iter()
+        .map(py_str)
+        .filter(|a| !prev_arts.contains(a))
+        .collect();
     new_arts.sort();
     new_arts.dedup();
     if !new_arts.is_empty() {
         return Some(format!("새 산출물 {}건", new_arts.len()));
     }
-    if !pv::is_none(steps) && !pv::is_none(g(prev, "next_steps")) && ne(steps, g(prev, "next_steps")) {
+    if !pv::is_none(steps)
+        && !pv::is_none(g(prev, "next_steps"))
+        && ne(steps, g(prev, "next_steps"))
+    {
         return Some("남은 일 변화".into());
     }
     None
@@ -2035,16 +2725,26 @@ pub fn doc_plane_progress(repo_root: &str, doc: &V) -> Option<String> {
     if !truthy(ctx) {
         return None;
     }
-    let (t0, t1) = (utc_epoch(g(&last, "started_utc"))?, utc_epoch(g(&last, "ended_utc"))?);
+    let (t0, t1) = (
+        utc_epoch(g(&last, "started_utc"))?,
+        utc_epoch(g(&last, "ended_utc"))?,
+    );
     let root = Path::new(repo_root).join("sync_staging").join("sub_docs");
     let ctx = py_str(ctx);
     let mut hits: Vec<String> = vec![];
     walk(&root, &root, &mut |fp: &Path| {
-        if fp.extension().map_or(true, |e| e != "md") {
+        if fp.extension().is_none_or(|e| e != "md") {
             return;
         }
-        let Ok(md) = std::fs::metadata(fp) else { return };
-        let mt = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let Ok(md) = std::fs::metadata(fp) else {
+            return;
+        };
+        let mt = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
         if !(t0 - DOC_PLANE_SKEW_S <= mt && mt <= t1 + DOC_PLANE_SKEW_S) {
             return;
         }
@@ -2063,7 +2763,9 @@ pub fn doc_plane_progress(repo_root: &str, doc: &V) -> Option<String> {
 }
 
 fn walk(dir: &Path, root: &Path, f: &mut dyn FnMut(&Path)) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut es: Vec<_> = rd.flatten().collect();
     es.sort_by_key(|e| e.file_name());
     for e in es {
@@ -2101,17 +2803,28 @@ pub fn decision(action: &str, reason: &str) -> V {
 
 pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&str>) -> V {
     if truthy(g(doc, "inflight")) {
-        return decision("popup", "unresolved in-flight dispatch; reconcile before replay");
+        return decision(
+            "popup",
+            "unresolved in-flight dispatch; reconcile before replay",
+        );
     }
     let atts = attempts(doc);
     if atts.is_empty() {
-        return decision("await_dispatch", "이 context 에 아직 아무것도 나가지 않았다 — 지시서를 열어라");
+        return decision(
+            "await_dispatch",
+            "이 context 에 아직 아무것도 나가지 않았다 — 지시서를 열어라",
+        );
     }
     let lastatt = atts.last().unwrap();
     if let Some(recovery) = codex_recovery_requirement(lastatt) {
         let deferred = g(doc, "capacity_deferred");
-        if is(g(&recovery, "signal"), "provider_capacity") && eq(g(deferred, "dispatch_id"), g(lastatt, "dispatch_id")) {
-            return decision("resume", "capacity burst deferred; continue with a new bounded burst");
+        if is(g(&recovery, "signal"), "provider_capacity")
+            && eq(g(deferred, "dispatch_id"), g(lastatt, "dispatch_id"))
+        {
+            return decision(
+                "resume",
+                "capacity burst deferred; continue with a new bounded burst",
+            );
         }
         return decision(
             "popup",
@@ -2127,9 +2840,16 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
             return decision("popup", "runner failure does not authorize rotation");
         }
         if pv::is_true(g(lastatt, "execution_started")) {
-            return decision("popup", "runner failed after execution; reconcile effects first");
+            return decision(
+                "popup",
+                "runner failed after execution; reconcile effects first",
+            );
         }
-        let rungs = if ladder.is_empty() { 1 } else { ladder.len() as i64 };
+        let rungs = if ladder.is_empty() {
+            1
+        } else {
+            ladder.len() as i64
+        };
         let burned = consecutive_runner_unavailable(doc);
         if burned < rungs {
             return decision(
@@ -2143,7 +2863,10 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
         );
     }
     let Some(last) = last_reached(doc) else {
-        return decision("popup", "attempt 가 있으나 서브에 닿은 것이 없다(전송·기동 실패) — 통신 평면 확인");
+        return decision(
+            "popup",
+            "attempt 가 있으나 서브에 닿은 것이 없다(전송·기동 실패) — 통신 평면 확인",
+        );
     };
     let reason = py_str(g(&last, "end_reason"));
     let cell = g(doc, "campaign_cell").clone();
@@ -2166,29 +2889,66 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
             "권한 평면에서 거부된 호출이 있다 — 무엇이 막혔는지 사람이 봐야 한다(리포트 raw_output 의 permission_denials 를 읽어라). 그냥 재개하면 같은 벽에 다시 닿는다",
         );
     }
-    if ["transport_or_launch_failure", "model_blocked", "invalid_request", "malformed_output"].contains(&reason.as_str()) {
-        return decision("popup", &format!("모델·통신 평면이 깨졌다(end_reason={reason}) — 재개로 낫는 종류가 아니다"));
+    if [
+        "transport_or_launch_failure",
+        "model_blocked",
+        "invalid_request",
+        "malformed_output",
+    ]
+    .contains(&reason.as_str())
+    {
+        return decision(
+            "popup",
+            &format!("모델·통신 평면이 깨졌다(end_reason={reason}) — 재개로 낫는 종류가 아니다"),
+        );
     }
     if reason == "sub_input_required" && !budget_yield(&last) {
-        return decision("popup", "서브가 input-required 로 끊었다 — 답이 필요하다(차단성이면 답이 승인이다)");
+        return decision(
+            "popup",
+            "서브가 input-required 로 끊었다 — 답이 필요하다(차단성이면 답이 승인이다)",
+        );
     }
     if reason == "budget_exhausted" {
-        return decision("resume", "native invocation budget exhausted; reconcile and resume");
+        return decision(
+            "resume",
+            "native invocation budget exhausted; reconcile and resume",
+        );
     }
     if reason == "external_interruption"
-        && is_any(g(g(&last, "failure_evidence"), "signal"), &["controlled_local_deadline", "controlled_remote_deadline"])
+        && is_any(
+            g(g(&last, "failure_evidence"), "signal"),
+            &["controlled_local_deadline", "controlled_remote_deadline"],
+        )
     {
-        return decision("resume", "controlled local invocation deadline; reconcile and resume");
+        return decision(
+            "resume",
+            "controlled local invocation deadline; reconcile and resume",
+        );
     }
-    if ["external_interruption", "budget_exhausted", "unclassified", "sub_input_required"].contains(&reason.as_str()) {
+    if [
+        "external_interruption",
+        "budget_exhausted",
+        "unclassified",
+        "sub_input_required",
+    ]
+    .contains(&reason.as_str())
+    {
         let reached: Vec<&V> = atts.iter().filter(|a| reached_sub(a)).collect();
         let prev: Vec<&V> = reached[..reached.len() - 1].to_vec();
-        let moved_phase = !prev.is_empty() && ne(g(prev.last().unwrap(), "phase"), g(&last, "phase"));
+        let moved_phase =
+            !prev.is_empty() && ne(g(prev.last().unwrap(), "phase"), g(&last, "phase"));
         let seen = g(doc, "supervisor_last_seen_utc");
         let blu = g(brief, "last_utc");
-        let moved_brief = truthy(brief) && truthy(blu) && (!truthy(seen) || py_str(blu).chars().cmp(py_str(seen).chars()) == std::cmp::Ordering::Greater);
+        let moved_brief = truthy(brief)
+            && truthy(blu)
+            && (!truthy(seen)
+                || py_str(blu).chars().cmp(py_str(seen).chars()) == std::cmp::Ordering::Greater);
         let moved_ledger = ledger_progress(&last, prev.last().copied());
-        if moved_phase || moved_brief || moved_ledger.is_some() || doc_progress.is_some_and(|d| !d.is_empty()) {
+        if moved_phase
+            || moved_brief
+            || moved_ledger.is_some()
+            || doc_progress.is_some_and(|d| !d.is_empty())
+        {
             let why = if moved_phase {
                 "phase 전진".to_string()
             } else if moved_brief {
@@ -2198,20 +2958,37 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
             } else {
                 doc_progress.unwrap_or("").to_string()
             };
-            let r = if reason == "sub_input_required" { "sub_input_required(예산 양보)".to_string() } else { reason.clone() };
-            let note = if r == "unclassified" { " · 종료 사유는 판정 불가지만 일한 흔적이 있다" } else { "" };
-            return decision("resume", &format!("{r} 이지만 전진이 보인다({why}){note} — 자동 재발급(D9: 항상 자동)"));
+            let r = if reason == "sub_input_required" {
+                "sub_input_required(예산 양보)".to_string()
+            } else {
+                reason.clone()
+            };
+            let note = if r == "unclassified" {
+                " · 종료 사유는 판정 불가지만 일한 흔적이 있다"
+            } else {
+                ""
+            };
+            return decision(
+                "resume",
+                &format!("{r} 이지만 전진이 보인다({why}){note} — 자동 재발급(D9: 항상 자동)"),
+            );
         }
         return decision("popup", &format!("{reason} 이고 전진이 없다 — 같은 벽에 부딪히는 중이다. 예산을 키우기 전에 사람에게 묻는다"));
     }
-    decision("popup", &format!("처음 보는 종료(end_reason={reason}) — 모르면 묻는다"))
+    decision(
+        "popup",
+        &format!("처음 보는 종료(end_reason={reason}) — 모르면 묻는다"),
+    )
 }
 
 pub fn record_supervisor_step(doc: &mut V, decision: &V, utc: &str, brief: &V) -> V {
     let mut entry = decision.clone();
     set(&mut entry, "utc", s(utc));
     set(&mut entry, "brief_last_utc", g(brief, "last_utc").clone());
-    pv::append(pv::setdefault(doc, "supervisor_steps", pv::list(vec![])), entry.clone());
+    pv::append(
+        pv::setdefault(doc, "supervisor_steps", pv::list(vec![])),
+        entry.clone(),
+    );
     if truthy(g(brief, "last_utc")) {
         let v = g(brief, "last_utc").clone();
         set(doc, "supervisor_last_seen_utc", v);
@@ -2223,7 +3000,10 @@ pub fn read_brief(repo_root: &str, node: &V) -> V {
     if !truthy(node) {
         return V::Null;
     }
-    let path = Path::new(repo_root).join("sync_staging/sub_docs/logs").join(py_str(node)).join("campaign_brief.json");
+    let path = Path::new(repo_root)
+        .join("sync_staging/sub_docs/logs")
+        .join(py_str(node))
+        .join("campaign_brief.json");
     if !path.is_file() {
         return V::Null;
     }
@@ -2234,9 +3014,15 @@ pub fn read_brief(repo_root: &str, node: &V) -> V {
 }
 
 pub fn campaign_ledgers(repo_root: &str, camp: &str) -> Vec<(String, StoredJson)> {
-    let root = Path::new(repo_root).join("campaigns").join(camp).join("relay");
+    let root = Path::new(repo_root)
+        .join("campaigns")
+        .join(camp)
+        .join("relay");
     let mut names: Vec<String> = match std::fs::read_dir(&root) {
-        Ok(rd) if root.is_dir() => rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+        Ok(rd) if root.is_dir() => rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
         _ => vec![],
     };
     names.sort();
@@ -2246,7 +3032,9 @@ pub fn campaign_ledgers(repo_root: &str, camp: &str) -> Vec<(String, StoredJson)
             continue;
         }
         let path = root.join(&name);
-        let Ok(doc) = load_ledger(&path.to_string_lossy()) else { continue };
+        let Ok(doc) = load_ledger(&path.to_string_lossy()) else {
+            continue;
+        };
         if pv::is_dict(&doc) && truthy(g(&doc, "campaign_node")) {
             out.push((path.display().to_string(), doc));
         }
@@ -2265,7 +3053,9 @@ pub fn ledger_runner_spec(doc: &V) -> Option<String> {
     if truthy(g(doc, "runner_ladder")) {
         return Some(py_str(g(doc, "runner_ladder")));
     }
-    let first = attempts(doc).iter().find(|a| truthy(g(g(a, "runner"), "name")))?;
+    let first = attempts(doc)
+        .iter()
+        .find(|a| truthy(g(g(a, "runner"), "name")))?;
     Some(py_str(g(g(first, "runner"), "name")))
 }
 
@@ -2279,5 +3069,9 @@ pub fn recommended_timeout(doc: &V) -> Option<i64> {
 }
 
 pub fn resume_blockers(pending: &[V]) -> Vec<V> {
-    pending.iter().filter(|e| entry_blocking(e) && !truthy(g(e, "answer"))).cloned().collect()
+    pending
+        .iter()
+        .filter(|e| entry_blocking(e) && !truthy(g(e, "answer")))
+        .cloned()
+        .collect()
 }

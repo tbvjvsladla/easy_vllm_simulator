@@ -2,7 +2,7 @@
 
 use super::pv::{self, V};
 use crate::agent_control::pyhelp::{self, WireReadError};
-use crate::bb::{Exact, JsonRef, ScalarNumber, record::ProjectionKind};
+use crate::bb::{record::ProjectionKind, Exact, JsonRef, ScalarNumber};
 use agent_runtime_support::json::wire;
 use std::ops::{Deref, DerefMut};
 
@@ -65,7 +65,9 @@ impl StoredJson {
     pub(super) fn read_campaign(text: &str, historical: bool) -> Result<Self, WireReadError> {
         Self::decode(text, historical, |decoded| {
             let mut paths = vec![CONTROLS.to_owned()];
-            let revisions = decoded.get("revisions").map_or(0, |value| value.elements().count());
+            let revisions = decoded
+                .get("revisions")
+                .map_or(0, |value| value.elements().count());
             paths.extend((0..revisions).map(|i| format!("/revisions/{i}/values")));
             paths
         })
@@ -73,7 +75,9 @@ impl StoredJson {
 
     pub(super) fn read_ledger(text: &str) -> Result<Self, WireReadError> {
         Self::decode(text, true, |decoded| {
-            let attempts = decoded.get("attempts").map_or(0, |value| value.elements().count());
+            let attempts = decoded
+                .get("attempts")
+                .map_or(0, |value| value.elements().count());
             let mut paths = vec![CONTROLS.into(), INFLIGHT_SCOPE.into()];
             for index in 0..attempts {
                 paths.push(format!("/attempts/{index}{ECHO}"));
@@ -133,16 +137,21 @@ impl StoredJson {
     }
 
     pub(super) fn truthy(&self) -> bool {
-        self.exact("").map_or_else(|| pv::truthy(self), |value| value.as_ref().truthy())
+        self.exact("")
+            .map_or_else(|| pv::truthy(self), |value| value.as_ref().truthy())
     }
 
     /// Select the public scalar fields of a campaign revision.
     pub(super) fn campaign_axis(&self) -> Self {
         if let Some(Exact::Object(values)) = self.exact("") {
-            let axis = values.iter().filter(|(key, value)| {
-                !key.as_str().expect("stored key is UTF-8").starts_with('_')
-                    && !matches!(value, Exact::Object(_) | Exact::Array(_))
-            }).cloned().collect();
+            let axis = values
+                .iter()
+                .filter(|(key, value)| {
+                    !key.as_str().expect("stored key is UTF-8").starts_with('_')
+                        && !matches!(value, Exact::Object(_) | Exact::Array(_))
+                })
+                .cloned()
+                .collect();
             let exact = Exact::Object(axis);
             return match exact.as_ref().project() {
                 Ok(native) => native.into(),
@@ -154,7 +163,9 @@ impl StoredJson {
         }
         V::Object(
             pv::entries(self)
-                .filter(|(key, value)| !key.starts_with('_') && !value.is_object() && !value.is_array())
+                .filter(|(key, value)| {
+                    !key.starts_with('_') && !value.is_object() && !value.is_array()
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         )
@@ -162,7 +173,10 @@ impl StoredJson {
     }
 
     pub(super) fn require_fresh_controls(&self) -> crate::sysexit::Res<()> {
-        if self.exact("").is_some_and(|value| !exact_control(value, false)) {
+        if self
+            .exact("")
+            .is_some_and(|value| !exact_control(value, false))
+        {
             return Err(crate::sysexit::Exit::msg(
                 "[relay] STOP: campaign controls for a new dispatch must be valid JSON",
             ));
@@ -279,7 +293,12 @@ impl StoredJson {
 fn field_mut<'a>(mut value: &'a mut Exact, path: &str) -> Option<&'a mut Exact> {
     for key in path.split('/').skip(1) {
         value = match value {
-            Exact::Object(map) => &mut map.iter_mut().find(|(name, _)| name.as_str() == Some(key))?.1,
+            Exact::Object(map) => {
+                &mut map
+                    .iter_mut()
+                    .find(|(name, _)| name.as_str() == Some(key))?
+                    .1
+            }
             Exact::Array(items) => items.get_mut(key.parse::<usize>().ok()?)?,
             _ => return None,
         };
@@ -293,9 +312,13 @@ fn exact_control(value: &Exact, allow_infinity: bool) -> bool {
 
 fn valid_control(value: JsonRef<'_>, allow_infinity: bool) -> bool {
     if value.is_object() {
-        value.entries().all(|(key, item)| key.as_str().is_some() && valid_control(item, allow_infinity))
+        value
+            .entries()
+            .all(|(key, item)| key.as_str().is_some() && valid_control(item, allow_infinity))
     } else if value.is_array() {
-        value.elements().all(|item| valid_control(item, allow_infinity))
+        value
+            .elements()
+            .all(|item| valid_control(item, allow_infinity))
     } else if let Some(ScalarNumber::Float(number)) = value.number() {
         number.is_finite() || allow_infinity && number.is_infinite()
     } else {

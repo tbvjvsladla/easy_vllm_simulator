@@ -611,9 +611,7 @@ fn self_test() -> i32 {
         let r_soc = build_rollup(&sd2.join("2026-07-30.csv"), "2026-07-30")
             .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
             .unwrap_or(Value::Null);
-        let sc = r_soc.get("soc_temp_c")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let sc = r_soc.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
             "SoC 열 rollup: 열 존재 표기",
             matches!(sc.get("column_present"), Some(Value::Bool(true))),
@@ -634,21 +632,15 @@ fn self_test() -> i32 {
         let r_old = build_rollup(&sd.join("2026-07-30.csv"), "2026-07-30")
             .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
             .unwrap_or(Value::Null);
-        let so = r_old.get("soc_temp_c")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let so = r_old.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 열 부재를 정직 표기",
             matches!(so.get("column_present"), Some(Value::Bool(false)))
                 && matches!(so.get("max"), Some(Value::Null))
                 && so.get("samples") == Some(&Value::from(0)),
         );
-        let gp = r_old.get("gpu_power_w")
-            .cloned()
-            .unwrap_or(Value::Null);
-        let mm = r_old.get("mem_avail_mib")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let gp = r_old.get("gpu_power_w").cloned().unwrap_or(Value::Null);
+        let mm = r_old.get("mem_avail_mib").cloned().unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 부재가 기존 통계를 버리지 않는다(회귀 고정)",
             !matches!(gp.get("max"), Some(Value::Null))
@@ -664,9 +656,7 @@ fn self_test() -> i32 {
                 .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let dr = r.get("descent_rate_mib_s")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let dr = r.get("descent_rate_mib_s").cloned().unwrap_or(Value::Null);
         ck(
             "rollup 통계 내용",
             r.get("samples") == Some(&Value::from(5))

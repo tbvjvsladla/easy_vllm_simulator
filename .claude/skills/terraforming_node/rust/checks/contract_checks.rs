@@ -460,17 +460,26 @@ fn documented_subcommands_and_long_options() {
 fn compose_build_comes_through_the_merge_key() {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("terraforming-compose-merge-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "terraforming-compose-merge-{}-{n}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     write(
         &dir.join("output/single/docker-compose.yaml"),
         "x-gpu-common: &gpu-common\n  build:\n    context: .\n    dockerfile: Dockerfile.source-build\n  runtime: nvidia\nservices:\n  vllm:\n    <<: *gpu-common\n    container_name: v\n",
     );
-    let files = terraforming_runtime::harness_permission_probe::build_files(&dir, "single").ok().flatten();
+    let files = terraforming_runtime::harness_permission_probe::build_files(&dir, "single")
+        .ok()
+        .flatten();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         files,
-        Some(vec!["docker-compose.yaml".to_string(), "requirements.txt".to_string(), "Dockerfile.source-build".to_string()])
+        Some(vec![
+            "docker-compose.yaml".to_string(),
+            "requirements.txt".to_string(),
+            "Dockerfile.source-build".to_string()
+        ])
     );
 }
 
@@ -1186,10 +1195,16 @@ fn blackbox_daemons_run_as_installed() {
         ("easy-vllm-bb-tp-watchdog", "blackbox_watchdog"),
         ("vllm-drop-caches", "vllm_drop_caches"),
     ] {
-        assert!(units::BLACKBOX_ASSETS.contains(&(name, exe)), "bb_host install lacks the copy {exe} -> {name}");
+        assert!(
+            units::BLACKBOX_ASSETS.contains(&(name, exe)),
+            "bb_host install lacks the copy {exe} -> {name}"
+        );
     }
     let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR");
-    let execs: Vec<&str> = unit_texts.iter().flat_map(|(_, u)| units::exec_starts(u)).collect();
+    let execs: Vec<&str> = unit_texts
+        .iter()
+        .flat_map(|(_, u)| units::exec_starts(u))
+        .collect();
     for exec in [
         "$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
         "$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
@@ -1198,12 +1213,21 @@ fn blackbox_daemons_run_as_installed() {
         r#"/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
         r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
     ] {
-        assert!(execs.contains(&exec), "bb_host install units lack ExecStart={exec}: {execs:?}");
+        assert!(
+            execs.contains(&exec),
+            "bb_host install units lack ExecStart={exec}: {execs:?}"
+        );
     }
     // The verifier (`bb_host verify`, launcher verify_node_blackbox.sh) runs these installed copies' self-tests from `/`.
     assert_eq!(
         terraforming_runtime::hostsafety::verify::DEPLOYED_EXEC,
-        ["easy-vllm-bb-eta", "easy-vllm-bb-collect", "easy-vllm-bb-events", "easy-vllm-bb-lifecycle", "easy-vllm-bb-regen-envelope"],
+        [
+            "easy-vllm-bb-eta",
+            "easy-vllm-bb-collect",
+            "easy-vllm-bb-events",
+            "easy-vllm-bb-lifecycle",
+            "easy-vllm-bb-regen-envelope"
+        ],
         "bb_host verify: the installed copies"
     );
 
@@ -1754,7 +1778,9 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
         "the rows came one at a time, each flushed: {looks:?}"
     );
     // the thermal watchdog's reader: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
-    let (ts, pwr_dw) = terraforming_runtime::hostsafety::thermal_watchdog::read_gpu(files.last().unwrap().to_str().unwrap());
+    let (ts, pwr_dw) = terraforming_runtime::hostsafety::thermal_watchdog::read_gpu(
+        files.last().unwrap().to_str().unwrap(),
+    );
     assert_eq!((ts.to_string(), pwr_dw), (last[0].clone(), 873));
 }
 
@@ -1778,7 +1804,11 @@ fn render_main_manifest(topology: &str) -> String {
 #[test]
 fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
     let t = rules_topology();
-    if t != "single" || skill().join("../../../output/single/sub_manifest.yaml").exists() {
+    if t != "single"
+        || skill()
+            .join("../../../output/single/sub_manifest.yaml")
+            .exists()
+    {
         return;
     }
     let s = scratch("bootstrap");
@@ -1788,16 +1818,36 @@ fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware
     let out = launch(
         &s.0,
         "render_sub_env.sh",
-        &["--topology", &t, "--manifest", main.to_str().unwrap(), "--out", o.to_str().unwrap(), "--no-runtime-block"],
+        &[
+            "--topology",
+            &t,
+            "--manifest",
+            main.to_str().unwrap(),
+            "--out",
+            o.to_str().unwrap(),
+            "--no-runtime-block",
+        ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();
-    assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
+    assert!(
+        values.contains("nas_model_path: /srv/test-models"),
+        "{values}"
+    );
     assert!(values.contains("role: sub"), "{values}");
-    assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
-    assert!(!o.join("output/single/manifest.yaml").exists(), "the main manifest is not delivered, and no sub manifest exists yet");
+    assert!(
+        !values.contains("gpu_model"),
+        "main hardware facts are not in the values file: {values}"
+    );
+    assert!(
+        !o.join("output/single/manifest.yaml").exists(),
+        "the main manifest is not delivered, and no sub manifest exists yet"
+    );
     let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
-    assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+    assert!(
+        !identity.contains("TEST-GPU"),
+        "the main's GPU model is not written into the sub identity"
+    );
     assert!(identity.contains("자기 manifest 참조"));
 }
 
@@ -1809,10 +1859,13 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
     let main = s.0.join("manifest.yaml");
     write(
         &main,
-        &render_main_manifest("single").replace("    host: sub.invalid
-", "    host: sub.invalid
+        &render_main_manifest("single").replace(
+            "    host: sub.invalid
+",
+            "    host: sub.invalid
     hw_verified: true
-"),
+",
+        ),
     );
     let report = s.0.join("report.json");
     let peer = s.0.join("peer.json");
@@ -1823,19 +1876,38 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
         format!("{{\"task_id\":\"t1\",\"context_id\":\"c1\",\"turn\":1,\"phase\":\"inspect\",\"status\":\"completed\",\"node_id\":\"sub\",\"self_verification\":{{\"checks_run\":[\"identity\"]}}{extra}}}")
     };
     // The relay stores each attempt as {attempt, control, raw_output, report}; --verify-sub-assembly takes that stored file as it is.
-    let stored = |report: &str| format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}");
-    let summary = |driver: &str| stored(&relay_report(&format!(",\"assembly_summary\":{}", summary_body(driver))));
+    let stored = |report: &str| {
+        format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}")
+    };
+    let summary = |driver: &str| {
+        stored(&relay_report(&format!(
+            ",\"assembly_summary\":{}",
+            summary_body(driver)
+        )))
+    };
     write(&peer, "{\"homogeneity\":{\"peer\":{\"gpu_model\":\"SUB-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}}}");
     let run = |extra: &[&str]| {
-        let mut args = vec!["--verify-sub-assembly", report.to_str().unwrap(), "--manifest", main.to_str().unwrap(), "--peer-facts", peer.to_str().unwrap()];
+        let mut args = vec![
+            "--verify-sub-assembly",
+            report.to_str().unwrap(),
+            "--manifest",
+            main.to_str().unwrap(),
+            "--peer-facts",
+            peer.to_str().unwrap(),
+        ];
         args.extend_from_slice(extra);
         launch(&s.0, "render_sub_env.sh", &args)
     };
     write(&report, &summary("580.0.1"));
-    let relay_schema = terraforming_runtime::agent_control::load_schema(&skill().join("sub_node/task-report.schema.json")).unwrap();
+    let relay_schema = terraforming_runtime::agent_control::load_schema(
+        &skill().join("sub_node/task-report.schema.json"),
+    )
+    .unwrap();
     let stored_file: agent_runtime_support::serde_json::Value =
         agent_runtime_support::serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-    let parsed = stored_file.get("report").expect("stored attempt has a report");
+    let parsed = stored_file
+        .get("report")
+        .expect("stored attempt has a report");
     assert_eq!(
         terraforming_runtime::agent_control::schema_violations(parsed, &relay_schema, "$"),
         Vec::<String>::new(),
@@ -1844,27 +1916,70 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
     let ok = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
     let record = text(&ok.stdout);
-    assert!(record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"), "{record}");
+    assert!(
+        record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"),
+        "{record}"
+    );
     write(&report, &summary("999.9.9"));
     let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
-    assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
-    assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
+    assert!(
+        text(&bad.stderr).contains("driver_version"),
+        "{}",
+        text(&bad.stderr)
+    );
+    assert_eq!(
+        text(&bad.stdout),
+        "",
+        "a mismatch produces no confirmation record"
+    );
     write(&report, &summary_body("580.0.1"));
     let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bare.status.code(), Some(2), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
-    assert_eq!(text(&bare.stdout), "", "no confirmation record for an input outside the stored shape");
-    write(&report, &stored(&format!("{{\"assembly_summary\":{},\"task_id\":\"t1\"}}", summary_body("580.0.1"))));
+    assert_eq!(
+        bare.status.code(),
+        Some(2),
+        "a bare summary is not a stored relay attempt: {}",
+        text(&bare.stderr)
+    );
+    assert_eq!(
+        text(&bare.stdout),
+        "",
+        "no confirmation record for an input outside the stored shape"
+    );
+    write(
+        &report,
+        &stored(&format!(
+            "{{\"assembly_summary\":{},\"task_id\":\"t1\"}}",
+            summary_body("580.0.1")
+        )),
+    );
     let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(off_schema.status.code(), Some(2), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
+    assert_eq!(
+        off_schema.status.code(),
+        Some(2),
+        "a report missing the schema's required fields is not confirmed: {}",
+        text(&off_schema.stderr)
+    );
     assert_eq!(text(&off_schema.stdout), "");
     write(&report, &stored(&relay_report("")));
     let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
-    assert!(text(&missing.stderr).contains("assembly_summary"), "{}", text(&missing.stderr));
-    assert_eq!(text(&missing.stdout), "", "no confirmation record without the summary");
+    assert!(
+        text(&missing.stderr).contains("assembly_summary"),
+        "{}",
+        text(&missing.stderr)
+    );
+    assert_eq!(
+        text(&missing.stdout),
+        "",
+        "no confirmation record without the summary"
+    );
     write(&report, &summary("580.0.1"));
-    assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
+    assert_eq!(
+        run(&[]).status.code(),
+        Some(2),
+        "the confirmation time is required"
+    );
 }
 
 /// The sub's manifest reaches the sub through render_sub_env (consumers.md 「영속 데이터」 manifest 줄 모양): `--topology T
@@ -2190,7 +2305,6 @@ fn consumer_options_are_taken_by_the_parser() {
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
     // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {

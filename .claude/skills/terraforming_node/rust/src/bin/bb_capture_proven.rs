@@ -10,7 +10,8 @@ fn main() {
         eprintln!("usage: bb_capture_proven <capture_verified.json>");
         std::process::exit(2);
     }
-    let line = terraforming_runtime::hostsafety::verify::carried_proof(std::path::Path::new(&args[0]));
+    let line =
+        terraforming_runtime::hostsafety::verify::carried_proof(std::path::Path::new(&args[0]));
     let mut o = std::io::stdout();
     let _ = writeln!(o, "{line}");
 }

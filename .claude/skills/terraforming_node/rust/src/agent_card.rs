@@ -6,9 +6,9 @@
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::bb::{self, JsonRef, OpenJson, ScalarNumber};
+use crate::py;
 use agent_runtime_support::json::wire;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use crate::py;
 use agent_runtime_support::serde_json::{self, json, Value};
 use std::borrow::Cow;
 
@@ -74,7 +74,9 @@ fn as_str(value: Option<JsonRef<'_>>) -> Option<Cow<'_, str>> {
 }
 
 fn unknown_keys(record: JsonRef<'_>, allowed: &[&str]) -> Option<String> {
-    let mut keys: Vec<_> = record.entries().map(|(key, _)| key)
+    let mut keys: Vec<_> = record
+        .entries()
+        .map(|(key, _)| key)
         .filter(|key| key.as_str().is_none_or(|key| !allowed.contains(&key)))
         .collect();
     keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
@@ -215,7 +217,10 @@ fn no_floats(value: JsonRef<'_>, path: &str) -> Option<String> {
 fn check_skill_ids(ids: &[JsonRef<'_>]) -> Result<(), Raised> {
     for id in ids {
         if id.is_array() || id.is_object() {
-            return Err(Raised(format!("TypeError: unhashable type: '{}'", id.type_name())));
+            return Err(Raised(format!(
+                "TypeError: unhashable type: '{}'",
+                id.type_name()
+            )));
         }
     }
     Ok(())
@@ -472,22 +477,28 @@ fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), R
 /// `params["rank"]`-style subscripts (or `in` on a non-container) raise.
 fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
     let text = params.string();
-    let items: Vec<Vec<u32>> = if let Some(text) = text {
-        text.code_points().map(|point| vec![point]).collect()
-    } else if params.is_array() {
-        params.elements().map(|value| {
-            value.string().map(|s| s.code_points().collect()).ok_or_else(||
+    let items: Vec<Vec<u32>> =
+        if let Some(text) = text {
+            text.code_points().map(|point| vec![point]).collect()
+        } else if params.is_array() {
+            params
+                .elements()
+                .map(|value| {
+                    value.string().map(|s| s.code_points().collect()).ok_or_else(||
                 Raised("TypeError: '<' not supported between instances (mixed params list)".into()))
-        }).collect::<Result<_, _>>()?
-    } else {
-        return Err(Raised(format!(
-            "TypeError: argument of type '{}' is not iterable",
-            params.type_name()
-        )));
-    };
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            return Err(Raised(format!(
+                "TypeError: argument of type '{}' is not iterable",
+                params.type_name()
+            )));
+        };
     let members = |key: &str| match text {
         Some(text) => text.lossy().contains(key),
-        None => items.iter().any(|item| item.iter().copied().eq(key.chars().map(u32::from))),
+        None => items
+            .iter()
+            .any(|item| item.iter().copied().eq(key.chars().map(u32::from))),
     };
     let missing: Vec<String> = NODE_ROLE_PARAMS
         .iter()
@@ -496,7 +507,11 @@ fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
         .collect();
     let mut extra: Vec<_> = items
         .iter()
-        .filter(|item| !NODE_ROLE_PARAMS.iter().any(|k| item.iter().copied().eq(k.chars().map(u32::from))))
+        .filter(|item| {
+            !NODE_ROLE_PARAMS
+                .iter()
+                .any(|k| item.iter().copied().eq(k.chars().map(u32::from)))
+        })
         .collect();
     if !missing.is_empty() {
         v.push(format!(
@@ -506,7 +521,10 @@ fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
     }
     if !extra.is_empty() {
         extra.sort();
-        let keys: Vec<_> = extra.iter().map(|key| repr_code_points(key.iter().copied(), 0)).collect();
+        let keys: Vec<_> = extra
+            .iter()
+            .map(|key| repr_code_points(key.iter().copied(), 0))
+            .collect();
         v.push(format!(
             "node-role 확장 params 표준 밖 키: [{}]",
             keys.join(", ")
@@ -540,15 +558,24 @@ fn skill_id(skill: JsonRef<'_>) -> JsonRef<'_> {
 }
 
 fn has_duplicate_ids(ids: &[JsonRef<'_>]) -> Result<bool, Raised> {
-    if ids.iter().all(|id| id.string().and_then(|text| text.as_str()).is_some()) {
+    if ids
+        .iter()
+        .all(|id| id.string().and_then(|text| text.as_str()).is_some())
+    {
         let mut seen = std::collections::HashSet::new();
-        return Ok(ids.iter().any(|id| !seen.insert(id.string().unwrap().as_str().unwrap())));
+        return Ok(ids
+            .iter()
+            .any(|id| !seen.insert(id.string().unwrap().as_str().unwrap())));
     }
     check_skill_ids(ids)?;
-    let is_nan = |id: JsonRef<'_>| matches!(id.number(), Some(ScalarNumber::Float(n)) if n.is_nan());
+    let is_nan =
+        |id: JsonRef<'_>| matches!(id.number(), Some(ScalarNumber::Float(n)) if n.is_nan());
     // The Agent Card decoder treats the NaN literal as one shared set key.
-    Ok(ids.iter().enumerate().any(|(i, &id)| ids[..i].iter().any(|&previous|
-        id.scalar_eq(previous, true) || is_nan(id) && is_nan(previous))))
+    Ok(ids.iter().enumerate().any(|(i, &id)| {
+        ids[..i]
+            .iter()
+            .any(|&previous| id.scalar_eq(previous, true) || is_nan(id) && is_nan(previous))
+    }))
 }
 
 pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {

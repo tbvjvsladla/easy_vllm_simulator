@@ -37,10 +37,16 @@ pub fn run(a: Args) -> i32 {
 }
 
 fn self_test() -> i32 {
-    let missing = std::env::temp_dir().join(format!("node-identity-selftest-absent-{}", std::process::id()));
+    let missing = std::env::temp_dir().join(format!(
+        "node-identity-selftest-absent-{}",
+        std::process::id()
+    ));
     let cases: [(&str, bool); 3] = [
         ("슬러그 스킴 적합", identity::valid_slug(b"sub2")),
-        ("슬러그 스킴 위반 거부", !identity::valid_slug(b"Spark-A73E")),
+        (
+            "슬러그 스킴 위반 거부",
+            !identity::valid_slug(b"Spark-A73E"),
+        ),
         (
             "없는 repo → fail-loud",
             !missing.exists() && {
@@ -54,6 +60,9 @@ fn self_test() -> i32 {
         println!("  {} {name}", if ok { "ok  " } else { "FAIL" });
         failed |= !ok;
     }
-    println!("[node-identity] --self-test {}", if failed { "FAIL" } else { "PASS" });
+    println!(
+        "[node-identity] --self-test {}",
+        if failed { "FAIL" } else { "PASS" }
+    );
     i32::from(failed)
 }

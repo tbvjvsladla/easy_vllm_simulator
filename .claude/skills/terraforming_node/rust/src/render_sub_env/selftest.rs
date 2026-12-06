@@ -47,9 +47,15 @@ fn tf(b: bool) -> &'static str {
 
 fn mkdtemp(prefix: &str) -> String {
     let base = std::env::temp_dir();
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
     for k in 0..10000u32 {
-        let p = base.join(format!("{prefix}{:08x}", seed.wrapping_add(k.wrapping_mul(2654435761)) ^ std::process::id()));
+        let p = base.join(format!(
+            "{prefix}{:08x}",
+            seed.wrapping_add(k.wrapping_mul(2654435761)) ^ std::process::id()
+        ));
         if std::fs::create_dir(&p).is_ok() {
             return p.display().to_string();
         }
@@ -58,8 +64,12 @@ fn mkdtemp(prefix: &str) -> String {
 }
 
 fn strs_at(v: &OpenJson, path: &[&str]) -> Vec<String> {
-    path.iter().try_fold(v.as_ref(), |value, key| value.get(key))
-        .into_iter().flat_map(JsonRef::elements).map(JsonRef::display).collect()
+    path.iter()
+        .try_fold(v.as_ref(), |value, key| value.get(key))
+        .into_iter()
+        .flat_map(JsonRef::elements)
+        .map(JsonRef::display)
+        .collect()
 }
 
 fn glob_names(dir: &str, want_dir_with: Option<&str>) -> Vec<String> {
@@ -177,7 +187,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
     ic.retain(|(k, _)| k != "mtu");
     data2.set("interconnect", MVal::Map(ic));
     let (ph2, missing2) = phs(&data2)?;
-    let c2 = g(&ph2, "INTERCONNECT_MTU") == "9000" && g(&ph2, "GPU_MODEL").is_empty() && missing2.iter().any(|m| m == "GPU_MODEL");
+    let c2 = g(&ph2, "INTERCONNECT_MTU") == "9000"
+        && g(&ph2, "GPU_MODEL").is_empty()
+        && missing2.iter().any(|m| m == "GPU_MODEL");
     println!(
         "  [{}] mtu 폴백 9000 유지 · gpu_model 누락은 fail-loud(missing 에 GPU_MODEL) → got mtu={} gpu={} missing={}",
         pf(c2),
@@ -200,7 +212,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
         ),
     ]);
     let (_, missing3) = phs(&data3)?;
-    let c3 = missing3.iter().any(|m| m == "SUB_HOST") && missing3.iter().any(|m| m == "MASTER_HOST");
+    let c3 =
+        missing3.iter().any(|m| m == "SUB_HOST") && missing3.iter().any(|m| m == "MASTER_HOST");
     println!(
         "  [{}] 필수 누락 감지(fail-loud) → missing={}...",
         pf(c3),
@@ -213,30 +226,60 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let r4: Res<()> = (|| {
         render_tree(ctx, &ph, &out, false, None, None, None)?;
         let mut base_expect: Vec<String> = [
-            "CLAUDE.md", "AGENTS.md", "Agent_Card.json", ".claude/settings.local.json", ".codex/config.toml",
-            ".codex/rules/sub.rules", ".claude/rules/comms.md", ".claude/schemas/task-report.schema.json",
-            "campaigns/README.md", ".gitignore", ".claude/rules/strategy.topology.md",
-            ".claude/runtime/host_safety/mem_watchdog.sh", ".claude/runtime/host_safety/install_host_safety.sh",
+            "CLAUDE.md",
+            "AGENTS.md",
+            "Agent_Card.json",
+            ".claude/settings.local.json",
+            ".codex/config.toml",
+            ".codex/rules/sub.rules",
+            ".claude/rules/comms.md",
+            ".claude/schemas/task-report.schema.json",
+            "campaigns/README.md",
+            ".gitignore",
+            ".claude/rules/strategy.topology.md",
+            ".claude/runtime/host_safety/mem_watchdog.sh",
+            ".claude/runtime/host_safety/install_host_safety.sh",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
-        base_expect.extend(BLACKBOX_FILES.iter().map(|(f, _)| format!(".claude/runtime/node_blackbox/{f}")));
-        let mut missing_art: Vec<String> =
-            base_expect.iter().filter(|p| !exists(&pj(&out, p))).cloned().collect();
+        base_expect.extend(
+            BLACKBOX_FILES
+                .iter()
+                .map(|(f, _)| format!(".claude/runtime/node_blackbox/{f}")),
+        );
+        let mut missing_art: Vec<String> = base_expect
+            .iter()
+            .filter(|p| !exists(&pj(&out, p)))
+            .cloned()
+            .collect();
         let have = missing_art.is_empty();
         let rendered: Vec<String> = glob_names(&pj(&out, "docs"), Some("example.md"));
         let docs_ok = DOC_TYPES.iter().all(|d| rendered.iter().any(|r| r == d));
         if !docs_ok {
-            let mut miss: Vec<&str> = DOC_TYPES.iter().copied().filter(|d| !rendered.iter().any(|r| r == d)).collect();
+            let mut miss: Vec<&str> = DOC_TYPES
+                .iter()
+                .copied()
+                .filter(|d| !rendered.iter().any(|r| r == d))
+                .collect();
             miss.sort();
             missing_art.push(format!("docs/{{{}}}/example.md", miss.join(",")));
         }
         let mut leftover: Vec<String> = vec![];
-        for p in ["CLAUDE.md", "AGENTS.md", "Agent_Card.json", ".claude/settings.local.json", ".codex/config.toml"] {
+        for p in [
+            "CLAUDE.md",
+            "AGENTS.md",
+            "Agent_Card.json",
+            ".claude/settings.local.json",
+            ".codex/config.toml",
+        ] {
             leftover.extend(unrendered(&read_text(&pj(&out, p))?));
         }
-        for p in ["Agent_Card.json", ".claude/settings.local.json", ".claude/schemas/task-report.schema.json"] {
+        for p in [
+            "Agent_Card.json",
+            ".claude/settings.local.json",
+            ".claude/schemas/task-report.schema.json",
+        ] {
             load_json(&pj(&out, p))?;
         }
         let st = load_json(&pj(&out, ".claude/settings.local.json"))?;
@@ -246,7 +289,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let git_ok = has(&allow, "Bash(git commit:*)")
             && has(&allow, "Bash(git checkout:*)")
             && !has(&deny, "Bash(git commit:*)")
-            && ["push", "pull", "fetch", "remote"].iter().all(|r| has(&deny, &format!("Bash(git {r}:*)")))
+            && ["push", "pull", "fetch", "remote"]
+                .iter()
+                .all(|r| has(&deny, &format!("Bash(git {r}:*)")))
             && has(&allow, "Bash(git clone:*)")
             && !has(&deny, "Bash(git clone:*)")
             && [
@@ -258,7 +303,12 @@ fn body(ctx: &Ctx) -> Res<bool> {
             ]
             .iter()
             .all(|d| has(&deny, d));
-        let retired_markers = ["signing_key", "a2a_signing", "trusted_keys.json", "runtime/a2a"];
+        let retired_markers = [
+            "signing_key",
+            "a2a_signing",
+            "trusted_keys.json",
+            "runtime/a2a",
+        ];
         let retired_material: Vec<String> = all_files(&out)
             .into_iter()
             .filter(|p| retired_markers.iter().any(|m| p.contains(m)))
@@ -294,15 +344,33 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let r5: Res<()> = (|| {
         render_tree(ctx, &ph5, &out5, false, None, None, None)?;
         let claude_single = read_text(&pj(&out5, "CLAUDE.md"))?;
-        let ray_marks = ["slave(Ray worker)", "Ray head", "RAY_PORT", "/dev/infiniband", "--profile slave"];
-        let leaked: Vec<&str> = ray_marks.iter().copied().filter(|m| claude_single.contains(m)).collect();
+        let ray_marks = [
+            "slave(Ray worker)",
+            "Ray head",
+            "RAY_PORT",
+            "/dev/infiniband",
+            "--profile slave",
+        ];
+        let leaked: Vec<&str> = ray_marks
+            .iter()
+            .copied()
+            .filter(|m| claude_single.contains(m))
+            .collect();
         let has_a2a = a2a_marks.iter().all(|m| claude_single.contains(m));
         let no_markers = !claude_single.contains("<!-- MODE:");
-        let c5 = g(&ph5, "TOPOLOGY") == "single" && unrendered(&claude_single).is_empty() && leaked.is_empty() && has_a2a && no_markers;
+        let c5 = g(&ph5, "TOPOLOGY") == "single"
+            && unrendered(&claude_single).is_empty()
+            && leaked.is_empty()
+            && has_a2a
+            && no_markers;
         println!(
             "  [{}] single 렌더 페르소나=a2a-agent (ray누수={} a2a문장={} 마커제거={})",
             pf(c5),
-            if leaked.is_empty() { "없음".to_string() } else { list_repr(&leaked) },
+            if leaked.is_empty() {
+                "없음".to_string()
+            } else {
+                list_repr(&leaked)
+            },
             tf(has_a2a),
             tf(no_markers)
         );
@@ -316,7 +384,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let c5b = claude_multi.contains("slave(Ray worker)")
             && !a2a_marks.iter().any(|m| claude_multi.contains(m))
             && !claude_multi.contains("<!-- MODE:");
-        println!("  [{}] multi 렌더 페르소나=ray-worker (대조군 — 양방향 확인)", pf(c5b));
+        println!(
+            "  [{}] multi 렌더 페르소나=ray-worker (대조군 — 양방향 확인)",
+            pf(c5b)
+        );
         ok &= c5b;
         Ok(())
     })();
@@ -331,9 +402,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
 
     // (4c) permission plane per identity
     let kit = "output/**/Dockerfile";
-    for (topo, want_allow, label) in
-        [("single", true, "a2a-agent=자율저작 allow"), ("multi", false, "ray-worker=배달분 보호 deny")]
-    {
+    for (topo, want_allow, label) in [
+        ("single", true, "a2a-agent=자율저작 allow"),
+        ("multi", false, "ray-worker=배달분 보호 deny"),
+    ] {
         let mut d = parse_manifest(&mpath)?;
         d.set("topology", MVal::Str(topo.into()));
         let (p, _) = phs(&d)?;
@@ -355,12 +427,22 @@ fn body(ctx: &Ctx) -> Res<bool> {
         common &= [".claude/**", "AGENTS.md", ".agents/**", ".codex/**"]
             .iter()
             .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
-        let codex_text = String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
-        let codex = toml::loads(&codex_text).map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
-        let codex_ok = codex.get("default_permissions") == Some(&toml::Toml::Str(":danger-full-access".into()))
+        let codex_text =
+            String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
+        let codex = toml::loads(&codex_text)
+            .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
+        let codex_ok = codex.get("default_permissions")
+            == Some(&toml::Toml::Str(":danger-full-access".into()))
             && codex.get("approval_policy") == Some(&toml::Toml::Str("never".into()))
-            && !["permissions", "sandbox_mode", "sandbox_workspace_write"].iter().any(|k| codex.get(k).is_some());
-        let c = (in_allow == want_allow) && (in_deny != want_allow) && no_marker && common && no_write && codex_ok;
+            && !["permissions", "sandbox_mode", "sandbox_workspace_write"]
+                .iter()
+                .any(|k| codex.get(k).is_some());
+        let c = (in_allow == want_allow)
+            && (in_deny != want_allow)
+            && no_marker
+            && common
+            && no_write
+            && codex_ok;
         println!(
             "  [{}] 권한 평면 {topo}({label}): allow={} deny={} 마커제거={} 공통보존={} Write(path)부재={} Codex역할권한={}",
             pf(c),
@@ -380,7 +462,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
             ok = false;
         }
         Err(f @ Fail::Sys(_)) => {
-            println!("  [PASS] 미지 MODE 접두 → fail-loud ({}…)", crate::py::head(&f.text(), 40));
+            println!(
+                "  [PASS] 미지 MODE 접두 → fail-loud ({}…)",
+                crate::py::head(&f.text(), 40)
+            );
         }
         Err(f) => return Err(f),
     }
@@ -389,7 +474,13 @@ fn body(ctx: &Ctx) -> Res<bool> {
     for (topo, want, label) in [
         (
             "single",
-            vec!["vllm-recipe-explorer", "adversarial-benchmark", "upstream-version-watch", "hint-publisher", "wiki-desk"],
+            vec![
+                "vllm-recipe-explorer",
+                "adversarial-benchmark",
+                "upstream-version-watch",
+                "hint-publisher",
+                "wiki-desk",
+            ],
             "a2a-agent=3종+hint-publisher+wiki-desk",
         ),
         ("multi", vec!["wiki-desk"], "ray-worker=wiki-desk"),
@@ -414,7 +505,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
             }
             for inp in rust_only_inputs(rn) {
                 let ip = pj(&rd, inp.trim_end_matches('/'));
-                let src_ip = pj(&ctx.repo, &format!(".claude/skills/{rn}/{}", inp.trim_end_matches('/')));
+                let src_ip = pj(
+                    &ctx.repo,
+                    &format!(".claude/skills/{rn}/{}", inp.trim_end_matches('/')),
+                );
                 if inp.ends_with('/') {
                     let fs = rglob_files(&ip);
                     if fs.is_empty() {
@@ -433,7 +527,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
         }
         let refs = exists(&pj(&o, ".claude/skills/wiki-desk/reference/references.md"));
         let ref_ok = refs == want.iter().any(|w| w == "wiki-desk");
-        let shared_rust_ok = shared_rust_libraries().iter().all(|s| isfile(&pj(&o, &format!("{s}/Cargo.toml"))));
+        let shared_rust_ok = shared_rust_libraries()
+            .iter()
+            .all(|s| isfile(&pj(&o, &format!("{s}/Cargo.toml"))));
         let wrappers = glob_names(&pj(&o, ".agents/skills"), Some("SKILL.md"));
         let mut wrapper_ok = set_eq(&wrappers, &want);
         for name in &wrappers {
@@ -443,7 +539,12 @@ fn body(ctx: &Ctx) -> Res<bool> {
         }
         let tn = pj(&skills_dir, "terraforming_node/scripts");
         let tn_files = if isdir(&tn) {
-            sorted(glob_all(&tn).into_iter().filter(|f| isfile(&pj(&tn, f))).collect())
+            sorted(
+                glob_all(&tn)
+                    .into_iter()
+                    .filter(|f| isfile(&pj(&tn, f)))
+                    .collect(),
+            )
         } else {
             vec![]
         };
@@ -454,7 +555,11 @@ fn body(ctx: &Ctx) -> Res<bool> {
         tn_want.push("scan_node.sh".into());
         let tn_ok = tn_files == sorted(tn_want);
         let rust_helper = pj(&tn, "rust_bootstrap.sh");
-        let rust_help = crate::proc::run(&["bash".into(), rust_helper.clone(), "--help".into()], None, Some(20))?;
+        let rust_help = crate::proc::run(
+            &["bash".into(), rust_helper.clone(), "--help".into()],
+            None,
+            Some(20),
+        )?;
         let rust_ok = access_x(&rust_helper)
             && rust_help.returncode == 0
             && isfile(&pj(&o, RUST_RUNTIME_REFERENCE))
@@ -462,21 +567,37 @@ fn body(ctx: &Ctx) -> Res<bool> {
         // the delivered role-contract reader runs from the render tree (its launcher; the ELF of this repository's
         // upstream runtime, since a render tree is source only)
         let nrc = pj(&tn, "node_role_contract.sh");
-        let nrc_ok = isfile(&nrc) && run_with_env(
-            &["bash", &nrc, "--self-test"],
-            &[("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", &pj(&ctx.repo, ".claude/skills/upstream-version-watch/rust/runtime"))],
-            60,
-        )? == 0;
+        let nrc_ok = isfile(&nrc)
+            && run_with_env(
+                &["bash", &nrc, "--self-test"],
+                &[(
+                    "EASY_VLLM_UPSTREAM_RUNTIME_ROOT",
+                    &pj(
+                        &ctx.repo,
+                        ".claude/skills/upstream-version-watch/rust/runtime",
+                    ),
+                )],
+                60,
+            )? == 0;
         let bench_need = [
-            (".claude/policies/runtime/topology_parity.sh", ".claude/skills/adversarial-benchmark/rust/src/resolve_topology_selftest.rs"),
+            (
+                ".claude/policies/runtime/topology_parity.sh",
+                ".claude/skills/adversarial-benchmark/rust/src/resolve_topology_selftest.rs",
+            ),
             (
                 ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
                 ".claude/skills/adversarial-benchmark/rust/src/sweep_repeats_fixture.rs",
             ),
-            (".claude/skills/terraforming_node/scripts/scan_node.sh", ".claude/skills/adversarial-benchmark/scripts/build_rust.sh"),
+            (
+                ".claude/skills/terraforming_node/scripts/scan_node.sh",
+                ".claude/skills/adversarial-benchmark/scripts/build_rust.sh",
+            ),
         ];
         let need_keys: Vec<String> = bench_need.iter().map(|(a, _)| a.to_string()).collect();
-        let found: Vec<String> = SUB_BENCH_FOUNDATION_RUNTIME.iter().map(|s| s.to_string()).collect();
+        let found: Vec<String> = SUB_BENCH_FOUNDATION_RUNTIME
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let mut bench_ok = set_eq(&need_keys, &found);
         for (rel, consumer) in bench_need {
             let cons = read_text(&pj(&ctx.repo, consumer))?;
@@ -486,16 +607,31 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let bscr = pj(&skills_dir, "adversarial-benchmark/scripts");
         let bskill = dirname(&bscr);
         let mut called_missing: Vec<String> = vec![];
-        let mut sh: Vec<String> = glob_all(&bscr).into_iter().filter(|n| n.ends_with(".sh") && !n.starts_with('.')).collect();
+        let mut sh: Vec<String> = glob_all(&bscr)
+            .into_iter()
+            .filter(|n| n.ends_with(".sh") && !n.starts_with('.'))
+            .collect();
         sh.sort();
         for sf in &sh {
             let txt = String::from_utf8_lossy(&read_bytes(&pj(&bscr, sf))?).into_owned();
             let mut refs: Vec<String> = vec![];
-            refs.extend(textre::find_repo_refs(&txt).into_iter().map(|m| crate::pathfmt::py_path(&m)));
+            refs.extend(
+                textre::find_repo_refs(&txt)
+                    .into_iter()
+                    .map(|m| crate::pathfmt::py_path(&m)),
+            );
             let bskill_rel = relpath(&bskill, &o);
-            refs.extend(textre::find_sdir_parent_refs(&txt).into_iter().map(|m| crate::pathfmt::py_path(&format!("{bskill_rel}/{m}"))));
+            refs.extend(
+                textre::find_sdir_parent_refs(&txt)
+                    .into_iter()
+                    .map(|m| crate::pathfmt::py_path(&format!("{bskill_rel}/{m}"))),
+            );
             let bscr_rel = relpath(&bscr, &o);
-            refs.extend(textre::find_sdir_scripts(&txt).into_iter().map(|m| crate::pathfmt::py_path(&format!("{bscr_rel}/{m}"))));
+            refs.extend(
+                textre::find_sdir_scripts(&txt)
+                    .into_iter()
+                    .map(|m| crate::pathfmt::py_path(&format!("{bscr_rel}/{m}"))),
+            );
             for r in refs {
                 if !exists(&pj(&o, &r)) {
                     called_missing.push(format!("{sf}→{r}"));
@@ -503,7 +639,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
             }
         }
         let rsrc = pj(&bskill, "rust/src");
-        let mut rs: Vec<String> = glob_all(&rsrc).into_iter().filter(|n| n.ends_with(".rs") && !n.starts_with('.')).collect();
+        let mut rs: Vec<String> = glob_all(&rsrc)
+            .into_iter()
+            .filter(|n| n.ends_with(".rs") && !n.starts_with('.'))
+            .collect();
         rs.sort();
         for f in &rs {
             let txt = String::from_utf8_lossy(&read_bytes(&pj(&rsrc, f))?).into_owned();
@@ -530,16 +669,26 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let (probe_name, reader_name) = ("harness_permission_probe.sh", "manifest_contract.sh");
         let probe_dst = pj(&tn, probe_name);
         let reader_dst = pj(&tn, reader_name);
-        let probe_text = if isfile(&probe_dst) { read_text(&probe_dst)? } else { String::new() };
+        let probe_text = if isfile(&probe_dst) {
+            read_text(&probe_dst)?
+        } else {
+            String::new()
+        };
         let crate_dst = pj(&o, &format!("{TERRAFORMING_RUST}/Cargo.toml"));
         let canon = pj(&ctx.repo, ".claude/skills/terraforming_node/scripts");
         let probe_ok = probe_text.contains("harness_permission_probe")
             && isfile(&crate_dst)
-            && bytes_eq(&crate_dst, &pj(&ctx.repo, &format!("{TERRAFORMING_RUST}/Cargo.toml")))?
+            && bytes_eq(
+                &crate_dst,
+                &pj(&ctx.repo, &format!("{TERRAFORMING_RUST}/Cargo.toml")),
+            )?
             && isfile(&reader_dst)
             && bytes_eq(&reader_dst, &pj(&canon, reader_name))?
             && bytes_eq(&probe_dst, &pj(&canon, probe_name))?;
-        let res_leak = exists(&pj(&o, ".claude/skills/upstream-version-watch/assets/current-production-resolution.json"));
+        let res_leak = exists(&pj(
+            &o,
+            ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
+        ));
         let sup = support_delivery(ctx, &sorted(want.clone()))?;
         let mut real: Vec<String> = vec![];
         for f in all_files(&o) {
@@ -549,12 +698,24 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 || r.starts_with("hints/")
                 || HINT_ENGINE_DEPENDENCIES.contains(&r.as_str());
             if pick {
-                real.push(if r.starts_with(&format!("{TERRAFORMING_RUST}/")) { format!("{TERRAFORMING_RUST}/") } else { r });
+                real.push(if r.starts_with(&format!("{TERRAFORMING_RUST}/")) {
+                    format!("{TERRAFORMING_RUST}/")
+                } else {
+                    r
+                });
             }
         }
         let sup_ok = set_eq(&sup, &real);
-        let never: Vec<&str> = HINT_NEVER_DELIVER.iter().copied().filter(|r| exists(&pj(&o, r))).collect();
-        let got_wo: Vec<String> = got.iter().filter(|x| *x != "terraforming_node").cloned().collect();
+        let never: Vec<&str> = HINT_NEVER_DELIVER
+            .iter()
+            .copied()
+            .filter(|r| exists(&pj(&o, r)))
+            .collect();
+        let got_wo: Vec<String> = got
+            .iter()
+            .filter(|x| *x != "terraforming_node")
+            .cloned()
+            .collect();
         let c = set_eq(&got_wo, &want)
             && ref_ok
             && tn_ok
@@ -582,14 +743,27 @@ fn body(ctx: &Ctx) -> Res<bool> {
             tf(probe_ok)
         );
         ok &= c && shared_rust_ok;
-        println!("  [{}] shared Q/role conditional delivery/path closure {topo}", pf(shared_rust_ok));
+        println!(
+            "  [{}] shared Q/role conditional delivery/path closure {topo}",
+            pf(shared_rust_ok)
+        );
         // no `.py` reaches a Sub (plan_26111615): every harness program is a launcher + crate sources built on the Sub
-        let py: Vec<String> = sorted(all_files(&o).into_iter().filter(|f| is_retired_py(f)).map(|f| relpath(&f, &o)).collect());
+        let py: Vec<String> = sorted(
+            all_files(&o)
+                .into_iter()
+                .filter(|f| is_retired_py(f))
+                .map(|f| relpath(&f, &o))
+                .collect(),
+        );
         let no_py = py.is_empty();
         println!(
             "  [{}] 배달 트리 .py 0건 {topo}: {}",
             pf(no_py),
-            if no_py { "없음".to_string() } else { list_repr(&py[..py.len().min(10)]) }
+            if no_py {
+                "없음".to_string()
+            } else {
+                list_repr(&py[..py.len().min(10)])
+            }
         );
         ok &= no_py;
     }
@@ -601,7 +775,11 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let hp = pj(&ctx.repo, ".claude/skills/hint-publisher/rust/src");
     let mut hint_sources = vec![pj(&hp, "core.rs")];
     let ev = pj(&hp, "evidence");
-    let mut ev_files: Vec<String> = glob_all(&ev).into_iter().filter(|n| n.ends_with(".rs")).map(|n| pj(&ev, &n)).collect();
+    let mut ev_files: Vec<String> = glob_all(&ev)
+        .into_iter()
+        .filter(|n| n.ends_with(".rs"))
+        .map(|n| pj(&ev, &n))
+        .collect();
     ev_files.sort();
     hint_sources.extend(ev_files);
     let mut derived: Vec<String> = vec![];
@@ -613,24 +791,55 @@ fn body(ctx: &Ctx) -> Res<bool> {
             });
         }
     }
-    for f in [".claude/rust/policy-gate/src/completion_gate.rs", ".claude/rust/policy-publisher/src/gate.rs"] {
+    for f in [
+        ".claude/rust/policy-gate/src/completion_gate.rs",
+        ".claude/rust/policy-publisher/src/gate.rs",
+    ] {
         let t = read_text(&pj(&ctx.repo, f))?;
-        derived.extend(textre::find_rust_load_schema(&t).into_iter().map(|m| format!(".claude/schemas/{m}")));
+        derived.extend(
+            textre::find_rust_load_schema(&t)
+                .into_iter()
+                .map(|m| format!(".claude/schemas/{m}")),
+        );
     }
     derived.sort();
     derived.dedup();
-    let node_local = [".claude/pii_terms.txt", "docs/_evidence", "docs/logs", "sync_staging/sub_docs/logs"];
-    let tp: Vec<String> = role_contract::tool_plane(&Value::from("single"), &Value::from("a2a-agent"))
-        .map(|v| v.value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default();
+    let node_local = [
+        ".claude/pii_terms.txt",
+        "docs/_evidence",
+        "docs/logs",
+        "sync_staging/sub_docs/logs",
+    ];
+    let tp: Vec<String> =
+        role_contract::tool_plane(&Value::from("single"), &Value::from("a2a-agent"))
+            .map(|v| {
+                v.value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
     let single_rb: Vec<String> = tp.iter().map(|n| format!(".claude/skills/{n}")).collect();
-    let ex: Vec<String> = UPSTREAM_EXCLUDES.iter().map(|x| format!(".claude/skills/upstream-version-watch/{x}")).collect();
+    let ex: Vec<String> = UPSTREAM_EXCLUDES
+        .iter()
+        .map(|x| format!(".claude/skills/upstream-version-watch/{x}"))
+        .collect();
     let mut tn_rel: Vec<String> = vec![];
-    for t in CAMPAIGN_TOOLS.iter().chain(SUB_CONTRACT_READERS.iter()).chain(SUB_HINT_EQUIP_TOOLS.iter()) {
+    for t in CAMPAIGN_TOOLS
+        .iter()
+        .chain(SUB_CONTRACT_READERS.iter())
+        .chain(SUB_HINT_EQUIP_TOOLS.iter())
+    {
         tn_rel.push(tn_script(t));
     }
     let covered = |rel: &str| -> bool {
-        if HINT_ENGINE_DEPENDENCIES.contains(&rel) || tn_rel.iter().any(|x| x == rel) || node_local.contains(&rel) {
+        if HINT_ENGINE_DEPENDENCIES.contains(&rel)
+            || tn_rel.iter().any(|x| x == rel)
+            || node_local.contains(&rel)
+        {
             return true;
         }
         if HINT_NEVER_DELIVER.contains(&rel) || HINT_ENGINE_TOLERATED_ABSENT.contains(&rel) {
@@ -638,26 +847,47 @@ fn body(ctx: &Ctx) -> Res<bool> {
         }
         // Sources of the delivered policy crates (the hint engine reads the gate's Rust API as text, e.g.
         // policy-gate/src/completion_gate.rs): the whole crate travels to every B Sub, so the path is delivered.
-        if POLICY_RUST_LIBRARIES.iter().any(|c| rel.starts_with(&format!("{c}/"))) {
+        if POLICY_RUST_LIBRARIES
+            .iter()
+            .any(|c| rel.starts_with(&format!("{c}/")))
+        {
             return true;
         }
-        single_rb.iter().any(|rb| rel == rb || rel.starts_with(&format!("{rb}/"))) && !ex.iter().any(|x| x == rel)
+        single_rb
+            .iter()
+            .any(|rb| rel == rb || rel.starts_with(&format!("{rb}/")))
+            && !ex.iter().any(|x| x == rel)
     };
     let unclassified: Vec<String> = derived.iter().filter(|r| !covered(r)).cloned().collect();
-    let dep_exist: Vec<&str> = HINT_ENGINE_DEPENDENCIES.iter().copied().filter(|r| !isfile(&pj(&ctx.repo, r))).collect();
+    let dep_exist: Vec<&str> = HINT_ENGINE_DEPENDENCIES
+        .iter()
+        .copied()
+        .filter(|r| !isfile(&pj(&ctx.repo, r)))
+        .collect();
     let c4d = !derived.is_empty() && unclassified.is_empty() && dep_exist.is_empty();
     println!(
         "  [{}] hint 엔진 의존 폐포: 파생 {}경로 · 미분류={} · 의존목록 부재={}",
         pf(c4d),
         derived.len(),
-        if unclassified.is_empty() { "없음".to_string() } else { list_repr(&unclassified) },
-        if dep_exist.is_empty() { "없음".to_string() } else { list_repr(&dep_exist) }
+        if unclassified.is_empty() {
+            "없음".to_string()
+        } else {
+            list_repr(&unclassified)
+        },
+        if dep_exist.is_empty() {
+            "없음".to_string()
+        } else {
+            list_repr(&dep_exist)
+        }
     );
     ok &= c4d;
     // information, not a verdict of this renderer: constants that still name a retired original without a sibling launcher
     // are read by the hint engine as source text (its owner's port gap) — named here so the gap is not silent.
-    let no_launcher: Vec<String> =
-        derived.iter().filter(|r| r.ends_with(".sh") && !isfile(&pj(&ctx.repo, r))).cloned().collect();
+    let no_launcher: Vec<String> = derived
+        .iter()
+        .filter(|r| r.ends_with(".sh") && !isfile(&pj(&ctx.repo, r)))
+        .cloned()
+        .collect();
     if !no_launcher.is_empty() {
         println!("  [INFO] hint 엔진 상수 중 런처 없는 은퇴 원본(엔진 소유 이식 공백 · 배달 대상 아님): {}", list_repr(&no_launcher));
     }
@@ -669,7 +899,11 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let o = pj(&tmp, "upstream_split");
     render_tree(ctx, &p, &o, true, None, None, None)?;
     let uw = pj(&o, ".claude/skills/upstream-version-watch");
-    let leaked: Vec<&str> = UPSTREAM_EXCLUDES.iter().copied().filter(|x| exists(&pj(&uw, x))).collect();
+    let leaked: Vec<&str> = UPSTREAM_EXCLUDES
+        .iter()
+        .copied()
+        .filter(|x| exists(&pj(&uw, x)))
+        .collect();
     let needed = [
         "scripts/resolve_wheel.sh",
         "scripts/resolve_torch_pin.sh",
@@ -678,13 +912,27 @@ fn body(ctx: &Ctx) -> Res<bool> {
         "scripts/classify_failure.sh",
         "references/resolve-and-render.md",
     ];
-    let absent: Vec<&str> = needed.iter().copied().filter(|x| !exists(&pj(&uw, x))).collect();
+    let absent: Vec<&str> = needed
+        .iter()
+        .copied()
+        .filter(|x| !exists(&pj(&uw, x)))
+        .collect();
     let canon = pj(&ctx.repo, ".claude/skills/upstream-version-watch/scripts");
     let mut unclassified: Vec<String> = glob_all(&canon)
         .into_iter()
         .filter(|n| {
             (n.ends_with(".sh") || n.ends_with(".py"))
-                && ["sub", "branch", "multinode", "clone", "closing", "ledger", "push"].iter().any(|k| n.contains(k))
+                && [
+                    "sub",
+                    "branch",
+                    "multinode",
+                    "clone",
+                    "closing",
+                    "ledger",
+                    "push",
+                ]
+                .iter()
+                .any(|k| n.contains(k))
         })
         .map(|n| format!("scripts/{n}"))
         .filter(|c| !UPSTREAM_EXCLUDES.contains(&c.as_str()))
@@ -692,7 +940,13 @@ fn body(ctx: &Ctx) -> Res<bool> {
     unclassified.sort();
     unclassified.dedup();
     let c4b2 = leaked.is_empty() && absent.is_empty() && unclassified.is_empty();
-    let none_or = |v: Vec<String>| if v.is_empty() { "없음".to_string() } else { list_repr(&v) };
+    let none_or = |v: Vec<String>| {
+        if v.is_empty() {
+            "없음".to_string()
+        } else {
+            list_repr(&v)
+        }
+    };
     println!(
         "  [{}] upstream 경로 분할: 누수={} 필요분누락={} 미분류={}",
         pf(c4b2),
@@ -719,10 +973,19 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 h.update(read_bytes(&f)?);
             }
         }
-        digest.push(h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        digest.push(
+            h.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        );
     }
     let cdet = digest[0] == digest[1];
-    println!("  [{}] 렌더 결정론(같은 입력 → 같은 바이트): {}…", pf(cdet), &digest[0][..16]);
+    println!(
+        "  [{}] 렌더 결정론(같은 입력 → 같은 바이트): {}…",
+        pf(cdet),
+        &digest[0][..16]
+    );
     ok &= cdet;
 
     // (5c) runtime-block copy paths: git list · injected list · gitless tree fails loud
@@ -734,13 +997,25 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let d5d = pj(&tmp, "rb_inject");
         makedirs(&d5d)?;
         let listed = git(&ctx.repo, &["ls-files", "-z"])?;
-        let inject: Vec<String> = listed.stdout.split('\0').filter(|x| !pystrip(x).is_empty()).map(String::from).collect();
+        let inject: Vec<String> = listed
+            .stdout
+            .split('\0')
+            .filter(|x| !pystrip(x).is_empty())
+            .map(String::from)
+            .collect();
         let (n_inj, src_inj) = copy_tracked(&ctx.repo, rb_rel, &d5d, Some(&inject), None, None)?;
         let gitless_repo = pj(&tmp, "gitless_repo");
         let gitless = pj(&gitless_repo, rb_rel);
         makedirs(&gitless)?;
         write_text(&pj(&gitless, "SKILL.md"), "x\n")?;
-        let failed_loud = match copy_tracked(&gitless_repo, rb_rel, &pj(&tmp, "rb_gitless"), None, None, None) {
+        let failed_loud = match copy_tracked(
+            &gitless_repo,
+            rb_rel,
+            &pj(&tmp, "rb_gitless"),
+            None,
+            None,
+            None,
+        ) {
             Ok(_) => false,
             Err(f @ Fail::Sys(_)) => {
                 let _ = f;
@@ -748,7 +1023,11 @@ fn body(ctx: &Ctx) -> Res<bool> {
             }
             Err(f) => return Err(f),
         };
-        let c5c = n_git > 0 && n_git == n_inj && src_git == "measured:git-ls-files" && src_inj == "injected:tracked-list" && failed_loud;
+        let c5c = n_git > 0
+            && n_git == n_inj
+            && src_git == "measured:git-ls-files"
+            && src_inj == "injected:tracked-list"
+            && failed_loud;
         println!(
             "  [{}] 런타임블럭 복제: git={n_git} 주입={n_inj} 출처={src_git}/{src_inj} git없는트리→fail-loud={}",
             pf(c5c),
@@ -768,7 +1047,12 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let key_gone = !exists(&pj(&out6, ".claude/a2a_delegation.json"));
     let card_ok = exists(&pj(&out6, "Agent_Card.json"));
     let c6 = key_gone && card_ok;
-    println!("  [{}] 위임 키 폐기: 키 미생성({}) · 정체성 자산 존재({})", pf(c6), tf(key_gone), tf(card_ok));
+    println!(
+        "  [{}] 위임 키 폐기: 키 미생성({}) · 정체성 자산 존재({})",
+        pf(c6),
+        tf(key_gone),
+        tf(card_ok)
+    );
     ok &= c6;
 
     // (7) topology axis 4 fields
@@ -778,15 +1062,28 @@ fn body(ctx: &Ctx) -> Res<bool> {
     render_tree(ctx, &ph7m, &out7m, false, None, None, None)?;
     let role_params = |path: &str| -> Res<OpenJson> {
         let card = load_json(path)?;
-        let hits: Vec<_> = card.as_ref().get("capabilities").and_then(|v| v.get("extensions"))
-            .into_iter().flat_map(JsonRef::elements)
-            .filter(|entry| entry.get("uri").and_then(JsonRef::text).as_deref() == Some(crate::agent_card::NODE_ROLE_EXT_URI))
+        let hits: Vec<_> = card
+            .as_ref()
+            .get("capabilities")
+            .and_then(|v| v.get("extensions"))
+            .into_iter()
+            .flat_map(JsonRef::elements)
+            .filter(|entry| {
+                entry.get("uri").and_then(JsonRef::text).as_deref()
+                    == Some(crate::agent_card::NODE_ROLE_EXT_URI)
+            })
             .collect();
         if hits.len() != 1 {
-            let r = OpenJson::array(hits.into_iter().map(JsonRef::to_owned)).as_ref().repr();
-            return Err(sys(format!("[render self-test] node-role 확장이 정확히 1개여야 한다: {r}")));
+            let r = OpenJson::array(hits.into_iter().map(JsonRef::to_owned))
+                .as_ref()
+                .repr();
+            return Err(sys(format!(
+                "[render self-test] node-role 확장이 정확히 1개여야 한다: {r}"
+            )));
         }
-        Ok(hits[0].get("params").map_or(OpenJson::Native(Value::Null), JsonRef::to_owned))
+        Ok(hits[0]
+            .get("params")
+            .map_or(OpenJson::Native(Value::Null), JsonRef::to_owned))
     };
     let card_m = role_params(&pj(&out7m, "Agent_Card.json"))?;
     let mut data7s = parse_manifest(&mpath)?;
@@ -797,7 +1094,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let card_s = role_params(&pj(&out7s, "Agent_Card.json"))?;
     let axis_keys = ["rank", "rank_source", "sub_mode", "sub_mode_source"];
     let has_key = |v: &OpenJson, k: &str| v.as_ref().get(k).is_some();
-    let keys_ok = axis_keys.iter().all(|k| has_key(&card_m, k)) && axis_keys.iter().all(|k| has_key(&card_s, k));
+    let keys_ok = axis_keys.iter().all(|k| has_key(&card_m, k))
+        && axis_keys.iter().all(|k| has_key(&card_s, k));
     fn gv<'a>(v: &'a OpenJson, key: &str) -> JsonRef<'a> {
         v.as_ref().get(key).unwrap_or(JsonRef::Native(&Value::Null))
     }
@@ -832,7 +1130,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let card_full = load_json(&pj(&out7s, "Agent_Card.json"))?;
     let mut v7b = crate::agent_card::validate_card(card_full.as_ref())?;
     v7b.extend(crate::agent_card::require_skills(card_full.as_ref())?);
-    let std_ok = v7b.is_empty() && !has_key(&card_full, "node_identity") && !has_key(&card_full, "topology_contract");
+    let std_ok = v7b.is_empty()
+        && !has_key(&card_full, "node_identity")
+        && !has_key(&card_full, "topology_contract");
     let sub_man_path = pj(&tmp, "sub_manifest.yaml");
     let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
     write_text(&sub_man_path, sub_text)?;
@@ -841,13 +1141,27 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let out7b = pj(&tmp, "sub_provision_metadata");
     render_tree(ctx, &ph7b, &out7b, false, None, Some(&sub_man_path), None)?;
     let rendered_card = load_json(&pj(&out7b, "Agent_Card.json"))?;
-    let unsigned_ok = !rendered_card.as_ref().get("signatures").is_some_and(JsonRef::truthy);
+    let unsigned_ok = !rendered_card
+        .as_ref()
+        .get("signatures")
+        .is_some_and(JsonRef::truthy);
     let trust_absent = !exists(&pj(&out7b, ".claude/a2a"));
     let sub_copied = isfile(&pj(&out7b, "output/single/manifest.yaml"));
     let hw_from_sub = g(&ph7b, "GPU_MODEL") == "SUB-GPU";
     let bad_sub = pj(&tmp, "sub_manifest_bad.yaml");
-    write_text(&bad_sub, &read_text(&sub_man_path)?.replace("self_role: sub", "self_role: main"))?;
-    let bad_caught = match render_tree(ctx, &ph7b, &pj(&tmp, "sub_provision_badsub"), false, None, Some(&bad_sub), None) {
+    write_text(
+        &bad_sub,
+        &read_text(&sub_man_path)?.replace("self_role: sub", "self_role: main"),
+    )?;
+    let bad_caught = match render_tree(
+        ctx,
+        &ph7b,
+        &pj(&tmp, "sub_provision_badsub"),
+        false,
+        None,
+        Some(&bad_sub),
+        None,
+    ) {
         Ok(_) => false,
         Err(f @ Fail::Sys(_)) => f.text().contains("self_role"),
         Err(f) => return Err(f),
@@ -888,14 +1202,23 @@ fn body(ctx: &Ctx) -> Res<bool> {
     // (9) topology rules self-declaration ↔ render channel
     let rules = pj(&tmp, "strategy.topology.md");
     let mut cases: Vec<bool> = vec![];
-    for (hdr, topo, want_ok) in [("multi", "multi", true), ("single", "single", true), ("multi", "single", false), ("single", "multi", false)] {
-        write_text(&rules, &format!("# s\n\n**topology: {hdr}** · layer: topology\n"))?;
+    for (hdr, topo, want_ok) in [
+        ("multi", "multi", true),
+        ("single", "single", true),
+        ("multi", "single", false),
+        ("single", "multi", false),
+    ] {
+        write_text(
+            &rules,
+            &format!("# s\n\n**topology: {hdr}** · layer: topology\n"),
+        )?;
         let why = topology_rules_mismatch(ctx, topo, Some(&rules));
         cases.push(why.is_none() == want_ok);
     }
     write_text(&rules, "# s\n\n선언 없음\n")?;
     let malformed = topology_rules_mismatch(ctx, "multi", Some(&rules)).is_some();
-    let absent = topology_rules_mismatch(ctx, "multi", Some(&pj(&tmp, "absent.topology.md"))).is_some();
+    let absent =
+        topology_rules_mismatch(ctx, "multi", Some(&pj(&tmp, "absent.topology.md"))).is_some();
     let c9 = cases.iter().all(|x| *x) && malformed && absent;
     println!(
         "  [{}] 특화헌법 ↔ --topology 대조: 일치 2 통과 · 불일치 2 거부=[{}] · 선언 없음 거부={} · 부재 거부={}",
@@ -912,7 +1235,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
 
 fn glob_all(dir: &str) -> Vec<String> {
     match std::fs::read_dir(dir) {
-        Ok(rd) => rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
         Err(_) => vec![],
     }
 }
@@ -927,11 +1253,15 @@ fn access_x(p: &str) -> bool {
 fn run_with_env(argv: &[&str], extra: &[(&str, &str)], timeout: u64) -> Res<i32> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(argv[0]);
-    cmd.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&argv[1..])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (k, v) in extra {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().map_err(|e| Fail::Raise(Raised::os(&e, argv[0])))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Fail::Raise(Raised::os(&e, argv[0])))?;
     let start = std::time::Instant::now();
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
@@ -944,7 +1274,10 @@ fn run_with_env(argv: &[&str], extra: &[(&str, &str)], timeout: u64) -> Res<i32>
         let _ = std::io::Read::read_to_end(&mut err, &mut b);
     });
     loop {
-        if let Some(s) = child.try_wait().map_err(|e| Fail::Raise(Raised::new("OSError", &e.to_string())))? {
+        if let Some(s) = child
+            .try_wait()
+            .map_err(|e| Fail::Raise(Raised::new("OSError", &e.to_string())))?
+        {
             let _ = to.join();
             let _ = te.join();
             return Ok(s.code().unwrap_or(-1));

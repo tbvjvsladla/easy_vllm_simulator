@@ -27,6 +27,8 @@ pub fn spawn(cmd: &mut Command) -> Child {
 
 /// `Command::output` with a gated start: stdin closed, stdout and stderr captured.
 pub fn output(cmd: &mut Command) -> Output {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     spawn(cmd).wait_with_output().unwrap()
 }

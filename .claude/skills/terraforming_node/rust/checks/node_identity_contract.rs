@@ -39,7 +39,10 @@ fn launcher() -> PathBuf {
 
 /// `node_identity.sh --resolve --repo <repo> <extra…>`, through the launcher and the executable built with this test.
 fn resolve(repo: &Scratch, extra: &[&str]) -> Output {
-    let bin = Path::new(env!("CARGO_BIN_EXE_bb_host")).parent().unwrap().to_path_buf();
+    let bin = Path::new(env!("CARGO_BIN_EXE_bb_host"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
     Command::new("bash")
         .arg(launcher())
         .args(["--resolve", "--repo"])
@@ -54,10 +57,14 @@ fn resolve(repo: &Scratch, extra: &[&str]) -> Output {
 }
 
 fn answer(o: &Output) -> (i32, String) {
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).trim_end().to_string(),
+    )
 }
 
-const ROSTER: &str = "nodes:\n  - role: main\n    host: 10.0.0.1\n  - role: sub\n    host: 10.0.0.2\n";
+const ROSTER: &str =
+    "nodes:\n  - role: main\n    host: 10.0.0.1\n  - role: sub\n    host: 10.0.0.2\n";
 
 #[test]
 fn an_empty_repository_is_fail_loud() {
@@ -70,12 +77,29 @@ fn an_empty_repository_is_fail_loud() {
 #[test]
 fn an_explicit_node_id_wins_and_must_fit_the_scheme() {
     let r = scratch();
-    assert_eq!(answer(&resolve(&r, &["--node-id", "sub2"])), (0, "sub2".into()));
-    assert_eq!(answer(&resolve(&r, &["--node-id=sub2"])), (0, "sub2".into()));
+    assert_eq!(
+        answer(&resolve(&r, &["--node-id", "sub2"])),
+        (0, "sub2".into())
+    );
+    assert_eq!(
+        answer(&resolve(&r, &["--node-id=sub2"])),
+        (0, "sub2".into())
+    );
     assert_eq!(answer(&resolve(&r, &["--node-id", "Spark-A73E"])).0, 2);
-    assert_eq!(answer(&resolve(&r, &["--node-id", &format!("a{}", "b".repeat(32))])).0, 2);
+    assert_eq!(
+        answer(&resolve(
+            &r,
+            &["--node-id", &format!("a{}", "b".repeat(32))]
+        ))
+        .0,
+        2
+    );
     manifest(&r, "multi", &format!("self_role: sub\n{ROSTER}"));
-    assert_eq!(answer(&resolve(&r, &["--node-id", "main"])), (0, "main".into()), "explicit beats self_role");
+    assert_eq!(
+        answer(&resolve(&r, &["--node-id", "main"])),
+        (0, "main".into()),
+        "explicit beats self_role"
+    );
 }
 
 #[test]
@@ -94,17 +118,33 @@ fn the_roster_names_the_main_node_and_self_role_names_a_sub() {
     let r = scratch();
     manifest(&r, "multi", ROSTER);
     assert_eq!(answer(&resolve(&r, &[])), (0, "main".into()));
-    manifest(&r, "multi", &format!("self_role: sub   # terraforming 발급\n{ROSTER}"));
-    assert_eq!(answer(&resolve(&r, &[])), (0, "sub".into()), "self_role beats the roster's main");
+    manifest(
+        &r,
+        "multi",
+        &format!("self_role: sub   # terraforming 발급\n{ROSTER}"),
+    );
+    assert_eq!(
+        answer(&resolve(&r, &[])),
+        (0, "sub".into()),
+        "self_role beats the roster's main"
+    );
     manifest(&r, "multi", &format!("self_role: \"sub\"\n{ROSTER}"));
-    assert_eq!(answer(&resolve(&r, &[])), (0, "sub".into()), "quotes around the slug are accepted");
+    assert_eq!(
+        answer(&resolve(&r, &[])),
+        (0, "sub".into()),
+        "quotes around the slug are accepted"
+    );
 }
 
 #[test]
 fn an_agent_card_is_not_an_identity_authority() {
     let r = scratch();
     manifest(&r, "multi", "nodes:\n  - role: main\n  - role: sub\n");
-    std::fs::write(r.0.join("Agent_Card.json"), "{\"node_identity\": {\"role\": \"sub\"}}").unwrap();
+    std::fs::write(
+        r.0.join("Agent_Card.json"),
+        "{\"node_identity\": {\"role\": \"sub\"}}",
+    )
+    .unwrap();
     assert_eq!(answer(&resolve(&r, &[])), (0, "main".into()));
 }
 
@@ -112,7 +152,11 @@ fn an_agent_card_is_not_an_identity_authority() {
 fn a_contract_violation_is_fail_loud_not_guessed() {
     let r = scratch();
     manifest(&r, "multi", "self_role: \"SUB!\"\nnodes:\n  - role: main\n");
-    assert_eq!(answer(&resolve(&r, &[])).0, 1, "self_role outside the slug scheme");
+    assert_eq!(
+        answer(&resolve(&r, &[])).0,
+        1,
+        "self_role outside the slug scheme"
+    );
 
     manifest(&r, "multi", "self_role: sub\nnodes:\n  - role: main\n");
     manifest(&r, "single", "self_role: main\nnodes:\n  - role: main\n");
@@ -129,7 +173,10 @@ fn a_contract_violation_is_fail_loud_not_guessed() {
 
 #[test]
 fn the_launcher_self_test_passes_through_the_executable() {
-    let bin = Path::new(env!("CARGO_BIN_EXE_bb_host")).parent().unwrap().to_path_buf();
+    let bin = Path::new(env!("CARGO_BIN_EXE_bb_host"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let o = Command::new("bash")
         .arg(launcher())
         .arg("--self-test")

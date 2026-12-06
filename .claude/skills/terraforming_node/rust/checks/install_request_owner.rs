@@ -15,11 +15,15 @@ fn fixture(with_owner: bool) -> tempfile_dir::TempDir {
     std::fs::create_dir(&bin).unwrap();
     let git = bin.join("git");
     // Exercise the real branch probe with a local response for its exact argv.
-    std::fs::write(&git, r#"#!/bin/sh
+    std::fs::write(
+        &git,
+        r#"#!/bin/sh
 [ "$#" = 5 ] && [ "$1" = -C ] && [ "$2" = "$PWD" ] &&
     [ "$3" = rev-parse ] && [ "$4" = --abbrev-ref ] && [ "$5" = HEAD ] || exit 2
 printf 'single-node\n'
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let scripts = root.join(".claude/skills/terraforming_node/scripts");
     std::fs::create_dir_all(&scripts).unwrap();
@@ -29,14 +33,16 @@ printf 'single-node\n'
     // the program resolves its doc-naming owner before the topology (the real file; it is only called after the topology)
     let naming = root.join(".claude/skills/wiki-desk/rust/target/release");
     std::fs::create_dir_all(&naming).unwrap();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki-desk/rust/target/release/wiki-doc-naming");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../wiki-desk/rust/target/release/wiki-doc-naming");
     std::fs::copy(&real, naming.join("wiki-doc-naming")).expect("built wiki-doc-naming");
     dir
 }
 
 fn run(repo: &Path) -> (i32, String) {
-    let paths = std::iter::once(repo.join("fixture-bin"))
-        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>());
+    let paths = std::iter::once(repo.join("fixture-bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>(),
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_publish_install_request"))
         .env("PATH", std::env::join_paths(paths).unwrap())
         .args(["--generated-utc", "2026-08-18T05:00:00Z", "--repo"])
@@ -45,16 +51,28 @@ fn run(repo: &Path) -> (i32, String) {
         .current_dir(repo)
         .output()
         .expect("publish_install_request");
-    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 #[test]
 fn the_rust_owner_launcher_satisfies_the_topology_owner_check() {
     let dir = fixture(true);
     let (code, stderr) = run(dir.path());
-    assert_eq!(code, 0, "owner present: the request must be published without --topology: {stderr}");
-    assert!(!stderr.contains(OWNER_REFUSAL), "owner present but refused: {stderr}");
-    assert!(!stderr.contains("No module named"), "Python import wording must be gone: {stderr}");
+    assert_eq!(
+        code, 0,
+        "owner present: the request must be published without --topology: {stderr}"
+    );
+    assert!(
+        !stderr.contains(OWNER_REFUSAL),
+        "owner present but refused: {stderr}"
+    );
+    assert!(
+        !stderr.contains("No module named"),
+        "Python import wording must be gone: {stderr}"
+    );
 }
 
 #[test]

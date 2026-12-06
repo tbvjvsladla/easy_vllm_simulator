@@ -31,7 +31,15 @@ enum Node {
     Group(Box<Node>, Option<usize>),
     Seq(Vec<Node>),
     Alt(Vec<Node>),
-    Rep(Box<Node>, usize, usize, bool),
+    Rep(Repetition),
+}
+
+#[derive(Debug, Clone)]
+struct Repetition {
+    inner: Box<Node>,
+    min: usize,
+    max: usize,
+    greedy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -214,7 +222,12 @@ impl Parser<'_> {
         } else {
             true
         };
-        Node::Rep(Box::new(atom), min, max, greedy)
+        Node::Rep(Repetition {
+            inner: Box::new(atom),
+            min,
+            max,
+            greedy,
+        })
     }
 }
 
@@ -291,7 +304,7 @@ fn m(s: &[char], n: &Node, pos: usize, caps: &mut Caps, k: K) -> bool {
                 false
             })
         }
-        Node::Rep(inner, min, max, greedy) => rep(s, inner, *min, *max, *greedy, 0, pos, caps, k),
+        Node::Rep(repetition) => rep(s, repetition, 0, pos, caps, k),
     }
 }
 
@@ -304,34 +317,36 @@ fn seq(s: &[char], v: &[Node], idx: usize, pos: usize, caps: &mut Caps, k: K) ->
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rep(
     s: &[char],
-    n: &Node,
-    min: usize,
-    max: usize,
-    greedy: bool,
+    repetition: &Repetition,
     count: usize,
     pos: usize,
     caps: &mut Caps,
     k: K,
 ) -> bool {
     let more = |caps: &mut Caps, k: K| {
-        count < max
-            && m(s, n, pos, caps, &mut |c: &mut Caps, p: usize| {
-                if p == pos && count >= min {
-                    return false;
-                }
-                rep(s, n, min, max, greedy, count + 1, p, c, k)
-            })
+        count < repetition.max
+            && m(
+                s,
+                &repetition.inner,
+                pos,
+                caps,
+                &mut |c: &mut Caps, p: usize| {
+                    if p == pos && count >= repetition.min {
+                        return false;
+                    }
+                    rep(s, repetition, count + 1, p, c, k)
+                },
+            )
     };
-    if greedy {
+    if repetition.greedy {
         if more(caps, k) {
             return true;
         }
-        count >= min && k(caps, pos)
+        count >= repetition.min && k(caps, pos)
     } else {
-        if count >= min && k(caps, pos) {
+        if count >= repetition.min && k(caps, pos) {
             return true;
         }
         more(caps, k)

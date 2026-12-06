@@ -57,11 +57,7 @@ enum Naming {
 
 fn naming_call(owner: &str, func: &str, args: Value) -> R<Naming> {
     let payload = json::python_default(&args);
-    let argv = vec![
-        owner.to_string(),
-        func.to_string(),
-        payload,
-    ];
+    let argv = vec![owner.to_string(), func.to_string(), payload];
     let cp = crate::proc::run(&argv, None, None)?;
     let Ok(out) = agent_runtime_support::serde_json::from_str::<Value>(&cp.stdout) else {
         return Err(Fail::Exit(format!(
@@ -463,7 +459,10 @@ fn run(a: &argp::Parsed) -> R<i32> {
             Fail::Exit("[bb-request] FAIL(1): 리포 루트를 찾지 못했다(.claude + docs 마커).".into())
         })?,
     };
-    let owner = bb::join(&repo, ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
+    let owner = bb::join(
+        &repo,
+        ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming",
+    );
     if !bb::is_file(&owner) {
         return Err(Fail::Exit(format!(
             "[bb-request] FAIL: doc_naming 을 불러오지 못했다. 기대 경로: {owner}"

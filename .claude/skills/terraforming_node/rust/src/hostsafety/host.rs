@@ -41,7 +41,10 @@ pub struct Host {
 impl Host {
     pub fn new(root: &Path) -> Host {
         let staged = root != Path::new("/");
-        Host { root: root.to_path_buf(), staged }
+        Host {
+            root: root.to_path_buf(),
+            staged,
+        }
     }
 
     /// The place of an absolute host path under the root.
@@ -56,7 +59,9 @@ impl Host {
     /// `--apply` may write: euid 0 on the live host, a writable root directory when staged.
     pub fn privileged(&self) -> bool {
         if self.staged {
-            let Ok(c) = CString::new(self.root.as_os_str().as_bytes()) else { return false };
+            let Ok(c) = CString::new(self.root.as_os_str().as_bytes()) else {
+                return false;
+            };
             // SAFETY: `c` is a valid NUL-terminated path for the duration of the call.
             unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
         } else {
@@ -74,31 +79,49 @@ impl Host {
 
     /// Runs `argv` (program looked up on `PATH`), stdin closed, output captured.
     pub fn run(&self, argv: &[&str]) -> Out {
-        match Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output() {
+        match Command::new(argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .output()
+        {
             Ok(o) => Out {
                 code: o.status.code().unwrap_or(-1),
                 stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
             },
-            Err(e) => Out { code: -1, stdout: String::new(), stderr: format!("{}: {e}", argv[0]) },
+            Err(e) => Out {
+                code: -1,
+                stdout: String::new(),
+                stderr: format!("{}: {e}", argv[0]),
+            },
         }
     }
 
     /// `command -v NAME`: the first executable `NAME` on `PATH`.
     pub fn which(&self, name: &str) -> Option<PathBuf> {
         let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).map(|d| d.join(name)).find(|f| {
-            std::fs::metadata(f).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-        })
+        std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|f| {
+                std::fs::metadata(f)
+                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            })
     }
 
     /// `$(cat FILE 2>/dev/null)`: the content without trailing newlines, `None` when unreadable.
     pub fn read_trim(&self, abs: &str) -> Option<String> {
-        std::fs::read(self.p(abs)).ok().map(|b| String::from_utf8_lossy(&b).trim_end_matches('\n').to_string())
+        std::fs::read(self.p(abs)).ok().map(|b| {
+            String::from_utf8_lossy(&b)
+                .trim_end_matches('\n')
+                .to_string()
+        })
     }
 
     pub fn read(&self, abs: &str) -> Option<String> {
-        std::fs::read(self.p(abs)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+        std::fs::read(self.p(abs))
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
     pub fn exists(&self, abs: &str) -> bool {
@@ -150,7 +173,10 @@ impl Host {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = dst
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let tmp = dst.with_file_name(format!(".{name}.bb-host-{}", std::process::id()));
         let result = (|| {
             let mut f = std::fs::File::create(&tmp)?;
@@ -187,7 +213,9 @@ impl Host {
 
     /// The octal mode of `abs` as `stat -c %a` prints it.
     pub fn mode(&self, abs: &str) -> Option<String> {
-        std::fs::metadata(self.p(abs)).ok().map(|m| format!("{:o}", m.permissions().mode() & 0o7777))
+        std::fs::metadata(self.p(abs))
+            .ok()
+            .map(|m| format!("{:o}", m.permissions().mode() & 0o7777))
     }
 }
 
@@ -214,22 +242,36 @@ pub fn owner_name(path: &Path) -> Option<String> {
         if pw.is_null() {
             Some(uid.to_string())
         } else {
-            Some(std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+            Some(
+                std::ffi::CStr::from_ptr((*pw).pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
         }
     }
 }
 
 fn ownership_ids(user: &str) -> io::Result<(u32, u32)> {
-    user_ids(user).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("unknown user {user}")))
+    user_ids(user)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("unknown user {user}")))
 }
 
 fn chown_entry(entry: &File, metadata: &Metadata, (uid, gid): (u32, u32)) -> io::Result<()> {
     if !metadata.is_dir() && metadata.nlink() > 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing ownership change on a multiply linked entry"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing ownership change on a multiply linked entry",
+        ));
     }
     // SAFETY: AT_EMPTY_PATH operates on the live descriptor. O_PATH and O_NOFOLLOW pin a symlink itself.
     let rc = unsafe {
-        libc::fchownat(entry.as_raw_fd(), c"".as_ptr(), uid, gid, libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW)
+        libc::fchownat(
+            entry.as_raw_fd(),
+            c"".as_ptr(),
+            uid,
+            gid,
+            libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+        )
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
@@ -250,14 +292,20 @@ pub fn chown_tree(path: &Path, user: &str) -> io::Result<()> {
     let mut errors = Vec::new();
     chown_subtree(dirfd::open_entry(path), path, ids, &mut errors);
     if let Some((_, first)) = errors.first() {
-        let details = errors.iter().map(|(path, e)| format!("{}: {e}", path.display())).collect::<Vec<_>>();
+        let details = errors
+            .iter()
+            .map(|(path, e)| format!("{}: {e}", path.display()))
+            .collect::<Vec<_>>();
         return Err(io::Error::new(first.kind(), details.join("; ")));
     }
     Ok(())
 }
 
 fn chown_subtree(
-    entry: io::Result<File>, path: &Path, ids: (u32, u32), errors: &mut Vec<(PathBuf, io::Error)>,
+    entry: io::Result<File>,
+    path: &Path,
+    ids: (u32, u32),
+    errors: &mut Vec<(PathBuf, io::Error)>,
 ) {
     let result = (|| {
         let entry = entry?;
@@ -290,7 +338,9 @@ pub fn invoking_user() -> String {
         if pw.is_null() {
             libc::getuid().to_string()
         } else {
-            std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned()
+            std::ffi::CStr::from_ptr((*pw).pw_name)
+                .to_string_lossy()
+                .into_owned()
         }
     }
 }
@@ -311,7 +361,8 @@ pub fn find_repo(start: &Path) -> Option<PathBuf> {
 
 /// `grep -qi microsoft /proc/sys/kernel/osrelease`: a WSL kernel.
 pub fn is_wsl(host: &Host) -> bool {
-    host.read("/proc/sys/kernel/osrelease").is_some_and(|s| s.to_lowercase().contains("microsoft"))
+    host.read("/proc/sys/kernel/osrelease")
+        .is_some_and(|s| s.to_lowercase().contains("microsoft"))
 }
 
 /// The platform precondition both installers share: PID 1 must be systemd (`/run/systemd/system`, sd_booted(3)).
