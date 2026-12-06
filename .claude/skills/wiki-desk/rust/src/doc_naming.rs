@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 pub const DATED_DOC_TYPES: [&str; 5] = ["plan", "devlog", "testlog", "request", "checklist"];
 pub const TOPIC_PATTERN: &str = r"^[A-Za-z0-9_.가-힣]+$";
+// hint-publisher lineage::prose_grammar_matches reads this declaration.
+#[rustfmt::skip]
 pub const DATED_DOC_PATTERN: &str = r"^(?<type>[a-z]+)_(?<hour>\d{8})(?:_\d{2}_\d{2})?_(?<topic>.+)\.md$";
 pub const REPORT_PATTERN: &str = r"^[a-z][a-z0-9]*_\d{8}_.+$";
 pub const UTC_PATTERN: &str = r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$";
@@ -43,7 +45,9 @@ fn days(year: u32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         _ => 0,
     }
@@ -56,7 +60,10 @@ pub(crate) fn valid_date(year: u32, month: u32, day: u32) -> bool {
 
 pub fn kst_tokens(generated_utc: &Value) -> [String; 3] {
     let na = || ["NA".into(), "00".into(), "00".into()];
-    let Some(fields) = generated_utc.as_str().and_then(|s| UTC.captures(s).unwrap()) else {
+    let Some(fields) = generated_utc
+        .as_str()
+        .and_then(|s| UTC.captures(s).unwrap())
+    else {
         return na();
     };
     let [mut year, mut mo, mut day, mut hour, minute, second] =
@@ -77,7 +84,11 @@ pub fn kst_tokens(generated_utc: &Value) -> [String; 3] {
             }
         }
     }
-    [format!("{:02}{mo:02}{day:02}{hour:02}", year % 100), format!("{minute:02}"), format!("{second:02}")]
+    [
+        format!("{:02}{mo:02}{day:02}{hour:02}", year % 100),
+        format!("{minute:02}"),
+        format!("{second:02}"),
+    ]
 }
 
 pub fn validate_topic(topic: &Value) -> Result<&str, NamingError> {
@@ -88,10 +99,19 @@ pub fn validate_topic(topic: &Value) -> Result<&str, NamingError> {
 pub fn is_dated_doc_basename(doc_type: &str, basename: &str) -> bool {
     DATED_DOC_TYPES.contains(&doc_type)
         && !basename.contains('/')
-        && DATED.captures(basename).unwrap().is_some_and(|m| &m["type"] == doc_type)
+        && DATED
+            .captures(basename)
+            .unwrap()
+            .is_some_and(|m| &m["type"] == doc_type)
 }
 
-fn suffixed(kind: &str, prefix: String, suffix: String, leaf: &str, existing: &[&str]) -> Result<String, NamingError> {
+fn suffixed(
+    kind: &str,
+    prefix: String,
+    suffix: String,
+    leaf: &str,
+    existing: &[&str],
+) -> Result<String, NamingError> {
     let base = format!("{prefix}{leaf}");
     if !existing.iter().any(|name| name.starts_with(&prefix)) {
         return Ok(base);
@@ -130,10 +150,20 @@ pub fn dated_doc_basename(
     )
 }
 
-pub fn simlog_dirname(utc: &Value, topic: &Value, existing: &[&str]) -> Result<String, NamingError> {
+pub fn simlog_dirname(
+    utc: &Value,
+    topic: &Value,
+    existing: &[&str],
+) -> Result<String, NamingError> {
     let topic = validate_topic(topic)?;
     let [hour, mm, ss] = kst_tokens(utc);
-    suffixed("simlog_dirname", format!("{hour}_"), format!("{mm}_{ss}"), topic, existing)
+    suffixed(
+        "simlog_dirname",
+        format!("{hour}_"),
+        format!("{mm}_{ss}"),
+        topic,
+        existing,
+    )
 }
 
 pub fn report_basename(name: &Value, ext: &str) -> Result<String, NamingError> {

@@ -17,11 +17,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use transaction::{Plan, Write};
 
+pub(crate) use files::safe as safe_relative;
 pub use requests::RETENTION_DAYS;
+pub(crate) use requests::{check_id, check_owner, payload_sha, INTAKE_MANIFEST};
 pub use sources::{mirror_root, owner_of, DEFAULT_MIRROR_ROOT, MAIN_OWNER};
 pub use transaction::Recovery;
-pub(crate) use files::safe as safe_relative;
-pub(crate) use requests::{check_id, check_owner, payload_sha, INTAKE_MANIFEST};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -43,7 +43,10 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn is_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn utf16_cmp(a: &str, b: &str) -> Ordering {
@@ -59,13 +62,16 @@ fn depth(path: &str) -> usize {
 }
 
 fn parse_json(bytes: &[u8], rel: &str) -> Result<Value> {
-    serde_json::from_str(&String::from_utf8_lossy(bytes)).map_err(|e| format!("JSON 형식 오류({rel}): {e}"))
+    serde_json::from_str(&String::from_utf8_lossy(bytes))
+        .map_err(|e| format!("JSON 형식 오류({rel}): {e}"))
 }
 
 fn record_bytes(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut writer =
-        serde_json::Serializer::with_formatter(&mut bytes, serde_json::ser::PrettyFormatter::with_indent(b" "));
+    let mut writer = serde_json::Serializer::with_formatter(
+        &mut bytes,
+        serde_json::ser::PrettyFormatter::with_indent(b" "),
+    );
     value.serialize(&mut writer).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -230,7 +236,9 @@ impl Shelf {
     }
 
     pub(crate) fn parsed_card(&self, source: &str) -> Result<Option<Result<Card>>> {
-        Ok(self.read_card(source)?.map(|text| parse_card(&text, &self.card_path(source, false))))
+        Ok(self
+            .read_card(source)?
+            .map(|text| parse_card(&text, &self.card_path(source, false))))
     }
 
     pub fn status(&self) -> Result<Value> {
@@ -243,7 +251,11 @@ impl Shelf {
 
     pub fn check(&self) -> Result<Value> {
         let mut markdown = Vec::new();
-        let skip = [layout(&self.contract, "cache_dir"), requests::LEDGER_DIR, JOURNAL_DIR];
+        let skip = [
+            layout(&self.contract, "cache_dir"),
+            requests::LEDGER_DIR,
+            JOURNAL_DIR,
+        ];
         self.fs.list(self.wiki, &skip, &mut |rel| {
             if rel.ends_with(".md") {
                 markdown.push(rel);
@@ -255,17 +267,35 @@ impl Shelf {
         for rel in markdown {
             let path = self.in_wiki(&rel);
             let text = self.fs.text(&path)?;
-            issues.extend(check_concept(&text, &rel).into_iter().map(|issue| CheckIssue { path: path.clone(), ..issue }));
+            issues.extend(
+                check_concept(&text, &rel)
+                    .into_iter()
+                    .map(|issue| CheckIssue {
+                        path: path.clone(),
+                        ..issue
+                    }),
+            );
         }
         let sources = self.sources()?;
-        let CardFiles { sources: card_sources, unrecognized } = self.card_files(false)?;
+        let CardFiles {
+            sources: card_sources,
+            unrecognized,
+        } = self.card_files(false)?;
         for path in unrecognized {
-            issues.push(CheckIssue { code: "card.unrecognized", path, detail: format!("카드 이름 규칙(*{CARD_SUFFIX}) 밖 파일") });
+            issues.push(CheckIssue {
+                code: "card.unrecognized",
+                path,
+                detail: format!("카드 이름 규칙(*{CARD_SUFFIX}) 밖 파일"),
+            });
         }
         let card_set: HashSet<_> = card_sources.iter().collect();
         let mut needs_review = 0;
         for source in &sources {
-            let issue = |code, detail| CheckIssue { code, path: source.clone(), detail };
+            let issue = |code, detail| CheckIssue {
+                code,
+                path: source.clone(),
+                detail,
+            };
             if !card_set.contains(source) {
                 issues.push(issue("card.missing", "원문은 있으나 카드 없음".into()));
                 continue;
@@ -284,7 +314,11 @@ impl Shelf {
         let source_set: HashSet<_> = sources.iter().collect();
         for path in &card_sources {
             if !source_set.contains(path) {
-                issues.push(CheckIssue { code: "card.orphan", path: path.clone(), detail: "카드는 있으나 원문 없음".into() });
+                issues.push(CheckIssue {
+                    code: "card.orphan",
+                    path: path.clone(),
+                    detail: "카드는 있으나 원문 없음".into(),
+                });
             }
         }
         Ok(json!({
@@ -321,13 +355,19 @@ impl Shelf {
     pub fn read_card(&self, source: &str) -> Result<Option<String>> {
         files::safe(source)?;
         let rel = self.card_path(source, false);
-        self.fs.exists(&rel)?.then(|| self.fs.text(&rel)).transpose()
+        self.fs
+            .exists(&rel)?
+            .then(|| self.fs.text(&rel))
+            .transpose()
     }
 
     /// The ranker owns the cache payload. The shelf owns its location and replacement.
     pub fn read_cache(&self) -> Result<Option<Vec<u8>>> {
         let rel = self.cache_path();
-        self.fs.exists(&rel)?.then(|| self.fs.read(&rel)).transpose()
+        self.fs
+            .exists(&rel)?
+            .then(|| self.fs.read(&rel))
+            .transpose()
     }
 
     pub fn replace_cache(&self, bytes: &[u8]) -> Result<()> {
@@ -346,11 +386,17 @@ impl Shelf {
 
     fn card_path(&self, source: &str, archived: bool) -> String {
         let dir = if archived { "archive_dir" } else { "cards_dir" };
-        self.in_wiki(&format!("{}/{source}{CARD_SUFFIX}", layout(&self.contract, dir)))
+        self.in_wiki(&format!(
+            "{}/{source}{CARD_SUFFIX}",
+            layout(&self.contract, dir)
+        ))
     }
 
     fn cache_path(&self) -> String {
-        self.in_wiki(&format!("{}/{INDEX_CACHE_FILE}", layout(&self.contract, "cache_dir")))
+        self.in_wiki(&format!(
+            "{}/{INDEX_CACHE_FILE}",
+            layout(&self.contract, "cache_dir")
+        ))
     }
 
     fn require_exclusive(&self, apply: bool) -> Result<()> {
@@ -368,8 +414,8 @@ fn layout<'a>(contract: &'a Value, field: &str) -> &'a str {
 fn source_data(files: &files::Files, rel: &str) -> Result<Source> {
     let bytes = files.read(rel)?;
     let text = String::from_utf8_lossy(&bytes);
-    let decode_error =
-        matches!(text, std::borrow::Cow::Owned(_)).then_some("원문이 UTF-8이 아님(손실 디코딩으로 색인)");
+    let decode_error = matches!(text, std::borrow::Cow::Owned(_))
+        .then_some("원문이 UTF-8이 아님(손실 디코딩으로 색인)");
     Ok(Source {
         text: text.into_owned(),
         sha256: digest(&bytes),
@@ -383,7 +429,10 @@ type OwnershipOverrides = HashMap<String, Option<String>>;
 fn receipt_bytes(files: Receipt) -> Result<Vec<u8>> {
     let mut sorted: Vec<_> = files.into_iter().collect();
     sorted.sort_by(|a, b| utf16_cmp(&a.0, &b.0));
-    let files: serde_json::Map<_, _> = sorted.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    let files: serde_json::Map<_, _> = sorted
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
     record_bytes(&json!({ "files": files }))
 }
 
@@ -408,7 +457,10 @@ fn commit(
             receipt.remove(&path);
         }
     }
-    writes.push(Write::put(format!("{wiki}/{RECEIPT_FILE}"), receipt_bytes(receipt)?));
+    writes.push(Write::put(
+        format!("{wiki}/{RECEIPT_FILE}"),
+        receipt_bytes(receipt)?,
+    ));
     Plan::new(fs, wiki, writes)?.apply(true)
 }
 
@@ -420,7 +472,12 @@ pub struct Initialization {
 }
 
 /// Prepare an empty shelf using the exact contract bytes supplied by the caller.
-pub fn initialize(root: impl AsRef<Path>, contract_bytes: &[u8], apply: bool, now: &str) -> Result<Initialization> {
+pub fn initialize(
+    root: impl AsRef<Path>,
+    contract_bytes: &[u8],
+    apply: bool,
+    now: &str,
+) -> Result<Initialization> {
     let fs = files::Files(files::root(root.as_ref())?);
     let contract = parse_contract(contract_bytes)?;
     for dir in WIKI_DIRS {
@@ -502,7 +559,11 @@ fn append_log(current: &str, now: &str, entries: &[String]) -> String {
     }
     let date: String = now.chars().take(10).collect();
     let label = format!("## {date}");
-    let mut lines: Vec<_> = current.trim_end_matches('\n').split('\n').map(str::to_owned).collect();
+    let mut lines: Vec<_> = current
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(str::to_owned)
+        .collect();
     let first = lines.iter().position(|line| heading(line));
     let mut bullets = entries.iter().map(|e| format!("- {e}")).collect::<Vec<_>>();
     if let Some(first) = first.filter(|i| crate::trim(&lines[*i]) == label) {
@@ -549,12 +610,18 @@ fn ownership(want: Option<&String>, text: &str, card: Option<&Card>) -> Result<O
         return Ok(Ownership::Edited);
     };
     let rendered = render_card(card)?;
-    if body_text(text, &split_frontmatter(text)) != body_text(&rendered, &split_frontmatter(&rendered)) {
+    if body_text(text, &split_frontmatter(text))
+        != body_text(&rendered, &split_frontmatter(&rendered))
+    {
         return Ok(Ownership::Edited);
     }
-    if let (Located::Found { raw, .. }, Located::Found { raw: canonical, .. }) = (locate(text), locate(&rendered)) {
+    if let (Located::Found { raw, .. }, Located::Found { raw: canonical, .. }) =
+        (locate(text), locate(&rendered))
+    {
         let lines: HashSet<_> = canonical.split('\n').collect();
-        if raw.split('\n').all(|line| lines.contains(line)) && want == Some(&digest(pure_render(card)?.as_bytes())) {
+        if raw.split('\n').all(|line| lines.contains(line))
+            && want == Some(&digest(pure_render(card)?.as_bytes()))
+        {
             return Ok(Ownership::HumanKeys);
         }
     }
@@ -661,7 +728,9 @@ impl Shelf {
                 .owner
                 .ok_or("멱등 요청(--request-id)은 소유자(--as)와 함께만 쓴다")?;
             let rel = requests::path(self.wiki, owner, request.id);
-            if let Some(prior) = requests::replay(&self.fs, &rel, request.id, request.payload_sha256)? {
+            if let Some(prior) =
+                requests::replay(&self.fs, &rel, request.id, request.payload_sha256)?
+            {
                 return Ok(prior);
             }
             if owner != MAIN_OWNER {
@@ -683,7 +752,11 @@ impl Shelf {
             opts.owner
                 .is_none_or(|owner| owner_of(source, mirror_root(&self.contract)) == owner)
         };
-        let ours: HashSet<_> = sources.iter().map(String::as_str).filter(|src| owns(src)).collect();
+        let ours: HashSet<_> = sources
+            .iter()
+            .map(String::as_str)
+            .filter(|src| owns(src))
+            .collect();
         let existing = self.card_files(false)?.sources;
         let orphans: Vec<_> = existing
             .iter()
@@ -701,7 +774,9 @@ impl Shelf {
                 return Err(format!("수용 지정 중복: {old}"));
             }
             if !orphans.contains(&old.as_str()) {
-                return Err(format!("수용 지정이 고아가 아님(원문 존재 또는 카드 없음): {old}"));
+                return Err(format!(
+                    "수용 지정이 고아가 아님(원문 존재 또는 카드 없음): {old}"
+                ));
             }
         }
         for (_, new) in opts.relocate {
@@ -743,7 +818,11 @@ impl Shelf {
                 report.needs_review.push(source.clone());
             }
             let rel = self.card_path(source, false);
-            let text = self.fs.exists(&rel)?.then(|| self.fs.text(&rel)).transpose()?;
+            let text = self
+                .fs
+                .exists(&rel)?
+                .then(|| self.fs.text(&rel))
+                .transpose()?;
             let previous = text.as_ref().and_then(|text| parse_card(text, &rel).ok());
             if let Some(text) = &text {
                 if ownership(receipt.get(&rel), text, previous.as_ref())? == Ownership::Edited {
@@ -795,7 +874,9 @@ impl Shelf {
             let from = self.card_path(old, false);
             let target = self.card_path(old, true);
             if self.fs.exists(&target)? {
-                return Err(format!("보존 위치에 이미 파일이 있다(덮어쓰기 없음): {target}"));
+                return Err(format!(
+                    "보존 위치에 이미 파일이 있다(덮어쓰기 없음): {target}"
+                ));
             }
             overrides.insert(target.clone(), receipt.get(&from).cloned());
             writes.push(Write::put(target, self.fs.read(&from)?));
@@ -822,7 +903,10 @@ impl Shelf {
                 } else {
                     LOG_HEADER.into()
                 };
-                writes.push(Write::put(log, append_log(&current, opts.now, &log_entries)));
+                writes.push(Write::put(
+                    log,
+                    append_log(&current, opts.now, &log_entries),
+                ));
             }
         }
         let ignore = self.in_wiki(GITIGNORE_FILE);
@@ -842,7 +926,11 @@ impl Shelf {
             - report.created.len()
             - report.updated.len()
             - report.reverify.len()
-            - report.protected.iter().filter(|p| p.ends_with(CARD_SUFFIX)).count();
+            - report
+                .protected
+                .iter()
+                .filter(|p| p.ends_with(CARD_SUFFIX))
+                .count();
         report.writes = writes.iter().map(|w| w.rel.clone()).collect();
         if opts.apply && !report.orphans_blocked.is_empty() {
             return Err(format!(
@@ -913,7 +1001,10 @@ impl Shelf {
         }
         if apply {
             let mut writes: Vec<_> = removal.deletes.iter().cloned().map(Write::delete).collect();
-            writes.push(Write::put(self.in_wiki(RECEIPT_FILE), receipt_bytes(remaining)?));
+            writes.push(Write::put(
+                self.in_wiki(RECEIPT_FILE),
+                receipt_bytes(remaining)?,
+            ));
             Plan::new(&self.fs, self.wiki, writes)?.apply(false)?;
             let mut seen = HashSet::new();
             let mut dirs = Vec::new();

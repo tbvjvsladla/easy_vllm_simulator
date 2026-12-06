@@ -44,7 +44,8 @@ impl Fixture {
     }
 
     fn duplicate_titles(&self) {
-        let doc = "---\ntitle: Guide\n---\nPreamble.\n# Ｂｏｌｄ ###\n\n𐐀 한국.\n\n~~~\n# fenced\n~~~\n";
+        let doc =
+            "---\ntitle: Guide\n---\nPreamble.\n# Ｂｏｌｄ ###\n\n𐐀 한국.\n\n~~~\n# fenced\n~~~\n";
         self.write(A, doc);
         self.write(B, doc);
         self.write(
@@ -166,7 +167,13 @@ fn ranking_cache_rebuild_and_card_health_follow_the_source() {
 fn local_verbs_and_parse_diagnostics_share_the_ts_shapes() {
     let shelf = Fixture::new();
     shelf.duplicate_titles();
-    let status = shelf.call(&["--local", "--root=.", "status", "ignored", "--contract=unused"]);
+    let status = shelf.call(&[
+        "--local",
+        "--root=.",
+        "status",
+        "ignored",
+        "--contract=unused",
+    ]);
     assert_eq!(status.stderr, "");
     assert_eq!(status.code, 0);
     assert_eq!(
@@ -198,8 +205,14 @@ fn local_verbs_and_parse_diagnostics_share_the_ts_shapes() {
         error(&["--local=true", "status"]),
         "TypeError [ERR_PARSE_ARGS_INVALID_OPTION_VALUE]: Option '--local' does not take an argument"
     );
-    assert_eq!(error(&["query", "--limit=1e-1"]), "Error: --limit는 양의 정수: 1e-1");
-    assert_eq!(error(&["read", "path:4-2"]), "Error: ref 범위 오류: path:4-2");
+    assert_eq!(
+        error(&["query", "--limit=1e-1"]),
+        "Error: --limit는 양의 정수: 1e-1"
+    );
+    assert_eq!(
+        error(&["read", "path:4-2"]),
+        "Error: ref 범위 오류: path:4-2"
+    );
     assert!(error(&["tree", "../absent.md"]).contains("안전하지 않은 상대경로"));
     assert!(error(&["constructor"]).starts_with("Error: 알 수 없는 명령: constructor\n"));
 }

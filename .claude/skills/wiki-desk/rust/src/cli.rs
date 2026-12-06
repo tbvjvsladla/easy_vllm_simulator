@@ -1,6 +1,9 @@
 //! Arguments, library selection and output for the wiki-desk executable.
 use crate::markdown::Markdown;
-use crate::shelf::{check_id, check_owner, initialize, LockMode, ReconcileOptions, Request, Result, Shelf, MAIN_OWNER};
+use crate::shelf::{
+    check_id, check_owner, initialize, LockMode, ReconcileOptions, Request, Result, Shelf,
+    MAIN_OWNER,
+};
 use crate::{json, parse_json, render_json, trim};
 use agent_runtime_support::serde_json::{self, json, Value};
 use fancy_regex::Regex;
@@ -21,7 +24,10 @@ pub struct CliError {
 
 impl From<String> for CliError {
     fn from(message: String) -> Self {
-        Self { message, kind: "Error" }
+        Self {
+            message,
+            kind: "Error",
+        }
     }
 }
 
@@ -78,8 +84,8 @@ impl<'a> Args<'a> {
                     parsed.apply |= name == "--apply";
                     parsed.local |= name == "--local";
                 }
-                "--root" | "--contract" | "--terms" | "--limit" | "--accept-removed" | "--relocate" | "--as"
-                | "--request-id" | "--payload-sha" => {
+                "--root" | "--contract" | "--terms" | "--limit" | "--accept-removed"
+                | "--relocate" | "--as" | "--request-id" | "--payload-sha" => {
                     let value = match inline.or_else(|| args.next()) {
                         None => {
                             return Err(CliError::option(
@@ -87,7 +93,9 @@ impl<'a> Args<'a> {
                                 true,
                             ))
                         }
-                        Some(value) if inline.is_none() && value != "-" && value.starts_with('-') => {
+                        Some(value)
+                            if inline.is_none() && value != "-" && value.starts_with('-') =>
+                        {
                             return Err(CliError::option(format!(
                                 "Option '{name}' argument is ambiguous.\nDid you forget to specify the option argument for '{name}'?\nTo specify an option argument starting with a dash use '{name}=-XYZ'."
                             ), true));
@@ -146,7 +154,9 @@ fn number(raw: &str) -> f64 {
     };
     text[2..]
         .chars()
-        .try_fold(0.0, |n, c| Some(n * f64::from(radix) + f64::from(c.to_digit(radix)?)))
+        .try_fold(0.0, |n, c| {
+            Some(n * f64::from(radix) + f64::from(c.to_digit(radix)?))
+        })
         .unwrap_or(f64::NAN)
 }
 
@@ -266,7 +276,9 @@ fn read(shelf: &Shelf, reference: &str) -> Result<Value> {
             markdown.lines.len()
         ));
     }
-    Ok(json!({"ref": reference, "text": markdown.lines[start as usize - 1..end as usize].join("\n")}))
+    Ok(
+        json!({"ref": reference, "text": markdown.lines[start as usize - 1..end as usize].join("\n")}),
+    )
 }
 
 pub struct Output {
@@ -310,12 +322,15 @@ pub fn run(argv: &[String], cwd: &Path, now: &str) -> std::result::Result<Output
             "read" => read(&shelf, need(arg, "<경로:시작-끝>")?)?,
             "tree" => {
                 let source = shelf.read_source(need(arg, "<경로>")?)?;
-                serde_json::to_value(Markdown::new(&source.text).tree()).map_err(|e| e.to_string())?
+                serde_json::to_value(Markdown::new(&source.text).tree())
+                    .map_err(|e| e.to_string())?
             }
             "contract" => shelf.contract().clone(),
             "check" => shelf.check()?,
             "status" => shelf.status()?,
-            "remove" => serde_json::to_value(shelf.remove_owned(args.apply)?).map_err(|e| e.to_string())?,
+            "remove" => {
+                serde_json::to_value(shelf.remove_owned(args.apply)?).map_err(|e| e.to_string())?
+            }
             _ => return Err(format!("알 수 없는 명령: {command}\n{USAGE}").into()),
         };
         if let Some(recovery) = shelf.recovery() {
@@ -330,7 +345,11 @@ pub fn run(argv: &[String], cwd: &Path, now: &str) -> std::result::Result<Output
     };
     let code = u8::from(command == "check" && result["ok"] != true);
     let stdout = format!("{}\n", render_json(&result, Some(0)));
-    Ok(Output { stdout, stderr, code })
+    Ok(Output {
+        stdout,
+        stderr,
+        code,
+    })
 }
 
 fn run_remote(

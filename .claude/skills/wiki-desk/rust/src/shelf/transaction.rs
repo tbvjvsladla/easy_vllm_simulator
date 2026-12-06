@@ -102,7 +102,11 @@ impl<'a> Plan<'a> {
 
     fn verify(&self, written: bool, reason: &str) -> Result<()> {
         for change in &self.changes {
-            let expected = if written { &change.after } else { &change.before };
+            let expected = if written {
+                &change.after
+            } else {
+                &change.before
+            };
             if Image::read(&self.fs.resolve(&change.rel)?)? != *expected {
                 return Err(format!("{reason}: {}", change.rel));
             }
@@ -128,7 +132,10 @@ impl<'a> Plan<'a> {
                 ),
                 None => (Preimage::Missing, json!({"kind": "missing"})),
             };
-            entries.push(Entry { rel: rel.clone(), pre });
+            entries.push(Entry {
+                rel: rel.clone(),
+                pre,
+            });
             preimages.insert(rel.clone(), summary);
             if let Some(image) = &change.after {
                 rows.push(json!([rel, digest(&image.bytes), image.mode]));
@@ -142,8 +149,13 @@ impl<'a> Plan<'a> {
             }
         }
         // The version 1 journal carries the TS plan fingerprint for interoperability.
-        let fingerprint =
-            digest(crate::json(&Value::Array(vec![Value::Array(rows), Value::Object(preimages)])).as_bytes());
+        let fingerprint = digest(
+            crate::json(&Value::Array(vec![
+                Value::Array(rows),
+                Value::Object(preimages),
+            ]))
+            .as_bytes(),
+        );
         let journal = Journal {
             version: JOURNAL_VERSION,
             fingerprint,
@@ -182,7 +194,10 @@ impl<'a> Plan<'a> {
                         files::at(&dir, files::mkdir(&dir))?;
                         created.push(dir);
                         let dir = created.last().unwrap();
-                        files::at(dir, fs::set_permissions(dir, Permissions::from_mode(files::DIR_MODE)))?;
+                        files::at(
+                            dir,
+                            fs::set_permissions(dir, Permissions::from_mode(files::DIR_MODE)),
+                        )?;
                         files::sync_directory(dir.parent().unwrap())?;
                     }
                 }
@@ -302,7 +317,8 @@ pub(super) fn recover(fs: &files::Files, wiki: &str) -> Result<Option<Recovery>>
         return Ok(None);
     }
     if had_journal {
-        let mut journal: Journal = serde_json::from_str(&fs.text(&rel)?).map_err(|e| format!("{rel}: {e}"))?;
+        let mut journal: Journal =
+            serde_json::from_str(&fs.text(&rel)?).map_err(|e| format!("{rel}: {e}"))?;
         if journal.version != JOURNAL_VERSION {
             return Err(format!("저널 포맷 버전 불일치: {}", journal.version));
         }
@@ -336,7 +352,9 @@ pub(super) fn recover(fs: &files::Files, wiki: &str) -> Result<Option<Recovery>>
             restore(fs, &rel, image.as_ref())?;
             recovery.rolled_back.push(rel);
         }
-        journal.created_dirs.sort_by_key(|dir| std::cmp::Reverse(depth(dir)));
+        journal
+            .created_dirs
+            .sort_by_key(|dir| std::cmp::Reverse(depth(dir)));
         for dir in journal.created_dirs {
             files::prune(&fs.resolve(&dir)?)?;
         }
@@ -358,7 +376,8 @@ mod checks {
 
     #[test]
     fn shared_cli_recovers_a_partial_native_transaction() {
-        let root = std::env::temp_dir().join(format!("wiki-transaction-recovery-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("wiki-transaction-recovery-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("docs")).unwrap();
         let now = "2026-10-01T00:00:00.000Z";
@@ -370,19 +389,33 @@ mod checks {
         let log = format!("{wiki}/log.md");
         let index_before = files::read_file(&fs.resolve(&index).unwrap()).unwrap();
         let log_before = files::read_file(&fs.resolve(&log).unwrap()).unwrap();
-        let plan = Plan::new(&fs, wiki, vec![
-            Write::put(index.clone(), b"partial"),
-            Write::put(log.clone(), b"pending"),
-        ]).unwrap();
+        let plan = Plan::new(
+            &fs,
+            wiki,
+            vec![
+                Write::put(index.clone(), b"partial"),
+                Write::put(log.clone(), b"pending"),
+            ],
+        )
+        .unwrap();
         plan.journal().unwrap();
         let change = &plan.changes[0];
         restore(&fs, &change.rel, change.after.as_ref()).unwrap();
-        assert_ne!(files::read_file(&fs.resolve(&index).unwrap()).unwrap(), index_before);
+        assert_ne!(
+            files::read_file(&fs.resolve(&index).unwrap()).unwrap(),
+            index_before
+        );
         let report = crate::cli::run(&["status".into(), "--local".into()], &root, now).unwrap();
         let report: Value = serde_json::from_str(&report.stdout).unwrap();
         assert_eq!(report["journal_recovered"]["rolled_back"], json!([index]));
-        assert_eq!(files::read_file(&fs.resolve(&index).unwrap()).unwrap(), index_before);
-        assert_eq!(files::read_file(&fs.resolve(&log).unwrap()).unwrap(), log_before);
+        assert_eq!(
+            files::read_file(&fs.resolve(&index).unwrap()).unwrap(),
+            index_before
+        );
+        assert_eq!(
+            files::read_file(&fs.resolve(&log).unwrap()).unwrap(),
+            log_before
+        );
         assert!(!fs.exists(&journal_path(wiki)).unwrap());
         assert!(super::super::Shelf::open(&root, super::super::LockMode::Exclusive).is_ok());
         std::fs::remove_dir_all(root).unwrap();
@@ -390,7 +423,8 @@ mod checks {
 
     #[test]
     fn chmod_after_planning_refuses_to_write_or_create_a_journal() {
-        let base = std::env::temp_dir().join(format!("wiki-transaction-mode-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("wiki-transaction-mode-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
         let fs = files::Files(files::root(&base).unwrap());
         let wiki = "__llm-wiki";
@@ -400,8 +434,14 @@ mod checks {
         files::atomic_write(&target, b"original", 0o644).unwrap();
         let plan = Plan::new(&fs, wiki, vec![Write::put(rel, b"changed")]).unwrap();
         std::fs::set_permissions(&target, Permissions::from_mode(0o600)).unwrap();
-        assert!(plan.apply(true).unwrap_err().contains("계획 이후 경합 변경"));
-        assert_eq!(files::read_file(&target).unwrap(), (b"original".to_vec(), 0o600));
+        assert!(plan
+            .apply(true)
+            .unwrap_err()
+            .contains("계획 이후 경합 변경"));
+        assert_eq!(
+            files::read_file(&target).unwrap(),
+            (b"original".to_vec(), 0o600)
+        );
         assert!(!fs.exists(&journal_path(wiki)).unwrap());
         std::fs::remove_dir_all(base).unwrap();
     }

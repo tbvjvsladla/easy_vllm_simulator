@@ -79,7 +79,11 @@ fn with_human_fields(root: &Path, source: &str, fields: &str) {
     let path = card_path(source);
     let content = String::from_utf8(read(root, &path)).unwrap();
     let at = content[4..].find("\n---\n").unwrap() + 4;
-    put(root, &path, format!("{}\n{fields}{}", &content[..at], &content[at..]));
+    put(
+        root,
+        &path,
+        format!("{}\n{fields}{}", &content[..at], &content[at..]),
+    );
 }
 
 #[test]
@@ -209,7 +213,11 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
     assert_eq!(result["protected"], json!([card_path(EDITED)]));
     assert_eq!(result["archived"], json!([ARCHIVE]));
     assert_eq!(shelf.card_files(true).unwrap().sources, [ARCHIVE]);
-    assert!(shelf.read_card(HUMAN).unwrap().unwrap().contains("review_note: manual"));
+    assert!(shelf
+        .read_card(HUMAN)
+        .unwrap()
+        .unwrap()
+        .contains("review_note: manual"));
     assert_eq!(read(&root, &card_path(VERIFIED)), verified);
     assert_eq!(read(&root, &card_path(EDITED)), edited);
     for (path, mode) in [
@@ -238,7 +246,10 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
         }),
         ..reconcile()
     };
-    assert!(shelf.reconcile_sources(collision).unwrap_err().contains("멱등 키 충돌"));
+    assert!(shelf
+        .reconcile_sources(collision)
+        .unwrap_err()
+        .contains("멱등 키 충돌"));
     assert_eq!(read(&root, RECEIPT), receipt);
 
     put(&root, INDEX, "Human index.\n");
@@ -309,11 +320,23 @@ fn source_scopes_authority_and_lock_ownership() {
             "mirror/sub-a/docs/add.md",
         ]
     );
-    assert_eq!(shared.authority_for("docs/literal[?].MD").unwrap().role, "first");
-    assert_eq!(shared.authority_for("docs/devlog/literal[?].MD").unwrap().role, "first");
+    assert_eq!(
+        shared.authority_for("docs/literal[?].MD").unwrap().role,
+        "first"
+    );
+    assert_eq!(
+        shared
+            .authority_for("docs/devlog/literal[?].MD")
+            .unwrap()
+            .role,
+        "first"
+    );
     assert_eq!(shared.authority_for("docs/nope.md").unwrap().role, "second");
     assert_eq!(
-        shared.authority_for("mirror/sub-a/docs/add.md").unwrap().role,
+        shared
+            .authority_for("mirror/sub-a/docs/add.md")
+            .unwrap()
+            .role,
         "reference"
     );
     assert!(shared.read_source("docs/TMP/skip.md").is_err());
@@ -326,7 +349,10 @@ fn source_scopes_authority_and_lock_ownership() {
     drop(exclusive);
     assert!(probe("-x").success());
     put(&root, "__llm-wiki/contract.json", VALID);
-    assert!(Shelf::open(&root, LockMode::Shared).err().unwrap().contains("발견 2개"));
+    assert!(Shelf::open(&root, LockMode::Shared)
+        .err()
+        .unwrap()
+        .contains("발견 2개"));
 }
 
 #[test]
@@ -395,7 +421,10 @@ fn main_and_mirror_owners_share_index_but_validate_receipt_and_intake() {
         .reconcile_sources(sync("main", None))
         .unwrap_err()
         .contains("receipt 형식 오류"));
-    assert!(shelf.remove_owned(true).unwrap_err().contains("receipt 형식 오류"));
+    assert!(shelf
+        .remove_owned(true)
+        .unwrap_err()
+        .contains("receipt 형식 오류"));
     assert_eq!(bytes_before, read(&root, &card_path(HUMAN)));
 }
 
@@ -428,11 +457,25 @@ fn concurrent_native_writers_and_reader_share_one_shelf() {
     };
     let mut main = cli().args(["sync", "--apply"]).spawn().unwrap();
     let mut reader = cli().arg("status").spawn().unwrap();
-    let writers = owners.iter().map(|(owner, _)| {
-        let payload = shelf.mirror_payload_sha(owner).unwrap();
-        cli().args(["sync", "--apply", "--as", owner, "--request-id", "request-race", "--payload-sha", &payload])
-            .spawn().unwrap()
-    }).collect::<Vec<_>>();
+    let writers = owners
+        .iter()
+        .map(|(owner, _)| {
+            let payload = shelf.mirror_payload_sha(owner).unwrap();
+            cli()
+                .args([
+                    "sync",
+                    "--apply",
+                    "--as",
+                    owner,
+                    "--request-id",
+                    "request-race",
+                    "--payload-sha",
+                    &payload,
+                ])
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
     drop(shelf);
     assert!(main.wait().unwrap().success());
     assert!(reader.wait().unwrap().success());
@@ -443,10 +486,25 @@ fn concurrent_native_writers_and_reader_share_one_shelf() {
     assert_eq!(shelf.check().unwrap()["ok"], true);
     let receipt: Value = serde_json::from_slice(&read(&root, RECEIPT)).unwrap();
     let receipt = receipt["files"].as_object().unwrap();
-    assert_eq!(receipt.keys().filter(|path| path.ends_with(".card.md")).count(), 4);
+    assert_eq!(
+        receipt
+            .keys()
+            .filter(|path| path.ends_with(".card.md"))
+            .count(),
+        4
+    );
     for source in std::iter::once(HUMAN).chain(owners.iter().map(|(_, path)| path.as_str())) {
         let card = card_path(source);
-        assert_eq!(receipt[&card], wiki_desk::shelf::digest(&read(&root, &card)));
+        assert_eq!(
+            receipt[&card],
+            wiki_desk::shelf::digest(&read(&root, &card))
+        );
     }
-    assert_eq!(String::from_utf8(read(&root, INDEX)).unwrap().matches(".card.md)").count(), 4);
+    assert_eq!(
+        String::from_utf8(read(&root, INDEX))
+            .unwrap()
+            .matches(".card.md)")
+            .count(),
+        4
+    );
 }

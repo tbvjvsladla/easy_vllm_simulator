@@ -14,20 +14,37 @@ pub const UNCLOSED_ERROR: &str = "frontmatter 닫힘 구분선(---) 없음";
 pub enum Located<'a> {
     None,
     Unclosed,
-    Found { raw: &'a str, body_start_line: usize },
+    Found {
+        raw: &'a str,
+        body_start_line: usize,
+    },
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Frontmatter<'a> {
     None,
-    Error { raw: Option<&'a str>, error: String, body_start_line: usize },
-    Ok { raw: &'a str, data: Object, body_start_line: usize },
+    Error {
+        raw: Option<&'a str>,
+        error: String,
+        body_start_line: usize,
+    },
+    Ok {
+        raw: &'a str,
+        data: Object,
+        body_start_line: usize,
+    },
 }
 
 pub fn locate(text: &str) -> Located<'_> {
     let delimiter = |line: &str| line.trim_end_matches([' ', '\t', '\r']) == "---";
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).split_inclusive('\n');
-    if !lines.next().is_some_and(|line| delimiter(line.trim_end_matches('\n'))) {
+    let mut lines = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .split_inclusive('\n');
+    if !lines
+        .next()
+        .is_some_and(|line| delimiter(line.trim_end_matches('\n')))
+    {
         return Located::None;
     }
     let mut bytes = 0;
@@ -35,7 +52,10 @@ pub fn locate(text: &str) -> Located<'_> {
     let start = source.find('\n').map_or(source.len(), |n| n + 1);
     for (i, line) in lines.enumerate() {
         if delimiter(line.trim_end_matches('\n')) {
-            return Located::Found { raw: &source[start..start + bytes], body_start_line: i + 3 };
+            return Located::Found {
+                raw: &source[start..start + bytes],
+                body_start_line: i + 3,
+            };
         }
         bytes += line.len();
     }
@@ -45,10 +65,25 @@ pub fn locate(text: &str) -> Located<'_> {
 pub fn split_frontmatter(text: &str) -> Frontmatter<'_> {
     match locate(text) {
         Located::None => Frontmatter::None,
-        Located::Unclosed => Frontmatter::Error { raw: None, error: UNCLOSED_ERROR.into(), body_start_line: 1 },
-        Located::Found { raw, body_start_line } => match try_parse_yaml(raw) {
-            Ok(data) => Frontmatter::Ok { raw, data, body_start_line },
-            Err(error) => Frontmatter::Error { raw: Some(raw), error, body_start_line },
+        Located::Unclosed => Frontmatter::Error {
+            raw: None,
+            error: UNCLOSED_ERROR.into(),
+            body_start_line: 1,
+        },
+        Located::Found {
+            raw,
+            body_start_line,
+        } => match try_parse_yaml(raw) {
+            Ok(data) => Frontmatter::Ok {
+                raw,
+                data,
+                body_start_line,
+            },
+            Err(error) => Frontmatter::Error {
+                raw: Some(raw),
+                error,
+                body_start_line,
+            },
         },
     }
 }
@@ -56,7 +91,12 @@ pub fn split_frontmatter(text: &str) -> Frontmatter<'_> {
 pub fn body_text<'a>(text: &'a str, fm: &Frontmatter<'_>) -> &'a str {
     let line = match fm {
         Frontmatter::None => 1,
-        Frontmatter::Error { body_start_line, .. } | Frontmatter::Ok { body_start_line, .. } => *body_start_line,
+        Frontmatter::Error {
+            body_start_line, ..
+        }
+        | Frontmatter::Ok {
+            body_start_line, ..
+        } => *body_start_line,
     };
     let mut lines = text.splitn(line, '\n');
     lines.nth(line - 1).unwrap_or("")
@@ -76,10 +116,13 @@ fn mapping_colon(bytes: &[u8], i: usize) -> bool {
     bytes[i] == b':' && bytes.get(i + 1).is_none_or(|next| space(*next))
 }
 fn has_colon(text: &str) -> bool {
-    text.bytes().enumerate().any(|(i, _)| mapping_colon(text.as_bytes(), i))
+    text.bytes()
+        .enumerate()
+        .any(|(i, _)| mapping_colon(text.as_bytes(), i))
 }
 fn seq(text: &str) -> bool {
-    text.strip_prefix('-').is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']))
+    text.strip_prefix('-')
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']))
 }
 
 #[derive(Clone, Copy)]
@@ -126,7 +169,10 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             let value = if rest.is_empty() || rest.starts_with('#') {
-                if self.next().is_some_and(|next| next.indent == indent && seq(next.text)) {
+                if self
+                    .next()
+                    .is_some_and(|next| next.indent == indent && seq(next.text))
+                {
                     self.sequence(indent)?
                 } else {
                     self.block(indent + 1, indent)?
@@ -181,7 +227,11 @@ impl<'a> Parser<'a> {
                 indent + 1
             } else {
                 let virtual_indent = line.indent + line.text.len() - rest.len();
-                self.lines[self.pos] = Line { indent: virtual_indent, text: rest, ..line };
+                self.lines[self.pos] = Line {
+                    indent: virtual_indent,
+                    text: rest,
+                    ..line
+                };
                 virtual_indent
             };
             items.push(self.block(min_indent, indent)?);
@@ -192,10 +242,13 @@ impl<'a> Parser<'a> {
     fn inline(&mut self, text: &str, parent: usize, line: usize) -> Result<Value, String> {
         match text.as_bytes().first().copied() {
             Some(b'&' | b'*' | b'!') => Err(error(line, "앵커·별칭·태그 미지원")),
-            Some(ch @ (b'%' | b'@' | b'`')) => {
-                Err(error(line, format!("예약 문자 '{}'로 시작하는 값", char::from(ch))))
+            Some(ch @ (b'%' | b'@' | b'`')) => Err(error(
+                line,
+                format!("예약 문자 '{}'로 시작하는 값", char::from(ch)),
+            )),
+            Some(b'?') if text.as_bytes().get(1).is_none_or(|b| space(*b)) => {
+                Err(error(line, "복합 키(?) 미지원"))
             }
-            Some(b'?') if text.as_bytes().get(1).is_none_or(|b| space(*b)) => Err(error(line, "복합 키(?) 미지원")),
             Some(b'|' | b'>') => self.scalar(text, parent, line).map(Value::String),
             Some(b'[' | b'{') => self.flow(text, parent, line),
             Some(b'"' | b'\'') => {
@@ -216,8 +269,13 @@ impl<'a> Parser<'a> {
         }
         let mut joined = String::new();
         while !closed {
-            let mut next = self.lines[self.pos..].iter().skip_while(|line| trim(line.text).is_empty());
-            let Some(next) = next.next().filter(|line| line.indent > parent && !line.text.starts_with('#')) else {
+            let mut next = self.lines[self.pos..]
+                .iter()
+                .skip_while(|line| trim(line.text).is_empty());
+            let Some(next) = next
+                .next()
+                .filter(|line| line.indent > parent && !line.text.starts_with('#'))
+            else {
                 break;
             };
             let (part, trailing_comment) = comment(next.text);
@@ -237,12 +295,17 @@ impl<'a> Parser<'a> {
             closed = trailing_comment;
             self.pos = next.no;
         }
-        Ok(if joined.is_empty() { resolve_plain(head) } else { Value::String(joined) })
+        Ok(if joined.is_empty() {
+            resolve_plain(head)
+        } else {
+            Value::String(joined)
+        })
     }
 
     fn scalar(&mut self, header: &str, parent: usize, line: usize) -> Result<String, String> {
         static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^([|>])([-+]?)([1-9]?)([-+]?)([ \t]+#[^\r\n\x{2028}\x{2029}]*)?[ \t]*$").unwrap()
+            Regex::new(r"^([|>])([-+]?)([1-9]?)([-+]?)([ \t]+#[^\r\n\x{2028}\x{2029}]*)?[ \t]*$")
+                .unwrap()
         });
         let parts = HEADER
             .captures(header)
@@ -267,8 +330,15 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
         }
-        let end = lines.iter().rposition(|s| !trim(s).is_empty()).map_or(0, |n| n + 1);
-        let mut out = if &parts[1] == ">" { fold(&lines[..end]) } else { lines[..end].join("\n") };
+        let end = lines
+            .iter()
+            .rposition(|s| !trim(s).is_empty())
+            .map_or(0, |n| n + 1);
+        let mut out = if &parts[1] == ">" {
+            fold(&lines[..end])
+        } else {
+            lines[..end].join("\n")
+        };
         let tail = match chomp.as_str() {
             "-" => 0,
             "+" => lines.len() - end + usize::from(end > 0),
@@ -290,7 +360,12 @@ impl<'a> Parser<'a> {
             joined.push_str(next.text);
             self.pos += 1;
         }
-        let mut flow = Flow { source: &joined, rest: &joined, line, depth: self.depth };
+        let mut flow = Flow {
+            source: &joined,
+            rest: &joined,
+            line,
+            depth: self.depth,
+        };
         let data = flow.value()?;
         flow.skip();
         if !flow.rest.is_empty() {
@@ -309,10 +384,19 @@ pub fn try_parse_yaml(raw: &str) -> Result<Object, String> {
         .map(|(i, raw)| {
             let raw = raw.strip_suffix('\r').unwrap_or(raw);
             let text = raw.trim_start_matches(' ');
-            Line { no: i + 1, indent: raw.len() - text.len(), raw, text }
+            Line {
+                no: i + 1,
+                indent: raw.len() - text.len(),
+                raw,
+                text,
+            }
         })
         .collect();
-    let mut parser = Parser { lines, pos: 0, depth: 0 };
+    let mut parser = Parser {
+        lines,
+        pos: 0,
+        depth: 0,
+    };
     let Some(first) = parser.next() else {
         return Ok(Object::new());
     };
@@ -337,9 +421,12 @@ fn key(line: Line<'_>) -> Result<Option<(String, &str)>, String> {
     if text.starts_with(['"', '\'']) {
         let (value, tail) = quoted(text, line.no)?;
         let tail = tail.trim_start_matches([' ', '\t']);
-        return Ok((tail.starts_with(':') && mapping_colon(tail.as_bytes(), 0)).then(|| (value, trim(&tail[1..]))));
+        return Ok((tail.starts_with(':') && mapping_colon(tail.as_bytes(), 0))
+            .then(|| (value, trim(&tail[1..]))));
     }
-    if text.starts_with(['[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`', ',', '?']) {
+    if text.starts_with([
+        '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`', ',', '?',
+    ]) {
         return Ok(None);
     }
     let bytes = text.as_bytes();
@@ -359,13 +446,17 @@ fn key(line: Line<'_>) -> Result<Option<(String, &str)>, String> {
 }
 
 fn comment(text: &str) -> (&str, bool) {
-    let at = text.bytes().enumerate().find(|(i, c)| *c == b'#' && (*i == 0 || space(text.as_bytes()[i - 1])));
+    let at = text
+        .bytes()
+        .enumerate()
+        .find(|(i, c)| *c == b'#' && (*i == 0 || space(text.as_bytes()[i - 1])));
     (trim(at.map_or(text, |(i, _)| &text[..i])), at.is_some())
 }
 
 pub fn resolve_plain(text: &str) -> Value {
-    static DECIMAL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$").unwrap());
+    static DECIMAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$").unwrap()
+    });
     let lexeme = match text {
         "" | "~" | "null" | "Null" | "NULL" => "null",
         "true" | "True" | "TRUE" | "false" | "False" | "FALSE" => text,
@@ -434,7 +525,9 @@ fn quoted(text: &str, line: usize) -> Result<(String, &str), String> {
                     let invalid = || error(line, format!("잘못된 이스케이프 \\{c}{hex}"));
                     let code = u32::from_str_radix(&hex, 16)
                         .ok()
-                        .filter(|_| hex.len() == width && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .filter(|_| {
+                            hex.len() == width && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
                         .ok_or_else(invalid)?;
                     if (0xd800..=0xdbff).contains(&code) {
                         let mut next = chars.clone();
@@ -457,7 +550,10 @@ fn quoted(text: &str, line: usize) -> Result<(String, &str), String> {
                 other => {
                     return Err(error(
                         line,
-                        format!("알 수 없는 이스케이프 \\{}", other.map_or("undefined".into(), |c| c.to_string())),
+                        format!(
+                            "알 수 없는 이스케이프 \\{}",
+                            other.map_or("undefined".into(), |c| c.to_string())
+                        ),
                     ))
                 }
             };
@@ -466,7 +562,10 @@ fn quoted(text: &str, line: usize) -> Result<(String, &str), String> {
             out.push(ch);
         }
     }
-    Err(error(line, "닫히지 않은 따옴표(여러 줄 따옴표 스칼라 미지원)"))
+    Err(error(
+        line,
+        "닫히지 않은 따옴표(여러 줄 따옴표 스칼라 미지원)",
+    ))
 }
 
 fn fold(lines: &[&str]) -> String {
@@ -478,7 +577,9 @@ fn fold(lines: &[&str]) -> String {
             blanks += 1;
             continue;
         }
-        if previous.is_some_and(|prev| prev.starts_with([' ', '\t']) || line.starts_with([' ', '\t'])) {
+        if previous
+            .is_some_and(|prev| prev.starts_with([' ', '\t']) || line.starts_with([' ', '\t']))
+        {
             out.push_str(&"\n".repeat(blanks + 1));
         } else if previous.is_some() && blanks == 0 {
             out.push(' ');
@@ -530,7 +631,9 @@ impl<'a> Flow<'a> {
             let before = self.rest;
             self.rest = before.trim_start_matches([' ', '\t', '\n']);
             let offset = self.source.len() - self.rest.len();
-            if self.rest.starts_with('#') && (offset == 0 || flow_space(self.source.as_bytes()[offset - 1])) {
+            if self.rest.starts_with('#')
+                && (offset == 0 || flow_space(self.source.as_bytes()[offset - 1]))
+            {
                 self.rest = self.rest.find('\n').map_or("", |i| &self.rest[i..]);
             } else {
                 break;
@@ -557,11 +660,19 @@ impl<'a> Flow<'a> {
             .enumerate()
             .position(|(i, b)| {
                 is_break(*b)
-                    || (*b == b':' && bytes.get(i + 1).is_none_or(|n| flow_space(*n) || is_break(*n)))
+                    || (*b == b':'
+                        && bytes
+                            .get(i + 1)
+                            .is_none_or(|n| flow_space(*n) || is_break(*n)))
                     || (*b == b'#' && i > 0 && flow_space(bytes[i - 1]))
             })
             .unwrap_or(bytes.len());
-        let value = self.rest[..end].split('\n').map(trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        let value = self.rest[..end]
+            .split('\n')
+            .map(trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         self.rest = &self.rest[end..];
         if value.is_empty() && !self.rest.starts_with(':') {
             return Err(error(self.line, "흐름 컬렉션의 빈 항목"));
@@ -656,11 +767,22 @@ fn emit_string(text: &str) -> String {
     let special = lower.strip_prefix(['+', '-']).unwrap_or(&lower);
     if text.is_empty()
         || trim(text) != text
-        || text.chars().next().is_some_and(|c| "-?:,[]{}#&*!|>'\"%@`".contains(c))
-        || text.chars().any(|c| matches!(c, '\0'..='\x1f' | '\x7f' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}'))
+        || text
+            .chars()
+            .next()
+            .is_some_and(|c| "-?:,[]{}#&*!|>'\"%@`".contains(c))
+        || text.chars().any(|c| {
+            matches!(
+                c,
+                '\0'..='\x1f' | '\x7f' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
+            )
+        })
         || has_colon(text)
         || comment(text).1
-        || number_start.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || number_start
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
         || matches!(
             lower.as_str(),
             "y" | "n" | "yes" | "no" | "on" | "off" | "true" | "false" | "null" | "~" | "=" | "<<"

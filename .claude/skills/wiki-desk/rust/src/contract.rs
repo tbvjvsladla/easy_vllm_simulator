@@ -44,13 +44,24 @@ const BLOCKED_PARTS: [&str; 19] = [
     "build",
     "dist",
 ];
-const RESERVED_FILES: [&str; 5] = ["contract.json", "index.md", "log.md", ".gitignore", "receipt.json"];
+const RESERVED_FILES: [&str; 5] = [
+    "contract.json",
+    "index.md",
+    "log.md",
+    ".gitignore",
+    "receipt.json",
+];
 
 pub(crate) fn alias_map(aliases: &Object) -> Result<HashMap<&str, &str>, String> {
     let mut reverse = HashMap::new();
     let mut claim = |name, canonical| {
-        if let Some(prev) = reverse.insert(name, canonical).filter(|prev| *prev != canonical) {
-            return Err(format!("frontmatter_aliases 중복 별칭: {name} ({prev}, {canonical})"));
+        if let Some(prev) = reverse
+            .insert(name, canonical)
+            .filter(|prev| *prev != canonical)
+        {
+            return Err(format!(
+                "frontmatter_aliases 중복 별칭: {name} ({prev}, {canonical})"
+            ));
         }
         Ok(())
     };
@@ -71,7 +82,10 @@ fn fail(label: &str, reason: impl std::fmt::Display) -> String {
 }
 
 fn string<'a>(value: &'a Value, label: &str) -> Result<&'a str, String> {
-    value.as_str().filter(|_| nonempty(value)).ok_or_else(|| fail(label, "비어 있지 않은 문자열 필요"))
+    value
+        .as_str()
+        .filter(|_| nonempty(value))
+        .ok_or_else(|| fail(label, "비어 있지 않은 문자열 필요"))
 }
 
 fn field_json(value: Option<&Value>) -> String {
@@ -87,11 +101,19 @@ fn relative<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a str, String
                 && !s.chars().any(|c| matches!(c, '\0'..='\x1f' | '\x7f'))
                 && s.split('/').all(|part| !matches!(part, "" | "." | ".."))
         })
-        .ok_or_else(|| fail(label, format!("안전하지 않은 상대경로 {}", field_json(value))))
+        .ok_or_else(|| {
+            fail(
+                label,
+                format!("안전하지 않은 상대경로 {}", field_json(value)),
+            )
+        })
 }
 
 pub fn is_below(path: &str, scope: &str) -> bool {
-    path == scope || path.strip_prefix(scope).is_some_and(|tail| tail.starts_with('/'))
+    path == scope
+        || path
+            .strip_prefix(scope)
+            .is_some_and(|tail| tail.starts_with('/'))
 }
 
 pub fn has_blocked_part(path: &str) -> bool {
@@ -105,13 +127,24 @@ fn list<'a>(value: &'a Value, label: &str, required: bool) -> Result<&'a [Value]
     let list = value
         .as_array()
         .filter(|a| !required || !a.is_empty())
-        .ok_or_else(|| fail(label, if required { "비어 있지 않은 목록 필요" } else { "목록 필요" }))?;
+        .ok_or_else(|| {
+            fail(
+                label,
+                if required {
+                    "비어 있지 않은 목록 필요"
+                } else {
+                    "목록 필요"
+                },
+            )
+        })?;
     for (i, item) in list.iter().enumerate() {
         if !item.is_object()
             && !item.is_array()
-            && list[..i]
-                .iter()
-                .any(|prev| item.as_f64().zip(prev.as_f64()).map_or_else(|| prev == item, |(a, b)| a == b))
+            && list[..i].iter().any(|prev| {
+                item.as_f64()
+                    .zip(prev.as_f64())
+                    .map_or_else(|| prev == item, |(a, b)| a == b)
+            })
         {
             return Err(fail(label, "중복 항목"));
         }
@@ -125,16 +158,26 @@ fn authority(value: &Value, label: &str, rule: bool) -> Result<(), String> {
         relative(value.get("pattern"), &format!("{label}.pattern"))?;
     }
     for field in ["document_type", "role"] {
-        string(value.get(field).unwrap_or(&Value::Null), &format!("{label}.{field}"))?;
+        string(
+            value.get(field).unwrap_or(&Value::Null),
+            &format!("{label}.{field}"),
+        )?;
     }
-    if !value.get("authority_rank").and_then(Value::as_f64).is_some_and(|n| n.fract() == 0.0) {
+    if !value
+        .get("authority_rank")
+        .and_then(Value::as_f64)
+        .is_some_and(|n| n.fract() == 0.0)
+    {
         return Err(fail(&format!("{label}.authority_rank"), "정수 필요"));
     }
     Ok(())
 }
 
 fn positive(value: &Value, label: &str) -> Result<f64, String> {
-    value.as_f64().filter(|n| n.is_finite() && *n > 0.0).ok_or_else(|| fail(label, "유한한 양수 필요"))
+    value
+        .as_f64()
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .ok_or_else(|| fail(label, "유한한 양수 필요"))
 }
 
 // Use ECMAScript's line terminators and ASCII digit/word classes for the shared contract patterns.
@@ -173,7 +216,9 @@ pub(crate) fn compile_pattern(pattern: &str) -> Result<Regex, fancy_regex::Error
 
 /// Decode a UTF-8 contract, retaining unknown extension fields.
 pub fn parse_contract(bytes: &[u8]) -> Result<Value, String> {
-    validate_contract(serde_json::from_str(&String::from_utf8_lossy(bytes)).map_err(|e| e.to_string())?)
+    validate_contract(
+        serde_json::from_str(&String::from_utf8_lossy(bytes)).map_err(|e| e.to_string())?,
+    )
 }
 
 /// Validate the JSON in place, preserving insertion order and extension fields.
@@ -223,41 +268,65 @@ pub fn validate_contract(raw: Value) -> Result<Value, String> {
     if suffixes.len() != suffix_list.len() {
         return Err(fail("source_suffixes", "대소문자만 다른 중복"));
     }
-    let rules = raw["authority_rules"].as_array().ok_or_else(|| fail("authority_rules", "순서 있는 목록 필요"))?;
+    let rules = raw["authority_rules"]
+        .as_array()
+        .ok_or_else(|| fail("authority_rules", "순서 있는 목록 필요"))?;
     for (i, rule) in rules.iter().enumerate() {
         authority(rule, &format!("authority_rules[{i}]"), true)?;
     }
     authority(&raw["fallback"], "fallback", false)?;
 
-    let aliases = raw["frontmatter_aliases"].as_object().ok_or_else(|| fail("frontmatter_aliases", "객체 필요"))?;
+    let aliases = raw["frontmatter_aliases"]
+        .as_object()
+        .ok_or_else(|| fail("frontmatter_aliases", "객체 필요"))?;
     for (key, list) in entries(aliases) {
-        if !list.as_array().is_some_and(|items| items.iter().all(nonempty)) {
-            return Err(fail(&format!("frontmatter_aliases.{key}"), "비어 있지 않은 문자열 목록 필요"));
+        if !list
+            .as_array()
+            .is_some_and(|items| items.iter().all(nonempty))
+        {
+            return Err(fail(
+                &format!("frontmatter_aliases.{key}"),
+                "비어 있지 않은 문자열 목록 필요",
+            ));
         }
     }
     alias_map(aliases).map_err(|e| fail("frontmatter_aliases", e))?;
     let pattern = string(&raw["filename_pattern"], "filename_pattern")?;
-    let regex = compile_pattern(pattern).map_err(|e| fail("filename_pattern", format!("정규식 오류 — {e}")))?;
-    let missing: Vec<_> =
-        FILENAME_GROUPS.into_iter().filter(|g| !regex.capture_names().flatten().any(|n| n == *g)).collect();
+    let regex = compile_pattern(pattern)
+        .map_err(|e| fail("filename_pattern", format!("정규식 오류 — {e}")))?;
+    let missing: Vec<_> = FILENAME_GROUPS
+        .into_iter()
+        .filter(|g| !regex.capture_names().flatten().any(|n| n == *g))
+        .collect();
     if !missing.is_empty() {
-        return Err(fail("filename_pattern", format!("named group 필요: {}", missing.join(", "))));
+        return Err(fail(
+            "filename_pattern",
+            format!("named group 필요: {}", missing.join(", ")),
+        ));
     }
 
-    let layout = raw["layout"].as_object().ok_or_else(|| fail("layout", "객체 필요"))?;
+    let layout = raw["layout"]
+        .as_object()
+        .ok_or_else(|| fail("layout", "객체 필요"))?;
     let mut dirs = Vec::new();
     for key in ["cards_dir", "cache_dir", "archive_dir"] {
         let dir = relative(layout.get(key), &format!("layout.{key}"))?;
         let head = dir.split('/').next().unwrap();
         if RESERVED_FILES.contains(&head.to_lowercase().as_str()) {
-            return Err(fail(&format!("layout.{key}"), format!("예약 파일명 {head}와 같은 이름")));
+            return Err(fail(
+                &format!("layout.{key}"),
+                format!("예약 파일명 {head}와 같은 이름"),
+            ));
         }
         dirs.push((key, dir, dir.to_lowercase()));
     }
     for (i, (ak, a, lower_a)) in dirs.iter().enumerate() {
         for (bk, b, lower_b) in &dirs[i + 1..] {
             if is_below(lower_a, lower_b) || is_below(lower_b, lower_a) {
-                return Err(fail("layout", format!("{ak}({a})와 {bk}({b})가 겹친다(대소문자 무시)")));
+                return Err(fail(
+                    "layout",
+                    format!("{ak}({a})와 {bk}({b})가 겹친다(대소문자 무시)"),
+                ));
             }
         }
     }
@@ -281,7 +350,10 @@ pub fn validate_contract(raw: Value) -> Result<Value, String> {
         return Err(fail("search.field_boost", "객체 필요"));
     }
     for key in ["title", "heading", "meta", "body"] {
-        positive(&search["field_boost"][key], &format!("search.field_boost.{key}"))?;
+        positive(
+            &search["field_boost"][key],
+            &format!("search.field_boost.{key}"),
+        )?;
     }
     Ok(raw)
 }

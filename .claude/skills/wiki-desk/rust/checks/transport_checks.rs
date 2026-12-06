@@ -74,7 +74,14 @@ fn gateway_binds_writes_and_accepts_only_closed_routes() {
     for argv in [
         &["remove", "--apply"][..],
         &["sync", "--apply", "--as", "main"][..],
-        &["sync", "--apply", "--request-id", "req-0001", "--accept-removed", "mirror/sub-2/docs/other.md"][..],
+        &[
+            "sync",
+            "--apply",
+            "--request-id",
+            "req-0001",
+            "--accept-removed",
+            "mirror/sub-2/docs/other.md",
+        ][..],
         &["sync", "--apply"][..],
         &["read", "one", "two"][..],
         &["query", "--root", "/tmp"][..],

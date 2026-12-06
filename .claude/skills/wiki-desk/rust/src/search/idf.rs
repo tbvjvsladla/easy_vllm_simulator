@@ -35,7 +35,8 @@ fn log(x: f64) -> f64 {
     // Reduce x by a power of two to a mantissa near one.
     let shift = (fraction + 0x0009_5f64) & 0x0010_0000;
     let exponent = (high >> 20) as i32 - 1023 + (shift >> 20);
-    let mantissa = f64::from_bits(bits & 0x000f_ffff_ffff_ffff | (((0x3ff0_0000 ^ shift) as u64) << 32));
+    let mantissa =
+        f64::from_bits(bits & 0x000f_ffff_ffff_ffff | (((0x3ff0_0000 ^ shift) as u64) << 32));
     let f = mantissa - 1.0;
     let k = f64::from(exponent);
     if (fraction + 2) & 0x000f_ffff < 3 {

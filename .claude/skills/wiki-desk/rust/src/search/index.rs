@@ -18,7 +18,10 @@ impl Frequencies {
     fn add(&mut self, text: &str) {
         let normalized = tokenize::normalize(text);
         for token in tokenize::tokens(&normalized) {
-            let count = self.counts.entry(token.to_owned()).or_insert(Value::from(0));
+            let count = self
+                .counts
+                .entry(token.to_owned())
+                .or_insert(Value::from(0));
             *count = Value::from(count.as_u64().unwrap() + 1);
             self.len += 1.0;
         }
@@ -108,7 +111,10 @@ pub(super) fn load(cached: Option<&[u8]>, docs: &[Document<'_>]) -> LoadedIndex 
         indexed_text.push(text);
     }
     if !docs.is_empty() {
-        index.averages.iter_mut().for_each(|n| *n /= docs.len() as f64);
+        index
+            .averages
+            .iter_mut()
+            .for_each(|n| *n /= docs.len() as f64);
     }
     let unchanged = cached.is_some() && reset.is_none() && rebuilt == 0 && cache_size == docs.len();
     let replacement = (!unchanged).then(|| {
@@ -153,7 +159,8 @@ impl Index {
                 for (f, &tf) in tf.iter().enumerate() {
                     if tf != 0.0 {
                         let norm = 1.0 - cfg.b + (cfg.b * self.lengths[*doc][f]) / self.averages[f];
-                        score += cfg.boosts[f] * weight * ((tf * (cfg.k1 + 1.0)) / (tf + cfg.k1 * norm));
+                        score +=
+                            cfg.boosts[f] * weight * ((tf * (cfg.k1 + 1.0)) / (tf + cfg.k1 * norm));
                     }
                 }
                 *scores[*doc].get_or_insert(0.0) += score;
@@ -194,7 +201,9 @@ fn read_cache(bytes: &[u8]) -> Result<HashMap<String, CachedText>> {
         if !doc.is_object() {
             return Err(format!("{at}: 객체 필요"));
         }
-        let path = doc["p"].as_str().ok_or_else(|| format!("{at}.p: 문자열 필요"))?;
+        let path = doc["p"]
+            .as_str()
+            .ok_or_else(|| format!("{at}.p: 문자열 필요"))?;
         if cache.contains_key(path) {
             return Err(format!("{at}.p: 경로 중복 {path}"));
         }
@@ -208,7 +217,9 @@ fn read_cache(bytes: &[u8]) -> Result<HashMap<String, CachedText>> {
                 .filter(|values| values.values().all(|v| nonnegative_int(v).is_some()))
                 .cloned()
         };
-        let [Some(heading), Some(body)] = pair(&doc["t"]).map_or([None, None], |items| items.each_ref().map(tf)) else {
+        let [Some(heading), Some(body)] =
+            pair(&doc["t"]).map_or([None, None], |items| items.each_ref().map(tf))
+        else {
             return Err(format!("{at}.t: 비음수 정수 tf 객체 2개 필요"));
         };
         let [Some(heading_len), Some(body_len)] =

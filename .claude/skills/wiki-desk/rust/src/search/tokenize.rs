@@ -16,7 +16,10 @@ const UNICODE_17_LETTERS_NUMBERS: &str = concat!(
 
 static RUNS: LazyLock<Regex> = LazyLock::new(|| {
     let word = format!(r"[\p{{L}}\p{{N}}{UNICODE_17_LETTERS_NUMBERS}--[\u{{ac00}}-\u{{d7a3}}]]+");
-    Regex::new(&format!(r"([\u{{ac00}}-\u{{d7a3}}]+)|({word}(?:[_./-]{word})*)")).unwrap()
+    Regex::new(&format!(
+        r"([\u{{ac00}}-\u{{d7a3}}]+)|({word}(?:[_./-]{word})*)"
+    ))
+    .unwrap()
 });
 
 pub(crate) fn normalize(text: &str) -> String {

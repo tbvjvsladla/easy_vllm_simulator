@@ -17,7 +17,10 @@ pub(crate) fn safe(rel: &str) -> Result<()> {
         || rel.contains('\\')
         || rel.chars().any(|c| matches!(c, '\0'..='\x1f' | '\x7f'))
     {
-        return Err(format!("안전하지 않은 상대경로: {}", crate::json(&rel.into())));
+        return Err(format!(
+            "안전하지 않은 상대경로: {}",
+            crate::json(&rel.into())
+        ));
     }
     Ok(())
 }
@@ -38,7 +41,11 @@ pub(super) fn metadata(path: &Path) -> Result<Option<Metadata>> {
 }
 
 pub(super) fn root(path: &Path) -> Result<PathBuf> {
-    if path.to_string_lossy().split(['/', '\\']).any(|part| part == "..") {
+    if path
+        .to_string_lossy()
+        .split(['/', '\\'])
+        .any(|part| part == "..")
+    {
         return Err(format!("루트에 '..' 금지: {}", path.display()));
     }
     let absolute = at(path, std::path::absolute(path))?;
@@ -51,12 +58,16 @@ pub(super) fn root(path: &Path) -> Result<PathBuf> {
         if !matches!(part, Component::Normal(_)) {
             continue;
         }
-        let meta = metadata(&cursor)?.ok_or_else(|| format!("프로젝트 루트가 존재해야 한다: {}", absolute.display()))?;
+        let meta = metadata(&cursor)?
+            .ok_or_else(|| format!("프로젝트 루트가 존재해야 한다: {}", absolute.display()))?;
         if meta.is_symlink() {
             return Err(format!("루트/조상 심볼릭링크 거부: {}", cursor.display()));
         }
         if !meta.is_dir() {
-            return Err(format!("루트/조상이 디렉터리가 아니다: {}", cursor.display()));
+            return Err(format!(
+                "루트/조상이 디렉터리가 아니다: {}",
+                cursor.display()
+            ));
         }
     }
     at(&absolute, fs::canonicalize(&absolute))
@@ -106,12 +117,23 @@ impl Files {
         Ok(String::from_utf8_lossy(&self.read(rel)?).into_owned())
     }
 
-    pub fn list(&self, dir: &str, skip: &[&str], visit: &mut impl FnMut(String) -> Result<()>) -> Result<()> {
+    pub fn list(
+        &self,
+        dir: &str,
+        skip: &[&str],
+        visit: &mut impl FnMut(String) -> Result<()>,
+    ) -> Result<()> {
         let path = self.resolve(dir)?;
         if metadata(&path)?.is_none() {
             return Ok(());
         }
-        fn walk(project: &Path, base: &Path, prefix: &str, skip: &[&str], visit: &mut impl FnMut(String) -> Result<()>) -> Result<()> {
+        fn walk(
+            project: &Path,
+            base: &Path,
+            prefix: &str,
+            skip: &[&str],
+            visit: &mut impl FnMut(String) -> Result<()>,
+        ) -> Result<()> {
             let dir = base.join(prefix);
             for entry in at(&dir, fs::read_dir(&dir))? {
                 let entry = at(&dir, entry)?;
@@ -129,7 +151,10 @@ impl Files {
                 }
                 let kind = at(&entry.path(), entry.file_type())?;
                 if kind.is_symlink() {
-                    return Err(format!("위키 안 심볼릭링크 거부: {}", base.join(&rel).strip_prefix(project).unwrap().display()));
+                    return Err(format!(
+                        "위키 안 심볼릭링크 거부: {}",
+                        base.join(&rel).strip_prefix(project).unwrap().display()
+                    ));
                 }
                 if kind.is_dir() {
                     walk(project, base, &rel, skip, visit)?;
@@ -146,7 +171,10 @@ impl Files {
 pub(super) fn read_file(path: &Path) -> Result<(Vec<u8>, u32)> {
     let mut file = at(
         path,
-        OpenOptions::new().read(true).custom_flags(REGULAR_FLAGS).open(path),
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(REGULAR_FLAGS)
+            .open(path),
     )?;
     let meta = at(path, file.metadata())?;
     if !meta.is_file() {
@@ -162,9 +190,15 @@ pub(super) fn lock_file(path: &Path) -> Result<File> {
     read.read(true).custom_flags(REGULAR_FLAGS);
     let file = match read.open(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let create = OpenOptions::new().write(true).create_new(true).mode(0o666).open(path);
+            let create = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o666)
+                .open(path);
             match create {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => at(path, read.open(path))?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    at(path, read.open(path))?
+                }
                 result => at(path, result)?,
             }
         }
@@ -230,7 +264,12 @@ pub(super) fn atomic_write(target: &Path, bytes: &[u8], mode: u32) -> Result<()>
     let (temp, mut file) = loop {
         let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!("{TEMP_PREFIX}{}-{seq}", std::process::id()));
-        match OpenOptions::new().create_new(true).write(true).mode(mode).open(&temp) {
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(mode)
+            .open(&temp)
+        {
             Ok(file) => break (temp, file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return at(&temp, Err(error)),

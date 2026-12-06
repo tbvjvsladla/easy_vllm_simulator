@@ -98,8 +98,8 @@ impl Shelf {
             .iter()
             .map(|path| self.read_listed_source(path))
             .collect::<Result<Vec<Source>>>()?;
-        let filename =
-            compile_pattern(self.contract()["filename_pattern"].as_str().unwrap()).map_err(|e| e.to_string())?;
+        let filename = compile_pattern(self.contract()["filename_pattern"].as_str().unwrap())
+            .map_err(|e| e.to_string())?;
         let mut docs = Vec::with_capacity(paths.len());
         let mut stale = Vec::new();
         let mut missing = Vec::new();

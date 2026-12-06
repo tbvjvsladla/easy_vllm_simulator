@@ -19,7 +19,10 @@ pub(crate) fn check_owner(owner: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(format!("node_id 형식 오류(또는 예약어 main): {}", crate::json(&owner.into())))
+        Err(format!(
+            "node_id 형식 오류(또는 예약어 main): {}",
+            crate::json(&owner.into())
+        ))
     }
 }
 
@@ -48,7 +51,12 @@ pub(super) struct Record<'a> {
     pub result: &'a Value,
 }
 
-pub(super) fn replay(files: &files::Files, rel: &str, id: &str, payload: &str) -> Result<Option<Value>> {
+pub(super) fn replay(
+    files: &files::Files,
+    rel: &str,
+    id: &str,
+    payload: &str,
+) -> Result<Option<Value>> {
     if !files.exists(rel)? {
         return Ok(None);
     }
@@ -153,10 +161,11 @@ fn epoch_ms(timestamp: &str) -> Option<i64> {
     let era = year.div_euclid(400);
     let year_in_era = year.rem_euclid(400);
     let march_month = if month > 2 { month - 3 } else { month + 9 };
-    let days =
-        era * 146_097 + year_in_era * 365 + year_in_era / 4 - year_in_era / 100 + (153 * march_month + 2) / 5 + day
-            - 1
-            - 719_468;
+    let days = era * 146_097 + year_in_era * 365 + year_in_era / 4 - year_in_era / 100
+        + (153 * march_month + 2) / 5
+        + day
+        - 1
+        - 719_468;
     let millis = days * DAY_MS + ((hour * 60 + minute - offset) * 60 + second) * 1000 + fraction;
     (millis.abs() <= 8_640_000_000_000_000).then_some(millis)
 }
@@ -169,13 +178,15 @@ pub(super) fn mirror_payload(files: &files::Files, mirror: &str, owner: &str) ->
         return Err(format!("반입 목록 없음({rel}) — 반입이 끝나지 않았다"));
     }
     let document = parse_json(&files.read(&rel)?, &rel)?;
-    let entries: Vec<(String, String)> =
-        serde_json::from_value(document["entries"].clone()).map_err(|_| format!("반입 목록 형식 오류: {rel}"))?;
+    let entries: Vec<(String, String)> = serde_json::from_value(document["entries"].clone())
+        .map_err(|_| format!("반입 목록 형식 오류: {rel}"))?;
     for (path, want) in &entries {
         files::safe(path)?;
         let source = format!("{base}/{path}");
         if !files.exists(&source)? || digest(&files.read(&source)?) != *want {
-            return Err(format!("미러 payload 불일치(반입 미완 또는 손상): {source}"));
+            return Err(format!(
+                "미러 payload 불일치(반입 미완 또는 손상): {source}"
+            ));
         }
     }
     Ok(payload_sha(entries))
@@ -184,6 +195,7 @@ pub(super) fn mirror_payload(files: &files::Files, mirror: &str, owner: &str) ->
 pub(crate) fn payload_sha(mut entries: Vec<(String, String)>) -> String {
     entries.sort_by(|a, b| utf16_cmp(&a.0, &b.0));
     digest(
-        crate::json(&serde_json::to_value(entries).expect("string pairs are serializable")).as_bytes(),
+        crate::json(&serde_json::to_value(entries).expect("string pairs are serializable"))
+            .as_bytes(),
     )
 }

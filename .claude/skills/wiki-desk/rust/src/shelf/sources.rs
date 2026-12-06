@@ -25,7 +25,9 @@ pub fn owner_of<'a>(source: &'a str, mirror_root: &str) -> &'a str {
 }
 
 pub fn mirror_root(contract: &Value) -> &str {
-    contract["node_mirror_root"].as_str().unwrap_or(DEFAULT_MIRROR_ROOT)
+    contract["node_mirror_root"]
+        .as_str()
+        .unwrap_or(DEFAULT_MIRROR_ROOT)
 }
 
 fn glob(pattern: &str) -> Result<Regex> {
@@ -121,7 +123,11 @@ impl Scopes<'_> {
             .map(|(_, tail)| tail);
         is_below(rel, self.wiki)
             || self.excluded.iter().any(in_exclusion)
-            || node_rel.is_some_and(|tail| self.excluded_from_nodes.iter().any(|excluded| is_below(tail, excluded)))
+            || node_rel.is_some_and(|tail| {
+                self.excluded_from_nodes
+                    .iter()
+                    .any(|excluded| is_below(tail, excluded))
+            })
             || has_blocked_part(rel)
             || name == ".env"
             || name.starts_with(".env.")
@@ -171,7 +177,11 @@ impl Scopes<'_> {
 }
 
 fn strings(value: &Value) -> impl Iterator<Item = &str> {
-    value.as_array().into_iter().flatten().filter_map(Value::as_str)
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 pub(super) fn list(files: &files::Files, contract: &Value) -> Result<Vec<String>> {
@@ -180,7 +190,9 @@ pub(super) fn list(files: &files::Files, contract: &Value) -> Result<Vec<String>
         mirror: mirror_root(contract),
         excluded: strings(&contract["excluded_roots"]).collect(),
         excluded_from_nodes: strings(&contract["node_intake_excluded"]).collect(),
-        suffixes: strings(&contract["source_suffixes"]).map(str::to_lowercase).collect(),
+        suffixes: strings(&contract["source_suffixes"])
+            .map(str::to_lowercase)
+            .collect(),
     };
     let mut collected = HashSet::new();
     for dir in strings(&contract["source_roots"]) {

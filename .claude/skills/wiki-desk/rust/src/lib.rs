@@ -1,17 +1,17 @@
 //! Wiki-desk's shelf, search, transport, persisted formats and publication names.
 pub mod accessor;
+pub mod cli;
 pub mod contract;
 pub mod doc_naming;
 pub mod frontmatter;
 pub mod gateway;
-pub mod remote;
+mod json_input;
+mod markdown;
 pub mod okf;
 pub mod publication;
-pub mod shelf;
-pub mod cli;
+pub mod remote;
 pub mod search;
-mod markdown;
-mod json_input;
+pub mod shelf;
 
 use json_input::parse_json;
 
@@ -33,7 +33,10 @@ fn nonempty(value: &Value) -> bool {
 // JavaScript enumerates array-index properties ahead of the other insertion-ordered keys.
 fn entries(object: &Object) -> Vec<(&String, &Value)> {
     fn index(key: &str) -> u32 {
-        key.parse::<u32>().ok().filter(|n| n.to_string() == key).unwrap_or(u32::MAX)
+        key.parse::<u32>()
+            .ok()
+            .filter(|n| n.to_string() == key)
+            .unwrap_or(u32::MAX)
     }
     let mut entries: Vec<_> = object.iter().collect();
     entries.sort_by_key(|(key, _)| index(key));
@@ -56,11 +59,19 @@ fn number_text(number: &Number) -> String {
     if !(-6..21).contains(&exponent) {
         return format!("{mantissa}e{exponent:+}");
     }
-    let (sign, mantissa) = if let Some(digits) = mantissa.strip_prefix('-') { ("-", digits) } else { ("", mantissa) };
+    let (sign, mantissa) = if let Some(digits) = mantissa.strip_prefix('-') {
+        ("-", digits)
+    } else {
+        ("", mantissa)
+    };
     let digits = mantissa.replace('.', "");
     let point = exponent + 1;
     if point <= 0 {
-        return format!("{sign}0.{}{}", "0".repeat(point.unsigned_abs() as usize), digits);
+        return format!(
+            "{sign}0.{}{}",
+            "0".repeat(point.unsigned_abs() as usize),
+            digits
+        );
     }
     let point = point as usize;
     if point >= digits.len() {
@@ -78,7 +89,10 @@ fn render_json(value: &Value, depth: Option<usize>) -> String {
         if let Some(depth) = depth.filter(|_| !items.is_empty()) {
             let outer = "  ".repeat(depth);
             let inner = "  ".repeat(depth + 1);
-            format!("{open}\n{inner}{}\n{outer}{close}", items.join(&format!(",\n{inner}")))
+            format!(
+                "{open}\n{inner}{}\n{outer}{close}",
+                items.join(&format!(",\n{inner}"))
+            )
         } else {
             format!("{open}{}{close}", items.join(","))
         }
@@ -86,12 +100,22 @@ fn render_json(value: &Value, depth: Option<usize>) -> String {
     let nested = depth.map(|n| n + 1);
     match value {
         Value::Number(n) => number_text(n),
-        Value::Array(items) => join('[', ']', items.iter().map(|v| render_json(v, nested)).collect()),
+        Value::Array(items) => join(
+            '[',
+            ']',
+            items.iter().map(|v| render_json(v, nested)).collect(),
+        ),
         Value::Object(object) => {
             let space = if depth.is_some() { " " } else { "" };
             let pairs = entries(object)
                 .into_iter()
-                .map(|(key, value)| format!("{}:{space}{}", serde_json::to_string(key).unwrap(), render_json(value, nested)))
+                .map(|(key, value)| {
+                    format!(
+                        "{}:{space}{}",
+                        serde_json::to_string(key).unwrap(),
+                        render_json(value, nested)
+                    )
+                })
                 .collect();
             join('{', '}', pairs)
         }

@@ -32,18 +32,23 @@ impl<'a> Markdown<'a> {
             *line = line.strip_suffix('\r').unwrap_or(line);
         }
         let body_start = match locate(text) {
-            Located::Found { body_start_line, .. } => body_start_line - 1,
+            Located::Found {
+                body_start_line, ..
+            } => body_start_line - 1,
             _ => 0,
         };
         Self { lines, body_start }
     }
 
     pub(crate) fn scan(&self) -> impl Iterator<Item = (usize, Line<'a>)> + '_ {
-        static ATX: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\A {0,3}(#{1,6})(?:[ \t]+([^\r\n\u{2028}\u{2029}]*?))?[ \t]*\z").unwrap());
-        static CLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:\A|[ \t]+)#+\z").unwrap());
-        static FENCE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\A {0,3}(`{3,}|~{3,})([^\r\n\u{2028}\u{2029}]*)\z").unwrap());
+        static ATX: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A {0,3}(#{1,6})(?:[ \t]+([^\r\n\u{2028}\u{2029}]*?))?[ \t]*\z").unwrap()
+        });
+        static CLOSING: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?:\A|[ \t]+)#+\z").unwrap());
+        static FENCE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\A {0,3}(`{3,}|~{3,})([^\r\n\u{2028}\u{2029}]*)\z").unwrap()
+        });
         let mut fence: Option<(u8, usize)> = None;
         self.lines
             .iter()
@@ -70,7 +75,10 @@ impl<'a> Markdown<'a> {
                     _ => {
                         if let Some(m) = ATX.captures(line).unwrap() {
                             let title = m.get(2).map_or("", |m| m.as_str());
-                            let end = CLOSING.find(title).unwrap().map_or(title.len(), |m| m.start());
+                            let end = CLOSING
+                                .find(title)
+                                .unwrap()
+                                .map_or(title.len(), |m| m.start());
                             Line::Heading(Heading {
                                 level: m[1].len(),
                                 title: trim(&title[..end]),
@@ -100,7 +108,10 @@ impl<'a> Markdown<'a> {
                 roots.push(HeadingNode::preamble(self.body_start + 1, line - 1));
             }
             first = false;
-            while stack.last().is_some_and(|parent| parent.level >= heading.level) {
+            while stack
+                .last()
+                .is_some_and(|parent| parent.level >= heading.level)
+            {
                 finish_heading(&mut stack, &mut roots, line - 1);
             }
             stack.push(HeadingNode {
@@ -148,15 +159,25 @@ impl HeadingNode<'_> {
     }
 }
 
-fn finish_heading<'a>(stack: &mut Vec<HeadingNode<'a>>, roots: &mut Vec<HeadingNode<'a>>, end: usize) {
+fn finish_heading<'a>(
+    stack: &mut Vec<HeadingNode<'a>>,
+    roots: &mut Vec<HeadingNode<'a>>,
+    end: usize,
+) {
     let mut node = stack.pop().unwrap();
     node.end = end;
-    stack.last_mut().map_or(roots, |parent| &mut parent.children).push(node);
+    stack
+        .last_mut()
+        .map_or(roots, |parent| &mut parent.children)
+        .push(node);
 }
 
 pub(crate) fn heading_path<'a>(mut tree: &[HeadingNode<'a>], line: usize) -> Vec<&'a str> {
     let mut path = Vec::new();
-    while let Some(node) = tree.iter().find(|node| node.start <= line && line <= node.end) {
+    while let Some(node) = tree
+        .iter()
+        .find(|node| node.start <= line && line <= node.end)
+    {
         if node.level != 0 {
             path.push(node.title);
         }

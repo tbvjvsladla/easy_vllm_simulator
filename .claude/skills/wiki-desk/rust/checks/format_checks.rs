@@ -32,7 +32,10 @@ fn location(text: &str) -> Value {
     match fm::locate(text) {
         fm::Located::None => json!({"kind": "none", "bodyStartLine": 1}),
         fm::Located::Unclosed => json!({"kind": "unclosed", "bodyStartLine": 1}),
-        fm::Located::Found { raw, body_start_line } => {
+        fm::Located::Found {
+            raw,
+            body_start_line,
+        } => {
             json!({"kind": "found", "raw": raw, "bodyStartLine": body_start_line})
         }
     }
@@ -41,10 +44,18 @@ fn location(text: &str) -> Value {
 fn frontmatter(text: &str) -> Value {
     match fm::split_frontmatter(text) {
         fm::Frontmatter::None => json!({"kind": "none", "bodyStartLine": 1}),
-        fm::Frontmatter::Error { raw, error, body_start_line } => {
+        fm::Frontmatter::Error {
+            raw,
+            error,
+            body_start_line,
+        } => {
             json!({"kind": "error", "raw": raw, "error": error, "bodyStartLine": body_start_line})
         }
-        fm::Frontmatter::Ok { raw, data, body_start_line } => {
+        fm::Frontmatter::Ok {
+            raw,
+            data,
+            body_start_line,
+        } => {
             json!({"kind": "ok", "raw": raw, "data": data, "bodyStartLine": body_start_line})
         }
     }
@@ -65,7 +76,11 @@ fn contract_fixture(args: &Value) -> Result<Value, String> {
     let field = keys.pop().unwrap();
     let mut target = &mut value;
     for key in keys {
-        target = if let Ok(index) = key.parse::<usize>() { &mut target[index] } else { &mut target[key] };
+        target = if let Ok(index) = key.parse::<usize>() {
+            &mut target[index]
+        } else {
+            &mut target[key]
+        };
     }
     if let Some(replacement) = change.get(1) {
         target[field] = replacement.clone();
@@ -78,7 +93,14 @@ fn contract_fixture(args: &Value) -> Result<Value, String> {
 fn eval(op: &str, args: &Value) -> Value {
     let text = || string(&args[0]);
     let ext = |at: usize, default| args[at].as_str().unwrap_or(default);
-    let occupied = |at: usize| args[at].as_array().into_iter().flatten().map(string).collect::<Vec<_>>();
+    let occupied = |at: usize| {
+        args[at]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(string)
+            .collect::<Vec<_>>()
+    };
     let error_or_data = |raw: &str| match fm::try_parse_yaml(raw) {
         Ok(data) => json!({"data": data}),
         Err(error) => json!({"error": error}),
@@ -94,7 +116,13 @@ fn eval(op: &str, args: &Value) -> Value {
         "validateTopic" => naming(names::validate_topic(&args[0]).map(|_| ())),
         "isDatedDocBasename" => result(Ok(names::is_dated_doc_basename(text(), string(&args[1])))),
         "kstTokens" => result(Ok(names::kst_tokens(&args[0]))),
-        "datedDocBasename" => naming(names::dated_doc_basename(text(), &args[1], &args[2], &occupied(3), ext(4, "md"))),
+        "datedDocBasename" => naming(names::dated_doc_basename(
+            text(),
+            &args[1],
+            &args[2],
+            &occupied(3),
+            ext(4, "md"),
+        )),
         "simlogDirname" => naming(names::simlog_dirname(&args[0], &args[1], &occupied(2))),
         "reportBasename" => naming(names::report_basename(&args[0], ext(1, "html"))),
         "patterns" => result(Ok(names::patterns())),
@@ -103,7 +131,9 @@ fn eval(op: &str, args: &Value) -> Value {
         "roundTrip" => result(okf::round_trip(text())),
         "trust" => result(fm::parse_yaml(text()).map(|data| okf::trust_tier(&data))),
         "parsedCard" => result(okf::parse_card(text(), string(&args[1]))),
-        "rerender" => result(okf::parse_card(text(), string(&args[1])).and_then(|card| okf::render_card(&card))),
+        "rerender" => result(
+            okf::parse_card(text(), string(&args[1])).and_then(|card| okf::render_card(&card)),
+        ),
         "card" => {
             let contract = contract::parse_contract(VALID.as_bytes()).unwrap();
             let authority = serde_json::from_value(contract["authority_rules"][0].clone()).unwrap();
@@ -127,9 +157,13 @@ fn eval(op: &str, args: &Value) -> Value {
 fn equivalent(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equivalent(a, b)),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equivalent(a, b))
+        }
         (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| equivalent(a, b)))
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| equivalent(a, b)))
         }
         _ => a == b,
     }

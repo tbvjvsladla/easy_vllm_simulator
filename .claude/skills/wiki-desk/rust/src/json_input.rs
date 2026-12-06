@@ -49,7 +49,8 @@ fn syntax_error(text: &str, error: &serde_json::Error) -> String {
             "Expected property name or '}'"
         }
         "key must be a string" | "trailing comma"
-            if prior.ends_with(',') && (code != "trailing comma" || text[at..].starts_with('}')) =>
+            if prior.ends_with(',')
+                && (code != "trailing comma" || text[at..].starts_with('}')) =>
         {
             "Expected double-quoted property name"
         }
@@ -60,7 +61,9 @@ fn syntax_error(text: &str, error: &serde_json::Error) -> String {
             return location("Unexpected non-whitespace character after JSON", at)
                 .replace("after JSON in JSON", "after JSON")
         }
-        "control character (\\u0000-\\u001F) found while parsing a string" => "Bad control character in string literal",
+        "control character (\\u0000-\\u001F) found while parsing a string" => {
+            "Bad control character in string literal"
+        }
         "invalid escape" => "Bad escaped character",
         "invalid unicode code point" => "Bad Unicode escape",
         "EOF while parsing a string" if !prior.ends_with('\\') => "Unterminated string",
@@ -89,7 +92,10 @@ fn unexpected(text: &str, at: usize, eof: bool) -> String {
         let end = units.len().min(at + 10);
         let left = if start == 0 { "" } else { "..." };
         let right = if end == units.len() { "" } else { "..." };
-        format!("{left}\"{}\"{right}", String::from_utf16_lossy(&units[start..end]))
+        format!(
+            "{left}\"{}\"{right}",
+            String::from_utf16_lossy(&units[start..end])
+        )
     };
     format!("Unexpected token '{char_at}', {snippet} is not valid JSON")
 }

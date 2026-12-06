@@ -31,7 +31,8 @@ fn blocks(markdown: &Markdown<'_>) -> Vec<Block> {
     let mut current: Option<Block> = None;
     let mut in_fence = false;
     let mut heading_only = false;
-    let flush = |blocks: &mut Vec<Block>, current: &mut Option<Block>| blocks.extend(current.take());
+    let flush =
+        |blocks: &mut Vec<Block>, current: &mut Option<Block>| blocks.extend(current.take());
     for (line, kind) in markdown.scan() {
         match kind {
             Line::Fence if in_fence => {
@@ -42,7 +43,10 @@ fn blocks(markdown: &Markdown<'_>) -> Vec<Block> {
             }
             Line::Heading(_) => {
                 flush(&mut blocks, &mut current);
-                current = Some(Block { start: line, end: line });
+                current = Some(Block {
+                    start: line,
+                    end: line,
+                });
                 heading_only = true;
                 continue;
             }
@@ -60,7 +64,12 @@ fn blocks(markdown: &Markdown<'_>) -> Vec<Block> {
             }
             _ => {}
         }
-        current.get_or_insert(Block { start: line, end: line }).end = line;
+        current
+            .get_or_insert(Block {
+                start: line,
+                end: line,
+            })
+            .end = line;
         heading_only = false;
     }
     flush(&mut blocks, &mut current);
