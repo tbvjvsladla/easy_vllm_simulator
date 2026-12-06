@@ -81,15 +81,15 @@ option wins, no abbreviations, `-h`/`--help` on stdout with exit 0 (`--help` add
 
 - `cli_golden` exercises the policy registry and harness launchers against fixture repositories, checking exit codes,
   JSON violation identities and the failure channel.
-- `schema_v3_checks` — the tracked schema accepts the tracked registry (version 4) and refuses the version-2 fields
+- `schema_v3_checks`. The tracked schema accepts the tracked registry (version 4) and refuses the version-2 fields
   `added_at`, `last_reproduced`, `review` and `schema_version` 2.
-- `evidence_kinds_checks` — contract tests of the version-4 evidence shape (accepted/refused non-file evidence, admitted
+- `evidence_kinds_checks` exercises the version-4 evidence contract (accepted/refused non-file evidence, admitted
   kinds, the predicate rule, claim_bindings closure), the registry-derived predicate set, the removal artifact without a
   digest, and the key lines of `--help` (fixtures are built inside the tests).
-- `citations_golden` — `scan_policy_citations` / `citation_violations` vs. `checks/data/citations.json`
-  (frozen — capture tool retired).
-- `harness_checks` — stage order / exit-code mapping with fake stage launchers.
-- `caller_contract` — what the callers rely on: help exit 0, usage errors exit 2 (the envelope's keys for
+- `citations_golden`. `scan_policy_citations` / `citation_violations` vs. `checks/data/citations.json`
+  (frozen, capture tool retired).
+- `harness_checks` uses fake launchers to exercise stage order and exit-code mapping.
+- `caller_contract` checks help exit 0 and usage errors exit 2 (the envelope's keys for
   `policy_registry`), `--opt=value`, the last repeat, `--self-test` position, and every caller's command shape.
 
 The citation fixtures exercise the current scanner's tokens, line numbers and diagnostics. The checks never run Python.

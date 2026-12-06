@@ -204,7 +204,7 @@ Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-2
 ### 출력 형식
 
 - **출력 형식**: 들여쓰기 2칸 pretty(`serde_json::to_writer_pretty`)는 Python `indent=2`와 같은 배치다. 기본 `json.dumps`(`", "`·`": "` 구분자)와
-  `ensure_ascii=True`(비ASCII `\uXXXX`)는 바이트가 달라진다 — L2이므로 허용하고, 바이트 골든은 재기준선한다. 셸 소비자가 grep·sed하는 JSON 줄(L1, `consumers.md` 「텍스트로 읽는 JSON」)은 키와 값을 한 줄에 둔다.
+  `ensure_ascii=True`(비ASCII `\uXXXX`)는 바이트가 달라진다. L2이므로 허용하고, 바이트 골든은 재기준선한다. 셸 소비자가 grep·sed하는 JSON 줄(L1, `consumers.md` 「텍스트로 읽는 JSON」)은 키와 값을 한 줄에 둔다.
 - **float 표기**: Python `repr` 최단 왕복과 `serde_json`(ryu) 최단 왕복은 값이 같고 지수 표기만 다르다(`1e-05` 대 `1e-5`). L2.
 - 지금 쓰기 함수 사용 수(소비 크레이트, `checks/` 밖): `dumps_ascii` 176, `dumps_pretty` 91, `dumps_unicode` 79, `dumps_indented` 13, `dumps_ascii_tight` 9, `json_dump_chunks` 4.
 
@@ -234,13 +234,13 @@ Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-2
 | `!!float nan`(점 없는 `nan`) | **`BadValue`**(`parse_f64`가 숫자 없는 `nan`을 받지 않는다 `:62-72`). base(PyYAML)는 NaN | 태그 붙은 스칼라는 그 태그의 core 해소로 판정하고(「Yaml→값 변환」 7), `nan`은 core float 모양이 아니므로 입력 오류 | strictness. Y07·LM24 |
 | 타임스탬프(`2026-01-01`) | 문자열 | 그대로 | date 타입(`Opaque`)을 버린다. 날짜 비교가 필요한 소비자는 문자열을 명시적으로 파싱한다 |
 | 병합 키 `<<` | 일반 문자열 키(병합 없음). 한 매핑의 두 번째 `<<`는 중복 키 오류(`:217-228`) | **h15: 변환층이 병합한다**(「Yaml→값 변환」 8). 둘째 `<<`도 병합이고 중복 검사에서 뺀다. YAML 1.2 밖의 명시적 확장이다 | 지금 로더와 같은 값. compose 두 파일·LM09 |
-| 중복 키 | `ScanError` "duplicated key in mapping"(`:217-227`) | 거부 그대로 | PyYAML은 뒤 값이 이긴다. 입력 오류(종료 2) — strictness. YT13 |
+| 중복 키 | `ScanError` "duplicated key in mapping"(`:217-227`) | 거부 그대로 | PyYAML은 뒤 값이 이긴다. 입력 오류(종료 2), strictness. YT13 |
 | 태그 | 스칼라는 다음과 같다. plain 스칼라의 `tag:yaml.org,2002:` `bool`·`int`·`float`·`null`만 해석하고 맞지 않는 값은 `BadValue`다. 그 밖의 접미(`binary`·`timestamp`·`python/…`)와 다른 핸들은 **문자열로 두고 태그를 버린다**(`:150-185`). plain이 아닌 스칼라는 태그와 상관없이 문자열이다(`:151`). 컬렉션 태그는 버린다(`:136-142`). 비특정 `!`(handle 빈 값·suffix `!`)와 verbatim `!<…>`(handle 빈 값)도 core 핸들이 아니므로 문자열이 된다(`scanner.rs:1136-1155`) | 「Yaml→값 변환」 4·5·7: 받는 태그는 core 7과 키 태그 둘(`<<`의 `!!merge`, `=`의 `!!value`)이다. verbatim core 태그는 shorthand와 같다. 비특정 `!` 스칼라, 그 밖의 태그, 태그와 노드 종류의 불일치는 입력 오류다. 태그 붙은 스칼라는 스타일과 상관없이 그 태그의 core 해소로 판정한다. `Yaml`에는 태그가 남지 않으므로 c30은 `yaml_rust2::parser::MarkedEventReceiver`를 직접 구현한다 | strictness(`!!binary`·`!!set`·`!!omap`·`!!timestamp`·`!!pairs`, 비특정 `!` 스칼라, base만 받던 태그 스칼라 텍스트). python 태그는 지금도 거부라 보존된다(IO09·LM13). `!!binary`·`!!set`·`!!omap`은 퇴역 |
 | 별칭·순환 | 별칭은 앵커 값의 복사본이다(`:189-196`). 앵커는 노드가 끝날 때 등록된다(`:202-205`). 그래서 자기 안을 가리키는 별칭은 `BadValue`다. 정의되지 않은 앵커는 파서 오류다(`parser.rs:674-681`) | 「Yaml→값 변환」 9: 열린 노드를 가리키는 별칭(순환)은 입력 오류 | PyYAML은 순환 구조를 만든다. strictness. YT15·YT16·R48K07·X10·LM22 |
 | 앵커 재정의(같은 이름 두 번) | 받는다. 파서가 새 id를 주고 뒤 별칭은 새 값을 가리킨다(`parser.rs:657-667`). `Event`에 이름이 없다 | 「Yaml→값 변환」 2: Scanner 선행 훑기로 거부 | base가 거부한다(`compose.rs:136-148`). 거부 보존. 입력 0건 |
 | 값 자리 plain `=` | 문자열 `"="` | 「Yaml→값 변환」 6: 입력 오류. 키 자리는 문자열 키 `"="` | base가 값 자리에서 거부한다(`compose.rs:775-783`). 거부 보존. 입력 0건 |
 | 부호 두 번·부호 붙은 16진·8진(`+-5`, `++5`, `0x-1`, `0o+7`) | 정수(`from_str` `:690-704`: `+`를 벗긴 뒤 `parse::<i64>`, `from_str_radix`가 부호를 받는다) | 「Yaml→값 변환」 6: core 정규식으로 직접 해소하므로 문자열 | base(1.1)도 문자열. 보존. 입력 0건 |
-| 1.1 문자열 → 1.2 실수(`1e5`, `1.0e5`, `1E5` — 1.1 float 정규식은 점과 부호 있는 지수가 필요하다) | Real(`parse_f64`가 Rust `f64` 파싱을 쓴다 `:62-72`) | core float → `f64` | 값이 문자열에서 수로 바뀐다. `yaml-1.2`. 하네스 로더 입력 0건(`runs/r4-sweep/yaml_tag_scan.out`) |
+| 1.1 문자열 → 1.2 실수(`1e5`, `1.0e5`, `1E5`, 1.1 float 정규식은 점과 부호 있는 지수가 필요하다) | Real(`parse_f64`가 Rust `f64` 파싱을 쓴다 `:62-72`) | core float → `f64` | 값이 문자열에서 수로 바뀐다. `yaml-1.2`. 하네스 로더 입력 0건(`runs/r4-sweep/yaml_tag_scan.out`) |
 | 문서 수 | `load_from_str` → `Vec<Yaml>`. 빈 입력·주석만은 문서 0개, `---`만은 `[Null]`, 여럿은 여럿이다 | 0개 → Null(PyYAML `safe_load`의 None), 1개 → 그 값, 2개 이상 → 입력 오류(PyYAML `ComposerError`와 같다) | 보존. IO06·IO07·LM03·LM04, LM10 |
 | BOM | 맨 앞 U+FEFF를 벗기지 않는다(`scanner.rs:828` TODO). BOM 처리는 `encoding` 기능의 `YamlDecoder` 몫인데(`yaml.rs:392`) `default-features = false`라 없다 | 입력 맨 앞 U+FEFF 하나를 벗긴다(PyYAML 스캐너와 같다) | 보존. IO12·LM15 |
 | 출력 불가 문자 | 스캐너가 c-printable을 검사하지 않는다(`char_traits.rs:114-122`는 emitter 쪽) | PyYAML Reader의 printable 집합 밖 문자는 입력 오류다. 대상은 탭·LF·CR을 뺀 C0, DEL, NEL을 뺀 C1, U+FFFE·U+FFFF다 | 보존. LM29 |
@@ -339,14 +339,14 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 
 | 처분 | 픽스처(base 기대) | 이유 |
 |---|---|---|
-| 손대지 않음 — 변환층 보존 | IO06·IO07(종료 4), LM03·LM04(`{}`) | 문서 0개 → Null, 소비자의 `or {}` |
-| 손대지 않음 — 변환층 보존 | IO12(종료 0), LM15(값) | BOM 하나를 벗긴다 |
-| 손대지 않음 — 변환층 보존 | LM09(병합된 값) | h15 병합. 1회차의 퇴역에서 뺐다 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO09(종료 2), LM13(`RAISED`) | core 밖 태그(python) 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | LM10(`RAISED`) | 문서 2개 이상 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | LM29(`RAISED`) | printable 집합 밖 문자(`"\x01"`) 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO11·X13·X14(종료 2), LM14·LM27(`RAISED`) | 비UTF-8 거부 |
-| 손대지 않음 — 변환층 거부로 base 종료 코드 보존 | IO08·IO10·QYa·QYb·R48K01(종료 2), LM11·LM12(`RAISED`) | 문법 오류. c31이 실행으로 확인 |
+| 손대지 않음, 변환층 보존 | IO06·IO07(종료 4), LM03·LM04(`{}`) | 문서 0개 → Null, 소비자의 `or {}` |
+| 손대지 않음, 변환층 보존 | IO12(종료 0), LM15(값) | BOM 하나를 벗긴다 |
+| 손대지 않음, 변환층 보존 | LM09(병합된 값) | h15 병합. 1회차의 퇴역에서 뺐다 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO09(종료 2), LM13(`RAISED`) | core 밖 태그(python) 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | LM10(`RAISED`) | 문서 2개 이상 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | LM29(`RAISED`) | printable 집합 밖 문자(`"\x01"`) 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO11·X13·X14(종료 2), LM14·LM27(`RAISED`) | 비UTF-8 거부 |
+| 손대지 않음, 변환층 거부로 base 종료 코드 보존 | IO08·IO10·QYa·QYb·R48K01(종료 2), LM11·LM12(`RAISED`) | 문법 오류. c31이 실행으로 확인 |
 | 퇴역 | Y03·Y04·Y06·YT20·R48K05(종료 1, Traceback), Y05(종료 0) | `!!binary` 거부 → 종료 2 |
 | 퇴역 | YT21(종료 1), YT22(종료 0) | `!!set`·`!!omap` 거부 |
 | 퇴역 | G31(종료 1), G32(종료 5), Y07(종료 0), LM24(값 → `RAISED`) | 비유한 실수 거부(`.nan`·`.inf`, `!!float nan`) |

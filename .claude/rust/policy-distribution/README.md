@@ -32,7 +32,7 @@ codes and result shape are unchanged, only the child argv differs (the report ne
 | `production_companion_predicates` | `python3 -m unittest discover -s <dir> -p '*_predicate.py'` | every `<dir>/*_predicate.sh` in name order, first failure's code; exit 5 (unittest "no tests") when there is none |
 
 Every other bundle's program (hint.sh, render_sub_env.sh, manifest_contract.sh, … and all `.sh` self-tests) also runs through
-its Rust launcher (`bash <dir>/<x>.sh`; was `python3 <x>.py`, plan_26111615 — the `.py` programs are deleted).
+its Rust launcher (`bash <dir>/<x>.sh`; was `python3 <x>.py`, plan_26111615, the `.py` programs are deleted).
 
 Residual divergences (no gate decision on the repository's inputs depends on them; each is pinned by a check or noted):
 - shipped-python `assert` scan: a keyword lexer (comments, all string forms incl. PEP 701 f-strings), not `ast.parse`;
@@ -46,10 +46,10 @@ Residual divergences (no gate decision on the repository's inputs depends on the
 
 ## Library (for `policy-selftest`'s runtime_selftest port)
 
-- `policy_distribution::run(name, argv, expected, cwd, env_overrides) -> PyValue` — `_run`.
-- `policy_distribution::policy_registry_check(policy_runner, repo, |name, argv, expected| …)` — `_policy_registry_check`
+- `policy_distribution::run(name, argv, expected, cwd, env_overrides) -> PyValue`. `_run`.
+- `policy_distribution::policy_registry_check(policy_runner, repo, |name, argv, expected| …)`. `_policy_registry_check`
   through the given `_run` (`verify_with` passes the `run` of its hooks).
-- `policy_distribution::verify_with(repo, &Hooks{run, gitless, flag_issued})` — `verify()` with its three
+- `policy_distribution::verify_with(repo, &Hooks{run, gitless, flag_issued})`. `verify()` with its three
   side-effecting seams injectable.
 
 ## Checks
