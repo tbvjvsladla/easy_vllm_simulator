@@ -28,7 +28,7 @@ impl SchemaErrorKind {
     }
 }
 
-/// An exception the owner raises on a schema it cannot read.
+/// An exception the owner raises on a schema it cannot read: Python class name and text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaError {
     kind: SchemaErrorKind,

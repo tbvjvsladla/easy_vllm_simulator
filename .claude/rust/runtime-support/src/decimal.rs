@@ -167,7 +167,7 @@ impl NumberErrorKind {
     }
 }
 
-/// A numeric failure and its diagnostic.
+/// A Python exception: its class name and `str(exception)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberError {
     kind: NumberErrorKind,

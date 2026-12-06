@@ -15,7 +15,7 @@ use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
 use agent_runtime_support::serde_json::{Map, Value};
 use agent_runtime_support::yaml;
-use role_contract::turn_budget::{Failure, RaisedKind};
+use role_contract::turn_budget::Failure;
 use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -111,10 +111,10 @@ fn traceback(line: &str) -> Exit {
 
 fn failure(f: Failure) -> Exit {
     let Failure::Raised(r) = f;
-    match r.kind() {
-        RaisedKind::Exit(1) => Exit::Msg(r.message_text()),
-        RaisedKind::Exit(status) => Exit::Code(status),
-        _ => traceback(&format!("{}: {}", r.class, r.message_text())),
+    if r.is_system_exit() {
+        Exit::Msg(r.message_text())
+    } else {
+        traceback(&format!("{}: {}", r.class, r.message_text()))
     }
 }
 

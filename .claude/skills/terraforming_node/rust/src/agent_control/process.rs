@@ -23,7 +23,7 @@ pub enum OsErrorKind {
     Io,
 }
 
-/// A process launch error with the original errno, strerror and filename.
+/// An `OSError` the original would see: class name, errno, strerror and `filename`.
 #[derive(Debug, Clone)]
 pub struct OsErr {
     kind: OsErrorKind,
