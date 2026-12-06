@@ -51,7 +51,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | 기계 텍스트(JSON·YAML 값, reason code, 메시지, manifest 값) | `String`·`&str` | 경계에서 오류(입력 오류 → 종료 2). surrogateescape로 숨겨 나르지 않는다 |
 | 식별자(node_id, topology, campaign·cell id, 모델 이름, 태그 이름, 브랜치 이름) | `String`, 경계에서 닫힌 문자 집합 검사(지금 각 bin의 정규식) | 입력 오류(종료 2). 경로 조각으로 쓸 때만 `Path::new(&id)` |
 | 파일 경로·파일명 | `PathBuf`·`&Path`(`OsString` 기반) | 그대로 나른다. `String`으로 바꾸지 않는다 |
-| 경로를 기계 출력(JSON 값·키, L1 줄)에 쓸 때 | `path.to_str()` | `None`이면 오류(입력 오류 → 종료 2). `to_string_lossy`로 U+FFFD를 섞어 내지 않는다 |
+| 경로를 기계 출력(JSON 값·키, L1 줄)에 쓸 때 | `path.to_str()` | `None`이면 오류(입력 오류 → 종료 2). `to_string_lossy`로 U+FFFD를 섞어 내지 않는다. 아래 recipe JSON 예외 적용 |
 | 경로를 사람용 메시지에 쓸 때 | `path.display()` | 손실 표시 허용(L3) |
 | argv | `std::env::args_os()` → clap(`value_parser!(PathBuf)`는 경로, `String`은 텍스트) | 텍스트 인자의 비UTF-8은 clap 사용법 오류(종료 2). `std::env::args()`는 쓰지 않는다(비UTF-8에서 panic) |
 | 환경 변수(경로) | `std::env::var_os` | 그대로 `PathBuf` |
@@ -59,6 +59,10 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 | 바이트 데이터(해시 대상, 로그 원문) | `Vec<u8>`·`&[u8]` | 해당 없음 |
 | 바이트 스트림 경로(stdin→stdout 원문 전달, 파일 목록을 줄로 나르는 파이프, 해시·복사 대상) | `std::io::Read`/`Write`·`Vec<u8>`, 줄 나눔은 `split(b'\n')` | 텍스트로 디코딩하지 않는다. 원문 바이트를 그대로 나른다 |
 | 로그·진단에 외부 텍스트를 담을 때(자식 프로세스 stderr 꼬리 등) | `String::from_utf8_lossy` | 허용(L3). 단 그 줄을 소비자가 기계로 읽으면(L1) 손실 변환을 쓰지 않는다 |
+
+Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`). `crosscheck_model_card`의 `model`,
+`parse_model_config`의 `model_path_container`·`model_path_host`·`model_id`, `escalation_predicate`의 `evidence_source`,
+`parse_vllm_log`의 `attention_backend_used`와 `raw_matched.attention_backend_used`는 비UTF-8 원시 바이트를 출력에 그대로 쓴다.
 
 - 지금은 세 관례가 섞여 있다: surrogateescape `PyStr`(sweep-stop 41·recipe 17·upstream 10 파일), `to_string_lossy`(policy-gate·policy-selftest·terraforming),
   `std::env::args()`(policy-audit·distribution·publisher·predicates·hint-publisher와 `*_api`·`*_bench` bin들). 이전한 크레이트는 위 표 하나로 맞춘다.
