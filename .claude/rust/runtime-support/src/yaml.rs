@@ -48,14 +48,20 @@ pub struct YamlError {
 
 impl YamlError {
     fn at(message: impl Into<String>, mark: Marker) -> YamlError {
-        YamlError { message: message.into(), line: Some(mark.line()), column: Some(mark.col() + 1) }
+        YamlError {
+            message: message.into(),
+            line: Some(mark.line()),
+            column: Some(mark.col() + 1),
+        }
     }
 }
 
 impl fmt::Display for YamlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.line, self.column) {
-            (Some(line), Some(column)) => write!(f, "{} at line {line} column {column}", self.message),
+            (Some(line), Some(column)) => {
+                write!(f, "{} at line {line} column {column}", self.message)
+            }
             (Some(line), None) => write!(f, "{} at line {line}", self.message),
             _ => f.write_str(&self.message),
         }
@@ -72,7 +78,9 @@ pub fn from_str(text: &str) -> Result<Value, YamlError> {
     // The event stream is pulled one event at a time (not through `Parser::load`, which recurses natively with nesting and
     // would not stop at the first refused event).
     loop {
-        let (event, mark) = parser.next_token().map_err(|e| YamlError::at(scan_message(&e), *e.marker()))?;
+        let (event, mark) = parser
+            .next_token()
+            .map_err(|e| YamlError::at(scan_message(&e), *e.marker()))?;
         let end = matches!(event, Event::StreamEnd);
         builder.on_event(event, mark);
         if let Some(error) = builder.error.take() {
@@ -93,8 +101,14 @@ pub fn from_slice(bytes: &[u8]) -> Result<Value, YamlError> {
             let valid = e.valid_up_to();
             let prefix = &bytes[..valid];
             let line = prefix.iter().filter(|b| **b == b'\n').count() + 1;
-            let line_start = prefix.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-            let column = String::from_utf8_lossy(&prefix[line_start..]).chars().count() + 1;
+            let line_start = prefix
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            let column = String::from_utf8_lossy(&prefix[line_start..])
+                .chars()
+                .count()
+                + 1;
             Err(YamlError {
                 message: format!("invalid UTF-8 at byte {valid}"),
                 line: Some(line),
@@ -119,8 +133,18 @@ enum Pending {
 /// An open collection. `height` is the deepest nesting among the nodes placed in it so far (a scalar is 0, a collection one
 /// more than its deepest child), so a finished collection knows its own depth without walking it.
 enum Frame {
-    Seq { items: Vec<Value>, anchor: usize, height: usize },
-    Map { map: Map<String, Value>, merges: Vec<Value>, pending: Pending, anchor: usize, height: usize },
+    Seq {
+        items: Vec<Value>,
+        anchor: usize,
+        height: usize,
+    },
+    Map {
+        map: Map<String, Value>,
+        merges: Vec<Value>,
+        pending: Pending,
+        anchor: usize,
+        height: usize,
+    },
 }
 
 impl Frame {
@@ -177,14 +201,19 @@ fn resolve_plain(text: &str) -> Resolved {
 }
 
 fn float_value(n: f64) -> Result<Value, String> {
-    Number::from_f64(n).map(Value::Number).ok_or_else(|| "a NaN or infinite number cannot be held as a value".to_owned())
+    Number::from_f64(n)
+        .map(Value::Number)
+        .ok_or_else(|| "a NaN or infinite number cannot be held as a value".to_owned())
 }
 
 fn core_suffix(tag: &Tag) -> Result<&str, String> {
-    if tag.handle == CORE_TAG_HANDLE {
-        if matches!(tag.suffix.as_str(), "str" | "int" | "float" | "bool" | "null" | "map" | "seq") {
-            return Ok(&tag.suffix);
-        }
+    if tag.handle == CORE_TAG_HANDLE
+        && matches!(
+            tag.suffix.as_str(),
+            "str" | "int" | "float" | "bool" | "null" | "map" | "seq"
+        )
+    {
+        return Ok(&tag.suffix);
     }
     Err(format!("unsupported tag {}{}", tag.handle, tag.suffix))
 }
@@ -210,7 +239,14 @@ fn scalar_value(text: &str, style: TScalarStyle, tag: Option<&Tag>) -> Result<Va
         "int" => match resolve_plain(text) {
             Resolved::Int(n) => Ok(Value::Number(n.into())),
             Resolved::UInt(n) => Ok(Value::Number(n.into())),
-            Resolved::Float(n) if text.trim_start_matches(['+', '-']).bytes().all(|b| b.is_ascii_digit()) => float_value(n),
+            Resolved::Float(n)
+                if text
+                    .trim_start_matches(['+', '-'])
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
+            {
+                float_value(n)
+            }
             _ => Err(mismatch("int")),
         },
         "float" => match resolve_plain(text) {
@@ -255,14 +291,23 @@ impl Builder {
     fn spend(&mut self, nodes: usize, mark: Marker) -> bool {
         self.nodes = self.nodes.saturating_add(nodes);
         if self.nodes > MAX_NODES {
-            self.fail(format!("document expands to more than {MAX_NODES} nodes"), mark);
+            self.fail(
+                format!("document expands to more than {MAX_NODES} nodes"),
+                mark,
+            );
             return false;
         }
         true
     }
 
     fn awaiting_key(&self) -> bool {
-        matches!(self.stack.last(), Some(Frame::Map { pending: Pending::Key, .. }))
+        matches!(
+            self.stack.last(),
+            Some(Frame::Map {
+                pending: Pending::Key,
+                ..
+            })
+        )
     }
 
     /// Whether a node `depth` deep still fits under the open collections.
@@ -289,7 +334,13 @@ impl Builder {
                 *height = (*height).max(depth);
                 None
             }
-            Frame::Map { map, merges, pending, height, .. } => match std::mem::replace(pending, Pending::Key) {
+            Frame::Map {
+                map,
+                merges,
+                pending,
+                height,
+                ..
+            } => match std::mem::replace(pending, Pending::Key) {
                 Pending::Name(name) => {
                     if map.contains_key(&name) {
                         Some(format!("duplicate mapping key {name:?}"))
@@ -336,7 +387,13 @@ impl Builder {
 
     fn finish(&mut self, value: Value, depth: usize, anchor: usize, mark: Marker) {
         if anchor != 0 {
-            self.finished.insert(anchor, Anchored { value: value.clone(), depth });
+            self.finished.insert(
+                anchor,
+                Anchored {
+                    value: value.clone(),
+                    depth,
+                },
+            );
         }
         self.place(value, depth, mark);
     }
@@ -370,7 +427,14 @@ impl Builder {
     /// PyYAML's `flatten_mapping`: the merged keys come first, in the order their sources were taken, a later source
     /// overwriting the value of a key an earlier one gave; the explicit keys then overwrite in place or follow.
     fn close_map(&mut self, mark: Marker) {
-        let Some(Frame::Map { map, merges, anchor, height, .. }) = self.stack.pop() else {
+        let Some(Frame::Map {
+            map,
+            merges,
+            anchor,
+            height,
+            ..
+        }) = self.stack.pop()
+        else {
             self.fail("unbalanced mapping end", mark);
             return;
         };
@@ -409,7 +473,11 @@ impl MarkedEventReceiver for Builder {
                 }
             }
             Event::Scalar(text, style, anchor, tag) => {
-                if self.awaiting_key() && tag.is_none() && matches!(style, TScalarStyle::Plain) && text == "<<" {
+                if self.awaiting_key()
+                    && tag.is_none()
+                    && matches!(style, TScalarStyle::Plain)
+                    && text == "<<"
+                {
                     if let Some(Frame::Map { pending, .. }) = self.stack.last_mut() {
                         *pending = Pending::Merge;
                     }
@@ -427,7 +495,13 @@ impl MarkedEventReceiver for Builder {
                 };
                 if self.awaiting_key() {
                     if anchor != 0 {
-                        self.finished.insert(anchor, Anchored { value: value.clone(), depth: 0 });
+                        self.finished.insert(
+                            anchor,
+                            Anchored {
+                                value: value.clone(),
+                                depth: 0,
+                            },
+                        );
                     }
                     self.take_key(value, mark);
                 } else {
@@ -459,15 +533,33 @@ impl MarkedEventReceiver for Builder {
                 }
             }
             Event::SequenceStart(anchor, tag) => {
-                self.open(Frame::Seq { items: Vec::new(), anchor, height: 0 }, tag.as_ref(), "seq", mark);
+                self.open(
+                    Frame::Seq {
+                        items: Vec::new(),
+                        anchor,
+                        height: 0,
+                    },
+                    tag.as_ref(),
+                    "seq",
+                    mark,
+                );
             }
             Event::SequenceEnd => match self.stack.pop() {
-                Some(Frame::Seq { items, anchor, height }) => self.finish(Value::Array(items), 1 + height, anchor, mark),
+                Some(Frame::Seq {
+                    items,
+                    anchor,
+                    height,
+                }) => self.finish(Value::Array(items), 1 + height, anchor, mark),
                 _ => self.fail("unbalanced sequence end", mark),
             },
             Event::MappingStart(anchor, tag) => {
-                let frame =
-                    Frame::Map { map: Map::new(), merges: Vec::new(), pending: Pending::Key, anchor, height: 0 };
+                let frame = Frame::Map {
+                    map: Map::new(),
+                    merges: Vec::new(),
+                    pending: Pending::Key,
+                    anchor,
+                    height: 0,
+                };
                 self.open(frame, tag.as_ref(), "map", mark);
             }
             Event::MappingEnd => self.close_map(mark),
@@ -597,7 +689,9 @@ fn number_text(number: &Number) -> String {
 /// take it as a float.
 fn float_text(n: f64) -> String {
     let text = format!("{n:?}");
-    let Some((mantissa, exponent)) = text.split_once('e') else { return text };
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
     let (sign, digits) = match exponent.strip_prefix('-') {
         Some(digits) => ('-', digits),
         None => ('+', exponent),
@@ -623,7 +717,9 @@ fn needs_escape(c: char) -> bool {
 /// non-ASCII space or line separator sent to a quoted form instead).
 fn plain_grammar(text: &str) -> bool {
     let mut chars = text.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     let second_is_space = chars.next().is_none_or(char::is_whitespace);
     if "#,[]{}&*!|>'\"%@`".contains(first) || ("-?:".contains(first) && second_is_space) {
         return false;
@@ -634,7 +730,10 @@ fn plain_grammar(text: &str) -> bool {
     if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
         return false;
     }
-    !(text.chars().any(needs_escape) || text.contains(": ") || text.contains(" #") || text.ends_with(':'))
+    !(text.chars().any(needs_escape)
+        || text.contains(": ")
+        || text.contains(" #")
+        || text.ends_with(':'))
 }
 
 /// `[0-9_]*` over all of `text`.
@@ -644,7 +743,9 @@ fn digits_or_underscores(text: &str) -> bool {
 
 /// `(?::[0-5]?[0-9])+` over all of `tail`.
 fn sexagesimal_tail(tail: &str) -> bool {
-    let Some(groups) = tail.strip_prefix(':') else { return false };
+    let Some(groups) = tail.strip_prefix(':') else {
+        return false;
+    };
     groups.split(':').all(|group| match group.as_bytes() {
         [digit] => digit.is_ascii_digit(),
         [tens, units] => (b'0'..=b'5').contains(tens) && units.is_ascii_digit(),
@@ -655,11 +756,18 @@ fn sexagesimal_tail(tail: &str) -> bool {
 /// `[-+]?0b[0-1_]+ | [-+]?0[0-7_]+ | [-+]?(?:0|[1-9][0-9_]*) | [-+]?0x[0-9a-fA-F_]+ | [-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+`
 fn yaml11_int(text: &str) -> bool {
     let body = text.strip_prefix(['-', '+']).unwrap_or(text);
-    let nonempty = |rest: &str, allowed: fn(u8) -> bool| !rest.is_empty() && rest.bytes().all(allowed);
-    if body.strip_prefix("0b").is_some_and(|rest| nonempty(rest, |b| matches!(b, b'0' | b'1' | b'_'))) {
+    let nonempty =
+        |rest: &str, allowed: fn(u8) -> bool| !rest.is_empty() && rest.bytes().all(allowed);
+    if body
+        .strip_prefix("0b")
+        .is_some_and(|rest| nonempty(rest, |b| matches!(b, b'0' | b'1' | b'_')))
+    {
         return true;
     }
-    if body.strip_prefix("0x").is_some_and(|rest| nonempty(rest, |b| b.is_ascii_hexdigit() || b == b'_')) {
+    if body
+        .strip_prefix("0x")
+        .is_some_and(|rest| nonempty(rest, |b| b.is_ascii_hexdigit() || b == b'_'))
+    {
         return true;
     }
     if let Some(rest) = body.strip_prefix('0') {
@@ -679,7 +787,10 @@ fn yaml11_exponent(rest: &str) -> bool {
     if rest.is_empty() {
         return true;
     }
-    let Some(number) = rest.strip_prefix(['e', 'E']).and_then(|tail| tail.strip_prefix(['-', '+'])) else {
+    let Some(number) = rest
+        .strip_prefix(['e', 'E'])
+        .and_then(|tail| tail.strip_prefix(['-', '+']))
+    else {
         return false;
     };
     !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
@@ -690,14 +801,23 @@ fn yaml11_exponent(rest: &str) -> bool {
 fn yaml11_float(text: &str) -> bool {
     let body = text.strip_prefix(['-', '+']).unwrap_or(text);
     let signed = body.len() != text.len();
-    if matches!(body, ".inf" | ".Inf" | ".INF") || (!signed && matches!(body, ".nan" | ".NaN" | ".NAN")) {
+    if matches!(body, ".inf" | ".Inf" | ".INF")
+        || (!signed && matches!(body, ".nan" | ".NaN" | ".NAN"))
+    {
         return true;
     }
-    let fraction_end = |rest: &str| rest.find(|c: char| !(c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+    let fraction_end = |rest: &str| {
+        rest.find(|c: char| !(c.is_ascii_digit() || c == '_'))
+            .unwrap_or(rest.len())
+    };
     if let Some(rest) = body.strip_prefix('.') {
-        return !signed && rest.starts_with(|c: char| c.is_ascii_digit()) && yaml11_exponent(&rest[fraction_end(rest)..]);
+        return !signed
+            && rest.starts_with(|c: char| c.is_ascii_digit())
+            && yaml11_exponent(&rest[fraction_end(rest)..]);
     }
-    let Some(dot) = body.find('.') else { return false };
+    let Some(dot) = body.find('.') else {
+        return false;
+    };
     let (whole, fraction) = (&body[..dot], &body[dot + 1..]);
     if !whole.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
@@ -706,7 +826,9 @@ fn yaml11_float(text: &str) -> bool {
         return yaml11_exponent(&fraction[fraction_end(fraction)..]);
     }
     whole.find(':').is_some_and(|at| {
-        digits_or_underscores(&whole[..at]) && sexagesimal_tail(&whole[at..]) && digits_or_underscores(fraction)
+        digits_or_underscores(&whole[..at])
+            && sexagesimal_tail(&whole[at..])
+            && digits_or_underscores(fraction)
     })
 }
 
@@ -793,10 +915,15 @@ fn yaml11_timestamp(text: &str) -> bool {
 /// int, float, timestamp, merge `<<`, value `=`). The `!`, `&`, `*` of the `yaml` resolver never pass [`plain_grammar`].
 fn yaml11_implicit(text: &str) -> bool {
     let word = |words: &[&str]| words.contains(&text);
-    let bool_words = ["yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off", "OFF"];
+    let bool_words = [
+        "yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE",
+        "on", "On", "ON", "off", "Off", "OFF",
+    ];
     match text.chars().next() {
         None => true,
-        Some('y' | 'Y' | 'n' | 'N' | 't' | 'T' | 'f' | 'F' | 'o' | 'O') => word(&bool_words) || word(&["null", "Null", "NULL"]),
+        Some('y' | 'Y' | 'n' | 'N' | 't' | 'T' | 'f' | 'F' | 'o' | 'O') => {
+            word(&bool_words) || word(&["null", "Null", "NULL"])
+        }
         Some('-' | '+') => yaml11_float(text) || yaml11_int(text),
         Some('0'..='9') => yaml11_float(text) || yaml11_int(text) || yaml11_timestamp(text),
         Some('.') => yaml11_float(text),

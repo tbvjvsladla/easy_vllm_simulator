@@ -59,9 +59,15 @@ pub fn from_slice_unique(bytes: &[u8]) -> Result<Value, JsonError> {
     read_unique(serde_json::Deserializer::from_slice(bytes))
 }
 
-fn read_unique<'de, R: serde_json::de::Read<'de>>(mut reader: serde_json::Deserializer<R>) -> Result<Value, JsonError> {
+fn read_unique<'de, R: serde_json::de::Read<'de>>(
+    mut reader: serde_json::Deserializer<R>,
+) -> Result<Value, JsonError> {
     let duplicate = RefCell::new(None);
-    let outcome = Unique { duplicate: &duplicate }.deserialize(&mut reader).and_then(|value| {
+    let outcome = Unique {
+        duplicate: &duplicate,
+    }
+    .deserialize(&mut reader)
+    .and_then(|value| {
         reader.end()?;
         Ok(value)
     });
@@ -129,7 +135,9 @@ impl<'de> Visitor<'de> for Unique<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
-        while let Some(item) = seq.next_element_seed(Unique { duplicate: self.duplicate })? {
+        while let Some(item) = seq.next_element_seed(Unique {
+            duplicate: self.duplicate,
+        })? {
             items.push(item);
         }
         Ok(Value::Array(items))
@@ -142,7 +150,9 @@ impl<'de> Visitor<'de> for Unique<'_> {
                 *self.duplicate.borrow_mut() = Some(key.clone());
                 return Err(de::Error::custom(format!("duplicate key {key:?}")));
             }
-            let value = access.next_value_seed(Unique { duplicate: self.duplicate })?;
+            let value = access.next_value_seed(Unique {
+                duplicate: self.duplicate,
+            })?;
             object.insert(key, value);
         }
         Ok(Value::Object(object))
@@ -154,7 +164,11 @@ impl<'de> Visitor<'de> for Unique<'_> {
 pub struct PythonDefaultFormatter;
 
 impl Formatter for PythonDefaultFormatter {
-    fn begin_array_value<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
         if first {
             Ok(())
         } else {
@@ -162,7 +176,11 @@ impl Formatter for PythonDefaultFormatter {
         }
     }
 
-    fn begin_object_key<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
         if first {
             Ok(())
         } else {
@@ -179,7 +197,8 @@ impl Formatter for PythonDefaultFormatter {
 fn write_with<F: Formatter>(value: &Value, formatter: F) -> String {
     let mut buffer = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
-    serde::Serialize::serialize(value, &mut serializer).expect("a serde_json::Value always serializes into memory");
+    serde::Serialize::serialize(value, &mut serializer)
+        .expect("a serde_json::Value always serializes into memory");
     String::from_utf8(buffer).expect("serde_json writes UTF-8")
 }
 

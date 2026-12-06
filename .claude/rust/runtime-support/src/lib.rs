@@ -11,10 +11,10 @@ pub use serde_json;
 pub mod decimal;
 pub mod encoding;
 pub mod json;
+pub mod repr_text;
 pub mod schema;
 pub mod schema_value;
 pub mod sort_schedule;
-pub mod repr_text;
 pub mod yaml;
 
 #[inline]

@@ -153,7 +153,9 @@ impl<'a> Text<'a> {
     fn from_bytes(bytes: &'a [u8], surrogatepass: bool) -> Self {
         match std::str::from_utf8(bytes) {
             Ok(text) => Self(Decoded::Utf8(Cow::Borrowed(text))),
-            Err(_) => Self(Decoded::CodePoints(decoded_points(bytes, surrogatepass).collect())),
+            Err(_) => Self(Decoded::CodePoints(
+                decoded_points(bytes, surrogatepass).collect(),
+            )),
         }
     }
 
@@ -200,7 +202,12 @@ impl<'a> From<&'a str> for Text<'a> {
 
 impl Text<'static> {
     pub fn from_code_points(points: Vec<u32>) -> Self {
-        match points.iter().copied().map(char::from_u32).collect::<Option<String>>() {
+        match points
+            .iter()
+            .copied()
+            .map(char::from_u32)
+            .collect::<Option<String>>()
+        {
             Some(text) => text.into(),
             None => Self(Decoded::CodePoints(points)),
         }
@@ -416,7 +423,9 @@ pub fn from_code_points(
     }
     let mut reader = Reader::new(&input, unique);
     reader.surrogatepass = true;
-    reader.read().map(|document| Record::decode(document.root()))
+    reader
+        .read()
+        .map(|document| Record::decode(document.root()))
 }
 
 fn decoded_points(input: &[u8], surrogatepass: bool) -> impl Iterator<Item = u32> + '_ {

@@ -190,7 +190,11 @@ impl Signature {
             *slot = Source::Positional(index);
         }
         for (order, key) in keywords.into_iter().enumerate() {
-            match self.params.iter().position(|param| key.as_str() == Some(param.name)) {
+            match self
+                .params
+                .iter()
+                .position(|param| key.as_str() == Some(param.name))
+            {
                 None if self.rest => {}
                 None => return Err(error(ErrorKind::UnexpectedKeyword(key))),
                 Some(index) if slots[index] != Source::Default => {
@@ -203,14 +207,23 @@ impl Signature {
         }
         if positional > total {
             return Err(error(ErrorKind::TooManyPositionals {
-                required: self.params.iter().filter(|param| param.default.is_none()).count(),
+                required: self
+                    .params
+                    .iter()
+                    .filter(|param| param.default.is_none())
+                    .count(),
                 total,
                 given: positional,
             }));
         }
-        let parameters: Vec<_> = self.params.iter().zip(&slots).filter_map(|(param, slot)| {
-            (param.default.is_none() && *slot == Source::Default).then_some(param.name)
-        }).collect();
+        let parameters: Vec<_> = self
+            .params
+            .iter()
+            .zip(&slots)
+            .filter_map(|(param, slot)| {
+                (param.default.is_none() && *slot == Source::Default).then_some(param.name)
+            })
+            .collect();
         if !parameters.is_empty() {
             return Err(error(ErrorKind::Missing { parameters }));
         }
@@ -226,17 +239,31 @@ impl Signature {
         let keywords: Vec<_> = kwargs.iter().collect();
         let sources = self.sources(args.len(), keywords.iter().map(|(key, _)| *key))?;
         let rest = if self.rest {
-            keywords.iter().copied().filter(|(key, _)| {
-                !self.params.iter().any(|param| key.as_str() == Some(param.name))
-            }).collect()
+            keywords
+                .iter()
+                .copied()
+                .filter(|(key, _)| {
+                    !self
+                        .params
+                        .iter()
+                        .any(|param| key.as_str() == Some(param.name))
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        let slots = self.params.iter().zip(sources).map(|(param, source)| match source {
-            Source::Positional(index) => Slot::Supplied(args.get(index).expect("bound position")),
-            Source::Keyword(index) => Slot::Supplied(keywords[index].1),
-            Source::Default => Slot::Default(param.default.expect("bound default")()),
-        }).collect();
+        let slots = self
+            .params
+            .iter()
+            .zip(sources)
+            .map(|(param, source)| match source {
+                Source::Positional(index) => {
+                    Slot::Supplied(args.get(index).expect("bound position"))
+                }
+                Source::Keyword(index) => Slot::Supplied(keywords[index].1),
+                Source::Default => Slot::Default(param.default.expect("bound default")()),
+            })
+            .collect();
         Ok(Bound { slots, rest })
     }
 }

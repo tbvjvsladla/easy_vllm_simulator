@@ -2,7 +2,9 @@
 //! shapes, and the write-then-read round trip. No clock, no files, no processes.
 
 use agent_runtime_support::serde_json::{json, Value};
-use agent_runtime_support::yaml::{from_slice, from_str, to_block_text, YamlError, MAX_DEPTH, MAX_NODES};
+use agent_runtime_support::yaml::{
+    from_slice, from_str, to_block_text, YamlError, MAX_DEPTH, MAX_NODES,
+};
 
 fn read(text: &str) -> Value {
     from_str(text).unwrap_or_else(|e| panic!("{text:?} should read: {e}"))
@@ -17,7 +19,11 @@ fn refuse(text: &str) -> YamlError {
 
 fn refuse_with(text: &str, needle: &str) -> YamlError {
     let e = refuse(text);
-    assert!(e.message.contains(needle), "{text:?}: message {:?} lacks {needle:?}", e.message);
+    assert!(
+        e.message.contains(needle),
+        "{text:?}: message {:?} lacks {needle:?}",
+        e.message
+    );
     e
 }
 
@@ -45,8 +51,14 @@ services:
 #[test]
 fn compose_merge_reaches_build_dockerfile() {
     let v = read(COMPOSE);
-    assert_eq!(v["services"]["vllm"]["build"]["dockerfile"], json!("Dockerfile.vllm"));
-    assert_eq!(v["services"]["other"]["build"]["dockerfile"], json!("Dockerfile.vllm"));
+    assert_eq!(
+        v["services"]["vllm"]["build"]["dockerfile"],
+        json!("Dockerfile.vllm")
+    );
+    assert_eq!(
+        v["services"]["other"]["build"]["dockerfile"],
+        json!("Dockerfile.vllm")
+    );
     // The explicit key wins over the merged one, wholesale (no deep merge).
     assert_eq!(v["services"]["vllm"]["environment"], json!({"B": "2"}));
     // Earlier mapping of a merge sequence wins.
@@ -70,7 +82,10 @@ fn an_explicit_key_overrides_a_merged_one_in_the_merged_place() {
     assert_eq!(keys(&v["m"]), ["y", "z", "x", "k"]);
     assert_eq!(v["m"]["y"], json!(9));
     // No deep merge: the explicit value replaces the merged one whole.
-    assert_eq!(read("a: &a {n: {p: 1}}\nm:\n  <<: *a\n  n: {q: 2}\n")["m"]["n"], json!({"q": 2}));
+    assert_eq!(
+        read("a: &a {n: {p: 1}}\nm:\n  <<: *a\n  n: {q: 2}\n")["m"]["n"],
+        json!({"q": 2})
+    );
 }
 
 #[test]
@@ -96,7 +111,10 @@ fn a_merge_sequence_then_a_merge_mapping_then_an_explicit_key() {
 
 #[test]
 fn quoted_merge_key_is_an_ordinary_key() {
-    assert_eq!(read("a: &a {x: 1}\nb:\n  \"<<\": *a\n")["b"], json!({"<<": {"x": 1}}));
+    assert_eq!(
+        read("a: &a {x: 1}\nb:\n  \"<<\": *a\n")["b"],
+        json!({"<<": {"x": 1}})
+    );
 }
 
 #[test]
@@ -144,14 +162,23 @@ fn tags_outside_the_core_list_are_refused() {
 #[test]
 fn core_tags_are_honoured() {
     let v = read("a: !!str 123\nb: !!int \"7\"\nc: !!float 1\nd: !!bool true\ne: !!null ''\nf: !!seq [1]\ng: !!map {x: 1}\n");
-    assert_eq!(v, json!({"a": "123", "b": 7, "c": 1.0, "d": true, "e": null, "f": [1], "g": {"x": 1}}));
+    assert_eq!(
+        v,
+        json!({"a": "123", "b": 7, "c": 1.0, "d": true, "e": null, "f": [1], "g": {"x": 1}})
+    );
     refuse_with("a: !!int abc\n", "!!int");
     refuse_with("a: !!seq {x: 1}\n", "seq");
 }
 
 #[test]
 fn nan_and_inf_are_refused() {
-    for text in ["a: .nan\n", "a: .inf\n", "a: -.inf\n", "a: .NaN\n", "a: 1e999\n"] {
+    for text in [
+        "a: .nan\n",
+        "a: .inf\n",
+        "a: -.inf\n",
+        "a: .NaN\n",
+        "a: 1e999\n",
+    ] {
         refuse_with(text, "cannot be held");
     }
 }
@@ -221,7 +248,12 @@ fn an_alias_chain_cannot_nest_past_the_depth_cap() {
 /// An alias landing where it fits exactly: the root mapping (1) + `levels` sequences + the aliased depth (1 + 200 + 200 = 401
 /// counted from the root, so 400 for the anchored node itself).
 fn alias_at(levels: usize) -> String {
-    format!("{}c: {}*a1{}\n", alias_chain(2, 200), "[".repeat(levels), "]".repeat(levels))
+    format!(
+        "{}c: {}*a1{}\n",
+        alias_chain(2, 200),
+        "[".repeat(levels),
+        "]".repeat(levels)
+    )
 }
 
 #[test]
@@ -240,7 +272,11 @@ fn merging_an_alias_counts_its_depth() {
     let base = format!("b: &b {}1{}\n", "{k: ".repeat(200), "}".repeat(200));
     let merged = |levels: usize| format!("{base}c:\n{}<<: *b\n", "- ".repeat(levels));
     let fitting = MAX_DEPTH - 2 - 200;
-    assert!(from_str(&merged(fitting)).is_ok(), "{:?}", from_str(&merged(fitting)));
+    assert!(
+        from_str(&merged(fitting)).is_ok(),
+        "{:?}",
+        from_str(&merged(fitting))
+    );
     refuse_with(&merged(fitting + 1), "nesting");
 }
 
@@ -296,9 +332,15 @@ fn integers_floats_and_plain_resolution() {
     assert_eq!(v["g"], json!(31));
     assert_eq!(v["h"], json!(5));
     // YAML 1.2 core: the 1.1 booleans are strings.
-    assert_eq!(read("a: yes\nb: no\nc: on\nd: off\ne: ~\nf: null\ng: true\n"), json!({"a": "yes", "b": "no", "c": "on", "d": "off", "e": null, "f": null, "g": true}));
+    assert_eq!(
+        read("a: yes\nb: no\nc: on\nd: off\ne: ~\nf: null\ng: true\n"),
+        json!({"a": "yes", "b": "no", "c": "on", "d": "off", "e": null, "f": null, "g": true})
+    );
     // Quoted and block scalars are strings.
-    assert_eq!(read("a: '1'\nb: \"true\"\nc: |\n  x\n  y\nd: >\n  x\n  y\n"), json!({"a": "1", "b": "true", "c": "x\ny\n", "d": "x y\n"}));
+    assert_eq!(
+        read("a: '1'\nb: \"true\"\nc: |\n  x\n  y\nd: >\n  x\n  y\n"),
+        json!({"a": "1", "b": "true", "c": "x\ny\n", "d": "x y\n"})
+    );
 }
 
 #[test]
@@ -312,14 +354,18 @@ fn preserves_key_order() {
 
 fn roundtrip(v: &Value) {
     let text = to_block_text(v);
-    let back = from_str(&text).unwrap_or_else(|e| panic!("{v} wrote {text:?}, which does not read: {e}"));
+    let back =
+        from_str(&text).unwrap_or_else(|e| panic!("{v} wrote {text:?}, which does not read: {e}"));
     assert_eq!(&back, v, "{v} wrote {text:?}");
 }
 
 #[test]
 fn writer_line_shapes() {
     assert_eq!(to_block_text(&json!({"a": ["x", "z"]})), "a:\n- x\n- z\n");
-    assert_eq!(to_block_text(&json!({"self_role": "sub"})), "self_role: sub\n");
+    assert_eq!(
+        to_block_text(&json!({"self_role": "sub"})),
+        "self_role: sub\n"
+    );
     assert_eq!(
         to_block_text(&json!({"a": {"b": {"c": 1}}, "d": [{"e": 1, "f": 2}, [3, 4]]})),
         "a:\n  b:\n    c: 1\nd:\n- e: 1\n  f: 2\n- - 3\n  - 4\n"
@@ -328,28 +374,133 @@ fn writer_line_shapes() {
     assert_eq!(to_block_text(&json!([])), "[]\n");
     assert_eq!(to_block_text(&json!({})), "{}\n");
     // A plain scalar document is closed with `...`; a quoted one and a flow collection close themselves.
-    for (v, text) in [(json!("x"), "x\n...\n"), (json!(null), "null\n...\n"), (json!(1.25), "1.25\n...\n"), (json!(""), "''\n"), (json!("yes"), "'yes'\n")] {
+    for (v, text) in [
+        (json!("x"), "x\n...\n"),
+        (json!(null), "null\n...\n"),
+        (json!(1.25), "1.25\n...\n"),
+        (json!(""), "''\n"),
+        (json!("yes"), "'yes'\n"),
+    ] {
         assert_eq!(to_block_text(&v), text);
         assert_eq!(read(text), v);
     }
-    assert_eq!(to_block_text(&json!({"quant_model_path": "/mnt/q/m"})), "quant_model_path: /mnt/q/m\n");
+    assert_eq!(
+        to_block_text(&json!({"quant_model_path": "/mnt/q/m"})),
+        "quant_model_path: /mnt/q/m\n"
+    );
 }
 
 #[test]
 fn top_level_pairs_stay_on_one_line() {
-    let text = to_block_text(&json!({"self_role": "sub", "m": 3, "quant_model_path": "/x y/z", "w": "a: b", "e": ""}));
+    let text = to_block_text(
+        &json!({"self_role": "sub", "m": 3, "quant_model_path": "/x y/z", "w": "a: b", "e": ""}),
+    );
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines, ["self_role: sub", "m: 3", "quant_model_path: /x y/z", "w: 'a: b'", "e: ''"]);
+    assert_eq!(
+        lines,
+        [
+            "self_role: sub",
+            "m: 3",
+            "quant_model_path: /x y/z",
+            "w: 'a: b'",
+            "e: ''"
+        ]
+    );
 }
 
 #[test]
 fn scalar_round_trips() {
     let strings = [
-        "", " ", "  x", "x  ", " x ", "yes", "no", "Yes", "NO", "on", "off", "y", "n", "null", "Null", "~", "true", "false", "1", "1.0", "-1",
-        "+1", "1e5", "0x1f", "0o7", "1_000", "12:30", "2024-01-01", "-", "- x", "-x", "--flag", ":", ": ", "a: b", "a:", ":a", "a:b", "#", "# c",
-        "a #b", "a#b", "x\ny", "x\n", "\n", "\t", "a\tb", "\r\n", "\u{0}", "\u{1b}[0m", "\u{7f}", "\u{85}", "\u{a0}", "\u{2028}", "\u{feff}x",
-        "\u{ffff}", "한글", "café", "日本語 テキスト", "😀", "it's", "'", "''", "\"", "\"q\"", "back\\slash", "{a}", "[a]", "a, b", "&a", "*a", "!a",
-        "|", ">", "%x", "@x", "`x", "?", "? x", "<<", "=", "---", "...", "--- x", ".5", ".inf", ".nan", "1,000", "a b c", "/mnt/models/m-1",
+        "",
+        " ",
+        "  x",
+        "x  ",
+        " x ",
+        "yes",
+        "no",
+        "Yes",
+        "NO",
+        "on",
+        "off",
+        "y",
+        "n",
+        "null",
+        "Null",
+        "~",
+        "true",
+        "false",
+        "1",
+        "1.0",
+        "-1",
+        "+1",
+        "1e5",
+        "0x1f",
+        "0o7",
+        "1_000",
+        "12:30",
+        "2024-01-01",
+        "-",
+        "- x",
+        "-x",
+        "--flag",
+        ":",
+        ": ",
+        "a: b",
+        "a:",
+        ":a",
+        "a:b",
+        "#",
+        "# c",
+        "a #b",
+        "a#b",
+        "x\ny",
+        "x\n",
+        "\n",
+        "\t",
+        "a\tb",
+        "\r\n",
+        "\u{0}",
+        "\u{1b}[0m",
+        "\u{7f}",
+        "\u{85}",
+        "\u{a0}",
+        "\u{2028}",
+        "\u{feff}x",
+        "\u{ffff}",
+        "한글",
+        "café",
+        "日本語 テキスト",
+        "😀",
+        "it's",
+        "'",
+        "''",
+        "\"",
+        "\"q\"",
+        "back\\slash",
+        "{a}",
+        "[a]",
+        "a, b",
+        "&a",
+        "*a",
+        "!a",
+        "|",
+        ">",
+        "%x",
+        "@x",
+        "`x",
+        "?",
+        "? x",
+        "<<",
+        "=",
+        "---",
+        "...",
+        "--- x",
+        ".5",
+        ".inf",
+        ".nan",
+        "1,000",
+        "a b c",
+        "/mnt/models/m-1",
     ];
     for s in strings {
         roundtrip(&json!(s));
@@ -358,9 +509,28 @@ fn scalar_round_trips() {
         roundtrip(&json!({"k": [s, {s: [s]}]}));
     }
     for v in [
-        json!(null), json!(true), json!(false), json!(0), json!(-1), json!(i64::MAX), json!(i64::MIN), json!(u64::MAX), json!(1.0), json!(-0.5),
-        json!(1e21), json!(1e-7), json!(123456789.125), json!(f64::MAX), json!(f64::MIN_POSITIVE), json!([]), json!({}), json!([[]]), json!([{}]),
-        json!({"a": [[], {}, [[1]]]}), json!([[1, 2], [3]]), json!([{"a": 1}, {"b": [1, {"c": null}]}]),
+        json!(null),
+        json!(true),
+        json!(false),
+        json!(0),
+        json!(-1),
+        json!(i64::MAX),
+        json!(i64::MIN),
+        json!(u64::MAX),
+        json!(1.0),
+        json!(-0.5),
+        json!(1e21),
+        json!(1e-7),
+        json!(123456789.125),
+        json!(f64::MAX),
+        json!(f64::MIN_POSITIVE),
+        json!([]),
+        json!({}),
+        json!([[]]),
+        json!([{}]),
+        json!({"a": [[], {}, [[1]]]}),
+        json!([[1, 2], [3]]),
+        json!([{"a": 1}, {"b": [1, {"c": null}]}]),
     ] {
         roundtrip(&v);
         roundtrip(&json!({"k": v.clone()}));
@@ -372,19 +542,52 @@ fn scalar_round_trips() {
 fn written_value(s: &str) -> String {
     let text = to_block_text(&json!({ "v": s }));
     roundtrip(&json!({ "v": s }));
-    text.strip_prefix("v: ").and_then(|rest| rest.strip_suffix('\n')).unwrap_or_else(|| panic!("{text:?}")).to_owned()
+    text.strip_prefix("v: ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{text:?}"))
+        .to_owned()
 }
 
 #[test]
 fn addresses_and_dotted_versions_stay_plain() {
     // Line readers of these files (awk `host:` readers, `netconsole::manifest_host`) strip `"` only: a plain address is the
     // only form they read right.
-    for s in ["192.0.2.1", "198.51.100.254", "0.31.0", "0.30.0rc1", "13.2.1", "1.2.3.4.5", "v0.31.0", "fe80::1", "aarch64", "sm_121"] {
+    for s in [
+        "192.0.2.1",
+        "198.51.100.254",
+        "0.31.0",
+        "0.30.0rc1",
+        "13.2.1",
+        "1.2.3.4.5",
+        "v0.31.0",
+        "fe80::1",
+        "aarch64",
+        "sm_121",
+    ] {
         assert_eq!(written_value(s), s, "{s:?} is written plain");
         assert_eq!(read(&format!("host: {s}\n"))["host"], json!(s));
     }
     // PyYAML's resolver has no `y`/`n` booleans, and the 1.2 reader none either: plain, as the earlier writer wrote them.
-    for s in ["y", "n", "Y", "N", "yEs", "nULL", "-x", "?x", ":x", "a:b", "x?", "a,b", "1.2.3", "1e", "0b", "0x", "1:60", "2026-11-245"] {
+    for s in [
+        "y",
+        "n",
+        "Y",
+        "N",
+        "yEs",
+        "nULL",
+        "-x",
+        "?x",
+        ":x",
+        "a:b",
+        "x?",
+        "a,b",
+        "1.2.3",
+        "1e",
+        "0b",
+        "0x",
+        "1:60",
+        "2026-11-245",
+    ] {
         assert_eq!(written_value(s), s, "{s:?} is written plain");
     }
 }
@@ -394,15 +597,53 @@ fn strings_a_reader_would_retype_are_quoted() {
     // YAML 1.1 (PyYAML resolvers): bool, null, int (binary, octal, hex, `_`, base 60), float (a `.`, base 60, inf, nan),
     // timestamp, merge, value.
     let yaml11 = [
-        "yes", "No", "ON", "off", "True", "FALSE", "null", "Null", "~", "", "0", "-0", "+12", "017", "0b101", "0x1F", "0x_f", "1_000",
-        "12:30", "1:30:59", "-1:30", "0.31", "1.", "1_0.5", "-0.5", ".5", "+.inf", "-.Inf", ".NaN", "1.5e+3", "1:30.5", "2026-11-24",
-        "2026-11-24T10:00:00Z", "2026-1-2 3:04:05", "2026-11-24t10:00:00.5 +09:00", "2026-11-24 10:00:00-9", "<<", "=",
+        "yes",
+        "No",
+        "ON",
+        "off",
+        "True",
+        "FALSE",
+        "null",
+        "Null",
+        "~",
+        "",
+        "0",
+        "-0",
+        "+12",
+        "017",
+        "0b101",
+        "0x1F",
+        "0x_f",
+        "1_000",
+        "12:30",
+        "1:30:59",
+        "-1:30",
+        "0.31",
+        "1.",
+        "1_0.5",
+        "-0.5",
+        ".5",
+        "+.inf",
+        "-.Inf",
+        ".NaN",
+        "1.5e+3",
+        "1:30.5",
+        "2026-11-24",
+        "2026-11-24T10:00:00Z",
+        "2026-1-2 3:04:05",
+        "2026-11-24t10:00:00.5 +09:00",
+        "2026-11-24 10:00:00-9",
+        "<<",
+        "=",
     ];
     // YAML 1.2 core (this reader) but not 1.1: exponents without a dot or sign, octal `0o`, `.inf` spellings 1.1 lacks.
     let yaml12 = ["1e3", "1E3", "-1e-3", "0o17", "1e400"];
     for s in yaml11.iter().chain(yaml12.iter()) {
         let written = written_value(s);
-        assert!(written.starts_with('\'') || written.starts_with('"'), "{s:?} is written quoted, not {written:?}");
+        assert!(
+            written.starts_with('\'') || written.starts_with('"'),
+            "{s:?} is written quoted, not {written:?}"
+        );
     }
 }
 
@@ -410,11 +651,22 @@ fn strings_a_reader_would_retype_are_quoted() {
 fn long_keys_round_trip_on_both_sides_of_the_simple_key_limit() {
     // The written key, quotes included, is what the reader counts.
     let around = |written_len: usize| -> [String; 3] {
-        ["k".repeat(written_len), format!("a: {}", "k".repeat(written_len - 5)), "é".repeat(written_len)]
+        [
+            "k".repeat(written_len),
+            format!("a: {}", "k".repeat(written_len - 5)),
+            "é".repeat(written_len),
+        ]
     };
     for written_len in [1023, 1024, 1025, 1026, 3000] {
         for key in around(written_len) {
-            for v in [json!(1), json!("x"), json!([1, [2]]), json!({"in": {"deeper": 1}}), json!([]), json!({})] {
+            for v in [
+                json!(1),
+                json!("x"),
+                json!([1, [2]]),
+                json!({"in": {"deeper": 1}}),
+                json!([]),
+                json!({}),
+            ] {
                 roundtrip(&json!({ key.clone(): v.clone() }));
                 roundtrip(&json!({"m": { key.clone(): v.clone(), "next": 1 }}));
                 roundtrip(&json!([{ key.clone(): v.clone(), "next": 1 }]));
@@ -423,19 +675,40 @@ fn long_keys_round_trip_on_both_sides_of_the_simple_key_limit() {
         }
     }
     let written = to_block_text(&json!({ "k".repeat(1025): 1 }));
-    assert!(written.starts_with("? "), "a key past the limit is written explicit");
+    assert!(
+        written.starts_with("? "),
+        "a key past the limit is written explicit"
+    );
     let written = to_block_text(&json!({ "k".repeat(1024): 1 }));
-    assert!(written.starts_with('k'), "a key at the limit stays a simple key");
+    assert!(
+        written.starts_with('k'),
+        "a key at the limit stays a simple key"
+    );
 }
 
 #[test]
 fn exponent_floats_are_floats_to_a_yaml11_reader_too() {
     // A 1.1 float needs a `.` and a signed exponent; `1e21` would be a string there.
-    for n in [1e21, 1e-7, 1.5e-7, -2.5e300, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e16, 1e-5] {
+    for n in [
+        1e21,
+        1e-7,
+        1.5e-7,
+        -2.5e300,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1e16,
+        1e-5,
+    ] {
         let text = to_block_text(&json!({ "v": n }));
         let written = text.strip_prefix("v: ").unwrap().trim_end();
-        let (mantissa, exponent) = written.split_once('e').unwrap_or_else(|| panic!("{n} wrote {written:?}"));
-        assert!(mantissa.contains('.') && exponent.starts_with(['-', '+']), "{n} wrote {written:?}");
+        let (mantissa, exponent) = written
+            .split_once('e')
+            .unwrap_or_else(|| panic!("{n} wrote {written:?}"));
+        assert!(
+            mantissa.contains('.') && exponent.starts_with(['-', '+']),
+            "{n} wrote {written:?}"
+        );
         assert_eq!(read(&text)["v"].as_f64(), Some(n), "{n} wrote {written:?}");
     }
 }

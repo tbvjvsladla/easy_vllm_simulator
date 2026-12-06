@@ -17,7 +17,12 @@ fn round_trip_keeps_values_and_key_order() {
     let back = val(&json::tight(&value));
     assert_eq!(back, value);
     assert_eq!(json::tight(&back), json::tight(&value));
-    let keys: Vec<&str> = back.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = back
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(keys, ["z", "a", "m", "k"]);
 }
 
@@ -34,12 +39,21 @@ fn json_reads_number_kinds() {
 #[test]
 fn output_shapes_are_exact() {
     let value = val(r#"{"a":1,"b":[1,2,{"c":"é"}],"e":{},"f":[],"s":"x\"y\n"}"#);
-    assert_eq!(json::tight(&value), r#"{"a":1,"b":[1,2,{"c":"é"}],"e":{},"f":[],"s":"x\"y\n"}"#);
-    assert_eq!(json::python_default(&value), r#"{"a": 1, "b": [1, 2, {"c": "é"}], "e": {}, "f": [], "s": "x\"y\n"}"#);
+    assert_eq!(
+        json::tight(&value),
+        r#"{"a":1,"b":[1,2,{"c":"é"}],"e":{},"f":[],"s":"x\"y\n"}"#
+    );
+    assert_eq!(
+        json::python_default(&value),
+        r#"{"a": 1, "b": [1, 2, {"c": "é"}], "e": {}, "f": [], "s": "x\"y\n"}"#
+    );
     let pretty = "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2,\n    {\n      \"c\": \"é\"\n    }\n  ],\n  \"e\": {},\n  \"f\": [],\n  \"s\": \"x\\\"y\\n\"\n}";
     assert_eq!(json::pretty(&value), pretty);
     assert_eq!(json::pretty_indent(&value, 2), pretty);
-    assert_eq!(json::pretty_indent(&val(r#"{"a":[1]}"#), 4), "{\n    \"a\": [\n        1\n    ]\n}");
+    assert_eq!(
+        json::pretty_indent(&val(r#"{"a":[1]}"#), 4),
+        "{\n    \"a\": [\n        1\n    ]\n}"
+    );
 }
 
 #[test]
@@ -62,7 +76,9 @@ fn empty_and_scalar_documents() {
 fn grep_shapes_of_the_shell_consumers_hold() {
     let value = val(r#"{"kind":"trip","schema_version":1,"publication_id":"selftest"}"#);
     assert!(json::tight(&value).contains(r#""kind":"trip""#));
-    assert!(json::pretty(&value).lines().any(|line| line == r#"  "kind": "trip","#));
+    assert!(json::pretty(&value)
+        .lines()
+        .any(|line| line == r#"  "kind": "trip","#));
     let default = json::python_default(&value);
     assert!(default.contains(r#""publication_id": "selftest""#));
     assert!(default.contains(r#""schema_version": 1,"#));
@@ -82,7 +98,12 @@ fn floats_keep_a_decimal_point_and_change_exponent_spelling() {
 
 #[test]
 fn duplicate_keys_are_refused_at_any_depth() {
-    for text in [r#"{"a":1,"a":2}"#, r#"{"x":{"a":1,"a":2}}"#, r#"[{"k":1,"k":1}]"#, r#"{"a":{"b":1},"a":{"b":2}}"#] {
+    for text in [
+        r#"{"a":1,"a":2}"#,
+        r#"{"x":{"a":1,"a":2}}"#,
+        r#"[{"k":1,"k":1}]"#,
+        r#"{"a":{"b":1},"a":{"b":2}}"#,
+    ] {
         match json::from_str_unique(text) {
             Err(JsonError::DuplicateKey(_)) => {}
             other => panic!("{text}: {other:?}"),
@@ -104,16 +125,37 @@ fn same_key_in_different_objects_is_fine() {
 fn plain_reading_lets_the_later_value_win() {
     let value: Value = serde_json::from_str(r#"{"a":1,"a":2,"b":0}"#).unwrap();
     assert_eq!(value["a"], 2);
-    let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(keys, ["a", "b"]);
 }
 
 #[test]
 fn non_finite_tokens_and_garbage_are_syntax_errors() {
-    for text in ["NaN", "Infinity", "-Infinity", "[NaN]", "{\"a\": Infinity}", "1e400", "{\"a\":1} x", "", "{\"a\":1,}"] {
-        assert!(matches!(json::from_str_unique(text), Err(JsonError::Syntax(_))), "{text}");
+    for text in [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "[NaN]",
+        "{\"a\": Infinity}",
+        "1e400",
+        "{\"a\":1} x",
+        "",
+        "{\"a\":1,}",
+    ] {
+        assert!(
+            matches!(json::from_str_unique(text), Err(JsonError::Syntax(_))),
+            "{text}"
+        );
     }
-    assert!(matches!(json::from_slice_unique(b"{\"a\":\xff}"), Err(JsonError::Syntax(_))));
+    assert!(matches!(
+        json::from_slice_unique(b"{\"a\":\xff}"),
+        Err(JsonError::Syntax(_))
+    ));
     assert_eq!(json::from_slice_unique(br#"{"a":1}"#).unwrap()["a"], 1);
 }
 
@@ -132,13 +174,22 @@ fn insertion_order_and_shift_remove() {
     for key in ["c", "a", "d", "b"] {
         map.insert(key.to_string(), Value::Null);
     }
-    assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["c", "a", "d", "b"]);
+    assert_eq!(
+        map.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["c", "a", "d", "b"]
+    );
     let mut shifted = map.clone();
     shifted.shift_remove("a");
-    assert_eq!(shifted.keys().map(String::as_str).collect::<Vec<_>>(), ["c", "d", "b"]);
+    assert_eq!(
+        shifted.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["c", "d", "b"]
+    );
     // `remove` is swap_remove under preserve_order: the last key takes the hole. Pinned so nobody relies on the order after it.
     map.remove("a");
-    assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["c", "b", "d"]);
+    assert_eq!(
+        map.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["c", "b", "d"]
+    );
 }
 
 #[test]
@@ -163,7 +214,13 @@ fn wire_output_preserves_key_order_and_stream_escaping() {
     );
     let pretty = record.encode_text(Format::PrettySorted).unwrap();
     assert!(pretty.as_str().is_none());
-    assert_eq!(pretty.code_points().filter(|point| *point == 0xd800).count(), 1);
+    assert_eq!(
+        pretty
+            .code_points()
+            .filter(|point| *point == 0xd800)
+            .count(),
+        1
+    );
 }
 
 // ---- schema: the Value and extended JSON validators agree -------------------------------------------------------------
@@ -172,7 +229,8 @@ fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, (String, 
     let (i, s) = (val(instance), val(schema));
     let native = validate_native(&i, &s).map_err(|e| (e.class.to_string(), e.message));
     let record = |input| wire::Record::decode(wire::from_str(input).unwrap().root());
-    let extended = validate_wire(&record(instance), &record(schema)).map_err(|e| (e.class.to_string(), e.message));
+    let extended = validate_wire(&record(instance), &record(schema))
+        .map_err(|e| (e.class.to_string(), e.message));
     assert_eq!(native, extended, "instance {instance} schema {schema}");
     native
 }
@@ -192,10 +250,22 @@ fn schema_cases_agree() {
         (r#"{"a":"it's"}"#, r#"{"type":"array"}"#),
         // required / properties / additionalProperties
         (r#"{}"#, r#"{"required":["a","b"]}"#),
-        (r#"{"a":1}"#, r#"{"properties":{"a":{"type":"string"},"b":{"type":"integer"}}}"#),
-        (r#"{"a":1,"x":2,"y":3}"#, r#"{"properties":{"a":{}},"additionalProperties":false}"#),
-        (r#"{"a":1,"x":"s","y":3}"#, r#"{"properties":{"a":{}},"additionalProperties":{"type":"integer"}}"#),
-        (r#"{"o":{"x":1}}"#, r#"{"properties":{"o":{"required":["y"],"additionalProperties":false,"properties":{}}}}"#),
+        (
+            r#"{"a":1}"#,
+            r#"{"properties":{"a":{"type":"string"},"b":{"type":"integer"}}}"#,
+        ),
+        (
+            r#"{"a":1,"x":2,"y":3}"#,
+            r#"{"properties":{"a":{}},"additionalProperties":false}"#,
+        ),
+        (
+            r#"{"a":1,"x":"s","y":3}"#,
+            r#"{"properties":{"a":{}},"additionalProperties":{"type":"integer"}}"#,
+        ),
+        (
+            r#"{"o":{"x":1}}"#,
+            r#"{"properties":{"o":{"required":["y"],"additionalProperties":false,"properties":{}}}}"#,
+        ),
         // enum / const (bool vs number, nested)
         (r#""c""#, r#"{"enum":["a","b"]}"#),
         (r#"1"#, r#"{"enum":[true,2]}"#),
@@ -206,7 +276,10 @@ fn schema_cases_agree() {
         (r#"{"a":1}"#, r#"{"const":{"a":2}}"#),
         (r#"false"#, r#"{"const":0}"#),
         (r#"null"#, r#"{"const":null}"#),
-        (r#"18446744073709551615"#, r#"{"const":18446744073709551615}"#),
+        (
+            r#"18446744073709551615"#,
+            r#"{"const":18446744073709551615}"#,
+        ),
         // minimum / minLength / minItems (int and float limits, bool limit ignored)
         (r#"1"#, r#"{"minimum":2}"#),
         (r#"1.5"#, r#"{"minimum":2.5}"#),
@@ -220,11 +293,26 @@ fn schema_cases_agree() {
         (r#"[1]"#, r#"{"minItems":1.5}"#),
         // items / allOf / if-then-else
         (r#"[1,"a",2]"#, r#"{"items":{"type":"integer"}}"#),
-        (r#"{"l":[[1],["x"]]}"#, r#"{"properties":{"l":{"items":{"items":{"type":"integer"}}}}}"#),
-        (r#"{"a":1}"#, r#"{"allOf":[{"required":["b"]},{"properties":{"a":{"type":"string"}}}]}"#),
-        (r#"{"k":"x"}"#, r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]},"else":{"required":["w"]}}"#),
-        (r#"{"k":"y"}"#, r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]},"else":{"required":["w"]}}"#),
-        (r#"{"k":"y"}"#, r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]}}"#),
+        (
+            r#"{"l":[[1],["x"]]}"#,
+            r#"{"properties":{"l":{"items":{"items":{"type":"integer"}}}}}"#,
+        ),
+        (
+            r#"{"a":1}"#,
+            r#"{"allOf":[{"required":["b"]},{"properties":{"a":{"type":"string"}}}]}"#,
+        ),
+        (
+            r#"{"k":"x"}"#,
+            r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]},"else":{"required":["w"]}}"#,
+        ),
+        (
+            r#"{"k":"y"}"#,
+            r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]},"else":{"required":["w"]}}"#,
+        ),
+        (
+            r#"{"k":"y"}"#,
+            r#"{"if":{"properties":{"k":{"const":"x"}}},"then":{"required":["v"]}}"#,
+        ),
         // local $ref
         (
             r#"{"a":{"n":"s"}}"#,
@@ -239,11 +327,17 @@ fn schema_cases_agree() {
     ];
     let mut violated = 0;
     for (instance, schema) in cases {
-        if !both(instance, schema).expect("these cases are readable schemas").is_empty() {
+        if !both(instance, schema)
+            .expect("these cases are readable schemas")
+            .is_empty()
+        {
             violated += 1;
         }
     }
-    assert!(violated > 25, "the case set must exercise violations, got {violated}");
+    assert!(
+        violated > 25,
+        "the case set must exercise violations, got {violated}"
+    );
 }
 
 #[test]
@@ -273,10 +367,16 @@ fn schema_errors_agree() {
         (r#"{"a":1}"#, r#"{"properties":{"a":{"type":"nope"}}}"#),
     ] {
         let err = both(instance, schema).expect_err("an unreadable schema raises");
-        assert!(["ValueError", "KeyError"].contains(&err.0.as_str()), "{err:?}");
+        assert!(
+            ["ValueError", "KeyError"].contains(&err.0.as_str()),
+            "{err:?}"
+        );
     }
     let err = both(r#"1"#, r#"{"type":"float"}"#).unwrap_err();
-    assert_eq!(err.1, "completion_gate: schema uses unsupported type keyword 'float'");
+    assert_eq!(
+        err.1,
+        "completion_gate: schema uses unsupported type keyword 'float'"
+    );
 }
 
 #[test]
@@ -285,7 +385,13 @@ fn schema_at_labels_from_a_path() {
     let root = val(r#"{"definitions":{"d":{"required":["k"]}}}"#);
     let sub = val(r##"{"$ref":"#/definitions/d"}"##);
     let v = validate_against_schema_at(&val("{}"), &sub, &root, "rec").unwrap();
-    assert_eq!(v, [("SCHEMA_MISSING_REQUIRED_KEY:rec.k".to_string(), "rec.k: required property is missing".to_string())]);
+    assert_eq!(
+        v,
+        [(
+            "SCHEMA_MISSING_REQUIRED_KEY:rec.k".to_string(),
+            "rec.k: required property is missing".to_string()
+        )]
+    );
 }
 #[test]
 fn wire_order_duplicate_values_and_null() {

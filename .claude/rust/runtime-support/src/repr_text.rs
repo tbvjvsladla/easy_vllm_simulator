@@ -6,7 +6,11 @@ pub mod exact;
 
 /// `repr(s)` of a `str`.
 pub fn repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::with_capacity(s.len() + 2);
     out.push(quote);
     for c in s.chars() {
@@ -19,10 +23,14 @@ pub fn repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c if (c as u32) < 0x7f => out.push(c),
             c => {
-                let printable = !(c.is_control() || c.is_whitespace() || c.escape_debug().to_string().starts_with("\\u{"));
+                let printable = !(c.is_control()
+                    || c.is_whitespace()
+                    || c.escape_debug().to_string().starts_with("\\u{"));
                 if printable {
                     out.push(c);
                 } else if (c as u32) <= 0xff {

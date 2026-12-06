@@ -35,10 +35,7 @@ pub fn repr_value(value: &Value) -> String {
     }
 }
 
-pub fn repr_code_points(
-    points: impl Iterator<Item = u32> + Clone,
-    capacity: usize,
-) -> String {
+pub fn repr_code_points(points: impl Iterator<Item = u32> + Clone, capacity: usize) -> String {
     let has_single = points.clone().any(|point| point == u32::from('\''));
     let has_double = points.clone().any(|point| point == u32::from('"'));
     let quote = if has_single && !has_double { '"' } else { '\'' };
