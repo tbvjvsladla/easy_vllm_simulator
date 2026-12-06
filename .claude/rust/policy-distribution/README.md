@@ -46,10 +46,10 @@ Residual divergences (no gate decision on the repository's inputs depends on the
 
 ## Library (for `policy-selftest`'s runtime_selftest port)
 
-- `policy_distribution::run(name, argv, expected, cwd, env_overrides) -> PyValue`. `_run`.
-- `policy_distribution::policy_registry_check(policy_runner, repo, |name, argv, expected| …)`. `_policy_registry_check`
+- `policy_distribution::run(name, argv, expected, cwd, env_overrides) -> PyValue` — `_run`.
+- `policy_distribution::policy_registry_check(policy_runner, repo, |name, argv, expected| …)` — `_policy_registry_check`
   through the given `_run` (`verify_with` passes the `run` of its hooks).
-- `policy_distribution::verify_with(repo, &Hooks{run, gitless, flag_issued})`. `verify()` with its three
+- `policy_distribution::verify_with(repo, &Hooks{run, gitless, flag_issued})` — `verify()` with its three
   side-effecting seams injectable.
 
 ## Checks

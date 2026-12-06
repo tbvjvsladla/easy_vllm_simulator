@@ -126,7 +126,7 @@ stdout 에 그대로 내고 그 종료코드로 끝난다(게이트를 실행하
 
 페이로드는 `README.md` · `00-hint.md`(지도, 먼저 읽는다) · `01-artifacts.md` · `02-narrative.md` · `03-benchmark.md`(lite-only 셀은 싣지 않는다) · `PAYLOAD.json` · `LINEAGE.json` · `PROVENANCE.json` · `artifacts/<slot>/…` 이다. 결손은 차단이 아니라 **기재**다(`PAYLOAD.missing[]`), 부재로 막는 자리는 닫힌 목록이고 그 밖의 차단은 양성 검출이다(계약 §3.1 표 · §5 표). 슬롯 · 검증 표지 · 판정 표면 · 결손 규칙 상세는 `references/payload-contents.md` 다.
 
-## 5. 이름 (v7). 결정론부는 도구가 만들고 꼬리는 저작자가 근거와 함께 적는다
+## 5. 이름 — 결정론부는 입력하지 않고, 꼬리는 근거와 함께 적는다 (v7)
 
 `hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]`, 결정론부는 도구가 파생하고(어휘 `hints/vocab.json`), **꼬리**는 발행 Agent 가 `tail.json` 에 토큰 · 뜻 · 근거로 적는다. continue 는 거짓 꼬리만 막는다(`HINT_TAIL_*`). 각 세그먼트의 뜻 · 꼬리 형식 · 충돌 처리는 `references/naming.md` 이고 정의 전체는 계약 §4 다.
 
@@ -229,5 +229,5 @@ footer 도 페이로드 형식도 없고, 카탈로그는 원격 태그에서 �
   나머지는 bench_report 판정 표 교차검증, completion_gate).
 - 2026-09-22 재구성(`plan_26092119` S1–S5): 옛 CLI(`hint_tag`·`hint_collect`·`hint_branch`·`hint_catalog`·`bootstrap_families`)와
   family 색인(`families.json`)·옛 본문 템플릿을 **shim 없이** 제거하고 단일 진입 `hint.py` + `hintlib/` 로 옮겼다. 옛 린터 L1–L5 는 공허 검사가
-  섞여 있어 폐기하고 PROMPT 템플릿 린터로 대체했다. **템플릿만으로는 아무것도 보장되지 않는다, 집행되는 검사만 지켜진다**(2026-08-20
+  섞여 있어 폐기하고 PROMPT 템플릿 린터로 대체했다. **템플릿만으로는 아무것도 보장되지 않는다. 집행되는 검사만 지켜진다**(2026-08-20
   실측: 49/49 태그 헤딩 0개).

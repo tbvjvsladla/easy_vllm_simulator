@@ -9,7 +9,7 @@
 - 2.7.6 노드 정체성(node-identity)의 `role` + `rank` 스킴
 - (a) 노드 이름 `node_id` (양 토폴로지 공통)
 - (b) 멀티 토폴로지 전용 위치 `rank` (신설 2026-08-22)
-- (c) 렌더 산출물 필드의 배선 완료 (2026-08-22 · W-2 → 2026-09-05 Agent_Card v2 로 이관)
+- (c) 렌더 산출물에 실릴 형태 — **배선 완료**(2026-08-22 · W-2 → 2026-09-05 Agent_Card v2 로 이관)
 - node_role_contract 메모 (옛 §4 에서 이관)
 
 ### 2.7.0 제1축인 토폴로지 분기 (신설 2026-08-22 · `plan_26082214` §4.2)
@@ -66,7 +66,7 @@ bash .claude/skills/terraforming_node/scripts/node_role_contract.sh \
   선언은 **선택**이며, 선언되면 파생값과 **일치해야 한다**(어긋나면 `SUB_MODE_TOPOLOGY_CONFLICT`
   fail-closed). 선언의 값어치는 값 전달이 아니라 **혼동 지점에서 의미를 읽히게 하고 변경 시 리뷰를
   강제하는 것**이다(판정표의 tripwire **정당** 칸).
-- **fail-closed 방향은 언제나 dormant** 다, topology 미해소·`sub_mode` 미확정이면 배달은 열리지 않는다.
+- **fail-closed 방향은 언제나 dormant** 다. topology 미해소·`sub_mode` 미확정이면 배달은 열리지 않는다.
 
 **절별 적용 범위**, 아래 표가 §2.7.1–§2.7.7 을 토폴로지로 가른다:
 
@@ -138,7 +138,7 @@ rank ::= manifest nodes[] 배열 인덱스 (0..n-1)
 - multi 에서 `role: main` 이 인덱스 0 이 아니면 **위반이 아니라 note** 다(Ray/NCCL 은 head 가 배열
   첫 항목일 것을 요구하지 않는다). 다만 관례와 어긋나므로 침묵하지 않는다.
 
-#### (c) 렌더 산출물 필드의 배선 완료 (2026-08-22 · W-2 → 2026-09-05 Agent_Card v2 로 이관)
+#### (c) 렌더 산출물에 실릴 형태 — **배선 완료**(2026-08-22 · W-2 → 2026-09-05 Agent_Card v2 로 이관)
 
 Agent_Card v2 는 A2A 1.0.1 표준 필드만 최상위에 둔다. 토폴로지 축 해소값은 표준이 정한 확장 자리
 `capabilities.extensions[]` 의 **`urn:easy-vllm:ext:node-role:v1`** 하나에 **값과 출처를 함께** 싣는다.

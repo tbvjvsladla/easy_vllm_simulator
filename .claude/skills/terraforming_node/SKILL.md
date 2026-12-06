@@ -19,8 +19,8 @@ when_to_use: >-
 
 # terraforming_node
 
-이 스킬은 **모든 환경 셋업의 토폴로지-중립 진입점**이다. 노드 **설치**, **블랙박스**,
-**오케스트레이션과 캠페인 체인**의 절차를 소유한다. 판단은 이 파일에서 하고, 절차 본문은
+**모든 환경 셋업의 토폴로지-중립 진입점**이자, 그 뒤 노드를 다루는 세 하위 기능 — **설치 · 블랙박스 ·
+오케스트레이션(+캠페인 체인)** — 의 절차 정본이다. 판단의 문은 이 파일 하나이고, 절차 본문은
 `references/` 의 네 폴더에 있다. 먼저 토폴로지를 인터뷰로 확정(§0.5)한 뒤 분기한다:
 
 - **single** → 단일노드 온보딩(§1S). 서브를 등록하면 **A2A 에이전트 제어**가 열리지만 멀티의 배달·버전동기 평면은 열리지 않는다(§2.7.0).
@@ -75,7 +75,7 @@ when_to_use: >-
 | 워치독 트립·사살 · 블랙박스 미설치/검증 실패 | §2.6 → `references/blackbox/host_safety.md` · `docs/logs` 평면은 `references/blackbox/logs_plane.md` |
 | 캠페인 상태가 비었거나 어긋남 · purge 가 안 열림 · 다른 캠페인으로 넘어가야 함(보류·재개) | `references/campaign/` (layout · phases · writers · assignment_supervision · purge) |
 
-## 절 번호를 고정 식별자로 쓰는 절차
+## § 라우팅 — 번호는 안정 식별자다
 
 § 번호와 제목은 이 파일에 남고 본문은 reference 에 있다. 외부 문서·코드의 `SKILL.md §x` 인용은 여기서 해소된다.
 
@@ -130,12 +130,12 @@ Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/ru
 → 위 다섯 절 모두 `references/orchestration/control_planes.md`
 
 ### 2.7.6 노드 정체성(node-identity)의 `role` + `rank` 스킴
-→ `references/orchestration/topology_identity.md`. (a) 노드 이름 `node_id` (양 토폴로지 공통) · (b) 멀티 토폴로지 전용 위치 `rank` · (c) 렌더 산출물 필드의 배선 완료
+→ `references/orchestration/topology_identity.md`. (a) 노드 이름 `node_id` (양 토폴로지 공통) · (b) 멀티 토폴로지 전용 위치 `rank` · (c) 렌더 산출물에 실릴 형태
 
 ### 2.7.7 A2A 제어명령 프로토콜
 → `references/orchestration/a2a_relay.md`, 2.7.7a 턴제 릴레이와 자율 재개. **재개의 기본은 `relay.sh --supervise-step <camp> --apply` 자동 재발급**이다. 전진이 보여도 정본의 승인·중단·실패 복구 가드를 통과해야 한다. 사람 확인과 명시적 수동 복구 조건은 해당 reference를 따른다.
 
-### 2.7.8 서브 wiki-desk의 메인 서고 접근 (CLI는 같고 경로만 다름)
+### 2.7.8 서고 접근자 — 서브 wiki-desk ↔ 메인 서고(같은 CLI · 경로만 다름)
 → `references/orchestration/grounding_exchange.md`, manifest `library` 접근자 · ssh 강제명령 게이트웨이 · 발급·회수(`library_access.sh` · HITL) · 그라운딩 게이트 대칭. **누락은 기계가 fail-closed 로 잡고 거짓은 사람이 리뷰한다.** (2026-10-19 · A2A 3메시지 교환 은퇴)
 
 ### 2.7.9 노드 오케스트레이터의 Phase 감독
@@ -144,7 +144,7 @@ Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/ru
 ### 2.7.10 Agent_Card v2 (A2A 1.0.1) · 서브 manifest
 → `references/install/sub_agent_env.md`. 카드는 **unsigned** capability metadata 다.
 
-### 2.7.11 A2A 위임의 실행자 축과 러너 회전
+### 2.7.11 러너 사다리 — A2A 위임의 **실행자 축**과 회전
 → `references/orchestration/a2a_relay.md`. 회전은 러너 평면 실패에서만 · 예산 사건 ✗ · 한 바퀴 소진 = 차단성 HITL.
 
 ### `references/campaign/`의 캠페인 체인

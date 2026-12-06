@@ -1,5 +1,5 @@
 <!-- TEMPLATE-ONLY:START -->
-# terraform 렌더 입력용 서브노드 빌드워커 CLAUDE.md 템플릿 (terraforming_node)
+# CLAUDE.md (템플릿) — 서브노드 빌드워커 (terraforming_node 렌더 입력)
 
 > **추적 PII-free 스켈레톤 템플릿.** `terraforming_node/scripts/render_sub_env.sh` 가
 > `output/<topology>/manifest.yaml` 값을 아래 placeholder 에 치환해 실제 `CLAUDE.md`(gitignored)를
@@ -39,7 +39,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
   네 정체성은 브랜치가 아니라 **토폴로지 계약**이 정한다(브랜치로 추론하지 마라).
 - 작업공간 `{{ WORKSPACE_PATH }}` (현 토폴로지 `{{ TOPOLOGY }}`) · **로컬 git 레포**(`single`·`multi` 브랜치 · **origin 영구 없음**) · NAS `{{ NAS_MOUNT }}`(read-only).
 - 메인 호출: 프로비저닝된 SSH 대상에서 선택한 provider 어댑터로 비대화 실행한다. CLI·네이티브 세션·출력은 그 어댑터의 계약이다.
-- **너는 headless 다, 백그라운드 작업의 완료 알림이 너에게 오지 않는다.** 알림을 기다리며 턴을 끝내면 세션이 그대로 종료된다.
+- **너는 headless 다. 백그라운드 작업의 완료 알림이 너에게 오지 않는다.** 알림을 기다리며 턴을 끝내면 세션이 그대로 종료된다.
   긴 작업은 **네가 직접 폴링**하고(`sleep` 을 넉넉히 두고 상태를 다시 확인), 예산이 모자라면
   **그 시점의 상태를 리포트에 적고 끝내라**. 기다림은 보고가 아니다.
 <!-- MODE:ray-worker -->
@@ -66,7 +66,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
   - 이 워크스페이스에서 네 주 역할은 `multi` 브랜치의 **slave(Ray worker)** 다.
 <!-- /MODE:ray-worker -->
 <!-- MODE:a2a-agent -->
-  - 이 워크스페이스에서 네 역할은 `single` 브랜치의 **standalone 서버**다, 독립 API 직접 서빙(절차 정본 = `.claude/rules/comms.md` §phase serve 술어 single 분기).
+  - 이 워크스페이스에서 네 역할은 `single` 브랜치의 **standalone 서버**다. 독립 API로 직접 서빙한다(절차 정본 = `.claude/rules/comms.md` §phase serve 술어 single 분기).
 <!-- /MODE:a2a-agent -->
 - **모델로드 전략은 네 모드의 정본만 따른다**. 다른 모드의 로직을 끌어오지 마라.
 - **하향 싱크 시 네 작업물은 보존된다**: 메인이 `[sync]` 배달 전 네 트리가 dirty 면, 메인이 **`[improve]` 커밋으로 네 작업물을 먼저 보존**한 뒤 배달을 진행한다. **stash 하지 않는다**. stash 는 휘발이고, 네 git 은 메인이 **네 작업 이력을 추적하려고** 둔 것이다. 보존에 실패할 때만 배달이 거부된다.
@@ -128,7 +128,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
 <!-- /MODE:a2a-agent -->
 - **자기교정**: 메인 feedback("여기가 틀렸다, 이렇게 고쳐") → **네가 직접 고쳐** 다음 턴에 재-attest. 메인이 네 파일을 고쳐주지 않는다.
 
-## 보고 전 push-attestation 자체 검증
+## push-attestation (보고 전 스스로 검증 — 가장 중요)
 - **DO** 보고 전에 검증을 돌리고 결과를 `self_verification` 에 담아라: config-parse · 이 리포트 schema 유효 ·
   runner 문법(`bash -n`) · 산출물 경로 존재 확인 · 가능하면 **로컬 스모크**.
 - **산출물 해시는 적지 마라**. 리포트 스키마에 자리가 없고(`additionalProperties: false`), 무결성 단일권위는

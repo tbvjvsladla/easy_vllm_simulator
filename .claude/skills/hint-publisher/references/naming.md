@@ -1,6 +1,4 @@
-# 이름 (v7). 결정론부는 도구가 만들고 꼬리는 저작자가 근거와 함께 적는다
-
-SKILL.md §5의 상세 이름 규칙을 이 참조에 둔다.
+# 이름 — 결정론부는 입력하지 않고, 꼬리는 근거와 함께 적는다 (v7) (조건부 reference · SKILL.md §5 에서 옮김)
 
 `hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]` 형식을 쓴다. 예
 `hint/0.29.0rc6/qwen3.8-flash-next-nvfp4/gb10-1g2n-cluster-native/qnvfp4-len262144-kvauto-plemmap-eager`.

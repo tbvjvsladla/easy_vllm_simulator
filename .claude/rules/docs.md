@@ -10,7 +10,7 @@
 - 주제는 간결한 한국어 `_` slug. 평면 `docs/파일.md`, 상대날짜, `_seq_`는 금지한다.
 - simlog: `docs/simlog/<YYMMDDHH>[_<MM>_<SS>]_<주제>/` (run 디렉터리).
 - benchmark: `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`는 항상, `docs/benchmark/benchmark_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.yaml`은 explicit PASS 때만 발행한다(weak·explore 는 PASS 여도 report 만). 인증서의 등급 키 `benchmark_mode`(`full` · `lite`)와 lite-only 셀의 경량 리포트 발행 조건은 adversarial-benchmark `references/lite-and-publication.md`가 소유하며, lite 등급 인증서는 hint 발행 자격의 근거이지 성능 완료의 근거가 아니다. report prefix 정본은 `bench_report_`; timestamp/collision은 `.claude/skills/wiki-desk/rust/src/doc_naming.rs`(Rust 런처 `.claude/policies/runtime/doc_naming.sh`).
-- **sweep map(광의의 탐색 지도)**: `docs/benchmark/sweep_map_<YYMMDDHH>[_MM_SS]_<주제>.md`(+ 동명 `.json`). 2026-09-04 신설(`plan_26090415` §4.5·M5). 인증서는 **셀 단위**로 나가고 이 문서는 그 셀들의 **지도**다, 판정(testlog)도 단일 계측(certificate)도 아니므로 세 번째 이름을 쓴다. `docs/benchmark/` 에 두는 이유: 같은 evidence chain 안에 있고 **비추적·비배포**라 운영자 경로가 배포 평면으로 새지 않는다(`docs/report/` 로 올리면 4종 PII 강도가 걸린다). 미완이어도 발행하며 `sweep_status: incomplete` 로 표시한다. 숨기면 "돌다 말았다"와 "돌지 않았다"가 구분되지 않는다. **순위 필드 금지**는 `render_sweep_map.sh` 가 결정론으로 집행한다.
+- **sweep map(광의의 탐색 지도)**: `docs/benchmark/sweep_map_<YYMMDDHH>[_MM_SS]_<주제>.md`(+ 동명 `.json`). 2026-09-04 신설(`plan_26090415` §4.5·M5). 인증서는 **셀 단위**로 나가고 이 문서는 그 셀들의 **지도**다. 판정(testlog)도 단일 계측(certificate)도 아니므로 세 번째 이름을 쓴다. `docs/benchmark/` 에 두는 이유: 같은 evidence chain 안에 있고 **비추적·비배포**라 운영자 경로가 배포 평면으로 새지 않는다(`docs/report/` 로 올리면 4종 PII 강도가 걸린다). 미완이어도 발행하며 `sweep_status: incomplete` 로 표시한다. 숨기면 "돌다 말았다"와 "돌지 않았다"가 구분되지 않는다. **순위 필드 금지**는 `render_sweep_map.sh` 가 결정론으로 집행한다.
 - outbound report: `docs/report/<분류>_<YYMMDDHH>[_MM_SS]_<한글제목>.<html|md>`; 분류는 짧은 영문 키워드
   (`perf|harness|audit|example` 등), 한글제목은 간결한 한국어 `_` slug. 발행 시점이 고정된다(최신본 갱신이
   아니다. 같은 주제를 다시 발행하면 새 문서를 낸다). 2026-08-24 개정: 기존 kebab-case 무날짜 규약 폐기.
@@ -44,7 +44,7 @@
 | `request/` | **사람 수행 지시** | 에이전트·범위/전제/한계 | 전제→절차→검증→회수물 순의 실행가능 매뉴얼 | 절차가 실제 실행가능한지(버전·명령 핀) | 수행자 피드백→개정 발행 |
 | `checklist/` | bot 전용 단계 트래킹 | 검증 owner·3-Phase(Planner/Builder/Validator) 상태 | phase별 항목 체크 + 재개지침 | 최신 snapshot(YYMMDDHH) 기준 | 최신 체크리스트로 복귀 |
 
-### `request/` 사람이 직접 수행할 작업의 지시서 (7번째 산문형)
+### `request/` — 에이전트가 못 닿는 평면을 사람에게 위임하는 문서 (7번째 산문형)
 
 에이전트의 실행 평면 밖(다른 아키텍처의 머신, 물리 작업, 외부 계정 권한)에서만 완수 가능한 과업이
 드러났을 때, **그 과업을 사람이 재현 가능하게 수행하도록** 발행한다. plan 이 "우리가 무엇을 할 것인가"라면
@@ -55,17 +55,17 @@ request 는 "당신이 무엇을 어떻게 해야 하는가"다.
 - **금지**: 추측 명령(실행해 보지 않은 절차를 검증된 것처럼 적기), 회수물 없는 지시(수행 결과가
   에이전트로 돌아오지 못하면 미완결). 둘 다 문서의 **정직성·완결성**에 걸린 것이라 상황 예외가 없다.
 - **자제**: 환경 구체값 하드코딩(주소·경로는 플레이스홀더 + 획득 방법을 적는 것이 기본). 다만 이는
-  4종 안티패턴이므로 **금지가 아니라 자제**다(§결정론 규율 판정표), 수행자가 실제로 그 값을 못 얻는
+  4종 안티패턴이므로 **금지가 아니라 자제**다(§결정론 규율 판정표). 수행자가 실제로 그 값을 못 얻는
   상황이면 구체값을 적고 **출처와 유효 범위를 함께** 밝히는 편이 낫다. 플레이스홀더 원칙을 지키느라
   실행 불가능한 지시서를 내는 것이 더 큰 결함이다.
 - **evidence chain 밖이다**. request 는 판정도 계측도 아니므로 `evidence_publisher` 의 완료 게이트를
   타지 않는다. 수행 결과가 돌아오면 그때 testlog/devlog 로 chain 에 편입한다.
 - **비추적**(아래 §보관·전파 matrix). 운영자 환경 절차라 배포 대상이 아니다.
 
-## 기계판독 데이터 평면 `docs/logs/` (8번째, 산문 계약 예외)
+## 기계판독 데이터 평면 — `docs/logs/` (8번째, 유일한 비-문서)
 
 > 소유 `terraforming_node`(`scripts/node_blackbox/` · 경로·포맷·수명 표는 `references/blackbox/logs_plane.md`).
-> 사용자 결정에 따라 사람 가독성을 고려하지 않는다. 열람이 필요할 때 별도 작업으로 md/html로 변환한다.
+> **사람 가독성을 고려하지 않는다**(사용자 결정) — 열람이 필요하면 그때 비패턴 업무로 md/html 변환한다.
 > 산문 7종과 성격이 다르므로 §명명 SSOT·§공통 발행 계약·evidence chain 규약을 적용하지 않는다.
 
 - 에이전트가 폴링마다 읽는 것은 `envelope.json` 하나다.

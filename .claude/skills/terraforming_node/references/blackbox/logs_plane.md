@@ -3,7 +3,7 @@
 > terraforming_node 스킬 reference, docs.md §기계판독 데이터 평면의 경로·포맷·수명 상세. 데이터 평면 규칙의 정본.
 > 이관 전 원문: `git show dcb713a:.claude/rules/docs.md`. 이 절차는 plan_26093022 Step 4에서 이관했다. 불변식은 docs.md 에 남는다.
 
-## 기계판독 데이터 평면 `docs/logs/` (8번째, 산문 계약 예외)
+## 기계판독 데이터 평면 — `docs/logs/` (8번째, 유일한 비-문서)
 
 > 근거 `plan_26073109`(노드블랙박스 승격) · 소유 `terraforming_node/scripts/node_blackbox/`.
 > **사람 가독성을 고려하지 않는다**(사용자 결정), 열람이 필요하면 그때 비패턴 업무로 md/html 변환한다.

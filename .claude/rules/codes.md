@@ -1,4 +1,4 @@
-# 종료 코드와 판정·상태값의 뜻
+# codes.md — 종료 코드·판정·상태값의 뜻 (지침)
 
 > 정본 표는 `.claude/rules/codes.tsv`, 사유 코드 계열 표는 `.claude/rules/reason_families.tsv`다(사용자 결정 h30 · 답 h32).
 > 검사기는 `code_table_scan`(crate `.claude/rust/py-boundary-guard`, 런처 `.claude/policies/runtime/code_table_scan.sh`)이고
@@ -13,7 +13,7 @@
   빈 칸은 `-`로 쓴다. 판정·상태 행은 kind 가 달라도 scope+field+value 가 겹치면 안 된다.
 - `kind`: `exit`(종료 코드) · `verdict`(판정: verdict·*_verdict·result·outcome·cell_outcome) · `status`(상태: 그 밖의 키).
 - `scope`(exit): `global` · `exec`(field = 실행파일) · `library`(field = 실행파일 여럿이 함께 쓰는 소스의 이름) ·
-  술어 실행파일 `predicate`는 참이면 0, 거짓이면 1을 낸다. 공통 런처 형식인 `launcher` 행은 기록용이며 대조에는 쓰지 않는다.
+  `predicate`(0 = 참, 1 = 거짓을 내는 술어 실행파일) · `launcher`(런처 공통 형식 — 기록용 행, 대조에 쓰지 않는다).
 - `scope`(verdict/status): 값이 묶이는 소유자다. `.claude/rust/<crate>/…`·`.claude/skills/<skill>/…`는 그 이름,
   그 밖의 `.claude/<평면>/…`은 평면 이름, 나머지는 최상위 디렉터리 이름이다. 추적 `*.schema.json`의 enum 은
   `schema:<경로>`이고 field 는 속성 이름이다(같은 이름의 속성은 한 닫힌 집합으로 모인다).

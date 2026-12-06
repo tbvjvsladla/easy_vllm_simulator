@@ -49,7 +49,7 @@
 - **인코딩 자산 고정 URL**(에어갭 사전적재 따름정리, 명칭=런타임 마운트 순수성, 환경 offline 아님): o200k_base →
   `openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken` (harmony 계열 동일 host).
 
-## 4. manifest `gpu_model`에 맞는 HW 스코프
+## 4. HW-스코프 섹션 (manifest `gpu_model` 키 — 자기 HW 항목만 조회)
 
 > **GPU-스펙 웹취득 규율 (자기증식, plan_26070809_46_53)**: 미지 GPU 카드(manifest `gpu_model` 이 아래에
 > 미등재)를 만나면 → **웹검색(1급 리서치·에이전트 의무)** 으로 per-card VRAM·arch(sm_xx)·통합/discrete

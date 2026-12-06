@@ -87,7 +87,7 @@ ACTIVE 만 덮이고 A 가 이름 없는 잔재가 됐다. 이제 수명은 **jo
 - **재배정**: `--assign-set <node> --assign-cells c1[:MODE],… --assign-reason --assign-evidence --assign-approved-by --utc`
   (pending 셀만 · `writers.md`). 서브 몫이면 첫 줄에 `재배정 미수렴` 이 남고 `relay.sh --campaign-control reslice` 가 새 파생
   선언을 싣고 가 서브 `--slice-update -` 로 바꾼다. echo 는 rev 와 셀 목록까지 대조한다.
-- 사람 확인 자리(전환 · 재개 · 처분 · drift 수용 · 포기 · 서브 미수렴 수용 · 재배정)는 **선언 확인 팝업의 종류**다, 진행을
+- 사람 확인 자리(전환 · 재개 · 처분 · drift 수용 · 포기 · 서브 미수렴 수용 · 재배정)는 **선언 확인 팝업의 종류**다. 진행을
   막는 자리는 여전히 셋이다.
 - 범위 밖(후속): standalone purge 동사(사람 결정 2026-10-17, 지우는 문은 다음 init 의 `--purge-previous` 하나) · 보류 기한
   (사람이 계기가 아니라고 결정).

@@ -10,11 +10,11 @@
 - manifest `library` 접근자 블록 (메인·서브 동일 스키마)
 - 사서 명령 하나만 여는 게이트웨이
 - `scripts/library_access.sh`로 발급과 회수 (HITL)
-- 메인·서브 manifest 재발행 시 접근자 재발급
+- 재발급 — 메인·서브 manifest 를 처음부터 다시 낼 때(순서)
 - 메인·서브에 공통인 그라운딩 게이트
 - 동시성 정본은 `.claude/skills/wiki-desk/references/concurrency.md`
 
-### 2.7.8 서브 wiki-desk의 메인 서고 접근 (2026-10-19 · `plan_26101912`)
+### 2.7.8 서고 접근자 — 서브 wiki-desk ↔ 메인 서고 (2026-10-19 · `plan_26101912`)
 
 > 헌법 **불변식 B**의 "어떻게"다. 헌법은 *인용 없는 결정은 성립하지 않으며, 서고는 하나이고 접근점은 N개*라고 말한다.
 > 이 절은 *그 접근점이 무엇이고 누가 발급하는가*를 정한다.
@@ -89,7 +89,7 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 - 이것은 노드 제어 불변식 1(무단 스캔 금지)과 충돌하지 않는다. 서브가 메인에 *쓰는* 것은 자기 문서(반입)와 자기 카드뿐이고, 상향 회수는 여전히 문서 기반이다. 메인이 서브를 읽는 통로는 이 절과 무관하다.
 - **가상 접근점**(`--node <id> --host-of <실노드>`): 실노드 호스트에 node_id가 다른 별도 키를 발급한다(한 호스트의 사서 여럿 · N-writer 실측용). 메인 `access_points.<id>.host_of`로 출처가 남고, 서브 발급본은 건드리지 않는다. 가상 사서가 쓸 library 블록은 출력 `virtual_library_block`이다. `--revoke`는 그 호스트의 가상 키 파일도 지운다.
 
-#### 메인·서브 manifest 재발행 시 접근자 재발급 (2026-10-19 · `plan_26101913` 실측)
+#### 재발급 — 메인·서브 manifest 를 처음부터 다시 낼 때 (2026-10-19 · `plan_26101913` 실측)
 
 HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선다. 순서가 판정을 바꾸므로 아래 순서를 지킨다.
 
@@ -102,7 +102,7 @@ HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선�
    - single 의 메인 `nodes[].host` 는 스캔 값(`platform.node()` = hostname)이다. 손으로 IP 를 적어 두었다면 여기서 바뀐다. multi 는 인터커넥트 iface IP 가 나온다.
 3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다. 1 의 서브 발급본은 병합 *전* nodes 로 library 블록을 파생했으므로(옛 host), 이 단계가 병합된 nodes 에서 서브 블록·known_hosts host 줄을 다시 쓴다. 실노드 키는 재사용한다(D11, 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
 4. **배달**: `render_sub_env.sh --topology <t> --sub-manifest output/<t>/sub_manifest.yaml` → `sync_to_sub.sh --branch <t> --apply`(인가 work-manifest).
-5. **확인(서브 A2A)**. wiki-desk `status`를 확인한다. 원격 `read` 출력을 메인으로 받아 메인 로컬 `read` 출력과 `cmp`로 대조한다. `sync --apply` 뒤에 질의 결과도 확인한다.
+5. **확인(서브 A2A)**. wiki-desk `status`를 확인한다. 원격 `read` 출력을 메인으로 받아 메인 로컬 `read` 출력과 `cmp`로 대조한다. `sync --apply` 뒤에 질의가 적중하는지 확인한다.
 
 회수 창(1~3 사이 접근점이 없는 동안)에 서브의 `status`·`query` 는 `{"error":"library-unreachable"}` + exit 4, `sync` 는 `not-yet-ingested` + exit 4 로 표시된다. 발행은 막히지 않고, 재발급 뒤 다음 입고가 따라잡는다.
 

@@ -55,4 +55,4 @@ zip 의 슬롯 폴더는 Dockerfile · compose 가 기대하는 빌드 컨텍스
 - 이 브랜치의 트리는 발행마다 allowlist 로 **새로 짓는다**. N 번째 archive 에 이전 태그의 파일이 딸려 오지 않는다(이력은 커밋 · 태그로 남는다).
 {{BENCH_COMPARE_LINE}}
 - 옛 문법(v6 · 4·5세그먼트 · 노드축 없는 arch) 태그는 읽기 전용으로 남아 있다. 이 형식(`{{FORMAT}}`)은 신규 발행분부터다. 옛 태그는 교정·리콜하지 않는다.
-- 태그 annotation 끝의 증거 주소(`bench_ref` · `manifest_ref`)는 **발행 저장소의 로컬 경로**에서 해소한다.
+- 태그 annotation 끝의 증거 주소(`bench_ref` · `manifest_ref`)는 **발행 저장소의 로컬 경로**다 — 받는 쪽에서 해소하는 대상이 아니다.
