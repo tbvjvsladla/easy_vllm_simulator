@@ -2367,6 +2367,7 @@ pub fn _file_records(
 ) -> HR<()> {
     let _ = applied;
     let per = rctx["_per"].clone();
+    let probe = probe_memo(c).filter(|p| p.ran);
     let logs: Vec<PathBuf> = rctx["_logs"]
         .items()
         .iter()
@@ -2442,10 +2443,6 @@ pub fn _file_records(
             if g(&m, "header").truthy() {
                 rec.set("header", m["header"].clone());
             }
-            if m.get("frozen_source_sha256").is_some() {
-                rec.set("frozen_source_sha256", m["frozen_source_sha256"].clone());
-                rec.set("source_identity_basis", "raw frozen source validated before annotation; sha256 hashes shipped bytes including any recorded warning");
-            }
             if let Some((_, sx)) = sel_by.iter().find(|(a, _)| *a == name) {
                 rec.set("bytes_observed", g(sx, "verified").truthy());
             }
@@ -2501,16 +2498,26 @@ pub fn _file_records(
                     "signatures" => sigs.iter().take(3).cloned().collect::<Vec<_>>(), "fired" => J::from(fired),
                     "engine_logs" => logs.len(), "fired_signatures" => J::Dict(mine), "engine_log_paths" => log_rels.clone(),
                 });
-                let w0 = g(&prow, "script_sha256");
-                let want = if w0.truthy() {
-                    w0
+                let ledger_sha = g(&prow, "script_sha256");
+                if ledger_sha.truthy() {
+                    rec.set("script_sha256_ledger", ledger_sha.clone());
+                    rec.set("bytes_observed", rec["sha256"] == ledger_sha);
                 } else {
-                    g(&prow, "image_script_sha256")
-                };
-                if want.truthy() {
-                    rec.set("script_sha256_ledger", want.clone());
-                    let eq = rec["sha256"] == want;
-                    rec.set("bytes_observed", eq);
+                    let image_sha = g(&prow, "image_script_sha256");
+                    if image_sha.truthy() {
+                        rec.set("script_sha256_ledger", image_sha);
+                        let phase = &per[rel_f.as_str()]["phase"];
+                        let image_bytes = probe
+                            .as_ref()
+                            .and_then(|p| p.script_dir(phase.as_str().unwrap_or_default()))
+                            .and_then(|scripts| scripts.iter().find(|(file, _, _)| file == &name))
+                            .map(|(_, bytes, _)| bytes.as_slice());
+                        let observed = match image_bytes {
+                            Some(bytes) => read_bytes(&payload.join(&rel_f))? == bytes,
+                            None => false,
+                        };
+                        rec.set("bytes_observed", observed);
+                    }
                 }
                 rec.set("applied_result", g(&prow, "result"));
             } else if m
@@ -3302,8 +3309,7 @@ pub fn _build_context_map(c: &_Ctx, slots: &J, sel: &J, native_triplet: &J) -> H
             if reused.truthy() {
                 rows.push(jd! {"slot_path" => rel_f.clone(), "context_path" => reused["target"].clone(), "context_root" => "leaf-sm12x/context",
                     "stage" => "leaf-sm12x", "context_scope" => "reconstruction_example",
-                    "frozen_source_sha256" => core::sha256_bytes(&hex_dec(&s(&reused["bytes"]))),
-                    "basis" => "raw slot equals explicit final frozen source before annotation; selected Dockerfile may carry the recorded generated-unverified warning; file_records.sha256 hashes shipped bytes; no duplicate artifact"});
+                    "basis" => "raw slot matches the final frozen source before annotation; the selected Dockerfile may carry a generated-unverified warning and is shipped once"});
                 continue;
             }
             if let Some(part) = rel_f.strip_prefix(_PARENT_PREFIX) {

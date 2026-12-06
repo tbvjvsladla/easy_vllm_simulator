@@ -332,14 +332,6 @@ fn os_py(e: &std::io::Error, p: &Path) -> HintError {
     HintError::py(os_exc_name(e), core::io_err_text(e, p))
 }
 
-/// git blob SHA-1 of the bytes.
-fn git_blob_sha(data: &[u8]) -> String {
-    let mut buf = format!("blob {}\0", data.len()).into_bytes();
-    buf.extend_from_slice(data);
-    let d = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &buf);
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A regex literal escaped for this engine (every non-word ASCII character as `\x{..}`). `re.escape` is the text form.
 fn rx_escape(s: &str) -> String {
     let mut out = String::new();
@@ -3220,7 +3212,7 @@ pub fn derive_j(
         );
     }
     let axis_pats = axis_patterns(&axis);
-    let tracked = tracked_blobs(repo, &adopted_keys)?;
+    let tracked = tracked_paths(repo, &adopted_keys)?;
 
     let mut documents = Vec::new();
     for p in &adopted_keys {
@@ -3228,8 +3220,11 @@ pub fn derive_j(
         let f = repo.join(p);
         let data = std::fs::read(&f).map_err(|e| os_py(&e, &f))?;
         let mut commit: Option<String> = None;
-        if tracked.get(p).is_some_and(|b| *b == git_blob_sha(&data)) {
-            commit = last_commit(repo, p)?;
+        if tracked.contains(p) {
+            let head = core::git_bytes(repo, &["show", &format!("HEAD:{p}")], true)?;
+            if head.as_deref() == Some(data.as_slice()) {
+                commit = last_commit(repo, p)?;
+            }
         }
         let mut sup: BTreeSet<String> = overturned_by.get(p).cloned().unwrap_or_default();
         for e in corpus.mentions(p)? {
@@ -3412,9 +3407,9 @@ pub fn derive_j(
     })
 }
 
-fn tracked_blobs(repo: &Path, paths: &[String]) -> HR<HashMap<String, String>> {
+fn tracked_paths(repo: &Path, paths: &[String]) -> HR<BTreeSet<String>> {
     if paths.is_empty() || !repo.join(".git").exists() {
-        return Ok(HashMap::new());
+        return Ok(BTreeSet::new());
     }
     let specs: BTreeSet<String> = paths
         .iter()
@@ -3439,19 +3434,19 @@ fn tracked_blobs(repo: &Path, paths: &[String]) -> HR<HashMap<String, String>> {
     args.extend(specs.iter().map(String::as_str));
     let out = core::git_nocheck(repo, &args)?;
     if out.returncode != 0 {
-        return Ok(HashMap::new());
+        return Ok(BTreeSet::new());
     }
-    let mut blobs = HashMap::new();
+    let mut tracked = BTreeSet::new();
     for rec in out.stdout.split('\0') {
         let Some((meta, path)) = rec.split_once('\t') else {
             continue;
         };
         let parts: Vec<&str> = meta.split_whitespace().collect();
         if parts.len() == 3 && parts[1] == "blob" {
-            blobs.insert(path.to_string(), parts[2].to_string());
+            tracked.insert(path.to_string());
         }
     }
-    Ok(blobs)
+    Ok(tracked)
 }
 
 fn last_commit(repo: &Path, path: &str) -> HR<Option<String>> {

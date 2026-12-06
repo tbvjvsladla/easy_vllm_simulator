@@ -1339,9 +1339,6 @@ fn _collect(c: &_Ctx, payload: &Path, art: &Path) -> HR<J> {
                     "final marked leaf slot differs from frozen context: {rel_f}"
                 ));
             }
-            let mut mk = or_dict(g(&marks, rel_f));
-            mk.set("frozen_source_sha256", core::sha256_bytes(&fb));
-            marks.set(rel_f, mk);
         }
     }
     _slot_machine_reasons(c, &mut slots, &applied, &sel, &plane, vctx)?;

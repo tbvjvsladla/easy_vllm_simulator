@@ -277,11 +277,6 @@ fn lossy(b: &[u8]) -> String {
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
-fn git_blob_sha(data: &[u8]) -> String {
-    let mut buf = format!("blob {}\0", data.len()).into_bytes();
-    buf.extend_from_slice(data);
-    hex(ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &buf).as_ref())
-}
 fn is_sha40(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
@@ -1371,7 +1366,6 @@ pub fn _recipe_vs_image(
             continue;
         }
         let data = read_bytes(&c.repo.join(rel))?;
-        let blob = git_blob_sha(&data);
         let ls = core::git_nocheck(
             &c.repo,
             &["-c", "core.quotePath=false", "ls-tree", "HEAD", "--", rel],
@@ -1384,14 +1378,15 @@ pub fn _recipe_vs_image(
         } else {
             vec![]
         };
-        let head_blob = if parts.len() >= 3 && parts[1] == "blob" {
-            Some(parts[2].clone())
+        let tracked = parts.len() >= 3 && parts[1] == "blob";
+        let weh = if tracked {
+            let head = core::git_bytes(&c.repo, &["show", &format!("HEAD:{rel}")], true)?;
+            Some(head.as_deref() == Some(data.as_slice()))
         } else {
             None
         };
-        let weh = head_blob.as_ref().map(|h| *h == blob);
-        let mut row = jd! {"path" => rel.as_str(), "tracked" => head_blob.is_some(), "worktree_equals_head" => J::from(weh)};
-        if head_blob.is_some() {
+        let mut row = jd! {"path" => rel.as_str(), "tracked" => tracked, "worktree_equals_head" => J::from(weh)};
+        if tracked {
             let lg = core::git_nocheck(
                 &c.repo,
                 &[
@@ -2657,12 +2652,7 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
             } else {
                 vec![]
             };
-            let head_blob = if parts.len() >= 3 && parts[1] == "blob" {
-                Some(parts[2].clone())
-            } else {
-                None
-            };
-            let wt_blob = git_blob_sha(&wt);
+            let tracked = parts.len() >= 3 && parts[1] == "blob";
             let mut c0 = format!("측정 뒤 커밋 {}", after.len());
             if !after.is_empty() {
                 c0.push_str(&format!(
@@ -2675,10 +2665,13 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
                         .join(", ")
                 ));
             }
-            let c1 = if head_blob.as_deref() == Some(wt_blob.as_str()) {
-                "작업트리 = HEAD"
-            } else if head_blob.is_some() {
-                "작업트리 수정본(HEAD 대비 미커밋)"
+            let c1 = if tracked {
+                let head = core::git_bytes(&c.repo, &["show", &format!("HEAD:{rel}")], true)?;
+                if head.as_deref() == Some(wt.as_slice()) {
+                    "작업트리 = HEAD"
+                } else {
+                    "작업트리 수정본(HEAD 대비 미커밋)"
+                }
             } else {
                 "HEAD 에 없음(비추적)"
             };

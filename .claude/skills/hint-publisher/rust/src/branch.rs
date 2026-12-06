@@ -3051,12 +3051,13 @@ fn _selftest_git(tmp: &Path, c: &mut Ck) -> HR<()> {
     );
     c.ck("거부들 뒤 로컬 hint 부재 그대로", hint_tip(repo)?.is_none());
 
-    let snap = || -> HR<(String, String, String, String)> {
-        let idx = std::fs::read(repo.join(".git/index")).unwrap_or_default();
+    let snap = || -> HR<(String, String, Vec<u8>, String)> {
+        let path = repo.join(".git/index");
+        let idx = std::fs::read(&path).map_err(|e| core::io_err(&e, &path))?;
         Ok((
             core::git_out(repo, &["status", "--porcelain"])?,
             core::git_out(repo, &["rev-parse", "HEAD"])?,
-            core::sha256_bytes(&idx),
+            idx,
             core::git_out(repo, &["symbolic-ref", "HEAD"])?,
         ))
     };
