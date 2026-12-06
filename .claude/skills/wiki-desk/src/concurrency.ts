@@ -206,8 +206,9 @@ export function expiredLedger(root: string, wikiDir: string, now: string): strin
       try {
         const e = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as LedgerEntry;
         if (Date.parse(e.recorded_at) < cutoff) out.push(rel);
-      } catch {
-        // 깨진 원장 파일은 만료 판정 대상이 아니다 — 지우지 않고 남겨 사람이 보게 한다(침묵 삭제 ✗)
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        // JSON을 해석할 수 없는 원장은 만료 판정에서 제외한다.
       }
     }
   }
