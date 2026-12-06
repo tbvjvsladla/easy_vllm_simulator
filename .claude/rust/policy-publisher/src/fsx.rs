@@ -42,13 +42,19 @@ pub fn strerror(code: i32) -> String {
     if p.is_null() {
         return format!("Unknown error {code}");
     }
-    unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    unsafe { std::ffi::CStr::from_ptr(p) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `str(OSError(errno, strerror, filename))`.
 pub fn os_error(code: i32, filename: Option<&str>) -> String {
     match filename {
-        Some(name) => format!("[Errno {code}] {}: {}", strerror(code), crate::json::repr(name)),
+        Some(name) => format!(
+            "[Errno {code}] {}: {}",
+            strerror(code),
+            crate::json::repr(name)
+        ),
         None => format!("[Errno {code}] {}", strerror(code)),
     }
 }
@@ -67,9 +73,21 @@ pub fn open_path(path: &str, flags: libc::c_int) -> Result<Fd, i32> {
     }
 }
 
-pub fn openat(dir: libc::c_int, name: &str, flags: libc::c_int, mode: libc::mode_t) -> Result<Fd, i32> {
+pub fn openat(
+    dir: libc::c_int,
+    name: &str,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+) -> Result<Fd, i32> {
     let p = c(name);
-    let fd = unsafe { libc::openat(dir, p.as_ptr(), flags | libc::O_CLOEXEC, mode as libc::c_uint) };
+    let fd = unsafe {
+        libc::openat(
+            dir,
+            p.as_ptr(),
+            flags | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    };
     if fd < 0 {
         Err(errno())
     } else {

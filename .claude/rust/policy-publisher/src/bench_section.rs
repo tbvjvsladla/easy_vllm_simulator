@@ -8,13 +8,29 @@
 use crate::json::{int, obj, s, V};
 use agent_runtime_support::serde_json::{Map, Value};
 
-pub const MEASUREMENT_CONFIG_TITLE: &str = "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
+pub const MEASUREMENT_CONFIG_TITLE: &str =
+    "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
 pub const MEASUREMENT_CONFIG_KEYS: [&str; 21] = [
-    "bench_mode", "bench_mode_kind", "bench_mode_source", "downgrade_reason",
-    "downgrade_reason_source", "bench_tool", "bench_tool_version", "bench_tool_version_source",
-    "repeats", "repeats_source", "repeats_completed",
-    "dataset_kind", "dataset_source", "dataset_id", "dataset_revision", "dataset_source_sha256",
-    "dataset_column_map", "dataset_preprocess_strategy", "dataset_seed", "dataset_duplicate_sampling",
+    "bench_mode",
+    "bench_mode_kind",
+    "bench_mode_source",
+    "downgrade_reason",
+    "downgrade_reason_source",
+    "bench_tool",
+    "bench_tool_version",
+    "bench_tool_version_source",
+    "repeats",
+    "repeats_source",
+    "repeats_completed",
+    "dataset_kind",
+    "dataset_source",
+    "dataset_id",
+    "dataset_revision",
+    "dataset_source_sha256",
+    "dataset_column_map",
+    "dataset_preprocess_strategy",
+    "dataset_seed",
+    "dataset_duplicate_sampling",
     "dataset_tokenizer",
 ];
 const MEASUREMENT_INT_KEYS: [&str; 2] = ["repeats", "repeats_completed"];
@@ -31,7 +47,18 @@ pub fn splitlines(text: &str) -> Vec<&str> {
     let mut i = 0;
     while i < bytes.len() {
         let (at, c) = bytes[i];
-        let boundary = matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        let boundary = matches!(
+            c,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
         if boundary {
             out.push(&text[start..at]);
             let mut next = at + c.len_utf8();
@@ -91,7 +118,10 @@ fn is_na(v: &str) -> bool {
 /// `BenchSectionFailure`.
 pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
     let lines = splitlines(text);
-    let start = match lines.iter().position(|ln| py_strip(ln) == MEASUREMENT_CONFIG_TITLE) {
+    let start = match lines
+        .iter()
+        .position(|ln| py_strip(ln) == MEASUREMENT_CONFIG_TITLE)
+    {
         Some(i) => i,
         None => return Ok(None),
     };
@@ -110,7 +140,10 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
         }
         let cells = split_row(stripped);
         if cells.len() != 2 {
-            return Err(format!("측정 구성 표 행이 2칸이 아니다: {}", crate::json::repr(stripped)));
+            return Err(format!(
+                "측정 구성 표 행이 2칸이 아니다: {}",
+                crate::json::repr(stripped)
+            ));
         }
         let (key, value) = (&cells[0], &cells[1]);
         if key == "키" || key == "---" || key.chars().all(|c| c == '-') {
@@ -129,7 +162,13 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
         } else if MEASUREMENT_INT_KEYS.contains(&key.as_str()) && is_int_text(value) {
             match value.parse::<i64>() {
                 Ok(n) => int(n),
-                Err(_) => return Err(format!("측정 구성 표의 {} 값이 정수 범위(i64)를 넘는다: {}", crate::json::repr(key), crate::json::repr(value))),
+                Err(_) => {
+                    return Err(format!(
+                        "측정 구성 표의 {} 값이 정수 범위(i64)를 넘는다: {}",
+                        crate::json::repr(key),
+                        crate::json::repr(value)
+                    ))
+                }
             }
         } else {
             s(value)
@@ -137,7 +176,9 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
         out.insert(key.to_string(), v);
     }
     if out.is_empty() {
-        return Err("측정 구성 절은 있는데 표 행이 하나도 없다 — 빈 기재로 접지 않는다".to_string());
+        return Err(
+            "측정 구성 절은 있는데 표 행이 하나도 없다 — 빈 기재로 접지 않는다".to_string(),
+        );
     }
     let _ = obj; // (builder kept for symmetry with the other modules)
     Ok(Some(Value::Object(out)))
@@ -151,10 +192,18 @@ mod unit {
     fn table_and_failures() {
         let t = format!("# r\n\n{MEASUREMENT_CONFIG_TITLE}\n\n| 키 | 값 |\n|---|---|\n| bench_mode | lite |\n| repeats | 3 |\n| downgrade_reason | N/A |\n");
         let v = parse_measurement_config(&t).unwrap().unwrap();
-        assert_eq!(crate::json::repr_v(&v), "{'bench_mode': 'lite', 'repeats': 3, 'downgrade_reason': None}");
+        assert_eq!(
+            crate::json::repr_v(&v),
+            "{'bench_mode': 'lite', 'repeats': 3, 'downgrade_reason': None}"
+        );
         assert!(parse_measurement_config("# none\n").unwrap().is_none());
-        assert!(parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\n| a | b | c |\n")).is_err());
-        assert!(parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\nno table\n")).is_err());
+        assert!(
+            parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\n| a | b | c |\n"))
+                .is_err()
+        );
+        assert!(
+            parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\nno table\n")).is_err()
+        );
         assert_eq!(split_row("| a | b\\|c |"), vec!["a", "b|c"]);
     }
 }

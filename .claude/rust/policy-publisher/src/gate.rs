@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use cg::Fields as CertFields;
-pub use cg::{LITE_CERT_VERDICT, OBSERVATION_ONLY_JUDGE_VERDICT, OBSERVATION_ONLY_VERDICT, PII_MACHINE_RAW_EXEMPTION_REASON, RUBRIC_AUTHORITIES};
+pub use cg::{
+    LITE_CERT_VERDICT, OBSERVATION_ONLY_JUDGE_VERDICT, OBSERVATION_ONLY_VERDICT,
+    PII_MACHINE_RAW_EXEMPTION_REASON, RUBRIC_AUTHORITIES,
+};
 
 struct Owners {
     work_schema: Value,
@@ -25,9 +28,15 @@ pub fn load(repo: &Path) -> Result<(), String> {
     if OWNERS.get().is_some() {
         return Ok(());
     }
-    let work_schema = cg::load_schema(&repo.join(".claude").join("schemas"), "work-manifest.schema.json")?;
+    let work_schema = cg::load_schema(
+        &repo.join(".claude").join("schemas"),
+        "work-manifest.schema.json",
+    )?;
     let naming = DocNaming::load(repo).map_err(|e| format!("{}: {}", e.class(), e.message()))?;
-    let _ = OWNERS.set(Owners { work_schema, naming });
+    let _ = OWNERS.set(Owners {
+        work_schema,
+        naming,
+    });
     Ok(())
 }
 fn owners() -> &'static Owners {
@@ -60,24 +69,40 @@ fn violations(r: Result<Vec<Violation>, SchemaError>) -> Vec<(String, String)> {
 /// `validate_against_schema(value, WORK_SCHEMA["definitions"][name], WORK_SCHEMA, path)`.
 pub fn validate_definition(value: &Value, name: &str, path: &str) -> Vec<(String, String)> {
     let root = work_schema();
-    violations(schema_value::validate_against_schema_at(value, &path_in(root, &["definitions", name]), root, path))
+    violations(schema_value::validate_against_schema_at(
+        value,
+        &path_in(root, &["definitions", name]),
+        root,
+        path,
+    ))
 }
 /// `validate_against_schema(value, WORK_SCHEMA["properties"][name], WORK_SCHEMA, path)`.
 pub fn validate_property(value: &Value, name: &str, path: &str) -> Vec<(String, String)> {
     let root = work_schema();
-    violations(schema_value::validate_against_schema_at(value, &path_in(root, &["properties", name]), root, path))
+    violations(schema_value::validate_against_schema_at(
+        value,
+        &path_in(root, &["properties", name]),
+        root,
+        path,
+    ))
 }
 /// `validate_against_schema(manifest, WORK_SCHEMA, WORK_SCHEMA, "$")`.
 pub fn validate_whole(manifest: &Value) -> Vec<(String, String)> {
     let root = work_schema();
-    violations(schema_value::validate_against_schema_at(manifest, root, root, "$"))
+    violations(schema_value::validate_against_schema_at(
+        manifest, root, root, "$",
+    ))
 }
 /// `WORK_SCHEMA["properties"][...]["enum"]` choices with falsy values dropped when `drop_null`.
 pub fn schema_enum(keys: &[&str], drop_falsy: bool) -> Vec<String> {
     use policy_gate::pytext::{display, ValueExt};
     let v = path_in(work_schema(), keys);
     match &v {
-        Value::Array(items) => items.iter().filter(|x| !drop_falsy || x.is_truthy()).map(display).collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter(|x| !drop_falsy || x.is_truthy())
+            .map(display)
+            .collect(),
         _ => vec![],
     }
 }
@@ -89,7 +114,12 @@ pub fn evidence_kinds() -> Vec<String> {
     }
 }
 
-pub fn required_evidence_for(task_class: &str, conditions: &Value, verdict: Option<&str>, authority: Option<&str>) -> Vec<String> {
+pub fn required_evidence_for(
+    task_class: &str,
+    conditions: &Value,
+    verdict: Option<&str>,
+    authority: Option<&str>,
+) -> Vec<String> {
     let v = verdict.map(|t| Value::String(t.to_string()));
     cg::required_evidence_for(task_class, Some(conditions), v.as_ref(), authority)
 }
@@ -106,8 +136,15 @@ pub fn certificate_run_key(fields: &CertFields) -> Option<Vec<String>> {
     cg::certificate_run_key(fields)
 }
 /// The mismatched field names of `_certificate_strong_identity_matches`.
-pub fn certificate_strong_identity_mismatches(fields: &CertFields, identity: &Value) -> Vec<String> {
-    cg::certificate_strong_identity_matches(fields, identity).1.into_iter().map(|x| x.to_string()).collect()
+pub fn certificate_strong_identity_mismatches(
+    fields: &CertFields,
+    identity: &Value,
+) -> Vec<String> {
+    cg::certificate_strong_identity_matches(fields, identity)
+        .1
+        .into_iter()
+        .map(|x| x.to_string())
+        .collect()
 }
 pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
     cg::find_repo_root(start)
@@ -124,14 +161,32 @@ pub struct Resolved {
     pub sha256: Option<String>,
     pub content: Option<Vec<u8>>,
 }
-pub fn resolve_and_stat_evidence(root: &Fd, repo_root: &Path, manifest_dir: &Path, rel: &str, expect_dir: bool, capture: bool) -> Resolved {
+pub fn resolve_and_stat_evidence(
+    root: &Fd,
+    repo_root: &Path,
+    manifest_dir: &Path,
+    rel: &str,
+    expect_dir: bool,
+    capture: bool,
+) -> Resolved {
     let dup = match root.dup() {
         Ok(d) => d,
-        Err(_) => return Resolved { status: "os_error".into(), sha256: None, content: None },
+        Err(_) => {
+            return Resolved {
+                status: "os_error".into(),
+                sha256: None,
+                content: None,
+            }
+        }
     };
     let theirs = policy_gate::fsx::Fd(dup.into_raw());
-    let r = cg::resolve_and_stat_evidence(&theirs, repo_root, manifest_dir, rel, expect_dir, capture);
-    Resolved { status: r.status.to_string(), sha256: r.sha256, content: r.content_bytes }
+    let r =
+        cg::resolve_and_stat_evidence(&theirs, repo_root, manifest_dir, rel, expect_dir, capture);
+    Resolved {
+        status: r.status.to_string(),
+        sha256: r.sha256,
+        content: r.content_bytes,
+    }
 }
 
 // ── naming ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -155,27 +210,46 @@ fn map_err(e: DnError) -> NamingError {
 
 /// `doc_naming.validate_topic(topic)` (ValueError -> Err(message)).
 pub fn validate_topic(topic: &str) -> Result<(), String> {
-    owners().naming.validate_topic(topic).map_err(|e| match map_err(e) {
-        NamingError::Collision(m) | NamingError::Value(m) => m,
-    })
+    owners()
+        .naming
+        .validate_topic(topic)
+        .map_err(|e| match map_err(e) {
+            NamingError::Collision(m) | NamingError::Value(m) => m,
+        })
 }
 pub fn kst_tokens(value: Option<&str>) -> (String, String, String) {
-    let v = value.map(|t| Value::String(t.to_string())).unwrap_or(Value::Null);
+    let v = value
+        .map(|t| Value::String(t.to_string()))
+        .unwrap_or(Value::Null);
     match owners().naming.kst_tokens(&v) {
         Ok(t) => t,
         Err(e) => naming_fatal(e),
     }
 }
-pub fn dated_doc_basename(kind: &str, utc: &str, topic: &str, existing: &[String]) -> Result<String, NamingError> {
-    owners().naming.dated_doc_basename(kind, &Value::String(utc.to_string()), topic, existing, "md").map_err(map_err)
+pub fn dated_doc_basename(
+    kind: &str,
+    utc: &str,
+    topic: &str,
+    existing: &[String],
+) -> Result<String, NamingError> {
+    owners()
+        .naming
+        .dated_doc_basename(kind, &Value::String(utc.to_string()), topic, existing, "md")
+        .map_err(map_err)
 }
 pub fn simlog_dirname(utc: &str, topic: &str, existing: &[String]) -> Result<String, NamingError> {
-    owners().naming.simlog_dirname(&Value::String(utc.to_string()), topic, existing).map_err(map_err)
+    owners()
+        .naming
+        .simlog_dirname(&Value::String(utc.to_string()), topic, existing)
+        .map_err(map_err)
 }
 pub fn report_basename(slug: &str) -> Result<String, String> {
-    owners().naming.report_basename(slug, "html").map_err(|e| match map_err(e) {
-        NamingError::Collision(m) | NamingError::Value(m) => m,
-    })
+    owners()
+        .naming
+        .report_basename(slug, "html")
+        .map_err(|e| match map_err(e) {
+            NamingError::Collision(m) | NamingError::Value(m) => m,
+        })
 }
 pub fn is_dated_doc_basename(kind: &str, name: &str) -> bool {
     match owners().naming.is_dated_doc_basename(kind, name) {

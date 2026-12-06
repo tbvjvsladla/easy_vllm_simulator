@@ -157,15 +157,27 @@ fn non_json_and_non_utf8_input_files_are_exit_2_with_their_reason_codes() {
         let out = publish(
             &dir,
             &[
-                "init", "--repo-root", r, "--topic", "t1", "--task-class", "minor_patch", "--generated-utc",
-                "2026-01-01T00:00:00Z", "--identity-json", name,
+                "init",
+                "--repo-root",
+                r,
+                "--topic",
+                "t1",
+                "--task-class",
+                "minor_patch",
+                "--generated-utc",
+                "2026-01-01T00:00:00Z",
+                "--identity-json",
+                name,
             ],
         );
         assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stdout));
         let doc = envelope(&out);
         assert_eq!(doc.at("ok"), &Json::Bool(false), "{name}");
         assert_eq!(doc.at("reason_codes").strs(), [code], "{name}");
-        assert!(!dir.join("docs/_evidence/t1.json").exists(), "{name}: a refused init must write no record");
+        assert!(
+            !dir.join("docs/_evidence/t1.json").exists(),
+            "{name}: a refused init must write no record"
+        );
     }
     drop(guard);
 }
@@ -177,7 +189,10 @@ fn launcher_override_and_absent_executable() {
     let fake = s.0.join("not-elf");
     write(&fake, "#!/bin/bash\necho '{}'\n");
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for (bin, expected) in [(PathBuf::from("/nonexistent/evidence_publisher"), 127), (fake, 126)] {
+    for (bin, expected) in [
+        (PathBuf::from("/nonexistent/evidence_publisher"), 127),
+        (fake, 126),
+    ] {
         let out = Command::new("bash")
             .arg(launcher())
             .arg("--help")
@@ -838,9 +853,6 @@ mod publication_boundaries;
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -874,12 +886,6 @@ mod json {
         pub fn at(&self, key: &str) -> &Json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
-        }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
         }
         pub fn str(&self) -> Option<&str> {
             match self {

@@ -31,7 +31,10 @@ fn scratch(tag: &str) -> Scratch {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-publisher-finalize-{tag}-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-publisher-finalize-{tag}-{}-{n}",
+            std::process::id()
+        ));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -48,7 +51,11 @@ fn write(path: &Path, body: &str) {
 
 fn gate_bin() -> PathBuf {
     let p = root().join(".claude/rust/policy-gate/target/release/completion_gate");
-    assert!(p.is_file(), "the built repository's completion_gate is required: {}", p.display());
+    assert!(
+        p.is_file(),
+        "the built repository's completion_gate is required: {}",
+        p.display()
+    );
     p
 }
 
@@ -56,7 +63,10 @@ fn publish(cwd: &Path, args: &[&str]) -> Output {
     Command::new("bash")
         .arg(root().join(".claude/policies/runtime/evidence_publisher.sh"))
         .args(args)
-        .env("EVIDENCE_PUBLISHER_BIN", env!("CARGO_BIN_EXE_evidence_publisher"))
+        .env(
+            "EVIDENCE_PUBLISHER_BIN",
+            env!("CARGO_BIN_EXE_evidence_publisher"),
+        )
         .env("COMPLETION_GATE_BIN", gate_bin())
         .current_dir(cwd)
         .output()
@@ -83,16 +93,39 @@ fn harness_publication(tag: &str) -> Scratch {
     let out = publish(
         &s.0,
         &[
-            "init", "--repo-root", r, "--topic", "h1", "--task-class", "harness_change",
-            "--generated-utc", "2026-01-01T00:00:00Z", "--identity-json", "identity.json",
+            "init",
+            "--repo-root",
+            r,
+            "--topic",
+            "h1",
+            "--task-class",
+            "harness_change",
+            "--generated-utc",
+            "2026-01-01T00:00:00Z",
+            "--identity-json",
+            "identity.json",
         ],
     );
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     s
 }
 
 fn finalize(s: &Scratch) -> Output {
-    publish(&s.0, &["finalize", "--repo-root", s.0.to_str().unwrap(), "--topic", "h1"])
+    publish(
+        &s.0,
+        &[
+            "finalize",
+            "--repo-root",
+            s.0.to_str().unwrap(),
+            "--topic",
+            "h1",
+        ],
+    )
 }
 
 #[test]
@@ -103,8 +136,12 @@ fn a_harness_change_without_runtime_json_is_not_judged_at_the_runtime_tier() {
     assert!(!so.contains("PRE_RUNTIME_NOT_HEALTHY"), "{so}");
     assert!(so.contains("RUNTIME_TIER_NOT_APPLICABLE"), "{so}");
     assert!(!so.contains("\"state\": null"), "{so}");
-    let manifest = std::fs::read_to_string(s.0.join("docs/_evidence/h1.work-manifest.json")).unwrap();
-    assert!(!manifest.contains("\"runtime\""), "the publisher must not invent a runtime block: {manifest}");
+    let manifest =
+        std::fs::read_to_string(s.0.join("docs/_evidence/h1.work-manifest.json")).unwrap();
+    assert!(
+        !manifest.contains("\"runtime\""),
+        "the publisher must not invent a runtime block: {manifest}"
+    );
 }
 
 #[test]
@@ -113,12 +150,24 @@ fn a_failed_ingest_reports_the_whole_stderr_and_does_not_block_publication() {
     let expected = finalize(&plain);
 
     let s = harness_publication("ingest-fail");
-    write(&s.0.join(".claude/skills/wiki-desk/rust/launch.sh"), FAILING_CLI);
+    write(
+        &s.0.join(".claude/skills/wiki-desk/rust/launch.sh"),
+        FAILING_CLI,
+    );
     let out = finalize(&s);
     let se = String::from_utf8_lossy(&out.stderr);
     assert!(se.contains("입고 실패(rc=1)"), "{se}");
-    assert!(se.contains(CAUSE), "the cause line is first in the stderr and must survive: {se}");
-    assert!(se.contains("diagnostic 39"), "the whole stderr is carried: {se}");
+    assert!(
+        se.contains(CAUSE),
+        "the cause line is first in the stderr and must survive: {se}"
+    );
+    assert!(
+        se.contains("diagnostic 39"),
+        "the whole stderr is carried: {se}"
+    );
     assert_eq!(out.status.code(), expected.status.code());
-    assert_eq!(out.stdout, expected.stdout, "the gate JSON does not depend on the ingest");
+    assert_eq!(
+        out.stdout, expected.stdout,
+        "the gate JSON does not depend on the ingest"
+    );
 }

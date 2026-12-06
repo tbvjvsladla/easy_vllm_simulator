@@ -114,7 +114,8 @@ pub fn py_eq(a: &V, c: &V) -> bool {
 pub fn sorted_keys(value: &V) -> V {
     match value {
         Value::Object(d) => {
-            let mut entries: Vec<(String, V)> = d.iter().map(|(k, v)| (k.clone(), sorted_keys(v))).collect();
+            let mut entries: Vec<(String, V)> =
+                d.iter().map(|(k, v)| (k.clone(), sorted_keys(v))).collect();
             entries.sort_by(|a, c| a.0.cmp(&c.0));
             let mut out = Map::new();
             for (k, v) in entries {

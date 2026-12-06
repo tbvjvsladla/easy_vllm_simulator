@@ -18,7 +18,10 @@ use publisher::{bare_error, emit, Ctx, Exit};
 /// Library surface for the verifiers that used to import the publisher (`selftest_lite_report`):
 /// `report_measurement_config(text)` -> (table | None, state), `_BENCH_SRC_NAME_RE[kind].match(name) is not None`,
 /// and the `LITE_BENCH_MODE` contract constant.
-pub use publisher::{bench_src_matches as bench_src_name_matches, measurement_config as report_measurement_config, LITE_BENCH_MODE};
+pub use publisher::{
+    bench_src_matches as bench_src_name_matches, measurement_config as report_measurement_config,
+    LITE_BENCH_MODE,
+};
 use std::path::{Path, PathBuf};
 
 pub const SCRIPT_NAME: &str = "evidence_publisher.sh";
@@ -49,12 +52,33 @@ pub fn context(argv0: &str) -> Ctx {
 
 fn subs() -> Vec<cli::Sub> {
     use cli::{Opt, Sub};
-    let o = |flag: &'static str, required: bool| Opt { flag, required, choices: None, help: None };
-    let h = |flag: &'static str, required: bool, help: &'static str| Opt { flag, required, choices: None, help: Some(help) };
-    let c = |flag: &'static str, required: bool, choices: Vec<String>| Opt { flag, required, choices: Some(choices), help: None };
+    let o = |flag: &'static str, required: bool| Opt {
+        flag,
+        required,
+        choices: None,
+        help: None,
+    };
+    let h = |flag: &'static str, required: bool, help: &'static str| Opt {
+        flag,
+        required,
+        choices: None,
+        help: Some(help),
+    };
+    let c = |flag: &'static str, required: bool, choices: Vec<String>| Opt {
+        flag,
+        required,
+        choices: Some(choices),
+        help: None,
+    };
     let task_classes = gate::schema_enum(&["properties", "task_class", "enum"], false);
-    let modes = gate::schema_enum(&["properties", "benchmark", "properties", "mode", "enum"], true);
-    let verdicts = gate::schema_enum(&["properties", "benchmark", "properties", "verdict", "enum"], true);
+    let modes = gate::schema_enum(
+        &["properties", "benchmark", "properties", "mode", "enum"],
+        true,
+    );
+    let verdicts = gate::schema_enum(
+        &["properties", "benchmark", "properties", "verdict", "enum"],
+        true,
+    );
     let strs = |x: &[&str]| x.iter().map(|y| y.to_string()).collect::<Vec<_>>();
     vec![
         Sub {
@@ -175,11 +199,28 @@ fn subs() -> Vec<cli::Sub> {
 pub fn run(ctx: &Ctx, argv: &[String]) -> Exit {
     let parsed = match cli::parse(argv, &subs()) {
         Ok(p) => p,
-        Err(m) => return emit(&bare_error("CLI_USAGE_ERROR", &format!("invalid command-line invocation: {m}")), 2),
+        Err(m) => {
+            return emit(
+                &bare_error(
+                    "CLI_USAGE_ERROR",
+                    &format!("invalid command-line invocation: {m}"),
+                ),
+                2,
+            )
+        }
     };
     let (self_test, cmd, values) = match parsed {
-        cli::Parsed::Help(text) => return Exit { code: 0, stdout: text },
-        cli::Parsed::Ok { self_test, cmd, values } => (self_test, cmd, values),
+        cli::Parsed::Help(text) => {
+            return Exit {
+                code: 0,
+                stdout: text,
+            }
+        }
+        cli::Parsed::Ok {
+            self_test,
+            cmd,
+            values,
+        } => (self_test, cmd, values),
     };
     if self_test {
         return selftest::self_test(ctx);

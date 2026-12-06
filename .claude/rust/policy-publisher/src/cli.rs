@@ -23,7 +23,11 @@ pub struct Sub {
 pub enum Parsed {
     /// `-h` before or after a subcommand: the help text to print.
     Help(String),
-    Ok { self_test: bool, cmd: Option<&'static str>, values: BTreeMap<&'static str, String> },
+    Ok {
+        self_test: bool,
+        cmd: Option<&'static str>,
+        values: BTreeMap<&'static str, String>,
+    },
 }
 
 /// The option's id and long name: the flag without its `--`.
@@ -35,7 +39,10 @@ fn arg(o: &Opt) -> Arg {
     let mut a = Arg::new(long(o)).long(long(o)).required(o.required);
     if let Some(choices) = &o.choices {
         let listed = choices.join(", ");
-        a = a.help(format!("{}[one of: {listed}]", o.help.map(|h| format!("{h} ")).unwrap_or_default()));
+        a = a.help(format!(
+            "{}[one of: {listed}]",
+            o.help.map(|h| format!("{h} ")).unwrap_or_default()
+        ));
         let choices = choices.clone();
         a = a.value_parser(move |v: &str| {
             if choices.iter().any(|c| c == v) {
@@ -55,8 +62,19 @@ fn command(subs: &[Sub]) -> Command {
         .about("hybrid evidence publisher (plan_26072506 Phase 2)")
         .disable_help_subcommand(true)
         .args_override_self(true)
-        .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue).help("run the built-in self-test and exit"));
-    subs.iter().fold(top, |top, sub| top.subcommand(Command::new(sub.name).about(sub.about).args(sub.opts.iter().map(arg))))
+        .arg(
+            Arg::new("self_test")
+                .long("self-test")
+                .action(ArgAction::SetTrue)
+                .help("run the built-in self-test and exit"),
+        );
+    subs.iter().fold(top, |top, sub| {
+        top.subcommand(
+            Command::new(sub.name)
+                .about(sub.about)
+                .args(sub.opts.iter().map(arg)),
+        )
+    })
 }
 
 pub fn parse(argv: &[String], subs: &[Sub]) -> Result<Parsed, String> {
@@ -68,13 +86,28 @@ pub fn parse(argv: &[String], subs: &[Sub]) -> Result<Parsed, String> {
     };
     let self_test = matches.get_flag("self_test");
     let Some((name, found)) = matches.subcommand() else {
-        return Ok(Parsed::Ok { self_test, cmd: None, values: BTreeMap::new() });
+        return Ok(Parsed::Ok {
+            self_test,
+            cmd: None,
+            values: BTreeMap::new(),
+        });
     };
-    let sub = subs.iter().find(|s| s.name == name).expect("clap only matches declared subcommands");
+    let sub = subs
+        .iter()
+        .find(|s| s.name == name)
+        .expect("clap only matches declared subcommands");
     let values = sub
         .opts
         .iter()
-        .filter_map(|o| found.get_one::<String>(long(o)).map(|v| (o.flag, v.clone())))
+        .filter_map(|o| {
+            found
+                .get_one::<String>(long(o))
+                .map(|v| (o.flag, v.clone()))
+        })
         .collect();
-    Ok(Parsed::Ok { self_test, cmd: Some(sub.name), values })
+    Ok(Parsed::Ok {
+        self_test,
+        cmd: Some(sub.name),
+        values,
+    })
 }
