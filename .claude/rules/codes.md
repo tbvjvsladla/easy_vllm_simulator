@@ -1,4 +1,4 @@
-# codes.md — 종료 코드·판정·상태값의 뜻 (지침)
+# 종료 코드와 판정·상태값의 뜻
 
 > 정본 표는 `.claude/rules/codes.tsv`, 사유 코드 계열 표는 `.claude/rules/reason_families.tsv`다(사용자 결정 h30 · 답 h32).
 > 검사기는 `code_table_scan`(crate `.claude/rust/py-boundary-guard`, 런처 `.claude/policies/runtime/code_table_scan.sh`)이고
@@ -13,7 +13,7 @@
   빈 칸은 `-`로 쓴다. 판정·상태 행은 kind 가 달라도 scope+field+value 가 겹치면 안 된다.
 - `kind`: `exit`(종료 코드) · `verdict`(판정: verdict·*_verdict·result·outcome·cell_outcome) · `status`(상태: 그 밖의 키).
 - `scope`(exit): `global` · `exec`(field = 실행파일) · `library`(field = 실행파일 여럿이 함께 쓰는 소스의 이름) ·
-  `predicate`(0 = 참, 1 = 거짓을 내는 술어 실행파일) · `launcher`(런처 공통 형식 — 기록용 행, 대조에 쓰지 않는다).
+  술어 실행파일 `predicate`는 참이면 0, 거짓이면 1을 낸다. 공통 런처 형식인 `launcher` 행은 기록용이며 대조에는 쓰지 않는다.
 - `scope`(verdict/status): 값이 묶이는 소유자다. `.claude/rust/<crate>/…`·`.claude/skills/<skill>/…`는 그 이름,
   그 밖의 `.claude/<평면>/…`은 평면 이름, 나머지는 최상위 디렉터리 이름이다. 추적 `*.schema.json`의 enum 은
   `schema:<경로>`이고 field 는 속성 이름이다(같은 이름의 속성은 한 닫힌 집합으로 모인다).
@@ -55,7 +55,7 @@
   실행파일마다 실제로 쓰는 코드 집합은 이 표에 적고 계약 시험이 고정한다.
 - 여러 실패가 겹칠 때 어느 코드를 내는지(우선순위)는 실행파일별 고정 표면이다. 지금 코드의 검사 순서를 그대로 옮기고,
   순서를 바꿔 소비자가 구분하는 코드가 달라지면 `surface-change`다.
-- 자식이 신호로 끝난 것의 표기는 실행파일마다 다르다(Python `returncode` 음수 흉내, `128+N`, 문구 — 검토 T-N1). 소비자가 기계로
+- 자식이 신호로 끝난 것의 표기는 실행파일마다 다르다(Python `returncode` 음수 흉내, `128+N`, 문구, 검토 T-N1). 소비자가 기계로
   읽는 자리만 L1 이며 `ExitStatusExt::signal()`로 받아 그 실행파일의 지금 표기로 낸다. 소비자가 없으면 L3 이다.
 - panic(101)은 소비자에게 "정하지 못함"으로 읽힌다. 입력에서 닿는 panic(`unwrap`, 범위 밖 첨자)은 결함이며 입력 오류(2)로 바꾼다.
 - stdout 이 닫힌 파이프(EPIPE)면 `println!`이 panic 한다. 셸 소비자가 `| head`·`| sed … | head -1`로 읽는 실행파일(`consumers.tsv`
@@ -75,7 +75,7 @@
   cell_grade benchmark_mode grade`. 목록을 늘리면 그 키의 값 행을 같은 커밋에 넣는다.
 - 값은 공백이 없는 한 토큰이다. 공백이 든 값(산문), `{`·`}`·`$`·`%`·`<`·`>`가 든 값(틀), `-`·`/`로 시작하는 값(플래그·경로)은 보지 않는다.
 - 한 필드(scope+field) 안에 대소문자만 다른 `fixed` 값이 둘 이상이면 실패한다. `clash-pending` 행은 gate 가 허용하는
-  옛 철자라 이 규칙에서 뺀다 — 그래서 옛 철자를 `clash-pending`으로 두고 정본 철자를 `fixed`로 먼저 넣어 둘 수 있다.
+  옛 철자라 이 규칙에서 뺀다. 그래서 옛 철자를 `clash-pending`으로 두고 정본 철자를 `fixed`로 먼저 넣어 둘 수 있다.
 - `retired` 값이 JSON 값으로 남으면 실패하고, 같은 소유자의 셸 `case` 패턴·`grep` 인자에 남아도 실패한다
   (그 소유자의 다른 필드에서 그 철자가 `retired`가 아니면 셸 패턴 대조는 하지 않는다).
 - 음성 시험 입력·동결 캡처의 대소문자 변종(W14)은 표 행이 아니라 허용 목록의 제외 행이다(`value:<key>=<value>` 또는 `value-exclude`).
@@ -86,7 +86,7 @@
 - 셸: 명령 위치의 `exit N`(따옴표·주석·here-document 본문 밖). 다른 인자는 동적이다.
 - Rust(토큰): `process::exit(N)`, `ExitCode::from(N)`, `ExitCode::SUCCESS`/`FAILURE`, 정수형 `const`/`static` `EXIT_*` = 정수.
 - TypeScript: `process.exit(N)`, `process.exitCode = N`, `const EXIT_* = N`.
-- 값: 한 줄 안의 `"key": "value"`(따옴표가 이스케이프돼도 — JSON·`json!`·raw 문자열·here-document), Rust·TypeScript 의
+- 값: 한 줄 안의 `"key": "value"`를 읽는다(JSON·`json!`·raw 문자열·here-document의 이스케이프된 따옴표 포함). Rust·TypeScript 의
   `("key", "value")`·`("key", f("value"))`, TypeScript 의 `key: "value"`, 추적 `*.schema.json`의 `enum`·`const`.
 - 표 형식(상태 셋 밖·키 중복·담당 cell 없는 `clash-pending`·x1 근거 위치 없음·ref 형식), 문서 표시 줄,
   `consumers.tsv` `reads`의 `exit:` 식.
