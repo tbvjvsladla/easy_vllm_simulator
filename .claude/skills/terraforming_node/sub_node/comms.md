@@ -56,7 +56,7 @@
   둘을 섞지 마라. 외부 자료 획득을 위한 직접 `curl`/`wget` 호출과 임의 래퍼 우회는 금지다(위 §전송의 정본 서비스 점검과 다른 평면).
 <!-- /MODE:a2a-agent -->
 
-## 메인 서고에 직접 조회·입고 (헌법 불변식 B · policy:LIBRARY_GROUNDING_FAIL_CLOSED C5·C6)
+## 도서관 — 메인 서고를 직접 조회·입고한다 (헌법 불변식 B · policy:LIBRARY_GROUNDING_FAIL_CLOSED C5·C6)
 
 **인용 없는 결정은 거짓이 아니라 누락이다.** 결정 전에 도서관을 조회하고, 쓴 근거를 리포트·문서에 `path:시작-끝` 으로 적어라.
 네 manifest `library` 블록(transport: ssh)이 접근자이며, 명령은 메인과 같다(한 줄에 하나씩 · 셸 변수·`cd &&` 로 묶지 마라):
@@ -68,11 +68,11 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk tree <경로>            
 bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply                                   # 입고(네 docs 를 메인 서고에)
 ```
 
-- 결과의 경로는 **메인 저장소 기준**이다. 그 경로를 네 디스크에서 열려고 하지 마라, `read` 로 연다. 반출은 질의 결과뿐이고
+- 결과의 경로는 **메인 저장소 기준**이다. 그 경로를 네 디스크에서 열려고 하지 마라 — `read` 로 연다. 반출은 질의 결과뿐이고
   네 디스크에 사본을 만들지 않는다(복제 ✗).
-- 결과가 0건이면 도서관에 근거가 **없는** 것이다. 결정을 밀어붙이지 말고 그 사실을 적은 뒤 진행하라, **정직한 공백은 실패가 아니다.**
+- 결과가 0건이면 도서관에 근거가 **없는** 것이다. 결정을 밀어붙이지 말고 그 사실을 적은 뒤 진행하라 — **정직한 공백은 실패가 아니다.**
 - 입고(`sync --apply`)는 발행 도구(evidence_publisher finalize·campaign_init)가 **자동으로** 부른다. 서고에 닿지 못하면
-  exit 4 · `not-yet-ingested` 가 나온다. 발행은 그대로 성공이고 다음 입고가 따라잡는다. 우회 경로를 만들지 마라.
+  exit 4 · `not-yet-ingested` 가 나온다 — 발행은 그대로 성공이고 다음 입고가 따라잡는다. 우회 경로를 만들지 마라.
 - 쓰기는 네 미러(메인 `sync_staging/library_mirror/<node_id>/`)의 카드만이다. 남의 카드·메인 원문 카드는 게이트웨이가 거부한다.
 - 게이트웨이가 거부(exit 126)하면 그것은 공백이 아니라 **거절**이다 — 우회하지 말고 리포트에 그대로 적어라.
 

@@ -133,12 +133,12 @@ single 서브(sub_mode `a2a-agent`)는 **자기가 잰 셀을 스스로 hint 태
 | push 주소 = https 고정(S1) | hint 클론의 `remote.origin.pushurl` = `--remote-url` 과 같은 자격 없는 https URL | 장착 도구 `--clone` 이 새 클론과 이미 장착된 클론 모두에 쓴다(멱등 · git 설정은 실행체의 자식 git 이 쓴다. 서브 에이전트의 Bash 가 `git config` 를 치지 않는다). `--remote-url` 이 https 가 아니면(ssh·scp형·로컬 경로·평문 http) 사용 오류다. 서브는 GitHub 에 ssh 로 닿지 않는다(h53 · plan_26112012 S1) |
 | `envs/.env` 권한 | mode 600 이하 | 판정 `checks.env_file_mode`(lstat 만 · 링크를 따라가지 않는다 · 내용·키 이름 비열람) · 교정 `--narrow-env-mode`(mode & 0o600 · 넓히지 않는다 · plan_26112012 #2) |
 | push 역할 선언 | 서브 워크스페이스 `hints/.push_authority`(비추적) | hint.sh 가 도는 체크아웃의 역할 선언. 카탈로그 권위 `hints/.central_authority` 는 메인 단독, 서브에 두면 위반 |
-| push 토큰 | 서브 워크스페이스 `envs/.env` 의 `GITHUB_TOKEN`(또는 환경변수) | 메인이 `envs/.env` 에서 읽는 것과 **같은 규칙**(`hint-publisher/rust/src/tag.rs` 의 `read_push_token`). **사람이 둔다**. 비밀은 배달 평면 ✗ |
+| push 토큰 | 서브 워크스페이스 `envs/.env` 의 `GITHUB_TOKEN`(또는 환경변수) | 메인이 `envs/.env` 에서 읽는 것과 **같은 규칙**(`hint-publisher/rust/src/tag.rs` 의 `read_push_token`). **사람이 둔다** — 비밀은 배달 평면 ✗ |
 | PII 리터럴 | 서브 워크스페이스 `.claude/pii_terms.txt`(비추적) | 그 노드의 리터럴. hint 4종 스캔이 부재를 fail-closed 로 막는다. `.claude/**` 는 서브 에이전트가 쓸 수 없어 **사람이 둔다** |
 
 절차(메인이 A2A Task 로 지시 · 서브가 수행 · 결과는 서브 testlog 로 회수, ssh 직접 관측 ✗):
 
-1. **클론**. 메인이 Task Message 에 프로젝트 원격 URL(자격증명 없는 https 형 · 토큰 방식과 짝)을 싣는다. 서브는 `envs/.env` 에
+1. **클론** — 메인이 Task Message 에 프로젝트 원격 URL(자격증명 없는 https 형 · 토큰 방식과 짝)을 싣는다. 서브는 `envs/.env` 에
    `HINT_CLONE_DIR=<워크스페이스 밖 절대경로>` 한 줄을 두고
    `bash .claude/skills/terraforming_node/scripts/check_sub_hint_equip.sh --clone --remote-url <URL>`.
    `git clone --single-branch --branch hint --depth 1 --no-tags` 로 별도 저장소를 만든다(워크스페이스 git 에 원격을 붙이지 않는다 ·
