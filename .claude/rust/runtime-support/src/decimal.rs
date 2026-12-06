@@ -146,24 +146,59 @@ const DIGIT_ONLY: &[(u32, u32)] = &[
     (0x1F100, 0x1F10A),
 ];
 
-/// A Python exception: its class name and `str(exception)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumberErrorKind {
+    Type,
+    Value,
+    Overflow,
+    ZeroDivision,
+    Other(&'static str),
+}
+
+impl NumberErrorKind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Type => "TypeError",
+            Self::Value => "ValueError",
+            Self::Overflow => "OverflowError",
+            Self::ZeroDivision => "ZeroDivisionError",
+            Self::Other(class) => class,
+        }
+    }
+}
+
+/// A numeric failure and its diagnostic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberError {
+    kind: NumberErrorKind,
     pub class: &'static str,
     pub message: String,
 }
 
 impl NumberError {
+    /// Accepts a compatibility class label supplied by a caller outside the numeric helpers.
     pub fn new(class: &'static str, message: impl Into<String>) -> Self {
-        NumberError {
-            class,
+        let kind = match class {
+            "TypeError" => NumberErrorKind::Type,
+            "ValueError" => NumberErrorKind::Value,
+            "OverflowError" => NumberErrorKind::Overflow,
+            "ZeroDivisionError" => NumberErrorKind::ZeroDivision,
+            other => NumberErrorKind::Other(other),
+        };
+        Self::with_kind(kind, message)
+    }
+
+    fn with_kind(kind: NumberErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            class: kind.class(),
             message: message.into(),
         }
     }
 
     /// The exceptions `except (TypeError, ValueError)` catches.
     pub fn is_type_or_value_error(&self) -> bool {
-        matches!(self.class, "TypeError" | "ValueError")
+        matches!(self.kind, NumberErrorKind::Type | NumberErrorKind::Value)
     }
 }
 
@@ -209,8 +244,8 @@ fn is_ascii_space(byte: u8) -> bool {
 }
 
 fn float_value_error(original: impl Iterator<Item = u32> + Clone) -> NumberError {
-    NumberError::new(
-        "ValueError",
+    NumberError::with_kind(
+        NumberErrorKind::Value,
         format!(
             "could not convert string to float: {}",
             crate::repr_text::exact::repr_code_points(original, 0)
@@ -331,16 +366,16 @@ fn parse_float_literal(text: &[u8]) -> Option<f64> {
 pub fn float_from_int(number: &BigInt) -> Result<f64, NumberError> {
     match number.to_f64() {
         Some(value) if value.is_finite() => Ok(value),
-        _ => Err(NumberError::new(
-            "OverflowError",
+        _ => Err(NumberError::with_kind(
+            NumberErrorKind::Overflow,
             "int too large to convert to float",
         )),
     }
 }
 
 fn int_value_error(original: impl Iterator<Item = u32> + Clone) -> NumberError {
-    NumberError::new(
-        "ValueError",
+    NumberError::with_kind(
+        NumberErrorKind::Value,
         // CPython formats the argument with `%.200R`: the repr is cut to 200 characters.
         format!(
             "invalid literal for int() with base 10: {}",
@@ -397,8 +432,8 @@ pub fn int_from_code_points(
         return Err(invalid());
     }
     if digits.len() > MAX_INT_DIGITS {
-        return Err(NumberError::new(
-            "ValueError",
+        return Err(NumberError::with_kind(
+            NumberErrorKind::Value,
             format!(
                 "Exceeds the limit ({MAX_INT_DIGITS} digits) for integer string conversion: value has {} digits; use sys.set_int_max_str_digits() to increase the limit",
                 digits.len()
@@ -412,13 +447,16 @@ pub fn int_from_code_points(
 /// `int(float)`: truncation toward zero, exact for any finite double.
 pub fn int_from_float(number: f64) -> Result<BigInt, NumberError> {
     if number.is_nan() {
-        return Err(NumberError::new(
-            "ValueError",
+        return Err(NumberError::with_kind(
+            NumberErrorKind::Value,
             "cannot convert float NaN to integer",
         ));
     }
     BigInt::from_f64(number).ok_or_else(|| {
-        NumberError::new("OverflowError", "cannot convert float infinity to integer")
+        NumberError::with_kind(
+            NumberErrorKind::Overflow,
+            "cannot convert float infinity to integer",
+        )
     })
 }
 
@@ -431,7 +469,10 @@ pub fn int_from_float(number: f64) -> Result<BigInt, NumberError> {
 pub fn int_true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, NumberError> {
     use num_traits::{Signed, Zero};
     if denominator.is_zero() {
-        return Err(NumberError::new("ZeroDivisionError", "division by zero"));
+        return Err(NumberError::with_kind(
+            NumberErrorKind::ZeroDivision,
+            "division by zero",
+        ));
     }
     let negative = numerator.is_negative() != denominator.is_negative();
     let signed = |value: f64| if negative { -value } else { value };
@@ -440,8 +481,8 @@ pub fn int_true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, 
         return Ok(signed(0.0));
     }
     let overflow = || {
-        NumberError::new(
-            "OverflowError",
+        NumberError::with_kind(
+            NumberErrorKind::Overflow,
             "integer division result too large for a float",
         )
     };

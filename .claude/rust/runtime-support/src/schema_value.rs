@@ -5,7 +5,7 @@
 
 use crate::repr_text::exact::repr_value;
 pub use crate::schema::{
-    validate_against_schema, validate_against_schema_at, SchemaError, Violation,
+    validate_against_schema, validate_against_schema_at, SchemaError, SchemaErrorKind, Violation,
 };
 use crate::schema::{Kind, SchemaValue};
 use serde_json::{Map, Value};

@@ -1,7 +1,7 @@
 //! Contract cases for the native JSON readers and writers, schema validation, and wire text and numbers.
 
 use agent_runtime_support::json::{self, JsonError};
-use agent_runtime_support::schema::validate_wire;
+use agent_runtime_support::schema::{validate_wire, SchemaError, SchemaErrorKind};
 use agent_runtime_support::schema_value::validate_against_schema as validate_native;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::{decimal, encoding, json::wire};
@@ -218,12 +218,11 @@ fn wire_output_preserves_key_order_and_stream_escaping() {
 }
 
 /// The Value and extended JSON validators agree.
-fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, (String, String)> {
+fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, SchemaError> {
     let (i, s) = (val(instance), val(schema));
-    let native = validate_native(&i, &s).map_err(|e| (e.class.to_string(), e.message));
+    let native = validate_native(&i, &s);
     let record = |input| wire::Record::decode(wire::from_str(input).unwrap().root());
-    let extended = validate_wire(&record(instance), &record(schema))
-        .map_err(|e| (e.class.to_string(), e.message));
+    let extended = validate_wire(&record(instance), &record(schema));
     assert_eq!(native, extended, "instance {instance} schema {schema}");
     native
 }
@@ -351,25 +350,54 @@ fn schema_messages_are_the_pinned_text() {
 
 #[test]
 fn schema_errors_agree() {
-    for (instance, schema) in [
-        (r#"1"#, r#"{"type":"float"}"#),
-        (r#"1"#, r#"{"type":[7]}"#),
-        (r#"1"#, r#"{"$ref":"http://x/y"}"#),
-        (r#"1"#, r##"{"$ref":"#/definitions/missing"}"##),
-        (r#"1"#, r#"{"$ref":5}"#),
-        (r#"{"a":1}"#, r#"{"properties":{"a":{"type":"nope"}}}"#),
+    use SchemaErrorKind::{Key, Value};
+    for (instance, schema, kind) in [
+        (r#"1"#, r#"{"type":"float"}"#, Value),
+        (r#"1"#, r#"{"type":[7]}"#, Value),
+        (r#"1"#, r#"{"$ref":"http://x/y"}"#, Value),
+        (r#"1"#, r##"{"$ref":"#/definitions/missing"}"##, Key),
+        (r#"1"#, r#"{"$ref":5}"#, Value),
+        (
+            r#"{"a":1}"#,
+            r#"{"properties":{"a":{"type":"nope"}}}"#,
+            Value,
+        ),
     ] {
         let err = both(instance, schema).expect_err("an unreadable schema raises");
-        assert!(
-            ["ValueError", "KeyError"].contains(&err.0.as_str()),
-            "{err:?}"
-        );
+        assert_eq!(err.kind(), kind, "{instance} against {schema}");
     }
     let err = both(r#"1"#, r#"{"type":"float"}"#).unwrap_err();
+    assert_eq!(err.class, "ValueError");
     assert_eq!(
-        err.1,
+        err.message,
         "completion_gate: schema uses unsupported type keyword 'float'"
     );
+}
+
+#[test]
+fn numeric_recovery_catches_type_and_value_errors_only() {
+    let invalid = decimal::int_from_float(f64::NAN).unwrap_err();
+    assert!(invalid.is_type_or_value_error());
+    assert_eq!(
+        invalid.to_string(),
+        "ValueError: cannot convert float NaN to integer"
+    );
+
+    let overflow = decimal::int_from_float(f64::INFINITY).unwrap_err();
+    assert!(!overflow.is_type_or_value_error());
+    assert_eq!(
+        overflow.to_string(),
+        "OverflowError: cannot convert float infinity to integer"
+    );
+
+    let wrong_type = decimal::NumberError::new("TypeError", "expected a number");
+    assert!(wrong_type.is_type_or_value_error());
+    assert_eq!(wrong_type.to_string(), "TypeError: expected a number");
+    assert!(decimal::NumberError::new("ValueError", "invalid value").is_type_or_value_error());
+
+    let other = decimal::NumberError::new("MemoryError", "");
+    assert!(!other.is_type_or_value_error());
+    assert_eq!(other.to_string(), "MemoryError");
 }
 
 #[test]

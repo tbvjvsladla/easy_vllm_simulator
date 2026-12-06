@@ -13,11 +13,42 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::{mem, ptr, slice};
 
-/// An exception the owner raises on a schema it cannot read: Python class name and text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaErrorKind {
+    Value,
+    Key,
+}
+
+impl SchemaErrorKind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Value => "ValueError",
+            Self::Key => "KeyError",
+        }
+    }
+}
+
+/// An exception the owner raises on a schema it cannot read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaError {
+    kind: SchemaErrorKind,
+    /// The diagnostic name used by existing callers.
     pub class: &'static str,
     pub message: String,
+}
+
+impl SchemaError {
+    fn new(kind: SchemaErrorKind, message: String) -> Self {
+        Self {
+            kind,
+            class: kind.class(),
+            message,
+        }
+    }
+
+    pub fn kind(&self) -> SchemaErrorKind {
+        self.kind
+    }
 }
 
 pub type Violation = (String, String);
@@ -84,13 +115,13 @@ fn type_matches(value: &impl SchemaValue, name: &str) -> Result<bool, SchemaErro
         "boolean" => value.kind() == Kind::Boolean,
         "null" => value.kind() == Kind::Null,
         other => {
-            return Err(SchemaError {
-                class: "ValueError",
-                message: format!(
+            return Err(SchemaError::new(
+                SchemaErrorKind::Value,
+                format!(
                     "completion_gate: schema uses unsupported type keyword {}",
                     repr_str(other)
                 ),
-            });
+            ));
         }
     })
 }
@@ -105,20 +136,19 @@ fn field(path: &str, key: &str) -> String {
 
 fn resolve_ref<'a, V: SchemaValue>(reference: &str, root: &'a V) -> Result<&'a V, SchemaError> {
     let Some(pointer) = reference.strip_prefix("#/") else {
-        return Err(SchemaError {
-            class: "ValueError",
-            message: format!(
+        return Err(SchemaError::new(
+            SchemaErrorKind::Value,
+            format!(
                 "completion_gate: only local $ref is supported, got {}",
                 repr_str(reference)
             ),
-        });
+        ));
     };
     let mut node = root;
     for part in pointer.split('/') {
-        node = node.member(part).ok_or_else(|| SchemaError {
-            class: "KeyError",
-            message: repr_str(part),
-        })?;
+        node = node
+            .member(part)
+            .ok_or_else(|| SchemaError::new(SchemaErrorKind::Key, repr_str(part)))?;
     }
     Ok(node)
 }
@@ -134,10 +164,10 @@ fn resolve_refs<'a, V: SchemaValue>(mut schema: &'a V, root: &'a V) -> Result<&'
             };
             schema = resolve_ref(&reference.text().unwrap_or_default(), root)?;
             if ptr::eq(schema, checkpoint) {
-                return Err(SchemaError {
-                    class: "ValueError",
-                    message: "completion_gate: cyclic local $ref chain".to_owned(),
-                });
+                return Err(SchemaError::new(
+                    SchemaErrorKind::Value,
+                    "completion_gate: cyclic local $ref chain".to_owned(),
+                ));
             }
         }
         span = span.saturating_mul(2);
@@ -334,11 +364,10 @@ pub(crate) fn validate<V: SchemaValue>(instance: &V, schema: &V, root: &V, path:
                 // Only ancestors can prevent progress. Child instances and completed visits remain eligible.
                 let visit = (ptr::from_ref(instance), ptr::from_ref(schema));
                 if !active.insert(visit) {
-                    return Err(SchemaError {
-                        class: "ValueError",
-                        message: "completion_gate: cyclic schema evaluation at the same instance"
-                            .to_owned(),
-                    });
+                    return Err(SchemaError::new(
+                        SchemaErrorKind::Value,
+                        "completion_gate: cyclic schema evaluation at the same instance".to_owned(),
+                    ));
                 }
                 pending.push(Work::Leave(visit));
                 pending.push(Work::Condition(Node { instance, schema }));
