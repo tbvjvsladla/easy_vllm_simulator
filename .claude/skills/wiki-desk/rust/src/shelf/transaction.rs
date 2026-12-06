@@ -354,6 +354,7 @@ pub(super) fn recover(fs: &files::Files, wiki: &str) -> Result<Option<Recovery>>
 #[cfg(test)]
 mod checks {
     use super::*;
+    use agent_runtime_support::serde_json::{json, Value};
 
     #[test]
     fn shared_cli_recovers_a_partial_native_transaction() {
