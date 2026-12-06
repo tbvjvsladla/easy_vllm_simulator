@@ -561,7 +561,7 @@ pub fn run() -> i32 {
     }
 
     c.group("a tampered plan command is rejected");
-    let (fx, req) = fresh();
+    let (_fx, req) = fresh();
     {
         let mut plan = permission_plan(&req).expect("plan");
         set(&mut plan, "argv", pv::strs(&strs(&["echo", "fake"])));
