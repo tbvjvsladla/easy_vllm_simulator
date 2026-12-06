@@ -570,6 +570,32 @@ fn sourced(file: &Path, keys: &[&str]) -> Vec<String> {
     text(&out.stdout).lines().map(str::to_string).collect()
 }
 
+#[test]
+fn eta_refuses_a_non_regular_envelope() {
+    let s = scratch("eta-envelope");
+    let node = s.0.to_str().unwrap();
+    let run = || {
+        launch_in(
+            &s.0,
+            "node_blackbox/blackbox_eta.sh",
+            &["--node-dir", node, "--explain", "100", "1"],
+        )
+    };
+
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(0), "{}", text(&missing.stderr));
+
+    std::fs::create_dir(s.0.join("envelope.json")).unwrap();
+    let directory = run();
+    assert_eq!(
+        directory.status.code(),
+        Some(1),
+        "{}",
+        text(&directory.stderr)
+    );
+    assert!(text(&directory.stderr).contains("IsADirectoryError"));
+}
+
 /// `blackbox_eta --emit-params F` and `blackbox_thermal --emit-params F [--gpu-model]` write the shell constants that
 /// mem_watchdog_eta.sh and thermal_watchdog.sh source and upstream `budget_preflight.rs` parses as `KEY=<int>`;
 /// `--explain` is exit 0; `--print-uncalibrated` prints the comma-joined keys (empty = none) with exit 0.

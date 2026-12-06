@@ -479,8 +479,29 @@ pub fn emit_shell_params(
 /// `load_envelope(node_dir)`: `{}` when absent.
 fn load_envelope(node_dir: &str) -> Result<OpenJson, Raised> {
     let path = bb::join(node_dir, "envelope.json");
-    if !bb::is_file(&path) {
-        return Ok(OpenJson::Native(json!({})));
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(OpenJson::Native(json!({})));
+        }
+        Err(e) => return Err(Raised::os(&e, &path)),
+    };
+    let metadata = if metadata.is_symlink() {
+        std::fs::metadata(&path).map_err(|e| Raised::os(&e, &path))?
+    } else {
+        metadata
+    };
+    if metadata.is_dir() {
+        return Err(Raised::os(
+            &std::io::Error::from_raw_os_error(libc::EISDIR),
+            &path,
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(Raised::new(
+            "OSError",
+            &format!("not a regular file: {path}"),
+        ));
     }
     OpenJson::read(&path)
 }
