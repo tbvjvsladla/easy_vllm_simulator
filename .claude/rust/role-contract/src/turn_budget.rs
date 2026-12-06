@@ -242,7 +242,9 @@ impl Raised {
     fn with_text(class: &'static str, message: Text<'_>, frames: Vec<Frame>) -> Raised {
         Raised {
             class,
-            ctor: vec![ExceptionArgument::Json(Record::String(message.clone().into_owned()))],
+            ctor: vec![ExceptionArgument::Json(Record::String(
+                message.clone().into_owned(),
+            ))],
             ctor_kwargs: Box::default(),
             message: message.into_owned(),
             context: None,
@@ -340,7 +342,10 @@ fn os_raised(error: &std::io::Error, filename: Option<&Path>, frames: Vec<Frame>
         .unwrap_or(&shown)
         .to_string();
     let mut message = format!("[Errno {errno}] {strerror}");
-    let mut ctor = vec![integer_arg(errno), ExceptionArgument::Json(string(&strerror))];
+    let mut ctor = vec![
+        integer_arg(errno),
+        ExceptionArgument::Json(string(&strerror)),
+    ];
     if let Some(path) = filename {
         let name = fs_decode(path.as_os_str().as_bytes());
         message.push_str(": ");
@@ -360,9 +365,7 @@ fn os_raised(error: &std::io::Error, filename: Option<&Path>, frames: Vec<Frame>
 
 fn check_path_nul(path: &Path) -> Result<(), Failure> {
     if path.as_os_str().as_bytes().contains(&0) {
-        return Err(
-            Raised::new("ValueError", "embedded null byte", vec![frame_open()]).into(),
-        );
+        return Err(Raised::new("ValueError", "embedded null byte", vec![frame_open()]).into());
     }
     Ok(())
 }
@@ -392,8 +395,7 @@ fn load_document(path: &Path) -> Result<String, Failure> {
         .map_err(|error| {
             let mut frames = frames_json_load();
             frames.push(stdlib("<frozen codecs>", 322, "decode", "", ""));
-            let mut raised =
-                Raised::new("UnicodeDecodeError", &error.to_string(), frames);
+            let mut raised = Raised::new("UnicodeDecodeError", &error.to_string(), frames);
             raised.ctor = vec![
                 ExceptionArgument::Json(string("utf-8")),
                 ExceptionArgument::Bytes(bytes.to_vec()),
@@ -433,8 +435,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
                 integer_arg(*position),
             ];
             if hides_stop {
-                let mut stop =
-                    Raised::new("StopIteration", &position.to_string(), vec![]);
+                let mut stop = Raised::new("StopIteration", &position.to_string(), vec![]);
                 stop.ctor = vec![integer_arg(*position)];
                 raised.context = Some(Box::new(stop));
                 raised.suppress_context = true;
@@ -449,11 +450,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
         wire::Error::TooDeep { .. } => {
             let shown = error.to_string();
             let body = shown.strip_prefix("RecursionError: ").unwrap_or(&shown);
-            Raised::new(
-                "RecursionError",
-                body,
-                frames_json(JsonSite::Scanner),
-            )
+            Raised::new("RecursionError", body, frames_json(JsonSite::Scanner))
         }
         wire::Error::DuplicateKey(_) | wire::Error::Encoding(_) => {
             unreachable!("the schema is decoded UTF-8 and duplicate keys are accepted")
@@ -469,17 +466,14 @@ fn attribute_error(owner_value: Record, frame: Frame) -> Raised {
         owner_value.type_name()
     );
     let mut raised = Raised::new("AttributeError", &message, vec![frame]);
-    raised.ctor_kwargs = Box::new(vec![
-        ("name", string("get")),
-        ("obj", owner_value),
-    ]);
+    raised.ctor_kwargs = Box::new(vec![("name", string("get")), ("obj", owner_value)]);
     raised
 }
 
 fn schema_fields<'a>(value: wire::Value<'a>, frame: Frame) -> Result<wire::Fields<'a>, Raised> {
-    value.as_object().ok_or_else(|| {
-        attribute_error(Record::decode(value), frame)
-    })
+    value
+        .as_object()
+        .ok_or_else(|| attribute_error(Record::decode(value), frame))
 }
 
 fn schema_object<'a>(
@@ -548,7 +542,9 @@ fn read_schema_cap(field: &str, path: &Path) -> Result<SchemaCap, Failure> {
             _ => {}
         }
     }
-    let mut message = Text::from(format!("{FAIL_PREFIX}요청 스키마에서 {field} 상한을 읽지 못했다 — "));
+    let mut message = Text::from(format!(
+        "{FAIL_PREFIX}요청 스키마에서 {field} 상한을 읽지 못했다 — "
+    ));
     message.extend_code_points(fs_decode(path.as_os_str().as_bytes()).code_points());
     let frame = owner(
         44,
@@ -742,11 +738,7 @@ fn declare_budget(inputs: Inputs<'_>, default_schema: &Path) -> Result<DeclaredB
     let max_turns = if wall_time {
         None
     } else {
-        Some(validate_amount(
-            inputs.max_turns,
-            "max_turns",
-            &max_turns,
-        )?)
+        Some(validate_amount(inputs.max_turns, "max_turns", &max_turns)?)
     };
     let source = trimmed_source(inputs.source);
     if source.code_points().next().is_none() {
@@ -774,7 +766,10 @@ fn trimmed_source<'a>(text: &'a Text<'_>) -> Text<'a> {
     let points: Vec<_> = text.code_points().collect();
     let nonspace = |point: &u32| !char::from_u32(*point).is_some_and(trim_space);
     let start = points.iter().position(nonspace).unwrap_or(points.len());
-    let end = points.iter().rposition(nonspace).map_or(start, |last| last + 1);
+    let end = points
+        .iter()
+        .rposition(nonspace)
+        .map_or(start, |last| last + 1);
     Text::from_code_points(points[start..end].to_vec())
 }
 
@@ -911,16 +906,21 @@ pub fn self_test<E>(
 
     // tripwire: the module namespace never holds the revived grade-table names (the importer's own names when it marshals them)
     let revived = Record::Array(
-        REVIVABLE_NAMES.iter().filter(|name| {
-            match module_names {
+        REVIVABLE_NAMES
+            .iter()
+            .filter(|name| match module_names {
                 Some(names) => names.contains(name),
                 None => STANDALONE_GLOBALS.contains(name),
-            }
-        }).map(|name| string(name)).collect(),
+            })
+            .map(|name| string(name))
+            .collect(),
     );
     chk(
         !revived.is_truthy(),
-        &format!("등급표·증액계수·정지한계가 되살아나지 않았다(발견 {})", revived.repr()),
+        &format!(
+            "등급표·증액계수·정지한계가 되살아나지 않았다(발견 {})",
+            revived.repr()
+        ),
         site(
             105,
             "chk(revived == [], f\"등급표·증액계수·정지한계가 되살아나지 않았다(발견 {revived})\")",
@@ -933,14 +933,19 @@ pub fn self_test<E>(
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"max_turns\")"))?;
     let timeout_cap = read_schema_cap("timeout_seconds", schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"timeout_seconds\")"))?;
-    let caps_record = |turns, timeout| Record::Object(vec![
-        ("max_turns".to_owned().into(), turns),
-        ("timeout_seconds".to_owned().into(), timeout),
-    ]);
+    let caps_record = |turns, timeout| {
+        Record::Object(vec![
+            ("max_turns".to_owned().into(), turns),
+            ("timeout_seconds".to_owned().into(), timeout),
+        ])
+    };
     let caps = caps_record(max_turns_cap.to_record(), timeout_cap.to_record());
     chk(
         caps == caps_record(record_integer(100), record_integer(3600)),
-        &format!("상한을 요청 스키마에서 읽는다(상수 복제 ✗) → {}", caps.repr()),
+        &format!(
+            "상한을 요청 스키마에서 읽는다(상수 복제 ✗) → {}",
+            caps.repr()
+        ),
         site(
             108,
             "chk(caps == {\"max_turns\": 100, \"timeout_seconds\": 3600},",
@@ -976,8 +981,11 @@ pub fn self_test<E>(
             "chk(d[\"max_turns\"] == 24 and d[\"timeout_seconds\"] == 1800,",
         ),
     )?;
-    let has_origin = declared.get("source").and_then(Record::text)
-        .and_then(Text::as_str).is_some_and(|source| source.contains("원장"));
+    let has_origin = declared
+        .get("source")
+        .and_then(Record::text)
+        .and_then(Text::as_str)
+        .is_some_and(|source| source.contains("원장"));
     chk(
         has_origin,
         "값 옆에 출처가 남는다",
@@ -1099,7 +1107,11 @@ pub fn self_test<E>(
             "declare(None, 90, source=\"per-invocation\", unit=\"wall_time\")",
         )
     })?;
-    let wall_ok = wall.get("budget_unit").and_then(Record::text).and_then(Text::as_str) == Some("wall_time")
+    let wall_ok = wall
+        .get("budget_unit")
+        .and_then(Record::text)
+        .and_then(Text::as_str)
+        == Some("wall_time")
         && wall.get("max_dispatches").is_none();
     chk(
         wall_ok,

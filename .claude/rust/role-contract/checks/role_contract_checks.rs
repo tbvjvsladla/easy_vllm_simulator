@@ -3,14 +3,19 @@
 
 use agent_runtime_support::serde_json::Value;
 use role_contract::load::{load_yaml_at, LoadFailure};
-use std::path::Path;
 use role_contract::*;
+use std::path::Path;
 
 fn s(text: &str) -> Value {
     Value::from(text)
 }
 fn dict(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+    Value::Object(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 fn value_of(result: Result<Verdict, ContractViolation>) -> Value {
     result.expect("a verdict").value
@@ -69,10 +74,7 @@ fn topology_truthiness_and_the_closed_vocabulary_are_python_not_string_tests() {
     );
     let invalid = evaluate_manifest(&doc, &Value::Bool(true), &s("sub"));
     assert_eq!(invalid.violations()[0].code, "TOPOLOGY_UNKNOWN");
-    assert_eq!(
-        invalid.delivery_plane().source,
-        "fail-closed:unevaluated"
-    );
+    assert_eq!(invalid.delivery_plane().source, "fail-closed:unevaluated");
     // a non-dict document is an empty one
     let e = evaluate_manifest(&Value::from(7), &Value::Null, &s("sub"));
     assert_eq!(e.violations()[0].code, "TOPOLOGY_UNKNOWN");
@@ -88,9 +90,7 @@ fn topology_truthiness_and_the_closed_vocabulary_are_python_not_string_tests() {
 fn declared_sub_mode_types_and_whitespace_follow_the_source() {
     let non_string = resolve_sub_mode(&s("single"), &Value::Bool(false)).unwrap_err();
     assert_eq!(non_string.code, "SUB_MODE_UNKNOWN");
-    assert!(non_string
-        .message
-        .contains("(got False)"));
+    assert!(non_string.message.contains("(got False)"));
     // surrounding whitespace is stripped before the vocabulary test
     assert_eq!(
         value_of(resolve_sub_mode(&s("multi"), &s("  ray-worker \n"))),
@@ -127,12 +127,21 @@ fn path_join_is_lexical_and_retains_non_utf8_paths() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let join = |repo: &str, topology: &str| manifest_path_for(Path::new(repo), topology);
-    assert_eq!(join("/r", "single"), Path::new("/r/output/single/manifest.yaml"));
-    assert_eq!(join("/r/", "multi"), Path::new("/r/output/multi/manifest.yaml"));
+    assert_eq!(
+        join("/r", "single"),
+        Path::new("/r/output/single/manifest.yaml")
+    );
+    assert_eq!(
+        join("/r/", "multi"),
+        Path::new("/r/output/multi/manifest.yaml")
+    );
     assert_eq!(join("", "single"), Path::new("output/single/manifest.yaml"));
     assert_eq!(join("/r", "/abs"), Path::new("/abs/manifest.yaml"));
     let raw = Path::new(OsStr::from_bytes(b"/r\xff"));
-    assert_eq!(manifest_path_for(raw, "multi").as_os_str().as_bytes(), b"/r\xff/output/multi/manifest.yaml");
+    assert_eq!(
+        manifest_path_for(raw, "multi").as_os_str().as_bytes(),
+        b"/r\xff/output/multi/manifest.yaml"
+    );
 }
 
 #[test]
@@ -278,7 +287,9 @@ fn distinct_large_numeric_roles_are_not_the_same_role_in_the_rank_search() {
 /// lstat is `unknown` and never corrected; the record carries the fixed relative path and octal modes, never the content.
 #[test]
 fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
-    use role_contract::env_file_mode::{narrow, narrowing_value, observe, EnvFileState, NarrowAction, ENV_FILE_REL};
+    use role_contract::env_file_mode::{
+        narrow, narrowing_value, observe, EnvFileState, NarrowAction, ENV_FILE_REL,
+    };
     use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("rc-env-mode-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -289,7 +300,13 @@ fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
         std::fs::write(&file, content).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    let mode_now = || std::fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o7777;
+    let mode_now = || {
+        std::fs::symlink_metadata(&file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
     for (from, to, action) in [
         (0o664, 0o600, NarrowAction::Narrowed),
         (0o640, 0o600, NarrowAction::Narrowed),
@@ -301,13 +318,26 @@ fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
         place(from);
         assert_eq!(observe(&root).is_wide(), from & !0o600 != 0, "{from:o}");
         let n = narrow(&root);
-        assert_eq!((n.before, n.after, n.action), (EnvFileState::Regular(from), EnvFileState::Regular(to), action), "{from:o}");
+        assert_eq!(
+            (n.before, n.after, n.action),
+            (
+                EnvFileState::Regular(from),
+                EnvFileState::Regular(to),
+                action
+            ),
+            "{from:o}"
+        );
         assert_eq!(mode_now(), to, "{from:o}");
         let record = narrowing_value(&n);
         assert_eq!(record["before"], format!("{from:o}"));
         assert_eq!(record["after"], format!("{to:o}"));
         let text = record.to_string();
-        assert!(!text.contains("HF_TOKEN") && !text.contains("CHECK_VALUE") && !text.contains(&root.display().to_string()), "{text}");
+        assert!(
+            !text.contains("HF_TOKEN")
+                && !text.contains("CHECK_VALUE")
+                && !text.contains(&root.display().to_string()),
+            "{text}"
+        );
     }
     std::fs::remove_file(&file).unwrap();
     assert_eq!(observe(&root), EnvFileState::Absent);
@@ -324,20 +354,33 @@ fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
     assert_eq!(observe(&root), EnvFileState::Unknown);
     let n = narrow(&root);
     assert_eq!(n.action, NarrowAction::Unknown);
-    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777, 0o664, "a link is never followed");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+        0o664,
+        "a link is never followed"
+    );
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    assert_eq!((observe(&root).status(), narrow(&root).action), ("unknown", NarrowAction::Unknown));
+    assert_eq!(
+        (observe(&root).status(), narrow(&root).action),
+        ("unknown", NarrowAction::Unknown)
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
 /// plan_26112012 #2b: the manifest-pair verdict over loaded manifests (no file read here): one sub each, both fields equal.
 #[test]
-fn the_sub_workspace_is_shared_only_when_one_sub_has_the_same_node_id_and_work_dir_in_both_manifests() {
+fn the_sub_workspace_is_shared_only_when_one_sub_has_the_same_node_id_and_work_dir_in_both_manifests(
+) {
     let doc = |subs: Vec<(&str, &str)>| {
         let mut nodes = vec![dict(vec![("role", s("main"))])];
         for (id, dir) in subs {
-            nodes.push(dict(vec![("role", s("sub")), ("node_id", s(id)), ("work_dir", s(dir)), ("host", s(id))]));
+            nodes.push(dict(vec![
+                ("role", s("sub")),
+                ("node_id", s(id)),
+                ("work_dir", s(dir)),
+                ("host", s(id)),
+            ]));
         }
         dict(vec![("nodes", Value::Array(nodes))])
     };
@@ -346,7 +389,11 @@ fn the_sub_workspace_is_shared_only_when_one_sub_has_the_same_node_id_and_work_d
     assert_eq!(value(&one, &one), s("shared"));
     assert_eq!(value(&one, &doc(vec![("n2", "/w")])), s("distinct"));
     assert_eq!(value(&one, &doc(vec![("n1", "/w2")])), s("distinct"));
-    assert_eq!(value(&one, &doc(vec![("n1", "/w"), ("n3", "/w3")])), s("unknown"), "two subs: not one workspace");
+    assert_eq!(
+        value(&one, &doc(vec![("n1", "/w"), ("n3", "/w3")])),
+        s("unknown"),
+        "two subs: not one workspace"
+    );
     assert_eq!(value(&one, &doc(vec![])), s("unknown"));
     assert_eq!(value(&one, &s("not a mapping")), s("unknown"));
     assert_eq!(sub_workspace_shared(None, Some(&one)).value, s("unknown"));

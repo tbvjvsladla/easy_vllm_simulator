@@ -60,7 +60,9 @@ pub fn observe(workspace: &Path) -> EnvFileState {
     match std::fs::symlink_metadata(workspace.join(ENV_FILE_REL)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => EnvFileState::Absent,
         Err(_) => EnvFileState::Unknown,
-        Ok(meta) if meta.file_type().is_file() => EnvFileState::Regular(meta.permissions().mode() & PERMISSION_BITS),
+        Ok(meta) if meta.file_type().is_file() => {
+            EnvFileState::Regular(meta.permissions().mode() & PERMISSION_BITS)
+        }
         Ok(_) => EnvFileState::Unknown,
     }
 }
@@ -98,7 +100,11 @@ pub struct Narrowing {
 /// never opens the file. The state after is measured again (a mode that did not become the narrowed one is `unknown`).
 pub fn narrow(workspace: &Path) -> Narrowing {
     let before = observe(workspace);
-    let unchanged = |action| Narrowing { before, after: before, action };
+    let unchanged = |action| Narrowing {
+        before,
+        after: before,
+        action,
+    };
     let mode = match before {
         EnvFileState::Absent => return unchanged(NarrowAction::Absent),
         EnvFileState::Unknown => return unchanged(NarrowAction::Unknown),
@@ -106,10 +112,21 @@ pub fn narrow(workspace: &Path) -> Narrowing {
         EnvFileState::Regular(mode) => mode,
     };
     let narrowed = mode & NARROWEST_ALLOWED_MODE;
-    let set = std::fs::set_permissions(workspace.join(ENV_FILE_REL), std::fs::Permissions::from_mode(narrowed));
+    let set = std::fs::set_permissions(
+        workspace.join(ENV_FILE_REL),
+        std::fs::Permissions::from_mode(narrowed),
+    );
     let after = observe(workspace);
-    let action = if set.is_ok() && after == EnvFileState::Regular(narrowed) { NarrowAction::Narrowed } else { NarrowAction::Unknown };
-    Narrowing { before, after, action }
+    let action = if set.is_ok() && after == EnvFileState::Regular(narrowed) {
+        NarrowAction::Narrowed
+    } else {
+        NarrowAction::Unknown
+    };
+    Narrowing {
+        before,
+        after,
+        action,
+    }
 }
 
 /// The record of one correction: `{path_rel, before, after, action, provenance: measured}` (before/after = octal digits or null).

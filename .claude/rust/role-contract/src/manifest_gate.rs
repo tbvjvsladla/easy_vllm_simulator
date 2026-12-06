@@ -13,10 +13,9 @@
 //! rejects nonfinite numbers and handles YAML scalars according to its own profile. Traceback rows preserve the captured owner
 //! locations, including rows for input shapes available in the legacy corpus.
 
-
 use crate::{repr, truthy};
-use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::decimal::int_from_float;
+use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use agent_runtime_support::serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -239,6 +238,8 @@ fn sized_len(value: &Value) -> Option<usize> {
     }
 }
 
+// MODEL_ACQUISITION_TERNARY_GATE.C1 and the companion predicate match this expression.
+#[rustfmt::skip]
 fn valid_mode(value: &Value) -> bool {
     value.as_str().is_some_and(|text| VALID_MODES.contains(&text))
 }
@@ -253,9 +254,13 @@ fn display(value: &Value) -> String {
 /// Enumerate only dictionary items, preserving their positions in the original sequence.
 fn dict_members(value: &Value) -> Option<Vec<(usize, &Map<String, Value>)>> {
     match value {
-        Value::Array(items) => Some(items.iter().enumerate()
-            .filter_map(|(index, item)| item.as_object().map(|node| (index, node)))
-            .collect()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| item.as_object().map(|node| (index, node)))
+                .collect(),
+        ),
         Value::String(_) | Value::Object(_) => Some(Vec::new()),
         _ => None,
     }
@@ -314,7 +319,9 @@ pub fn effective_model_source<'a>(node: &'a Value, top_level: &'a Value) -> &'a 
 }
 
 fn effective_source<'a>(node: &'a Map<String, Value>, top_level: &'a Value) -> &'a Value {
-    node.get("model_source").filter(|value| truthy(value)).unwrap_or(top_level)
+    node.get("model_source")
+        .filter(|value| truthy(value))
+        .unwrap_or(top_level)
 }
 
 /// Outcome of `manifest_tp`: the TP (a number or `None`), or the owner's `ValueError` text.
@@ -338,9 +345,13 @@ fn manifest_tp(
             } else if let Some(value) = number.as_u64() {
                 Some(value.into())
             } else {
-                number.as_f64().map(int_from_float).transpose().map_err(|error| {
-                    raised(error.class, error.message, vec![CALL_MANIFEST_TP, TP_INT])
-                })?
+                number
+                    .as_f64()
+                    .map(int_from_float)
+                    .transpose()
+                    .map_err(|error| {
+                        raised(error.class, error.message, vec![CALL_MANIFEST_TP, TP_INT])
+                    })?
             }
         }
         Value::String(text) => parse_integer(text, MAX_INT_DIGITS),
@@ -362,7 +373,11 @@ fn manifest_tp(
         topology.starts_with("single")
     } else {
         return Err(at(
-            no_attribute(type_name(topology), "startswith", vec![CALL_MANIFEST_TP, TP_STARTSWITH]),
+            no_attribute(
+                type_name(topology),
+                "startswith",
+                vec![CALL_MANIFEST_TP, TP_STARTSWITH],
+            ),
             vec![Step::Arg(1)],
         ));
     };
@@ -389,12 +404,7 @@ pub fn manifest_tp_value(
     topology: &str,
 ) -> Result<Result<Option<BigInt>, String>, GateFailure> {
     let topology = Value::String(topology.to_owned());
-    manifest_tp(
-        man.get("gpus_per_node"),
-        man.get("nodes"),
-        &topology,
-    )
-    .map(|tp| match tp {
+    manifest_tp(man.get("gpus_per_node"), man.get("nodes"), &topology).map(|tp| match tp {
         Tp::Value(value) => Ok(value),
         Tp::ValueError(text) => Err(text),
     })
@@ -682,9 +692,7 @@ pub(crate) fn evaluate_contract<'a>(
         .get("topology")
         .is_none_or(|declared| declared != topology)
     {
-        let declared = man
-            .get("topology")
-            .map_or_else(|| "None".to_string(), repr);
+        let declared = man.get("topology").map_or_else(|| "None".to_string(), repr);
         let reason = format!(
             "manifest 선언 topology={} 과 요청 topology={} 이 다르다 — manifest 가 권위다",
             declared,
@@ -729,7 +737,10 @@ pub(crate) fn evaluate_contract<'a>(
         };
         let role = node.get("role").map_or_else(|| "?".to_owned(), display);
         if !valid_mode(node_ms) {
-            bad.push(format!("nodes[{idx}]({role}).model_source={}", repr(node_ms)));
+            bad.push(format!(
+                "nodes[{idx}]({role}).model_source={}",
+                repr(node_ms)
+            ));
         } else if topology.as_str() == Some("multi") {
             warnings.push(format!(
                 "nodes[{idx}]({role}).model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)"
@@ -786,13 +797,21 @@ fn first_tiktoken_owner<'a>(
         // Look up startswith before evaluating its argument, as the original does.
         let Some(path) = tik.as_str() else {
             return Err(at(
-                no_attribute(type_name(tik), "startswith", in_generator(GENEXPR_STARTSWITH_ATTR)),
+                no_attribute(
+                    type_name(tik),
+                    "startswith",
+                    in_generator(GENEXPR_STARTSWITH_ATTR),
+                ),
                 vec![Step::Arg(0), Step::Key("tiktoken_host_path".to_string())],
             ));
         };
         let Some(work_text) = work_dir.as_str() else {
             return Err(at(
-                no_attribute(type_name(work_dir), "rstrip", in_generator(GENEXPR_RSTRIP_ATTR)),
+                no_attribute(
+                    type_name(work_dir),
+                    "rstrip",
+                    in_generator(GENEXPR_RSTRIP_ATTR),
+                ),
                 vec![
                     Step::Arg(0),
                     Step::Key("nodes".to_string()),
@@ -802,7 +821,10 @@ fn first_tiktoken_owner<'a>(
             ));
         };
         let prefix = work_text.trim_end_matches('/');
-        if path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')) {
+        if path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
             return Ok(Some(work_dir));
         }
     }

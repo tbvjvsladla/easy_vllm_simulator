@@ -30,7 +30,10 @@ fn is_value_byte(byte: u8) -> bool {
 
 /// `HF_TOKEN=<value>` after leading C-locale blanks, with a value byte in the value.
 fn assigns_a_value(line: &[u8]) -> bool {
-    let key_at = line.iter().position(|byte| !C_LOCALE_SPACE.contains(byte)).unwrap_or(line.len());
+    let key_at = line
+        .iter()
+        .position(|byte| !C_LOCALE_SPACE.contains(byte))
+        .unwrap_or(line.len());
     line[key_at..]
         .strip_prefix(HF_TOKEN_KEY.as_bytes())
         .and_then(|rest| rest.strip_prefix(b"="))

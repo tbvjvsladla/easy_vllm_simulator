@@ -4,18 +4,18 @@
 //! strict UTF-8, universal newlines), the line grep and the decisions (absent is not unreadable; unreadable is `ManifestUnreadable`)
 //! are here.
 
+use crate::pyprofile::trim_space;
 use crate::scan_node::{
     dict_of, raise, subscript, text, unsupported, Failure, Raised, Res, NCCL_KEYS,
 };
-use crate::scan_node_probe::Interconnect;
-use agent_runtime_support::sort_schedule::sort_indices;
-use crate::scan_node_fixture::{FixtureFields, FixtureValue};
-use agent_runtime_support::json::wire::Text;
 use crate::scan_node::{fixture_equal, fixture_less_than};
-use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::serde_json::{json, Map, Value};
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
+use crate::scan_node_probe::Interconnect;
 use agent_runtime_support::encoding::{decode_utf8, DecodeReason};
-use crate::pyprofile::trim_space;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::serde_json::{json, Map, Value};
+use agent_runtime_support::sort_schedule::sort_indices;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -242,7 +242,11 @@ fn read_nccl_path(files: &dyn Files, path: &Text<'_>, sep: Option<&str>) -> Res<
 }
 
 /// Read the fixture's dynamic path and separator.
-pub fn parse_nccl_lines(files: &dyn Files, path: &FixtureValue, sep: &FixtureValue) -> Res<FixtureFields> {
+pub fn parse_nccl_lines(
+    files: &dyn Files,
+    path: &FixtureValue,
+    sep: &FixtureValue,
+) -> Res<FixtureFields> {
     let Some(sep) = crate::scan_node::as_str(sep) else {
         return Err(unsupported(
             "`key + sep` with a non-string separator is not modelled",
@@ -420,12 +424,17 @@ pub fn cross_validate(
         let deployed = FixtureValue::List(deployed_hcas(raw).into_iter().map(text).collect());
         let hcas = subscript(ic, "hca_devices")?;
         let scanned = hcas.elements()?;
-        let order = sort_indices(scanned.len(), &|a, b| fixture_less_than(&scanned[a], &scanned[b]))?;
-        let FixtureValue::List(devices) = &deployed else { unreachable!("list of deployed HCAs") };
+        let order = sort_indices(scanned.len(), &|a, b| {
+            fixture_less_than(&scanned[a], &scanned[b])
+        })?;
+        let FixtureValue::List(devices) = &deployed else {
+            unreachable!("list of deployed HCAs")
+        };
         let matched = order.len() == devices.len()
-            && order.into_iter().zip(devices).all(|(position, device)| {
-                fixture_equal(&scanned[position], device)
-            });
+            && order
+                .into_iter()
+                .zip(devices)
+                .all(|(position, device)| fixture_equal(&scanned[position], device));
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("hca_devices")),
@@ -464,14 +473,21 @@ pub fn cross_validate(
     Ok(dict_of(vec![
         ("checked", FixtureValue::Bool(true)),
         ("all_match", FixtureValue::Bool(matches.iter().all(|m| *m))),
-        ("sources", FixtureValue::from_record(Record::from(Value::Object(merged.sources())))),
+        (
+            "sources",
+            FixtureValue::from_record(Record::from(Value::Object(merged.sources()))),
+        ),
         ("checks", FixtureValue::List(checks)),
     ]))
 }
 
 /// `_read_manifest_line(path, prefix)`: the value of the first line starting with `prefix`; `None` when the file is absent or has no such line;
 /// `ManifestUnreadable` (from the `OSError`) when it exists and cannot be read.
-pub fn read_manifest_line_of(files: &dyn Files, path: &FixtureValue, prefix: &FixtureValue) -> Res<FixtureValue> {
+pub fn read_manifest_line_of(
+    files: &dyn Files,
+    path: &FixtureValue,
+    prefix: &FixtureValue,
+) -> Res<FixtureValue> {
     let Some(prefix) = crate::scan_node::as_str(prefix) else {
         return Err(unsupported(
             "`line.startswith(prefix)` with a non-string prefix is not modelled",
@@ -586,7 +602,11 @@ fn read_manifest_value(
 }
 
 /// Replay the typed fixture's key and path validation before reading the manifest.
-pub fn read_manifest_field_value(files: &dyn Files, path: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
+pub fn read_manifest_field_value(
+    files: &dyn Files,
+    path: &FixtureValue,
+    key: &FixtureValue,
+) -> Res<FixtureValue> {
     let prefix = match key.resolved() {
         FixtureValue::Text(own) => {
             let mut joined = own.clone();

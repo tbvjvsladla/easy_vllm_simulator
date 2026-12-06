@@ -201,9 +201,12 @@ pub fn read_json(path: &[u8]) -> Result<Option<Record>, Crash> {
 /// `read_declaration(base)`: the declaration if it is a JSON object, else `{}`.
 pub fn read_declaration(base: &[u8]) -> Result<Record, Crash> {
     with_declaration_fields(base, |fields| {
-        Ok(Record::Object(fields.iter().map(|(key, value)| {
-            (key.clone().into_owned(), Record::decode(value))
-        }).collect()))
+        Ok(Record::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
+                .collect(),
+        ))
     })
 }
 
@@ -358,7 +361,8 @@ pub fn derive_path(
             &active
         }
     };
-    let camp_path = path_from_str(camp_id).map_err(|failure| path_encode_crash(camp_id, &failure))?;
+    let camp_path =
+        path_from_str(camp_id).map_err(|failure| path_encode_crash(camp_id, &failure))?;
     let base = join(
         &campaigns_dir(repo_root, site.root),
         camp_path.as_os_str().as_bytes(),

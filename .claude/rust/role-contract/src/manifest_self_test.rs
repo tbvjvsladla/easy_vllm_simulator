@@ -9,7 +9,12 @@ use crate::manifest_gate::{
 use agent_runtime_support::serde_json::{Map, Value};
 
 fn d(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+    Value::Object(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 
 fn s(text: &str) -> Value {
@@ -22,7 +27,11 @@ fn i(number: i64) -> Value {
 
 fn with(base: &Value, pairs: Vec<(&str, Value)>) -> Value {
     let mut dict = base.as_object().cloned().unwrap_or_default();
-    dict.extend(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)));
+    dict.extend(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value)),
+    );
     Value::Object(dict)
 }
 
@@ -105,7 +114,13 @@ pub fn run() -> (String, i32) {
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
         ("nodes", Value::Array(vec![])),
-        ("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))])),
+        (
+            "terraforming",
+            terra(vec![
+                ("complete", Value::Bool(true)),
+                ("branch_verified", Value::Bool(true)),
+            ]),
+        ),
     ]);
     c.chk("valid-single", &base_ok, "single", true, EXIT_OK);
     let sub_ok = with(
@@ -124,16 +139,30 @@ pub fn run() -> (String, i32) {
             ),
         ],
     );
-    c.chk("valid-sub-issued-by-sub-confirmed-by-main", &sub_ok, "single", true, EXIT_OK);
+    c.chk(
+        "valid-sub-issued-by-sub-confirmed-by-main",
+        &sub_ok,
+        "single",
+        true,
+        EXIT_OK,
+    );
     for (label, issued, confirmed, at) in [
         ("missing", None, Some("main"), true),
         ("main", Some("main"), Some("main"), true),
         ("unknown", Some("unknown"), Some("main"), true),
         ("sub-unconfirmed", Some("sub"), None, true),
         ("sub-confirmed-by-sub", Some("sub"), Some("sub"), true),
-        ("sub-confirmed-without-time", Some("sub"), Some("main"), false),
+        (
+            "sub-confirmed-without-time",
+            Some("sub"),
+            Some("main"),
+            false,
+        ),
     ] {
-        let mut t = vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))];
+        let mut t = vec![
+            ("complete", Value::Bool(true)),
+            ("branch_verified", Value::Bool(true)),
+        ];
         if let Some(by) = issued {
             t.push(("issued_by", s(by)));
         }
@@ -143,44 +172,118 @@ pub fn run() -> (String, i32) {
         if at {
             t.push(("confirmed_at", s("2026-11-22T13:40:00Z")));
         }
-        let man = with(&base_ok, vec![("self_role", s("sub")), ("terraforming", terra(t))]);
-        c.chk(&format!("sub-issuance-{label}-rejected"), &man, "single", false, EXIT_NO_FLAG);
+        let man = with(
+            &base_ok,
+            vec![("self_role", s("sub")), ("terraforming", terra(t))],
+        );
+        c.chk(
+            &format!("sub-issuance-{label}-rejected"),
+            &man,
+            "single",
+            false,
+            EXIT_NO_FLAG,
+        );
     }
     let multi_ok = d(vec![
         ("topology", s("multi")),
         ("gpus_per_node", i(1)),
         ("model_source", s("ephemeral")),
         ("nodes", Value::Array(vec![node("main"), node("sub")])),
-        ("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))])),
+        (
+            "terraforming",
+            terra(vec![
+                ("complete", Value::Bool(true)),
+                ("branch_verified", Value::Bool(true)),
+            ]),
+        ),
     ]);
     c.chk("valid-multi", &multi_ok, "multi", true, EXIT_OK);
     c.chk(
         "no-flag-complete-false",
-        &with(&base_ok, vec![("terraforming", terra(vec![("complete", Value::Bool(false)), ("branch_verified", Value::Bool(true))]))]),
+        &with(
+            &base_ok,
+            vec![(
+                "terraforming",
+                terra(vec![
+                    ("complete", Value::Bool(false)),
+                    ("branch_verified", Value::Bool(true)),
+                ]),
+            )],
+        ),
         "single",
         false,
         EXIT_NO_FLAG,
     );
-    c.chk("no-flag-missing-block", &without(&base_ok, "terraforming"), "single", false, EXIT_NO_FLAG);
+    c.chk(
+        "no-flag-missing-block",
+        &without(&base_ok, "terraforming"),
+        "single",
+        false,
+        EXIT_NO_FLAG,
+    );
     c.chk(
         "no-flag-branch-unverified",
-        &with(&base_ok, vec![("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(false))]))]),
+        &with(
+            &base_ok,
+            vec![(
+                "terraforming",
+                terra(vec![
+                    ("complete", Value::Bool(true)),
+                    ("branch_verified", Value::Bool(false)),
+                ]),
+            )],
+        ),
         "single",
         false,
         EXIT_NO_FLAG,
     );
-    c.chk("flag-but-missing-gpus", &with(&base_ok, vec![("gpus_per_node", Value::Null)]), "single", false, EXIT_MISSING_FIELD);
-    c.chk("flag-but-bad-model-source", &with(&base_ok, vec![("model_source", s("nas"))]), "single", false, EXIT_MISSING_FIELD);
-    c.chk("flag-but-gpus-not-int(B4)", &with(&base_ok, vec![("gpus_per_node", s("abc"))]), "single", false, EXIT_MISSING_FIELD);
-    c.chk("flag-but-gpus-zero(B4)", &with(&base_ok, vec![("gpus_per_node", i(0))]), "single", false, EXIT_MISSING_FIELD);
+    c.chk(
+        "flag-but-missing-gpus",
+        &with(&base_ok, vec![("gpus_per_node", Value::Null)]),
+        "single",
+        false,
+        EXIT_MISSING_FIELD,
+    );
+    c.chk(
+        "flag-but-bad-model-source",
+        &with(&base_ok, vec![("model_source", s("nas"))]),
+        "single",
+        false,
+        EXIT_MISSING_FIELD,
+    );
+    c.chk(
+        "flag-but-gpus-not-int(B4)",
+        &with(&base_ok, vec![("gpus_per_node", s("abc"))]),
+        "single",
+        false,
+        EXIT_MISSING_FIELD,
+    );
+    c.chk(
+        "flag-but-gpus-zero(B4)",
+        &with(&base_ok, vec![("gpus_per_node", i(0))]),
+        "single",
+        false,
+        EXIT_MISSING_FIELD,
+    );
 
-    let flag_terra = || terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))]);
+    let flag_terra = || {
+        terra(vec![
+            ("complete", Value::Bool(true)),
+            ("branch_verified", Value::Bool(true)),
+        ])
+    };
     let single_sub_control = d(vec![
         ("topology", s("single")),
         ("gpus_per_node", i(1)),
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
-        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("ephemeral"))])])),
+        (
+            "nodes",
+            Value::Array(vec![
+                node("main"),
+                d(vec![("role", s("sub")), ("model_source", s("ephemeral"))]),
+            ]),
+        ),
         ("terraforming", flag_terra()),
     ]);
     c.eval_with(
@@ -198,7 +301,13 @@ pub fn run() -> (String, i32) {
         ("gpus_per_node", i(1)),
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
-        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("nas-bogus"))])])),
+        (
+            "nodes",
+            Value::Array(vec![
+                node("main"),
+                d(vec![("role", s("sub")), ("model_source", s("nas-bogus"))]),
+            ]),
+        ),
         ("terraforming", flag_terra()),
     ]);
     match evaluate_contract(&bad_override, &Value::from("single")) {
@@ -210,7 +319,11 @@ pub fn run() -> (String, i32) {
                 r.reason_text().to_owned(),
             )
         }
-        Err(f) => c.push("bad-override(invalid per-node model_source)", false, format!("{f:?}")),
+        Err(f) => c.push(
+            "bad-override(invalid per-node model_source)",
+            false,
+            format!("{f:?}"),
+        ),
     }
 
     let work = |role: &str| d(vec![("role", s(role)), ("work_dir", s("/home/u/proj"))]);
@@ -223,16 +336,46 @@ pub fn run() -> (String, i32) {
         ("nodes", Value::Array(vec![work("main"), work("sub")])),
         ("terraforming", flag_terra()),
     ]);
-    c.eval_with("사전적재 자산 노드-로컬 → WARN", &tik_local, "single", |r| warnings_mention(r, "tiktoken_host_path"));
-    let tik_shared = with(&tik_local, vec![("tiktoken_host_path", s("/mnt/models/OpenAI/harmony_tokenizer"))]);
-    c.eval_with("공유 스토리지 → 무경고(대조군)", &tik_shared, "single", |r| !warnings_mention(r, "tiktoken_host_path"));
-    let tik_solo = with(&tik_local, vec![("nodes", Value::Array(vec![work("main")]))]);
-    c.eval_with("서브 없는 단일노드 → 무경고(로컬이 정상)", &tik_solo, "single", |r| !warnings_mention(r, "tiktoken_host_path"));
+    c.eval_with(
+        "사전적재 자산 노드-로컬 → WARN",
+        &tik_local,
+        "single",
+        |r| warnings_mention(r, "tiktoken_host_path"),
+    );
+    let tik_shared = with(
+        &tik_local,
+        vec![(
+            "tiktoken_host_path",
+            s("/mnt/models/OpenAI/harmony_tokenizer"),
+        )],
+    );
+    c.eval_with(
+        "공유 스토리지 → 무경고(대조군)",
+        &tik_shared,
+        "single",
+        |r| !warnings_mention(r, "tiktoken_host_path"),
+    );
+    let tik_solo = with(
+        &tik_local,
+        vec![("nodes", Value::Array(vec![work("main")]))],
+    );
+    c.eval_with(
+        "서브 없는 단일노드 → 무경고(로컬이 정상)",
+        &tik_solo,
+        "single",
+        |r| !warnings_mention(r, "tiktoken_host_path"),
+    );
     let multi_override_warn = d(vec![
         ("topology", s("multi")),
         ("gpus_per_node", i(1)),
         ("model_source", s("ephemeral")),
-        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("managed"))])])),
+        (
+            "nodes",
+            Value::Array(vec![
+                node("main"),
+                d(vec![("role", s("sub")), ("model_source", s("managed"))]),
+            ]),
+        ),
         ("terraforming", flag_terra()),
     ]);
     c.eval_with(
@@ -243,12 +386,60 @@ pub fn run() -> (String, i32) {
     );
 
     let tp_cases: Vec<(&str, Value, &str, Value)> = vec![
-        ("tp-single-empty", d(vec![("gpus_per_node", i(4)), ("nodes", Value::Array(vec![]))]), "single", i(4)),
-        ("tp-single-with-sub(δ1-1)", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![node("main"), node("sub")]))]), "single", i(1)),
-        ("tp-single-with-sub-4gpu", d(vec![("gpus_per_node", i(4)), ("nodes", Value::Array(vec![node("main"), node("sub")]))]), "single", i(4)),
-        ("tp-multi-2x1", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![i(1), i(2)]))]), "multi", i(2)),
-        ("tp-multi-2x2", d(vec![("gpus_per_node", i(2)), ("nodes", Value::Array(vec![i(1), i(2)]))]), "multi", i(4)),
-        ("tp-empty-multi-none", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![]))]), "multi", Value::Null),
+        (
+            "tp-single-empty",
+            d(vec![
+                ("gpus_per_node", i(4)),
+                ("nodes", Value::Array(vec![])),
+            ]),
+            "single",
+            i(4),
+        ),
+        (
+            "tp-single-with-sub(δ1-1)",
+            d(vec![
+                ("gpus_per_node", i(1)),
+                ("nodes", Value::Array(vec![node("main"), node("sub")])),
+            ]),
+            "single",
+            i(1),
+        ),
+        (
+            "tp-single-with-sub-4gpu",
+            d(vec![
+                ("gpus_per_node", i(4)),
+                ("nodes", Value::Array(vec![node("main"), node("sub")])),
+            ]),
+            "single",
+            i(4),
+        ),
+        (
+            "tp-multi-2x1",
+            d(vec![
+                ("gpus_per_node", i(1)),
+                ("nodes", Value::Array(vec![i(1), i(2)])),
+            ]),
+            "multi",
+            i(2),
+        ),
+        (
+            "tp-multi-2x2",
+            d(vec![
+                ("gpus_per_node", i(2)),
+                ("nodes", Value::Array(vec![i(1), i(2)])),
+            ]),
+            "multi",
+            i(4),
+        ),
+        (
+            "tp-empty-multi-none",
+            d(vec![
+                ("gpus_per_node", i(1)),
+                ("nodes", Value::Array(vec![])),
+            ]),
+            "multi",
+            Value::Null,
+        ),
     ];
     for (name, man, topology, expect) in tp_cases {
         match manifest_tp_value(&man, topology) {
@@ -266,8 +457,17 @@ pub fn run() -> (String, i32) {
         }
     }
     for (name, man) in [
-        ("tp-missing-gpus-raises(B4)", d(vec![("nodes", Value::Array(vec![]))])),
-        ("tp-str-gpus-raises(B4)", d(vec![("gpus_per_node", s("two")), ("nodes", Value::Array(vec![]))])),
+        (
+            "tp-missing-gpus-raises(B4)",
+            d(vec![("nodes", Value::Array(vec![]))]),
+        ),
+        (
+            "tp-str-gpus-raises(B4)",
+            d(vec![
+                ("gpus_per_node", s("two")),
+                ("nodes", Value::Array(vec![])),
+            ]),
+        ),
     ] {
         match manifest_tp_value(&man, "single") {
             Ok(Ok(got)) => c.push(
@@ -286,7 +486,12 @@ pub fn run() -> (String, i32) {
     let passed = c.rows.iter().filter(|r| r.1).count();
     let mut out = String::new();
     for (name, ok, reason) in &c.rows {
-        out.push_str(&format!("{} {} — {}\n", if *ok { "PASS" } else { "FAIL" }, name, reason));
+        out.push_str(&format!(
+            "{} {} — {}\n",
+            if *ok { "PASS" } else { "FAIL" },
+            name,
+            reason
+        ));
     }
     out.push_str(&format!("\n{}/{} self-test 통과\n", passed, c.rows.len()));
     (out, if passed == c.rows.len() { 0 } else { 1 })

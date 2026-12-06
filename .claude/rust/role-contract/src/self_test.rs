@@ -35,7 +35,12 @@ fn s(text: &str) -> Value {
 }
 
 fn dict(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+    Value::Object(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 
 fn node(role: &str) -> Value {
@@ -346,7 +351,11 @@ pub fn run() -> SelfTest {
             "nodes",
             list(vec![
                 node("main"),
-                dict(vec![("role", s("sub")), ("node_id", s(node_id)), ("work_dir", s(work_dir))]),
+                dict(vec![
+                    ("role", s("sub")),
+                    ("node_id", s(node_id)),
+                    ("work_dir", s(work_dir)),
+                ]),
             ]),
         )])
     };
@@ -355,7 +364,9 @@ pub fn run() -> SelfTest {
         let verdict = sub_workspace_shared(single, multi);
         verdict.value == s(want) && verdict.source == SUB_WORKSPACE_SHARED_SOURCE
     };
-    let shown = |single: Option<&Value>, multi: Option<&Value>| repr(&sub_workspace_shared(single, multi).to_value());
+    let shown = |single: Option<&Value>, multi: Option<&Value>| {
+        repr(&sub_workspace_shared(single, multi).to_value())
+    };
     r.chk(
         "sub_workspace_shared: node_id·work_dir 같음 → shared(measured:manifest-pair)",
         shared_is(Some(&same), Some(&same), "shared"),
@@ -384,7 +395,12 @@ pub fn run() -> SelfTest {
         shared_is(Some(&same), Some(&blank), "unknown"),
         || shown(Some(&same), Some(&blank)),
     );
-    let printed = [shown(Some(&same), Some(&same)), shown(Some(&same), Some(&other_dir)), shown(Some(&same), None)].concat();
+    let printed = [
+        shown(Some(&same), Some(&same)),
+        shown(Some(&same), Some(&other_dir)),
+        shown(Some(&same), None),
+    ]
+    .concat();
     r.chk(
         "sub_workspace_shared: 출력에 경로·이름 0",
         !printed.contains("/work/") && !printed.contains("sub-node-"),

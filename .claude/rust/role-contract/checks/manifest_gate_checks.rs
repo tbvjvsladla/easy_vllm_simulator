@@ -86,21 +86,49 @@ fn the_flag_is_identity_true_not_truthiness() {
 fn a_sub_manifest_needs_sub_issuance_and_main_confirmation() {
     let sub = format!("self_role: sub\n{OK}");
     let with = |terra: &str| sub.replace("complete: true,", &format!("complete: true, {terra},"));
-    let confirmed = with("issued_by: sub, confirmed_by: main, confirmed_at: '2026-11-22T13:40:00Z'");
+    let confirmed =
+        with("issued_by: sub, confirmed_by: main, confirmed_at: '2026-11-22T13:40:00Z'");
     assert!(answered(&confirmed, "single").flag());
     for (label, yaml, needle) in [
-        ("sub, unconfirmed", with("issued_by: sub"), "confirmed_by != 'main'"),
-        ("issued by main", with("issued_by: main, confirmed_by: main, confirmed_at: x"), "issued_by != 'sub'"),
-        ("no issuer", with("confirmed_by: main, confirmed_at: x"), "issued_by != 'sub'"),
-        ("confirmed by sub", with("issued_by: sub, confirmed_by: sub, confirmed_at: x"), "confirmed_by != 'main'"),
-        ("no time", with("issued_by: sub, confirmed_by: main"), "confirmed_at 누락"),
+        (
+            "sub, unconfirmed",
+            with("issued_by: sub"),
+            "confirmed_by != 'main'",
+        ),
+        (
+            "issued by main",
+            with("issued_by: main, confirmed_by: main, confirmed_at: x"),
+            "issued_by != 'sub'",
+        ),
+        (
+            "no issuer",
+            with("confirmed_by: main, confirmed_at: x"),
+            "issued_by != 'sub'",
+        ),
+        (
+            "confirmed by sub",
+            with("issued_by: sub, confirmed_by: sub, confirmed_at: x"),
+            "confirmed_by != 'main'",
+        ),
+        (
+            "no time",
+            with("issued_by: sub, confirmed_by: main"),
+            "confirmed_at 누락",
+        ),
     ] {
         let evaluation = answered(&yaml, "single");
         assert!(!evaluation.flag(), "{label}");
         assert_eq!(evaluation.exit_code(), 4, "{label}");
-        assert!(reason(&evaluation).contains(needle), "{label}: {}", reason(&evaluation));
+        assert!(
+            reason(&evaluation).contains(needle),
+            "{label}: {}",
+            reason(&evaluation)
+        );
     }
-    assert!(answered(OK, "single").flag(), "a main manifest needs no confirmation");
+    assert!(
+        answered(OK, "single").flag(),
+        "a main manifest needs no confirmation"
+    );
 }
 
 #[test]
@@ -144,7 +172,10 @@ fn gpus_per_node_coercion_follows_int_with_only_type_and_value_errors_caught() {
         assert_eq!(tp_text(&evaluation), tp);
     }
     for text in [".inf", ".nan"] {
-        assert!(yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}"))).is_err());
+        assert!(
+            yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}")))
+                .is_err()
+        );
     }
 }
 
@@ -184,7 +215,8 @@ fn tp_keeps_exact_integers_beyond_the_json_number_range() {
         ("\"18_446_744_073_709_551_616\"", "36893488147419103232"),
         ("18446744073709551616.0", "36893488147419103232"),
     ] {
-        let yaml = OK.replace("topology: single", "topology: multi")
+        let yaml = OK
+            .replace("topology: single", "topology: multi")
             .replace("nodes: []", "nodes: [{role: main}, {role: sub}]")
             .replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}"));
         let evaluation = answered(&yaml, "multi");
@@ -197,12 +229,19 @@ fn tp_keeps_exact_integers_beyond_the_json_number_range() {
 fn native_yaml_keeps_missing_null_and_false_distinctions() {
     for input in ["", "null", "false", "0", "[]", "{}", "\"\""] {
         let manifest = manifest_or_empty(yaml::from_str(input).unwrap());
-        let evaluation = evaluate_manifest_value(&manifest, &Value::String("single".into())).unwrap();
+        let evaluation =
+            evaluate_manifest_value(&manifest, &Value::String("single".into())).unwrap();
         assert_eq!(evaluation.exit_code(), 4, "{input}");
-        assert_eq!(reason(&evaluation), "terraforming.complete != true (Flag 미발급 — info-only)");
+        assert_eq!(
+            reason(&evaluation),
+            "terraforming.complete != true (Flag 미발급 — info-only)"
+        );
     }
-    for (node, status) in [("{role: sub}", 0), ("{role: sub, model_source: null}", 0),
-        ("{role: sub, model_source: false}", 5)] {
+    for (node, status) in [
+        ("{role: sub}", 0),
+        ("{role: sub, model_source: null}", 0),
+        ("{role: sub, model_source: false}", 5),
+    ] {
         let yaml = OK.replace("nodes: []", &format!("nodes: [{node}]"));
         assert_eq!(answered(&yaml, "single").exit_code(), status, "{node}");
     }

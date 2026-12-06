@@ -288,11 +288,14 @@ fn paths_normalize_like_pathlib() {
 fn the_active_pointer_names_an_existing_directory_else_bootstrap() {
     let root = scratch("active");
     let module = b"/m/campaign_init.py".as_slice();
-    let id = |repo: &Path| {
-        active_campaign_id(Some(&bytes(repo)), &bytes(repo), module).expect("active")
-    };
+    let id =
+        |repo: &Path| active_campaign_id(Some(&bytes(repo)), &bytes(repo), module).expect("active");
     assert_eq!(id(&root), BOOTSTRAP);
-    put(&root, "campaigns/ACTIVE", "\u{1c}\u{85}camp-x\r\n".as_bytes());
+    put(
+        &root,
+        "campaigns/ACTIVE",
+        "\u{1c}\u{85}camp-x\r\n".as_bytes(),
+    );
     assert_eq!(id(&root), BOOTSTRAP, "named directory is missing");
     std::fs::create_dir_all(root.join("campaigns/camp-x")).expect("dir");
     assert_eq!(
@@ -349,12 +352,18 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     ] {
         put(&root, "campaign.yaml", body);
         assert!(
-            read_declaration(&base).expect("declaration").members().is_empty(),
+            read_declaration(&base)
+                .expect("declaration")
+                .members()
+                .is_empty(),
             "{body:?}"
         );
     }
     std::fs::remove_file(root.join("campaign.yaml")).expect("remove");
-    assert!(read_declaration(&base).expect("declaration").members().is_empty());
+    assert!(read_declaration(&base)
+        .expect("declaration")
+        .members()
+        .is_empty());
 }
 
 #[test]
@@ -381,11 +390,17 @@ fn the_native_report_preserves_json_and_names_the_exact_wire_value_it_cannot_pro
     assert_eq!(report, wire.project_checked().unwrap());
 
     let number = "123456789012345678901234567890";
-    let body = format!(r#"{{"control_variables":{{"topology":"single"}},"nodes":[{{"node_id":{number}}}]}}"#);
+    let body = format!(
+        r#"{{"control_variables":{{"topology":"single"}},"nodes":[{{"node_id":{number}}}]}}"#
+    );
     put(&root, declaration, body.as_bytes());
     let wire = evaluate(&repo, Some("single")).unwrap();
     assert!(wire.repr().contains(number));
-    let error = Predicate.report(&repo, Some("single")).unwrap().into_value().unwrap_err();
+    let error = Predicate
+        .report(&repo, Some("single"))
+        .unwrap()
+        .into_value()
+        .unwrap_err();
     assert_eq!(error.path, "$.legs.campaign.nodes[0][0]");
     assert_eq!(error, wire.project_checked().unwrap_err());
 }
@@ -457,10 +472,7 @@ fn derive_path_follows_the_original_kinds_and_refusals() {
     let Derived::Refusal(refusal) = path("bogus", None, None, None) else {
         panic!("refusal")
     };
-    assert_eq!(
-        refusal.0,
-        "알 수 없는 파생 종류: 'bogus'"
-    );
+    assert_eq!(refusal.0, "알 수 없는 파생 종류: 'bogus'");
 }
 
 #[test]
@@ -987,10 +999,7 @@ mod owner_queries {
             derive(&Record::Array(vec![Record::Null])),
             Err(("TypeError".into(), message("list")))
         );
-        assert_eq!(
-            derive(&dict),
-            Err(("TypeError".into(), message("dict")))
-        );
+        assert_eq!(derive(&dict), Err(("TypeError".into(), message("dict"))));
     }
 
     #[test]

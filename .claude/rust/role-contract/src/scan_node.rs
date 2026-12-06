@@ -1,12 +1,14 @@
 //! Scanner gate decisions and hardware comparisons. Saved replays supply lossless fixture values;
 //! production callers pass observed facts and receive a typed report.
 
+use crate::pyprofile::trim_space;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::decimal::{digit_value, int_from_points, is_decimal, parse_integer, NumberError, MAX_INT_DIGITS};
+use agent_runtime_support::decimal::{
+    digit_value, int_from_points, is_decimal, parse_integer, NumberError, MAX_INT_DIGITS,
+};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
-use crate::pyprofile::trim_space;
 
 /// `TOKEN_RE`, `PRESET_RE`, `CUDA_RE`, `HOST_LABEL_RE` are character-class patterns used with `fullmatch`; they are written as predicates.
 pub const NCCL_KEYS: [&str; 3] = ["NCCL_IB_HCA", "NCCL_IB_GID_INDEX", "NCCL_SOCKET_IFNAME"];
@@ -107,7 +109,11 @@ pub(crate) fn dict_get(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
 }
 
 /// `value.get(key, default)`.
-pub(crate) fn dict_get_or(value: &FixtureValue, key: &str, default: FixtureValue) -> Res<FixtureValue> {
+pub(crate) fn dict_get_or(
+    value: &FixtureValue,
+    key: &str,
+    default: FixtureValue,
+) -> Res<FixtureValue> {
     match value.resolved() {
         FixtureValue::Object(map) => Ok(map.get(key).cloned().unwrap_or(default)),
         _ => Err(attribute_error(value, "get")),
@@ -130,7 +136,9 @@ pub(crate) fn subscript(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
         other => {
             let message = match other {
                 FixtureValue::List(_) => "list indices must be integers or slices, not str".into(),
-                FixtureValue::Tuple(_) => "tuple indices must be integers or slices, not str".into(),
+                FixtureValue::Tuple(_) => {
+                    "tuple indices must be integers or slices, not str".into()
+                }
                 FixtureValue::Text(_) => "string indices must be integers, not 'str'".into(),
                 FixtureValue::Bytes(_) => "byte indices must be integers or slices, not str".into(),
                 _ => format!("'{}' object is not subscriptable", other.type_name()),
@@ -141,7 +149,10 @@ pub(crate) fn subscript(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
 }
 
 /// `a or b`: the first operand when it is truthy, otherwise the second.
-pub(crate) fn or(left: FixtureValue, right: impl FnOnce() -> Res<FixtureValue>) -> Res<FixtureValue> {
+pub(crate) fn or(
+    left: FixtureValue,
+    right: impl FnOnce() -> Res<FixtureValue>,
+) -> Res<FixtureValue> {
     if left.is_truthy() {
         Ok(left)
     } else {
@@ -209,7 +220,9 @@ fn list_of_texts(items: Vec<Text<'static>>) -> FixtureValue {
 /// `TOKEN_RE.fullmatch(text)`: `[A-Za-z0-9_.:-]+`.
 pub(crate) fn token_matches(text: &str) -> bool {
     !text.is_empty()
-        && text.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'))
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'))
 }
 
 /// `PRESET_RE.fullmatch(text)`: `[A-Za-z0-9][A-Za-z0-9._-]*`.
@@ -230,7 +243,9 @@ fn host_label_matches(label: &str) -> bool {
     bytes.len() <= 63
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'-')
 }
 
 /// `ipaddress.ip_address(text)` succeeds (IPv4 dotted quad, or IPv6 with the optional `%scope` of Python 3.9+).
@@ -267,7 +282,9 @@ fn valid_host_text(host: &str) -> bool {
     if is_ip_address(host) {
         return true;
     }
-    host.strip_suffix('.').unwrap_or(host).split('.')
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .split('.')
         .all(host_label_matches)
 }
 
@@ -291,7 +308,8 @@ pub fn ver_tuple(value: &FixtureValue) -> Res<FixtureValue> {
 }
 
 fn version_numbers(shown_text: &str) -> Res<Vec<ExactInteger>> {
-    shown_text.split(|c| !is_decimal(c))
+    shown_text
+        .split(|c| !is_decimal(c))
         .filter(|group| !group.is_empty())
         .take(2)
         .map(ExactInteger::parse)
@@ -305,7 +323,11 @@ pub fn yaml_str(value: &FixtureValue) -> Text<'static> {
 
 pub(crate) fn yaml_text(value: Option<&Text<'_>>) -> Text<'static> {
     match value {
-        Some(text) if text.code_points().any(|point| !char::from_u32(point).is_some_and(trim_space)) => {
+        Some(text)
+            if text
+                .code_points()
+                .any(|point| !char::from_u32(point).is_some_and(trim_space)) =>
+        {
             let mut out = Text::from(String::new());
             out.push_json_string(text, false);
             out
@@ -405,7 +427,10 @@ pub(crate) fn parse_gpu_memory(whole: &str) -> Res<GpuMemory> {
     let (Some(memory), Some(compute)) = (parts.next(), parts.next()) else {
         return Ok(GpuMemory::default());
     };
-    gpu_memory_fields(memory.trim_matches(trim_space), Some(compute.trim_matches(trim_space)))
+    gpu_memory_fields(
+        memory.trim_matches(trim_space),
+        Some(compute.trim_matches(trim_space)),
+    )
 }
 
 fn gpu_memory_fields(memory: &str, compute: Option<&str>) -> Res<GpuMemory> {
@@ -420,7 +445,9 @@ fn gpu_memory_fields(memory: &str, compute: Option<&str>) -> Res<GpuMemory> {
     let compute_capability = compute
         .filter(|text| {
             text.split_once('.').is_some_and(|(major, minor)| {
-                [major, minor].iter().all(|part| !part.is_empty() && part.chars().all(is_decimal))
+                [major, minor]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.chars().all(is_decimal))
             })
         })
         .map(str::to_owned);
@@ -442,9 +469,19 @@ pub fn parse_gpu_memory_line(line: &FixtureValue) -> Res<FixtureValue> {
             let mut parts = points.split(|&point| point == u32::from(','));
             match (parts.next(), parts.next()) {
                 (Some(memory), Some(compute)) => {
-                    let memory = memory.iter().copied().map(char::from_u32).collect::<Option<String>>()
-                        .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))?;
-                    let compute = compute.iter().copied().map(char::from_u32).collect::<Option<String>>();
+                    let memory = memory
+                        .iter()
+                        .copied()
+                        .map(char::from_u32)
+                        .collect::<Option<String>>()
+                        .ok_or_else(|| {
+                            unsupported("str.lower() of a lone surrogate is not modelled")
+                        })?;
+                    let compute = compute
+                        .iter()
+                        .copied()
+                        .map(char::from_u32)
+                        .collect::<Option<String>>();
                     gpu_memory_fields(
                         memory.trim_matches(trim_space),
                         compute.as_deref().map(|word| word.trim_matches(trim_space)),
@@ -746,9 +783,8 @@ pub fn compare_hardware<'a>(
             ("driver", local.driver.as_deref(), peer.driver.as_deref()),
         ] {
             let (main, sub) = (local.unwrap_or("None"), peer.unwrap_or("None"));
-            let versions = |value: Option<&str>| {
-                value.map_or_else(|| Ok(Vec::new()), version_numbers)
-            };
+            let versions =
+                |value: Option<&str>| value.map_or_else(|| Ok(Vec::new()), version_numbers);
             let (main_ver, sub_ver) = (versions(local)?, versions(peer)?);
             let matches = !main_ver.is_empty() && main_ver.first() == sub_ver.first();
             if main_ver.is_empty() || sub_ver.is_empty() {
@@ -960,7 +996,8 @@ impl GateFact for FixtureValue {
         invalid_number(self)
     }
     fn less_than(&self, other: &Self) -> Res<bool> {
-        if let (FixtureValue::Text(a), FixtureValue::Text(b)) = (self.resolved(), other.resolved()) {
+        if let (FixtureValue::Text(a), FixtureValue::Text(b)) = (self.resolved(), other.resolved())
+        {
             return Ok(a.code_points().cmp(b.code_points()).is_lt());
         }
         less_than_numbers(
@@ -996,7 +1033,9 @@ impl GateNumber {
     fn from_record(value: &Record) -> Option<Self> {
         match value {
             Record::Bool(flag) => Some(Self::Integer(BigInt::from(*flag))),
-            Record::Integer(digits) => Some(Self::Integer(digits.parse().expect("canonical integer"))),
+            Record::Integer(digits) => {
+                Some(Self::Integer(digits.parse().expect("canonical integer")))
+            }
             Record::Float(number) => Some(Self::Float(*number)),
             _ => None,
         }
@@ -1014,8 +1053,13 @@ impl GateNumber {
             if float == f64::NEG_INFINITY {
                 return Some(Ordering::Greater);
             }
-            let integral = agent_runtime_support::decimal::int_from_float(float).expect("finite float");
-            Some(integer.cmp(&integral).then_with(|| 0.0_f64.partial_cmp(&float.fract()).expect("finite fraction")))
+            let integral =
+                agent_runtime_support::decimal::int_from_float(float).expect("finite float");
+            Some(integer.cmp(&integral).then_with(|| {
+                0.0_f64
+                    .partial_cmp(&float.fract())
+                    .expect("finite fraction")
+            }))
         }
         match (self, other) {
             (Self::Integer(a), Self::Integer(b)) => Some(a.cmp(b)),
@@ -1043,12 +1087,17 @@ fn less_than_numbers(
 
 pub(crate) fn fixture_equal(left: &FixtureValue, right: &FixtureValue) -> bool {
     use FixtureValue::{List, Object, Tuple};
-    if let (Some(a), Some(b)) = (GateNumber::from_fixture(left), GateNumber::from_fixture(right)) {
+    if let (Some(a), Some(b)) = (
+        GateNumber::from_fixture(left),
+        GateNumber::from_fixture(right),
+    ) {
         return a.compare(&b) == Some(std::cmp::Ordering::Equal);
     }
     let same_element = |a: &FixtureValue, b: &FixtureValue| {
         if let (FixtureValue::Shared(a), FixtureValue::Shared(b)) = (a, b) {
-            if std::sync::Arc::ptr_eq(a, b) && matches!(a.resolved(), FixtureValue::Float(n) if n.is_nan()) {
+            if std::sync::Arc::ptr_eq(a, b)
+                && matches!(a.resolved(), FixtureValue::Float(n) if n.is_nan())
+            {
                 return true;
             }
         }
@@ -1061,7 +1110,8 @@ pub(crate) fn fixture_equal(left: &FixtureValue, right: &FixtureValue) -> bool {
         (Object(a), Object(b)) => {
             a.iter().len() == b.iter().len()
                 && a.iter().all(|(key, value)| {
-                    b.iter().find(|(other, _)| other == key)
+                    b.iter()
+                        .find(|(other, _)| other == key)
                         .is_some_and(|(_, other)| same_element(value, other))
                 })
         }
@@ -1093,7 +1143,10 @@ pub(crate) fn fixture_less_than(left: &FixtureValue, right: &FixtureValue) -> Re
 }
 
 fn equal_records(left: &Record, right: &Record) -> bool {
-    if let (Some(a), Some(b)) = (GateNumber::from_record(left), GateNumber::from_record(right)) {
+    if let (Some(a), Some(b)) = (
+        GateNumber::from_record(left),
+        GateNumber::from_record(right),
+    ) {
         return a.compare(&b) == Some(std::cmp::Ordering::Equal);
     }
     match (left, right) {
@@ -1101,10 +1154,12 @@ fn equal_records(left: &Record, right: &Record) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_records(x, y))
         }
         (Record::Object(a), Record::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(key, value)| {
-                b.iter().find(|(name, _)| name == key)
-                    .is_some_and(|(_, other)| equal_records(value, other))
-            })
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.iter()
+                        .find(|(name, _)| name == key)
+                        .is_some_and(|(_, other)| equal_records(value, other))
+                })
         }
         _ => left == right,
     }
@@ -1304,7 +1359,10 @@ impl GateReportValue for Record {
 
     fn object(entries: Vec<(&'static str, Self)>) -> Self {
         Self::Object(
-            entries.into_iter().map(|(name, field)| (name.to_owned().into(), field)).collect()
+            entries
+                .into_iter()
+                .map(|(name, field)| (name.to_owned().into(), field))
+                .collect(),
         )
     }
 
@@ -1407,7 +1465,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                 &[
                     (&args.mani_path, ") topology="),
                     (&args.mani_topo, " ≠ declared="),
-                    (&declared, ""),
+                    (declared, ""),
                 ],
             ));
         }
@@ -1684,18 +1742,13 @@ pub fn observed_emission_blockers(
         blockers.push("interconnect.bandwidth_gbps".into());
     }
     let ic = scan.interconnect;
-    if (ic.present() && ic.hcas.is_empty())
-        || ic.hcas.iter().any(|name| !token_matches(name))
-    {
+    if (ic.present() && ic.hcas.is_empty()) || ic.hcas.iter().any(|name| !token_matches(name)) {
         blockers.push("interconnect.hca_devices".into());
     }
     if ic.present() && !ic.gid_is_valid() {
         blockers.push("interconnect.gid_index".into());
     }
-    if ic
-        .socket_iface()
-        .is_some_and(|iface| !token_matches(iface))
-    {
+    if ic.socket_iface().is_some_and(|iface| !token_matches(iface)) {
         blockers.push("interconnect.socket_iface".into());
     }
     if scan.topology.equals("multi") {

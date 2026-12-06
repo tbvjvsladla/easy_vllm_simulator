@@ -8,8 +8,8 @@
 //! writes a sub file. The comparison is by value; no file digest is involved (policy:GIT_SINGLE_AUTHORITY).
 
 use crate::scan_node::{raise, Res};
-use crate::truthy;
 use crate::scan_node_manifest::{assemble_from_values, Clock};
+use crate::truthy;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{json, Map, Value};
 
@@ -18,7 +18,13 @@ pub const CONFIRMER: &str = "main";
 /// The only role that may issue (assemble) a sub manifest.
 pub const ISSUER: &str = "sub";
 /// The sub-manifest fields the main compares against its own measurement and that the confirmation record carries.
-pub const COMPARED_FIELDS: [&str; 5] = ["topology", "gpus_per_node", "gpu_model", "driver_version", "cuda_version"];
+pub const COMPARED_FIELDS: [&str; 5] = [
+    "topology",
+    "gpus_per_node",
+    "gpu_model",
+    "driver_version",
+    "cuda_version",
+];
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
@@ -43,7 +49,10 @@ pub fn assemble_sub_manifest(values: &Value, local_hw: &Value, clock: &dyn Clock
         return Err(raise("ValueError", "the main values file is not a mapping"));
     }
     let topology = field(values, "topology");
-    let rule = format!("{}:self-observed(gpus>=1)", as_text(topology).unwrap_or_default());
+    let rule = format!(
+        "{}:self-observed(gpus>=1)",
+        as_text(topology).unwrap_or_default()
+    );
     let nodes = field(values, "nodes");
     let empty_nodes = Value::Array(Vec::new());
     let result = json!({
@@ -77,7 +86,11 @@ pub fn assembly_summary(manifest: &Value) -> Value {
 /// Accept the scan envelope (`homogeneity.peer`) or the bare peer facts.
 fn peer_vocabulary(facts: &Value) -> Value {
     let envelope_peer = field(field(facts, "homogeneity"), "peer");
-    let peer = if truthy(envelope_peer) { envelope_peer } else { facts };
+    let peer = if truthy(envelope_peer) {
+        envelope_peer
+    } else {
+        facts
+    };
     let cuda = as_text(field(peer, "cuda")).map(|value| value.replace('.', ""));
     json!({
         "gpus_per_node": field(peer, "gpus_per_node"),
@@ -117,20 +130,35 @@ pub fn verify_report(
         }
     }
     if as_text(field(terra, "issued_by")).as_deref() != Some(ISSUER) {
-        bad.push(format!("terraforming.issued_by: 보고가 '{ISSUER}' 가 아니다"));
+        bad.push(format!(
+            "terraforming.issued_by: 보고가 '{ISSUER}' 가 아니다"
+        ));
     }
     let measured = peer_vocabulary(peer_facts);
     let main_topology = field(main_manifest, "topology");
     for key in COMPARED_FIELDS {
         let reported = field(summary, key);
-        let expected = if key == "topology" { main_topology } else { field(&measured, key) };
+        let expected = if key == "topology" {
+            main_topology
+        } else {
+            field(&measured, key)
+        };
         if !same(reported, expected) {
-            bad.push(format!("{key}: 서브 보고={} · 메인 대조값={}", shown(reported), shown(expected)));
+            bad.push(format!(
+                "{key}: 서브 보고={} · 메인 대조값={}",
+                shown(reported),
+                shown(expected)
+            ));
         }
     }
-    let registered = field(main_manifest, "nodes").as_array().is_some_and(|items| {
-        items.iter().any(|node| field(node, "role").as_str() == Some(ISSUER) && field(node, "hw_verified").as_bool() == Some(true))
-    });
+    let registered = field(main_manifest, "nodes")
+        .as_array()
+        .is_some_and(|items| {
+            items.iter().any(|node| {
+                field(node, "role").as_str() == Some(ISSUER)
+                    && field(node, "hw_verified").as_bool() == Some(true)
+            })
+        });
     if !registered {
         bad.push("메인 manifest nodes[sub] 가 없거나 hw_verified != true".into());
     }
@@ -157,10 +185,14 @@ pub fn apply_confirmation(manifest: &Value, record: &Value) -> Result<Value, Vec
         bad.push("self_role: 이 manifest 는 서브 manifest 가 아니다".into());
     }
     if as_text(field(field(manifest, "terraforming"), "issued_by")).as_deref() != Some(ISSUER) {
-        bad.push(format!("terraforming.issued_by: 이 manifest 는 '{ISSUER}' 가 발급한 것이 아니다"));
+        bad.push(format!(
+            "terraforming.issued_by: 이 manifest 는 '{ISSUER}' 가 발급한 것이 아니다"
+        ));
     }
     if as_text(field(record, "confirmed_by")).as_deref() != Some(CONFIRMER) {
-        bad.push(format!("confirmed_by: 확인 기록이 '{CONFIRMER}' 의 것이 아니다"));
+        bad.push(format!(
+            "confirmed_by: 확인 기록이 '{CONFIRMER}' 의 것이 아니다"
+        ));
     }
     let at = as_text(field(record, "confirmed_at")).unwrap_or_default();
     if at.is_empty() {
@@ -170,7 +202,11 @@ pub fn apply_confirmation(manifest: &Value, record: &Value) -> Result<Value, Vec
         let own = field(manifest, key);
         let recorded = field(record, key);
         if !same(own, recorded) {
-            bad.push(format!("{key}: 이 manifest={} · 확인 기록={}", shown(own), shown(recorded)));
+            bad.push(format!(
+                "{key}: 이 manifest={} · 확인 기록={}",
+                shown(own),
+                shown(recorded)
+            ));
         }
     }
     if !bad.is_empty() {
@@ -179,7 +215,10 @@ pub fn apply_confirmation(manifest: &Value, record: &Value) -> Result<Value, Vec
     let Some(mut out) = manifest.as_object().cloned() else {
         return Err(vec!["manifest 가 매핑이 아니다".into()]);
     };
-    let mut terra = field(manifest, "terraforming").as_object().cloned().unwrap_or_default();
+    let mut terra = field(manifest, "terraforming")
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     terra.insert("confirmed_by".into(), Value::from(CONFIRMER));
     terra.insert("confirmed_at".into(), Value::from(at));
     out.insert("terraforming".into(), Value::Object(terra));

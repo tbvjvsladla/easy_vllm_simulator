@@ -55,7 +55,15 @@ pub const SUB_WORKSPACE_SHARED: &str = "sub_workspace_shared";
 /// The source of every [`sub_workspace_shared`] verdict.
 pub const SUB_WORKSPACE_SHARED_SOURCE: &str = "measured:manifest-pair";
 /// The `--field` choices of `evaluate`: the one-manifest [`FIELDS`] of the source, then the manifest-pair field.
-pub const EVALUATE_FIELDS: [&str; 7] = [FIELDS[0], FIELDS[1], FIELDS[2], FIELDS[3], FIELDS[4], FIELDS[5], SUB_WORKSPACE_SHARED];
+pub const EVALUATE_FIELDS: [&str; 7] = [
+    FIELDS[0],
+    FIELDS[1],
+    FIELDS[2],
+    FIELDS[3],
+    FIELDS[4],
+    FIELDS[5],
+    SUB_WORKSPACE_SHARED,
+];
 
 fn sub_mode_by_topology(topology: &str) -> &'static str {
     match topology {
@@ -97,7 +105,9 @@ pub(crate) fn truthy(value: &Value) -> bool {
 }
 
 fn is_str_in(value: &Value, vocabulary: &[&str]) -> bool {
-    value.as_str().is_some_and(|text| vocabulary.contains(&text))
+    value
+        .as_str()
+        .is_some_and(|text| vocabulary.contains(&text))
 }
 
 fn list_repr(items: &[&str]) -> String {
@@ -216,7 +226,11 @@ type Outcome<T> = Result<T, ContractViolation>;
 
 fn topology_text(topology: &Value) -> &'static str {
     // only called after `assert_topology` accepted the value, so it is one of the two vocabulary words
-    if topology.as_str() == Some("single") { "single" } else { "multi" }
+    if topology.as_str() == Some("single") {
+        "single"
+    } else {
+        "multi"
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -247,7 +261,10 @@ pub fn resolve_sub_mode(topology: &Value, declared: &Value) -> Outcome<Verdict> 
     assert_topology(topology).map_err(|e| e.called_from("resolve_sub_mode", 128))?;
     let derived = sub_mode_by_topology(topology_text(topology));
     let strip = |c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}');
-    let unset = declared.is_null() || declared.as_str().is_some_and(|text| text.trim_matches(strip).is_empty());
+    let unset = declared.is_null()
+        || declared
+            .as_str()
+            .is_some_and(|text| text.trim_matches(strip).is_empty());
     if unset {
         return Ok(Verdict::text(derived, "derived-from-topology"));
     }
@@ -304,34 +321,48 @@ pub fn resolve_sub_mode(topology: &Value, declared: &Value) -> Outcome<Verdict> 
 }
 
 fn node_role(node: &Value) -> Option<&Value> {
-    node.as_object().map(|map| map.get("role").unwrap_or(&Value::Null))
+    node.as_object()
+        .map(|map| map.get("role").unwrap_or(&Value::Null))
 }
 
 // Rank compares numeric roles the way the original did, including bools and
 // integral floats. Convert the float to i128 only after checking it is integral.
 // All native integer roles fit in i128, so a saturated float can never match.
 fn role_eq(left: &Value, right: &Value) -> bool {
-    let integer = |n: &Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+    let integer = |n: &Number| {
+        n.as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+    };
     let int_float_eq = |i: i128, f: f64| f.fract() == 0.0 && f as i128 == i;
     let bool_number_eq = |b: bool, n: &Number| {
         let b = i128::from(b);
-        integer(n).map_or_else(|| n.as_f64().is_some_and(|f| int_float_eq(b, f)), |i| i == b)
+        integer(n).map_or_else(
+            || n.as_f64().is_some_and(|f| int_float_eq(b, f)),
+            |i| i == b,
+        )
     };
     match (left, right) {
-        (Value::Bool(b), Value::Number(n)) | (Value::Number(n), Value::Bool(b)) => bool_number_eq(*b, n),
+        (Value::Bool(b), Value::Number(n)) | (Value::Number(n), Value::Bool(b)) => {
+            bool_number_eq(*b, n)
+        }
         (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
             (Some(a), Some(b)) => a == b,
             (Some(i), None) => b.as_f64().is_some_and(|f| int_float_eq(i, f)),
             (None, Some(i)) => a.as_f64().is_some_and(|f| int_float_eq(i, f)),
             (None, None) => a == b,
         },
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| role_eq(x, y)),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| role_eq(x, y))
+        }
         _ => left == right,
     }
 }
 
 fn indexes_with_role(nodes: &[Value], role: &Value) -> Vec<usize> {
-    nodes.iter().enumerate()
+    nodes
+        .iter()
+        .enumerate()
         .filter(|(_, node)| node_role(node).is_some_and(|r| role_eq(r, role)))
         .map(|(index, _)| index)
         .collect()
@@ -467,7 +498,9 @@ pub fn tool_plane(topology: &Value, sub_mode: &Value) -> Outcome<Verdict> {
 pub fn sub_workspace_shared(single: Option<&Value>, multi: Option<&Value>) -> Verdict {
     fn sub_identity(doc: Option<&Value>) -> Option<(&str, &str)> {
         let nodes = doc?.get("nodes")?.as_array()?;
-        let mut subs = nodes.iter().filter(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE));
+        let mut subs = nodes
+            .iter()
+            .filter(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE));
         let (Some(sub), None) = (subs.next(), subs.next()) else {
             return None;
         };
@@ -493,7 +526,11 @@ pub fn sub_self_publishes(topology: &Value, sub_mode: &Value) -> Outcome<Verdict
         sub_mode
     };
     let plane = tool_plane(topology, mode).map_err(|e| e.called_from("sub_self_publishes", 269))?;
-    let publishes = plane.value.as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some(HINT_PUBLISHER_SKILL)));
+    let publishes = plane.value.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.as_str() == Some(HINT_PUBLISHER_SKILL))
+    });
     Ok(Verdict {
         value: Value::Bool(publishes),
         source: format!(
@@ -590,7 +627,11 @@ pub fn evaluate_manifest(doc: &Value, topology: &Value, role: &Value) -> Evaluat
     }
     out.identity_authority = identity_authority(&topo).ok();
     let nodes = doc.get("nodes").and_then(Value::as_array);
-    let sub = nodes.and_then(|items| items.iter().find(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE)));
+    let sub = nodes.and_then(|items| {
+        items
+            .iter()
+            .find(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE))
+    });
     out.sub_present = sub.is_some();
     if let Some(nodes) = nodes {
         let main_hits = indexes_with_role(nodes, &Value::from(MAIN_ROLE));

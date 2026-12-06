@@ -35,9 +35,7 @@ impl LoadFailure {
             function: "load_yaml",
         };
         match self {
-            LoadFailure::EmbeddedNull | LoadFailure::Os { .. } => {
-                Some(vec![owner(105)])
-            }
+            LoadFailure::EmbeddedNull | LoadFailure::Os { .. } => Some(vec![owner(105)]),
             LoadFailure::Yaml(_) => None,
         }
     }

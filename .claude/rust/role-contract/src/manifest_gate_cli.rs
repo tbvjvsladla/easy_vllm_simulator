@@ -446,12 +446,8 @@ pub const CALLER_ENV_MARKER: &str = "MANIFEST_CONTRACT_CALLER_ENV";
 /// The plumbing variables the launcher / adapter add, rewrite or drop around this program. `MANIFEST_CONTRACT_CALLER_<suffix>` carries the
 /// caller's value of `MANIFEST_CONTRACT_<suffix>`; a missing carrier means the caller had the variable unset. Nothing else is recorded:
 /// no other variable of the caller (credentials included) is read, copied or serialised.
-pub const PLUMBING_SUFFIXES: [&str; 4] = [
-    "COMPAT_OWNER",
-    "PUBLIC_ARGV0",
-    "PYTHON",
-    "VALIDATE_ONLY",
-];
+pub const PLUMBING_SUFFIXES: [&str; 4] =
+    ["COMPAT_OWNER", "PUBLIC_ARGV0", "PYTHON", "VALIDATE_ONLY"];
 
 /// How a child of this program (the `git` probe, the legacy interpreter) gets back the caller's own values of the plumbing variables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -928,5 +924,8 @@ fn parse_failure(failure: LoadFailure) -> Result<Answer, Unsupported> {
             })
         }
     };
-    Ok(Answer::message(Text::from(format!("manifest 파싱 실패: {text}")), EXIT_USAGE))
+    Ok(Answer::message(
+        Text::from(format!("manifest 파싱 실패: {text}")),
+        EXIT_USAGE,
+    ))
 }

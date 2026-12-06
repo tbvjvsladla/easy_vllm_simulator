@@ -8,7 +8,9 @@
 //! plain C locale is the original's `UnicodeEncodeError` crash); stderr always uses `backslashreplace`, as Python does.
 //! A [`Crash`] prints as a Python traceback made of logical frames (source metadata, never a native stack).
 
-use crate::pyprofile::{encode_str, encode_wire, encode_wire_line, path_points, with_profile, Errors, TextProfile};
+use crate::pyprofile::{
+    encode_str, encode_wire, encode_wire_line, path_points, with_profile, Errors, TextProfile,
+};
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
 use agent_runtime_support::json::wire::{Format, Record, Text};
@@ -154,10 +156,7 @@ fn encode_stderr(out: &str, profile: &TextProfile) -> Vec<u8> {
 pub fn push_frame(out: &mut Text<'_>, frame: &Frame) {
     out.push_str("  File \"");
     out.extend_code_points(path_points(&frame.file));
-    out.push_str(&format!(
-        "\", line {}, in {}\n",
-        frame.line, frame.function
-    ));
+    out.push_str(&format!("\", line {}, in {}\n", frame.line, frame.function));
     if frame.code.is_empty() {
         return;
     }
@@ -168,11 +167,7 @@ pub fn push_frame(out: &mut Text<'_>, frame: &Frame) {
     if let Some(at) = frame.code.find(frame.expr) {
         let start = frame.code[..at].chars().count();
         let width = frame.expr.chars().count();
-        out.push_str(&format!(
-            "    {}{}\n",
-            " ".repeat(start),
-            "^".repeat(width)
-        ));
+        out.push_str(&format!("    {}{}\n", " ".repeat(start), "^".repeat(width)));
     }
 }
 
@@ -269,9 +264,9 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> Text<'static> {
 // ── JSON ────────────────────────────────────────────────────────────────────────
 
 fn report_text(report: &Record) -> Result<Text<'static>, Crash> {
-    report.encode_text(Format::PrettySorted).map_err(|error| {
-        Crash::from_message("TypeError", &format!("{error:?}"), Where::Opaque)
-    })
+    report
+        .encode_text(Format::PrettySorted)
+        .map_err(|error| Crash::from_message("TypeError", &format!("{error:?}"), Where::Opaque))
 }
 
 // ── self test ───────────────────────────────────────────────────────────────────
@@ -543,7 +538,12 @@ mod tests {
             Some(b"/r".to_vec())
         );
         assert_eq!(
-            evaluate_target(&args(&["evaluate", "--repo=/r", "--expect=multi", "--format=value"])),
+            evaluate_target(&args(&[
+                "evaluate",
+                "--repo=/r",
+                "--expect=multi",
+                "--format=value"
+            ])),
             Some(b"/r".to_vec())
         );
         assert_eq!(evaluate_target(&args(&["evaluate"])), Some(b".".to_vec()));
@@ -565,7 +565,10 @@ mod tests {
         assert!(matches!(parse(&args(&["evaluate", "-h"])), Parsed::Help(_)));
         assert!(matches!(
             parse(&args(&["--self-test"])),
-            Parsed::Run { self_test: true, .. }
+            Parsed::Run {
+                self_test: true,
+                ..
+            }
         ));
     }
 

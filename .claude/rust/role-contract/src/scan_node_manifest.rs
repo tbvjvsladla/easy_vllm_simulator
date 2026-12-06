@@ -4,11 +4,12 @@
 
 use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
-    platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res, ScanTopology,
+    platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res,
+    ScanTopology,
 };
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::json::wire::Text;
-use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
 
@@ -20,15 +21,24 @@ pub trait Clock {
 /// `re.search(r"(\d+)\.(\d+)", text)` as the two digit runs joined (`f"{major}{minor}"`), or `None`.
 fn cuda_digits(text: &Text<'_>) -> Option<String> {
     let shown = text.as_str().map_or_else(
-        || std::borrow::Cow::Owned(text.code_points().map(|point| {
-            // Lone surrogates cannot belong to a digit run.
-            char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
-        }).collect::<String>()),
+        || {
+            std::borrow::Cow::Owned(
+                text.code_points()
+                    .map(|point| {
+                        // Lone surrogates cannot belong to a digit run.
+                        char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+                    })
+                    .collect::<String>(),
+            )
+        },
         std::borrow::Cow::Borrowed,
     );
     shown.match_indices('.').find_map(|(dot, _)| {
         let (before, after) = (&shown[..dot], &shown[dot + 1..]);
-        let start = before.char_indices().rev().find(|&(_, c)| !is_decimal(c))
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !is_decimal(c))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let end = after.find(|c| !is_decimal(c)).unwrap_or(after.len());
         (start < dot && end > 0).then(|| format!("{}{}", &before[start..], &after[..end]))
@@ -39,7 +49,10 @@ fn cuda_digits(text: &Text<'_>) -> Option<String> {
 fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
     match value.resolved() {
         FixtureValue::Object(map) => Ok(FixtureValue::Object(map.clone())),
-        FixtureValue::Null | FixtureValue::Bool(_) | FixtureValue::Integer(_) | FixtureValue::Float(_) => Err(raise(
+        FixtureValue::Null
+        | FixtureValue::Bool(_)
+        | FixtureValue::Integer(_)
+        | FixtureValue::Float(_) => Err(raise(
             "TypeError",
             &format!("'{}' object is not iterable", value.type_name()),
         )),
@@ -99,7 +112,7 @@ fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
 
 /// The items `for n in value` yields.
 fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
-    Ok(value.elements()?)
+    value.elements()
 }
 
 /// `.get(key)` where `key` is any value: strings look up, an unhashable key is a `TypeError`, any other key finds nothing in a string-keyed dict.
@@ -331,8 +344,7 @@ fn assemble<V: AssemblyValue>(
 ) -> Res<V> {
     let cuda_raw = peer_hw.member("cuda")?;
     let cuda = if cuda_raw.truthy() {
-        cuda_digits(&cuda_raw.display())
-            .map_or_else(V::null, |digits| V::text(&digits))
+        cuda_digits(&cuda_raw.display()).map_or_else(V::null, |digits| V::text(&digits))
     } else {
         V::null()
     };
@@ -466,7 +478,15 @@ pub(crate) fn assemble_from_values(
     values: &Value,
     clock: &dyn Clock,
 ) -> Res<Value> {
-    assemble_sub_values(issuer, result, local_hw, values, Value::Null, &Value::Null, clock)
+    assemble_sub_values(
+        issuer,
+        result,
+        local_hw,
+        values,
+        Value::Null,
+        &Value::Null,
+        clock,
+    )
 }
 
 pub(crate) fn assemble_sub_values(
@@ -626,8 +646,7 @@ pub fn emit_observed_manifest_text(scan: &ManifestScan<'_>, local_hour: &str) ->
 fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'static> {
     let hw = scan.hardware;
     let ic = scan.interconnect;
-    let (preset, preset_source) =
-        platform_preset(hw.gpu_model.as_deref());
+    let (preset, preset_source) = platform_preset(hw.gpu_model.as_deref());
     let nodes = scan
         .nodes
         .iter()
@@ -737,13 +756,18 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
     let mut hcas = Text::from("[");
-    let elements = hca_items.elements().map_err(|_| raise("TypeError", "can only join an iterable"))?;
+    let elements = hca_items
+        .elements()
+        .map_err(|_| raise("TypeError", "can only join an iterable"))?;
     for (index, item) in elements.iter().enumerate() {
         let Some(name) = as_str(item) else {
-            return Err(raise("TypeError", &format!(
-                "sequence item {index}: expected str instance, {} found",
-                item.type_name()
-            )));
+            return Err(raise(
+                "TypeError",
+                &format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    item.type_name()
+                ),
+            ));
         };
         if index != 0 {
             hcas.push_str(", ");
@@ -783,9 +807,10 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
     })?;
     let egress = dict_get(&self_egress, "egress")?;
     let egress = egress.is_truthy().then(|| shown(&egress));
-    let nodes_value = or(dict_get_or(result, "nodes", FixtureValue::List(vec![]))?, || {
-        Ok(FixtureValue::List(vec![]))
-    })?;
+    let nodes_value = or(
+        dict_get_or(result, "nodes", FixtureValue::List(vec![]))?,
+        || Ok(FixtureValue::List(vec![])),
+    )?;
     let mut nodes = Vec::new();
     for node in items_of(&nodes_value)? {
         let role = subscript(&node, "role")?;
@@ -801,7 +826,11 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
         let work_dir = yaml_member(&node, "work_dir")?;
         let verified = if is_sub
             && dict_get(
-                &dict_get_or(result, "homogeneity", FixtureValue::Object(FixtureFields::default()))?,
+                &dict_get_or(
+                    result,
+                    "homogeneity",
+                    FixtureValue::Object(FixtureFields::default()),
+                )?,
                 "verified",
             )?
             .is_truthy()
@@ -990,7 +1019,7 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
         "  platform_preset_source: ",
         &format!(
             "{}{}",
-            &preset_source, "   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"
+            preset_source, "   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"
         )
     );
     line!("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가");

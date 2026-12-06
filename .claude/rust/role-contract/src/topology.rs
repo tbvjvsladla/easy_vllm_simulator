@@ -545,7 +545,9 @@ fn git(
 ) -> Result<Option<String>, Crash> {
     match git_run(repo, args) {
         GitRun::Ok(bytes) => Ok(Some(
-            translate_newlines(&bytes).trim_matches(trim_space).to_owned(),
+            translate_newlines(&bytes)
+                .trim_matches(trim_space)
+                .to_owned(),
         )),
         GitRun::None => Ok(None),
         GitRun::Undecodable {
@@ -587,18 +589,16 @@ pub fn layer_files(repo: &[u8]) -> Result<Vec<Vec<u8>>, Crash> {
         GitRun::Undecodable {
             failure, object, ..
         } => {
-            return Err(Crash::from_message(
-                "UnicodeDecodeError",
-                &failure.message,
-                Where::Opaque,
+            return Err(
+                Crash::from_message("UnicodeDecodeError", &failure.message, Where::Opaque)
+                    .with_detail(Detail::Decode {
+                        encoding: failure.encoding,
+                        object,
+                        start: failure.start,
+                        end: failure.end,
+                        reason: failure.reason.clone(),
+                    }),
             )
-            .with_detail(Detail::Decode {
-                encoding: failure.encoding,
-                object,
-                start: failure.start,
-                end: failure.end,
-                reason: failure.reason.clone(),
-            }))
         }
     };
     let text = translate_newlines(&output);
@@ -776,11 +776,7 @@ fn crash_eval(
     code: &'static str,
     expr: &'static str,
 ) -> Crash {
-    Crash::from_message(
-        class,
-        &message,
-        Where::Evaluate { line, code, expr },
-    )
+    Crash::from_message(class, &message, Where::Evaluate { line, code, expr })
 }
 
 /// `x.get(...)` on a value that is not a dict (the original's `AttributeError`), at `evaluate` line `line`.
@@ -812,7 +808,10 @@ fn manifest_leg(
 ) -> Result<(), Crash> {
     let topo_path = path_from_str(mtopo).map_err(|failure| path_encode_crash(mtopo, &failure))?;
     let mpath = campaign::join(
-        &campaign::join(&campaign::join(root, b"output"), topo_path.as_os_str().as_bytes()),
+        &campaign::join(
+            &campaign::join(root, b"output"),
+            topo_path.as_os_str().as_bytes(),
+        ),
         b"manifest.yaml",
     );
     let present = is_file(&mpath).map_err(|error| {
@@ -924,7 +923,9 @@ fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Cras
         })?,
         None => wire::Fields::default(),
     };
-    let cv = controls.get("topology").map_or(Record::Null, Record::decode);
+    let cv = controls
+        .get("topology")
+        .map_or(Record::Null, Record::decode);
     let Some(value) = declaration.get("nodes").filter(|value| wire_truthy(*value)) else {
         return Ok((cv, Vec::new()));
     };
@@ -992,8 +993,8 @@ fn campaign_leg(
         leg4.set("detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
         return Ok(());
     }
-    let camp_path = path_from_str(&camp_id)
-        .map_err(|failure| path_encode_crash(&camp_id, &failure))?;
+    let camp_path =
+        path_from_str(&camp_id).map_err(|failure| path_encode_crash(&camp_id, &failure))?;
     let base = campaign::join(
         &campaign::join(root, b"campaigns"),
         camp_path.as_os_str().as_bytes(),
@@ -1010,8 +1011,10 @@ fn campaign_leg(
         ),
     );
     let target = topology.or(expect);
-    let cv_is_topology =
-        cv.text().and_then(Text::as_str).is_some_and(|text| TOPOLOGIES.contains(&text));
+    let cv_is_topology = cv
+        .text()
+        .and_then(Text::as_str)
+        .is_some_and(|text| TOPOLOGIES.contains(&text));
     let camp_text = &camp_id;
     if !cv_is_topology {
         leg4.set("status", s("FAIL"));
@@ -1076,7 +1079,9 @@ impl Report {
         let Record::Object(fields) = &mut report else {
             unreachable!("the report is an object");
         };
-        let (_, legs) = fields.iter_mut().find(|(key, _)| key.as_str() == Some("legs"))
+        let (_, legs) = fields
+            .iter_mut()
+            .find(|(key, _)| key.as_str() == Some("legs"))
             .expect("the report contains a legs object");
         legs.set("campaign", self.campaign);
         report
@@ -1193,10 +1198,7 @@ impl Predicate {
         }
 
         let mut campaign = Record::Object(Vec::new());
-        campaign.set(
-            "source",
-            s("campaigns/<ACTIVE>/campaign.yaml"),
-        );
+        campaign.set("source", s("campaigns/<ACTIVE>/campaign.yaml"));
         campaign.set("status", s("ok"));
         campaign.set("value", Record::Null);
         campaign_leg(&root, topology, expect, &mut campaign, &mut reasons)?;
@@ -1216,7 +1218,10 @@ impl Predicate {
             }
         }
 
-        let campaign_status = campaign.get("status").and_then(Record::text).and_then(Text::as_str);
+        let campaign_status = campaign
+            .get("status")
+            .and_then(Record::text)
+            .and_then(Text::as_str);
         let judged: Vec<&str> = [
             ("branch", branch_leg["status"].as_str()),
             ("campaign", campaign_status),
@@ -1245,10 +1250,7 @@ impl Predicate {
             "reasons": reasons,
             "remediation": (!passed).then_some("자동 교정하지 않는다 -- 체크아웃 전환인지 선언 수정인지는 사람이 정한다. 고친 뒤 이 술어를 다시 돌려라."),
         });
-        Ok(Report {
-            document,
-            campaign,
-        })
+        Ok(Report { document, campaign })
     }
 }
 
