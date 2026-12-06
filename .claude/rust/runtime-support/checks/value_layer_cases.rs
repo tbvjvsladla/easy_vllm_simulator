@@ -34,8 +34,6 @@ fn json_reads_number_kinds() {
     assert!(val("null").is_null());
 }
 
-// ---- output shapes -----------------------------------------------------------------------------------------------------
-
 #[test]
 fn output_shapes_are_exact() {
     let value = val(r#"{"a":1,"b":[1,2,{"c":"é"}],"e":{},"f":[],"s":"x\"y\n"}"#);
@@ -93,8 +91,6 @@ fn floats_keep_a_decimal_point_and_change_exponent_spelling() {
         "[1.0,0.5,0.0001,0.00001,1e-7,1000000000000000.0,1e+16,1e+17,1.5e+300,5e-324,1.2345678901234568e+17,0.1]"
     );
 }
-
-// ---- reading -------------------------------------------------------------------------------------------------------------
 
 #[test]
 fn duplicate_keys_are_refused_at_any_depth() {
@@ -166,8 +162,6 @@ fn integers_past_u64_read_as_floats_by_acceptance() {
     assert!(value[0].is_f64() && value[1].is_f64());
 }
 
-// ---- key order -----------------------------------------------------------------------------------------------------------
-
 #[test]
 fn insertion_order_and_shift_remove() {
     let mut map = Map::new();
@@ -223,8 +217,7 @@ fn wire_output_preserves_key_order_and_stream_escaping() {
     );
 }
 
-// ---- schema: the Value and extended JSON validators agree -------------------------------------------------------------
-
+/// The Value and extended JSON validators agree.
 fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, (String, String)> {
     let (i, s) = (val(instance), val(schema));
     let native = validate_native(&i, &s).map_err(|e| (e.class.to_string(), e.message));

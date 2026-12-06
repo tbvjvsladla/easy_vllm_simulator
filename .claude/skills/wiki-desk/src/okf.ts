@@ -127,8 +127,6 @@ export function roundTrip(text: string): string {
   return "---\n" + emitYaml(fm.data) + "---\n" + bodyText(text, fm);
 }
 
-// ---------------------------------------------------------------- 카드
-
 /** 카드 frontmatter 키 순서(설계 §6). 이 밖의 최상위 키는 Card.extra. */
 const CARD_KEYS = [
   "type", "title", "description", "resource", "tags", "generated", "authority",

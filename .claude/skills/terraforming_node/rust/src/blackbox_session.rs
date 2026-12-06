@@ -2026,7 +2026,6 @@ fn self_test() -> i32 {
     }
 }
 
-// ------------------------------------------------------------------ command line
 static START_ARGS: [Arg; 12] = [
     HELP,
     store(&["--session-id"]).required(),

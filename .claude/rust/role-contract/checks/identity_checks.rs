@@ -482,7 +482,7 @@ fn the_locale_profile_follows_the_variable_precedence() {
     assert_eq!(p(None, Some(b"POSIX"), Some(b"C.utf8")), Profile::C);
 }
 
-// ---- GNU grep 3.11 buffer / encoding rules (H2 repair) --------------------------------------------------------------
+// GNU grep 3.11 buffer / encoding rules (H2 repair)
 // Labels: OBSERVED = the byte shape of one of the two new original observations (H01/H02 of the targeted reference);
 // SOURCE-DERIVED = an expectation read out of grep-3.11/src/grep.c, NOT a new original observation.
 

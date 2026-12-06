@@ -545,7 +545,7 @@ fn a_missing_file_and_a_directory_are_read_failures_with_the_oserror_text() {
     assert!(why.contains("[Errno 21] Is a directory"));
 }
 
-// ---- text profile, git decode, realpath (H2 repair) ---------------------------------------------------------------
+// text profile, git decode, realpath (H2 repair)
 
 use role_contract::pyprofile::{
     decode_preferred, encode_stream, with_profile, Encoding, Errors, TextProfile,
@@ -756,7 +756,7 @@ fn a_symlink_loop_is_the_runtime_error_of_pathlib_resolve_and_chains_are_followe
     assert!(evaluate(&bytes(&root.join("absent")), None).is_ok());
 }
 
-// ---- H3: typed details, route Unmet, invalid PYTHONUTF8, abspath -------------------------------------------------
+// H3: typed details, route Unmet, invalid PYTHONUTF8, abspath
 
 use role_contract::campaign::derive_path as derive;
 use role_contract::source_identity::{route, Route};
@@ -879,9 +879,9 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
     assert_eq!(abspath(b"/x//y/./z/.."), b"/x/y");
 }
 
-// ---- R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask ----------------
-
 mod owner_queries {
+    //! R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask
+
     use agent_runtime_support::json::wire::{Record, Text};
     use role_contract::campaign::{derive_root_path, module_site, ModuleSite};
     use std::path::PathBuf;

@@ -26,8 +26,6 @@ class YamlError {
 type Line = { no: number; indent: number; text: string; raw: string };
 type State = { lines: Line[]; pos: number };
 
-// ---------------------------------------------------------------- frontmatter
-
 const isDelimiter = (line: string): boolean => line.replace(/[ \t\r]+$/, "") === DELIMITER;
 
 export const UNCLOSED_ERROR = "frontmatter 닫힘 구분선(---) 없음";
@@ -68,8 +66,6 @@ export function bodyText(text: string, fm: Frontmatter): string {
   }
   return text.slice(offset);
 }
-
-// ---------------------------------------------------------------- 파서
 
 export function tryParseYaml(raw: string): YamlResult {
   const result = parseDocument(raw);
@@ -413,8 +409,6 @@ function foldLines(lines: string[]): string {
   return out;
 }
 
-// ---------------------------------------------------------------- 흐름 컬렉션
-
 function bracketDepth(text: string): number {
   let depth = 0;
   let quote: string | null = null;
@@ -562,8 +556,6 @@ function flowMap(fp: Flow): Record<string, unknown> | YamlError {
     else if (fp.s[fp.i] !== "}") return new YamlError(fp.lineNo, "흐름 매핑 구분자(,) 누락");
   }
 }
-
-// ---------------------------------------------------------------- 에미터
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;

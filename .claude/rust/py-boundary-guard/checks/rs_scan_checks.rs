@@ -95,8 +95,6 @@ macro_rules! mutation {
     };
 }
 
-// ------------------------------------------------------------------------------------------- mutations (variants)
-
 mutation!(
     mutation_literal_program,
     "program",
@@ -301,8 +299,6 @@ fn mutation_in_real_checks_files() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains(&format!("RS-VIOLATION {guard}:")), "{out}");
 }
-
-// --------------------------------------------------------------------------------------------------- allowlist
 
 const TWO_LAUNCHES: &str = "use std::process::Command;\nfn a() { let _ = Command::new(\"python3\"); }\nfn b() { let _ = Command::new(\"python3\"); }\n";
 
@@ -517,8 +513,6 @@ fn help_names_the_rs_mode() {
         "{help}"
     );
 }
-
-// ------------------------------------------------------------------------------------------------- not a launch
 
 /// Request 26111719 A-1, "실행이 아닌 python3 언급": the lines, in the shape they have in the tree, start nothing.
 #[test]

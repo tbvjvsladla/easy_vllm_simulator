@@ -233,7 +233,6 @@ fn topology_text(topology: &Value) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------
 // the ten functions
 
 /// `assert_topology(topology)`: the caller's own object comes back (the service names it as an alias of the argument).
