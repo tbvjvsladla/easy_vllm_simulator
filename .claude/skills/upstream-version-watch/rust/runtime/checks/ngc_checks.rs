@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -612,38 +611,32 @@ fn a_strict_ascii_standard_output_fails_on_a_unicode_pin_after_the_scan() {
 
 #[test]
 fn the_child_lifecycle_ends_by_kill_at_the_timeout_without_an_orphan() {
-    // a generic short timeout at the parameterized boundary (the product value is 90 s and is not shortened or repeated here)
-    let dir = private_dir("timeout");
-    let pid_file = dir.join("pid");
-    let script = dir.join("slow");
-    let mut file = std::fs::File::create(&script).unwrap();
-    write!(
-        file,
-        "#!/bin/bash\necho $$ > '{}'\nexec sleep 30\n",
-        pid_file.display()
-    )
-    .unwrap();
-    drop(file);
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let docker = ProcessDocker {
-        timeout: Duration::from_millis(400),
-    };
+    let timeout = Duration::from_millis(400);
+    let docker = ProcessDocker { timeout };
     let started = Instant::now();
-    let outcome = docker.run(&[script.as_os_str().to_owned()]);
-    assert!(outcome.is_none() && started.elapsed() < Duration::from_secs(10));
-    let pid: i32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    let outcome = docker.run(&[OsString::from("/bin/sleep"), OsString::from("30")]);
+    let elapsed = started.elapsed();
+    assert!(outcome.is_none(), "{outcome:?}");
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists()
-            || std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .map_or(true, |stat| stat.contains(") Z")),
-        "the killed child is gone"
+        elapsed >= timeout && elapsed < Duration::from_secs(10),
+        "{elapsed:?}"
     );
+
+    // The kernel lists this thread's direct children from fork onward. Sleep
+    // creates no descendants, and other test threads' children are excluded.
+    let children = std::fs::read_to_string("/proc/thread-self/children").expect("read child PIDs");
+    for pid in children.split_whitespace() {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => assert!(
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, fields)| fields.starts_with("Z ")),
+                "child {pid} is still alive: {stat}"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot read child {pid}'s state: {error}"),
+        }
+    }
+
     // a missing program is a failed start, not a panic
     assert!(docker
         .run(&[OsString::from("/nonexistent/ngc-check-docker")])
