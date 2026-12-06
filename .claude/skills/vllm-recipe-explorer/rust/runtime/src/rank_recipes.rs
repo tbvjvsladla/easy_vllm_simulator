@@ -14,7 +14,7 @@ use crate::operation_record::{
 };
 use crate::pyexpr::{big, exception, Res};
 use agent_runtime_support::decimal::int_from_float;
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
@@ -277,13 +277,9 @@ fn length_of(value: &Record) -> Res<usize> {
 fn first_item(value: &Record) -> Res<Record> {
     match value {
         Record::Array(items) => Ok(items[0].clone()),
-        Record::String(text) => Ok(Record::String(
-            (crate::pyexpr::points_to_text(vec![text
-                .code_points()
-                .next()
-                .expect("nonempty string")]))
-            .into(),
-        )),
+        Record::String(text) => Ok(Record::String(Text::from_code_points(
+            text.code_points().take(1).collect(),
+        ))),
         Record::Object(_) => Err(Error::new(ErrorKind::MissingKey, "0")),
         other => Err(Error::new(
             ErrorKind::Type,

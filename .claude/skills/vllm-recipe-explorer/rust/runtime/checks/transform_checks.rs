@@ -662,6 +662,42 @@ mod production_cases {
             .collect()
     }
 
+    #[test]
+    fn a_surrogate_in_a_log_capture_preserves_the_value_and_the_batch() {
+        let mut command = production_command(env!("CARGO_BIN_EXE_recipe_transform_api"));
+        command.arg("evaluate-jsonl");
+        let output = run_with_input(
+            command,
+            br#"{"id":1,"operation":"parse_vllm_log.parse_log","args":["Using \udcff backend"]}
+{"id":2,"operation":"parse_vllm_log.parse_log","args":["Using FLASH_ATTN backend"]}
+"#,
+        );
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let answers = records_of(&output);
+        assert_eq!(answers.len(), 2);
+        for (answer, (id, backend)) in answers
+            .iter()
+            .zip([(1, r#""\udcff""#), (2, r#""FLASH_ATTN""#)])
+        {
+            assert!(same_record(
+                member(answer, "id"),
+                &Record::Integer(id.to_string())
+            ));
+            assert_eq!(text_of(member(answer, "kind")), "value");
+            let report = member(answer, "value");
+            let backend = loads_text(backend).expect("backend string");
+            assert!(same_record(
+                member(report, "attention_backend_used"),
+                &backend
+            ));
+            assert!(same_record(
+                member(member(report, "raw_matched"), "attention_backend_used"),
+                &backend,
+            ));
+        }
+    }
+
     /// Every saved function call, asked of the production service through `evaluate-jsonl --input-fd 3` (standard input is a file that
     /// can only be written, so any read of it would fail): the record the original gave minus the collector's observations; the
     /// globals a case replaced travel as the member of their own.

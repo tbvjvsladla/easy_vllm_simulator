@@ -54,7 +54,7 @@ pub fn int_div_power_of_two(number: &BigInt, shift: u32) -> Res<f64> {
     Ok(if negative { -value } else { value })
 }
 
-/// Reconstruct the UTF-8 text matched by a code-point parser.
+/// Reconstruct text from points that came from Rust `char`s.
 pub(crate) fn points_to_text(points: impl IntoIterator<Item = u32>) -> String {
     points
         .into_iter()

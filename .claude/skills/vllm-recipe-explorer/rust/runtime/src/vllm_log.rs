@@ -15,11 +15,11 @@
 use agent_runtime_support::decimal;
 
 use crate::error::{Error, ErrorKind};
-use crate::model_dyn::{json_float, json_int};
+use crate::model_dyn::{json_float, json_int, json_text};
 use crate::operation_record::{integer, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::decimal::{float_from_points, int_from_points};
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
@@ -266,7 +266,7 @@ impl Matcher<'_> {
 }
 
 /// `re.search(pattern, text, re.IGNORECASE)`: the text of group 1 of the leftmost match, `None` when nothing matches.
-fn search(items: &[Item], points: &[u32]) -> Option<String> {
+fn search<'a>(items: &[Item], points: &'a [u32]) -> Option<&'a [u32]> {
     let matcher = Matcher { text: points };
     for start in 0..=points.len() {
         let mut caps: Captures = (None, None);
@@ -276,9 +276,7 @@ fn search(items: &[Item], points: &[u32]) -> Option<String> {
             true
         }) {
             return found.and_then(|(from, to)| match (from, to) {
-                (Some(from), Some(to)) => {
-                    Some(crate::pyexpr::points_to_text(points[from..to].to_vec()))
-                }
+                (Some(from), Some(to)) => Some(&points[from..to]),
                 _ => None,
             });
         }
@@ -488,30 +486,34 @@ fn searchable(value: &Record) -> Res<Vec<u32>> {
 }
 
 /// `s.replace(",", "")`.
-fn without_commas(grouped: &str) -> String {
-    grouped.replace(',', "")
-}
-
-fn float_of_number(grouped: &str) -> Res<f64> {
-    float_from_points(
-        &without_commas(grouped)
-            .chars()
-            .map(u32::from)
-            .collect::<Vec<_>>(),
-    )
-    .map_err(crate::pyexpr::exception)
+fn without_commas(grouped: &[u32]) -> Vec<u32> {
+    grouped
+        .iter()
+        .copied()
+        .filter(|&point| point != u32::from(','))
+        .collect()
 }
 
 fn search_float(pattern: &[Item], points: &[u32]) -> Res<Option<f64>> {
     search(pattern, points)
-        .map(|found| float_of_number(&found))
+        .map(|found| float_from_points(&without_commas(found)).map_err(crate::pyexpr::exception))
         .transpose()
+}
+
+fn backend_text(points: &[u32]) -> Text<'static> {
+    let non_space = |&point| !char::from_u32(point).is_some_and(char::is_whitespace);
+    let start = points.iter().position(non_space).unwrap_or(points.len());
+    let end = points
+        .iter()
+        .rposition(non_space)
+        .map_or(start, |at| at + 1);
+    Text::from_code_points(points[start..end].to_vec())
 }
 
 enum Measurement {
     Float(f64),
     Integer(BigInt),
-    Text(String),
+    Text(Text<'static>),
 }
 
 impl Measurement {
@@ -519,7 +521,7 @@ impl Measurement {
         match self {
             Self::Float(number) => json_float(*number),
             Self::Integer(number) => json_int(number),
-            Self::Text(text) => Ok(Value::String(text.clone())),
+            Self::Text(text) => json_text(text).map(Value::String),
         }
     }
 
@@ -527,9 +529,7 @@ impl Measurement {
         match self {
             Self::Float(number) => Record::Float(number),
             Self::Integer(number) => integer(number),
-            Self::Text(text) => {
-                Record::String(crate::operation_record::text(&text.to_owned().into()))
-            }
+            Self::Text(text) => Record::String(text),
         }
     }
 }
@@ -554,19 +554,13 @@ fn measurements(points: &[u32]) -> Res<Fields> {
     let gmu = search_float(&gmu_pattern(), points)?;
     let cuda_graph = search_float(&graph_pattern(), points)?;
     let tokens = match search(&tokens_pattern(), points) {
-        Some(found) => Some(
-            int_from_points(
-                &without_commas(&found)
-                    .chars()
-                    .map(u32::from)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(crate::pyexpr::exception)?,
-        ),
+        Some(found) => {
+            Some(int_from_points(&without_commas(found)).map_err(crate::pyexpr::exception)?)
+        }
         None => None,
     };
     let concurrency = search_float(&concurrency_pattern(), points)?;
-    let backend = search(&backend_pattern(), points).map(|found| found.trim().to_owned());
+    let backend = search(&backend_pattern(), points).map(backend_text);
     let overhead = match (total_pool, weights, kv_gib) {
         (Some(total), Some(weights), Some(kv)) => {
             let rest = total - weights - kv;
