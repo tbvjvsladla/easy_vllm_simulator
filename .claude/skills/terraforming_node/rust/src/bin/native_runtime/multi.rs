@@ -310,7 +310,43 @@ fn receipt_document(bytes: &[u8]) -> io::Result<Value> {
     json::from_slice_unique(bytes).map_err(|error| fail(error.to_string()))
 }
 
-fn local_inputs(root: &Path, preparation: &Path) -> io::Result<Value> {
+#[derive(PartialEq, Eq)]
+struct Pins {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    bytes: Vec<u8>,
+}
+
+fn read_pins(path: &Path, expected: &fs::Metadata) -> io::Result<Pins> {
+    use std::io::Read;
+    require(
+        expected.len() <= MAX_REPORT,
+        "invalid protected Multi receipt, pins or vLLM console",
+    )?;
+    let file = fs::File::open(path)?;
+    let opened = file.metadata()?;
+    require(
+        opened.is_file()
+            && (opened.dev(), opened.ino(), opened.mode())
+                == (expected.dev(), expected.ino(), expected.mode()),
+        "Multi package input changed during inspection",
+    )?;
+    let mut bytes = Vec::new();
+    file.take(MAX_REPORT + 1).read_to_end(&mut bytes)?;
+    require(
+        bytes.len() as u64 <= MAX_REPORT,
+        "invalid protected Multi receipt, pins or vLLM console",
+    )?;
+    Ok(Pins {
+        dev: opened.dev(),
+        ino: opened.ino(),
+        mode: opened.mode(),
+        bytes,
+    })
+}
+
+fn local_inputs(root: &Path, preparation: &Path) -> io::Result<(Value, Pins)> {
     let report_path = preparation.join(RECEIPT);
     let report = file(&report_path, Some(root))?;
     let venv = preparation.join("venv");
@@ -325,10 +361,13 @@ fn local_inputs(root: &Path, preparation: &Path) -> io::Result<Value> {
             && client.mode() & 0o100 != 0,
         "invalid protected Multi receipt, pins or vLLM console",
     )?;
-    Ok(json!({
+    let pins = read_pins(&requirements_path, &requirements)?;
+    let digest = terraforming_runtime::agent_control::pyhelp::sha256_hex(&pins.bytes);
+    let inputs = json!({
         "receipt": stamp(&report_path, &report)?, "venv": stamp(&venv, &metadata(&venv)?)?,
-        "client": stamp(&client_path, &client)?, "requirements": stamp(&requirements_path, &requirements)?,
-    }))
+        "client": stamp(&client_path, &client)?, "requirements": [pins.dev, pins.ino, pins.mode, digest],
+    });
+    Ok((inputs, pins))
 }
 
 fn prepare(root: &Path, run: &Run<'_>, binding: Value, uv: &Path, utc: &str) -> io::Result<()> {
@@ -346,7 +385,7 @@ fn prepare(root: &Path, run: &Run<'_>, binding: Value, uv: &Path, utc: &str) -> 
     let verifier = root.join(VERIFIER);
     let stage = root.join(STAGE);
     let requirements = stage.join(REQUIREMENTS);
-    let pins = stamp(&requirements, &file(&requirements, Some(root))?)?;
+    let pins = read_pins(&requirements, &file(&requirements, Some(root))?)?;
     let accept_path = approved_input(root)?;
     let accept = receipt_document(&fs::read(&accept_path)?)?;
     let accepted = approval(&accept, &binding)?;
@@ -378,16 +417,16 @@ fn prepare(root: &Path, run: &Run<'_>, binding: Value, uv: &Path, utc: &str) -> 
             ]),
     )?;
     check_tree(root, &preparation, true)?;
-    let inputs = local_inputs(root, &preparation)?;
+    let (inputs, sealed_pins) = local_inputs(root, &preparation)?;
     let receipt = fs::read(report)?;
     require(
-        inputs["requirements"] == pins && receipt == output.as_bytes(),
+        sealed_pins == pins && receipt == output.as_bytes(),
         "Multi preparation inputs changed or receipt was not emitted by the local verifier",
     )?;
     let receipt = receipt_document(&receipt)?;
     observation(&receipt, accepted, &venv, &stage)?;
-    let requirements = fs::read_to_string(requirements)?;
-    package_set(&receipt, &requirements)?;
+    let requirements = std::str::from_utf8(&sealed_pins.bytes).map_err(io::Error::other)?;
+    package_set(&receipt, requirements)?;
     publish_preparation(&preparation, binding, inputs)
 }
 
@@ -430,13 +469,14 @@ fn readiness(root: &Path, run: &Run<'_>, binding: &Value) -> io::Result<Value> {
     let preparation = root.join(PREPARATIONS).join(run.id);
     let stage = root.join(STAGE);
     let seal = read_record(&preparation.join(SEAL), root)?;
-    check_seal(&seal, binding, &local_inputs(root, &preparation)?)?;
+    let (inputs, pins) = local_inputs(root, &preparation)?;
+    check_seal(&seal, binding, &inputs)?;
     let receipt = receipt_document(&fs::read(preparation.join(RECEIPT))?)?;
     let accept = receipt_document(&fs::read(approved_input(root)?)?)?;
     let accepted = approval(&accept, binding)?;
     observation(&receipt, accepted, &preparation.join("venv"), &stage)?;
-    let requirements = fs::read_to_string(stage.join(REQUIREMENTS))?;
-    let packages = package_set(&receipt, &requirements)?;
+    let requirements = std::str::from_utf8(&pins.bytes).map_err(io::Error::other)?;
+    let packages = package_set(&receipt, requirements)?;
     Ok(json!({
         "schema_version": 1, "binding": binding, "image_id": accepted["id"], "packages": packages,
         "versions": receipt["gates"]["installed_abi"]["versions"],

@@ -102,7 +102,7 @@ HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선�
    - ⚠ single 의 메인 `nodes[].host` 는 스캔 값(`platform.node()` = hostname)이다 — 손으로 IP 를 적어 두었다면 여기서 바뀐다. multi 는 인터커넥트 iface IP 가 나온다.
 3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다 — 1 의 서브 발급본은 병합 *전* nodes 로 library 블록을 파생했으므로(옛 host), 이 단계가 병합된 nodes 에서 서브 블록·known_hosts host 줄을 다시 쓴다. 실노드 키는 재사용한다(D11 — 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
 4. **배달**: `render_sub_env.sh --topology <t> --sub-manifest output/<t>/sub_manifest.yaml` → `sync_to_sub.sh --branch <t> --apply`(인가 work-manifest).
-5. **확인(서브 A2A)**: `cli.ts status` · 원격 `read` 결과 = 메인 로컬 `read`(sha256) · `sync --apply` → 질의 적중.
+5. **확인(서브 A2A)**. wiki-desk `status`를 확인한다. 원격 `read` 출력을 메인으로 받아 메인 로컬 `read` 출력과 `cmp`로 대조한다. `sync --apply` 뒤에 질의 결과도 확인한다.
 
 회수 창(1~3 사이 접근점이 없는 동안)에 서브의 `status`·`query` 는 `{"error":"library-unreachable"}` + exit 4, `sync` 는 `not-yet-ingested` + exit 4 로 표시된다 — 발행은 막히지 않고, 재발급 뒤 다음 입고가 따라잡는다.
 

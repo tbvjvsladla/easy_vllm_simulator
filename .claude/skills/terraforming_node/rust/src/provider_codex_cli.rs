@@ -1449,7 +1449,6 @@ impl LastMessage {
                             "path",
                             s(self.path().to_str().expect("validated UTF-8 workspace")),
                         ),
-                        ("sha256", s(&sha256_hex(text.as_bytes()))),
                         ("text", s(&text)),
                     ]));
                     return Ok(());

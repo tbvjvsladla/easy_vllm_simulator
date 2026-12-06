@@ -2,7 +2,6 @@
 //! as the original, with the delivery-list assertions following the Rust launchers (see the module documentation).
 
 use super::*;
-use sha2::{Digest, Sha256};
 
 pub const FIXTURE_MANIFEST: &str = "topology: multi
 cpu_arch: \"aarch64\"
@@ -962,29 +961,35 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let (o1, o2) = (pj(&tmp, "det_a"), pj(&tmp, "det_b"));
     render_tree(ctx, &ph1, &o1, true, None, None, None)?;
     render_tree(ctx, &ph1, &o2, true, None, None, None)?;
-    let mut digest = vec![];
-    for root in [&o1, &o2] {
-        let mut h = Sha256::new();
-        let mut files = all_files(root);
-        files.sort();
-        for f in files {
-            if isfile(&f) {
-                h.update(relpath(&f, root).as_bytes());
-                h.update(read_bytes(&f)?);
-            }
+    let files = |root: &str| {
+        let mut paths: Vec<_> = all_files(root)
+            .into_iter()
+            .filter(|f| isfile(f))
+            .map(|f| relpath(&f, root))
+            .collect();
+        paths.sort();
+        paths
+    };
+    let a = files(&o1);
+    let b = files(&o2);
+    let mut mismatch = None;
+    for (left, right) in a.iter().zip(&b) {
+        if left != right {
+            mismatch = Some(left.min(right));
+            break;
         }
-        digest.push(
-            h.finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-        );
+        if read_bytes(&pj(&o1, left))? != read_bytes(&pj(&o2, right))? {
+            mismatch = Some(left);
+            break;
+        }
     }
-    let cdet = digest[0] == digest[1];
+    let common = a.len().min(b.len());
+    let mismatch = mismatch.or_else(|| a.get(common).or_else(|| b.get(common)));
+    let cdet = mismatch.is_none();
     println!(
-        "  [{}] 렌더 결정론(같은 입력 → 같은 바이트): {}…",
+        "  [{}] 렌더 결정론(같은 입력 → 같은 바이트): {}",
         pf(cdet),
-        &digest[0][..16]
+        mismatch.map_or("일치", String::as_str)
     );
     ok &= cdet;
 
