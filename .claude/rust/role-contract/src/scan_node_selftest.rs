@@ -508,7 +508,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
 
     // cross_validate source merge, over a private temporary directory
     let dir = std::env::temp_dir().join(format!("scan-node-selftest-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create cross_validate fixture directory");
     let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
     let (comp, envf, none) = (
         at("docker-compose.yaml"),
@@ -519,7 +519,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         r#"{"hca_devices":["roceP2p1s0f1","rocep1s0f1"],"gid_index":3,"socket_iface":"enp1s0f1np1"}"#,
     );
     let write = |path: &str, body: &str| {
-        let _ = std::fs::write(path, body);
+        std::fs::write(path, body).expect("write cross_validate fixture");
     };
     let interconnect = fixture_interconnect(&ic);
     let cv = |compose: &str, env: &str| match validate_nccl(
