@@ -9,7 +9,7 @@ use crate::{dict, get, json_int, json_str, list_ints, list_strs, opt_str, update
 use fancy_regex::Regex;
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 pub const EXPECTED_SKILLS: [&str; 6] = [
@@ -543,11 +543,8 @@ impl TempDir {
         for _ in 0..100u32 {
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let p = base.join(format!("{prefix}{}-{n}", std::process::id()));
-            match fs::create_dir(&p) {
-                Ok(()) => {
-                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
-                    return Ok(TempDir(p));
-                }
+            match fs::DirBuilder::new().mode(0o700).create(&p) {
+                Ok(()) => return Ok(TempDir(p)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
