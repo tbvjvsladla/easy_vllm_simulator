@@ -1,15 +1,14 @@
 //! artifacts part 3 — port of `scripts/hintlib/artifacts.py` lines 2944–5361: sub recipe (multi), value-status
 //! candidates, reproduce steps + observed durations, `collect`, file-level verification records, relevance marks,
 //! native source image, `_EvOverlay`.
-#![allow(non_snake_case, non_upper_case_globals, dead_code, unused_imports)]
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use super::*;
 use crate::core::{self, HintError, HR};
 use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl};
-use super::*;
 
 mod util;
 use util::*;
@@ -35,11 +34,23 @@ fn re_model_module() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
     re_cached(&C, r"vllm/(?:model_executor/)?models/([a-z0-9_]+)(?=[/.])")
 }
-const MODEL_MODULE_GENERIC: [&str; 9] =
-    ["registry", "utils", "interfaces", "interfaces_base", "adapters", "module_mapping", "__init__", "config", "vision"];
+const MODEL_MODULE_GENERIC: [&str; 9] = [
+    "registry",
+    "utils",
+    "interfaces",
+    "interfaces_base",
+    "adapters",
+    "module_mapping",
+    "__init__",
+    "config",
+    "vision",
+];
 fn re_log_call() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r#"(?s)\blogger\.(?:info|warning|error|debug|info_once|warning_once)\(\s*f?(['"])((?:(?!\1).)*)\1"#)
+    re_cached(
+        &C,
+        r#"(?s)\blogger\.(?:info|warning|error|debug|info_once|warning_once)\(\s*f?(['"])((?:(?!\1).)*)\1"#,
+    )
 }
 fn re_dockerfile_directive() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
@@ -53,7 +64,10 @@ fn re_local_date() -> &'static Re {
 fn re_engine_ts() -> &'static Re {
     // OWNER-MIRROR (hintlib/evidence.py::_ENGINE_TS)
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"\b(?:INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b")
+    re_cached(
+        &C,
+        r"\b(?:INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b",
+    )
 }
 fn re_ansi() -> &'static Re {
     // OWNER-MIRROR (hintlib/evidence.py::_ANSI)
@@ -94,7 +108,10 @@ pub fn _strip_comment(value: &str) -> HR<(String, Option<String>)> {
             let head: String = chars[..i].iter().collect();
             let tail: String = chars[i + 1..].iter().collect();
             let t = py_strip(&tail).to_string();
-            return Ok((py_strip(&head).to_string(), if t.is_empty() { None } else { Some(t) }));
+            return Ok((
+                py_strip(&head).to_string(),
+                if t.is_empty() { None } else { Some(t) },
+            ));
         }
     }
     Ok((py_strip(value).to_string(), None))
@@ -124,7 +141,9 @@ pub fn _serving_yaml_knobs(path: &Path) -> HR<Vec<(String, String, Option<String
             }
             continue;
         }
-        let Some(m) = re_knob().match_at_start(raw) else { continue };
+        let Some(m) = re_knob().match_at_start(raw) else {
+            continue;
+        };
         let (val, comment) = _strip_comment(regex::group(&m, 2).unwrap_or(""))?;
         let vc: Vec<char> = val.chars().collect();
         let v = if vc.len() >= 2 && vc[0] == vc[vc.len() - 1] && (vc[0] == '\'' || vc[0] == '"') {
@@ -142,8 +161,14 @@ pub fn _serving_yaml_knobs(path: &Path) -> HR<Vec<(String, String, Option<String
 /// `_first_measure_utc` — earliest measurement JSON `date` of the sweep (or the lite_raw measured_utc).
 pub fn _first_measure_utc(repo: &Path, ev: &J) -> HR<(Option<String>, Option<String>)> {
     let sweep = or_dict(g(ev, "sweep"));
-    let sdir = if sweep.is_dict() { sweep.get_str("dir").map(str::to_string) } else { None };
-    let Some(sdir) = sdir else { return Ok((None, None)) };
+    let sdir = if sweep.is_dict() {
+        sweep.get_str("dir").map(str::to_string)
+    } else {
+        None
+    };
+    let Some(sdir) = sdir else {
+        return Ok((None, None));
+    };
     let sd = repo.join(&sdir);
     if !sd.is_dir() {
         return Ok((None, None));
@@ -158,10 +183,22 @@ pub fn _first_measure_utc(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
         }
         let doc = _json_file(&f)?;
         let date = doc.as_ref().map(|d| g(d, "date")).unwrap_or(J::Null);
-        let ds = if date.truthy() { s(&date) } else { String::new() };
+        let ds = if date.truthy() {
+            s(&date)
+        } else {
+            String::new()
+        };
         if let Some(m) = re_local_date().match_at_start(&ds) {
             let gp = |i| regex::group(&m, i).unwrap_or("").to_string();
-            let utc = format!("{}-{}-{}T{}:{}:{}Z", gp(1), gp(2), gp(3), gp(4), gp(5), gp(6));
+            let utc = format!(
+                "{}-{}-{}T{}:{}:{}Z",
+                gp(1),
+                gp(2),
+                gp(3),
+                gp(4),
+                gp(5),
+                gp(6)
+            );
             if best.as_ref().map(|b| utc < b.0).unwrap_or(true) {
                 best = Some((utc, rel_posix(repo, &f)?));
             }
@@ -171,7 +208,11 @@ pub fn _first_measure_utc(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
         let rp = sd.join(format!("lite_raw_{cs}.json"));
         let raw = if rp.is_file() { _json_file(&rp)? } else { None };
         let mu = match &raw {
-            Some(r) if r.get("config_name").map(|x| x.as_str() == Some(cs)).unwrap_or(false) => {
+            Some(r)
+                if r.get("config_name")
+                    .map(|x| x.as_str() == Some(cs))
+                    .unwrap_or(false) =>
+            {
                 _utc_z(r.get("measured_utc").and_then(J::as_str))?
             }
             _ => None,
@@ -195,18 +236,36 @@ pub fn _first_measure_utc(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
 }
 
 /// `_phase_span` — (start, end, source) of a campaign phase status.
-pub fn _phase_span(repo: &Path, ev: &J, node: &str, phase: &str, cell: &str) -> HR<(Option<String>, Option<String>, Option<String>)> {
+pub fn _phase_span(
+    repo: &Path,
+    ev: &J,
+    node: &str,
+    phase: &str,
+    cell: &str,
+) -> HR<(Option<String>, Option<String>, Option<String>)> {
     let cid = g(ev, "campaign_id");
     if !cid.truthy() || node.is_empty() {
         return Ok((None, None, None));
     }
     let phases = g(ev, "phases");
-    let own = if phases.is_dict() { or_dict(phases).get(phase).cloned().unwrap_or(J::Null) } else { J::Null };
+    let own = if phases.is_dict() {
+        or_dict(phases).get(phase).cloned().unwrap_or(J::Null)
+    } else {
+        J::Null
+    };
     let own_span = |own: &J| -> Option<(Option<String>, Option<String>, Option<String>)> {
         if own.is_dict() && g(own, "started_utc").truthy() && g(own, "ended_utc").truthy() {
             let p = g(own, "_path");
-            let src = if p.truthy() { s(&p) } else { format!("evidence.phases.{phase}") };
-            Some((Some(s(&g(own, "started_utc"))), Some(s(&g(own, "ended_utc"))), Some(src)))
+            let src = if p.truthy() {
+                s(&p)
+            } else {
+                format!("evidence.phases.{phase}")
+            };
+            Some((
+                Some(s(&g(own, "started_utc"))),
+                Some(s(&g(own, "ended_utc"))),
+                Some(src),
+            ))
         } else {
             None
         }
@@ -234,7 +293,10 @@ pub fn _phase_span(repo: &Path, ev: &J, node: &str, phase: &str, cell: &str) -> 
             continue;
         }
         if let Some(d) = _json_file(&base.join(nid).join(format!("{phase}.status.json")))? {
-            if d.get("cell_id").and_then(J::as_str) == Some(cell) && g(&d, "started_utc").truthy() && g(&d, "ended_utc").truthy() {
+            if d.get("cell_id").and_then(J::as_str) == Some(cell)
+                && g(&d, "started_utc").truthy()
+                && g(&d, "ended_utc").truthy()
+            {
                 docs.push(d);
             }
         }
@@ -252,7 +314,12 @@ pub fn _phase_span(repo: &Path, ev: &J, node: &str, phase: &str, cell: &str) -> 
 }
 
 /// `current_serve_window` — the official API-server session containing this measurement.
-pub fn current_serve_window(repo: &Path, ev: &J, measure_start: Option<&str>, measure_end: Option<&str>) -> HR<Option<J>> {
+pub fn current_serve_window(
+    repo: &Path,
+    ev: &J,
+    measure_start: Option<&str>,
+    measure_end: Option<&str>,
+) -> HR<Option<J>> {
     let sweep = or_dict(g(ev, "sweep"));
     let ms_raw: Option<String> = match measure_start.filter(|x| !x.is_empty()) {
         Some(x) => Some(x.to_string()),
@@ -274,7 +341,9 @@ pub fn current_serve_window(repo: &Path, ev: &J, measure_start: Option<&str>, me
         }
     };
     let me = _utc_z(me_src.as_str())?;
-    let (Some(ms), Some(me)) = (ms, me) else { return Ok(None) };
+    let (Some(ms), Some(me)) = (ms, me) else {
+        return Ok(None);
+    };
     if me < ms {
         return Ok(None);
     }
@@ -284,14 +353,26 @@ pub fn current_serve_window(repo: &Path, ev: &J, measure_start: Option<&str>, me
         s(&cname)
     } else {
         let c = g(ev, "cell");
-        if c.truthy() { s(&c) } else { String::new() }
+        if c.truthy() {
+            s(&c)
+        } else {
+            String::new()
+        }
     };
     let topo = g(ev, "topology");
     let axis = g(ev, "node");
-    let role = if axis.as_str() == Some("cluster") { J::str("main") } else { axis };
+    let role = if axis.as_str() == Some("cluster") {
+        J::str("main")
+    } else {
+        axis
+    };
     let decl = or_dict(g(ev, "declaration"));
     let mut nodes: Vec<String> = Vec::new();
-    for n in decl.get("nodes").map(|x| x.items().to_vec()).unwrap_or_default() {
+    for n in decl
+        .get("nodes")
+        .map(|x| x.items().to_vec())
+        .unwrap_or_default()
+    {
         if n.is_dict() && g(&n, "role") == role && g(&n, "node_id").truthy() {
             nodes.push(s(&g(&n, "node_id")));
         }
@@ -310,7 +391,10 @@ pub fn current_serve_window(repo: &Path, ev: &J, measure_start: Option<&str>, me
         let docs = crate::evidence::_node_session_docs(repo, node)?;
         let Some(m) = docs.as_dict() else { continue };
         for d in m.values() {
-            if !d.truthy() || d.get("config_file").and_then(J::as_str) != Some(cell.as_str()) || g(d, "topology") != topo {
+            if !d.truthy()
+                || d.get("config_file").and_then(J::as_str) != Some(cell.as_str())
+                || g(d, "topology") != topo
+            {
                 continue;
             }
             records.push(jd! {
@@ -361,21 +445,32 @@ fn mkparent(dest: &Path) -> HR<()> {
     Ok(())
 }
 fn file_name(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 fn chmod(p: &Path, mode: u32) -> HR<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o777)).map_err(|e| core::io_err(&e, p))
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o777))
+        .map_err(|e| core::io_err(&e, p))
 }
 fn mode_of(p: &Path) -> HR<u32> {
     use std::os::unix::fs::PermissionsExt;
-    Ok(std::fs::metadata(p).map_err(|e| core::io_err(&e, p))?.permissions().mode() & 0o777)
+    Ok(std::fs::metadata(p)
+        .map_err(|e| core::io_err(&e, p))?
+        .permissions()
+        .mode()
+        & 0o777)
 }
 
 /// `_copy` — copy a file into `artifacts/<slot>/`.
 pub fn _copy(payload: &Path, source: &Path, slot: &str, name: Option<&str>) -> HR<String> {
     if !source.is_file() {
-        return core::fail("HINT_ARTIFACT_ABSENT", format!("복사할 아티팩트가 없다: {}", file_name(source)), None);
+        return core::fail(
+            "HINT_ARTIFACT_ABSENT",
+            format!("복사할 아티팩트가 없다: {}", file_name(source)),
+            None,
+        );
     }
     let nm = match name.filter(|n| !n.is_empty()) {
         Some(n) => n.to_string(),
@@ -383,7 +478,11 @@ pub fn _copy(payload: &Path, source: &Path, slot: &str, name: Option<&str>) -> H
     };
     let dest = dest_of(payload, slot, &nm);
     if dest.exists() {
-        return core::fail("HINT_ARTIFACT_NAME_COLLISION", format!("슬롯 {slot} 에 같은 이름이 두 번: {}", file_name(&dest)), None);
+        return core::fail(
+            "HINT_ARTIFACT_NAME_COLLISION",
+            format!("슬롯 {slot} 에 같은 이름이 두 번: {}", file_name(&dest)),
+            None,
+        );
     }
     mkparent(&dest)?;
     std::fs::copy(source, &dest).map_err(|e| core::io_err(&e, source))?;
@@ -395,7 +494,11 @@ pub fn _copy(payload: &Path, source: &Path, slot: &str, name: Option<&str>) -> H
 pub fn _write(payload: &Path, slot: &str, name: &str, text: &str) -> HR<String> {
     let dest = dest_of(payload, slot, name);
     if dest.exists() {
-        return core::fail("HINT_ARTIFACT_NAME_COLLISION", format!("슬롯 {slot} 에 같은 이름이 두 번: {name}"), None);
+        return core::fail(
+            "HINT_ARTIFACT_NAME_COLLISION",
+            format!("슬롯 {slot} 에 같은 이름이 두 번: {name}"),
+            None,
+        );
     }
     mkparent(&dest)?;
     std::fs::write(&dest, text).map_err(|e| core::io_err(&e, &dest))?;
@@ -403,10 +506,20 @@ pub fn _write(payload: &Path, slot: &str, name: &str, text: &str) -> HR<String> 
 }
 
 /// `_write_bytes` — ship observed bytes as they are (signature: `bytes` → `&[u8]`; no caller outside this part).
-pub fn _write_bytes(payload: &Path, slot: &str, name: &str, data: &[u8], mode: Option<i64>) -> HR<String> {
+pub fn _write_bytes(
+    payload: &Path,
+    slot: &str,
+    name: &str,
+    data: &[u8],
+    mode: Option<i64>,
+) -> HR<String> {
     let dest = dest_of(payload, slot, name);
     if dest.exists() {
-        return core::fail("HINT_ARTIFACT_NAME_COLLISION", format!("슬롯 {slot} 에 같은 이름이 두 번: {name}"), None);
+        return core::fail(
+            "HINT_ARTIFACT_NAME_COLLISION",
+            format!("슬롯 {slot} 에 같은 이름이 두 번: {name}"),
+            None,
+        );
     }
     mkparent(&dest)?;
     std::fs::write(&dest, data).map_err(|e| core::io_err(&e, &dest))?;
@@ -421,9 +534,17 @@ pub fn _require_registered(repo: &Path, missing: &[String]) -> HR<()> {
     let _ = repo;
     let codes = crate::evidence::MISSING_CODES();
     let Some(cm) = codes.as_dict() else {
-        return core::fail("HINT_OWNER_MODULE_MISSING", "hintlib.evidence.MISSING_CODES 가 dict 가 아니다(결손 코드 사전의 소유자).", None);
+        return core::fail(
+            "HINT_OWNER_MODULE_MISSING",
+            "hintlib.evidence.MISSING_CODES 가 dict 가 아니다(결손 코드 사전의 소유자).",
+            None,
+        );
     };
-    let mut unknown: Vec<String> = missing.iter().filter(|m| !cm.contains_key(m)).cloned().collect();
+    let mut unknown: Vec<String> = missing
+        .iter()
+        .filter(|m| !cm.contains_key(m))
+        .cloned()
+        .collect();
     unknown.sort();
     unknown.dedup();
     if !unknown.is_empty() {
@@ -448,7 +569,8 @@ pub fn _exempt_record(rec: &str) -> HR<String> {
 pub fn slot_confidence(row: &J) -> HR<String> {
     let ev = or_dict(g(row, "evidence"));
     let kind = g(&ev, "kind");
-    let applied = matches!(kind.as_str(), Some("build-ledger") | Some("reconstruction")) || g(&ev, "observed").truthy();
+    let applied = matches!(kind.as_str(), Some("build-ledger") | Some("reconstruction"))
+        || g(&ev, "observed").truthy();
     let n = g(row, "files").truthy() as i64 + applied as i64 + g(row, "rationale").truthy() as i64;
     Ok(format!("{}-signal", n.max(1)))
 }
@@ -478,17 +600,23 @@ pub fn generated_by_ok(value: &J) -> HR<bool> {
 
 pub const RELEVANCE_VALUES: [&str; 3] = ["required", "inactive-inferred", "unknown"];
 pub const UNVERIFIED_HEADER_KEY: &str = "_verification";
-pub const NATIVE_UNVERIFIED_REASON: &str = "native 셀(Docker 미사용)이라 이 파일은 실행 검증되지 않았다";
+pub const NATIVE_UNVERIFIED_REASON: &str =
+    "native 셀(Docker 미사용)이라 이 파일은 실행 검증되지 않았다";
 pub const NATIVE_LAUNCH_NAME: &str = "native-launch.md";
 pub const _SIG_MIN: i64 = 12;
 
 /// `unverified_header` — the file's first-line warning (without the comment sign).
 pub fn unverified_header(reason: &str, generated_by: &str) -> HR<String> {
-    Ok(format!("⚠ generated-unverified — {reason} · 생성: {generated_by}"))
+    Ok(format!(
+        "⚠ generated-unverified — {reason} · 생성: {generated_by}"
+    ))
 }
 
 fn directive_index(lines: &[&str]) -> usize {
-    lines.iter().position(|x| !re_dockerfile_directive().is_match(&format!("{x}\n"))).unwrap_or(lines.len())
+    lines
+        .iter()
+        .position(|x| !re_dockerfile_directive().is_match(&format!("{x}\n")))
+        .unwrap_or(lines.len())
 }
 
 /// `_insert_header` — put the warning into the shipped copy.
@@ -497,22 +625,28 @@ pub fn _insert_header(payload: &Path, rel: &str, reason: &str, generated_by: &st
     let mode = mode_of(&path)?;
     let text = read_strict(&path)?;
     let line = unverified_header(reason, generated_by)?;
-    let out;
-    if rel.ends_with(".json") {
-        let mut doc = crate::value::loads(&text).map_err(|e| HintError::py("JSONDecodeError", e))?;
+
+    let out = if rel.ends_with(".json") {
+        let mut doc =
+            crate::value::loads(&text).map_err(|e| HintError::py("JSONDecodeError", e))?;
         if !doc.is_dict() {
-            return core::fail("HINT_ARTIFACT_HEADER_UNSUPPORTED", format!("JSON 최상위가 사전이 아니라 경고 키를 넣을 수 없다: {rel}"), None);
+            return core::fail(
+                "HINT_ARTIFACT_HEADER_UNSUPPORTED",
+                format!("JSON 최상위가 사전이 아니라 경고 키를 넣을 수 없다: {rel}"),
+                None,
+            );
         }
         doc.set(UNVERIFIED_HEADER_KEY, line.clone());
         std::fs::write(&path, core::dumps(&doc)).map_err(|e| core::io_err(&e, &path))?;
-        out = jd! {"style" => "json-key", "key" => UNVERIFIED_HEADER_KEY, "text" => line};
+        jd! {"style" => "json-key", "key" => UNVERIFIED_HEADER_KEY, "text" => line}
     } else if text.starts_with("#!") {
         let (first, rest) = match text.split_once('\n') {
             Some((a, b)) => (a, b),
             None => (text.as_str(), ""),
         };
-        std::fs::write(&path, format!("{first}\n# {line}\n{rest}")).map_err(|e| core::io_err(&e, &path))?;
-        out = jd! {"style" => "comment", "line" => 2, "text" => format!("# {line}"), "why_line_2" => "shebang 보존"};
+        std::fs::write(&path, format!("{first}\n# {line}\n{rest}"))
+            .map_err(|e| core::io_err(&e, &path))?;
+        jd! {"style" => "comment", "line" => 2, "text" => format!("# {line}"), "why_line_2" => "shebang 보존"}
     } else if re_dockerfile_directive().is_match(&text) {
         let lines: Vec<&str> = text.split('\n').collect();
         let k = directive_index(&lines);
@@ -521,11 +655,11 @@ pub fn _insert_header(payload: &Path, rel: &str, reason: &str, generated_by: &st
         all.push(&hl);
         all.extend_from_slice(&lines[k..]);
         std::fs::write(&path, all.join("\n")).map_err(|e| core::io_err(&e, &path))?;
-        out = jd! {"style" => "comment", "line" => (k + 1) as i64, "text" => hl.clone(), "why_line_2" => "Dockerfile 파서 지시자 보존"};
+        jd! {"style" => "comment", "line" => (k + 1) as i64, "text" => hl.clone(), "why_line_2" => "Dockerfile 파서 지시자 보존"}
     } else {
         std::fs::write(&path, format!("# {line}\n{text}")).map_err(|e| core::io_err(&e, &path))?;
-        out = jd! {"style" => "comment", "line" => 1, "text" => format!("# {line}")};
-    }
+        jd! {"style" => "comment", "line" => 1, "text" => format!("# {line}")}
+    };
     chmod(&path, mode)?;
     Ok(out)
 }
@@ -548,7 +682,10 @@ pub struct _EvOverlay {
 }
 impl _EvOverlay {
     pub fn new(base: &J, over: &Map) -> _EvOverlay {
-        _EvOverlay { base: base.clone(), over: over.clone() }
+        _EvOverlay {
+            base: base.clone(),
+            over: over.clone(),
+        }
     }
     /// The merged evidence value.
     pub fn view(&self) -> J {
@@ -579,7 +716,11 @@ pub fn _log_signatures(text: &str) -> HR<Vec<String>> {
 /// `_patch_declared` — declared target archs / model modules / shared files.
 pub fn _patch_declared(text: &str, trigger: Option<&str>) -> HR<J> {
     let trig = trigger.unwrap_or("");
-    let mut mods: Vec<String> = re_model_module().findall(text).into_iter().filter(|m| !MODEL_MODULE_GENERIC.contains(&m.as_str())).collect();
+    let mut mods: Vec<String> = re_model_module()
+        .findall(text)
+        .into_iter()
+        .filter(|m| !MODEL_MODULE_GENERIC.contains(&m.as_str()))
+        .collect();
     mods.sort();
     mods.dedup();
     let mut shared: Vec<String> = re_vllm_py_path()
@@ -618,18 +759,37 @@ pub fn _fired_text(sigs: &[String], counts: &J, fired: Option<bool>) -> HR<Strin
         let mut top = cnt.clone();
         top.sort_by(|a, b| {
             let (va, vb) = (a.1.as_f64().unwrap_or(0.0), b.1.as_f64().unwrap_or(0.0));
-            vb.partial_cmp(&va).unwrap_or(std::cmp::Ordering::Equal).then(pos(&a.0).cmp(&pos(&b.0)))
+            vb.partial_cmp(&va)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(pos(&a.0).cmp(&pos(&b.0)))
         });
-        let shown: Vec<String> =
-            top.iter().take(3).map(|(k, v)| format!("{} {}회", crate::value::py_repr(&core::head_chars(k, 48)), s(v))).collect();
+        let shown: Vec<String> = top
+            .iter()
+            .take(3)
+            .map(|(k, v)| {
+                format!(
+                    "{} {}회",
+                    crate::value::py_repr(&core::head_chars(k, 48)),
+                    s(v)
+                )
+            })
+            .collect();
         let mut out = format!("발화({}", shown.join(" · "));
         if top.len() > 3 {
             out.push_str(&format!(" 외 {}개", top.len() - 3));
         }
-        out.push_str(&format!(" · 서명 {}개 중 {}개 · 횟수 = 읽은 로그 전체 합)", sigs.len(), top.len()));
+        out.push_str(&format!(
+            " · 서명 {}개 중 {}개 · 횟수 = 읽은 로그 전체 합)",
+            sigs.len(),
+            top.len()
+        ));
         return Ok(out);
     }
-    Ok(if fired == Some(false) { format!("무발화(서명 {}개 전부 0회)", sigs.len()) } else { "발화 미판정".to_string() })
+    Ok(if fired == Some(false) {
+        format!("무발화(서명 {}개 전부 0회)", sigs.len())
+    } else {
+        "발화 미판정".to_string()
+    })
 }
 
 fn strs_of(j: &J) -> Vec<String> {
@@ -637,24 +797,46 @@ fn strs_of(j: &J) -> Vec<String> {
 }
 
 /// `_relevance` — (relevance, basis). `counts`: `J::Null` = None.
-pub fn _relevance(declared: &J, model: &J, sigs: &[String], fired: Option<bool>, n_logs: i64, counts: &J) -> HR<(String, String)> {
+pub fn _relevance(
+    declared: &J,
+    model: &J,
+    sigs: &[String],
+    fired: Option<bool>,
+    n_logs: i64,
+    counts: &J,
+) -> HR<(String, String)> {
     let darchs = strs_of(&declared["archs"]);
     let dmods = strs_of(&declared["modules"]);
     let mut tgt: Vec<String> = darchs.clone();
     tgt.extend(dmods.iter().map(|m| format!("models/{m}")));
-    let tgt_txt = if tgt.is_empty() { "없음".to_string() } else { J::from(tgt.clone()).repr() };
+    let tgt_txt = if tgt.is_empty() {
+        "없음".to_string()
+    } else {
+        J::from(tgt.clone()).repr()
+    };
     if !g(model, "observed").truthy() {
-        return Ok(("unknown".into(), format!("① 모델 config 미관측({}) · 선언 {tgt_txt}", s(&g(model, "source")))));
+        return Ok((
+            "unknown".into(),
+            format!(
+                "① 모델 config 미관측({}) · 선언 {tgt_txt}",
+                s(&g(model, "source"))
+            ),
+        ));
     }
     if tgt.is_empty() {
-        return Ok(("unknown".into(), "① 패치 헤더·본문에 대상 선언(model-trigger 아키텍처 · vllm/models/<model_type>) 없음".into()));
+        return Ok((
+            "unknown".into(),
+            "① 패치 헤더·본문에 대상 선언(model-trigger 아키텍처 · vllm/models/<model_type>) 없음"
+                .into(),
+        ));
     }
     let mut archs: Vec<String> = strs_of(&or_list(g(model, "architectures")));
     archs.sort();
     archs.dedup();
     let mtype = g(model, "model_type");
     let general = g(declared, "general").truthy();
-    let matched = darchs.iter().any(|a| archs.contains(a)) || (mtype.truthy() && dmods.iter().any(|m| J::str(m.clone()) == mtype));
+    let matched = darchs.iter().any(|a| archs.contains(a))
+        || (mtype.truthy() && dmods.iter().any(|m| J::str(m.clone()) == mtype));
     let d1 = format!(
         "① 선언 {} {} 셀 모델(architectures {} · model_type {}){}",
         J::from(tgt.clone()).repr(),
@@ -664,24 +846,46 @@ pub fn _relevance(declared: &J, model: &J, sigs: &[String], fired: Option<bool>,
         if general { " · 범용 선언" } else { "" }
     );
     if sigs.is_empty() {
-        return Ok(("unknown".into(), format!("{d1} · ② 패치가 심는 logger 발화 서명 없음(발화 미관측)")));
+        return Ok((
+            "unknown".into(),
+            format!("{d1} · ② 패치가 심는 logger 발화 서명 없음(발화 미관측)"),
+        ));
     }
     if n_logs == 0 {
-        return Ok(("unknown".into(), format!("{d1} · ② 엔진 로그 미관측(서명 {}개를 대조할 로그 없음)", sigs.len())));
+        return Ok((
+            "unknown".into(),
+            format!(
+                "{d1} · ② 엔진 로그 미관측(서명 {}개를 대조할 로그 없음)",
+                sigs.len()
+            ),
+        ));
     }
     let fired_t = fired == Some(true);
     let d2 = if counts.is_null() {
-        format!("② 엔진 로그 {n_logs}개에서 서명 {}(서명 {}개 · 매치 서명 미기록)", if fired_t { "발화" } else { "무발화" }, sigs.len())
+        format!(
+            "② 엔진 로그 {n_logs}개에서 서명 {}(서명 {}개 · 매치 서명 미기록)",
+            if fired_t { "발화" } else { "무발화" },
+            sigs.len()
+        )
     } else {
-        format!("② 엔진 로그 {n_logs}개에서 서명 {}", _fired_text(sigs, counts, fired)?)
+        format!(
+            "② 엔진 로그 {n_logs}개에서 서명 {}",
+            _fired_text(sigs, counts, fired)?
+        )
     };
     if matched && fired_t {
         return Ok(("required".into(), format!("{d1} · {d2}")));
     }
     if !matched && !fired_t && !general {
-        return Ok(("inactive-inferred".into(), format!("{d1} · {d2} — 적용됐으나 이 모델에서 돌지 않은 것으로 **추론**(확정 ✗)")));
+        return Ok((
+            "inactive-inferred".into(),
+            format!("{d1} · {d2} — 적용됐으나 이 모델에서 돌지 않은 것으로 **추론**(확정 ✗)"),
+        ));
     }
-    Ok(("unknown".into(), format!("{d1} · {d2} — 두 신호가 한 방향을 가리키지 않는다")))
+    Ok((
+        "unknown".into(),
+        format!("{d1} · {d2} — 두 신호가 한 방향을 가리키지 않는다"),
+    ))
 }
 
 /// `_default_basis`.
@@ -709,7 +913,10 @@ pub fn _default_basis(slot: &str, row: &J, name: &str) -> HR<String> {
 /// `_compose_volumes` — relative host dir → container path.
 pub fn _compose_volumes(text: &str) -> HR<J> {
     static C: OnceLock<Re> = OnceLock::new();
-    let re = re_cached(&C, r#"(?m)^\s*-\s*['"]?\./([A-Za-z0-9_.-]+)/?:(/[A-Za-z0-9_./-]+)"#);
+    let re = re_cached(
+        &C,
+        r#"(?m)^\s*-\s*['"]?\./([A-Za-z0-9_.-]+)/?:(/[A-Za-z0-9_./-]+)"#,
+    );
     let mut out = Map::new();
     for m in re.finditer(text) {
         let k = regex::group(&m, 1).unwrap_or("");
@@ -723,7 +930,12 @@ pub fn _compose_volumes(text: &str) -> HR<J> {
 pub const _PARENT_PREFIX: &str = "artifacts/build_recipe/parent-source-core/";
 
 /// `_marked_leaf_matches_frozen` (signature: `bytes` → `&[u8]`; no caller outside this part).
-pub fn _marked_leaf_matches_frozen(shipped: &[u8], frozen: &[u8], target: &str, mark: &J) -> HR<bool> {
+pub fn _marked_leaf_matches_frozen(
+    shipped: &[u8],
+    frozen: &[u8],
+    target: &str,
+    mark: &J,
+) -> HR<bool> {
     if shipped == frozen {
         return Ok(!g(mark, "header").truthy());
     }
@@ -735,8 +947,14 @@ pub fn _marked_leaf_matches_frozen(shipped: &[u8], frozen: &[u8], target: &str, 
     {
         return Ok(false);
     }
-    let Some(line) = header.get_str("text").map(str::to_string) else { return Ok(false) };
-    if !line.starts_with("# ⚠ generated-unverified — ") || !line.ends_with(" · 생성: renderer") || line.contains('\n') || line.contains('\r') {
+    let Some(line) = header.get_str("text").map(str::to_string) else {
+        return Ok(false);
+    };
+    if !line.starts_with("# ⚠ generated-unverified — ")
+        || !line.ends_with(" · 생성: renderer")
+        || line.contains('\n')
+        || line.contains('\r')
+    {
         return Ok(false);
     }
     let text = utf8_strict(frozen.to_vec())?;
@@ -757,9 +975,19 @@ pub fn _marked_leaf_matches_frozen(shipped: &[u8], frozen: &[u8], target: &str, 
     Ok(shipped == all.join("\n").as_bytes())
 }
 
-pub const _LITE_TOOL_LOAD_FLAGS: [&str; 8] = ["--dataset-name", "--random-input-len", "--random-output-len", "--random-range-ratio", "--ignore-eos", "--trust-remote-code", "--max-concurrency", "--request-rate"];
+pub const _LITE_TOOL_LOAD_FLAGS: [&str; 8] = [
+    "--dataset-name",
+    "--random-input-len",
+    "--random-output-len",
+    "--random-range-ratio",
+    "--ignore-eos",
+    "--trust-remote-code",
+    "--max-concurrency",
+    "--request-rate",
+];
 pub const SMOKE_INFERENCE_REQUESTS: i64 = 1;
 /// The native serve owner = its Rust launcher (plan_26111615 D4 · recipients run `bash <launcher>`, never Python).
-pub const REL_NATIVE_SERVE: &str = ".claude/skills/upstream-version-watch/scripts/native_multinode_serve.sh";
+pub const REL_NATIVE_SERVE: &str =
+    ".claude/skills/upstream-version-watch/scripts/native_multinode_serve.sh";
 
 include!("a3/ctx.rs");

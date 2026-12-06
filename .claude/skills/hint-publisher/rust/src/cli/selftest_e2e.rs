@@ -14,7 +14,11 @@ use crate::{io, jd, jl};
 
 // ── 소유 실행파일 ──────────────────────────────────────────────────────────────────────────────
 fn code_root() -> PathBuf {
-    core::skill_dir().ancestors().nth(3).map(Path::to_path_buf).unwrap_or_default()
+    core::skill_dir()
+        .ancestors()
+        .nth(3)
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 /// The fixture repository links the owner launchers (`<stem>.sh`) the way the original links the owner `.py` files. A
@@ -23,7 +27,10 @@ fn code_root() -> PathBuf {
 /// executables for the duration of the self-test (only when the caller did not set them).
 pub(super) fn owner_bin_env() -> EnvGuard {
     let root = code_root();
-    let own = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let own = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
     let cands: Vec<(&str, PathBuf)> = vec![
         ("COMPLETION_GATE_BIN", root.join(".claude/rust/policy-gate/target/release/completion_gate")),
         ("DOC_NAMING_BIN", root.join(".claude/rust/policy-gate/target/release/doc_naming")),
@@ -40,7 +47,10 @@ pub(super) fn owner_bin_env() -> EnvGuard {
             pairs.push((k.to_string(), core::posix(&p)));
         }
     }
-    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     EnvGuard::set(&refs)
 }
 
@@ -89,8 +99,12 @@ fn pth(v: &J) -> PathBuf {
 }
 fn set_mtime(p: &Path, epoch: i64) -> HR<()> {
     let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(epoch as u64);
-    let f = std::fs::File::options().write(true).open(p).map_err(|e| ioe(e, p))?;
-    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t)).map_err(|e| ioe(e, p))
+    let f = std::fs::File::options()
+        .write(true)
+        .open(p)
+        .map_err(|e| ioe(e, p))?;
+    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t))
+        .map_err(|e| ioe(e, p))
 }
 fn copy2(src: &Path, dst: &Path) -> HR<()> {
     std::fs::copy(src, dst).map_err(|e| ioe(e, src))?;
@@ -103,7 +117,10 @@ fn copy2(src: &Path, dst: &Path) -> HR<()> {
 }
 fn copytree(src: &Path, dst: &Path, skip: &[&str]) -> HR<()> {
     mkdirs(dst)?;
-    let mut ents: Vec<_> = std::fs::read_dir(src).map_err(|e| ioe(e, src))?.flatten().collect();
+    let mut ents: Vec<_> = std::fs::read_dir(src)
+        .map_err(|e| ioe(e, src))?
+        .flatten()
+        .collect();
     ents.sort_by_key(|e| e.file_name());
     for e in ents {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -124,7 +141,12 @@ fn copytree(src: &Path, dst: &Path, skip: &[&str]) -> HR<()> {
     Ok(())
 }
 
-pub(super) fn _fx_git_env(repo: &Path, args: &[&str], env: &[(String, String)], check: bool) -> HR<core::Proc> {
+pub(super) fn _fx_git_env(
+    repo: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    check: bool,
+) -> HR<core::Proc> {
     let mail = ["fixture", "example.invalid"].join("@");
     let mut e: Vec<(String, String)> = vec![
         ("GIT_AUTHOR_NAME".into(), "fixture".into()),
@@ -136,16 +158,38 @@ pub(super) fn _fx_git_env(repo: &Path, args: &[&str], env: &[(String, String)], 
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
     ];
     e.extend(env.iter().cloned());
-    let mut argv = sv(&["git", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false", "-c", "init.defaultBranch=multi-node"]);
+    let mut argv = sv(&[
+        "git",
+        "-c",
+        "tag.gpgSign=false",
+        "-c",
+        "commit.gpgSign=false",
+        "-c",
+        "init.defaultBranch=multi-node",
+    ]);
     argv.extend(args.iter().map(|s| s.to_string()));
-    let o = core::run_capture(&argv, Some(repo), &e, &[], None).map_err(|x| py("FileNotFoundError", x))?;
-    let un = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").replace('\r', "\n");
-    let r = core::Proc { returncode: o.returncode, stdout: un(&o.stdout), stderr: un(&o.stderr) };
+    let o = core::run_capture(&argv, Some(repo), &e, &[], None)
+        .map_err(|x| py("FileNotFoundError", x))?;
+    let un = |b: &[u8]| {
+        String::from_utf8_lossy(b)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    let r = core::Proc {
+        returncode: o.returncode,
+        stdout: un(&o.stdout),
+        stderr: un(&o.stderr),
+    };
     if check && r.returncode != 0 {
         let head: Vec<&str> = args.iter().take(3).copied().collect();
         return Err(py(
             "RuntimeError",
-            format!("fixture git {} rc={}: {}", util::tuple_repr(&head), r.returncode, core::tail_chars(&r.stderr, 400)),
+            format!(
+                "fixture git {} rc={}: {}",
+                util::tuple_repr(&head),
+                r.returncode,
+                core::tail_chars(&r.stderr, 400)
+            ),
         ));
     }
     Ok(r)
@@ -166,7 +210,14 @@ pub(super) struct FakeDocker {
 impl FakeDocker {
     pub fn calls(&self) -> Vec<Vec<String>> {
         let text = std::fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default();
-        text.lines().map(|l| l.split('\u{1f}').filter(|x| !x.is_empty()).map(str::to_string).collect()).collect()
+        text.lines()
+            .map(|l| {
+                l.split('\u{1f}')
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -182,19 +233,37 @@ pub(super) fn _fx_docker(td: &Path, state: &J) -> HR<FakeDocker> {
     if let Some(m) = state["images"].as_dict() {
         for (i, (k, img)) in m.iter().enumerate() {
             let base = dir.join(format!("img{i}"));
-            write(&base.with_extension("json"), &crate::value::dumps_default(&jl![img.clone()]))?;
+            write(
+                &base.with_extension("json"),
+                &crate::value::dumps_default(&jl![img.clone()]),
+            )?;
             for (ext, key) in [("id", "Id"), ("created", "Created")] {
                 let v = &img[key];
-                write(&base.with_extension(ext), &if v.truthy() { format!("{}\n", v.display()) } else { String::new() })?;
+                write(
+                    &base.with_extension(ext),
+                    &if v.truthy() {
+                        format!("{}\n", v.display())
+                    } else {
+                        String::new()
+                    },
+                )?;
             }
-            inspect_cases.push_str(&format!("    {}) d={} ;;\n", sq(k), sq(&core::posix(&base))));
+            inspect_cases.push_str(&format!(
+                "    {}) d={} ;;\n",
+                sq(k),
+                sq(&core::posix(&base))
+            ));
         }
     }
     if let Some(m) = state["history"].as_dict() {
         for (i, (k, h)) in m.iter().enumerate() {
             let f = dir.join(format!("hist{i}.txt"));
             write(&f, &h.display())?;
-            history_cases.push_str(&format!("    {}) cat {}; exit 0 ;;\n", sq(k), sq(&core::posix(&f))));
+            history_cases.push_str(&format!(
+                "    {}) cat {}; exit 0 ;;\n",
+                sq(k),
+                sq(&core::posix(&f))
+            ));
         }
     }
     let script = format!(
@@ -213,10 +282,18 @@ pub(super) fn _fx_docker(td: &Path, state: &J) -> HR<FakeDocker> {
     write(&exe, &script)?;
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).map_err(|e| ioe(e, &exe))?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| ioe(e, &exe))?;
     }
-    let path = format!("{}:{}", core::posix(&dir), std::env::var("PATH").unwrap_or_default());
-    Ok(FakeDocker { dir, _path: EnvGuard::set(&[("PATH", &path)]) })
+    let path = format!(
+        "{}:{}",
+        core::posix(&dir),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    Ok(FakeDocker {
+        dir,
+        _path: EnvGuard::set(&[("PATH", &path)]),
+    })
 }
 
 /// `_fx_tree(root)`: every regular file (not a symlink · not under `.git` · not `ACTIVE`) → bytes.
@@ -263,7 +340,11 @@ fn link_owner(repo: &Path, root: &Path, rel: &str) -> HR<()> {
             std::os::unix::fs::symlink(&ls, &ld).map_err(|e| ioe(e, &ld))?;
         }
         if !ls.is_file() && !root.join(rel).is_file() {
-            return core::fail("HINT_OWNER_MODULE_MISSING", format!("자체검사 소유 모듈 부재: {rel}"), None);
+            return core::fail(
+                "HINT_OWNER_MODULE_MISSING",
+                format!("자체검사 소유 모듈 부재: {rel}"),
+                None,
+            );
         }
     }
     Ok(())
@@ -300,22 +381,29 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
         let (src, dst) = (root.join(t), repo.join(t));
         if src.is_dir() && !dst.exists() {
             mkdirs(dst.parent().unwrap())?;
-            std::os::unix::fs::symlink(std::fs::canonicalize(&src).unwrap_or(src), &dst).map_err(|e| ioe(e, &dst))?;
+            std::os::unix::fs::symlink(std::fs::canonicalize(&src).unwrap_or(src), &dst)
+                .map_err(|e| ioe(e, &dst))?;
         }
     }
     // 의도된 차이: evidence 픽스처는 campaign_init 을 사본(.py)으로 둔다 — Rust 는 그 launcher 를 부르므로 launcher 도 사본으로 둔다
     //   (사본 옆 .py 가 호환 경로의 소유자다 · CAMPAIGN_READ_COMPAT_OWNER 기본값).
     let ci_sh = core::REL_CAMPAIGN_INIT.to_string();
     if root.join(&ci_sh).is_file() && !repo.join(&ci_sh).exists() {
-        std::fs::copy(root.join(&ci_sh), repo.join(&ci_sh)).map_err(|e| ioe(e, &repo.join(&ci_sh)))?;
+        std::fs::copy(root.join(&ci_sh), repo.join(&ci_sh))
+            .map_err(|e| ioe(e, &repo.join(&ci_sh)))?;
     }
     // 의도된 차이: 원본 소유 모듈은 `Path(__file__).resolve()` 로 자기 체크아웃의 `.claude/schemas` 를 읽는다(심링크를 따라간다) —
     //   native 소유 실행파일은 저장소 루트 아래 `.claude/schemas` 를 읽으므로 같은 스키마를 링크로 둔다(코드 평면 · 데이터 아님).
     let schemas = repo.join(".claude/schemas");
     if root.join(".claude/schemas").is_dir() && !schemas.exists() {
-        std::os::unix::fs::symlink(root.join(".claude/schemas"), &schemas).map_err(|e| ioe(e, &schemas))?;
+        std::os::unix::fs::symlink(root.join(".claude/schemas"), &schemas)
+            .map_err(|e| ioe(e, &schemas))?;
     }
-    copytree(&core::templates_dir(), &repo.join(core::REL_SKILL).join("templates"), &[])?;
+    copytree(
+        &core::templates_dir(),
+        &repo.join(core::REL_SKILL).join("templates"),
+        &[],
+    )?;
     let out = repo.join("output/multi");
     let models = td.join("models");
     let man = read(&out.join("manifest.yaml"))?;
@@ -326,7 +414,7 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
             core::posix(&models)
         ),
     )?;
-    write_b(&repo.join(_FX_LOG_REL), _FX_LOG().as_bytes())?;
+    write_b(&repo.join(_FX_LOG_REL), _fx_log().as_bytes())?;
     let lvl = repo.join("output/multi/benchlog/sweep_c1-a/level_01/bench_c1-a.json");
     let mut lv = load(&lvl)?;
     for (k, v) in [
@@ -361,9 +449,20 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
         &out.join("envs/.env.cluster"),
         &format!("MASTER_HOST_IP={ip}\nSLAVE_HOST_IP=node-sub-fixture\nSSH_USER=opfixture\nMAX_JOBS=4\nRAY_PORT=6379\n"),
     )?;
-    write(&out.join("envs/.env.interconnect"), "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\nNCCL_IB_DISABLE=1\n")?;
+    write(
+        &out.join("envs/.env.interconnect"),
+        "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\nNCCL_IB_DISABLE=1\n",
+    )?;
     let mut envs: Vec<PathBuf> = std::fs::read_dir(out.join("envs"))
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".env"))).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".env"))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     envs.push(out.join(".env"));
     for env_p in envs {
@@ -383,7 +482,10 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
          COPY requirements.txt /tmp/requirements.txt\nCOPY build_patches_src/ /tmp/build_patches_src/\n\
          COPY build_patches/ /tmp/build_patches/\n",
     )?;
-    write(&out.join("Dockerfile"), "FROM wheel\nARG VLLM_VERSION=0.0.1\nCOPY requirements.txt /tmp/r.txt\n")?;
+    write(
+        &out.join("Dockerfile"),
+        "FROM wheel\nARG VLLM_VERSION=0.0.1\nCOPY requirements.txt /tmp/r.txt\n",
+    )?;
     write(&out.join("requirements.txt"), "transformers<5.15.0\n")?;
     for d in ["build_patches_src", "build_patches"] {
         mkdirs(&out.join(d))?;
@@ -392,9 +494,19 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
         &out.join("build_patches_src/50-port.sh"),
         "#!/bin/bash\n# model-trigger : OtherModel\n: \"${SM12X_PORT:=0}\"\nif [ \"${SM12X_PORT}\" != \"1\" ]; then\n    echo \"skip\"\n    exit 0\nfi\n",
     )?;
-    write(&out.join("build_patches_src/60-fixture-patch.sh"), "#!/bin/bash\n# fixture patch: PLE 게이트 완화\n# gate : 없음\n")?;
-    write(&out.join("build_patches/10-shared.sh"), "#!/bin/bash\n# model-trigger : 공유 이미지 arch-enablement\n")?;
-    if let Some(img) = fx.get_mut("docker").and_then(|d| d.get_mut("images")).and_then(|i| i.get_mut(evidence::_DIGEST)) {
+    write(
+        &out.join("build_patches_src/60-fixture-patch.sh"),
+        "#!/bin/bash\n# fixture patch: PLE 게이트 완화\n# gate : 없음\n",
+    )?;
+    write(
+        &out.join("build_patches/10-shared.sh"),
+        "#!/bin/bash\n# model-trigger : 공유 이미지 arch-enablement\n",
+    )?;
+    if let Some(img) = fx
+        .get_mut("docker")
+        .and_then(|d| d.get_mut("images"))
+        .and_then(|i| i.get_mut(evidence::_DIGEST))
+    {
         img.set("Created", "2026-01-01T00:00:00Z");
     }
     let docs: Vec<(String, String)> = vec![
@@ -413,7 +525,10 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
     for (rel, body) in &docs {
         write(&repo.join(rel), body)?;
     }
-    write(&repo.join(core::REL_CENTRAL_FLAG), "픽스처 — 이 체크아웃이 자기 원격의 hint 색인·배포 권위다.\n")?;
+    write(
+        &repo.join(core::REL_CENTRAL_FLAG),
+        "픽스처 — 이 체크아웃이 자기 원격의 hint 색인·배포 권위다.\n",
+    )?;
     _fx_git(&repo, &["init", "-q"])?;
     write(&repo.join("README.fixture"), "fixture\n")?;
     _fx_git(&repo, &["add", "README.fixture"])?;
@@ -422,13 +537,41 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
     _fx_git(td, &["init", "-q", "--bare", &core::posix(&bare)])?;
     _fx_git(&repo, &["remote", "add", "origin", &core::posix(&bare)])?;
     let mail = ["fixture", "example.invalid"].join("@");
-    for (k, v) in [("user.name", "fixture"), ("user.email", mail.as_str()), ("commit.gpgSign", "false")] {
+    for (k, v) in [
+        ("user.name", "fixture"),
+        ("user.email", mail.as_str()),
+        ("commit.gpgSign", "false"),
+    ] {
         _fx_git(&repo, &["config", k, v])?;
     }
-    let guide = branch::selftest_guide(&repo, Some(branch::BRANCH_FORMAT), None, branch::FX_GUIDE_BODY, None)?;
-    _fx_git(&repo, &["push", "-q", "origin", &format!("{guide}:{}", core::HINT_BRANCH_REF)])?;
-    _fx_git(&repo, &["remote", "add", "gh", "https://fixture.invalid/hint.git"])?;
-    _fx_git(&repo, &["config", &format!("url.{}.insteadOf", core::posix(&bare)), "https://fixture.invalid/hint.git"])?;
+    let guide = branch::selftest_guide(
+        &repo,
+        Some(branch::BRANCH_FORMAT),
+        None,
+        branch::FX_GUIDE_BODY,
+        None,
+    )?;
+    _fx_git(
+        &repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{guide}:{}", core::HINT_BRANCH_REF),
+        ],
+    )?;
+    _fx_git(
+        &repo,
+        &["remote", "add", "gh", "https://fixture.invalid/hint.git"],
+    )?;
+    _fx_git(
+        &repo,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", core::posix(&bare)),
+            "https://fixture.invalid/hint.git",
+        ],
+    )?;
     fx.set("bare", core::posix(&bare));
     fx.set("models", core::posix(&models));
     fx.set("guide", guide);
@@ -438,20 +581,44 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
 /// AC6 — old 5-segment annotated tag (local · remote), a remote-only tag without a local object, a remote lightweight tag.
 pub(super) fn _fx_legacy_remote(td: &Path, repo: &Path, bare: &Path) -> HR<J> {
     let old = "hint/0.9.0/fixture-model-nvfp4/gb10x2-cluster-native/len4096-kvauto-plemmap";
-    _fx_git(repo, &["tag", "-a", "-m", "옛 brief — 노드축 옛 문법", old, "HEAD"])?;
-    _fx_git(repo, &["push", "-q", "origin", &format!("refs/tags/{old}:refs/tags/{old}")])?;
+    _fx_git(
+        repo,
+        &["tag", "-a", "-m", "옛 brief — 노드축 옛 문법", old, "HEAD"],
+    )?;
+    _fx_git(
+        repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("refs/tags/{old}:refs/tags/{old}"),
+        ],
+    )?;
     let foreign = td.join("foreign");
-    _fx_git(td, &["clone", "-q", &core::posix(bare), &core::posix(&foreign)])?;
+    _fx_git(
+        td,
+        &["clone", "-q", &core::posix(bare), &core::posix(&foreign)],
+    )?;
     write(&foreign.join("x.txt"), "타 PC\n")?;
     _fx_git(&foreign, &["add", "x.txt"])?;
     _fx_git(&foreign, &["commit", "-q", "-m", "foreign"])?;
-    let remote_only = "hint/0.9.0/other-model/gb10-1g1n-main-native/qbf16-len2048-kvauto-plenone-specoff-graph";
+    let remote_only =
+        "hint/0.9.0/other-model/gb10-1g1n-main-native/qbf16-len2048-kvauto-plenone-specoff-graph";
     let lightweight = "hint/0.8.0/lw-model/gb10-sim-h100/qfp8-len1024-kvfp8";
-    _fx_git(&foreign, &["tag", "-a", "-m", "타 PC 발행", remote_only, "HEAD"])?;
+    _fx_git(
+        &foreign,
+        &["tag", "-a", "-m", "타 PC 발행", remote_only, "HEAD"],
+    )?;
     _fx_git(&foreign, &["tag", lightweight, "HEAD"])?;
     _fx_git(
         &foreign,
-        &["push", "-q", "origin", &format!("refs/tags/{remote_only}:refs/tags/{remote_only}"), &format!("refs/tags/{lightweight}:refs/tags/{lightweight}")],
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("refs/tags/{remote_only}:refs/tags/{remote_only}"),
+            &format!("refs/tags/{lightweight}:refs/tags/{lightweight}"),
+        ],
     )?;
     Ok(jd! {"old" => old, "remote_only" => remote_only, "lightweight" => lightweight})
 }
@@ -460,7 +627,9 @@ fn _fx_quote(val: &str) -> String {
     if val.is_empty() {
         return "(빈 값)".into();
     }
-    if val.chars().any(|ch| ",:#\"'".contains(ch)) || val.chars().next().is_some_and(|c| "[{|>&*!".contains(c)) {
+    if val.chars().any(|ch| ",:#\"'".contains(ch))
+        || val.chars().next().is_some_and(|c| "[{|>&*!".contains(c))
+    {
         let q = if !val.contains('\'') { '\'' } else { '"' };
         return format!("{q}{val}{q}");
     }
@@ -468,7 +637,12 @@ fn _fx_quote(val: &str) -> String {
 }
 
 fn testlog_stem() -> String {
-    _FX_TESTLOG.rsplit('/').next().unwrap_or("").trim_end_matches(".md").to_string()
+    _FX_TESTLOG
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(".md")
+        .to_string()
 }
 fn log_name() -> String {
     util::py_basename(_FX_LOG_REL)
@@ -492,8 +666,16 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
     let facts = template::load_snapshot(&draft.join("inputs").join(template::FACTS_SNAPSHOT))?;
     let stem = testlog_stem();
     let src = excerpt_text(repo, draft, &stem, None, false)?;
-    let wall_line = src.split('\n').find(|l| l.contains(_FX_WALL_SIG)).ok_or_else(|| py("StopIteration", ""))?.to_string();
-    let diag_line = src.split('\n').find(|l| l.contains(_FX_MISDIAG_SIG)).ok_or_else(|| py("StopIteration", ""))?.to_string();
+    let wall_line = src
+        .split('\n')
+        .find(|l| l.contains(_FX_WALL_SIG))
+        .ok_or_else(|| py("StopIteration", ""))?
+        .to_string();
+    let diag_line = src
+        .split('\n')
+        .find(|l| l.contains(_FX_MISDIAG_SIG))
+        .ok_or_else(|| py("StopIteration", ""))?
+        .to_string();
     let mut counter: BTreeMap<&str, i64> = BTreeMap::new();
     let mut nid = |prefix: &'static str| -> String {
         let n = counter.entry(prefix).or_insert(0);
@@ -504,9 +686,21 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
         if kind == "value-status" {
             let mut out = Vec::new();
             for c in facts["value_status_candidates"].items() {
-                let status = if c["candidate_status"].truthy() { c["candidate_status"].display() } else { "inherited".into() };
-                let why = if status == "declared-requirement" { "픽스처 — 빼면 W1 이 다시 난다" } else { "픽스처 — 이 셀에서 조정 기록 없음" };
-                let val = if c["value"].is_null() { String::new() } else { c["value"].display() };
+                let status = if c["candidate_status"].truthy() {
+                    c["candidate_status"].display()
+                } else {
+                    "inherited".into()
+                };
+                let why = if status == "declared-requirement" {
+                    "픽스처 — 빼면 W1 이 다시 난다"
+                } else {
+                    "픽스처 — 이 셀에서 조정 기록 없음"
+                };
+                let val = if c["value"].is_null() {
+                    String::new()
+                } else {
+                    c["value"].display()
+                };
                 out.push(format!(
                     "```hint-event\n{}\n```",
                     [
@@ -545,9 +739,19 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
                 "현재지위: 반증".into(),
                 format!("출처: [{stem} §3]"),
             ],
-            "rejected" => vec!["kind: rejected".into(), "시도: 백엔드 명시".into(), "기각사유: 가드와 충돌".into(), format!("출처: [{stem} §2]")],
+            "rejected" => vec![
+                "kind: rejected".into(),
+                "시도: 백엔드 명시".into(),
+                "기각사유: 가드와 충돌".into(),
+                format!("출처: [{stem} §2]"),
+            ],
             "open-question" => {
-                vec!["kind: open-question".into(), "물음: cold TTFT 이상치".into(), "현재상태: 미설명".into(), format!("출처: [{stem} §4]")]
+                vec![
+                    "kind: open-question".into(),
+                    "물음: cold TTFT 이상치".into(),
+                    "현재상태: 미설명".into(),
+                    format!("출처: [{stem} §4]"),
+                ]
             }
             other => return vec![format!("<<KeyError {other}>>")],
         };
@@ -570,7 +774,12 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
     };
     let log_excerpt = log_rows.iter().position(|r| r == "Loading 100%").map(|i| {
         let la = i + 1;
-        format!("> [원문] {ln} §L{la}-{}\n> {}\n> {}", la + 1, log_rows[la - 1], log_rows[la])
+        format!(
+            "> [원문] {ln} §L{la}-{}\n> {}\n> {}",
+            la + 1,
+            log_rows[la - 1],
+            log_rows[la]
+        )
     });
     let todo: Vec<J> = template::prompts(&payload)?;
     let chap_re = crate::regex::Re::new(r"^## (\d+\.\d+) ");
@@ -590,18 +799,41 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
             let ch = chapter.clone().unwrap_or_else(|| "None".into());
             let p = todo
                 .iter()
-                .find(|p| p["file"].as_str() == Some(name.as_str()) && chapter.as_deref().is_some_and(|c| p["section"].as_str() == Some(c)))
+                .find(|p| {
+                    p["file"].as_str() == Some(name.as_str())
+                        && chapter
+                            .as_deref()
+                            .is_some_and(|c| p["section"].as_str() == Some(c))
+                })
                 .cloned()
                 .unwrap_or_else(|| jd! {"blocks" => J::dict(), "excerpts_required" => 0});
             if ch == "0.1" {
-                let m = if facts["measurement"].truthy() { facts["measurement"].clone() } else { J::dict() };
-                let v = if !m["decode_tps_conc1"].is_null() { m["decode_tps_conc1"].clone() } else { m["lite"]["gen_tps"].clone() };
-                let num = if !v.is_null() { format!("동시성 1 decode {} t/s", v.display()) } else { "판정점 수치는 03 표".into() };
-                out.push(format!("픽스처 모델을 GB10 1g2n cluster(TP=2)·v0.9.0 소스빌드로 서빙했다 — {num}."));
-                out.push("가장 비싼 벽은 백엔드 가드 충돌(W1)이었고 백엔드 명시를 걷어 넘었다.".into());
+                let m = if facts["measurement"].truthy() {
+                    facts["measurement"].clone()
+                } else {
+                    J::dict()
+                };
+                let v = if !m["decode_tps_conc1"].is_null() {
+                    m["decode_tps_conc1"].clone()
+                } else {
+                    m["lite"]["gen_tps"].clone()
+                };
+                let num = if !v.is_null() {
+                    format!("동시성 1 decode {} t/s", v.display())
+                } else {
+                    "판정점 수치는 03 표".into()
+                };
+                out.push(format!(
+                    "픽스처 모델을 GB10 1g2n cluster(TP=2)·v0.9.0 소스빌드로 서빙했다 — {num}."
+                ));
+                out.push(
+                    "가장 비싼 벽은 백엔드 가드 충돌(W1)이었고 백엔드 명시를 걷어 넘었다.".into(),
+                );
                 continue;
             }
-            let mut parts = vec![format!("픽스처 저작 — {name} §{ch}: 계보 testlog 를 읽고 이 절의 질문에 답했다.")];
+            let mut parts = vec![format!(
+                "픽스처 저작 — {name} §{ch}: 계보 testlog 를 읽고 이 절의 질문에 답했다."
+            )];
             if ch == "1.2" {
                 parts.push(
                     "### 60-fixture-patch.sh\n재구성 결과라 적용 미관측이다 — PLE 게이트를 완화하는 픽스처 패치(W1 과 무관 · 폐기 조건: 업스트림 정식 지원)."
@@ -615,7 +847,11 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
             }
             let blocks = p["blocks"].as_dict().cloned().unwrap_or_default();
             for (kind, need) in blocks.iter() {
-                let n = if kind != "value-status" { py_int_or_zero(need).max(1) } else { 1 };
+                let n = if kind != "value-status" {
+                    py_int_or_zero(need).max(1)
+                } else {
+                    1
+                };
                 for _ in 0..n {
                     parts.extend(event(kind));
                 }
@@ -636,7 +872,11 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
     }
     for req in facts["agent_requests"].items() {
         if req.is_dict() && req["path"].truthy() {
-            let name = if req["name"].truthy() { req["name"].display() } else { util::py_basename(&req["path"].display()) };
+            let name = if req["name"].truthy() {
+                req["name"].display()
+            } else {
+                util::py_basename(&req["path"].display())
+            };
             let why = req.get("why").cloned().unwrap_or(J::Null).display();
             write(
                 &payload.join(req["path"].display()),
@@ -656,10 +896,13 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
 
 /// `_fx_factcheck(draft, st, **over)` — a valid pre-publication fact-check report; `over` breaks one field at a time.
 pub(super) fn _fx_factcheck(draft: &Path, st: &J, over: &[(&str, J)]) -> HR<J> {
-    let mut classes: Vec<J> = template::FACTCHECK_CLASSES().items().to_vec();
+    let mut classes: Vec<J> = template::factcheck_classes().items().to_vec();
     if classes.is_empty() {
-        if let Some(m) = template::FACTCHECK_CLASSES().as_dict() {
-            classes = m.keys().map(|k| k.parse::<i64>().map(J::from).unwrap_or_else(|_| J::from(k))).collect();
+        if let Some(m) = template::factcheck_classes().as_dict() {
+            classes = m
+                .keys()
+                .map(|k| k.parse::<i64>().map(J::from).unwrap_or_else(|_| J::from(k)))
+                .collect();
         }
     }
     classes.sort_by_key(|x| x.as_i64().unwrap_or(0));
@@ -719,7 +962,14 @@ pub(super) fn run_publish(repo: &Path, a: &Pub, docker: &J) -> HR<J> {
 }
 
 fn campaign_pub(utc: &str, out: Option<PathBuf>) -> Pub {
-    Pub { campaign: Some("c1".into()), cell: Some("c1-a".into()), generated_utc: utc.into(), out, remote_check: true, ..Default::default() }
+    Pub {
+        campaign: Some("c1".into()),
+        cell: Some("c1-a".into()),
+        generated_utc: utc.into(),
+        out,
+        remote_check: true,
+        ..Default::default()
+    }
 }
 
 #[derive(Default, Clone)]
@@ -735,7 +985,10 @@ pub(super) struct Cont {
 }
 
 fn cont(utc: &str) -> Cont {
-    Cont { generated_utc: utc.into(), ..Default::default() }
+    Cont {
+        generated_utc: utc.into(),
+        ..Default::default()
+    }
 }
 
 pub(super) fn run_continue(repo: &Path, draft: &Path, a: &Cont, docker: &J) -> HR<J> {
@@ -758,7 +1011,8 @@ pub(super) fn run_continue(repo: &Path, draft: &Path, a: &Cont, docker: &J) -> H
 }
 
 fn parse_args(argv: &[String]) -> HR<Args> {
-    super::parse_args(&mut build_parser(), argv).map_err(|error| py("SystemExit", error.exit_code().to_string()))
+    super::parse_args(&mut build_parser(), argv)
+        .map_err(|error| py("SystemExit", error.exit_code().to_string()))
 }
 
 /// `main([...])` with stdout and stderr captured.
@@ -791,15 +1045,23 @@ fn tuples_repr(v: &J) -> String {
 }
 
 fn has_pair(v: &J, a: &str, b: &str) -> bool {
-    v.items().iter().any(|t| t.at(0).as_str() == Some(a) && t.at(1).as_str() == Some(b))
+    v.items()
+        .iter()
+        .any(|t| t.at(0).as_str() == Some(a) && t.at(1).as_str() == Some(b))
 }
 
 fn blob_text(repo: &Path, anchor: &str, path: &str) -> HR<Option<String>> {
-    Ok(branch::read_blob_bytes(repo, anchor, path)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    Ok(branch::read_blob_bytes(repo, anchor, path)?
+        .map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
 
 fn blob_json(repo: &Path, anchor: &str, path: &str) -> HR<J> {
-    let t = blob_text(repo, anchor, path)?.ok_or_else(|| py("TypeError", "the JSON object must be str, bytes or bytearray, not NoneType"))?;
+    let t = blob_text(repo, anchor, path)?.ok_or_else(|| {
+        py(
+            "TypeError",
+            "the JSON object must be str, bytes or bytearray, not NoneType",
+        )
+    })?;
     crate::value::loads(&t).map_err(|e| py("JSONDecodeError", e))
 }
 
@@ -809,11 +1071,22 @@ fn fact_block(text: &str, key: &str) -> HR<String> {
 
 fn authored_lines(n: &str, text: &str) -> Vec<String> {
     let d = template::_Doc::parse(n, text);
-    d.lines.iter().enumerate().filter(|(i, _)| !d.masked.get(*i).copied().unwrap_or(false)).map(|(_, l)| l.clone()).collect()
+    d.lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !d.masked.get(*i).copied().unwrap_or(false))
+        .map(|(_, l)| l.clone())
+        .collect()
 }
 
 // ── 격리 E2E ───────────────────────────────────────────────────────────────────────────────────
-const E2E_ENV: [&str; 5] = ["GITHUB_TOKEN", "QUANT_MODEL_PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+const E2E_ENV: [&str; 5] = [
+    "GITHUB_TOKEN",
+    "QUANT_MODEL_PATH",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+];
 
 pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let _saved = EnvGuard::pop(&E2E_ENV);
@@ -830,7 +1103,15 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let res = match quiet(|| run_publish(&repo, &campaign_pub(_FX_PUBLISH_UTC, None), &rt)) {
         Ok(r) => r,
         Err(e) if !e.is_py() => {
-            c.ck(&format!("publish(campaign) 성공 — {}: {} → {}", e.code, h(&e.message, 600), e.remedy.clone().map_or("None".into(), |r| r)), false);
+            c.ck(
+                &format!(
+                    "publish(campaign) 성공 — {}: {} → {}",
+                    e.code,
+                    h(&e.message, 600),
+                    e.remedy.clone().unwrap_or("None".into())
+                ),
+                false,
+            );
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -842,25 +1123,43 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     c.ck(
         &format!("publish 이름 = 도구 파생 v7 기본 이름(꼬리 전)({tagname})"),
         tagname == "hint/0.9.0/fixture-model-nvfp4/gb10-1g2n-cluster-native/qnvfp4-len4096-kvauto"
-            && naming::parse_tag(&tagname).map(|t| t.grammar == naming::GRAMMAR_V7).unwrap_or(false),
+            && naming::parse_tag(&tagname)
+                .map(|t| t.grammar == naming::GRAMMAR_V7)
+                .unwrap_or(false),
     );
     let cands: Vec<J> = res["tail_candidates"].items().to_vec();
-    let axes: std::collections::BTreeSet<String> = cands.iter().map(|x| x["axis"].display()).collect();
-    let want: std::collections::BTreeSet<String> = naming::V6_TAIL_AXES.iter().map(|s| s.to_string()).collect();
-    let graph_tok = cands.iter().rev().find(|x| x["axis"].as_str() == Some("graph")).map(|x| x["token"].clone()).unwrap_or(J::Null);
+    let axes: std::collections::BTreeSet<String> =
+        cands.iter().map(|x| x["axis"].display()).collect();
+    let want: std::collections::BTreeSet<String> =
+        naming::V6_TAIL_AXES.iter().map(|s| s.to_string()).collect();
+    let graph_tok = cands
+        .iter()
+        .rev()
+        .find(|x| x["axis"].as_str() == Some("graph"))
+        .map(|x| x["token"].clone())
+        .unwrap_or(J::Null);
     let h00 = payload.join("00-hint.md");
     c.ck(
         "publish: 꼬리 후보 = 옛 뒤 3축(ple · spec · graph · 강제 ✗) · 00 §0.9 후보 표",
-        axes == want && graph_tok.as_str() == Some("eager") && fact_block(&read(&h00)?, "name_tail")?.contains("`eager`"),
+        axes == want
+            && graph_tok.as_str() == Some("eager")
+            && fact_block(&read(&h00)?, "name_tail")?.contains("`eager`"),
     );
-    c.ck("publish 는 태그·hint 브랜치를 만들지 않는다", tag::tag_ref_kind(&repo, &tagname)?.is_none() && branch::hint_tip(&repo)?.is_none());
-    let summ = _applied_summary(&jd! {"patches" => jl![jd! {"result" => "unobserved(적용 미관측)"}, jd! {"result" => "applied"}],
-        "probes" => jl![jd! {"tier" => "image-probe", "result" => "skipped(x)"}]});
+    c.ck(
+        "publish 는 태그·hint 브랜치를 만들지 않는다",
+        tag::tag_ref_kind(&repo, &tagname)?.is_none() && branch::hint_tip(&repo)?.is_none(),
+    );
+    let summ = _applied_summary(
+        &jd! {"patches" => jl![jd! {"result" => "unobserved(적용 미관측)"}, jd! {"result" => "applied"}],
+        "probes" => jl![jd! {"tier" => "image-probe", "result" => "skipped(x)"}]},
+    );
     c.ck(
         "publish 요약: 적용 판정 수 · 이미지 탐침 결과",
-        util::py_eq(&summ, &jd! {"total" => 2, "unobserved" => 1, "image_probe" => "skipped(x)"})
-            && res["applied"].is_dict()
-            && res["applied"].get("total").map(|v| util::py_int(v)).unwrap_or(0) >= 1,
+        util::py_eq(
+            &summ,
+            &jd! {"total" => 2, "unobserved" => 1, "image_probe" => "skipped(x)"},
+        ) && res["applied"].is_dict()
+            && res["applied"].get("total").map(util::py_int).unwrap_or(0) >= 1,
     );
     let mut outs = Vec::new();
     for ap in [
@@ -889,11 +1188,15 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     );
     c.ck(
         "draft = hints/.drafts/<topic>/ · state.json scaffolded",
-        core::resolve(draft.parent().unwrap()) == core::resolve(&repo.join(core::REL_DRAFTS)) && state_of(&draft)?["stage"].as_str() == Some("scaffolded"),
+        core::resolve(draft.parent().unwrap()) == core::resolve(&repo.join(core::REL_DRAFTS))
+            && state_of(&draft)?["stage"].as_str() == Some("scaffolded"),
     );
     let files: std::collections::BTreeSet<String> = strs(&res["files"]).into_iter().collect();
     let fhas = |s: &str| files.contains(s);
-    c.ck("페이로드 최상위 8종", branch::PAYLOAD_ALLOWLIST_TOP.iter().all(|x| fhas(x)));
+    c.ck(
+        "페이로드 최상위 8종",
+        branch::PAYLOAD_ALLOWLIST_TOP.iter().all(|x| fhas(x)),
+    );
     c.ck(
         "적용된 것만: skip 패치(50)·쓰이지 않은 wheel Dockerfile 미포함 · 60·post 10 포함",
         !fhas("artifacts/build_patch_pre/50-port.sh")
@@ -901,12 +1204,20 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && fhas("artifacts/build_patch_pre/60-fixture-patch.sh")
             && fhas("artifacts/build_patch_post/10-shared.sh"),
     );
-    c.ck("D-a source-build 가 COPY 하는 requirements.txt 는 싣는다", fhas("artifacts/build_recipe/requirements.txt"));
+    c.ck(
+        "D-a source-build 가 COPY 하는 requirements.txt 는 싣는다",
+        fhas("artifacts/build_recipe/requirements.txt"),
+    );
     c.ck(
         "멀티: sub_recipe.json · serve_runner.sh · cluster/interconnect 형상(AC8)",
-        ["artifacts/compose/sub_recipe.json", "artifacts/compose/serve_runner.sh", "artifacts/compose/.env.cluster.template", "artifacts/compose/.env.interconnect.template"]
-            .iter()
-            .all(|x| fhas(x)),
+        [
+            "artifacts/compose/sub_recipe.json",
+            "artifacts/compose/serve_runner.sh",
+            "artifacts/compose/.env.cluster.template",
+            "artifacts/compose/.env.interconnect.template",
+        ]
+        .iter()
+        .all(|x| fhas(x)),
     );
     let pdoc = load(&payload.join("PAYLOAD.json"))?;
     c.ck(
@@ -919,11 +1230,15 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && pdoc["naming"]["grammar"].as_str() == Some(naming::GRAMMAR_V7)
             && naming::compose_from_payload(&pdoc["naming"])? == tagname,
     );
-    let mv: std::collections::BTreeSet<&str> = template::MEASUREMENT_VERDICTS.iter().copied().collect();
-    let ev_mv: std::collections::BTreeSet<&str> = evidence::MEASUREMENT_VERDICTS.iter().copied().collect();
+    let mv: std::collections::BTreeSet<&str> =
+        template::MEASUREMENT_VERDICTS.iter().copied().collect();
+    let ev_mv: std::collections::BTreeSet<&str> =
+        evidence::MEASUREMENT_VERDICTS.iter().copied().collect();
     c.ck(
         "판정 표면: PAYLOAD.measurement.verdict ∈ 3어휘 · sources.verdict · 00 FACT:grade 판정 행",
-        pdoc["measurement"]["verdict"].as_str().is_some_and(|v| mv.contains(v))
+        pdoc["measurement"]["verdict"]
+            .as_str()
+            .is_some_and(|v| mv.contains(v))
             && pdoc["measurement"]["sources"].get("verdict").is_some()
             && fact_block(&read(&h00)?, "grade")?.contains("성능 판정(measurement.verdict)")
             && mv == ev_mv,
@@ -934,7 +1249,7 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         "LINEAGE: 페이로드 = 수신자 요약(경로 · 역할 · 날짜 · 발췌 수) · 전체 = draft inputs · 요약 ≤ 20KB",
         lsum["kind"].as_str() == Some(lineage::SUMMARY_KIND)
             && lsum["documents"].len() == lfull["documents"].len()
-            && lfull["documents"].len() >= 1
+            && !lfull["documents"].is_empty()
             && !crate::value::dumps_default(&lsum).contains("via")
             && read_b(&payload.join("LINEAGE.json"))?.len() <= lineage::SUMMARY_MAX_BYTES
             && lfull.get("evidence_candidates").is_some()
@@ -949,9 +1264,17 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             .all(|x| readme0.contains(x)),
     );
     let snap = template::load_snapshot(&draft.join("inputs").join(template::FACTS_SNAPSHOT))?;
-    let new_keys = ["measurement_env_observed", "tool_snapshots", "attestation_scope"];
+    let new_keys = [
+        "measurement_env_observed",
+        "tool_snapshots",
+        "attestation_scope",
+    ];
     let mut fact_ok = true;
-    for (fid, doc) in [("measurement_env", "01-artifacts.md"), ("measurement_env_nodes", "01-artifacts.md"), ("tool_snapshots", "03-benchmark.md")] {
+    for (fid, doc) in [
+        ("measurement_env", "01-artifacts.md"),
+        ("measurement_env_nodes", "01-artifacts.md"),
+        ("tool_snapshots", "03-benchmark.md"),
+    ] {
         fact_ok &= read(&payload.join(doc))?.contains(&format!("<!-- FACT:{fid} -->"));
     }
     c.ck(
@@ -962,8 +1285,15 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && fact_ok,
     );
     let t03_pub = read(&payload.join("03-benchmark.md"))?;
-    let mc_keys = |v: &J| -> std::collections::BTreeSet<String> { v.as_dict().map(|m| m.keys().map(str::to_string).collect()).unwrap_or_default() };
-    let mut want_mc: std::collections::BTreeSet<String> = evidence::DISTRIBUTED_MEASUREMENT_KEYS.iter().map(|s| s.to_string()).collect();
+    let mc_keys = |v: &J| -> std::collections::BTreeSet<String> {
+        v.as_dict()
+            .map(|m| m.keys().map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let mut want_mc: std::collections::BTreeSet<String> = evidence::DISTRIBUTED_MEASUREMENT_KEYS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     want_mc.insert("source".into());
     c.ck(
         "full 셀: PAYLOAD/facts cell_grade = full · dataset_provenance(부재 추론 synthetic) · 03 §3.3 FACT:dataset_provenance(`###`)",
@@ -975,34 +1305,64 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && fact_block(&t03_pub, "dataset_provenance")?.starts_with("### 데이터셋 출처")
             && mc_keys(&pdoc["measurement_config"]) == want_mc,
     );
-    let vobs = if pdoc["naming"]["vllm_observed"].truthy() { pdoc["naming"]["vllm_observed"].clone() } else { J::dict() };
+    let vobs = if pdoc["naming"]["vllm_observed"].truthy() {
+        pdoc["naming"]["vllm_observed"].clone()
+    } else {
+        J::dict()
+    };
     c.ck(
         "R3 vllm_observed = 키별 생산자(엔진 자기보고 · 인증서 · wheel 각각 출처 칸)",
-        ["engine_self_report", "certificate_vllm_version", "wheel_meta"].iter().all(|k| vobs.get(&format!("{k}_source")).is_some()),
+        [
+            "engine_self_report",
+            "certificate_vllm_version",
+            "wheel_meta",
+        ]
+        .iter()
+        .all(|k| vobs.get(&format!("{k}_source")).is_some()),
     );
     c.ck(
         "D-f measurement = 수치 · measurement_config = 배포 키 + source",
-        pdoc["measurement"].get("decode_tps_conc1").is_some() && mc_keys(&pdoc["measurement_config"]) == want_mc,
+        pdoc["measurement"].get("decode_tps_conc1").is_some()
+            && mc_keys(&pdoc["measurement_config"]) == want_mc,
     );
     c.ck(
         "D-b value-status 후보에서 model 제외",
-        !snap["value_status_candidates"].items().iter().any(|x| x["knob"].as_str() == Some("model")),
+        !snap["value_status_candidates"]
+            .items()
+            .iter()
+            .any(|x| x["knob"].as_str() == Some("model")),
     );
-    c.ck("PROVENANCE 앵커는 커밋 전까지 비어 있다", load(&payload.join("PROVENANCE.json"))?["source_anchor"].is_null());
+    c.ck(
+        "PROVENANCE 앵커는 커밋 전까지 비어 있다",
+        load(&payload.join("PROVENANCE.json"))?["source_anchor"].is_null(),
+    );
     c.ck(
         "docker 는 읽기(inspect·history)와 원장 cat(--network none)만",
         fake.calls().iter().all(|cl| {
             let a1 = cl.first().map(String::as_str).unwrap_or("");
-            a1 == "image" || a1 == "history" || (a1 == "run" && cl.iter().any(|x| x == "--network") && cl.iter().any(|x| x == "none"))
+            a1 == "image"
+                || a1 == "history"
+                || (a1 == "run"
+                    && cl.iter().any(|x| x == "--network")
+                    && cl.iter().any(|x| x == "none"))
         }),
     );
 
     // ── ★배포 PII 에 걸리는 파생 이름 = publish 에서 멈춘다 ──
     let ipish = ["0", "10", "1", "1"].join(".");
     let pii_tag = tagname.replace("/0.9.0/", &format!("/{ipish}/"));
-    let (ok1, _) = _raises(|| _require_name_pii_clean(&repo, &pii_tag), "HINT_TAG_NAME_PII")?;
-    let (_, w2) = _raises(|| _require_name_pii_clean(&repo, &tagname), "HINT_TAG_NAME_PII")?;
-    c.ck("★4마디 릴리스가 사설 IPv4 모양이면 HINT_TAG_NAME_PII(저작 전에 멈춘다) · 정상 이름은 통과", ok1 && w2 == "예외 없음");
+    let (ok1, _) = _raises(
+        || _require_name_pii_clean(&repo, &pii_tag),
+        "HINT_TAG_NAME_PII",
+    )?;
+    let (_, w2) = _raises(
+        || _require_name_pii_clean(&repo, &tagname),
+        "HINT_TAG_NAME_PII",
+    )?;
+    c.ck(
+        "★4마디 릴리스가 사설 IPv4 모양이면 HINT_TAG_NAME_PII(저작 전에 멈춘다) · 정상 이름은 통과",
+        ok1 && w2 == "예외 없음",
+    );
     let tree_p = _fx_tree(&repo);
     let pt = pii_tag.clone();
     let dn_hook: super::hooks::DeriveNameFn = Rc::new(move |f: &J, v: &J| {
@@ -1012,21 +1372,52 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     });
     let (ok, why) = super::hooks::with(
         |hk| hk.derive_name = Some(dn_hook.clone()),
-        || _raises(|| run_publish(&repo, &campaign_pub(_FX_PUBLISH_UTC, Some(td.join("namepii"))), &rt), "HINT_TAG_NAME_PII"),
+        || {
+            _raises(
+                || {
+                    run_publish(
+                        &repo,
+                        &campaign_pub(_FX_PUBLISH_UTC, Some(td.join("namepii"))),
+                        &rt,
+                    )
+                },
+                "HINT_TAG_NAME_PII",
+            )
+        },
     )?;
     c.ck(
-        &format!("★publish 가 이름 PII 를 발행기 구동 전에 막는다(쓰기 0)({})", h(&why, 60)),
+        &format!(
+            "★publish 가 이름 PII 를 발행기 구동 전에 막는다(쓰기 0)({})",
+            h(&why, 60)
+        ),
         ok && _fx_tree(&repo) == tree_p && _fx_tree(&td.join("namepii")).is_empty(),
     );
 
     // ── ★끊긴 publish 를 다른 시각으로 다시 = 발행기 구동 전에 막힌다 ──
     let topic = res["topic"].display();
-    let rec_p = repo.join(core::REL_EVIDENCE_DIR).join(format!("{topic}.json"));
+    let rec_p = repo
+        .join(core::REL_EVIDENCE_DIR)
+        .join(format!("{topic}.json"));
     let (rec0, tree0) = (read_b(&rec_p)?, _fx_tree(&repo));
-    let (ok, why) = _raises(|| run_publish(&repo, &campaign_pub("2026-01-02T06:05:00Z", Some(td.join("timebound"))), &rt), "HINT_PUBLICATION_TIME_BOUND")?;
+    let (ok, why) = _raises(
+        || {
+            run_publish(
+                &repo,
+                &campaign_pub("2026-01-02T06:05:00Z", Some(td.join("timebound"))),
+                &rt,
+            )
+        },
+        "HINT_PUBLICATION_TIME_BOUND",
+    )?;
     c.ck(
-        &format!("★발행 기록이 다른 시각으로 묶임 = HINT_PUBLICATION_TIME_BOUND · 쓰기 0({})", h(&why, 90)),
-        ok && read_b(&rec_p)? == rec0 && _fx_tree(&repo) == tree0 && why.contains(_FX_PUBLISH_UTC) && _fx_tree(&td.join("timebound")).is_empty(),
+        &format!(
+            "★발행 기록이 다른 시각으로 묶임 = HINT_PUBLICATION_TIME_BOUND · 쓰기 0({})",
+            h(&why, 90)
+        ),
+        ok && read_b(&rec_p)? == rec0
+            && _fx_tree(&repo) == tree0
+            && why.contains(_FX_PUBLISH_UTC)
+            && _fx_tree(&td.join("timebound")).is_empty(),
     );
 
     // ── ★재생은 draft 밖에 쓰지 않는다 ──
@@ -1043,22 +1434,37 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let rres = match quiet(|| run_publish(&repo, &replay_pub(rout.clone(), _FX_REPLAY_UTC), &rt)) {
         Ok(r) => Some(r),
         Err(e) if !e.is_py() => {
-            c.ck(&format!("재생 publish 성공 — {}: {}", e.code, h(&e.message, 400)), false);
+            c.ck(
+                &format!("재생 publish 성공 — {}: {}", e.code, h(&e.message, 400)),
+                false,
+            );
             None
         }
         Err(e) => return Err(e),
     };
     let rok = rres.is_some();
     if let Some(rres) = &rres {
-        c.ck("★재생 = 저장소 트리·ref 불변(쓰기는 --out draft 안뿐)", _fx_tree(&repo) == before && _refs(&repo, false)? == refs0);
+        c.ck(
+            "★재생 = 저장소 트리·ref 불변(쓰기는 --out draft 안뿐)",
+            _fx_tree(&repo) == before && _refs(&repo, false)? == refs0,
+        );
         c.ck(
             "재생 = 같은 셀 → 같은 이름 · 모드 publication-replay",
-            rres["tag"].as_str() == Some(tagname.as_str()) && rres["mode"].as_str() == Some("publication-replay") && rout.join(STATE_NAME).is_file(),
+            rres["tag"].as_str() == Some(tagname.as_str())
+                && rres["mode"].as_str() == Some("publication-replay")
+                && rout.join(STATE_NAME).is_file(),
         );
     }
     let mut no_flag = replay_pub(td.join("r2"), _FX_REPLAY_UTC);
     no_flag.replay = false;
-    c.ck("★--replay 없는 --publication 거부", _raises(|| run_publish(&repo, &no_flag, &rt), "HINT_REPLAY_FLAG_REQUIRED")?.0);
+    c.ck(
+        "★--replay 없는 --publication 거부",
+        _raises(
+            || run_publish(&repo, &no_flag, &rt),
+            "HINT_REPLAY_FLAG_REQUIRED",
+        )?
+        .0,
+    );
 
     // ── ★승인 부재 = 어느 ref 도 움직이지 않는다 ──
     let decl_p = repo.join("campaigns/c1/campaign.yaml");
@@ -1066,21 +1472,49 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let mut decl = fx["decl"].clone();
     decl.set("hint_targets", J::list());
     core::write_json(&decl_p, &decl)?;
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_APPROVAL_ABSENT")?;
-    c.ck(&format!("★승인 부재 = HINT_APPROVAL_ABSENT({})", h(&why, 120)), ok);
-    c.ck("★승인 부재 = ref 쓰기 0", _refs(&repo, false)? == refs0 && branch::hint_tip(&repo)?.is_none());
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_APPROVAL_ABSENT",
+    )?;
+    c.ck(
+        &format!("★승인 부재 = HINT_APPROVAL_ABSENT({})", h(&why, 120)),
+        ok,
+    );
+    c.ck(
+        "★승인 부재 = ref 쓰기 0",
+        _refs(&repo, false)? == refs0 && branch::hint_tip(&repo)?.is_none(),
+    );
     write(&decl_p, &decl_text)?;
     let mut cli_appr = cont(_FX_CONTINUE_UTC);
     cli_appr.approved_by = Some("x".into());
     cli_appr.approved_utc = Some(_FX_CONTINUE_UTC.into());
-    c.ck("★캠페인 셀에 CLI 승인 = 원천 충돌", _raises(|| run_continue(&repo, &draft, &cli_appr, &rt), "HINT_APPROVAL_SOURCE_CONFLICT")?.0);
+    c.ck(
+        "★캠페인 셀에 CLI 승인 = 원천 충돌",
+        _raises(
+            || run_continue(&repo, &draft, &cli_appr, &rt),
+            "HINT_APPROVAL_SOURCE_CONFLICT",
+        )?
+        .0,
+    );
 
     // ── ★린트 실패(미저작) = 커밋 전 차단 ──
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_LINT_FAILED")?;
-    c.ck(&format!("★미저작 = HINT_LINT_FAILED(커밋 전) — {}", h(&why, 160)), ok);
-    c.ck("★린트 실패 = hint 브랜치·태그 없음", branch::hint_tip(&repo)?.is_none() && tag::tag_ref_kind(&repo, &tagname)?.is_none());
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_LINT_FAILED",
+    )?;
+    c.ck(
+        &format!("★미저작 = HINT_LINT_FAILED(커밋 전) — {}", h(&why, 160)),
+        ok,
+    );
+    c.ck(
+        "★린트 실패 = hint 브랜치·태그 없음",
+        branch::hint_tip(&repo)?.is_none() && tag::tag_ref_kind(&repo, &tagname)?.is_none(),
+    );
     let lc = codes(&quiet(|| lint_draft(&repo, &draft))?);
-    c.ck("lint 도 미저작을 잡는다(부수효과 0)", lc.contains("HINT_AGENT_PLACEHOLDER_RESIDUE") && lc.contains("HINT_SECTION_UNAUTHORED"));
+    c.ck(
+        "lint 도 미저작을 잡는다(부수효과 0)",
+        lc.contains("HINT_AGENT_PLACEHOLDER_RESIDUE") && lc.contains("HINT_SECTION_UNAUTHORED"),
+    );
 
     // ── 저작(프로그램) → lint 0 ──
     _fx_author(&repo, &draft, &state_of(&draft)?, true)?;
@@ -1088,9 +1522,19 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let shown: Vec<String> = issues
         .iter()
         .take(4)
-        .map(|i| format!("({}, {}, {})", i["code"].repr(), i["file"].repr(), crate::value::py_repr(&h(&i["message"].display(), 80))))
+        .map(|i| {
+            format!(
+                "({}, {}, {})",
+                i["code"].repr(),
+                i["file"].repr(),
+                crate::value::py_repr(&h(&i["message"].display(), 80))
+            )
+        })
         .collect();
-    c.ck(&format!("저작 뒤 lint 0건: [{}]", shown.join(", ")), issues.is_empty());
+    c.ck(
+        &format!("저작 뒤 lint 0건: [{}]", shown.join(", ")),
+        issues.is_empty(),
+    );
 
     // ── 이름 꼬리 저작 ──
     let yaml_rel = "output/multi/configs/c1-a.yaml";
@@ -1105,43 +1549,91 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         core::write_json(&tp, &doc)?;
         Ok(codes(&quiet(|| lint_draft(&repo, &draft))?))
     };
-    c.ck("★꼬리 근거 값 불일치(true → false) = lint HINT_TAIL_UNGROUNDED", tail_codes(jl![good(tail_tok, gm, yaml_rel, "false")])?.contains("HINT_TAIL_UNGROUNDED"));
+    c.ck(
+        "★꼬리 근거 값 불일치(true → false) = lint HINT_TAIL_UNGROUNDED",
+        tail_codes(jl![good(tail_tok, gm, yaml_rel, "false")])?.contains("HINT_TAIL_UNGROUNDED"),
+    );
     c.ck(
         "★꼬리 근거 파일이 이 셀 서빙 설정 밖 = HINT_TAIL_UNGROUNDED",
-        tail_codes(jl![good(tail_tok, gm, "README.fixture", "true")])?.contains("HINT_TAIL_UNGROUNDED"),
+        tail_codes(jl![good(tail_tok, gm, "README.fixture", "true")])?
+            .contains("HINT_TAIL_UNGROUNDED"),
     );
-    c.ck("★꼬리 뜻 없음 = HINT_TAIL_MEANING_ABSENT", tail_codes(jl![good(tail_tok, " ", yaml_rel, "true")])?.contains("HINT_TAIL_MEANING_ABSENT"));
+    c.ck(
+        "★꼬리 뜻 없음 = HINT_TAIL_MEANING_ABSENT",
+        tail_codes(jl![good(tail_tok, " ", yaml_rel, "true")])?
+            .contains("HINT_TAIL_MEANING_ABSENT"),
+    );
     c.ck(
         "★꼬리가 v6 뒤 3축 모양 그대로(ple…-spec…-eager) = HINT_TAIL_FORMAT",
-        tail_codes(J::List(["plemmap", "spec2", "eager"].iter().map(|t| good(t, gm, yaml_rel, "true")).collect()))?.contains("HINT_TAIL_FORMAT"),
+        tail_codes(J::List(
+            ["plemmap", "spec2", "eager"]
+                .iter()
+                .map(|t| good(t, gm, yaml_rel, "true"))
+                .collect(),
+        ))?
+        .contains("HINT_TAIL_FORMAT"),
     );
-    c.ck("★timestamp 모양 토큰(t + 숫자 10자리) = HINT_TAIL_FORMAT", tail_codes(jl![good("t2601021530", gm, yaml_rel, "true")])?.contains("HINT_TAIL_FORMAT"));
-    unlink(&tp)?;
-    c.ck("★꼬리 파일 없음 = lint HINT_TAIL_ABSENT(빈 꼬리도 [] 로 명시)", codes(&quiet(|| lint_draft(&repo, &draft))?).contains("HINT_TAIL_ABSENT"));
-    let refs_t = _refs(&repo, false)?;
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_TAIL_ABSENT")?;
     c.ck(
-        &format!("★꼬리 없음 = continue HINT_TAIL_ABSENT · ref 쓰기 0 · 이름 불변({})", h(&why, 50)),
-        ok && _refs(&repo, false)? == refs_t && state_of(&draft)?["tag"].as_str() == Some(base_tag.as_str()),
+        "★timestamp 모양 토큰(t + 숫자 10자리) = HINT_TAIL_FORMAT",
+        tail_codes(jl![good("t2601021530", gm, yaml_rel, "true")])?.contains("HINT_TAIL_FORMAT"),
+    );
+    unlink(&tp)?;
+    c.ck(
+        "★꼬리 파일 없음 = lint HINT_TAIL_ABSENT(빈 꼬리도 [] 로 명시)",
+        codes(&quiet(|| lint_draft(&repo, &draft))?).contains("HINT_TAIL_ABSENT"),
+    );
+    let refs_t = _refs(&repo, false)?;
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_TAIL_ABSENT",
+    )?;
+    c.ck(
+        &format!(
+            "★꼬리 없음 = continue HINT_TAIL_ABSENT · ref 쓰기 0 · 이름 불변({})",
+            h(&why, 50)
+        ),
+        ok && _refs(&repo, false)? == refs_t
+            && state_of(&draft)?["tag"].as_str() == Some(base_tag.as_str()),
     );
     core::write_json(&tp, &good_tail)?;
-    c.ck("유효 꼬리(근거 = 서빙 yaml enforce-eager) = lint 0", quiet(|| lint_draft(&repo, &draft))?.is_empty());
+    c.ck(
+        "유효 꼬리(근거 = 서빙 yaml enforce-eager) = lint 0",
+        quiet(|| lint_draft(&repo, &draft))?.is_empty(),
+    );
 
     // ── refacts ──
-    let keep: Vec<(&str, Vec<u8>)> = vec![("02-narrative.md", read_b(&payload.join("02-narrative.md"))?), ("01-artifacts.md", read_b(&payload.join("01-artifacts.md"))?)];
-    let keep_in: Vec<(&str, Vec<u8>)> =
-        vec![(TAIL_NAME, read_b(&draft.join("inputs").join(TAIL_NAME))?), (FACTCHECK_NAME, read_b(&draft.join("inputs").join(FACTCHECK_NAME))?)];
+    let keep: Vec<(&str, Vec<u8>)> = vec![
+        ("02-narrative.md", read_b(&payload.join("02-narrative.md"))?),
+        ("01-artifacts.md", read_b(&payload.join("01-artifacts.md"))?),
+    ];
+    let keep_in: Vec<(&str, Vec<u8>)> = vec![
+        (TAIL_NAME, read_b(&draft.join("inputs").join(TAIL_NAME))?),
+        (
+            FACTCHECK_NAME,
+            read_b(&draft.join("inputs").join(FACTCHECK_NAME))?,
+        ),
+    ];
     let tl_p = repo.join(_FX_TESTLOG);
-    write(&tl_p, &(read(&tl_p)? + "\n## 5. 추가\nrefacts 재파생 시험 줄.\n"))?;
+    write(
+        &tl_p,
+        &(read(&tl_p)? + "\n## 5. 추가\nrefacts 재파생 시험 줄.\n"),
+    )?;
     let rx = quiet(|| refacts(&repo, &draft, &rt))?;
-    let rx_lint: Vec<String> = quiet(|| lint_draft(&repo, &draft))?.iter().map(|i| i["code"].display()).collect();
+    let rx_lint: Vec<String> = quiet(|| lint_draft(&repo, &draft))?
+        .iter()
+        .map(|i| i["code"].display())
+        .collect();
     let rx_full = _lineage_full(&draft, &payload)?;
-    let rx_counts = template::cited_sources(&repo, &payload, &rx_full, Some(&draft))?["excerpt_counts"].clone();
+    let rx_counts =
+        template::cited_sources(&repo, &payload, &rx_full, Some(&draft))?["excerpt_counts"].clone();
     let rx_summary = load(&payload.join("LINEAGE.json"))?;
     c.ck(
         "refacts refreshes actual resolved excerpt counts without sealing sources",
         rx_counts.truthy()
-            && util::py_eq(&rx_summary, &lineage::receiver_summary(&rx_full, &rx_counts, &J::Null)?)
+            && util::py_eq(
+                &rx_summary,
+                &lineage::receiver_summary(&rx_full, &rx_counts, &J::Null)?,
+            )
             && rx_summary.get(lineage::SEALED_SOURCES_KEY).is_none(),
     );
     let st_now = state_of(&draft)?;
@@ -1152,24 +1644,41 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && st_now["steps"]["refacts"].get("narratives_rebound").is_some(),
     );
     c.ck(
-        &format!("refacts: 바뀐 FACT(계보 크기) = diff 출력 · 같은 generated_utc({})", tuples_repr(&rx["changed"])),
-        has_pair(&rx["changed"], "02-narrative.md", "lineage") && rx["diff"].display().contains("(재파생)") && st_now["generated_utc"].as_str() == Some(_FX_PUBLISH_UTC),
+        &format!(
+            "refacts: 바뀐 FACT(계보 크기) = diff 출력 · 같은 generated_utc({})",
+            tuples_repr(&rx["changed"])
+        ),
+        has_pair(&rx["changed"], "02-narrative.md", "lineage")
+            && rx["diff"].display().contains("(재파생)")
+            && st_now["generated_utc"].as_str() == Some(_FX_PUBLISH_UTC),
     );
     let mut auth_ok = true;
     for (n, b) in &keep {
-        auth_ok &= authored_lines(n, &read(&payload.join(n))?) == authored_lines(n, &String::from_utf8_lossy(b));
+        auth_ok &= authored_lines(n, &read(&payload.join(n))?)
+            == authored_lines(n, &String::from_utf8_lossy(b));
     }
-    c.ck("refacts: 저작 산문 · 발췌 · hint-event 보존(주석 · 사실 블록 밖 줄 불변)", auth_ok);
+    c.ck(
+        "refacts: 저작 산문 · 발췌 · hint-event 보존(주석 · 사실 블록 밖 줄 불변)",
+        auth_ok,
+    );
     let mut kin_ok = true;
     for (n, b) in &keep_in {
         kin_ok &= read_b(&draft.join("inputs").join(n))? == *b;
     }
     c.ck("refacts: inputs/tail.json · factcheck.json 보존", kin_ok);
-    c.ck(&format!("refacts 뒤 lint 0({})", util::list_repr(&rx_lint.iter().take(4).collect::<Vec<_>>())), rx_lint.is_empty());
+    c.ck(
+        &format!(
+            "refacts 뒤 lint 0({})",
+            util::list_repr(&rx_lint.iter().take(4).collect::<Vec<_>>())
+        ),
+        rx_lint.is_empty(),
+    );
     let rx2 = quiet(|| refacts(&repo, &draft, &rt))?;
     c.ck(
         "refacts 멱등(두 번째 = 바뀐 FACT 없음 · 산출물 추가 · 제거 0)",
-        rx2["changed"].items().is_empty() && !rx2["artifacts"]["added"].truthy() && !rx2["artifacts"]["removed"].truthy(),
+        rx2["changed"].items().is_empty()
+            && !rx2["artifacts"]["added"].truthy()
+            && !rx2["artifacts"]["removed"].truthy(),
     );
     let p01 = payload.join("01-artifacts.md");
     let original = read(&p01)?;
@@ -1188,12 +1697,25 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && template::slot_intro(&migrated)?.1 == intro,
     );
     let rx_intro2 = quiet(|| refacts(&repo, &draft, &rt))?;
-    c.ck("public fixed introduction migration is idempotent", !has_pair(&rx_intro2["changed"], "01-artifacts.md", "fixed-introduction"));
+    c.ck(
+        "public fixed introduction migration is idempotent",
+        !has_pair(
+            &rx_intro2["changed"],
+            "01-artifacts.md",
+            "fixed-introduction",
+        ),
+    );
     write(&p01, &original)?;
     let stem = testlog_stem();
     let ex = excerpt_text(&repo, &draft, &stem, Some("7-8"), false)?;
-    c.ck("excerpt 도우미 --lines(치환 후 원문 · 1-기반)", ex.contains(_FX_WALL_SIG) && ex.matches('\n').count() == 1);
-    let (ok, why) = _raises(|| excerpt_text(&repo, &draft, &stem, Some("9999-9999"), false), "HINT_EXCERPT_LINES_OUT_OF_RANGE")?;
+    c.ck(
+        "excerpt 도우미 --lines(치환 후 원문 · 1-기반)",
+        ex.contains(_FX_WALL_SIG) && ex.matches('\n').count() == 1,
+    );
+    let (ok, why) = _raises(
+        || excerpt_text(&repo, &draft, &stem, Some("9999-9999"), false),
+        "HINT_EXCERPT_LINES_OUT_OF_RANGE",
+    )?;
     c.ck(&format!("★excerpt --lines 범위 밖 = HINT_EXCERPT_LINES_OUT_OF_RANGE(빈 출력으로 조용히 돌려주지 않는다)({})", h(&why, 50)), ok);
 
     // ── F8: 출처 정규화 · NIC 치환 · 비-마크다운 §L 표지 ──
@@ -1201,22 +1723,50 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let norm_log = excerpt_text(&repo, &draft, &ln, None, false)?;
     let raw = read_b(&repo.join(_FX_LOG_REL))?;
     let raw_rows: Vec<&[u8]> = raw.split(|b| *b == b'\n').collect();
-    let att = raw_rows.iter().position(|r| r.starts_with(b"AttributeError")).ok_or_else(|| py("StopIteration", ""))?;
+    let att = raw_rows
+        .iter()
+        .position(|r| r.starts_with(b"AttributeError"))
+        .ok_or_else(|| py("StopIteration", ""))?;
     let nrows: Vec<&str> = norm_log.split('\n').collect();
     c.ck(
         "excerpt 줄 번호 = 원본 `\\n` 줄 번호(grep -n) · ANSI ✗ · `\\r` 조각은 마지막만",
         nrows.len() == raw_rows.len()
-            && nrows.get(att).is_some_and(|r| r.starts_with("AttributeError"))
+            && nrows
+                .get(att)
+                .is_some_and(|r| r.starts_with("AttributeError"))
             && !norm_log.contains('\x1b')
             && !norm_log.contains('\r')
             && !norm_log.contains("Loading 50%")
-            && excerpt_text(&repo, &draft, &ln, Some(&format!("{}-{}", att + 1, att + 1)), false)?.starts_with("AttributeError"),
+            && excerpt_text(
+                &repo,
+                &draft,
+                &ln,
+                Some(&format!("{}-{}", att + 1, att + 1)),
+                false,
+            )?
+            .starts_with("AttributeError"),
     );
-    let num_all: Vec<String> = excerpt_text(&repo, &draft, &ln, None, true)?.split('\n').map(str::to_string).collect();
+    let num_all: Vec<String> = excerpt_text(&repo, &draft, &ln, None, true)?
+        .split('\n')
+        .map(str::to_string)
+        .collect();
     let rng = format!("{}-{}", att + 1, att + 2);
-    let num_rng: Vec<String> = excerpt_text(&repo, &draft, &ln, Some(&rng), true)?.split('\n').map(str::to_string).collect();
-    let plain_rng: Vec<String> = excerpt_text(&repo, &draft, &ln, Some(&rng), false)?.split('\n').map(str::to_string).collect();
-    let stripped: Vec<String> = num_rng.iter().map(|r| r.split_once('\t').map(|x| x.1.to_string()).unwrap_or_default()).collect();
+    let num_rng: Vec<String> = excerpt_text(&repo, &draft, &ln, Some(&rng), true)?
+        .split('\n')
+        .map(str::to_string)
+        .collect();
+    let plain_rng: Vec<String> = excerpt_text(&repo, &draft, &ln, Some(&rng), false)?
+        .split('\n')
+        .map(str::to_string)
+        .collect();
+    let stripped: Vec<String> = num_rng
+        .iter()
+        .map(|r| {
+            r.split_once('\t')
+                .map(|x| x.1.to_string())
+                .unwrap_or_default()
+        })
+        .collect();
     c.ck(
         "excerpt --numbered: `L<n>\\t` = grep -n 번호 · --lines 와 함께면 a 부터 · 번호 뗀 본문 = 번호 없는 출력",
         num_all.get(att).is_some_and(|r| *r == format!("L{}\t{}", att + 1, nrows[att]))
@@ -1225,16 +1775,32 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && stripped == plain_rng,
     );
     let one = format!("{}-{}", att + 1, att + 1);
-    let (rc_n, out_n, _) = run_main(&sv(&["--repo", &core::posix(&repo), "excerpt", "--draft", &core::posix(&draft), "--source", &ln, "--numbered", "--lines", &one]));
+    let (rc_n, out_n, _) = run_main(&sv(&[
+        "--repo",
+        &core::posix(&repo),
+        "excerpt",
+        "--draft",
+        &core::posix(&draft),
+        "--source",
+        &ln,
+        "--numbered",
+        "--lines",
+        &one,
+    ]));
     c.ck(
         "★excerpt --numbered CLI 배선(플래그가 핸들러까지 간다 · 번호 없는 출력과 다르다)",
-        rc_n == 0 && out_n.starts_with(&format!("L{}\t", att + 1)) && !excerpt_text(&repo, &draft, &ln, None, false)?.starts_with("L1\t"),
+        rc_n == 0
+            && out_n.starts_with(&format!("L{}\t", att + 1))
+            && !excerpt_text(&repo, &draft, &ln, None, false)?.starts_with("L1\t"),
     );
     c.ck(
         "excerpt NIC 치환: manifest 최상위 interconnect 장치 이름 → <nic:cluster>(두 노드 공통 · <nic:main> ✗)",
         norm_log.contains("Using [0]<nic:cluster>:1/RoCE ; OOB <nic:cluster>") && !norm_log.contains(_FX_NIC_HCA) && !norm_log.contains(_FX_NIC_IFACE),
     );
-    c.ck("비-마크다운 §L 발췌가 실린 저작 = lint 0(위 판정에 포함)", read(&payload.join("01-artifacts.md"))?.contains(&format!("> [원문] {ln} §L")));
+    c.ck(
+        "비-마크다운 §L 발췌가 실린 저작 = lint 0(위 판정에 포함)",
+        read(&payload.join("01-artifacts.md"))?.contains(&format!("> [원문] {ln} §L")),
+    );
 
     let lint_variant = |tg: &str, old: &str, new: &str| -> HR<std::collections::BTreeSet<String>> {
         let vd = td.join("lintvar").join(tg);
@@ -1242,7 +1808,10 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         let f = vd.join("payload").join("01-artifacts.md");
         let txt = read(&f)?;
         if !txt.contains(old) {
-            return Err(py("RuntimeError", format!("변형 앵커 없음: {}", crate::value::py_repr(&h(old, 40)))));
+            return Err(py(
+                "RuntimeError",
+                format!("변형 앵커 없음: {}", crate::value::py_repr(&h(old, 40))),
+            ));
         }
         write(&f, &txt.replacen(old, new, 1))?;
         Ok(codes(&quiet(|| lint_draft(&repo, &vd))?))
@@ -1254,24 +1823,45 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         .ok_or_else(|| py("StopIteration", ""))?;
     c.ck(
         "★E2E: 로그 발췌 머리를 제목식(§엔진 로그)으로 = HINT_EXCERPT_SECTION_SHAPE",
-        lint_variant("shape", &head, &format!("> [원문] {ln} §엔진 로그"))?.contains("HINT_EXCERPT_SECTION_SHAPE"),
+        lint_variant("shape", &head, &format!("> [원문] {ln} §엔진 로그"))?
+            .contains("HINT_EXCERPT_SECTION_SHAPE"),
     );
     c.ck(
         "★E2E: 로그 발췌 줄 범위가 인용 밖(§L1-2) = HINT_EXCERPT_OUTSIDE_LINES",
-        lint_variant("outside", &head, &format!("> [원문] {ln} §L1-2"))?.contains("HINT_EXCERPT_OUTSIDE_LINES"),
+        lint_variant("outside", &head, &format!("> [원문] {ln} §L1-2"))?
+            .contains("HINT_EXCERPT_OUTSIDE_LINES"),
     );
     c.ck(
         "★E2E: ANSI 를 되살린 인용 = HINT_EXCERPT_MISMATCH",
-        lint_variant("ansi", "> Loading 100%", "> \x1b[36mLoading 100%\x1b[0m")?.contains("HINT_EXCERPT_MISMATCH"),
+        lint_variant("ansi", "> Loading 100%", "> \x1b[36mLoading 100%\x1b[0m")?
+            .contains("HINT_EXCERPT_MISMATCH"),
     );
 
     // ── R3: 측정 도구 스냅샷 발췌 ──
     let snap_bytes = "#!/bin/bash\nvllm bench serve --ignore-eos --temperature 0\n";
     let blob_src = td.join("snap_blob.sh");
     write(&blob_src, snap_bytes)?;
-    let blob = _fx_git(&repo, &["hash-object", "-w", &core::posix(&blob_src)])?.stdout.trim().to_string();
-    let tree = core::git_full(&repo, &["mktree"], true, Some(&format!("100644 blob {blob}\trun_bench.sh\n")), &[])?.stdout.trim().to_string();
-    let snap_commit = _fx_git(&repo, &["commit-tree", &tree, "-m", "fixture tool snapshot origin"])?.stdout.trim().to_string();
+    let blob = _fx_git(&repo, &["hash-object", "-w", &core::posix(&blob_src)])?
+        .stdout
+        .trim()
+        .to_string();
+    let tree = core::git_full(
+        &repo,
+        &["mktree"],
+        true,
+        Some(&format!("100644 blob {blob}\trun_bench.sh\n")),
+        &[],
+    )?
+    .stdout
+    .trim()
+    .to_string();
+    let snap_commit = _fx_git(
+        &repo,
+        &["commit-tree", &tree, "-m", "fixture tool snapshot origin"],
+    )?
+    .stdout
+    .trim()
+    .to_string();
     let snap_name = format!("run_bench.sh@{}", h(&snap_commit, 12));
     let snapshot_draft = |tg: &str, listed: bool, body: &str| -> HR<PathBuf> {
         let vd = td.join("snapvar").join(tg);
@@ -1290,7 +1880,14 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         }
         let quote = body.split('\n').nth(1).unwrap_or("").to_string();
         let f = vd.join("payload").join("01-artifacts.md");
-        write(&f, &read(&f)?.replacen(&head, &format!("> [원문] {snap_name} §L2-2\n> {quote}\n\n{head}"), 1))?;
+        write(
+            &f,
+            &read(&f)?.replacen(
+                &head,
+                &format!("> [원문] {snap_name} §L2-2\n> {quote}\n\n{head}"),
+                1,
+            ),
+        )?;
         Ok(vd)
     };
     let refs_snap = _refs(&repo, false)?;
@@ -1305,47 +1902,88 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     );
     c.ck(
         "R3 E2E: excerpt 도우미도 스냅샷을 draft 에서 읽는다",
-        excerpt_text(&repo, &sd, &snap_name, Some("2-2"), false)? == "vllm bench serve --ignore-eos --temperature 0",
+        excerpt_text(&repo, &sd, &snap_name, Some("2-2"), false)?
+            == "vllm bench serve --ignore-eos --temperature 0",
     );
     let unl = snapshot_draft("unlisted", false, snap_bytes)?;
     c.ck(
         "★R3 E2E: LINEAGE 에 등재하지 않은 스냅샷 = HINT_EXCERPT_SOURCE_OUTSIDE_LINEAGE",
         codes(&quiet(|| lint_draft(&repo, &unl))?).contains("HINT_EXCERPT_SOURCE_OUTSIDE_LINEAGE"),
     );
-    let tampered = snapshot_draft("tampered", true, &snap_bytes.replace("--temperature 0", "--temperature 1"))?;
+    let tampered = snapshot_draft(
+        "tampered",
+        true,
+        &snap_bytes.replace("--temperature 0", "--temperature 1"),
+    )?;
     c.ck(
         "★R3 E2E: 스냅샷 파일을 고치고 발췌를 거기 맞추면 = HINT_EXCERPT_SNAPSHOT_DRIFT(실물 git show 대조) · excerpt 도 거부",
         codes(&quiet(|| lint_draft(&repo, &tampered))?).contains("HINT_EXCERPT_SNAPSHOT_DRIFT")
             && _raises(|| excerpt_text(&repo, &tampered, &snap_name, None, false), "HINT_EXCERPT_SNAPSHOT_DRIFT")?.0,
     );
-    c.ck("R3 E2E: 픽스처 origin 커밋은 ref 를 움직이지 않았다(매달린 커밋)", _refs(&repo, false)? == refs_snap);
+    c.ck(
+        "R3 E2E: 픽스처 origin 커밋은 ref 를 움직이지 않았다(매달린 커밋)",
+        _refs(&repo, false)? == refs_snap,
+    );
 
     // ── F10: refresh ──
     let before00 = read(&h00)?;
-    let rc_r = quiet(|| main(&sv(&["--repo", &core::posix(&repo), "refresh", "--draft", &core::posix(&draft)])));
+    let rc_r = quiet(|| {
+        main(&sv(&[
+            "--repo",
+            &core::posix(&repo),
+            "refresh",
+            "--draft",
+            &core::posix(&draft),
+        ]))
+    });
     let after00 = read(&h00)?;
     let after_wall = after00.split("<!-- FACT:wall_map -->").next().unwrap_or("");
-    let before_wall = before00.split("<!-- FACT:wall_map -->").next().unwrap_or("");
-    let knob_seg = before00.split("<!-- FACT:knob_status -->").nth(1).map(|s| h(s, 40)).unwrap_or_default();
+    let before_wall = before00
+        .split("<!-- FACT:wall_map -->")
+        .next()
+        .unwrap_or("");
+    let knob_seg = before00
+        .split("<!-- FACT:knob_status -->")
+        .nth(1)
+        .map(|s| h(s, 40))
+        .unwrap_or_default();
     c.ck(
         "CLI refresh rc 0 · 00 §0.3 벽 지도 · §0.5 노브 요약이 저작 내용으로 채워진다(그 밖 바이트 불변)",
         rc_r == 0 && fact_block(&after00, "wall_map")?.contains("W1") && !knob_seg.contains("`V1`") && before_wall == after_wall,
     );
-    c.ck("refresh 멱등(두 번째 = 바뀐 블록 없음) · refresh 뒤에도 lint 0", refresh_draft(&repo, &draft)?.is_empty() && quiet(|| lint_draft(&repo, &draft))?.is_empty());
+    c.ck(
+        "refresh 멱등(두 번째 = 바뀐 블록 없음) · refresh 뒤에도 lint 0",
+        refresh_draft(&repo, &draft)?.is_empty() && quiet(|| lint_draft(&repo, &draft))?.is_empty(),
+    );
     let refresh_copy = td.join("lineage-refresh-copy");
     copytree(&draft, &refresh_copy, &[])?;
     let refresh_payload = refresh_copy.join("payload");
     let narrative = refresh_payload.join("02-narrative.md");
-    let before_counts =
-        template::cited_sources(&repo, &refresh_payload, &_lineage_full(&refresh_copy, &refresh_payload)?, Some(&refresh_copy))?["excerpt_counts"].clone();
+    let before_counts = template::cited_sources(
+        &repo,
+        &refresh_payload,
+        &_lineage_full(&refresh_copy, &refresh_payload)?,
+        Some(&refresh_copy),
+    )?["excerpt_counts"]
+        .clone();
     let source_line = excerpt_text(&repo, &refresh_copy, &stem, Some("1-1"), false)?;
     let block = format!("\n\n> [원문] {stem} §L1-1\n> {source_line}\n");
     write(&narrative, &(read(&narrative)? + &block.repeat(4)))?;
     let changed_summary = refresh_draft(&repo, &refresh_copy)?;
     let updated = load(&refresh_payload.join("LINEAGE.json"))?;
-    let updated_counts =
-        template::cited_sources(&repo, &refresh_payload, &_lineage_full(&refresh_copy, &refresh_payload)?, Some(&refresh_copy))?["excerpt_counts"].clone();
-    let testlog_row = updated["documents"].items().iter().find(|x| x["path"].as_str() == Some(_FX_TESTLOG)).cloned().unwrap_or(J::dict());
+    let updated_counts = template::cited_sources(
+        &repo,
+        &refresh_payload,
+        &_lineage_full(&refresh_copy, &refresh_payload)?,
+        Some(&refresh_copy),
+    )?["excerpt_counts"]
+        .clone();
+    let testlog_row = updated["documents"]
+        .items()
+        .iter()
+        .find(|x| x["path"].as_str() == Some(_FX_TESTLOG))
+        .cloned()
+        .unwrap_or(J::dict());
     let cnt = |v: &J| v.get(_FX_TESTLOG).map(util::py_int).unwrap_or(0);
     c.ck(
         "refresh counts four newly authored excerpts without sealing or weakening source checks",
@@ -1356,19 +1994,40 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && refresh_draft(&repo, &refresh_copy)?.is_empty(),
     );
     let nd = core::posix(&td.join("no-draft"));
-    let ns = parse_args(&sv(&["--repo", &core::posix(&repo), "refresh", "--draft", &nd]))?;
+    let ns = parse_args(&sv(&[
+        "--repo",
+        &core::posix(&repo),
+        "refresh",
+        "--draft",
+        &nd,
+    ]))?;
     let (ok, why) = _raises(|| cmd_refresh(&ns), "HINT_DRAFT_ABSENT")?;
-    c.ck(&format!("★refresh: publish 된 draft 가 아니면 HINT_DRAFT_ABSENT({})", h(&why, 60)), ok);
+    c.ck(
+        &format!(
+            "★refresh: publish 된 draft 가 아니면 HINT_DRAFT_ABSENT({})",
+            h(&why, 60)
+        ),
+        ok,
+    );
 
     // ── F11: 발행 전 독립 사실 검증 게이트 ──
     let fcp = draft.join("inputs").join(FACTCHECK_NAME);
-    c.ck("저작 대역은 독립 검증 대역의 보고까지 남긴다(author ≠ checker 역할 이름)", fcp.is_file());
+    c.ck(
+        "저작 대역은 독립 검증 대역의 보고까지 남긴다(author ≠ checker 역할 이름)",
+        fcp.is_file(),
+    );
     unlink(&fcp)?;
     let refs_fc = _refs(&repo, false)?;
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_FACTCHECK_ABSENT")?;
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_FACTCHECK_ABSENT",
+    )?;
     let st_fc = state_of(&draft)?;
     c.ck(
-        &format!("★사실 검증 보고 없음 = HINT_FACTCHECK_ABSENT · ref 쓰기 0 · 봉인 전({})", h(&why, 70)),
+        &format!(
+            "★사실 검증 보고 없음 = HINT_FACTCHECK_ABSENT · ref 쓰기 0 · 봉인 전({})",
+            h(&why, 70)
+        ),
         ok && _refs(&repo, false)? == refs_fc
             && branch::hint_tip(&repo)?.is_none()
             && read(&h00)?.contains("<!-- PROMPT")
@@ -1376,7 +2035,10 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && step(&st_fc, "lint")["ok"] == J::Bool(true)
             && step(&st_fc, "lint")["sealed"] == J::Bool(false),
     );
-    c.ck("사실 검증 미통과 상태가 00 메타에 기계 기재(미통과 · 사유코드)", fact_block(&read(&h00)?, "meta")?.contains("미통과(`HINT_FACTCHECK_ABSENT`)"));
+    c.ck(
+        "사실 검증 미통과 상태가 00 메타에 기계 기재(미통과 · 사유코드)",
+        fact_block(&read(&h00)?, "meta")?.contains("미통과(`HINT_FACTCHECK_ABSENT`)"),
+    );
     let st0 = state_of(&draft)?;
     let item = |verdict: &str, class: i64, status: &str, extra: &[(&str, &str)]| -> J {
         let mut d = jd! {"id" => "F1", "where" => "w", "claim" => "c", "verdict" => verdict, "class" => class, "status" => status};
@@ -1386,24 +2048,80 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         d
     };
     let bad_cases: Vec<(&str, (&str, J), &str)> = vec![
-        ("checker == author", ("checker", js("hint-author-agent")), "HINT_FACTCHECK_INVALID"),
-        ("7부류 중 하나 빠짐", ("classes_checked", jl![1, 2, 3, 4, 5, 6]), "HINT_FACTCHECK_INVALID"),
-        ("다른 draft 의 태그", ("tag", js("hint/x/y/z/w")), "HINT_FACTCHECK_INVALID"),
-        ("fixed 인데 resolution 없음", ("items", jl![item("wrong", 1, "fixed", &[("target", "prose")])]), "HINT_FACTCHECK_INVALID"),
-        ("열린 오답", ("items", jl![item("wrong", 7, "open", &[("target", "prose")])]), "HINT_FACTCHECK_OPEN"),
-        ("이견(disputed)도 열림", ("items", jl![item("misleading", 6, "disputed", &[("target", "fact")])]), "HINT_FACTCHECK_OPEN"),
-        ("근거 없음(unsupported)도 막는다", ("items", jl![item("unsupported", 5, "open", &[("target", "prose")])]), "HINT_FACTCHECK_OPEN"),
-        ("지적 대상(target) 없음", ("items", jl![item("wrong", 7, "fixed", &[("resolution", "r")])]), "HINT_FACTCHECK_INVALID"),
+        (
+            "checker == author",
+            ("checker", js("hint-author-agent")),
+            "HINT_FACTCHECK_INVALID",
+        ),
+        (
+            "7부류 중 하나 빠짐",
+            ("classes_checked", jl![1, 2, 3, 4, 5, 6]),
+            "HINT_FACTCHECK_INVALID",
+        ),
+        (
+            "다른 draft 의 태그",
+            ("tag", js("hint/x/y/z/w")),
+            "HINT_FACTCHECK_INVALID",
+        ),
+        (
+            "fixed 인데 resolution 없음",
+            (
+                "items",
+                jl![item("wrong", 1, "fixed", &[("target", "prose")])],
+            ),
+            "HINT_FACTCHECK_INVALID",
+        ),
+        (
+            "열린 오답",
+            (
+                "items",
+                jl![item("wrong", 7, "open", &[("target", "prose")])],
+            ),
+            "HINT_FACTCHECK_OPEN",
+        ),
+        (
+            "이견(disputed)도 열림",
+            (
+                "items",
+                jl![item("misleading", 6, "disputed", &[("target", "fact")])],
+            ),
+            "HINT_FACTCHECK_OPEN",
+        ),
+        (
+            "근거 없음(unsupported)도 막는다",
+            (
+                "items",
+                jl![item("unsupported", 5, "open", &[("target", "prose")])],
+            ),
+            "HINT_FACTCHECK_OPEN",
+        ),
+        (
+            "지적 대상(target) 없음",
+            (
+                "items",
+                jl![item("wrong", 7, "fixed", &[("resolution", "r")])],
+            ),
+            "HINT_FACTCHECK_INVALID",
+        ),
     ];
     for (label, (k, v), code) in bad_cases {
         _fx_factcheck(&draft, &st0, &[(k, v)])?;
-        let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), code)?;
-        c.ck(&format!("★사실 검증 {label} = {code} · ref 쓰기 0({})", h(&why, 60)), ok && _refs(&repo, false)? == refs_fc);
+        let (ok, why) = _raises(
+            || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+            code,
+        )?;
+        c.ck(
+            &format!("★사실 검증 {label} = {code} · ref 쓰기 0({})", h(&why, 60)),
+            ok && _refs(&repo, false)? == refs_fc,
+        );
     }
     let st_w = state_of(&draft)?;
     let mut wv = cont(_FX_CONTINUE_UTC);
     wv.factcheck_waiver = Some("<<FILL>>".into());
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &wv, &rt), "HINT_FACTCHECK_WAIVER_INVALID")?;
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &wv, &rt),
+        "HINT_FACTCHECK_WAIVER_INVALID",
+    )?;
     c.ck(
         &format!("★사실 검증 면제 자리표시 = HINT_FACTCHECK_WAIVER_INVALID · 쓰기 전 거부(state 불변)({})", h(&why, 50)),
         ok && util::py_eq(&state_of(&draft)?, &st_w) && _refs(&repo, false)? == refs_fc,
@@ -1414,18 +2132,28 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let none_bind: super::hooks::BindingPathFn = Rc::new(|_, _| Ok(None));
     let (ok, why) = super::hooks::with(
         |hk| hk.binding_artifact_path = Some(none_bind.clone()),
-        || _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_CERTIFICATE_BINDING_ABSENT"),
+        || {
+            _raises(
+                || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+                "HINT_CERTIFICATE_BINDING_ABSENT",
+            )
+        },
     )?;
     c.ck(
-        &format!("★계측 산출물 바인딩 없음 = 커밋 전 차단 · hint 브랜치 없음({})", h(&why, 80)),
+        &format!(
+            "★계측 산출물 바인딩 없음 = 커밋 전 차단 · hint 브랜치 없음({})",
+            h(&why, 80)
+        ),
         ok && branch::hint_tip(&repo)?.is_none() && _step(&state_of(&draft)?, "commit").is_none(),
     );
 
     // ── ★커밋 직후 끊김 → 새 시각 재실행도 같은 커밋으로 재개 ──
-    let crashed_sha: Rc<std::cell::RefCell<Vec<String>>> = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let crashed_sha: Rc<std::cell::RefCell<Vec<String>>> =
+        Rc::new(std::cell::RefCell::new(Vec::new()));
     let cs = crashed_sha.clone();
     let crash: super::hooks::CommitPayloadFn = Rc::new(move |r, p, m, u, g, rm| {
-        cs.borrow_mut().push(branch::commit_payload(r, p, m, u, g, rm)?);
+        cs.borrow_mut()
+            .push(branch::commit_payload(r, p, m, u, g, rm)?);
         Err(py("RuntimeError", "fixture: 커밋 직후 끊김"))
     });
     let mut nc = cont("2026-01-02T06:55:00Z");
@@ -1466,9 +2194,21 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let refs_d8 = _refs(&repo, false)?;
     let remote_d8 = _fx_git(&repo, &["ls-remote", &core::posix(&bare)])?.stdout;
     let st_d8 = state_of(&draft)?;
-    let r1 = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_PUSH_CENTRAL_AUTHORITY_ABSENT");
-    let r2 = parse_args(&sv(&["--repo", &core::posix(&repo), "push", "--tag", &tagname, "--remote", "origin", "--apply"]))
-        .and_then(|ns| _raises(|| cmd_push(&ns), "HINT_PUSH_CENTRAL_AUTHORITY_ABSENT"));
+    let r1 = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_PUSH_CENTRAL_AUTHORITY_ABSENT",
+    );
+    let r2 = parse_args(&sv(&[
+        "--repo",
+        &core::posix(&repo),
+        "push",
+        "--tag",
+        &tagname,
+        "--remote",
+        "origin",
+        "--apply",
+    ]))
+    .and_then(|ns| _raises(|| cmd_push(&ns), "HINT_PUSH_CENTRAL_AUTHORITY_ABSENT"));
     write(&central_p, &central_text)?;
     let ((ok, why), (ok_cli, why_cli)) = (r1?, r2?);
     let remedy = match _require_central(&td, "x") {
@@ -1481,21 +2221,39 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     );
     c.ck(
         "★권위 마커 없음 = ref·원격·draft 상태 불변(커밋·봉인·push 0)",
-        _refs(&repo, false)? == refs_d8 && _fx_git(&repo, &["ls-remote", &core::posix(&bare)])?.stdout == remote_d8 && util::py_eq(&state_of(&draft)?, &st_d8),
+        _refs(&repo, false)? == refs_d8
+            && _fx_git(&repo, &["ls-remote", &core::posix(&bare)])?.stdout == remote_d8
+            && util::py_eq(&state_of(&draft)?, &st_d8),
     );
-    c.ck(&format!("★권위 마커 없음 = 단독 push --apply 도 차단({})", h(&why_cli, 60)), ok_cli);
+    c.ck(
+        &format!(
+            "★권위 마커 없음 = 단독 push --apply 도 차단({})",
+            h(&why_cli, 60)
+        ),
+        ok_cli,
+    );
 
     // ── ★별도 hint 클론 ──
     let notrepo = repo.join("not-a-repo");
     mkdirs(&notrepo)?;
     let mut hc1 = cont(_FX_CONTINUE_UTC);
     hc1.hint_clone = Some(notrepo.clone());
-    let (ok1, w1) = _raises(|| run_continue(&repo, &draft, &hc1, &rt), "HINT_CLONE_NOT_A_REPO")?;
+    let (ok1, w1) = _raises(
+        || run_continue(&repo, &draft, &hc1, &rt),
+        "HINT_CLONE_NOT_A_REPO",
+    )?;
     let mut hc2 = cont(_FX_CONTINUE_UTC);
     hc2.hint_clone = Some(repo.clone());
-    let (ok2, w2) = _raises(|| run_continue(&repo, &draft, &hc2, &rt), "HINT_CLONE_IS_WORKSPACE")?;
+    let (ok2, w2) = _raises(
+        || run_continue(&repo, &draft, &hc2, &rt),
+        "HINT_CLONE_IS_WORKSPACE",
+    )?;
     c.ck(
-        &format!("★--hint-clone 저장소 아님/워크스페이스 자신 = 거부({} | {})", h(&w1, 50), h(&w2, 50)),
+        &format!(
+            "★--hint-clone 저장소 아님/워크스페이스 자신 = 거부({} | {})",
+            h(&w1, 50),
+            h(&w2, 50)
+        ),
         ok1 && ok2 && core::aux_root(&notrepo) == notrepo,
     );
     let prev_aux = core::set_aux_root(Some(&repo));
@@ -1504,18 +2262,34 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let aux_terms = aux_terms?;
     c.ck(
         "보조 루트 설정 시 PII 리터럴은 워크스페이스에서 읽는다 · 해제 뒤엔 넘겨받은 repo",
-        aux_terms == pii::load_pii_terms(&repo)? && aux_terms.is_some() && pii::load_pii_terms(&notrepo)?.is_none(),
+        aux_terms == pii::load_pii_terms(&repo)?
+            && aux_terms.is_some()
+            && pii::load_pii_terms(&notrepo)?.is_none(),
     );
 
     // ── ★https 원격 + 토큰 없음 = push 에서 차단 ──
     let mut gh = cont(_FX_CONTINUE_UTC);
     gh.remote = Some("gh".into());
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &gh, &rt), "HINT_PUSH_CREDENTIAL_ABSENT")?;
-    c.ck(&format!("★https 원격 토큰 없음 = HINT_PUSH_CREDENTIAL_ABSENT({})", h(&why, 160)), ok);
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &gh, &rt),
+        "HINT_PUSH_CREDENTIAL_ABSENT",
+    )?;
+    c.ck(
+        &format!(
+            "★https 원격 토큰 없음 = HINT_PUSH_CREDENTIAL_ABSENT({})",
+            h(&why, 160)
+        ),
+        ok,
+    );
     let st = state_of(&draft)?;
     let anchor = step(&st, "commit")["anchor"].as_str().map(str::to_string);
     let parents: Vec<String> = match &anchor {
-        Some(a) => _fx_git(&repo, &["rev-list", "--parents", "-n", "1", a])?.stdout.split_whitespace().skip(1).map(str::to_string).collect(),
+        Some(a) => _fx_git(&repo, &["rev-list", "--parents", "-n", "1", a])?
+            .stdout
+            .split_whitespace()
+            .skip(1)
+            .map(str::to_string)
+            .collect(),
         None => Vec::new(),
     };
     let anchor = anchor.unwrap_or_default();
@@ -1529,7 +2303,8 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     );
     c.ck(
         "페이로드 커밋 = 합성 신원",
-        branch::commit_identity(&repo, &anchor)?["author"]["ident"].as_str() == Some(branch::synthetic_identity()?.as_str()),
+        branch::commit_identity(&repo, &anchor)?["author"]["ident"].as_str()
+            == Some(branch::synthetic_identity()?.as_str()),
     );
     c.ck(
         "★끊김 뒤 재실행 = 같은 커밋(첫 커밋 시각 재사용 · 같은 부모 = 안내 커밋 · 중복 커밋 ✗)",
@@ -1538,37 +2313,101 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
 
     // Separate object repository: gate, draft, PII and source checks remain workspace-owned.
     let verify_clone = td.join("verify-object-clone");
-    let clone_ok = core::run_capture(&sv(&["git", "clone", "-q", "--no-checkout", &core::posix(&repo), &core::posix(&verify_clone)]), None, &[], &[], None)
-        .map(|o| o.returncode == 0)
-        .unwrap_or(false);
+    let clone_ok = core::run_capture(
+        &sv(&[
+            "git",
+            "clone",
+            "-q",
+            "--no-checkout",
+            &core::posix(&repo),
+            &core::posix(&verify_clone),
+        ]),
+        None,
+        &[],
+        &[],
+        None,
+    )
+    .map(|o| o.returncode == 0)
+    .unwrap_or(false);
     let dstr = core::posix(&draft);
     let mut verify_infos: Vec<J> = Vec::new();
-    let clone_probs = if clone_ok { verify_tag(&repo, &tagname, Some(&dstr), Some(&mut verify_infos), Some(&verify_clone))? } else { vec!["clone failed".into()] };
+    let clone_probs = if clone_ok {
+        verify_tag(
+            &repo,
+            &tagname,
+            Some(&dstr),
+            Some(&mut verify_infos),
+            Some(&verify_clone),
+        )?
+    } else {
+        vec!["clone failed".into()]
+    };
     c.ck(
         "standalone verify uses separate object clone and workspace gate/source, without false drift",
         clone_ok && clone_probs.is_empty() && verify_infos.is_empty() && !verify_clone.join(core::REL_COMPLETION_GATE).exists() && core::aux_root(&verify_clone) == verify_clone,
     );
     c.ck(
         "verify CLI --hint-clone uses workspace and verifies the clone tag",
-        quiet(|| main(&sv(&["--repo", &core::posix(&repo), "verify", "--tag", &tagname, "--draft", &dstr, "--hint-clone", &core::posix(&verify_clone)]))) == 0,
+        quiet(|| {
+            main(&sv(&[
+                "--repo",
+                &core::posix(&repo),
+                "verify",
+                "--tag",
+                &tagname,
+                "--draft",
+                &dstr,
+                "--hint-clone",
+                &core::posix(&verify_clone),
+            ]))
+        }) == 0,
     );
-    c.ck("single-repository verify remains compatible", verify_tag(&repo, &tagname, Some(&dstr), None, None)?.is_empty());
-    let injected = jl![jd! {"code" => "HINT_BENCH_SECTION_DRIFT", "message" => "fixture unchanged source"}];
+    c.ck(
+        "single-repository verify remains compatible",
+        verify_tag(&repo, &tagname, Some(&dstr), None, None)?.is_empty(),
+    );
+    let injected =
+        jl![jd! {"code" => "HINT_BENCH_SECTION_DRIFT", "message" => "fixture unchanged source"}];
     let inj = injected.clone();
     let inj_fn = move |_: &Path, _: &str, _: &str| -> HR<J> { Ok(inj.clone()) };
     let mut drift_infos: Vec<J> = Vec::new();
     let prev = core::set_aux_root(Some(&repo));
-    let drift_problems = tag::verify_local(&verify_clone, &tagname, Some(&inj_fn), Some(&mut drift_infos), Some(&repo));
+    let drift_problems = tag::verify_local(
+        &verify_clone,
+        &tagname,
+        Some(&inj_fn),
+        Some(&mut drift_infos),
+        Some(&repo),
+    );
     core::set_aux_root(prev.as_deref());
     let drift_problems = drift_problems?;
     c.ck(
         "clone source absence cannot downgrade an unchanged-workspace lint failure",
-        tag::problem_codes(&drift_problems)?.iter().any(|x| x == "HINT_BENCH_SECTION_DRIFT") && drift_infos.is_empty(),
+        tag::problem_codes(&drift_problems)?
+            .iter()
+            .any(|x| x == "HINT_BENCH_SECTION_DRIFT")
+            && drift_infos.is_empty(),
     );
     let prev = core::set_aux_root(Some(&repo));
-    let pb = _raises(|| tag::push_tag(&verify_clone, "origin", &tagname, true, Some(&inj_fn), None, Some(&repo)), "HINT_PUSH_UNVERIFIED");
+    let pb = _raises(
+        || {
+            tag::push_tag(
+                &verify_clone,
+                "origin",
+                &tagname,
+                true,
+                Some(&inj_fn),
+                None,
+                Some(&repo),
+            )
+        },
+        "HINT_PUSH_UNVERIFIED",
+    );
     core::set_aux_root(prev.as_deref());
-    c.ck("clone push verifies against workspace sources and blocks unchanged-source lint failure", pb?.0);
+    c.ck(
+        "clone push verifies against workspace sources and blocks unchanged-source lint failure",
+        pb?.0,
+    );
     let continue_copy = td.join("verify-continue-copy");
     copytree(&draft, &continue_copy, &[])?;
     let mut ccp = cont(_FX_CONTINUE_UTC);
@@ -1576,21 +2415,39 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     ccp.no_push = true;
     let (blocked_continue, _) = super::hooks::with(
         |hk| hk.lint_findings = Some(injected.clone()),
-        || _raises(|| run_continue(&repo, &continue_copy, &ccp, &rt), "HINT_LOCAL_VERIFY_FAILED"),
+        || {
+            _raises(
+                || run_continue(&repo, &continue_copy, &ccp, &rt),
+                "HINT_LOCAL_VERIFY_FAILED",
+            )
+        },
     )?;
-    c.ck("separate-clone continue cannot downgrade unchanged-workspace source failure", blocked_continue);
+    c.ck(
+        "separate-clone continue cannot downgrade unchanged-workspace source failure",
+        blocked_continue,
+    );
     // The workspace gate is its launcher (and the original `.py` while it exists): both go, then both come back.
     let mut saved: Vec<(PathBuf, Option<PathBuf>, Option<Vec<u8>>)> = Vec::new();
-    for rel in [core::REL_COMPLETION_GATE.to_string(), crate::evidence::_cgate_launcher_rel()] {
+    for rel in [
+        core::REL_COMPLETION_GATE.to_string(),
+        crate::evidence::_cgate_launcher_rel(),
+    ] {
         let p = repo.join(&rel);
         let link = std::fs::read_link(&p).ok();
-        let bytes = if link.is_none() && p.is_file() { Some(read_b(&p)?) } else { None };
+        let bytes = if link.is_none() && p.is_file() {
+            Some(read_b(&p)?)
+        } else {
+            None
+        };
         if link.is_some() || bytes.is_some() {
             unlink(&p)?;
             saved.push((p, link, bytes));
         }
     }
-    let missing_gate = _raises(|| verify_tag(&repo, &tagname, Some(&dstr), None, Some(&verify_clone)), "HINT_OWNER_MODULE_MISSING");
+    let missing_gate = _raises(
+        || verify_tag(&repo, &tagname, Some(&dstr), None, Some(&verify_clone)),
+        "HINT_OWNER_MODULE_MISSING",
+    );
     for (p, link, bytes) in &saved {
         if let Some(l) = link {
             std::os::unix::fs::symlink(l, p).map_err(|e| ioe(e, p))?;
@@ -1598,15 +2455,27 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             write_b(p, b)?;
         }
     }
-    c.ck("separate clone never substitutes missing workspace gate", missing_gate?.0 && core::aux_root(&verify_clone) == verify_clone);
+    c.ck(
+        "separate clone never substitutes missing workspace gate",
+        missing_gate?.0 && core::aux_root(&verify_clone) == verify_clone,
+    );
 
     // ── ★커밋 뒤 draft 가 바뀌면 재실행이 막힌다 ──
     let nar = payload.join("02-narrative.md");
     let nar_text = read(&nar)?;
     write(&nar, &(nar_text.clone() + "\n커밋 뒤 덧붙인 줄\n"))?;
     let refs_c = _refs(&repo, false)?;
-    let (ok, why) = _raises(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt), "HINT_DRAFT_CHANGED_AFTER_COMMIT")?;
-    c.ck(&format!("★커밋 뒤 draft 변경 = HINT_DRAFT_CHANGED_AFTER_COMMIT · ref 불변({})", h(&why, 80)), ok && _refs(&repo, false)? == refs_c);
+    let (ok, why) = _raises(
+        || run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_DRAFT_CHANGED_AFTER_COMMIT",
+    )?;
+    c.ck(
+        &format!(
+            "★커밋 뒤 draft 변경 = HINT_DRAFT_CHANGED_AFTER_COMMIT · ref 불변({})",
+            h(&why, 80)
+        ),
+        ok && _refs(&repo, false)? == refs_c,
+    );
     write(&nar, &nar_text)?;
 
     // ── ★push 역할만 ──
@@ -1614,7 +2483,11 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     unlink(&central_p)?;
     write(&push_p, "픽스처 — 이 체크아웃은 태그 push 역할만 갖는다.\n")?;
     let idx_p = repo.join(core::REL_INDEX);
-    let idx_before = if idx_p.is_file() { Some(read_b(&idx_p)?) } else { None };
+    let idx_before = if idx_p.is_file() {
+        Some(read_b(&idx_p)?)
+    } else {
+        None
+    };
     let pr = quiet(|| run_continue(&repo, &draft, &cont("2026-01-02T08:30:00Z"), &rt));
     unlink(&push_p)?;
     write(&central_p, &central_text)?;
@@ -1623,7 +2496,11 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         Err(e) if !e.is_py() => (None, format!("{}: {}", e.code, h(&e.message, 300))),
         Err(e) => return Err(e),
     };
-    let idx_after = if idx_p.is_file() { Some(read_b(&idx_p)?) } else { None };
+    let idx_after = if idx_p.is_file() {
+        Some(read_b(&idx_p)?)
+    } else {
+        None
+    };
     c.ck(
         &format!("★push 역할만 = push 성공 · 카탈로그 건너뜀(skipped-push-role-only) · 색인 불변({role_err})"),
         pres_role.as_ref().is_some_and(|r| r["pushed"] == J::Bool(true) && r["catalog_commit"]["status"].as_str() == Some("skipped-push-role-only"))
@@ -1637,13 +2514,19 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         ok_role = false;
     }
     unlink(&td.join(core::REL_PUSH_FLAG))?;
-    c.ck("push 역할 마커 하나로 push 게이트가 열린다(마커 둘 다 없으면 닫힌다)", ok_role);
+    c.ck(
+        "push 역할 마커 하나로 push 게이트가 열린다(마커 둘 다 없으면 닫힌다)",
+        ok_role,
+    );
 
     // ── continue 재실행(origin) ──
     let cres = match quiet(|| run_continue(&repo, &draft, &cont("2026-01-02T09:00:00Z"), &rt)) {
         Ok(r) => r,
         Err(e) if !e.is_py() => {
-            c.ck(&format!("continue(origin) 성공 — {}: {}", e.code, h(&e.message, 600)), false);
+            c.ck(
+                &format!("continue(origin) 성공 — {}: {}", e.code, h(&e.message, 600)),
+                false,
+            );
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -1655,10 +2538,14 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let local_obj = tag::read_tag(&repo, &tagname)?.unwrap_or(J::Null)["object_sha"].display();
     c.ck(
         "원격 태그 오브젝트 = 로컬(AC9)",
-        tag::remote_tag_object(&repo, "origin", &tagname)?.as_deref() == Some(local_obj.as_str()) && cres["remote_object"].as_str() == Some(local_obj.as_str()),
+        tag::remote_tag_object(&repo, "origin", &tagname)?.as_deref() == Some(local_obj.as_str())
+            && cres["remote_object"].as_str() == Some(local_obj.as_str()),
     );
     let remote_heads = _fx_git(&repo, &["ls-remote", "--heads", &core::posix(&bare)])?.stdout;
-    c.ck("발행 push 는 브랜치를 밀지 않는다(O2 · U8) — 원격 hint = 안내 커밋 그대로", remote_heads.contains(&format!("{guide_sha}\t{}", core::HINT_BRANCH_REF)));
+    c.ck(
+        "발행 push 는 브랜치를 밀지 않는다(O2 · U8) — 원격 hint = 안내 커밋 그대로",
+        remote_heads.contains(&format!("{guide_sha}\t{}", core::HINT_BRANCH_REF)),
+    );
     let body = tag::read_tag(&repo, &tagname)?.unwrap_or(J::Null)["body"].display();
     let body_f = tag::parse_annotation(&body)?["footer"].clone();
     let bb = tag::bench_binding(&body_f)?;
@@ -1667,10 +2554,19 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         body_f["version"].as_str() == Some("2")
             && body_f.get("certificate_ref").is_none()
             && bb["kind"].as_str().map(str::to_string) == tag::bench_kind_of(&bb["ref"])?
-            && bb["kind"].as_str().is_some_and(|k| tag::BENCH_KINDS.contains(&k)),
+            && bb["kind"]
+                .as_str()
+                .is_some_and(|k| tag::BENCH_KINDS.contains(&k)),
     );
-    let clog = _fx_git(&repo, &["log", "-1", "--format=%s"])?.stdout.trim().to_string();
-    let mut cfiles: Vec<String> = _fx_git(&repo, &["show", "--name-only", "--format=", "HEAD"])?.stdout.split_whitespace().map(str::to_string).collect();
+    let clog = _fx_git(&repo, &["log", "-1", "--format=%s"])?
+        .stdout
+        .trim()
+        .to_string();
+    let mut cfiles: Vec<String> = _fx_git(&repo, &["show", "--name-only", "--format=", "HEAD"])?
+        .stdout
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
     cfiles.sort();
     let mut catp: Vec<String> = _CATALOG_PATHS.iter().map(|s| s.to_string()).collect();
     catp.sort();
@@ -1678,48 +2574,96 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         &format!("카탈로그 자동 커밋: 두 경로만 · 메시지 · Co-Authored-By 없음({clog})"),
         clog == format!("chore(hint): 카탈로그 파생 — {tagname} 발행 반영")
             && cfiles == catp
-            && !_fx_git(&repo, &["log", "-1", "--format=%B"])?.stdout.contains("Co-Authored-By")
-            && step(&state_of(&draft)?, "catalog")["commit"]["status"].as_str() == Some("committed"),
+            && !_fx_git(&repo, &["log", "-1", "--format=%B"])?
+                .stdout
+                .contains("Co-Authored-By")
+            && step(&state_of(&draft)?, "catalog")["commit"]["status"].as_str()
+                == Some("committed"),
     );
-    let head_c = _fx_git(&repo, &["rev-parse", "HEAD"])?.stdout.trim().to_string();
-    write(&repo.join("README.fixture"), "fixture — 발행과 무관한 수정\n")?;
+    let head_c = _fx_git(&repo, &["rev-parse", "HEAD"])?
+        .stdout
+        .trim()
+        .to_string();
+    write(
+        &repo.join("README.fixture"),
+        "fixture — 발행과 무관한 수정\n",
+    )?;
     let hm = repo.join(core::REL_HINTS_MD);
     write(&hm, &(read(&hm)? + "\n"))?;
     let dres = quiet(|| _commit_catalog(&repo, &tagname));
-    _fx_git(&repo, &["checkout", "-q", "--", "README.fixture", core::REL_HINTS_MD])?;
+    _fx_git(
+        &repo,
+        &["checkout", "-q", "--", "README.fixture", core::REL_HINTS_MD],
+    )?;
     let dres = dres?;
     c.ck(
         "★추적 파일에 다른 변경이 있으면 카탈로그를 커밋하지 않는다(경고 · HEAD 불변)",
-        dres["status"].as_str() == Some("skipped-dirty") && has(&dres["others"], "README.fixture") && _fx_git(&repo, &["rev-parse", "HEAD"])?.stdout.trim() == head_c,
+        dres["status"].as_str() == Some("skipped-dirty")
+            && has(&dres["others"], "README.fixture")
+            && _fx_git(&repo, &["rev-parse", "HEAD"])?.stdout.trim() == head_c,
     );
-    c.ck("카탈로그 변경 없음 = 커밋 없음(unchanged)", util::py_eq(&quiet(|| _commit_catalog(&repo, &tagname))?, &jd! {"status" => "unchanged"}));
-    c.ck("로컬 봉인 검증 PASS(verify · 서사 린트 포함)", quiet(|| verify_tag(&repo, &tagname, None, None, None))?.is_empty());
+    c.ck(
+        "카탈로그 변경 없음 = 커밋 없음(unchanged)",
+        util::py_eq(
+            &quiet(|| _commit_catalog(&repo, &tagname))?,
+            &jd! {"status" => "unchanged"},
+        ),
+    );
+    c.ck(
+        "로컬 봉인 검증 PASS(verify · 서사 린트 포함)",
+        quiet(|| verify_tag(&repo, &tagname, None, None, None))?.is_empty(),
+    );
     c.ck(
         "A7 모양: 봉인된 full 페이로드의 03 에 데이터셋 출처 절이 있다(태그 zip = 이 트리)",
-        blob_text(&repo, &anchor, "03-benchmark.md")?.unwrap_or_default().contains("### 데이터셋 출처")
+        blob_text(&repo, &anchor, "03-benchmark.md")?
+            .unwrap_or_default()
+            .contains("### 데이터셋 출처")
             && blob_json(&repo, &anchor, "PAYLOAD.json")?["cell_grade"].as_str() == Some("full"),
     );
     let ptree_l = blob_json(&repo, &anchor, "LINEAGE.json")?;
     let tl_now = read(&tl_p)?;
-    write(&tl_p, &tl_now.replace(_FX_WALL_SIG, "ValueError: 봉인 뒤 정정된 문장이다(출처 변경)."))?;
+    write(
+        &tl_p,
+        &tl_now.replace(
+            _FX_WALL_SIG,
+            "ValueError: 봉인 뒤 정정된 문장이다(출처 변경).",
+        ),
+    )?;
     let mut v_infos: Vec<J> = Vec::new();
     let vp = quiet(|| verify_tag(&repo, &tagname, None, Some(&mut v_infos), None));
     write(&tl_p, &tl_now)?;
     let v_probs = vp?;
     c.ck(
-        &format!("★봉인 뒤 출처 변경 = verify PASS + INFO(출처 변경됨 · FAIL ✗)({})", util::list_repr(&v_probs.iter().take(2).collect::<Vec<_>>())),
+        &format!(
+            "★봉인 뒤 출처 변경 = verify PASS + INFO(출처 변경됨 · FAIL ✗)({})",
+            util::list_repr(&v_probs.iter().take(2).collect::<Vec<_>>())
+        ),
         v_probs.is_empty()
-            && v_infos.iter().any(|x| x.display().contains(tag::INFO_SOURCE_CHANGED))
-            && ptree_l[lineage::SEALED_SOURCES_KEY].items().iter().any(|x| x["path"].as_str() == Some(_FX_TESTLOG))
+            && v_infos
+                .iter()
+                .any(|x| x.display().contains(tag::INFO_SOURCE_CHANGED))
+            && ptree_l[lineage::SEALED_SOURCES_KEY]
+                .items()
+                .iter()
+                .any(|x| x["path"].as_str() == Some(_FX_TESTLOG))
             && ptree_l["kind"].as_str() == Some(lineage::SUMMARY_KIND)
-            && ptree_l["documents"].items().iter().any(|d| d.get("excerpts").map(util::py_int).unwrap_or(0) >= 1),
+            && ptree_l["documents"]
+                .items()
+                .iter()
+                .any(|d| d.get("excerpts").map(util::py_int).unwrap_or(0) >= 1),
     );
     let idx = load(&idx_p)?;
-    let row = idx["hints"].items().iter().find(|x| x["tag"].as_str() == Some(tagname.as_str())).cloned();
+    let row = idx["hints"]
+        .items()
+        .iter()
+        .find(|x| x["tag"].as_str() == Some(tagname.as_str()))
+        .cloned();
     c.ck(
         "카탈로그 행 · grammar v7 · base_model · 판정 열(PAYLOAD.measurement.verdict)",
         row.as_ref().is_some_and(|r| {
-            r["grammar"].as_str() == Some(naming::GRAMMAR_V7) && r["base_model"].as_str() == Some("Org/Fixture-Model") && util::py_eq(&r["verdict"], &pdoc["measurement"]["verdict"])
+            r["grammar"].as_str() == Some(naming::GRAMMAR_V7)
+                && r["base_model"].as_str() == Some("Org/Fixture-Model")
+                && util::py_eq(&r["verdict"], &pdoc["measurement"]["verdict"])
         }),
     );
     let rows: Map = {
@@ -1731,29 +2675,44 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     };
     c.ck(
         "★AC6 옛 태그·원격 전용·lightweight 가 공존해도 신규 발행 PASS · 셋 다 행으로 실림",
-        ["old", "remote_only", "lightweight"].iter().all(|k| rows.contains_key(&legacy[*k].display())),
+        ["old", "remote_only", "lightweight"]
+            .iter()
+            .all(|k| rows.contains_key(&legacy[*k].display())),
     );
     c.ck(
         "AC6 원격 전용 = absent-local 행(합성 ✗)",
-        rows.get(&legacy["remote_only"].display()).map(|r| r["object"].clone()).unwrap_or(J::Null).as_str() == Some(catalog::OBJECT_ABSENT_LOCAL),
+        rows.get(&legacy["remote_only"].display())
+            .map(|r| r["object"].clone())
+            .unwrap_or(J::Null)
+            .as_str()
+            == Some(catalog::OBJECT_ABSENT_LOCAL),
     );
     let ph = repo.join("campaigns/c1/phases/main/publish.status.json");
     let phd = if ph.is_file() { load(&ph)? } else { J::dict() };
     c.ck(
         "캠페인 publish 위상 = 원격 SHA 출처",
-        phd["state"].as_str() == Some("done") && phd["proof"]["source"].as_str() == Some(format!("refs/tags/{tagname}@{local_obj}").as_str()),
+        phd["state"].as_str() == Some("done")
+            && phd["proof"]["source"].as_str()
+                == Some(format!("refs/tags/{tagname}@{local_obj}").as_str()),
     );
     let tree_paths = branch::tree_paths(&repo, &anchor)?;
     let ptree = blob_json(&repo, &anchor, "PAYLOAD.json")?;
-    let appr_keys: std::collections::BTreeSet<String> = ptree["approval"].as_dict().map(|m| m.keys().map(str::to_string).collect()).unwrap_or_default();
-    let want_ak: std::collections::BTreeSet<String> = APPROVAL_KEYS.iter().map(|s| s.to_string()).collect();
+    let appr_keys: std::collections::BTreeSet<String> = ptree["approval"]
+        .as_dict()
+        .map(|m| m.keys().map(str::to_string).collect())
+        .unwrap_or_default();
+    let want_ak: std::collections::BTreeSet<String> =
+        APPROVAL_KEYS.iter().map(|s| s.to_string()).collect();
     c.ck(
         "PAYLOAD.approval = 캠페인 사전승인 3키",
-        ptree["approval"]["source"].as_str() == Some("campaign:hint_targets") && appr_keys == want_ak,
+        ptree["approval"]["source"].as_str() == Some("campaign:hint_targets")
+            && appr_keys == want_ak,
     );
     let mut no_selfcheck = true;
     for n in template::PAYLOAD_DOCS {
-        no_selfcheck &= !branch::read_blob_bytes(&repo, &anchor, n)?.map(|b| String::from_utf8_lossy(&b).contains("SELFCHECK")).unwrap_or(true);
+        no_selfcheck &= !branch::read_blob_bytes(&repo, &anchor, n)?
+            .map(|b| String::from_utf8_lossy(&b).contains("SELFCHECK"))
+            .unwrap_or(true);
     }
     c.ck(
         "PAYLOAD.factcheck = 통과(검증자 ≠ 저작자 · 열림 0) · 00 메타 '통과' · 저작 자기점검은 배포 ✗",
@@ -1763,38 +2722,81 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
             && blob_text(&repo, &anchor, "00-hint.md")?.unwrap_or_default().contains("통과 — 검증자 `hint-factcheck-agent`")
             && no_selfcheck,
     );
-    c.ck("PAYLOAD.bench_definition = evidence 가 읽은 docs.md 현행 full 정의(키 있음)", ptree.get("bench_definition").is_some());
-    let (ok, why) = _raises(|| refresh_draft(&repo, &draft), "HINT_DRAFT_ALREADY_COMMITTED")?;
-    c.ck(&format!("★커밋 뒤 refresh = HINT_DRAFT_ALREADY_COMMITTED(커밋한 바이트와 갈라지지 않게)({})", h(&why, 50)), ok);
+    c.ck(
+        "PAYLOAD.bench_definition = evidence 가 읽은 docs.md 현행 full 정의(키 있음)",
+        ptree.get("bench_definition").is_some(),
+    );
+    let (ok, why) = _raises(
+        || refresh_draft(&repo, &draft),
+        "HINT_DRAFT_ALREADY_COMMITTED",
+    )?;
+    c.ck(
+        &format!(
+            "★커밋 뒤 refresh = HINT_DRAFT_ALREADY_COMMITTED(커밋한 바이트와 갈라지지 않게)({})",
+            h(&why, 50)
+        ),
+        ok,
+    );
     c.ck(
         "슬롯 사유(01 §1.2 소제목) 반영 · 신호 재계산",
-        ptree["slots"].as_dict().is_some_and(|m| m.values().any(|r| r.get("rationale").is_some_and(J::truthy))),
+        ptree["slots"].as_dict().is_some_and(|m| {
+            m.values()
+                .any(|r| r.get("rationale").is_some_and(J::truthy))
+        }),
     );
     let prov = blob_json(&repo, &anchor, "PROVENANCE.json")?;
-    let head1 = _fx_git(&repo, &["rev-parse", "HEAD~1"])?.stdout.trim().to_string();
+    let head1 = _fx_git(&repo, &["rev-parse", "HEAD~1"])?
+        .stdout
+        .trim()
+        .to_string();
     c.ck(
         "PROVENANCE 소스 앵커 = publish 때 HEAD(카탈로그 커밋의 부모)",
-        prov["source_anchor"] == state_of(&draft)?["source_anchor"] && prov["source_anchor"].as_str() == Some(head1.as_str()) && tree_paths.iter().any(|p| p == "README.md"),
+        prov["source_anchor"] == state_of(&draft)?["source_anchor"]
+            && prov["source_anchor"].as_str() == Some(head1.as_str())
+            && tree_paths.iter().any(|p| p == "README.md"),
     );
     let body2 = tag::read_tag(&repo, &tagname)?.unwrap_or(J::Null)["body"].display();
     c.ck(
         "annotation = brief + 포인터 + footer(zip 단일화 · D4)",
-        body2.contains(tag::ANNOTATION_POINTER) && tag::parse_annotation(&body2)?["footer"]["anchor"].as_str() == Some(anchor.as_str()),
+        body2.contains(tag::ANNOTATION_POINTER)
+            && tag::parse_annotation(&body2)?["footer"]["anchor"].as_str() == Some(anchor.as_str()),
     );
     c.ck(
         "continue 재실행 = 멱등(이미 원격 · 같은 오브젝트)",
-        quiet(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt))?["remote_object"].as_str() == Some(local_obj.as_str()),
+        quiet(|| run_continue(&repo, &draft, &cont(_FX_CONTINUE_UTC), &rt))?["remote_object"]
+            .as_str()
+            == Some(local_obj.as_str()),
     );
 
     // ── ★같은 셀 재발행 = 시각 재바인딩 차단 · 원격 이름 조회 ──
-    let rec = repo.join(core::REL_EVIDENCE_DIR).join(format!("{topic}.json"));
+    let rec = repo
+        .join(core::REL_EVIDENCE_DIR)
+        .join(format!("{topic}.json"));
     let rec_bytes = read_b(&rec)?;
-    let (ok, why) = _raises(|| run_publish(&repo, &campaign_pub("2026-01-02T10:00:00Z", Some(td.join("again"))), &rt), "HINT_PUBLICATION_TIME_BOUND")?;
-    c.ck(&format!("★같은 셀 재발행(draft 있음) = HINT_PUBLICATION_TIME_BOUND · 발행 기록 불변({})", h(&why, 80)), ok && read_b(&rec)? == rec_bytes);
+    let (ok, why) = _raises(
+        || {
+            run_publish(
+                &repo,
+                &campaign_pub("2026-01-02T10:00:00Z", Some(td.join("again"))),
+                &rt,
+            )
+        },
+        "HINT_PUBLICATION_TIME_BOUND",
+    )?;
+    c.ck(
+        &format!(
+            "★같은 셀 재발행(draft 있음) = HINT_PUBLICATION_TIME_BOUND · 발행 기록 불변({})",
+            h(&why, 80)
+        ),
+        ok && read_b(&rec)? == rec_bytes,
+    );
     _fx_git(&repo, &["tag", "-d", &tagname])?;
     c.ck(
         "이름 조회: 로컬에 없고 원격에만 있어도 hit = remote(timestamp 판정의 입력 · ls-remote)",
-        _name_hit(&repo, &tagname, "origin", true, false)?.0.as_deref() == Some("remote"),
+        _name_hit(&repo, &tagname, "origin", true, false)?
+            .0
+            .as_deref()
+            == Some("remote"),
     );
 
     // ── CLI 표면 ──
@@ -1804,33 +2806,71 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         a.extend(sv(argv));
         run_main(&a)
     };
-    _fx_git(&repo, &["fetch", "-q", "origin", &format!("refs/tags/{tagname}:refs/tags/{tagname}")])?;
+    _fx_git(
+        &repo,
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            &format!("refs/tags/{tagname}:refs/tags/{tagname}"),
+        ],
+    )?;
     let (rc, o, _) = main_r(&["verify", "--tag", &tagname]);
-    let tail = if rc == 0 { String::new() } else { format!(" · {}", core::tail_chars(&o, 300)) };
-    c.ck(&format!("CLI verify rc 0(PASS){tail}"), rc == 0 && o.contains("PASS"));
+    let tail = if rc == 0 {
+        String::new()
+    } else {
+        format!(" · {}", core::tail_chars(&o, 300))
+    };
+    c.ck(
+        &format!("CLI verify rc 0(PASS){tail}"),
+        rc == 0 && o.contains("PASS"),
+    );
     let (rc, o, _) = main_r(&["lint", "--draft", &dstr, "--json"]);
-    c.ck("CLI lint --json rc 0 · [] (봉인된 draft 도 통과)", rc == 0 && crate::value::loads(&o).map(|v| util::py_eq(&v, &J::list())).unwrap_or(false));
-    let (rc, _o, e) = main_r(&["catalog", "derive", "--remote", "origin", "--generated-kst", "2026-01-02T20:00:00"]);
+    c.ck(
+        "CLI lint --json rc 0 · [] (봉인된 draft 도 통과)",
+        rc == 0
+            && crate::value::loads(&o)
+                .map(|v| util::py_eq(&v, &J::list()))
+                .unwrap_or(false),
+    );
+    let (rc, _o, e) = main_r(&[
+        "catalog",
+        "derive",
+        "--remote",
+        "origin",
+        "--generated-kst",
+        "2026-01-02T20:00:00",
+    ]);
     c.ck(
         "CLI catalog derive 기본 모드 = 로컬 오브젝트 부재 rc 4 + 조회한 원격 fetch 안내",
-        rc as i64 == catalog::EXIT_LOCAL_TAG_OBJECT_MISSING && e.contains("fetch") && e.contains("origin"),
+        rc as i64 == catalog::EXIT_LOCAL_TAG_OBJECT_MISSING
+            && e.contains("fetch")
+            && e.contains("origin"),
     );
     let mp = repo.join(res["manifest"].display());
     let mbytes = read_b(&mp)?;
-    let mut mdoc = crate::value::loads(&String::from_utf8_lossy(&mbytes)).map_err(|x| py("JSONDecodeError", x))?;
+    let mut mdoc = crate::value::loads(&String::from_utf8_lossy(&mbytes))
+        .map_err(|x| py("JSONDecodeError", x))?;
     mdoc.set("task_class", "bogus_class");
     write(&mp, &crate::value::dumps_default(&mdoc))?;
     let (rc, o, _) = main_r(&["verify", "--tag", &tagname]);
     let gj = crate::value::loads(&o).ok().filter(J::is_dict);
     c.ck(
         &format!("CLI 게이트 거부 = 게이트 JSON 원문 stdout + 게이트 종료코드(rc={rc})"),
-        rc != 0 && gj.as_ref().is_some_and(|g| g["allowed"] == J::Bool(false) && g["action"].as_str() == Some("hint_verify")),
+        rc != 0
+            && gj.as_ref().is_some_and(|g| {
+                g["allowed"] == J::Bool(false) && g["action"].as_str() == Some("hint_verify")
+            }),
     );
     write_b(&mp, &mbytes)?;
     // 번역: 원본은 게이트 .py 를 `print('not json')` 으로 바꾼다 — Rust 는 게이트를 launcher 로 부르므로 launcher 를 바꾼다.
-    let gate_sh = repo.join(core::REL_COMPLETION_GATE.to_string());
+    let gate_sh = repo.join(core::REL_COMPLETION_GATE);
     let gate_sh_link = std::fs::read_link(&gate_sh).ok();
-    let gate_sh_bytes = if gate_sh_link.is_none() && gate_sh.is_file() { Some(read_b(&gate_sh)?) } else { None };
+    let gate_sh_bytes = if gate_sh_link.is_none() && gate_sh.is_file() {
+        Some(read_b(&gate_sh)?)
+    } else {
+        None
+    };
     if gate_sh.exists() || gate_sh_link.is_some() {
         unlink(&gate_sh)?;
     }
@@ -1847,17 +2887,32 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         &format!("CLI 게이트 판독 불가 = 결정론 포장 JSON stdout(allowed:false) · rc 1(rc={rc})"),
         rc == 1
             && bj.as_ref().is_some_and(|b| {
-                b["allowed"] == J::Bool(false) && b["action"].as_str() == Some("hint_verify") && util::py_eq(&b["reason_codes"], &jl!["HINT_GATE_OUTPUT_UNREADABLE"])
+                b["allowed"] == J::Bool(false)
+                    && b["action"].as_str() == Some("hint_verify")
+                    && util::py_eq(&b["reason_codes"], &jl!["HINT_GATE_OUTPUT_UNREADABLE"])
             }),
     );
     let nope = core::posix(&draft.join("nope"));
-    let (rc, _o, e) = main_r(&["continue", "--draft", &nope, "--generated-utc", _FX_CONTINUE_UTC]);
-    c.ck("CLI HintError = render(메시지+remedy) stderr · rc 1", rc == 1 && e.contains("[hint] FAIL HINT_DRAFT_ABSENT") && e.contains('→'));
+    let (rc, _o, e) = main_r(&[
+        "continue",
+        "--draft",
+        &nope,
+        "--generated-utc",
+        _FX_CONTINUE_UTC,
+    ]);
+    c.ck(
+        "CLI HintError = render(메시지+remedy) stderr · rc 1",
+        rc == 1 && e.contains("[hint] FAIL HINT_DRAFT_ABSENT") && e.contains('→'),
+    );
 
     // ── gitless match(배포 아카이브 모양 · git·PATH 없음) ──
     let gl = td.join("gitless");
     let skill = gl.join(core::REL_SKILL);
-    copytree(&core::scripts_dir(), &skill.join("scripts"), &["__pycache__"])?;
+    copytree(
+        &core::scripts_dir(),
+        &skill.join("scripts"),
+        &["__pycache__"],
+    )?;
     copytree(&core::templates_dir(), &skill.join("templates"), &[])?;
     mkdirs(&gl.join("hints"))?;
     copy2(&idx_p, &gl.join(core::REL_INDEX))?;
@@ -1865,7 +2920,9 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     let mut exe = std::env::current_exe().map_err(|x| py("OSError", x.to_string()))?;
     if exe.file_name().is_some_and(|n| n != "hint") {
         // The API binary is beside hint. Cargo integration tests run one level below it in deps/.
-        let directory = exe.parent().expect("the current executable has a directory");
+        let directory = exe
+            .parent()
+            .expect("the current executable has a directory");
         let package_directory = if directory.ends_with("deps") {
             directory.parent().unwrap_or(directory)
         } else {
@@ -1875,22 +2932,47 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         exe = if sibling.is_file() {
             sibling
         } else {
-            std::env::var_os("HINT_BIN").map(PathBuf::from).unwrap_or(sibling)
+            std::env::var_os("HINT_BIN")
+                .map(PathBuf::from)
+                .unwrap_or(sibling)
         };
     }
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["match", "--vllm", "0.9.0", "--model", "fixture-model-nvfp4", "--json"])
-        .current_dir(&gl)
-        .env_clear()
-        .env("PATH", "/nonexistent")
-        .env("HINT_SKILL_DIR", &skill)
-        .stdin(std::process::Stdio::null());
+    cmd.args([
+        "match",
+        "--vllm",
+        "0.9.0",
+        "--model",
+        "fixture-model-nvfp4",
+        "--json",
+    ])
+    .current_dir(&gl)
+    .env_clear()
+    .env("PATH", "/nonexistent")
+    .env("HINT_SKILL_DIR", &skill)
+    .stdin(std::process::Stdio::null());
     let r = cmd.output().map_err(|x| py("OSError", x.to_string()))?;
-    let got = if r.status.success() { crate::value::loads(&String::from_utf8_lossy(&r.stdout)).ok() } else { None };
-    let tail = if got.is_some() { String::new() } else { format!(" · {}", core::tail_chars(&String::from_utf8_lossy(&r.stderr), 300)) };
+    let got = if r.status.success() {
+        crate::value::loads(&String::from_utf8_lossy(&r.stdout)).ok()
+    } else {
+        None
+    };
+    let tail = if got.is_some() {
+        String::new()
+    } else {
+        format!(
+            " · {}",
+            core::tail_chars(&String::from_utf8_lossy(&r.stderr), 300)
+        )
+    };
     c.ck(
         &format!("gitless match(PATH 없음 · .git 없음) rc 0 · 새 태그 발견{tail}"),
-        got.as_ref().is_some_and(|g| g.is_list() && g.items().iter().any(|x| x["tag"].as_str() == Some(tagname.as_str()))),
+        got.as_ref().is_some_and(|g| {
+            g.is_list()
+                && g.items()
+                    .iter()
+                    .any(|x| x["tag"].as_str() == Some(tagname.as_str()))
+        }),
     );
 
     // ── ★timestamp: 같은 셀 · 같은 꼬리의 새 판(재생 draft) = 이름 중복 → `-t<YYMMDDHHMM>` ──
@@ -1905,16 +2987,31 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
         appr.approved_utc = Some("2026-01-02T11:00:00Z".into());
         _fx_git(&repo, &["tag", &ts_name, "HEAD"])?;
         let refs_ts = _refs(&repo, false)?;
-        let (ok, why) = _raises(|| run_continue(&repo, &rout, &appr, &rt), "HINT_NAME_COLLISION")?;
+        let (ok, why) = _raises(
+            || run_continue(&repo, &rout, &appr, &rt),
+            "HINT_NAME_COLLISION",
+        )?;
         c.ck(&format!("★timestamp 를 붙인 이름도 이미 있다(같은 분) = HINT_NAME_COLLISION · ref 쓰기 0({})", h(&why, 60)), ok && _refs(&repo, false)? == refs_ts);
         _fx_git(&repo, &["tag", "-d", &ts_name])?;
         match quiet(|| run_continue(&repo, &rout, &appr, &rt)) {
-            Err(e) if !e.is_py() => c.ck(&format!("timestamp 재생 continue 성공 — {}: {}", e.code, h(&e.message, 400)), false),
+            Err(e) if !e.is_py() => c.ck(
+                &format!(
+                    "timestamp 재생 continue 성공 — {}: {}",
+                    e.code,
+                    h(&e.message, 400)
+                ),
+                false,
+            ),
             Err(e) => return Err(e),
             Ok(tres) => {
                 let ta = tres["anchor"].display();
                 let rpd = blob_json(&repo, &ta, "PAYLOAD.json")?;
-                let par: Vec<String> = _fx_git(&repo, &["rev-list", "--parents", "-n", "1", &ta])?.stdout.split_whitespace().skip(1).map(str::to_string).collect();
+                let par: Vec<String> = _fx_git(&repo, &["rev-list", "--parents", "-n", "1", &ta])?
+                    .stdout
+                    .split_whitespace()
+                    .skip(1)
+                    .map(str::to_string)
+                    .collect();
                 let coll = step(&state_of(&rout)?, "name")["collision"].display();
                 c.ck(
                     &format!(
@@ -1946,26 +3043,57 @@ pub(super) fn _selftest_replay_continue(c: &mut Ck) -> HR<()> {
     let bound_utc = "2026-01-02T05:50:00Z";
     quiet(|| run_publish(&repo, &campaign_pub(bound_utc, Some(td.join("first"))), &rt))?;
     std::fs::remove_dir_all(td.join("first")).map_err(|e| ioe(e, &td.join("first")))?;
-    let (cres, _o, err) = io::capture(|| run_publish(&repo, &campaign_pub(_FX_PUBLISH_UTC, None), &rt));
+    let (cres, _o, err) =
+        io::capture(|| run_publish(&repo, &campaign_pub(_FX_PUBLISH_UTC, None), &rt));
     let cres = cres?;
     c.ck(
         "★스캐폴드 전에 멈춘 publish 뒤 새 시각 재실행 = 묶인 시각 채택 · PASS(로그로 알림)",
-        cres["generated_utc"].as_str() == Some(bound_utc) && state_of(&pth(&cres["draft"]))?["generated_utc"].as_str() == Some(bound_utc) && err.contains("채택"),
+        cres["generated_utc"].as_str() == Some(bound_utc)
+            && state_of(&pth(&cres["draft"]))?["generated_utc"].as_str() == Some(bound_utc)
+            && err.contains("채택"),
     );
     let out = td.join("replay");
     let topic = cres["topic"].display();
-    let rp = Pub { publication: Some(topic.clone()), replay: true, generated_utc: _FX_REPLAY_UTC.into(), out: Some(out.clone()), remote_check: true, ..Default::default() };
+    let rp = Pub {
+        publication: Some(topic.clone()),
+        replay: true,
+        generated_utc: _FX_REPLAY_UTC.into(),
+        out: Some(out.clone()),
+        remote_check: true,
+        ..Default::default()
+    };
     let rres = quiet(|| run_publish(&repo, &rp, &rt))?;
-    let recp = repo.join(core::REL_EVIDENCE_DIR).join(format!("{topic}.json"));
+    let recp = repo
+        .join(core::REL_EVIDENCE_DIR)
+        .join(format!("{topic}.json"));
     let rec_b = read_b(&recp)?;
     let rrx = quiet(|| refacts(&repo, &out, &rt))?;
-    c.ck("★재생 refacts = 서사 재바인딩을 부르지 않는다(발행 기록 바이트 불변 · rebind None)", rrx["rebind"].is_null() && read_b(&recp)? == rec_b);
-    let (ok, why) = _raises(|| run_continue(&repo, &out, &cont(_FX_CONTINUE_UTC), &rt), "HINT_APPROVAL_ABSENT")?;
-    c.ck(&format!("★재생 continue 승인 전사 없음 = HINT_APPROVAL_ABSENT({})", h(&why, 80)), ok && branch::hint_tip(&repo)?.is_none());
+    c.ck(
+        "★재생 refacts = 서사 재바인딩을 부르지 않는다(발행 기록 바이트 불변 · rebind None)",
+        rrx["rebind"].is_null() && read_b(&recp)? == rec_b,
+    );
+    let (ok, why) = _raises(
+        || run_continue(&repo, &out, &cont(_FX_CONTINUE_UTC), &rt),
+        "HINT_APPROVAL_ABSENT",
+    )?;
+    c.ck(
+        &format!(
+            "★재생 continue 승인 전사 없음 = HINT_APPROVAL_ABSENT({})",
+            h(&why, 80)
+        ),
+        ok && branch::hint_tip(&repo)?.is_none(),
+    );
     let mut ph = cont(_FX_CONTINUE_UTC);
     ph.approved_by = Some("<<FILL>>".into());
     ph.approved_utc = Some(_FX_CONTINUE_UTC.into());
-    c.ck("★자리표시 승인 = HINT_APPROVAL_INVALID", _raises(|| run_continue(&repo, &out, &ph, &rt), "HINT_APPROVAL_INVALID")?.0);
+    c.ck(
+        "★자리표시 승인 = HINT_APPROVAL_INVALID",
+        _raises(
+            || run_continue(&repo, &out, &ph, &rt),
+            "HINT_APPROVAL_INVALID",
+        )?
+        .0,
+    );
     _fx_author(&repo, &out, &state_of(&out)?, false)?;
     let wv = |utc: &str| -> Cont {
         let mut a = cont(utc);
@@ -1976,24 +3104,61 @@ pub(super) fn _selftest_replay_continue(c: &mut Ck) -> HR<()> {
     };
     let mut gp = wv(_FX_CONTINUE_UTC);
     gp.guide_commit = Some(fx["guide"].display());
-    let (ok, why) = _raises(|| run_continue(&repo, &out, &gp, &rt), "HINT_GUIDE_PIN_REQUIRES_NO_PUSH")?;
-    c.ck(&format!("★--guide-commit 은 --no-push 와만({})", h(&why, 50)), ok);
+    let (ok, why) = _raises(
+        || run_continue(&repo, &out, &gp, &rt),
+        "HINT_GUIDE_PIN_REQUIRES_NO_PUSH",
+    )?;
+    c.ck(
+        &format!("★--guide-commit 은 --no-push 와만({})", h(&why, 50)),
+        ok,
+    );
     let old_guide = branch::selftest_guide(&repo, None, None, branch::FX_GUIDE_BODY, None)?;
-    _fx_git(&repo, &["push", "-q", "-f", "origin", &format!("{old_guide}:{}", core::HINT_BRANCH_REF)])?;
+    _fx_git(
+        &repo,
+        &[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("{old_guide}:{}", core::HINT_BRANCH_REF),
+        ],
+    )?;
     let refs_g = _refs(&repo, true)?;
     let mut np = wv(_FX_CONTINUE_UTC);
     np.no_push = true;
-    let rr = _raises(|| run_continue(&repo, &out, &np, &rt), "HINT_BRANCH_FORMAT_MISMATCH");
-    _fx_git(&repo, &["push", "-q", "-f", "origin", &format!("{}:{}", fx["guide"].display(), core::HINT_BRANCH_REF)])?;
+    let rr = _raises(
+        || run_continue(&repo, &out, &np, &rt),
+        "HINT_BRANCH_FORMAT_MISMATCH",
+    );
+    _fx_git(
+        &repo,
+        &[
+            "push",
+            "-q",
+            "-f",
+            "origin",
+            &format!("{}:{}", fx["guide"].display(), core::HINT_BRANCH_REF),
+        ],
+    )?;
     let (ok, why) = rr?;
     c.ck(
-        &format!("★원격 안내 커밋 형식 ≠ v7 = HINT_BRANCH_FORMAT_MISMATCH · 커밋 · ref 쓰기 0({})", h(&why, 60)),
+        &format!(
+            "★원격 안내 커밋 형식 ≠ v7 = HINT_BRANCH_FORMAT_MISMATCH · 커밋 · ref 쓰기 0({})",
+            h(&why, 60)
+        ),
         ok && _refs(&repo, true)? == refs_g && _step(&state_of(&out)?, "commit").is_none(),
     );
     let res = match quiet(|| run_continue(&repo, &out, &np, &rt)) {
         Ok(r) => r,
         Err(e) if !e.is_py() => {
-            c.ck(&format!("재생 continue(--no-push) 성공 — {}: {}", e.code, h(&e.message, 500)), false);
+            c.ck(
+                &format!(
+                    "재생 continue(--no-push) 성공 — {}: {}",
+                    e.code,
+                    h(&e.message, 500)
+                ),
+                false,
+            );
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -2001,20 +3166,28 @@ pub(super) fn _selftest_replay_continue(c: &mut Ck) -> HR<()> {
     let rtag = rres["tag"].display();
     c.ck(
         "재생 continue: 봉인·로컬 검증까지 · push 없음",
-        res["pushed"] == J::Bool(false) && tag::tag_ref_kind(&repo, &rtag)?.as_deref() == Some("tag") && tag::remote_tag_object(&repo, "origin", &rtag)?.is_none(),
+        res["pushed"] == J::Bool(false)
+            && tag::tag_ref_kind(&repo, &rtag)?.as_deref() == Some("tag")
+            && tag::remote_tag_object(&repo, "origin", &rtag)?.is_none(),
     );
     c.ck(
         "재생 continue: 발행기 입력은 draft 안에 도구가 썼다(손 JSON 0)",
-        ["pii.json", "runtime.json"].iter().all(|f| out.join("inputs").join(f).is_file()),
+        ["pii.json", "runtime.json"]
+            .iter()
+            .all(|f| out.join("inputs").join(f).is_file()),
     );
     let man = load(&repo.join(rres["manifest"].display()))?;
     c.ck(
         "재생 continue: 발행 기록의 승격 목표 = 새 태그 · 페이로드 커밋",
-        man["promotion_target"]["tag"].as_str() == Some(rtag.as_str()) && man["promotion_target"]["anchor"] == res["anchor"],
+        man["promotion_target"]["tag"].as_str() == Some(rtag.as_str())
+            && man["promotion_target"]["anchor"] == res["anchor"],
     );
     let anchor = res["anchor"].display();
     let ptree = blob_json(&repo, &anchor, "PAYLOAD.json")?;
-    c.ck("재생 continue: PAYLOAD.approval = CLI 전사 3키", ptree["approval"]["source"].as_str() == Some("cli:--approved-by"));
+    c.ck(
+        "재생 continue: PAYLOAD.approval = CLI 전사 3키",
+        ptree["approval"]["source"].as_str() == Some("cli:--approved-by"),
+    );
     let fcw = &ptree["factcheck"];
     c.ck(
         "재생 continue: 사실 검증 사람 면제 = PAYLOAD · state · 00 메타에 '면제' 로 남는다(수신자가 안다)",
@@ -2047,24 +3220,64 @@ pub(super) fn _selftest_lite_e2e(c: &mut Ck) -> HR<()> {
     )?;
     let gen = format!("> 생성일 {m_utc}.");
     let report = [
-        "# 경량", "", rbs::REPORT_LITE_MODE_LINE, "", &gen, "", rbs::MEASUREMENT_CONFIG_TITLE, "", "| 키 | 값 |", "|---|---|", "| bench_mode | lite |",
-        "| bench_mode_kind | declared-lite |", "| repeats | 1 |", "| dataset_kind | synthetic |", "", "## lite 지표 (서빙 성공 직후)", "",
-        "| 메트릭 | Main | Sub |", "|---|---|---|", "| gen tokens/sec (warm) [master] | 9.00 t/s | — |", "", "## 측정 환경 스냅샷", "", "| 키 | 값 |",
-        "|---|---|", "| model | fixture-model-nvfp4 |", "| gpu_model | NVIDIA GB10 |", "| vllm_version | 0.9.0 |", "| topology | multi |", "",
+        "# 경량",
+        "",
+        rbs::REPORT_LITE_MODE_LINE,
+        "",
+        &gen,
+        "",
+        rbs::MEASUREMENT_CONFIG_TITLE,
+        "",
+        "| 키 | 값 |",
+        "|---|---|",
+        "| bench_mode | lite |",
+        "| bench_mode_kind | declared-lite |",
+        "| repeats | 1 |",
+        "| dataset_kind | synthetic |",
+        "",
+        "## lite 지표 (서빙 성공 직후)",
+        "",
+        "| 메트릭 | Main | Sub |",
+        "|---|---|---|",
+        "| gen tokens/sec (warm) [master] | 9.00 t/s | — |",
+        "",
+        "## 측정 환경 스냅샷",
+        "",
+        "| 키 | 값 |",
+        "|---|---|",
+        "| model | fixture-model-nvfp4 |",
+        "| gpu_model | NVIDIA GB10 |",
+        "| vllm_version | 0.9.0 |",
+        "| topology | multi |",
+        "",
     ]
     .join("\n");
     write(&repo.join(fx["report"].display()), &report)?;
     let env_c = repo.join("output/multi/envs/.env.c1-a");
-    write(&env_c, &(read(&env_c)? + &format!("VLLM_REPO=https://{}.git\n", naming::UPSTREAM_VLLM_REPOS[0])))?;
+    write(
+        &env_c,
+        &(read(&env_c)? + &format!("VLLM_REPO=https://{}.git\n", naming::UPSTREAM_VLLM_REPOS[0])),
+    )?;
     set_mtime(&env_c, _FX_ENV_MTIME_EPOCH)?;
     let bl = repo.join("output/multi/benchlog");
     let warm = bl.join("lite_warm_c1-a.json");
     core::write_json(&warm, &jd! {"completed" => 3, "failed" => 0})?;
-    core::write_json(&bl.join("lite_raw_c1-a.json"), &jd! {"config_name" => "c1-a", "measured_utc" => m_utc, "bench_warm_json" => core::posix(&warm)})?;
+    core::write_json(
+        &bl.join("lite_raw_c1-a.json"),
+        &jd! {"config_name" => "c1-a", "measured_utc" => m_utc, "bench_warm_json" => core::posix(&warm)},
+    )?;
     let res = match quiet(|| run_publish(&repo, &campaign_pub(_FX_PUBLISH_UTC, None), &rt)) {
         Ok(r) => r,
         Err(e) if !e.is_py() => {
-            c.ck(&format!("lite E2E publish 성공 — {}: {} → {}", e.code, h(&e.message, 600), e.remedy.clone().unwrap_or_else(|| "None".into())), false);
+            c.ck(
+                &format!(
+                    "lite E2E publish 성공 — {}: {} → {}",
+                    e.code,
+                    h(&e.message, 600),
+                    e.remedy.clone().unwrap_or_else(|| "None".into())
+                ),
+                false,
+            );
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -2092,9 +3305,16 @@ pub(super) fn _selftest_lite_e2e(c: &mut Ck) -> HR<()> {
     _fx_author(&repo, &draft, &state_of(&draft)?, true)?;
     let l00 = fact_block(&read(&payload.join("00-hint.md"))?, "lite_summary")?;
     let issues = quiet(|| lint_draft(&repo, &draft))?;
-    let shown: Vec<String> = issues.iter().take(4).map(|i| format!("({}, {})", i["code"].repr(), i["file"].repr())).collect();
+    let shown: Vec<String> = issues
+        .iter()
+        .take(4)
+        .map(|i| format!("({}, {})", i["code"].repr(), i["file"].repr()))
+        .collect();
     c.ck(
-        &format!("lite E2E 저작 뒤 lint 0(brief 수치 = 00 lite 블록 근거 · 03 부재 정상): [{}]", shown.join(", ")),
+        &format!(
+            "lite E2E 저작 뒤 lint 0(brief 수치 = 00 lite 블록 근거 · 03 부재 정상): [{}]",
+            shown.join(", ")
+        ),
         issues.is_empty() && l00.contains("9.0"),
     );
     let mut np = cont(_FX_CONTINUE_UTC);
@@ -2102,7 +3322,14 @@ pub(super) fn _selftest_lite_e2e(c: &mut Ck) -> HR<()> {
     let cres = match quiet(|| run_continue(&repo, &draft, &np, &rt)) {
         Ok(r) => r,
         Err(e) if !e.is_py() => {
-            c.ck(&format!("lite E2E continue(--no-push) 성공 — {}: {}", e.code, h(&e.message, 600)), false);
+            c.ck(
+                &format!(
+                    "lite E2E continue(--no-push) 성공 — {}: {}",
+                    e.code,
+                    h(&e.message, 600)
+                ),
+                false,
+            );
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -2119,12 +3346,19 @@ pub(super) fn _selftest_lite_e2e(c: &mut Ck) -> HR<()> {
     );
     c.ck(
         "A8 모양: 봉인된 00 · README 에 판정 표기 `lite(기동 가능)`(성능 판정 아님)",
-        blob_text(&repo, &anchor, "00-hint.md")?.unwrap_or_default().contains(template::LITE_LABEL)
-            && blob_text(&repo, &anchor, "README.md")?.unwrap_or_default().contains("성능 판정 아님"),
+        blob_text(&repo, &anchor, "00-hint.md")?
+            .unwrap_or_default()
+            .contains(template::LITE_LABEL)
+            && blob_text(&repo, &anchor, "README.md")?
+                .unwrap_or_default()
+                .contains("성능 판정 아님"),
     );
     let vp = quiet(|| verify_tag(&repo, &fin, None, None, None))?;
     c.ck(
-        &format!("lite E2E 로컬 봉인 검증 PASS(verify · 서사 린트 · 트리 allowlist)({})", util::list_repr(&vp.iter().take(2).collect::<Vec<_>>())),
+        &format!(
+            "lite E2E 로컬 봉인 검증 PASS(verify · 서사 린트 · 트리 allowlist)({})",
+            util::list_repr(&vp.iter().take(2).collect::<Vec<_>>())
+        ),
         vp.is_empty() && cres["pushed"] == J::Bool(false),
     );
     Ok(())

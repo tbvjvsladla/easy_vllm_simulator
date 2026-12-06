@@ -1,4 +1,6 @@
 //! Small Python-semantics helpers private to the CLI port (equality, strip, int(), basename, tree copy, diff).
+type DiffOpcode = (&'static str, usize, usize, usize, usize);
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +41,11 @@ pub fn py_eq(a: &J, b: &J) -> bool {
         (J::Null, J::Null) => true,
         (J::Str(x), J::Str(y)) => x == y,
         (J::List(x), J::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
-        (J::Dict(x), J::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false)),
+        (J::Dict(x), J::Dict(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).map(|w| py_eq(v, w)).unwrap_or(false))
+        }
         (J::Int(x), J::Int(y)) => x == y,
         _ => match (num(a), num(b)) {
             (Some(x), Some(y)) => x == y,
@@ -93,13 +99,19 @@ pub fn tuple_repr(items: &[&str]) -> String {
 
 /// `repr(list_of_str)`.
 pub fn list_repr<S: AsRef<str>>(items: &[S]) -> String {
-    let parts: Vec<String> = items.iter().map(|s| crate::value::py_repr(s.as_ref())).collect();
+    let parts: Vec<String> = items
+        .iter()
+        .map(|s| crate::value::py_repr(s.as_ref()))
+        .collect();
     format!("[{}]", parts.join(", "))
 }
 
 /// `Path(s).name`.
 pub fn py_basename(s: &str) -> String {
-    s.split('/').filter(|p| !p.is_empty() && *p != ".").last().unwrap_or("").to_string()
+    s.split('/')
+        .rfind(|p| !p.is_empty() && *p != ".")
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `f"{n:,}"`.
@@ -107,7 +119,7 @@ pub fn thousands(n: i64) -> String {
     let s = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -198,7 +210,10 @@ impl TempIn {
     pub fn new(dir: &Path, prefix: &str) -> HR<TempIn> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
         let p = dir.join(format!("{prefix}{}{n}{nanos:x}", std::process::id()));
         std::fs::create_dir_all(&p).map_err(|e| core::io_err(&e, &p))?;
         Ok(TempIn(p))
@@ -237,13 +252,19 @@ impl<'a> Matcher<'a> {
         Matcher { a, b, b2j }
     }
 
-    fn find_longest_match(&self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
+    fn find_longest_match(
+        &self,
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+    ) -> (usize, usize, usize) {
         let (a, b) = (self.a, self.b);
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
         let mut j2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
+        for (i, record) in a.iter().enumerate().take(ahi).skip(alo) {
             let mut newj2len: HashMap<usize, usize> = HashMap::new();
-            if let Some(js) = self.b2j.get(a[i].as_str()) {
+            if let Some(js) = self.b2j.get(record.as_str()) {
                 for &j in js {
                     if j < blo {
                         continue;
@@ -251,7 +272,12 @@ impl<'a> Matcher<'a> {
                     if j >= bhi {
                         break;
                     }
-                    let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
+                    let k = j
+                        .checked_sub(1)
+                        .and_then(|p| j2len.get(&p))
+                        .copied()
+                        .unwrap_or(0)
+                        + 1;
                     newj2len.insert(j, k);
                     if k > bestsize {
                         besti = i + 1 - k;
@@ -267,7 +293,10 @@ impl<'a> Matcher<'a> {
             bestj -= 1;
             bestsize += 1;
         }
-        while besti + bestsize < ahi && bestj + bestsize < bhi && a[besti + bestsize] == b[bestj + bestsize] {
+        while besti + bestsize < ahi
+            && bestj + bestsize < bhi
+            && a[besti + bestsize] == b[bestj + bestsize]
+        {
             bestsize += 1;
         }
         (besti, bestj, bestsize)
@@ -334,14 +363,20 @@ impl<'a> Matcher<'a> {
         ans
     }
 
-    fn grouped_opcodes(&self, n: usize) -> Vec<Vec<(&'static str, usize, usize, usize, usize)>> {
+    fn grouped_opcodes(&self, n: usize) -> Vec<Vec<DiffOpcode>> {
         let mut codes = self.opcodes();
         if codes.is_empty() {
             codes = vec![("equal", 0, 1, 0, 1)];
         }
         if codes[0].0 == "equal" {
             let (t, i1, i2, j1, j2) = codes[0];
-            codes[0] = (t, i1.max(i2.saturating_sub(n)), i2, j1.max(j2.saturating_sub(n)), j2);
+            codes[0] = (
+                t,
+                i1.max(i2.saturating_sub(n)),
+                i2,
+                j1.max(j2.saturating_sub(n)),
+                j2,
+            );
         }
         let last = codes.len() - 1;
         if codes[last].0 == "equal" {
@@ -379,7 +414,13 @@ fn format_range_unified(start: usize, stop: usize) -> String {
     format!("{beginning},{length}")
 }
 
-pub fn unified_diff(a: &[String], b: &[String], fromfile: &str, tofile: &str, n: usize) -> Vec<String> {
+pub fn unified_diff(
+    a: &[String],
+    b: &[String],
+    fromfile: &str,
+    tofile: &str,
+    n: usize,
+) -> Vec<String> {
     let m = Matcher::new(a, b);
     let mut out = Vec::new();
     let mut started = false;
@@ -390,7 +431,11 @@ pub fn unified_diff(a: &[String], b: &[String], fromfile: &str, tofile: &str, n:
             out.push(format!("+++ {tofile}"));
         }
         let (first, last) = (group[0], group[group.len() - 1]);
-        out.push(format!("@@ -{} +{} @@", format_range_unified(first.1, last.2), format_range_unified(first.3, last.4)));
+        out.push(format!(
+            "@@ -{} +{} @@",
+            format_range_unified(first.1, last.2),
+            format_range_unified(first.3, last.4)
+        ));
         for (tag, i1, i2, j1, j2) in group {
             if tag == "equal" {
                 for l in &a[i1..i2] {

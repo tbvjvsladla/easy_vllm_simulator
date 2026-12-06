@@ -16,7 +16,11 @@ fn with_ctx(c: &Call, f: t::FactRenderer) -> Res {
     let a = c.j(0, "c");
     let repo = decode_path(&a["repo"]);
     let facts = a["facts"].clone();
-    let ctx = t::_Ctx { repo: &repo, facts: &facts, templates: &[] };
+    let ctx = t::_Ctx {
+        repo: &repo,
+        facts: &facts,
+        templates: &[],
+    };
     f(&ctx).map(J::Str)
 }
 
@@ -24,7 +28,7 @@ pub fn call(c: &Call) -> Option<Res> {
     let name = c.func.as_str();
     // ── t1 ──
     if let Some(fid) = name.strip_prefix("_f_") {
-        if let Some((_, f)) = t::FACT_RENDERERS().iter().find(|(k, _)| *k == fid) {
+        if let Some((_, f)) = t::fact_renderers().iter().find(|(k, _)| *k == fid) {
             return Some(with_ctx(c, *f));
         }
     }
@@ -43,20 +47,44 @@ pub fn call(c: &Call) -> Option<Res> {
             let a = c.j(0, "c");
             let repo = decode_path(&a["repo"]);
             let facts = a["facts"].clone();
-            t::_measurement_table(&t::_Ctx { repo: &repo, facts: &facts, templates: &[] }).map(J::from)
+            t::_measurement_table(&t::_Ctx {
+                repo: &repo,
+                facts: &facts,
+                templates: &[],
+            })
+            .map(J::from)
         }
         "_norm" => t::_norm(&c.str(0, "text")).map(J::Str),
         "normalize_source" => t::normalize_source(&c.str(0, "text")).map(J::Str),
         "read_source_raw" => {
-            let e = c.kw("errors").and_then(J::as_str).unwrap_or("replace").to_string();
+            let e = c
+                .kw("errors")
+                .and_then(J::as_str)
+                .unwrap_or("replace")
+                .to_string();
             t::read_source_raw(&c.path(0, "path"), &e).map(J::Str)
         }
         "_scalar" => t::_scalar(&c.j(0, "v")).map(J::Str),
-        "_cell" => t::_cell(&c.j(0, "v"), &c.opt_str(1, "absent").unwrap_or_else(|| t::_MISSING_TEXT.into())).map(J::Str),
-        "_code" => t::_code(&c.j(0, "v"), &c.opt_str(1, "absent").unwrap_or_else(|| t::_MISSING_TEXT.into())).map(J::Str),
+        "_cell" => t::_cell(
+            &c.j(0, "v"),
+            &c.opt_str(1, "absent")
+                .unwrap_or_else(|| t::_MISSING_TEXT.into()),
+        )
+        .map(J::Str),
+        "_code" => t::_code(
+            &c.j(0, "v"),
+            &c.opt_str(1, "absent")
+                .unwrap_or_else(|| t::_MISSING_TEXT.into()),
+        )
+        .map(J::Str),
         "_table" => {
             let h: Vec<String> = c.strs(0, "headers");
-            let rows = J::List(crate::api::unwrap_seq(&c.j(1, "rows")).iter().map(|r| J::List(crate::api::unwrap_seq(r))).collect());
+            let rows = J::List(
+                crate::api::unwrap_seq(&c.j(1, "rows"))
+                    .iter()
+                    .map(|r| J::List(crate::api::unwrap_seq(r)))
+                    .collect(),
+            );
             t::_table(&h, &rows).map(J::from)
         }
         "_dict" => t::_dict(&c.j(0, "obj"), &c.str(1, "key")),
@@ -74,14 +102,23 @@ pub fn call(c: &Call) -> Option<Res> {
         "_tail_evidence_text" => t::_tail_evidence_text(&c.j(0, "ev")).map(J::Str),
         "_patch_records" => t::_patch_records(&c.j(0, "f")).map(J::List),
         "_required_patches_line" => t::_required_patches_line(&c.j(0, "f")).map(J::Str),
-        "_vllm_observed_rows" => t::_vllm_observed_rows(&c.j(0, "nobs")).map(|v| J::List(v.into_iter().map(t3).collect())),
-        "_approval_rows" => t::_approval_rows(&c.j(0, "appr"), &c.j(1, "prior"))
-            .map(|v| J::List(v.into_iter().map(|(a, b)| J::List(vec![J::Str(a), J::Str(b)])).collect())),
+        "_vllm_observed_rows" => t::_vllm_observed_rows(&c.j(0, "nobs"))
+            .map(|v| J::List(v.into_iter().map(t3).collect())),
+        "_approval_rows" => t::_approval_rows(&c.j(0, "appr"), &c.j(1, "prior")).map(|v| {
+            J::List(
+                v.into_iter()
+                    .map(|(a, b)| J::List(vec![J::Str(a), J::Str(b)]))
+                    .collect(),
+            )
+        }),
         "_yes_no" => t::_yes_no(&c.j(0, "v")).map(J::Str),
         "_bench_definition_source" => t::_bench_definition_source(&c.j(0, "bd")).map(J::Str),
         "_bench_definition_verdict" => t::_bench_definition_verdict(&c.j(0, "bd")).map(J::Str),
         "_factcheck_line" => t::_factcheck_line(&c.j(0, "fc")).map(J::Str),
-        "_missing_block" => t::_missing_block(&c.j(0, "missing"), &c.j(1, "meanings"), &c.j(2, "reasons")).map(J::Str),
+        "_missing_block" => {
+            t::_missing_block(&c.j(0, "missing"), &c.j(1, "meanings"), &c.j(2, "reasons"))
+                .map(J::Str)
+        }
         "_missing_codes" => t::_missing_codes(&c.j(0, "missing")).map(J::from),
         "_attestation_scope_line" => t::_attestation_scope_line(&c.j(0, "f")).map(opt),
         "_legend_md" => t::_legend_md().map(J::Str),
@@ -89,7 +126,10 @@ pub fn call(c: &Call) -> Option<Res> {
         "_revision_line" => t::_revision_line(&c.str(0, "slot"), &c.j(1, "r")).map(J::Str),
         "_excluded_lines" => t::_excluded_lines(&c.j(0, "slots")).map(J::from),
         "_file_marks_table" => t::_file_marks_table(&c.j(0, "slots")).map(J::from),
-        "_missing_sentence" => t::_missing_sentence(&c.j(0, "f"), &c.str(1, "code"), &c.str(2, "absent_text")).map(J::Str),
+        "_missing_sentence" => {
+            t::_missing_sentence(&c.j(0, "f"), &c.str(1, "code"), &c.str(2, "absent_text"))
+                .map(J::Str)
+        }
         "_markers_text" => t::_markers_text(&c.j(0, "mk")).map(opt),
         "_patch_evidence_table" => t::_patch_evidence_table(&c.j(0, "patches")).map(J::from),
         "_candidates" => t::_candidates(&c.j(0, "f")).map(J::List),
@@ -100,8 +140,13 @@ pub fn call(c: &Call) -> Option<Res> {
         "_derived_env_lines" => t::_derived_env_lines(&c.j(0, "f")).map(J::from),
         "_regenerated_env" => t::_regenerated_env(&c.j(0, "f")).map(J::from),
         "_env_value" => t::_env_value(&c.j(0, "v")).map(J::Str),
-        "_row_span" => t::_row_span(&c.j(0, "rows"), &c.str(1, "field"), &c.str(2, "win")).map(J::Str),
-        "_log_windows" => t::_log_windows(&c.j(0, "rows"), &c.opt_str(1, "field").unwrap_or_else(|| "log_window".into())),
+        "_row_span" => {
+            t::_row_span(&c.j(0, "rows"), &c.str(1, "field"), &c.str(2, "win")).map(J::Str)
+        }
+        "_log_windows" => t::_log_windows(
+            &c.j(0, "rows"),
+            &c.opt_str(1, "field").unwrap_or_else(|| "log_window".into()),
+        ),
         "_ray_folded" => t::_ray_folded(&c.j(0, "r")).map(J::Int),
         "_attempts" => t::_attempts(&c.j(0, "rows")).map(J::List),
         "_attempts_table" => t::_attempts_table(&c.j(0, "rows"), &c.j(1, "bnd")).map(J::from),
@@ -123,7 +168,14 @@ fn t2_deep(v: &J) -> Result<J, crate::core::HintError> {
             r
         }
         J::Dict(m) if m.len() == 1 && (m.0[0].0 == "__tuple__" || m.0[0].0 == "__set__") => {
-            Ok(J::List(m.0[0].1.items().iter().map(t2_deep).collect::<Result<_, _>>()?))
+            Ok(J::List(
+                m.0[0]
+                    .1
+                    .items()
+                    .iter()
+                    .map(t2_deep)
+                    .collect::<Result<_, _>>()?,
+            ))
         }
         J::Dict(m) if m.len() == 1 && m.0[0].0 == "__path__" => Ok(v.clone()),
         J::Dict(m) => {
@@ -145,7 +197,13 @@ fn t2_pair(v: (Option<String>, Option<String>)) -> J {
 fn t2_call(c: &Call) -> Option<Res> {
     let dj = |i: usize, n: &str| t2_deep(&c.j(i, n));
     let p = |i: usize, n: &str| c.path(i, n);
-    let path_of = |v: &J| -> Option<std::path::PathBuf> { if v.is_null() { None } else { Some(decode_path(v)) } };
+    let path_of = |v: &J| -> Option<std::path::PathBuf> {
+        if v.is_null() {
+            None
+        } else {
+            Some(decode_path(v))
+        }
+    };
     Some((|| -> Res {
         Ok(match c.func.as_str() {
             "_Doc.parse" => t::_Doc::parse(&c.str(0, "name"), &c.str(1, "text")).to_j(),
@@ -173,11 +231,17 @@ fn t2_call(c: &Call) -> Option<Res> {
             }
             "_parse_event_body" => {
                 let (ev, errs) = t::_parse_event_body(&c.strs(0, "body"))?;
-                let e = errs.into_iter().map(|(a, b, m)| J::List(vec![J::Str(a), J::Int(b), J::Str(m)])).collect();
+                let e = errs
+                    .into_iter()
+                    .map(|(a, b, m)| J::List(vec![J::Str(a), J::Int(b), J::Str(m)]))
+                    .collect();
                 J::List(vec![ev, J::List(e)])
             }
             "_validate_event" => J::List(
-                t::_validate_event(&dj(0, "ev")?)?.into_iter().map(|(a, b)| J::List(vec![J::Str(a), J::Str(b)])).collect(),
+                t::_validate_event(&dj(0, "ev")?)?
+                    .into_iter()
+                    .map(|(a, b)| J::List(vec![J::Str(a), J::Str(b)]))
+                    .collect(),
             ),
             "_sources_of" => J::from(t::_sources_of(&dj(0, "ev")?)?),
             "_source_token" => J::Str(t::_source_token(&c.str(0, "entry"))?),
@@ -186,9 +250,14 @@ fn t2_call(c: &Call) -> Option<Res> {
             "excerpts" => J::List(t::excerpts(&c.str(0, "md"))?),
             "fact_blocks" => t::fact_blocks(&dj(0, "md")?.display())?,
             "_valid_events" => J::List(t::_valid_events(&c.str(0, "md"))?),
-            "_derive_from_texts" => t::_derive_from_texts(&c.str(0, "narrative"), &c.str(1, "artifacts_md"))?,
+            "_derive_from_texts" => {
+                t::_derive_from_texts(&c.str(0, "narrative"), &c.str(1, "artifacts_md"))?
+            }
             "derive_blocks" => t::derive_blocks(&p(0, "payload_dir"))?,
-            "_replace_fact_bodies" => J::Str(t::_replace_fact_bodies(&c.str(0, "text"), &dj(1, "bodies")?)?),
+            "_replace_fact_bodies" => J::Str(t::_replace_fact_bodies(
+                &c.str(0, "text"),
+                &dj(1, "bodies")?,
+            )?),
             "refresh" => J::from(t::refresh(&p(0, "payload_dir"))?),
             "_normalize_facts" => t::_normalize_facts(&dj(0, "facts")?)?,
             "name_guide_md" => J::Str(t::name_guide_md(&dj(0, "f")?)?),
@@ -197,7 +266,12 @@ fn t2_call(c: &Call) -> Option<Res> {
             "load_snapshot" => t::load_snapshot(&p(0, "path"))?,
             "render_scaffold" => {
                 let snap = c.kw("snapshot_path").and_then(path_of);
-                J::List(t::render_scaffold(&p(0, "repo"), &dj(1, "facts")?, &p(2, "payload_dir"), snap.as_deref())?)
+                J::List(t::render_scaffold(
+                    &p(0, "repo"),
+                    &dj(1, "facts")?,
+                    &p(2, "payload_dir"),
+                    snap.as_deref(),
+                )?)
             }
             "prompts" => J::List(t::prompts(&p(0, "payload_dir"))?),
             "seal_prompts" => {
@@ -208,7 +282,11 @@ fn t2_call(c: &Call) -> Option<Res> {
                 t::seal_prompts(&p(0, "payload_dir"), &docs)?;
                 J::Null
             }
-            "subsections" => J::List(t::subsections(&p(0, "payload_dir"), &c.str(1, "doc"), &c.str(2, "chapter"))?),
+            "subsections" => J::List(t::subsections(
+                &p(0, "payload_dir"),
+                &c.str(1, "doc"),
+                &c.str(2, "chapter"),
+            )?),
             "brief" => J::Str(t::brief(&p(0, "payload_dir"))?),
             "substituted_source" => {
                 let draft = c.kw("draft_dir").and_then(path_of);
@@ -223,13 +301,21 @@ fn t2_call(c: &Call) -> Option<Res> {
                 )?)
             }
             "_heading_key" => J::Str(t::_heading_key(&c.str(0, "text"))?),
-            "_section_in_headings" => J::Bool(t::_section_in_headings(&c.str(0, "label"), &c.str(1, "text"), &J::Null)?),
+            "_section_in_headings" => J::Bool(t::_section_in_headings(
+                &c.str(0, "label"),
+                &c.str(1, "text"),
+                &J::Null,
+            )?),
             "lint" => {
-                let kw = |n: &str| -> Result<J, crate::core::HintError> { t2_deep(c.kw(n).unwrap_or(&J::Null)) };
+                let kw = |n: &str| -> Result<J, crate::core::HintError> {
+                    t2_deep(c.kw(n).unwrap_or(&J::Null))
+                };
                 let bench = c.kw("bench_report").and_then(path_of);
                 let draft = c.kw("draft_dir").and_then(path_of);
                 let terms_j = c.kw("pii_terms").cloned();
-                let terms_v: Option<Vec<String>> = terms_j.as_ref().and_then(|v| v.as_list().map(|l| l.iter().map(J::display).collect()));
+                let terms_v: Option<Vec<String>> = terms_j
+                    .as_ref()
+                    .and_then(|v| v.as_list().map(|l| l.iter().map(J::display).collect()));
                 let terms: Option<Option<&[String]>> = match &terms_j {
                     None => None,
                     Some(J::Null) => Some(None),
@@ -244,7 +330,9 @@ fn t2_call(c: &Call) -> Option<Res> {
                     bench.as_deref(),
                     &kw("facts")?,
                     c.kw("sealed").and_then(J::as_bool).unwrap_or(false),
-                    c.kw("historical_verify").and_then(J::as_bool).unwrap_or(false),
+                    c.kw("historical_verify")
+                        .and_then(J::as_bool)
+                        .unwrap_or(false),
                     terms,
                     draft.as_deref(),
                     &t::TemplateHooks::default(),
@@ -254,7 +342,10 @@ fn t2_call(c: &Call) -> Option<Res> {
             "_comment_line" => J::Str(t::_comment_line(&c.str(0, "name"), &c.str(1, "text"))?),
             "agent_request_header_line" => J::Str(t::agent_request_header_line(&dj(0, "req")?)?),
             "agent_request_scaffold" => J::Str(t::agent_request_scaffold(&dj(0, "req")?)?),
-            "write_agent_requests" => J::from(t::write_agent_requests(&p(0, "payload_dir"), &dj(1, "reqs")?)?),
+            "write_agent_requests" => J::from(t::write_agent_requests(
+                &p(0, "payload_dir"),
+                &dj(1, "reqs")?,
+            )?),
             "agent_request_problems" => J::List(
                 t::agent_request_problems(&p(0, "payload_dir"), &dj(1, "req")?)?
                     .into_iter()
@@ -263,21 +354,40 @@ fn t2_call(c: &Call) -> Option<Res> {
             ),
             "cited_sources" => {
                 let draft = c.kw("draft_dir").and_then(path_of);
-                t::cited_sources(&p(0, "repo"), &p(1, "payload_dir"), &t2_deep(c.kw("lineage").unwrap_or(&J::Null))?, draft.as_deref())?
+                t::cited_sources(
+                    &p(0, "repo"),
+                    &p(1, "payload_dir"),
+                    &t2_deep(c.kw("lineage").unwrap_or(&J::Null))?,
+                    draft.as_deref(),
+                )?
             }
             "_num_key" => J::Str(t::_num_key(&c.str(0, "tok"))?),
             "_brief_numbers" => J::from(t::_brief_numbers(&c.str(0, "text"))?),
-            "render_bench_source" => J::Str(t::render_bench_source(&p(0, "repo"), &dj(1, "source")?)?),
-            "_render_bench_source" => J::Str(t::_render_bench_source(&p(0, "repo"), &dj(1, "source")?)?),
+            "render_bench_source" => {
+                J::Str(t::render_bench_source(&p(0, "repo"), &dj(1, "source")?)?)
+            }
+            "_render_bench_source" => {
+                J::Str(t::_render_bench_source(&p(0, "repo"), &dj(1, "source")?)?)
+            }
             "slot_intro" => {
                 let (i, s) = t::slot_intro(&c.str(0, "text"))?;
                 J::List(vec![J::Int(i), J::Str(s)])
             }
             "update_facts" => {
                 let snap = c.kw("snapshot_path").and_then(path_of);
-                J::from(t::update_facts(&p(0, "repo"), &p(1, "payload_dir"), &dj(2, "changes")?, snap.as_deref())?)
+                J::from(t::update_facts(
+                    &p(0, "repo"),
+                    &p(1, "payload_dir"),
+                    &dj(2, "changes")?,
+                    snap.as_deref(),
+                )?)
             }
-            _ => return Err(crate::core::HintError::py("AttributeError", "__t2_unbridged__")),
+            _ => {
+                return Err(crate::core::HintError::py(
+                    "AttributeError",
+                    "__t2_unbridged__",
+                ))
+            }
         })
     })())
     .filter(|r| !matches!(r, Err(e) if e.message == "__t2_unbridged__"))

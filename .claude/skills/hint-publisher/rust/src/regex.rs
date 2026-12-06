@@ -187,6 +187,18 @@ pub(crate) fn legacy_pattern(source: &str) -> Result<Re, String> {
     compile().map_err(|e: fancy_regex::Error| e.to_string())
 }
 
+/// Store a source pattern and compile it on first use.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! re_static {
+    ($name:ident, $pattern:expr) => {
+        pub fn $name() -> &'static $crate::regex::Re {
+            static CELL: std::sync::OnceLock<$crate::regex::Re> = std::sync::OnceLock::new();
+            CELL.get_or_init(|| $crate::regex::Re::new($pattern))
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::legacy_pattern;
@@ -201,17 +213,4 @@ mod tests {
         assert!(!pattern.is_search("a$\n"));
         assert!(legacy_pattern(r"[").is_err());
     }
-}
-
-/// Store a source pattern and compile it on first use.
-#[macro_export]
-#[doc(hidden)]
-macro_rules! re_static {
-    ($name:ident, $pattern:expr) => {
-        #[allow(non_snake_case)]
-        pub fn $name() -> &'static $crate::regex::Re {
-            static CELL: std::sync::OnceLock<$crate::regex::Re> = std::sync::OnceLock::new();
-            CELL.get_or_init(|| $crate::regex::Re::new($pattern))
-        }
-    };
 }

@@ -1,22 +1,39 @@
 //! Value encoding, regex behavior and the core self-test.
 use hintlib::regex::Re;
-use hintlib::value::{dumps_default, dumps_pretty_sorted, dumps_tight_sorted, dumps_unicode, loads, J};
+use hintlib::value::{
+    dumps_default, dumps_pretty_sorted, dumps_tight_sorted, dumps_unicode, loads, J,
+};
 use hintlib::{jd, jl};
 
 #[test]
 fn dumps_matches_python() {
     // json.dumps({"b": [1, 2.5, None, True], "a": "가\n"}) == '{"b": [1, 2.5, null, true], "a": "\\uac00\\n"}'
     let v = jd! {"b" => jl![1, 2.5, J::Null, true], "a" => "가\n"};
-    assert_eq!(dumps_default(&v), "{\"b\": [1, 2.5, null, true], \"a\": \"\\uac00\\n\"}");
-    assert_eq!(dumps_unicode(&v), "{\"b\": [1, 2.5, null, true], \"a\": \"가\\n\"}");
-    assert_eq!(dumps_pretty_sorted(&v), "{\n  \"a\": \"가\\n\",\n  \"b\": [\n    1,\n    2.5,\n    null,\n    true\n  ]\n}");
-    assert_eq!(dumps_tight_sorted(&jd! {"z" => jd!{}, "a" => jl![]}), r#"{"a":[],"z":{}}"#);
+    assert_eq!(
+        dumps_default(&v),
+        "{\"b\": [1, 2.5, null, true], \"a\": \"\\uac00\\n\"}"
+    );
+    assert_eq!(
+        dumps_unicode(&v),
+        "{\"b\": [1, 2.5, null, true], \"a\": \"가\\n\"}"
+    );
+    assert_eq!(
+        dumps_pretty_sorted(&v),
+        "{\n  \"a\": \"가\\n\",\n  \"b\": [\n    1,\n    2.5,\n    null,\n    true\n  ]\n}"
+    );
+    assert_eq!(
+        dumps_tight_sorted(&jd! {"z" => jd!{}, "a" => jl![]}),
+        r#"{"a":[],"z":{}}"#
+    );
     // h11: the exponent spelling is Rust's shortest round trip (`1e16`), no longer Python's `1e+16`; both read back as
     // the same JSON number.
     assert_eq!(dumps_default(&J::Float(1e16)), "1e16");
     assert_eq!(loads("1e16").unwrap(), J::Float(1e16));
     assert_eq!(dumps_default(&J::Float(0.1)), "0.1");
-    assert_eq!(dumps_default(&J::Str("\u{1F600}".into())), "\"\\ud83d\\ude00\"");
+    assert_eq!(
+        dumps_default(&J::Str("\u{1F600}".into())),
+        "\"\\ud83d\\ude00\""
+    );
 }
 
 #[test]
@@ -30,11 +47,24 @@ fn loads_keeps_order_and_last_duplicate() {
 /// reader took them); a plain document, duplicate keys (last wins) and big-but-finite numbers still read.
 #[test]
 fn loads_is_rfc_8259_only() {
-    for bad in ["NaN", "[Infinity]", "{\"a\": -Infinity}", "1e400", "{\"a\": }", ""] {
+    for bad in [
+        "NaN",
+        "[Infinity]",
+        "{\"a\": -Infinity}",
+        "1e400",
+        "{\"a\": }",
+        "",
+    ] {
         assert!(loads(bad).is_err(), "{bad}");
     }
-    assert_eq!(loads("[1, 2.5, \"x\", null, true]").unwrap(), jl![1, 2.5, "x", J::Null, true]);
-    assert_eq!(loads("18446744073709551616").unwrap(), J::Float(18446744073709551616.0));
+    assert_eq!(
+        loads("[1, 2.5, \"x\", null, true]").unwrap(),
+        jl![1, 2.5, "x", J::Null, true]
+    );
+    assert_eq!(
+        loads("18446744073709551616").unwrap(),
+        J::Float(18446744073709551616.0)
+    );
 }
 
 #[test]
@@ -60,7 +90,10 @@ fn regex_replacements_preserve_literal_text_and_empty_matches() {
     assert_eq!(separator.replace_literal("aé", r"$1\1"), r"a$1\1é");
     assert_eq!(separator.split("é"), ["", "é"]);
     assert_eq!(separator.try_find_spans("aé").unwrap(), [(1, 1)]);
-    assert_eq!(Re::new("(é)").replace_with("aé", |c| format!("{}{}", '$', &c[1])), "a$é");
+    assert_eq!(
+        Re::new("(é)").replace_with("aé", |c| format!("{}{}", '$', &c[1])),
+        "a$é"
+    );
 }
 
 #[test]

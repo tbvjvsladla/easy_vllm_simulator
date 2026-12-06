@@ -12,7 +12,9 @@
 //! - `missing.append("…")` scan of `artifacts.py`: scans the Rust sources of this module for `missing.push("…")`.
 //! - `_render_module(repo).RUNNER_SCRIPTS` / `LOCKSET_KNOB_SOURCES`: the literal is read from the owner's Rust source text (never a `.py`).
 //! - an unexpected `HintError` (Python: an uncaught exception) ends the section and is reported as a failure line.
-#![allow(non_snake_case, dead_code, unused_imports, clippy::too_many_lines)]
+type FixtureDockerRun = dyn Fn(&[String], u64) -> Result<Proc, RunFail>;
+type LocksetSource = (String, Vec<String>);
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,9 +22,9 @@ use std::rc::Rc;
 
 use super::*;
 use crate::core::{self, HintError, Proc, HR};
+use crate::jl;
 use crate::regex::Re;
 use crate::value::{Map, J};
-use crate::jl;
 
 // ── 작은 도구 ─────────────────────────────────────────────────────────────────────────────────────
 struct St {
@@ -47,9 +49,6 @@ impl St {
 
 fn p(s: &str) -> J {
     crate::value::loads(s).unwrap_or_else(|e| panic!("fixture json: {e}: {s}"))
-}
-fn js(j: &J) -> Option<&str> {
-    j.as_str()
 }
 fn eqs(j: &J, s: &str) -> bool {
     j.as_str() == Some(s)
@@ -82,8 +81,12 @@ fn is_false(j: &J) -> bool {
 /// Python `==` of JSON-like values (dict order ignored).
 fn jeq(a: &J, b: &J) -> bool {
     match (a, b) {
-        (J::Dict(x), J::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| jeq(v, w))),
-        (J::List(x), J::List(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| jeq(v, w)),
+        (J::Dict(x), J::Dict(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| jeq(v, w)))
+        }
+        (J::List(x), J::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| jeq(v, w))
+        }
         _ => {
             if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) {
                 if !a.is_bool() && !b.is_bool() {
@@ -104,7 +107,9 @@ fn set_of(v: &[&str]) -> BTreeSet<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 fn keys(j: &J) -> BTreeSet<String> {
-    j.as_dict().map(|m| m.keys().map(str::to_string).collect()).unwrap_or_default()
+    j.as_dict()
+        .map(|m| m.keys().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 /// `{r[key]: r for r in rows}`.
 fn by(rows: &J, key: &str) -> J {
@@ -168,9 +173,6 @@ fn exists(p: &Path) -> bool {
 fn name_of(p: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).to_string()
 }
-fn lines(s: &str) -> Vec<&str> {
-    s.lines().collect()
-}
 
 /// `_set_mtime(path, utc)` — the fixture file's mtime = the injected instant (no wall clock).
 fn _set_mtime(path: &Path, utc: &str) -> HR<()> {
@@ -183,19 +185,34 @@ fn set_mtime_secs(path: &Path, secs: i64, nanos: u32) -> HR<()> {
     } else {
         std::time::UNIX_EPOCH - std::time::Duration::new((-secs) as u64, 0)
     };
-    let f = std::fs::OpenOptions::new().write(true).open(path).or_else(|_| std::fs::File::open(path)).map_err(|e| ioe(e, path))?;
-    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t)).map_err(|e| ioe(e, path))
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .or_else(|_| std::fs::File::open(path))
+        .map_err(|e| ioe(e, path))?;
+    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t))
+        .map_err(|e| ioe(e, path))
 }
 fn mtime_of(path: &Path) -> HR<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).map_err(|e| ioe(e, path))
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map_err(|e| ioe(e, path))
 }
 fn restore_mtime(path: &Path, t: std::time::SystemTime) -> HR<()> {
-    let f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| ioe(e, path))?;
-    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t)).map_err(|e| ioe(e, path))
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| ioe(e, path))?;
+    f.set_times(std::fs::FileTimes::new().set_accessed(t).set_modified(t))
+        .map_err(|e| ioe(e, path))
 }
 
 fn proc_(rc: i32, out: &str, err: &str) -> Proc {
-    Proc { returncode: rc, stdout: out.to_string(), stderr: err.to_string() }
+    Proc {
+        returncode: rc,
+        stdout: out.to_string(),
+        stderr: err.to_string(),
+    }
 }
 
 type Runner = Rc<dyn DockerRunner>;
@@ -203,8 +220,16 @@ type Calls = Rc<RefCell<Vec<Vec<String>>>>;
 
 /// `_fake_docker(table)` — prefix table over `argv[1:]` (first match in insertion order) · else rc 1 `no such object`.
 fn _fake_docker(table: &[(&[&str], (i32, &str))]) -> Runner {
-    let t: Vec<(Vec<String>, i32, String)> =
-        table.iter().map(|(k, (rc, out))| (k.iter().map(|s| s.to_string()).collect(), *rc, out.to_string())).collect();
+    let t: Vec<(Vec<String>, i32, String)> = table
+        .iter()
+        .map(|(k, (rc, out))| {
+            (
+                k.iter().map(|s| s.to_string()).collect(),
+                *rc,
+                out.to_string(),
+            )
+        })
+        .collect();
     Rc::new(move |argv: &[String], _t: u64| -> Result<Proc, RunFail> {
         let key = &argv[1..];
         for (pat, rc, out) in &t {
@@ -240,7 +265,13 @@ impl DockerRunner for FakeImage {
         let a: Vec<String> = argv[1..].to_vec();
         self.calls.borrow_mut().push(a.clone());
         let cid = "c".repeat(64);
-        let fmt = || a.iter().position(|x| x == "--format").and_then(|i| a.get(i + 1)).cloned().unwrap_or_default();
+        let fmt = || {
+            a.iter()
+                .position(|x| x == "--format")
+                .and_then(|i| a.get(i + 1))
+                .cloned()
+                .unwrap_or_default()
+        };
         if a.len() >= 2 && a[0] == "image" && a[1] == "inspect" {
             let f = fmt();
             let out = match f.as_str() {
@@ -250,7 +281,11 @@ impl DockerRunner for FakeImage {
                 _ => None,
             };
             let ok = out.as_deref().is_some_and(|s| !s.is_empty());
-            return Ok(proc_(if ok { 0 } else { 1 }, out.as_deref().unwrap_or(""), ""));
+            return Ok(proc_(
+                if ok { 0 } else { 1 },
+                out.as_deref().unwrap_or(""),
+                "",
+            ));
         }
         if a.first().map(String::as_str) == Some("history") {
             let f = fmt();
@@ -267,7 +302,11 @@ impl DockerRunner for FakeImage {
                 }
                 return Ok(proc_(0, &s, ""));
             }
-            let s: String = self.layers.iter().map(|(by, _)| format!("{by}\n")).collect();
+            let s: String = self
+                .layers
+                .iter()
+                .map(|(by, _)| format!("{by}\n"))
+                .collect();
             return Ok(proc_(0, &s, ""));
         }
         if a.first().map(String::as_str) == Some("create") {
@@ -277,7 +316,10 @@ impl DockerRunner for FakeImage {
             if self.crash_on_cp {
                 return Err(RunFail::Timeout); // translation of `raise RuntimeError` (see module doc)
             }
-            let src = a[a.len() - 2].split_once(':').map(|x| x.1.to_string()).unwrap_or_default();
+            let src = a[a.len() - 2]
+                .split_once(':')
+                .map(|x| x.1.to_string())
+                .unwrap_or_default();
             let dest = PathBuf::from(&a[a.len() - 1]);
             match self.fs.iter().find(|(k, _)| *k == src).map(|x| x.1.clone()) {
                 Some(FsEnt::Dir(files)) => {
@@ -302,7 +344,11 @@ impl DockerRunner for FakeImage {
             return Ok(proc_(0, &format!("{last}\n"), ""));
         }
         if a.first().map(String::as_str) == Some("run") {
-            return Ok(proc_(1, "", "cat: /opt/easy-vllm/build_ledger.json: No such file"));
+            return Ok(proc_(
+                1,
+                "",
+                "cat: /opt/easy-vllm/build_ledger.json: No such file",
+            ));
         }
         Ok(proc_(1, "", "unexpected docker call"))
     }
@@ -321,7 +367,14 @@ struct ImgOpts {
 }
 impl Default for ImgOpts {
     fn default() -> Self {
-        ImgOpts { fs: Vec::new(), env: Vec::new(), probe: true, calls: None, removed: None, crash_on_cp: false }
+        ImgOpts {
+            fs: Vec::new(),
+            env: Vec::new(),
+            probe: true,
+            calls: None,
+            removed: None,
+            crash_on_cp: false,
+        }
     }
 }
 fn _fake_image_docker(layers: &[(String, String)], created: &str, o: ImgOpts) -> Runner {
@@ -339,7 +392,7 @@ fn _fake_image_docker(layers: &[(String, String)], created: &str, o: ImgOpts) ->
 
 /// A runner wrapper that declares `image_probe` (Python `fn.image_probe = True/False` on a function).
 struct Declared {
-    f: Box<dyn Fn(&[String], u64) -> Result<Proc, RunFail>>,
+    f: Box<FixtureDockerRun>,
     probe: bool,
 }
 impl DockerRunner for Declared {
@@ -366,7 +419,11 @@ fn coll(repo: &Path, ev: &J, payload: &Path, runner: Option<&Runner>) -> HR<J> {
 fn repro(repo: &Path, ev: &J, runner: &Runner) -> HR<Vec<J>> {
     let c = ctx(repo, ev, Some(runner))?;
     let plane = _plane(&c)?.0;
-    let sel = if plane == "docker" { _applied(&c, false)?.1 } else { J::Null };
+    let sel = if plane == "docker" {
+        _applied(&c, false)?.1
+    } else {
+        J::Null
+    };
     _reproduce(&c, &sel, &plane, None)
 }
 fn steps_by(v: &[J]) -> J {
@@ -384,21 +441,48 @@ fn git(repo: &Path, args: &[&str], env: &[(String, String)]) -> HR<Proc> {
     core::git_full(repo, args, true, None, env)
 }
 fn git_commit(repo: &Path, msg: &str, env: &[(String, String)]) -> HR<Proc> {
-    git(repo, &["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg], env)
+    git(
+        repo,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            msg,
+        ],
+        env,
+    )
 }
 /// `subprocess.run([...], input=data, cwd=repo, env={**os.environ, **genv}).stdout.strip()`.
 fn git_stdin(repo: &Path, args: &[&str], data: &[u8], env: &[(String, String)]) -> HR<String> {
     use std::io::Write;
     let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(repo).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    cmd.args(args)
+        .current_dir(repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut ch = cmd.spawn().map_err(|e| HintError::py("OSError", e.to_string()))?;
-    ch.stdin.take().unwrap().write_all(data).map_err(|e| HintError::py("OSError", e.to_string()))?;
-    let o = ch.wait_with_output().map_err(|e| HintError::py("OSError", e.to_string()))?;
+    let mut ch = cmd
+        .spawn()
+        .map_err(|e| HintError::py("OSError", e.to_string()))?;
+    ch.stdin
+        .take()
+        .unwrap()
+        .write_all(data)
+        .map_err(|e| HintError::py("OSError", e.to_string()))?;
+    let o = ch
+        .wait_with_output()
+        .map_err(|e| HintError::py("OSError", e.to_string()))?;
     if !o.status.success() {
-        return Err(HintError::py("CalledProcessError", format!("git {}", args.join(" "))));
+        return Err(HintError::py(
+            "CalledProcessError",
+            format!("git {}", args.join(" ")),
+        ));
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
@@ -442,7 +526,10 @@ struct Fx {
 }
 
 pub fn selftest() -> Vec<String> {
-    let mut st = St { bad: Vec::new(), n: 0 };
+    let mut st = St {
+        bad: Vec::new(),
+        n: 0,
+    };
     let operator_root = ["", "home", "fixture", "models"].join("/");
     let source_env = format!(
         "# model settings\nVLLM_PLE_MMAP_DIR=/app/ple/x\nBUILD_JOBS=8\nexport QUANT_MODEL_PATH='{operator_root}'\nOTHER_ROOT={operator_root}\n"
@@ -462,14 +549,26 @@ pub fn selftest() -> Vec<String> {
         _docker_triplet_env_shape("BUILD_JOBS=8\nQUANT_MODEL_PATH=\n").ok()
             == Some(("BUILD_JOBS=8\nQUANT_MODEL_PATH=\n".to_string(), false)),
     );
-    let own = core::skill_dir().parent().and_then(Path::parent).and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let own = core::skill_dir()
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let tmp = core::TempDir::new("hint-artifacts-");
     let repo = core::resolve(tmp.path());
     let key = core::posix(&repo);
-    let prev = crate::evidence::_self_node_cache_put(&key, Some((Some("main".to_string()), "isolated fixture".to_string())));
+    let prev = crate::evidence::_self_node_cache_put(
+        &key,
+        Some((Some("main".to_string()), "isolated fixture".to_string())),
+    );
     let r = run_fixture(&mut st, &own, &repo, operator_root);
     if let Err(e) = r {
-        st.bad.push(format!("artifacts: 자체검사 예외 {}: {}", e.code, core::head_chars(&e.message, 300)));
+        st.bad.push(format!(
+            "artifacts: 자체검사 예외 {}: {}",
+            e.code,
+            core::head_chars(&e.message, 300)
+        ));
     }
     crate::evidence::_self_node_cache_put(&key, prev);
     drop(tmp);
@@ -485,16 +584,26 @@ fn stage_owner(own: &Path, repo: &Path, rel_path: &str) -> HR<()> {
 fn run_fixture(st: &mut St, own: &Path, repo: &Path, operator_root: String) -> HR<()> {
     // 소유 모듈 실물(slave_forward · render_dockerfile)을 격리 저장소로 복사 — 대역이 실물보다 좁지 않게.
     // Rust (plan_26111615 D4): the owners are their launchers + the renderer's Rust source (revision identity) — never a `.py`.
-    for rel_path in [core::REL_SLAVE_FORWARD, core::REL_RENDER_DOCKERFILE, core::REL_RENDER_DOCKERFILE_SRC] {
+    for rel_path in [
+        core::REL_SLAVE_FORWARD,
+        core::REL_RENDER_DOCKERFILE,
+        core::REL_RENDER_DOCKERFILE_SRC,
+    ] {
         stage_owner(own, repo, rel_path)?;
     }
     let rt_rel = ".claude/skills/upstream-version-watch/rust/runtime/target";
     if own.join(rt_rel).exists() {
         mkd(repo.join(rt_rel).parent().unwrap())?;
-        std::os::unix::fs::symlink(own.join(rt_rel), repo.join(rt_rel)).map_err(|e| ioe(e, &repo.join(rt_rel)))?;
+        std::os::unix::fs::symlink(own.join(rt_rel), repo.join(rt_rel))
+            .map_err(|e| ioe(e, &repo.join(rt_rel)))?;
     }
     let out = repo.join("output").join("multi");
-    for d in ["configs", "envs", "build_patches_src/files", "build_patches"] {
+    for d in [
+        "configs",
+        "envs",
+        "build_patches_src/files",
+        "build_patches",
+    ] {
         mkd(&out.join(d))?;
     }
     mkd(repo.join(core::REL_PII_TERMS).parent().unwrap())?;
@@ -506,7 +615,10 @@ GPU_COUNT=$(ray status | head -1)\nif [ \"${GPU_COUNT}\" = \"2\" ] || ray status
         .to_string();
     for (name, text) in [
         ("serve_runner.sh", runner_txt.as_str()),
-        ("arm_patch.sh", "#!/bin/bash\n_cfg=\"${CONFIG_FILE:-default}\"\n"),
+        (
+            "arm_patch.sh",
+            "#!/bin/bash\n_cfg=\"${CONFIG_FILE:-default}\"\n",
+        ),
         ("debug-init.sh", "#!/bin/bash\n"),
     ] {
         wt(&assets.join(name), text)?;
@@ -526,7 +638,10 @@ speculative-config:\n  method: mtp\n  num_speculative_tokens: 3\n",
         &out.join("configs").join(format!("{cell}.sh")),
         "#!/bin/bash\nif [ -f /app/configs/arm_patch.sh ]; then source /app/configs/arm_patch.sh; fi\nvllm serve\n",
     )?;
-    wt(&out.join("configs").join(format!("{cell}_patch.py")), "# runtime patch\n")?;
+    wt(
+        &out.join("configs").join(format!("{cell}_patch.py")),
+        "# runtime patch\n",
+    )?;
     wt(
         &out.join("envs").join(format!(".env.{cell}")),
         "CONFIG_FILE=c1-mmp\nSLAVE_CONTAINER_NAME=c1-slave\nIMAGE_TAG=easy-vllm:fx-source\n\
@@ -539,7 +654,10 @@ VLLM_PLE_MMAP_DIR=/app/ple/x\n",
 COPY requirements.txt /tmp/requirements.txt\nCOPY build_patches_src/ /tmp/build_patches_src/\n\
 COPY build_patches/ /tmp/build_patches/\n",
     )?;
-    wt(&out.join("Dockerfile"), "FROM wheel\nARG VLLM_VERSION=0.0.1\nCOPY requirements.txt /tmp/r.txt\n")?;
+    wt(
+        &out.join("Dockerfile"),
+        "FROM wheel\nARG VLLM_VERSION=0.0.1\nCOPY requirements.txt /tmp/r.txt\n",
+    )?;
     wt(&out.join("requirements.txt"), "transformers<5.15.0\n")?;
     let ip = ["192", "168", "7", "11"].join(".");
     let mnt = format!("/{}", "mnt");
@@ -572,8 +690,16 @@ COPY build_patches/ /tmp/build_patches/\n",
         &out.join("envs/.env.cluster"),
         &format!("# 헤더\nMASTER_HOST_IP={ip}\nSLAVE_HOST_IP=node-sub-fixture\nSSH_USER=opfixture\nMAX_JOBS=4\nRAY_PORT=6379\n"),
     )?;
-    wt(&out.join("envs/.env.interconnect"), "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\nNCCL_IB_DISABLE=1\n")?;
-    wt(&out.join(".env"), &format!("NAS_MODEL_PATH={mnt}/nas-fixture/models\nPLE_MMAP_HOST_PATH={mnt}/nvme-fixture\n"))?;
+    wt(
+        &out.join("envs/.env.interconnect"),
+        "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\nNCCL_IB_DISABLE=1\n",
+    )?;
+    wt(
+        &out.join(".env"),
+        &format!(
+            "NAS_MODEL_PATH={mnt}/nas-fixture/models\nPLE_MMAP_HOST_PATH={mnt}/nvme-fixture\n"
+        ),
+    )?;
     for p_ in [
         out.join("envs/.env.cluster"),
         out.join("envs/.env.interconnect"),
@@ -594,7 +720,10 @@ COPY build_patches/ /tmp/build_patches/\n",
 if [ \"${SRC_DEPS_AUTHORITY}\" != \"1\" ] && [ \"${SM12X_PORT}\" = \"1\" ]; then\n    SRC_DEPS_AUTHORITY=1\nfi\n\
 if [ \"${SRC_DEPS_AUTHORITY}\" != \"1\" ]; then\n    echo \"skip\"\n    exit 0\nfi\n",
     )?;
-    wt(&out.join("build_patches_src/60-ungated.sh"), "#!/bin/bash\n# gate : 없음(ungated)\n")?;
+    wt(
+        &out.join("build_patches_src/60-ungated.sh"),
+        "#!/bin/bash\n# gate : 없음(ungated)\n",
+    )?;
     wt(
         &out.join("build_patches_src/58-effect-first.sh"),
         "#!/bin/bash\npip install something\n: \"${SM12X_PORT:=0}\"\nif [ \"${SM12X_PORT}\" != \"1\" ]; then\n    exit 0\nfi\n",
@@ -602,32 +731,58 @@ if [ \"${SRC_DEPS_AUTHORITY}\" != \"1\" ]; then\n    echo \"skip\"\n    exit 0\n
     wt(&out.join("build_patches_src/PROVENANCE.json"), "{}")?;
     wt(&out.join("build_patches_src/.gitkeep"), "")?;
     wt(&out.join("build_patches_src/stray.txt"), "x")?;
-    wt(&out.join("build_patches/10-shared.sh"), "#!/bin/bash\n# model-trigger : DeepseekV4 범용\n")?;
+    wt(
+        &out.join("build_patches/10-shared.sh"),
+        "#!/bin/bash\n# model-trigger : DeepseekV4 범용\n",
+    )?;
     let history = "WORKDIR /workspace\nRUN |4 VLLM_REF=v0.1.0 SM12X_PORT=0 SRC_DEPS_AUTHORITY=0 BUILD_JOBS=8 /bin/bash -c \
 export SM12X_PORT=\"${SM12X_PORT}\"\nRUN |3 NVIDIA_PYTORCH_VERSION=26.07 SM12X_PORT=1 X=1 /bin/sh -c base\n"
         .to_string();
     let docker_old = _fake_docker(&[
-        (&["image", "inspect", "--format", "{{.Id}}"], (0, "sha256:fx\n")),
-        (&["image", "inspect", "--format", "{{.Created}}"], (0, "2026-01-02T03:04:05.1+09:00\n")),
+        (
+            &["image", "inspect", "--format", "{{.Id}}"],
+            (0, "sha256:fx\n"),
+        ),
+        (
+            &["image", "inspect", "--format", "{{.Created}}"],
+            (0, "2026-01-02T03:04:05.1+09:00\n"),
+        ),
         (&["history"], (0, &history)),
         (&["run"], (1, "")),
     ]);
     mkd(&repo.join("output/multi/benchlog/sweep_c1-mmp/level_01"))?;
-    wt(&repo.join("output/multi/benchlog/sweep_c1-mmp/lite_cold.json"), &dumps(&p(r#"{"date": "20260101-190000"}"#)))?;
+    wt(
+        &repo.join("output/multi/benchlog/sweep_c1-mmp/lite_cold.json"),
+        &dumps(&p(r#"{"date": "20260101-190000"}"#)),
+    )?;
     wt(
         &repo.join("output/multi/benchlog/sweep_c1-mmp/level_01/bench.json"),
-        &dumps(&p(r#"{"date": "20260101-190500", "backend": "openai", "model_id": "fx", "tokenizer_id": "/app/models/X",
+        &dumps(&p(
+            r#"{"date": "20260101-190500", "backend": "openai", "model_id": "fx", "tokenizer_id": "/app/models/X",
                      "num_prompts": 4, "max_concurrency": 1, "request_rate": "inf", "burstiness": 1.0, "completed": 4,
-                     "total_input_tokens": 4096, "total_output_tokens": 1024}"#)),
+                     "total_input_tokens": 4096, "total_output_tokens": 1024}"#,
+        )),
     )?;
     mkd(&repo.join("docs/logs/main/events"))?;
     wt(
         &repo.join("docs/logs/main/events/2026-01.jsonl"),
         &format!(
             "{}\n{}\n{}\n",
-            dumps(&jd(&[("kind", "budget_declare".into()), ("label", format!("smoke-{cell}").into()), ("ts", "2026-01-01T18:30:00Z".into())])),
-            dumps(&jd(&[("kind", "budget_declare".into()), ("label", format!("smoke-{cell}").into()), ("ts", "2026-01-01T21:00:00Z".into())])),
-            dumps(&jd(&[("kind", "budget_declare".into()), ("label", "smoke-other".into()), ("ts", "2026-01-01T18:20:00Z".into())])),
+            dumps(&jd(&[
+                ("kind", "budget_declare".into()),
+                ("label", format!("smoke-{cell}").into()),
+                ("ts", "2026-01-01T18:30:00Z".into())
+            ])),
+            dumps(&jd(&[
+                ("kind", "budget_declare".into()),
+                ("label", format!("smoke-{cell}").into()),
+                ("ts", "2026-01-01T21:00:00Z".into())
+            ])),
+            dumps(&jd(&[
+                ("kind", "budget_declare".into()),
+                ("label", "smoke-other".into()),
+                ("ts", "2026-01-01T18:20:00Z".into())
+            ])),
         ),
     )?;
     let ev = p(&format!(
@@ -666,7 +821,11 @@ export SM12X_PORT=\"${SM12X_PORT}\"\nRUN |3 NVIDIA_PYTORCH_VERSION=26.07 SM12X_P
     sec_repro(st, &mut fx)?;
     sec_phases_drift(st, &mut fx)?;
     if let Err(e) = sec_git(st, &mut fx) {
-        st.bad.push(format!("artifacts: 임시 git 픽스처 실패 {}: {}", e.code, core::head_chars(&e.message, 300)));
+        st.bad.push(format!(
+            "artifacts: 임시 git 픽스처 실패 {}: {}",
+            e.code,
+            core::head_chars(&e.message, 300)
+        ));
     }
     sec_inputs(st, &mut fx)?;
     sec_regen(st, &mut fx)?;
@@ -688,12 +847,16 @@ fn emitted_missing_codes() -> BTreeSet<String> {
     let re = Re::new(r#"missing\.push\("([A-Z0-9_]+)""#);
     let mut stack = vec![root];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p_ = e.path();
             if p_.is_dir() {
                 stack.push(p_);
-            } else if p_.extension().is_some_and(|x| x == "rs") && p_.file_name().is_some_and(|n| n != "selftest.rs") {
+            } else if p_.extension().is_some_and(|x| x == "rs")
+                && p_.file_name().is_some_and(|n| n != "selftest.rs")
+            {
                 if let Ok(t) = std::fs::read_to_string(&p_) {
                     out.extend(re.findall(&t));
                 }
@@ -705,12 +868,31 @@ fn emitted_missing_codes() -> BTreeSet<String> {
 
 // ── 트리플렛 부재 · 빌드 컨텍스트 원천 · fork_pin · 평면 · native · 결손 코드 · 형상 부재 ──
 fn sec_inputs(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     st.raises("★트리플렛 부재", "HINT_TRIPLET_ABSENT", || {
-        coll(&repo, &with(&ev, vec![("triplet", trip_with_env(&cell, "output/multi/envs/.env.none"))]), &repo.join("p5"), Some(&docker_old))
+        coll(
+            &repo,
+            &with(
+                &ev,
+                vec![(
+                    "triplet",
+                    trip_with_env(&cell, "output/multi/envs/.env.none"),
+                )],
+            ),
+            &repo.join("p5"),
+            Some(&docker_old),
+        )
     });
-    st.ck("★실패한 수집은 artifacts/ 를 남기지 않는다", !exists(&repo.join("p2/artifacts")) && !exists(&repo.join("p3/artifacts")));
+    st.ck(
+        "★실패한 수집은 artifacts/ 를 남기지 않는다",
+        !exists(&repo.join("p2/artifacts")) && !exists(&repo.join("p3/artifacts")),
+    );
     wt(
         &out.join("Dockerfile.ctx"),
         concat!(
@@ -722,30 +904,64 @@ fn sec_inputs(st: &mut St, fx: &mut Fx) -> HR<()> {
     wt(&out.join("extra.txt"), "x\n")?;
     mkd(&out.join("sub"))?;
     wt(&out.join("sub/extra2.txt"), "y\n")?;
-    wt(&out.join("envs/.env.ctx"), "IMAGE_TAG=easy-vllm:fx-source\nBUILD_DOCKERFILE=Dockerfile.ctx\n")?;
-    let rcx = coll(&repo, &with(&ev, vec![("triplet", trip_with_env(&cell, "output/multi/envs/.env.ctx"))]), &repo.join("p_ctx"), Some(&docker_old))?;
+    wt(
+        &out.join("envs/.env.ctx"),
+        "IMAGE_TAG=easy-vllm:fx-source\nBUILD_DOCKERFILE=Dockerfile.ctx\n",
+    )?;
+    let rcx = coll(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "triplet",
+                trip_with_env(&cell, "output/multi/envs/.env.ctx"),
+            )],
+        ),
+        &repo.join("p_ctx"),
+        Some(&docker_old),
+    )?;
     let bre = rcx["slots"]["build_recipe"]["evidence"].clone();
     let files = sset(&rcx["files"]);
     st.ck(
         "ADD·하위 디렉터리 COPY 원천 실림 · ★글롭은 기재만 · 원격 ADD 는 컨텍스트 아님",
-        ["artifacts/build_recipe/extra.txt", "artifacts/build_recipe/extra2.txt", "artifacts/build_recipe/Dockerfile.ctx"].iter().all(|x| files.contains(*x))
-            && bre["context_not_shipped"].items().iter().map(|x| x["source"].display()).collect::<Vec<_>>() == ["*.cfg"]
-            && bre["recipe_vs_image"].items().iter().any(|r| eqs(&r["path"], "output/multi/sub/extra2.txt")),
+        [
+            "artifacts/build_recipe/extra.txt",
+            "artifacts/build_recipe/extra2.txt",
+            "artifacts/build_recipe/Dockerfile.ctx",
+        ]
+        .iter()
+        .all(|x| files.contains(*x))
+            && bre["context_not_shipped"]
+                .items()
+                .iter()
+                .map(|x| x["source"].display())
+                .collect::<Vec<_>>()
+                == ["*.cfg"]
+            && bre["recipe_vs_image"]
+                .items()
+                .iter()
+                .any(|r| eqs(&r["path"], "output/multi/sub/extra2.txt")),
     );
     // fork_pin
     let led_p = repo.join(REL_ARCH_VARIANT_LEDGER);
     mkd(led_p.parent().unwrap())?;
     wt(
         &led_p,
-        &dumps(&p(r#"{"source_build_variants": {"_note": "x", "fx-key": {"variant_id": "source-fx-0.1.0", "vllm_repo": "https://example.invalid/v.git",
-                     "vllm_ref": "v0.1.0", "image_tag": "easy-vllm:fx-source"}}}"#)),
+        &dumps(&p(
+            r#"{"source_build_variants": {"_note": "x", "fx-key": {"variant_id": "source-fx-0.1.0", "vllm_repo": "https://example.invalid/v.git",
+                     "vllm_ref": "v0.1.0", "image_tag": "easy-vllm:fx-source"}}}"#,
+        )),
     )?;
     let envc = out.join("envs").join(format!(".env.{cell}"));
     let base_env = rt(&envc)?;
     for (i, (label, line, code)) in [
         ("키", "VARIANT=fx-key", None),
         ("유일 variant_id", "VARIANT=source-fx-0.1.0", None),
-        ("★원장 밖 변종", "VARIANT=nope", Some("HINT_FORK_PIN_UNBOUND")),
+        (
+            "★원장 밖 변종",
+            "VARIANT=nope",
+            Some("HINT_FORK_PIN_UNBOUND"),
+        ),
         ("★예약 키", "VARIANT=_note", Some("HINT_FORK_PIN_UNBOUND")),
     ]
     .iter()
@@ -754,49 +970,113 @@ fn sec_inputs(st: &mut St, fx: &mut Fx) -> HR<()> {
         wt(&envc, &format!("{base_env}{line}\n"))?;
         let dest = repo.join(format!("p_fp_{i}"));
         if let Some(code) = code {
-            st.raises(&format!("fork_pin {label}"), code, || coll(&repo, &ev, &dest, Some(&docker_old)));
+            st.raises(&format!("fork_pin {label}"), code, || {
+                coll(&repo, &ev, &dest, Some(&docker_old))
+            });
         } else {
             match coll(&repo, &ev, &dest, Some(&docker_old)) {
                 Ok(rfp) => st.ck(
                     &format!("fork_pin {label} → variant.json"),
-                    has(&rfp["files"], "artifacts/fork_pin/variant.json") && is_true(&rfp["slots"]["fork_pin"]["applicable"]),
+                    has(&rfp["files"], "artifacts/fork_pin/variant.json")
+                        && is_true(&rfp["slots"]["fork_pin"]["applicable"]),
                 ),
-                Err(e) => st.ck(&format!("fork_pin {label} → variant.json(예외 {})", e.code), false),
+                Err(e) => st.ck(
+                    &format!("fork_pin {label} → variant.json(예외 {})", e.code),
+                    false,
+                ),
             }
         }
     }
-    wt(&envc, &format!("{}VARIANT=fx-key\n", base_env.replace("VLLM_REF=v0.1.0", "VLLM_REF=v0.1.9")))?;
-    st.raises("★변종 vllm_ref ≠ 셀 env VLLM_REF", "HINT_FORK_PIN_MISMATCH", || coll(&repo, &ev, &repo.join("p_fp_mm"), Some(&docker_old)));
+    wt(
+        &envc,
+        &format!(
+            "{}VARIANT=fx-key\n",
+            base_env.replace("VLLM_REF=v0.1.0", "VLLM_REF=v0.1.9")
+        ),
+    )?;
+    st.raises(
+        "★변종 vllm_ref ≠ 셀 env VLLM_REF",
+        "HINT_FORK_PIN_MISMATCH",
+        || coll(&repo, &ev, &repo.join("p_fp_mm"), Some(&docker_old)),
+    );
     wt(&envc, &base_env)?;
     _set_mtime(&envc, "2026-01-01T00:00:00Z")?;
     // ★평면 파생 불가 = 차단
     wt(&out.join("envs/.env.bare"), "CONFIG_FILE=x\n")?;
-    let ev_bare = with(&ev, vec![("build_identity", J::dict()), ("triplet", trip_with_env(&cell, "output/multi/envs/.env.bare"))]);
-    st.raises("★평면 파생 불가", "HINT_PLANE_UNDERIVABLE", || plane_of(&repo, &ev_bare, &J::Null));
+    let ev_bare = with(
+        &ev,
+        vec![
+            ("build_identity", J::dict()),
+            (
+                "triplet",
+                trip_with_env(&cell, "output/multi/envs/.env.bare"),
+            ),
+        ],
+    );
+    st.raises("★평면 파생 불가", "HINT_PLANE_UNDERIVABLE", || {
+        plane_of(&repo, &ev_bare, &J::Null)
+    });
     let ev_bn = with(&ev_bare, vec![("plane", "native".into())]);
-    st.ck("선언 native + 신호 없음 = native", plane_of(&repo, &ev_bn, &J::Null).ok().as_deref() == Some("native"));
+    st.ck(
+        "선언 native + 신호 없음 = native",
+        plane_of(&repo, &ev_bn, &J::Null).ok().as_deref() == Some("native"),
+    );
     let outside = repo.join("outside-artifacts");
     mkd(&outside)?;
     let sy_payload = repo.join("p_symlink");
     mkd(&sy_payload)?;
-    std::os::unix::fs::symlink(&outside, sy_payload.join("artifacts")).map_err(|e| ioe(e, &sy_payload))?;
-    st.raises("★artifacts 출력 symlink = draft 밖 write 전 차단", "HINT_ARTIFACTS_OUTPUT_SYMLINK", || coll(&repo, &ev_bn, &sy_payload, Some(&docker_old)));
-    st.ck("★출력 symlink 차단 뒤 외부 잔재 0", std::fs::read_dir(&outside).map(|mut r| r.next().is_none()).unwrap_or(false));
-    wt(&repo.join("output/multi/native-install.sh"), "python -m pip install vllm\n")?;
-    wt(&repo.join("output/multi/native-freeze-main.txt"), "vllm==0.1.0\n")?;
-    wt(&repo.join("output/multi/native-freeze-sub.txt"), "vllm==0.1.0\n")?;
+    std::os::unix::fs::symlink(&outside, sy_payload.join("artifacts"))
+        .map_err(|e| ioe(e, &sy_payload))?;
+    st.raises(
+        "★artifacts 출력 symlink = draft 밖 write 전 차단",
+        "HINT_ARTIFACTS_OUTPUT_SYMLINK",
+        || coll(&repo, &ev_bn, &sy_payload, Some(&docker_old)),
+    );
+    st.ck(
+        "★출력 symlink 차단 뒤 외부 잔재 0",
+        std::fs::read_dir(&outside)
+            .map(|mut r| r.next().is_none())
+            .unwrap_or(false),
+    );
+    wt(
+        &repo.join("output/multi/native-install.sh"),
+        "python -m pip install vllm\n",
+    )?;
+    wt(
+        &repo.join("output/multi/native-freeze-main.txt"),
+        "vllm==0.1.0\n",
+    )?;
+    wt(
+        &repo.join("output/multi/native-freeze-sub.txt"),
+        "vllm==0.1.0\n",
+    )?;
     let native_ev = with(
         &ev_bare,
         vec![
             ("plane", "native".into()),
-            ("native_install_path", "output/multi/native-install.sh".into()),
-            ("pip_freeze_path", "output/multi/native-freeze-main.txt".into()),
-            ("pip_freeze_paths", p(r#"{"main": "output/multi/native-freeze-main.txt", "sub": "output/multi/native-freeze-sub.txt"}"#)),
+            (
+                "native_install_path",
+                "output/multi/native-install.sh".into(),
+            ),
+            (
+                "pip_freeze_path",
+                "output/multi/native-freeze-main.txt".into(),
+            ),
+            (
+                "pip_freeze_paths",
+                p(
+                    r#"{"main": "output/multi/native-freeze-main.txt", "sub": "output/multi/native-freeze-sub.txt"}"#,
+                ),
+            ),
         ],
     );
     let rn = coll(&repo, &native_ev, &repo.join("p_nat"), Some(&docker_old))?;
     let nn = sset(&rn["files"]);
-    let areq: BTreeSet<(String, String)> = rn["agent_requests"].items().iter().map(|r| (r["slot"].display(), r["name"].display())).collect();
+    let areq: BTreeSet<(String, String)> = rn["agent_requests"]
+        .items()
+        .iter()
+        .map(|r| (r["slot"].display(), r["name"].display()))
+        .collect();
     let miss = sset(&rn["missing"]);
     st.ck(
         "native 원천 이미지 미관측: producer install+양 node lock 동봉 · 빌드 입력 추측 ✗ · 결손 코드(APPLIED_SET·NATIVE_LAUNCH·SUB_RECIPE) · Agent 요청(Dockerfile·compose·serve_runner·기동 기록) · 러너 중복 ✗",
@@ -811,36 +1091,92 @@ fn sec_inputs(st: &mut St, fx: &mut Fx) -> HR<()> {
             && !rn["agent_requests"].items().iter().any(|r| exists(&repo.join("p_nat").join(r["path"].display())))
             && is_false(&rn["native_source"]["ok"]),
     );
-    st.raises("★native producer install 신호 부재 차단", "HINT_NATIVE_EVIDENCE_MISSING", || {
-        coll(&repo, &with(&native_ev, vec![("native_install_path", J::Null)]), &repo.join("p_nat_missing"), Some(&docker_old))
-    });
-    st.raises("★미등재 결손 코드 = tripwire(직접)", "HINT_MISSING_CODE_UNREGISTERED", || {
-        _require_registered(&repo, &["HINT_MISSING_BUILD_LEDGER".to_string(), "HINT_MISSING_FIXTURE_NOT_A_CODE".to_string()])
-    });
+    st.raises(
+        "★native producer install 신호 부재 차단",
+        "HINT_NATIVE_EVIDENCE_MISSING",
+        || {
+            coll(
+                &repo,
+                &with(&native_ev, vec![("native_install_path", J::Null)]),
+                &repo.join("p_nat_missing"),
+                Some(&docker_old),
+            )
+        },
+    );
+    st.raises(
+        "★미등재 결손 코드 = tripwire(직접)",
+        "HINT_MISSING_CODE_UNREGISTERED",
+        || {
+            _require_registered(
+                &repo,
+                &[
+                    "HINT_MISSING_BUILD_LEDGER".to_string(),
+                    "HINT_MISSING_FIXTURE_NOT_A_CODE".to_string(),
+                ],
+            )
+        },
+    );
     let emitted = emitted_missing_codes();
     let reg = keys(crate::evidence::MISSING_CODES());
     let unreg: Vec<&String> = emitted.iter().filter(|x| !reg.contains(*x)).collect();
     st.ck(
-        &format!("artifacts 가 내는 결손 코드 전부 evidence.MISSING_CODES 등재: {}", J::from(unreg.iter().map(|s| s.to_string()).collect::<Vec<_>>()).repr()),
+        &format!(
+            "artifacts 가 내는 결손 코드 전부 evidence.MISSING_CODES 등재: {}",
+            J::from(unreg.iter().map(|s| s.to_string()).collect::<Vec<_>>()).repr()
+        ),
         !emitted.is_empty() && unreg.is_empty(),
     );
-    st.raises("★native pip lock 신호 부재 차단", "HINT_NATIVE_EVIDENCE_MISSING", || {
-        coll(&repo, &with(&native_ev, vec![("pip_freeze_paths", J::dict())]), &repo.join("p_nat2"), Some(&docker_old))
-    });
-    st.ck("★native evidence 차단 뒤 artifacts 잔재 없음", !exists(&repo.join("p_nat2/artifacts")));
-    mv(&out.join("envs/.env.cluster"), &out.join("envs/.env.cluster.off"))?;
+    st.raises(
+        "★native pip lock 신호 부재 차단",
+        "HINT_NATIVE_EVIDENCE_MISSING",
+        || {
+            coll(
+                &repo,
+                &with(&native_ev, vec![("pip_freeze_paths", J::dict())]),
+                &repo.join("p_nat2"),
+                Some(&docker_old),
+            )
+        },
+    );
+    st.ck(
+        "★native evidence 차단 뒤 artifacts 잔재 없음",
+        !exists(&repo.join("p_nat2/artifacts")),
+    );
+    mv(
+        &out.join("envs/.env.cluster"),
+        &out.join("envs/.env.cluster.off"),
+    )?;
     mv(&out.join(".env"), &out.join(".env.off"))?;
     let rc_ = coll(&repo, &ev, &repo.join("p_nocl"), Some(&docker_old));
-    mv(&out.join("envs/.env.cluster.off"), &out.join("envs/.env.cluster"))?;
+    mv(
+        &out.join("envs/.env.cluster.off"),
+        &out.join("envs/.env.cluster"),
+    )?;
     mv(&out.join(".env.off"), &out.join(".env"))?;
     let rc_ = rc_?;
-    let mut absent_rows: Vec<String> = rc_["env_shapes"].items().iter().filter(|e| eqs(&e["status"], "absent")).map(|e| e["file"].display()).collect();
+    let mut absent_rows: Vec<String> = rc_["env_shapes"]
+        .items()
+        .iter()
+        .filter(|e| eqs(&e["status"], "absent"))
+        .map(|e| e["file"].display())
+        .collect();
     absent_rows.sort();
     st.ck(
         "★.env.cluster·프로젝트 .env 부재 = 결손 기재 + 형상 표에 부재 행",
-        has(&rc_["missing"], "HINT_MISSING_ENV_SHAPE") && absent_rows == [".env", "envs/.env.cluster"],
+        has(&rc_["missing"], "HINT_MISSING_ENV_SHAPE")
+            && absent_rows == [".env", "envs/.env.cluster"],
     );
-    st.raises("★선언·관측 평면 모순", "HINT_PLANE_MISMATCH", || plane_of(&repo, &with(&ev, vec![("plane", "native".into())]), &J::Null));
+    st.raises(
+        "★선언·관측 평면 모순",
+        "HINT_PLANE_MISMATCH",
+        || {
+            plane_of(
+                &repo,
+                &with(&ev, vec![("plane", "native".into())]),
+                &J::Null,
+            )
+        },
+    );
     fx.native_ev = native_ev;
     fx.ev_bare = ev_bare;
     Ok(())
@@ -848,7 +1184,12 @@ fn sec_inputs(st: &mut St, fx: &mut Fx) -> HR<()> {
 
 // ── F2 · R-b · F3 · Solar F2/F3 · F5 벤치 ──
 fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let ycell = out.join("configs").join(format!("{cell}.yaml"));
     _set_mtime(&out.join("envs/.env.interconnect"), "2026-01-02T00:00:00Z")?;
@@ -876,7 +1217,11 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             && has(&xi["why"], "measurement_env_observed"),
     );
     let sr2 = repo.join("p_regen/artifacts/compose/sub_recipe.json");
-    let sr2_txt = if sr2.exists() { rt(&sr2)? } else { String::new() };
+    let sr2_txt = if sr2.exists() {
+        rt(&sr2)?
+    } else {
+        String::new()
+    };
     let shipped_txt = format!("{}{}", core::dumps(&rg2["slots"]["compose"]), sr2_txt);
     st.ck(
         "★F2 측정 당시 env 좌표 = zip 안의 자리(01 §1.4 · PAYLOAD.json) · 내부 키 `facts.` 를 배포 문구에 싣지 않는다",
@@ -886,11 +1231,22 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★F2 측정 전 파일(cluster) = 실림 · 값 유지 + mtime 대조 사실 기재 · excluded 에 없다",
-        f2.contains("artifacts/compose/.env.cluster.template") && clr2.contains("MAX_JOBS=4") && clr2.contains("mtime ≤ 측정") && exr.get("envs/.env.cluster").is_none(),
+        f2.contains("artifacts/compose/.env.cluster.template")
+            && clr2.contains("MAX_JOBS=4")
+            && clr2.contains("mtime ≤ 측정")
+            && exr.get("envs/.env.cluster").is_none(),
     );
     let mut shp_m = Map::new();
     for e in rg2["env_shapes"].items() {
-        shp_m.insert(e["file"].display(), jl![e.get("post_measurement_regenerated").cloned().unwrap_or(J::Null), e.get("status").cloned().unwrap_or(J::Null)]);
+        shp_m.insert(
+            e["file"].display(),
+            jl![
+                e.get("post_measurement_regenerated")
+                    .cloned()
+                    .unwrap_or(J::Null),
+                e.get("status").cloned().unwrap_or(J::Null)
+            ],
+        );
     }
     st.ck(
         "F2 공유 계약: slots.compose.evidence.post_measurement_regenerated(저장소 상대 경로) · env_shapes 행 = excluded",
@@ -903,17 +1259,27 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "F2 트리플렛은 가리지 않고 재생성 사실만 적는다",
-        strs(&rg2["slots"]["triplet"]["evidence"]["post_measurement_regenerated"]) == [format!("output/multi/configs/{cell}.yaml")]
+        strs(&rg2["slots"]["triplet"]["evidence"]["post_measurement_regenerated"])
+            == [format!("output/multi/configs/{cell}.yaml")]
             && rt(&repo.join(format!("p_regen/artifacts/triplet/{cell}.yaml")))? == rt(&ycell)?,
     );
-    let rsr = if rg2["sub_recipe"].truthy() { rg2["sub_recipe"].clone() } else { J::dict() };
+    let rsr = if rg2["sub_recipe"].truthy() {
+        rg2["sub_recipe"].clone()
+    } else {
+        J::dict()
+    };
     st.ck(
         "★F2 재생성 형상을 싣지 않으면 sub_recipe 가 그 템플릿을 가리키지 않는다 · 빠진 이유를 스스로 말한다 · 실린 cluster 표지는 남는다",
         rsr["per_node_values"].get("interconnect").is_none()
             && rsr["env_shapes_not_shipped"].items().iter().map(|x| x["file"].display()).collect::<Vec<_>>() == ["envs/.env.interconnect"]
             && rsr["per_node_values"]["MASTER_HOST_IP"].display().starts_with("<manifest"),
     );
-    st.ck("F2 공개 sub_recipe() 도 같은 규칙(재생성 interconnect 미참조)", subr(&repo, &ev)?["per_node_values"].get("interconnect").is_none());
+    st.ck(
+        "F2 공개 sub_recipe() 도 같은 규칙(재생성 interconnect 미참조)",
+        subr(&repo, &ev)?["per_node_values"]
+            .get("interconnect")
+            .is_none(),
+    );
     // ── R-b ──
     let ic_row2 = find_in(&rg2["env_shapes"], "file", "envs/.env.interconnect");
     st.ck(
@@ -922,17 +1288,30 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             && sv(&ic_row2["rerender_error"]).contains("manifest.yaml 부재")
             && sv(&xi["rerender_error"]).contains("manifest.yaml 부재"),
     );
-    let rev_m = _git_rev_before(&ctx(&repo, &ev, None)?, core::REL_RENDER_DOCKERFILE_SRC, Some("2026-01-01T19:30:00Z"))?;
+    let rev_m = _git_rev_before(
+        &ctx(&repo, &ev, None)?,
+        core::REL_RENDER_DOCKERFILE_SRC,
+        Some("2026-01-01T19:30:00Z"),
+    )?;
     st.ck("R-b 픽스처: 측정 전 렌더러 커밋이 있다", rev_m.is_some());
     let man_p = out.join("manifest.yaml");
     // evidence.selftest_stage_manifest_contract(own, repo): the adapter, its runtime files and the built executable.
-    for rel_path in std::iter::once(crate::evidence::REL_MANIFEST_CONTRACT).chain(crate::evidence::REL_MANIFEST_CONTRACT_RUNTIME.iter().copied()) {
+    for rel_path in std::iter::once(crate::evidence::REL_MANIFEST_CONTRACT).chain(
+        crate::evidence::REL_MANIFEST_CONTRACT_RUNTIME
+            .iter()
+            .copied(),
+    ) {
         let (source, dest) = (fx.own.join(rel_path), repo.join(rel_path));
         mkd(dest.parent().unwrap())?;
         wb(&dest, &rb(&source)?)?;
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&source).map_err(|e| ioe(e, &source))?.permissions().mode() & 0o777;
-        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode)).map_err(|e| ioe(e, &dest))?;
+        let mode = std::fs::metadata(&source)
+            .map_err(|e| ioe(e, &source))?
+            .permissions()
+            .mode()
+            & 0o777;
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| ioe(e, &dest))?;
     }
     wt(
         &man_p,
@@ -942,7 +1321,11 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
     let r = (|st: &mut St| -> HR<()> {
         let rgr = coll(&repo, &ev, &repo.join("p_rerender"), Some(&docker_old))?;
         let icr_path = repo.join("p_rerender/artifacts/compose/.env.interconnect.template");
-        let icr = if icr_path.is_file() { rt(&icr_path)? } else { String::new() };
+        let icr = if icr_path.is_file() {
+            rt(&icr_path)?
+        } else {
+            String::new()
+        };
         let icr_l: Vec<&str> = icr.lines().collect();
         let row_r = find_in(&rgr["env_shapes"], "file", "envs/.env.interconnect");
         let mut rec_r = J::Null;
@@ -985,17 +1368,30 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             icr.contains("NCCL_IB_GID_INDEX=<manifest.interconnect.gid_index>")
                 && !icr.contains("enpfixture0")
                 && !icr.contains("rocep1s0f1")
-                && Re::new(r"(?m)^NCCL_IB_QPS_PER_CONNECTION=4\b").search(&icr).is_some(),
+                && Re::new(r"(?m)^NCCL_IB_QPS_PER_CONNECTION=4\b")
+                    .search(&icr)
+                    .is_some(),
         );
-        let rgs = if rgr["sub_recipe"].truthy() { rgr["sub_recipe"].clone() } else { J::dict() };
+        let rgs = if rgr["sub_recipe"].truthy() {
+            rgr["sub_recipe"].clone()
+        } else {
+            J::dict()
+        };
         st.ck(
             "R-b sub_recipe 가 재렌더 형상을 가리킨다(collect · 공개 sub_recipe() 같은 규칙)",
-            eqs(&rgs["per_node_values"]["interconnect"], "artifacts/compose/.env.interconnect.template")
-                && subr(&repo, &ev)?["per_node_values"].get("interconnect").is_some(),
+            eqs(
+                &rgs["per_node_values"]["interconnect"],
+                "artifacts/compose/.env.interconnect.template",
+            ) && subr(&repo, &ev)?["per_node_values"]
+                .get("interconnect")
+                .is_some(),
         );
         st.ck(
             "★R-b 프로젝트 .env(render 3층 아님) = 재렌더 대상 아님 · 여전히 제외",
-            rgr["slots"]["compose"]["excluded"].items().iter().any(|x| eqs(&x["file"], ".env")),
+            rgr["slots"]["compose"]["excluded"]
+                .items()
+                .iter()
+                .any(|x| eqs(&x["file"], ".env")),
         );
         wt(&man_p, "topology: multi\ninterconnect:\n  hca_devices: rocep1s0f1\n  gid_index: 3\n  socket_iface: enpfixture0\n  platform_preset: no-such-preset\n")?;
         _set_mtime(&man_p, "2026-01-01T00:00:00Z")?;
@@ -1007,7 +1403,10 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
                 && eqs(&row_x["status"], "excluded")
                 && sv(&row_x["rerender_error"]).contains("거부")
                 && sv(&row_x["rerender_error"]).contains("no-such-preset")
-                && !has(&rgx["files"], "artifacts/compose/.env.interconnect.template"),
+                && !has(
+                    &rgx["files"],
+                    "artifacts/compose/.env.interconnect.template",
+                ),
         );
         Ok(())
     })(st);
@@ -1019,18 +1418,43 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
         let pre = repo.join(core::REL_RENDER_DOCKERFILE_PRE_PORT);
         mkd(pre.parent().unwrap())?;
         wt(&pre, "# pre-port renderer (fixture · never run)\n")?;
-        git(&repo, &["add", core::REL_RENDER_DOCKERFILE_PRE_PORT], &genv_at("2025-12-01T00:00:00Z")?)?;
-        git_commit(&repo, "pre-port renderer", &genv_at("2025-12-01T00:00:00Z")?)?;
-        git(&repo, &["rm", "-q", core::REL_RENDER_DOCKERFILE_PRE_PORT], &genv_at("2025-12-02T00:00:00Z")?)?;
-        git_commit(&repo, "pre-port renderer retired", &genv_at("2025-12-02T00:00:00Z")?)?;
-        let ev_pre = with(&ev, vec![("certificate", p(r#"{"measured_utc": "2025-12-15T00:00:00Z"}"#))]);
+        git(
+            &repo,
+            &["add", core::REL_RENDER_DOCKERFILE_PRE_PORT],
+            &genv_at("2025-12-01T00:00:00Z")?,
+        )?;
+        git_commit(
+            &repo,
+            "pre-port renderer",
+            &genv_at("2025-12-01T00:00:00Z")?,
+        )?;
+        git(
+            &repo,
+            &["rm", "-q", core::REL_RENDER_DOCKERFILE_PRE_PORT],
+            &genv_at("2025-12-02T00:00:00Z")?,
+        )?;
+        git_commit(
+            &repo,
+            "pre-port renderer retired",
+            &genv_at("2025-12-02T00:00:00Z")?,
+        )?;
+        let ev_pre = with(
+            &ev,
+            vec![(
+                "certificate",
+                p(r#"{"measured_utc": "2025-12-15T00:00:00Z"}"#),
+            )],
+        );
         let rr_pre = _rerender_at_measurement(&ctx(&repo, &ev_pre, None)?, "interconnect")?;
         let why = sv(&rr_pre["why"]);
         st.ck(
             "★R-b 측정 당시 렌더러 = Rust 이식 전 판본 → RustPortBoundary fail closed(Python 실행 ✗ · 판본 이름을 댄다)",
             !rr_pre["ok"].truthy() && why.contains("RustPortBoundary") && why.contains("Rust 이식 전") && why.contains(core::REL_RENDER_DOCKERFILE_PRE_PORT),
         );
-        st.ck("R-b 이식 경계 픽스처: 작업트리에 .py 렌더러가 없다", !pre.exists());
+        st.ck(
+            "R-b 이식 경계 픽스처: 작업트리에 .py 렌더러가 없다",
+            !pre.exists(),
+        );
     }
     st.ck(
         "★R-b generated_by 어휘: renderer@<12hex> 만 확장 · 모양 밖은 거부",
@@ -1039,26 +1463,61 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             && !generated_by_ok(&"renderer@0123456789abc".into())?
             && !generated_by_ok(&"someone".into())?,
     );
-    let rg3 = coll(&repo, &with(&ev, vec![("certificate", p(r#"{"measured_utc": "2026-01-03T00:00:00Z"}"#))]), &repo.join("p_regen_cert"), Some(&docker_old))?;
+    let rg3 = coll(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "certificate",
+                p(r#"{"measured_utc": "2026-01-03T00:00:00Z"}"#),
+            )],
+        ),
+        &repo.join("p_regen_cert"),
+        Some(&docker_old),
+    )?;
     st.ck(
         "★F2 측정 시각 = 인증서 measured_utc 우선(그보다 이른 mtime 은 재생성 아님 → 실린다)",
-        rg3["slots"]["compose"]["evidence"]["post_measurement_regenerated"].as_list().is_some_and(|l| l.is_empty())
-            && has(&rg3["files"], "artifacts/compose/.env.interconnect.template")
-            && !rg3["slots"]["compose"]["excluded"].items().iter().any(|x| eqs(&x["reason"], POST_MEASUREMENT_REGENERATED)),
+        rg3["slots"]["compose"]["evidence"]["post_measurement_regenerated"]
+            .as_list()
+            .is_some_and(|l| l.is_empty())
+            && has(
+                &rg3["files"],
+                "artifacts/compose/.env.interconnect.template",
+            )
+            && !rg3["slots"]["compose"]["excluded"]
+                .items()
+                .iter()
+                .any(|x| eqs(&x["reason"], POST_MEASUREMENT_REGENERATED)),
     );
     let ev_nomeas = with(&ev, vec![("sweep", without(&ev["sweep"], "generated_utc"))]);
-    let rg4 = coll(&repo, &ev_nomeas, &repo.join("p_regen_none"), Some(&docker_old))?;
+    let rg4 = coll(
+        &repo,
+        &ev_nomeas,
+        &repo.join("p_regen_none"),
+        Some(&docker_old),
+    )?;
     let ic4 = rt(&repo.join("p_regen_none/artifacts/compose/.env.interconnect.template"))?;
     st.ck(
         "★F2 측정 시각 미관측 = 재생성 판정 ✗(실린다) · 대조하지 못했다고 적는다",
-        rg4["slots"]["compose"]["evidence"]["post_measurement_regenerated"].as_list().is_some_and(|l| l.is_empty())
+        rg4["slots"]["compose"]["evidence"]["post_measurement_regenerated"]
+            .as_list()
+            .is_some_and(|l| l.is_empty())
             && ic4.contains("측정 시각 미관측")
             && ic4.contains("NCCL_DEBUG=INFO"),
     );
     // _FakeTierRender as its J form (only the keys this file has).
-    let fake_rd = p(r#"{"env_tier": {"NCCL_DEBUG": ["invariant", null], "NCCL_SOCKET_IFNAME": ["env", "manifest.fixture.nccl_socket_ifname"]},
-                       "RUNNER_SCRIPTS": ["serve_runner.sh", "debug-init.sh", "arm_patch.sh"]}"#);
-    let ish = env_shape(&repo, &out.join("envs/.env.interconnect"), "interconnect", &fake_rd, &J::Null, Some("2026-01-01T19:30:00Z"))?;
+    let fake_rd = p(
+        r#"{"env_tier": {"NCCL_DEBUG": ["invariant", null], "NCCL_SOCKET_IFNAME": ["env", "manifest.fixture.nccl_socket_ifname"]},
+                       "RUNNER_SCRIPTS": ["serve_runner.sh", "debug-init.sh", "arm_patch.sh"]}"#,
+    );
+    let ish = env_shape(
+        &repo,
+        &out.join("envs/.env.interconnect"),
+        "interconnect",
+        &fake_rd,
+        &J::Null,
+        Some("2026-01-01T19:30:00Z"),
+    )?;
     st.ck(
         "env_shape(measured_utc) = 측정 후 재생성 표시 · 리터럴 값 미기재(형상화 함수 · 발행 여부와 별개)",
         ish.contains(&format!("NCCL_DEBUG={REGENERATED_VALUE}")) && !ish.contains("재현 사실"),
@@ -1066,22 +1525,36 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
     _set_mtime(&out.join("envs/.env.interconnect"), "2026-01-01T19:30:00Z")?;
     st.ck(
         "★F2 경계: mtime == 측정 시각 = 재생성 아님 · 1초 뒤(.env 01-02) = 재생성",
-        _regenerated(&ctx(&repo, &ev, None)?, &out.join("envs/.env.interconnect"))?.is_none() && _regenerated(&ctx(&repo, &ev, None)?, &out.join(".env"))?.is_some(),
+        _regenerated(&ctx(&repo, &ev, None)?, &out.join("envs/.env.interconnect"))?.is_none()
+            && _regenerated(&ctx(&repo, &ev, None)?, &out.join(".env"))?.is_some(),
     );
-    for p_ in [out.join("envs/.env.interconnect"), out.join(".env"), ycell.clone()] {
+    for p_ in [
+        out.join("envs/.env.interconnect"),
+        out.join(".env"),
+        ycell.clone(),
+    ] {
         _set_mtime(&p_, "2026-01-01T00:00:00Z")?;
     }
     // ── F3 arm_patch.sh 는 이 셀이 런타임 패치를 무장할 때만 ──
     let pp = out.join("configs").join(format!("{cell}_patch.py"));
-    mv(&pp, &out.join("configs").join(format!("{cell}_patch.py.off")))?;
+    mv(
+        &pp,
+        &out.join("configs").join(format!("{cell}_patch.py.off")),
+    )?;
     let rna = coll(&repo, &ev, &repo.join("p_noarm"), Some(&docker_old));
     let rsa = rna.as_ref().ok().map(|_| ()).map(|_| -> HR<J> {
-        wt(&out.join("configs/default_patch.py"), "# slave runtime patch\n")?;
+        wt(
+            &out.join("configs/default_patch.py"),
+            "# slave runtime patch\n",
+        )?;
         let r_ = coll(&repo, &ev, &repo.join("p_slavearm"), Some(&docker_old));
         rm(&out.join("configs/default_patch.py"))?;
         r_
     });
-    mv(&out.join("configs").join(format!("{cell}_patch.py.off")), &pp)?;
+    mv(
+        &out.join("configs").join(format!("{cell}_patch.py.off")),
+        &pp,
+    )?;
     let rna = rna?;
     st.ck(
         "★F3 무장할 런타임 패치 없음 = arm_patch.sh 미실림 · compose excluded not-armed · serve_runner 는 실림",
@@ -1089,8 +1562,11 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             && has(&rna["files"], "artifacts/compose/serve_runner.sh")
             && rna["slots"]["compose"]["excluded"].items().iter().any(|x| eqs(&x["file"], "arm_patch.sh") && sw(&x["why"], "not-armed")),
     );
-    let rsa = rsa.unwrap_or_else(|| Ok(J::Null))?;
-    st.ck("F3 slave(CONFIG_FILE=default) 가 무장하면 싣는다", has(&rsa["files"], "artifacts/compose/arm_patch.sh"));
+    let rsa = rsa.unwrap_or(Ok(J::Null))?;
+    st.ck(
+        "F3 slave(CONFIG_FILE=default) 가 무장하면 싣는다",
+        has(&rsa["files"], "artifacts/compose/arm_patch.sh"),
+    );
     // `getattr(_render_module(repo), "RUNNER_SCRIPTS", ())` → the owner's literal array in its Rust source (render_dockerfile.rs · no `.py`).
     let rd_txt = rt(&repo.join(core::REL_RENDER_DOCKERFILE_SRC))?;
     let rs_lit = Re::new(r"(?m)^pub const RUNNER_SCRIPTS\s*:[^=]*=\s*\[([^\]]*)\]")
@@ -1099,12 +1575,18 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
         .unwrap_or_default();
     st.ck(
         "F3 무장 러너 이름 = 소유자 RUNNER_SCRIPTS 원소(tripwire 교차대조)",
-        Re::new(r#"["']([^"']+)["']"#).findall(&rs_lit).iter().any(|x| x == RUNTIME_PATCH_ARMER),
+        Re::new(r#"["']([^"']+)["']"#)
+            .findall(&rs_lit)
+            .iter()
+            .any(|x| x == RUNTIME_PATCH_ARMER),
     );
     let res = fx.res.clone();
     st.ck(
         "F2 픽스처 armer(echo 없음) = arming 관측 불가로 표시(관측했다고 말하지 않는다)",
-        res["slots"]["runtime_patch"]["file_records"].items().first().is_some_and(|r| has(&r["verification_basis"], "arming 관측 불가")),
+        res["slots"]["runtime_patch"]["file_records"]
+            .items()
+            .first()
+            .is_some_and(|r| has(&r["verification_basis"], "arming 관측 불가")),
     );
     sec_real_armer(st, fx)?;
     sec_bench_cmds(st, fx)?;
@@ -1121,11 +1603,23 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
 
 /// `{k for k, v in r_["slots"].items() if v["files"]}`.
 fn slots_with_files(r_: &J) -> BTreeSet<String> {
-    r_["slots"].as_dict().map(|m| m.iter().filter(|(_, v)| v["files"].truthy()).map(|(k, _)| k.to_string()).collect()).unwrap_or_default()
+    r_["slots"]
+        .as_dict()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v["files"].truthy())
+                .map(|(k, _)| k.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 /// `{PurePath(f).name for f in r_["slots"][s_]["files"]}`.
 fn slot_names(r_: &J, s_: &str) -> BTreeSet<String> {
-    r_["slots"][s_]["files"].items().iter().map(|f| name_of(&f.display())).collect()
+    r_["slots"][s_]["files"]
+        .items()
+        .iter()
+        .map(|f| name_of(&f.display()))
+        .collect()
 }
 fn bare_ctx(repo: &Path, ev: &J, cell: &str) -> _Ctx {
     _Ctx::new(repo, ev, None, None, None, None, "", cell, "")
@@ -1133,7 +1627,12 @@ fn bare_ctx(repo: &Path, ev: &J, cell: &str) -> _Ctx {
 
 // ── native 구조 통일 · 파일 단위 표시 · 관련성 · 빌드 컨텍스트 매핑 ──
 fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let native_ev = fx.native_ev.clone();
     let ncell = format!("{cell}-native");
@@ -1173,7 +1672,10 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             ("file", (*n_).into()),
             ("result", "applied".into()),
             ("result_source", "exit-code".into()),
-            ("script_sha256", core::sha256_file(&out.join("build_patches_src").join(n_))?.into()),
+            (
+                "script_sha256",
+                core::sha256_file(&out.join("build_patches_src").join(n_))?.into(),
+            ),
         ]));
     }
     lpatches.push(jd(&[
@@ -1182,29 +1684,56 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
         ("result", "applied".into()),
         ("result_source", "status-file".into()),
         ("declared_model_trigger", "DeepseekV4 범용".into()),
-        ("script_sha256", core::sha256_file(&out.join("build_patches/10-shared.sh"))?.into()),
+        (
+            "script_sha256",
+            core::sha256_file(&out.join("build_patches/10-shared.sh"))?.into(),
+        ),
     ]));
     let led_n = jd(&[
         ("schema_version", 1.into()),
         ("dockerfile", "Dockerfile.source-build".into()),
         ("track", "source-build".into()),
-        ("requirements_sha256", core::sha256_file(&out.join("requirements.txt"))?.into()),
+        (
+            "requirements_sha256",
+            core::sha256_file(&out.join("requirements.txt"))?.into(),
+        ),
         ("patches", J::List(lpatches)),
     ]);
     let att_n = jd(&[
         ("schema_version", 2.into()),
-        ("_path", "output/multi/benchlog/attestation_c1-mmp.json".into()),
-        ("nodes", jd(&[("main", jd(&[("build_ledger", led_n.clone())])), ("sub", jd(&[("build_ledger", led_n.clone())]))])),
+        (
+            "_path",
+            "output/multi/benchlog/attestation_c1-mmp.json".into(),
+        ),
+        (
+            "nodes",
+            jd(&[
+                ("main", jd(&[("build_ledger", led_n.clone())])),
+                ("sub", jd(&[("build_ledger", led_n.clone())])),
+            ]),
+        ),
     ]);
-    wt(&out.join("configs").join(format!("{ncell}.yaml")), "# native 렌더\nmodel: X\nmax-model-len: 262144\n")?;
-    wt(&out.join("configs").join(format!("{ncell}.sh")), "#!/bin/bash\nexec \"${NATIVE_VENV}/bin/vllm\" serve\n")?;
-    let src_sha = core::head_chars(&core::sha256_file(&out.join("envs").join(format!(".env.{cell}")))?, 16);
+    wt(
+        &out.join("configs").join(format!("{ncell}.yaml")),
+        "# native 렌더\nmodel: X\nmax-model-len: 262144\n",
+    )?;
+    wt(
+        &out.join("configs").join(format!("{ncell}.sh")),
+        "#!/bin/bash\nexec \"${NATIVE_VENV}/bin/vllm\" serve\n",
+    )?;
+    let src_sha = core::head_chars(
+        &core::sha256_file(&out.join("envs").join(format!(".env.{cell}")))?,
+        16,
+    );
     wt(
         &out.join("envs").join(format!(".env.{ncell}")),
         &format!("# ⚙ 렌더 산출물 — render_native_triplet.sh 가 Docker 셀 env output/multi/envs/.env.{cell} (sha256={src_sha}) 에서 파생.\nCONFIG_FILE={ncell}\n"),
     )?;
     mkd(&repo.join("output/multi/benchlog"))?;
-    wt(&repo.join("output/multi/benchlog/fx_engine.log"), "INFO boot\nINFO fixture patch 70 fired for layer.0\n")?;
+    wt(
+        &repo.join("output/multi/benchlog/fx_engine.log"),
+        "INFO boot\nINFO fixture patch 70 fired for layer.0\n",
+    )?;
     for p_ in [
         out.join("configs").join(format!("{ncell}.yaml")),
         out.join("configs").join(format!("{ncell}.sh")),
@@ -1219,7 +1748,14 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
         ("sh", format!("output/multi/configs/{ncell}.sh").into()),
         ("env", format!("output/multi/envs/.env.{ncell}").into()),
     ]);
-    let sp_n = jd(&[("plane", "native".into()), ("source_cell", cell.as_str().into()), ("wheelhouse", p(r#"{"source_image_tag": "easy-vllm:fx-source"}"#))]);
+    let sp_n = jd(&[
+        ("plane", "native".into()),
+        ("source_cell", cell.as_str().into()),
+        (
+            "wheelhouse",
+            p(r#"{"source_image_tag": "easy-vllm:fx-source"}"#),
+        ),
+    ]);
     let ev_n = with(
         &native_ev,
         vec![
@@ -1227,10 +1763,16 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             ("triplet", nat_trip),
             ("serve_proof", sp_n.clone()),
             ("attestation", att_n.clone()),
-            ("build_identity", p(r#"{"image_tag": "easy-vllm:fx-source", "native_wheelhouse_source": true}"#)),
+            (
+                "build_identity",
+                p(r#"{"image_tag": "easy-vllm:fx-source", "native_wheelhouse_source": true}"#),
+            ),
             ("model_architectures", p(r#"["FxModelForCausalLM"]"#)),
             ("model_type", "fx_model".into()),
-            ("engine_logs", p(r#"["output/multi/benchlog/fx_engine.log"]"#)),
+            (
+                "engine_logs",
+                p(r#"["output/multi/benchlog/fx_engine.log"]"#),
+            ),
         ],
     );
     let ev_d = with(
@@ -1239,7 +1781,10 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             ("attestation", att_n.clone()),
             ("model_architectures", p(r#"["FxModelForCausalLM"]"#)),
             ("model_type", "fx_model".into()),
-            ("engine_logs", p(r#"["output/multi/benchlog/fx_engine.log"]"#)),
+            (
+                "engine_logs",
+                p(r#"["output/multi/benchlog/fx_engine.log"]"#),
+            ),
         ],
     );
     let rn2 = coll(&repo, &ev_n, &repo.join("p_nat_u"), Some(&docker_old))?;
@@ -1255,7 +1800,14 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
         keys(&rn2["slots"]) == keys(&rd2["slots"])
             && keys(&rd2["slots"]) == slots_set
             && hn == hd_
-            && hd_ == set_of(&["triplet", "build_patch_pre", "build_patch_post", "build_recipe", "compose"])
+            && hd_
+                == set_of(&[
+                    "triplet",
+                    "build_patch_pre",
+                    "build_patch_post",
+                    "build_recipe",
+                    "compose",
+                ])
             && slot_names(&rn2, "build_patch_pre") == slot_names(&rd2, "build_patch_pre")
             && slot_names(&rd2, "build_patch_pre") == pf
             && slot_names(&rn2, "build_patch_post") == slot_names(&rd2, "build_patch_post")
@@ -1287,7 +1839,12 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
         }
     }
     let recs = J::Dict(recs);
-    let rec_list: Vec<(String, J)> = recs.as_dict().unwrap().iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let rec_list: Vec<(String, J)> = recs
+        .as_dict()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
     st.ck(
         "★모든 실린 파일에 file_records(verification·generated_by·근거·relevance·근거) — files 와 1:1",
         keys(&recs) == sset(&rn2["files"])
@@ -1300,7 +1857,11 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
                     && sv(&r["sha256"]).chars().count() == 64
             }),
     );
-    let comp: Vec<J> = rec_list.iter().filter(|(p_, _)| p_.starts_with("artifacts/compose/")).map(|(_, r)| r.clone()).collect();
+    let comp: Vec<J> = rec_list
+        .iter()
+        .filter(|(p_, _)| p_.starts_with("artifacts/compose/"))
+        .map(|(_, r)| r.clone())
+        .collect();
     let comp_paths: BTreeSet<String> = comp.iter().map(|r| r["path"].display()).collect();
     st.ck(
         "N1 형: compose·serve_runner·env 형상·sub_recipe·원천 트리플렛 = generated-unverified(renderer) · 그 밖 = verified(cell-run)",
@@ -1321,31 +1882,55 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     let mut hdr_ok = true;
     for r in &comp {
         let body = rt(&repo.join("p_nat_u").join(r["path"].display()))?;
-        let h = if r["header"].truthy() { r["header"].clone() } else { J::dict() };
+        let h = if r["header"].truthy() {
+            r["header"].clone()
+        } else {
+            J::dict()
+        };
         if eqs(&h["style"], "json-key") {
             let doc = crate::value::loads(&body).unwrap_or(J::Null);
             hdr_ok &= jeq(&doc[UNVERIFIED_HEADER_KEY], &h["text"])
-                && body.lines().nth(1).is_some_and(|l| l.trim().starts_with(&format!("\"{UNVERIFIED_HEADER_KEY}\"")));
+                && body.lines().nth(1).is_some_and(|l| {
+                    l.trim()
+                        .starts_with(&format!("\"{UNVERIFIED_HEADER_KEY}\""))
+                });
         } else {
             let line = h["line"].as_i64().unwrap_or(0);
             let bl: Vec<&str> = body.lines().collect();
-            let at = if line >= 1 { bl.get((line - 1) as usize).copied() } else { bl.last().copied() };
+            let at = if line >= 1 {
+                bl.get((line - 1) as usize).copied()
+            } else {
+                bl.last().copied()
+            };
             hdr_ok &= at == h["text"].as_str() && has(&h["text"], "⚠ generated-unverified");
             hdr_ok &= (line == 2) == body.starts_with("#!");
         }
     }
-    let rsr = if rn2["sub_recipe"].truthy() { rn2["sub_recipe"].clone() } else { J::dict() };
+    let rsr = if rn2["sub_recipe"].truthy() {
+        rn2["sub_recipe"].clone()
+    } else {
+        J::dict()
+    };
     st.ck(
         "★generated-unverified 파일 전부 첫 줄(셸은 shebang 뒤 2행 · JSON 은 _verification 키) 경고 = 기록된 헤더 · 생성 주체 문구",
         hdr_ok && comp.iter().all(|r| sv(&r["header"]["text"]).contains("생성: renderer")) && sw(&rsr[UNVERIFIED_HEADER_KEY], "⚠ generated-unverified"),
     );
-    let rd2sr = if rd2["sub_recipe"].truthy() { rd2["sub_recipe"].clone() } else { J::dict() };
+    let rd2sr = if rd2["sub_recipe"].truthy() {
+        rd2["sub_recipe"].clone()
+    } else {
+        J::dict()
+    };
     st.ck(
         "Docker compose 후보의 원본 바이트는 미검증이며 경고를 싣는다",
         rd2["slots"]["compose"]["file_records"]
             .items()
             .iter()
-            .filter(|r| matches!(name_of(&r["path"].display()).as_str(), "docker-compose.yaml" | "serve_runner.sh"))
+            .filter(|r| {
+                matches!(
+                    name_of(&r["path"].display()).as_str(),
+                    "docker-compose.yaml" | "serve_runner.sh"
+                )
+            })
             .all(|r| eqs(&r["verification"], "generated-unverified") && r["header"].truthy())
             && rd2sr.get(UNVERIFIED_HEADER_KEY).is_none(),
     );
@@ -1376,8 +1961,13 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     let ap_d = by(&rd2["applied_set"]["patches"], "file");
     let mut f1 = true;
     for (n_, _) in &patches_fx {
-        f1 &= ap_d[*n_]["script_identity"].display().contains("원장 script_sha256 = 작업트리 바이트")
-            && eqs(&ap_d[*n_]["ledger_script_sha256"], &core::sha256_file(&out.join("build_patches_src").join(n_))?);
+        f1 &= ap_d[*n_]["script_identity"]
+            .display()
+            .contains("원장 script_sha256 = 작업트리 바이트")
+            && eqs(
+                &ap_d[*n_]["ledger_script_sha256"],
+                &core::sha256_file(&out.join("build_patches_src").join(n_))?,
+            );
     }
     st.ck("F1 원장 경로 판정 근거: 스크립트 바이트 정체 = 원장 script_sha256 대조 · 원장 sha 를 옮긴다", f1);
     let mut ns = bare_ctx(&repo, &J::dict(), "");
@@ -1399,28 +1989,45 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     );
     st.ck(
         "★F5 음성대조: 기계 사유는 rationale(선언 신호)에 넣지 않는다 — confidence 불변",
-        rd2["slots"].as_dict().unwrap().values().all(|v| v["rationale"].is_null() && slot_confidence(v).ok().as_deref() == v["confidence"].as_str()),
+        rd2["slots"].as_dict().unwrap().values().all(|v| {
+            v["rationale"].is_null()
+                && slot_confidence(v).ok().as_deref() == v["confidence"].as_str()
+        }),
     );
     st.ck(
         "★F13 generated-unverified 는 실행 여부를 증명하지 않는다 · 관련성 unknown",
-        comp.iter().all(|r| eqs(&r["relevance"], "unknown") && has(&r["relevance_basis"], "경로 실행 여부나 필요 여부를 판정하지 않는다")),
+        comp.iter().all(|r| {
+            eqs(&r["relevance"], "unknown")
+                && has(
+                    &r["relevance_basis"],
+                    "경로 실행 여부나 필요 여부를 판정하지 않는다",
+                )
+        }),
     );
     st.ck(
         "F13 음성대조: Docker 셀 compose(실행됨 · verified) = required",
         rd2["slots"]["compose"]["file_records"]
             .items()
             .iter()
-            .filter(|r| eqs(&r["path"], "artifacts/compose/docker-compose.yaml") || eqs(&r["path"], "artifacts/compose/serve_runner.sh"))
+            .filter(|r| {
+                eqs(&r["path"], "artifacts/compose/docker-compose.yaml")
+                    || eqs(&r["path"], "artifacts/compose/serve_runner.sh")
+            })
             .all(|r| eqs(&r["relevance"], "unknown")),
     );
-    let nrev = rn2["slots"]["compose"]["evidence"]["selected_revisions"].items().to_vec();
+    let nrev = rn2["slots"]["compose"]["evidence"]["selected_revisions"]
+        .items()
+        .to_vec();
     st.ck(
         "G5 native(실행 안 된 compose 경로) 개정 행 = executed False · verified None(쓰인 바이트 관측 ✗)",
         !nrev.is_empty() && nrev.iter().all(|x| is_false(&x["executed"]) && x["verified"].is_null()),
     );
     st.ck(
         "★G5 음성대조: Docker 셀(실행됨)은 executed 표지 없음 · verified 불리언 유지",
-        rd2["slots"]["compose"]["evidence"]["selected_revisions"].items().iter().all(|x| x.get("executed").is_none() && x["verified"].is_bool()),
+        rd2["slots"]["compose"]["evidence"]["selected_revisions"]
+            .items()
+            .iter()
+            .all(|x| x.get("executed").is_none() && x["verified"].is_bool()),
     );
     let fr_ = rel_["70-fx-fire.sh"].clone();
     let fsig = fr_["relevance_evidence"]["fired_signatures"].clone();
@@ -1428,7 +2035,13 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
         "G4 관련성 근거 = 실제 발화 서명 · 횟수(relevance_evidence.fired_signatures 와 같은 서명)",
         fsig.truthy()
             && fsig.as_dict().is_some_and(|m| {
-                m.iter().all(|(k, v)| fr_["relevance_basis"].display().contains(&format!("{} {}회", crate::value::py_repr(&core::head_chars(k, 48)), v.display())))
+                m.iter().all(|(k, v)| {
+                    fr_["relevance_basis"].display().contains(&format!(
+                        "{} {}회",
+                        crate::value::py_repr(&core::head_chars(k, 48)),
+                        v.display()
+                    ))
+                })
             }),
     );
     let d14 = _patch_declared(
@@ -1437,19 +2050,31 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     )?;
     st.ck(
         "F14 공유 파일 = 모델 디렉터리 밖 vLLM 파일(generic 모듈 포함) · 모델 디렉터리 파일 제외",
-        strs(&d14["shared_files"]) == ["vllm/model_executor/layers/quantization/modelopt.py", "vllm/model_executor/models/registry.py"]
+        strs(&d14["shared_files"])
+            == [
+                "vllm/model_executor/layers/quantization/modelopt.py",
+                "vllm/model_executor/models/registry.py",
+            ]
             && strs(&d14["modules"]) == ["fx_model"],
     );
     st.ck(
         "★F14 음성대조: 모델 디렉터리만 편집하면 공유 파일 없음 · 관련성 근거에 공유 목록 없음",
-        _patch_declared(patches_fx[0].1, None)?["shared_files"].as_list().is_some_and(|l| l.is_empty()) && !has(&rel_["70-fx-fire.sh"]["relevance_basis"], "공유"),
+        _patch_declared(patches_fx[0].1, None)?["shared_files"]
+            .as_list()
+            .is_some_and(|l| l.is_empty())
+            && !has(&rel_["70-fx-fire.sh"]["relevance_basis"], "공유"),
     );
     // ── F8 · F11 ──
     mkd(&repo.join("docs/benchmark"))?;
     let lrep = repo.join("docs/benchmark/bench_report_fx_lite.md");
-    wt(&lrep, "# 경량 성능 보고서(lite)\n\nmode: lite\n\n> 생성일 2026-01-01T02:00:00Z.\n")?;
+    wt(
+        &lrep,
+        "# 경량 성능 보고서(lite)\n\nmode: lite\n\n> 생성일 2026-01-01T02:00:00Z.\n",
+    )?;
     nfix.push(lrep.clone());
-    let lev = p(r#"{"report_kind": "lite", "bench_report_path": "docs/benchmark/bench_report_fx_lite.md"}"#);
+    let lev = p(
+        r#"{"report_kind": "lite", "bench_report_path": "docs/benchmark/bench_report_fx_lite.md"}"#,
+    );
     st.ck(
         "F8 lite-only 셀 측정 시각 = lite 리포트 생성일(출처 표지)",
         _lite_measured_utc(&repo, &lev)?
@@ -1461,17 +2086,27 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     st.ck("★G7 음성대조: lite 리포트 생성일을 '측정 끝' 이라 부르지 않는다(lite_bench.sh 는 부하 직전에 찍는다)", !_lite_measured_utc(&repo, &lev)?.1.contains("측정 끝"));
     let blz = repo.join("output/multi/benchlog");
     mkd(&blz)?;
-    core::write_json(&blz.join("lite_raw_cz.json"), &p(r#"{"config_name": "cz", "measured_utc": "2026-01-01T02:00:00Z", "topology": "multi", "backend": "openai-chat"}"#))?;
-    let legz = p(r#"{"backend": "openai-chat", "model_id": "fx", "num_prompts": 3, "completed": 3, "total_input_tokens": 1695,
+    core::write_json(
+        &blz.join("lite_raw_cz.json"),
+        &p(
+            r#"{"config_name": "cz", "measured_utc": "2026-01-01T02:00:00Z", "topology": "multi", "backend": "openai-chat"}"#,
+        ),
+    )?;
+    let legz = p(
+        r#"{"backend": "openai-chat", "model_id": "fx", "num_prompts": 3, "completed": 3, "total_input_tokens": 1695,
                     "total_output_tokens": 384, "max_concurrency": 1, "request_rate": "inf", "date": "20260101-020100",
-                    "spec_decode_acceptance_length": 1.81}"#);
+                    "spec_decode_acceptance_length": 1.81}"#,
+    );
     core::write_json(&blz.join("lite_warm_cz.json"), &legz)?;
     let mut evz = crate::evidence::new_cell_evidence("", None, "cz", "", "multi");
     evz.set("mode", J::Null);
     evz.set("node", J::Null);
     evz.set("repo", core::posix(&repo));
     evz.set("report_kind", "lite");
-    evz.set("bench_report_path", "docs/benchmark/bench_report_fx_lite.md");
+    evz.set(
+        "bench_report_path",
+        "docs/benchmark/bench_report_fx_lite.md",
+    );
     evz.set("sources", J::dict());
     let cz = ctx(&repo, &evz, None)?;
     cz.memo_set(
@@ -1505,22 +2140,44 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     rm(&blz.join("lite_warm_cz.json"))?;
     st.ck(
         "★G9 음성대조: 레그 JSON 이 없으면 lite-only 사유로 미관측(스윕 사유 ✗)",
-        _bench_commands(&ctx(&repo, &evz, None)?)?.1.starts_with("unobserved(lite-only 셀"),
+        _bench_commands(&ctx(&repo, &evz, None)?)?
+            .1
+            .starts_with("unobserved(lite-only 셀"),
     );
-    st.ck("★F3 음성대조: 측정 조인 로그가 없으면(씨앗도 없으면) 엔진 로그 0개", _engine_log_paths(&ctx(&repo, &evz, None)?)?.is_empty());
-    wt(&blz.join("lite_engine_cz.log"), "(EngineCore pid=1) INFO 01-01 01:59:00 x\n")?;
-    let elp: Vec<String> = _engine_log_paths(&ctx(&repo, &evz, None)?)?.iter().map(|q| q.file_name().unwrap().to_string_lossy().to_string()).collect();
+    st.ck(
+        "★F3 음성대조: 측정 조인 로그가 없으면(씨앗도 없으면) 엔진 로그 0개",
+        _engine_log_paths(&ctx(&repo, &evz, None)?)?.is_empty(),
+    );
+    wt(
+        &blz.join("lite_engine_cz.log"),
+        "(EngineCore pid=1) INFO 01-01 01:59:00 x\n",
+    )?;
+    let elp: Vec<String> = _engine_log_paths(&ctx(&repo, &evz, None)?)?
+        .iter()
+        .map(|q| q.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
     st.ck(
         "F3 관련성 ② 엔진 로그 = lite_raw 조인(measured_utc = 리포트 생성일)의 lite_engine — 증거 기록 씨앗에 없어도",
         elp == ["lite_engine_cz.log"],
     );
     rm(&blz.join("lite_engine_cz.log"))?;
     rm(&blz.join("lite_raw_cz.json"))?;
-    let ft = _fired_text(&["PLE mmap: madvise(".to_string(), "PLE mmap stats (last".to_string()], &p(r#"{"PLE mmap stats (last": 66}"#), Some(true))?;
-    st.ck("G4 발화 근거 = 매치된 서명 · 횟수(목록 첫째 ✗)", ft.contains("'PLE mmap stats (last' 66회") && !ft.contains("madvise"));
+    let ft = _fired_text(
+        &[
+            "PLE mmap: madvise(".to_string(),
+            "PLE mmap stats (last".to_string(),
+        ],
+        &p(r#"{"PLE mmap stats (last": 66}"#),
+        Some(true),
+    )?;
+    st.ck(
+        "G4 발화 근거 = 매치된 서명 · 횟수(목록 첫째 ✗)",
+        ft.contains("'PLE mmap stats (last' 66회") && !ft.contains("madvise"),
+    );
     st.ck(
         "★G4 음성대조: 무발화면 서명 이름을 발화 예시로 찍지 않는다",
-        _fired_text(&["PLE mmap: madvise(".to_string()], &J::dict(), Some(false))? == "무발화(서명 1개 전부 0회)",
+        _fired_text(&["PLE mmap: madvise(".to_string()], &J::dict(), Some(false))?
+            == "무발화(서명 1개 전부 0회)",
     );
     mkd(&repo.join("docs/simlog/fx_wd/logs"))?;
     for nm_ in ["main-watchdog-vllm-serve.log", "main-vllm-serve.log"] {
@@ -1528,21 +2185,37 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     }
     let cw = ctx(
         &repo,
-        &p(r#"{"topology": "multi", "cell": "cw", "lineage_seeds": {"evidence_candidates": [
+        &p(
+            r#"{"topology": "multi", "cell": "cw", "lineage_seeds": {"evidence_candidates": [
               {"kind": "engine_log", "path": "docs/simlog/fx_wd/logs/main-watchdog-vllm-serve.log"},
-              {"kind": "engine_log", "path": "docs/simlog/fx_wd/logs/main-vllm-serve.log"}]}}"#),
+              {"kind": "engine_log", "path": "docs/simlog/fx_wd/logs/main-vllm-serve.log"}]}}"#,
+        ),
         None,
     )?;
-    let cwp: Vec<String> = _engine_log_paths(&cw)?.iter().map(|q| q.file_name().unwrap().to_string_lossy().to_string()).collect();
-    st.ck("★G4 음성대조: 계보 씨앗으로 들어온 워치독 로그도 엔진 로그로 세지 않는다", cwp == ["main-vllm-serve.log"]);
+    let cwp: Vec<String> = _engine_log_paths(&cw)?
+        .iter()
+        .map(|q| q.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    st.ck(
+        "★G4 음성대조: 계보 씨앗으로 들어온 워치독 로그도 엔진 로그로 세지 않는다",
+        cwp == ["main-vllm-serve.log"],
+    );
     st.ck(
         "★F8 음성대조: lite 가 아니면(full 리포트) 이 원천을 쓰지 않는다",
         _lite_measured_utc(&repo, &p(r#"{"report_kind": null, "bench_report_path": "docs/benchmark/bench_report_fx_lite.md"}"#))?.0.is_none(),
     );
     let ndir = repo.join("docs/simlog/fx_n1");
     mkd(&ndir.join("logs"))?;
-    core::write_json(&ndir.join("logs/state.json"), &p(r#"{"created_utc": "2026-01-01T00:00:00Z", "up_completed_utc": "2026-01-01T00:30:00Z"}"#))?;
-    core::write_json(&ndir.join("wheelhouse-build-main.json"), &p(r#"{"elapsed_s_monotonic": 400.5}"#))?;
+    core::write_json(
+        &ndir.join("logs/state.json"),
+        &p(
+            r#"{"created_utc": "2026-01-01T00:00:00Z", "up_completed_utc": "2026-01-01T00:30:00Z"}"#,
+        ),
+    )?;
+    core::write_json(
+        &ndir.join("wheelhouse-build-main.json"),
+        &p(r#"{"elapsed_s_monotonic": 400.5}"#),
+    )?;
     let spx = jd(&[
         ("evidence_dir", "docs/simlog/fx_n1".into()),
         ("health", p(r#"{"ready_after_s": 600}"#)),
@@ -1576,12 +2249,27 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             && _native_serve_command(&bare_ctx(&repo, &empty_sp, &ncell))?.1.starts_with("derived("),
     );
     let _ = std::fs::remove_dir_all(&ndir);
-    let rn_u = coll(&repo, &without(&without(&ev_n, "model_architectures"), "model_type"), &repo.join("p_nat_u2"), Some(&docker_old))?;
+    let rn_u = coll(
+        &repo,
+        &without(&without(&ev_n, "model_architectures"), "model_type"),
+        &repo.join("p_nat_u2"),
+        Some(&docker_old),
+    )?;
     st.ck(
         "★모델 config 미관측 → 모든 패치 관련성 unknown",
-        ["build_patch_pre", "build_patch_post"].iter().all(|s_| rn_u["slots"][*s_]["file_records"].items().iter().all(|r| eqs(&r["relevance"], "unknown"))),
+        ["build_patch_pre", "build_patch_post"].iter().all(|s_| {
+            rn_u["slots"][*s_]["file_records"]
+                .items()
+                .iter()
+                .all(|r| eqs(&r["relevance"], "unknown"))
+        }),
     );
-    let rn_nolog = coll(&repo, &with(&ev_n, vec![("engine_logs", J::list())]), &repo.join("p_nat_u3"), Some(&docker_old))?;
+    let rn_nolog = coll(
+        &repo,
+        &with(&ev_n, vec![("engine_logs", J::list())]),
+        &repo.join("p_nat_u3"),
+        Some(&docker_old),
+    )?;
     st.ck(
         "★엔진 로그 미관측 → 선언 일치여도 required ✗(unknown)",
         rn_nolog["slots"]["build_patch_pre"]["file_records"]
@@ -1601,19 +2289,58 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             && !has(&rd2["missing"], "HINT_MISSING_NATIVE_LAUNCH")
             && rd2["agent_requests"].as_list().is_some_and(|l| l.is_empty()),
     );
-    wt(&out.join("native-launch.md"), "# 기동 기록 fixture\nray start --head\n")?;
+    wt(
+        &out.join("native-launch.md"),
+        "# 기동 기록 fixture\nray start --head\n",
+    )?;
     nfix.push(out.join("native-launch.md"));
-    let rn_l = coll(&repo, &with(&ev_n, vec![("serve_proof", with(&sp_n, vec![("native_launch_path", "output/multi/native-launch.md".into())]))]), &repo.join("p_nat_l"), Some(&docker_old))?;
-    let lrec = by(&rn_l["slots"]["triplet"]["file_records"], "path").get(&format!("artifacts/triplet/{NATIVE_LAUNCH_NAME}")).cloned();
+    let rn_l = coll(
+        &repo,
+        &with(
+            &ev_n,
+            vec![(
+                "serve_proof",
+                with(
+                    &sp_n,
+                    vec![("native_launch_path", "output/multi/native-launch.md".into())],
+                ),
+            )],
+        ),
+        &repo.join("p_nat_l"),
+        Some(&docker_old),
+    )?;
+    let lrec = by(&rn_l["slots"]["triplet"]["file_records"], "path")
+        .get(&format!("artifacts/triplet/{NATIVE_LAUNCH_NAME}"))
+        .cloned();
     let ml = sset(&rn_l["missing"]);
     st.ck(
         "native 기동 기록이 보존되면 triplet 에 verified 로 싣고 NATIVE_LAUNCH·SUB_RECIPE 결손 ✗",
-        lrec.as_ref().is_some_and(|r| eqs(&r["verification"], "verified"))
+        lrec.as_ref()
+            .is_some_and(|r| eqs(&r["verification"], "verified"))
             && !ml.contains("HINT_MISSING_NATIVE_LAUNCH")
             && !ml.contains("HINT_MISSING_SUB_RECIPE")
-            && rn_l["agent_requests"].as_list().is_some_and(|l| l.is_empty()),
+            && rn_l["agent_requests"]
+                .as_list()
+                .is_some_and(|l| l.is_empty()),
     );
-    let rn_mm = coll(&repo, &with(&ev_n, vec![("serve_proof", with(&sp_n, vec![("wheelhouse", p(r#"{"source_image_tag": "easy-vllm:other"}"#))]))]), &repo.join("p_nat_mm"), Some(&docker_old))?;
+    let rn_mm = coll(
+        &repo,
+        &with(
+            &ev_n,
+            vec![(
+                "serve_proof",
+                with(
+                    &sp_n,
+                    vec![(
+                        "wheelhouse",
+                        p(r#"{"source_image_tag": "easy-vllm:other"}"#),
+                    )],
+                ),
+            )],
+        ),
+        &repo.join("p_nat_mm"),
+        Some(&docker_old),
+    )?;
     st.ck(
         "★원천 셀 env IMAGE_TAG ≠ wheelhouse 원천 이미지 → 묶지 않는다(빌드 입력 ✗ · APPLIED_SET 결손 · 사유 기재)",
         is_false(&rn_mm["native_source"]["ok"])
@@ -1640,16 +2367,41 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     );
     st.ck(
         "native 재현 절차: 원천 이미지 build 단계가 install 앞",
-        rn2["reproduce_steps"].items().iter().take(2).map(|s_| s_["step"].display()).collect::<Vec<_>>() == ["build", "install"],
+        rn2["reproduce_steps"]
+            .items()
+            .iter()
+            .take(2)
+            .map(|s_| s_["step"].display())
+            .collect::<Vec<_>>()
+            == ["build", "install"],
     );
-    let att_bad = with(&att_n, vec![("nodes", jd(&[("main", jd(&[("build_ledger", with(&led_n, vec![("requirements_sha256", z64.as_str().into())]))]))]))]);
-    let rq_bad = coll(&repo, &with(&ev_d, vec![("attestation", att_bad)]), &repo.join("p_doc_rq"), Some(&docker_old))?;
+    let att_bad = with(
+        &att_n,
+        vec![(
+            "nodes",
+            jd(&[(
+                "main",
+                jd(&[(
+                    "build_ledger",
+                    with(&led_n, vec![("requirements_sha256", z64.as_str().into())]),
+                )]),
+            )]),
+        )],
+    );
+    let rq_bad = coll(
+        &repo,
+        &with(&ev_d, vec![("attestation", att_bad)]),
+        &repo.join("p_doc_rq"),
+        Some(&docker_old),
+    )?;
     let mut sq_bad = Map::new();
     for x in rq_bad["slots"]["build_recipe"]["evidence"]["selected_revisions"].items() {
         sq_bad.insert(name_of(&x["path"].display()), x.clone());
     }
     let sq_bad = J::Dict(sq_bad);
-    let rq_rec = by(&rq_bad["slots"]["build_recipe"]["file_records"], "path")["artifacts/build_recipe/requirements.txt"].clone();
+    let rq_rec = by(&rq_bad["slots"]["build_recipe"]["file_records"], "path")
+        ["artifacts/build_recipe/requirements.txt"]
+        .clone();
     st.ck(
         "★원장 requirements_sha256 ≠ 실린 바이트 → verified ✗ · bytes_observed False",
         is_false(&sq_bad["requirements.txt"]["verified"]) && is_false(&rq_rec["bytes_observed"]),
@@ -1666,27 +2418,55 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
     );
     st.ck(
         "F7 음성대조: 원장 sha256 일치 requirements 는 verified · cell-run 유지(머리 경고 없음)",
-        eqs(&recs["artifacts/build_recipe/requirements.txt"]["verification"], "verified") && recs["artifacts/build_recipe/requirements.txt"].get("header").is_none(),
+        eqs(
+            &recs["artifacts/build_recipe/requirements.txt"]["verification"],
+            "verified",
+        ) && recs["artifacts/build_recipe/requirements.txt"]
+            .get("header")
+            .is_none(),
     );
-    let mut slots_x = p(r#"{"compose": {"files": ["artifacts/compose/docker-compose.yaml"], "evidence": {}}}"#);
-    let marks = p(r#"{"artifacts/compose/docker-compose.yaml": {"verification": "generated-unverified", "generated_by": "renderer"}}"#);
+    let mut slots_x =
+        p(r#"{"compose": {"files": ["artifacts/compose/docker-compose.yaml"], "evidence": {}}}"#);
+    let marks = p(
+        r#"{"artifacts/compose/docker-compose.yaml": {"verification": "generated-unverified", "generated_by": "renderer"}}"#,
+    );
     let rctx = p(r#"{"_per": {}, "_logs": [], "model": {}}"#);
     let cd = ctx(&repo, &ev_d, None)?;
-    st.raises("★generated-unverified 인데 헤더 없음 = 표시 불일치 차단", "HINT_ARTIFACT_MARK_INVALID", || {
-        _file_records(&cd, &repo.join("p_doc_u"), &mut slots_x, &marks, &J::Null, &rctx)
-    });
+    st.raises(
+        "★generated-unverified 인데 헤더 없음 = 표시 불일치 차단",
+        "HINT_ARTIFACT_MARK_INVALID",
+        || {
+            _file_records(
+                &cd,
+                &repo.join("p_doc_u"),
+                &mut slots_x,
+                &marks,
+                &J::Null,
+                &rctx,
+            )
+        },
+    );
     Ok(())
 }
 
 // ── 헤더 삽입 단위 · env 형상 키별 자리표시 · slave_forward 거부 · lockset 소유자 교차대조 ──
 fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let hd = repo.join("p_hdr");
     mkd(&hd.join("artifacts/compose"))?;
     wt(&hd.join("artifacts/compose/a.sh"), "#!/bin/bash\necho x\n")?;
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(hd.join("artifacts/compose/a.sh"), std::fs::Permissions::from_mode(0o755)).map_err(|e| ioe(e, &hd))?;
+        std::fs::set_permissions(
+            hd.join("artifacts/compose/a.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .map_err(|e| ioe(e, &hd))?;
     }
     wt(&hd.join("artifacts/compose/b.yaml"), "k: v\n")?;
     wt(&hd.join("artifacts/compose/c.json"), "{\"z\": 1}\n")?;
@@ -1697,7 +2477,10 @@ fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
     let a_txt = rt(&hd.join("artifacts/compose/a.sh"))?;
     let a_mode = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(hd.join("artifacts/compose/a.sh")).map_err(|e| ioe(e, &hd))?.permissions().mode()
+        std::fs::metadata(hd.join("artifacts/compose/a.sh"))
+            .map_err(|e| ioe(e, &hd))?
+            .permissions()
+            .mode()
     };
     let cdoc = crate::value::loads(&rt(&hd.join("artifacts/compose/c.json"))?).unwrap_or(J::Null);
     let uh = unverified_header("사유", "renderer")?;
@@ -1711,15 +2494,27 @@ fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
             && jeq(&cdoc, &jd(&[("z", 1.into()), (UNVERIFIED_HEADER_KEY, uh.as_str().into())]))
             && eqs(&h3["style"], "json-key"),
     );
-    st.raises("★JSON 최상위 목록 = 경고 키 삽입 불가 차단", "HINT_ARTIFACT_HEADER_UNSUPPORTED", || {
-        _insert_header(&hd, "artifacts/compose/d.json", "사유", "renderer")
-    });
+    st.raises(
+        "★JSON 최상위 목록 = 경고 키 삽입 불가 차단",
+        "HINT_ARTIFACT_HEADER_UNSUPPORTED",
+        || _insert_header(&hd, "artifacts/compose/d.json", "사유", "renderer"),
+    );
     // ★env 형상 키마다 자기 자리표시(실물 렌더러)
     let icp = repo.join("p_ic/.env.interconnect");
     mkd(icp.parent().unwrap())?;
     wt(&icp, "NCCL_IB_DISABLE=0\nNCCL_NET=IB\nNCCL_SOCKET_IFNAME=enpfixture0\nGLOO_SOCKET_IFNAME=enpfixture0\nNCCL_IB_GID_INDEX=3\nNCCL_DEBUG=INFO\n")?;
     let mut dv: Vec<J> = Vec::new();
-    let (ic_txt, _) = _env_shape_d(&repo, &icp, "interconnect", &J::Null, &J::Null, &J::Null, None, Some(&mut dv), &J::Null)?;
+    let (ic_txt, _) = _env_shape_d(
+        &repo,
+        &icp,
+        "interconnect",
+        &J::Null,
+        &J::Null,
+        &J::Null,
+        None,
+        Some(&mut dv),
+        &J::Null,
+    )?;
     let mut kv = Map::new();
     for ln in ic_txt.lines() {
         if ln.contains('=') && !ln.starts_with('#') {
@@ -1753,15 +2548,32 @@ fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
     // ★slave_forward 거부(SystemExit)는 HintError 로 번역된다
     let envc = out.join("envs").join(format!(".env.{cell}"));
     wt(&envc, &format!("{}VLLM_REPO=bad value\n", rt(&envc)?))?;
-    st.raises("★slave_forward 거부 번역", "HINT_SUB_RECIPE_DERIVE_FAILED", || subr(&repo, &ev));
+    st.raises(
+        "★slave_forward 거부 번역",
+        "HINT_SUB_RECIPE_DERIVE_FAILED",
+        || subr(&repo, &ev),
+    );
     // lockset 출처 키 ↔ 소유자(campaign_validator.rs KNOB_SOURCES) 교차대조 — 소유 Rust 원본의 리터럴만 읽는다(.py ✗).
-    match owner_lockset_sources(&fx.own.join(".claude/skills/adversarial-benchmark/rust/src/campaign_validator.rs")) {
-        Err(e) => st.bad.push(format!("artifacts: lockset 소유자 교차대조 불가 — {e}")),
-        Ok(None) => st.bad.push("artifacts: LOCKSET_KNOB_SOURCES 리터럴을 찾지 못했다(소유자 이동 — 교차대조 갱신)".to_string()),
+    match owner_lockset_sources(
+        &fx.own
+            .join(".claude/skills/adversarial-benchmark/rust/src/campaign_validator.rs"),
+    ) {
+        Err(e) => st
+            .bad
+            .push(format!("artifacts: lockset 소유자 교차대조 불가 — {e}")),
+        Ok(None) => st.bad.push(
+            "artifacts: LOCKSET_KNOB_SOURCES 리터럴을 찾지 못했다(소유자 이동 — 교차대조 갱신)"
+                .to_string(),
+        ),
         Ok(Some(owner)) => {
             let ok: BTreeSet<String> = owner.iter().map(|(k, _)| k.clone()).collect();
-            st.ck("LOCKSET_SOURCE_KNOB 키 = 소유자 키(campaign_template_validator.LOCKSET_KNOB_SOURCES)", ok == keys(LOCKSET_SOURCE_KNOB()));
-            st.ck("출처 어휘 전부에 지위 후보", owner.iter().all(|(_, vals)| vals.iter().all(|v| _SOURCE_STATUS().get(v).is_some())));
+            st.ck("LOCKSET_SOURCE_KNOB 키 = 소유자 키(campaign_template_validator.LOCKSET_KNOB_SOURCES)", ok == keys(lockset_source_knob()));
+            st.ck(
+                "출처 어휘 전부에 지위 후보",
+                owner
+                    .iter()
+                    .all(|(_, vals)| vals.iter().all(|v| _source_status().get(v).is_some())),
+            );
         }
     }
     Ok(())
@@ -1771,9 +2583,13 @@ fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
 /// The lockset knob → source vocabulary of the owner's **Rust** source (adversarial-benchmark `campaign_validator.rs`
 /// `pub const KNOB_SOURCES: [(&str, &[&str]); N] = [ ("knob", &["a", "b"]), … ];` — one knob per line · plan_26111615 D4:
 /// the retired `campaign_template_validator.py` literal is never read). `Ok(None)` = the literal moved.
-fn owner_lockset_sources(path: &Path) -> Result<Option<Vec<(String, Vec<String>)>>, String> {
+fn owner_lockset_sources(path: &Path) -> Result<Option<Vec<LocksetSource>>, String> {
     let text = std::fs::read_to_string(path).map_err(|_| "OSError".to_string())?;
-    let Some(start) = text.lines().position(|l| Re::new(r"^pub const KNOB_SOURCES\s*:[^=]*=\s*\[\s*(?=\n?\z)").search(l).is_some()) else {
+    let Some(start) = text.lines().position(|l| {
+        Re::new(r"^pub const KNOB_SOURCES\s*:[^=]*=\s*\[\s*(?=\n?\z)")
+            .search(l)
+            .is_some()
+    }) else {
         return Ok(None);
     };
     let entry = Re::new(r#"^\s*\(\s*"([^"]+)"\s*,\s*&\[([^\]]*)\]\s*\)\s*,?\s*(?=\n?\z)"#);
@@ -1811,12 +2627,18 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         mkd(&so.join(d))?;
     }
     let pc = "p1";
-    wt(&so.join("configs").join(format!("{pc}.yaml")), "model: /app/models/P\nmax-model-len: 4096\n")?;
+    wt(
+        &so.join("configs").join(format!("{pc}.yaml")),
+        "model: /app/models/P\nmax-model-len: 4096\n",
+    )?;
     wt(
         &so.join("configs").join(format!("{pc}.sh")),
         "#!/bin/bash\nif [ -f /app/configs/arm_patch.sh ]; then source /app/configs/arm_patch.sh; fi\nvllm serve\n",
     )?;
-    wt(&so.join("envs").join(format!(".env.{pc}")), "IMAGE_TAG=easy-vllm:fx-probe\nBUILD_DOCKERFILE=Dockerfile.probe\n")?;
+    wt(
+        &so.join("envs").join(format!(".env.{pc}")),
+        "IMAGE_TAG=easy-vllm:fx-probe\nBUILD_DOCKERFILE=Dockerfile.probe\n",
+    )?;
     wt(
         &so.join("docker-compose.yaml"),
         &format!(
@@ -1841,7 +2663,11 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     )?;
     let req: &[u8] = b"transformers<5.15.0\n";
     wb(&so.join("requirements.txt"), req)?;
-    let loud = |n: i64| format!("#!/bin/bash\nset -euo pipefail\nDST=\"/workspace/vllm-src\"\necho \"[{n}] apply\"\n");
+    let loud = |n: i64| {
+        format!(
+            "#!/bin/bash\nset -euo pipefail\nDST=\"/workspace/vllm-src\"\necho \"[{n}] apply\"\n"
+        )
+    };
     let sp: Vec<(&str, String)> = vec![
         (
             "50-gate.sh",
@@ -1936,18 +2762,37 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     }
     let baked61 = loud(61).into_bytes();
     let baked62 = loud(62).into_bytes();
-    let mut src_dir: Vec<(String, Vec<u8>)> =
-        sp.iter().filter(|(n, _)| *n != "61-drift.sh" && *n != "63-notbaked.sh").map(|(n, t)| (n.to_string(), t.clone().into_bytes())).collect();
+    let mut src_dir: Vec<(String, Vec<u8>)> = sp
+        .iter()
+        .filter(|(n, _)| *n != "61-drift.sh" && *n != "63-notbaked.sh")
+        .map(|(n, t)| (n.to_string(), t.clone().into_bytes()))
+        .collect();
     src_dir.push(("61-drift.sh".into(), baked61.clone()));
     src_dir.push(("62-bakedonly.sh".into(), baked62.clone()));
     src_dir.push(("PROVENANCE.json".into(), b"{}".to_vec()));
     let img_fs: Vec<(String, FsEnt)> = vec![
         ("/tmp/build_patches_src".into(), FsEnt::Dir(src_dir)),
-        ("/tmp/build_patches".into(), FsEnt::Dir(pp.iter().map(|(n, t)| (n.to_string(), t.clone().into_bytes())).collect())),
+        (
+            "/tmp/build_patches".into(),
+            FsEnt::Dir(
+                pp.iter()
+                    .map(|(n, t)| (n.to_string(), t.clone().into_bytes()))
+                    .collect(),
+            ),
+        ),
         ("/tmp/requirements.txt".into(), FsEnt::File(req.to_vec())),
-        ("/workspace/vllm-src/vllm/a.py".into(), FsEnt::File(b"anchor  # [port:60-fx]\n".to_vec())),
-        ("/workspace/vllm-src/gate.py".into(), FsEnt::File(b"if (9, 0) <= cap < (13, 0):\n".to_vec())),
-        ("/usr/lib/pyfx/dist-packages/fxmod/dev.py".into(), FsEnt::File(b"x = 1\n# [GB10] guard-a\n".to_vec())),
+        (
+            "/workspace/vllm-src/vllm/a.py".into(),
+            FsEnt::File(b"anchor  # [port:60-fx]\n".to_vec()),
+        ),
+        (
+            "/workspace/vllm-src/gate.py".into(),
+            FsEnt::File(b"if (9, 0) <= cap < (13, 0):\n".to_vec()),
+        ),
+        (
+            "/usr/lib/pyfx/dist-packages/fxmod/dev.py".into(),
+            FsEnt::File(b"x = 1\n# [GB10] guard-a\n".to_vec()),
+        ),
     ];
     let args3 = "RUN |3 SM12X_PORT=0 FX_OPEN=1 FX_SHUT=0 /bin/sh -c ";
     let lay_p: Vec<(String, String)> = vec![
@@ -1960,7 +2805,10 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("ARG FX_OPEN=0".into(), "2026-01-02T03:00:00+09:00".into()),
         ("RUN |2 NVIDIA_X=1 SM12X_PORT=1 /bin/sh -c base # buildkit".into(), "2025-12-01T00:00:00+09:00".into()),
     ];
-    let img_env = vec!["PATH=/usr/bin".to_string(), "LD_LIBRARY_PATH=/usr/lib/pyfx/dist-packages/torch/lib:/usr/local/nvidia/lib".to_string()];
+    let img_env = vec![
+        "PATH=/usr/bin".to_string(),
+        "LD_LIBRARY_PATH=/usr/lib/pyfx/dist-packages/torch/lib:/usr/local/nvidia/lib".to_string(),
+    ];
     let dg2 = format!("sha256:{}", "e".repeat(64));
     let ev_p = p(&format!(
         r#"{{"topology": "single", "cell": "{pc}", "node": "main", "lockset": {{}}, "attestation": null,
@@ -1972,17 +2820,29 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     let dk_p = _fake_image_docker(
         &lay_p,
         created,
-        ImgOpts { fs: img_fs.clone(), env: img_env.clone(), calls: Some(calls_p.clone()), removed: Some(removed_p.clone()), ..Default::default() },
+        ImgOpts {
+            fs: img_fs.clone(),
+            env: img_env.clone(),
+            calls: Some(calls_p.clone()),
+            removed: Some(removed_p.clone()),
+            ..Default::default()
+        },
     );
     let rp_ = coll(&repo, &ev_p, &repo.join("p_probe"), Some(&dk_p))?;
     let bp = by(&rp_["applied_set"]["patches"], "file");
     let want: Vec<(&str, (&str, &str))> = vec![
-        ("50-gate.sh", ("skipped", "reconstructed(docker-history+gate)")),
+        (
+            "50-gate.sh",
+            ("skipped", "reconstructed(docker-history+gate)"),
+        ),
         ("55-open.sh", ("applied", "reconstructed(fail-loud+built)")),
         ("56-two.sh", ("unobserved", "none")),
         ("60-loud.sh", ("applied", "reconstructed(fail-loud+built)")),
         ("61-drift.sh", ("applied", "reconstructed(fail-loud+built)")),
-        ("62-bakedonly.sh", ("applied", "reconstructed(fail-loud+built)")),
+        (
+            "62-bakedonly.sh",
+            ("applied", "reconstructed(fail-loud+built)"),
+        ),
         ("10-loud.sh", ("applied", "reconstructed(fail-loud+built)")),
         ("15-noe.sh", ("unobserved", "none")),
         ("16-var.sh", ("unobserved", "none")),
@@ -1991,7 +2851,8 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("40-mod.sh", ("applied", "image-probe(script-sha+marker)")),
     ];
     let got = |f: &str| -> Option<(String, String)> {
-        bp.get(f).map(|r| (r["result"].display(), r["result_source"].display()))
+        bp.get(f)
+            .map(|r| (r["result"].display(), r["result_source"].display()))
     };
     let mut diff: Vec<(String, Option<(String, String)>)> = want
         .iter()
@@ -2003,24 +2864,41 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         "[{}]",
         diff.iter()
             .map(|(f, g)| match g {
-                Some((a, b)) => format!("({}, ({}, {}))", crate::value::py_repr(f), crate::value::py_repr(a), crate::value::py_repr(b)),
+                Some((a, b)) => format!(
+                    "({}, ({}, {}))",
+                    crate::value::py_repr(f),
+                    crate::value::py_repr(a),
+                    crate::value::py_repr(b)
+                ),
                 None => format!("({}, None)", crate::value::py_repr(f)),
             })
             .collect::<Vec<_>>()
             .join(", ")
     );
     let want_keys: BTreeSet<String> = want.iter().map(|(f, _)| f.to_string()).collect();
-    st.ck(&format!("F12 패치별 판정·출처(태그2 모양) {diff_s}"), diff.is_empty() && keys(&bp) == want_keys);
-    st.ck("★F12 내용 조건부 + 마커 없음(20) = 이미지 탐침으로도 판정 ✗", has(&bp["20-cond.sh"]["reason"], "마커 없음"));
+    st.ck(
+        &format!("F12 패치별 판정·출처(태그2 모양) {diff_s}"),
+        diff.is_empty() && keys(&bp) == want_keys,
+    );
+    st.ck(
+        "★F12 내용 조건부 + 마커 없음(20) = 이미지 탐침으로도 판정 ✗",
+        has(&bp["20-cond.sh"]["reason"], "마커 없음"),
+    );
     st.ck(
         "★F12 set -e 없음(15) · exit $변수(16) · 일부만 열린 게이트(56) = 미관측",
-        has(&bp["15-noe.sh"]["reason"], "set -e") && has(&bp["16-var.sh"]["reason"], "exit $rc") && has(&bp["56-two.sh"]["reason"], "전부 열리지는"),
+        has(&bp["15-noe.sh"]["reason"], "set -e")
+            && has(&bp["16-var.sh"]["reason"], "exit $rc")
+            && has(&bp["56-two.sh"]["reason"], "전부 열리지는"),
     );
-    st.ck("★F12 `sys.exit(0 if …)` · `rm … || true` 는 skip 경로가 아니다(10)", eqs(&bp["10-loud.sh"]["result"], "applied"));
+    st.ck(
+        "★F12 `sys.exit(0 if …)` · `rm … || true` 는 skip 경로가 아니다(10)",
+        eqs(&bp["10-loud.sh"]["result"], "applied"),
+    );
     let sp60 = &sp.iter().find(|(n, _)| *n == "60-loud.sh").unwrap().1;
     st.ck(
         "★F12 조건문 안 grep(트립와이어)은 적용 마커가 아니다",
-        _script_shape(sp60)?["markers"].items().len() == 1 && bp["60-loud.sh"]["evidence"]["markers"]["found"].as_i64() == Some(1),
+        _script_shape(sp60)?["markers"].items().len() == 1
+            && bp["60-loud.sh"]["evidence"]["markers"]["found"].as_i64() == Some(1),
     );
     st.ck(
         "★F12 판정은 이미지에 구워진 바이트로(61: 작업트리엔 exit 0 · 이미지 바이트는 fail-loud) · 이미지 바이트를 싣는다",
@@ -2031,7 +2909,10 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     st.ck(
         "★F12 이미지에 없는 작업트리 패치(63) = not-in-image · 싣지 않음",
         bp.get("63-notbaked.sh").is_none()
-            && rp_["applied_set"]["excluded"].items().iter().any(|x| eqs(&x["file"], "63-notbaked.sh") && sw(&x["why"], "not-in-image"))
+            && rp_["applied_set"]["excluded"]
+                .items()
+                .iter()
+                .any(|x| eqs(&x["file"], "63-notbaked.sh") && sw(&x["why"], "not-in-image"))
             && !has(&rp_["files"], "artifacts/build_patch_pre/63-notbaked.sh"),
     );
     let prec = find_in(&rp_["applied_set"]["probes"], "tier", "image-probe");
@@ -2041,29 +2922,67 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         eqs(&prec["result"], "done")
             && is_true(&prec["container_removed"])
             && removed_p.borrow().contains(&"c".repeat(64))
-            && cp_.iter().any(|a| a1(a) == Some("create") && a.iter().any(|x| x == "--pull") && a.iter().any(|x| x == "never") && a.iter().any(|x| x == "--network"))
-            && !cp_.iter().any(|a| matches!(a1(a), Some("start") | Some("exec") | Some("run")))
-            && cp_.iter().all(|a| a1(a) != Some("create") || a.iter().any(|x| x == "/bin/true"))
+            && cp_.iter().any(|a| {
+                a1(a) == Some("create")
+                    && a.iter().any(|x| x == "--pull")
+                    && a.iter().any(|x| x == "never")
+                    && a.iter().any(|x| x == "--network")
+            })
+            && !cp_
+                .iter()
+                .any(|a| matches!(a1(a), Some("start") | Some("exec") | Some("run")))
+            && cp_
+                .iter()
+                .all(|a| a1(a) != Some("create") || a.iter().any(|x| x == "/bin/true"))
             && cp_.iter().any(|a| a1(a) == Some("rm"))
-            && cp_.iter().all(|a| a1(a) != Some("rm") || a.get(1).map(String::as_str) == Some("-v")),
+            && cp_
+                .iter()
+                .all(|a| a1(a) != Some("rm") || a.get(1).map(String::as_str) == Some("-v")),
     );
     st.ck(
         "★F12 원장 탐침(②)도 시작하지 않는 컨테이너(cp) — 원장 없음 = no-ledger(docker cp)",
-        sw(&rp_["applied_set"]["probes"][1]["result"], "no-ledger(이미지에") && sw(&rp_["applied_set"]["probes"][1]["method"], "docker create+cp"),
+        sw(
+            &rp_["applied_set"]["probes"][1]["result"],
+            "no-ledger(이미지에",
+        ) && sw(
+            &rp_["applied_set"]["probes"][1]["method"],
+            "docker create+cp",
+        ),
     );
-    st.ck("F12 모듈 대상 해소 = 이미지 ENV 의 dist-packages 루트", strs(&prec["python_roots"]) == ["/usr/lib/pyfx/dist-packages"]);
-    let vocab = ["reconstructed(docker-history+gate)", "reconstructed(fail-loud+built)", "image-probe(script-sha+marker)", "build-ledger", "none"];
+    st.ck(
+        "F12 모듈 대상 해소 = 이미지 ENV 의 dist-packages 루트",
+        strs(&prec["python_roots"]) == ["/usr/lib/pyfx/dist-packages"],
+    );
+    let vocab = [
+        "reconstructed(docker-history+gate)",
+        "reconstructed(fail-loud+built)",
+        "image-probe(script-sha+marker)",
+        "build-ledger",
+        "none",
+    ];
     st.ck(
         "F12 결과 출처 어휘(공유 계약)",
-        rp_["applied_set"]["patches"].items().iter().all(|r| vocab.contains(&sv(&r["result_source"]).as_str())),
+        rp_["applied_set"]["patches"]
+            .items()
+            .iter()
+            .all(|r| vocab.contains(&sv(&r["result_source"]).as_str())),
     );
-    st.ck("F12 applied_set 은 직렬화 가능(이미지 바이트는 PAYLOAD 로 새지 않는다)", !core::dumps(&rp_["applied_set"]).contains("port:60-fx"));
-    let sp_ = by(&rp_["slots"]["build_recipe"]["evidence"]["selected_revisions"], "path");
+    st.ck(
+        "F12 applied_set 은 직렬화 가능(이미지 바이트는 PAYLOAD 로 새지 않는다)",
+        !core::dumps(&rp_["applied_set"]).contains("port:60-fx"),
+    );
+    let sp_ = by(
+        &rp_["slots"]["build_recipe"]["evidence"]["selected_revisions"],
+        "path",
+    );
     st.ck(
         "F1 COPY 대상 파일(requirements) = 이미지 안 바이트와 대조 · Dockerfile = history 전수 일치",
         is_true(&sp_["output/single/requirements.txt"]["verified"]) && is_false(&sp_["output/single/Dockerfile.probe"]["verified"]),
     );
-    st.ck("F3 single: 무장 패치 없음 = arm_patch.sh 미실림", !has(&rp_["files"], "artifacts/compose/arm_patch.sh"));
+    st.ck(
+        "F3 single: 무장 패치 없음 = arm_patch.sh 미실림",
+        !has(&rp_["files"], "artifacts/compose/arm_patch.sh"),
+    );
     let bps = sv(&steps_by(rp_["reproduce_steps"].items())["build"]["command"]);
     st.ck(
         "F5 single 빌드 명령(history 인자 · compose 컨텍스트)",
@@ -2075,9 +2994,18 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     let cmp_ = so.join("docker-compose.yaml");
     let cmp_b = rt(&cmp_)?;
     let r = (|| -> HR<(J, J)> {
-        wt(&cmp_, &cmp_b.replace("${BUILD_DOCKERFILE:-Dockerfile.probe}", "Dockerfile.source-build   # lit"))?;
+        wt(
+            &cmp_,
+            &cmp_b.replace(
+                "${BUILD_DOCKERFILE:-Dockerfile.probe}",
+                "Dockerfile.source-build   # lit",
+            ),
+        )?;
         let rl2 = coll(&repo, &ev_p, &repo.join("p_probe_lit"), Some(&dk_p))?;
-        wt(&cmp_, &cmp_b.replace("${BUILD_DOCKERFILE:-Dockerfile.probe}", "Dockerfile.probe"))?;
+        wt(
+            &cmp_,
+            &cmp_b.replace("${BUILD_DOCKERFILE:-Dockerfile.probe}", "Dockerfile.probe"),
+        )?;
         let rl3 = coll(&repo, &ev_p, &repo.join("p_probe_lit3"), Some(&dk_p))?;
         Ok((rl2, rl3))
     })();
@@ -2085,10 +3013,20 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     let (rl2, rl3) = r?;
     let bl2 = sv(&steps_by(rl2["reproduce_steps"].items())["build"]["command"]);
     let bl3 = sv(&steps_by(rl3["reproduce_steps"].items())["build"]["command"]);
-    let mp2 = by(&rl2["build_context_map"], "slot_path")["artifacts/build_recipe/Dockerfile.probe"].clone();
-    let mp3 = by(&rl3["build_context_map"], "slot_path")["artifacts/build_recipe/Dockerfile.probe"].clone();
-    let b2 = if mp2.get("basis").is_some() { mp2["basis"].display() } else { "None".to_string() };
-    let b3 = if mp3.get("basis").is_some() { mp3["basis"].display() } else { "None".to_string() };
+    let mp2 = by(&rl2["build_context_map"], "slot_path")["artifacts/build_recipe/Dockerfile.probe"]
+        .clone();
+    let mp3 = by(&rl3["build_context_map"], "slot_path")["artifacts/build_recipe/Dockerfile.probe"]
+        .clone();
+    let b2 = if mp2.get("basis").is_some() {
+        mp2["basis"].display()
+    } else {
+        "None".to_string()
+    };
+    let b3 = if mp3.get("basis").is_some() {
+        mp3["basis"].display()
+    } else {
+        "None".to_string()
+    };
     st.ck(
         "★F2 compose 리터럴(Dockerfile.source-build) ≠ 이 이미지 Dockerfile → '동등 경로(compose)' ✗ · '동등 경로가 아니다' · 매핑 근거 = 리터럴",
         !bl2.contains("동등 경로(compose)")
@@ -2102,26 +3040,47 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "F2 음성대조: 리터럴 = 이 이미지 Dockerfile 이면 동등 경로 유지 · 근거 '(리터럴)'",
-        bl3.contains("compose 빌드 사용법(실제 실행·재현 등치는 미검증)") && b3.contains("compose build.dockerfile Dockerfile.probe(리터럴)"),
+        bl3.contains("compose 빌드 사용법(실제 실행·재현 등치는 미검증)")
+            && b3.contains("compose build.dockerfile Dockerfile.probe(리터럴)"),
     );
     st.ck(
         "F12 슬롯 증거: 전부 applied 인 슬롯만 reconstruction",
-        eqs(&rp_["slots"]["build_patch_pre"]["evidence"]["kind"], "none") && has(&rp_["slots"]["build_patch_pre"]["evidence"]["note"], "적용 미관측"),
+        eqs(&rp_["slots"]["build_patch_pre"]["evidence"]["kind"], "none")
+            && has(
+                &rp_["slots"]["build_patch_pre"]["evidence"]["note"],
+                "적용 미관측",
+            ),
     );
     // ★읽기 전용 실행기(image_probe 미선언)
     let calls_ro: Calls = Rc::default();
-    let dk_ro = _fake_image_docker(&lay_p, created, ImgOpts { fs: img_fs.clone(), env: img_env.clone(), probe: false, calls: Some(calls_ro.clone()), ..Default::default() });
+    let dk_ro = _fake_image_docker(
+        &lay_p,
+        created,
+        ImgOpts {
+            fs: img_fs.clone(),
+            env: img_env.clone(),
+            probe: false,
+            calls: Some(calls_ro.clone()),
+            ..Default::default()
+        },
+    );
     let rro = coll(&repo, &ev_p, &repo.join("p_probe_ro"), Some(&dk_ro))?;
     let bro = by(&rro["applied_set"]["patches"], "file");
     st.ck(
         "★F12 읽기 전용 = create/cp/rm 호출 0 · 30·40 미관측 · 61 은 작업트리(exit 0) = 미관측",
-        !calls_ro.borrow().iter().any(|a| matches!(a1(a), Some("create") | Some("cp") | Some("rm")))
+        !calls_ro
+            .borrow()
+            .iter()
+            .any(|a| matches!(a1(a), Some("create") | Some("cp") | Some("rm")))
             && eqs(&bro["30-cond.sh"]["result"], "unobserved")
             && eqs(&bro["40-mod.sh"]["result"], "unobserved")
             && eqs(&bro["61-drift.sh"]["result"], "unobserved")
             && sw(&bro["63-notbaked.sh"]["script_identity"], "unobserved("),
     );
-    let bro_vals: Vec<J> = bro.as_dict().map(|m| m.values().cloned().collect()).unwrap_or_default();
+    let bro_vals: Vec<J> = bro
+        .as_dict()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
     st.ck(
         "★F12 탐침 없음 = (ii) applied 0(63-notbaked 는 이미지에 없다) · 사유가 동일성 미확인 · skip 재구성은 유지",
         !bro_vals.iter().any(|r| eqs(&r["result"], "applied"))
@@ -2134,17 +3093,31 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★F12 미관측 사유에 no-op 옛 플래그(--docker-probe)를 처방으로 적지 않는다",
-        !bro_vals.iter().any(|r| (if r["reason"].truthy() { r["reason"].display() } else { String::new() }).contains("--docker-probe")),
+        !bro_vals.iter().any(|r| {
+            (if r["reason"].truthy() {
+                r["reason"].display()
+            } else {
+                String::new()
+            })
+            .contains("--docker-probe")
+        }),
     );
     // ── 탐침 기본값 ──
     let c_def = ctx(&repo, &ev_p, None)?;
     let (ok_def, why_def) = _probe_allowed(&c_def)?;
     st.ck(
         "runner=None = 탐침 ON(기본 실행기가 image_probe 선언) · 탐침 기록 문구 = 기본 실행기",
-        ok_def && c_def.default_runner.get() && c_def.runner_probes() && why_def.contains("기본 실행기"),
+        ok_def
+            && c_def.default_runner.get()
+            && c_def.runner_probes()
+            && why_def.contains("기본 실행기"),
     );
-    let undeclared: Runner = Rc::new(|_a: &[String], _t: u64| -> Result<Proc, RunFail> { Ok(proc_(1, "", "")) });
-    let declared_false: Runner = Rc::new(Declared { f: Box::new(|_a: &[String], _t: u64| Ok(proc_(1, "", ""))), probe: false });
+    let undeclared: Runner =
+        Rc::new(|_a: &[String], _t: u64| -> Result<Proc, RunFail> { Ok(proc_(1, "", "")) });
+    let declared_false: Runner = Rc::new(Declared {
+        f: Box::new(|_a: &[String], _t: u64| Ok(proc_(1, "", ""))),
+        probe: false,
+    });
     st.ck(
         "★선언 없는 주입 실행기 · image_probe=False = 탐침 OFF(읽기 전용으로 본다 · 추측해서 켜지 않는다)",
         !_probe_allowed(&ctx(&repo, &ev_p, Some(&undeclared))?)?.0
@@ -2163,9 +3136,14 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     let dr = _probe_only_runner(Some(fake_sub))?;
     let call = |v: &[&str]| -> i32 {
         let argv: Vec<String> = v.iter().map(|s| s.to_string()).collect();
-        dr.run(&argv, DOCKER_TIMEOUT_S as u64).map(|p_| p_.returncode).unwrap_or(-999)
+        dr.run(&argv, DOCKER_TIMEOUT_S as u64)
+            .map(|p_| p_.returncode)
+            .unwrap_or(-999)
     };
-    let refused: BTreeSet<i32> = ["run", "start", "exec", "build", "pull", "compose", "kill"].iter().map(|v| call(&["docker", v, "x"])).collect();
+    let refused: BTreeSet<i32> = ["run", "start", "exec", "build", "pull", "compose", "kill"]
+        .iter()
+        .map(|v| call(&["docker", v, "x"]))
+        .collect();
     st.ck(
         "★기본 실행기: run·start·exec·build·pull·compose·kill = rc 125 · 실물 호출 0",
         refused == [125].into_iter().collect::<BTreeSet<i32>>() && seen_d.borrow().is_empty(),
@@ -2174,15 +3152,35 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         "★기본 실행기: `--pull never --network none` 없는 create = 거부(실물 호출 0)",
         call(&["docker", "create", "img"]) == 125
             && call(&["docker", "create", "--pull", "never", "img"]) == 125
-            && call(&["docker", "create", "--pull", "always", "--network", "none", "img"]) == 125
+            && call(&[
+                "docker",
+                "create",
+                "--pull",
+                "always",
+                "--network",
+                "none",
+                "img",
+            ]) == 125
             && seen_d.borrow().is_empty(),
     );
     let a64 = format!("{}:/x", "a".repeat(64));
     st.ck(
         "★기본 실행기: 남이 만든 컨테이너 cp·rm = 거부(실물 호출 0)",
-        call(&["docker", "cp", "-L", &a64, "y"]) == 125 && call(&["docker", "rm", &"a".repeat(64)]) == 125 && seen_d.borrow().is_empty(),
+        call(&["docker", "cp", "-L", &a64, "y"]) == 125
+            && call(&["docker", "rm", &"a".repeat(64)]) == 125
+            && seen_d.borrow().is_empty(),
     );
-    let r_cr = call(&["docker", "create", "--pull", "never", "--network", "none", "--entrypoint", "/bin/true", "img"]);
+    let r_cr = call(&[
+        "docker",
+        "create",
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "--entrypoint",
+        "/bin/true",
+        "img",
+    ]);
     let f64_ = "f".repeat(64);
     let f64x = format!("{f64_}:/x");
     let c1 = call(&["docker", "cp", "-L", &f64x, "y"]);
@@ -2202,17 +3200,42 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
             && dr.image_probe(),
     );
     // ★(ii) + 선언 마커 부재
-    let fs_nomark60 = fs_with(&img_fs, "/workspace/vllm-src/vllm/a.py", FsEnt::File(b"anchor\n".to_vec()));
-    let rn60 = coll(&repo, &ev_p, &repo.join("p_probe_nm60"), Some(&_fake_image_docker(&lay_p, created, ImgOpts { fs: fs_nomark60, env: img_env.clone(), ..Default::default() })))?;
+    let fs_nomark60 = fs_with(
+        &img_fs,
+        "/workspace/vllm-src/vllm/a.py",
+        FsEnt::File(b"anchor\n".to_vec()),
+    );
+    let rn60 = coll(
+        &repo,
+        &ev_p,
+        &repo.join("p_probe_nm60"),
+        Some(&_fake_image_docker(
+            &lay_p,
+            created,
+            ImgOpts {
+                fs: fs_nomark60,
+                env: img_env.clone(),
+                ..Default::default()
+            },
+        )),
+    )?;
     let b60 = by(&rn60["applied_set"]["patches"], "file");
     st.ck(
         "★F12 (ii) + 선언 마커 부재 = 미관측(모순 기재) · 마커를 선언하지 않은 (ii)(10)는 applied 유지",
         eqs(&b60["60-loud.sh"]["result"], "unobserved") && has(&b60["60-loud.sh"]["reason"], "선언 마커 부재") && eqs(&b60["10-loud.sh"]["result"], "applied"),
     );
-    let env_ok = p(r#"{"loop": [true, "fx 루프"], "image_exists": true, "identity_ok": true,
-                      "probe": {"ran": true, "files": {}, "modules": {}, "scripts": {}}}"#);
+    let env_ok = p(
+        r#"{"loop": [true, "fx 루프"], "image_exists": true, "identity_ok": true,
+                      "probe": {"ran": true, "files": {}, "modules": {}, "scripts": {}}}"#,
+    );
     let r_sw = _reconstruct("70-sw.sh", "#!/bin/bash\nset -e\npython3 - \"$F\" <<'PY' || true\nopen('/x', 'w').write('y')\nPY\necho done\n", "pre", &J::dict(), &env_ok)?;
-    let r_tr = _reconstruct("71-tr.sh", "#!/bin/bash\nset -e\ntrap 'exit 0' ERR\npython3 /x.py\n", "pre", &J::dict(), &env_ok)?;
+    let r_tr = _reconstruct(
+        "71-tr.sh",
+        "#!/bin/bash\nset -e\ntrap 'exit 0' ERR\npython3 /x.py\n",
+        "pre",
+        &J::dict(),
+        &env_ok,
+    )?;
     let r_ok = _reconstruct(
         "72-ok.sh",
         "#!/bin/bash\nset -e\nrm -rf -- /tmp/b 2>/dev/null || true\nV=\"$(grep -E x /f || true)\"\nfind /w -name '*.pyc' -delete 2>/dev/null || true\npython3 /x.py\n",
@@ -2231,18 +3254,43 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★따옴표 안 성공 종료(`eval 'exit 0'`)도 성공 종료 가능 exit 로 센다 · `exit 1` 은 아니다",
-        _script_shape("#!/bin/bash\nset -e\neval 'exit 0'\n[ -f /x ] || exit 1\n")?["exits"].items().iter().map(|e| e["code"].display()).collect::<Vec<_>>() == ["0"],
+        _script_shape("#!/bin/bash\nset -e\neval 'exit 0'\n[ -f /x ] || exit 1\n")?["exits"]
+            .items()
+            .iter()
+            .map(|e| e["code"].display())
+            .collect::<Vec<_>>()
+            == ["0"],
     );
-    let fs_nomark = fs_with(&img_fs, "/workspace/vllm-src/gate.py", FsEnt::File(b"if (9, 0) <= cap < (11, 0):\n".to_vec()));
-    let rnm = coll(&repo, &ev_p, &repo.join("p_probe_nm"), Some(&_fake_image_docker(&lay_p, created, ImgOpts { fs: fs_nomark, env: img_env.clone(), ..Default::default() })))?;
+    let fs_nomark = fs_with(
+        &img_fs,
+        "/workspace/vllm-src/gate.py",
+        FsEnt::File(b"if (9, 0) <= cap < (11, 0):\n".to_vec()),
+    );
+    let rnm = coll(
+        &repo,
+        &ev_p,
+        &repo.join("p_probe_nm"),
+        Some(&_fake_image_docker(
+            &lay_p,
+            created,
+            ImgOpts {
+                fs: fs_nomark,
+                env: img_env.clone(),
+                ..Default::default()
+            },
+        )),
+    )?;
     let bnm = by(&rnm["applied_set"]["patches"], "file");
     st.ck(
         "★F12 선언 마커 부재 = 미관측(모순 기재)",
-        eqs(&bnm["30-cond.sh"]["result"], "unobserved") && has(&bnm["30-cond.sh"]["reason"], "선언 마커 부재"),
+        eqs(&bnm["30-cond.sh"]["result"], "unobserved")
+            && has(&bnm["30-cond.sh"]["reason"], "선언 마커 부재"),
     );
-    let led_p = p(r#"{"schema_version": 1, "dockerfile": "Dockerfile.probe", "track": "source-build",
+    let led_p = p(
+        r#"{"schema_version": 1, "dockerfile": "Dockerfile.probe", "track": "source-build",
                      "build_args": {"SM12X_PORT": "0", "FX_OPEN": "1", "FX_SHUT": "0"},
-                     "patches": [{"phase": "pre", "file": "60-loud.sh", "result": "applied", "result_source": "exit-code"}]}"#);
+                     "patches": [{"phase": "pre", "file": "60-loud.sh", "result": "applied", "result_source": "exit-code"}]}"#,
+    );
     let calls_l: Calls = Rc::default();
     let removed_l: Rc<RefCell<BTreeSet<String>>> = Rc::default();
     let rl = coll(
@@ -2253,7 +3301,11 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
             &lay_p,
             created,
             ImgOpts {
-                fs: fs_with(&img_fs, LEDGER_IN_IMAGE, FsEnt::File(dumps(&led_p).into_bytes())),
+                fs: fs_with(
+                    &img_fs,
+                    LEDGER_IN_IMAGE,
+                    FsEnt::File(dumps(&led_p).into_bytes()),
+                ),
                 env: img_env.clone(),
                 calls: Some(calls_l.clone()),
                 removed: Some(removed_l.clone()),
@@ -2267,12 +3319,29 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         eqs(&rl["applied_set"]["status"], "observed")
             && !calls_l.borrow().iter().any(|a| a1(a) == Some("run"))
             && removed_l.borrow().contains(&"c".repeat(64))
-            && eqs(&rl["applied_set"]["patches"][0]["result_source"], "build-ledger")
-            && eqs(&rl["applied_set"]["patches"][0]["ledger_result_source"], "exit-code")
+            && eqs(
+                &rl["applied_set"]["patches"][0]["result_source"],
+                "build-ledger",
+            )
+            && eqs(
+                &rl["applied_set"]["patches"][0]["ledger_result_source"],
+                "exit-code",
+            )
             && has(&rl_steps["build"]["command"], "--build-arg FX_OPEN=1")
-            && eqs(&rl_steps["build"]["command_source"], "reconstructed(build-ledger build_args + compose build 선언/설정(실행 관측 아님))"),
+            && eqs(
+                &rl_steps["build"]["command_source"],
+                "reconstructed(build-ledger build_args + compose build 선언/설정(실행 관측 아님))",
+            ),
     );
-    let base_rm = _fake_image_docker(&lay_p, created, ImgOpts { fs: img_fs.clone(), env: img_env.clone(), ..Default::default() });
+    let base_rm = _fake_image_docker(
+        &lay_p,
+        created,
+        ImgOpts {
+            fs: img_fs.clone(),
+            env: img_env.clone(),
+            ..Default::default()
+        },
+    );
     let rm_fails: Runner = Rc::new(Declared {
         f: Box::new(move |argv: &[String], t: u64| {
             if argv.get(1).map(String::as_str) == Some("rm") {
@@ -2298,12 +3367,19 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         Some(&_fake_image_docker(
             &lay_p,
             created,
-            ImgOpts { fs: img_fs.clone(), env: img_env.clone(), removed: Some(removed_c.clone()), crash_on_cp: true, ..Default::default() },
+            ImgOpts {
+                fs: img_fs.clone(),
+                env: img_env.clone(),
+                removed: Some(removed_c.clone()),
+                crash_on_cp: true,
+                ..Default::default()
+            },
         )),
     );
     st.ck(
         "★F12 cp 예외에도 docker rm(finally) · artifacts/ 잔재 없음",
-        removed_c.borrow().contains(&"c".repeat(64)) && (rcrash.is_ok() || !exists(&repo.join("p_probe_crash/artifacts"))),
+        removed_c.borrow().contains(&"c".repeat(64))
+            && (rcrash.is_ok() || !exists(&repo.join("p_probe_crash/artifacts"))),
     );
     let rrq = coll(
         &repo,
@@ -2312,46 +3388,88 @@ fn sec_probe(st: &mut St, fx: &mut Fx) -> HR<()> {
         Some(&_fake_image_docker(
             &lay_p,
             created,
-            ImgOpts { fs: fs_with(&img_fs, "/tmp/requirements.txt", FsEnt::File(b"other\n".to_vec())), env: img_env.clone(), ..Default::default() },
+            ImgOpts {
+                fs: fs_with(
+                    &img_fs,
+                    "/tmp/requirements.txt",
+                    FsEnt::File(b"other\n".to_vec()),
+                ),
+                env: img_env.clone(),
+                ..Default::default()
+            },
         )),
     )?;
-    let rvq = by(&rrq["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
-    let sq = by(&rrq["slots"]["build_recipe"]["evidence"]["selected_revisions"], "path");
+    let rvq = by(
+        &rrq["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
+    let sq = by(
+        &rrq["slots"]["build_recipe"]["evidence"]["selected_revisions"],
+        "path",
+    );
     st.ck(
         "★F1 COPY 대상 바이트 불일치 = verified ✗ (추적 파일이면 경고 행)",
         is_false(&sq["output/single/requirements.txt"]["verified"])
-            && has(&sq["output/single/requirements.txt"]["method"], "이미지 안 바이트와 다르고")
-            && (rvq.get("output/single/requirements.txt").is_none() || rvq["output/single/requirements.txt"].get("warning").is_some()),
+            && has(
+                &sq["output/single/requirements.txt"]["method"],
+                "이미지 안 바이트와 다르고",
+            )
+            && (rvq.get("output/single/requirements.txt").is_none()
+                || rvq["output/single/requirements.txt"]
+                    .get("warning")
+                    .is_some()),
     );
     Ok(())
 }
 
 // ── 2026-10-25 Solar 재생 사실검증 F2·F3 — 실물 armer · 실물 로그 모양 ──
 fn sec_real_armer(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let assets = fx.assets.clone();
-    let real_arm = fx.own.join(".claude/skills/upstream-version-watch/assets/configs").join(RUNTIME_PATCH_ARMER);
+    let real_arm = fx
+        .own
+        .join(".claude/skills/upstream-version-watch/assets/configs")
+        .join(RUNTIME_PATCH_ARMER);
     let envc = out.join("envs").join(format!(".env.{cell}"));
     let (arm0, envc0) = (rb(&assets.join(RUNTIME_PATCH_ARMER))?, rt(&envc)?);
     let armed_line = format!("[arm_patch] runtime patch armed → /app/configs/{cell}_patch.py (purelib /usr/local/lib/python3.12/dist-packages)\n");
     let sweep_d = repo.join("output/multi/benchlog/sweep_c1-mmp");
-    let fail_d = repo.join("output/multi/benchlog").join(format!("serve_fail_{cell}"));
+    let fail_d = repo
+        .join("output/multi/benchlog")
+        .join(format!("serve_fail_{cell}"));
     let r = (|| -> HR<(J, J)> {
         let ra = rb(&real_arm)?;
-        for dst in [assets.join(RUNTIME_PATCH_ARMER), out.join("configs").join(RUNTIME_PATCH_ARMER)] {
+        for dst in [
+            assets.join(RUNTIME_PATCH_ARMER),
+            out.join("configs").join(RUNTIME_PATCH_ARMER),
+        ] {
             wb(&dst, &ra)?;
         }
         wt(&envc, &format!("{envc0}RUNTIME_PATCH_STEM={cell}\n"))?;
         _set_mtime(&envc, "2026-01-01T00:00:00Z")?;
         let r_nolog = coll(&repo, &ev, &repo.join("p_arm_nolog"), Some(&docker_old))?;
-        wt(&sweep_d.join(format!("lite_engine_head_{cell}.log")), &format!("INFO 01-01 19:00:00 x\n\u{1b}[0m{armed_line}y\n{armed_line}"))?;
+        wt(
+            &sweep_d.join(format!("lite_engine_head_{cell}.log")),
+            &format!("INFO 01-01 19:00:00 x\n\u{1b}[0m{armed_line}y\n{armed_line}"),
+        )?;
         mkd(&fail_d)?;
-        wt(&fail_d.join("slave_failure.log"), &format!("z\n{armed_line}"))?;
+        wt(
+            &fail_d.join("slave_failure.log"),
+            &format!("z\n{armed_line}"),
+        )?;
         let r_log = coll(&repo, &ev, &repo.join("p_arm_log"), Some(&docker_old))?;
         Ok((r_nolog, r_log))
     })();
-    for dst in [assets.join(RUNTIME_PATCH_ARMER), out.join("configs").join(RUNTIME_PATCH_ARMER)] {
+    for dst in [
+        assets.join(RUNTIME_PATCH_ARMER),
+        out.join("configs").join(RUNTIME_PATCH_ARMER),
+    ] {
         wb(&dst, &arm0)?;
     }
     wt(&envc, &envc0)?;
@@ -2359,7 +3477,10 @@ fn sec_real_armer(st: &mut St, fx: &mut Fx) -> HR<()> {
     rm_ok(&sweep_d.join(format!("lite_engine_head_{cell}.log")));
     let _ = std::fs::remove_dir_all(&fail_d);
     let (r_nolog, r_log) = r?;
-    let sr_s = crate::value::loads(&rt(&repo.join("p_arm_log/artifacts/compose/sub_recipe.json"))?).map_err(|e| HintError::py("JSONDecodeError", e))?;
+    let sr_s = crate::value::loads(&rt(
+        &repo.join("p_arm_log/artifacts/compose/sub_recipe.json")
+    )?)
+    .map_err(|e| HintError::py("JSONDecodeError", e))?;
     let rd_s = sr_s["role_diff"].clone();
     st.ck(
         "★F3 실물 armer 키 체인(RUNTIME_PATCH_STEM > CONFIG_FILE > 'default') × slave 전달 RUNTIME_PATCH_STEM = slave armed",
@@ -2369,11 +3490,16 @@ fn sec_real_armer(st: &mut St, fx: &mut Fx) -> HR<()> {
             && strs(&rd_s["runtime_patch_key_chain"]).iter().take(2).cloned().collect::<Vec<_>>() == ["RUNTIME_PATCH_STEM", "CONFIG_FILE"]
             && sr_s["env_forward"].items().iter().any(|r| eqs(&r["key"], "RUNTIME_PATCH_STEM")),
     );
-    let rec_nolog = r_nolog["slots"]["runtime_patch"]["file_records"].at(0).clone();
-    let rec_log = r_log["slots"]["runtime_patch"]["file_records"].at(0).clone();
+    let rec_nolog = r_nolog["slots"]["runtime_patch"]["file_records"]
+        .at(0)
+        .clone();
+    let rec_log = r_log["slots"]["runtime_patch"]["file_records"]
+        .at(0)
+        .clone();
     st.ck(
         "F2 음성대조: 실물 armer · 로그에 무장 줄 없음 = 서명 미관측(적용 관측 ✗) · 1-signal",
-        has(&rec_nolog["verification_basis"], "arming 서명 미관측") && eqs(&r_nolog["slots"]["runtime_patch"]["confidence"], "1-signal"),
+        has(&rec_nolog["verification_basis"], "arming 서명 미관측")
+            && eqs(&r_nolog["slots"]["runtime_patch"]["confidence"], "1-signal"),
     );
     st.ck(
         "★F2 측정 머리 로그(ANSI 섞임)·실패 기동 slave 로그의 무장 줄 = 관측(파일:줄 · 측정/실패 기동 구분) · 2-signal",
@@ -2392,32 +3518,84 @@ fn sec_bench_cmds(st: &mut St, fx: &mut Fx) -> HR<()> {
     mkd(&repo.join("output/multi/benchlog/sweep_nonuni/level_01"))?;
     wt(
         &repo.join("output/multi/benchlog/sweep_nonuni/level_01/bench.json"),
-        &dumps(&p(r#"{"date": "20260101-190500", "backend": "openai", "num_prompts": 4, "max_concurrency": 2, "completed": 4,
-                     "total_input_tokens": 4097, "total_output_tokens": 1024}"#)),
+        &dumps(&p(
+            r#"{"date": "20260101-190500", "backend": "openai", "num_prompts": 4, "max_concurrency": 2, "completed": 4,
+                     "total_input_tokens": 4097, "total_output_tokens": 1024}"#,
+        )),
     )?;
     mkd(&repo.join("output/multi/benchlog/sweep_empty"))?;
-    let cnu = ctx(&repo, &with(&ev, vec![("sweep", p(r#"{"dir": "output/multi/benchlog/sweep_nonuni"}"#))]), None)?;
+    let cnu = ctx(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "sweep",
+                p(r#"{"dir": "output/multi/benchlog/sweep_nonuni"}"#),
+            )],
+        ),
+        None,
+    )?;
     let (cmd_nu, _src_nu) = _bench_commands(&cnu)?;
     st.ck(
         "★F5 요청 길이 불균일 = 데이터셋 인자를 지어내지 않는다(명령 줄 · 머리 주석은 규칙 설명)",
-        !cmd_nu.lines().any(|ln| !ln.starts_with('#') && ln.contains("--dataset-name"))
+        !cmd_nu
+            .lines()
+            .any(|ln| !ln.starts_with('#') && ln.contains("--dataset-name"))
             && cmd_nu.lines().any(|ln| ln.starts_with("vllm bench serve"))
             && cmd_nu.contains("--max-concurrency 2")
             && cmd_nu.contains("불균일"),
     );
-    let (cmd_e, src_e) = _bench_commands(&ctx(&repo, &with(&ev, vec![("sweep", p(r#"{"dir": "output/multi/benchlog/sweep_empty"}"#))]), None)?)?;
-    st.ck("★F5 bench JSON 없음 = 명령 비움 · 출처 unobserved(자리표시 ✗)", cmd_e.is_empty() && src_e.starts_with("unobserved("));
-    let (cmd_b, src_b) = _bench_commands(&ctx(&repo, &with(&ev, vec![("sweep", with(&ev["sweep"], vec![("binding", "simlog-copy".into())]))]), None)?)?;
-    let (cmd_o, src_o) = _bench_commands(&ctx(&repo, &with(&ev, vec![("sweep", with(&ev["sweep"], vec![("binding", "output".into())]))]), None)?)?;
+    let (cmd_e, src_e) = _bench_commands(&ctx(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "sweep",
+                p(r#"{"dir": "output/multi/benchlog/sweep_empty"}"#),
+            )],
+        ),
+        None,
+    )?)?;
+    st.ck(
+        "★F5 bench JSON 없음 = 명령 비움 · 출처 unobserved(자리표시 ✗)",
+        cmd_e.is_empty() && src_e.starts_with("unobserved("),
+    );
+    let (cmd_b, src_b) = _bench_commands(&ctx(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "sweep",
+                with(&ev["sweep"], vec![("binding", "simlog-copy".into())]),
+            )],
+        ),
+        None,
+    )?)?;
+    let (cmd_o, src_o) = _bench_commands(&ctx(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "sweep",
+                with(&ev["sweep"], vec![("binding", "output".into())]),
+            )],
+        ),
+        None,
+    )?)?;
     st.ck(
         "★F5 스윕 binding≠output = 재구성 ✗(unobserved) · output = 재구성",
-        cmd_b.is_empty() && src_b.contains("binding='simlog-copy'") && cmd_o.contains("vllm bench serve") && src_o == "reconstructed(bench json)",
+        cmd_b.is_empty()
+            && src_b.contains("binding='simlog-copy'")
+            && cmd_o.contains("vllm bench serve")
+            && src_o == "reconstructed(bench json)",
     );
     Ok(())
 }
 
 fn layers(v: &[(&str, &str)]) -> Vec<(String, String)> {
-    v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
 }
 /// `text.split("\n", 1)[1]`.
 fn after_first_line(s: &str) -> &str {
@@ -2438,25 +3616,51 @@ fn re_search(pat: &str, text: &str) -> bool {
 
 // ── 레시피 ↔ 이미지 · 개정 선택(임시 git) ──
 fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let assets = fx.assets.clone();
     let decl = fx.decl.clone();
     let genv = genv_at("2026-01-01T00:00:00Z")?;
     git(&repo, &["init", "-q"], &genv)?;
-    git(&repo, &["add", "output/multi/Dockerfile.source-build", "output/multi/requirements.txt"], &genv)?;
+    git(
+        &repo,
+        &[
+            "add",
+            "output/multi/Dockerfile.source-build",
+            "output/multi/requirements.txt",
+        ],
+        &genv,
+    )?;
     git_commit(&repo, "fx", &genv)?;
     let dsb = rt(&out.join("Dockerfile.source-build"))?;
-    wt(&out.join("Dockerfile.source-build"), &format!("{dsb}# 빌드 뒤 수정\n"))?;
+    wt(
+        &out.join("Dockerfile.source-build"),
+        &format!("{dsb}# 빌드 뒤 수정\n"),
+    )?;
     let rg = coll(&repo, &ev, &repo.join("p_git"), Some(&docker_old))?;
-    let rv = by(&rg["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
+    let rv = by(
+        &rg["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
     st.ck(
         "★빌드 뒤 수정된 추적 Dockerfile = 경고",
-        is_false(&rv["output/multi/Dockerfile.source-build"]["worktree_equals_head"]) && rv["output/multi/Dockerfile.source-build"].get("warning").is_some(),
+        is_false(&rv["output/multi/Dockerfile.source-build"]["worktree_equals_head"])
+            && rv["output/multi/Dockerfile.source-build"]
+                .get("warning")
+                .is_some(),
     );
     st.ck(
         "커밋이 이미지보다 이르고 수정 없음 = 경고 없음",
-        rv["output/multi/requirements.txt"].get("warning").is_none() && eqs(&rv["output/multi/requirements.txt"]["last_commit_utc"], "2026-01-01T00:00:00Z"),
+        rv["output/multi/requirements.txt"].get("warning").is_none()
+            && eqs(
+                &rv["output/multi/requirements.txt"]["last_commit_utc"],
+                "2026-01-01T00:00:00Z",
+            ),
     );
     let df_rev = concat!(
         "FROM base AS builder\nRUN echo builder-only\nFROM base\nARG SM12X_PORT=0\nARG BUILD_JOBS=16\n",
@@ -2471,7 +3675,8 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
     git(&repo, &["add", "output/multi/Dockerfile.rev"], &genv)?;
     git_commit(&repo, "rev", &genv)?;
     let rev1 = core::git_out(&repo, &["rev-parse", "HEAD"])?;
-    let df_wt = format!(
+    let df_wt =
+        format!(
         "{}COPY build_patches/ /tmp/build_patches/\nRUN python3 - <<'PY'\nprint(\"ledger\")\nPY\n",
         df_rev.replace("do bash \"$p\" || exit 1; done", "do bash \"$p\"; echo \"$?\" > /x; done")
     );
@@ -2479,7 +3684,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
     let genv3 = genv_at("2026-01-03T00:00:00Z")?;
     git(&repo, &["add", "output/multi/Dockerfile.rev"], &genv3)?;
     git_commit(&repo, "late", &genv3)?;
-    wt(&out.join("envs/.env.rev"), "IMAGE_TAG=easy-vllm:fx-rev\nBUILD_DOCKERFILE=Dockerfile.rev\n")?;
+    wt(
+        &out.join("envs/.env.rev"),
+        "IMAGE_TAG=easy-vllm:fx-rev\nBUILD_DOCKERFILE=Dockerfile.rev\n",
+    )?;
     let ev_rev = with(
         &ev,
         vec![(
@@ -2505,7 +3713,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("RUN |2 NVIDIA_X=1 SM12X_PORT=1 /bin/sh -c base-layer # buildkit", "2025-12-01T00:00:00+09:00"),
         ("ADD file:abc in / ", "2025-12-01T00:00:00+09:00"),
     ]);
-    let noprobe = || ImgOpts { probe: false, ..Default::default() };
+    let noprobe = || ImgOpts {
+        probe: false,
+        ..Default::default()
+    };
     let dk_rev = _fake_image_docker(&layers_rev, "2026-01-02T03:04:05+09:00", noprobe());
     let rrv = coll(&repo, &ev_rev, &repo.join("p_rev"), Some(&dk_rev))?;
     let srv = rrv["slots"]["build_recipe"]["evidence"]["selected_revision"].clone();
@@ -2513,13 +3724,26 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         "★F1 작업트리가 이미지 history 와 다르면 Created 이전 개정을 싣는다(Created 뒤 커밋 ✗)",
         eqs(&srv["commit"], &rev1)
             && jeq(&srv["history_match"], &p(r#"{"matched": 5, "total": 5}"#))
-            && after_first_line(&rt(&repo.join("p_rev/artifacts/build_recipe/Dockerfile.rev"))?) == df_rev
-            && srv["candidates"].items().iter().any(|c| jeq(c, &p(r#"{"revision": "worktree", "matched": 4, "total": 8}"#))),
+            && after_first_line(&rt(
+                &repo.join("p_rev/artifacts/build_recipe/Dockerfile.rev")
+            )?) == df_rev
+            && srv["candidates"].items().iter().any(|c| {
+                jeq(
+                    c,
+                    &p(r#"{"revision": "worktree", "matched": 4, "total": 8}"#),
+                )
+            }),
     );
-    let rvr = by(&rrv["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
+    let rvr = by(
+        &rrv["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
     st.ck(
         "F1 대조로 확인된 개정을 실으면 작업트리 경고 대신 무엇이 실렸는지 적는다",
-        eqs(&rvr["output/multi/Dockerfile.rev"]["shipped"], &format!("git:{rev1}")),
+        eqs(
+            &rvr["output/multi/Dockerfile.rev"]["shipped"],
+            &format!("git:{rev1}"),
+        ),
     );
     st.ck(
         "★F1 COPY 판독 = 이미지를 지은 개정 텍스트(작업트리가 더한 post COPY 는 이 빌드의 입력이 아니다)",
@@ -2545,7 +3769,17 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
             && has(&brv["duration"], "빌드 소요 아님")
             && has(&brv["source"], "첫 층 → 끝 층"),
     );
-    let rph = steps_by(&repro(&repo, &with(&ev_rev, vec![("campaign_id", "campx".into()), ("declaration", decl.clone())]), &dk_rev)?);
+    let rph = steps_by(&repro(
+        &repo,
+        &with(
+            &ev_rev,
+            vec![
+                ("campaign_id", "campx".into()),
+                ("declaration", decl.clone()),
+            ],
+        ),
+        &dk_rev,
+    )?);
     st.ck(
         "★캠페인 phase 기록(exact)이 층 창보다 먼저 · 층 범위는 부가 사실로 남는다",
         eqs(&rph["build"]["observed"]["bound"], "exact")
@@ -2555,10 +3789,16 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
     // ★F4 다른 ref · 다른 통로(output/single)
     let df_x = df_rev.replace("fx-pkg", "fx-single-pkg");
     let req_x: &[u8] = b"transformers<5.14.1\n# single\n";
-    let layers_x: Vec<(String, String)> = layers_rev.iter().map(|(b_, at_)| (b_.replace("fx-pkg", "fx-single-pkg"), at_.clone())).collect();
+    let layers_x: Vec<(String, String)> = layers_rev
+        .iter()
+        .map(|(b_, at_)| (b_.replace("fx-pkg", "fx-single-pkg"), at_.clone()))
+        .collect();
     let blob = |data: &[u8]| git_stdin(&repo, &["hash-object", "-w", "--stdin"], data, &genv);
     let tree = |entries: &[(&str, &str, String, &str)]| {
-        let body: String = entries.iter().map(|(m, t, h, n)| format!("{m} {t} {h}\t{n}\n")).collect();
+        let body: String = entries
+            .iter()
+            .map(|(m, t, h, n)| format!("{m} {t} {h}\t{n}\n"))
+            .collect();
         git_stdin(&repo, &["mktree"], body.as_bytes(), &genv)
     };
     let t_bps = tree(&[("100644", "blob", blob(b"")?, ".gitkeep")])?;
@@ -2567,16 +3807,44 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("100644", "blob", blob(req_x)?, "requirements.txt"),
         ("040000", "tree", t_bps, "build_patches_src"),
     ])?;
-    let t_root = tree(&[("040000", "tree", tree(&[("040000", "tree", t_single, "single")])?, "output")])?;
+    let t_root = tree(&[(
+        "040000",
+        "tree",
+        tree(&[("040000", "tree", t_single, "single")])?,
+        "output",
+    )])?;
     let genv_late = genv_at("2026-01-05T00:00:00Z")?;
-    let c_single = git_stdin(&repo, &["commit-tree", &t_root, "-m", "single-fx"], b"", &genv_late)?;
-    git(&repo, &["update-ref", "refs/heads/single-fx", &c_single], &genv)?;
+    let c_single = git_stdin(
+        &repo,
+        &["commit-tree", &t_root, "-m", "single-fx"],
+        b"",
+        &genv_late,
+    )?;
+    git(
+        &repo,
+        &["update-ref", "refs/heads/single-fx", &c_single],
+        &genv,
+    )?;
     let r = (|| -> HR<(J, J, J, J)> {
         let dk_x = _fake_image_docker(&layers_x, "2026-01-02T03:04:05+09:00", noprobe());
         let rx = coll(&repo, &ev_rev, &repo.join("p_rev_x"), Some(&dk_x))?;
         let cx = ctx(&repo, &ev_rev, Some(&dk_x))?;
-        let qx = _select_copied(&cx, "requirements.txt", &out.join("requirements.txt"), &J::Null, "탐침 안 함", Some(&core::sha256_bytes(req_x)))?;
-        let qn = _select_copied(&ctx(&repo, &ev_rev, Some(&dk_x))?, "requirements.txt", &out.join("requirements.txt"), &J::Null, "탐침 안 함", Some(&"0".repeat(64)))?;
+        let qx = _select_copied(
+            &cx,
+            "requirements.txt",
+            &out.join("requirements.txt"),
+            &J::Null,
+            "탐침 안 함",
+            Some(&core::sha256_bytes(req_x)),
+        )?;
+        let qn = _select_copied(
+            &ctx(&repo, &ev_rev, Some(&dk_x))?,
+            "requirements.txt",
+            &out.join("requirements.txt"),
+            &J::Null,
+            "탐침 안 함",
+            Some(&"0".repeat(64)),
+        )?;
         Ok((rx, J::Null, qx, qn))
     })();
     git(&repo, &["update-ref", "-d", "refs/heads/single-fx"], &genv)?;
@@ -2603,7 +3871,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
             && bx.contains("실제 원본·후속층 실행 경로는 별도 실행 기록에서 확인")
             && !bx.contains("--build-only"),
     );
-    let rvx = by(&rx["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
+    let rvx = by(
+        &rx["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
     st.ck(
         "★F15 레시피 대조 행 = 실린 파일의 경로·커밋(이 체크아웃 통로 작업트리 경로 · 그 마지막 커밋 ✗)",
         rvx.get("output/single/Dockerfile.rev").is_some()
@@ -2612,25 +3883,48 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
             && eqs(&rvx["output/single/Dockerfile.rev"]["checkout_path"], "output/multi/Dockerfile.rev")
             && rvx["output/single/Dockerfile.rev"].get("warning").is_none(),
     );
-    let exx: Vec<J> = rx["applied_set"]["excluded"].items().iter().filter(|x| eqs(&x["phase"], "pre")).cloned().collect();
+    let exx: Vec<J> = rx["applied_set"]["excluded"]
+        .items()
+        .iter()
+        .filter(|x| eqs(&x["phase"], "pre"))
+        .cloned()
+        .collect();
     st.ck(
         "★F24 패치 디렉터리 = 이미지를 지은 레시피 통로의 커밋 트리(.gitkeep 만) — 작업트리 output/multi/build_patches_src 의 50·55·60 은 열거되지 않는다 · 실린 pre 패치 0",
         exx.iter().map(|x| x["file"].display()).collect::<Vec<_>>() == [".gitkeep"] && !rx["slots"]["build_patch_pre"]["files"].truthy(),
     );
-    let bmx_rows: Vec<J> = rx["build_context_map"].items().iter().filter(|r| r["slot_path"].truthy()).cloned().collect();
+    let bmx_rows: Vec<J> = rx["build_context_map"]
+        .items()
+        .iter()
+        .filter(|r| r["slot_path"].truthy())
+        .cloned()
+        .collect();
     let bmx = by(&J::List(bmx_rows), "slot_path");
     let b_df = bmx["artifacts/build_recipe/Dockerfile.rev"].clone();
     st.ck(
         "★F15 이력 통로가 달라도 build_recipe 예시는 현재 토폴로지 뿌리 · 이력 출처는 별도",
         eqs(&b_df["context_root"], "output/multi")
-            && has(&b_df["basis"], "docker build -f output/multi/Dockerfile.rev")
+            && has(
+                &b_df["basis"],
+                "docker build -f output/multi/Dockerfile.rev",
+            )
             && has(&b_df["basis"], "실린 compose 파일만 단독")
             && has(&b_df["basis"], "override가 없는")
-            && has(&b_df["basis"], "실제 원본·후속층 실행 경로는 별도 실행 기록에서 확인")
+            && has(
+                &b_df["basis"],
+                "실제 원본·후속층 실행 경로는 별도 실행 기록에서 확인",
+            )
             && !has(&b_df["basis"], "compose build.dockerfile")
-            && !bmx.as_dict().unwrap().iter().any(|(k, r)| r["context_root"].truthy() && (k.contains("/triplet/") || k.contains("/compose/"))),
+            && !bmx.as_dict().unwrap().iter().any(|(k, r)| {
+                r["context_root"].truthy() && (k.contains("/triplet/") || k.contains("/compose/"))
+            }),
     );
-    let mkx: Vec<J> = rx["build_context_map"].items().iter().filter(|r| eqs(&r["create"], "empty-dir")).cloned().collect();
+    let mkx: Vec<J> = rx["build_context_map"]
+        .items()
+        .iter()
+        .filter(|r| eqs(&r["create"], "empty-dir"))
+        .cloned()
+        .collect();
     st.ck(
         "★F13 실린 Dockerfile 이 COPY 하는 패치 디렉터리에 실린 파일이 없으면 빈 디렉터리 생성 행 · 빌드 명령에 mkdir -p(컨텍스트 통로)",
         mkx.iter().map(|r| r["context_path"].display()).collect::<Vec<_>>() == ["build_patches_src/"]
@@ -2655,14 +3949,22 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         &ev_rev,
         &repo.join("p_rev_bad"),
         Some(&_fake_image_docker(
-            &layers(&[("RUN |1 SM12X_PORT=0 /bin/sh -c something-else # buildkit", "2026-01-02T03:00:00+09:00")]),
+            &layers(&[(
+                "RUN |1 SM12X_PORT=0 /bin/sh -c something-else # buildkit",
+                "2026-01-02T03:00:00+09:00",
+            )]),
             "2026-01-02T03:04:05+09:00",
             noprobe(),
         )),
     )?;
     let sbad = rbad["slots"]["build_recipe"]["evidence"]["selected_revision"].clone();
-    let rvb = by(&rbad["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
-    let fr3 = by(&rbad["slots"]["build_recipe"]["file_records"], "path")["artifacts/build_recipe/Dockerfile.rev"].clone();
+    let rvb = by(
+        &rbad["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
+    let fr3 = by(&rbad["slots"]["build_recipe"]["file_records"], "path")
+        ["artifacts/build_recipe/Dockerfile.rev"]
+        .clone();
     let body3 = rt(&repo.join("p_rev_bad/artifacts/build_recipe/Dockerfile.rev"))?;
     st.ck(
         "★F1 어느 개정도 더 맞지 않으면 작업트리 + 경고(대조 결과 기재)",
@@ -2697,10 +3999,18 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
     let dfx_l: Vec<&str> = dfx_t.split('\n').collect();
     st.ck(
         "★F3 Dockerfile 파서 지시자(# syntax=) 뒤에 경고(지시자 보존)",
-        hx["line"].as_i64() == Some(2) && dfx_l.len() >= 2 && dfx_l[0] == "# syntax=docker/dockerfile:1" && Some(dfx_l[1]) == hx["text"].as_str(),
+        hx["line"].as_i64() == Some(2)
+            && dfx_l.len() >= 2
+            && dfx_l[0] == "# syntax=docker/dockerfile:1"
+            && Some(dfx_l[1]) == hx["text"].as_str(),
     );
     rm(&dfx)?;
-    let rnc = coll(&repo, &ev_rev, &repo.join("p_rev_nocreated"), Some(&_fake_image_docker(&layers_rev, "not-a-time", noprobe())))?;
+    let rnc = coll(
+        &repo,
+        &ev_rev,
+        &repo.join("p_rev_nocreated"),
+        Some(&_fake_image_docker(&layers_rev, "not-a-time", noprobe())),
+    )?;
     let snc = rnc["slots"]["build_recipe"]["evidence"]["selected_revision"].clone();
     st.ck(
         "★F1 이미지 Created 미관측 = 시각 기반 개정 후보 없음 · F4 내용 대조(전 이력 전수 일치)만 개정을 고른다",
@@ -2715,7 +4025,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         &ev_rev,
         &repo.join("p_rev_plain"),
         Some(&_fake_docker(&[
-            (&["image", "inspect", "--format", "{{.Created}}"], (0, "2026-01-02T03:04:05+09:00\n")),
+            (
+                &["image", "inspect", "--format", "{{.Created}}"],
+                (0, "2026-01-02T03:04:05+09:00\n"),
+            ),
             (&["image", "inspect"], (0, "sha256:fx\n")),
             (&["history"], (0, &l0)),
         ])),
@@ -2728,7 +4041,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
     wt(&out.join("Dockerfile.rev"), &df_rev)?;
     let rsame = coll(&repo, &ev_rev, &repo.join("p_rev_same"), Some(&dk_rev))?;
     let ssame = rsame["slots"]["build_recipe"]["evidence"]["selected_revision"].clone();
-    let rvs = by(&rsame["slots"]["build_recipe"]["evidence"]["recipe_vs_image"], "path");
+    let rvs = by(
+        &rsame["slots"]["build_recipe"]["evidence"]["recipe_vs_image"],
+        "path",
+    );
     let same_record = rsame["slots"]["build_recipe"]["file_records"]
         .items()
         .iter()
@@ -2741,7 +4057,10 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
             && eqs(&same_record["verification"], "generated-unverified")
             && is_false(&same_record["bytes_observed"])
             && eqs(&same_record["relevance"], "unknown")
-            && has(&same_record["relevance_basis"], "경로 실행 여부나 필요 여부를 판정하지 않는다")
+            && has(
+                &same_record["relevance_basis"],
+                "경로 실행 여부나 필요 여부를 판정하지 않는다",
+            )
             && !has(&same_record["relevance_basis"], "실행되지 않았다"),
     );
     st.ck(
@@ -2759,16 +4078,27 @@ fn sec_git(st: &mut St, fx: &mut Fx) -> HR<()> {
         "RUN for p in $(ls /tmp/build_patches_src/*.sh 2>/dev/null | sort); do bash \"$p\" || exit 1; done".to_string(),
     ];
     let steps_ = _dockerfile_steps(&df_rev)?;
-    let hist5: Vec<Option<String>> = layers_rev[..5].iter().map(|(b, _)| _history_step(b).ok().flatten()).collect();
+    let hist5: Vec<Option<String>> = layers_rev[..5]
+        .iter()
+        .map(|(b, _)| _history_step(b).ok().flatten())
+        .collect();
     let rev_steps: Vec<Option<String>> = steps_.iter().rev().cloned().map(Some).collect();
-    st.ck("정규화: 이어짐 주석·--mount·heredoc·빌더 스테이지", steps_ == want_steps && hist5 == rev_steps);
+    st.ck(
+        "정규화: 이어짐 주석·--mount·heredoc·빌더 스테이지",
+        steps_ == want_steps && hist5 == rev_steps,
+    );
     sec_git_compose(st, fx, &genv, &genv3)?;
     let _ = assets;
     Ok(())
 }
 
 // ── compose 슬롯 = 측정 당시 개정 ──
-fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &[(String, String)]) -> HR<()> {
+fn sec_git_compose(
+    st: &mut St,
+    fx: &mut Fx,
+    genv: &[(String, String)],
+    genv3: &[(String, String)],
+) -> HR<()> {
     let (repo, out, ev) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone());
     let docker_old = fx.docker_old.clone();
     let assets = fx.assets.clone();
@@ -2777,14 +4107,26 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
     let runner0 = rb(&assets.join("serve_runner.sh"))?;
     let ev_nomeas = with(&ev, vec![("sweep", without(&ev["sweep"], "generated_utc"))]);
     let r = (|st: &mut St| -> HR<()> {
-        git(&repo, &["add", "output/multi/docker-compose.yaml", asset_rel], genv)?;
+        git(
+            &repo,
+            &["add", "output/multi/docker-compose.yaml", asset_rel],
+            genv,
+        )?;
         git_commit(&repo, "compose", genv)?;
         let rev_c = core::git_out(&repo, &["rev-parse", "HEAD"])?;
         let c0 = String::from_utf8_lossy(&compose0).to_string();
         let compose_late = c0
-            .replacen("services:\n", "# 측정 뒤 주석: NCCL 19 keys + envs/.env.late\nservices:\n", 1)
+            .replacen(
+                "services:\n",
+                "# 측정 뒤 주석: NCCL 19 keys + envs/.env.late\nservices:\n",
+                1,
+            )
             .replace("${CONFIG_FILE:-default}", "${CONFIG_FILE:-latecfg}")
-            .replacen("profiles: [master]", "profiles: [master]\n    command: [\"bash\", \"/app/configs/late_runner.sh\"]", 1);
+            .replacen(
+                "profiles: [master]",
+                "profiles: [master]\n    command: [\"bash\", \"/app/configs/late_runner.sh\"]",
+                1,
+            );
         wt(&out.join("docker-compose.yaml"), &compose_late)?;
         git(&repo, &["add", "output/multi/docker-compose.yaml"], genv3)?;
         git_commit(&repo, "late compose", genv3)?;
@@ -2818,7 +4160,11 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
                 && csr.get("history_match").is_some_and(J::is_null)
                 && csr.get("bytes").is_none(),
         );
-        let rsr = if rcr["sub_recipe"].truthy() { rcr["sub_recipe"].clone() } else { J::dict() };
+        let rsr = if rcr["sub_recipe"].truthy() {
+            rcr["sub_recipe"].clone()
+        } else {
+            J::dict()
+        };
         st.ck(
             "★측정 뒤 더해진 env_file 참조(.env.late)·러너(late_runner.sh)·slave CONFIG_FILE 기본값은 이 셀의 입력이 아니다(측정 당시 개정 텍스트로 파생 · 서브 전달 파생도 그 개정 파일)",
             !has(&rcr["files"], "artifacts/compose/.env.late.template")
@@ -2844,11 +4190,26 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
         rd_.extend_from_slice(b"# served-different\n");
         wb(&out.join("configs/serve_runner.sh"), &rd_)?;
         _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-01T10:00:00Z")?;
-        st.raises("★서빙한 마운트본(mtime ≤ 측정) ≠ 실을 러너", "HINT_RUNNER_RENDER_DRIFT", || coll(&repo, &ev, &repo.join("p_crev_drift"), Some(&docker_old)));
+        st.raises(
+            "★서빙한 마운트본(mtime ≤ 측정) ≠ 실을 러너",
+            "HINT_RUNNER_RENDER_DRIFT",
+            || coll(&repo, &ev, &repo.join("p_crev_drift"), Some(&docker_old)),
+        );
         wb(&out.join("configs/serve_runner.sh"), &runner0)?;
         _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-01T10:00:00Z")?;
         wb(&out.join("docker-compose.yaml"), &compose0)?;
-        st.raises("★측정 시각 미관측 + 정본 ≠ 마운트본", "HINT_RUNNER_RENDER_DRIFT", || coll(&repo, &ev_nomeas, &repo.join("p_crev_nomeas"), Some(&docker_old)));
+        st.raises(
+            "★측정 시각 미관측 + 정본 ≠ 마운트본",
+            "HINT_RUNNER_RENDER_DRIFT",
+            || {
+                coll(
+                    &repo,
+                    &ev_nomeas,
+                    &repo.join("p_crev_nomeas"),
+                    Some(&docker_old),
+                )
+            },
+        );
         wb(&assets.join("serve_runner.sh"), &runner0)?;
         _set_mtime(&assets.join("serve_runner.sh"), "2026-01-01T00:00:00Z")?;
         let mut compose_wt = compose0.clone();
@@ -2867,7 +4228,12 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
                 && has(&cw["method"], "측정 당시 바이트는 미검증"),
         );
         _set_mtime(&out.join("docker-compose.yaml"), "2026-01-02T00:00:00Z")?;
-        let rcn = coll(&repo, &ev_nomeas, &repo.join("p_crev_none"), Some(&docker_old))?;
+        let rcn = coll(
+            &repo,
+            &ev_nomeas,
+            &repo.join("p_crev_none"),
+            Some(&docker_old),
+        )?;
         let cn = rcn["slots"]["compose"]["evidence"]["selected_revision"].clone();
         st.ck(
             "★측정 시각 미관측 = compose 작업트리 · basis unobserved · '측정 시각 미관측' 기재",
@@ -2875,7 +4241,8 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
                 && eqs(&cn["basis"], "unobserved")
                 && cn["commit"].is_null()
                 && has(&cn["method"], "측정 시각 미관측")
-                && rb(&repo.join("p_crev_none/artifacts/compose/docker-compose.yaml"))?.ends_with(&compose_wt),
+                && rb(&repo.join("p_crev_none/artifacts/compose/docker-compose.yaml"))?
+                    .ends_with(&compose_wt),
         );
         wb(&out.join("docker-compose.yaml"), &compose0)?;
         _set_mtime(&out.join("docker-compose.yaml"), "2026-01-02T00:00:00Z")?;
@@ -2891,27 +4258,43 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
         let un2 = _select_tracked(&ctx(&repo, &ev, None)?, &out.join("envs/.env.late"))?;
         st.ck(
             "★측정 전 개정 없는 파일: mtime ≤ 측정 = verified · 측정 뒤 = 작업트리 + 경고",
-            is_false(&un["verified"]) && eqs(&un["basis"], "mtime≤measured") && eqs(&un2["shipped"], "worktree") && un2.get("warning").is_some() && un2["commit"].is_null(),
+            is_false(&un["verified"])
+                && eqs(&un["basis"], "mtime≤measured")
+                && eqs(&un2["shipped"], "worktree")
+                && un2.get("warning").is_some()
+                && un2["commit"].is_null(),
         );
         // (a) 마운트본 측정 뒤 재작성
         wb(&out.join("docker-compose.yaml"), &compose0)?;
         _set_mtime(&out.join("docker-compose.yaml"), "2026-01-01T00:00:00Z")?;
         let r0 = String::from_utf8_lossy(&runner0).to_string();
-        wt(&assets.join("serve_runner.sh"), &r0.replace("= \"2\"", "= \"4\"").replace("0.0/2.0", "0.0/4.0"))?;
+        wt(
+            &assets.join("serve_runner.sh"),
+            &r0.replace("= \"2\"", "= \"4\"")
+                .replace("0.0/2.0", "0.0/4.0"),
+        )?;
         _set_mtime(&assets.join("serve_runner.sh"), "2026-01-02T00:00:00Z")?;
         let mut rm2 = runner0.clone();
         rm2.extend_from_slice("# 측정 뒤 재materialize\n".as_bytes());
         wb(&out.join("configs/serve_runner.sh"), &rm2)?;
         _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-02T00:00:00Z")?;
         let rms = coll(&repo, &ev, &repo.join("p_crev_mnt"), Some(&docker_old))?;
-        let msr = by(&rms["slots"]["compose"]["evidence"]["selected_revisions"], "path")[asset_rel].clone();
+        let msr = by(
+            &rms["slots"]["compose"]["evidence"]["selected_revisions"],
+            "path",
+        )[asset_rel]
+            .clone();
         st.ck(
             "★마운트본 측정 뒤 재작성 + 정본 측정 뒤 수정 = 차단 ✗(서빙 증거 아님 기재) · 실린 러너 = 측정 전 커밋 바이트",
             drop_second_line(&rb(&repo.join("p_crev_mnt/artifacts/compose/serve_runner.sh"))?) == runner0
                 && eqs(&msr["commit"], &rev_c)
                 && msr["cross_check"].items().iter().any(|x| has(x, "서빙 증거 아님")),
         );
-        let rmsr = if rms["sub_recipe"].truthy() { rms["sub_recipe"].clone() } else { J::dict() };
+        let rmsr = if rms["sub_recipe"].truthy() {
+            rms["sub_recipe"].clone()
+        } else {
+            J::dict()
+        };
         st.ck(
             "★sub_recipe GPU 합류 리터럴 = 측정 당시 개정의 러너(정본이 측정 뒤 \"4\" 로 바뀌어도 \"2\")",
             eqs(&rmsr["role_diff"]["runner_gpu_join_literal"]["value"], "2") && eqs(&subr(&repo, &ev)?["role_diff"]["runner_gpu_join_literal"]["value"], "2"),
@@ -2931,7 +4314,11 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
         let rr = (|st: &mut St| -> HR<()> {
             _set_mtime(&rd_path, "2026-01-02T00:00:00Z")?;
             let st0 = steps_by(&repro(&repo, &ev, &docker_old)?)["render"].clone();
-            let rr0 = if st0["renderer_revision"].truthy() { st0["renderer_revision"].clone() } else { J::dict() };
+            let rr0 = if st0["renderer_revision"].truthy() {
+                st0["renderer_revision"].clone()
+            } else {
+                J::dict()
+            };
             st.ck(
                 "★렌더러 측정 전 개정 없음(비추적 · mtime 만 뒤) = 드리프트 경고 ✗(지어내지 않는다) · 행에 경고 사실",
                 sw(&st0["command"], "bash ") && !has(&st0["command"], "⚠") && rr0.get("commit").is_some_and(J::is_null) && rr0.get("warning").is_some(),
@@ -2941,10 +4328,16 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
             let rev_r = core::git_out(&repo, &["rev-parse", "HEAD"])?;
             _set_mtime(&rd_path, "2026-01-01T00:00:00Z")?;
             let st1 = steps_by(&repro(&repo, &ev, &docker_old)?)["render"].clone();
-            let rr1 = if st1["renderer_revision"].truthy() { st1["renderer_revision"].clone() } else { J::dict() };
+            let rr1 = if st1["renderer_revision"].truthy() {
+                st1["renderer_revision"].clone()
+            } else {
+                J::dict()
+            };
             st.ck(
                 "★렌더러 mtime ≤ 측정 = 측정 당시 렌더러 · 경고 ✗",
-                !has(&st1["command"], "⚠") && eqs(&rr1["basis"], "mtime≤measured") && eqs(&rr1["commit"], &rev_r),
+                !has(&st1["command"], "⚠")
+                    && eqs(&rr1["basis"], "mtime≤measured")
+                    && eqs(&rr1["commit"], &rev_r),
             );
             let mut rd1 = rd0.clone();
             rd1.extend_from_slice("# 측정 뒤 렌더러 수정(소켓 기준선 흉내)\n".as_bytes());
@@ -2956,7 +4349,11 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
             let st2 = steps_by(&repro(&repo, &ev, &docker_old)?)["render"].clone();
             let cmd2 = sv(&st2["command"]);
             let l2: Vec<&str> = cmd2.split('\n').collect();
-            let rr2 = if st2["renderer_revision"].truthy() { st2["renderer_revision"].clone() } else { J::dict() };
+            let rr2 = if st2["renderer_revision"].truthy() {
+                st2["renderer_revision"].clone()
+            } else {
+                J::dict()
+            };
             st.ck(
                 "★렌더러가 측정 뒤 바뀌었으면(git 관측) render 명령 앞에 경고 주석 · 측정 전 커밋 · 측정 뒤 커밋 수 · git show",
                 l2.len() >= 3
@@ -2982,7 +4379,11 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
     wb(&out.join("configs/serve_runner.sh"), &runner0)?;
     wb(&out.join("docker-compose.yaml"), &compose0)?;
     rm_ok(&out.join("envs/.env.late"));
-    for p_ in [out.join("docker-compose.yaml"), assets.join("serve_runner.sh"), out.join("configs/serve_runner.sh")] {
+    for p_ in [
+        out.join("docker-compose.yaml"),
+        assets.join("serve_runner.sh"),
+        out.join("configs/serve_runner.sh"),
+    ] {
         _set_mtime(&p_, "2026-01-01T00:00:00Z")?;
     }
     r
@@ -2990,26 +4391,66 @@ fn sec_git_compose(st: &mut St, fx: &mut Fx, genv: &[(String, String)], genv3: &
 
 // ── 캠페인 phase · 잔재 · 실물 렌더러 · 드리프트 ──
 fn sec_phases_drift(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let ip = fx.ip.clone();
     for (nid, s_, e_, cid_cell) in [
-        ("gx-a", "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", cell.as_str()),
-        ("gx-b", "2026-01-01T10:05:00Z", "2026-01-01T11:30:00Z", cell.as_str()),
-        ("gx-c", "2026-01-01T01:00:00Z", "2026-01-01T23:00:00Z", "other-cell"),
-        ("main", "2026-01-01T00:00:00Z", "2026-01-01T23:59:00Z", cell.as_str()),
+        (
+            "gx-a",
+            "2026-01-01T10:00:00Z",
+            "2026-01-01T11:00:00Z",
+            cell.as_str(),
+        ),
+        (
+            "gx-b",
+            "2026-01-01T10:05:00Z",
+            "2026-01-01T11:30:00Z",
+            cell.as_str(),
+        ),
+        (
+            "gx-c",
+            "2026-01-01T01:00:00Z",
+            "2026-01-01T23:00:00Z",
+            "other-cell",
+        ),
+        (
+            "main",
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T23:59:00Z",
+            cell.as_str(),
+        ),
     ] {
         mkd(&repo.join(format!("campaigns/campx/phases/{nid}")))?;
         wt(
             &repo.join(format!("campaigns/campx/phases/{nid}/build.status.json")),
-            &dumps(&jd(&[("cell_id", cid_cell.into()), ("started_utc", s_.into()), ("ended_utc", e_.into())])),
+            &dumps(&jd(&[
+                ("cell_id", cid_cell.into()),
+                ("started_utc", s_.into()),
+                ("ended_utc", e_.into()),
+            ])),
         )?;
     }
     let decl = p(r#"{"nodes": [{"node_id": "gx-a"}, {"node_id": "gx-b"}, {"node_id": "gx-c"}]}"#);
-    let rs = steps_by(&repro(&repo, &with(&ev, vec![("campaign_id", "campx".into()), ("declaration", decl.clone())]), &docker_old)?);
+    let rs = steps_by(&repro(
+        &repo,
+        &with(
+            &ev,
+            vec![
+                ("campaign_id", "campx".into()),
+                ("declaration", decl.clone()),
+            ],
+        ),
+        &docker_old,
+    )?);
     st.ck(
         "빌드 = 캠페인 phase(선언 노드 id span · ★다른 셀·선언 밖 디렉터리 제외)",
-        rs["build"]["observed"]["seconds"].as_i64() == Some(5400) && eqs(&rs["build"]["observed"]["bound"], "exact"),
+        rs["build"]["observed"]["seconds"].as_i64() == Some(5400)
+            && eqs(&rs["build"]["observed"]["bound"], "exact"),
     );
     let ev_main = with(
         &ev,
@@ -3019,39 +4460,87 @@ fn sec_phases_drift(st: &mut St, fx: &mut Fx) -> HR<()> {
             ("declaration", decl.clone()),
             (
                 "phases",
-                p(r#"{"build": {"started_utc": "2026-01-01T10:00:00Z", "ended_utc": "2026-01-01T10:30:00Z",
-                               "_path": "campaigns/campx/phases/gx-a/build.status.json"}}"#),
+                p(
+                    r#"{"build": {"started_utc": "2026-01-01T10:00:00Z", "ended_utc": "2026-01-01T10:30:00Z",
+                               "_path": "campaigns/campx/phases/gx-a/build.status.json"}}"#,
+                ),
             ),
         ],
     );
     let rm_ = steps_by(&repro(&repo, &ev_main, &docker_old)?);
-    st.ck("main 축 = evidence 가 해소한 배정 노드 기록(ev.phases)", rm_["build"]["observed"]["seconds"].as_i64() == Some(1800));
-    let rm2 = steps_by(&repro(&repo, &with(&ev_main, vec![("phases", J::dict())]), &docker_old)?);
-    st.ck("★축 이름 디렉터리(phases/main)를 노드 id 로 추측하지 않는다", rm2["build"]["observed"].get("start_utc").is_some_and(J::is_null));
-    st.raises("★artifacts 잔재 차단", "HINT_ARTIFACTS_DIR_NOT_EMPTY", || coll(&repo, &ev, &fx.payload, Some(&docker_old)));
+    st.ck(
+        "main 축 = evidence 가 해소한 배정 노드 기록(ev.phases)",
+        rm_["build"]["observed"]["seconds"].as_i64() == Some(1800),
+    );
+    let rm2 = steps_by(&repro(
+        &repo,
+        &with(&ev_main, vec![("phases", J::dict())]),
+        &docker_old,
+    )?);
+    st.ck(
+        "★축 이름 디렉터리(phases/main)를 노드 id 로 추측하지 않는다",
+        rm2["build"]["observed"]
+            .get("start_utc")
+            .is_some_and(J::is_null),
+    );
+    st.raises(
+        "★artifacts 잔재 차단",
+        "HINT_ARTIFACTS_DIR_NOT_EMPTY",
+        || coll(&repo, &ev, &fx.payload, Some(&docker_old)),
+    );
     // ★env_tier 부재 → 같은 모듈 3층 상수에서 파생(소리 나는 폴백 · 실물 render_dockerfile)
     let res_r = coll(&repo, &ev, &repo.join("payload_real"), Some(&docker_old))?;
     let shp = by(&res_r["env_shapes"], "file");
     // Rust: the real render module always has env_tier (its native launcher `--env-tier`).
     let want_rule = "render_dockerfile.env_tier";
-    st.ck("실물 render 모듈로 cluster 형상(env_tier 또는 3층 상수 파생)", sw(&shp["envs/.env.cluster"]["rule"], want_rule));
+    st.ck(
+        "실물 render 모듈로 cluster 형상(env_tier 또는 3층 상수 파생)",
+        sw(&shp["envs/.env.cluster"]["rule"], want_rule),
+    );
     let clr = rt(&repo.join("payload_real/artifacts/compose/.env.cluster.template"))?;
-    st.ck("★실물 규칙에서도 호스트 실값 제거", !clr.contains(&ip) && !clr.contains("opfixture") && clr.contains("MAX_JOBS=4"));
+    st.ck(
+        "★실물 규칙에서도 호스트 실값 제거",
+        !clr.contains(&ip) && !clr.contains("opfixture") && clr.contains("MAX_JOBS=4"),
+    );
     wt(&out.join("configs/serve_runner.sh"), "drift\n")?;
-    st.raises("★러너 드리프트", "HINT_RUNNER_RENDER_DRIFT", || coll(&repo, &ev, &repo.join("p2"), Some(&docker_old)));
+    st.raises("★러너 드리프트", "HINT_RUNNER_RENDER_DRIFT", || {
+        coll(&repo, &ev, &repo.join("p2"), Some(&docker_old))
+    });
     wt(&out.join("configs/serve_runner.sh"), &fx.runner_txt)?;
     let mut drift_ledger = fx.ledger.clone();
     if let Some(l) = drift_ledger.get_mut("patches").and_then(J::as_list_mut) {
         l[1].set("script_sha256", "0".repeat(64));
     }
     let dl_txt = dumps(&drift_ledger);
-    st.raises("★적용 패치 드리프트", "HINT_APPLIED_PATCH_DRIFT", || {
-        coll(&repo, &ev, &repo.join("p3"), Some(&_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["run"], (0, &dl_txt))])))
-    });
-    wt(&out.join("envs/.env.interconnect"), "NCCL_DEBUG=fixture-secret-literal\n")?;
+    st.raises(
+        "★적용 패치 드리프트",
+        "HINT_APPLIED_PATCH_DRIFT",
+        || {
+            coll(
+                &repo,
+                &ev,
+                &repo.join("p3"),
+                Some(&_fake_docker(&[
+                    (&["image", "inspect"], (0, "x")),
+                    (&["run"], (0, &dl_txt)),
+                ])),
+            )
+        },
+    );
+    wt(
+        &out.join("envs/.env.interconnect"),
+        "NCCL_DEBUG=fixture-secret-literal\n",
+    )?;
     _set_mtime(&out.join("envs/.env.interconnect"), "2026-01-01T00:00:00Z")?;
-    st.raises("★형상 백스톱(리터럴)", "HINT_ENV_SHAPE_PII", || coll(&repo, &ev, &repo.join("p4"), Some(&docker_old)));
-    wt(&out.join("envs/.env.interconnect"), "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\n")?;
+    st.raises(
+        "★형상 백스톱(리터럴)",
+        "HINT_ENV_SHAPE_PII",
+        || coll(&repo, &ev, &repo.join("p4"), Some(&docker_old)),
+    );
+    wt(
+        &out.join("envs/.env.interconnect"),
+        "NCCL_DEBUG=INFO\nNCCL_SOCKET_IFNAME=enpfixture0\n",
+    )?;
     _set_mtime(&out.join("envs/.env.interconnect"), "2026-01-01T00:00:00Z")?;
     fx.decl = decl;
     Ok(())
@@ -3070,7 +4559,12 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     let steps = steps_by(res["reproduce_steps"].items());
     st.ck(
         "재현 절차 순서",
-        res["reproduce_steps"].items().iter().map(|s| s["step"].display()).collect::<Vec<_>>() == ["render", "build", "serve", "bench"],
+        res["reproduce_steps"]
+            .items()
+            .iter()
+            .map(|s| s["step"].display())
+            .collect::<Vec<_>>()
+            == ["render", "build", "serve", "bench"],
     );
     st.ck(
         "빌드 종료 = 이미지 Created(UTC) · ★층 CreatedAt 미관측(history JSON 판독 불가)이면 시작을 지어내지 않는다",
@@ -3085,22 +4579,37 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
             &p(r#"{"start_utc": "2026-01-01T18:30:00Z", "end_utc": "2026-01-01T19:00:00Z", "seconds": 1800, "bound": "upper"}"#),
         ),
     );
-    st.ck("벤치 = 첫 측정 → generated_utc", steps["bench"]["observed"]["seconds"].as_i64() == Some(1800));
+    st.ck(
+        "벤치 = 첫 측정 → generated_utc",
+        steps["bench"]["observed"]["seconds"].as_i64() == Some(1800),
+    );
     let bcmd = sv(&steps["build"]["command"]);
     let ev_phase = with(
         &ev,
         vec![
             ("campaign_id", "fixture-phase".into()),
-            ("phases", p(r#"{"build": {"started_utc": "2026-01-01T17:00:00Z", "ended_utc": "2026-01-01T17:37:55Z"}}"#)),
+            (
+                "phases",
+                p(
+                    r#"{"build": {"started_utc": "2026-01-01T17:00:00Z", "ended_utc": "2026-01-01T17:37:55Z"}}"#,
+                ),
+            ),
         ],
     );
-    let phase_build = find_in(&J::List(repro(&repo, &ev_phase, &docker_old)?), "step", "build");
+    let phase_build = find_in(
+        &J::List(repro(&repo, &ev_phase, &docker_old)?),
+        "step",
+        "build",
+    );
     let tagv = "${REPRO_IMAGE_TAG:?set a separate reproduction image tag}";
     st.ck(
         "reproduction image tag is separate and phase duration is not attributed to that command",
         bcmd.contains(tagv)
             && phase_build["observed"]["seconds"].as_i64() == Some(2275)
-            && has(&phase_build["source"], "측정 이미지의 전체 빌드 소요로 결속되지 않음"),
+            && has(
+                &phase_build["source"],
+                "측정 이미지의 전체 빌드 소요로 결속되지 않음",
+            ),
     );
     st.ck(
         "F5 빌드 = docker build -f <Dockerfile> --build-arg(history) … -t <tag> <context>",
@@ -3111,11 +4620,15 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
             && bcmd.contains("\n  output/multi\n")
             && eqs(&steps["build"]["command_source"], "reconstructed(docker-history build-args + compose build 선언/설정(실행 관측 아님))"),
     );
-    let (no_args_cmd, no_args_src) = _build_command(&ctx(&repo, &ev, None)?, &p(r#"{"dockerfile": "Dockerfile.source-build"}"#))?;
+    let (no_args_cmd, no_args_src) = _build_command(
+        &ctx(&repo, &ev, None)?,
+        &p(r#"{"dockerfile": "Dockerfile.source-build"}"#),
+    )?;
     st.ck(
         "build-arg 미관측 재구성도 compose 설정과 실행 관측을 구분한다",
-        no_args_src.starts_with("reconstructed(compose build 선언/설정(실행 관측 아님) · build-arg 미관측)")
-            && no_args_cmd.contains("docker build -f output/multi/Dockerfile.source-build"),
+        no_args_src.starts_with(
+            "reconstructed(compose build 선언/설정(실행 관측 아님) · build-arg 미관측)",
+        ) && no_args_cmd.contains("docker build -f output/multi/Dockerfile.source-build"),
     );
     st.ck(
         "F5 벤치 = bench JSON 필드 복원(vllm bench serve)",
@@ -3127,16 +4640,41 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★F5 재현 명령에 자리표시(§) 없음",
-        !res["reproduce_steps"].items().iter().any(|s| sv(&s["command"]).contains('§')),
+        !res["reproduce_steps"]
+            .items()
+            .iter()
+            .any(|s| sv(&s["command"]).contains('§')),
     );
     st.ck(
         "★PII 면제 기록에 매치 원문 없음(compose `${VAR:-…}` 기본값)",
-        res["pii_exempt"].truthy() && !res["pii_exempt"].items().iter().any(|x| sv(x).contains(&mnt)),
+        res["pii_exempt"].truthy()
+            && !res["pii_exempt"]
+                .items()
+                .iter()
+                .any(|x| sv(x).contains(&mnt)),
     );
-    let rs_clock = steps_by(&repro(&repo, &with(&ev, vec![("sweep", with(&ev["sweep"], vec![("generated_utc", "2026-01-01T18:00:00Z".into())]))]), &docker_old)?);
+    let rs_clock = steps_by(&repro(
+        &repo,
+        &with(
+            &ev,
+            vec![(
+                "sweep",
+                with(
+                    &ev["sweep"],
+                    vec![("generated_utc", "2026-01-01T18:00:00Z".into())],
+                ),
+            )],
+        ),
+        &docker_old,
+    )?);
     st.ck(
         "★date 시계 가정 불성립 → serve·bench 미관측",
-        rs_clock["serve"]["observed"].get("seconds").is_some_and(J::is_null) && rs_clock["bench"]["observed"].get("seconds").is_some_and(J::is_null),
+        rs_clock["serve"]["observed"]
+            .get("seconds")
+            .is_some_and(J::is_null)
+            && rs_clock["bench"]["observed"]
+                .get("seconds")
+                .is_some_and(J::is_null),
     );
     st.ck(
         "★P14 lite_raw 없으면 시작 = 첫 JSON date(컨테이너 시계) · 끝 generated_utc(호스트) → bound clock-mixed(exact ✗) · ≈ 근사 표기",
@@ -3144,10 +4682,21 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     let sd = repo.join("output/multi/benchlog/sweep_c1-mmp");
     let p14 = sd.join(format!("lite_raw_{cell}.json"));
-    wt(&p14, &dumps(&jd(&[("config_name", cell.as_str().into()), ("measured_utc", "2026-01-01T18:59:41Z".into())])))?;
+    wt(
+        &p14,
+        &dumps(&jd(&[
+            ("config_name", cell.as_str().into()),
+            ("measured_utc", "2026-01-01T18:59:41Z".into()),
+        ])),
+    )?;
     let r = (|| -> HR<(J, J)> {
         let rs14 = steps_by(&repro(&repo, &ev, &docker_old)?);
-        wt(&p14, &dumps(&p(r#"{"config_name": "other-cell", "measured_utc": "2026-01-01T18:59:41Z"}"#)))?;
+        wt(
+            &p14,
+            &dumps(&p(
+                r#"{"config_name": "other-cell", "measured_utc": "2026-01-01T18:59:41Z"}"#,
+            )),
+        )?;
         let rs14o = steps_by(&repro(&repo, &ev, &docker_old)?);
         Ok((rs14, rs14o))
     })();
@@ -3168,9 +4717,19 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
         &evp,
         &format!(
             "{}{}{}",
-            jline(&jd(&[("kind", "budget_declare".into()), ("label", format!("serve-{cell}").into()), ("ts", "2026-01-01T18:40:00Z".into())])),
-            jline(&jd(&[("kind", "budget_declare".into()), ("label", format!("serve-{cell}x").into()), ("ts", "2026-01-01T18:20:00Z".into())])),
-            jline(&p(r#"{"kind": "budget_clear", "ts": "2026-01-01T21:00:00Z"}"#)),
+            jline(&jd(&[
+                ("kind", "budget_declare".into()),
+                ("label", format!("serve-{cell}").into()),
+                ("ts", "2026-01-01T18:40:00Z".into())
+            ])),
+            jline(&jd(&[
+                ("kind", "budget_declare".into()),
+                ("label", format!("serve-{cell}x").into()),
+                ("ts", "2026-01-01T18:20:00Z".into())
+            ])),
+            jline(&p(
+                r#"{"kind": "budget_clear", "ts": "2026-01-01T21:00:00Z"}"#
+            )),
         ),
     )?;
     let rs15 = repro(&repo, &ev, &docker_old);
@@ -3184,16 +4743,27 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★P14 serve 상한의 끝 = lite_raw measured_utc(첫 측정 시각)",
-        eqs(&rs14["serve"]["observed"]["end_utc"], "2026-01-01T18:59:41Z") && has(&rs14["serve"]["source"], "첫 측정 시각("),
+        eqs(
+            &rs14["serve"]["observed"]["end_utc"],
+            "2026-01-01T18:59:41Z",
+        ) && has(&rs14["serve"]["source"], "첫 측정 시각("),
     );
     st.ck(
         "P14 음성대조: 다른 셀의 lite_raw 는 쓰지 않는다(시작 = JSON date · clock-mixed)",
-        eqs(&rs14o["bench"]["observed"]["start_utc"], "2026-01-01T19:00:00Z") && eqs(&rs14o["bench"]["observed"]["bound"], CLOCK_MIXED),
+        eqs(
+            &rs14o["bench"]["observed"]["start_utc"],
+            "2026-01-01T19:00:00Z",
+        ) && eqs(&rs14o["bench"]["observed"]["bound"], CLOCK_MIXED),
     );
     // F5 · FC1 — 최종 스윕 첫 측정 전 요청 · serve 세션 경계
     let sd5 = sd.clone();
-    let (hd5, tl5) = (sd5.join(format!("lite_engine_head_{cell}.log")), sd5.join(format!("lite_engine_{cell}.log")));
-    let journal = repo.join("docs/logs/main/sessions").join(format!("serve-{cell}-20260101T183000Z.json"));
+    let (hd5, tl5) = (
+        sd5.join(format!("lite_engine_head_{cell}.log")),
+        sd5.join(format!("lite_engine_{cell}.log")),
+    );
+    let journal = repo
+        .join("docs/logs/main/sessions")
+        .join(format!("serve-{cell}-20260101T183000Z.json"));
     mkd(journal.parent().unwrap())?;
     let jstem = |p_: &Path| p_.file_stem().unwrap().to_string_lossy().to_string();
     let session_doc = jd(&[
@@ -3203,12 +4773,22 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("started_utc", "2026-01-01T18:30:00Z".into()),
         ("stopped_utc", "2026-01-01T20:00:00Z".into()),
     ]);
-    let post5 = |port: i64| format!("(APIServer pid=1) INFO:     127.0.0.1:{port} - \"POST /v1/chat/completions HTTP/1.1\" 200 OK");
-    let stamp5 = |hms: &str| format!("(APIServer pid=1) INFO 01-01 {hms} [loggers.py:259] Engine 000: Avg prompt throughput: 1.0 tokens/s");
+    let post5 = |port: i64| {
+        format!("(APIServer pid=1) INFO:     127.0.0.1:{port} - \"POST /v1/chat/completions HTTP/1.1\" 200 OK")
+    };
+    let stamp5 = |hms: &str| {
+        format!("(APIServer pid=1) INFO 01-01 {hms} [loggers.py:259] Engine 000: Avg prompt throughput: 1.0 tokens/s")
+    };
     let raw5 = sd5.join(format!("lite_raw_{cell}.json"));
     let r = (|| -> HR<(J, J)> {
         wt(&journal, &dumps(&session_doc))?;
-        wt(&raw5, &dumps(&jd(&[("config_name", cell.as_str().into()), ("measured_utc", "2026-01-01T18:59:41Z".into())])))?;
+        wt(
+            &raw5,
+            &dumps(&jd(&[
+                ("config_name", cell.as_str().into()),
+                ("measured_utc", "2026-01-01T18:59:41Z".into()),
+            ])),
+        )?;
         wt(
             &hd5,
             &format!(
@@ -3225,10 +4805,28 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
                 .join("\n")
             ),
         )?;
-        wt(&tl5, &format!("{}\n", [post5(40004), stamp5("18:40:10"), post5(40009), stamp5("18:59:50")].join("\n")))?;
+        wt(
+            &tl5,
+            &format!(
+                "{}\n",
+                [
+                    post5(40004),
+                    stamp5("18:40:10"),
+                    post5(40009),
+                    stamp5("18:59:50")
+                ]
+                .join("\n")
+            ),
+        )?;
         let rs5 = steps_by(&repro(&repo, &ev, &docker_old)?);
-        wt(&hd5, &format!("{}\n", [post5(40001), stamp5("18:31:00")].join("\n")))?;
-        wt(&tl5, &format!("{}\n", [post5(40009), stamp5("18:59:50")].join("\n")))?;
+        wt(
+            &hd5,
+            &format!("{}\n", [post5(40001), stamp5("18:31:00")].join("\n")),
+        )?;
+        wt(
+            &tl5,
+            &format!("{}\n", [post5(40009), stamp5("18:59:50")].join("\n")),
+        )?;
         let rs5n = steps_by(&repro(&repo, &ev, &docker_old)?);
         Ok((rs5, rs5n))
     })();
@@ -3236,7 +4834,11 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
         rm_ok(f_);
     }
     let (rs5, rs5n) = r?;
-    let pr5 = if rs5["bench"]["observed"]["pre_final_sweep_requests"].truthy() { rs5["bench"]["observed"]["pre_final_sweep_requests"].clone() } else { J::dict() };
+    let pr5 = if rs5["bench"]["observed"]["pre_final_sweep_requests"].truthy() {
+        rs5["bench"]["observed"]["pre_final_sweep_requests"].clone()
+    } else {
+        J::dict()
+    };
     st.ck(
         "★F5 최종 스윕 첫 측정 전 요청 4건(스모크 1 + 앞선 3 · 머리·꼬리 겹친 줄 1번 · 첫 측정 뒤 요청 ✗) → bench·serve 소요 표지 · 값 불변",
         pr5["count"].as_i64() == Some(4)
@@ -3249,7 +4851,10 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★F5 음성대조: 첫 측정 전 요청이 스모크 추론 1회뿐이면 표지 없음",
-        rs5n["bench"]["observed"].get("pre_final_sweep_requests").is_none() && !has(&rs5n["bench"]["source"], "최종(재실행)"),
+        rs5n["bench"]["observed"]
+            .get("pre_final_sweep_requests")
+            .is_none()
+            && !has(&rs5n["bench"]["source"], "최종(재실행)"),
     );
     // FC1
     let prior = journal.with_file_name(format!("serve-{cell}-20251222T183000Z.json"));
@@ -3259,10 +4864,29 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
     let r = (|st: &mut St| -> HR<()> {
         wt(
             &prior,
-            &dumps(&with(&session_doc, vec![("session_id", jstem(&prior).into()), ("started_utc", "2025-12-22T18:30:00Z".into()), ("stopped_utc", J::Null)])),
+            &dumps(&with(
+                &session_doc,
+                vec![
+                    ("session_id", jstem(&prior).into()),
+                    ("started_utc", "2025-12-22T18:30:00Z".into()),
+                    ("stopped_utc", J::Null),
+                ],
+            )),
         )?;
-        wt(&journal, &dumps(&with(&session_doc, vec![("started_utc", "2026-01-01T18:50:00Z".into())])))?;
-        wt(&raw5, &dumps(&jd(&[("config_name", cell.as_str().into()), ("measured_utc", "2026-01-01T18:59:41Z".into())])))?;
+        wt(
+            &journal,
+            &dumps(&with(
+                &session_doc,
+                vec![("started_utc", "2026-01-01T18:50:00Z".into())],
+            )),
+        )?;
+        wt(
+            &raw5,
+            &dumps(&jd(&[
+                ("config_name", cell.as_str().into()),
+                ("measured_utc", "2026-01-01T18:59:41Z".into()),
+            ])),
+        )?;
         wt(
             &hd5,
             &format!(
@@ -3281,8 +4905,24 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
                 .join("\n")
             ),
         )?;
-        wt(&tl5, &format!("{}\n", [post5(40003), stamp5("18:50:20"), post5(40011), post5(40012), stamp5("18:50:40")].join("\n")))?;
-        let before: Vec<(PathBuf, Vec<u8>)> = [&hd5, &tl5, &journal, &prior].iter().map(|p_| (p_.to_path_buf(), rb(p_).unwrap_or_default())).collect();
+        wt(
+            &tl5,
+            &format!(
+                "{}\n",
+                [
+                    post5(40003),
+                    stamp5("18:50:20"),
+                    post5(40011),
+                    post5(40012),
+                    stamp5("18:50:40")
+                ]
+                .join("\n")
+            ),
+        )?;
+        let before: Vec<(PathBuf, Vec<u8>)> = [&hd5, &tl5, &journal, &prior]
+            .iter()
+            .map(|p_| (p_.to_path_buf(), rb(p_).unwrap_or_default()))
+            .collect();
         let scoped = steps_by(&repro(&repo, &ev, &docker_old)?);
         st.ck(
             "★FC1 current session bounds old head/tail epochs and untimed leading requests; final sweep unchanged",
@@ -3295,7 +4935,13 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
             "★FC6 full certificate requires explicit authority and PASS in the reproduction contract",
             has(&scoped["bench"]["success"], "explicit ∧ PASS") && !has(&scoped["bench"]["success"], "+PASS 면 인증서"),
         );
-        let custom_doc = with(&session_doc, vec![("session_id", jstem(&custom).into()), ("started_utc", "2026-01-01T18:50:00Z".into())]);
+        let custom_doc = with(
+            &session_doc,
+            vec![
+                ("session_id", jstem(&custom).into()),
+                ("started_utc", "2026-01-01T18:50:00Z".into()),
+            ],
+        );
         rm(&journal)?;
         wt(&custom, &dumps(&custom_doc))?;
         let custom_before = rb(&custom)?;
@@ -3310,58 +4956,120 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
                 && eqs(&custom_steps["bench"]["observed"]["pre_final_sweep_requests"]["session_id"], &jstem(&custom))
                 && rb(&custom)? == custom_before,
         );
-        wt(&custom, &dumps(&with(&custom_doc, vec![("session_id", "unrelated_filename".into())])))?;
-        st.ck("custom session ID must match its official journal filename", current_serve_window(&repo, &ev, None, None)?.is_none());
+        wt(
+            &custom,
+            &dumps(&with(
+                &custom_doc,
+                vec![("session_id", "unrelated_filename".into())],
+            )),
+        )?;
+        st.ck(
+            "custom session ID must match its official journal filename",
+            current_serve_window(&repo, &ev, None, None)?.is_none(),
+        );
         rm(&custom)?;
-        wt(&journal, &dumps(&with(&session_doc, vec![("started_utc", "2026-01-01T18:50:00Z".into())])))?;
+        wt(
+            &journal,
+            &dumps(&with(
+                &session_doc,
+                vec![("started_utc", "2026-01-01T18:50:00Z".into())],
+            )),
+        )?;
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&hd5).map_err(|e| ioe(e, &hd5))?;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&hd5)
+                .map_err(|e| ioe(e, &hd5))?;
             let add = format!(
                 "{}\n",
-                ["INFO 01-01 18:52:00 Starting vLLM server on fixture".to_string(), post5(40021), post5(40022), stamp5("18:53:00")].join("\n")
+                [
+                    "INFO 01-01 18:52:00 Starting vLLM server on fixture".to_string(),
+                    post5(40021),
+                    post5(40022),
+                    stamp5("18:53:00")
+                ]
+                .join("\n")
             );
             f.write_all(add.as_bytes()).map_err(|e| ioe(e, &hd5))?;
         }
         let epoch = steps_by(&repro(&repo, &ev, &docker_old)?);
-        let ep = if epoch["bench"]["observed"]["pre_final_sweep_requests"].truthy() { epoch["bench"]["observed"]["pre_final_sweep_requests"].clone() } else { J::dict() };
+        let ep = if epoch["bench"]["observed"]["pre_final_sweep_requests"].truthy() {
+            epoch["bench"]["observed"]["pre_final_sweep_requests"].clone()
+        } else {
+            J::dict()
+        };
         st.ck(
             "★FC1 later engine epoch inside a session excludes earlier-epoch requests across both captures",
             ep["count"].as_i64() == Some(2) && eqs(&ep["epoch_start_utc"], "2026-01-01T18:52:00Z") && eqs(&ep["first_ub"], "2026-01-01T18:53:00Z"),
         );
         wt(
             &restart,
-            &dumps(&with(&session_doc, vec![("session_id", jstem(&restart).into()), ("started_utc", "2026-01-01T19:10:00Z".into())])),
+            &dumps(&with(
+                &session_doc,
+                vec![
+                    ("session_id", jstem(&restart).into()),
+                    ("started_utc", "2026-01-01T19:10:00Z".into()),
+                ],
+            )),
         )?;
-        st.ck("★FC1 restart during the measured sweep refuses current-session binding", current_serve_window(&repo, &ev, None, None)?.is_none());
+        st.ck(
+            "★FC1 restart during the measured sweep refuses current-session binding",
+            current_serve_window(&repo, &ev, None, None)?.is_none(),
+        );
         rm(&restart)?;
         for (label, changes) in [
             ("open-only", vec![("stopped_utc", J::Null)]),
-            ("stopped before sweep end", vec![("stopped_utc", J::from("2026-01-01T19:20:00Z"))]),
-            ("other config", vec![("config_file", J::from(format!("{cell}-other")))]),
+            (
+                "stopped before sweep end",
+                vec![("stopped_utc", J::from("2026-01-01T19:20:00Z"))],
+            ),
+            (
+                "other config",
+                vec![("config_file", J::from(format!("{cell}-other")))],
+            ),
             ("other topology", vec![("topology", J::from("single"))]),
         ] {
             let mut kv = vec![("started_utc", J::from("2026-01-01T18:50:00Z"))];
             kv.extend(changes);
             wt(&journal, &dumps(&with(&session_doc, kv)))?;
-            st.ck(&format!("★FC1 {label} cannot supply the current serve window"), current_serve_window(&repo, &ev, None, None)?.is_none());
+            st.ck(
+                &format!("★FC1 {label} cannot supply the current serve window"),
+                current_serve_window(&repo, &ev, None, None)?.is_none(),
+            );
         }
         wt(&journal, &dumps(&session_doc))?;
         let alias = repo.join("docs/logs/alias/sessions");
         std::fs::create_dir(alias.parent().unwrap()).map_err(|e| ioe(e, &alias))?;
-        std::os::unix::fs::symlink(journal.parent().unwrap(), &alias).map_err(|e| ioe(e, &alias))?;
-        let alias_ev = with(&ev, vec![("declaration", p(r#"{"nodes": [{"node_id": "alias", "role": "main"}]}"#))]);
+        std::os::unix::fs::symlink(journal.parent().unwrap(), &alias)
+            .map_err(|e| ioe(e, &alias))?;
+        let alias_ev = with(
+            &ev,
+            vec![(
+                "declaration",
+                p(r#"{"nodes": [{"node_id": "alias", "role": "main"}]}"#),
+            )],
+        );
         let w = current_serve_window(&repo, &alias_ev, None, None);
         let _ = std::fs::remove_file(&alias);
         let _ = std::fs::remove_dir(alias.parent().unwrap());
-        st.ck("★FC1 session journal ancestor symlink cannot redirect node identity", w?.is_none());
+        st.ck(
+            "★FC1 session journal ancestor symlink cannot redirect node identity",
+            w?.is_none(),
+        );
         rm(&journal)?;
         wt(
             &evp,
             &format!(
                 "{}{}",
-                jline(&jd(&[("kind", "budget_declare".into()), ("label", format!("serve-{cell}").into()), ("ts", "2025-12-22T18:30:00Z".into())])),
-                jline(&p(r#"{"kind": "budget_clear", "ts": "2025-12-22T19:00:00Z"}"#)),
+                jline(&jd(&[
+                    ("kind", "budget_declare".into()),
+                    ("label", format!("serve-{cell}").into()),
+                    ("ts", "2025-12-22T18:30:00Z".into())
+                ])),
+                jline(&p(
+                    r#"{"kind": "budget_clear", "ts": "2025-12-22T19:00:00Z"}"#
+                )),
             ),
         )?;
         let unknown = steps_by(&repro(&repo, &ev, &docker_old)?);
@@ -3371,10 +5079,23 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
                 && unknown["bench"]["observed"]["seconds"].as_i64() == Some(1819)
                 && unknown["bench"]["observed"].get("pre_final_sweep_requests").is_none(),
         );
-        let s0 = jd(&[("kind", "budget_declare".into()), ("label", format!("serve-{cell}").into()), ("ts", "2025-12-22T18:30:00Z".into())]);
-        let stale_open = vec![s0.clone(), p(r#"{"kind": "sample", "ts": "2026-01-01T20:00:00Z"}"#)];
-        let late = vec![with(&s0, vec![("ttl_s", 1800.into())]), p(r#"{"kind": "budget_clear", "ts": "2026-01-01T20:00:00Z"}"#)];
-        for (label, rows) in [("stale open budget", stale_open), ("late clear after known TTL", late)] {
+        let s0 = jd(&[
+            ("kind", "budget_declare".into()),
+            ("label", format!("serve-{cell}").into()),
+            ("ts", "2025-12-22T18:30:00Z".into()),
+        ]);
+        let stale_open = vec![
+            s0.clone(),
+            p(r#"{"kind": "sample", "ts": "2026-01-01T20:00:00Z"}"#),
+        ];
+        let late = vec![
+            with(&s0, vec![("ttl_s", 1800.into())]),
+            p(r#"{"kind": "budget_clear", "ts": "2026-01-01T20:00:00Z"}"#),
+        ];
+        for (label, rows) in [
+            ("stale open budget", stale_open),
+            ("late clear after known TTL", late),
+        ] {
             wt(&evp, &rows.iter().map(jline).collect::<String>())?;
             let stale = steps_by(&repro(&repo, &ev, &docker_old)?);
             st.ck(
@@ -3394,7 +5115,12 @@ fn sec_repro(st: &mut St, fx: &mut Fx) -> HR<()> {
 
 // ── 수집(원장 부재 이미지) ──
 fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let (ip, mnt, operator_root) = (fx.ip.clone(), fx.mnt.clone(), fx.operator_root.clone());
     let payload = fx.payload.clone();
@@ -3408,26 +5134,46 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
         wb(&env_path, &env_local)?;
         let local_payload = repo.join("payload_local_model_root");
         let local_result = coll(&repo, &ev, &local_payload, Some(&docker_old))?;
-        let exported = rt(&local_payload.join("artifacts/triplet").join(format!(".env.{cell}")))?;
+        let exported = rt(&local_payload
+            .join("artifacts/triplet")
+            .join(format!(".env.{cell}")))?;
         st.ck(
             "Docker local model-root export passes PII without changing measured source",
             !exported.contains(&operator_root)
                 && exported.contains("QUANT_MODEL_PATH=<manifest.quant_model_path>")
                 && rb(&env_path)? == env_local
-                && has(&local_result["slots"]["triplet"]["evidence"]["substituted"], "original env unchanged"),
+                && has(
+                    &local_result["slots"]["triplet"]["evidence"]["substituted"],
+                    "original env unchanged",
+                ),
         );
         let mut same = true;
-        for cpath in [out.join("configs").join(format!("{cell}.yaml")), out.join("configs").join(format!("{cell}.sh"))] {
+        for cpath in [
+            out.join("configs").join(format!("{cell}.yaml")),
+            out.join("configs").join(format!("{cell}.sh")),
+        ] {
             let nm = cpath.file_name().unwrap().to_string_lossy().to_string();
             same &= rb(&local_payload.join("artifacts/triplet").join(nm)).ok() == Some(rb(&cpath)?);
         }
-        st.ck("Docker model-root shaping does not rewrite container model YAML or launch script", same);
+        st.ck(
+            "Docker model-root shaping does not rewrite container model YAML or launch script",
+            same,
+        );
         let mut e2 = env_local.clone();
         e2.extend_from_slice(format!("OTHER_ROOT={operator_root}\n").as_bytes());
         wb(&env_path, &e2)?;
-        st.raises("Unknown Docker triplet operator data still fails closed", "HINT_ARTIFACT_PII", || {
-            coll(&repo, &ev, &repo.join("payload_unknown_operator_root"), Some(&docker_old))
-        });
+        st.raises(
+            "Unknown Docker triplet operator data still fails closed",
+            "HINT_ARTIFACT_PII",
+            || {
+                coll(
+                    &repo,
+                    &ev,
+                    &repo.join("payload_unknown_operator_root"),
+                    Some(&docker_old),
+                )
+            },
+        );
         Ok(())
     })(st);
     wb(&env_path, &env_original)?;
@@ -3435,30 +5181,59 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
     r?;
     let names = sset(&res["files"]);
     let n_has = |x: &str| names.contains(x);
-    st.ck("쓰인 source Dockerfile 포함", n_has("artifacts/build_recipe/Dockerfile.source-build"));
-    st.ck("★쓰이지 않은 wheel Dockerfile 제외", !n_has("artifacts/build_recipe/Dockerfile"));
+    st.ck(
+        "쓰인 source Dockerfile 포함",
+        n_has("artifacts/build_recipe/Dockerfile.source-build"),
+    );
+    st.ck(
+        "★쓰이지 않은 wheel Dockerfile 제외",
+        !n_has("artifacts/build_recipe/Dockerfile"),
+    );
     st.ck(
         "source-build 가 COPY 하는 requirements(제약 천장) 포함",
-        n_has("artifacts/build_recipe/requirements.txt") && sv(&res["slots"]["build_recipe"]["evidence"]["note"]).contains("constraint"),
+        n_has("artifacts/build_recipe/requirements.txt")
+            && sv(&res["slots"]["build_recipe"]["evidence"]["note"]).contains("constraint"),
     );
-    st.ck("★skip 패치 제외", !names.iter().any(|p| p.contains("50-port") || p.contains("55-deps")));
-    st.ck("미관측 패치는 포함", n_has("artifacts/build_patch_pre/60-ungated.sh") && n_has("artifacts/build_patch_post/10-shared.sh"));
+    st.ck(
+        "★skip 패치 제외",
+        !names
+            .iter()
+            .any(|p| p.contains("50-port") || p.contains("55-deps")),
+    );
+    st.ck(
+        "미관측 패치는 포함",
+        n_has("artifacts/build_patch_pre/60-ungated.sh")
+            && n_has("artifacts/build_patch_post/10-shared.sh"),
+    );
     st.ck(
         "★known non-patch 미포함",
-        !names.iter().any(|p| p.ends_with("PROVENANCE.json") || p.ends_with(".gitkeep") || p.ends_with("stray.txt")),
+        !names.iter().any(|p| {
+            p.ends_with("PROVENANCE.json") || p.ends_with(".gitkeep") || p.ends_with("stray.txt")
+        }),
     );
-    st.ck("serve_runner·arm_patch(서빙 경로 파생) 포함", n_has("artifacts/compose/serve_runner.sh") && n_has("artifacts/compose/arm_patch.sh"));
-    st.ck("★debug-init(디버그 프로필 전용) 제외", !n_has("artifacts/compose/debug-init.sh"));
+    st.ck(
+        "serve_runner·arm_patch(서빙 경로 파생) 포함",
+        n_has("artifacts/compose/serve_runner.sh") && n_has("artifacts/compose/arm_patch.sh"),
+    );
+    st.ck(
+        "★debug-init(디버그 프로필 전용) 제외",
+        !n_has("artifacts/compose/debug-init.sh"),
+    );
     let ct = _command_texts("    command:\n      - bash\n      - /app/configs/serve_runner.sh\n    env_file:\n      - envs/.env.cluster\n")?;
     st.ck(
         "★블록 꼴 command 도 러너 참조를 읽는다(한 줄 꼴만 읽으면 러너가 조용히 빠진다)",
-        _CONFIGS_REF().findall(&ct.join(" ")) == vec!["serve_runner.sh".to_string()],
+        _configs_ref().findall(&ct.join(" ")) == vec!["serve_runner.sh".to_string()],
     );
     st.ck(
         "env 형상 3종 + sub_recipe",
-        ["artifacts/compose/.env.cluster.template", "artifacts/compose/.env.interconnect.template", "artifacts/compose/.env.template", "artifacts/compose/sub_recipe.json"]
-            .iter()
-            .all(|x| n_has(x)),
+        [
+            "artifacts/compose/.env.cluster.template",
+            "artifacts/compose/.env.interconnect.template",
+            "artifacts/compose/.env.template",
+            "artifacts/compose/sub_recipe.json",
+        ]
+        .iter()
+        .all(|x| n_has(x)),
     );
     let cl = rt(&payload.join("artifacts/compose/.env.cluster.template"))?;
     let ic = rt(&payload.join("artifacts/compose/.env.interconnect.template"))?;
@@ -3468,19 +5243,51 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
         !cl.contains(&ip)
             && !cl.contains("node-sub-fixture")
             && !cl.contains("opfixture")
-            && ["MASTER_HOST_IP", "SLAVE_HOST_IP", "SSH_USER", "MAX_JOBS", "RAY_PORT"].iter().all(|k| cl.contains(&format!("{k}="))),
+            && [
+                "MASTER_HOST_IP",
+                "SLAVE_HOST_IP",
+                "SSH_USER",
+                "MAX_JOBS",
+                "RAY_PORT",
+            ]
+            .iter()
+            .all(|k| cl.contains(&format!("{k}="))),
     );
-    st.ck("interconnect 형상: ①env 치환 · ③invariant 유지", !ic.contains("enpfixture0") && ic.contains("NCCL_DEBUG=INFO"));
-    st.ck("★project .env: 운영자 경로 제거(키-축)", !pj.contains(&format!("{mnt}/")) && pj.contains("<manifest.nas_model_path>"));
-    let sr = crate::value::loads(&rt(&payload.join("artifacts/compose/sub_recipe.json"))?).map_err(|e| HintError::py("JSONDecodeError", e))?;
+    st.ck(
+        "interconnect 형상: ①env 치환 · ③invariant 유지",
+        !ic.contains("enpfixture0") && ic.contains("NCCL_DEBUG=INFO"),
+    );
+    st.ck(
+        "★project .env: 운영자 경로 제거(키-축)",
+        !pj.contains(&format!("{mnt}/")) && pj.contains("<manifest.nas_model_path>"),
+    );
+    let sr = crate::value::loads(&rt(&payload.join("artifacts/compose/sub_recipe.json"))?)
+        .map_err(|e| HintError::py("JSONDecodeError", e))?;
     st.ck(
         "★sub_recipe 에 mount 실값 없음",
-        !dumps(&sr).contains(&format!("{mnt}/")) && eqs(&sr["per_node_values"]["NAS_MODEL_PATH"], "<manifest.nas_model_path>"),
+        !dumps(&sr).contains(&format!("{mnt}/"))
+            && eqs(
+                &sr["per_node_values"]["NAS_MODEL_PATH"],
+                "<manifest.nas_model_path>",
+            ),
     );
-    let fwd: BTreeSet<String> = sr["env_forward"].items().iter().map(|r| r["key"].display()).collect();
+    let fwd: BTreeSet<String> = sr["env_forward"]
+        .items()
+        .iter()
+        .map(|r| r["key"].display())
+        .collect();
     st.ck(
         "sub_recipe 전달 목록 = slave_forward(스모크와 같은 함수)",
-        fwd == set_of(&["IMAGE_TAG", "BUILD_DOCKERFILE", "VLLM_REF", "BUILD_JOBS", "NAS_MODEL_PATH", "SLAVE_CONTAINER_NAME", "VLLM_PLE_MMAP", "VLLM_PLE_MMAP_DIR"]),
+        fwd == set_of(&[
+            "IMAGE_TAG",
+            "BUILD_DOCKERFILE",
+            "VLLM_REF",
+            "BUILD_JOBS",
+            "NAS_MODEL_PATH",
+            "SLAVE_CONTAINER_NAME",
+            "VLLM_PLE_MMAP",
+            "VLLM_PLE_MMAP_DIR",
+        ]),
     );
     st.ck(
         "K11 관측: slave CONFIG_FILE=default → 런타임 패치 미무장",
@@ -3488,17 +5295,31 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
             && sw(&sr["role_diff"]["slave_runtime_patch"], "not-armed")
             && sw(&sr["role_diff"]["master_runtime_patch"], "armed"),
     );
-    st.ck("serve_runner GPU 리터럴 \"2\"", eqs(&sr["role_diff"]["runner_gpu_join_literal"]["value"], "2"));
+    st.ck(
+        "serve_runner GPU 리터럴 \"2\"",
+        eqs(&sr["role_diff"]["runner_gpu_join_literal"]["value"], "2"),
+    );
     st.ck(
         "per_node_values: ①env 표지 · interconnect 템플릿",
         sv(&sr["per_node_values"]["MASTER_HOST_IP"]).starts_with('<')
-            && eqs(&sr["per_node_values"]["interconnect"], "artifacts/compose/.env.interconnect.template"),
+            && eqs(
+                &sr["per_node_values"]["interconnect"],
+                "artifacts/compose/.env.interconnect.template",
+            ),
     );
-    st.ck("parity = attestation 부재 → unobservable", eqs(&sr["parity_attestation"]["observed"], "unobservable"));
-    st.ck("결손: 원장 부재 기재", has(&res["missing"], "HINT_MISSING_BUILD_LEDGER"));
+    st.ck(
+        "parity = attestation 부재 → unobservable",
+        eqs(&sr["parity_attestation"]["observed"], "unobservable"),
+    );
+    st.ck(
+        "결손: 원장 부재 기재",
+        has(&res["missing"], "HINT_MISSING_BUILD_LEDGER"),
+    );
     st.ck(
         "슬롯 rationale 은 기계가 채우지 않는다(선언 = 저작자 몫)",
-        res["slots"].as_dict().is_some_and(|m| m.values().all(|r| r["rationale"].is_null())),
+        res["slots"]
+            .as_dict()
+            .is_some_and(|m| m.values().all(|r| r["rationale"].is_null())),
     );
     st.ck(
         "★원장 부재 패치 슬롯 = 1-signal(적용 미관측은 증거가 아니다)",
@@ -3508,24 +5329,60 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★skip 사유가 슬롯 excluded 에 남는다",
-        res["slots"]["build_patch_pre"]["excluded"].items().iter().any(|x| eqs(&x["file"], "50-port.sh") && sw(&x["why"], "skipped")),
+        res["slots"]["build_patch_pre"]["excluded"]
+            .items()
+            .iter()
+            .any(|x| eqs(&x["file"], "50-port.sh") && sw(&x["why"], "skipped")),
     );
     let vs = by(&res["value_status_candidates"], "knob");
-    st.ck("값의 지위: lockset kv_source=measured-clamp → tuned", eqs(&vs["kv-cache-memory-bytes"]["candidate_status"], "tuned"));
-    st.ck("값의 지위: batch_source=hand-lever → inherited 후보", eqs(&vs["max-num-seqs"]["candidate_status"], "inherited"));
+    st.ck(
+        "값의 지위: lockset kv_source=measured-clamp → tuned",
+        eqs(&vs["kv-cache-memory-bytes"]["candidate_status"], "tuned"),
+    );
+    st.ck(
+        "값의 지위: batch_source=hand-lever → inherited 후보",
+        eqs(&vs["max-num-seqs"]["candidate_status"], "inherited"),
+    );
     st.ck(
         "값의 지위: 주석 '승계' · auto=engine-default",
-        eqs(&vs["enforce-eager"]["candidate_status"], "inherited") && eqs(&vs["kv-cache-dtype"]["candidate_status"], "engine-default"),
+        eqs(&vs["enforce-eager"]["candidate_status"], "inherited")
+            && eqs(&vs["kv-cache-dtype"]["candidate_status"], "engine-default"),
     );
-    st.ck("★근거 없으면 후보를 지어내지 않는다", vs["max-model-len"].get("candidate_status").is_some_and(J::is_null));
+    st.ck(
+        "★근거 없으면 후보를 지어내지 않는다",
+        vs["max-model-len"]
+            .get("candidate_status")
+            .is_some_and(J::is_null),
+    );
     st.ck(
         "★주석 단어 '필수' 만 = declared-requirement ✗ → inherited + 문구(note · reason)",
         eqs(&vs["async-scheduling"]["candidate_status"], "inherited")
-            && eqs(&vs["async-scheduling"]["note"], COMMENT_ONLY_REQUIREMENT_NOTE)
-            && has(&vs["async-scheduling"]["reason"], COMMENT_ONLY_REQUIREMENT_NOTE)
-            && eqs(&vs["gpu-memory-utilization"]["candidate_status"], "inherited"),
+            && eqs(
+                &vs["async-scheduling"]["note"],
+                COMMENT_ONLY_REQUIREMENT_NOTE,
+            )
+            && has(
+                &vs["async-scheduling"]["reason"],
+                COMMENT_ONLY_REQUIREMENT_NOTE,
+            )
+            && eqs(
+                &vs["gpu-memory-utilization"]["candidate_status"],
+                "inherited",
+            ),
     );
-    let vs_l = by(&vsc(&repo, &with(&ev, vec![("lockset", with(&ev["lockset"], vec![("gmu_source", "target_gmu".into())]))]))?, "knob");
+    let vs_l = by(
+        &vsc(
+            &repo,
+            &with(
+                &ev,
+                vec![(
+                    "lockset",
+                    with(&ev["lockset"], vec![("gmu_source", "target_gmu".into())]),
+                )],
+            ),
+        )?,
+        "knob",
+    );
     st.ck(
         "★lockset 출처(target_gmu · 기록된 요구)는 declared-requirement 유지 — 주석 규칙이 덮지 않는다 · 문구 없음",
         eqs(&vs_l["gpu-memory-utilization"]["candidate_status"], "declared-requirement") && vs_l["gpu-memory-utilization"].get("note").is_none(),
@@ -3536,46 +5393,87 @@ fn sec_collect(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "COMMENT_ONLY_REQUIREMENT_NOTE 문구(공유 계약 · 글자 그대로)",
-        COMMENT_ONLY_REQUIREMENT_NOTE == "yaml 주석만 있음 — 관측된 실패가 있으면 declared-requirement",
+        COMMENT_ONLY_REQUIREMENT_NOTE
+            == "yaml 주석만 있음 — 관측된 실패가 있으면 declared-requirement",
     );
     st.ck(
         "★중첩 yaml 은 부모 노브 하나 · 따옴표 안 # 는 값",
-        vs.get("method").is_none() && eqs(&vs["url-ish"]["value"], "a#b") && has(&vs["speculative-config"]["value"], "num_speculative_tokens"),
+        vs.get("method").is_none()
+            && eqs(&vs["url-ish"]["value"], "a#b")
+            && has(&vs["speculative-config"]["value"], "num_speculative_tokens"),
     );
     let vk = keys(&vs);
     st.ck(
         "D-b 전송·신원 노브(model)는 value-status 후보에서 빠진다 · 튜닝 노브는 전부 남는다",
-        ["model", "host", "port", "served_model_name", "served-model-name"].iter().all(|k| !vk.contains(*k))
-            && ["max-model-len", "kv-cache-memory-bytes", "enforce-eager", "speculative-config"].iter().all(|k| vk.contains(*k)),
+        [
+            "model",
+            "host",
+            "port",
+            "served_model_name",
+            "served-model-name",
+        ]
+        .iter()
+        .all(|k| !vk.contains(*k))
+            && [
+                "max-model-len",
+                "kv-cache-memory-bytes",
+                "enforce-eager",
+                "speculative-config",
+            ]
+            .iter()
+            .all(|k| vk.contains(*k)),
     );
     st.ck(
         "D-b 제외 목록은 닫힌 4종(tripwire)",
-        VALUE_STATUS_EXCLUDED_KNOBS.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>() == set_of(&["model", "host", "port", "served-model-name"]),
+        VALUE_STATUS_EXCLUDED_KNOBS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<_>>()
+            == set_of(&["model", "host", "port", "served-model-name"]),
     );
     let ypath = out.join("configs").join(format!("{cell}.yaml"));
     let y0 = rt(&ypath)?;
-    wt(&ypath, &format!("{y0}max-num-batched-tokens: 8192   # 측정으로 고른 값\n"))?;
+    wt(
+        &ypath,
+        &format!("{y0}max-num-batched-tokens: 8192   # 측정으로 고른 값\n"),
+    )?;
     let vs15 = vsc(&repo, &ev);
     wt(&ypath, &y0)?;
     let vs15 = by(&vs15?, "knob");
     st.ck(
         "★F15 주석 단어 '측정' 만 = tuned ✗ → inherited + 스윕 기록 없음 문구",
-        eqs(&vs15["max-num-batched-tokens"]["candidate_status"], "inherited") && eqs(&vs15["max-num-batched-tokens"]["note"], COMMENT_ONLY_TUNED_NOTE),
+        eqs(
+            &vs15["max-num-batched-tokens"]["candidate_status"],
+            "inherited",
+        ) && eqs(
+            &vs15["max-num-batched-tokens"]["note"],
+            COMMENT_ONLY_TUNED_NOTE,
+        ),
     );
-    st.ck("F15 음성대조: lockset kv_source=measured-clamp(스윕 기록)은 tuned 유지", eqs(&vs15["kv-cache-memory-bytes"]["candidate_status"], "tuned"));
+    st.ck(
+        "F15 음성대조: lockset kv_source=measured-clamp(스윕 기록)은 tuned 유지",
+        eqs(&vs15["kv-cache-memory-bytes"]["candidate_status"], "tuned"),
+    );
     fx.res = res;
     Ok(())
 }
 
 /// `next(x[field] for x in rows if x[key] == val)` (Null when absent — Python would raise StopIteration).
 fn find_in(rows: &J, key: &str, val: &str) -> J {
-    rows.items().iter().find(|x| eqs(&x[key], val)).cloned().unwrap_or(J::Null)
+    rows.items()
+        .iter()
+        .find(|x| eqs(&x[key], val))
+        .cloned()
+        .unwrap_or(J::Null)
 }
 /// `{(r["phase"], r["file"]): r}` as `"phase\u{1f}file"` keys.
 fn by_pf(rows: &J) -> J {
     let mut m = Map::new();
     for r in rows.items() {
-        m.insert(format!("{}\u{1f}{}", r["phase"].display(), r["file"].display()), r.clone());
+        m.insert(
+            format!("{}\u{1f}{}", r["phase"].display(), r["file"].display()),
+            r.clone(),
+        );
     }
     J::Dict(m)
 }
@@ -3603,19 +5501,32 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
         "원장 관측 = observed · 메인 로컬 출처",
         eqs(&apn["status"], "observed") && sw(&apn["source"], "docker-image(main-local)"),
     );
-    st.ck("inline 패치 행", eqs(&byn["inline\u{1f}strip-hoist"]["result"], "skipped"));
+    st.ck(
+        "inline 패치 행",
+        eqs(&byn["inline\u{1f}strip-hoist"]["result"], "skipped"),
+    );
     let led_v = with(
         &ledger,
         vec![
             ("provenance", "measured(build-time, in-image)".into()),
             (
                 "vllm",
-                p(&format!(r#"{{"dist_version": "0.1.1.dev0+gfx", "git_sha": "{}", "describe": "v0.1.0", "direct_url": {{"x": 1}}}}"#, "e".repeat(40))),
+                p(&format!(
+                    r#"{{"dist_version": "0.1.1.dev0+gfx", "git_sha": "{}", "describe": "v0.1.0", "direct_url": {{"x": 1}}}}"#,
+                    "e".repeat(40)
+                )),
             ),
         ],
     );
     let lv_txt = dumps(&led_v);
-    let cv_ = ctx(&repo, &ev, Some(&_fake_docker(&[(id_pat, (0, "sha256:fx\n")), (run_pat, (0, &lv_txt))])))?;
+    let cv_ = ctx(
+        &repo,
+        &ev,
+        Some(&_fake_docker(&[
+            (id_pat, (0, "sha256:fx\n")),
+            (run_pat, (0, &lv_txt)),
+        ])),
+    )?;
     _applied(&cv_, true)?;
     let lv_ = _ledger_vllm_view(&cv_)?;
     let cn_ = ctx(&repo, &ev, Some(&docker_new))?;
@@ -3630,9 +5541,18 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★원장에 없는 파일(55) = not-in-ledger 로 싣지 않음",
-        apn["excluded"].items().iter().any(|x| eqs(&x["file"], "55-deps.sh") && sw(&x["why"], "not-in-ledger")),
+        apn["excluded"]
+            .items()
+            .iter()
+            .any(|x| eqs(&x["file"], "55-deps.sh") && sw(&x["why"], "not-in-ledger")),
     );
-    let led_ci = with(&ledger, vec![("context_inventory", p(r#"{"build_patch_pre": [".gitkeep"], "build_patch_post": [".gitkeep"]}"#))]);
+    let led_ci = with(
+        &ledger,
+        vec![(
+            "context_inventory",
+            p(r#"{"build_patch_pre": [".gitkeep"], "build_patch_post": [".gitkeep"]}"#),
+        )],
+    );
     let p55 = out.join("build_patches_src/55-deps.sh");
     let st55 = mtime_of(&p55)?;
     _set_mtime(&p55, "2026-01-01T00:00:00Z")?;
@@ -3640,16 +5560,28 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
         let ci_txt = dumps(&led_ci);
         let dk_ci = _fake_docker(&[
             (id_pat, (0, "sha256:fx\n")),
-            (&["image", "inspect", "--format", "{{.Created}}"], (0, "2026-10-14T01:45:19Z\n")),
+            (
+                &["image", "inspect", "--format", "{{.Created}}"],
+                (0, "2026-10-14T01:45:19Z\n"),
+            ),
             (run_pat, (0, &ci_txt)),
         ]);
-        let w_ci = find_in(&aset(&repo, &ev, &dk_ci)?["excluded"], "file", "55-deps.sh")["why"].clone();
+        let w_ci =
+            find_in(&aset(&repo, &ev, &dk_ci)?["excluded"], "file", "55-deps.sh")["why"].clone();
         let dk_old = _fake_docker(&[
             (id_pat, (0, "sha256:fx\n")),
-            (&["image", "inspect", "--format", "{{.Created}}"], (0, "2025-12-01T00:00:00Z\n")),
+            (
+                &["image", "inspect", "--format", "{{.Created}}"],
+                (0, "2025-12-01T00:00:00Z\n"),
+            ),
             (run_pat, (0, &led_txt)),
         ]);
-        let w_old = find_in(&aset(&repo, &ev, &dk_old)?["excluded"], "file", "55-deps.sh")["why"].clone();
+        let w_old = find_in(
+            &aset(&repo, &ev, &dk_old)?["excluded"],
+            "file",
+            "55-deps.sh",
+        )["why"]
+            .clone();
         Ok((w_ci, w_old))
     })();
     restore_mtime(&p55, st55)?;
@@ -3670,17 +5602,41 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★서브 셀은 메인 로컬 이미지를 보지 않는다",
-        sw(&aset(&repo, &with(&ev, vec![("node", "sub".into())]), &docker_new)?["probes"][1]["result"], "skipped(node=sub"),
+        sw(
+            &aset(&repo, &with(&ev, vec![("node", "sub".into())]), &docker_new)?["probes"][1]
+                ["result"],
+            "skipped(node=sub",
+        ),
     );
     let bad_ledger = with(&ledger, vec![("dockerfile", "Dockerfile".into())]);
     let bl_txt = dumps(&bad_ledger);
-    st.raises("★원장·셀 env 선택자 모순", "HINT_BUILD_SELECTOR_MISMATCH", || {
-        aset(&repo, &ev, &_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["run"], (0, &bl_txt))]))
-    });
+    st.raises(
+        "★원장·셀 env 선택자 모순",
+        "HINT_BUILD_SELECTOR_MISMATCH",
+        || {
+            aset(
+                &repo,
+                &ev,
+                &_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["run"], (0, &bl_txt))]),
+            )
+        },
+    );
     // ① attestation 원장이 로컬보다 먼저 · 노드 인식(main)
     let ev_att = with(
         &ev,
-        vec![("attestation", jd(&[("schema_version", 2.into()), ("nodes", jd(&[("sub", p(r#"{"build_ledger": {"patches": []}}"#)), ("main", jd(&[("build_ledger", ledger.clone())]))]))]))],
+        vec![(
+            "attestation",
+            jd(&[
+                ("schema_version", 2.into()),
+                (
+                    "nodes",
+                    jd(&[
+                        ("sub", p(r#"{"build_ledger": {"patches": []}}"#)),
+                        ("main", jd(&[("build_ledger", ledger.clone())])),
+                    ]),
+                ),
+            ]),
+        )],
     );
     let apa = aset(&repo, &ev_att, &_fake_docker(&[]))?;
     let host_like = format!("spark-{}", "a1b2c3");
@@ -3689,8 +5645,20 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
     att2.set(
         "nodes",
         jd(&[
-            ("main", jd(&[("node_id", host_like.as_str().into()), ("build_ledger", ledger.clone())])),
-            ("sub", jd(&[("node_id", host_like.as_str().into()), ("build_ledger", ledger.clone())])),
+            (
+                "main",
+                jd(&[
+                    ("node_id", host_like.as_str().into()),
+                    ("build_ledger", ledger.clone()),
+                ]),
+            ),
+            (
+                "sub",
+                jd(&[
+                    ("node_id", host_like.as_str().into()),
+                    ("build_ledger", ledger.clone()),
+                ]),
+            ),
         ]),
     );
     att2.set(
@@ -3701,35 +5669,70 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
     let sr2 = subr(&repo, &ev_att2)?;
     st.ck(
         "v2 parity 축별 판정 · ★노드 id 비유출",
-        eqs(&sr2["parity_attestation"]["observed"]["vllm_sha"]["verdict"], "equal") && !dumps(&sr2).contains(&host_like),
+        eqs(
+            &sr2["parity_attestation"]["observed"]["vllm_sha"]["verdict"],
+            "equal",
+        ) && !dumps(&sr2).contains(&host_like),
     );
     st.ck(
         "① attestation 원장 우선 · main 노드 선택",
-        eqs(&apa["status"], "observed") && ew(&apa["source"], "#main") && apa.get("per_node_patchsets").is_some(),
+        eqs(&apa["status"], "observed")
+            && ew(&apa["source"], "#main")
+            && apa.get("per_node_patchsets").is_some(),
     );
-    let asa = if apa["node_asymmetry"].truthy() { apa["node_asymmetry"].clone() } else { J::dict() };
+    let asa = if apa["node_asymmetry"].truthy() {
+        apa["node_asymmetry"].clone()
+    } else {
+        J::dict()
+    };
     st.ck(
         "★F2 cluster 원장 비대칭 = node_asymmetry(대표 main · 노드별 행 그대로 · note) · 합집합 ✗",
         eqs(&asa["representative"], "main")
             && asa["nodes"]["main"]["patches"].items().len() == 4
-            && asa["nodes"]["sub"]["patches"].as_list().is_some_and(|l| l.is_empty())
+            && asa["nodes"]["sub"]["patches"]
+                .as_list()
+                .is_some_and(|l| l.is_empty())
             && ew(&asa["nodes"]["sub"]["source"], "#sub")
             && eqs(&asa["note"], NODE_ASYMMETRY_NOTE)
             && apa["patches"].items().len() == 4,
     );
-    let main_l = p(r#"{"schema_version": 1, "dockerfile": "Dockerfile.source-build", "track": "source-build", "patches": [],
-                      "inline_patches": [{"name": "strip-hoist", "result": "skipped", "reason": "accepts hoist"}]}"#);
+    let main_l = p(
+        r#"{"schema_version": 1, "dockerfile": "Dockerfile.source-build", "track": "source-build", "patches": [],
+                      "inline_patches": [{"name": "strip-hoist", "result": "skipped", "reason": "accepts hoist"}]}"#,
+    );
     let ev_r = with(
         &ev,
-        vec![("attestation", jd(&[("schema_version", 2.into()), ("nodes", jd(&[("main", jd(&[("build_ledger", main_l)])), ("sub", jd(&[("build_ledger", ledger.clone())]))]))]))],
+        vec![(
+            "attestation",
+            jd(&[
+                ("schema_version", 2.into()),
+                (
+                    "nodes",
+                    jd(&[
+                        ("main", jd(&[("build_ledger", main_l)])),
+                        ("sub", jd(&[("build_ledger", ledger.clone())])),
+                    ]),
+                ),
+            ]),
+        )],
     );
     let apr = aset(&repo, &ev_r, &_fake_docker(&[]))?;
-    let asr = if apr["node_asymmetry"].truthy() { apr["node_asymmetry"].clone() } else { J::dict() };
+    let asr = if apr["node_asymmetry"].truthy() {
+        apr["node_asymmetry"].clone()
+    } else {
+        J::dict()
+    };
     let ex10 = sv(&find_in(&apr["excluded"], "file", "10-shared.sh")["why"]);
     let subrows: BTreeSet<(String, String, String)> = asr["nodes"]["sub"]["patches"]
         .items()
         .iter()
-        .map(|r| (r["phase"].display(), r["file"].display(), r["result"].display()))
+        .map(|r| {
+            (
+                r["phase"].display(),
+                r["file"].display(),
+                r["result"].display(),
+            )
+        })
         .collect();
     st.ck(
         "★F2 회귀 모양(메인 빈 슬롯 · 서브 post applied/pre skipped): 서브 원장 행이 사라지지 않는다 · 대표 밖 파일 사유 = 노드 비대칭(빌드 뒤 추가 ✗)",
@@ -3744,26 +5747,56 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
         "★F2 단계별 노드 비대칭 문장 = 노드마다 각각(대표 표지 · 행 없음 명시)",
         ptxt.contains("main(대표) 원장: 이 단계 행 없음")
             && ptxt.contains("sub 원장: applied 10-shared.sh")
-            && node_asymmetry_phase_text(&asr, "pre")?.unwrap_or_default().contains("skipped 50-port.sh"),
+            && node_asymmetry_phase_text(&asr, "pre")?
+                .unwrap_or_default()
+                .contains("skipped 50-port.sh"),
     );
-    let mut sl_r = p(r#"{"build_patch_post": {"files": [], "evidence": {"kind": "build-ledger", "note": "원장 관측"}}}"#);
+    let mut sl_r = p(
+        r#"{"build_patch_post": {"files": [], "evidence": {"kind": "build-ledger", "note": "원장 관측"}}}"#,
+    );
     let cr = ctx(&repo, &ev_r, Some(&_fake_docker(&[])))?;
     _slot_machine_reasons(&cr, &mut sl_r, &apr, &J::Null, "docker", &cr)?;
     st.ck(
         "★F2 슬롯 사유 = 대표 원장 사유 + 노드별 원장(실림·판정 기준 = 대표)",
-        sw(&sl_r["build_patch_post"]["machine_reason"], "적용 판정 없음 — 원장 관측 · 노드 비대칭(cluster)")
-            && has(&sl_r["build_patch_post"]["machine_reason"], "sub 원장: applied 10-shared.sh"),
+        sw(
+            &sl_r["build_patch_post"]["machine_reason"],
+            "적용 판정 없음 — 원장 관측 · 노드 비대칭(cluster)",
+        ) && has(
+            &sl_r["build_patch_post"]["machine_reason"],
+            "sub 원장: applied 10-shared.sh",
+        ),
     );
     let ev_eq = with(
         &ev,
-        vec![("attestation", jd(&[("schema_version", 2.into()), ("nodes", jd(&[("main", jd(&[("build_ledger", ledger.clone())])), ("sub", jd(&[("build_ledger", ledger.clone())]))]))]))],
+        vec![(
+            "attestation",
+            jd(&[
+                ("schema_version", 2.into()),
+                (
+                    "nodes",
+                    jd(&[
+                        ("main", jd(&[("build_ledger", ledger.clone())])),
+                        ("sub", jd(&[("build_ledger", ledger.clone())])),
+                    ]),
+                ),
+            ]),
+        )],
     );
     let ev_rm = with(&ev_r, vec![("node", "main".into())]);
     st.ck(
         "★F2 음성대조: 원장이 같으면 · cluster 가 아니면 비대칭 표지 없음",
-        aset(&repo, &ev_eq, &_fake_docker(&[]))?.get("node_asymmetry").is_none()
-            && aset(&repo, &ev_rm, &_fake_docker(&[]))?.get("node_asymmetry").is_none()
-            && sv(&find_in(&aset(&repo, &ev_rm, &_fake_docker(&[]))?["excluded"], "file", "10-shared.sh")["why"]).contains("빌드 뒤 추가"),
+        aset(&repo, &ev_eq, &_fake_docker(&[]))?
+            .get("node_asymmetry")
+            .is_none()
+            && aset(&repo, &ev_rm, &_fake_docker(&[]))?
+                .get("node_asymmetry")
+                .is_none()
+            && sv(&find_in(
+                &aset(&repo, &ev_rm, &_fake_docker(&[]))?["excluded"],
+                "file",
+                "10-shared.sh",
+            )["why"])
+            .contains("빌드 뒤 추가"),
     );
     let ev_att3 = with(
         &ev,
@@ -3786,8 +5819,13 @@ fn sec_ledger(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "★attestation 출처 = evidence 가 묶은 파일(셀 이름 파일 ✗)",
-        eqs(&apa3["probes"][0]["ref"], "output/multi/benchlog/attestation_fx-build.json")
-            && eqs(&subr(&repo, &ev_att3)?["parity_attestation"]["source"], "output/multi/benchlog/attestation_fx-build.json"),
+        eqs(
+            &apa3["probes"][0]["ref"],
+            "output/multi/benchlog/attestation_fx-build.json",
+        ) && eqs(
+            &subr(&repo, &ev_att3)?["parity_attestation"]["source"],
+            "output/multi/benchlog/attestation_fx-build.json",
+        ),
     );
     fx.ledger = ledger;
     Ok(())
@@ -3804,90 +5842,200 @@ fn jd(kv: &[(&str, J)]) -> J {
 
 // ── 적용 집합(원장 부재 · X9 재구성) ──
 fn sec_applied(st: &mut St, fx: &mut Fx) -> HR<()> {
-    let (repo, out, ev, cell) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone(), fx.cell.clone());
+    let (repo, out, ev, cell) = (
+        fx.repo.clone(),
+        fx.out.clone(),
+        fx.ev.clone(),
+        fx.cell.clone(),
+    );
     let docker_old = fx.docker_old.clone();
     let history = fx.history.clone();
     let ap = aset(&repo, &ev, &docker_old)?;
     let byf = by(&ap["patches"], "file");
-    st.ck("원장 부재 = unobservable", eqs(&ap["status"], "unobservable"));
+    st.ck(
+        "원장 부재 = unobservable",
+        eqs(&ap["status"], "unobservable"),
+    );
     st.ck(
         "★자기게이트 skip 재구성(실물 꼴 따옴표 기본값)",
-        eqs(&byf["50-port.sh"]["result"], "skipped") && eqs(&byf["50-port.sh"]["result_source"], "reconstructed(docker-history+gate)"),
+        eqs(&byf["50-port.sh"]["result"], "skipped")
+            && eqs(
+                &byf["50-port.sh"]["result_source"],
+                "reconstructed(docker-history+gate)",
+            ),
     );
-    st.ck("★뒤집기 게이트(55) 재구성 = 모든 게이트 변수 ≠ 1 일 때만 skip", eqs(&byf["55-deps.sh"]["result"], "skipped"));
-    st.ck("ungated = 적용 미관측", eqs(&byf["60-ungated.sh"]["result"], "unobserved"));
-    st.ck("★게이트 앞 부수효과 → skip 재구성 ✗(미관측)", eqs(&byf["58-effect-first.sh"]["result"], "unobserved"));
+    st.ck(
+        "★뒤집기 게이트(55) 재구성 = 모든 게이트 변수 ≠ 1 일 때만 skip",
+        eqs(&byf["55-deps.sh"]["result"], "skipped"),
+    );
+    st.ck(
+        "ungated = 적용 미관측",
+        eqs(&byf["60-ungated.sh"]["result"], "unobserved"),
+    );
+    st.ck(
+        "★게이트 앞 부수효과 → skip 재구성 ✗(미관측)",
+        eqs(&byf["58-effect-first.sh"]["result"], "unobserved"),
+    );
     st.ck(
         "★베이스 층 인자(NVIDIA_*·다른 값) 배제",
         jeq(&ap["reconstruction"]["build_args"], &p(r#"{"BUILD_JOBS": "8", "SM12X_PORT": "0", "SRC_DEPS_AUTHORITY": "0", "VLLM_REF": "v0.1.0"}"#)),
     );
     st.ck(
         "X10 post 라벨",
-        is_true(&byf["10-shared.sh"]["shared_image_input"]) && has(&byf["10-shared.sh"]["label"], "model-trigger"),
+        is_true(&byf["10-shared.sh"]["shared_image_input"])
+            && has(&byf["10-shared.sh"]["label"], "model-trigger"),
     );
     let exc: BTreeSet<(String, String)> = ap["excluded"]
         .items()
         .iter()
-        .map(|x| (x["file"].display(), x["why"].display().split('(').next().unwrap_or("").to_string()))
+        .map(|x| {
+            (
+                x["file"].display(),
+                x["why"]
+                    .display()
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
         .collect();
-    let want: BTreeSet<(String, String)> = [(".gitkeep", "known-non-patch"), ("PROVENANCE.json", "known-non-patch"), ("files/", "known-non-patch")]
-        .iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .collect();
-    st.ck("★.gitkeep·PROVENANCE.json·files/ 명시 건너뜀", want.is_subset(&exc));
-    st.ck("★규약 밖 이름은 소리내어 기재", exc.contains(&("stray.txt".to_string(), "nonconforming".to_string())));
+    let want: BTreeSet<(String, String)> = [
+        (".gitkeep", "known-non-patch"),
+        ("PROVENANCE.json", "known-non-patch"),
+        ("files/", "known-non-patch"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    st.ck(
+        "★.gitkeep·PROVENANCE.json·files/ 명시 건너뜀",
+        want.is_subset(&exc),
+    );
+    st.ck(
+        "★규약 밖 이름은 소리내어 기재",
+        exc.contains(&("stray.txt".to_string(), "nonconforming".to_string())),
+    );
     st.ck(
         "탐침 기록(attestation 부재 → 로컬 이미지 원장 없음 → 재구성 → 이미지 탐침)",
-        ap["probes"].items().iter().map(|p| p["tier"].display()).collect::<Vec<_>>() == ["attestation", "local-image", "reconstruction", "image-probe"]
+        ap["probes"]
+            .items()
+            .iter()
+            .map(|p| p["tier"].display())
+            .collect::<Vec<_>>()
+            == [
+                "attestation",
+                "local-image",
+                "reconstruction",
+                "image-probe",
+            ]
             && sw(&ap["probes"][1]["result"], "no-ledger"),
     );
     st.ck(
         "★image_probe 를 선언하지 않은 주입 실행기 = 탐침 건너뜀(create/cp/rm 0 · 읽기 전용)",
-        sw(&ap["probes"][3]["result"], "skipped(주입 실행기가 image_probe"),
+        sw(
+            &ap["probes"][3]["result"],
+            "skipped(주입 실행기가 image_probe",
+        ),
     );
-    let ap_rf = aset(&repo, &ev, &_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["run"], (125, "")), (&["history"], (0, &history))]))?;
-    st.ck("★docker 자신의 실패(125)는 '원장 없음' 이 아니다", eqs(&ap_rf["probes"][1]["result"], "docker-run-failed(rc=125)"));
+    let ap_rf = aset(
+        &repo,
+        &ev,
+        &_fake_docker(&[
+            (&["image", "inspect"], (0, "x")),
+            (&["run"], (125, "")),
+            (&["history"], (0, &history)),
+        ]),
+    )?;
+    st.ck(
+        "★docker 자신의 실패(125)는 '원장 없음' 이 아니다",
+        eqs(&ap_rf["probes"][1]["result"], "docker-run-failed(rc=125)"),
+    );
     let ap2 = aset(&repo, &ev, &_fake_docker(&[]))?;
-    st.ck("★빌드 인자 미관측 → skip 단정 ✗", ap2["patches"].items().iter().all(|r| eqs(&r["result"], "unobserved")));
+    st.ck(
+        "★빌드 인자 미관측 → skip 단정 ✗",
+        ap2["patches"]
+            .items()
+            .iter()
+            .all(|r| eqs(&r["result"], "unobserved")),
+    );
     let hist1 = history.replace("SM12X_PORT=0 SRC", "SM12X_PORT=1 SRC");
-    let ap3 = aset(&repo, &ev, &_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["history"], (0, &hist1))]))?;
+    let ap3 = aset(
+        &repo,
+        &ev,
+        &_fake_docker(&[
+            (&["image", "inspect"], (0, "x")),
+            (&["history"], (0, &hist1)),
+        ]),
+    )?;
     let b3 = by(&ap3["patches"], "file");
     st.ck(
         "★게이트 변수 1 → 미관측(55 는 뒤집기로 켜질 수 있다)",
-        eqs(&b3["50-port.sh"]["result"], "unobserved") && eqs(&b3["55-deps.sh"]["result"], "unobserved"),
+        eqs(&b3["50-port.sh"]["result"], "unobserved")
+            && eqs(&b3["55-deps.sh"]["result"], "unobserved"),
     );
-    wt(&out.join("build_patches_src/57-default-on.sh"), "#!/bin/bash\n: \"${FX_ON:=1}\"\nif [ \"${FX_ON}\" != \"1\" ]; then\n    exit 0\nfi\n")?;
+    wt(
+        &out.join("build_patches_src/57-default-on.sh"),
+        "#!/bin/bash\n: \"${FX_ON:=1}\"\nif [ \"${FX_ON}\" != \"1\" ]; then\n    exit 0\nfi\n",
+    )?;
     let dsb = rt(&out.join("Dockerfile.source-build"))?;
-    wt(&out.join("Dockerfile.source-build"), &dsb.replace("ARG BUILD_JOBS=16\n", "ARG BUILD_JOBS=16\nARG FX_ON=1\n"))?;
+    wt(
+        &out.join("Dockerfile.source-build"),
+        &dsb.replace("ARG BUILD_JOBS=16\n", "ARG BUILD_JOBS=16\nARG FX_ON=1\n"),
+    )?;
     let hist_on = history.replace("|4 VLLM_REF=v0.1.0", "|5 FX_ON= VLLM_REF=v0.1.0");
-    let ap_on = aset(&repo, &ev, &_fake_docker(&[(&["image", "inspect"], (0, "x")), (&["history"], (0, &hist_on))]))?;
+    let ap_on = aset(
+        &repo,
+        &ev,
+        &_fake_docker(&[
+            (&["image", "inspect"], (0, "x")),
+            (&["history"], (0, &hist_on)),
+        ]),
+    )?;
     let bon = by(&ap_on["patches"], "file");
     st.ck(
         "★빈 build-arg + `:=1` 기본값 → skip 단정 ✗(실효값 1)",
-        eqs(&bon["57-default-on.sh"]["result"], "unobserved") && eqs(&bon["50-port.sh"]["result"], "skipped"),
+        eqs(&bon["57-default-on.sh"]["result"], "unobserved")
+            && eqs(&bon["50-port.sh"]["result"], "skipped"),
     );
     rm(&out.join("build_patches_src/57-default-on.sh"))?;
     let dsb = rt(&out.join("Dockerfile.source-build"))?;
-    wt(&out.join("Dockerfile.source-build"), &dsb.replace("ARG FX_ON=1\n", ""))?;
+    wt(
+        &out.join("Dockerfile.source-build"),
+        &dsb.replace("ARG FX_ON=1\n", ""),
+    )?;
     let dg = format!("sha256:{}", "d".repeat(64));
     let (dg2, h2) = (dg.clone(), history.clone());
-    let docker_tag_only: Runner = Rc::new(move |argv: &[String], _t: u64| -> Result<Proc, RunFail> {
-        if argv.last().map(String::as_str) == Some(dg2.as_str()) || argv.contains(&dg2) {
-            return Ok(proc_(1, "", "No such image"));
-        }
-        if argv.get(1).map(String::as_str) == Some("history") {
-            return Ok(proc_(0, &h2, ""));
-        }
-        if argv.len() >= 3 && argv[1] == "image" && argv[2] == "inspect" {
-            return Ok(proc_(0, "sha256:other\n", ""));
-        }
-        Ok(proc_(1, "", ""))
-    });
-    let ev_dg = with(&ev, vec![("build_identity", jd(&[("image_tag", "easy-vllm:fx-source".into()), ("image_digest", dg.as_str().into())]))]);
+    let docker_tag_only: Runner =
+        Rc::new(move |argv: &[String], _t: u64| -> Result<Proc, RunFail> {
+            if argv.last().map(String::as_str) == Some(dg2.as_str()) || argv.contains(&dg2) {
+                return Ok(proc_(1, "", "No such image"));
+            }
+            if argv.get(1).map(String::as_str) == Some("history") {
+                return Ok(proc_(0, &h2, ""));
+            }
+            if argv.len() >= 3 && argv[1] == "image" && argv[2] == "inspect" {
+                return Ok(proc_(0, "sha256:other\n", ""));
+            }
+            Ok(proc_(1, "", ""))
+        });
+    let ev_dg = with(
+        &ev,
+        vec![(
+            "build_identity",
+            jd(&[
+                ("image_tag", "easy-vllm:fx-source".into()),
+                ("image_digest", dg.as_str().into()),
+            ]),
+        )],
+    );
     let ap_dg = aset(&repo, &ev_dg, &docker_tag_only)?;
     st.ck(
         "★태그가 다른 이미지를 가리켜도 측정 digest 로만 관측(skip 재구성 ✗)",
-        ap_dg["patches"].items().iter().all(|r| eqs(&r["result"], "unobserved"))
+        ap_dg["patches"]
+            .items()
+            .iter()
+            .all(|r| eqs(&r["result"], "unobserved"))
             && sw(&ap_dg["probes"][1]["result"], "image-absent-local")
             && eqs(&ap_dg["probes"][1]["image"], &dg)
             && eqs(&ap_dg["reconstruction"]["image"], &dg),
@@ -3895,7 +6043,10 @@ fn sec_applied(st: &mut St, fx: &mut Fx) -> HR<()> {
     let ap_dg2 = aset(&repo, &ev_dg, &docker_old)?;
     st.ck(
         "측정 digest 이미지의 history 로 재구성",
-        eqs(&by(&ap_dg2["patches"], "file")["50-port.sh"]["result"], "skipped") && has(&ap_dg2["reconstruction"]["build_args_source"], &dg),
+        eqs(
+            &by(&ap_dg2["patches"], "file")["50-port.sh"]["result"],
+            "skipped",
+        ) && has(&ap_dg2["reconstruction"]["build_args_source"], &dg),
     );
     let trip_w = jd(&[
         ("env", "output/multi/envs/.env.wheel".into()),
@@ -3903,15 +6054,27 @@ fn sec_applied(st: &mut St, fx: &mut Fx) -> HR<()> {
         ("sh", format!("output/multi/configs/{cell}.sh").into()),
     ]);
     let ev_w = with(&ev, vec![("triplet", trip_w.clone())]);
-    wt(&out.join("envs/.env.wheel"), "IMAGE_TAG=easy-vllm:fx-wheel\nBUILD_DOCKERFILE=Dockerfile\n")?;
+    wt(
+        &out.join("envs/.env.wheel"),
+        "IMAGE_TAG=easy-vllm:fx-wheel\nBUILD_DOCKERFILE=Dockerfile\n",
+    )?;
     let apw = aset(&repo, &ev_w, &docker_old)?;
     st.ck(
         "★wheel 트랙 패치 미실행(excluded_by_recipe)",
-        apw["patches"].items().is_empty() && apw["excluded"].items().iter().filter(|x| sw(&x["why"], "excluded_by_recipe")).count() == 5,
+        apw["patches"].items().is_empty()
+            && apw["excluded"]
+                .items()
+                .iter()
+                .filter(|x| sw(&x["why"], "excluded_by_recipe"))
+                .count()
+                == 5,
     );
     let wheel_text = rt(&out.join("Dockerfile"))?;
     wt(&out.join("build_patches/20-other.sh"), "#!/bin/bash\n")?;
-    wt(&out.join("Dockerfile"), &format!("{wheel_text}\nCOPY build_patches/10-shared.sh /tmp/build_patches/\n"))?;
+    wt(
+        &out.join("Dockerfile"),
+        &format!("{wheel_text}\nCOPY build_patches/10-shared.sh /tmp/build_patches/\n"),
+    )?;
     let file_copy = aset(&repo, &ev_w, &docker_old)?;
     let copy_excluded: BTreeSet<(String, String)> = file_copy["excluded"]
         .items()
@@ -3919,23 +6082,56 @@ fn sec_applied(st: &mut St, fx: &mut Fx) -> HR<()> {
         .filter(|r| sw(&r["why"], "excluded_by_recipe"))
         .map(|r| (r["phase"].display(), r["file"].display()))
         .collect();
-    st.ck("exact-file COPY is not falsely excluded", !copy_excluded.contains(&("post".into(), "10-shared.sh".into())));
-    let want: BTreeSet<(String, String)> = [("post", "20-other.sh"), ("pre", "50-port.sh"), ("pre", "55-deps.sh"), ("pre", "58-effect-first.sh"), ("pre", "60-ungated.sh")]
-        .iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .collect();
-    st.ck("exact-file COPY does not admit uncopied POST/PRE files", copy_excluded == want);
+    st.ck(
+        "exact-file COPY is not falsely excluded",
+        !copy_excluded.contains(&("post".into(), "10-shared.sh".into())),
+    );
+    let want: BTreeSet<(String, String)> = [
+        ("post", "20-other.sh"),
+        ("pre", "50-port.sh"),
+        ("pre", "55-deps.sh"),
+        ("pre", "58-effect-first.sh"),
+        ("pre", "60-ungated.sh"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    st.ck(
+        "exact-file COPY does not admit uncopied POST/PRE files",
+        copy_excluded == want,
+    );
     wt(&out.join("Dockerfile"), &wheel_text)?;
     rm(&out.join("build_patches/20-other.sh"))?;
     // ★결함 B(2026-10-10 · plan_26101017 · M2)
-    wt(&out.join("envs/.env.nosel"), "IMAGE_TAG=easy-vllm:fx-wheel\n")?;
-    let ev_ns = with(&ev, vec![("triplet", with(&trip_w, vec![("env", "output/multi/envs/.env.nosel".into())]))]);
-    let hsrc = format!("{}(VLLM_VERSION=0.8.0 · VLLM_REF 없음 → wheel Dockerfile)", crate::evidence::HISTORY_TRACK_MARK);
+    wt(
+        &out.join("envs/.env.nosel"),
+        "IMAGE_TAG=easy-vllm:fx-wheel\n",
+    )?;
+    let ev_ns = with(
+        &ev,
+        vec![(
+            "triplet",
+            with(
+                &trip_w,
+                vec![("env", "output/multi/envs/.env.nosel".into())],
+            ),
+        )],
+    );
+    let hsrc = format!(
+        "{}(VLLM_VERSION=0.8.0 · VLLM_REF 없음 → wheel Dockerfile)",
+        crate::evidence::HISTORY_TRACK_MARK
+    );
     let ev_h = with(
         &ev_ns,
         vec![(
             "build_identity",
-            with(&ev["build_identity"], vec![("dockerfile", "Dockerfile".into()), ("source", jd(&[("dockerfile", hsrc.as_str().into())]))]),
+            with(
+                &ev["build_identity"],
+                vec![
+                    ("dockerfile", "Dockerfile".into()),
+                    ("source", jd(&[("dockerfile", hsrc.as_str().into())])),
+                ],
+            ),
         )],
     );
     let sel_h = _build_selection(&ctx(&repo, &ev_h, Some(&docker_old))?, &J::Null)?;
@@ -3946,11 +6142,28 @@ fn sec_applied(st: &mut St, fx: &mut Fx) -> HR<()> {
     );
     st.ck(
         "결함 B 음성대조: history 관측 표지가 없으면 종전대로 compose 기본값",
-        eqs(&sel_c["dockerfile"], "Dockerfile.source-build") && eqs(&sel_c["dockerfile_source"], "compose-default:BUILD_DOCKERFILE"),
+        eqs(&sel_c["dockerfile"], "Dockerfile.source-build")
+            && eqs(
+                &sel_c["dockerfile_source"],
+                "compose-default:BUILD_DOCKERFILE",
+            ),
     );
-    wt(&out.join("envs/.env.nodf"), "IMAGE_TAG=easy-vllm:fx-x\nBUILD_DOCKERFILE=Dockerfile.absent\n")?;
-    let ev_nodf = with(&ev_w, vec![("triplet", with(&trip_w, vec![("env", "output/multi/envs/.env.nodf".into())]))]);
-    st.raises("★쓰인 Dockerfile 부재", "HINT_DOCKERFILE_ABSENT", || aset(&repo, &ev_nodf, &docker_old));
+    wt(
+        &out.join("envs/.env.nodf"),
+        "IMAGE_TAG=easy-vllm:fx-x\nBUILD_DOCKERFILE=Dockerfile.absent\n",
+    )?;
+    let ev_nodf = with(
+        &ev_w,
+        vec![(
+            "triplet",
+            with(&trip_w, vec![("env", "output/multi/envs/.env.nodf".into())]),
+        )],
+    );
+    st.raises(
+        "★쓰인 Dockerfile 부재",
+        "HINT_DOCKERFILE_ABSENT",
+        || aset(&repo, &ev_nodf, &docker_old),
+    );
     fx.ev_w = ev_w;
     Ok(())
 }

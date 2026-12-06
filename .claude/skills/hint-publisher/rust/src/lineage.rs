@@ -10,6 +10,8 @@
 //! them itself, so a change of the owner's pattern text is picked up and a vanished literal fails closed with
 //! `HINT_LINEAGE_GRAMMAR_DRIFT`. The owners' *functions* the original called (`is_dated_doc_basename`,
 //! `validate_topic`, `simlog_dirname` — TS semantics) are mirrored (`OWNER-MIRROR` markers below).
+type Narrator = (String, String, String);
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -24,7 +26,14 @@ use crate::{jd, re_static};
 // ── 계약 상수 ────────────────────────────────────────────────────────────────────────────────
 pub const SCHEMA_VERSION: i64 = 1;
 pub const DEFAULT_DEPTH: i64 = 4;
-pub const DEFAULT_ROOTS: [&str; 6] = ["docs/plan", "docs/devlog", "docs/testlog", "docs/report", "docs/benchmark", "docs/simlog"];
+pub const DEFAULT_ROOTS: [&str; 6] = [
+    "docs/plan",
+    "docs/devlog",
+    "docs/testlog",
+    "docs/report",
+    "docs/benchmark",
+    "docs/simlog",
+];
 pub const EXCLUDED_ROOTS: [&str; 4] = ["seed/", "sync_staging/", ".claude/", "CLAUDE.md"];
 pub const HEADER_LINES: usize = 12;
 pub const SWEEP_MAP_PREFIX: &str = "sweep_map";
@@ -35,12 +44,31 @@ pub const MODEL_PRIOR_SOURCE: &str = "model_prior_publication:";
 pub const MODEL_PRIOR_KINDS: [&str; 4] = ["plan", "devlog", "testlog", "report"];
 pub const TOOL_SOURCE_KIND: &str = "tool-source@rev";
 pub const TOOL_SNAPSHOT_DIR: &str = "inputs/sources";
-pub const DOCUMENT_KINDS: [&str; 9] =
-    ["plan", "devlog", "testlog", "request", "checklist", "report", "bench_report", "max_envelope", "sweep_map"];
-pub const DATA_KINDS: [&str; 7] = ["simlog", "certificate", "sweep_json", "engine_log", "raw_json", "raw_file", "raw_dir"];
+pub const DOCUMENT_KINDS: [&str; 9] = [
+    "plan",
+    "devlog",
+    "testlog",
+    "request",
+    "checklist",
+    "report",
+    "bench_report",
+    "max_envelope",
+    "sweep_map",
+];
+pub const DATA_KINDS: [&str; 7] = [
+    "simlog",
+    "certificate",
+    "sweep_json",
+    "engine_log",
+    "raw_json",
+    "raw_file",
+    "raw_dir",
+];
 pub const IDENTITY_MATCH_FIELDS: [&str; 4] = ["model", "gpu", "topology", "tp"];
 pub const RESOLUTIONS: [&str; 3] = ["exact", "unique", "ambiguous"];
-const TEXT_SUFFIXES: [&str; 8] = [".md", ".html", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".log"];
+const TEXT_SUFFIXES: [&str; 8] = [
+    ".md", ".html", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".log",
+];
 const STRIP_EXTS: [&str; 5] = [".md", ".html", ".yaml", ".yml", ".json"];
 const DOC_EXTS: [&str; 2] = [".md", ".html"];
 const NAME_EXTRA: &str = "_-+";
@@ -70,22 +98,43 @@ fn kind_rank(k: &str) -> i64 {
     }
 }
 
-re_static!(tool_snapshot_re, r"^inputs/sources/([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9a-f]{12})\z");
+re_static!(
+    tool_snapshot_re,
+    r"^inputs/sources/([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9a-f]{12})\z"
+);
 re_static!(tool_origin_re, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\z");
-re_static!(sweep_map_re, r"^sweep_map_(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\.(md|json)\z");
+re_static!(
+    sweep_map_re,
+    r"^sweep_map_(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\.(md|json)\z"
+);
 re_static!(simlog_modern_re, r"^(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\z");
 re_static!(simlog_legacy_re, r"^(\d{10})_(\d+)_(.+)\z");
-re_static!(simlog_token_re, r"(?<![A-Za-z0-9_])docs/simlog/(?P<tt>\d{10}|\d{8})(?![0-9])");
-re_static!(undated_path_re, r#"(?<![A-Za-z0-9_])docs/(?P<dir>[a-z_]+)/(?P<rest>[^\s`'"<>()\[\]|,;*]+)"#);
-re_static!(output_path_re, r#"(?<![A-Za-z0-9_./-])output/[a-z]+/benchlog/[^\s`'"<>()\[\]|,;*{}]+"#);
+re_static!(
+    simlog_token_re,
+    r"(?<![A-Za-z0-9_])docs/simlog/(?P<tt>\d{10}|\d{8})(?![0-9])"
+);
+re_static!(
+    undated_path_re,
+    r#"(?<![A-Za-z0-9_])docs/(?P<dir>[a-z_]+)/(?P<rest>[^\s`'"<>()\[\]|,;*]+)"#
+);
+re_static!(
+    output_path_re,
+    r#"(?<![A-Za-z0-9_./-])output/[a-z]+/benchlog/[^\s`'"<>()\[\]|,;*{}]+"#
+);
 re_static!(mmss_at_re, r"_(\d{2})_(\d{2})(?![0-9])");
 re_static!(supersede_mark_re, r"SUPERSEDED(?:-IN-PART)?");
-re_static!(header_label_re, r"^\s*>\s*\**([가-힣A-Za-z]+)\**\s*[:：]?\s*`?");
+re_static!(
+    header_label_re,
+    r"^\s*>\s*\**([가-힣A-Za-z]+)\**\s*[:：]?\s*`?"
+);
 re_static!(
     generic_doc_token_re,
     r#"(?<![A-Za-z0-9_])(?:docs/[a-z_]+/)?(?P<tok>[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)?_(?:\d{8}|NA)(?![0-9])(?:_[^\s`'"<>()\[\]|,;*§]+)?)"#
 );
-re_static!(bare_stem_re, r"^(?:[a-z][a-z0-9_]*_(?:\d{8}|NA)|\d{8}|\d{10})(?:_\d{2}_\d{2})?\z");
+re_static!(
+    bare_stem_re,
+    r"^(?:[a-z][a-z0-9_]*_(?:\d{8}|NA)|\d{8}|\d{10})(?:_\d{2}_\d{2})?\z"
+);
 re_static!(kst_token_re, r"^\d{8}\z");
 re_static!(docs_dir_prefix_re, r"docs/[a-z_]+/");
 re_static!(report_mmss_re, r"(\d{2})_(\d{2})_(.+)\z");
@@ -133,7 +182,9 @@ fn none_or_empty(v: Option<&J>) -> bool {
 
 /// `PurePosixPath(p).parts` without the root.
 fn pparts(p: &str) -> Vec<&str> {
-    p.split('/').filter(|x| !x.is_empty() && *x != ".").collect()
+    p.split('/')
+        .filter(|x| !x.is_empty() && *x != ".")
+        .collect()
 }
 /// `PurePosixPath(p).name`.
 fn pname(p: &str) -> String {
@@ -213,7 +264,7 @@ fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -244,7 +295,8 @@ fn os_exc_name(e: &std::io::Error) -> &'static str {
 }
 /// `Path.read_text(encoding="utf-8")`: `Err((exception type, str(exc)))`.
 fn read_text_strict(p: &Path) -> Result<String, (String, String)> {
-    let b = std::fs::read(p).map_err(|e| (os_exc_name(&e).to_string(), core::io_err_text(&e, p)))?;
+    let b =
+        std::fs::read(p).map_err(|e| (os_exc_name(&e).to_string(), core::io_err_text(&e, p)))?;
     match String::from_utf8(b) {
         Ok(s) => Ok(universal_newlines(s)),
         Err(e) => {
@@ -263,7 +315,11 @@ fn read_text_strict(p: &Path) -> Result<String, (String, String)> {
                 }
                 Some(_) => {
                     let valid_start = matches!(b0, 0xC2..=0xF4);
-                    let why = if valid_start { "invalid continuation byte" } else { "invalid start byte" };
+                    let why = if valid_start {
+                        "invalid continuation byte"
+                    } else {
+                        "invalid start byte"
+                    };
                     format!("'utf-8' codec can't decode byte 0x{b0:02x} in position {pos}: {why}")
                 }
             };
@@ -336,7 +392,8 @@ fn own_checkout() -> PathBuf {
     s.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(s)
 }
 
-const DRIFT_REMEDY: &str = "명명 SSOT가 바뀌었다 — 현재 체크아웃에서 hint를 다시 빌드하고 공개 문법을 확인한다.";
+const DRIFT_REMEDY: &str =
+    "명명 SSOT가 바뀌었다 — 현재 체크아웃에서 hint를 다시 빌드하고 공개 문법을 확인한다.";
 
 fn owner_missing<T>(rel: &str) -> HR<T> {
     fail(
@@ -347,7 +404,9 @@ fn owner_missing<T>(rel: &str) -> HR<T> {
 }
 
 fn prose_grammar_matches(source: &str) -> bool {
-    use wiki_desk::doc_naming::{DATED_DOC_PATTERN, DATED_DOC_TYPES, REPORT_PATTERN, TOPIC_PATTERN, UTC_PATTERN};
+    use wiki_desk::doc_naming::{
+        DATED_DOC_PATTERN, DATED_DOC_TYPES, REPORT_PATTERN, TOPIC_PATTERN, UTC_PATTERN,
+    };
     let constant = |name| {
         source.lines().find_map(|line| {
             let (declaration, value) = line.strip_prefix("pub const ")?.split_once(" = ")?;
@@ -357,11 +416,17 @@ fn prose_grammar_matches(source: &str) -> bool {
     let source_types = constant("DATED_DOC_TYPES")
         .and_then(|value| agent_runtime_support::serde_json::from_str::<Vec<String>>(value).ok());
     source_types.is_some_and(|types| types == DATED_DOC_TYPES)
-        && [("TOPIC_PATTERN", TOPIC_PATTERN), ("DATED_DOC_PATTERN", DATED_DOC_PATTERN),
-            ("REPORT_PATTERN", REPORT_PATTERN), ("UTC_PATTERN", UTC_PATTERN)]
-            .iter().all(|(name, pattern)| {
-                constant(name).and_then(|value| value.strip_prefix("r\"")?.strip_suffix('"')) == Some(*pattern)
-            })
+        && [
+            ("TOPIC_PATTERN", TOPIC_PATTERN),
+            ("DATED_DOC_PATTERN", DATED_DOC_PATTERN),
+            ("REPORT_PATTERN", REPORT_PATTERN),
+            ("UTC_PATTERN", UTC_PATTERN),
+        ]
+        .iter()
+        .all(|(name, pattern)| {
+            constant(name).and_then(|value| value.strip_prefix("r\"")?.strip_suffix('"'))
+                == Some(*pattern)
+        })
 }
 
 /// `_BENCH_NAME_RE = _re.compile(r"..." r"...")` raw-string pieces of the Python source.
@@ -439,12 +504,20 @@ fn rs_bench_as_py(src: &str) -> Option<String> {
     if n != names.len() {
         return None;
     }
-    let dict: Vec<String> = pairs.iter().map(|(k, e)| format!("\"{k}\": \"{e}\"")).collect();
-    Some(format!("BENCH_KIND_DEFAULT_EXT = {{{}}}\n_BENCH_NAME_RE = _re.compile(r\"{out}\")\n", dict.join(", ")))
+    let dict: Vec<String> = pairs
+        .iter()
+        .map(|(k, e)| format!("\"{k}\": \"{e}\""))
+        .collect();
+    Some(format!(
+        "BENCH_KIND_DEFAULT_EXT = {{{}}}\n_BENCH_NAME_RE = _re.compile(r\"{out}\")\n",
+        dict.join(", ")
+    ))
 }
 
 fn py_bench_kinds(src: &str) -> Option<Vec<String>> {
-    let line = src.lines().find(|l| l.starts_with("BENCH_KIND_DEFAULT_EXT = {"))?;
+    let line = src
+        .lines()
+        .find(|l| l.starts_with("BENCH_KIND_DEFAULT_EXT = {"))?;
     let body = &line[line.find('{')? + 1..line.rfind('}')?];
     let mut out = Vec::new();
     for item in body.split(',') {
@@ -478,16 +551,29 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
         return owner_missing(core::REL_DOC_NAMING_RS);
     }
     let bench_src = {
-        let rs = core::read_text(&bench_rs)
-            .or_else(|e| fail("HINT_OWNER_MODULE_IMPORT_FAILED", format!("{REL_BENCH_NAMING_RS} import 실패: {e}"), None))?;
+        let rs = core::read_text(&bench_rs).or_else(|e| {
+            fail(
+                "HINT_OWNER_MODULE_IMPORT_FAILED",
+                format!("{REL_BENCH_NAMING_RS} import 실패: {e}"),
+                None,
+            )
+        })?;
         rs_bench_as_py(&rs).unwrap_or_default()
     };
-    let prose_source = core::read_text(&prose_path)
-        .or_else(|e| fail("HINT_OWNER_MODULE_IMPORT_FAILED", format!("{} import 실패: {e}", core::REL_DOC_NAMING_RS), None))?;
+    let prose_source = core::read_text(&prose_path).or_else(|e| {
+        fail(
+            "HINT_OWNER_MODULE_IMPORT_FAILED",
+            format!("{} import 실패: {e}", core::REL_DOC_NAMING_RS),
+            None,
+        )
+    })?;
     if !prose_grammar_matches(&prose_source) {
         return fail(
             "HINT_LINEAGE_GRAMMAR_DRIFT",
-            format!("{} 의 명명 상수가 실행 코드와 다르다", core::REL_DOC_NAMING_RS),
+            format!(
+                "{} 의 명명 상수가 실행 코드와 다르다",
+                core::REL_DOC_NAMING_RS
+            ),
             Some(DRIFT_REMEDY),
         );
     }
@@ -504,22 +590,33 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
     if !absent.is_empty() {
         return fail(
             "HINT_LINEAGE_GRAMMAR_DRIFT",
-            format!("{} 에 계보가 쓰는 명명 심볼이 없다: {}", REL_BENCH_NAMING_RS, J::from(absent).repr()),
+            format!(
+                "{} 에 계보가 쓰는 명명 심볼이 없다: {}",
+                REL_BENCH_NAMING_RS,
+                J::from(absent).repr()
+            ),
             Some(DRIFT_REMEDY),
         );
     }
     use wiki_desk::doc_naming::{DATED_DOC_PATTERN, DATED_DOC_TYPES, REPORT_PATTERN};
     let compile = regex::legacy_pattern;
     let drift_compile = |what: &str, e: String| -> HintError {
-        HintError::new("HINT_LINEAGE_GRAMMAR_DRIFT", format!("명명 SSOT 정규식을 컴파일할 수 없다({what}): {e}"), Some(DRIFT_REMEDY))
+        HintError::new(
+            "HINT_LINEAGE_GRAMMAR_DRIFT",
+            format!("명명 SSOT 정규식을 컴파일할 수 없다({what}): {e}"),
+            Some(DRIFT_REMEDY),
+        )
     };
     // The Python shim: `re.compile(js.replace("(?<", "(?P<"))`.
-    let dated_re = compile(&DATED_DOC_PATTERN.replace("(?<", "(?P<")).map_err(|e| drift_compile("dated_doc", e))?;
+    let dated_re = compile(&DATED_DOC_PATTERN.replace("(?<", "(?P<"))
+        .map_err(|e| drift_compile("dated_doc", e))?;
     let report_re = compile(REPORT_PATTERN).map_err(|e| drift_compile("report", e))?;
     let bench_re = compile(&bench_pat.unwrap()).map_err(|e| drift_compile("_BENCH_NAME_RE", e))?;
     let dg = group_names(&dated_re);
     let bg = group_names(&bench_re);
-    if !(dg.contains("hour") && dg.contains("topic")) || !["tok", "mm", "ss", "combo"].iter().all(|n| bg.contains(*n)) {
+    if !(dg.contains("hour") && dg.contains("topic"))
+        || !["tok", "mm", "ss", "combo"].iter().all(|n| bg.contains(*n))
+    {
         return fail(
             "HINT_LINEAGE_GRAMMAR_DRIFT",
             "명명 SSOT 정규식의 그룹 이름이 바뀌었다(hour/topic · tok/mm/ss/combo)",
@@ -631,7 +728,15 @@ fn kst_parts_to_utc(tt: &str, mm: &str, ss: &str) -> Option<String> {
     let part = |a: usize, b: usize| ascii_num(&t[a..b].iter().collect::<String>());
     let (yy, mo, d, h) = (part(0, 2)?, part(2, 4)?, part(4, 6)?, part(6, 8)?);
     let (mi, s) = (ascii_num(mm)?, ascii_num(ss)?);
-    let text = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", 2000 + yy, mo, d, h, mi, s);
+    let text = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        2000 + yy,
+        mo,
+        d,
+        h,
+        mi,
+        s
+    );
     let c = core::parse_civil(&text)?;
     if c.second > 59 {
         return None;
@@ -639,12 +744,24 @@ fn kst_parts_to_utc(tt: &str, mm: &str, ss: &str) -> Option<String> {
     Some(core::Civil::from_epoch(c.epoch() - 9 * 3600).iso() + "Z")
 }
 
-fn simlog_conformant(name: &str, tt: &str, mm: Option<&str>, ss: Option<&str>, topic: &str) -> bool {
-    let Some(utc) = kst_parts_to_utc(tt, mm.unwrap_or("00"), ss.unwrap_or("00")) else { return false };
+fn simlog_conformant(
+    name: &str,
+    tt: &str,
+    mm: Option<&str>,
+    ss: Option<&str>,
+    topic: &str,
+) -> bool {
+    let Some(utc) = kst_parts_to_utc(tt, mm.unwrap_or("00"), ss.unwrap_or("00")) else {
+        return false;
+    };
     let occupied = format!("{tt}_{topic}");
     let existing = [occupied.as_str()];
-    wiki_desk::doc_naming::simlog_dirname(&utc.into(), &topic.into(), if mm.is_none() { &[] } else { &existing })
-        .is_ok_and(|actual| actual == name)
+    wiki_desk::doc_naming::simlog_dirname(
+        &utc.into(),
+        &topic.into(),
+        if mm.is_none() { &[] } else { &existing },
+    )
+    .is_ok_and(|actual| actual == name)
 }
 
 /// `_ev(ev, name)`.
@@ -690,10 +807,17 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
     let name = pname(&p);
     let parent = pparent_name(&p);
     let stem = _strip_ext(&name);
-    let mut out = Info { stem: stem.clone(), ext: ext_of(&name), ..Default::default() };
-    if g.dated_types.iter().any(|t| *t == parent) {
+    let mut out = Info {
+        stem: stem.clone(),
+        ext: ext_of(&name),
+        ..Default::default()
+    };
+    if g.dated_types.contains(&parent) {
         let m = g.dated_re.match_at_start(&name);
-        if let (Some(m), true) = (&m, wiki_desk::doc_naming::is_dated_doc_basename(&parent, &name)) {
+        if let (Some(m), true) = (
+            &m,
+            wiki_desk::doc_naming::is_dated_doc_basename(&parent, &name),
+        ) {
             let hour = m.name("hour").unwrap();
             let topic = m.name("topic").unwrap();
             let mid = &name[hour.end()..topic.start()];
@@ -702,7 +826,11 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
             out.prefix = Some(parent.clone());
             out.token = Some(hour.as_str().to_string());
             out.yymmddhh = Some(hour.as_str().to_string());
-            out.mmss = if mmss.is_empty() { None } else { Some(mmss.to_string()) };
+            out.mmss = if mmss.is_empty() {
+                None
+            } else {
+                Some(mmss.to_string())
+            };
             out.topic = Some(topic.as_str().to_string());
         } else if name.ends_with(".md") {
             out.kind = Some(parent.clone());
@@ -750,17 +878,31 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
             let kraw = &name[..tokm.start() - 1];
             if g.bench_kinds.iter().any(|k| k == kraw) {
                 let tok = tokm.as_str().to_string();
-                out.kind = Some(if kraw == "benchmark" { "certificate".to_string() } else { kraw.to_string() });
+                out.kind = Some(if kraw == "benchmark" {
+                    "certificate".to_string()
+                } else {
+                    kraw.to_string()
+                });
                 out.prefix = Some(kraw.to_string());
                 out.yymmddhh = if tok == "NA" { None } else { Some(tok.clone()) };
                 out.token = Some(tok);
-                out.mmss = m.name("mm").map(|mm| format!("{}_{}", mm.as_str(), m.name("ss").map(|x| x.as_str()).unwrap_or("")));
+                out.mmss = m.name("mm").map(|mm| {
+                    format!(
+                        "{}_{}",
+                        mm.as_str(),
+                        m.name("ss").map(|x| x.as_str()).unwrap_or("")
+                    )
+                });
                 out.topic = m.name("combo").map(|x| x.as_str().to_string());
             }
             return out;
         }
         if let Some(m) = sweep_map_re().match_at_start(&name) {
-            out.kind = Some(if &m[5] == "md" { "sweep_map".into() } else { "sweep_json".into() });
+            out.kind = Some(if &m[5] == "md" {
+                "sweep_map".into()
+            } else {
+                "sweep_json".into()
+            });
             out.prefix = Some(SWEEP_MAP_PREFIX.into());
             out.token = Some(m[1].to_string());
             out.yymmddhh = Some(m[1].to_string());
@@ -779,7 +921,9 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
             out.prefix = Some("simlog".into());
             out.token = Some(tt.clone());
             out.yymmddhh = Some(tt.clone());
-            out.mmss = mm.as_ref().map(|a| format!("{a}_{}", ss.clone().unwrap_or_default()));
+            out.mmss = mm
+                .as_ref()
+                .map(|a| format!("{a}_{}", ss.clone().unwrap_or_default()));
             out.legacy = !simlog_conformant(&name, &tt, mm.as_deref(), ss.as_deref(), &topic);
             out.topic = Some(topic);
             return out;
@@ -814,8 +958,6 @@ struct Node {
     mmss: Option<String>,
     stem: String,
     ext: String,
-    #[allow(dead_code)]
-    is_dir: bool,
 }
 
 impl Node {
@@ -897,12 +1039,26 @@ impl SiblingFilter {
             .filter(|k| !k.is_null() && clen(py_strip(&pystr(k))) >= 2)
             .map(|k| py_strip(&pystr(k)).to_lowercase())
             .collect();
-        let parts: BTreeSet<String> =
-            keys.iter().flat_map(|k| sep_split_re().split(k)).filter(|t| clen(t) >= 2).collect();
+        let parts: BTreeSet<String> = keys
+            .iter()
+            .flat_map(|k| sep_split_re().split(k))
+            .filter(|t| clen(t) >= 2)
+            .collect();
         let all: BTreeSet<String> = keys.union(&parts).cloned().collect();
         let keys: Vec<String> = all.into_iter().collect();
-        let pats = axis_patterns(keys.iter().map(|k| J::Str(k.clone())).collect::<Vec<_>>().as_slice());
-        SiblingFilter { parts, keys, pats, excluded: BTreeMap::new(), kept: BTreeSet::new() }
+        let pats = axis_patterns(
+            keys.iter()
+                .map(|k| J::Str(k.clone()))
+                .collect::<Vec<_>>()
+                .as_slice(),
+        );
+        SiblingFilter {
+            parts,
+            keys,
+            pats,
+            excluded: BTreeMap::new(),
+            kept: BTreeSet::new(),
+        }
     }
 }
 
@@ -914,7 +1070,12 @@ fn axis_patterns(tokens: &[J]) -> Vec<AxisPat> {
         .collect();
     let mut out = Vec::new();
     for t in set {
-        let body: Vec<String> = dash_us_re().split(&t).into_iter().filter(|p| !p.is_empty()).map(|p| rx_escape(&p)).collect();
+        let body: Vec<String> = dash_us_re()
+            .split(&t)
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| rx_escape(&p))
+            .collect();
         if !body.is_empty() {
             let p = format!("(?i)(?<![0-9a-z]){}(?![0-9a-z])", body.join("[-_]"));
             out.push((t, Rc::new(Re::new(&p))));
@@ -934,7 +1095,7 @@ struct Corpus {
     roots_absent: Vec<String>,
     text_cache: RefCell<HashMap<String, String>>,
     mentions_cache: RefCell<HashMap<String, Vec<Mention>>>,
-    narrators_cache: RefCell<Option<BTreeMap<String, Vec<(String, String, String)>>>>,
+    narrators_cache: RefCell<Option<BTreeMap<String, Vec<Narrator>>>>,
     slug_cache: RefCell<HashMap<(String, String), bool>>,
     stem_re: Re,
 }
@@ -957,8 +1118,14 @@ fn rglob(d: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(d, &mut out);
     out.sort_by(|a, b| {
-        let pa: Vec<String> = a.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        let pb: Vec<String> = b.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let pa: Vec<String> = a
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let pb: Vec<String> = b
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
         pa.cmp(&pb)
     });
     out
@@ -967,7 +1134,11 @@ fn rglob(d: &Path) -> Vec<PathBuf> {
 /// Relative posix path of `f` below `base` (both built from the same root).
 fn rel_below(f: &Path, base: &Path) -> Vec<String> {
     f.strip_prefix(base)
-        .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+        .map(|r| {
+            r.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1010,7 +1181,16 @@ impl Corpus {
             }
             let dir_nodes = pname(&root) == "simlog";
             let mut children: Vec<(String, bool)> = std::fs::read_dir(&d)
-                .map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir())).collect())
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| {
+                            (
+                                e.file_name().to_string_lossy().into_owned(),
+                                e.path().is_dir(),
+                            )
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             children.sort();
             for (name, is_dir) in children {
@@ -1030,9 +1210,10 @@ impl Corpus {
         let mut pv: Vec<String> = prefixes.into_iter().collect();
         pv.sort_by(|a, b| clen(b).cmp(&clen(a)).then(a.cmp(b)));
         let alt: Vec<String> = pv.iter().map(|p| rx_escape(p)).collect();
-        c.stem_re = Re::new(
-            &format!(r"(?<![A-Za-z0-9_])(?:docs/(?P<dir>[a-z_]+)/)?(?P<pfx>{})_(?P<tt>\d{{8}}|NA)(?![0-9])", alt.join("|")),
-        );
+        c.stem_re = Re::new(&format!(
+            r"(?<![A-Za-z0-9_])(?:docs/(?P<dir>[a-z_]+)/)?(?P<pfx>{})_(?P<tt>\d{{8}}|NA)(?![0-9])",
+            alt.join("|")
+        ));
         Ok(c)
     }
 
@@ -1058,13 +1239,19 @@ impl Corpus {
             mmss: info.mmss,
             stem: info.stem,
             ext: info.ext,
-            is_dir,
         };
         match (&node.prefix, &node.token) {
             (Some(p), Some(t)) if !p.is_empty() && !t.is_empty() => {
-                self.by_key.entry((p.clone(), t.clone())).or_default().push(rel_path.to_string());
+                self.by_key
+                    .entry((p.clone(), t.clone()))
+                    .or_default()
+                    .push(rel_path.to_string());
             }
-            _ => self.undated.entry(pparent_name(rel_path)).or_default().push(rel_path.to_string()),
+            _ => self
+                .undated
+                .entry(pparent_name(rel_path))
+                .or_default()
+                .push(rel_path.to_string()),
         }
         self.nodes.insert(rel_path.to_string(), node.clone());
         Some(node)
@@ -1090,13 +1277,18 @@ impl Corpus {
                 Err(e) => {
                     return fail(
                         "HINT_LINEAGE_DOC_UNREADABLE",
-                        format!("계보 입력 문서를 읽을 수 없다: {rel_path}: {}", core::io_err_text(&e, &p)),
+                        format!(
+                            "계보 입력 문서를 읽을 수 없다: {rel_path}: {}",
+                            core::io_err_text(&e, &p)
+                        ),
                         None,
                     )
                 }
             }
         };
-        self.text_cache.borrow_mut().insert(rel_path.to_string(), t.clone());
+        self.text_cache
+            .borrow_mut()
+            .insert(rel_path.to_string(), t.clone());
         Ok(t)
     }
 
@@ -1109,7 +1301,10 @@ impl Corpus {
         let mut hit = false;
         if p.is_dir() {
             for f in rglob(&p) {
-                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 if f.is_file() && TEXT_SUFFIXES.contains(&py_suffix(&name)) {
                     match read_text_replace(&f) {
                         Ok(t) => {
@@ -1121,7 +1316,11 @@ impl Corpus {
                         Err(e) => {
                             return fail(
                                 "HINT_LINEAGE_DOC_UNREADABLE",
-                                format!("계보 후보를 읽을 수 없다: {}: {}", core::posix(&f), core::io_err_text(&e, &f)),
+                                format!(
+                                    "계보 후보를 읽을 수 없다: {}: {}",
+                                    core::posix(&f),
+                                    core::io_err_text(&e, &f)
+                                ),
                                 None,
                             )
                         }
@@ -1135,16 +1334,36 @@ impl Corpus {
         Ok(hit)
     }
 
-    fn pick(&self, text: &str, start: usize, after_tt: usize, cands: &[String]) -> Option<Resolved> {
+    fn pick(
+        &self,
+        text: &str,
+        start: usize,
+        after_tt: usize,
+        cands: &[String],
+    ) -> Option<Resolved> {
         let mut sorted: Vec<&String> = cands.iter().collect();
-        sorted.sort_by(|a, b| clen(&self.nodes[*b].stem).cmp(&clen(&self.nodes[*a].stem)).then(a.cmp(b)));
+        sorted.sort_by(|a, b| {
+            clen(&self.nodes[*b].stem)
+                .cmp(&clen(&self.nodes[*a].stem))
+                .then(a.cmp(b))
+        });
         for c in sorted {
             let st = &self.nodes[c].stem;
-            if text[start..].starts_with(st.as_str()) && !is_name_char(char_at(text, start + st.len())) {
-                let mut twins: Vec<String> = cands.iter().filter(|x| self.nodes[*x].stem == *st).cloned().collect();
+            if text[start..].starts_with(st.as_str())
+                && !is_name_char(char_at(text, start + st.len()))
+            {
+                let mut twins: Vec<String> = cands
+                    .iter()
+                    .filter(|x| self.nodes[*x].stem == *st)
+                    .cloned()
+                    .collect();
                 if twins.len() > 1 {
                     let ext = ext_at(text, start + st.len());
-                    let f: Vec<String> = twins.iter().filter(|x| self.nodes[*x].ext == ext).cloned().collect();
+                    let f: Vec<String> = twins
+                        .iter()
+                        .filter(|x| self.nodes[*x].ext == ext)
+                        .cloned()
+                        .collect();
                     if !f.is_empty() {
                         twins = f;
                     }
@@ -1159,9 +1378,13 @@ impl Corpus {
             mmss = Some(format!("{}_{}", &m[1], &m[2]));
             pos += m.get(0).unwrap().end();
         }
-        let topic_carrying = char_at(text, pos) == Some('_') && is_name_char(char_at(text, pos + 1));
-        let mut sib: Vec<String> =
-            cands.iter().filter(|c| mmss.is_none() || self.nodes[*c].mmss == mmss).cloned().collect();
+        let topic_carrying =
+            char_at(text, pos) == Some('_') && is_name_char(char_at(text, pos + 1));
+        let mut sib: Vec<String> = cands
+            .iter()
+            .filter(|c| mmss.is_none() || self.nodes[*c].mmss == mmss)
+            .cloned()
+            .collect();
         sib.sort();
         if sib.is_empty() {
             return None;
@@ -1178,7 +1401,11 @@ impl Corpus {
             }
             return Some((start, sib, "ambiguous", text[start..end].to_string()));
         }
-        let res = if sib.len() == 1 { "unique" } else { "ambiguous" };
+        let res = if sib.len() == 1 {
+            "unique"
+        } else {
+            "ambiguous"
+        };
         Some((start, sib, res, text[start..pos].to_string()))
     }
 
@@ -1187,8 +1414,11 @@ impl Corpus {
         for m in self.stem_re.finditer(text) {
             let pfx = m.name("pfx").unwrap();
             let tt = m.name("tt").unwrap();
-            let mut cands: Vec<String> =
-                self.by_key.get(&(pfx.as_str().to_string(), tt.as_str().to_string())).cloned().unwrap_or_default();
+            let mut cands: Vec<String> = self
+                .by_key
+                .get(&(pfx.as_str().to_string(), tt.as_str().to_string()))
+                .cloned()
+                .unwrap_or_default();
             if let Some(dir) = m.name("dir") {
                 let pre = format!("docs/{}/", dir.as_str());
                 cands.retain(|c| c.starts_with(&pre));
@@ -1201,8 +1431,16 @@ impl Corpus {
         }
         for m in simlog_token_re().finditer(text) {
             let tt = m.name("tt").unwrap();
-            let prefix = if clen(tt.as_str()) == 10 { "simlog-legacy" } else { "simlog" };
-            let cands = self.by_key.get(&(prefix.to_string(), tt.as_str().to_string())).cloned().unwrap_or_default();
+            let prefix = if clen(tt.as_str()) == 10 {
+                "simlog-legacy"
+            } else {
+                "simlog"
+            };
+            let cands = self
+                .by_key
+                .get(&(prefix.to_string(), tt.as_str().to_string()))
+                .cloned()
+                .unwrap_or_default();
             if !cands.is_empty() {
                 if let Some(r) = self.pick(text, tt.start(), tt.end(), &cands) {
                     out.push(r);
@@ -1210,13 +1448,19 @@ impl Corpus {
             }
         }
         for m in undated_path_re().finditer(text) {
-            let mut paths = self.undated.get(m.name("dir").unwrap().as_str()).cloned().unwrap_or_default();
+            let mut paths = self
+                .undated
+                .get(m.name("dir").unwrap().as_str())
+                .cloned()
+                .unwrap_or_default();
             let start = m.name("rest").unwrap().start();
             paths.sort_by(|a, b| clen(&pname(b)).cmp(&clen(&pname(a))).then(a.cmp(b)));
             for c in paths {
                 let mut hit = None;
                 for cand_name in [pname(&c), self.nodes[&c].stem.clone()] {
-                    if text[start..].starts_with(cand_name.as_str()) && !is_name_char(char_at(text, start + cand_name.len())) {
+                    if text[start..].starts_with(cand_name.as_str())
+                        && !is_name_char(char_at(text, start + cand_name.len()))
+                    {
                         hit = Some(cand_name);
                         break;
                     }
@@ -1238,7 +1482,12 @@ impl Corpus {
             (!sf.pats.is_empty(), sf.parts.clone(), sf.keys.clone())
         };
         if members.len() < 2 || !has_pats {
-            self.sf.borrow_mut().as_mut().unwrap().kept.extend(members.iter().cloned());
+            self.sf
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .kept
+                .extend(members.iter().cloned());
             return Ok(members.clone());
         }
         let typed = split_once_re(typed_split_re(), token);
@@ -1267,15 +1516,23 @@ impl Corpus {
                 String::new()
             } else {
                 let t = self.text(m)?;
-                t.split('\n').take(HEADER_LINES).collect::<Vec<_>>().join("\n")
+                t.split('\n')
+                    .take(HEADER_LINES)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
             let sf = self.sf.borrow();
             let pats = sf.as_ref().unwrap().pats.iter().chain(extra.iter());
-            let hits = pats.filter(|p| p.1.is_search(&topic) || p.1.is_search(&head)).count() as i64;
+            let hits = pats
+                .filter(|p| p.1.is_search(&topic) || p.1.is_search(&head))
+                .count() as i64;
             let mut all_parts = parts.clone();
             all_parts.extend(extra.iter().map(|(t, _)| t.clone()));
-            let foreign =
-                sep_split_re().split(&topic).iter().filter(|t| clen(t) >= 2 && !all_parts.contains(*t)).count() as i64;
+            let foreign = sep_split_re()
+                .split(&topic)
+                .iter()
+                .filter(|t| clen(t) >= 2 && !all_parts.contains(*t))
+                .count() as i64;
             scores.insert(m.clone(), (hits, foreign));
         }
         let best_h = scores.values().map(|(h, _)| *h).max().unwrap_or(0);
@@ -1285,9 +1542,17 @@ impl Corpus {
             sf.kept.extend(members.iter().cloned());
             return Ok(members.clone());
         }
-        let best_f = scores.values().filter(|(h, _)| *h == best_h).map(|(_, f)| *f).min().unwrap_or(0);
-        let kept: BTreeSet<String> =
-            scores.iter().filter(|(_, (h, f))| *h == best_h && *f == best_f).map(|(m, _)| m.clone()).collect();
+        let best_f = scores
+            .values()
+            .filter(|(h, _)| *h == best_h)
+            .map(|(_, f)| *f)
+            .min()
+            .unwrap_or(0);
+        let kept: BTreeSet<String> = scores
+            .iter()
+            .filter(|(_, (h, f))| *h == best_h && *f == best_f)
+            .map(|(m, _)| m.clone())
+            .collect();
         sf.kept.extend(kept.iter().cloned());
         for m in members {
             if kept.contains(m) {
@@ -1303,7 +1568,14 @@ impl Corpus {
                 None => {
                     let mut from = BTreeSet::new();
                     from.insert(src.to_string());
-                    sf.excluded.insert(m.clone(), Excl { from, token: token.to_string(), reason });
+                    sf.excluded.insert(
+                        m.clone(),
+                        Excl {
+                            from,
+                            token: token.to_string(),
+                            reason,
+                        },
+                    );
                 }
                 Some(rec) => {
                     if (token, reason.as_str()) < (rec.token.as_str(), rec.reason.as_str()) {
@@ -1322,8 +1594,10 @@ impl Corpus {
             return Ok(v.clone());
         }
         let node = self.nodes.get(rel_path);
-        if node.map_or(true, |n| !n.is_document()) {
-            self.mentions_cache.borrow_mut().insert(rel_path.to_string(), Vec::new());
+        if node.is_none_or(|n| !n.is_document()) {
+            self.mentions_cache
+                .borrow_mut()
+                .insert(rel_path.to_string(), Vec::new());
             return Ok(Vec::new());
         }
         let text = self.text(rel_path)?;
@@ -1379,11 +1653,22 @@ impl Corpus {
                     drop.insert((m.clone(), k.clone()));
                 }
             }
-            seen.retain(|row| !(row.3 == "ambiguous" && drop.contains(&(row.0.clone(), row.2.clone()))));
+            seen.retain(|row| {
+                !(row.3 == "ambiguous" && drop.contains(&(row.0.clone(), row.2.clone())))
+            });
         }
-        let out: Vec<Mention> =
-            seen.into_iter().map(|(to, edge, token, resolution)| Mention { to, edge, token, resolution }).collect();
-        self.mentions_cache.borrow_mut().insert(rel_path.to_string(), out.clone());
+        let out: Vec<Mention> = seen
+            .into_iter()
+            .map(|(to, edge, token, resolution)| Mention {
+                to,
+                edge,
+                token,
+                resolution,
+            })
+            .collect();
+        self.mentions_cache
+            .borrow_mut()
+            .insert(rel_path.to_string(), out.clone());
         Ok(out)
     }
 
@@ -1395,7 +1680,8 @@ impl Corpus {
         let mut found = BTreeSet::new();
         let text = self.text(rel_path)?;
         for m in output_path_re().finditer(&text) {
-            let s = rstrip_chars(rstrip_chars(m.get(0).unwrap().as_str(), ".,:;…·"), "/").to_string();
+            let s =
+                rstrip_chars(rstrip_chars(m.get(0).unwrap().as_str(), ".,:;…·"), "/").to_string();
             if s.split('/').any(|x| x == "..") || excluded_in(&s, &self.exclude) {
                 continue;
             }
@@ -1406,7 +1692,7 @@ impl Corpus {
         Ok(found.into_iter().collect())
     }
 
-    fn narrators(&self) -> HR<BTreeMap<String, Vec<(String, String, String)>>> {
+    fn narrators(&self) -> HR<BTreeMap<String, Vec<Narrator>>> {
         if let Some(n) = self.narrators_cache.borrow().as_ref() {
             return Ok(n.clone());
         }
@@ -1417,12 +1703,18 @@ impl Corpus {
             }
             for e in self.mentions(p)? {
                 if self.nodes[&e.to].kind == "testlog" {
-                    idx.entry(e.to.clone()).or_default().insert((p.clone(), e.token.clone(), e.resolution.clone()));
+                    idx.entry(e.to.clone()).or_default().insert((
+                        p.clone(),
+                        e.token.clone(),
+                        e.resolution.clone(),
+                    ));
                 }
             }
         }
-        let out: BTreeMap<String, Vec<(String, String, String)>> =
-            idx.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect();
+        let out: BTreeMap<String, Vec<Narrator>> = idx
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter().collect()))
+            .collect();
         *self.narrators_cache.borrow_mut() = Some(out.clone());
         Ok(out)
     }
@@ -1455,13 +1747,22 @@ pub fn supersede_banners(path: &Path) -> HR<Vec<String>> {
         Err(e) => {
             return fail(
                 "HINT_LINEAGE_DOC_UNREADABLE",
-                format!("배너를 읽을 수 없다: {}: {}", core::posix(path), core::io_err_text(&e, path)),
+                format!(
+                    "배너를 읽을 수 없다: {}: {}",
+                    core::posix(path),
+                    core::io_err_text(&e, path)
+                ),
                 None,
             )
         }
     };
     let lines: Vec<&str> = text.split('\n').take(HEADER_LINES).collect();
-    let self_stem = _strip_ext(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let self_stem = _strip_ext(
+        &path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
     let mut out: Vec<String> = Vec::new();
     for i in banner_line_indices(&lines) {
         for m in generic_doc_token_re().finditer(lines[i]) {
@@ -1495,7 +1796,7 @@ pub fn load_publication_records(repo: &Path) -> HR<Vec<J>> {
         .map(|rd| {
             rd.flatten()
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-                .filter(|(n, _)| n.ends_with(".json") && n.len() > 0)
+                .filter(|(n, _)| n.ends_with(".json") && !n.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -1531,14 +1832,18 @@ pub fn load_publication_records(repo: &Path) -> HR<Vec<J>> {
     Ok(out)
 }
 
-fn record_pointers(rec: &J) -> Vec<(String, String, String)> {
+fn record_pointers(rec: &J) -> Vec<Narrator> {
     let mut out = Vec::new();
     if let Some(ns) = rec.get("narrative_status").and_then(J::as_dict) {
         let mut keys: Vec<&str> = ns.keys().collect();
         keys.sort();
         for k in keys {
             if let Some(s) = ns.get(k).and_then(|v| v.get_str("source")) {
-                out.push((format!("narrative_status.{k}"), s.to_string(), String::new()));
+                out.push((
+                    format!("narrative_status.{k}"),
+                    s.to_string(),
+                    String::new(),
+                ));
             }
         }
     }
@@ -1558,7 +1863,11 @@ fn record_pointers(rec: &J) -> Vec<(String, String, String)> {
         keys.sort();
         for k in keys {
             if let Some(s) = ev.get(k).and_then(|v| v.get_str("path")) {
-                out.push((format!("evidence.{k}"), s.to_string(), core::REL_EVIDENCE_DIR.to_string()));
+                out.push((
+                    format!("evidence.{k}"),
+                    s.to_string(),
+                    core::REL_EVIDENCE_DIR.to_string(),
+                ));
             }
         }
     }
@@ -1577,7 +1886,11 @@ pub fn _norm_pointer(repo: &Path, raw: &str, base: &str) -> (Option<String>, Opt
             Err(_) => (None, Some("outside-repo".into())),
         };
     }
-    let s = normpath(&if base.is_empty() { s.to_string() } else { pjoin(base, s) });
+    let s = normpath(&if base.is_empty() {
+        s.to_string()
+    } else {
+        pjoin(base, s)
+    });
     if s == ".." || s.starts_with("../") {
         return (None, Some("outside-repo".into()));
     }
@@ -1585,7 +1898,9 @@ pub fn _norm_pointer(repo: &Path, raw: &str, base: &str) -> (Option<String>, Opt
 }
 
 fn identity_eq(a: &J, b: &J) -> bool {
-    let (Some(a), Some(b)) = (a.as_dict(), b.as_dict()) else { return false };
+    let (Some(a), Some(b)) = (a.as_dict(), b.as_dict()) else {
+        return false;
+    };
     for f in IDENTITY_MATCH_FIELDS {
         if none_or_empty(a.get(f)) || none_or_empty(b.get(f)) {
             return false;
@@ -1642,12 +1957,23 @@ fn seed_j(path: &str, source: &str, pointer: &str) -> J {
     jd! {"path" => path, "source" => source, "pointer" => pointer}
 }
 
-fn seeds_from_publications_j(repo: &Path, records: &J, this_topic: &J, identity: &J, cell_key: &J, publish_kst: Option<&str>) -> HR<J> {
+fn seeds_from_publications_j(
+    repo: &Path,
+    records: &J,
+    this_topic: &J,
+    identity: &J,
+    cell_key: &J,
+    publish_kst: Option<&str>,
+) -> HR<J> {
     let mut seeds: Vec<J> = Vec::new();
     let mut missing: Vec<J> = Vec::new();
     let by_id = by_id_map(records);
     let topic_str = this_topic.as_str().map(str::to_string);
-    let this = if this_topic.truthy() { topic_str.as_ref().and_then(|t| by_id.get(t)) } else { None };
+    let this = if this_topic.truthy() {
+        topic_str.as_ref().and_then(|t| by_id.get(t))
+    } else {
+        None
+    };
     let this_ok = this.is_some_and(|t| t.get("_unreadable").is_none());
     if this_topic.truthy() && this.is_none() {
         missing.push(missing_j(
@@ -1671,7 +1997,12 @@ fn seeds_from_publications_j(repo: &Path, records: &J, this_topic: &J, identity:
         }
     };
     if this_ok {
-        take(this.unwrap(), &format!("publication:{}", pystr(this_topic)), &mut seeds, &mut missing);
+        take(
+            this.unwrap(),
+            &format!("publication:{}", pystr(this_topic)),
+            &mut seeds,
+            &mut missing,
+        );
     }
     let ident: J = if identity.as_dict().is_some_and(|m| !m.is_empty()) {
         identity.clone()
@@ -1680,7 +2011,11 @@ fn seeds_from_publications_j(repo: &Path, records: &J, this_topic: &J, identity:
     } else {
         J::Null
     };
-    let ck: Option<String> = if cell_key.truthy() { Some(_norm_key(&pystr(cell_key))) } else { None };
+    let ck: Option<String> = if cell_key.truthy() {
+        Some(_norm_key(&pystr(cell_key)))
+    } else {
+        None
+    };
     let mut prior: Vec<String> = Vec::new();
     let mut late: Vec<String> = Vec::new();
     let mut how = Map::new();
@@ -1709,7 +2044,12 @@ fn seeds_from_publications_j(repo: &Path, records: &J, this_topic: &J, identity:
             }
             prior.push(rid.clone());
             how.insert(rid.clone(), via);
-            take(rec, &format!("prior_publication:{rid}"), &mut seeds, &mut missing);
+            take(
+                rec,
+                &format!("prior_publication:{rid}"),
+                &mut seeds,
+                &mut missing,
+            );
         }
     }
     Ok(jd! {
@@ -1729,11 +2069,22 @@ pub fn seeds_from_publications(
     cell_key: Option<&str>,
     publish_kst: Option<&str>,
 ) -> HR<J> {
-    seeds_from_publications_j(repo, records, &J::from(this_topic), identity, &J::from(cell_key), publish_kst)
+    seeds_from_publications_j(
+        repo,
+        records,
+        &J::from(this_topic),
+        identity,
+        &J::from(cell_key),
+        publish_kst,
+    )
 }
 
 fn id_tokens(rid: &str) -> Vec<String> {
-    id_split_re().split(&rid.to_lowercase()).into_iter().filter(|t| !t.is_empty()).collect()
+    id_split_re()
+        .split(&rid.to_lowercase())
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 fn alias_token_ok(tok: &str) -> bool {
@@ -1755,7 +2106,10 @@ pub fn model_aliases(records: &J, pat: &Pat) -> HR<J> {
         if rid.is_empty() {
             continue;
         }
-        let model = r.get("identity").and_then(|i| i.get("model")).filter(|_| r["identity"].is_dict());
+        let model = r
+            .get("identity")
+            .and_then(|i| i.get("model"))
+            .filter(|_| r["identity"].is_dict());
         let toks = id_tokens(&rid);
         match model.and_then(J::as_str) {
             Some(m) if !py_strip(m).is_empty() && pat.search(m) => {
@@ -1782,7 +2136,9 @@ pub fn model_aliases(records: &J, pat: &Pat) -> HR<J> {
     for (t, ids) in &aliases {
         ev.insert(t.clone(), ids.clone());
     }
-    Ok(jd! {"aliases" => aliases.keys().cloned().collect::<Vec<String>>(), "evidence" => J::Dict(ev)})
+    Ok(
+        jd! {"aliases" => aliases.keys().cloned().collect::<Vec<String>>(), "evidence" => J::Dict(ev)},
+    )
 }
 
 /// `seeds_from_model_priors(repo, records, this_topic=, identity=, pat=, publish_kst=, exclude=)`.
@@ -1796,7 +2152,11 @@ pub fn seeds_from_model_priors(
     exclude: &[String],
 ) -> HR<J> {
     let al = model_aliases(records, pat)?;
-    let alias_set: BTreeSet<String> = al["aliases"].items().iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    let alias_set: BTreeSet<String> = al["aliases"]
+        .items()
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
     let empty = J::dict();
     let ident = if identity.is_dict() { identity } else { &empty };
     let gpu = ident.get("gpu");
@@ -1809,11 +2169,22 @@ pub fn seeds_from_model_priors(
     let mut gpu_mis: Vec<String> = Vec::new();
     let by_id = by_id_map(records);
     for (rid, rec) in &by_id {
-        if this_topic.as_str() == Some(rid.as_str()) || excl.contains(rid) || rec.get("_unreadable").is_some() {
+        if this_topic.as_str() == Some(rid.as_str())
+            || excl.contains(rid)
+            || rec.get("_unreadable").is_some()
+        {
             continue;
         }
-        let ri = if rec["identity"].is_dict() { &rec["identity"] } else { &empty };
-        let via = match ri.get("model").and_then(J::as_str).filter(|m| !py_strip(m).is_empty()) {
+        let ri = if rec["identity"].is_dict() {
+            &rec["identity"]
+        } else {
+            &empty
+        };
+        let via = match ri
+            .get("model")
+            .and_then(J::as_str)
+            .filter(|m| !py_strip(m).is_empty())
+        {
             Some(m) => {
                 if !pat.search(m) {
                     continue;
@@ -1828,7 +2199,10 @@ pub fn seeds_from_model_priors(
                 format!("id-alias:{}(identity.model 부재)", toks[0])
             }
         };
-        if !none_or_empty(gpu) && !none_or_empty(ri.get("gpu")) && norm_val(&ri["gpu"]) != norm_val(gpu.unwrap()) {
+        if !none_or_empty(gpu)
+            && !none_or_empty(ri.get("gpu"))
+            && norm_val(&ri["gpu"]) != norm_val(gpu.unwrap())
+        {
             gpu_mis.push(rid.clone());
             continue;
         }
@@ -1855,7 +2229,12 @@ pub fn seeds_from_model_priors(
     })
 }
 
-fn record_cell_match_inner(repo: &Path, rid: &str, rec: &J, cell_key: &str) -> (Option<String>, bool) {
+fn record_cell_match_inner(
+    repo: &Path,
+    rid: &str,
+    rec: &J,
+    cell_key: &str,
+) -> (Option<String>, bool) {
     let ck = _norm_key(cell_key);
     let nid = _norm_key(rid);
     let looks = nid == ck || nid.ends_with(&format!("_{ck}"));
@@ -1865,24 +2244,53 @@ fn record_cell_match_inner(repo: &Path, rid: &str, rec: &J, cell_key: &str) -> (
         }
         return (Some("simlog:sweep_index.meta.config_name".into()), false);
     }
-    (if looks { Some("publication-id-suffix(simlog 미관측)".into()) } else { None }, false)
+    (
+        if looks {
+            Some("publication-id-suffix(simlog 미관측)".into())
+        } else {
+            None
+        },
+        false,
+    )
 }
 
-pub fn record_cell_match(repo: &Path, rid: &str, rec: &J, cell_key: &str) -> HR<(Option<String>, bool)> {
+pub fn record_cell_match(
+    repo: &Path,
+    rid: &str,
+    rec: &J,
+    cell_key: &str,
+) -> HR<(Option<String>, bool)> {
     Ok(record_cell_match_inner(repo, rid, rec, cell_key))
 }
 
 fn record_cell(repo: &Path, rec: &J) -> Option<String> {
     for group in ["raw_log_paths", "scaffolded"] {
-        let raw = rec.get(group).filter(|g| g.is_dict()).and_then(|g| g.get("simlog"));
-        let Some(raw) = raw.and_then(J::as_str).filter(|r| !py_strip(r).is_empty()) else { continue };
+        let raw = rec
+            .get(group)
+            .filter(|g| g.is_dict())
+            .and_then(|g| g.get("simlog"));
+        let Some(raw) = raw.and_then(J::as_str).filter(|r| !py_strip(r).is_empty()) else {
+            continue;
+        };
         let (path, _) = _norm_pointer(repo, raw, "");
-        let Some(path) = path.filter(|p| !excluded(p)) else { continue };
+        let Some(path) = path.filter(|p| !excluded(p)) else {
+            continue;
+        };
         let f = repo.join(&path).join("sweep_index.json");
-        let doc = if f.is_file() { read_text_strict(&f).ok().and_then(|t| crate::value::loads(&t).ok()) } else { None };
+        let doc = if f.is_file() {
+            read_text_strict(&f)
+                .ok()
+                .and_then(|t| crate::value::loads(&t).ok())
+        } else {
+            None
+        };
         if let Some(doc) = doc.filter(J::is_dict) {
             let empty = J::dict();
-            let meta = if doc["meta"].is_dict() { &doc["meta"] } else { &empty };
+            let meta = if doc["meta"].is_dict() {
+                &doc["meta"]
+            } else {
+                &empty
+            };
             let name = match meta.get("config_name") {
                 Some(v) if v.truthy() => v.clone(),
                 _ => doc.get("config").cloned().unwrap_or(J::Null),
@@ -1897,7 +2305,11 @@ fn record_cell(repo: &Path, rec: &J) -> Option<String> {
 
 // ── 필터 · 관련도 ─────────────────────────────────────────────────────────────────────────────
 pub fn slug_pattern(base_slug: &str) -> HR<Pat> {
-    let toks: Vec<String> = id_split_re().split(&base_slug.to_lowercase()).into_iter().filter(|t| !t.is_empty()).collect();
+    let toks: Vec<String> = id_split_re()
+        .split(&base_slug.to_lowercase())
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect();
     if toks.is_empty() {
         return fail(
             "HINT_LINEAGE_FILTER_ABSENT",
@@ -1907,16 +2319,32 @@ pub fn slug_pattern(base_slug: &str) -> HR<Pat> {
     }
     let text = format!(
         "(?<![0-9a-z]){}(?![0-9a-z])",
-        toks.iter().map(|t| py_re_escape(t)).collect::<Vec<_>>().join("[-_. ]?")
+        toks.iter()
+            .map(|t| py_re_escape(t))
+            .collect::<Vec<_>>()
+            .join("[-_. ]?")
     );
-    let engine = format!("(?i)(?<![0-9a-z]){}(?![0-9a-z])", toks.iter().map(|t| rx_escape(t)).collect::<Vec<_>>().join("[-_. ]?"));
-    Ok(Pat { pattern: text, re: Re::new(&engine) })
+    let engine = format!(
+        "(?i)(?<![0-9a-z]){}(?![0-9a-z])",
+        toks.iter()
+            .map(|t| rx_escape(t))
+            .collect::<Vec<_>>()
+            .join("[-_. ]?")
+    );
+    Ok(Pat {
+        pattern: text,
+        re: Re::new(&engine),
+    })
 }
 
 /// A `Pat` from a Python pattern text known to be a `slug_pattern` result (IGNORECASE) — bridge decoding only.
 pub fn pat_from_text(text: &str) -> HR<Pat> {
-    let re = regex::legacy_pattern(&format!("(?i){text}")).map_err(|e| HintError::py("re.error", e))?;
-    Ok(Pat { pattern: text.to_string(), re })
+    let re =
+        regex::legacy_pattern(&format!("(?i){text}")).map_err(|e| HintError::py("re.error", e))?;
+    Ok(Pat {
+        pattern: text.to_string(),
+        re,
+    })
 }
 
 // ── 선언(--lineage-add) ──────────────────────────────────────────────────────────────────────
@@ -1935,8 +2363,13 @@ pub fn _parse_declared(repo: &Path, declared: &J) -> HR<Vec<(String, String)>> {
                 Some((a, b)) => (a.to_string(), b.to_string()),
                 None => (s.clone(), String::new()),
             },
-            J::Dict(m) => (py_str_or_empty(m.get("path")), py_str_or_empty(m.get("reason"))),
-            J::List(l) if l.len() == 2 => (py_str_or_empty(Some(&l[0])), py_str_or_empty(Some(&l[1]))),
+            J::Dict(m) => (
+                py_str_or_empty(m.get("path")),
+                py_str_or_empty(m.get("reason")),
+            ),
+            J::List(l) if l.len() == 2 => {
+                (py_str_or_empty(Some(&l[0])), py_str_or_empty(Some(&l[1])))
+            }
             _ => {
                 return fail(
                     "HINT_LINEAGE_DECLARED_SHAPE",
@@ -1970,7 +2403,11 @@ pub fn _parse_declared(repo: &Path, declared: &J) -> HR<Vec<(String, String)>> {
             );
         }
         if !repo.join(&rel).exists() {
-            return fail("HINT_LINEAGE_DECLARED_ABSENT", format!("보충 계보 경로가 없다: {rel}"), Some("저장소 상대 경로를 확인한다."));
+            return fail(
+                "HINT_LINEAGE_DECLARED_ABSENT",
+                format!("보충 계보 경로가 없다: {rel}"),
+                Some("저장소 상대 경로를 확인한다."),
+            );
         }
         out.insert((rel, reason));
     }
@@ -1983,7 +2420,11 @@ pub fn tool_snapshot_rel(name: &str, rev: &str) -> HR<String> {
     if !tool_snapshot_re().is_match(&rel_path) || !hex40_re().is_full(rev) {
         return fail(
             "HINT_LINEAGE_TOOL_SOURCE_SHAPE",
-            format!("도구 스냅숏 이름·커밋 모양이 아니다: {}@{}", py_repr(name), py_repr(&rev12)),
+            format!(
+                "도구 스냅숏 이름·커밋 모양이 아니다: {}@{}",
+                py_repr(name),
+                py_repr(&rev12)
+            ),
             Some("이름은 파일 basename, 커밋은 40자 SHA 여야 한다."),
         );
     }
@@ -1993,25 +2434,40 @@ pub fn tool_snapshot_rel(name: &str, rev: &str) -> HR<String> {
 pub fn _tool_candidate_problem(repo: &Path, c: &J) -> HR<Option<String>> {
     let path = py_str_or_empty(c.get("path"));
     let origin = py_str_or_empty(c.get("origin"));
-    let (Some(pm), Some(om)) = (tool_snapshot_re().match_at_start(&path), tool_origin_re().match_at_start(&origin)) else {
+    let (Some(pm), Some(om)) = (
+        tool_snapshot_re().match_at_start(&path),
+        tool_origin_re().match_at_start(&origin),
+    ) else {
         return Ok(Some(
             "tool-source-shape(path 는 inputs/sources/<이름>@<rev12> · origin 은 git:<40자 SHA>:<저장소 상대 경로>)".into(),
         ));
     };
     let rev = om[1].to_string();
     let rpath = om[2].to_string();
-    if normpath(&rpath) != rpath || rpath.starts_with("../") || rpath.starts_with('/') || rpath == ".." {
-        return Ok(Some("tool-source-origin-path(정규화된 저장소 상대 경로가 아니다)".into()));
+    if normpath(&rpath) != rpath
+        || rpath.starts_with("../")
+        || rpath.starts_with('/')
+        || rpath == ".."
+    {
+        return Ok(Some(
+            "tool-source-origin-path(정규화된 저장소 상대 경로가 아니다)".into(),
+        ));
     }
     if pname(&rpath) != pm[1] || rev[..12] != pm[2] {
-        return Ok(Some("tool-source-mismatch(경로의 이름·rev12 가 origin 과 다르다)".into()));
+        return Ok(Some(
+            "tool-source-mismatch(경로의 이름·rev12 가 origin 과 다르다)".into(),
+        ));
     }
     if !repo.join(".git").exists() {
-        return Ok(Some("tool-source-unverifiable(git 저장소가 아니다 — origin 바이트를 확인할 수 없다)".into()));
+        return Ok(Some(
+            "tool-source-unverifiable(git 저장소가 아니다 — origin 바이트를 확인할 수 없다)".into(),
+        ));
     }
     let spec = format!("{rev}:{rpath}");
     if core::git_nocheck(repo, &["cat-file", "-e", &spec])?.returncode != 0 {
-        return Ok(Some("git-object-absent(origin 커밋에 그 경로가 없다)".into()));
+        return Ok(Some(
+            "git-object-absent(origin 커밋에 그 경로가 없다)".into(),
+        ));
     }
     Ok(None)
 }
@@ -2034,8 +2490,18 @@ struct Cand {
     origin: Option<String>,
 }
 
-fn add_cand(cand: &mut BTreeMap<String, Cand>, path: &str, kind: &str, source: &str, origin: Option<&str>) -> HR<()> {
-    let c = cand.entry(path.to_string()).or_insert_with(|| Cand { kind: kind.to_string(), sources: BTreeSet::new(), origin: None });
+fn add_cand(
+    cand: &mut BTreeMap<String, Cand>,
+    path: &str,
+    kind: &str,
+    source: &str,
+    origin: Option<&str>,
+) -> HR<()> {
+    let c = cand.entry(path.to_string()).or_insert_with(|| Cand {
+        kind: kind.to_string(),
+        sources: BTreeSet::new(),
+        origin: None,
+    });
     c.sources.insert(source.to_string());
     if let Some(o) = origin {
         if c.origin.as_deref().is_some_and(|x| x != o) {
@@ -2050,9 +2516,17 @@ fn add_cand(cand: &mut BTreeMap<String, Cand>, path: &str, kind: &str, source: &
     Ok(())
 }
 
-fn expand_dir_candidates(repo: &Path, cand: &mut BTreeMap<String, Cand>, cell: &J) -> HR<BTreeMap<String, J>> {
+fn expand_dir_candidates(
+    repo: &Path,
+    cand: &mut BTreeMap<String, Cand>,
+    cell: &J,
+) -> HR<BTreeMap<String, J>> {
     let mut out = BTreeMap::new();
-    let key = if cell.truthy() { Some(_norm_key(&pystr(cell))) } else { None };
+    let key = if cell.truthy() {
+        Some(_norm_key(&pystr(cell)))
+    } else {
+        None
+    };
     let keys: Vec<String> = cand.keys().cloned().collect();
     for p in keys {
         let d = repo.join(&p);
@@ -2069,14 +2543,30 @@ fn expand_dir_candidates(repo: &Path, cand: &mut BTreeMap<String, Cand>, cell: &
                 continue;
             }
             let r = join_rel(&p, &parts);
-            let mine = key.as_ref().is_some_and(|k| !k.is_empty() && _norm_key(&parts.join("/")).contains(k.as_str()));
+            let mine = key
+                .as_ref()
+                .is_some_and(|k| !k.is_empty() && _norm_key(&parts.join("/")).contains(k.as_str()));
             files.push((r, parts.len(), mine));
         }
         files.sort_by(|a, b| (!a.2, a.1, &a.0).cmp(&(!b.2, b.1, &b.0)));
-        let eligible: Vec<&String> = files.iter().filter(|(r, depth, mine)| (*mine || *depth == 1) && !excluded(r)).map(|(r, _, _)| r).collect();
-        let take: Vec<String> = eligible.iter().take(EXPAND_MAX_FILES).map(|s| s.to_string()).collect();
+        let eligible: Vec<&String> = files
+            .iter()
+            .filter(|(r, depth, mine)| (*mine || *depth == 1) && !excluded(r))
+            .map(|(r, _, _)| r)
+            .collect();
+        let take: Vec<String> = eligible
+            .iter()
+            .take(EXPAND_MAX_FILES)
+            .map(|s| s.to_string())
+            .collect();
         for r in &take {
-            add_cand(cand, r, data_kind_of_path(r, false), &format!("expanded:{p}"), None)?;
+            add_cand(
+                cand,
+                r,
+                data_kind_of_path(r, false),
+                &format!("expanded:{p}"),
+                None,
+            )?;
         }
         out.insert(
             p.clone(),
@@ -2092,11 +2582,21 @@ fn via_j(f: &str, e: &str, t: &str, r: &str) -> J {
 }
 
 fn dumps_sorted_unicode(v: &J) -> String {
-    dumps_with(v, Dump { ensure_ascii: false, sort_keys: true, ..Dump::DEFAULT })
+    dumps_with(
+        v,
+        Dump {
+            ensure_ascii: false,
+            sort_keys: true,
+            ..Dump::DEFAULT
+        },
+    )
 }
 
 // ── 파생 ─────────────────────────────────────────────────────────────────────────────────────
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Preserve the typed public entry point used by the publisher and its tests."
+)]
 pub fn derive(
     repo: &Path,
     ev: &J,
@@ -2129,7 +2629,10 @@ pub fn derive(
 }
 
 /// `derive` with the loosely typed arguments of the Python signature (`None` = `J::Null`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The lineage transport binds these independent inputs from separate JSON fields."
+)]
 pub fn derive_j(
     repo: &Path,
     ev: &J,
@@ -2149,14 +2652,23 @@ pub fn derive_j(
         _ => {
             return fail(
                 "HINT_TIME_NOT_INJECTED",
-                format!("publish_kst 는 KST `YYMMDDHH` 로 주입해야 한다: {}", publish_kst_j.repr()),
+                format!(
+                    "publish_kst 는 KST `YYMMDDHH` 로 주입해야 한다: {}",
+                    publish_kst_j.repr()
+                ),
                 Some("core.kst_token(--generated-utc) 를 넘긴다(벽시계 금지)."),
             )
         }
     };
     let depth = match depth_j {
         J::Int(d) if *d >= 0 => *d,
-        _ => return fail("HINT_LINEAGE_DEPTH_INVALID", format!("depth 는 0 이상 정수: {}", depth_j.repr()), None),
+        _ => {
+            return fail(
+                "HINT_LINEAGE_DEPTH_INVALID",
+                format!("depth 는 0 이상 정수: {}", depth_j.repr()),
+                None,
+            )
+        }
     };
     let pat = slug_pattern(base_slug)?;
     let mut corpus = Corpus::new(repo, &DEFAULT_ROOTS, &EXCLUDED_ROOTS)?;
@@ -2199,7 +2711,11 @@ pub fn derive_j(
             }
         }
     };
-    let ident: J = if !identity.is_null() { identity.clone() } else { ls.get("identity").cloned().unwrap_or(J::Null) };
+    let ident: J = if !identity.is_null() {
+        identity.clone()
+    } else {
+        ls.get("identity").cloned().unwrap_or(J::Null)
+    };
     let cell = ev_get(ev, "cell").clone();
     let ck: J = if cell_key.truthy() {
         cell_key.clone()
@@ -2220,10 +2736,17 @@ pub fn derive_j(
             sib_keys.push(v.clone());
         }
     }
-    *corpus.sf.borrow_mut() = if ck.truthy() { Some(SiblingFilter::new(&sib_keys)) } else { None };
+    *corpus.sf.borrow_mut() = if ck.truthy() {
+        Some(SiblingFilter::new(&sib_keys))
+    } else {
+        None
+    };
     let sp = seeds_from_publications_j(repo, recs, &topic, &ident, &ck, Some(&publish_kst))?;
 
-    let this_rec = recs.items().iter().find(|r| r.is_dict() && rec_id(r) == topic && r.get("_unreadable").is_none());
+    let this_rec = recs
+        .items()
+        .iter()
+        .find(|r| r.is_dict() && rec_id(r) == topic && r.get("_unreadable").is_none());
     let mp_ident: J = if ident.as_dict().is_some_and(|m| !m.is_empty()) {
         ident.clone()
     } else {
@@ -2232,14 +2755,31 @@ pub fn derive_j(
             _ => J::dict(),
         }
     };
-    let sp_prior: Vec<String> = sp["prior"].items().iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
-    let mp = seeds_from_model_priors(repo, recs, &topic, &mp_ident, &pat, Some(&publish_kst), &sp_prior)?;
+    let sp_prior: Vec<String> = sp["prior"]
+        .items()
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    let mp = seeds_from_model_priors(
+        repo,
+        recs,
+        &topic,
+        &mp_ident,
+        &pat,
+        Some(&publish_kst),
+        &sp_prior,
+    )?;
 
     let mut raw_seeds: BTreeSet<(String, String, String, bool)> = BTreeSet::new();
     for s in sp["seeds"].items().iter().chain(mp["seeds"].items()) {
-        raw_seeds.insert((pystr(&s["path"]), pystr(&s["source"]), pystr(&s["pointer"]), true));
+        raw_seeds.insert((
+            pystr(&s["path"]),
+            pystr(&s["source"]),
+            pystr(&s["pointer"]),
+            true,
+        ));
     }
-    let mut seeds_missing: Vec<(String, String, String)> = Vec::new();
+    let mut seeds_missing: Vec<Narrator> = Vec::new();
     for m in sp["missing"].items().iter().chain(mp["missing"].items()) {
         seeds_missing.push((pystr(&m["path"]), pystr(&m["source"]), pystr(&m["reason"])));
     }
@@ -2250,18 +2790,31 @@ pub fn derive_j(
                 (Some(p), _) => {
                     raw_seeds.insert((p, format!("evidence:{k}"), k.to_string(), true));
                 }
-                (None, why) => seeds_missing.push((v.to_string(), format!("evidence:{k}"), why.unwrap_or_default())),
+                (None, why) => seeds_missing.push((
+                    v.to_string(),
+                    format!("evidence:{k}"),
+                    why.unwrap_or_default(),
+                )),
             }
         }
     }
     for ptr in ev_get(ev, "pointers").items() {
-        let Some(pp) = ptr.get("path").and_then(J::as_str) else { continue };
+        let Some(pp) = ptr.get("path").and_then(J::as_str) else {
+            continue;
+        };
         let cid = ptr.get("cell_id").cloned().unwrap_or(J::Null);
         if !none_or_empty(Some(&cid)) && cell.truthy() && cid != cell {
             continue;
         }
         let kind = ptr.get("kind").cloned().unwrap_or(J::Null);
-        let src = format!("campaign_evidence_pointer:{}", if kind.truthy() { pystr(&kind) } else { "unknown".into() });
+        let src = format!(
+            "campaign_evidence_pointer:{}",
+            if kind.truthy() {
+                pystr(&kind)
+            } else {
+                "unknown".into()
+            }
+        );
         match _norm_pointer(repo, pp, "") {
             (Some(p), _) => {
                 raw_seeds.insert((p, src, format!("pointers[{}]", pystr(&kind)), true));
@@ -2283,19 +2836,36 @@ pub fn derive_j(
         let mut keys: Vec<&str> = trip.keys().collect();
         keys.sort();
         for k in keys {
-            let Some(tv) = trip.get(k).and_then(J::as_str) else { continue };
+            let Some(tv) = trip.get(k).and_then(J::as_str) else {
+                continue;
+            };
             let (tpath, why) = _norm_pointer(repo, tv, "");
             let Some(tpath) = tpath else {
-                seeds_missing.push((tv.to_string(), format!("triplet_citation:{k}"), why.unwrap_or_default()));
+                seeds_missing.push((
+                    tv.to_string(),
+                    format!("triplet_citation:{k}"),
+                    why.unwrap_or_default(),
+                ));
                 continue;
             };
             let f = repo.join(&tpath);
             if f.is_file() {
-                cite_sources.push((format!("triplet_citation:{k}"), read_text_replace(&f).map_err(|e| os_py(&e, &f))?));
+                cite_sources.push((
+                    format!("triplet_citation:{k}"),
+                    read_text_replace(&f).map_err(|e| os_py(&e, &f))?,
+                ));
             }
         }
     }
-    let reserved = ["publication_records", "this_topic", "identity", "cell_key", "axis_tokens", "evidence_candidates", "attestation"];
+    let reserved = [
+        "publication_records",
+        "this_topic",
+        "identity",
+        "cell_key",
+        "axis_tokens",
+        "evidence_candidates",
+        "attestation",
+    ];
     if let Some(lsm) = ls.as_dict() {
         let mut keys: Vec<&str> = lsm.keys().collect();
         keys.sort();
@@ -2305,9 +2875,15 @@ pub fn derive_j(
                 continue;
             }
             cite_sources.push((format!("lineage_seeds:{k}"), dumps_sorted_unicode(v)));
-            let vals: Vec<J> = if let J::List(l) = v { l.clone() } else { vec![v.clone()] };
+            let vals: Vec<J> = if let J::List(l) = v {
+                l.clone()
+            } else {
+                vec![v.clone()]
+            };
             for x in vals {
-                let Some(xs) = x.as_str().filter(|s| !py_strip(s).is_empty()) else { continue };
+                let Some(xs) = x.as_str().filter(|s| !py_strip(s).is_empty()) else {
+                    continue;
+                };
                 let (vp, _) = _norm_pointer(repo, xs, "");
                 let Some(vp) = vp else { continue };
                 let f = repo.join(&vp);
@@ -2318,14 +2894,20 @@ pub fn derive_j(
                 if corpus.nodes.contains_key(&vp) || size > (1 << 20) {
                     continue;
                 }
-                cite_sources.push((format!("lineage_seeds:{k}:file"), read_text_replace(&f).map_err(|e| os_py(&e, &f))?));
+                cite_sources.push((
+                    format!("lineage_seeds:{k}:file"),
+                    read_text_replace(&f).map_err(|e| os_py(&e, &f))?,
+                ));
             }
         }
     }
     for (src, text) in &cite_sources {
         for (_, targets, res, token) in corpus.resolve_text(text) {
             let targets: Vec<String> = if res == "ambiguous" && corpus.sf.borrow().is_some() {
-                corpus.sf_keep(src, &token, &targets.iter().cloned().collect())?.into_iter().collect()
+                corpus
+                    .sf_keep(src, &token, &targets.iter().cloned().collect())?
+                    .into_iter()
+                    .collect()
             } else {
                 targets
             };
@@ -2337,7 +2919,8 @@ pub fn derive_j(
 
     // 시드 분류
     let mut adopted: BTreeMap<String, i64> = BTreeMap::new();
-    let mut seed_via: BTreeMap<String, BTreeSet<(String, String, String, String)>> = BTreeMap::new();
+    let mut seed_via: BTreeMap<String, BTreeSet<(String, String, String, String)>> =
+        BTreeMap::new();
     let mut seed_rows: BTreeSet<(String, String)> = BTreeSet::new();
     let mut cand: BTreeMap<String, Cand> = BTreeMap::new();
     let mut rej_filter: BTreeSet<String> = BTreeSet::new();
@@ -2352,7 +2935,11 @@ pub fn derive_j(
             continue;
         }
         let node = corpus.ensure(path);
-        if source.starts_with(MODEL_PRIOR_SOURCE) && node.as_ref().map_or(true, |n| !MODEL_PRIOR_KINDS.contains(&n.kind.as_str())) {
+        if source.starts_with(MODEL_PRIOR_SOURCE)
+            && node
+                .as_ref()
+                .is_none_or(|n| !MODEL_PRIOR_KINDS.contains(&n.kind.as_str()))
+        {
             model_prior_skipped.insert(path.clone());
             continue;
         }
@@ -2370,7 +2957,12 @@ pub fn derive_j(
             }
             adopted.insert(path.clone(), 0);
             seed_rows.insert((path.clone(), source.clone()));
-            seed_via.entry(path.clone()).or_default().insert((source.clone(), "seed".into(), pointer.clone(), "exact".into()));
+            seed_via.entry(path.clone()).or_default().insert((
+                source.clone(),
+                "seed".into(),
+                pointer.clone(),
+                "exact".into(),
+            ));
         } else {
             let kind = match &node {
                 Some(n) => n.kind.clone(),
@@ -2394,7 +2986,11 @@ pub fn derive_j(
         for u in &frontier {
             let mut nbrs: Vec<String> = corpus.mentions(u)?.into_iter().map(|e| e.to).collect();
             if corpus.nodes[u].kind == "testlog" {
-                nbrs.extend(narr.get(u).map(|v| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>()).unwrap_or_default());
+                nbrs.extend(
+                    narr.get(u)
+                        .map(|v| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                );
             }
             for v in nbrs {
                 reach.insert(v, true);
@@ -2457,11 +3053,21 @@ pub fn derive_j(
             }
         }
         for op in corpus.output_mentions(u)? {
-            add_cand(&mut cand, &op, data_kind_of_path(&op, repo.join(&op).is_dir()), &format!("mention:{u}"), None)?;
+            add_cand(
+                &mut cand,
+                &op,
+                data_kind_of_path(&op, repo.join(&op).is_dir()),
+                &format!("mention:{u}"),
+                None,
+            )?;
         }
     }
     let sweep = ev_get(ev, "sweep");
-    if let Some(sdir) = sweep.get("dir").and_then(J::as_str).filter(|s| !s.is_empty()) {
+    if let Some(sdir) = sweep
+        .get("dir")
+        .and_then(J::as_str)
+        .filter(|s| !s.is_empty())
+    {
         let srel = core::rel(repo, Path::new(sdir)).map_err(|mut e| {
             if e.code == "HINT_PATH_OUTSIDE_REPO" {
                 e.message = format!("저장소 밖 경로: {sdir}");
@@ -2480,7 +3086,11 @@ pub fn derive_j(
                 match py_suffix(&name) {
                     ".log" => add_cand(&mut cand, &r, "engine_log", "sweep_dir", None)?,
                     ".json" => {
-                        let k = if name == "sweep_index.json" && parts.len() == 1 { "sweep_json" } else { "raw_json" };
+                        let k = if name == "sweep_index.json" && parts.len() == 1 {
+                            "sweep_json"
+                        } else {
+                            "raw_json"
+                        };
                         add_cand(&mut cand, &r, k, "sweep_dir", None)?
                     }
                     _ => {}
@@ -2493,8 +3103,18 @@ pub fn derive_j(
     for c in ls["evidence_candidates"].items() {
         if c.is_dict() && c.get_str("kind") == Some(TOOL_SOURCE_KIND) {
             match _tool_candidate_problem(repo, c)? {
-                None => add_cand(&mut cand, &pystr(&c["path"]), TOOL_SOURCE_KIND, "lineage_seeds:evidence_candidates", Some(pystr(&c["origin"]).as_str()))?,
-                Some(prob) => seeds_missing.push((pystr(&c["path"]), "lineage_seeds:evidence_candidates".into(), prob)),
+                None => add_cand(
+                    &mut cand,
+                    &pystr(&c["path"]),
+                    TOOL_SOURCE_KIND,
+                    "lineage_seeds:evidence_candidates",
+                    Some(pystr(&c["origin"]).as_str()),
+                )?,
+                Some(prob) => seeds_missing.push((
+                    pystr(&c["path"]),
+                    "lineage_seeds:evidence_candidates".into(),
+                    prob,
+                )),
             }
             continue;
         }
@@ -2506,13 +3126,27 @@ pub fn derive_j(
                         Some(k) if k.truthy() => pystr(k),
                         _ => data_kind_of_path(p, repo.join(p).is_dir()).to_string(),
                     };
-                    add_cand(&mut cand, p, &kind, "lineage_seeds:evidence_candidates", None)?;
+                    add_cand(
+                        &mut cand,
+                        p,
+                        &kind,
+                        "lineage_seeds:evidence_candidates",
+                        None,
+                    )?;
                 }
                 _ => {
                     let reason = why.unwrap_or_else(|| {
-                        if path.as_deref().is_some_and(excluded) { "excluded-root".into() } else { "file-absent".into() }
+                        if path.as_deref().is_some_and(excluded) {
+                            "excluded-root".into()
+                        } else {
+                            "file-absent".into()
+                        }
                     });
-                    seeds_missing.push((cp.to_string(), "lineage_seeds:evidence_candidates".into(), reason));
+                    seeds_missing.push((
+                        cp.to_string(),
+                        "lineage_seeds:evidence_candidates".into(),
+                        reason,
+                    ));
                 }
             }
         }
@@ -2521,18 +3155,27 @@ pub fn derive_j(
 
     // via · 뒤집힘
     let carriers: BTreeSet<String> = adopted.keys().chain(transit.keys()).cloned().collect();
-    let mut via: BTreeMap<String, BTreeSet<(String, String, String, String)>> =
-        carriers.iter().map(|p| (p.clone(), seed_via.get(p).cloned().unwrap_or_default())).collect();
+    let mut via: BTreeMap<String, BTreeSet<(String, String, String, String)>> = carriers
+        .iter()
+        .map(|p| (p.clone(), seed_via.get(p).cloned().unwrap_or_default()))
+        .collect();
     for u in &carriers {
         for e in corpus.mentions(u)? {
             if carriers.contains(&e.to) {
-                via.get_mut(&e.to).unwrap().insert((u.clone(), e.edge.clone(), e.token.clone(), e.resolution.clone()));
+                via.get_mut(&e.to).unwrap().insert((
+                    u.clone(),
+                    e.edge.clone(),
+                    e.token.clone(),
+                    e.resolution.clone(),
+                ));
             }
         }
         if adopted.contains_key(u) && corpus.nodes[u].kind == "testlog" {
             for (dv, tok, res) in narr.get(u).cloned().unwrap_or_default() {
                 if carriers.contains(&dv) {
-                    via.get_mut(&dv).unwrap().insert((u.clone(), "narrates".into(), tok, res));
+                    via.get_mut(&dv)
+                        .unwrap()
+                        .insert((u.clone(), "narrates".into(), tok, res));
                 }
             }
         }
@@ -2545,13 +3188,17 @@ pub fn derive_j(
             continue;
         }
         for e in corpus.mentions(q)? {
-            if e.edge != "supersede" || e.resolution == "ambiguous" || !adopted.contains_key(&e.to) {
+            if e.edge != "supersede" || e.resolution == "ambiguous" || !adopted.contains_key(&e.to)
+            {
                 continue;
             }
             let t = &corpus.nodes[&e.to];
             if let (Some(qy), Some(ty)) = (&qn.yymmddhh, &t.yymmddhh) {
                 if !qy.is_empty() && !ty.is_empty() && qy > ty {
-                    overturned_by.entry(e.to.clone()).or_default().insert(q.clone());
+                    overturned_by
+                        .entry(e.to.clone())
+                        .or_default()
+                        .insert(q.clone());
                 }
             }
         }
@@ -2565,12 +3212,18 @@ pub fn derive_j(
     }
     if cell.truthy() {
         axis.push(cell.clone());
-        axis.extend(cell_split_re().split(&pystr(&cell)).into_iter().filter(|t| !t.is_empty()).map(J::Str));
+        axis.extend(
+            cell_split_re()
+                .split(&pystr(&cell))
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .map(J::Str),
+        );
     }
     let axis_pats = axis_patterns(&axis);
     let tracked = tracked_blobs(repo, &adopted_keys)?;
 
-    let mut documents: Vec<(J, (String, String, i64, String, String))> = Vec::new();
+    let mut documents = Vec::new();
     for p in &adopted_keys {
         let node = corpus.nodes[p].clone();
         let f = repo.join(p);
@@ -2597,9 +3250,17 @@ pub fn derive_j(
         }
         let body = corpus.text(p)?;
         let vset = &via[p];
-        let resolution = vset.iter().map(|v| v.3.as_str()).min_by_key(|r| res_rank(r)).unwrap_or("exact").to_string();
-        let rel_toks: Vec<String> =
-            axis_pats.iter().filter(|(_, rx)| rx.is_search(&body) || rx.is_search(p)).map(|(t, _)| t.clone()).collect();
+        let resolution = vset
+            .iter()
+            .map(|v| v.3.as_str())
+            .min_by_key(|r| res_rank(r))
+            .unwrap_or("exact")
+            .to_string();
+        let rel_toks: Vec<String> = axis_pats
+            .iter()
+            .filter(|(_, rx)| rx.is_search(&body) || rx.is_search(p))
+            .map(|(t, _)| t.clone())
+            .collect();
         let doc = jd! {
             "path" => p.clone(), "kind" => node.kind.clone(), "class" => node.klass.clone(), "date_key" => node.yymmddhh.clone(),
             "depth" => adopted[p], "bytes" => data.len(),
@@ -2611,7 +3272,10 @@ pub fn derive_j(
             "resolution" => resolution,
         };
         let key = (
-            node.yymmddhh.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "99999999".into()),
+            node.yymmddhh
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "99999999".into()),
             node.mmss.clone().unwrap_or_default(),
             kind_rank(&node.kind),
             pname(p),
@@ -2627,7 +3291,10 @@ pub fn derive_j(
     let mut transit_out = Vec::new();
     for (p, d) in transit_sorted {
         let tn = &corpus.nodes[p];
-        let v: Vec<J> = via.get(p).map(|s| s.iter().map(|(f, e, t, r)| via_j(f, e, t, r)).collect()).unwrap_or_default();
+        let v: Vec<J> = via
+            .get(p)
+            .map(|s| s.iter().map(|(f, e, t, r)| via_j(f, e, t, r)).collect())
+            .unwrap_or_default();
         transit_out.push(jd! {
             "path" => p.clone(), "kind" => tn.kind.clone(), "class" => tn.klass.clone(), "date_key" => tn.yymmddhh.clone(),
             "depth" => *d, "reason" => "filter-miss(base 슬러그 부재) — 경유만 · 읽기 목록 밖", "via" => v,
@@ -2636,13 +3303,27 @@ pub fn derive_j(
 
     let dedup_missing: BTreeSet<(String, String, String)> = seeds_missing
         .into_iter()
-        .map(|(p, s, r)| (if r == "outside-repo" { "<outside-repo>".to_string() } else { p }, s, r))
+        .map(|(p, s, r)| {
+            (
+                if r == "outside-repo" {
+                    "<outside-repo>".to_string()
+                } else {
+                    p
+                },
+                s,
+                r,
+            )
+        })
         .collect();
     let mut amb_out = Vec::new();
     let sf_ref = corpus.sf.borrow();
     if let Some(sf) = sf_ref.as_ref() {
         for (p, rec) in &sf.excluded {
-            if adopted.contains_key(p) || transit.contains_key(p) || cand.contains_key(p) || sf.kept.contains(p) {
+            if adopted.contains_key(p)
+                || transit.contains_key(p)
+                || cand.contains_key(p)
+                || sf.kept.contains(p)
+            {
                 continue;
             }
             let node = corpus.nodes.get(p);
@@ -2661,7 +3342,10 @@ pub fn derive_j(
             let mut row = Map::new();
             row.insert("path", p.clone());
             row.insert("kind", c.kind.clone());
-            row.insert("sources", c.sources.iter().cloned().collect::<Vec<String>>());
+            row.insert(
+                "sources",
+                c.sources.iter().cloned().collect::<Vec<String>>(),
+            );
             if let Some(o) = c.origin.as_ref().filter(|o| !o.is_empty()) {
                 row.insert("origin", o.clone());
             }
@@ -2733,11 +3417,26 @@ fn tracked_blobs(repo: &Path, paths: &[String]) -> HR<HashMap<String, String>> {
     if paths.is_empty() || !repo.join(".git").exists() {
         return Ok(HashMap::new());
     }
-    let specs: BTreeSet<String> = paths.iter().map(|p| {
-        let d = pdirname(p);
-        if d.is_empty() { ".".to_string() } else { d }
-    }).collect();
-    let mut args: Vec<&str> = vec!["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD", "--"];
+    let specs: BTreeSet<String> = paths
+        .iter()
+        .map(|p| {
+            let d = pdirname(p);
+            if d.is_empty() {
+                ".".to_string()
+            } else {
+                d
+            }
+        })
+        .collect();
+    let mut args: Vec<&str> = vec![
+        "-c",
+        "core.quotePath=false",
+        "ls-tree",
+        "-r",
+        "-z",
+        "HEAD",
+        "--",
+    ];
     args.extend(specs.iter().map(String::as_str));
     let out = core::git_nocheck(repo, &args)?;
     if out.returncode != 0 {
@@ -2745,7 +3444,9 @@ fn tracked_blobs(repo: &Path, paths: &[String]) -> HR<HashMap<String, String>> {
     }
     let mut blobs = HashMap::new();
     for rec in out.stdout.split('\0') {
-        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let Some((meta, path)) = rec.split_once('\t') else {
+            continue;
+        };
         let parts: Vec<&str> = meta.split_whitespace().collect();
         if parts.len() == 3 && parts[1] == "blob" {
             blobs.insert(path.to_string(), parts[2].to_string());
@@ -2757,9 +3458,23 @@ fn tracked_blobs(repo: &Path, paths: &[String]) -> HR<HashMap<String, String>> {
 fn last_commit(repo: &Path, path: &str) -> HR<Option<String>> {
     let out = core::git_nocheck(
         repo,
-        &["-c", "core.quotePath=false", "-c", "log.showSignature=false", "log", "-1", "--format=%H", "--", path],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "-1",
+            "--format=%H",
+            "--",
+            path,
+        ],
     )?;
-    let sha = if out.returncode == 0 { py_strip(&out.stdout).to_string() } else { String::new() };
+    let sha = if out.returncode == 0 {
+        py_strip(&out.stdout).to_string()
+    } else {
+        String::new()
+    };
     Ok(if sha.is_empty() { None } else { Some(sha) })
 }
 
@@ -2767,7 +3482,10 @@ fn last_commit(repo: &Path, path: &str) -> HR<Option<String>> {
 fn j_cmp(a: &J, b: &J) -> std::cmp::Ordering {
     match (a, b) {
         (J::Str(x), J::Str(y)) => x.cmp(y),
-        _ => match (a.as_f64().or(a.as_bool().map(|x| x as i64 as f64)), b.as_f64().or(b.as_bool().map(|x| x as i64 as f64))) {
+        _ => match (
+            a.as_f64().or(a.as_bool().map(|x| x as i64 as f64)),
+            b.as_f64().or(b.as_bool().map(|x| x as i64 as f64)),
+        ) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
             _ => std::cmp::Ordering::Equal,
         },
@@ -2778,8 +3496,15 @@ pub fn reading_list(lineage: &J) -> HR<Vec<J>> {
     let mut items = Vec::new();
     for d in lineage["documents"].items() {
         let toks: Vec<J> = d["relevance"]["axis_tokens"].items().to_vec();
-        let path = d.get("path").cloned().ok_or_else(|| HintError::py("KeyError", "'path'"))?;
-        let tier = if d.get_str("resolution") == Some("ambiguous") { "ambiguous" } else { "primary" };
+        let path = d
+            .get("path")
+            .cloned()
+            .ok_or_else(|| HintError::py("KeyError", "'path'"))?;
+        let tier = if d.get_str("resolution") == Some("ambiguous") {
+            "ambiguous"
+        } else {
+            "primary"
+        };
         items.push(jd! {
             "path" => path, "kind" => d["kind"].clone(), "class" => d["class"].clone(), "date_key" => d["date_key"].clone(),
             "depth" => d.get("depth").cloned().unwrap_or(J::Int(0)), "bytes" => d.get("bytes").cloned().unwrap_or(J::Int(0)),
@@ -2793,8 +3518,16 @@ pub fn reading_list(lineage: &J) -> HR<Vec<J>> {
             .then_with(|| j_cmp(&a["depth"], &b["depth"]))
             .then_with(|| b["relevance"].as_i64().cmp(&a["relevance"].as_i64()))
             .then_with(|| {
-                let da = if a["date_key"].truthy() { a["date_key"].clone() } else { J::from("99999999") };
-                let db = if b["date_key"].truthy() { b["date_key"].clone() } else { J::from("99999999") };
+                let da = if a["date_key"].truthy() {
+                    a["date_key"].clone()
+                } else {
+                    J::from("99999999")
+                };
+                let db = if b["date_key"].truthy() {
+                    b["date_key"].clone()
+                } else {
+                    J::from("99999999")
+                };
                 j_cmp(&da, &db)
             })
             .then_with(|| j_cmp(&a["path"], &b["path"]))
@@ -2807,7 +3540,11 @@ pub fn resolve_stem(lineage: &J, stem: &str) -> HR<Option<String>> {
         return Ok(None);
     }
     let mut s = strip_chars(py_strip(stem), "`").to_string();
-    let docs: Vec<String> = lineage["documents"].items().iter().map(|d| pystr(&d["path"])).collect();
+    let docs: Vec<String> = lineage["documents"]
+        .items()
+        .iter()
+        .map(|d| pystr(&d["path"]))
+        .collect();
     let cands = lineage["evidence_candidates"].items();
     let mut paths = docs.clone();
     paths.extend(cands.iter().map(|c| pystr(&c["path"])));
@@ -2817,7 +3554,10 @@ pub fn resolve_stem(lineage: &J, stem: &str) -> HR<Option<String>> {
             return Ok(Some(sn));
         }
         for c in cands {
-            let kind_ok = c.get_str("kind").is_some_and(|k| DIR_CANDIDATE_KINDS.contains(&k)) || c["expanded"].truthy();
+            let kind_ok = c
+                .get_str("kind")
+                .is_some_and(|k| DIR_CANDIDATE_KINDS.contains(&k))
+                || c["expanded"].truthy();
             if kind_ok && sn.starts_with(&format!("{}/", pystr(&c["path"]))) {
                 return Ok(Some(sn));
             }
@@ -2825,17 +3565,27 @@ pub fn resolve_stem(lineage: &J, stem: &str) -> HR<Option<String>> {
         s = pname(&sn);
     }
     let base = _strip_ext(&s);
-    let exact: BTreeSet<&String> = paths.iter().filter(|p| _strip_ext(&pname(p)) == base).collect();
+    let exact: BTreeSet<&String> = paths
+        .iter()
+        .filter(|p| _strip_ext(&pname(p)) == base)
+        .collect();
     if exact.len() == 1 {
         return Ok(exact.into_iter().next().cloned());
     }
     if exact.len() > 1 {
         let named: Vec<&&String> = exact.iter().filter(|p| pname(p) == s).collect();
-        return Ok(if named.len() == 1 { Some((**named[0]).clone()) } else { None });
+        return Ok(if named.len() == 1 {
+            Some((**named[0]).clone())
+        } else {
+            None
+        });
     }
     if bare_stem_re().is_match(&base) {
         let pre = format!("{base}_");
-        let sib: BTreeSet<&String> = paths.iter().filter(|p| _strip_ext(&pname(p)).starts_with(&pre)).collect();
+        let sib: BTreeSet<&String> = paths
+            .iter()
+            .filter(|p| _strip_ext(&pname(p)).starts_with(&pre))
+            .collect();
         if sib.len() == 1 {
             return Ok(sib.into_iter().next().cloned());
         }
@@ -2857,7 +3607,11 @@ pub fn require_documents(lineage: &J) -> HR<()> {
 // ── 수신자 요약 · 봉인 출처 스냅샷 ──────────────────────────────────────────────────────────────
 pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<J> {
     let Some(_) = full.as_dict() else {
-        return fail("HINT_LINEAGE_UNREADABLE", format!("LINEAGE 전체가 사전이 아니다: {}", full.type_name()), None);
+        return fail(
+            "HINT_LINEAGE_UNREADABLE",
+            format!("LINEAGE 전체가 사전이 아니다: {}", full.type_name()),
+            None,
+        );
     };
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     let mut counts_order: Vec<String> = Vec::new();
@@ -2878,7 +3632,12 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
             }
         }
         v if !v.truthy() => {}
-        v => return Err(HintError::py("AttributeError", format!("'{}' object has no attribute 'items'", v.type_name()))),
+        v => {
+            return Err(HintError::py(
+                "AttributeError",
+                format!("'{}' object has no attribute 'items'", v.type_name()),
+            ))
+        }
     }
     let _ = counts_order;
     let mut docs = Vec::new();
@@ -2889,17 +3648,27 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
         }
         let p = pystr(&d["path"]);
         doc_paths.insert(p.clone());
-        docs.push(jd! {"path" => p.clone(), "role" => d["kind"].clone(), "date" => d["date_key"].clone(),
-                       "depth" => d["depth"].clone(), "excerpts" => counts.get(&p).copied().unwrap_or(0)});
+        docs.push(
+            jd! {"path" => p.clone(), "role" => d["kind"].clone(), "date" => d["date_key"].clone(),
+            "depth" => d["depth"].clone(), "excerpts" => counts.get(&p).copied().unwrap_or(0)},
+        );
     }
-    let ncands = full["evidence_candidates"].items().iter().filter(|c| c.is_dict() && c["path"].truthy()).count();
+    let ncands = full["evidence_candidates"]
+        .items()
+        .iter()
+        .filter(|c| c.is_dict() && c["path"].truthy())
+        .count();
     let cited: Vec<J> = counts
         .iter()
         .filter(|(p, _)| !doc_paths.contains(*p))
         .map(|(p, n)| jd! {"path" => p.clone(), "excerpts" => *n})
         .collect();
     let empty = J::dict();
-    let method = if full["method"].is_dict() { &full["method"] } else { &empty };
+    let method = if full["method"].is_dict() {
+        &full["method"]
+    } else {
+        &empty
+    };
     let mut out = Map::new();
     out.insert("schema_version", SUMMARY_SCHEMA_VERSION);
     out.insert("kind", SUMMARY_KIND);
@@ -2913,12 +3682,19 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
     out.insert("publish_kst", method["publish_kst"].clone());
     out.insert("depth", method["depth"].clone());
     out.insert("documents", docs);
-    out.insert("evidence_candidates", jd! {"count" => ncands, "cited" => cited});
+    out.insert(
+        "evidence_candidates",
+        jd! {"count" => ncands, "cited" => cited},
+    );
     if !sealed_sources.is_null() {
         let mut rows = Vec::new();
         for x in sealed_sources.items() {
-            let p = x.get("path").ok_or_else(|| HintError::py("KeyError", "'path'"))?;
-            let h = x.get("sha256").ok_or_else(|| HintError::py("KeyError", "'sha256'"))?;
+            let p = x
+                .get("path")
+                .ok_or_else(|| HintError::py("KeyError", "'path'"))?;
+            let h = x
+                .get("sha256")
+                .ok_or_else(|| HintError::py("KeyError", "'sha256'"))?;
             rows.push(jd! {"path" => pystr(p), "sha256" => pystr(h)});
         }
         out.insert(SEALED_SOURCES_KEY, rows);
@@ -2940,14 +3716,34 @@ pub fn receiver_summary(full: &J, excerpt_counts: &J, sealed_sources: &J) -> HR<
 }
 
 pub fn sealed_sources(repo: &Path, paths: &J) -> HR<Vec<J>> {
-    let set: BTreeSet<String> = paths.items().iter().filter(|x| x.truthy()).map(pystr).collect();
+    let set: BTreeSet<String> = paths
+        .items()
+        .iter()
+        .filter(|x| x.truthy())
+        .map(pystr)
+        .collect();
     let mut out = Vec::new();
     for p in set {
-        if p.starts_with('/') || p.contains('\\') || p.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-            return fail("HINT_SEALED_SOURCE_UNREADABLE", format!("봉인 출처 경로가 저장소 상대 posix 가 아니다: {}", py_repr(&p)), None);
+        if p.starts_with('/')
+            || p.contains('\\')
+            || p.split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return fail(
+                "HINT_SEALED_SOURCE_UNREADABLE",
+                format!(
+                    "봉인 출처 경로가 저장소 상대 posix 가 아니다: {}",
+                    py_repr(&p)
+                ),
+                None,
+            );
         }
         let f = repo.join(&p);
-        let data = if f.is_file() { std::fs::read(&f).ok() } else { None };
+        let data = if f.is_file() {
+            std::fs::read(&f).ok()
+        } else {
+            None
+        };
         let Some(data) = data else {
             return fail(
                 "HINT_SEALED_SOURCE_UNREADABLE",

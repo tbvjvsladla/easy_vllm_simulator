@@ -1,18 +1,29 @@
 //! evidence part 1 — port of `scripts/hintlib/evidence.py` lines 1–1912: constants, missing codes, the CellEvidence
 //! shape, small tools, owner mirrors (incl. the completion_gate `CGate`), certificate/gate/authorize, publication
 //! records, sweep binding, read-only docker probes, missing/measurement.
-#![allow(non_snake_case, non_upper_case_globals, dead_code, unused_imports)]
 use std::path::{Path, PathBuf};
 
+use super::*;
 use crate::core::{self, HintError, HR};
 use crate::value::{Map, J};
-use crate::{jd, jl};
-use super::*;
 
 /// Owners = their Rust launchers (plan_26111615 D4 · presence never a `.py`).
-pub const REL_MANIFEST_CONTRACT: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.sh";
-pub const REL_CHECK_SMOKE_MODEL: &str = ".claude/skills/upstream-version-watch/scripts/check_smoke_model.sh";
-pub const _GATE_REQUIRED_API: [&str; 10] = ["parse_flat_certificate", "certificate_run_key", "CERTIFICATE_FIELD_MAP", "STRONG_IDENTITY_FIELDS", "lexical_components", "manifest_rubric_contract", "PII_MACHINE_RAW_EXEMPTION_REASON", "certificate_requirement_authority", "certificate_waived", "CERTIFICATE_NON_ISSUING_AUTHORITIES"];
+pub const REL_MANIFEST_CONTRACT: &str =
+    ".claude/skills/terraforming_node/scripts/manifest_contract.sh";
+pub const REL_CHECK_SMOKE_MODEL: &str =
+    ".claude/skills/upstream-version-watch/scripts/check_smoke_model.sh";
+pub const _GATE_REQUIRED_API: [&str; 10] = [
+    "parse_flat_certificate",
+    "certificate_run_key",
+    "CERTIFICATE_FIELD_MAP",
+    "STRONG_IDENTITY_FIELDS",
+    "lexical_components",
+    "manifest_rubric_contract",
+    "PII_MACHINE_RAW_EXEMPTION_REASON",
+    "certificate_requirement_authority",
+    "certificate_waived",
+    "CERTIFICATE_NON_ISSUING_AUTHORITIES",
+];
 pub const NODE_AXIS: [&str; 3] = ["main", "sub", "cluster"];
 pub const TOPOLOGIES: [&str; 2] = ["single", "multi"];
 pub const RESERVED_CAMPAIGN_IDS: [&str; 2] = ["_template", "_bootstrap"];
@@ -20,62 +31,142 @@ pub const MODES: [&str; 2] = ["campaign", "publication-replay"];
 pub const _PLE_KEYS: [&str; 2] = ["ple_layer_ids", "ple_embed_dim"];
 pub const _WHEEL_URL_KEYS: [&str; 2] = ["VLLM_WHEEL_URL", "WHEEL_URL"];
 /// hintlib/evidence.py:94 MISSING_CODES (python literal as JSON)
+#[expect(
+    non_snake_case,
+    reason = "The benchmark publication contract identifies this vocabulary as MISSING_CODES."
+)]
 pub fn MISSING_CODES() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("{\"HINT_MISSING_CERTIFICATE\": \"인증서 부재 — 인증서가 발행되는 판정(루브릭 권한 explicit ∧ PASS, 또는 판정·권한을 관측하지 못한 측정)인데 인증서가 없다. 비발행 판정(REFUTE · weak/explore PASS · lite-only)은 이 결손이 아니다 — 그때 판정 근거는 bench_report 이고 판정은 measurement.verdict 가 말한다. 인증서 발행은 adversarial-benchmark 의 책임이다.\", \"HINT_MISSING_BENCH_REPORT\": \"벤치 리포트 부재 — 동시성별 곡선을 실을 수 없다.\", \"HINT_MISSING_SWEEP_LEVELS\": \"부하 레벨이 1개 이하 — 부하 거동을 알 수 없다(경량 리포트는 동시성 곡선을 재지 않는다).\", \"HINT_MISSING_LITE\": \"lite 관측 부재.\", \"HINT_MISSING_SLAVE_ATTESTATION\": \"슬레이브 ABI attestation 부재 — 멀티에서 두 노드가 같은 것을 돌렸다는 증거가 성공 경로에 보존되지 않았다.\", \"HINT_MISSING_ENV_SHAPE_RERENDER\": \"측정 뒤 재생성된 토폴로지 env(`.env.interconnect`·`.env.cluster`)를 측정 당시 판본 렌더러로 다시 렌더하지 못했다(측정 전 렌더러 커밋 · manifest · 렌더러 거부 중 하나 — 사유는 compose 제외 행의 rerender_error). 형상 템플릿이 빠졌다 — 측정 당시 env 는 엔진 로그 관측 표가 대신한다.\", \"HINT_MISSING_ENV_SHAPE\": \"토폴로지 env 형상 부재 — compose 가 참조하는 env 파일(`.env.cluster`·`.env.interconnect` 등)이 출력 평면에 없어 형상 템플릿을 싣지 못했다. 수신자가 어떤 변수가 필요한지 모른다(artifacts 가 기재).\", \"HINT_MISSING_SUB_TRIPLET\": \"서브 트리플렛 부재 — 서브는 자기 것을 자율 저작하며 상향 회수는 **문서기반 only** 다(코드·설정 직접 회수 금지). 해소는 서브가 자기 트리플렛을 문서로 발행 → 메인이 재저작 → 그 문서를 발행 증거로 삼는 것이다.\", \"HINT_MISSING_TRIPLET\": \"트리플렛 부재(메인 워킹트리에 config/runner/env 3종이 없다).\", \"HINT_MISSING_PII_TERMS\": \"pii_terms.txt 부재 — 리터럴 스캔이 축소된 상태로 돌았다.\", \"HINT_MISSING_MEASURED_NODE\": \"인증서에 측정 노드 출처가 없다 — 어느 노드가 쟀는지 단정할 수 없다.\", \"BENCH_MODE_LITE\": \"full bench 정의(lite ∪ GuideLLM × 반복 ≥3)를 충족하지 않았다고 **기재된** 측정이다 — 선언된 lite-only 셀이거나 반복 불성립(기계 이벤트)으로 강등된 셀이다. 수치는 lite 스냅샷(또는 강등 셀의 대표 run 1회)이라 산포 추정치·인증서가 없다. 어느 쪽인지·강등 사유는 측정 구성 표(bench_mode_kind · downgrade_reason)가 말한다. bench_mode 를 읽지 못한 측정(미확정·미기재)에는 붙이지 않는다 — 모름을 lite 로 접으면 합성이다(그 사실은 카탈로그 bench_mode 칸이 말한다).\", \"HINT_MISSING_APPLIED_PATCH_FILE\": \"원장(또는 재구성)이 **적용됐다**고 말한 빌드 패치 스크립트가 출력 평면에 없다 — 적용 사실은 있으나 그 바이트를 실을 수 없다(01 적용 판정표에 `file_absent` 로 기재 · artifacts 가 기재).\", \"HINT_MISSING_BUILD_LEDGER\": \"빌드 원장(`/opt/easy-vllm/build_ledger.json`) 부재 — 도입 시점과 부재 원인은 미관측이다. 패치 적용 결과는 `applied_set.status: unobservable` 과 라벨된 재구성으로만 말한다(X9).\", \"HINT_MISSING_ATTESTATION_PARITY_ROWS\": \"노드 정합 attestation 파일은 있으나 대조 행이 없다 — v1 은 `checks` 가 비었고(소스빌드 트랙의 옛 스모크 판본은 대조 행을 쓰지 않았다), v2 는 `parity` 의 모든 축이 `unobservable` 이다. 두 노드의 vLLM SHA·torch·driver 일치는 관측되지 않았다.\", \"HINT_MISSING_CAMPAIGN_INSTANCE\": \"캠페인 인스턴스를 읽지 않았다(발행 기록 재생 — purge · 캠페인 밖 측정 · 보존됐으나 재생 모드라 읽지 않음 중 어느 쪽인지는 이 셀의 사유) — 셀 lockset·config·cell.status·journey·grounding 이 이 페이로드에 없다. 값의 지위와 여정 한 줄은 문서(testlog·devlog) 서사에서만 복원된다.\", \"HINT_MISSING_CELL_STATUS\": \"캠페인 셀 상태(`cell.status.json`) 부재 — 선언↔서빙 불일치 기록을 읽지 못한다.\", \"HINT_MISSING_LOCKSET\": \"셀 lockset 부재 — 서빙 노브의 출처(explorer 파생 vs 손작성)를 읽지 못한다.\", \"HINT_MISSING_CELL_CONFIG\": \"셀 config 부재 — 선언 축(declared_axes·target_gpu)을 읽지 못한다.\", \"HINT_MISSING_SWEEP\": \"이 측정의 스윕 디렉터리를 묶지 못했다 — `sweep_index.generated_utc` 가 인증서 `measured_utc` 와 같은 사본이 없다(셀 id 재사용으로 덮였을 수 있다 · 이름만으로 묶지 않는다).\", \"HINT_MISSING_SWEEP_RAW\": \"출력 평면의 스윕 디렉터리는 다른 측정으로 덮였고, 발행 기록의 simlog 사본(sweep_index·판정점 measured)만 묶었다 — 레벨별 원시·post_health·엔진 로그는 이 측정의 것이 아니다.\", \"HINT_MISSING_BUILD_IDENTITY\": \"측정 이미지(digest)를 로컬에서 관측하지 못했다 — 태그가 다른 이미지를 가리키거나 이미지가 지워졌다. 빌드 입력은 셀 env 선언과 인증서 지문으로만 말한다.\", \"HINT_MISSING_RESOLVE\": \"`output/<t>/resolved.json` 을 이 빌드에 묶지 못했다(부재 또는 다른 vLLM 버전의 해소값) — torch·NGC·CUDA 는 이미지 관측값만 싣는다.\", \"HINT_MISSING_SUB_RECIPE\": \"서브 레시피 미관측 — 서브 노드가 무엇으로 기동됐는지(`sub_recipe.json` · 서브 env 전달 파생)를 이 셀의 증거에서 읽지 못했다. 서브 기동 절차는 메인 쪽 기록만으로 말한다(artifacts 가 기재).\", \"HINT_MISSING_APPLIED_SET\": \"빌드 패치 적용 집합 미관측 — 어느 빌드 패치가 이 이미지에 실제로 적용됐는지(빌드 원장 · 재구성) 읽지 못했다. 실린 패치 파일은 '적용됨' 이 아니라 '후보' 다(artifacts 가 기재).\", \"HINT_MISSING_NATIVE_LAUNCH\": \"native 기동 기록 부재 — native 셀의 기동 절차(Ray head/worker · vllm serve 인자)를 기록한 실물이 증거에 없다. 기동 명령은 재구성이지 관측이 아니다(artifacts 가 기재).\"}").expect("constant"))
 }
-pub const DISTRIBUTED_MEASUREMENT_KEYS: [&str; 7] = ["bench_mode", "bench_mode_kind", "downgrade_reason", "bench_tool", "bench_tool_version", "repeats", "repeats_completed"];
-pub const DATASET_KEYS: [&str; 10] = ["dataset_kind", "dataset_source", "dataset_id", "dataset_revision", "dataset_source_sha256", "dataset_column_map", "dataset_preprocess_strategy", "dataset_seed", "dataset_duplicate_sampling", "dataset_tokenizer"];
+pub const DISTRIBUTED_MEASUREMENT_KEYS: [&str; 7] = [
+    "bench_mode",
+    "bench_mode_kind",
+    "downgrade_reason",
+    "bench_tool",
+    "bench_tool_version",
+    "repeats",
+    "repeats_completed",
+];
+pub const DATASET_KEYS: [&str; 10] = [
+    "dataset_kind",
+    "dataset_source",
+    "dataset_id",
+    "dataset_revision",
+    "dataset_source_sha256",
+    "dataset_column_map",
+    "dataset_preprocess_strategy",
+    "dataset_seed",
+    "dataset_duplicate_sampling",
+    "dataset_tokenizer",
+];
 pub const DATASET_STATUS_RECORDED: &str = "recorded";
 pub const DATASET_STATUS_INFERRED: &str = "inferred-synthetic";
-pub const _CERT_MEASUREMENT_KEYS: [&str; 22] = ["benchmark_mode", "verdict", "decode_tps_conc1", "rubric_authority", "primary_source", "primary_tps", "floor_tps", "tolerance", "ratio_M_over_primary", "spec_on", "accept_len", "sweep_levels", "sweep_truncated", "lite_included", "lite_gen_tps_warm", "lite_gen_src", "lite_cold_ttft_ms", "lite_kv_gib", "lite_accept_len", "measured_utc", "bench_tool", "bench_tool_version"];
+pub const _CERT_MEASUREMENT_KEYS: [&str; 22] = [
+    "benchmark_mode",
+    "verdict",
+    "decode_tps_conc1",
+    "rubric_authority",
+    "primary_source",
+    "primary_tps",
+    "floor_tps",
+    "tolerance",
+    "ratio_M_over_primary",
+    "spec_on",
+    "accept_len",
+    "sweep_levels",
+    "sweep_truncated",
+    "lite_included",
+    "lite_gen_tps_warm",
+    "lite_gen_src",
+    "lite_cold_ttft_ms",
+    "lite_kv_gib",
+    "lite_accept_len",
+    "measured_utc",
+    "bench_tool",
+    "bench_tool_version",
+];
 /// hintlib/evidence.py:674 _DOCKER_READ_ONLY (python literal as JSON)
-pub fn _DOCKER_READ_ONLY() -> &'static J {
+pub fn _docker_read_only() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| crate::value::loads("[[\"image\", \"inspect\"], [\"history\"]]").expect("constant"))
+    CELL.get_or_init(|| {
+        crate::value::loads("[[\"image\", \"inspect\"], [\"history\"]]").expect("constant")
+    })
 }
 pub const HISTORY_TRACK_MARK: &str = "docker history build-arg 관측";
-pub const _OS_KEYS: [&str; 6] = ["os", "os_release", "os_name", "os_version", "kernel", "kernel_release"];
+pub const _OS_KEYS: [&str; 6] = [
+    "os",
+    "os_release",
+    "os_name",
+    "os_version",
+    "kernel",
+    "kernel_release",
+];
 pub const _DECLARED_COPY: &str = "(manifest 선언 옮김)";
 pub const MEASUREMENT_VERDICTS: [&str; 3] = ["PASS", "REFUTE", "OBSERVATION-ONLY"];
 pub const OBSERVATION_ONLY_VERDICT: &str = "OBSERVATION-ONLY";
 pub const _JUDGE_NO_BASELINE_VERDICT: &str = "NEEDS_RUBRIC";
 /// hintlib/evidence.py:1561 _JUDGED_KEYS (python literal as JSON)
-pub fn _JUDGED_KEYS() -> &'static J {
+pub fn _judged_keys() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("[[\"verdict\", \"verdict\", \"verdict\", \"verdict\"], [\"decode_tps_conc1\", \"measured_decode_tps\", \"측정 decode t/s (동시성1)\", null], [\"rubric_authority\", \"rubric.authority\", \"루브릭 권한\", \"rubric_authority\"], [\"primary_tps\", \"rubric.primary\", \"루브릭 primary\", null], [\"primary_source\", \"rubric.source\", null, \"primary_source\"], [\"floor_tps\", \"rubric.floor\", \"floor (primary×(1−tol))\", \"floor_tps\"], [\"tolerance\", \"rubric.tolerance\", \"tolerance\", null], [\"ratio_M_over_primary\", \"rubric.ratio_M_over_primary\", \"ratio (M/primary)\", \"ratio_M_over_primary\"], [\"spec_on\", \"measured_spec_on\", null, null], [\"accept_len\", \"measured_accept_len\", null, null]]").expect("constant"))
 }
-pub const _CROSSCHECK_KEYS: [&str; 5] = ["verdict", "decode_tps_conc1", "rubric_authority", "floor_tps", "ratio_M_over_primary"];
+pub const _CROSSCHECK_KEYS: [&str; 5] = [
+    "verdict",
+    "decode_tps_conc1",
+    "rubric_authority",
+    "floor_tps",
+    "ratio_M_over_primary",
+];
 pub const KV_CLAMP_KEY: &str = "kv-cache-memory-bytes";
 
 /// `REL_MANIFEST_CONTRACT_RUNTIME` (what the launcher `REL_MANIFEST_CONTRACT` starts — kept for callers that stage a scratch
 /// checkout). The launcher only names `manifest_contract_compat_owner.py` as a traceback frame path (the file need not exist ·
 /// plan_26111615 D4), so it is not staged.
-pub const REL_MANIFEST_CONTRACT_RUNTIME: [&str; 1] = [".claude/skills/adversarial-benchmark/rust/target/release/manifest_contract"];
+pub const REL_MANIFEST_CONTRACT_RUNTIME: [&str; 1] =
+    [".claude/skills/adversarial-benchmark/rust/target/release/manifest_contract"];
 
-crate::re_static!(_CELL_RE, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
-crate::re_static!(_SHA40, r"^[0-9a-f]{40}(?=\n?\z)");
-crate::re_static!(_UTC, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z");
-crate::re_static!(_REPORT_BORN, r"생성일\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)");
-crate::re_static!(_HISTORY_ARGS, r"^(?:RUN\s+)?\|(\d+)\s+(.*)(?=\n?\z)");
+crate::re_static!(_cell_re, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
+crate::re_static!(_sha40, r"^[0-9a-f]{40}(?=\n?\z)");
+crate::re_static!(_utc, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z");
 crate::re_static!(
-    _HF_URL,
+    _report_born,
+    r"생성일\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)"
+);
+crate::re_static!(_history_args, r"^(?:RUN\s+)?\|(\d+)\s+(.*)(?=\n?\z)");
+crate::re_static!(
+    _hf_url,
     r"^(?:https?://)?(?:[^/@\s]+@)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?(?=\n?\z)"
 );
 pub const _UNOBSERVED: [&str; 7] = ["", "n/a", "na", "null", "none", "unknown", "?"];
 pub const _TRUE: [&str; 4] = ["1", "true", "yes", "on"];
 pub const _FALSE: [&str; 4] = ["0", "false", "no", "off"];
-crate::re_static!(_INTERNAL_DOC_REF, r"코드맵|TL;DR");
-crate::re_static!(_COMPOSE_BUILD_BLOCK, r"(?m)^([ \t]*)build:[ \t]*(?:#.*)?\n((?:\1[ \t]+\S.*\n?)+)");
-crate::re_static!(_KERNEL_DRIVER, r"with kernel driver version (\d+(?:\.\d+)+)");
-crate::re_static!(_DATASET_HOST_PATH_RE, r#"(?:^|(?<=[\s=:'"(\[{,]))/(?!app/)[^\s'"|,;)\]}]+"#);
-crate::re_static!(_ABS_PATH_RE, r#"(?:^|[\s(=:'"])/(?:home|mnt|root|Users|srv|data)\b"#);
+crate::re_static!(_internal_doc_ref, r"코드맵|TL;DR");
+crate::re_static!(
+    _compose_build_block,
+    r"(?m)^([ \t]*)build:[ \t]*(?:#.*)?\n((?:\1[ \t]+\S.*\n?)+)"
+);
+crate::re_static!(
+    _kernel_driver,
+    r"with kernel driver version (\d+(?:\.\d+)+)"
+);
+crate::re_static!(
+    _dataset_host_path_re,
+    r#"(?:^|(?<=[\s=:'"(\[{,]))/(?!app/)[^\s'"|,;)\]}]+"#
+);
+crate::re_static!(
+    _abs_path_re,
+    r#"(?:^|[\s(=:'"])/(?:home|mnt|root|Users|srv|data)\b"#
+);
 
 crate::re_static!(e1_digits_re, r"\d+");
 crate::re_static!(e1_upper_key_re, r"[A-Z_][A-Z0-9_]*");
 crate::re_static!(e1_compose_dockerfile_re, r"(?m)^\s*dockerfile:\s*([^#\n]*)");
 crate::re_static!(e1_selector_re, r"\$\{BUILD_DOCKERFILE:?-([^}]*)\}");
-crate::re_static!(e1_created_re, r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)");
+crate::re_static!(
+    e1_created_re,
+    r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)"
+);
 crate::re_static!(e1_project_re, r"vllm_(.+)_project");
 crate::re_static!(e1_flat_line_re, r"^([A-Za-z0-9_]+):\s*(.*)(?=\n?\z)");
 crate::re_static!(e1_env_line_re, r"([A-Za-z_][A-Za-z0-9_]*)=(.*)");
@@ -101,7 +192,18 @@ fn splitlines(s: &str) -> Vec<&str> {
     let mut start = 0;
     let mut it = s.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        if matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+        if matches!(
+            c,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        ) {
             out.push(&s[start..i]);
             let mut end = i + c.len_utf8();
             if c == '\r' {
@@ -132,10 +234,6 @@ fn pname(s: &str) -> String {
         last.to_string()
     }
 }
-/// `x or {}` then `.get(k)` (non-dict truthy values read as absent).
-fn dget<'a>(v: &'a J, k: &str) -> &'a J {
-    v.get(k).unwrap_or(&crate::value::NULL)
-}
 fn or_str(v: &J, default: &str) -> String {
     if v.truthy() {
         v.display()
@@ -156,7 +254,7 @@ fn list_repr(items: &[&str]) -> String {
     format!("[{}]", parts.join(", "))
 }
 fn in_set(s: &str, set: &[&str]) -> bool {
-    set.iter().any(|x| *x == s)
+    set.contains(&s)
 }
 fn j_in(v: &J, set: &[&str]) -> bool {
     matches!(v.as_str(), Some(s) if in_set(s, set))
@@ -183,7 +281,9 @@ fn py_float(text: &str) -> Option<f64> {
     // underscores only between digits
     let b = body.as_bytes();
     for (i, &c) in b.iter().enumerate() {
-        if c == b'_' && !(i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit()) {
+        if c == b'_'
+            && !(i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
+        {
             return None;
         }
         if !(c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'+' | b'-' | b'_')) {
@@ -220,12 +320,17 @@ fn utf8_err_text(e: &std::string::FromUtf8Error) -> String {
 }
 /// `Path.read_text(encoding="utf-8")` with the Python exception (type, text).
 fn read_strict(p: &Path) -> Result<String, (String, String)> {
-    let bytes = std::fs::read(p).map_err(|e| (py_type_of_io(&e).to_string(), core::io_err_text(&e, p)))?;
+    let bytes =
+        std::fs::read(p).map_err(|e| (py_type_of_io(&e).to_string(), core::io_err_text(&e, p)))?;
     String::from_utf8(bytes).map_err(|e| ("UnicodeDecodeError".to_string(), utf8_err_text(&e)))
 }
 /// `Path.resolve() != Path.absolute()` (a symlink somewhere on the path).
 fn is_symlinked(p: &Path) -> bool {
-    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
     core::resolve(p) != abs
 }
 fn path_of(v: &J) -> Option<PathBuf> {
@@ -258,15 +363,52 @@ fn owner_present(repo: &Path, rel_py: &str) -> HR<()> {
 // ── CellEvidence ─────────────────────────────────────────────────────────────────────────────────────────────
 /// The `CellEvidence` dataclass field names in declaration order.
 pub const CELL_EVIDENCE_FIELDS: [&str; 36] = [
-    "mode", "campaign_id", "cell", "node", "topology", "declaration", "cell_status", "lockset", "cell_config", "triplet",
-    "sweep", "certificate", "certificate_path", "bench_report_path", "report_kind", "pointers", "attestation",
-    "image_ledger", "build_identity", "resolve", "manifest", "publication", "lineage_seeds", "missing", "serve_proof",
-    "plane", "native_install_path", "pip_freeze_path", "pip_freeze_paths", "cleanup_attestation_path",
-    "cleanup_attestation", "native_launch_path", "native_launch_error", "phases", "sources", "repo",
+    "mode",
+    "campaign_id",
+    "cell",
+    "node",
+    "topology",
+    "declaration",
+    "cell_status",
+    "lockset",
+    "cell_config",
+    "triplet",
+    "sweep",
+    "certificate",
+    "certificate_path",
+    "bench_report_path",
+    "report_kind",
+    "pointers",
+    "attestation",
+    "image_ledger",
+    "build_identity",
+    "resolve",
+    "manifest",
+    "publication",
+    "lineage_seeds",
+    "missing",
+    "serve_proof",
+    "plane",
+    "native_install_path",
+    "pip_freeze_path",
+    "pip_freeze_paths",
+    "cleanup_attestation_path",
+    "cleanup_attestation",
+    "native_launch_path",
+    "native_launch_error",
+    "phases",
+    "sources",
+    "repo",
 ];
 
 /// `CellEvidence(mode=, campaign_id=, cell=, node=, topology=)` as a J dict: every field in declaration order with its default.
-pub fn new_cell_evidence(mode: &str, campaign_id: Option<&str>, cell: &str, node: &str, topology: &str) -> J {
+pub fn new_cell_evidence(
+    mode: &str,
+    campaign_id: Option<&str>,
+    cell: &str,
+    node: &str,
+    topology: &str,
+) -> J {
     let mut m = Map::new();
     for f in CELL_EVIDENCE_FIELDS {
         let v = match f {
@@ -275,7 +417,8 @@ pub fn new_cell_evidence(mode: &str, campaign_id: Option<&str>, cell: &str, node
             "cell" => J::from(cell),
             "node" => J::from(node),
             "topology" => J::from(topology),
-            "triplet" | "build_identity" | "lineage_seeds" | "pip_freeze_paths" | "phases" | "sources" => J::dict(),
+            "triplet" | "build_identity" | "lineage_seeds" | "pip_freeze_paths" | "phases"
+            | "sources" => J::dict(),
             "pointers" | "missing" => J::list(),
             _ => J::Null,
         };
@@ -302,7 +445,10 @@ pub fn _read_json_opt(path: &Path, what: &str) -> HR<J> {
     let fail = |ty: &str, e: &str| -> HR<J> {
         core::fail(
             "HINT_EVIDENCE_UNREADABLE",
-            format!("{what} 를 읽을 수 없다({}): {ty}: {e}", pname(&core::posix(path))),
+            format!(
+                "{what} 를 읽을 수 없다({}): {ty}: {e}",
+                pname(&core::posix(path))
+            ),
             Some("파일을 고치거나 지운다 — 깨진 증거를 부재로 읽지 않는다."),
         )
     };
@@ -384,8 +530,12 @@ pub fn _check_campaign_id(campaign_id: &J) -> HR<String> {
 
 pub fn _check_cell(cell: &J) -> HR<String> {
     match cell.as_str() {
-        Some(s) if _CELL_RE().is_match(s) => Ok(s.to_string()),
-        _ => core::fail("HINT_CELL_INVALID", format!("셀 id 가 비었거나 경로 문자를 포함한다: {}", cell.repr()), None),
+        Some(s) if _cell_re().is_match(s) => Ok(s.to_string()),
+        _ => core::fail(
+            "HINT_CELL_INVALID",
+            format!("셀 id 가 비었거나 경로 문자를 포함한다: {}", cell.repr()),
+            None,
+        ),
     }
 }
 
@@ -394,7 +544,11 @@ pub fn _check_node(node: &J) -> HR<String> {
         Some(s) if in_set(s, &NODE_AXIS) => Ok(s.to_string()),
         _ => core::fail(
             "HINT_NODE_AXIS_INVALID",
-            format!("노드 축은 {} 중 하나다: {}", list_repr(&NODE_AXIS), node.repr()),
+            format!(
+                "노드 축은 {} 중 하나다: {}",
+                list_repr(&NODE_AXIS),
+                node.repr()
+            ),
             None,
         ),
     }
@@ -403,7 +557,10 @@ pub fn _check_node(node: &J) -> HR<String> {
 // ── 소유 모듈 적재 ─────────────────────────────────────────────────────────────────────────────────────────────
 /// The completion gate's native launcher (`completion_gate.sh` next to the original path) — the gate that runs.
 pub fn _cgate_launcher_rel() -> String {
-    core::REL_COMPLETION_GATE.strip_suffix(".py").map(|s| format!("{s}.sh")).unwrap_or_else(|| core::REL_COMPLETION_GATE.to_string())
+    core::REL_COMPLETION_GATE
+        .strip_suffix(".py")
+        .map(|s| format!("{s}.sh"))
+        .unwrap_or_else(|| core::REL_COMPLETION_GATE.to_string())
 }
 
 /// The Rust source of the gate the launcher runs (policy-gate), read from this checkout: the binary the launcher
@@ -415,7 +572,13 @@ pub fn _cgate_rust_source() -> PathBuf {
     // redirect HINT_SKILL_DIR still run this checkout's gate binary, so its source is the API authority. A moved or
     // stripped checkout leaves the file absent = HINT_GATE_API_MISSING (fail closed, never a guess).
     let built = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = built.parent().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let root = built
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     root.join(REL_COMPLETION_GATE_RS)
 }
 
@@ -455,20 +618,33 @@ impl CGate {
         ("topology", "topology"),
         ("tp", "tensor_parallel_size"),
     ];
-    pub const STRONG_IDENTITY_FIELDS: [&'static str; 6] = ["model", "gpu", "vllm", "quant", "topology", "tp"];
-    pub const CERTIFICATE_RUN_KEY_FIELDS: [&'static str; 7] =
-        ["model", "gpu_model", "vllm_version", "quantization", "topology", "tensor_parallel_size", "measured_utc"];
+    pub const STRONG_IDENTITY_FIELDS: [&'static str; 6] =
+        ["model", "gpu", "vllm", "quant", "topology", "tp"];
+    pub const CERTIFICATE_RUN_KEY_FIELDS: [&'static str; 7] = [
+        "model",
+        "gpu_model",
+        "vllm_version",
+        "quantization",
+        "topology",
+        "tensor_parallel_size",
+        "measured_utc",
+    ];
     pub const RUBRIC_AUTHORITIES: [&'static str; 3] = ["weak", "explicit", "explore"];
     pub const OBSERVATION_ONLY_VERDICT: &'static str = "OBSERVATION-ONLY";
     pub const OBSERVATION_ONLY_JUDGE_VERDICT: &'static str = "NEEDS_RUBRIC";
     pub const ANNOTATED_NON_PASS_VERDICTS: [&'static str; 2] = ["REFUTE", "FAIL"];
     pub const MANIFEST_RUBRIC_SOURCES: [&'static str; 1] = ["verdict_json"];
-    pub const PII_MACHINE_RAW_EXEMPTION_REASON: &'static str = "machine-raw(docs.md §PII 판정 대상 밖)";
+    pub const PII_MACHINE_RAW_EXEMPTION_REASON: &'static str =
+        "machine-raw(docs.md §PII 판정 대상 밖)";
     pub const CERTIFICATE_ISSUING_AUTHORITIES: [&'static str; 1] = ["explicit"];
     pub const CERTIFICATE_NON_ISSUING_AUTHORITIES: [&'static str; 2] = ["weak", "explore"];
 
     pub fn field_map(&self, f: &str) -> &'static str {
-        Self::CERTIFICATE_FIELD_MAP.iter().find(|(k, _)| *k == f).map(|(_, v)| *v).unwrap_or("")
+        Self::CERTIFICATE_FIELD_MAP
+            .iter()
+            .find(|(k, _)| *k == f)
+            .map(|(_, v)| *v)
+            .unwrap_or("")
     }
 
     /// `parse_flat_certificate(text) -> (fields, ok)`.
@@ -482,12 +658,17 @@ impl CGate {
             if line != stripped {
                 return (J::dict(), false);
             }
-            let Some(m) = e1_flat_line_re().match_at_start(line) else { return (J::dict(), false) };
+            let Some(m) = e1_flat_line_re().match_at_start(line) else {
+                return (J::dict(), false);
+            };
             let key = crate::regex::group(&m, 1).unwrap_or("").to_string();
             let mut value = pstrip(crate::regex::group(&m, 2).unwrap_or("")).to_string();
             let cs: Vec<char> = value.chars().collect();
             if cs.len() >= 2 && cs[0] == '"' && cs[cs.len() - 1] == '"' {
-                value = cs[1..cs.len() - 1].iter().collect::<String>().replace("\\\"", "\"");
+                value = cs[1..cs.len() - 1]
+                    .iter()
+                    .collect::<String>()
+                    .replace("\\\"", "\"");
             }
             if fields.contains_key(&key) {
                 return (J::dict(), false);
@@ -515,7 +696,12 @@ impl CGate {
     }
 
     /// `lexical_components(manifest_dir, repo_root, rel_path) -> (status, parts | None)` (pure path normalization).
-    pub fn lexical_components(&self, manifest_dir: &Path, repo_root: &Path, rel_path: &str) -> (String, Option<Vec<String>>) {
+    pub fn lexical_components(
+        &self,
+        manifest_dir: &Path,
+        repo_root: &Path,
+        rel_path: &str,
+    ) -> (String, Option<Vec<String>>) {
         let joined = manifest_dir.join(rel_path);
         // os.path.normpath
         let s = core::posix(&joined);
@@ -525,7 +711,7 @@ impl CGate {
             match c {
                 "" | "." => {}
                 ".." => {
-                    if parts.last().map_or(false, |p| *p != "..") {
+                    if parts.last().is_some_and(|p| *p != "..") {
                         parts.pop();
                     } else if !abs {
                         parts.push("..");
@@ -534,11 +720,20 @@ impl CGate {
                 other => parts.push(other),
             }
         }
-        let lexical = PathBuf::from(if abs { format!("/{}", parts.join("/")) } else { parts.join("/") });
+        let lexical = PathBuf::from(if abs {
+            format!("/{}", parts.join("/"))
+        } else {
+            parts.join("/")
+        });
         match lexical.strip_prefix(repo_root) {
             Ok(r) => (
                 "ok".into(),
-                Some(r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).filter(|p| p != "." && !p.is_empty()).collect()),
+                Some(
+                    r.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .filter(|p| p != "." && !p.is_empty())
+                        .collect(),
+                ),
             ),
             Err(_) => ("repo_escape".into(), None),
         }
@@ -562,11 +757,14 @@ impl CGate {
     /// `manifest_rubric_contract(benchmark) -> dict` (problems = list of [code, message]).
     pub fn manifest_rubric_contract(&self, benchmark: &J) -> J {
         let mut out = crate::jd! {"declared" => false, "ok" => false, "authority" => J::Null, "floor_tps" => J::Null,
-            "ratio_M_over_primary" => J::Null, "primary_source" => J::Null, "problems" => J::list()};
+        "ratio_M_over_primary" => J::Null, "primary_source" => J::Null, "problems" => J::list()};
         if !benchmark.is_dict() {
             return out;
         }
-        let raw_authority = benchmark.get_str("rubric_authority").map(|s| pstrip(s).to_string()).unwrap_or_default();
+        let raw_authority = benchmark
+            .get_str("rubric_authority")
+            .map(|s| pstrip(s).to_string())
+            .unwrap_or_default();
         if raw_authority.is_empty() || raw_authority.to_uppercase() == "N/A" {
             return out;
         }
@@ -584,7 +782,10 @@ impl CGate {
                 )
             ]);
         }
-        let raw_source = benchmark.get_str("rubric_source").map(|s| pstrip(s).to_string()).unwrap_or_default();
+        let raw_source = benchmark
+            .get_str("rubric_source")
+            .map(|s| pstrip(s).to_string())
+            .unwrap_or_default();
         if !in_set(&raw_source, &Self::MANIFEST_RUBRIC_SOURCES) {
             problems.push(crate::jl![
                 "MANIFEST_RUBRIC_PROVENANCE_MISSING",
@@ -597,7 +798,7 @@ impl CGate {
         }
         let floor = Self::certificate_number(&benchmark["floor_tps"]);
         out.set("floor_tps", J::from(floor));
-        if floor.map_or(true, |f| f <= 0.0) {
+        if floor.is_none_or(|f| f <= 0.0) {
             problems.push(crate::jl![
                 "MANIFEST_RUBRIC_FLOOR_INVALID",
                 format!(
@@ -617,8 +818,18 @@ impl CGate {
                 )
             ]);
         }
-        let ps = benchmark.get_str("primary_source").map(|s| pstrip(s).to_string()).unwrap_or_default();
-        out.set("primary_source", if ps.is_empty() { J::Null } else { J::from(ps.clone()) });
+        let ps = benchmark
+            .get_str("primary_source")
+            .map(|s| pstrip(s).to_string())
+            .unwrap_or_default();
+        out.set(
+            "primary_source",
+            if ps.is_empty() {
+                J::Null
+            } else {
+                J::from(ps.clone())
+            },
+        );
         if ps.is_empty() || ps.to_uppercase() == "N/A" {
             problems.push(crate::jl![
                 "MANIFEST_RUBRIC_SOURCE_MISSING",
@@ -646,7 +857,9 @@ impl CGate {
 
     /// `certificate_waived(task_class, verdict, rubric_authority) -> bool`.
     pub fn certificate_waived(&self, task_class: &str, verdict: &J, rubric_authority: &J) -> bool {
-        task_class == "full_benchmark" && jeq(verdict, "PASS") && j_in(rubric_authority, &Self::CERTIFICATE_NON_ISSUING_AUTHORITIES)
+        task_class == "full_benchmark"
+            && jeq(verdict, "PASS")
+            && j_in(rubric_authority, &Self::CERTIFICATE_NON_ISSUING_AUTHORITIES)
     }
 }
 
@@ -655,8 +868,12 @@ impl CGate {
 pub fn cgate(repo: &Path) -> HR<CGate> {
     let path = _cgate_path(&core::resolve(repo))?;
     // A launcher is judged by the Rust gate source it runs; a `.py` copy by its own text (same required names).
-    let native = path.extension().map_or(false, |e| e == "sh");
-    let api_path = if native { _cgate_rust_source() } else { path.clone() };
+    let native = path.extension().is_some_and(|e| e == "sh");
+    let api_path = if native {
+        _cgate_rust_source()
+    } else {
+        path.clone()
+    };
     let text = read_replace(&api_path).unwrap_or_default();
     let lines = splitlines(&text);
     let absent: Vec<&str> = _GATE_REQUIRED_API
@@ -666,11 +883,17 @@ pub fn cgate(repo: &Path) -> HR<CGate> {
             !lines.iter().any(|l| {
                 if native {
                     ["pub fn ", "pub const ", "pub static "].iter().any(|k| {
-                        l.strip_prefix(k).and_then(|r| r.strip_prefix(*a)).map_or(false, |r| r.starts_with('(') || r.starts_with(':') || r.starts_with('<'))
+                        l.strip_prefix(k)
+                            .and_then(|r| r.strip_prefix(*a))
+                            .is_some_and(|r| {
+                                r.starts_with('(') || r.starts_with(':') || r.starts_with('<')
+                            })
                     })
                 } else {
-                    l.strip_prefix(&format!("def {a}")).map_or(false, |r| r.starts_with('('))
-                        || l.strip_prefix(*a).map_or(false, |r| r.trim_start().starts_with('='))
+                    l.strip_prefix(&format!("def {a}"))
+                        .is_some_and(|r| r.starts_with('('))
+                        || l.strip_prefix(*a)
+                            .is_some_and(|r| r.trim_start().starts_with('='))
                 }
             })
         })
@@ -750,7 +973,13 @@ fn sf_strip_comment(line: &str) -> String {
 /// OWNER-MIRROR: slave_forward.py::compose_default (ForwardError = `py:ForwardError` "<code>: <message>").
 fn sf_compose_default(path: &Path, key: &str) -> HR<Option<String>> {
     if !path.is_file() {
-        return Err(HintError::py("ForwardError", format!("SF_COMPOSE_ABSENT: compose 파일이 없다: {}", core::posix(path))));
+        return Err(HintError::py(
+            "ForwardError",
+            format!(
+                "SF_COMPOSE_ABSENT: compose 파일이 없다: {}",
+                core::posix(path)
+            ),
+        ));
     }
     let text = match read_strict(path) {
         Ok(t) => t,
@@ -759,7 +988,9 @@ fn sf_compose_default(path: &Path, key: &str) -> HR<Option<String>> {
     let head = crate::regex::Re::new(&format!(r"(?<!\$)\$\{{{}:?-", fancy_regex::escape(key)));
     for raw in splitlines(&text) {
         let line = sf_strip_comment(raw);
-        let Some(m) = head.search(&line) else { continue };
+        let Some(m) = head.search(&line) else {
+            continue;
+        };
         let i = m.get(0).unwrap().end();
         let mut depth = 1;
         for (j, c) in line[i..].char_indices() {
@@ -774,7 +1005,10 @@ fn sf_compose_default(path: &Path, key: &str) -> HR<Option<String>> {
         }
         return Err(HintError::py(
             "ForwardError",
-            format!("SF_COMPOSE_SHAPE: ${{{key}:-…}} 의 괄호가 한 줄 안에서 닫히지 않는다: {}", crate::value::py_repr(pstrip(raw))),
+            format!(
+                "SF_COMPOSE_SHAPE: ${{{key}:-…}} 의 괄호가 한 줄 안에서 닫히지 않는다: {}",
+                crate::value::py_repr(pstrip(raw))
+            ),
         ));
     }
     Ok(None)
@@ -786,11 +1020,22 @@ pub fn _owner_yaml(repo: &Path, path: &Path, what: &str) -> HR<J> {
     let text = match read_strict(path) {
         Ok(t) => t,
         Err((ty, e)) => {
-            return core::fail("HINT_EVIDENCE_UNREADABLE", format!("{what} YAML 파손({}): {ty}: {e}", pname(&core::posix(path))), None)
+            return core::fail(
+                "HINT_EVIDENCE_UNREADABLE",
+                format!("{what} YAML 파손({}): {ty}: {e}", pname(&core::posix(path))),
+                None,
+            )
         }
     };
     crate::value::yaml_loads(&text).or_else(|e| {
-        core::fail("HINT_EVIDENCE_UNREADABLE", format!("{what} YAML 파손({}): YAMLError: {e}", pname(&core::posix(path))), None)
+        core::fail(
+            "HINT_EVIDENCE_UNREADABLE",
+            format!(
+                "{what} YAML 파손({}): YAMLError: {e}",
+                pname(&core::posix(path))
+            ),
+            None,
+        )
     })
 }
 
@@ -801,9 +1046,16 @@ pub fn _manifest(repo: &Path, topology: &str) -> HR<(Option<J>, String)> {
     }
     let doc = _owner_yaml(repo, &p, "manifest")?;
     if !doc.is_dict() {
-        return core::fail("HINT_EVIDENCE_UNREADABLE", format!("output/{topology}/manifest.yaml 최상위가 사전이 아니다."), None);
+        return core::fail(
+            "HINT_EVIDENCE_UNREADABLE",
+            format!("output/{topology}/manifest.yaml 최상위가 사전이 아니다."),
+            None,
+        );
     }
-    Ok((Some(doc), format!("output/{topology}/manifest.yaml(manifest_contract 로더)")))
+    Ok((
+        Some(doc),
+        format!("output/{topology}/manifest.yaml(manifest_contract 로더)"),
+    ))
 }
 
 // ── 인증서 · 게이트 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -814,11 +1066,21 @@ pub fn parse_certificate(repo: &Path, path: &J) -> HR<J> {
     let rel = _rel(&repo, &p)?;
     let f = repo.join(&rel);
     if !f.is_file() {
-        return core::fail("HINT_CERTIFICATE_ABSENT", format!("인증서 부재: {rel}"), None);
+        return core::fail(
+            "HINT_CERTIFICATE_ABSENT",
+            format!("인증서 부재: {rel}"),
+            None,
+        );
     }
     let text = match read_strict(&f) {
         Ok(t) => t,
-        Err((ty, _)) => return core::fail("HINT_CERTIFICATE_UNREADABLE", format!("인증서를 읽을 수 없다({rel}): {ty}"), None),
+        Err((ty, _)) => {
+            return core::fail(
+                "HINT_CERTIFICATE_UNREADABLE",
+                format!("인증서를 읽을 수 없다({rel}): {ty}"),
+                None,
+            )
+        }
     };
     let (fields, ok) = cgate(&repo)?.parse_flat_certificate(&text);
     if !ok {
@@ -874,7 +1136,10 @@ pub fn authorize(repo: &Path, manifest_path: &J, action: &str) -> HR<J> {
         Err(e) => {
             return core::fail_exit(
                 "HINT_GATE_SUBPROCESS_UNAVAILABLE",
-                format!("completion_gate.sh authorize 를 실행할 수 없다: {}", e.message),
+                format!(
+                    "completion_gate.sh authorize 를 실행할 수 없다: {}",
+                    e.message
+                ),
                 None,
                 1,
             )
@@ -898,12 +1163,20 @@ pub fn authorize(repo: &Path, manifest_path: &J, action: &str) -> HR<J> {
     if proc.returncode == 0 && parsed.is_dict() && parsed.get("allowed") == Some(&J::Bool(true)) {
         return Ok(parsed);
     }
-    let msg = if proc.stdout.ends_with('\n') { proc.stdout.clone() } else { format!("{}\n", proc.stdout) };
+    let msg = if proc.stdout.ends_with('\n') {
+        proc.stdout.clone()
+    } else {
+        format!("{}\n", proc.stdout)
+    };
     core::fail_exit(
         "HINT_GATE_DENIED",
         msg,
         Some("게이트 JSON 의 reason_codes 를 해소한다 — 우회하지 않는다(D3)."),
-        if proc.returncode != 0 { proc.returncode } else { 1 },
+        if proc.returncode != 0 {
+            proc.returncode
+        } else {
+            1
+        },
     )
 }
 
@@ -931,13 +1204,19 @@ pub fn no_cert_binding_source(manifest: &J, repo: Option<&Path>) -> HR<Option<St
         let claimed = ["floor_tps", "ratio_M_over_primary", "primary_source"]
             .iter()
             .any(|k| !matches!(benchmark.get(k), None | Some(J::Null)) && !jeq(&benchmark[*k], ""));
-        return Ok(if sourced && !claimed { Some("observation_only".into()) } else { None });
+        return Ok(if sourced && !claimed {
+            Some("observation_only".into())
+        } else {
+            None
+        });
     }
     let rubric = gate.manifest_rubric_contract(&benchmark);
     if !(rubric["declared"].truthy() && rubric["ok"].truthy()) {
         return Ok(None);
     }
-    let Some(authority) = gate.certificate_requirement_authority(&benchmark) else { return Ok(None) };
+    let Some(authority) = gate.certificate_requirement_authority(&benchmark) else {
+        return Ok(None);
+    };
     if j_in(&verdict, &CGate::ANNOTATED_NON_PASS_VERDICTS) {
         return Ok(Some(authority));
     }
@@ -956,14 +1235,19 @@ pub fn binding_artifact_path(manifest: &J, repo: Option<&Path>) -> HR<Option<Str
     if path.truthy() {
         return Ok(Some(path.display()));
     }
-    if no_cert_binding_source(manifest, repo)?.map_or(false, |s| !s.is_empty()) {
+    if no_cert_binding_source(manifest, repo)?.is_some_and(|s| !s.is_empty()) {
         let p = &ev["bench_report"]["path"];
         return Ok(if p.is_null() { None } else { Some(p.display()) });
     }
     Ok(None)
 }
 
-pub fn promotion_binding_problems(manifest: &J, tag: &str, topology: &str, anchor: &str) -> HR<Vec<(String, String)>> {
+pub fn promotion_binding_problems(
+    manifest: &J,
+    tag: &str,
+    topology: &str,
+    anchor: &str,
+) -> HR<Vec<(String, String)>> {
     let Some(pt) = manifest.get("promotion_target").filter(|v| v.is_dict()) else {
         return Ok(vec![(
             "HINT_PROMOTION_TARGET_MISSING".into(),
@@ -972,22 +1256,36 @@ pub fn promotion_binding_problems(manifest: &J, tag: &str, topology: &str, ancho
     };
     let mut out = Vec::new();
     if !jeq(&pt["kind"], "hint") {
-        out.push(("HINT_PROMOTION_TARGET_KIND".into(), format!("promotion_target.kind={} ≠ 'hint'", pt["kind"].repr())));
+        out.push((
+            "HINT_PROMOTION_TARGET_KIND".into(),
+            format!("promotion_target.kind={} ≠ 'hint'", pt["kind"].repr()),
+        ));
     }
     for (key, want, code) in [
         ("tag", tag, "HINT_PROMOTION_TARGET_TAG_MISMATCH"),
-        ("topology", topology, "HINT_PROMOTION_TARGET_TOPOLOGY_MISMATCH"),
+        (
+            "topology",
+            topology,
+            "HINT_PROMOTION_TARGET_TOPOLOGY_MISMATCH",
+        ),
         ("anchor", anchor, "HINT_PROMOTION_TARGET_ANCHOR_MISMATCH"),
     ] {
         if !jeq(&pt[key], want) {
             out.push((
                 code.into(),
-                format!("promotion_target.{key}={} ≠ 봉인 대상 {}", pt[key].repr(), crate::value::py_repr(want)),
+                format!(
+                    "promotion_target.{key}={} ≠ 봉인 대상 {}",
+                    pt[key].repr(),
+                    crate::value::py_repr(want)
+                ),
             ));
         }
     }
     match manifest.get("identity").filter(|v| v.is_dict()) {
-        None => out.push(("HINT_IDENTITY_ABSENT".into(), "work-manifest 에 identity 가 없다".into())),
+        None => out.push((
+            "HINT_IDENTITY_ABSENT".into(),
+            "work-manifest 에 identity 가 없다".into(),
+        )),
         Some(ident) => match topology_label(ident) {
             Err(e) if !e.is_py() => out.push((e.code.clone(), e.message.clone())),
             Err(e) => return Err(e),
@@ -1058,20 +1356,34 @@ pub fn _sweep_doc(repo: &Path, directory: &Path, binding: &str) -> HR<Option<J>>
     if !idx.is_dict() {
         return Ok(None);
     }
-    let levels = if idx["levels"].is_list() { idx["levels"].clone() } else { J::list() };
+    let levels = if idx["levels"].is_list() {
+        idx["levels"].clone()
+    } else {
+        J::list()
+    };
     let dir = _rel(repo, directory)?;
-    let lite = if idx["lite"].is_dict() { idx["lite"].clone() } else { J::Null };
+    let lite = if idx["lite"].is_dict() {
+        idx["lite"].clone()
+    } else {
+        J::Null
+    };
     let gen = m_get(idx.as_dict().unwrap(), "generated_utc");
     let verdict = _read_json_opt(&directory.join("verdict.json"), "verdict.json")?;
     let roofline = _read_json_opt(&directory.join("roofline.json"), "roofline.json")?;
     let bench_mode = _read_json_opt(&directory.join("bench_mode.json"), "bench_mode.json")?;
-    Ok(Some(crate::jd! {"dir" => dir, "index" => idx, "generated_utc" => gen, "levels" => levels, "lite" => lite,
-        "verdict" => verdict, "roofline" => roofline, "bench_mode" => bench_mode, "binding" => binding}))
+    Ok(Some(
+        crate::jd! {"dir" => dir, "index" => idx, "generated_utc" => gen, "levels" => levels, "lite" => lite,
+        "verdict" => verdict, "roofline" => roofline, "bench_mode" => bench_mode, "binding" => binding},
+    ))
 }
 
 fn sweep_name(idx: &J) -> J {
     let meta = &idx["meta"];
-    let n = if meta.truthy() { meta["config_name"].clone() } else { J::Null };
+    let n = if meta.truthy() {
+        meta["config_name"].clone()
+    } else {
+        J::Null
+    };
     if n.truthy() {
         n
     } else {
@@ -1082,7 +1394,11 @@ fn sweep_name(idx: &J) -> J {
 pub fn _output_sweeps(repo: &Path, topology: &str, cell: Option<&str>) -> HR<Vec<J>> {
     let base = repo.join("output").join(topology).join("benchlog");
     let mut names: Vec<String> = match std::fs::read_dir(&base) {
-        Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("sweep_")).collect(),
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("sweep_"))
+            .collect(),
         Err(_) => Vec::new(),
     };
     names.sort();
@@ -1092,16 +1408,20 @@ pub fn _output_sweeps(repo: &Path, topology: &str, cell: Option<&str>) -> HR<Vec
         if !directory.is_dir() || is_symlinked(&directory) {
             continue;
         }
-        let own = cell.map_or(true, |c| n == format!("sweep_{c}"));
+        let own = cell.is_none_or(|c| n == format!("sweep_{c}"));
         let p = directory.join("sweep_index.json");
-        let idx = if own { _read_json_opt(&p, "sweep_index.json")? } else { _read_json_opt(&p, "sweep_index.json").unwrap_or(J::Null) };
+        let idx = if own {
+            _read_json_opt(&p, "sweep_index.json")?
+        } else {
+            _read_json_opt(&p, "sweep_index.json").unwrap_or(J::Null)
+        };
         if !idx.is_dict() {
             continue;
         }
         let name = sweep_name(&idx);
         match cell {
             None => {
-                if !matches!(name.as_str(), Some(s) if _CELL_RE().is_full(s)) {
+                if !matches!(name.as_str(), Some(s) if _cell_re().is_full(s)) {
                     continue;
                 }
             }
@@ -1112,12 +1432,18 @@ pub fn _output_sweeps(repo: &Path, topology: &str, cell: Option<&str>) -> HR<Vec
             }
         }
         let gen = idx["generated_utc"].clone();
-        docs.push(crate::jd! {"dir" => _rel(repo, &directory)?, "index" => idx, "generated_utc" => gen});
+        docs.push(
+            crate::jd! {"dir" => _rel(repo, &directory)?, "index" => idx, "generated_utc" => gen},
+        );
     }
     Ok(docs)
 }
 
 /// Bind an official pointer or a unique config/time match, never a name alone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The evidence transport exposes the measured time and all producer pointer fields individually."
+)]
 pub fn _bind_sweep(
     repo: &Path,
     topology: &str,
@@ -1128,61 +1454,124 @@ pub fn _bind_sweep(
     sweep_config: &J,
     sweep_generated_utc: &J,
 ) -> HR<(Option<J>, Vec<String>, String)> {
-    let out_docs: Vec<J>;
-    if !sweep_dir.is_null() {
+    let out_docs: Vec<J> = if !sweep_dir.is_null() {
         let base = repo.join("output").join(topology).join("benchlog");
-        if !matches!(sweep_generated_utc.as_str(), Some(s) if _UTC().is_full(s)) {
-            return core::fail("HINT_SWEEP_POINTER_INVALID", "measurement.sweep_dir requires its producer sweep_generated_utc", None);
+        if !matches!(sweep_generated_utc.as_str(), Some(s) if _utc().is_full(s)) {
+            return core::fail(
+                "HINT_SWEEP_POINTER_INVALID",
+                "measurement.sweep_dir requires its producer sweep_generated_utc",
+                None,
+            );
         }
         let sd = sweep_dir.as_str().unwrap_or("");
         if sd.is_empty() || Path::new(sd).is_absolute() || sd.split('/').any(|p| p == "..") {
-            return core::fail("HINT_SWEEP_POINTER_INVALID", "measurement.sweep_dir must be a repository-relative output path", None);
+            return core::fail(
+                "HINT_SWEEP_POINTER_INVALID",
+                "measurement.sweep_dir must be a repository-relative output path",
+                None,
+            );
         }
         let directory = repo.join(sd);
-        let dname = directory.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if directory.parent() != Some(base.as_path()) || !dname.starts_with("sweep_") || is_symlinked(&directory) {
-            return core::fail("HINT_SWEEP_POINTER_INVALID", "measurement.sweep_dir escapes the topology benchlog or uses a symlink", None);
+        let dname = directory
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if directory.parent() != Some(base.as_path())
+            || !dname.starts_with("sweep_")
+            || is_symlinked(&directory)
+        {
+            return core::fail(
+                "HINT_SWEEP_POINTER_INVALID",
+                "measurement.sweep_dir escapes the topology benchlog or uses a symlink",
+                None,
+            );
         }
-        let doc = if directory.is_dir() { _sweep_doc(repo, &directory, "output")? } else { None };
+        let doc = if directory.is_dir() {
+            _sweep_doc(repo, &directory, "output")?
+        } else {
+            None
+        };
         if let Some(d) = &doc {
             let name = sweep_name(&d["index"]);
-            let want = if sweep_config.truthy() { sweep_config.clone() } else { J::from(cell) };
-            if name != want || d["generated_utc"] != *sweep_generated_utc || measured_utc.map_or(false, |m| !jeq(&d["generated_utc"], m)) {
-                return core::fail("HINT_SWEEP_POINTER_MISMATCH", "measurement.sweep_dir disagrees with the cell or measurement UTC", None);
+            let want = if sweep_config.truthy() {
+                sweep_config.clone()
+            } else {
+                J::from(cell)
+            };
+            if name != want
+                || d["generated_utc"] != *sweep_generated_utc
+                || measured_utc.is_some_and(|m| !jeq(&d["generated_utc"], m))
+            {
+                return core::fail(
+                    "HINT_SWEEP_POINTER_MISMATCH",
+                    "measurement.sweep_dir disagrees with the cell or measurement UTC",
+                    None,
+                );
             }
         }
-        out_docs = doc.into_iter().collect();
+        doc.into_iter().collect()
     } else {
-        out_docs = _output_sweeps(repo, topology, Some(cell))?;
-    }
+        _output_sweeps(repo, topology, Some(cell))?
+    };
     let Some(mu) = measured_utc else {
         if out_docs.is_empty() {
-            return Ok((None, vec![], "스윕 디렉터리 없음(조인 키도 없음 — lite 셀이면 정상)".into()));
+            return Ok((
+                None,
+                vec![],
+                "스윕 디렉터리 없음(조인 키도 없음 — lite 셀이면 정상)".into(),
+            ));
         }
         return Ok((
             None,
             vec!["HINT_MISSING_SWEEP".into()],
-            format!("{} 실재하나 조인 키(인증서 measured_utc · 리포트 생성일)가 없어 묶지 않았다", out_docs[0]["dir"].display()),
+            format!(
+                "{} 실재하나 조인 키(인증서 measured_utc · 리포트 생성일)가 없어 묶지 않았다",
+                out_docs[0]["dir"].display()
+            ),
         ));
     };
-    let matches: Vec<&J> = out_docs.iter().filter(|d| jeq(&d["generated_utc"], mu)).collect();
+    let matches: Vec<&J> = out_docs
+        .iter()
+        .filter(|d| jeq(&d["generated_utc"], mu))
+        .collect();
     if matches.len() > 1 {
-        return core::fail("HINT_SWEEP_AMBIGUOUS", format!("same cell and measurement UTC match {} output runs", matches.len()), None);
+        return core::fail(
+            "HINT_SWEEP_AMBIGUOUS",
+            format!(
+                "same cell and measurement UTC match {} output runs",
+                matches.len()
+            ),
+            None,
+        );
     }
     if let Some(m) = matches.first() {
         let od = _sweep_doc(repo, &repo.join(m["dir"].display()), "output")?;
         let od = od.unwrap_or(J::Null);
-        let msg = format!("{} (generated_utc = measured_utc {mu})", od["dir"].display());
+        let msg = format!(
+            "{} (generated_utc = measured_utc {mu})",
+            od["dir"].display()
+        );
         return Ok((Some(od), vec![], msg));
     }
     let refused = if !out_docs.is_empty() {
-        format!("output/{topology}/benchlog의 셀 {cell} 스윕에 measured_utc={} 일치가 없음", crate::value::py_repr(mu))
+        format!(
+            "output/{topology}/benchlog의 셀 {cell} 스윕에 measured_utc={} 일치가 없음",
+            crate::value::py_repr(mu)
+        )
     } else {
-        let sd = if sweep_dir.truthy() { sweep_dir.display() } else { format!("output/{topology}/benchlog/sweep_{cell}") };
+        let sd = if sweep_dir.truthy() {
+            sweep_dir.display()
+        } else {
+            format!("output/{topology}/benchlog/sweep_{cell}")
+        };
         format!("{sd} 부재")
     };
     if !sweep_dir.is_null() {
-        return Ok((None, vec!["HINT_MISSING_SWEEP".into()], format!("공식 measurement.sweep_dir를 묶지 않음 — {refused}")));
+        return Ok((
+            None,
+            vec!["HINT_MISSING_SWEEP".into()],
+            format!("공식 measurement.sweep_dir를 묶지 않음 — {refused}"),
+        ));
     }
     for sd in crate::api::unwrap_seq(simlog_dirs).iter() {
         let Some(p) = path_of(sd) else { continue };
@@ -1196,11 +1585,15 @@ pub fn _bind_sweep(
             }
         }
     }
-    Ok((None, vec!["HINT_MISSING_SWEEP".into()], format!("묶지 않음 — {refused}")))
+    Ok((
+        None,
+        vec!["HINT_MISSING_SWEEP".into()],
+        format!("묶지 않음 — {refused}"),
+    ))
 }
 
 pub fn _internal_doc_refs(text: &str) -> HR<Vec<String>> {
-    Ok(_INTERNAL_DOC_REF().findall(text))
+    Ok(_internal_doc_ref().findall(text))
 }
 
 // ── docker (읽기 전용) ───────────────────────────────────────────────────────────────────────────────────────
@@ -1223,10 +1616,15 @@ pub fn _docker(runner: &J, args: &[String]) -> HR<Option<String>> {
 
 /// `_docker` with a typed runner hook. Only read-only `image inspect` / `history` are allowed.
 pub fn _docker_r(runner: Option<DockerRunner>, args: &[String]) -> HR<Option<String>> {
-    let ro = (args.len() >= 2 && args[0] == "image" && args[1] == "inspect") || (!args.is_empty() && args[0] == "history");
+    let ro = (args.len() >= 2 && args[0] == "image" && args[1] == "inspect")
+        || (!args.is_empty() && args[0] == "history");
     if !ro {
         let head: Vec<String> = args.iter().take(2).cloned().collect();
-        return core::fail("HINT_DOCKER_WRITE_REFUSED", format!("evidence 는 docker 읽기만 부른다: {}", py_tuple_repr(&head)), None);
+        return core::fail(
+            "HINT_DOCKER_WRITE_REFUSED",
+            format!("evidence 는 docker 읽기만 부른다: {}", py_tuple_repr(&head)),
+            None,
+        );
     }
     let mut argv = vec!["docker".to_string()];
     argv.extend(args.iter().cloned());
@@ -1243,8 +1641,13 @@ pub fn _docker_r(runner: Option<DockerRunner>, args: &[String]) -> HR<Option<Str
 pub fn _history_build_args(text: Option<&str>) -> HR<(J, J)> {
     let mut seen: Vec<(String, Vec<String>)> = Vec::new();
     for line in splitlines(text.unwrap_or("")) {
-        let Some(m) = _HISTORY_ARGS().match_at_start(pstrip(line)) else { continue };
-        let n: usize = crate::regex::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
+        let Some(m) = _history_args().match_at_start(pstrip(line)) else {
+            continue;
+        };
+        let n: usize = crate::regex::group(&m, 1)
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or(usize::MAX);
         for tok in crate::regex::group(&m, 2).unwrap_or("").split(' ').take(n) {
             if let Some((k, v)) = tok.split_once('=') {
                 if e1_upper_key_re().is_full(k) {
@@ -1280,8 +1683,12 @@ pub fn _image_facts(ref_: &str, runner: &J) -> HR<Option<J>> {
 }
 
 pub fn _image_facts_r(ref_: &str, runner: Option<DockerRunner>) -> HR<Option<J>> {
-    let Some(raw) = _docker_r(runner, &["image".into(), "inspect".into(), ref_.into()])? else { return Ok(None) };
-    let Ok(doc) = crate::value::loads(&raw) else { return Ok(None) };
+    let Some(raw) = _docker_r(runner, &["image".into(), "inspect".into(), ref_.into()])? else {
+        return Ok(None);
+    };
+    let Ok(doc) = crate::value::loads(&raw) else {
+        return Ok(None);
+    };
     let doc = match &doc {
         J::List(l) if !l.is_empty() => l[0].clone(),
         _ => doc,
@@ -1289,86 +1696,146 @@ pub fn _image_facts_r(ref_: &str, runner: Option<DockerRunner>) -> HR<Option<J>>
     if !doc.is_dict() {
         return Ok(None);
     }
-    let cfg = if doc["Config"].is_dict() { doc["Config"].clone() } else { J::dict() };
+    let cfg = if doc["Config"].is_dict() {
+        doc["Config"].clone()
+    } else {
+        J::dict()
+    };
     let mut env = Map::new();
     for item in cfg["Env"].items() {
         if let Some((k, v)) = item.as_str().and_then(|s| s.split_once('=')) {
-            if matches!(k, "NVIDIA_PYTORCH_VERSION" | "PYTORCH_VERSION" | "CUDA_VERSION") {
+            if matches!(
+                k,
+                "NVIDIA_PYTORCH_VERSION" | "PYTORCH_VERSION" | "CUDA_VERSION"
+            ) {
                 env.insert(k, v);
             }
         }
     }
-    let labels = if cfg["Labels"].is_dict() { cfg["Labels"].clone() } else { J::dict() };
+    let labels = if cfg["Labels"].is_dict() {
+        cfg["Labels"].clone()
+    } else {
+        J::dict()
+    };
     let history = _docker_r(
         runner,
-        &["history".into(), "--no-trunc".into(), "--format".into(), "{{.CreatedBy}}".into(), ref_.into()],
+        &[
+            "history".into(),
+            "--no-trunc".into(),
+            "--format".into(),
+            "{{.CreatedBy}}".into(),
+            ref_.into(),
+        ],
     )?;
     let (args, conflicts) = _history_build_args(history.as_deref())?;
-    Ok(Some(crate::jd! {"id" => doc["Id"].clone(), "created" => doc["Created"].clone(), "architecture" => doc["Architecture"].clone(),
+    Ok(Some(
+        crate::jd! {"id" => doc["Id"].clone(), "created" => doc["Created"].clone(), "architecture" => doc["Architecture"].clone(),
         "env" => J::Dict(env), "compose_project" => labels["com.docker.compose.project"].clone(), "history_build_args" => args,
-        "history_build_args_conflicts" => conflicts, "history_observed" => history.is_some()}))
+        "history_build_args_conflicts" => conflicts, "history_observed" => history.is_some()},
+    ))
 }
 
 /// The cell env's first KEY=VALUE (OWNER-MIRROR of `slave_forward.read_env_first`).
 pub fn _env_first(repo: &Path, rel_path: Option<&str>) -> HR<J> {
-    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else { return Ok(J::dict()) };
+    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else {
+        return Ok(J::dict());
+    };
     _slave_forward(repo)?;
     Ok(sf_read_env_first(&repo.join(rel)))
 }
 
 /// Our Dockerfile's own `^ARG` names (OWNER-MIRROR of `render_dockerfile.ledger_build_args`) as a sorted list
 /// (Python frozenset) · `None` = cannot judge membership.
-pub fn _dockerfile_args(repo: &Path, topology: &str, dockerfile: Option<&str>) -> HR<(Option<J>, String)> {
+pub fn _dockerfile_args(
+    repo: &Path,
+    topology: &str,
+    dockerfile: Option<&str>,
+) -> HR<(Option<J>, String)> {
     let Some(df) = dockerfile.filter(|d| !d.is_empty() && !d.contains('/')) else {
-        return Ok((None, "쓰인 Dockerfile 선택자 없음 — history build-arg 소속 판정 불가(싣지 않는다)".into()));
+        return Ok((
+            None,
+            "쓰인 Dockerfile 선택자 없음 — history build-arg 소속 판정 불가(싣지 않는다)".into(),
+        ));
     };
     let p = repo.join("output").join(topology).join(df);
     if !p.is_file() {
-        return Ok((None, format!("output/{topology}/{df} 부재 — history build-arg 소속 판정 불가(싣지 않는다)")));
+        return Ok((
+            None,
+            format!("output/{topology}/{df} 부재 — history build-arg 소속 판정 불가(싣지 않는다)"),
+        ));
     }
     owner_present(repo, core::REL_RENDER_DOCKERFILE)?;
     let text = read_replace(&p).map_err(|e| core::io_err(&e, &p))?;
-    let names = crate::value::sorted_strs(e1_ledger_arg_re().findall(&text).into_iter().collect::<std::collections::BTreeSet<_>>());
-    Ok((Some(J::from(names)), format!("output/{topology}/{df} 의 ^ARG(render_dockerfile.ledger_build_args)")))
+    let names = crate::value::sorted_strs(
+        e1_ledger_arg_re()
+            .findall(&text)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+    Ok((
+        Some(J::from(names)),
+        format!("output/{topology}/{df} 의 ^ARG(render_dockerfile.ledger_build_args)"),
+    ))
 }
 
 /// compose's first `build:` block `dockerfile:` → ("literal", file) · ("selector", default | None) · (None, None).
 pub fn compose_build_dockerfile(compose_path: &J) -> HR<(Option<String>, Option<String>)> {
-    let Some(p) = path_of(compose_path) else { return Ok((None, None)) };
+    let Some(p) = path_of(compose_path) else {
+        return Ok((None, None));
+    };
     let text = match read_strict(&p) {
         Ok(t) => t,
         Err((ty, e)) if ty == "UnicodeDecodeError" => return Err(HintError::py(&ty, e)),
         Err(_) => return Ok((None, None)),
     };
-    let block = _COMPOSE_BUILD_BLOCK().search(&text).and_then(|m| crate::regex::group(&m, 2).map(str::to_string));
+    let block = _compose_build_block()
+        .search(&text)
+        .and_then(|m| crate::regex::group(&m, 2).map(str::to_string));
     let raw = block
         .as_deref()
-        .and_then(|b| e1_compose_dockerfile_re().search(b).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)))
-        .map(|g| pstrip(&g).trim_matches(|c| c == '\'' || c == '"').to_string())
+        .and_then(|b| {
+            e1_compose_dockerfile_re()
+                .search(b)
+                .and_then(|m| crate::regex::group(&m, 1).map(str::to_string))
+        })
+        .map(|g| {
+            pstrip(&g)
+                .trim_matches(|c| c == '\'' || c == '"')
+                .to_string()
+        })
         .unwrap_or_default();
     if raw.is_empty() {
         return Ok((None, None));
     }
     if raw.contains('$') {
-        let d = e1_selector_re().fullmatch(&raw).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)).filter(|s| !s.is_empty());
+        let d = e1_selector_re()
+            .fullmatch(&raw)
+            .and_then(|m| crate::regex::group(&m, 1).map(str::to_string))
+            .filter(|s| !s.is_empty());
         return Ok((Some("selector".into()), d));
     }
     Ok((Some("literal".into()), Some(raw)))
 }
 
 pub fn _history_track_dockerfile(raw_args: &J) -> HR<(Option<String>, String)> {
-    let has = |k: &str| raw_args.as_dict().map_or(false, |m| m.contains_key(k));
+    let has = |k: &str| raw_args.as_dict().is_some_and(|m| m.contains_key(k));
     let (r, v) = (has("VLLM_REF"), has("VLLM_VERSION"));
     if r && !v {
         return Ok((
             Some("Dockerfile.source-build".into()),
-            format!("{HISTORY_TRACK_MARK}(VLLM_REF={} · VLLM_VERSION 없음 → 소스빌드 Dockerfile)", raw_args["VLLM_REF"].display()),
+            format!(
+                "{HISTORY_TRACK_MARK}(VLLM_REF={} · VLLM_VERSION 없음 → 소스빌드 Dockerfile)",
+                raw_args["VLLM_REF"].display()
+            ),
         ));
     }
     if v && !r {
         return Ok((
             Some("Dockerfile".into()),
-            format!("{HISTORY_TRACK_MARK}(VLLM_VERSION={} · VLLM_REF 없음 → wheel Dockerfile)", raw_args["VLLM_VERSION"].display()),
+            format!(
+                "{HISTORY_TRACK_MARK}(VLLM_VERSION={} · VLLM_REF 없음 → wheel Dockerfile)",
+                raw_args["VLLM_VERSION"].display()
+            ),
         ));
     }
     Ok((
@@ -1376,12 +1843,21 @@ pub fn _history_track_dockerfile(raw_args: &J) -> HR<(Option<String>, String)> {
         if r {
             "history 에 VLLM_REF · VLLM_VERSION 이 둘 다 있다 — 트랙 판정 불가".into()
         } else {
-            "history 에 VLLM_REF · VLLM_VERSION 모두 없음(또는 history 미관측) — 트랙 판정 불가".into()
+            "history 에 VLLM_REF · VLLM_VERSION 모두 없음(또는 history 미관측) — 트랙 판정 불가"
+                .into()
         },
     ))
 }
 
-pub fn _build_identity(repo: &Path, topology: &str, env: &J, env_rel: Option<&str>, measured: &J, manifest: &J, runner: &J) -> HR<(J, Vec<String>)> {
+pub fn _build_identity(
+    repo: &Path,
+    topology: &str,
+    env: &J,
+    env_rel: Option<&str>,
+    measured: &J,
+    manifest: &J,
+    runner: &J,
+) -> HR<(J, Vec<String>)> {
     let _ = runner;
     _build_identity_r(repo, topology, env, env_rel, measured, manifest, None)
 }
@@ -1406,20 +1882,33 @@ pub fn _build_identity_r(
         Some(r) => format!("셀 env({r})"),
         None => "셀 env 부재".to_string(),
     };
-    let image_tag = if env["IMAGE_TAG"].truthy() { env["IMAGE_TAG"].clone() } else { measured["image_tag"].clone() };
+    let image_tag = if env["IMAGE_TAG"].truthy() {
+        env["IMAGE_TAG"].clone()
+    } else {
+        measured["image_tag"].clone()
+    };
     src.insert(
         "image_tag",
         if env["IMAGE_TAG"].truthy() {
             J::from(format!("{env_src} IMAGE_TAG"))
         } else {
-            measured.get("image_tag_source").cloned().unwrap_or_else(|| J::from("미관측"))
+            measured
+                .get("image_tag_source")
+                .cloned()
+                .unwrap_or_else(|| J::from("미관측"))
         },
     );
     let digest: Option<String> = match measured["image_digest"].as_str() {
         Some(s) if !matches!(pstrip(s), "" | "NA" | "N/A") => Some(s.to_string()),
         _ => None,
     };
-    src.insert("image_digest", measured.get("image_digest_source").cloned().unwrap_or_else(|| J::from("미측정")));
+    src.insert(
+        "image_digest",
+        measured
+            .get("image_digest_source")
+            .cloned()
+            .unwrap_or_else(|| J::from("미측정")),
+    );
     let mut facts: Option<J> = None;
     if let Some(d) = digest.as_deref() {
         facts = _image_facts_r(d, runner)?;
@@ -1438,35 +1927,63 @@ pub fn _build_identity_r(
                 }
             }
         } else if facts.is_some() {
-            src.insert("image_observation", format!("docker image inspect/history {}…(측정 digest)", core::head_chars(d, 19)));
+            src.insert(
+                "image_observation",
+                format!(
+                    "docker image inspect/history {}…(측정 digest)",
+                    core::head_chars(d, 19)
+                ),
+            );
         }
     } else if image_tag.truthy() {
         facts = _image_facts_r(&image_tag.display(), runner)?;
         if facts.is_some() {
-            src.insert("image_observation", format!("docker image inspect/history {}(측정 digest 미기재 — 태그로 관측)", image_tag.display()));
+            src.insert(
+                "image_observation",
+                format!(
+                    "docker image inspect/history {}(측정 digest 미기재 — 태그로 관측)",
+                    image_tag.display()
+                ),
+            );
         }
     }
     if facts.is_none() {
         missing.push("HINT_MISSING_BUILD_IDENTITY".into());
         if !src.contains_key("image_observation") {
-            src.insert("image_observation", "관측 불가(이미지 부재·docker 미가용·태그 이동)");
+            src.insert(
+                "image_observation",
+                "관측 불가(이미지 부재·docker 미가용·태그 이동)",
+            );
         }
     }
     let fj = facts.clone().unwrap_or_else(J::dict);
-    let docker_plane = env["IMAGE_TAG"].truthy() || env["BUILD_DOCKERFILE"].truthy() || digest.is_some() || facts.is_some();
-    let mut dockerfile: J = if env["BUILD_DOCKERFILE"].truthy() { env["BUILD_DOCKERFILE"].clone() } else { J::Null };
+    let docker_plane = env["IMAGE_TAG"].truthy()
+        || env["BUILD_DOCKERFILE"].truthy()
+        || digest.is_some()
+        || facts.is_some();
+    let mut dockerfile: J = if env["BUILD_DOCKERFILE"].truthy() {
+        env["BUILD_DOCKERFILE"].clone()
+    } else {
+        J::Null
+    };
     if dockerfile.truthy() {
         src.insert("dockerfile", format!("{env_src} BUILD_DOCKERFILE"));
     } else if docker_plane {
-        let compose = repo.join("output").join(topology).join("docker-compose.yaml");
+        let compose = repo
+            .join("output")
+            .join(topology)
+            .join("docker-compose.yaml");
         dockerfile = if compose.is_file() {
             _slave_forward(repo)?;
             J::from(sf_compose_default(&compose, "BUILD_DOCKERFILE")?)
         } else {
             J::Null
         };
-        let (lit_kind, lit) =
-            if !dockerfile.truthy() { compose_build_dockerfile(&J::from(core::posix(&compose)))? } else { (None, None) };
+        let (lit_kind, lit) = if !dockerfile.truthy() {
+            compose_build_dockerfile(&J::from(core::posix(&compose)))?
+        } else {
+            (None, None)
+        };
         let lit_s = lit.clone().unwrap_or_else(|| "None".into());
         let lit_txt = if lit_kind.as_deref() == Some("literal") {
             Some(format!(
@@ -1511,19 +2028,38 @@ pub fn _build_identity_r(
                 let cur = src_str(&src, "dockerfile");
                 src.insert(
                     "dockerfile",
-                    format!("{cur} · {obs_note}") + if facts.is_some() { "" } else { " · 이미지 탐침 결과 없음(docker 미가용 · 이미지 부재)" },
+                    format!("{cur} · {obs_note}")
+                        + if facts.is_some() {
+                            ""
+                        } else {
+                            " · 이미지 탐침 결과 없음(docker 미가용 · 이미지 부재)"
+                        },
                 );
             }
             _ => {}
         }
     } else {
-        src.insert("dockerfile", "docker 평면 신호 없음(IMAGE_TAG·선택자·측정 이미지 부재)");
+        src.insert(
+            "dockerfile",
+            "docker 평면 신호 없음(IMAGE_TAG·선택자·측정 이미지 부재)",
+        );
     }
-    let raw_args = if fj["history_build_args"].truthy() { fj["history_build_args"].clone() } else { J::dict() };
-    let df_s = if dockerfile.truthy() { Some(dockerfile.display()) } else { None };
+    let raw_args = if fj["history_build_args"].truthy() {
+        fj["history_build_args"].clone()
+    } else {
+        J::dict()
+    };
+    let df_s = if dockerfile.truthy() {
+        Some(dockerfile.display())
+    } else {
+        None
+    };
     let (own, own_src) = _dockerfile_args(repo, topology, df_s.as_deref())?;
     src.insert("history_build_args", own_src);
-    let own_has = |k: &str| own.as_ref().map_or(false, |o| o.items().iter().any(|x| jeq(x, k)));
+    let own_has = |k: &str| {
+        own.as_ref()
+            .is_some_and(|o| o.items().iter().any(|x| jeq(x, k)))
+    };
     let mut hargs = Map::new();
     if let Some(m) = raw_args.as_dict() {
         for (k, v) in m.iter() {
@@ -1549,11 +2085,16 @@ pub fn _build_identity_r(
     };
     let track_src = if dockerfile.truthy() {
         format!("선택자 {}", dockerfile.display())
-            + &(if src_str(&src, "dockerfile").contains(HISTORY_TRACK_MARK) { format!("({HISTORY_TRACK_MARK})") } else { String::new() })
+            + &(if src_str(&src, "dockerfile").contains(HISTORY_TRACK_MARK) {
+                format!("({HISTORY_TRACK_MARK})")
+            } else {
+                String::new()
+            })
     } else if docker_plane {
         format!("선택자 미관측 — 트랙 미정({})", src_str(&src, "dockerfile"))
     } else {
-        "docker 평면 신호 없음 — 트랙 미정(native 여부는 artifacts.plane_of 가 관측 신호로 판정)".to_string()
+        "docker 평면 신호 없음 — 트랙 미정(native 여부는 artifacts.plane_of 가 관측 신호로 판정)"
+            .to_string()
     };
     src.insert("track", track_src);
     let mut conflicts = Map::new();
@@ -1561,7 +2102,13 @@ pub fn _build_identity_r(
         if let Some(h) = hargs.get(key) {
             let e = &env[key];
             if !e.is_null() && !jeq(e, "") && e != h {
-                conflicts.insert(key, crate::jl![format!("env:{}", e.display()), format!("history:{}", h.display())]);
+                conflicts.insert(
+                    key,
+                    crate::jl![
+                        format!("env:{}", e.display()),
+                        format!("history:{}", h.display())
+                    ],
+                );
             }
         }
     }
@@ -1571,17 +2118,31 @@ pub fn _build_identity_r(
         _ => None,
     };
     if let Some(tk) = track_key {
-        if raw_args.truthy() && own.is_some() && own_has(tk) && !raw_args.as_dict().map_or(false, |m| m.contains_key(tk)) {
+        if raw_args.truthy()
+            && own.is_some()
+            && own_has(tk)
+            && !raw_args.as_dict().is_some_and(|m| m.contains_key(tk))
+        {
             conflicts.insert(
                 "BUILD_DOCKERFILE",
-                crate::jl![format!("env:{}", dockerfile.display()), format!("history:{tk} build-arg 없음(다른 Dockerfile 로 지은 이미지)")],
+                crate::jl![
+                    format!("env:{}", dockerfile.display()),
+                    format!("history:{tk} build-arg 없음(다른 Dockerfile 로 지은 이미지)")
+                ],
             );
         }
     }
-    let fenv = if fj["env"].truthy() { fj["env"].clone() } else { J::dict() };
+    let fenv = if fj["env"].truthy() {
+        fj["env"].clone()
+    } else {
+        J::dict()
+    };
     let pick = |key: &str| -> (J, String) {
         if let Some(h) = hargs.get(key) {
-            return (if h.truthy() { h.clone() } else { J::Null }, format!("docker history build-arg {key}"));
+            return (
+                if h.truthy() { h.clone() } else { J::Null },
+                format!("docker history build-arg {key}"),
+            );
         }
         if env[key].truthy() {
             return (env[key].clone(), format!("{env_src} {key}"));
@@ -1595,8 +2156,16 @@ pub fn _build_identity_r(
     let (vllm_version, s3) = pick("VLLM_VERSION");
     src.insert("vllm_version", s3);
     let arch = &fj["architecture"];
-    let cpu_arch = if arch.truthy() { arch.clone() } else { manifest["cpu_arch"].clone() };
-    let wheel_url = _WHEEL_URL_KEYS.iter().find(|k| env[**k].truthy()).map(|k| env[*k].clone()).unwrap_or(J::Null);
+    let cpu_arch = if arch.truthy() {
+        arch.clone()
+    } else {
+        manifest["cpu_arch"].clone()
+    };
+    let wheel_url = _WHEEL_URL_KEYS
+        .iter()
+        .find(|k| env[**k].truthy())
+        .map(|k| env[*k].clone())
+        .unwrap_or(J::Null);
     let mut out = crate::jd! {
         "track" => J::from(track), "dockerfile" => dockerfile.clone(), "image_tag" => image_tag.clone(),
         "image_digest" => J::from(digest.clone()), "vllm_repo" => vllm_repo, "vllm_ref" => vllm_ref,
@@ -1606,8 +2175,19 @@ pub fn _build_identity_r(
         "history_build_args" => J::Dict(hargs.clone()), "history_build_args_conflicts" => J::Dict(hconf),
         "env_history_conflicts" => J::Dict(conflicts), "wheel_url" => wheel_url,
     };
-    for (k, what) in [("torch", "PYTORCH_VERSION"), ("cuda", "CUDA_VERSION"), ("ngc", "NVIDIA_PYTORCH_VERSION")] {
-        src.insert(k, if out[k].truthy() { format!("docker image inspect Config.Env {what}") } else { "이미지 관측 불가".to_string() });
+    for (k, what) in [
+        ("torch", "PYTORCH_VERSION"),
+        ("cuda", "CUDA_VERSION"),
+        ("ngc", "NVIDIA_PYTORCH_VERSION"),
+    ] {
+        src.insert(
+            k,
+            if out[k].truthy() {
+                format!("docker image inspect Config.Env {what}")
+            } else {
+                "이미지 관측 불가".to_string()
+            },
+        );
     }
     src.insert(
         "cpu_arch",
@@ -1620,19 +2200,34 @@ pub fn _build_identity_r(
         },
     );
     let it_src = src.get("image_tag").cloned().unwrap_or(J::Null);
-    let it_txt = if it_src.truthy() { it_src.display() } else { String::new() };
-    out.set("native_wheelhouse_source", !env["IMAGE_TAG"].truthy() && it_txt.contains("native serve proof"));
+    let it_txt = if it_src.truthy() {
+        it_src.display()
+    } else {
+        String::new()
+    };
+    out.set(
+        "native_wheelhouse_source",
+        !env["IMAGE_TAG"].truthy() && it_txt.contains("native serve proof"),
+    );
     out.set("source", J::Dict(src));
     Ok((out, missing))
 }
 
 /// Host fact observed per node by the attestation: (value, source, {node: value}).
-pub fn _attested_host(att: &J, key: &str, timing_note: Option<&str>) -> HR<(Option<String>, Option<String>, J)> {
+pub fn _attested_host(
+    att: &J,
+    key: &str,
+    timing_note: Option<&str>,
+) -> HR<(Option<String>, Option<String>, J)> {
     if !att.is_dict() {
         return Ok((None, None, J::dict()));
     }
     let path = or_str(&att["_path"], "attestation");
-    let row = if att["parity"].is_dict() { att["parity"][key].clone() } else { J::Null };
+    let row = if att["parity"].is_dict() {
+        att["parity"][key].clone()
+    } else {
+        J::Null
+    };
     let mut by_node: Vec<(String, String)> = Vec::new();
     let mut where_ = String::new();
     if row.is_dict() {
@@ -1641,7 +2236,10 @@ pub fn _attested_host(att: &J, key: &str, timing_note: Option<&str>) -> HR<(Opti
                 by_node.push((n.to_string(), pstrip(&row[n].display()).to_string()));
             }
         }
-        where_ = format!("attestation parity.{key}({path} · 노드별 관측 · verdict={})", row["verdict"].display());
+        where_ = format!(
+            "attestation parity.{key}({path} · 노드별 관측 · verdict={})",
+            row["verdict"].display()
+        );
     }
     if by_node.is_empty() {
         if let Some(nodes) = att["nodes"].as_dict() {
@@ -1649,7 +2247,10 @@ pub fn _attested_host(att: &J, key: &str, timing_note: Option<&str>) -> HR<(Opti
             items.sort_by(|a, b| a.0.cmp(b.0));
             for (n, d) in items {
                 let v = &d[key];
-                if d.is_dict() && !unobs(v) && matches!(v, J::Str(_) | J::Int(_) | J::Float(_) | J::Bool(_)) {
+                if d.is_dict()
+                    && !unobs(v)
+                    && matches!(v, J::Str(_) | J::Int(_) | J::Float(_) | J::Bool(_))
+                {
                     by_node.push((n.to_string(), pstrip(&v.display()).to_string()));
                 }
             }
@@ -1659,8 +2260,17 @@ pub fn _attested_host(att: &J, key: &str, timing_note: Option<&str>) -> HR<(Opti
     if by_node.is_empty() {
         return Ok((None, None, J::dict()));
     }
-    let vals = crate::value::sorted_strs(by_node.iter().map(|(_, v)| v.clone()).collect::<std::collections::BTreeSet<_>>());
-    let main = by_node.iter().find(|(n, _)| n == "main").map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let vals = crate::value::sorted_strs(
+        by_node
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+    let main = by_node
+        .iter()
+        .find(|(n, _)| n == "main")
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty());
     let val = main.unwrap_or_else(|| vals[0].clone());
     let mut sorted = by_node.clone();
     sorted.sort();
@@ -1671,7 +2281,7 @@ pub fn _attested_host(att: &J, key: &str, timing_note: Option<&str>) -> HR<(Opti
         let ns: Vec<&str> = sorted.iter().map(|(n, _)| n.as_str()).collect();
         where_ += &format!(" — {} 일치", ns.join("="));
     }
-    if !timing_note.map_or(false, |t| t.contains(SAME_BOOT_MARK) || t.contains(WEAK_SAME_BOOT_MARK)) {
+    if !timing_note.is_some_and(|t| t.contains(SAME_BOOT_MARK) || t.contains(WEAK_SAME_BOOT_MARK)) {
         where_ += " · 이 측정 실행과 같은 실행인지 미검증(같은 호스트의 관측)";
     }
     if let Some(t) = timing_note.filter(|t| !t.is_empty()) {
@@ -1695,7 +2305,7 @@ pub fn _engine_log_driver(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
     for lg in &logs {
         for (i, line) in _log_lines(lg)?.iter().enumerate() {
             let clean = e1_ansi_re().replace_literal(line, "");
-            if let Some(m) = _KERNEL_DRIVER().search(&clean) {
+            if let Some(m) = _kernel_driver().search(&clean) {
                 let v = crate::regex::group(&m, 1).unwrap_or("").to_string();
                 if !vals.iter().any(|(a, _)| *a == v) {
                     vals.push((v, format!("{}:{}", _rel(repo, lg)?, i + 1)));
@@ -1723,35 +2333,63 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
         ev.set("build_identity", J::dict());
     }
     {
-        let b = ev.get_mut("build_identity").and_then(J::as_dict_mut).unwrap();
+        let b = ev
+            .get_mut("build_identity")
+            .and_then(J::as_dict_mut)
+            .unwrap();
         if !b.contains_key("source") {
             b.insert("source", J::dict());
         }
     }
     let evc = ev.clone();
     let mut b = evc["build_identity"].as_dict().cloned().unwrap_or_default();
-    let mut src = b.get("source").and_then(J::as_dict).cloned().unwrap_or_default();
-    let cert = if evc["certificate"].truthy() { evc["certificate"].clone() } else { J::dict() };
+    let mut src = b
+        .get("source")
+        .and_then(J::as_dict)
+        .cloned()
+        .unwrap_or_default();
+    let cert = if evc["certificate"].truthy() {
+        evc["certificate"].clone()
+    } else {
+        J::dict()
+    };
     let meta = {
         let m = &evc["sweep"]["index"]["meta"];
-        if m.truthy() { m.clone() } else { J::dict() }
+        if m.truthy() {
+            m.clone()
+        } else {
+            J::dict()
+        }
     };
-    let man = if evc["manifest"].truthy() { evc["manifest"].clone() } else { J::dict() };
+    let man = if evc["manifest"].truthy() {
+        evc["manifest"].clone()
+    } else {
+        J::dict()
+    };
     let man_where = or_str(&evc["sources"]["manifest"], "manifest");
     let measured_src = |doc: &J| -> bool {
         let v = &doc["driver_version_source"];
-        let s = if v.truthy() { v.display() } else { String::new() };
+        let s = if v.truthy() {
+            v.display()
+        } else {
+            String::new()
+        };
         pstrip(&s).starts_with("measured")
     };
     let timing = _attestation_timing_note(&evc)?;
-    let (obs_v, mut obs_src, mut by_node) = _attested_host(&evc["attestation"], "driver", timing.as_deref())?;
+    let (obs_v, mut obs_src, mut by_node) =
+        _attested_host(&evc["attestation"], "driver", timing.as_deref())?;
     let att_cfg = evc["attestation"]["config"].clone();
     let plane_native = jeq(&evc["plane"], "native");
-    let other_run = obs_v.as_deref().map_or(false, |v| !v.is_empty())
+    let other_run = obs_v.as_deref().is_some_and(|v| !v.is_empty())
         && (plane_native || (!att_cfg.is_null() && !jeq(&att_cfg, "") && att_cfg != evc["cell"]));
     let mut layers: Vec<(String, String, bool)> = Vec::new();
-    if obs_v.as_deref().map_or(false, |v| !v.is_empty()) && !other_run {
-        layers.push((obs_v.clone().unwrap(), obs_src.clone().unwrap_or_default(), true));
+    if obs_v.as_deref().is_some_and(|v| !v.is_empty()) && !other_run {
+        layers.push((
+            obs_v.clone().unwrap(),
+            obs_src.clone().unwrap_or_default(),
+            true,
+        ));
     } else if let Some(r) = repo {
         let (lv, lsrc) = _engine_log_driver(&core::resolve(r), &evc)?;
         if let Some(lv) = lv.filter(|s| !s.is_empty()) {
@@ -1764,11 +2402,24 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
     }
     let cert_name = pname(&or_str(&evc["certificate_path"], ""));
     let docs = [
-        (meta.clone(), format!("sweep_index.meta.driver_version({} · 측정 시 조립", evc["sweep"]["dir"].display())),
-        (cert.clone(), format!("인증서 driver_version({cert_name} · 스윕 meta 의 옮김")),
+        (
+            meta.clone(),
+            format!(
+                "sweep_index.meta.driver_version({} · 측정 시 조립",
+                evc["sweep"]["dir"].display()
+            ),
+        ),
+        (
+            cert.clone(),
+            format!("인증서 driver_version({cert_name} · 스윕 meta 의 옮김"),
+        ),
     ];
     for (doc, where_) in &docs {
-        let v = if doc.is_dict() { _norm_value(&doc["driver_version"])? } else { J::Null };
+        let v = if doc.is_dict() {
+            _norm_value(&doc["driver_version"])?
+        } else {
+            J::Null
+        };
         if v.truthy() {
             let obs = measured_src(doc);
             let tail = if obs {
@@ -1779,41 +2430,77 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
             layers.push((v.display(), format!("{where_}{tail}"), obs));
         }
     }
-    let mv = if man.is_dict() { _norm_value(&man["driver_version"])? } else { J::Null };
+    let mv = if man.is_dict() {
+        _norm_value(&man["driver_version"])?
+    } else {
+        J::Null
+    };
     if mv.truthy() {
-        layers.push((mv.display(), format!("{man_where} driver_version(스캔 시점 선언 — 측정 시각 값 미보장)"), false));
+        layers.push((
+            mv.display(),
+            format!("{man_where} driver_version(스캔 시점 선언 — 측정 시각 값 미보장)"),
+            false,
+        ));
     }
     b.insert("driver", J::Null);
-    src.insert("driver", "미관측(attestation·인증서·스윕 meta·manifest 에 driver 없음)");
+    src.insert(
+        "driver",
+        "미관측(attestation·인증서·스윕 meta·manifest 에 driver 없음)",
+    );
     if let Some(l) = layers.first() {
         b.insert("driver", l.0.clone());
         src.insert("driver", l.1.clone());
     }
     b.remove("driver_by_node");
-    src.insert("driver_by_node", "이 측정에 결속된 노드별 구조화 관측 입력 없음(다른 시점 관측의 부재를 뜻하지 않음)");
+    src.insert(
+        "driver_by_node",
+        "이 측정에 결속된 노드별 구조화 관측 입력 없음(다른 시점 관측의 부재를 뜻하지 않음)",
+    );
     if by_node.truthy() && !other_run {
         b.insert("driver_by_node", by_node.clone());
         src.insert("driver_by_node", J::from(obs_src.clone()));
     }
     if other_run {
         let ov = obs_v.clone().unwrap_or_default();
-        let who = (if plane_native { "원천 셀" } else { "다른 run" }).to_string() + &format!("({})", att_cfg.display());
-        let mut pairs: Vec<(String, String)> =
-            by_node.as_dict().map(|m| m.iter().map(|(k, v)| (k.to_string(), v.display())).collect()).unwrap_or_default();
+        let who = (if plane_native {
+            "원천 셀"
+        } else {
+            "다른 run"
+        })
+        .to_string()
+            + &format!("({})", att_cfg.display());
+        let mut pairs: Vec<(String, String)> = by_node
+            .as_dict()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.to_string(), v.display()))
+                    .collect()
+            })
+            .unwrap_or_default();
         pairs.sort();
-        let nodes = pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" · ");
+        let nodes = pairs
+            .iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let note = format!(
             "{who} attestation 관측 {ov}({nodes} · 이 run 아님 · 같은 호스트 — 관측 > 선언 규칙은 같은 run 의 관측에만 적용 · {})",
             obs_src.clone().map(J::from).unwrap_or(J::Null).display()
         );
-        if b.get("driver").map_or(true, J::is_null) {
+        if b.get("driver").is_none_or(J::is_null) {
             b.insert("driver", ov.clone());
-            src.insert("driver", format!("{note} — 이 run 의 관측·선언 모두 없어 그 값을 옮긴다(범위 = 다른 run)"));
+            src.insert(
+                "driver",
+                format!("{note} — 이 run 의 관측·선언 모두 없어 그 값을 옮긴다(범위 = 다른 run)"),
+            );
         } else {
             let mut s = src_str(&src, "driver") + &format!(" · {note}");
             let d = m_get(&b, "driver");
             if !jeq(&d, &ov) {
-                s += &format!(" · ⚠ 선언 {} 과 다르다(이 run 에서 관측되지 않았다 — 판정 ✗)", d.display());
+                s += &format!(
+                    " · ⚠ 선언 {} 과 다르다(이 run 에서 관측되지 않았다 — 판정 ✗)",
+                    d.display()
+                );
             }
             src.insert("driver", s);
         }
@@ -1829,7 +2516,8 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
                 crate::jd! {"observed" => o.0.clone(), "declared" => d.0.clone(),
                 "sources" => crate::jd!{"observed" => o.1.clone(), "declared" => d.1.clone()}},
             );
-            let s = src_str(&src, "driver") + &format!(" · ⚠ 선언 {} 과 다르다(driver_conflict)", d.0);
+            let s =
+                src_str(&src, "driver") + &format!(" · ⚠ 선언 {} 과 다르다(driver_conflict)", d.0);
             src.insert("driver", s);
         }
     }
@@ -1849,7 +2537,13 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
         );
     }
     b.insert("os", J::Null);
-    src.insert("os", format!("미관측(attestation·인증서·스윕 meta·manifest 에 {} 키 없음 — 지어내지 않는다)", list_repr(&_OS_KEYS)));
+    src.insert(
+        "os",
+        format!(
+            "미관측(attestation·인증서·스윕 meta·manifest 에 {} 키 없음 — 지어내지 않는다)",
+            list_repr(&_OS_KEYS)
+        ),
+    );
     let mut done = false;
     for k in _OS_KEYS {
         let (v, where_, _bn) = _attested_host(&evc["attestation"], k, None)?;
@@ -1861,9 +2555,15 @@ pub fn _host_facts(ev: &mut J, repo: Option<&Path>) -> HR<()> {
         }
     }
     if !done {
-        for (doc, where_) in [(&meta, "sweep_index.meta".to_string()), (&cert, "인증서".to_string()), (&man, man_where.clone())] {
+        for (doc, where_) in [
+            (&meta, "sweep_index.meta".to_string()),
+            (&cert, "인증서".to_string()),
+            (&man, man_where.clone()),
+        ] {
             let hit = _OS_KEYS.iter().find(|k| {
-                doc.is_dict() && !unobs(&doc[**k]) && matches!(doc[**k], J::Str(_) | J::Int(_) | J::Float(_) | J::Bool(_))
+                doc.is_dict()
+                    && !unobs(&doc[**k])
+                    && matches!(doc[**k], J::Str(_) | J::Int(_) | J::Float(_) | J::Bool(_))
             });
             if let Some(k) = hit {
                 b.insert("os", pstrip(&doc[*k].display()).to_string());
@@ -1884,10 +2584,14 @@ pub fn _local_image_digest(repo: &Path, ev: &mut J, runner: &J) -> HR<()> {
 
 /// `_local_image_digest` with a typed docker runner hook (mutates `ev.build_identity.image_digest_local`).
 pub fn _local_image_digest_r(repo: &Path, ev: &mut J, runner: Option<DockerRunner>) -> HR<()> {
-    let Some(b) = ev.get_mut("build_identity").and_then(J::as_dict_mut) else { return Ok(()) };
+    let Some(b) = ev.get_mut("build_identity").and_then(J::as_dict_mut) else {
+        return Ok(());
+    };
     b.remove("image_digest_local");
     let tag = m_get(b, "image_tag");
-    if m_get(b, "image_digest").truthy() || !matches!(tag.as_str(), Some(t) if !pstrip(t).is_empty()) {
+    if m_get(b, "image_digest").truthy()
+        || !matches!(tag.as_str(), Some(t) if !pstrip(t).is_empty())
+    {
         return Ok(());
     }
     let tag = tag.as_str().unwrap().to_string();
@@ -1898,14 +2602,21 @@ pub fn _local_image_digest_r(repo: &Path, ev: &mut J, runner: Option<DockerRunne
         }
     };
     let Some(facts) = facts.filter(|f| f["id"].truthy()) else {
-        set(ev, crate::jd! {"id" => J::Null, "source" => format!("docker image inspect {tag} 관측 불가(이미지 부재 · docker 미가용)")});
+        set(
+            ev,
+            crate::jd! {"id" => J::Null, "source" => format!("docker image inspect {tag} 관측 불가(이미지 부재 · docker 미가용)")},
+        );
         return Ok(());
     };
     let created = _utc_z_soft(&facts["created"])?;
     let measured = _measured_key(repo, ev)?;
     let iid = facts["id"].display();
     let att_note = _node_image_id_note(&ev["attestation"], &iid)?;
-    let who = if jeq(&ev["plane"], "native") { "원천(native wheelhouse 재포장 원천) " } else { "" };
+    let who = if jeq(&ev["plane"], "native") {
+        "원천(native wheelhouse 재포장 원천) "
+    } else {
+        ""
+    };
     let base = format!(
         "docker image inspect {tag} .Id · .Created {}(현 로컬 {who}이미지 관측 · 태그는 가변 포인터){att_note}",
         created.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "미관측".into())
@@ -1913,11 +2624,15 @@ pub fn _local_image_digest_r(repo: &Path, ev: &mut J, runner: Option<DockerRunne
     let c = created.clone().filter(|s| !s.is_empty());
     let m = measured.clone().filter(|s| !s.is_empty());
     let v = match (&c, &m) {
-        (Some(cv), Some(mv)) if cv < mv => crate::jd! {"id" => iid, "created" => J::from(created.clone()), "same_build" => true,
-            "source" => format!("{base} · Created < 측정 {mv} → 측정 전 빌드 — 같은 빌드로 판정 가능(그 사이 재태깅은 관측 밖)")},
+        (Some(cv), Some(mv)) if cv < mv => {
+            crate::jd! {"id" => iid, "created" => J::from(created.clone()), "same_build" => true,
+            "source" => format!("{base} · Created < 측정 {mv} → 측정 전 빌드 — 같은 빌드로 판정 가능(그 사이 재태깅은 관측 밖)")}
+        }
         _ => {
             let why = match (&c, &m) {
-                (Some(cv), Some(mv)) => format!("Created {cv} ≥ 측정 {mv} → 측정 뒤 빌드 — 측정 이미지 아님"),
+                (Some(cv), Some(mv)) => {
+                    format!("Created {cv} ≥ 측정 {mv} → 측정 뒤 빌드 — 측정 이미지 아님")
+                }
                 _ => "Created 또는 측정 시각 미관측 — 측정 전후 판정 불가".to_string(),
             };
             crate::jd! {"id" => iid, "created" => J::from(created.clone()), "same_build" => false, "source" => format!("{base} · {why}")}
@@ -1928,7 +2643,11 @@ pub fn _local_image_digest_r(repo: &Path, ev: &mut J, runner: Option<DockerRunne
 }
 
 pub fn _node_image_id_note(att: &J, iid: &str) -> HR<String> {
-    let nodes = if att.is_dict() { att["nodes"].clone() } else { J::Null };
+    let nodes = if att.is_dict() {
+        att["nodes"].clone()
+    } else {
+        J::Null
+    };
     let mut by: Vec<(String, String)> = Vec::new();
     if let Some(m) = nodes.as_dict() {
         let mut items: Vec<(&str, &J)> = m.iter().collect();
@@ -1949,9 +2668,22 @@ pub fn _node_image_id_note(att: &J, iid: &str) -> HR<String> {
     }
     let parts: Vec<String> = by
         .iter()
-        .map(|(n, v)| format!("{n} {}", if v == iid { "같다".to_string() } else { format!("다르다({}…)", core::head_chars(v, 19)) }))
+        .map(|(n, v)| {
+            format!(
+                "{n} {}",
+                if v == iid {
+                    "같다".to_string()
+                } else {
+                    format!("다르다({}…)", core::head_chars(v, 19))
+                }
+            )
+        })
         .collect();
-    let mut note = format!(" · 묶인 attestation 노드별 image_id({}): {}", att["_path"].display(), parts.join(" · "));
+    let mut note = format!(
+        " · 묶인 attestation 노드별 image_id({}): {}",
+        att["_path"].display(),
+        parts.join(" · ")
+    );
     let distinct: std::collections::BTreeSet<&String> = by.iter().map(|(_, v)| v).collect();
     if distinct.len() > 1 {
         note += " — 노드별 로컬 빌드라 digest 가 노드마다 다른 것은 정상(요건은 동일 ABI 이지 동일 digest 가 아니다 · 이 행의 Id 는 메인 로컬 관측)";
@@ -1961,13 +2693,23 @@ pub fn _node_image_id_note(att: &J, iid: &str) -> HR<String> {
 
 /// docker `.Created` → `YYYY-MM-DDTHH:MM:SSZ` | None.
 pub fn _utc_z_soft(v: &J) -> HR<Option<String>> {
-    let Some(s) = v.as_str().map(pstrip).filter(|s| !s.is_empty()) else { return Ok(None) };
-    let Some(m) = e1_created_re().match_at_start(s) else { return Ok(None) };
-    let (d, t, z) = (crate::regex::group(&m, 1).unwrap(), crate::regex::group(&m, 2).unwrap(), crate::regex::group(&m, 3).unwrap());
+    let Some(s) = v.as_str().map(pstrip).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(m) = e1_created_re().match_at_start(s) else {
+        return Ok(None);
+    };
+    let (d, t, z) = (
+        crate::regex::group(&m, 1).unwrap(),
+        crate::regex::group(&m, 2).unwrap(),
+        crate::regex::group(&m, 3).unwrap(),
+    );
     if z == "Z" {
         return Ok(Some(format!("{d}T{t}Z")));
     }
-    let Some(c) = core::parse_civil(&format!("{d}T{t}")) else { return Ok(None) };
+    let Some(c) = core::parse_civil(&format!("{d}T{t}")) else {
+        return Ok(None);
+    };
     let sign: i64 = if z.starts_with('-') { -1 } else { 1 };
     let (oh, om): (i64, i64) = (z[1..3].parse().unwrap_or(99), z[4..6].parse().unwrap_or(99));
     if oh >= 24 || om >= 60 {
@@ -1984,24 +2726,58 @@ pub fn _bind_resolve(repo: &Path, topology: &str, build: &J) -> HR<(Option<J>, S
         return Ok((None, format!("output/{topology}/resolved.json 부재")));
     }
     let r = &build["vllm_ref"];
-    let ref_ = plower(pstrip(&if r.truthy() { r.display() } else { String::new() }));
+    let ref_ = plower(pstrip(&if r.truthy() {
+        r.display()
+    } else {
+        String::new()
+    }));
     let rel = crate::naming::release_of(&J::from(ref_.clone()))?;
     let want: Option<String> = match rel.filter(|s| !s.is_empty()) {
         Some(r) => Some(r),
-        None if build["vllm_version"].truthy() => Some(build["vllm_version"].display().trim_start_matches('v').to_string()),
+        None if build["vllm_version"].truthy() => Some(
+            build["vllm_version"]
+                .display()
+                .trim_start_matches('v')
+                .to_string(),
+        ),
         None => None,
     };
     let gv = &doc["vllm_version"];
-    let got = (if gv.truthy() { gv.display() } else { String::new() }).trim_start_matches('v').to_string();
-    let delta = if doc["upstream_delta"].is_dict() { doc["upstream_delta"].clone() } else { J::dict() };
+    let got = (if gv.truthy() {
+        gv.display()
+    } else {
+        String::new()
+    })
+    .trim_start_matches('v')
+    .to_string();
+    let delta = if doc["upstream_delta"].is_dict() {
+        doc["upstream_delta"].clone()
+    } else {
+        J::dict()
+    };
     let ts = &delta["to_sha"];
-    let to_sha = plower(&if ts.truthy() { ts.display() } else { String::new() });
-    let by_sha = _SHA40().is_match(&ref_) && to_sha == ref_;
-    if !by_sha && (want.as_deref().map_or(true, str::is_empty) || Some(got.as_str()) != want.as_deref()) {
+    let to_sha = plower(&if ts.truthy() {
+        ts.display()
+    } else {
+        String::new()
+    });
+    let by_sha = _sha40().is_match(&ref_) && to_sha == ref_;
+    if !by_sha
+        && (want.as_deref().is_none_or(str::is_empty) || Some(got.as_str()) != want.as_deref())
+    {
         let ts12 = core::head_chars(&to_sha, 12);
-        let ts_r = if ts12.is_empty() { "None".to_string() } else { crate::value::py_repr(&ts12) };
-        let w = want.clone().filter(|s| !s.is_empty()).or_else(|| Some(core::head_chars(&ref_, 12)).filter(|s| !s.is_empty()));
-        let w_r = w.map(|s| crate::value::py_repr(&s)).unwrap_or_else(|| "None".into());
+        let ts_r = if ts12.is_empty() {
+            "None".to_string()
+        } else {
+            crate::value::py_repr(&ts12)
+        };
+        let w = want
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(core::head_chars(&ref_, 12)).filter(|s| !s.is_empty()));
+        let w_r = w
+            .map(|s| crate::value::py_repr(&s))
+            .unwrap_or_else(|| "None".into());
         return Ok((
             None,
             format!(
@@ -2010,34 +2786,69 @@ pub fn _bind_resolve(repo: &Path, topology: &str, build: &J) -> HR<(Option<J>, S
             ),
         ));
     }
-    let sub = |k: &str| if doc[k].is_dict() { doc[k].clone() } else { J::dict() };
-    let (torch, ngc, bt, sb) = (sub("torch"), sub("ngc_base"), sub("build_track"), sub("source_build"));
+    let sub = |k: &str| {
+        if doc[k].is_dict() {
+            doc[k].clone()
+        } else {
+            J::dict()
+        }
+    };
+    let (torch, ngc, bt, sb) = (
+        sub("torch"),
+        sub("ngc_base"),
+        sub("build_track"),
+        sub("source_build"),
+    );
     let source = if by_sha {
         format!("output/{topology}/resolved.json(upstream_delta.to_sha = 빌드 입력 커밋 핀)")
     } else {
         format!("output/{topology}/resolved.json(vllm_version={got} = 빌드 입력)")
     };
     Ok((
-        Some(crate::jd! {"vllm_version" => doc["vllm_version"].clone(), "torch_pin" => torch["pin"].clone(), "ngc_tag" => ngc["tag"].clone(),
+        Some(
+            crate::jd! {"vllm_version" => doc["vllm_version"].clone(), "torch_pin" => torch["pin"].clone(), "ngc_tag" => ngc["tag"].clone(),
             "ngc_image" => ngc["image"].clone(), "ngc_cuda" => ngc["cuda_version"].clone(), "ngc_torch_build" => ngc["build_version"].clone(),
             "build_track" => bt["decision"].clone(), "torch_cuda_arch" => sb["torch_cuda_arch"].clone(),
-            "to_ref" => delta["to_ref"].clone(), "to_sha" => if _SHA40().is_match(&to_sha) { J::from(to_sha.clone()) } else { J::Null },
-            "from_ref" => delta["from_ref"].clone(), "generated_kst" => delta["generated_kst"].clone(), "source" => source}),
+            "to_ref" => delta["to_ref"].clone(), "to_sha" => if _sha40().is_match(&to_sha) { J::from(to_sha.clone()) } else { J::Null },
+            "from_ref" => delta["from_ref"].clone(), "generated_kst" => delta["generated_kst"].clone(), "source" => source},
+        ),
         format!("output/{topology}/resolved.json"),
     ))
 }
 
-pub fn _bind_attestation(repo: &Path, topology: &str, node: &str, cell: &str, build: &J) -> HR<(Option<J>, Vec<String>, String)> {
+pub fn _bind_attestation(
+    repo: &Path,
+    topology: &str,
+    node: &str,
+    cell: &str,
+    build: &J,
+) -> HR<(Option<J>, Vec<String>, String)> {
     if topology != "multi" || node != "cluster" {
-        return Ok((None, vec![], format!("{topology}/{node} — 노드 정합 attestation 대상 아님(cluster 축 전용)")));
+        return Ok((
+            None,
+            vec![],
+            format!("{topology}/{node} — 노드 정합 attestation 대상 아님(cluster 축 전용)"),
+        ));
     }
     let bench = repo.join("output").join(topology).join("benchlog");
-    let mut names: Vec<(String, String, &str)> = vec![(format!("attestation_{cell}.json"), "셀 이름".into(), "cell-name")];
-    let project = if build["compose_project"].truthy() { build["compose_project"].display() } else { String::new() };
+    let mut names: Vec<(String, String, &str)> = vec![(
+        format!("attestation_{cell}.json"),
+        "셀 이름".into(),
+        "cell-name",
+    )];
+    let project = if build["compose_project"].truthy() {
+        build["compose_project"].display()
+    } else {
+        String::new()
+    };
     if let Some(pm) = e1_project_re().fullmatch(&project) {
         let g = crate::regex::group(&pm, 1).unwrap_or("");
         if g != cell {
-            names.push((format!("attestation_{g}.json"), format!("이미지 compose 라벨 {project}"), "compose-label"));
+            names.push((
+                format!("attestation_{g}.json"),
+                format!("이미지 compose 라벨 {project}"),
+                "compose-label",
+            ));
         }
     }
     let mut refused: Vec<String> = Vec::new();
@@ -2046,14 +2857,24 @@ pub fn _bind_attestation(repo: &Path, topology: &str, node: &str, cell: &str, bu
         if !doc.is_dict() {
             continue;
         }
-        if doc["image_tag"].truthy() && build["image_tag"].truthy() && doc["image_tag"] != build["image_tag"] {
-            refused.push(format!("{name}: image_tag {} ≠ {}", doc["image_tag"].repr(), build["image_tag"].repr()));
+        if doc["image_tag"].truthy()
+            && build["image_tag"].truthy()
+            && doc["image_tag"] != build["image_tag"]
+        {
+            refused.push(format!(
+                "{name}: image_tag {} ≠ {}",
+                doc["image_tag"].repr(),
+                build["image_tag"].repr()
+            ));
             continue;
         }
         let digest = &build["image_digest"];
         let ids: Vec<String> = match doc["nodes"].as_dict() {
             Some(m) => crate::value::sorted_strs(
-                m.values().filter(|n| n.is_dict() && n["image_id"].truthy()).map(|n| n["image_id"].display()).collect::<std::collections::BTreeSet<_>>(),
+                m.values()
+                    .filter(|n| n.is_dict() && n["image_id"].truthy())
+                    .map(|n| n["image_id"].display())
+                    .collect::<std::collections::BTreeSet<_>>(),
             ),
             None => vec![],
         };
@@ -2071,7 +2892,11 @@ pub fn _bind_attestation(repo: &Path, topology: &str, node: &str, cell: &str, bu
         let s = format!("{p} ({why})");
         att.insert("_source", s.clone());
         att.insert("_bound_by", *bound_by);
-        let miss = if _attestation_has_rows(&doc)? { vec![] } else { vec!["HINT_MISSING_ATTESTATION_PARITY_ROWS".to_string()] };
+        let miss = if _attestation_has_rows(&doc)? {
+            vec![]
+        } else {
+            vec!["HINT_MISSING_ATTESTATION_PARITY_ROWS".to_string()]
+        };
         return Ok((Some(J::Dict(att)), miss, s));
     }
     let listed: Vec<&str> = names.iter().map(|(n, _, _)| n.as_str()).collect();
@@ -2087,7 +2912,9 @@ pub fn _attestation_has_rows(doc: &J) -> HR<bool> {
         return Ok(true);
     }
     if let Some(p) = doc["parity"].as_dict() {
-        return Ok(p.values().any(|r| r.is_dict() && j_in(&r["verdict"], &["equal", "differ"])));
+        return Ok(p
+            .values()
+            .any(|r| r.is_dict() && j_in(&r["verdict"], &["equal", "differ"])));
     }
     Ok(false)
 }
@@ -2107,7 +2934,11 @@ pub fn _triplet(repo: &Path, topology: &str, cell: &str) -> HR<J> {
 }
 
 pub fn _serve_proof(repo: &Path, topology: &str, cell: &str) -> HR<(Option<J>, Option<String>)> {
-    let p = repo.join("output").join(topology).join("benchlog").join(format!("serve_proof_{cell}.json"));
+    let p = repo
+        .join("output")
+        .join(topology)
+        .join("benchlog")
+        .join(format!("serve_proof_{cell}.json"));
     let doc = _read_json_opt(&p, "serve_proof")?;
     if doc.is_dict() {
         let r = _rel(repo, &p)?;
@@ -2129,7 +2960,10 @@ pub fn _preserved_native_file(repo: &Path, raw: &J, field: &str) -> HR<(String, 
     if Path::new(&rel).is_absolute() {
         return core::fail(
             "HINT_NATIVE_EVIDENCE_PATH_ABSOLUTE",
-            format!("native serve proof의 {field} 는 repo-relative 여야 한다: {}", crate::value::py_repr(&rel)),
+            format!(
+                "native serve proof의 {field} 는 repo-relative 여야 한다: {}",
+                crate::value::py_repr(&rel)
+            ),
             None,
         );
     }
@@ -2139,39 +2973,70 @@ pub fn _preserved_native_file(repo: &Path, raw: &J, field: &str) -> HR<(String, 
         .chain(Path::new(&rel).components())
         .filter(|c| *c != std::path::Component::CurDir)
         .collect();
-    let path = if path.as_os_str().is_empty() { PathBuf::from(".") } else { path };
+    let path = if path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        path
+    };
     let clean = core::rel(repo, &path)?;
-    let is_link = std::fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    let is_link = std::fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
     if !path.is_file() || is_link {
-        return core::fail("HINT_NATIVE_EVIDENCE_UNREADABLE", format!("native serve proof의 {field} 가 regular file이 아니다: {clean}"), None);
+        return core::fail(
+            "HINT_NATIVE_EVIDENCE_UNREADABLE",
+            format!("native serve proof의 {field} 가 regular file이 아니다: {clean}"),
+            None,
+        );
     }
     Ok((clean, path))
 }
 
 pub fn _native_cleanup_attestation(repo: &Path, proof: &J) -> HR<(String, J)> {
-    let (rel, path) = _preserved_native_file(repo, &proof["cleanup_attestation_path"], "cleanup_attestation_path")?;
+    let (rel, path) = _preserved_native_file(
+        repo,
+        &proof["cleanup_attestation_path"],
+        "cleanup_attestation_path",
+    )?;
     let doc = _read_json_opt(&path, "native cleanup attestation")?;
     if !doc.is_dict() {
-        return core::fail("HINT_NATIVE_CLEANUP_UNOBSERVED", format!("native cleanup attestation이 JSON object가 아니다: {rel}"), None);
+        return core::fail(
+            "HINT_NATIVE_CLEANUP_UNOBSERVED",
+            format!("native cleanup attestation이 JSON object가 아니다: {rel}"),
+            None,
+        );
     }
     if !jeq(&doc["kind"], "native_multinode_cleanup_attestation") || !jeq(&doc["plane"], "native") {
         return core::fail(
             "HINT_NATIVE_CLEANUP_INVALID",
-            format!("native cleanup attestation 정체가 맞지 않다: kind={}, plane={}", doc["kind"].repr(), doc["plane"].repr()),
+            format!(
+                "native cleanup attestation 정체가 맞지 않다: kind={}, plane={}",
+                doc["kind"].repr(),
+                doc["plane"].repr()
+            ),
             None,
         );
     }
     let empty = |v: &J| matches!(v, J::List(l) if l.is_empty());
-    if !jeq(&doc["status"], "PASS") || !empty(&doc["errors"]) || doc["evidence_preserved"] != J::Bool(true) {
+    if !jeq(&doc["status"], "PASS")
+        || !empty(&doc["errors"])
+        || doc["evidence_preserved"] != J::Bool(true)
+    {
         return core::fail(
             "HINT_NATIVE_CLEANUP_NONPASS",
             "native cleanup attestation이 PASS·errors=[]·evidence_preserved=true를 모두 만족하지 않는다.",
             Some("cleanup 실패·unknown은 native hint 발행을 차단한다."),
         );
     }
-    let ok_nodes = doc["nodes"].as_dict().map_or(false, |m| m.len() == 2 && m.contains_key("main") && m.contains_key("sub"));
+    let ok_nodes = doc["nodes"]
+        .as_dict()
+        .is_some_and(|m| m.len() == 2 && m.contains_key("main") && m.contains_key("sub"));
     if !ok_nodes {
-        return core::fail("HINT_NATIVE_CLEANUP_INVALID", "native cleanup attestation의 nodes는 정확히 main·sub여야 한다.", None);
+        return core::fail(
+            "HINT_NATIVE_CLEANUP_INVALID",
+            "native cleanup attestation의 nodes는 정확히 main·sub여야 한다.",
+            None,
+        );
     }
     for name in ["main", "sub"] {
         let n = &doc["nodes"][name];
@@ -2189,24 +3054,48 @@ pub fn _native_cleanup_attestation(repo: &Path, proof: &J) -> HR<(String, J)> {
         }
     }
     if proof["run_id"] != doc["run_id"] {
-        return core::fail("HINT_NATIVE_CLEANUP_RUN_MISMATCH", "serve proof와 cleanup attestation의 run_id가 다르다.", None);
+        return core::fail(
+            "HINT_NATIVE_CLEANUP_RUN_MISMATCH",
+            "serve proof와 cleanup attestation의 run_id가 다르다.",
+            None,
+        );
     }
     Ok((rel, doc))
 }
 
-pub fn _native_producer_evidence(repo: &Path, topology: &str, cell: &str, proof: &J, proof_rel: Option<&str>) -> HR<J> {
+pub fn _native_producer_evidence(
+    repo: &Path,
+    topology: &str,
+    cell: &str,
+    proof: &J,
+    proof_rel: Option<&str>,
+) -> HR<J> {
     if !proof.is_dict() || !jeq(&proof["plane"], "native") {
         return Ok(J::dict());
     }
-    if topology != "multi" || !jeq(&proof["kind"], "native_multinode_serve_proof") || !jeq(&proof["status"], "PASS") {
-        return core::fail("HINT_NATIVE_PROOF_INVALID", "native serve proof의 topology/kind/status가 producer 계약과 맞지 않는다.", None);
+    if topology != "multi"
+        || !jeq(&proof["kind"], "native_multinode_serve_proof")
+        || !jeq(&proof["status"], "PASS")
+    {
+        return core::fail(
+            "HINT_NATIVE_PROOF_INVALID",
+            "native serve proof의 topology/kind/status가 producer 계약과 맞지 않는다.",
+            None,
+        );
     }
     let pc = match proof.get("cell") {
         Some(v) => v.clone(),
         None => proof["config"].clone(),
     };
     if !jeq(&pc, cell) {
-        return core::fail("HINT_NATIVE_PROOF_CELL_MISMATCH", format!("native serve proof cell/config가 {}와 다르다.", crate::value::py_repr(cell)), None);
+        return core::fail(
+            "HINT_NATIVE_PROOF_CELL_MISMATCH",
+            format!(
+                "native serve proof cell/config가 {}와 다르다.",
+                crate::value::py_repr(cell)
+            ),
+            None,
+        );
     }
     let d = |v: &J| if v.is_dict() { v.clone() } else { J::dict() };
     let health = d(&proof["health"]);
@@ -2220,12 +3109,24 @@ pub fn _native_producer_evidence(repo: &Path, topology: &str, cell: &str, proof:
         || i_ep["http_status"].display() != "200"
         || _as_int(&inference["completion_text_len"])?.unwrap_or(0) < 1
     {
-        return core::fail("HINT_NATIVE_PROOF_UNOBSERVED", "native serve proof에 health 200 + inference 200 + completion_text_len>0 관측이 없다.", None);
+        return core::fail(
+            "HINT_NATIVE_PROOF_UNOBSERVED",
+            "native serve proof에 health 200 + inference 200 + completion_text_len>0 관측이 없다.",
+            None,
+        );
     }
-    let (install_rel, _) = _preserved_native_file(repo, &proof["native_install_path"], "native_install_path")?;
+    let (install_rel, _) =
+        _preserved_native_file(repo, &proof["native_install_path"], "native_install_path")?;
     let freezes = &proof["pip_freeze_paths"];
-    if !freezes.as_dict().map_or(false, |m| m.len() == 2 && m.contains_key("main") && m.contains_key("sub")) {
-        return core::fail("HINT_NATIVE_EVIDENCE_MISSING", "native serve proof의 pip_freeze_paths는 정확히 main·sub 보존 경로여야 한다.", None);
+    if !freezes
+        .as_dict()
+        .is_some_and(|m| m.len() == 2 && m.contains_key("main") && m.contains_key("sub"))
+    {
+        return core::fail(
+            "HINT_NATIVE_EVIDENCE_MISSING",
+            "native serve proof의 pip_freeze_paths는 정확히 main·sub 보존 경로여야 한다.",
+            None,
+        );
     }
     let (freeze_rel, _) = _preserved_native_file(repo, &freezes["main"], "pip_freeze_paths.main")?;
     let (sub_rel, _) = _preserved_native_file(repo, &freezes["sub"], "pip_freeze_paths.sub")?;
@@ -2237,14 +3138,18 @@ pub fn _native_producer_evidence(repo: &Path, topology: &str, cell: &str, proof:
         Some(_preserved_native_file(repo, launch_raw, "native_launch_path")?.0)
     };
     let launch_err = match proof["native_launch_error"].as_str() {
-        Some(e) if !pstrip(e).is_empty() && launch_rel.is_none() => Some(core::tail_chars(pstrip(e), 400)),
+        Some(e) if !pstrip(e).is_empty() && launch_rel.is_none() => {
+            Some(core::tail_chars(pstrip(e), 400))
+        }
         _ => None,
     };
-    Ok(crate::jd! {"plane" => "native", "native_install_path" => install_rel, "pip_freeze_path" => freeze_rel.clone(),
+    Ok(
+        crate::jd! {"plane" => "native", "native_install_path" => install_rel, "pip_freeze_path" => freeze_rel.clone(),
         "pip_freeze_paths" => crate::jd!{"main" => freeze_rel, "sub" => sub_rel},
         "cleanup_attestation_path" => cleanup_rel, "cleanup_attestation" => cleanup,
         "native_launch_path" => J::from(launch_rel), "native_launch_error" => J::from(launch_err),
-        "source" => proof_rel.filter(|s| !s.is_empty()).unwrap_or("serve_proof")})
+        "source" => proof_rel.filter(|s| !s.is_empty()).unwrap_or("serve_proof")},
+    )
 }
 
 pub fn _measured_meta(ev_sweep: &J, cert: &J) -> HR<J> {
@@ -2253,7 +3158,13 @@ pub fn _measured_meta(ev_sweep: &J, cert: &J) -> HR<J> {
     for key in ["image_tag", "image_digest"] {
         if !unobs(&meta[key]) {
             out.insert(key, meta[key].clone());
-            out.insert(format!("{key}_source"), format!("sweep_index.meta.{key}({})", or_str(&meta[&*format!("{key}_source")], "출처 미표기")));
+            out.insert(
+                format!("{key}_source"),
+                format!(
+                    "sweep_index.meta.{key}({})",
+                    or_str(&meta[&*format!("{key}_source")], "출처 미표기")
+                ),
+            );
         } else if cert.truthy() && !unobs(&cert[key]) {
             out.insert(key, cert[key].clone());
             out.insert(format!("{key}_source"), format!("인증서 {key}"));
@@ -2263,18 +3174,28 @@ pub fn _measured_meta(ev_sweep: &J, cert: &J) -> HR<J> {
 }
 
 pub fn _report_born_utc(repo: &Path, rel_path: Option<&str>) -> HR<Option<String>> {
-    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else { return Ok(None) };
+    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     let p = repo.join(rel);
     if !p.is_file() {
         return Ok(None);
     }
     let text = read_replace(&p).map_err(|e| core::io_err(&e, &p))?;
     let head: Vec<&str> = splitlines(&text).into_iter().take(12).collect();
-    Ok(_REPORT_BORN().search(&head.join("\n")).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)))
+    Ok(_report_born()
+        .search(&head.join("\n"))
+        .and_then(|m| crate::regex::group(&m, 1).map(str::to_string)))
 }
 
-pub fn _require_report_joins_certificate(repo: &Path, report_rel: Option<&str>, cert: &J) -> HR<()> {
-    let Some(rr) = report_rel.filter(|s| !s.is_empty()) else { return Ok(()) };
+pub fn _require_report_joins_certificate(
+    repo: &Path,
+    report_rel: Option<&str>,
+    cert: &J,
+) -> HR<()> {
+    let Some(rr) = report_rel.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
     if !cert.truthy() {
         return Ok(());
     }
@@ -2293,9 +3214,13 @@ pub fn _require_report_joins_certificate(repo: &Path, report_rel: Option<&str>, 
 }
 
 pub fn _report_twin(cert_rel: Option<&str>) -> HR<Option<String>> {
-    let Some(c) = cert_rel.filter(|s| !s.is_empty()) else { return Ok(None) };
+    let Some(c) = cert_rel.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     let name = pname(c);
-    if !(name.starts_with("benchmark_") && name.ends_with(".yaml")) || name.len() < "benchmark_".len() + ".yaml".len() {
+    if !(name.starts_with("benchmark_") && name.ends_with(".yaml"))
+        || name.len() < "benchmark_".len() + ".yaml".len()
+    {
         return Ok(None);
     }
     let mid = &name["benchmark_".len()..name.len() - ".yaml".len()];
@@ -2311,7 +3236,9 @@ pub fn _report_twin(cert_rel: Option<&str>) -> HR<Option<String>> {
 }
 
 fn table_rows(repo: &Path, rel_path: Option<&str>, heading: &str) -> HR<Option<Vec<Vec<String>>>> {
-    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else { return Ok(None) };
+    let Some(rel) = rel_path.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     let p = repo.join(rel);
     if !p.is_file() {
         return Ok(None);
@@ -2326,7 +3253,12 @@ fn table_rows(repo: &Path, rel_path: Option<&str>, heading: &str) -> HR<Option<V
             continue;
         }
         if on && s.starts_with('|') {
-            rows.push(s.trim_matches('|').split('|').map(|c| pstrip(c).to_string()).collect());
+            rows.push(
+                s.trim_matches('|')
+                    .split('|')
+                    .map(|c| pstrip(c).to_string())
+                    .collect(),
+            );
         }
     }
     Ok(Some(rows))
@@ -2335,7 +3267,11 @@ fn table_rows(repo: &Path, rel_path: Option<&str>, heading: &str) -> HR<Option<V
 pub fn _lite_snapshot(repo: &Path, rel_path: Option<&str>) -> HR<J> {
     let mut out = Map::new();
     for cells in table_rows(repo, rel_path, "## 측정 환경 스냅샷")?.unwrap_or_default() {
-        if cells.len() == 2 && cells[0] != "키" && !cells[0].is_empty() && !cells[0].chars().all(|c| c == '-') {
+        if cells.len() == 2
+            && cells[0] != "키"
+            && !cells[0].is_empty()
+            && !cells[0].chars().all(|c| c == '-')
+        {
             out.insert(cells[0].clone(), cells[1].clone());
         }
     }
@@ -2343,12 +3279,18 @@ pub fn _lite_snapshot(repo: &Path, rel_path: Option<&str>) -> HR<J> {
 }
 
 // ── 결손 · 측정 ──────────────────────────────────────────────────────────────────────────────────────────────
-pub fn _report_missing(repo: &Path, cert: &J, report_rel: Option<&str>) -> HR<(Vec<String>, Option<String>)> {
+pub fn _report_missing(
+    repo: &Path,
+    cert: &J,
+    report_rel: Option<&str>,
+) -> HR<(Vec<String>, Option<String>)> {
     let mut missing: Vec<String> = Vec::new();
     let mut kind = None;
     _rbs(repo)?;
     let text = match report_rel.filter(|s| !s.is_empty()) {
-        Some(r) if repo.join(r).is_file() => Some(read_replace(&repo.join(r)).map_err(|e| core::io_err(&e, &repo.join(r)))?),
+        Some(r) if repo.join(r).is_file() => {
+            Some(read_replace(&repo.join(r)).map_err(|e| core::io_err(&e, &repo.join(r)))?)
+        }
         _ => None,
     };
     match &text {
@@ -2365,16 +3307,26 @@ pub fn _report_missing(repo: &Path, cert: &J, report_rel: Option<&str>) -> HR<(V
                         missing.push("HINT_MISSING_SWEEP_LEVELS".into());
                     }
                 }
-                Err(e) if e.code == "py:BenchSectionFailure" => missing.push("HINT_MISSING_BENCH_REPORT".into()),
+                Err(e) if e.code == "py:BenchSectionFailure" => {
+                    missing.push("HINT_MISSING_BENCH_REPORT".into())
+                }
                 Err(e) => return Err(e),
             }
         }
     }
     if cert.truthy() {
         let li = &cert["lite_included"];
-        let li_s = if li.is_null() && cert.get("lite_included").is_none() { String::new() } else { li.display() };
+        let li_s = if li.is_null() && cert.get("lite_included").is_none() {
+            String::new()
+        } else {
+            li.display()
+        };
         let wt = &cert["lite_gen_tps_warm"];
-        let wt_s = if cert.get("lite_gen_tps_warm").is_none() { String::new() } else { wt.display() };
+        let wt_s = if cert.get("lite_gen_tps_warm").is_none() {
+            String::new()
+        } else {
+            wt.display()
+        };
         if plower(pstrip(&li_s)) != "true" || !e1_lead_digit_re().is_match(pstrip(&wt_s)) {
             missing.push("HINT_MISSING_LITE".into());
         }
@@ -2394,7 +3346,9 @@ pub fn _report_missing(repo: &Path, cert: &J, report_rel: Option<&str>) -> HR<(V
 
 fn report_text(repo: &Path, rep: &J) -> HR<Option<String>> {
     match rep.as_str().filter(|s| !s.is_empty()) {
-        Some(r) if repo.join(r).is_file() => Ok(Some(read_replace(&repo.join(r)).map_err(|e| core::io_err(&e, &repo.join(r)))?)),
+        Some(r) if repo.join(r).is_file() => Ok(Some(
+            read_replace(&repo.join(r)).map_err(|e| core::io_err(&e, &repo.join(r)))?,
+        )),
         _ => Ok(None),
     }
 }
@@ -2422,7 +3376,9 @@ pub fn measurement_config(repo: &Path, ev: &J) -> HR<J> {
         let mc = match crate::render_bench_section::parse_measurement_config(t) {
             Ok(v) => v,
             Err(e) if e.code == "py:BenchSectionFailure" => {
-                sources.push(format!("unparseable(bench_report({name}) 측정 구성 표 — 파싱 실패)"));
+                sources.push(format!(
+                    "unparseable(bench_report({name}) 측정 구성 표 — 파싱 실패)"
+                ));
                 None
             }
             Err(e) => return Err(e),
@@ -2436,9 +3392,17 @@ pub fn measurement_config(repo: &Path, ev: &J) -> HR<J> {
             sources.push(format!("bench_report({name})"));
         }
     }
-    let cert = if ev["certificate"].truthy() { ev["certificate"].clone() } else { J::dict() };
+    let cert = if ev["certificate"].truthy() {
+        ev["certificate"].clone()
+    } else {
+        J::dict()
+    };
     let mut filled = false;
-    for (k, ck) in [("bench_mode", "benchmark_mode"), ("bench_tool", "bench_tool"), ("bench_tool_version", "bench_tool_version")] {
+    for (k, ck) in [
+        ("bench_mode", "benchmark_mode"),
+        ("bench_tool", "bench_tool"),
+        ("bench_tool_version", "bench_tool_version"),
+    ] {
         let v = &cert[ck];
         if m_get(&out, k).is_null() && !unobs(v) {
             out.insert(k, v.clone());
@@ -2446,7 +3410,10 @@ pub fn measurement_config(repo: &Path, ev: &J) -> HR<J> {
         }
     }
     if filled {
-        sources.push(format!("certificate({})", pname(&or_str(&ev["certificate_path"], ""))));
+        sources.push(format!(
+            "certificate({})",
+            pname(&or_str(&ev["certificate_path"], ""))
+        ));
     }
     if m_get(&out, "bench_mode").is_null() {
         if let Some(t) = &text {
@@ -2461,13 +3428,20 @@ pub fn measurement_config(repo: &Path, ev: &J) -> HR<J> {
         out.insert("bench_mode", "lite");
         sources.push("publication record(benchmark.mode=lite)".into());
     }
-    out.insert("source", if sources.is_empty() { "absent(측정 구성 표·인증서 모두 없다 — 미기재)".to_string() } else { sources.join(" + ") });
+    out.insert(
+        "source",
+        if sources.is_empty() {
+            "absent(측정 구성 표·인증서 모두 없다 — 미기재)".to_string()
+        } else {
+            sources.join(" + ")
+        },
+    );
     Ok(J::Dict(out))
 }
 
 pub fn _sanitize_dataset_value(v: &J) -> HR<J> {
     let J::Str(s) = v else { return Ok(v.clone()) };
-    Ok(J::Str(_DATASET_HOST_PATH_RE().replace_with(s, |m| {
+    Ok(J::Str(_dataset_host_path_re().replace_with(s, |m| {
         let whole = m.get(0).unwrap().as_str().trim_end_matches('/');
         let base = whole.rsplit('/').next().unwrap_or("");
         if base.is_empty() {
@@ -2492,12 +3466,16 @@ pub fn dataset_provenance(repo: &Path, ev: &J) -> HR<J> {
         let mc = match crate::render_bench_section::parse_measurement_config(&t) {
             Ok(v) => v,
             Err(e) if e.code == "py:BenchSectionFailure" => {
-                sources.push(format!("unparseable(bench_report({name}) 측정 구성 표 — 파싱 실패)"));
+                sources.push(format!(
+                    "unparseable(bench_report({name}) 측정 구성 표 — 파싱 실패)"
+                ));
                 None
             }
             Err(e) => return Err(e),
         };
-        if let Some(mc) = mc.filter(|m| m.is_dict() && DATASET_KEYS.iter().any(|k| !m[*k].is_null())) {
+        if let Some(mc) =
+            mc.filter(|m| m.is_dict() && DATASET_KEYS.iter().any(|k| !m[*k].is_null()))
+        {
             for k in DATASET_KEYS {
                 if !mc[k].is_null() {
                     out.insert(k, mc[k].clone());
@@ -2506,7 +3484,11 @@ pub fn dataset_provenance(repo: &Path, ev: &J) -> HR<J> {
             sources.push(format!("bench_report({name}) 측정 구성 표"));
         }
     }
-    let cert = if ev["certificate"].truthy() { ev["certificate"].clone() } else { J::dict() };
+    let cert = if ev["certificate"].truthy() {
+        ev["certificate"].clone()
+    } else {
+        J::dict()
+    };
     let mut filled = false;
     for k in DATASET_KEYS {
         if m_get(&out, k).is_null() && !unobs(&cert[k]) {
@@ -2515,17 +3497,27 @@ pub fn dataset_provenance(repo: &Path, ev: &J) -> HR<J> {
         }
     }
     if filled {
-        sources.push(format!("certificate({}) 소프트 지문", pname(&or_str(&ev["certificate_path"], ""))));
+        sources.push(format!(
+            "certificate({}) 소프트 지문",
+            pname(&or_str(&ev["certificate_path"], ""))
+        ));
     }
     let prov = &cert["dataset_provenance"];
-    out.insert("dataset_provenance", if unobs(prov) { J::Null } else { prov.clone() });
+    out.insert(
+        "dataset_provenance",
+        if unobs(prov) { J::Null } else { prov.clone() },
+    );
     if DATASET_KEYS.iter().any(|k| !m_get(&out, k).is_null()) {
         out.insert("status", DATASET_STATUS_RECORDED);
         out.insert("source", sources.join(" + "));
     } else {
         out.insert("dataset_kind", "synthetic");
         out.insert("status", DATASET_STATUS_INFERRED);
-        let tail = if sources.is_empty() { String::new() } else { format!(" · 판독: {}", sources.join(" + ")) };
+        let tail = if sources.is_empty() {
+            String::new()
+        } else {
+            format!(" · 판독: {}", sources.join(" + "))
+        };
         out.insert(
             "source",
             format!("inferred(부재 = synthetic — 리포트 측정 구성 표 · 인증서 어디에도 dataset_* 기재가 없다 · 데이터셋 축 도입(2026-10-16) 전 측정으로 읽는다 · 소급 ✗){tail}"),
@@ -2565,7 +3557,11 @@ pub fn _dig(doc: &J, dotted: &str) -> HR<J> {
 pub fn _report_verdict_table(repo: &Path, rel_path: Option<&str>) -> HR<J> {
     let mut out = Map::new();
     for cells in table_rows(repo, rel_path, "## 판정")?.unwrap_or_default() {
-        if cells.len() == 2 && cells[0] != "항목" && !cells[0].is_empty() && !cells[0].chars().all(|c| c == '-') {
+        if cells.len() == 2
+            && cells[0] != "항목"
+            && !cells[0].is_empty()
+            && !cells[0].chars().all(|c| c == '-')
+        {
             let v = pstrip(&cells[1].replace("**", "")).to_string();
             if cells[0] == "루브릭 primary" {
                 if let Some(m) = e1_primary_re().match_at_start(&v) {
@@ -2582,11 +3578,17 @@ pub fn _report_verdict_table(repo: &Path, rel_path: Option<&str>) -> HR<J> {
 
 pub fn _lite_report_numbers(repo: &Path, rel_path: Option<&str>) -> HR<J> {
     let mut out = Map::new();
-    let rows = [("gen tokens/sec (warm) [master]", "gen_tps", "t/s"), ("cold-start TTFT [master]", "cold_ttft_ms", "ms")];
+    let rows = [
+        ("gen tokens/sec (warm) [master]", "gen_tps", "t/s"),
+        ("cold-start TTFT [master]", "cold_ttft_ms", "ms"),
+    ];
     for cells in table_rows(repo, rel_path, "## lite 지표")?.unwrap_or_default() {
         if cells.len() >= 2 {
             if let Some((_, key, unit)) = rows.iter().find(|r| r.0 == cells[0]) {
-                let re = crate::regex::Re::new(&format!(r"([0-9]+(?:\.[0-9]+)?)\s*{}", fancy_regex::escape(unit)));
+                let re = crate::regex::Re::new(&format!(
+                    r"([0-9]+(?:\.[0-9]+)?)\s*{}",
+                    fancy_regex::escape(unit)
+                ));
                 if let Some(m) = re.fullmatch(&cells[1]) {
                     if let Ok(f) = crate::regex::group(&m, 1).unwrap_or("").parse::<f64>() {
                         out.insert(*key, f);
@@ -2599,7 +3601,7 @@ pub fn _lite_report_numbers(repo: &Path, rel_path: Option<&str>) -> HR<J> {
 }
 
 fn judged_keys() -> Vec<(String, String, Option<String>, Option<String>)> {
-    _JUDGED_KEYS()
+    _judged_keys()
         .items()
         .iter()
         .map(|t| {
@@ -2616,7 +3618,11 @@ pub fn _judged(repo: &Path, ev: &J) -> HR<(J, J, Vec<String>)> {
     let sw = &ev["sweep"];
     let vj = &sw["verdict"];
     if vj.is_dict() {
-        let where_ = format!("{}/verdict.json({} · verdict_rule 출력)", sw["dir"].display(), sw["binding"].display());
+        let where_ = format!(
+            "{}/verdict.json({} · verdict_rule 출력)",
+            sw["dir"].display(),
+            sw["binding"].display()
+        );
         for (key, path, _, _) in judged_keys() {
             if let Some(v) = _surface(&_dig(vj, &path)?)? {
                 if !vals.contains_key(&key) {
@@ -2629,14 +3635,17 @@ pub fn _judged(repo: &Path, ev: &J) -> HR<(J, J, Vec<String>)> {
             .items()
             .iter()
             .filter_map(|r| r.as_str())
-            .filter(|r| !_ABS_PATH_RE().is_search(r))
+            .filter(|r| !_abs_path_re().is_search(r))
             .map(str::to_string)
             .collect();
     }
     let brp = ev["bench_report_path"].as_str().map(str::to_string);
     let table = _report_verdict_table(repo, brp.as_deref())?;
     if table.truthy() {
-        let where_ = format!("bench_report({}) `## 판정` 표", pname(&or_str(&ev["bench_report_path"], "")));
+        let where_ = format!(
+            "bench_report({}) `## 판정` 표",
+            pname(&or_str(&ev["bench_report_path"], ""))
+        );
         for (key, _, item, _) in judged_keys() {
             let Some(item) = item else { continue };
             if let Some(v) = _surface(&table[&*item])? {
@@ -2685,12 +3694,19 @@ pub fn _judged(repo: &Path, ev: &J) -> HR<(J, J, Vec<String>)> {
 
 pub fn _certificate_not_due(repo: &Path, ev: &J) -> HR<Option<String>> {
     if jeq(&ev["report_kind"], "lite") {
-        return Ok(Some("lite-only 셀 — 인증서는 full 측정에서만 나온다(판정 OBSERVATION-ONLY · 결손 아님)".into()));
+        return Ok(Some(
+            "lite-only 셀 — 인증서는 full 측정에서만 나온다(판정 OBSERVATION-ONLY · 결손 아님)"
+                .into(),
+        ));
     }
     let (jv, js, _r) = _judged(repo, ev)?;
     let verdict = jv["verdict"].clone();
     let mut authority = jv["rubric_authority"].clone();
-    let asrc = if js["rubric_authority"].truthy() { js["rubric_authority"].display() } else { String::new() };
+    let asrc = if js["rubric_authority"].truthy() {
+        js["rubric_authority"].display()
+    } else {
+        String::new()
+    };
     let rec_bm = &ev["publication"]["record"]["benchmark"];
     if asrc.starts_with("발행 기록") && !jeq(&rec_bm["rubric_source"], "verdict_json") {
         authority = J::Null;
@@ -2739,17 +3755,32 @@ pub fn _num_equal(a: &str, b: &str) -> HR<bool> {
 pub fn cert_is_lite(cert: &J) -> HR<bool> {
     Ok(cert.is_dict() && {
         let v = &cert["benchmark_mode"];
-        pstrip(&if v.truthy() { v.display() } else { String::new() }) == "lite"
+        pstrip(&if v.truthy() {
+            v.display()
+        } else {
+            String::new()
+        }) == "lite"
     })
 }
 
 pub fn measurement(ev: &J) -> HR<J> {
-    let repo = core::resolve(Path::new(&ev_str(ev, "repo").filter(|s| !s.is_empty()).unwrap_or_else(|| ".".into())));
+    let repo = core::resolve(Path::new(
+        &ev_str(ev, "repo")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ".".into()),
+    ));
     let mut out = Map::new();
     let mut srcs: Vec<String> = Vec::new();
     let mut per = Map::new();
-    let cert = if ev["certificate"].truthy() { ev["certificate"].clone() } else { J::dict() };
-    let cname = format!("certificate({})", pname(&or_str(&ev["certificate_path"], "")));
+    let cert = if ev["certificate"].truthy() {
+        ev["certificate"].clone()
+    } else {
+        J::dict()
+    };
+    let cname = format!(
+        "certificate({})",
+        pname(&or_str(&ev["certificate_path"], ""))
+    );
     let lite_cert = cert_is_lite(&cert)?;
     for k in _CERT_MEASUREMENT_KEYS {
         if let Some(v) = cert.get(k) {
@@ -2771,7 +3802,12 @@ pub fn measurement(ev: &J) -> HR<J> {
                     continue;
                 }
                 if !unobs(&cert[k]) && !_num_equal(&cert[k].display(), &j.display())? {
-                    bad.push(format!("{k}: 인증서={} {}={}", cert[k].repr(), js[k].display(), j.repr()));
+                    bad.push(format!(
+                        "{k}: 인증서={} {}={}",
+                        cert[k].repr(),
+                        js[k].display(),
+                        j.repr()
+                    ));
                 }
             }
         }
@@ -2805,16 +3841,27 @@ pub fn measurement(ev: &J) -> HR<J> {
                 }
             })
             .collect();
-        srcs.push(format!("판정 원천({})", kinds.into_iter().collect::<Vec<_>>().join(" · ")));
+        srcs.push(format!(
+            "판정 원천({})",
+            kinds.into_iter().collect::<Vec<_>>().join(" · ")
+        ));
     }
     if !reasons.is_empty() && jeq(&m_get(&out, "verdict"), "REFUTE") {
         out.insert("verdict_reasons", J::from(reasons.clone()));
-        per.insert("verdict_reasons", js.get("verdict").cloned().unwrap_or_else(|| J::from("verdict.json reasons")));
+        per.insert(
+            "verdict_reasons",
+            js.get("verdict")
+                .cloned()
+                .unwrap_or_else(|| J::from("verdict.json reasons")),
+        );
     }
     let mc = measurement_config(&repo, ev)?;
     if unobs(&m_get(&out, "benchmark_mode")) && mc["bench_mode"].truthy() {
         out.insert("benchmark_mode", mc["bench_mode"].clone());
-        per.insert("benchmark_mode", format!("measurement_config.bench_mode({})", mc["source"].display()));
+        per.insert(
+            "benchmark_mode",
+            format!("measurement_config.bench_mode({})", mc["source"].display()),
+        );
     }
     let report_lite = jeq(&ev["report_kind"], "lite");
     if unobs(&m_get(&out, "verdict")) {
@@ -2858,14 +3905,22 @@ pub fn measurement(ev: &J) -> HR<J> {
             }
         }
         if !got.is_empty() {
-            let leg = if got.iter().any(|g| g.0 == "warm") { "warm" } else { "cold" };
+            let leg = if got.iter().any(|g| g.0 == "warm") {
+                "warm"
+            } else {
+                "cold"
+            };
             let val = got.iter().find(|g| g.0 == leg).unwrap().1.clone();
             out.insert("accept_len", val.display());
             let cold = got.iter().find(|g| g.0 == "cold").map(|g| g.1.display());
+            let cold_note = cold
+                .filter(|_| leg == "warm")
+                .map(|cold| format!(" · cold {cold}"))
+                .unwrap_or_default();
             per.insert(
                 "accept_len",
                 format!("{} spec_decode_acceptance_length({leg} 레그 · 원문)", legs[leg]["path"].display())
-                    + &(if leg == "warm" && cold.is_some() { format!(" · cold {}", cold.unwrap()) } else { String::new() })
+                    + &cold_note
                     + " — lite 관측(판정 입력 아님 · lite-only 셀은 verdict_rule 에 투입되지 않았다)",
             );
         } else if !unobs(&cert["lite_accept_len"]) {
@@ -2880,7 +3935,11 @@ pub fn measurement(ev: &J) -> HR<J> {
     if !out.contains_key("accept_len") && !lite_obs {
         let sw_ = &ev["sweep"];
         let vj = &sw_["verdict"];
-        let ax = if vj["rubric"].is_dict() { vj["rubric"]["spec_axis"].clone() } else { J::Null };
+        let ax = if vj["rubric"].is_dict() {
+            vj["rubric"]["spec_axis"].clone()
+        } else {
+            J::Null
+        };
         if vj.is_dict() && vj.get("measured_accept_len") == Some(&J::Null) && ax.is_dict() {
             out.insert("accept_len", J::Null);
             let missing_s = plower(&ax["missing"].display());
@@ -2900,7 +3959,13 @@ pub fn measurement(ev: &J) -> HR<J> {
             );
         }
     }
-    for k in ["decode_tps_conc1", "floor_tps", "ratio_M_over_primary", "rubric_authority", "accept_len"] {
+    for k in [
+        "decode_tps_conc1",
+        "floor_tps",
+        "ratio_M_over_primary",
+        "rubric_authority",
+        "accept_len",
+    ] {
         if !out.contains_key(k) {
             out.insert(k, J::Null);
             per.insert(
@@ -2915,17 +3980,34 @@ pub fn measurement(ev: &J) -> HR<J> {
             );
         }
     }
-    let sw = if ev["sweep"].truthy() { ev["sweep"].clone() } else { J::dict() };
+    let sw = if ev["sweep"].truthy() {
+        ev["sweep"].clone()
+    } else {
+        J::dict()
+    };
     let mut levels: Vec<J> = Vec::new();
     for lv in sw["levels"].items() {
         if !lv.is_dict() {
             continue;
         }
-        let m = if lv["measured"].is_dict() { lv["measured"].clone() } else { J::dict() };
+        let m = if lv["measured"].is_dict() {
+            lv["measured"].clone()
+        } else {
+            J::dict()
+        };
         let mut row = crate::jd! {"level" => lv["level"].clone(), "status" => lv["status"].clone()};
         for k in [
-            "decode_tps", "decode_tps_mean", "output_throughput", "ttft_ms_median", "itl_ms_median", "tpot_ms_median", "accept_len",
-            "completed", "failed", "max_concurrency", "measurement_ok",
+            "decode_tps",
+            "decode_tps_mean",
+            "output_throughput",
+            "ttft_ms_median",
+            "itl_ms_median",
+            "tpot_ms_median",
+            "accept_len",
+            "completed",
+            "failed",
+            "max_concurrency",
+            "measurement_ok",
         ] {
             if let Some(v) = m.get(k) {
                 row.set(k, v.clone());
@@ -2933,14 +4015,25 @@ pub fn measurement(ev: &J) -> HR<J> {
         }
         levels.push(row);
     }
-    let swdesc = format!("sweep_index({} · {})", sw["dir"].display(), sw["binding"].display());
+    let swdesc = format!(
+        "sweep_index({} · {})",
+        sw["dir"].display(),
+        sw["binding"].display()
+    );
     if !levels.is_empty() {
         out.insert("levels", J::List(levels));
-        out.insert("verdict_point_level", sw["index"]["verdict_point_level"].clone());
+        out.insert(
+            "verdict_point_level",
+            sw["index"]["verdict_point_level"].clone(),
+        );
         per.insert("levels", swdesc.clone());
         per.insert("verdict_point_level", swdesc.clone());
     }
-    let lite = if sw["lite"].truthy() { sw["lite"].clone() } else { J::dict() };
+    let lite = if sw["lite"].truthy() {
+        sw["lite"].clone()
+    } else {
+        J::dict()
+    };
     let mut lite_nums = Map::new();
     for k in ["gen_tps", "gen_src", "cold_ttft_ms", "kv_gib"] {
         if let Some(v) = lite.get(k) {
@@ -2963,7 +4056,10 @@ pub fn measurement(ev: &J) -> HR<J> {
         let ln = _lite_report_numbers(&repo, brp.as_deref())?;
         if ln.truthy() {
             out.insert("lite", ln);
-            per.insert("lite", format!("bench_report({brname}) `## lite 지표` 표 master 열(단위 벗김 · 파싱만)"));
+            per.insert(
+                "lite",
+                format!("bench_report({brname}) `## lite 지표` 표 master 열(단위 벗김 · 파싱만)"),
+            );
             srcs.push(format!("bench_report({brname} · lite)"));
         }
     }
@@ -2976,7 +4072,9 @@ pub fn measurement(ev: &J) -> HR<J> {
             Some(sw["generated_utc"].clone())
         } else {
             let brp = ev["bench_report_path"].as_str().map(str::to_string);
-            _report_born_utc(&repo, brp.as_deref())?.filter(|s| !s.is_empty()).map(J::from)
+            _report_born_utc(&repo, brp.as_deref())?
+                .filter(|s| !s.is_empty())
+                .map(J::from)
         };
         if let Some(mu) = mu {
             out.insert("measured_utc", mu);
@@ -2990,7 +4088,14 @@ pub fn measurement(ev: &J) -> HR<J> {
             );
         }
     }
-    out.insert("source", if srcs.is_empty() { "absent(인증서·스윕 모두 없다)".to_string() } else { srcs.join(" + ") });
+    out.insert(
+        "source",
+        if srcs.is_empty() {
+            "absent(인증서·스윕 모두 없다)".to_string()
+        } else {
+            srcs.join(" + ")
+        },
+    );
     let mut outj = J::Dict(out);
     let mut perj = J::Dict(per);
     _label_kv_declared(&repo, ev, &mut outj, &mut perj)?;
@@ -3007,8 +4112,12 @@ fn py_float_str(v: &J) -> String {
 
 pub fn _kv_declared_note(v: &J, clamp: &J, rel: &str) -> HR<Option<String>> {
     let s = py_float_str(v);
-    let Some(first) = s.split(py_isspace).find(|t| !t.is_empty()) else { return Ok(None) };
-    let Some(got) = py_float(first) else { return Ok(None) };
+    let Some(first) = s.split(py_isspace).find(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(got) = py_float(first) else {
+        return Ok(None);
+    };
     let c = clamp.as_f64().unwrap_or(0.0);
     let decl_gib = c / (1024f64 * 1024.0 * 1024.0);
     if (got - decl_gib).abs() < 0.05 + 1e-9 {
@@ -3020,17 +4129,29 @@ pub fn _kv_declared_note(v: &J, clamp: &J, rel: &str) -> HR<Option<String>> {
             " — 서빙 yaml `{KV_CLAMP_KEY}: {ci}`({decl_gib:.1} GiB)의 **선언 클램프를 엔진이 되읽은 값**(측정 아님 · {rel})"
         )));
     }
-    Ok(Some(format!(" — 서빙 yaml 선언 {decl_gib:.1} GiB 와 다르다(엔진 보고값 · {rel})")))
+    Ok(Some(format!(
+        " — 서빙 yaml 선언 {decl_gib:.1} GiB 와 다르다(엔진 보고값 · {rel})"
+    )))
 }
 
 /// Label lite KV readbacks of a declared `kv-cache-memory-bytes` clamp (mutates `per`).
 pub fn _label_kv_declared(repo: &Path, ev: &J, out: &mut J, per: &mut J) -> HR<()> {
-    let Some(rel) = ev["triplet"]["yaml"].as_str().filter(|s| !s.is_empty()).map(str::to_string) else { return Ok(()) };
+    let Some(rel) = ev["triplet"]["yaml"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(());
+    };
     if !repo.join(&rel).is_file() {
         return Ok(());
     }
     let y = _owner_yaml(repo, &repo.join(&rel), "서빙 yaml")?;
-    let clamp = if y.is_dict() { y[KV_CLAMP_KEY].clone() } else { J::Null };
+    let clamp = if y.is_dict() {
+        y[KV_CLAMP_KEY].clone()
+    } else {
+        J::Null
+    };
     if !clamp.is_number() || clamp.as_f64().unwrap() <= 0.0 {
         return Ok(());
     }

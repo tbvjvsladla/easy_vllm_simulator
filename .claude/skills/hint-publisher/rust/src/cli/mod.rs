@@ -44,11 +44,17 @@ pub mod fixtures {
         super::selftest_e2e::_fx_tree(root)
     }
     /// The owner-launcher overrides the self-test sets (only keys the caller left unset); restored on drop.
-    pub struct OwnerEnv(#[allow(dead_code)] super::selftest::EnvGuard);
+    pub struct OwnerEnv {
+        _guard: super::selftest::EnvGuard,
+    }
     pub fn owner_bin_env() -> OwnerEnv {
-        OwnerEnv(super::selftest_e2e::owner_bin_env())
+        OwnerEnv {
+            _guard: super::selftest_e2e::owner_bin_env(),
+        }
     }
 }
+
+pub type OptionShape = (String, Option<String>);
 
 use crate::core::{self, HintError};
 use crate::io;
@@ -56,15 +62,35 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 // ── 계약 상수 ────────────────────────────────────────────────────────────────────────────────
 /// CLI → 승격 게이트 액션(completion_gate ALLOWED_ACTIONS).
-pub const HINT_ACTION_FOR_CMD: [(&str, &str); 3] = [("continue", "hint_finalize"), ("verify", "hint_verify"), ("push", "hint_push")];
+pub const HINT_ACTION_FOR_CMD: [(&str, &str); 3] = [
+    ("continue", "hint_finalize"),
+    ("verify", "hint_verify"),
+    ("push", "hint_push"),
+];
 pub const STATE_NAME: &str = "state.json";
 pub const STATE_SCHEMA: i64 = 1;
 pub const PAYLOAD_SCHEMA_VERSION: i64 = 3;
 pub const PROVENANCE_SCHEMA_VERSION: i64 = 2;
 pub const APPROVAL_KEYS: [&str; 3] = ["approved_by", "approved_utc", "source"];
 pub const _BUILD_KEYS: [&str; 18] = [
-    "track", "dockerfile", "image_tag", "image_digest", "vllm_repo", "vllm_ref", "vllm_sha", "torch", "cuda", "ngc", "cpu_arch",
-    "driver", "driver_by_node", "driver_conflict", "driver_check", "os", "vllm_describe", "vllm_prev_pin",
+    "track",
+    "dockerfile",
+    "image_tag",
+    "image_digest",
+    "vllm_repo",
+    "vllm_ref",
+    "vllm_sha",
+    "torch",
+    "cuda",
+    "ngc",
+    "cpu_arch",
+    "driver",
+    "driver_by_node",
+    "driver_conflict",
+    "driver_check",
+    "os",
+    "vllm_describe",
+    "vllm_prev_pin",
 ];
 pub const _RATIONALE_MAX: usize = 400;
 pub const FACTCHECK_NAME: &str = "factcheck.json";
@@ -78,14 +104,20 @@ pub const TAIL_SOURCES_NAME: &str = "tail_sources.json";
 pub const _OUT: &str = "[hint]";
 pub const _UTC_EXAMPLE: &str = "<UTC YYYY-MM-DDTHH:MM:SSZ>";
 /// 게이트를 실행조차 못 한 두 경우(결정론 포장 JSON 을 stdout 에 낸다).
-pub const _GATE_BARE_CODES: [&str; 2] = ["HINT_GATE_SUBPROCESS_UNAVAILABLE", "HINT_GATE_OUTPUT_UNREADABLE"];
+pub const _GATE_BARE_CODES: [&str; 2] = [
+    "HINT_GATE_SUBPROCESS_UNAVAILABLE",
+    "HINT_GATE_OUTPUT_UNREADABLE",
+];
 pub const _REFACTS_RESET_STEPS: [&str; 5] = ["name", "approval", "lint", "factcheck", "lineage"];
 /// 카탈로그 파생물 두 경로(이 두 경로만 커밋한다).
 pub const _CATALOG_PATHS: [&str; 2] = [core::REL_HINTS_MD, core::REL_INDEX];
 
 /// `HINT_ACTION_FOR_CMD[cmd]`.
 pub fn action_for_cmd(cmd: &str) -> Option<&'static str> {
-    HINT_ACTION_FOR_CMD.iter().find(|(c, _)| *c == cmd).map(|(_, a)| *a)
+    HINT_ACTION_FOR_CMD
+        .iter()
+        .find(|(c, _)| *c == cmd)
+        .map(|(_, a)| *a)
 }
 
 /// `_log(msg)`: `[hint] <msg>` on stderr.
@@ -100,7 +132,13 @@ fn command(name: &'static str) -> Command {
         .disable_help_subcommand(true)
         .infer_long_args(true)
         .args_override_self(true)
-        .arg(Arg::new("help").short('h').long("help").action(ArgAction::Help).help("Print help"))
+        .arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .action(ArgAction::Help)
+                .help("Print help"),
+        )
 }
 
 fn option(name: &'static str) -> Arg {
@@ -115,7 +153,10 @@ fn build_parser() -> Command {
     let node_axis = crate::evidence::NODE_AXIS;
     let parser = command("hint.sh")
         .about("hint-publisher 단일 CLI — 셀 1개 = 태그 1개(plan_26092119 · v7 plan_26092908).")
-        .arg(option("repo").help("저장소 루트(기본: 현재 디렉터리의 git 최상위) — 서브명령 앞에 둔다"))
+        .arg(
+            option("repo")
+                .help("저장소 루트(기본: 현재 디렉터리의 git 최상위) — 서브명령 앞에 둔다"),
+        )
         .arg(flag("self-test").help("전 모듈 자체검사 + 파서 검사 + 격리 E2E(라이브 비의존)"));
 
     let publish = command("publish")
@@ -224,9 +265,9 @@ fn build_parser() -> Command {
         .arg(option("tag").required(true))
         .arg(option("draft").help("그 태그를 봉인한 draft(기본: hints/.drafts 에서 태그로 찾는다)"))
         .arg(
-            option("hint-clone")
-                .value_name("PATH")
-                .help("별도 hint 클론에서 태그 오브젝트를 읽고 게이트·출처는 워크스페이스에서 검증"),
+            option("hint-clone").value_name("PATH").help(
+                "별도 hint 클론에서 태그 오브젝트를 읽고 게이트·출처는 워크스페이스에서 검증",
+            ),
         );
 
     let push = command("push")
@@ -246,7 +287,11 @@ fn build_parser() -> Command {
         .arg(flag("allow-empty").help("원격 hint 태그 0건을 정상으로 선언"));
     let classify = command("classify")
         .about("재파생 실패 원인 분류(읽기 전용 · closing_sequence 용)")
-        .arg(option("index").required(true).help("방금 쓴 hints/index.json"))
+        .arg(
+            option("index")
+                .required(true)
+                .help("방금 쓴 hints/index.json"),
+        )
         .arg(option("rc").required(true).help("재파생 종료코드"));
 
     let match_cmd = command("match")
@@ -275,14 +320,19 @@ fn build_parser() -> Command {
         .subcommand(name)
         .subcommand(verify)
         .subcommand(push)
-        .subcommand(catalog.subcommand_required(true).subcommand(derive).subcommand(classify))
+        .subcommand(
+            catalog
+                .subcommand_required(true)
+                .subcommand(derive)
+                .subcommand(classify),
+        )
         .subcommand(match_cmd)
         .subcommand(branch_transition)
 }
 
 /// The top-level commands and their ordered option strings, with string defaults only.
 /// The policy predicates use this view of the same parser that dispatches the CLI.
-pub fn parser_shape() -> Vec<(String, Vec<(String, Option<String>)>)> {
+pub fn parser_shape() -> Vec<(String, Vec<OptionShape>)> {
     build_parser()
         .get_subcommands()
         .map(|subcommand| {
@@ -290,7 +340,11 @@ pub fn parser_shape() -> Vec<(String, Vec<(String, Option<String>)>)> {
                 .get_arguments()
                 .flat_map(|arg| {
                     let default = match arg.get_action() {
-                        ArgAction::Set | ArgAction::Append => arg.get_default_values().first().and_then(|value| value.to_str()).map(str::to_owned),
+                        ArgAction::Set | ArgAction::Append => arg
+                            .get_default_values()
+                            .first()
+                            .and_then(|value| value.to_str())
+                            .map(str::to_owned),
                         _ => None,
                     };
                     arg.get_short()
@@ -318,7 +372,11 @@ impl Args {
     }
 
     fn s(&self, key: &str) -> Option<String> {
-        let options = if key == "repo" { &self.0 } else { self.options() };
+        let options = if key == "repo" {
+            &self.0
+        } else {
+            self.options()
+        };
         options.get_one::<String>(key).cloned()
     }
 
@@ -327,7 +385,12 @@ impl Args {
     }
 
     fn l(&self, key: &str) -> Vec<String> {
-        self.options().get_many::<String>(key).into_iter().flatten().cloned().collect()
+        self.options()
+            .get_many::<String>(key)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 }
 
@@ -387,7 +450,11 @@ fn handle_error(e: &HintError) -> i32 {
     if e.is_py() {
         // An exception the original does not catch: Python prints a traceback and exits 1.
         io::errln("Traceback (most recent call last):");
-        io::errln(&format!("{}: {}", e.code.trim_start_matches("py:"), e.message));
+        io::errln(&format!(
+            "{}: {}",
+            e.code.trim_start_matches("py:"),
+            e.message
+        ));
         return 1;
     }
     if e.code == "HINT_GATE_DENIED" {
@@ -397,7 +464,10 @@ fn handle_error(e: &HintError) -> i32 {
         } else {
             io::out(&format!("{}\n", e.message));
         }
-        _log(&format!("승격 게이트 거부 — {}", e.remedy.clone().unwrap_or_default()));
+        _log(&format!(
+            "승격 게이트 거부 — {}",
+            e.remedy.clone().unwrap_or_default()
+        ));
         return if e.exit_code != 0 { e.exit_code } else { 1 };
     }
     if let Some(g) = e.gate_json.as_deref().filter(|g| !g.is_empty()) {

@@ -1574,7 +1574,6 @@ fn resolved_json_keys_hint_binds_and_hint_missing_resolve() {
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
     // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {

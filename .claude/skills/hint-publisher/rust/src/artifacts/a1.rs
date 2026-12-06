@@ -12,39 +12,63 @@
 //! - a render module handed through a `&J` parameter (`_env_shape(render_module=...)`): `J::Null` = the worktree renderer;
 //!   `{"__render_module__": <rel>, "rev": <sha>}` = the measurement-time renderer revision whose bytes equal the worktree
 //!   renderer (see `_rerender_at_measurement` — the only revision this port can execute).
-#![allow(non_snake_case, non_upper_case_globals, dead_code, unused_imports)]
+type DockerProbe = (String, Option<core::Proc>);
+pub type LedgerObservation = (Option<J>, Option<String>, J, Vec<J>);
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::*;
 use crate::core::{self, HintError, HR};
 use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl, re_static};
-use super::*;
 
-pub const SLOTS: [&str; 7] = ["triplet", "runtime_patch", "build_patch_pre", "build_patch_post", "build_recipe", "compose", "fork_pin"];
+pub const SLOTS: [&str; 7] = [
+    "triplet",
+    "runtime_patch",
+    "build_patch_pre",
+    "build_patch_post",
+    "build_recipe",
+    "compose",
+    "fork_pin",
+];
 pub const LEDGER_IN_IMAGE: &str = "/opt/easy-vllm/build_ledger.json";
 pub const LEDGER_REQUIREMENTS_IN_IMAGE: &str = "/tmp/requirements.txt";
 pub const REL_ARCH_VARIANT_LEDGER: &str = ".claude/policies/arch_variant_ledger.json";
-pub const REL_SMOKE_MULTI: &str = ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh";
-pub const REL_SMOKE_SINGLE: &str = ".claude/skills/upstream-version-watch/scripts/single_serve_up.sh";
+pub const REL_SMOKE_MULTI: &str =
+    ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh";
+pub const REL_SMOKE_SINGLE: &str =
+    ".claude/skills/upstream-version-watch/scripts/single_serve_up.sh";
 /// hintlib/artifacts.py:114 PATCH_DIRS (python literal as JSON)
-pub fn PATCH_DIRS() -> &'static J {
+pub fn build_patch_directories() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| crate::value::loads("{\"pre\": \"build_patches_src\", \"post\": \"build_patches\"}").expect("constant"))
+    CELL.get_or_init(|| {
+        crate::value::loads("{\"pre\": \"build_patches_src\", \"post\": \"build_patches\"}")
+            .expect("constant")
+    })
 }
 /// `KNOWN_NON_PATCH` (frozenset · membership only).
 pub const KNOWN_NON_PATCH: [&str; 2] = [".gitkeep", "PROVENANCE.json"];
 pub const DOCKER_TIMEOUT_S: i64 = 60;
 
-re_static!(_PATCH_NAME, r"^\d+-.*\.sh(?=\n?\z)");
-re_static!(_MODEL_TRIGGER, r"(?im)^\s*#\s*model-trigger\s*:\s*(.+?)\s*$");
-re_static!(_GATE_DEFAULT, r#"(?m)^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#);
-re_static!(_GATE_SKIP_IF, r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*(?=\n?\z)"#);
+re_static!(_patch_name, r"^\d+-.*\.sh(?=\n?\z)");
+re_static!(
+    _model_trigger,
+    r"(?im)^\s*#\s*model-trigger\s*:\s*(.+?)\s*$"
+);
+re_static!(
+    _gate_default,
+    r#"(?m)^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#
+);
+re_static!(
+    _gate_skip_if,
+    r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*(?=\n?\z)"#
+);
 /// `_PRE_GATE_OK` (tuple of compiled patterns, in order).
-pub fn _PRE_GATE_OK() -> &'static [Re] {
+pub fn _pre_gate_ok() -> &'static [Re] {
     static CELL: std::sync::OnceLock<Vec<Re>> = std::sync::OnceLock::new();
     CELL.get_or_init(|| {
         vec![
@@ -57,71 +81,138 @@ pub fn _PRE_GATE_OK() -> &'static [Re] {
         ]
     })
 }
-re_static!(_HISTORY_RUN_ARGS, r"^RUN \|(\d+) (.*)(?=\n?\z)");
-re_static!(_DOCKERFILE_COPY, r"(?im)^\s*(COPY|ADD)\s+(.+?)\s*$");
-re_static!(_CONFIGS_REF, r"/app/configs/([A-Za-z0-9_.${}:-]+\.sh)");
-re_static!(_SOURCED, r#"(?m)(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#);
-re_static!(_ENV_FILE_REF, r"(?<![\w/.-])envs/(\.env\.[A-Za-z0-9_.-]+)");
-re_static!(_RUNNER_GPU_EQ, r#""\$\{GPU_COUNT\}"\s*=\s*"(\d+)""#);
-re_static!(_RUNNER_GPU_RAY, r"(\d+)\.0/(\d+)\.0 GPU");
-re_static!(_LOCAL_DATE, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?=\n?\z)");
+re_static!(_history_run_args, r"^RUN \|(\d+) (.*)(?=\n?\z)");
+re_static!(_dockerfile_copy, r"(?im)^\s*(COPY|ADD)\s+(.+?)\s*$");
+re_static!(_configs_ref, r"/app/configs/([A-Za-z0-9_.${}:-]+\.sh)");
+re_static!(
+    _sourced,
+    r#"(?m)(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#
+);
+re_static!(_env_file_ref, r"(?<![\w/.-])envs/(\.env\.[A-Za-z0-9_.-]+)");
+re_static!(_runner_gpu_eq, r#""\$\{GPU_COUNT\}"\s*=\s*"(\d+)""#);
+re_static!(_runner_gpu_ray, r"(\d+)\.0/(\d+)\.0 GPU");
+re_static!(
+    _local_date,
+    r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?=\n?\z)"
+);
 pub const PROBE_ATTR: &str = "image_probe";
-pub const COMMENT_ONLY_REQUIREMENT_NOTE: &str = "yaml 주석만 있음 — 관측된 실패가 있으면 declared-requirement";
-pub const COMMENT_ONLY_TUNED_NOTE: &str = "yaml 주석만 있음(스윕 기록 없음) — 이 셀 계보에서 값을 바꿔 잰 기록이 있으면 tuned";
+pub const COMMENT_ONLY_REQUIREMENT_NOTE: &str =
+    "yaml 주석만 있음 — 관측된 실패가 있으면 declared-requirement";
+pub const COMMENT_ONLY_TUNED_NOTE: &str =
+    "yaml 주석만 있음(스윕 기록 없음) — 이 셀 계보에서 값을 바꿔 잰 기록이 있으면 tuned";
 pub const POST_MEASUREMENT_REGENERATED: &str = "post-measurement-regenerated";
-pub const ENV_OBSERVED_POINTER: &str = "01 §1.4 '측정 실행의 env 관측' 표 · PAYLOAD.json measurement_env_observed";
+pub const ENV_OBSERVED_POINTER: &str =
+    "01 §1.4 '측정 실행의 env 관측' 표 · PAYLOAD.json measurement_env_observed";
 pub const LAYER_WINDOW: &str = "layer-window";
 pub const CLOCK_MIXED: &str = "clock-mixed";
 pub const HOST_START_MARK: &str = "호스트 date -u";
 pub const RUNTIME_PATCH_ARMER: &str = "arm_patch.sh";
 pub const REGENERATED_VALUE: &str = "<측정 후 재생성 — 측정 당시 값 미관측>";
-re_static!(_PLACEHOLDER_VALUE, r"^<[^<>\s][^<>]*>(?=\n?\z)");
-re_static!(_HEREDOC, r#"(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"#);
-re_static!(_RUN_FLAG, r"^--(?:mount|network|security)=\S+\s+");
-re_static!(_SHELL_C, r"^(?:\S*/)?(?:ba|da)?sh\s+-c\s+");
-re_static!(_SH_EXIT, r#"(?:^|[;&|{(\s'"])exit(?:\s+([^\s;&|)}#'"]+))?\s*(?=(?=\n?\z)|[;&|)}#'"])"#);
-re_static!(_SH_SWALLOW, r"\|\|\s*(?:true|:)\s*(?=(?=\n?\z)|[;&)}#])");
+re_static!(_placeholder_value, r"^<[^<>\s][^<>]*>(?=\n?\z)");
+re_static!(
+    _heredoc,
+    r#"(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"#
+);
+re_static!(_run_flag, r"^--(?:mount|network|security)=\S+\s+");
+re_static!(_shell_c, r"^(?:\S*/)?(?:ba|da)?sh\s+-c\s+");
+re_static!(
+    _sh_exit,
+    r#"(?:^|[;&|{(\s'"])exit(?:\s+([^\s;&|)}#'"]+))?\s*(?=(?=\n?\z)|[;&|)}#'"])"#
+);
+re_static!(_sh_swallow, r"\|\|\s*(?:true|:)\s*(?=(?=\n?\z)|[;&)}#])");
 /// `_SWALLOW_OK_CMDS` (frozenset · membership only).
 pub const _SWALLOW_OK_CMDS: [&str; 4] = ["find", "rm", "rmdir", "unlink"];
-re_static!(_SH_TRAP, r"(?:^|[;&|{(\s])trap\s");
-re_static!(_PY_EXIT0, r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:(?=\n?\z)|;)");
-re_static!(_SET_E, r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*\b|-o\s+errexit\b)");
-re_static!(_SET_NO_E, r"^\s*set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)");
-re_static!(_SKIP_WORD, r"(?i)\bskip");
-re_static!(_SH_ASSIGN, r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)(?=\n?\z)");
-re_static!(_SH_VAR, r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)");
-re_static!(_GREP_Q, r#"\bgrep\s+((?:-[A-Za-z]+\s+)+)(?:--\s+)?(?:'([^']*)'|"([^"$`\\]*)")\s+("[^"]*"|'[^']*'|[^\s;|&)]+)"#);
-re_static!(_ASSERT_IN, r#"\bassert\s+(['"])(.+?)\1\s+in\s+[A-Za-z_]"#);
-re_static!(_MODULE_AS, r"\bimport\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)");
+re_static!(_sh_trap, r"(?:^|[;&|{(\s])trap\s");
+re_static!(
+    _py_exit0,
+    r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:(?=\n?\z)|;)"
+);
+re_static!(
+    _set_e,
+    r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*\b|-o\s+errexit\b)"
+);
+re_static!(
+    _set_no_e,
+    r"^\s*set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)"
+);
+re_static!(_skip_word, r"(?i)\bskip");
+re_static!(
+    _sh_assign,
+    r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)(?=\n?\z)"
+);
+re_static!(
+    _sh_var,
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+);
+re_static!(
+    _grep_q,
+    r#"\bgrep\s+((?:-[A-Za-z]+\s+)+)(?:--\s+)?(?:'([^']*)'|"([^"$`\\]*)")\s+("[^"]*"|'[^']*'|[^\s;|&)]+)"#
+);
+re_static!(_assert_in, r#"\bassert\s+(['"])(.+?)\1\s+in\s+[A-Za-z_]"#);
+re_static!(
+    _module_as,
+    r"\bimport\s+([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)"
+);
 /// `_BRE_SPECIAL = set(".[]*^$\\")` (membership only).
 pub const _BRE_SPECIAL: [char; 7] = ['.', '[', ']', '*', '^', '$', '\\'];
 pub const _BENCH_JSON_KEYS: [&str; 4] = ["backend", "num_prompts", "max_concurrency", "date"];
-pub const IDENTITY_KEY_AXIS: [&str; 14] = ["_HOST_IP", "_HOSTNAME", "_HOST", "_USER", "_IP", "_ADDR", "_ADDRESS", "_SSH", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_ACCOUNT", "_MAIL"];
+pub const IDENTITY_KEY_AXIS: [&str; 14] = [
+    "_HOST_IP",
+    "_HOSTNAME",
+    "_HOST",
+    "_USER",
+    "_IP",
+    "_ADDR",
+    "_ADDRESS",
+    "_SSH",
+    "_KEY",
+    "_TOKEN",
+    "_SECRET",
+    "_PASSWORD",
+    "_ACCOUNT",
+    "_MAIL",
+];
 /// `TUNING_KEYS` (frozenset · membership only).
 pub const TUNING_KEYS: [&str; 13] = [
-    "RAY_PORT", "MAX_JOBS", "PYTORCH_CUDA_ALLOC_CONF", "RAY_OBJECT_STORE_MEMORY", "VLLM_VERSION", "IMAGE_TAG", "TENSOR_PARALLEL_SIZE",
-    "GPU_MEMORY_UTILIZATION", "MAX_MODEL_LEN", "MAX_NUM_SEQS", "KV_CACHE_DTYPE", "MOE_BACKEND", "ATTENTION_BACKEND",
+    "RAY_PORT",
+    "MAX_JOBS",
+    "PYTORCH_CUDA_ALLOC_CONF",
+    "RAY_OBJECT_STORE_MEMORY",
+    "VLLM_VERSION",
+    "IMAGE_TAG",
+    "TENSOR_PARALLEL_SIZE",
+    "GPU_MEMORY_UTILIZATION",
+    "MAX_MODEL_LEN",
+    "MAX_NUM_SEQS",
+    "KV_CACHE_DTYPE",
+    "MOE_BACKEND",
+    "ATTENTION_BACKEND",
 ];
 pub const ENV_TIERS: [&str; 4] = ["env", "preset", "invariant", "unknown"];
 /// hintlib/artifacts.py:221 _TIER_ENV_KINDS (python literal as JSON)
-pub fn _TIER_ENV_KINDS() -> &'static J {
+pub fn _tier_env_kinds() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| crate::value::loads("{\".env.cluster\": \"cluster\", \".env.interconnect\": \"interconnect\"}").expect("constant"))
+    CELL.get_or_init(|| {
+        crate::value::loads(
+            "{\".env.cluster\": \"cluster\", \".env.interconnect\": \"interconnect\"}",
+        )
+        .expect("constant")
+    })
 }
 /// hintlib/artifacts.py:226 LOCKSET_SOURCE_KNOB (python literal as JSON)
-pub fn LOCKSET_SOURCE_KNOB() -> &'static J {
+pub fn lockset_source_knob() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("{\"batch_source\": \"max-num-seqs\", \"gmu_source\": \"gpu-memory-utilization\", \"kv_source\": \"kv-cache-memory-bytes\"}").expect("constant"))
 }
 /// hintlib/artifacts.py:229 _SOURCE_STATUS (python literal as JSON)
-pub fn _SOURCE_STATUS() -> &'static J {
+pub fn _source_status() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("{\"measured-clamp\": \"tuned\", \"kv-fit-measured\": \"tuned\", \"declared-requirement\": \"declared-requirement\", \"target_gmu\": \"declared-requirement\", \"hand\": \"inherited\", \"hand-lever\": \"inherited\"}").expect("constant"))
 }
 /// `VALUE_STATUS_EXCLUDED_KNOBS` (frozenset · membership only).
 pub const VALUE_STATUS_EXCLUDED_KNOBS: [&str; 4] = ["host", "model", "port", "served-model-name"];
 /// hintlib/artifacts.py:239 _COMMENT_STATUS (python literal as JSON)
-pub fn _COMMENT_STATUS() -> &'static J {
+pub fn _comment_status() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("[[\"음성대조\", \"negative-control\"], [\"negative\", \"negative-control\"], [\"승계\", \"inherited\"], [\"필수\", \"declared-requirement\"], [\"요구\", \"declared-requirement\"], [\"수렴\", \"tuned\"], [\"측정\", \"tuned\"]]").expect("constant"))
 }
@@ -149,7 +240,18 @@ fn splitlines(text: &str) -> Vec<&str> {
     let mut start = 0;
     let mut it = text.char_indices().peekable();
     while let Some((i, c)) = it.next() {
-        if matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+        if matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        ) {
             out.push(&text[start..i]);
             let mut next = i + c.len_utf8();
             if c == '\r' {
@@ -181,7 +283,9 @@ fn git_blob_sha(data: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &buf).as_ref())
 }
 fn is_sha40(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn utc_of_epoch(t: i64) -> String {
     format!("{}Z", core::Civil::from_epoch(t).iso())
@@ -203,9 +307,6 @@ fn num(v: &J) -> f64 {
         _ => v.as_f64().unwrap_or(0.0),
     }
 }
-fn dict_of(v: &J) -> Option<&Map> {
-    v.as_dict()
-}
 fn set_all(m: &mut J, kv: Vec<(&str, J)>) {
     for (k, v) in kv {
         m.set(k, v);
@@ -213,7 +314,10 @@ fn set_all(m: &mut J, kv: Vec<(&str, J)>) {
 }
 /// `PurePath(s).name`.
 fn purepath_name(s: &str) -> String {
-    s.split('/').filter(|x| !x.is_empty() && *x != ".").last().unwrap_or("").to_string()
+    s.split('/')
+        .rfind(|x| !x.is_empty() && *x != ".")
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `bytes` inside a `J` value: `{"__bytes__": "<hex>"}` (the bridge encoding).
@@ -251,9 +355,21 @@ fn is_cell_evidence(ev: &J) -> bool {
     if let Some(cls) = m.get("__class__").and_then(J::as_str) {
         return cls == "CellEvidence";
     }
-    ["mode", "campaign_id", "cell", "node", "topology", "triplet", "build_identity", "lineage_seeds", "pointers", "missing", "phases"]
-        .iter()
-        .all(|k| m.contains_key(k))
+    [
+        "mode",
+        "campaign_id",
+        "cell",
+        "node",
+        "topology",
+        "triplet",
+        "build_identity",
+        "lineage_seeds",
+        "pointers",
+        "missing",
+        "phases",
+    ]
+    .iter()
+    .all(|k| m.contains_key(k))
 }
 
 // ── 작은 도우미 ──────────────────────────────────────────────────────────────────────────────
@@ -273,7 +389,11 @@ pub fn _read(path: &Path) -> HR<String> {
         Ok(b) => Ok(lossy(&b)),
         Err(e) => core::fail(
             "HINT_ARTIFACT_READ_FAILED",
-            format!("아티팩트 읽기 실패({}): {}", purepath_name(&core::posix(path)), core::io_err_text(&e, path)),
+            format!(
+                "아티팩트 읽기 실패({}): {}",
+                purepath_name(&core::posix(path)),
+                core::io_err_text(&e, path)
+            ),
             None,
         ),
     }
@@ -283,7 +403,9 @@ pub fn _json_file(path: &Path) -> HR<Option<J>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let Ok(text) = core::read_text(path) else { return Ok(None) };
+    let Ok(text) = core::read_text(path) else {
+        return Ok(None);
+    };
     match crate::value::loads(&text) {
         Ok(v) if v.is_dict() => Ok(Some(v)),
         _ => Ok(None),
@@ -294,7 +416,11 @@ pub fn _topology(ev: &J) -> HR<String> {
     let decl = g(ev, "declaration");
     let control = decl.get("control_variables").cloned().unwrap_or(J::Null);
     let ident = g(ev, "identity");
-    for cand in [g(ev, "topology"), control.get("topology").cloned().unwrap_or(J::Null), ident.get("topology").cloned().unwrap_or(J::Null)] {
+    for cand in [
+        g(ev, "topology"),
+        control.get("topology").cloned().unwrap_or(J::Null),
+        ident.get("topology").cloned().unwrap_or(J::Null),
+    ] {
         if let Some(s) = cand.as_str() {
             if s == "single" || s == "multi" {
                 return Ok(s.to_string());
@@ -311,20 +437,39 @@ pub fn _topology(ev: &J) -> HR<String> {
 pub fn _cell(ev: &J) -> HR<String> {
     let a = g(ev, "cell");
     let v = if a.truthy() { a } else { g(ev, "cell_id") };
-    let cell = if v.truthy() { v.display() } else { String::new() };
-    if cell.is_empty() || cell.contains('/') || cell == "." || cell == ".." || cell.starts_with('.') {
-        return core::fail("HINT_CELL_INVALID", format!("셀 id 가 비었거나 경로를 포함한다: {}", crate::value::py_repr(&cell)), None);
+    let cell = if v.truthy() {
+        v.display()
+    } else {
+        String::new()
+    };
+    if cell.is_empty() || cell.contains('/') || cell == "." || cell == ".." || cell.starts_with('.')
+    {
+        return core::fail(
+            "HINT_CELL_INVALID",
+            format!(
+                "셀 id 가 비었거나 경로를 포함한다: {}",
+                crate::value::py_repr(&cell)
+            ),
+            None,
+        );
     }
     Ok(cell)
 }
 
-re_static!(utc_z_re, r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)");
+re_static!(
+    utc_z_re,
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)"
+);
 
 /// `2026-09-09T23:24:35.288+09:00` · `…Z` → `YYYY-MM-DDTHH:MM:SSZ`. 해석 불가 = None.
 pub fn _utc_z(raw: Option<&str>) -> HR<Option<String>> {
-    let Some(raw) = raw.filter(|r| !r.is_empty()) else { return Ok(None) };
+    let Some(raw) = raw.filter(|r| !r.is_empty()) else {
+        return Ok(None);
+    };
     let s = py_strip(raw);
-    let Some(m) = utc_z_re().match_at_start(s) else { return Ok(None) };
+    let Some(m) = utc_z_re().match_at_start(s) else {
+        return Ok(None);
+    };
     let base = regex::group(&m, 1).unwrap_or("");
     let tz = regex::group(&m, 2).unwrap_or("");
     if !base.is_ascii() || !tz.is_ascii() {
@@ -355,7 +500,14 @@ pub fn _utc_z(raw: Option<&str>) -> HR<Option<String>> {
         }
         sign * (oh * 3600 + om * 60)
     };
-    let c = core::Civil { year: y, month: mo as u32, day: d as u32, hour: h as u32, minute: mi as u32, second: se as u32 };
+    let c = core::Civil {
+        year: y,
+        month: mo as u32,
+        day: d as u32,
+        hour: h as u32,
+        minute: mi as u32,
+        second: se as u32,
+    };
     let t = c.epoch() - off;
     let u = core::Civil::from_epoch(t);
     if u.year < 1 || u.year > 9999 {
@@ -365,7 +517,9 @@ pub fn _utc_z(raw: Option<&str>) -> HR<Option<String>> {
 }
 
 pub fn _secs_between(a: Option<&str>, b: Option<&str>) -> HR<Option<i64>> {
-    let (Some(a), Some(b)) = (a.filter(|x| !x.is_empty()), b.filter(|x| !x.is_empty())) else { return Ok(None) };
+    let (Some(a), Some(b)) = (a.filter(|x| !x.is_empty()), b.filter(|x| !x.is_empty())) else {
+        return Ok(None);
+    };
     let pb = match core::parse_utc(b) {
         Ok(v) => v,
         Err(e) if !e.is_py() => return Ok(None),
@@ -380,10 +534,16 @@ pub fn _secs_between(a: Option<&str>, b: Option<&str>) -> HR<Option<i64>> {
 }
 
 pub fn _fmt_duration(secs: Option<i64>, bound: &str) -> HR<String> {
-    let Some(secs) = secs else { return Ok("미관측".to_string()) };
+    let Some(secs) = secs else {
+        return Ok("미관측".to_string());
+    };
     let a = secs.abs();
     let (mm, ss) = (a / 60, a % 60);
-    let txt = if mm >= 60 { format!("{}시간 {}분 {}초", mm / 60, mm % 60, ss) } else { format!("{mm}분 {ss}초") };
+    let txt = if mm >= 60 {
+        format!("{}시간 {}분 {}초", mm / 60, mm % 60, ss)
+    } else {
+        format!("{mm}분 {ss}초")
+    };
     Ok(match bound {
         "exact" => txt,
         "upper" => format!("≤ {txt}(상한)"),
@@ -423,7 +583,9 @@ impl _ForwardModule {
     /// `KEY=value` per key (fullmatch `([A-Za-z_][A-Za-z0-9_]*)=(.*)` per line), raw value; an absent file = `{}`.
     pub fn read_env_first(&self, path: Option<&Path>) -> HR<J> {
         let mut out = Map::new();
-        let Some(p) = path else { return Ok(J::Dict(out)) };
+        let Some(p) = path else {
+            return Ok(J::Dict(out));
+        };
         if !p.is_file() {
             return Ok(J::Dict(out));
         }
@@ -434,8 +596,14 @@ impl _ForwardModule {
                 Some((_, c)) if c.is_ascii_alphabetic() || c == '_' => {}
                 _ => continue,
             }
-            let end = raw.char_indices().find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_')).map_or(raw.len(), |(i, _)| i);
-            if raw[end..].starts_with('=') && !raw[end + 1..].contains('\n') && !out.contains_key(&raw[..end]) {
+            let end = raw
+                .char_indices()
+                .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(raw.len(), |(i, _)| i);
+            if raw[end..].starts_with('=')
+                && !raw[end + 1..].contains('\n')
+                && !out.contains_key(&raw[..end])
+            {
                 out.insert(raw[..end].to_string(), J::Str(raw[end + 1..].to_string()));
             }
         }
@@ -447,15 +615,20 @@ impl _ForwardModule {
     /// raised as the Python exception type `ForwardError` (`str(e)` = `"<code>: <message>"`).
     pub fn compose_default(&self, compose_path: &Path, key: &str) -> HR<Option<String>> {
         if !compose_path.is_file() {
-            return Err(forward_error("SF_COMPOSE_ABSENT", format!("compose 파일이 없다: {}", core::posix(compose_path))));
+            return Err(forward_error(
+                "SF_COMPOSE_ABSENT",
+                format!("compose 파일이 없다: {}", core::posix(compose_path)),
+            ));
         }
-        let text = core::read_text(compose_path).map_err(|e| HintError::py("UnicodeDecodeError", e))?;
+        let text =
+            core::read_text(compose_path).map_err(|e| HintError::py("UnicodeDecodeError", e))?;
         let k: Vec<char> = key.chars().collect();
         for raw in splitlines(&text) {
             let line: Vec<char> = sf_strip_comment(raw).chars().collect();
             let mut start = None;
             for i in 0..line.len() {
-                if line[i] != '$' || (i > 0 && line[i - 1] == '$') || line.get(i + 1) != Some(&'{') {
+                if line[i] != '$' || (i > 0 && line[i - 1] == '$') || line.get(i + 1) != Some(&'{')
+                {
                     continue;
                 }
                 let j = i + 2;
@@ -485,7 +658,10 @@ impl _ForwardModule {
             }
             return Err(forward_error(
                 "SF_COMPOSE_SHAPE",
-                format!("${{{key}:-…}} 의 괄호가 한 줄 안에서 닫히지 않는다: {}", crate::value::py_repr(py_strip(raw))),
+                format!(
+                    "${{{key}:-…}} 의 괄호가 한 줄 안에서 닫히지 않는다: {}",
+                    crate::value::py_repr(py_strip(raw))
+                ),
             ));
         }
         Ok(None)
@@ -519,7 +695,7 @@ fn sf_strip_comment(line: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct _RenderModule {
     pub path: PathBuf,
-    pub SHARED_ASSET_DIR: String,
+    pub shared_asset_dir: String,
     pub rev: Option<String>,
     pub extra: J,
 }
@@ -546,7 +722,10 @@ pub fn _forward_module(repo: &Path, module: Option<&_ForwardModule>) -> HR<_Forw
         return Ok(m.clone());
     }
     let path = owner_module_path(repo, core::REL_SLAVE_FORWARD)?;
-    Ok(_ForwardModule { path, extra: J::Null })
+    Ok(_ForwardModule {
+        path,
+        extra: J::Null,
+    })
 }
 
 /// `_render_module(repo, module)`: the injected module, else the repository's `render_dockerfile.sh` launcher (never a `.py`).
@@ -556,17 +735,32 @@ pub fn _render_module(repo: &Path, module: Option<&_RenderModule>) -> HR<_Render
     }
     let path = owner_module_path(repo, core::REL_RENDER_DOCKERFILE)?;
     // SKILL_ROOT = abspath(dirname(__file__)/..) · SHARED_ASSET_DIR = SKILL_ROOT/assets/configs
-    let skill_root = path.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let skill_root = path
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let shared = core::posix(&skill_root.join("assets").join("configs"));
-    Ok(_RenderModule { path, SHARED_ASSET_DIR: shared, rev: None, extra: J::Null })
+    Ok(_RenderModule {
+        path,
+        shared_asset_dir: shared,
+        rev: None,
+        extra: J::Null,
+    })
 }
 
 /// `_read_env(sf, path)`: slave_forward `read_env_first` values stripped.
 pub fn _read_env(sf: &_ForwardModule, path: Option<&Path>) -> HR<J> {
-    let Some(p) = path.filter(|p| p.is_file()) else { return Ok(J::dict()) };
+    let Some(p) = path.filter(|p| p.is_file()) else {
+        return Ok(J::dict());
+    };
     let env = sf.read_env_first(Some(p))?;
     let mut out = Map::new();
-    for (k, v) in env.as_dict().map(|m| m.iter().collect::<Vec<_>>()).unwrap_or_default() {
+    for (k, v) in env
+        .as_dict()
+        .map(|m| m.iter().collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
         out.insert(k, J::Str(py_strip(&v.display()).to_string()));
     }
     Ok(J::Dict(out))
@@ -657,8 +851,14 @@ fn subprocess_run(argv: &[String], timeout: u64) -> Result<core::Proc, RunFail> 
     let stdout = ho.join().unwrap_or_default();
     let stderr = he.join().unwrap_or_default();
     use std::os::unix::process::ExitStatusExt;
-    let rc = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
-    Ok(core::Proc { returncode: rc, stdout: lossy(&stdout), stderr: lossy(&stderr) })
+    let rc = status
+        .code()
+        .unwrap_or_else(|| -status.signal().unwrap_or(0));
+    Ok(core::Proc {
+        returncode: rc,
+        stdout: lossy(&stdout),
+        stderr: lossy(&stderr),
+    })
 }
 
 /// `_probe_only_runner()`'s runner: `image inspect` · `history` · `create`(`--pull never` + `--network none`) · `cp`/`rm`
@@ -672,7 +872,11 @@ re_static!(cid_re, r"[0-9a-f]{12,64}");
 
 impl _ProbeOnlyRunner {
     fn refuse(_argv: &[String], why: &str) -> core::Proc {
-        core::Proc { returncode: 125, stdout: String::new(), stderr: format!("hintlib.artifacts 기본 실행기(탐침 전용): {why}") }
+        core::Proc {
+            returncode: 125,
+            stdout: String::new(),
+            stderr: format!("hintlib.artifacts 기본 실행기(탐침 전용): {why}"),
+        }
     }
     fn call(&self, argv: &[String], timeout: u64) -> Result<core::Proc, RunFail> {
         match &self.real {
@@ -715,12 +919,19 @@ impl DockerRunner for _ProbeOnlyRunner {
                 _ => String::new(),
             };
             if !self.made.borrow().contains(&cid) {
-                return Ok(Self::refuse(argv, "cp 는 이 실행기가 만든(시작하지 않은) 컨테이너에서 꺼내는 것만"));
+                return Ok(Self::refuse(
+                    argv,
+                    "cp 는 이 실행기가 만든(시작하지 않은) 컨테이너에서 꺼내는 것만",
+                ));
             }
             return self.call(argv, timeout);
         }
         if a0 == Some("rm") {
-            let ids: Vec<String> = a[1..].iter().filter(|x| !x.starts_with('-')).cloned().collect();
+            let ids: Vec<String> = a[1..]
+                .iter()
+                .filter(|x| !x.starts_with('-'))
+                .cloned()
+                .collect();
             if ids.is_empty() || ids.iter().any(|x| !self.made.borrow().contains(x)) {
                 return Ok(Self::refuse(argv, "rm 은 이 실행기가 만든 컨테이너만"));
             }
@@ -734,7 +945,13 @@ impl DockerRunner for _ProbeOnlyRunner {
             return Ok(r);
         }
         let first: Vec<&str> = a.iter().take(1).map(String::as_str).collect();
-        Ok(Self::refuse(argv, &format!("`docker {}` 거부(컨테이너를 시작하거나 이미지·상태를 바꾸는 호출 ✗)", first.join(" "))))
+        Ok(Self::refuse(
+            argv,
+            &format!(
+                "`docker {}` 거부(컨테이너를 시작하거나 이미지·상태를 바꾸는 호출 ✗)",
+                first.join(" ")
+            ),
+        ))
     }
     fn image_probe(&self) -> bool {
         true
@@ -743,7 +960,10 @@ impl DockerRunner for _ProbeOnlyRunner {
 
 /// `_probe_only_runner(run=None)` — the probe-only default runner (`run` = injected subprocess for checks).
 pub fn _probe_only_runner(run: Option<RealRun>) -> HR<Rc<_ProbeOnlyRunner>> {
-    Ok(Rc::new(_ProbeOnlyRunner { made: RefCell::new(BTreeSet::new()), real: run }))
+    Ok(Rc::new(_ProbeOnlyRunner {
+        made: RefCell::new(BTreeSet::new()),
+        real: run,
+    }))
 }
 
 /// OWNER-MIRROR: scripts/hint.py::_docker_read_only — `image inspect`·`history` real, everything else rc 125. No `image_probe`.
@@ -754,13 +974,19 @@ pub struct _DockerReadOnly {
 impl DockerRunner for _DockerReadOnly {
     fn run(&self, argv: &[String], timeout: u64) -> Result<core::Proc, RunFail> {
         let a: Vec<&String> = argv.iter().skip(1).collect();
-        if (a.len() >= 2 && a[0] == "image" && a[1] == "inspect") || a.first().map(|s| s.as_str()) == Some("history") {
+        if (a.len() >= 2 && a[0] == "image" && a[1] == "inspect")
+            || a.first().map(|s| s.as_str()) == Some("history")
+        {
             return match &self.real {
                 Some(f) => f(argv, timeout),
                 None => subprocess_run(argv, timeout),
             };
         }
-        Ok(core::Proc { returncode: 125, stdout: String::new(), stderr: "hint.sh --docker-read-only: 이미지 실행(원장 탐침) 거부".into() })
+        Ok(core::Proc {
+            returncode: 125,
+            stdout: String::new(),
+            stderr: "hint.sh --docker-read-only: 이미지 실행(원장 탐침) 거부".into(),
+        })
     }
 }
 
@@ -772,9 +998,15 @@ pub fn _runner_from_j(runner: &J) -> HR<Option<Rc<dyn DockerRunner>>> {
         J::Dict(m) => match m.get("__docker_runner__").and_then(J::as_str) {
             Some("probe-only") => Ok(Some(_probe_only_runner(None)? as Rc<dyn DockerRunner>)),
             Some("read-only") => Ok(Some(Rc::new(_DockerReadOnly { real: None }))),
-            _ => Err(HintError::py("TypeError", "runner: expected a DockerRunner")),
+            _ => Err(HintError::py(
+                "TypeError",
+                "runner: expected a DockerRunner",
+            )),
         },
-        _ => Err(HintError::py("TypeError", "runner: expected a DockerRunner")),
+        _ => Err(HintError::py(
+            "TypeError",
+            "runner: expected a DockerRunner",
+        )),
     }
 }
 
@@ -785,7 +1017,9 @@ pub fn _flag_value(args: &[String], flag: &str) -> HR<Option<String>> {
             return Ok(Some(args[i + 1].clone()));
         }
         if tok.starts_with(&pre) {
-            return Ok(Some(tok.split_once('=').map(|x| x.1).unwrap_or("").to_string()));
+            return Ok(Some(
+                tok.split_once('=').map(|x| x.1).unwrap_or("").to_string(),
+            ));
         }
     }
     Ok(None)
@@ -812,7 +1046,7 @@ pub struct _Ctx {
     pub compose_path: Option<PathBuf>,
     pub compose_eff: RefCell<Option<PathBuf>>,
     pub default_runner: Cell<bool>,
-    pub _docker: RefCell<HashMap<Vec<String>, (String, Option<core::Proc>)>>,
+    pub _docker: RefCell<HashMap<Vec<String>, DockerProbe>>,
     /// string keys: Python tuple keys = parts joined with `\u{1f}` (`str()` of each part) · a plain str key = itself.
     pub memo: RefCell<Map>,
     /// coordinator shape field (unused: the render module is cached in `rd`).
@@ -821,7 +1055,10 @@ pub struct _Ctx {
 
 impl _Ctx {
     /// `_Ctx(repo=, ev=, runner=, sf=, rd=, rd_loader=, topo=, cell=, node=)` with the dataclass defaults for the rest.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Callers pass the artifact context identity and optional injected owners through this public constructor."
+    )]
     pub fn new(
         repo: &Path,
         ev: &J,
@@ -857,17 +1094,29 @@ impl _Ctx {
 
     /// `c.triplet[key]` (`yaml`|`sh`|`env`).
     pub fn trip(&self, key: &str) -> Option<&Path> {
-        self.triplet.iter().find(|(k, _)| k == key).map(|(_, p)| p.as_path())
+        self.triplet
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, p)| p.as_path())
     }
 
     /// `c.sf` (a `None` sf raises the attribute error the Python would).
     pub fn sf(&self, attr: &str) -> HR<&_ForwardModule> {
-        self.sf.as_ref().ok_or_else(|| HintError::py("AttributeError", format!("'NoneType' object has no attribute '{attr}'")))
+        self.sf.as_ref().ok_or_else(|| {
+            HintError::py(
+                "AttributeError",
+                format!("'NoneType' object has no attribute '{attr}'"),
+            )
+        })
     }
 
     pub fn memo_key(key: &J) -> String {
         match key {
-            J::List(parts) => parts.iter().map(J::display).collect::<Vec<_>>().join("\u{1f}"),
+            J::List(parts) => parts
+                .iter()
+                .map(J::display)
+                .collect::<Vec<_>>()
+                .join("\u{1f}"),
             other => other.display(),
         }
     }
@@ -907,7 +1156,14 @@ impl _Ctx {
         let mut argv = vec!["docker".to_string()];
         argv.extend(key.iter().cloned());
         let res = match run.run(&argv, DOCKER_TIMEOUT_S as u64) {
-            Ok(p) => (if p.returncode == 0 { "ok".to_string() } else { format!("rc={}", p.returncode) }, Some(p)),
+            Ok(p) => (
+                if p.returncode == 0 {
+                    "ok".to_string()
+                } else {
+                    format!("rc={}", p.returncode)
+                },
+                Some(p),
+            ),
             Err(RunFail::Unavailable) => ("docker-unavailable".to_string(), None),
             Err(RunFail::Timeout) => ("timeout".to_string(), None),
         };
@@ -919,7 +1175,10 @@ impl _Ctx {
 
     /// `getattr(c.runner, PROBE_ATTR, False) is True`.
     pub fn runner_probes(&self) -> bool {
-        self.runner.borrow().as_ref().is_some_and(|r| r.image_probe())
+        self.runner
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.image_probe())
     }
     /// Same as [`_Ctx::runner_probes`] (name requested by a2).
     pub fn runner_declares_probe(&self) -> bool {
@@ -932,7 +1191,10 @@ impl _Ctx {
 pub fn _ctx(repo: &Path, ev: &J, runner: &J, forward_module: &J, render_module: &J) -> HR<_Ctx> {
     let r = _runner_from_j(runner)?;
     if !forward_module.is_null() || !render_module.is_null() {
-        return Err(HintError::py("TypeError", "module hooks are typed in Rust — use _ctx_with"));
+        return Err(HintError::py(
+            "TypeError",
+            "module hooks are typed in Rust — use _ctx_with",
+        ));
     }
     _ctx_with(repo, ev, r, None, None)
 }
@@ -952,12 +1214,26 @@ pub fn _ctx_with(
         None => _probe_only_runner(None)?,
     };
     let sf = _forward_module(&repo, forward_module)?;
-    let mut c = _Ctx::new(&repo, ev, Some(runner), Some(sf), None, render_module.cloned(), "", "", "");
+    let mut c = _Ctx::new(
+        &repo,
+        ev,
+        Some(runner),
+        Some(sf),
+        None,
+        render_module.cloned(),
+        "",
+        "",
+        "",
+    );
     c.default_runner.set(default_runner);
     c.topo = _topology(ev)?;
     c.cell = _cell(ev)?;
     let node = g(ev, "node");
-    c.node = if node.truthy() { node.display() } else { String::new() };
+    c.node = if node.truthy() {
+        node.display()
+    } else {
+        String::new()
+    };
     c.out = repo.join("output").join(&c.topo);
     let supplied = g(ev, "triplet");
     let conv = [
@@ -967,11 +1243,18 @@ pub fn _ctx_with(
     ];
     for (key, dflt) in conv.iter() {
         let raw = supplied.get(key).cloned().unwrap_or(J::Null);
-        let rawp = if raw.truthy() { raw.display() } else { dflt.clone() };
+        let rawp = if raw.truthy() {
+            raw.display()
+        } else {
+            dflt.clone()
+        };
         let rel = core::rel(&repo, Path::new(&rawp))?;
         c.triplet.push((key.to_string(), repo.join(rel)));
     }
-    c.env = _read_env(c.sf.as_ref().unwrap(), c.trip("env"))?.as_dict().cloned().unwrap_or_default();
+    c.env = _read_env(c.sf.as_ref().unwrap(), c.trip("env"))?
+        .as_dict()
+        .cloned()
+        .unwrap_or_default();
     for name in ["docker-compose.yaml", "docker-compose.yml"] {
         if c.out.join(name).is_file() {
             c.compose_path = Some(c.out.join(name));
@@ -986,18 +1269,32 @@ pub fn _image_ref(c: &_Ctx) -> HR<(Option<String>, String)> {
     let digest = match build.as_dict() {
         Some(m) => {
             let d = m.get("image_digest").cloned().unwrap_or(J::Null);
-            py_strip(&if d.truthy() { d.display() } else { String::new() }).to_string()
+            py_strip(&if d.truthy() {
+                d.display()
+            } else {
+                String::new()
+            })
+            .to_string()
         }
         None => String::new(),
     };
     if !digest.is_empty() {
-        return Ok((Some(digest), "measured image_digest(evidence.build_identity · 내용 권위)".to_string()));
+        return Ok((
+            Some(digest),
+            "measured image_digest(evidence.build_identity · 내용 권위)".to_string(),
+        ));
     }
     let (tag, tag_src) = _image_tag(c)?;
     if let Some(t) = tag.filter(|t| !t.is_empty()) {
-        return Ok((Some(t), format!("{tag_src}(측정 digest 미기재 — 태그로 관측 · 태그는 가변 포인터)")));
+        return Ok((
+            Some(t),
+            format!("{tag_src}(측정 digest 미기재 — 태그로 관측 · 태그는 가변 포인터)"),
+        ));
     }
-    Ok((None, "unobserved(측정 digest·이미지 태그 모두 없음)".to_string()))
+    Ok((
+        None,
+        "unobserved(측정 digest·이미지 태그 모두 없음)".to_string(),
+    ))
 }
 
 pub fn _image_created(c: &_Ctx) -> HR<Option<String>> {
@@ -1021,12 +1318,23 @@ fn warn_hm(hm: &J) -> Option<(String, String)> {
     }
 }
 
-pub fn _recipe_vs_image(c: &_Ctx, rels: &[String], created: Option<&str>, selected: &J) -> HR<Vec<J>> {
+pub fn _recipe_vs_image(
+    c: &_Ctx,
+    rels: &[String],
+    created: Option<&str>,
+    selected: &J,
+) -> HR<Vec<J>> {
     let mut out: Vec<J> = Vec::new();
     if !c.repo.join(".git").exists() {
         return Ok(out);
     }
-    let sel_get = |rel: &str| -> J { selected.as_dict().and_then(|m| m.get(rel)).cloned().unwrap_or(J::Null) };
+    let sel_get = |rel: &str| -> J {
+        selected
+            .as_dict()
+            .and_then(|m| m.get(rel))
+            .cloned()
+            .unwrap_or(J::Null)
+    };
     for rel in rels {
         let s0 = sel_get(rel);
         if s0.is_dict() && s0["origin_path"].truthy() {
@@ -1053,7 +1361,10 @@ pub fn _recipe_vs_image(c: &_Ctx, rels: &[String], created: Option<&str>, select
                 } else if s0["ledger_sha256_match"] == J::Bool(false) {
                     row.set("warning", "빌드 시 원장의 COPY 원천 sha256과 실린 바이트가 다르다(이미지 파일 직접 관측 아님)");
                 } else if s0["image_bytes_differ"].truthy() {
-                    row.set("warning", "이미지 안 COPY 대상 바이트가 실린 바이트와 다르다(일치하는 개정 없음)");
+                    row.set(
+                        "warning",
+                        "이미지 안 COPY 대상 바이트가 실린 바이트와 다르다(일치하는 개정 없음)",
+                    );
                 }
             }
             out.push(row);
@@ -1061,14 +1372,43 @@ pub fn _recipe_vs_image(c: &_Ctx, rels: &[String], created: Option<&str>, select
         }
         let data = read_bytes(&c.repo.join(rel))?;
         let blob = git_blob_sha(&data);
-        let ls = core::git_nocheck(&c.repo, &["-c", "core.quotePath=false", "ls-tree", "HEAD", "--", rel])?;
-        let parts: Vec<String> = if ls.returncode == 0 { py_split(&ls.stdout).into_iter().map(str::to_string).collect() } else { vec![] };
-        let head_blob = if parts.len() >= 3 && parts[1] == "blob" { Some(parts[2].clone()) } else { None };
+        let ls = core::git_nocheck(
+            &c.repo,
+            &["-c", "core.quotePath=false", "ls-tree", "HEAD", "--", rel],
+        )?;
+        let parts: Vec<String> = if ls.returncode == 0 {
+            py_split(&ls.stdout)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        } else {
+            vec![]
+        };
+        let head_blob = if parts.len() >= 3 && parts[1] == "blob" {
+            Some(parts[2].clone())
+        } else {
+            None
+        };
         let weh = head_blob.as_ref().map(|h| *h == blob);
         let mut row = jd! {"path" => rel.as_str(), "tracked" => head_blob.is_some(), "worktree_equals_head" => J::from(weh)};
         if head_blob.is_some() {
-            let lg = core::git_nocheck(&c.repo, &["-c", "log.showSignature=false", "log", "-1", "--format=%ct", "--", rel])?;
-            let ts = if lg.returncode == 0 { py_strip(&lg.stdout).to_string() } else { String::new() };
+            let lg = core::git_nocheck(
+                &c.repo,
+                &[
+                    "-c",
+                    "log.showSignature=false",
+                    "log",
+                    "-1",
+                    "--format=%ct",
+                    "--",
+                    rel,
+                ],
+            )?;
+            let ts = if lg.returncode == 0 {
+                py_strip(&lg.stdout).to_string()
+            } else {
+                String::new()
+            };
             if !ts.is_empty() && ts.chars().all(|ch| ch.is_ascii_digit()) {
                 if let Ok(t) = ts.parse::<i64>() {
                     row.set("last_commit_utc", utc_of_epoch(t));
@@ -1077,12 +1417,22 @@ pub fn _recipe_vs_image(c: &_Ctx, rels: &[String], created: Option<&str>, select
         }
         if let Some(cr) = created.filter(|x| !x.is_empty()) {
             row.set("image_created_utc", cr);
-            let late = row.get_str("last_commit_utc").is_some_and(|l| !l.is_empty() && l > cr);
+            let late = row
+                .get_str("last_commit_utc")
+                .is_some_and(|l| !l.is_empty() && l > cr);
             if weh == Some(false) || late {
                 let s = format!(
                     "이미지 빌드 뒤 바뀐 레시피일 수 있다 — {}{}",
-                    if weh == Some(false) { "작업트리 수정본(미커밋) " } else { "" },
-                    if late { "마지막 커밋이 이미지 Created 뒤" } else { "" }
+                    if weh == Some(false) {
+                        "작업트리 수정본(미커밋) "
+                    } else {
+                        ""
+                    },
+                    if late {
+                        "마지막 커밋이 이미지 Created 뒤"
+                    } else {
+                        ""
+                    }
                 );
                 row.set("warning", py_strip(&s));
             }
@@ -1154,7 +1504,9 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
                 i += 1;
             }
         }
-        let Some(m) = instr_re().match_at_start(&buf) else { continue };
+        let Some(m) = instr_re().match_at_start(&buf) else {
+            continue;
+        };
         let instr = regex::group(&m, 1).unwrap_or("").to_uppercase();
         let mut body = regex::group(&m, 2).unwrap_or("").to_string();
         if instr == "FROM" {
@@ -1165,8 +1517,15 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
             continue;
         }
         let mut docs: Vec<String> = Vec::new();
-        let hds: Vec<(bool, String)> =
-            _HEREDOC().finditer(&body).map(|h| (regex::group(&h, 1) == Some("-"), regex::group(&h, 3).unwrap_or("").to_string())).collect();
+        let hds: Vec<(bool, String)> = _heredoc()
+            .finditer(&body)
+            .map(|h| {
+                (
+                    regex::group(&h, 1) == Some("-"),
+                    regex::group(&h, 3).unwrap_or("").to_string(),
+                )
+            })
+            .collect();
         for (dash, delim) in hds {
             let mut chunk: Vec<String> = Vec::new();
             while i < lines.len() {
@@ -1176,7 +1535,11 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
                 if cmp == delim {
                     break;
                 }
-                chunk.push(if dash { ln.trim_start_matches('\t').to_string() } else { ln.to_string() });
+                chunk.push(if dash {
+                    ln.trim_start_matches('\t').to_string()
+                } else {
+                    ln.to_string()
+                });
             }
             docs.push(format!("{}\n{}", chunk.join("\n"), delim));
         }
@@ -1184,7 +1547,7 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
             body = format!("{}\n{}", body, docs.join("\n"));
         }
         if instr == "RUN" {
-            while let Some(fm) = _RUN_FLAG().match_at_start(&body) {
+            while let Some(fm) = _run_flag().match_at_start(&body) {
                 let end = fm.get(0).unwrap().end();
                 body = body[end..].to_string();
             }
@@ -1211,13 +1574,16 @@ pub fn _history_step(created_by: &str) -> HR<Option<String>> {
     if hd == "RUN" {
         let mut rest = rest;
         if let Some(m) = run_args_re().match_at_start(&rest) {
-            let n: usize = regex::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
+            let n: usize = regex::group(&m, 1)
+                .unwrap_or("0")
+                .parse()
+                .unwrap_or(usize::MAX);
             let end = m.get(0).unwrap().end();
             let tail: Vec<&str> = rest[end..].split(' ').collect();
             rest = tail.iter().skip(n).cloned().collect::<Vec<_>>().join(" ");
         }
         let lst = py_lstrip(&rest).to_string();
-        let sub = match _SHELL_C().match_at_start(&lst) {
+        let sub = match _shell_c().match_at_start(&lst) {
             Some(m) => lst[m.get(0).unwrap().end()..].to_string(),
             None => lst,
         };
@@ -1238,7 +1604,10 @@ pub fn _history_layers(c: &_Ctx) -> HR<(Option<Vec<J>>, String)> {
     let (image, image_src) = _image_ref(c)?;
     let mut res: (Option<Vec<J>>, String) = (None, format!("unobserved({image_src})"));
     if let Some(image) = image {
-        let (cls, proc) = c.docker(&["history", "--no-trunc", "--format", "{{json .}}", &image], true);
+        let (cls, proc) = c.docker(
+            &["history", "--no-trunc", "--format", "{{json .}}", &image],
+            true,
+        );
         match (cls.as_str(), proc) {
             ("ok", Some(p)) => {
                 let mut rows: Option<Vec<J>> = Some(Vec::new());
@@ -1258,17 +1627,29 @@ pub fn _history_layers(c: &_Ctx) -> HR<(Option<Vec<J>>, String)> {
                         break;
                     }
                     let cu = _utc_z(d["CreatedAt"].as_str())?;
-                    rows.as_mut().unwrap().push(jd! {"created_by" => d["CreatedBy"].clone(), "created_utc" => J::from(cu)});
+                    rows.as_mut().unwrap().push(
+                        jd! {"created_by" => d["CreatedBy"].clone(), "created_utc" => J::from(cu)},
+                    );
                 }
                 res = match rows {
-                    Some(r) if !r.is_empty() => (Some(r), format!("docker history --no-trunc --format '{{{{json .}}}}' {image}")),
-                    _ => (None, "unobserved(docker history JSON 판독 불가 — 층 경계를 가르지 못한다)".to_string()),
+                    Some(r) if !r.is_empty() => (
+                        Some(r),
+                        format!("docker history --no-trunc --format '{{{{json .}}}}' {image}"),
+                    ),
+                    _ => (
+                        None,
+                        "unobserved(docker history JSON 판독 불가 — 층 경계를 가르지 못한다)"
+                            .to_string(),
+                    ),
                 };
             }
             (cls, _) => res = (None, format!("unobserved(docker history {cls})")),
         }
     }
-    c.memo_set(&key, jl![res.0.clone().map(J::List).unwrap_or(J::Null), res.1.clone()]);
+    c.memo_set(
+        &key,
+        jl![res.0.clone().map(J::List).unwrap_or(J::Null), res.1.clone()],
+    );
     Ok(res)
 }
 
@@ -1292,13 +1673,31 @@ pub fn _history_match(steps: &[String], window: &[String]) -> HR<J> {
 }
 
 pub fn _git_rev_before(c: &_Ctx, rel: &str, created: Option<&str>) -> HR<Option<String>> {
-    let Some(created) = created.filter(|x| !x.is_empty()) else { return Ok(None) };
+    let Some(created) = created.filter(|x| !x.is_empty()) else {
+        return Ok(None);
+    };
     if !c.repo.join(".git").exists() {
         return Ok(None);
     }
     let before = format!("--before={created}");
-    let lg = core::git_nocheck(&c.repo, &["-c", "log.showSignature=false", "log", "-1", &before, "--format=%H", "--", rel])?;
-    let sha = if lg.returncode == 0 { py_strip(&lg.stdout).to_string() } else { String::new() };
+    let lg = core::git_nocheck(
+        &c.repo,
+        &[
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "-1",
+            &before,
+            "--format=%H",
+            "--",
+            rel,
+        ],
+    )?;
+    let sha = if lg.returncode == 0 {
+        py_strip(&lg.stdout).to_string()
+    } else {
+        String::new()
+    };
     Ok(if is_sha40(&sha) { Some(sha) } else { None })
 }
 
@@ -1314,11 +1713,26 @@ pub fn _history_blobs(c: &_Ctx, name: &str) -> HR<Vec<J>> {
         let spec = format!(":(glob){_RECIPE_DIR_GLOB}/{name}");
         let lg = core::git_nocheck(
             &c.repo,
-            &["-c", "log.showSignature=false", "-c", "core.quotePath=false", "log", "--all", "--format=@%H %cI", "--name-only", "--", &spec],
+            &[
+                "-c",
+                "log.showSignature=false",
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "--all",
+                "--format=@%H %cI",
+                "--name-only",
+                "--",
+                &spec,
+            ],
         )?;
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let (mut commit, mut utc): (Option<String>, String) = (None, String::new());
-        let text = if lg.returncode == 0 { lg.stdout.clone() } else { String::new() };
+        let text = if lg.returncode == 0 {
+            lg.stdout.clone()
+        } else {
+            String::new()
+        };
         for line in splitlines(&text) {
             if let Some(r) = line.strip_prefix('@') {
                 let (a, b) = r.split_once(' ').unwrap_or((r, ""));
@@ -1328,13 +1742,20 @@ pub fn _history_blobs(c: &_Ctx, name: &str) -> HR<Vec<J>> {
             }
             let path = py_strip(line);
             let Some(cm) = commit.clone() else { continue };
-            let ok = path.strip_prefix("output/").and_then(|r| r.split_once('/')).is_some_and(|(seg, rest)| !seg.is_empty() && rest == name);
+            let ok = path
+                .strip_prefix("output/")
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(seg, rest)| !seg.is_empty() && rest == name);
             if path.is_empty() || !ok {
                 continue;
             }
             let spec2 = format!("{cm}:{path}");
             let rp = core::git_nocheck(&c.repo, &["rev-parse", &spec2])?;
-            let blob = if rp.returncode == 0 { py_strip(&rp.stdout).to_string() } else { String::new() };
+            let blob = if rp.returncode == 0 {
+                py_strip(&rp.stdout).to_string()
+            } else {
+                String::new()
+            };
             if !is_sha40(&blob) || seen.contains(&blob) {
                 continue;
             }
@@ -1356,7 +1777,12 @@ pub fn _prefer_same_path(cands: &J, rel: &str) -> HR<Vec<J>> {
 }
 
 pub fn _better(a: &J, b: &J) -> HR<bool> {
-    let (am, at, bm, bt) = (num(&a["matched"]), num(&a["total"]), num(&b["matched"]), num(&b["total"]));
+    let (am, at, bm, bt) = (
+        num(&a["matched"]),
+        num(&a["total"]),
+        num(&b["matched"]),
+        num(&b["total"]),
+    );
     Ok(at > 0.0 && (bt == 0.0 || am * bt > bm * at))
 }
 
@@ -1379,7 +1805,10 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
     let (layers, lsrc) = _history_layers(c)?;
     let created = _image_created(c)?;
     match layers {
-        None => out.set("method", format!("worktree(이미지 history 미관측 — 개정 대조 불가 · {lsrc})")),
+        None => out.set(
+            "method",
+            format!("worktree(이미지 history 미관측 — 개정 대조 불가 · {lsrc})"),
+        ),
         Some(layers) => {
             let mut cands: Vec<(String, Vec<u8>)> = vec![("worktree".to_string(), wt.clone())];
             let rev = _git_rev_before(c, &rel, created.as_deref())?;
@@ -1396,15 +1825,32 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
             for (name, b) in &cands {
                 steps.push((name.clone(), _dockerfile_steps(&lossy(b))?));
             }
-            let union: BTreeSet<String> = steps.iter().flat_map(|(_, s)| s.iter().cloned()).collect();
+            let union: BTreeSet<String> =
+                steps.iter().flat_map(|(_, s)| s.iter().cloned()).collect();
             let mut hist: Vec<Option<String>> = Vec::new();
             for x in &layers {
                 hist.push(_history_step(&x["created_by"].display())?);
             }
-            let deepest: i64 = hist.iter().enumerate().filter(|(_, h)| h.as_ref().is_some_and(|h| !h.is_empty() && union.contains(h))).map(|(i, _)| i as i64).max().unwrap_or(-1);
+            let deepest: i64 = hist
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| {
+                    h.as_ref()
+                        .is_some_and(|h| !h.is_empty() && union.contains(h))
+                })
+                .map(|(i, _)| i as i64)
+                .max()
+                .unwrap_or(-1);
             let upto = (deepest + 1) as usize;
-            let window: Vec<String> = hist[..upto].iter().filter_map(|h| h.clone().filter(|x| !x.is_empty())).collect();
-            let mut own: Vec<String> = layers[..upto].iter().filter(|x| x["created_utc"].truthy()).map(|x| x["created_utc"].display()).collect();
+            let window: Vec<String> = hist[..upto]
+                .iter()
+                .filter_map(|h| h.clone().filter(|x| !x.is_empty()))
+                .collect();
+            let mut own: Vec<String> = layers[..upto]
+                .iter()
+                .filter(|x| x["created_utc"].truthy())
+                .map(|x| x["created_utc"].display())
+                .collect();
             own.sort();
             if !own.is_empty() {
                 out.set(
@@ -1417,7 +1863,13 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
             for (name, st) in &steps {
                 scores.push((name.clone(), _history_match(st, &window)?));
             }
-            let score = |n: &str| scores.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or(J::Null);
+            let score = |n: &str| {
+                scores
+                    .iter()
+                    .find(|(k, _)| k == n)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(J::Null)
+            };
             let mut cl = Vec::new();
             for (name, _) in &cands {
                 let mut m = jd! {"revision" => name.as_str()};
@@ -1428,14 +1880,22 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
             }
             out.set("candidates", J::List(cl));
             let w = score("worktree");
-            let best: Option<String> = if cands.len() > 1 && _better(&score(&cands[1].0), &w)? { Some(cands[1].0.clone()) } else { None };
+            let best: Option<String> = if cands.len() > 1 && _better(&score(&cands[1].0), &w)? {
+                Some(cands[1].0.clone())
+            } else {
+                None
+            };
             let w_full = full_score(&w);
             let b_full = best.as_ref().is_some_and(|b| full_score(&score(b)));
             let floor = match &best {
                 Some(b) => score(b),
                 None => w.clone(),
             };
-            let hit = if w_full || b_full { None } else { dockerfile_from_history_t(c, dockerfile, &rel, &hist, &union, &floor)? };
+            let hit = if w_full || b_full {
+                None
+            } else {
+                dockerfile_from_history_t(c, dockerfile, &rel, &hist, &union, &floor)?
+            };
             let (wm, wtt) = (w["matched"].display(), w["total"].display());
             let created_s = opt_disp(created.as_deref());
             if w_full {
@@ -1446,7 +1906,11 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
                 ]);
             } else if best.is_some() && (b_full || hit.is_none()) {
                 let bname = best.clone().unwrap();
-                let b = cands.iter().find(|(n, _)| *n == bname).map(|(_, b)| b.clone()).unwrap();
+                let b = cands
+                    .iter()
+                    .find(|(n, _)| *n == bname)
+                    .map(|(_, b)| b.clone())
+                    .unwrap();
                 let sb = score(&bname);
                 set_all(&mut out, vec![
                     ("bytes", _bytes_j(&b)),
@@ -1461,10 +1925,14 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
                 ]);
             } else if let Some(hit) = hit {
                 let full = hit["full"].truthy();
-                let (hm, ht) = (hit["score"]["matched"].display(), hit["score"]["total"].display());
+                let (hm, ht) = (
+                    hit["score"]["matched"].display(),
+                    hit["score"]["total"].display(),
+                );
                 let commit = hit["commit"].display();
                 let hpath = hit["path"].display();
-                let unmatched: Vec<String> = hit["unmatched"].items().iter().map(J::display).collect();
+                let unmatched: Vec<String> =
+                    hit["unmatched"].items().iter().map(J::display).collect();
                 let mut method = format!("git log --all -- {_RECIPE_DIR_GLOB}/{dockerfile} · {}:{hpath} 가 docker history ", head(&commit, 12));
                 if full {
                     method.push_str(&format!("RUN·COPY 와 전수 일치({hm}/{ht}"));
@@ -1481,32 +1949,48 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
                         method.push_str(&format!(
                             " · 커밋 {} > 이미지 Created {cr}{}",
                             hutc.display(),
-                            if full { "(빌드 뒤 커밋된 같은 단계)" } else { "(빌드 뒤 커밋 · 위 불일치 단계만큼 다르다)" }
+                            if full {
+                                "(빌드 뒤 커밋된 같은 단계)"
+                            } else {
+                                "(빌드 뒤 커밋 · 위 불일치 단계만큼 다르다)"
+                            }
                         ));
                     }
                 }
                 method.push_str(" — 이 개정의 바이트를 싣는다(git cat-file)");
-                set_all(&mut out, vec![
-                    ("bytes", hit["bytes"].clone()),
-                    ("shipped", J::from(format!("git:{commit}"))),
-                    ("commit", J::from(commit.as_str())),
-                    ("history_match", hit["score"].clone()),
-                    ("verified", J::Bool(false)),
-                    ("origin_path", J::from(hpath.as_str())),
-                    ("origin_commit_utc", hutc.clone()),
-                    ("method", J::from(method)),
-                ]);
+                set_all(
+                    &mut out,
+                    vec![
+                        ("bytes", hit["bytes"].clone()),
+                        ("shipped", J::from(format!("git:{commit}"))),
+                        ("commit", J::from(commit.as_str())),
+                        ("history_match", hit["score"].clone()),
+                        ("verified", J::Bool(false)),
+                        ("origin_path", J::from(hpath.as_str())),
+                        ("origin_commit_utc", hutc.clone()),
+                        ("method", J::from(method)),
+                    ],
+                );
             } else {
-                let mut method = format!("worktree(어느 개정도 이미지 history 와 더 맞지 않는다 · 작업트리 {wm}/{wtt}");
+                let mut method = format!(
+                    "worktree(어느 개정도 이미지 history 와 더 맞지 않는다 · 작업트리 {wm}/{wtt}"
+                );
                 if rev.is_none() {
                     method.push_str(&format!(
                         " · 대조할 개정 없음({})",
-                        if created.as_deref().filter(|x| !x.is_empty()).is_none() { "이미지 Created 미관측" } else { "이미지 Created 이전 커밋 부재 · 비추적" }
+                        if created.as_deref().filter(|x| !x.is_empty()).is_none() {
+                            "이미지 Created 미관측"
+                        } else {
+                            "이미지 Created 이전 커밋 부재 · 비추적"
+                        }
                     ));
                 }
                 method.push_str(&format!(" · 전 이력({_RECIPE_DIR_GLOB}/{dockerfile} · 모든 ref)에도 전수 일치 개정 없음"));
                 method.push_str(" — recipe_vs_image 경고 유지)");
-                set_all(&mut out, vec![("history_match", w.clone()), ("method", J::from(method))]);
+                set_all(
+                    &mut out,
+                    vec![("history_match", w.clone()), ("method", J::from(method))],
+                );
             }
         }
     }
@@ -1516,14 +2000,30 @@ pub fn _select_dockerfile(c: &_Ctx, dockerfile: &str) -> HR<J> {
     Ok(out)
 }
 
-fn dockerfile_from_history_t(c: &_Ctx, dockerfile: &str, rel: &str, hist: &[Option<String>], union: &BTreeSet<String>, floor: &J) -> HR<Option<J>> {
+fn dockerfile_from_history_t(
+    c: &_Ctx,
+    dockerfile: &str,
+    rel: &str,
+    hist: &[Option<String>],
+    union: &BTreeSet<String>,
+    floor: &J,
+) -> HR<Option<J>> {
     let mut scored: Vec<J> = Vec::new();
     for h in _history_blobs(c, dockerfile)? {
         let st = _dockerfile_steps(&lossy(&_j_bytes(&h["bytes"]).unwrap_or_default()))?;
         let mut u = union.clone();
         u.extend(st.iter().cloned());
-        let deepest: i64 = hist.iter().enumerate().filter(|(_, x)| x.as_ref().is_some_and(|x| !x.is_empty() && u.contains(x))).map(|(i, _)| i as i64).max().unwrap_or(-1);
-        let window: Vec<String> = hist[..(deepest + 1) as usize].iter().filter_map(|x| x.clone().filter(|y| !y.is_empty())).collect();
+        let deepest: i64 = hist
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.as_ref().is_some_and(|x| !x.is_empty() && u.contains(x)))
+            .map(|(i, _)| i as i64)
+            .max()
+            .unwrap_or(-1);
+        let window: Vec<String> = hist[..(deepest + 1) as usize]
+            .iter()
+            .filter_map(|x| x.clone().filter(|y| !y.is_empty()))
+            .collect();
         let sc = _history_match(&st, &window)?;
         if num(&sc["total"]) == 0.0 {
             continue;
@@ -1547,7 +2047,11 @@ fn dockerfile_from_history_t(c: &_Ctx, dockerfile: &str, rel: &str, hist: &[Opti
         row.set("unmatched", J::List(unmatched));
         scored.push(row);
     }
-    let full: Vec<J> = scored.iter().filter(|x| x["full"].truthy()).cloned().collect();
+    let full: Vec<J> = scored
+        .iter()
+        .filter(|x| x["full"].truthy())
+        .cloned()
+        .collect();
     if !full.is_empty() {
         return Ok(_prefer_same_path(&J::List(full), rel)?.into_iter().next());
     }
@@ -1567,15 +2071,29 @@ fn dockerfile_from_history_t(c: &_Ctx, dockerfile: &str, rel: &str, hist: &[Opti
 }
 
 /// `_dockerfile_from_history(c, dockerfile, rel, hist, union, floor)` (`hist` = list of str|None · `union` = list/set of str).
-pub fn _dockerfile_from_history(c: &_Ctx, dockerfile: &str, rel: &str, hist: &J, union: &J, floor: &J) -> HR<Option<J>> {
-    let h: Vec<Option<String>> = hist.items().iter().map(|x| x.as_str().map(str::to_string)).collect();
-    let u: BTreeSet<String> = crate::api::unwrap_seq(union).iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+pub fn _dockerfile_from_history(
+    c: &_Ctx,
+    dockerfile: &str,
+    rel: &str,
+    hist: &J,
+    union: &J,
+    floor: &J,
+) -> HR<Option<J>> {
+    let h: Vec<Option<String>> = hist
+        .items()
+        .iter()
+        .map(|x| x.as_str().map(str::to_string))
+        .collect();
+    let u: BTreeSet<String> = crate::api::unwrap_seq(union)
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
     dockerfile_from_history_t(c, dockerfile, rel, &h, &u, floor)
 }
 
 pub fn _copy_dests(text: &str) -> HR<J> {
     let mut out = Map::new();
-    for m in _DOCKERFILE_COPY().finditer(text) {
+    for m in _dockerfile_copy().finditer(text) {
         let g2 = regex::group(&m, 2).unwrap_or("");
         let body = py_strip(g2.split('#').next().unwrap_or("")).to_string();
         if body.starts_with('[') {
@@ -1590,7 +2108,11 @@ pub fn _copy_dests(text: &str) -> HR<J> {
             continue;
         }
         let src = toks[0].trim_end_matches('/');
-        if !src.is_empty() && !src.contains("://") && !src.starts_with("git@") && !out.contains_key(src) {
+        if !src.is_empty()
+            && !src.contains("://")
+            && !src.starts_with("git@")
+            && !out.contains_key(src)
+        {
             out.insert(src, toks[1]);
         }
     }
@@ -1600,13 +2122,28 @@ pub fn _copy_dests(text: &str) -> HR<J> {
 pub fn _dest_path(src: &str, dst: &str, src_is_dir: bool) -> HR<String> {
     if src_is_dir {
         let d = dst.trim_end_matches('/');
-        return Ok(if d.is_empty() { "/".to_string() } else { d.to_string() });
+        return Ok(if d.is_empty() {
+            "/".to_string()
+        } else {
+            d.to_string()
+        });
     }
-    Ok(if dst.ends_with('/') { format!("{}/{}", dst.trim_end_matches('/'), purepath_name(src)) } else { dst.to_string() })
+    Ok(if dst.ends_with('/') {
+        format!("{}/{}", dst.trim_end_matches('/'), purepath_name(src))
+    } else {
+        dst.to_string()
+    })
 }
 
 /// `_select_copied(c, src_rel, path, baked, probe_note, ledger_sha256=)` — `baked` = `{"__bytes__"}` | `J::Null`.
-pub fn _select_copied(c: &_Ctx, src_rel: &str, path: &Path, baked: &J, probe_note: &str, ledger_sha256: Option<&str>) -> HR<J> {
+pub fn _select_copied(
+    c: &_Ctx,
+    src_rel: &str,
+    path: &Path,
+    baked: &J,
+    probe_note: &str,
+    ledger_sha256: Option<&str>,
+) -> HR<J> {
     let baked = _j_bytes(baked);
     let wt = read_bytes(path)?;
     let rel = core::rel(&c.repo, path)?;
@@ -1619,11 +2156,17 @@ pub fn _select_copied(c: &_Ctx, src_rel: &str, path: &Path, baked: &J, probe_not
         let ls = ledger_sha256.unwrap();
         out.set("ledger_sha256", ls);
         if core::sha256_bytes(&wt) == ls {
-            set_all(&mut out, vec![
-                ("method", J::from("worktree(빌드 원장 sha256 일치 — 쓰인 바이트 관측 확인 = 예)")),
-                ("verified", J::Bool(true)),
-                ("ledger_sha256_match", J::Bool(true)),
-            ]);
+            set_all(
+                &mut out,
+                vec![
+                    (
+                        "method",
+                        J::from("worktree(빌드 원장 sha256 일치 — 쓰인 바이트 관측 확인 = 예)"),
+                    ),
+                    ("verified", J::Bool(true)),
+                    ("ledger_sha256_match", J::Bool(true)),
+                ],
+            );
             return Ok(out);
         }
         let created = _image_created(c)?;
@@ -1661,19 +2204,25 @@ pub fn _select_copied(c: &_Ctx, src_rel: &str, path: &Path, baked: &J, probe_not
             }
             if let Some(cr) = created.as_deref().filter(|x| !x.is_empty()) {
                 if h["utc"].truthy() && h["utc"].display().as_str() > cr {
-                    method.push_str(&format!(" · 커밋 {} > 이미지 Created {cr}(빌드 뒤 커밋된 같은 바이트)", h["utc"].display()));
+                    method.push_str(&format!(
+                        " · 커밋 {} > 이미지 Created {cr}(빌드 뒤 커밋된 같은 바이트)",
+                        h["utc"].display()
+                    ));
                 }
             }
-            set_all(&mut out, vec![
-                ("bytes", h["bytes"].clone()),
-                ("shipped", J::from(format!("git:{commit}"))),
-                ("commit", J::from(commit.as_str())),
-                ("verified", J::Bool(true)),
-                ("ledger_sha256_match", J::Bool(true)),
-                ("origin_path", J::from(hpath.as_str())),
-                ("origin_commit_utc", h["utc"].clone()),
-                ("method", J::from(method)),
-            ]);
+            set_all(
+                &mut out,
+                vec![
+                    ("bytes", h["bytes"].clone()),
+                    ("shipped", J::from(format!("git:{commit}"))),
+                    ("commit", J::from(commit.as_str())),
+                    ("verified", J::Bool(true)),
+                    ("ledger_sha256_match", J::Bool(true)),
+                    ("origin_path", J::from(hpath.as_str())),
+                    ("origin_commit_utc", h["utc"].clone()),
+                    ("method", J::from(method)),
+                ],
+            );
             return Ok(out);
         }
         set_all(&mut out, vec![
@@ -1686,11 +2235,23 @@ pub fn _select_copied(c: &_Ctx, src_rel: &str, path: &Path, baked: &J, probe_not
         return Ok(out);
     }
     let Some(baked) = baked else {
-        out.set("method", format!("worktree(이미지 안 COPY 대상 바이트 미관측 — {probe_note})"));
+        out.set(
+            "method",
+            format!("worktree(이미지 안 COPY 대상 바이트 미관측 — {probe_note})"),
+        );
         return Ok(out);
     };
     if baked == wt {
-        set_all(&mut out, vec![("method", J::from("worktree(image-probe: 이미지 안 COPY 대상 바이트와 sha256 일치)")), ("verified", J::Bool(true))]);
+        set_all(
+            &mut out,
+            vec![
+                (
+                    "method",
+                    J::from("worktree(image-probe: 이미지 안 COPY 대상 바이트와 sha256 일치)"),
+                ),
+                ("verified", J::Bool(true)),
+            ],
+        );
         return Ok(out);
     }
     let created = _image_created(c)?;
@@ -1739,7 +2300,11 @@ pub fn _measured_utc(c: &_Ctx) -> HR<(Option<String>, String)> {
     if lite.0.as_deref().is_some_and(|x| !x.is_empty()) {
         return Ok(lite);
     }
-    Ok((None, "unobserved(인증서 measured_utc · 스윕 generated_utc · lite 리포트 생성일 없음)".to_string()))
+    Ok((
+        None,
+        "unobserved(인증서 measured_utc · 스윕 generated_utc · lite 리포트 생성일 없음)"
+            .to_string(),
+    ))
 }
 
 pub fn _lite_window(c: &_Ctx) -> HR<Option<J>> {
@@ -1773,12 +2338,16 @@ pub fn _lite_measured_utc(repo: &Path, ev: &J) -> HR<(Option<String>, String)> {
     } else {
         None
     };
-    let Some(born) = born else { return Ok((None, "lite bench_report 생성일 미관측".to_string())) };
+    let Some(born) = born else {
+        return Ok((None, "lite bench_report 생성일 미관측".to_string()));
+    };
     Ok((Some(born), format!("lite bench_report 생성일({} 머리 · lite 측정 시작 — 부하 직전 lite_bench.sh MEASURED_UTC)", purepath_name(&rel.display()))))
 }
 
 pub fn _mtime_utc(path: &Path) -> HR<Option<String>> {
-    let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
+    let Ok(m) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
     let Ok(t) = m.modified() else { return Ok(None) };
     let secs = match t.duration_since(std::time::UNIX_EPOCH) {
         Ok(d) => {
@@ -1788,7 +2357,7 @@ pub fn _mtime_utc(path: &Path) -> HR<Option<String>> {
         Err(e) => {
             let d = e.duration();
             let us = (d.as_nanos() + 500) / 1000;
-            -(((us + 999_999) / 1_000_000) as i64)
+            -(us.div_ceil(1_000_000) as i64)
         }
     };
     Ok(Some(utc_of_epoch(secs)))
@@ -1799,7 +2368,9 @@ pub fn _regenerated(c: &_Ctx, path: &Path) -> HR<Option<J>> {
     let mt = _mtime_utc(path)?;
     if let (Some(me), Some(mt)) = (&measured, &mt) {
         if mt > me {
-            return Ok(Some(jd! {"mtime_utc" => mt.as_str(), "measured_utc" => me.as_str(), "measured_source" => msrc}));
+            return Ok(Some(
+                jd! {"mtime_utc" => mt.as_str(), "measured_utc" => me.as_str(), "measured_source" => msrc},
+            ));
         }
     }
     Ok(None)
@@ -1807,11 +2378,16 @@ pub fn _regenerated(c: &_Ctx, path: &Path) -> HR<Option<J>> {
 
 // ── 측정 뒤 재생성된 render 3층 env 의 측정 당시 판본 재렌더 ───────────────────────────────────
 /// hintlib/artifacts.py:1044 RERENDER_FUNCS (python literal as JSON)
-pub fn RERENDER_FUNCS() -> &'static J {
+pub fn rerender_funcs() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| crate::value::loads("{\"interconnect\": \"render_nccl_envfile\", \"cluster\": \"render_cluster_envfile\"}").expect("constant"))
+    CELL.get_or_init(|| {
+        crate::value::loads(
+            "{\"interconnect\": \"render_nccl_envfile\", \"cluster\": \"render_cluster_envfile\"}",
+        )
+        .expect("constant")
+    })
 }
-re_static!(RERENDER_GENERATED_BY_RE, r"^renderer@[0-9a-f]{12}\z");
+re_static!(rerender_generated_by_re, r"^renderer@[0-9a-f]{12}\z");
 pub const RERENDER_STATUS: &str = "rerendered-at-measurement-revision";
 
 /// `_rerender_at_measurement(c, kind)`. Port boundary: the Python executed the measurement-time renderer **revision**
@@ -1832,8 +2408,10 @@ pub fn _rerender_at_measurement(c: &_Ctx, kind: &str) -> HR<J> {
     let (measured, msrc) = _measured_utc(c)?;
     // revision identity = the renderer's Rust source; the launcher (`render_dockerfile.sh`) is what runs (plan_26111615 D4).
     let rel = core::REL_RENDER_DOCKERFILE_SRC;
-    let Some(fn_name) = RERENDER_FUNCS().get_str(kind).map(str::to_string) else {
-        return no(format!("render 3층 env 가 아니다(kind={kind}) — 재렌더 대상 아님"));
+    let Some(fn_name) = rerender_funcs().get_str(kind).map(str::to_string) else {
+        return no(format!(
+            "render 3층 env 가 아니다(kind={kind}) — 재렌더 대상 아님"
+        ));
     };
     let Some(measured) = measured.filter(|x| !x.is_empty()) else {
         return no("측정 시각 미관측 — 측정 당시 렌더러 판본을 고를 수 없다".to_string());
@@ -1850,7 +2428,9 @@ pub fn _rerender_at_measurement(c: &_Ctx, kind: &str) -> HR<J> {
                 head(&prev, 12)
             ));
         }
-        return no(format!("git log -1 --before={measured} -- {rel} 없음(측정 전 렌더러 커밋 없음)"));
+        return no(format!(
+            "git log -1 --before={measured} -- {rel} 없음(측정 전 렌더러 커밋 없음)"
+        ));
     };
     let rev12 = head(&rev, 12);
     let Some(data) = core::git_bytes(&c.repo, &["show", &format!("{rev}:{rel}")], false)? else {
@@ -1858,7 +2438,10 @@ pub fn _rerender_at_measurement(c: &_Ctx, kind: &str) -> HR<J> {
     };
     let man = c.repo.join("output").join(&c.topo).join("manifest.yaml");
     if !man.is_file() {
-        return no(format!("output/{}/manifest.yaml 부재 — 렌더 입력 없음", c.topo));
+        return no(format!(
+            "output/{}/manifest.yaml 부재 — 렌더 입력 없음",
+            c.topo
+        ));
     }
     let worktree = std::fs::read(c.repo.join(rel)).ok();
     if worktree.as_deref() != Some(&data[..]) {
@@ -1866,14 +2449,41 @@ pub fn _rerender_at_measurement(c: &_Ctx, kind: &str) -> HR<J> {
             "렌더러 {rev12} 적재 실패: RustPortBoundary: 측정 당시 렌더러 판본({rel})이 작업트리와 다르다 — 그 판본의 실행파일은 이 노드에 빌드돼 있지 않다. 바이트가 같을 때만 native 렌더러(render_dockerfile.sh)로 재렌더한다"
         ));
     }
-    let flag = if kind == "interconnect" { "--nccl-envfile" } else { "--cluster-envfile" };
-    let args = vec![flag.to_string(), "--manifest".to_string(), core::posix(&man)];
-    let p = match core::run_owner(&c.repo, core::REL_RENDER_DOCKERFILE, &args, None, &[], false) {
+    let flag = if kind == "interconnect" {
+        "--nccl-envfile"
+    } else {
+        "--cluster-envfile"
+    };
+    let args = vec![
+        flag.to_string(),
+        "--manifest".to_string(),
+        core::posix(&man),
+    ];
+    let p = match core::run_owner(
+        &c.repo,
+        core::REL_RENDER_DOCKERFILE,
+        &args,
+        None,
+        &[],
+        false,
+    ) {
         Ok(p) => p,
-        Err(e) => return no(format!("렌더러 {rev12} 적재 실패: HintError: {}", e.message)),
+        Err(e) => {
+            return no(format!(
+                "렌더러 {rev12} 적재 실패: HintError: {}",
+                e.message
+            ))
+        }
     };
     if p.returncode != 0 {
-        let last = p.stderr.lines().rev().map(py_strip).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        let last = p
+            .stderr
+            .lines()
+            .rev()
+            .map(py_strip)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string();
         return no(format!("렌더러 {rev12}.{fn_name} 거부: {last}"));
     }
     let text = p.stdout;
@@ -1900,13 +2510,27 @@ pub fn _rerender_reason(rr: &J) -> HR<String> {
     Ok(format!("측정 뒤 재생성된 실행 파일 대신 측정 당시 판본 렌더러 {} 로 같은 manifest 를 다시 렌더한 형상(실행 바이트 아님)", rr["rev12"].display()))
 }
 
-pub fn _shape_regenerated(c: &_Ctx, p: &Path, name: &str, kind: &str, regen: &J, derived_out: &J) -> HR<J> {
+pub fn _shape_regenerated(
+    c: &_Ctx,
+    p: &Path,
+    name: &str,
+    kind: &str,
+    regen: &J,
+    derived_out: &J,
+) -> HR<J> {
     let _ = derived_out; // a `&J` cannot be appended to — callers that need the derived rows use `_shape_regenerated_d`
     _shape_regenerated_d(c, p, name, kind, regen, None)
 }
 
 /// `_shape_regenerated` with the `derived_out` out-list (forwarded to a2's `_env_shape_d`).
-pub fn _shape_regenerated_d(c: &_Ctx, p: &Path, name: &str, kind: &str, regen: &J, derived_out: Option<&mut Vec<J>>) -> HR<J> {
+pub fn _shape_regenerated_d(
+    c: &_Ctx,
+    p: &Path,
+    name: &str,
+    kind: &str,
+    regen: &J,
+    derived_out: Option<&mut Vec<J>>,
+) -> HR<J> {
     let _ = p;
     let rr = _rerender_at_measurement(c, kind)?;
     if !rr["ok"].truthy() {
@@ -1919,13 +2543,37 @@ pub fn _shape_regenerated_d(c: &_Ctx, p: &Path, name: &str, kind: &str, regen: &
     rerender.set("mtime_utc", regen["mtime_utc"].clone());
     rerender.set("file", name);
     let measured = regen["measured_utc"].as_str().map(str::to_string);
-    let (text, rule) = _env_shape_d(&c.repo, &tp, kind, &rr["module"], &J::Null, &J::Null, measured.as_deref(), derived_out, &rerender)?;
+    let (text, rule) = _env_shape_d(
+        &c.repo,
+        &tp,
+        kind,
+        &rr["module"],
+        &J::Null,
+        &J::Null,
+        measured.as_deref(),
+        derived_out,
+        &rerender,
+    )?;
     drop(td);
     Ok(jd! {"ok" => true, "text" => text, "rule" => rule, "rr" => rr})
 }
 
 // ── compose 슬롯 추적 파일의 측정 당시 개정 ──────────────────────────────────────────────────
-pub const _TRACKED_KEYS: [&str; 13] = ["path", "shipped", "commit", "method", "basis", "verified", "executed", "measured_utc", "mtime_utc", "commits_after_measurement", "cross_check", "history_match", "warning"];
+pub const _TRACKED_KEYS: [&str; 13] = [
+    "path",
+    "shipped",
+    "commit",
+    "method",
+    "basis",
+    "verified",
+    "executed",
+    "measured_utc",
+    "mtime_utc",
+    "commits_after_measurement",
+    "cross_check",
+    "history_match",
+    "warning",
+];
 
 pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
     let rel = _repo_rel(c, path)?;
@@ -1944,11 +2592,19 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
         "commits_after_measurement" => J::list(), "cross_check" => J::list(), "history_match" => J::Null,
     };
     let mt_s = opt_disp(mt.as_deref());
-    let newer = measured.is_some() && (mt.is_none() || mt.as_deref().unwrap() > measured.as_deref().unwrap());
+    let newer = measured.is_some()
+        && (mt.is_none() || mt.as_deref().unwrap() > measured.as_deref().unwrap());
     match &measured {
-        None => out.set("method", format!("worktree(측정 시각 미관측 — 측정 당시 개정 대조 불가 · {msrc})")),
+        None => out.set(
+            "method",
+            format!("worktree(측정 시각 미관측 — 측정 당시 개정 대조 불가 · {msrc})"),
+        ),
         Some(measured) if rel.is_none() || !c.repo.join(".git").exists() => {
-            let why = if rel.is_none() { "저장소 밖 파일" } else { "git 저장소 아님" };
+            let why = if rel.is_none() {
+                "저장소 밖 파일"
+            } else {
+                "git 저장소 아님"
+            };
             if newer {
                 out.set("method", format!("worktree({why} — 측정 당시 개정 대조 불가 · mtime {mt_s} > 측정 {measured}({msrc}))"));
                 out.set("warning", format!("측정({measured}) 뒤 mtime {mt_s} — 측정 전 개정을 찾을 수 없다({why}) · 실린 작업트리 바이트가 측정 당시 바이트라는 보장 없음"));
@@ -1968,16 +2624,56 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
                 None => None,
             };
             let after_flag = format!("--after={measured}");
-            let lg = core::git_nocheck(&c.repo, &["-c", "log.showSignature=false", "log", &after_flag, "--format=%H", "--", &rel])?;
-            let after: Vec<String> =
-                if lg.returncode == 0 { py_split(&lg.stdout).into_iter().filter(|s| is_sha40(s)).map(str::to_string).collect() } else { vec![] };
-            let ls = core::git_nocheck(&c.repo, &["-c", "core.quotePath=false", "ls-tree", "HEAD", "--", &rel])?;
-            let parts: Vec<String> = if ls.returncode == 0 { py_split(&ls.stdout).into_iter().map(str::to_string).collect() } else { vec![] };
-            let head_blob = if parts.len() >= 3 && parts[1] == "blob" { Some(parts[2].clone()) } else { None };
+            let lg = core::git_nocheck(
+                &c.repo,
+                &[
+                    "-c",
+                    "log.showSignature=false",
+                    "log",
+                    &after_flag,
+                    "--format=%H",
+                    "--",
+                    &rel,
+                ],
+            )?;
+            let after: Vec<String> = if lg.returncode == 0 {
+                py_split(&lg.stdout)
+                    .into_iter()
+                    .filter(|s| is_sha40(s))
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                vec![]
+            };
+            let ls = core::git_nocheck(
+                &c.repo,
+                &["-c", "core.quotePath=false", "ls-tree", "HEAD", "--", &rel],
+            )?;
+            let parts: Vec<String> = if ls.returncode == 0 {
+                py_split(&ls.stdout)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                vec![]
+            };
+            let head_blob = if parts.len() >= 3 && parts[1] == "blob" {
+                Some(parts[2].clone())
+            } else {
+                None
+            };
             let wt_blob = git_blob_sha(&wt);
             let mut c0 = format!("측정 뒤 커밋 {}", after.len());
             if !after.is_empty() {
-                c0.push_str(&format!("({})", after.iter().take(5).map(|s| head(s, 12)).collect::<Vec<_>>().join(", ")));
+                c0.push_str(&format!(
+                    "({})",
+                    after
+                        .iter()
+                        .take(5)
+                        .map(|s| head(s, 12))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
             }
             let c1 = if head_blob.as_deref() == Some(wt_blob.as_str()) {
                 "작업트리 = HEAD"
@@ -1988,12 +2684,21 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
             };
             let cross = vec![c0, c1.to_string()];
             let cross_j = J::from(cross.clone());
-            out.set("commits_after_measurement", J::from(after.iter().map(|s| head(s, 12)).collect::<Vec<_>>()));
+            out.set(
+                "commits_after_measurement",
+                J::from(after.iter().map(|s| head(s, 12)).collect::<Vec<_>>()),
+            );
             out.set("cross_check", cross_j);
             let hd = format!("git log -1 --before={measured} -- {rel}");
             let crossj = cross.join(" · ");
             if !newer {
-                set_all(&mut out, vec![("basis", J::from("mtime≤measured")), ("verified", J::Bool(false))]);
+                set_all(
+                    &mut out,
+                    vec![
+                        ("basis", J::from("mtime≤measured")),
+                        ("verified", J::Bool(false)),
+                    ],
+                );
                 match (&rev, &rev_bytes) {
                     (Some(r), Some(rb)) if *rb == wt => set_all(&mut out, vec![
                         ("commit", J::from(r.as_str())),
@@ -2035,7 +2740,11 @@ pub fn _select_tracked(c: &_Ctx, path: &Path) -> HR<J> {
 }
 
 pub fn _repo_rel(c: &_Ctx, path: &Path) -> HR<Option<String>> {
-    let first = if path.is_absolute() { path.to_path_buf() } else { c.repo.join(path) };
+    let first = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        c.repo.join(path)
+    };
     let second = core::resolve(&first);
     for cand in [first, second] {
         if let Ok(r) = cand.strip_prefix(&c.repo) {
@@ -2057,13 +2766,18 @@ pub fn _tracked_row(sel: &J) -> HR<J> {
 }
 
 pub fn _compose_text(c: &_Ctx) -> HR<String> {
-    let Some(p) = &c.compose_path else { return Ok(String::new()) };
+    let Some(p) = &c.compose_path else {
+        return Ok(String::new());
+    };
     let sel = _select_tracked(c, p)?;
     Ok(lossy(&_j_bytes(&sel["bytes"]).unwrap_or_default()))
 }
 
 pub fn _compose_file(c: &_Ctx) -> HR<Option<PathBuf>> {
-    Ok(c.compose_eff.borrow().clone().or_else(|| c.compose_path.clone()))
+    Ok(c.compose_eff
+        .borrow()
+        .clone()
+        .or_else(|| c.compose_path.clone()))
 }
 
 pub fn _renderer_revision(c: &_Ctx) -> HR<Option<J>> {
@@ -2081,16 +2795,32 @@ pub fn _renderer_drift_lines(rsel: &J) -> HR<Vec<String>> {
         return Ok(vec![]);
     }
     let shipped = rsel["shipped"].clone();
-    let shipped_s = if shipped.truthy() { shipped.display() } else { String::new() };
+    let shipped_s = if shipped.truthy() {
+        shipped.display()
+    } else {
+        String::new()
+    };
     if !shipped_s.starts_with("git:") {
         return Ok(vec![]);
     }
     let rev12 = head(&rsel["commit"].display(), 12);
-    let after: Vec<String> = if rsel["commits_after_measurement"].truthy() { rsel["commits_after_measurement"].items().iter().map(J::display).collect() } else { vec![] };
+    let after: Vec<String> = if rsel["commits_after_measurement"].truthy() {
+        rsel["commits_after_measurement"]
+            .items()
+            .iter()
+            .map(J::display)
+            .collect()
+    } else {
+        vec![]
+    };
     let path = rsel["path"].display();
     let mut l0 = format!("# ⚠ 측정 당시 렌더러 ≠ 작업트리 렌더러: {path} 측정 전 마지막 커밋 {rev12} · 측정 뒤 커밋 {}건", after.len());
     if !after.is_empty() {
-        l0.push_str(&format!("({}{})", after.iter().take(5).cloned().collect::<Vec<_>>().join(", "), if after.len() > 5 { " …" } else { "" }));
+        l0.push_str(&format!(
+            "({}{})",
+            after.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+            if after.len() > 5 { " …" } else { "" }
+        ));
     }
     l0.push_str(" — 아래 명령을 지금 돌리면 측정 당시와 다른 env 형상·러너가 나올 수 있다");
     Ok(vec![l0, format!("# 측정 당시 env 값 = {ENV_OBSERVED_POINTER}(측정 엔진 로그 관측) · 측정 당시 렌더러 원문 = git show {rev12}:{path}")])
@@ -2103,7 +2833,12 @@ fn env_truthy(c: &_Ctx, k: &str) -> bool {
 
 pub fn _plane(c: &_Ctx) -> HR<(String, String)> {
     let p = g(&c.ev, "plane");
-    let mut declared = py_strip(&if p.truthy() { p.display() } else { String::new() }).to_lowercase();
+    let mut declared = py_strip(&if p.truthy() {
+        p.display()
+    } else {
+        String::new()
+    })
+    .to_lowercase();
     if declared == "container" {
         declared = "docker".to_string();
     }
@@ -2111,11 +2846,18 @@ pub fn _plane(c: &_Ctx) -> HR<(String, String)> {
     let mut observed: Option<(&str, &str)> = None;
     if env_truthy(c, "IMAGE_TAG") || env_truthy(c, "BUILD_DOCKERFILE") {
         observed = Some(("docker", "cell-env(IMAGE_TAG|BUILD_DOCKERFILE)"));
-    } else if build.is_dict() && (build["image_tag"].truthy() || build["dockerfile"].truthy()) && !build["native_wheelhouse_source"].truthy() {
+    } else if build.is_dict()
+        && (build["image_tag"].truthy() || build["dockerfile"].truthy())
+        && !build["native_wheelhouse_source"].truthy()
+    {
         observed = Some(("docker", "evidence.build_identity(image_tag|dockerfile)"));
     }
     if !declared.is_empty() && declared != "docker" && declared != "native" {
-        return core::fail("HINT_PLANE_UNKNOWN", format!("평면 어휘 밖: {}", crate::value::py_repr(&declared)), Some("docker|native(container=docker) 중 하나."));
+        return core::fail(
+            "HINT_PLANE_UNKNOWN",
+            format!("평면 어휘 밖: {}", crate::value::py_repr(&declared)),
+            Some("docker|native(container=docker) 중 하나."),
+        );
     }
     if let Some((o, src)) = observed {
         if !declared.is_empty() && o != declared {
@@ -2147,14 +2889,19 @@ pub fn plane_and_source(repo: &Path, ev: &J, forward_module: &J) -> HR<(String, 
 
 pub fn _dockerfile_args(c: &_Ctx, text: &str) -> HR<Vec<String>> {
     let rd = c.render()?;
-    let mut v: Vec<String> = rd.ledger_build_args(text)?.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let mut v: Vec<String> = rd
+        .ledger_build_args(text)?
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     v.sort();
     Ok(v)
 }
 
 pub fn _dockerfile_copies(text: &str) -> HR<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    for m in _DOCKERFILE_COPY().finditer(text) {
+    for m in _dockerfile_copy().finditer(text) {
         let is_add = regex::group(&m, 1).unwrap_or("").to_uppercase() == "ADD";
         let g2 = regex::group(&m, 2).unwrap_or("");
         let body = py_strip(g2.split('#').next().unwrap_or("")).to_string();
@@ -2162,7 +2909,13 @@ pub fn _dockerfile_copies(text: &str) -> HR<Vec<String>> {
             match crate::value::loads(&body) {
                 Ok(J::List(items)) => items.iter().map(J::display).collect(),
                 Ok(other) => other.items().iter().map(J::display).collect(),
-                Err(_) => return core::fail("HINT_DOCKERFILE_COPY_UNPARSED", format!("COPY JSON 형식을 읽지 못했다: {}", head(&body, 80)), None),
+                Err(_) => {
+                    return core::fail(
+                        "HINT_DOCKERFILE_COPY_UNPARSED",
+                        format!("COPY JSON 형식을 읽지 못했다: {}", head(&body, 80)),
+                        None,
+                    )
+                }
             }
         } else {
             py_split(&body).into_iter().map(str::to_string).collect()
@@ -2187,14 +2940,24 @@ pub fn _dockerfile_copies(text: &str) -> HR<Vec<String>> {
 
 pub fn _image_tag(c: &_Ctx) -> HR<(Option<String>, String)> {
     if env_truthy(c, "IMAGE_TAG") {
-        return Ok((Some(c.env.get("IMAGE_TAG").map(J::display).unwrap_or_default()), "cell-env:IMAGE_TAG".to_string()));
+        return Ok((
+            Some(c.env.get("IMAGE_TAG").map(J::display).unwrap_or_default()),
+            "cell-env:IMAGE_TAG".to_string(),
+        ));
     }
     let build = g(&c.ev, "build_identity");
     if build.is_dict() && build["image_tag"].truthy() {
-        return Ok((Some(build["image_tag"].display()), "evidence.build_identity.image_tag".to_string()));
+        return Ok((
+            Some(build["image_tag"].display()),
+            "evidence.build_identity.image_tag".to_string(),
+        ));
     }
     if let Some(cp) = &c.compose_path {
-        if let Some(d) = c.sf("compose_default")?.compose_default(cp, "IMAGE_TAG")?.filter(|d| !d.is_empty()) {
+        if let Some(d) = c
+            .sf("compose_default")?
+            .compose_default(cp, "IMAGE_TAG")?
+            .filter(|d| !d.is_empty())
+        {
             return Ok((Some(d), "compose-default:IMAGE_TAG".to_string()));
         }
     }
@@ -2202,10 +2965,20 @@ pub fn _image_tag(c: &_Ctx) -> HR<(Option<String>, String)> {
 }
 
 pub fn _build_selection(c: &_Ctx, ledger: &J) -> HR<J> {
-    let sel_ledger = if ledger.is_dict() && ledger["dockerfile"].truthy() { ledger["dockerfile"].display() } else { String::new() };
-    let sel_env = c.env.get("BUILD_DOCKERFILE").map(J::display).unwrap_or_default();
+    let sel_ledger = if ledger.is_dict() && ledger["dockerfile"].truthy() {
+        ledger["dockerfile"].display()
+    } else {
+        String::new()
+    };
+    let sel_env = c
+        .env
+        .get("BUILD_DOCKERFILE")
+        .map(J::display)
+        .unwrap_or_default();
     let compose_df = match &c.compose_path {
-        Some(cp) => c.sf("compose_default")?.compose_default(cp, "BUILD_DOCKERFILE")?,
+        Some(cp) => c
+            .sf("compose_default")?
+            .compose_default(cp, "BUILD_DOCKERFILE")?,
         None => None,
     };
     if !sel_ledger.is_empty() && !sel_env.is_empty() && sel_ledger != sel_env {
@@ -2221,18 +2994,38 @@ pub fn _build_selection(c: &_Ctx, ledger: &J) -> HR<J> {
     }
     let bi = {
         let b = g(&c.ev, "build_identity");
-        if b.truthy() { b } else { J::dict() }
+        if b.truthy() {
+            b
+        } else {
+            J::dict()
+        }
     };
-    let src = if bi.is_dict() && bi["source"].truthy() { bi["source"].clone() } else { J::dict() };
-    let bi_src = if src["dockerfile"].truthy() { src["dockerfile"].display() } else { String::new() };
-    let sel_hist = if bi_src.contains(crate::evidence::HISTORY_TRACK_MARK) && bi["dockerfile"].truthy() { bi["dockerfile"].display() } else { String::new() };
+    let src = if bi.is_dict() && bi["source"].truthy() {
+        bi["source"].clone()
+    } else {
+        J::dict()
+    };
+    let bi_src = if src["dockerfile"].truthy() {
+        src["dockerfile"].display()
+    } else {
+        String::new()
+    };
+    let sel_hist =
+        if bi_src.contains(crate::evidence::HISTORY_TRACK_MARK) && bi["dockerfile"].truthy() {
+            bi["dockerfile"].display()
+        } else {
+            String::new()
+        };
     let image_hist_src = format!("image-history:{bi_src}");
     let mut chosen: Option<(String, String)> = None;
     for (val, s) in [
         (sel_ledger.clone(), "build-ledger.dockerfile".to_string()),
         (sel_env.clone(), "cell-env:BUILD_DOCKERFILE".to_string()),
         (sel_hist, image_hist_src),
-        (compose_df.clone().unwrap_or_default(), "compose-default:BUILD_DOCKERFILE".to_string()),
+        (
+            compose_df.clone().unwrap_or_default(),
+            "compose-default:BUILD_DOCKERFILE".to_string(),
+        ),
     ] {
         if !val.is_empty() {
             chosen = Some((val, s));
@@ -2252,16 +3045,27 @@ pub fn _build_selection(c: &_Ctx, ledger: &J) -> HR<J> {
     if dockerfile.contains('/') || dockerfile.starts_with('.') {
         return core::fail(
             "HINT_BUILD_SELECTOR_INVALID",
-            format!("Dockerfile 선택자는 빌드 컨텍스트 안 파일 이름이어야 한다: {}", crate::value::py_repr(&dockerfile)),
+            format!(
+                "Dockerfile 선택자는 빌드 컨텍스트 안 파일 이름이어야 한다: {}",
+                crate::value::py_repr(&dockerfile)
+            ),
             None,
         );
     }
     let (image, image_source) = _image_tag(c)?;
-    let track = if dockerfile == "Dockerfile" { "wheel" } else { "source-build" };
+    let track = if dockerfile == "Dockerfile" {
+        "wheel"
+    } else {
+        "source-build"
+    };
     if ledger.is_dict() && ledger["track"].truthy() && ledger["track"] != J::from(track) {
         return core::fail(
             "HINT_BUILD_TRACK_MISMATCH",
-            format!("원장 track={} 와 Dockerfile 파생 track={} 가 다르다.", ledger["track"].repr(), crate::value::py_repr(track)),
+            format!(
+                "원장 track={} 와 Dockerfile 파생 track={} 가 다르다.",
+                ledger["track"].repr(),
+                crate::value::py_repr(track)
+            ),
             None,
         );
     }
@@ -2273,9 +3077,14 @@ pub fn _build_selection(c: &_Ctx, ledger: &J) -> HR<J> {
 
 // ── 원장 관측 ───────────────────────────────────────────────────────────────────────────────
 /// hintlib/artifacts.py:1387 _ROLE_KEYS (python literal as JSON)
-pub fn _ROLE_KEYS() -> &'static J {
+pub fn _role_keys() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
-    CELL.get_or_init(|| crate::value::loads("{\"main\": \"main\", \"master\": \"main\", \"sub\": \"sub\", \"slave\": \"sub\"}").expect("constant"))
+    CELL.get_or_init(|| {
+        crate::value::loads(
+            "{\"main\": \"main\", \"master\": \"main\", \"sub\": \"sub\", \"slave\": \"sub\"}",
+        )
+        .expect("constant")
+    })
 }
 
 pub fn _ledgers_in_attestation(att: &J) -> HR<(J, i64)> {
@@ -2285,7 +3094,7 @@ pub fn _ledgers_in_attestation(att: &J) -> HR<(J, i64)> {
         let mut items: Vec<(&str, &J)> = nodes.iter().collect();
         items.sort_by(|a, b| a.0.cmp(b.0));
         for (n, doc) in items {
-            let Some(role) = _ROLE_KEYS().get_str(n) else {
+            let Some(role) = _role_keys().get_str(n) else {
                 dropped += 1;
                 continue;
             };
@@ -2300,7 +3109,11 @@ pub fn _ledgers_in_attestation(att: &J) -> HR<(J, i64)> {
 pub fn _attestation_ref(c: &_Ctx) -> HR<String> {
     let att = g(&c.ev, "attestation");
     if att.is_dict() {
-        if let Some(p) = att["_path"].as_str().map(py_strip).filter(|p| !p.is_empty()) {
+        if let Some(p) = att["_path"]
+            .as_str()
+            .map(py_strip)
+            .filter(|p| !p.is_empty())
+        {
             return Ok(p.to_string());
         }
         if let Some(s) = att["_source"].as_str().filter(|s| !py_strip(s).is_empty()) {
@@ -2308,14 +3121,27 @@ pub fn _attestation_ref(c: &_Ctx) -> HR<String> {
         }
     }
     let seeds = g(&c.ev, "lineage_seeds");
-    if let Some(r) = seeds.get("attestation").and_then(J::as_str).filter(|r| !r.is_empty()) {
+    if let Some(r) = seeds
+        .get("attestation")
+        .and_then(J::as_str)
+        .filter(|r| !r.is_empty())
+    {
         return Ok(r.to_string());
     }
-    Ok(format!("output/{}/benchlog/attestation_{}.json{}", c.topo, c.cell, if att.is_dict() { "" } else { "(부재)" }))
+    Ok(format!(
+        "output/{}/benchlog/attestation_{}.json{}",
+        c.topo,
+        c.cell,
+        if att.is_dict() { "" } else { "(부재)" }
+    ))
 }
 
 pub fn _ledger_vllm_view(c: &_Ctx) -> HR<Option<J>> {
-    let Some((applied, _sel, ledger, _per)) = applied_memo(c, true).or_else(|| applied_memo(c, false)) else { return Ok(None) };
+    let Some((applied, _sel, ledger, _per)) =
+        applied_memo(c, true).or_else(|| applied_memo(c, false))
+    else {
+        return Ok(None);
+    };
     let ledger = ledger.unwrap_or(J::Null);
     if !ledger.is_dict() || !ledger["vllm"].is_dict() {
         return Ok(None);
@@ -2326,14 +3152,20 @@ pub fn _ledger_vllm_view(c: &_Ctx) -> HR<Option<J>> {
             v.insert(k, x.clone());
         }
     }
-    let src = if applied.truthy() { applied.get("source").cloned().unwrap_or(J::Null) } else { J::Null };
-    Ok(Some(jd! {"vllm" => J::Dict(v), "source" => src, "provenance" => ledger.get("provenance").cloned().unwrap_or(J::Null)}))
+    let src = if applied.truthy() {
+        applied.get("source").cloned().unwrap_or(J::Null)
+    } else {
+        J::Null
+    };
+    Ok(Some(
+        jd! {"vllm" => J::Dict(v), "source" => src, "provenance" => ledger.get("provenance").cloned().unwrap_or(J::Null)},
+    ))
 }
 
 re_static!(digest_re, r"sha256:[0-9a-f]{64}");
 
 /// `_observe_ledger(c)` → (main ledger, source, per-node ledgers, probe records).
-pub fn _observe_ledger(c: &_Ctx) -> HR<(Option<J>, Option<String>, J, Vec<J>)> {
+pub fn _observe_ledger(c: &_Ctx) -> HR<LedgerObservation> {
     let mut probes: Vec<J> = Vec::new();
     let att = g(&c.ev, "attestation");
     let mut per_node = J::dict();
@@ -2342,7 +3174,7 @@ pub fn _observe_ledger(c: &_Ctx) -> HR<(Option<J>, Option<String>, J, Vec<J>)> {
         let (pn, dropped) = _ledgers_in_attestation(&att)?;
         per_node = pn;
         let mut row = jd! {"tier" => "attestation", "ref" => r#ref.as_str(),
-            "result" => if per_node.truthy() { "observed" } else { "no-ledger(nodes.{main,sub}.build_ledger 없음 — 옛 이미지 또는 v1)" }};
+        "result" => if per_node.truthy() { "observed" } else { "no-ledger(nodes.{main,sub}.build_ledger 없음 — 옛 이미지 또는 v1)" }};
         if dropped != 0 {
             row.set("ignored_node_keys", dropped);
         }
@@ -2352,24 +3184,49 @@ pub fn _observe_ledger(c: &_Ctx) -> HR<(Option<J>, Option<String>, J, Vec<J>)> {
     }
     let want = if c.node == "sub" { "sub" } else { "main" };
     if let Some(l) = per_node.get(want) {
-        return Ok((Some(l.clone()), Some(format!("attestation:{}#{want}", r#ref)), per_node.clone(), probes));
+        return Ok((
+            Some(l.clone()),
+            Some(format!("attestation:{}#{want}", r#ref)),
+            per_node.clone(),
+            probes,
+        ));
     }
     if per_node.truthy() {
-        let mut roles: Vec<String> = per_node.as_dict().unwrap().keys().map(str::to_string).collect();
+        let mut roles: Vec<String> = per_node
+            .as_dict()
+            .unwrap()
+            .keys()
+            .map(str::to_string)
+            .collect();
         roles.sort();
         let last = probes.last_mut().unwrap();
-        last.set("result", format!("partial(원장 역할 {} — {want} 원장 없음 · 대리하지 않는다)", J::from(roles).repr()));
+        last.set(
+            "result",
+            format!(
+                "partial(원장 역할 {} — {want} 원장 없음 · 대리하지 않는다)",
+                J::from(roles).repr()
+            ),
+        );
     }
     if c.node == "sub" {
         let bi = g(&c.ev, "build_identity");
         let d = bi.get("image_digest").cloned().unwrap_or(J::Null);
-        let digest = if d.truthy() { d.display() } else { String::new() };
-        if _topology(&c.ev)? != "single" || !_local_image_owner(&c.repo, &c.ev)? || !digest_re().is_full(&digest) {
+        let digest = if d.truthy() {
+            d.display()
+        } else {
+            String::new()
+        };
+        if _topology(&c.ev)? != "single"
+            || !_local_image_owner(&c.repo, &c.ev)?
+            || !digest_re().is_full(&digest)
+        {
             probes.push(jd! {"tier" => "local-image", "result" => "skipped(node=sub — 로컬 소유·측정 digest 미확인 · 문서기반 회수만)"});
             return Ok((None, None, per_node, probes));
         }
     } else if c.node == "cluster" && !_local_image_owner(&c.repo, &c.ev)? {
-        probes.push(jd! {"tier" => "local-image", "result" => "skipped(cluster — 로컬 main 소유 미확인)"});
+        probes.push(
+            jd! {"tier" => "local-image", "result" => "skipped(cluster — 로컬 main 소유 미확인)"},
+        );
         return Ok((None, None, per_node, probes));
     } else if c.node != "sub" && c.node != "cluster" && !_local_image_owner(&c.repo, &c.ev)? {
         probes.push(jd! {"tier" => "local-image", "result" => "skipped(로컬 노드 소유 미확인)"});
@@ -2392,15 +3249,24 @@ pub fn _observe_ledger(c: &_Ctx) -> HR<(Option<J>, Option<String>, J, Vec<J>)> {
         let (data, got) = _cp_from_image(c, &image, LEDGER_IN_IMAGE)?;
         let data = data.and_then(|d| _j_bytes(&d));
         let Some(data) = data else {
-            let rm_note = got.split_once(" · ").map(|x| x.1.to_string()).unwrap_or_default();
-            let mut result = if got.starts_with("absent") { format!("no-ledger(이미지에 {LEDGER_IN_IMAGE} 없음 — docker cp)") } else { format!("docker-cp-failed({got})") };
+            let rm_note = got
+                .split_once(" · ")
+                .map(|x| x.1.to_string())
+                .unwrap_or_default();
+            let mut result = if got.starts_with("absent") {
+                format!("no-ledger(이미지에 {LEDGER_IN_IMAGE} 없음 — docker cp)")
+            } else {
+                format!("docker-cp-failed({got})")
+            };
             if !rm_note.is_empty() && got.starts_with("absent") {
                 result.push_str(&format!(" · ⚠ {rm_note}"));
             }
             probes.push(jd! {"tier" => "local-image", "image" => image.as_str(), "image_source" => image_src.as_str(), "method" => "docker create+cp(시작 ✗)", "result" => result});
             return Ok((None, None, per_node, probes));
         };
-        let doc = String::from_utf8(data).ok().and_then(|t| crate::value::loads(&t).ok());
+        let doc = String::from_utf8(data)
+            .ok()
+            .and_then(|t| crate::value::loads(&t).ok());
         let Some(doc) = doc.filter(J::is_dict) else {
             return core::fail(
                 "HINT_BUILD_LEDGER_UNREADABLE",
@@ -2417,7 +3283,21 @@ pub fn _observe_ledger(c: &_Ctx) -> HR<(Option<J>, Option<String>, J, Vec<J>)> {
             "result" => "skipped(local sub requires create/cp/rm probe capability; no image execution)"});
         return Ok((None, None, per_node, probes));
     }
-    let (cls, proc) = c.docker(&["run", "--rm", "--network", "none", "--pull", "never", "--entrypoint", "cat", &image, LEDGER_IN_IMAGE], true);
+    let (cls, proc) = c.docker(
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--pull",
+            "never",
+            "--entrypoint",
+            "cat",
+            &image,
+            LEDGER_IN_IMAGE,
+        ],
+        true,
+    );
     let proc = match (cls.as_str(), proc) {
         ("ok", Some(p)) => p,
         (cls, _) => {

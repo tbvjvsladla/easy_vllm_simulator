@@ -76,8 +76,9 @@ impl Map {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum J {
+    #[default]
     Null,
     Bool(bool),
     Int(i64),
@@ -88,12 +89,6 @@ pub enum J {
 }
 
 pub static NULL: J = J::Null;
-
-impl Default for J {
-    fn default() -> J {
-        J::Null
-    }
-}
 
 impl J {
     pub fn dict() -> J {
@@ -240,6 +235,11 @@ impl J {
             _ => 0,
         }
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Python type name (`type(x).__name__`).
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -266,7 +266,10 @@ impl J {
                 format!("[{}]", parts.join(", "))
             }
             J::Dict(m) => {
-                let parts: Vec<String> = m.0.iter().map(|(k, v)| format!("{}: {}", py_repr(k), v.repr())).collect();
+                let parts: Vec<String> =
+                    m.0.iter()
+                        .map(|(k, v)| format!("{}: {}", py_repr(k), v.repr()))
+                        .collect();
                 format!("{{{}}}", parts.join(", "))
             }
         }
@@ -418,7 +421,9 @@ pub fn from_value(v: &Value) -> J {
 /// `json.loads(text)` over the native reader (RFC 8259 only: `NaN`/`Infinity` and out-of-range numbers are errors,
 /// h11); the error text is serde_json's, not Python's `JSONDecodeError`.
 pub fn loads(text: &str) -> Result<J, String> {
-    serde_json::from_str::<Value>(text).map(|v| from_value(&v)).map_err(|e| e.to_string())
+    serde_json::from_str::<Value>(text)
+        .map(|v| from_value(&v))
+        .map_err(|e| e.to_string())
 }
 
 /// The one YAML document of `text` as a `J`, read by the shared native YAML layer; a value JSON cannot hold, or a
@@ -441,7 +446,13 @@ pub struct Dump {
 
 impl Dump {
     /// `json.dumps(x)` defaults (`ensure_ascii=True`, `", "`/`": "`).
-    pub const DEFAULT: Dump = Dump { indent: None, item_sep: ", ", key_sep: ": ", ensure_ascii: true, sort_keys: false };
+    pub const DEFAULT: Dump = Dump {
+        indent: None,
+        item_sep: ", ",
+        key_sep: ": ",
+        ensure_ascii: true,
+        sort_keys: false,
+    };
 }
 
 /// `json.dumps(x)`.
@@ -451,22 +462,55 @@ pub fn dumps_default(v: &J) -> String {
 
 /// `json.dumps(x, ensure_ascii=False)`.
 pub fn dumps_unicode(v: &J) -> String {
-    dumps_with(v, Dump { ensure_ascii: false, ..Dump::DEFAULT })
+    dumps_with(
+        v,
+        Dump {
+            ensure_ascii: false,
+            ..Dump::DEFAULT
+        },
+    )
 }
 
 /// `json.dumps(x, ensure_ascii=False, indent=2)` (Python: with indent, the item separator is `","`).
 pub fn dumps_pretty(v: &J) -> String {
-    dumps_with(v, Dump { indent: Some(2), item_sep: ",", key_sep: ": ", ensure_ascii: false, sort_keys: false })
+    dumps_with(
+        v,
+        Dump {
+            indent: Some(2),
+            item_sep: ",",
+            key_sep: ": ",
+            ensure_ascii: false,
+            sort_keys: false,
+        },
+    )
 }
 
 /// `json.dumps(x, ensure_ascii=False, indent=2, sort_keys=True)`.
 pub fn dumps_pretty_sorted(v: &J) -> String {
-    dumps_with(v, Dump { indent: Some(2), item_sep: ",", key_sep: ": ", ensure_ascii: false, sort_keys: true })
+    dumps_with(
+        v,
+        Dump {
+            indent: Some(2),
+            item_sep: ",",
+            key_sep: ": ",
+            ensure_ascii: false,
+            sort_keys: true,
+        },
+    )
 }
 
 /// `json.dumps(x, ensure_ascii=False, separators=(",", ":"), sort_keys=True)`.
 pub fn dumps_tight_sorted(v: &J) -> String {
-    dumps_with(v, Dump { indent: None, item_sep: ",", key_sep: ":", ensure_ascii: false, sort_keys: true })
+    dumps_with(
+        v,
+        Dump {
+            indent: None,
+            item_sep: ",",
+            key_sep: ":",
+            ensure_ascii: false,
+            sort_keys: true,
+        },
+    )
 }
 
 pub fn dumps_with(v: &J, o: Dump) -> String {
@@ -564,7 +608,12 @@ fn write_str(out: &mut String, s: &str, ascii: bool) {
                 let cp = c as u32;
                 if cp > 0xFFFF {
                     let v = cp - 0x10000;
-                    let _ = write!(out, "\\u{:04x}\\u{:04x}", 0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF));
+                    let _ = write!(
+                        out,
+                        "\\u{:04x}\\u{:04x}",
+                        0xD800 + (v >> 10),
+                        0xDC00 + (v & 0x3FF)
+                    );
                 } else {
                     let _ = write!(out, "\\u{:04x}", cp);
                 }

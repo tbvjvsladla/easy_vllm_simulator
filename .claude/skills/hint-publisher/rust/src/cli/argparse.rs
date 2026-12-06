@@ -327,7 +327,6 @@ impl Parser {
         Ok(extras)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn consume_optional(
         &self,
         start: usize,
@@ -407,7 +406,6 @@ impl Parser {
         Ok(stop)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn consume_positionals(
         &self,
         start: usize,
@@ -434,7 +432,6 @@ impl Parser {
         Ok(start + n)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn take_action(
         &self,
         ai: usize,

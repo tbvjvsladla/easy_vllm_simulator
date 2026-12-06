@@ -12,13 +12,22 @@ mod a1 {
         v.iter().map(|x| x.to_string()).collect()
     }
 
-    fn runner() -> (Rc<a::_ProbeOnlyRunner>, Rc<RefCell<Vec<Vec<String>>>>) {
+    type DockerCalls = Rc<RefCell<Vec<Vec<String>>>>;
+    fn runner() -> (Rc<a::_ProbeOnlyRunner>, DockerCalls) {
         let calls: Rc<RefCell<Vec<Vec<String>>>> = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
         let real: a::RealRun = Rc::new(move |argv: &[String], _t: u64| -> Result<Proc, RunFail> {
             log.borrow_mut().push(argv.to_vec());
-            let out = if argv.get(1).map(String::as_str) == Some("create") { format!("noise\n{}\n", "c".repeat(12) + &"0".repeat(52)) } else { String::new() };
-            Ok(Proc { returncode: 0, stdout: out, stderr: String::new() })
+            let out = if argv.get(1).map(String::as_str) == Some("create") {
+                format!("noise\n{}\n", "c".repeat(12) + &"0".repeat(52))
+            } else {
+                String::new()
+            };
+            Ok(Proc {
+                returncode: 0,
+                stdout: out,
+                stderr: String::new(),
+            })
         });
         (a::_probe_only_runner(Some(real)).unwrap(), calls)
     }
@@ -46,14 +55,50 @@ mod a1 {
         }
         assert!(calls.borrow().is_empty());
         // allowed: inspect · history · create with both flags → its container may be cp'd and rm'd
-        for argv in [s(&["docker", "image", "inspect", "x"]), s(&["docker", "history", "x"])] {
+        for argv in [
+            s(&["docker", "image", "inspect", "x"]),
+            s(&["docker", "history", "x"]),
+        ] {
             assert_eq!(r.run(&argv, 60).unwrap().returncode, 0);
         }
-        assert_eq!(r.run(&s(&["docker", "create", "--pull=never", "--network", "none", "img"]), 60).unwrap().returncode, 0);
-        assert_eq!(r.run(&s(&["docker", "cp", "-L", &format!("{cid}:/x"), "/tmp/y"]), 60).unwrap().returncode, 0);
-        assert_eq!(r.run(&s(&["docker", "rm", "-v", &cid]), 60).unwrap().returncode, 0);
+        assert_eq!(
+            r.run(
+                &s(&[
+                    "docker",
+                    "create",
+                    "--pull=never",
+                    "--network",
+                    "none",
+                    "img"
+                ]),
+                60
+            )
+            .unwrap()
+            .returncode,
+            0
+        );
+        assert_eq!(
+            r.run(
+                &s(&["docker", "cp", "-L", &format!("{cid}:/x"), "/tmp/y"]),
+                60
+            )
+            .unwrap()
+            .returncode,
+            0
+        );
+        assert_eq!(
+            r.run(&s(&["docker", "rm", "-v", &cid]), 60)
+                .unwrap()
+                .returncode,
+            0
+        );
         // removed → no longer ours
-        assert_eq!(r.run(&s(&["docker", "rm", "-v", &cid]), 60).unwrap().returncode, 125);
+        assert_eq!(
+            r.run(&s(&["docker", "rm", "-v", &cid]), 60)
+                .unwrap()
+                .returncode,
+            125
+        );
         assert_eq!(calls.borrow().len(), 5);
     }
 
@@ -61,19 +106,38 @@ mod a1 {
     fn closures_do_not_declare_probe_and_read_only_refuses_run() {
         let f = |_: &[String], _: u64| -> Result<Proc, RunFail> { Err(RunFail::Timeout) };
         assert!(!f.image_probe());
-        let ro = a::_DockerReadOnly { real: Some(Rc::new(|_: &[String], _: u64| Ok(Proc::default()))) };
+        let ro = a::_DockerReadOnly {
+            real: Some(Rc::new(|_: &[String], _: u64| Ok(Proc::default()))),
+        };
         assert!(!ro.image_probe());
         let p = ro.run(&s(&["docker", "run", "x"]), 60).unwrap();
-        assert_eq!((p.returncode, p.stderr.as_str()), (125, "hint.sh --docker-read-only: 이미지 실행(원장 탐침) 거부"));
-        assert_eq!(ro.run(&s(&["docker", "history", "x"]), 60).unwrap().returncode, 0);
+        assert_eq!(
+            (p.returncode, p.stderr.as_str()),
+            (
+                125,
+                "hint.sh --docker-read-only: 이미지 실행(원장 탐침) 거부"
+            )
+        );
+        assert_eq!(
+            ro.run(&s(&["docker", "history", "x"]), 60)
+                .unwrap()
+                .returncode,
+            0
+        );
     }
 
     #[test]
     fn bytes_codec_and_memo_keys() {
         let b = a::_bytes_j(&[0, 255, 16]);
         assert_eq!(a::_j_bytes(&b), Some(vec![0, 255, 16]));
-        assert_eq!(a::_Ctx::memo_key(&hintlib::jl!["applied", true]), "applied\u{1f}True");
-        assert_eq!(a::_Ctx::memo_key(&hintlib::value::J::from("layers")), "layers");
+        assert_eq!(
+            a::_Ctx::memo_key(&hintlib::jl!["applied", true]),
+            "applied\u{1f}True"
+        );
+        assert_eq!(
+            a::_Ctx::memo_key(&hintlib::value::J::from("layers")),
+            "layers"
+        );
     }
 }
 
@@ -99,11 +163,25 @@ mod a2 {
         let sh = a::_script_shape(LOUD60).unwrap();
         // a grep inside `if` is a tripwire, not an applied marker; the heredoc body is not shell code
         assert_eq!(sh["markers"].len(), 1);
-        assert_eq!(sh["markers"][0]["path"].display(), "/workspace/vllm-src/vllm/a.py");
+        assert_eq!(
+            sh["markers"][0]["path"].display(),
+            "/workspace/vllm-src/vllm/a.py"
+        );
         assert!(sh["errexit"].truthy() && sh["exits"].items().is_empty());
-        let ev = a::_script_shape("#!/bin/bash\nset -e\neval 'exit 0'\n[ -f /x ] || exit 1\n").unwrap();
-        assert_eq!(ev["exits"].items().iter().map(|e| e["code"].display()).collect::<Vec<_>>(), vec!["0"]);
-        let sw = a::_script_shape("#!/bin/bash\nset -e\nrm -rf /t || true\nV=\"$(grep x /f || true)\"\nfoo || true\n").unwrap();
+        let ev =
+            a::_script_shape("#!/bin/bash\nset -e\neval 'exit 0'\n[ -f /x ] || exit 1\n").unwrap();
+        assert_eq!(
+            ev["exits"]
+                .items()
+                .iter()
+                .map(|e| e["code"].display())
+                .collect::<Vec<_>>(),
+            vec!["0"]
+        );
+        let sw = a::_script_shape(
+            "#!/bin/bash\nset -e\nrm -rf /t || true\nV=\"$(grep x /f || true)\"\nfoo || true\n",
+        )
+        .unwrap();
         assert_eq!(sw["swallow"], jl![5]);
         assert!(!a::_script_shape("#!/bin/bash\nset -e\nset +e\n").unwrap()["errexit"].truthy());
     }
@@ -112,41 +190,83 @@ mod a2 {
     fn self_gate_and_reconstruct() {
         let g = a::_self_gate(GATE50).unwrap().unwrap();
         assert_eq!(g["guards"], jl!["SM12X_PORT"]);
-        assert!(a::_self_gate("#!/bin/bash\nrm -rf /x\n: \"${A:=0}\"\nif [ \"$A\" != \"1\" ]; then\n exit 0\nfi\n").unwrap().is_none());
+        assert!(a::_self_gate(
+            "#!/bin/bash\nrm -rf /x\n: \"${A:=0}\"\nif [ \"$A\" != \"1\" ]; then\n exit 0\nfi\n"
+        )
+        .unwrap()
+        .is_none());
         let none = env_ok(J::Null);
-        assert_eq!(res(&a::_reconstruct("50", GATE50, "pre", &jd! {"SM12X_PORT" => "0"}, &none).unwrap()).0, "skipped");
+        assert_eq!(
+            res(&a::_reconstruct("50", GATE50, "pre", &jd! {"SM12X_PORT" => "0"}, &none).unwrap())
+                .0,
+            "skipped"
+        );
         // `:=` fills an empty arg with the default (0 → skip); a missing arg = unobserved
-        assert_eq!(res(&a::_reconstruct("50", GATE50, "pre", &jd! {"SM12X_PORT" => ""}, &none).unwrap()).0, "skipped");
-        assert_eq!(res(&a::_reconstruct("50", GATE50, "pre", &J::dict(), &none).unwrap()).0, "unobserved");
-        let r56 = a::_reconstruct("56", TWO56, "pre", &jd! {"FX_OPEN" => "1", "FX_SHUT" => "0"}, &none).unwrap();
+        assert_eq!(
+            res(&a::_reconstruct("50", GATE50, "pre", &jd! {"SM12X_PORT" => ""}, &none).unwrap()).0,
+            "skipped"
+        );
+        assert_eq!(
+            res(&a::_reconstruct("50", GATE50, "pre", &J::dict(), &none).unwrap()).0,
+            "unobserved"
+        );
+        let r56 = a::_reconstruct(
+            "56",
+            TWO56,
+            "pre",
+            &jd! {"FX_OPEN" => "1", "FX_SHUT" => "0"},
+            &none,
+        )
+        .unwrap();
         assert!(r56["reason"].display().contains("전부 열리지는"));
         let probe = jd! {"ran" => true, "files" => jd! {"/workspace/vllm-src/vllm/a.py" => "anchor  # [port:60-fx]\n"}, "modules" => J::dict()};
         assert_eq!(
             res(&a::_reconstruct("60", LOUD60, "pre", &J::dict(), &env_ok(probe)).unwrap()),
-            ("applied".to_string(), "reconstructed(fail-loud+built)".to_string())
+            (
+                "applied".to_string(),
+                "reconstructed(fail-loud+built)".to_string()
+            )
         );
         let missing = jd! {"ran" => true, "files" => jd! {"/workspace/vllm-src/vllm/a.py" => "anchor\n"}, "modules" => J::dict()};
         let r = a::_reconstruct("60", LOUD60, "pre", &J::dict(), &env_ok(missing)).unwrap();
-        assert!(r["result"].display() == "unobserved" && r["reason"].display().contains("선언 마커 부재"));
+        assert!(
+            r["result"].display() == "unobserved"
+                && r["reason"].display().contains("선언 마커 부재")
+        );
         let noid = jd! {"loop" => jl![true, "l"], "image_exists" => true, "identity_ok" => false};
         let r = a::_reconstruct("60", LOUD60, "pre", &J::dict(), &noid).unwrap();
-        assert!(r["result"].display() == "unobserved" && r["reason"].display().contains("--docker-read-only"));
-        let trap = a::_reconstruct("71", "#!/bin/bash\nset -e\ntrap 'exit 0' ERR\npython3 /x.py\n", "pre", &J::dict(), &env_ok(J::Null)).unwrap();
-        assert!(trap["result"].display() == "unobserved" && trap["reason"].display().contains("trap"));
+        assert!(
+            r["result"].display() == "unobserved"
+                && r["reason"].display().contains("--docker-read-only")
+        );
+        let trap = a::_reconstruct(
+            "71",
+            "#!/bin/bash\nset -e\ntrap 'exit 0' ERR\npython3 /x.py\n",
+            "pre",
+            &J::dict(),
+            &env_ok(J::Null),
+        )
+        .unwrap();
+        assert!(
+            trap["result"].display() == "unobserved" && trap["reason"].display().contains("trap")
+        );
     }
 
     #[test]
     fn ledger_rows_and_labels() {
         let rows = a::_ledger_rows(&jd! {"patches" => jl![
-            jd! {"phase" => "post", "file" => "b.sh", "result" => "applied"},
-            jd! {"phase" => "pre", "file" => "a.sh", "result" => "odd"}]})
+        jd! {"phase" => "post", "file" => "b.sh", "result" => "applied"},
+        jd! {"phase" => "pre", "file" => "a.sh", "result" => "odd"}]})
         .unwrap();
         assert_eq!(rows[0]["phase"].display(), "pre");
         assert_eq!(rows[0]["result"].display(), "unobserved");
         assert!(a::_post_label(&rows[1]).unwrap()["shared_image_input"].truthy());
         assert_eq!(
             a::_docker_triplet_env_shape("QUANT_MODEL_PATH=/q\n").unwrap(),
-            ("QUANT_MODEL_PATH=<manifest.quant_model_path>\n".to_string(), true)
+            (
+                "QUANT_MODEL_PATH=<manifest.quant_model_path>\n".to_string(),
+                true
+            )
         );
     }
 }
@@ -182,13 +302,22 @@ mod image_git_release {
         let o = Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"])
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         o
     }
 
@@ -211,12 +340,23 @@ mod image_git_release {
                     return Ok(p);
                 }
             }
-            let ok = |out: &str| Ok(Proc { returncode: 0, stdout: out.to_string(), stderr: String::new() });
+            let ok = |out: &str| {
+                Ok(Proc {
+                    returncode: 0,
+                    stdout: out.to_string(),
+                    stderr: String::new(),
+                })
+            };
             match args[0].as_str() {
                 "create" => ok(&"a".repeat(64)),
                 "cp" => {
                     let src = self.repo.borrow().join(".git");
-                    let st = Command::new("cp").arg("-a").arg(&src).arg(args.last().unwrap()).status().unwrap();
+                    let st = Command::new("cp")
+                        .arg("-a")
+                        .arg(&src)
+                        .arg(args.last().unwrap())
+                        .status()
+                        .unwrap();
                     assert!(st.success());
                     ok("")
                 }
@@ -249,26 +389,50 @@ mod image_git_release {
         std::fs::create_dir_all(sf.parent().unwrap()).unwrap();
         std::fs::copy(own.join(core::REL_SLAVE_FORWARD), &sf).unwrap();
         let repo = root.join("upstream");
-        let o = Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap();
+        let o = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()
+            .unwrap();
         assert!(o.success());
         git(&repo, &["commit", "--allow-empty", "-qm", "fixture"]);
         git(&repo, &["tag", "v1.2.3"]);
-        let sha = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().to_string();
+        let sha = String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout)
+            .unwrap()
+            .trim()
+            .to_string();
         let ev = jd! {"build_identity" => jd! {"vllm_ref" => sha.as_str(), "vllm_sha" => sha.as_str(),
-            "vllm_repo" => "https://github.com/vllm-project/vllm.git", "image_digest" => format!("sha256:{}", "a".repeat(64)),
-            "track" => "source-build", "source" => J::dict()},
-            // `cell`: the mocked Python `_ctx` skipped cell validation — the Rust context needs one
-            "cell" => "fixture", "attestation" => J::Null, "node" => "sub", "topology" => "single",
-            "manifest" => jd! {"topology" => "single", "self_role" => "sub"}};
-        T { _tmp: tmp, root, repo: Rc::new(RefCell::new(repo)), sha, ev, calls: Rc::default(), probe: Rc::new(Cell::new(true)), hook: None }
+        "vllm_repo" => "https://github.com/vllm-project/vllm.git", "image_digest" => format!("sha256:{}", "a".repeat(64)),
+        "track" => "source-build", "source" => J::dict()},
+        // `cell`: the mocked Python `_ctx` skipped cell validation — the Rust context needs one
+        "cell" => "fixture", "attestation" => J::Null, "node" => "sub", "topology" => "single",
+        "manifest" => jd! {"topology" => "single", "self_role" => "sub"}};
+        T {
+            _tmp: tmp,
+            root,
+            repo: Rc::new(RefCell::new(repo)),
+            sha,
+            ev,
+            calls: Rc::default(),
+            probe: Rc::new(Cell::new(true)),
+            hook: None,
+        }
     }
 
     impl T {
         fn runner(&self) -> Rc<dyn DockerRunner> {
-            Rc::new(Fake { repo: self.repo.clone(), calls: self.calls.clone(), probe: self.probe.clone(), hook: self.hook.clone() })
+            Rc::new(Fake {
+                repo: self.repo.clone(),
+                calls: self.calls.clone(),
+                probe: self.probe.clone(),
+                hook: self.hook.clone(),
+            })
         }
         fn self_node(&self, node: Option<&str>) {
-            evidence::_self_node_cache_put(&core::posix(&self.root), Some((node.map(str::to_string), "fixture".into())));
+            evidence::_self_node_cache_put(
+                &core::posix(&self.root),
+                Some((node.map(str::to_string), "fixture".into())),
+            );
         }
         /// `probe()` — `_ctx` → fake runner · `_self_node` → ("sub", "fixture").
         fn probe(&mut self) -> hintlib::core::HR<()> {
@@ -280,10 +444,17 @@ mod image_git_release {
             a::bind_image_git_release_with(&self.root.clone(), &mut self.ev, Some(r))
         }
         fn tag(&self) -> Option<String> {
-            self.ev["build_identity"].get("image_git_exact_tag").map(J::display)
+            self.ev["build_identity"]
+                .get("image_git_exact_tag")
+                .map(J::display)
         }
         fn pop_tag(&mut self) {
-            self.ev.get_mut("build_identity").unwrap().as_dict_mut().unwrap().remove("image_git_exact_tag");
+            self.ev
+                .get_mut("build_identity")
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .remove("image_git_exact_tag");
         }
         fn verbs(&self) -> Vec<String> {
             self.calls.borrow().iter().map(|c| c[0].clone()).collect()
@@ -292,7 +463,17 @@ mod image_git_release {
             self.ev.get_mut("build_identity").unwrap().set(k, v);
         }
         fn ctx(&self, runner: Rc<dyn DockerRunner>, node: &str) -> a::_Ctx {
-            let mut c = a::_Ctx::new(&self.root, &self.ev, Some(runner), None, None, None, "", "", node);
+            let mut c = a::_Ctx::new(
+                &self.root,
+                &self.ev,
+                Some(runner),
+                None,
+                None,
+                None,
+                "",
+                "",
+                node,
+            );
             c.default_runner.set(false);
             c.out = self.root.join("output");
             c
@@ -308,10 +489,19 @@ mod image_git_release {
         git(&up, &["tag", "-d", "v1.2.3"]);
         let partial = t.root.join("partial");
         let url = format!("file://{}", core::posix(&up));
-        let st = Command::new("git").args(["clone", "-q", "--filter=blob:none", "--no-checkout", &url]).arg(&partial).status().unwrap();
+        let st = Command::new("git")
+            .args(["clone", "-q", "--filter=blob:none", "--no-checkout", &url])
+            .arg(&partial)
+            .status()
+            .unwrap();
         assert!(st.success());
-        let packs: Vec<_> = std::fs::read_dir(partial.join(".git/objects/pack")).unwrap().flatten().collect();
-        assert!(packs.iter().any(|e| e.path().extension().is_some_and(|x| x == "promisor")));
+        let packs: Vec<_> = std::fs::read_dir(partial.join(".git/objects/pack"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(packs
+            .iter()
+            .any(|e| e.path().extension().is_some_and(|x| x == "promisor")));
         *t.repo.borrow_mut() = partial.clone();
         t.probe().unwrap();
         assert_eq!(t.tag().as_deref(), Some("v1.2.4"));
@@ -320,7 +510,10 @@ mod image_git_release {
         let marker = t.root.join("helper-ran");
         {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(partial.join(".git/config")).unwrap();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(partial.join(".git/config"))
+                .unwrap();
             write!(f, "\n[credential]\n helper = !touch {}\n[remote \"origin\"]\n uploadpack = touch {}\n", core::posix(&marker), core::posix(&marker)).unwrap();
         }
         let packed = partial.join(".git/packed-refs");
@@ -343,8 +536,14 @@ mod image_git_release {
         assert!(t.tag().is_none());
         assert!(!marker.exists());
         std::fs::write(&packed, &original).unwrap();
-        for e in std::fs::read_dir(partial.join(".git/objects/pack")).unwrap().flatten() {
-            if e.path().extension().is_some_and(|x| x == "pack" || x == "idx") {
+        for e in std::fs::read_dir(partial.join(".git/objects/pack"))
+            .unwrap()
+            .flatten()
+        {
+            if e.path()
+                .extension()
+                .is_some_and(|x| x == "pack" || x == "idx")
+            {
                 std::fs::remove_file(e.path()).unwrap();
             }
         }
@@ -356,11 +555,17 @@ mod image_git_release {
 
     fn ledger_hook(sha: &str, digest: &str, with_image: bool) -> (Hook, J) {
         let ledger = jd! {"provenance" => "measured(build-time, in-image)",
-            "vllm" => jd! {"git_sha" => sha, "describe" => "v1.2.3", "dist_version" => "1.2.4.dev0+gfixture"}, "patches" => J::list()};
+        "vllm" => jd! {"git_sha" => sha, "describe" => "v1.2.3", "dist_version" => "1.2.4.dev0+gfixture"}, "patches" => J::list()};
         let txt = hintlib::value::dumps_default(&ledger);
         let digest = digest.to_string();
         let h: Hook = Rc::new(move |args: &[String]| -> Option<Proc> {
-            let ok = |o: &str| Some(Proc { returncode: 0, stdout: o.to_string(), stderr: String::new() });
+            let ok = |o: &str| {
+                Some(Proc {
+                    returncode: 0,
+                    stdout: o.to_string(),
+                    stderr: String::new(),
+                })
+            };
             match args[0].as_str() {
                 "image" if with_image => ok(&digest),
                 "image" => ok("measured"),
@@ -368,7 +573,9 @@ mod image_git_release {
                     std::fs::write(args.last().unwrap(), &txt).unwrap();
                     ok("")
                 }
-                "create" | "cp" | "rm" if !with_image => panic!("read-only sub must not execute image"),
+                "create" | "cp" | "rm" if !with_image => {
+                    panic!("read-only sub must not execute image")
+                }
                 _ => None,
             }
         });
@@ -380,7 +587,10 @@ mod image_git_release {
         let mut t = setup();
         let digest = t.ev["build_identity"]["image_digest"].display();
         for (k, v) in [
-            ("declaration", jd! {"nodes" => jl![jd! {"node_id" => "sub", "role" => "sub"}]}),
+            (
+                "declaration",
+                jd! {"nodes" => jl![jd! {"node_id" => "sub", "role" => "sub"}]},
+            ),
             ("image_ledger", J::Null),
             ("resolve", J::Null),
             ("sources", J::dict()),
@@ -401,7 +611,9 @@ mod image_git_release {
         assert_eq!(probes.last().unwrap()["result"].display(), "observed");
         let v = t.verbs();
         assert_eq!(&v[v.len() - 3..], ["create", "cp", "rm"]);
-        assert!(v.iter().all(|x| ["image", "create", "cp", "rm"].contains(&x.as_str())));
+        assert!(v
+            .iter()
+            .all(|x| ["image", "create", "cp", "rm"].contains(&x.as_str())));
         evidence::bind_image_ledger_mut(&mut t.ev, &jd! {"vllm" => ledger["vllm"].clone(), "source" => source.as_str(), "provenance" => ledger["provenance"].clone()})
             .unwrap();
         let (version, where_) = evidence::_wheel_meta(&t.root, &t.ev).unwrap();
@@ -414,14 +626,23 @@ mod image_git_release {
     fn sub_ledger_remote_missing_digest_and_multi_sub_do_not_probe() {
         let mut t = setup();
         let digest = format!("sha256:{}", "a".repeat(64));
-        for (local, topology, dg) in [("main", "single", Some(digest.as_str())), ("sub", "single", None), ("sub", "multi", Some(digest.as_str()))] {
+        for (local, topology, dg) in [
+            ("main", "single", Some(digest.as_str())),
+            ("sub", "single", None),
+            ("sub", "multi", Some(digest.as_str())),
+        ] {
             t.ev.set("topology", topology);
             t.bi_set("image_digest", J::from(dg));
             t.self_node(Some(local));
             let c = t.ctx(t.runner(), "sub");
             let (ledger, _, _, probes) = a::_observe_ledger(&c).unwrap();
             assert!(ledger.is_none());
-            assert!(probes.last().unwrap()["result"].display().starts_with("skipped"), "{local} {topology}");
+            assert!(
+                probes.last().unwrap()["result"]
+                    .display()
+                    .starts_with("skipped"),
+                "{local} {topology}"
+            );
         }
         t.ev.set("node", "main");
         t.ev.set("topology", "multi");
@@ -429,7 +650,9 @@ mod image_git_release {
         let c = t.ctx(t.runner(), "main");
         let (ledger, _, _, probes) = a::_observe_ledger(&c).unwrap();
         assert!(ledger.is_none());
-        assert!(probes.last().unwrap()["result"].display().starts_with("skipped"));
+        assert!(probes.last().unwrap()["result"]
+            .display()
+            .starts_with("skipped"));
         assert!(t.calls.borrow().is_empty());
     }
 
@@ -437,11 +660,17 @@ mod image_git_release {
     fn multi_sub_git_and_readonly_sub_ledger_never_run() {
         let mut t = setup();
         t.ev.set("topology", "multi");
-        t.ev.set("manifest", jd! {"topology" => "multi", "self_role" => "sub"});
+        t.ev.set(
+            "manifest",
+            jd! {"topology" => "multi", "self_role" => "sub"},
+        );
         t.probe().unwrap();
         assert!(t.calls.borrow().is_empty());
         t.ev.set("topology", "single");
-        t.ev.set("manifest", jd! {"topology" => "single", "self_role" => "sub"});
+        t.ev.set(
+            "manifest",
+            jd! {"topology" => "single", "self_role" => "sub"},
+        );
         t.probe.set(false);
         let digest = t.ev["build_identity"]["image_digest"].display();
         let (h, _) = ledger_hook(&t.sha, &digest, false);
@@ -451,17 +680,21 @@ mod image_git_release {
         let (ledger, _, _, probes) = a::_observe_ledger(&c).unwrap();
         assert!(ledger.is_none());
         assert!(t.verbs().iter().all(|x| x == "image"));
-        assert!(probes.last().unwrap()["result"].display().contains("no image execution"));
+        assert!(probes.last().unwrap()["result"]
+            .display()
+            .contains("no image execution"));
     }
 
     #[test]
     fn public_name_path_does_not_probe() {
         // translation: the Python mocks the whole `hint.cmd_name` input graph; the Rust fact is that `cmd_name` never reaches
         // `bind_image_git_release` (static: its body references no probe).
-        let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/ops.rs")).unwrap();
+        let src =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/ops.rs"))
+                .unwrap();
         let start = src.find("pub fn cmd_name(").expect("cmd_name");
         let rest = &src[start + 1..];
-        let end = rest.find("\npub fn ").map_or(rest.len(), |i| i);
+        let end = rest.find("\npub fn ").unwrap_or(rest.len());
         let body = &rest[..end];
         assert!(!body.contains("bind_image_git_release"));
     }
@@ -470,13 +703,24 @@ mod image_git_release {
     fn exact_bound_tag_and_no_image_start() {
         let mut t = setup();
         t.probe().unwrap();
-        assert_eq!(evidence::_prev_release(&t.ev).unwrap().as_deref(), Some("v1.2.3"));
+        assert_eq!(
+            evidence::_prev_release(&t.ev).unwrap().as_deref(),
+            Some("v1.2.3")
+        );
         let digest = t.ev["build_identity"]["image_digest"].display();
-        assert!(t.ev["build_identity"]["source"]["image_git_exact_tag"].display().contains(&digest));
+        assert!(t.ev["build_identity"]["source"]["image_git_exact_tag"]
+            .display()
+            .contains(&digest));
         assert_eq!(t.verbs(), ["create", "cp", "rm"]);
         let mut facts = t.ev["build_identity"].clone();
-        facts.set("prev_release", J::from(evidence::_prev_release(&t.ev).unwrap()));
-        assert_eq!(hintlib::naming::vllm_segment(&facts).unwrap().value, format!("1.2.3-g{}", &t.sha[..12]));
+        facts.set(
+            "prev_release",
+            J::from(evidence::_prev_release(&t.ev).unwrap()),
+        );
+        assert_eq!(
+            hintlib::naming::vllm_segment(&facts).unwrap().value,
+            format!("1.2.3-g{}", &t.sha[..12])
+        );
     }
 
     #[test]
@@ -528,7 +772,10 @@ mod image_git_release {
         let main_sub = jd! {"nodes" => jl![jd! {"node_id" => "primary-7", "role" => "main"}, jd! {"node_id" => "sub", "role" => "sub"}]};
         t.ev.set("node", "cluster");
         t.ev.set("topology", "multi");
-        t.ev.set("manifest", jd! {"topology" => "multi", "self_role" => "main"});
+        t.ev.set(
+            "manifest",
+            jd! {"topology" => "multi", "self_role" => "main"},
+        );
         t.ev.set("declaration", main_sub.clone());
         t.probe_as(Some("primary-7")).unwrap();
         assert_eq!(t.tag().as_deref(), Some("v1.2.3"));
@@ -542,10 +789,16 @@ mod image_git_release {
         t.probe_as(Some("primary-7")).unwrap();
         assert!(t.calls.borrow().is_empty());
         t.ev.set("topology", "multi");
-        t.ev.set("declaration", jd! {"nodes" => jl![jd! {"node_id" => "primary-7", "role" => "sub"}]});
+        t.ev.set(
+            "declaration",
+            jd! {"nodes" => jl![jd! {"node_id" => "primary-7", "role" => "sub"}]},
+        );
         t.probe_as(Some("primary-7")).unwrap();
         assert!(t.calls.borrow().is_empty());
-        t.ev.set("declaration", jd! {"nodes" => jl![jd! {"node_id" => "sub", "role" => "main"}]});
+        t.ev.set(
+            "declaration",
+            jd! {"nodes" => jl![jd! {"node_id" => "sub", "role" => "main"}]},
+        );
         for manifest in [
             jd! {"topology" => "multi", "self_role" => "sub"},
             jd! {"topology" => "single", "self_role" => "main"},
@@ -557,14 +810,19 @@ mod image_git_release {
             t.probe_as(Some("sub")).unwrap();
             assert!(t.calls.borrow().is_empty());
         }
-        t.ev.set("manifest", jd! {"topology" => "multi", "self_role" => "main"});
+        t.ev.set(
+            "manifest",
+            jd! {"topology" => "multi", "self_role" => "main"},
+        );
         t.ev.set("declaration", main_sub.clone());
         t.ev.set("node", "sub");
         t.probe_as(Some("primary-7")).unwrap();
         assert!(t.calls.borrow().is_empty());
         t.ev.set("node", "cluster");
         let mut d = main_sub;
-        d.get_mut("nodes").unwrap().push(jd! {"node_id" => "other", "role" => "main"});
+        d.get_mut("nodes")
+            .unwrap()
+            .push(jd! {"node_id" => "other", "role" => "main"});
         t.ev.set("declaration", d);
         t.probe_as(Some("primary-7")).unwrap();
         assert!(t.calls.borrow().is_empty());
@@ -577,7 +835,11 @@ mod image_git_release {
         t.hook = Some(Rc::new(move |args: &[String]| -> Option<Proc> {
             if args[0] == "cp" {
                 std::os::unix::fs::symlink(&target, args.last().unwrap()).unwrap();
-                return Some(Proc { returncode: 0, stdout: String::new(), stderr: String::new() });
+                return Some(Proc {
+                    returncode: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
             }
             None
         }));
@@ -590,7 +852,11 @@ mod image_git_release {
     fn cleanup_failure_is_not_silently_accepted() {
         let mut t = setup();
         t.hook = Some(Rc::new(|args: &[String]| -> Option<Proc> {
-            (args[0] == "rm").then(|| Proc { returncode: 1, stdout: String::new(), stderr: "fixture removal refused".into() })
+            (args[0] == "rm").then(|| Proc {
+                returncode: 1,
+                stdout: String::new(),
+                stderr: "fixture removal refused".into(),
+            })
         }));
         let e = t.probe().unwrap_err();
         assert_eq!(e.code, "HINT_IMAGE_PROBE_CLEANUP_FAILED");
@@ -602,7 +868,10 @@ mod image_git_release {
     fn conflicting_ledger_describe_fails_closed() {
         let mut t = setup();
         t.probe().unwrap();
-        t.ev.set("attestation", jd! {"build_ledger" => jd! {"vllm" => jd! {"describe" => "v9.9.9"}}});
+        t.ev.set(
+            "attestation",
+            jd! {"build_ledger" => jd! {"vllm" => jd! {"describe" => "v9.9.9"}}},
+        );
         let e = evidence::_prev_release(&t.ev).unwrap_err();
         assert_eq!(e.code, "HINT_VLLM_INPUT_CONFLICT");
     }

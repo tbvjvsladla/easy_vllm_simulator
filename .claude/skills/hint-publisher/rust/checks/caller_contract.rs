@@ -53,16 +53,40 @@ fn catalog_classify_fields_for_the_closing_sequence() {
         let repo = s.0.to_str().unwrap();
         let out = hint(
             &s.0,
-            &["--repo", repo, "catalog", "classify", "--index", index.to_str().unwrap(), "--rc", rc],
+            &[
+                "--repo",
+                repo,
+                "catalog",
+                "classify",
+                "--index",
+                index.to_str().unwrap(),
+                "--rc",
+                rc,
+            ],
         );
-        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_string).collect::<Vec<_>>()
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
     };
-    std::fs::write(&index, r#"{"schema": 5, "hints": [{"tag": "hint/0.31.0/m-one/gb10-x/r1", "object": "present"}]}"#).unwrap();
+    std::fs::write(
+        &index,
+        r#"{"schema": 5, "hints": [{"tag": "hint/0.31.0/m-one/gb10-x/r1", "object": "present"}]}"#,
+    )
+    .unwrap();
     let none = classify("0");
     assert_eq!(none.len(), 2, "rc 0 gives the code and the count: {none:?}");
     let missing = none[0].clone();
-    assert!(missing.parse::<u8>().is_ok_and(|code| code > 0), "the first field is a non-zero exit code: {missing}");
+    assert!(
+        missing.parse::<u8>().is_ok_and(|code| code > 0),
+        "the first field is a non-zero exit code: {missing}"
+    );
     assert_eq!(none[1], "0", "no absent row is the count 0");
 
     std::fs::write(
@@ -71,8 +95,16 @@ fn catalog_classify_fields_for_the_closing_sequence() {
     )
     .unwrap();
     assert_eq!(classify("0"), [missing.clone(), "1".to_string()]);
-    assert_eq!(classify("1"), [missing.clone()], "a non-zero rc has no count field");
+    assert_eq!(
+        classify("1").as_slice(),
+        std::slice::from_ref(&missing),
+        "a non-zero rc has no count field"
+    );
 
     std::fs::remove_file(&index).unwrap();
-    assert_eq!(classify("0"), [missing], "an unreadable index leaves the count field empty");
+    assert_eq!(
+        classify("0"),
+        [missing],
+        "an unreadable index leaves the count field empty"
+    );
 }
