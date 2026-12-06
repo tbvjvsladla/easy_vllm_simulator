@@ -265,8 +265,9 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 `max_dispatches`는 과거 요청을 읽기 위한 호환 필드이며 새 요청에는 싣지 않는다. 누적 호출 횟수는
 관측 이력이고 Codex·Claude 어느 경로에서도 자동 재개의 한도가 아니다. 운영 서브 위임은 권한 인자를
 **생략**한다 — relay 가 워커 평면 설치값(`sub_node/codex.config.template.toml` `default_permissions`)에서
-파생하고 원장 attempt 에 `permission_source: provisioned` 를 남긴다(plan_26110216). 명시 인자는 하위호환이며
-설치값과 다르면 거부된다. 읽기 전용 카나리는 종전대로 `--sandbox-mode read-only`를 명시한다.
+파생하고 원장 attempt 에 `permission_source: provisioned` 를 남긴다(plan_26110216). 일반 `--permission-profile`은
+설치값과 일치해야 한다. 승인된 C22 서브 배달은 역할·정책 검증을 거쳐 명시한 `--permission-profile c22-b-sub`를 받는다.
+읽기 전용 카나리는 종전대로 `--sandbox-mode read-only`를 명시한다.
 main/sub의 기본 권한은 같은 built-in `:danger-full-access`다. 프로젝트 named 프로필은 승인된 C22 예외로 한정한다(h66·h75).
 메인 `.codex/config.toml`은 `c22-b-main`을 정의하고, 승인된 C22 서브 배달에는 `render_sub_env.sh --c22-b`가
 `c22-b-sub`를 렌더한다. 설정이 신뢰되지 않았거나 managed 정책이 거부하면 기존 request로 보고한다.
