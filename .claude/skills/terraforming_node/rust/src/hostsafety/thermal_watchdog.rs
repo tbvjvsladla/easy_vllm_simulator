@@ -446,7 +446,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
         }
     };
     if let Some(pidfile) = env("TW_PIDFILE").filter(|v| !v.is_empty()) {
-        let _ = std::fs::write(pidfile, format!("{}\n", std::process::id()));
+        if let Err(e) = std::fs::write(&pidfile, format!("{}\n", std::process::id())) {
+            eprintln!("{P} WARN PID 파일 기록 실패 {pidfile}: {e}");
+        }
     }
     if cfg.node_dir.is_empty() {
         println!(

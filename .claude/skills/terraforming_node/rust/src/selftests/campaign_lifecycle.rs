@@ -83,10 +83,11 @@ fn layout(root: &Path, bin: &Path) {
         &super::repo_root().join("campaigns/_template"),
         &root.join("campaigns/_template"),
     );
-    let _ = std::fs::copy(
+    std::fs::copy(
         super::repo_root().join("campaigns/README.md"),
         root.join("campaigns/README.md"),
-    );
+    )
+    .expect("campaigns README");
     // The declaration validator asks the schema engine's launcher to be present in the checkout (it validates in-process).
     let gate = ".claude/policies/runtime/completion_gate.sh";
     std::fs::create_dir_all(root.join(gate).parent().expect("parent")).expect("policies dir");

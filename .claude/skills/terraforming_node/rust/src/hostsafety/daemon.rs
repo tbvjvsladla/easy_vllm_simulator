@@ -94,7 +94,9 @@ pub fn emit_event(path: &str, source: &str, mode: &str, kind: &str, fragment: &s
             format!(",{fragment}")
         }
     );
-    let _ = append_event(Path::new(path), &line);
+    if let Err(e) = append_event(Path::new(path), &line) {
+        eprintln!("[watchdog] WARN 이벤트 기록 실패 {path}: {e}");
+    }
 }
 
 fn append_event(path: &Path, line: &str) -> io::Result<()> {

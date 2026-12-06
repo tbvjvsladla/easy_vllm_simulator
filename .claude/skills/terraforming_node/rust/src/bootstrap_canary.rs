@@ -914,13 +914,13 @@ fn nonempty_option(o: &Option<String>) -> bool {
     o.as_deref().is_some_and(|x| !x.is_empty())
 }
 
-fn token_hex16() -> String {
+fn token_hex16() -> Res<String> {
+    use std::io::Read;
     let mut b = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = f.read_exact(&mut b);
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| Exit::msg(format!("[canary] FAIL: could not read /dev/urandom: {e}")))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// `build_request(topology, manifest_path, **opts)` → the request dict (key order as the original builds it).
@@ -1094,7 +1094,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
                 "[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox",
             ));
         }
-        let t = permission_task(topology, &target, &token_hex16(), &o.provider);
+        let t = permission_task(topology, &target, &token_hex16()?, &o.provider);
         set(&mut req, "task", s(&t));
         set(
             &mut req,

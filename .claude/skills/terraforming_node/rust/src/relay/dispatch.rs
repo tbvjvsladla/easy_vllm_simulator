@@ -2532,7 +2532,6 @@ pub fn run_attempt(
     }
     let mut task = task0.to_string();
     let mut tried: Vec<String> = vec![];
-    let mut rc = 0;
     for step in 0..ladder.len() {
         let runner = ladder[(start + step) % ladder.len()].clone();
         let last = last_attempt(doc).cloned();
@@ -2581,7 +2580,7 @@ pub fn run_attempt(
                 pv::int(g(&continuation_instruction(&a.repo_root, doc)?, "attempt"));
             task = reconcile_first(a, doc)?;
         }
-        rc = run_attempt_once(a, doc, lp, &task, bud, resume_declared, &runner)?;
+        let mut rc = run_attempt_once(a, doc, lp, &task, bud, resume_declared, &runner)?;
         if a.emit_only {
             return Ok(rc);
         }
@@ -2684,7 +2683,6 @@ pub fn run_attempt(
             ));
         }
     }
-    let _ = rc;
     let n = attempts(doc).len() as i64;
     let lks = py_str(g(&last_known_session(doc), "session_id"));
     let lks_v = g(&last_known_session(doc), "session_id").clone();

@@ -665,9 +665,8 @@ fn native_effort(c: &mut Checks) {
         r#"{"intent": "probe", "capture_native_events": true}"#,
     );
     let calls = RefCell::new(vec![]);
-    let run = |argv: &[String], cwd: Option<&str>, t: Option<f64>| {
+    let run = |argv: &[String], _: Option<&str>, _: Option<f64>| {
         calls.borrow_mut().push(argv.to_vec());
-        let _ = (cwd, t);
         Ok(Completed {
             returncode: 0,
             stdout: b"Effort level: high".to_vec(),
@@ -1689,7 +1688,7 @@ fn instructions(c: &mut Checks) {
             String::new,
         );
     }
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).expect("remove request fixture");
     c.ck(
         "request file missing → unresolved",
         unresolved(&state),

@@ -962,12 +962,13 @@ fn self_test() -> i32 {
         );
         let lo_accept = canon_min + canon_margin;
         for (floor, want) in [(lo_accept - 1, INF), (lo_accept, canon_min)] {
-            let _ = std::fs::write(
+            let wrote_fixture = std::fs::write(
                 &bp,
                 format!("floor_mib={floor}\nexpires_epoch=9999999999\n"),
             );
             chk(
-                read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == want,
+                wrote_fixture.is_ok()
+                    && read_declared_ceiling_mib(td.path(), Some(1), &mut wall) == want,
                 &format!(
                     "하한 가드 경계 floor={floor} → {}",
                     if want == INF {

@@ -499,7 +499,9 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     };
     if let Ok(pidfile) = std::env::var("MEMWATCH_PIDFILE") {
         if !pidfile.is_empty() {
-            let _ = std::fs::write(pidfile, format!("{}\n", std::process::id()));
+            if let Err(e) = std::fs::write(&pidfile, format!("{}\n", std::process::id())) {
+                eprintln!("{P} WARN PID 파일 기록 실패 {pidfile}: {e}");
+            }
         }
     }
     if let Kind::Pgid { pgid, starttime } = &cfg.kind {

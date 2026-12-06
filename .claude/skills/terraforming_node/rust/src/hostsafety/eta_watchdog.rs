@@ -581,7 +581,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
         }
     };
     if let Some(pidfile) = env("MEMWATCH_PIDFILE").filter(|v| !v.is_empty()) {
-        let _ = std::fs::write(pidfile, format!("{}\n", std::process::id()));
+        if let Err(e) = std::fs::write(&pidfile, format!("{}\n", std::process::id())) {
+            eprintln!("{P} WARN PID 파일 기록 실패 {pidfile}: {e}");
+        }
     }
     let (settings, params_src) = match daemon::read_settings(&cfg.params_path) {
         Some(s) => (s, cfg.params_path.clone()),

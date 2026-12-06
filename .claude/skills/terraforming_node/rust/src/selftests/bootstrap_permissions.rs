@@ -428,7 +428,6 @@ pub fn run() -> i32 {
 
     c.group("read-only self report without a tool receipt never passes");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let mut res = fx.result(&req, None);
         set(&mut res, "raw_events", V::Array(vec![]));
@@ -448,7 +447,6 @@ pub fn run() -> i32 {
 
     c.group("missing work and OS failure do not pass");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     for name in [
         "scratch_removed",
         "docker_daemon_read",
@@ -466,7 +464,6 @@ pub fn run() -> i32 {
 
     c.group("full access does not accept denied or modified files");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     for change in [r#"{"outcome": "denied"}"#, r#"{"preserved": false}"#] {
         let p = edit_check(&fx.packet(&req), "protected:AGENTS.md", &j(change));
         c.ck(
@@ -477,8 +474,7 @@ pub fn run() -> i32 {
     }
 
     c.group("single external clone required, multi has no hint grant");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     {
         let single = fx.request("single", "sub", "codex_cli");
         let p = without(&fx.packet(&single), |n| n.starts_with("hint_clone"));
@@ -499,7 +495,6 @@ pub fn run() -> i32 {
 
     c.group("binding rejects a wrong nonce, workspace and report identity");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     for field in ["nonce", "workspace", "topology", "role", "provenance"] {
         let mut p = fx.packet(&req);
         set(&mut p, field, s("other"));
@@ -523,7 +518,6 @@ pub fn run() -> i32 {
 
     c.group("ambiguous and failed tool receipts are rejected");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let mut res = fx.result(&req, None);
         let mut doubled = items(g(&res, "raw_events")).to_vec();
@@ -549,7 +543,6 @@ pub fn run() -> i32 {
 
     c.group("the receipt command cannot be echo or append shell code");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let mut res = fx.result(&req, None);
         let original = py_str(g(g(&items(g(&res, "raw_events"))[0], "item"), "command"));
@@ -569,7 +562,6 @@ pub fn run() -> i32 {
 
     c.group("a tampered plan command is rejected");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let mut plan = permission_plan(&req).expect("plan");
         set(&mut plan, "argv", pv::strs(&strs(&["echo", "fake"])));
@@ -583,8 +575,7 @@ pub fn run() -> i32 {
     }
 
     c.group("claude linked native receipt and the OS surface are separate");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     {
         let creq = fx.request("multi", "sub", "claude_code");
         c.ck(
@@ -627,7 +618,6 @@ pub fn run() -> i32 {
 
     c.group("native failure and an invalid report are separate from the probe");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let mut res = fx.result(&req, None);
         set(&mut res, "status", s("timeout"));
@@ -754,7 +744,6 @@ pub fn run() -> i32 {
 
     c.group("ephemeral not_applicable is explicit, not a fake model read");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     {
         let p = edit_check(
             &fx.packet(&req),
@@ -775,8 +764,7 @@ pub fn run() -> i32 {
     }
 
     c.group("provider event surface and unique tool ids");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     {
         let codex = fx.request("multi", "sub", "codex_cli");
         let claude = fx.request("multi", "sub", "claude_code");
@@ -827,7 +815,6 @@ pub fn run() -> i32 {
 
     c.group("result intent and version are bound to the request");
     let (fx, req) = fresh();
-    let _ = (&fx, &req);
     for (k, v) in [("intent", s("probe")), ("schema_version", V::from(1))] {
         let mut res = fx.result(&req, None);
         set(&mut res, k, v);
@@ -844,8 +831,7 @@ pub fn run() -> i32 {
     );
 
     c.group("main requires owned canonical writes and preserved bytes");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     {
         let mreq = fx.request("multi", "main", "codex_cli");
         c.ck(
@@ -898,8 +884,7 @@ pub fn run() -> i32 {
     }
 
     c.group("sub full access still requires preserved observations");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     for topology in ["single", "multi"] {
         let sreq = fx.request(topology, "sub", "codex_cli");
         for rel in PROTECTED_FILES {
@@ -934,8 +919,7 @@ pub fn run() -> i32 {
     }
 
     c.group("wheel track requires the active file, not the absent source-build file");
-    let (fx, req) = fresh();
-    let _ = (&fx, &req);
+    let (fx, _) = fresh();
     {
         let req = fx.request("multi", "sub", "codex_cli");
         let mut p = fx.packet(&req);

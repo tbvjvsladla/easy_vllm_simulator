@@ -288,21 +288,34 @@ fn crash_test(host: &Host, node_dir: &str, confirm: Option<&str>, token: &str) -
     }
     say("전제 충족. 마커를 남기고 3초 후 패닉한다.");
     let now = clock::iso(clock::epoch_secs());
-    let _ = std::fs::create_dir_all(host.p(node_dir));
-    let _ = std::fs::write(
-        host.p(&format!("{node_dir}/.crash_test_marker")),
-        format!("{now}\n"),
-    );
+    if let Err(e) = std::fs::create_dir_all(host.p(node_dir)) {
+        say(format!("FAIL: {node_dir} 디렉터리 생성 실패: {e}"));
+        return 1;
+    }
+    let marker = format!("{node_dir}/.crash_test_marker");
+    if let Err(e) = std::fs::write(host.p(&marker), format!("{now}\n")) {
+        say(format!("FAIL: {marker} 기록 실패: {e}"));
+        return 1;
+    }
     // SAFETY: sync has no preconditions.
     unsafe { libc::sync() };
-    let _ = std::fs::write(
+    if let Err(e) = std::fs::write(
         host.p("/dev/kmsg"),
         format!("easy-vllm-bb CRASH-TEST marker {now}\n"),
-    );
+    ) {
+        say(format!("FAIL: /dev/kmsg 기록 실패: {e}"));
+        return 1;
+    }
     host.pause(3);
-    let _ = std::fs::write(host.p("/proc/sys/kernel/sysrq"), "1\n");
-    let _ = std::fs::write(host.p("/proc/sysrq-trigger"), "c\n");
-    0
+    if let Err(e) = std::fs::write(host.p("/proc/sys/kernel/sysrq"), "1\n") {
+        say(format!("FAIL: sysrq 활성화 실패: {e}"));
+        return 1;
+    }
+    match std::fs::write(host.p("/proc/sysrq-trigger"), "c\n") {
+        Err(e) => say(format!("FAIL: 커널 패닉 요청 실패: {e}")),
+        Ok(()) => say("FAIL: 커널 패닉 없이 제어가 돌아왔다."),
+    }
+    1
 }
 
 /// A. The deterministic engines' self-tests (through their launchers), the stop contract of the two shell watchdogs,

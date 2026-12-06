@@ -1017,10 +1017,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
             None,
         ) {
             Ok(_) => false,
-            Err(f @ Fail::Sys(_)) => {
-                let _ = f;
-                true
-            }
+            Err(Fail::Sys(_)) => true,
             Err(f) => return Err(f),
         };
         let c5c = n_git > 0

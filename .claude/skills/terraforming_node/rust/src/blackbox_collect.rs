@@ -730,10 +730,10 @@ fn self_test() -> i32 {
         );
         let _ = std::fs::set_permissions(&t5, std::fs::Permissions::from_mode(0o644));
     }
-    let _ = std::fs::create_dir_all(bb::join(&tz, "cooling_device0"));
+    let cooling_device = std::fs::create_dir_all(bb::join(&tz, "cooling_device0"));
     c(
         "cooling_device 는 zone 이 아니다",
-        ThermalZones::new(&tz).zones.len() == 6,
+        cooling_device.is_ok() && ThermalZones::new(&tz).zones.len() == 6,
     );
 
     c(
@@ -849,16 +849,18 @@ fn self_test() -> i32 {
         d1.matches(CSV_HEADER).count() == 1 && d2.matches(CSV_HEADER).count() == 1,
     );
     c("행 append", d1.ends_with("a\nb\n"));
-    if let Ok(mut wr) = SampleWriter::new(&sd, true) {
-        let _ = wr.write("2026-07-31", "d\n");
+    let restart = SampleWriter::new(&sd, true).and_then(|mut wr| {
+        let wrote = wr.write("2026-07-31", "d\n");
         wr.close();
-    }
+        wrote
+    });
     c(
         "재기동 시 헤더 중복 없음",
-        rd(&bb::join(&sd, "2026-07-31.csv"))
-            .matches(CSV_HEADER)
-            .count()
-            == 1,
+        restart.is_ok()
+            && rd(&bb::join(&sd, "2026-07-31.csv"))
+                .matches(CSV_HEADER)
+                .count()
+                == 1,
     );
     let legacy = bb::join(&sd, "2026-06-01.csv");
     let old_hdr = "ts,mem_avail,mem_rate,gpu_temp,gpu_pwr,gpu_sm,gpu_util,gpu_mem,load1,ctr_n\n";
@@ -872,13 +874,14 @@ fn self_test() -> i32 {
         "옛 헤더 파일 -> 새 헤더 1줄 삽입(경계 표시)",
         txt.matches(CSV_HEADER).count() == 1 && txt.starts_with(old_hdr) && txt.ends_with("x\n"),
     );
-    if let Ok(mut wr) = SampleWriter::new(&sd, true) {
-        let _ = wr.write("2026-06-01", "y\n");
+    let restart = SampleWriter::new(&sd, true).and_then(|mut wr| {
+        let wrote = wr.write("2026-06-01", "y\n");
         wr.close();
-    }
+        wrote
+    });
     c(
         "드리프트 없는 재기동은 헤더를 더 쓰지 않음",
-        rd(&legacy).matches(CSV_HEADER).count() == 1,
+        restart.is_ok() && rd(&legacy).matches(CSV_HEADER).count() == 1,
     );
     c(
         "kmsg 쓰기 불가 -> False(예외 아님)",

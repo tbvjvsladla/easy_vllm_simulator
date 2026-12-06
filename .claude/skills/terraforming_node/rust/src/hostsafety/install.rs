@@ -519,9 +519,15 @@ fn l3(ctx: &mut Ctx) {
             ctx.say(format!("   ✗ 실패({e}): {PANIC_PROMOTE}"));
             ctx.fail = true;
         }
-        let _ = ctx
+        if let Err(e) = ctx
             .host
-            .remove("/etc/sysctl.d/99-easy-vllm-kdump-trigger.conf");
+            .remove("/etc/sysctl.d/99-easy-vllm-kdump-trigger.conf")
+        {
+            ctx.say(format!(
+                "   ✗ 실패({e}): /etc/sysctl.d/99-easy-vllm-kdump-trigger.conf 제거"
+            ));
+            ctx.fail = true;
+        }
         let pp = ctx.host.p(PANIC_PROMOTE).display().to_string();
         let sp = ctx.host.run(&["sysctl", "-p", &pp]);
         // Expected values are derived from the file just written (restating them by hand would split the two).
@@ -661,9 +667,15 @@ fn l3(ctx: &mut Ctx) {
             ctx.say(format!("   ✓ GRUB 갱신 · 백업={GRUB_BAK}"));
         }
     }
-    let _ = ctx
+    if let Err(e) = ctx
         .host
-        .remove("/etc/modules-load.d/easy-vllm-ramoops.conf");
+        .remove("/etc/modules-load.d/easy-vllm-ramoops.conf")
+    {
+        ctx.say(format!(
+            "   ✗ 실패({e}): /etc/modules-load.d/easy-vllm-ramoops.conf 제거"
+        ));
+        ctx.fail = true;
+    }
 }
 
 /// `sed 's/ *crashkernel=[^ "]*//g'`.

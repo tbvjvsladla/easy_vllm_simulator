@@ -1071,7 +1071,11 @@ fn bb_capture_proven_carry_forward() {
     let s = scratch("proven");
     let run = |body: Option<&str>| {
         let f = s.0.join("capture_verified.json");
-        let _ = std::fs::remove_file(&f);
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("remove capture fixture {}: {e}", f.display()),
+        }
         if let Some(b) = body {
             write(&f, b);
         }

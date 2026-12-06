@@ -1342,20 +1342,27 @@ fn self_test() -> i32 {
                 .unwrap_or(false),
         );
         let pre = format!("{}/preexisting", d.path());
-        let _ = std::fs::create_dir_all(&pre);
+        let created_fixture = std::fs::create_dir_all(&pre);
         let before = uid(&pre);
-        let _ = bb::makedirs_as_ancestor_owner(&format!("{pre}/child"));
-        c("기존 경로의 소유권은 변경하지 않는다", uid(&pre) == before);
+        let child = format!("{pre}/child");
+        let created_child = bb::makedirs_as_ancestor_owner(&child);
+        c(
+            "기존 경로의 소유권은 변경하지 않는다",
+            created_fixture.is_ok()
+                && created_child.is_ok()
+                && before != u32::MAX
+                && uid(&pre) == before,
+        );
         c(
             "비-root 에서도 예외 없이 동작",
-            bb::is_dir(&format!("{pre}/child")),
+            created_child.is_ok() && bb::is_dir(&child),
         );
         let f = format!("{pre}/child/x.csv");
-        let _ = std::fs::write(&f, "");
+        let wrote_fixture = std::fs::write(&f, "");
         let rr = bb::inherit_dir_owner(&f, &bb::dirname(&f));
         c(
             "파일 소유 상속: 비-root 는 no-op(False) · 파일 보존",
-            !rr && bb::is_file(&f),
+            wrote_fixture.is_ok() && !rr && bb::is_file(&f),
         );
         c(
             "파일 소유 상속: 없는 파일도 예외 없이 False",
@@ -1413,14 +1420,6 @@ pub static SPEC: Spec = Spec {
     args: &ARGS,
     subs: None,
 };
-
-fn bool_s(b: bool) -> &'static str {
-    if b {
-        "True"
-    } else {
-        "False"
-    }
-}
 
 fn run(a: &argp::Parsed) -> R<i32> {
     if a.flag(A_SELF) {
@@ -1608,7 +1607,6 @@ fn run(a: &argp::Parsed) -> R<i32> {
         }
         return Ok(0);
     }
-    let _ = bool_s;
     Err(bb::ap_error(
         &SPEC,
         "--explain / --emit-params / --replay / --self-test 중 하나가 필요합니다",

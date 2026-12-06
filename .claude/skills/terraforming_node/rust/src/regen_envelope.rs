@@ -1065,8 +1065,8 @@ fn self_test() -> i32 {
         r#"{"day": "2026-07-30", "samples": 10, "mem_avail_mib": {"min": 5000.0, "max": 111111.0}, "descent_rate_mib_s": {"max": 99.0}}"#,
     );
     let evs = "{\"ts\": \"2026-07-31T00:00:10Z\", \"kind\": \"watchdog_trip\", \"mem_avail_mib\": 31487, \"targets\": \"abc\"}\n{\"ts\": \"2026-07-31T00:00:13Z\", \"kind\": \"watchdog_kill_ack\", \"targets\": \"abc\"}\n";
-    let _ = std::fs::write(bb::join(&nd, "events/2026-07.jsonl"), evs);
-    let _ = std::fs::write(bb::join(&nd, "events/watchdog.jsonl"), evs);
+    let month_events = std::fs::write(bb::join(&nd, "events/2026-07.jsonl"), evs);
+    let watchdog_events = std::fs::write(bb::join(&nd, "events/watchdog.jsonl"), evs);
 
     fn field<'a>(env: &'a OpenJson, path: &[&str]) -> Option<JsonRef<'a>> {
         path.iter()
@@ -1112,7 +1112,9 @@ fn self_test() -> i32 {
     );
     c(
         "kill 지연 실측 3초·중복 제거로 n=1",
-        equals(&env, &["kill", "latency_s", "max"], json!(3.0))
+        month_events.is_ok()
+            && watchdog_events.is_ok()
+            && equals(&env, &["kill", "latency_s", "max"], json!(3.0))
             && equals(&env, &["kill", "latency_s", "n"], json!(1)),
     );
     let starts = |value: Option<JsonRef<'_>>, prefix: &str| {
@@ -1308,9 +1310,12 @@ fn self_test() -> i32 {
         !node_id_ok("spark-A73E"),
     );
     let bad_nd = bb::join(td.path(), "Spark-BAD");
-    let _ = std::fs::create_dir_all(bb::join(&bad_nd, "samples"));
+    let fixture = std::fs::create_dir_all(bb::join(&bad_nd, "samples"));
     let rc_bad = rc(cmd_regen(&mk(&bad_nd, None)));
-    c("스킴 위반 node_dir 거부(rc=1)", rc_bad == 1);
+    c(
+        "스킴 위반 node_dir 거부(rc=1)",
+        fixture.is_ok() && rc_bad == 1,
+    );
     c(
         "거부 시 envelope 미기록",
         std::fs::metadata(bb::join(&bad_nd, "envelope.json")).is_err(),

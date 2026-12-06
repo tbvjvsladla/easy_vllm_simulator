@@ -185,9 +185,9 @@ pub(super) fn load_text(path: &std::path::Path) -> Result<String, (String, Strin
 pub fn uuid4_hex() -> String {
     use std::io::Read;
     let mut r = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut r);
-    }
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut r))
+        .expect("read /dev/urandom for relay UUID");
     r[6] = (r[6] & 0x0f) | 0x40;
     r[8] = (r[8] & 0x3f) | 0x80;
     r.iter().map(|b| format!("{b:02x}")).collect()

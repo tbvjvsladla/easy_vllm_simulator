@@ -313,19 +313,12 @@ pub fn copyfile(src: &str, dst: &str) -> Res<()> {
 /// `shutil.copy2(src, dst)`: content, permission bits and timestamps.
 pub fn copy2(src: &str, dst: &str) -> Res<()> {
     std::fs::copy(src, dst).map_err(|e| os_err(&e, src))?;
-    if let Ok(meta) = std::fs::metadata(src) {
-        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(dst) {
-            let mut times = std::fs::FileTimes::new();
-            if let Ok(m) = meta.modified() {
-                times = times.set_modified(m);
-            }
-            if let Ok(a) = meta.accessed() {
-                times = times.set_accessed(a);
-            }
-            let _ = f.set_times(times);
-        }
-    }
-    Ok(())
+    let meta = std::fs::metadata(src).map_err(|e| os_err(&e, src))?;
+    let times = std::fs::FileTimes::new()
+        .set_modified(meta.modified().map_err(|e| os_err(&e, src))?)
+        .set_accessed(meta.accessed().map_err(|e| os_err(&e, src))?);
+    let f = std::fs::File::open(dst).map_err(|e| os_err(&e, dst))?;
+    f.set_times(times).map_err(|e| os_err(&e, dst))
 }
 
 pub fn chmod(p: &str, mode: u32) -> Res<()> {
