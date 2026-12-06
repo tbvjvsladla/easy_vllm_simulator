@@ -654,6 +654,21 @@ Both findings were confirmed from the reviewer's raw records (`r29-review-bounda
 
 **Checks** (`transform_checks`, 19 tests, last run 19 passed; 14 earlier + 5 new, all executed): the reviewer's saved N1 case through the production `evaluate-jsonl` (`globals` with the literal `NaN` as a request member) against the saved original value; the same saved case through the fixture against the whole saved original record (value, trace, `globals_before/after` with NaN); a source-derived identity case (one request line, a NaN rope type and a NaN in the globals: the extension proceeds, `rope_type` `yarn`, factor 2); the production `parse_vllm_log` with descriptor 0 closed, no arguments, against the saved original's status 1, empty standard output and its report (traceback frames of the original script removed, the final line kept), and `--log FILE` of the saved `cli-033` with descriptor 0 closed against its saved standard output; the fixture's trace for the closed input (`stdin_read`, then `stdin_read_error`). The saved oracle files are copied into `checks/data/transform_reference/review_delta/` (the reviewer's N1 case and original record, the N2 original's standard error and execution record; the original's directory is the only text normalised, to `@CASE@`, as in the main bundle). The 14 earlier tests (167 API and 50 CLI saved cases through both entry paths, the service, the production programs, the benchmark, the source scan, the new cases) were re-run unchanged and pass. No mutation, no old suite, no model, TTY, network or dependency test was run. Diagnostic child counts: not instrumented (UNMEASURED).
 
+## C18 S9 log input and output (evs-rust-261122 h86, h88)
+
+`parse_vllm_log` reads stdin and `--log FILE` as the same byte stream, including the original line endings. The JSON output
+preserves non-UTF-8 bytes in `attention_backend_used` and `raw_matched.attention_backend_used`.
+
+| Case | Approved file-channel change |
+| --- | --- |
+| `cli-037` | The CRLF file's read observation retains CRLF. The report remains byte-identical to `cli-036`. |
+| `cli-041` | The file containing only `ff` now exits 0 with the same all-null report and empty stderr as `cli-040` stdin. |
+| `cli-046` | The file containing `Using \xff backend` now exits 0 with the same raw backend byte in both fields and empty stderr as `cli-045` stdin. |
+| `cli-049` | The embedded CR stays in the captured backend and is JSON-escaped as `\r`, matching `cli-048` stdin. |
+
+`checks/data/transform_reference/log_file_expectations.json` records the current file expectations alongside the original captures.
+Ordinary process tests also check the full output bytes, status and stderr for both channels in the `ff` cases.
+
 ## R30: `simlog_writer.py` (2026-11-06)
 
 **Status: COMPLETE for this conversion scope and the applicable checks; the whole task stays INCOMPLETE.** Not connected to any caller (Root's coupling, the Python signature transport, delivery and the official 24 are not done here). The original has no command line; none was invented.

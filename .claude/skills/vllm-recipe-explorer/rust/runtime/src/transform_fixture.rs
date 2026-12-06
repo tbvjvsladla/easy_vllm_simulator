@@ -17,7 +17,7 @@ use crate::operation_record::{self, exception_fields, integer, string, Members, 
 use crate::pyexpr::Res;
 use crate::rope_translate::{Profile, MODULE as ROPE_MODULE};
 use crate::transform_api::{call, constants, Function};
-use crate::transform_cli::{finish, log_execute, rope_execute, Console, Exit};
+use crate::transform_cli::{finish, log_execute, rope_execute, Console, Exit, LogConsole};
 use crate::vllm_log::MODULE as LOG_MODULE;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
@@ -220,6 +220,16 @@ impl Console for Controlled {
 
     fn read_stdin(&mut self) -> Result<String, Raised> {
         crate::transform_cli::read_process_stdin()
+    }
+}
+
+impl LogConsole for Controlled {
+    fn read_log_stdin(&mut self) -> Result<Vec<u8>, Raised> {
+        crate::transform_cli::read_process_stdin_bytes()
+    }
+
+    fn print_log_stdout(&mut self, bytes: Vec<u8>) {
+        self.streams.print_bytes(bytes);
     }
 }
 

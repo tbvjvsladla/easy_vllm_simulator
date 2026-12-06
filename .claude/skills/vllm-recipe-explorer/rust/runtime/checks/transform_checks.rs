@@ -419,6 +419,12 @@ fn status_of(case: &Record) -> String {
     }
 }
 
+fn cli_expectation<'a>(case: &'a Record, log_files: &'a Record) -> &'a Record {
+    // Keep the original capture and check the approved file-channel result where it changed.
+    let id = text_of(member(member(case, "request"), "id"));
+    log_files.get(&id).unwrap_or(case)
+}
+
 // ── reference cases ──────────────────────────────────────────────────────────────────────────────
 
 mod reference_cases {
@@ -501,7 +507,7 @@ mod reference_cases {
         );
     }
 
-    fn cli_problems(bundle: &Record, case: &Record) -> Vec<String> {
+    fn cli_problems(bundle: &Record, case: &Record, expected: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -519,15 +525,15 @@ mod reference_cases {
         let output = run_with_input(command, &stdin_of(request));
         let root = root_text(&work);
         let mut problems = Vec::new();
-        if output.status.code().map(|code| code.to_string()) != Some(status_of(case)) {
+        if output.status.code().map(|code| code.to_string()) != Some(status_of(expected)) {
             problems.push(format!(
                 "status {:?} want {}",
                 output.status.code(),
-                status_of(case)
+                status_of(expected)
             ));
         }
         let want_out = replace_bytes(
-            &hex_decode(&text_of(member(case, "stdout_hex"))),
+            &hex_decode(&text_of(member(expected, "stdout_hex"))),
             "@CASE@",
             root.as_bytes(),
         );
@@ -538,7 +544,7 @@ mod reference_cases {
                 String::from_utf8_lossy(&output.stdout)
             ));
         }
-        match project_traceback(&hex_decode(&text_of(member(case, "stderr_hex")))) {
+        match project_traceback(&hex_decode(&text_of(member(expected, "stderr_hex")))) {
             Ok(projected) => {
                 let want_err = replace_bytes(&projected, "@CASE@", root.as_bytes());
                 if output.stderr != want_err {
@@ -555,7 +561,7 @@ mod reference_cases {
         }
         if control.exists() {
             let got = read_control(&control);
-            let want = rebase(member(case, "original"), &root);
+            let want = rebase(member(expected, "original"), &root);
             if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
@@ -577,11 +583,12 @@ mod reference_cases {
     #[test]
     fn the_saved_command_lines_end_as_the_original_did_with_their_trace_streams_status_and_tree() {
         let bundle = load("bundle.json");
+        let log_files = load("log_file_expectations.json");
         let cases = items(member(&bundle, "cli"));
         assert_eq!(cases.len(), 48);
         let failures: Vec<String> = cases
             .iter()
-            .flat_map(|case| cli_problems(&bundle, case))
+            .flat_map(|case| cli_problems(&bundle, case, cli_expectation(case, &log_files)))
             .collect();
         assert!(
             failures.is_empty(),
@@ -866,6 +873,7 @@ mod production_cases {
     #[test]
     fn the_saved_command_lines_give_the_same_streams_and_status_as_the_production_programs() {
         let bundle = load("bundle.json");
+        let log_files = load("log_file_expectations.json");
         let mut failures = Vec::new();
         for case in items(member(&bundle, "cli")) {
             let request = member(case, "request");
@@ -882,19 +890,21 @@ mod production_cases {
                 .current_dir(&work.root)
                 .env("TMPDIR", work.root.join("private-tmp"));
             let output = run_with_input(command, &stdin_of(request));
-            if output.status.code().map(|code| code.to_string()) != Some(status_of(case)) {
+            let expected = cli_expectation(case, &log_files);
+            if output.status.code().map(|code| code.to_string()) != Some(status_of(expected)) {
                 failures.push(format!("{id}: status {:?}", output.status.code()));
             }
             let want_out = replace_bytes(
-                &hex_decode(&text_of(member(case, "stdout_hex"))),
+                &hex_decode(&text_of(member(expected, "stdout_hex"))),
                 "@CASE@",
                 root.as_bytes(),
             );
             if output.stdout != want_out {
                 failures.push(format!("{id}: stdout differs"));
             }
-            let projected = project_traceback(&hex_decode(&text_of(member(case, "stderr_hex"))))
-                .expect("a known shape");
+            let projected =
+                project_traceback(&hex_decode(&text_of(member(expected, "stderr_hex"))))
+                    .expect("a known shape");
             if output.stderr != replace_bytes(&projected, "@CASE@", root.as_bytes()) {
                 failures.push(format!(
                     "{id}: stderr differs: {:?}",
@@ -903,6 +913,53 @@ mod production_cases {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn assert_log_report(log: &[u8], backend_fields: &[u8]) {
+        let common_fields: &[u8] = br#"{
+  "weights_gib": null,
+  "kv_cache_gib": null,
+  "kv_cache_tokens": null,
+  "max_concurrency": null,
+  "non_torch_gib": null,
+  "torch_activation_peak_gib": null,
+  "total_pool_gib": null,
+  "non_kv_overhead_gib": null,
+  "gmu_trial": null,
+  "cuda_graph_gib": null,
+"#;
+        let expected = [common_fields, backend_fields].concat();
+        let program = env!("CARGO_BIN_EXE_parse_vllm_log");
+        let stdin = run_with_input(production_command(program), log);
+        let area = PrivateDirectory::create("transform-log-").expect("a private directory");
+        let path = area.path().join("vllm.log");
+        std::fs::write(&path, log).expect("write the log bytes");
+        let mut command = production_command(program);
+        command.arg("--log").arg(path);
+        let file = run_with_input(command, b"");
+        for (channel, output) in [("stdin", stdin), ("file", file)] {
+            assert_eq!(output.status.code(), Some(0), "{channel}");
+            assert!(output.stderr.is_empty(), "{channel}");
+            assert_eq!(output.stdout, expected, "{channel}");
+        }
+    }
+
+    // cli-040 and cli-041
+    #[test]
+    fn an_unmatched_non_utf8_log_byte_still_gets_a_report() {
+        assert_log_report(
+            b"\xff",
+            b"  \"attention_backend_used\": null,\n  \"raw_matched\": {}\n}\n",
+        );
+    }
+
+    // cli-045 and cli-046
+    #[test]
+    fn a_non_utf8_backend_is_written_as_raw_bytes_in_both_fields() {
+        assert_log_report(
+            b"Using \xff backend\n",
+            b"  \"attention_backend_used\": \"\xff\",\n  \"raw_matched\": {\n    \"attention_backend_used\": \"\xff\"\n  }\n}\n",
+        );
     }
 
     /// Reading the source: nothing selects another file, provider or path, and no operational capture path is in the programs.

@@ -5,8 +5,8 @@
 //!   `DIR/config.json` is opened as UTF-8 and read as JSON (an `OSError` or `ValueError`, a decoding failure included, is `FAIL` and
 //!   status 2, raised from the failure that caused it), then the translation is printed as JSON or as text. Status 0 translates or needs
 //!   no extension, 3 cannot translate.
-//! * `parse_vllm_log [--log FILE]`: the log is read from FILE when that is a non-empty text (UTF-8, strict, universal newlines), else from
-//!   standard input (UTF-8 with surrogate escapes, line ends left as they are); the twelve fields are printed as JSON.
+//! * `parse_vllm_log [--log FILE]`: the log is read as bytes from a non-empty FILE operand or from standard input. Both preserve line
+//!   endings and undecodable bytes. The JSON report preserves the original bytes of the captured backend name.
 //!
 //! Files and standard input go through the [`Console`], so a check can observe every open and read; the stdio rules of the other command
 //! lines apply (a `print(file=sys.stderr)` falls back to standard output when standard error was closed at start, the parser's own
@@ -25,10 +25,11 @@ use crate::model_files::{join, os_failure};
 use crate::operation_record::{self, string, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::rope_translate::{translate_config, Factor, Profile, Translation};
-use crate::vllm_log::log_cli_report;
-use agent_runtime_support::json::wire::Record;
+use crate::vllm_log::parse_log_record;
+use agent_runtime_support::json::wire::{Record, Text};
 use num_bigint::BigInt;
 use std::io::Read;
+use std::path::Path;
 
 /// The places a transform command line reads and writes.
 pub trait Console {
@@ -49,17 +50,23 @@ pub trait Console {
     fn write_uncaught(&mut self, text: &str);
     /// Records an ordered observation (a check's control record); nothing in a production run.
     fn observe_wire(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
-    /// `sys.stdin.read()`: everything, as text (bytes that are not UTF-8 are surrogate escapes, line ends untouched).
+    /// Read standard input as strictly decoded UTF-8 text, with line endings untouched.
     fn read_stdin(&mut self) -> Result<String, Raised>;
 }
 
-/// `open(path, [mode,] encoding="utf-8")` and `.read()`: the whole text of a file, strict UTF-8, universal newlines. The open and the read
-/// are observed as the original's collector saw them (`file_open`, `file_open_error`, `file_read`, `file_read_error`, `file_read_return`).
-pub fn read_text_observed(
+pub trait LogConsole: Console {
+    fn read_log_stdin(&mut self) -> Result<Vec<u8>, Raised>;
+    fn print_log_stdout(&mut self, bytes: Vec<u8>);
+}
+
+/// Observe the open and read in the fixture collector's historical format.
+fn read_file_observed<T>(
     console: &mut dyn Console,
-    path: &std::path::Path,
+    path: &Path,
     explicit_mode: bool,
-) -> Result<String, Raised> {
+    decode: impl FnOnce(&[u8]) -> Res<T>,
+    observation: impl FnOnce(&T) -> Record,
+) -> Result<T, Raised> {
     let mut keywords = Members::new();
     keywords.set("encoding", string("utf-8"));
     let modes = if explicit_mode {
@@ -104,10 +111,10 @@ pub fn read_text_observed(
     let decoded = file
         .read_to_end(&mut bytes)
         .map_err(|error| os_failure(&error, None))
-        .and_then(|_| decode_file_text(&bytes));
+        .and_then(|_| decode(&bytes));
     match decoded {
         Ok(text) => {
-            console.observe_wire("file_read_return", vec![("text", string(&text))]);
+            console.observe_wire("file_read_return", vec![("text", observation(&text))]);
             Ok(text)
         }
         Err(failure) => {
@@ -299,7 +306,7 @@ pub fn rope_execute(
         return Ok(done(2));
     }
     let path = join(model_dir, String::from("config.json"));
-    let loaded = read_text_observed(console, &path, false)
+    let loaded = read_file_observed(console, &path, false, decode_file_text, |text| string(text))
         .and_then(|text| operation_record::parse_str(&text).map_err(Raised::from));
     let config = match loaded {
         Ok(config) => config,
@@ -526,7 +533,7 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
 
 /// `parse_vllm_log._main(argv)`.
 pub fn log_execute(
-    console: &mut dyn Console,
+    console: &mut dyn LogConsole,
     args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
@@ -534,10 +541,14 @@ pub fn log_execute(
         Ok(values) => values,
         Err(exit) => return Ok(exit),
     };
-    let text = match values.get("log") {
-        Some(Value::Text(path)) if !path.is_empty() => {
-            read_text_observed(console, std::path::Path::new(path), true)?
-        }
+    let log = match values.get("log") {
+        Some(Value::Text(path)) if !path.is_empty() => read_file_observed(
+            console,
+            Path::new(path),
+            true,
+            |bytes| Ok(log_record(bytes)),
+            Record::clone,
+        )?,
         _ => {
             console.observe_wire(
                 "stdin_read",
@@ -546,13 +557,11 @@ pub fn log_execute(
                     ("kwargs", Record::Object(Members::new())),
                 ],
             );
-            match console.read_stdin() {
-                Ok(text) => {
-                    console.observe_wire(
-                        "stdin_read_return",
-                        vec![("text", crate::operation_record::string(&text))],
-                    );
-                    text
+            match console.read_log_stdin() {
+                Ok(bytes) => {
+                    let log = log_record(&bytes);
+                    console.observe_wire("stdin_read_return", vec![("text", log.clone())]);
+                    log
                 }
                 Err(raised) => {
                     console.observe_wire(
@@ -567,9 +576,13 @@ pub fn log_execute(
             }
         }
     };
-    let result = log_cli_report(&text)?;
-    console.print_stdout(&json_text(&result, true)?);
+    let result = Record::Object(parse_log_record(&log)?);
+    console.print_log_stdout(operation_record::render_os(&result, Layout::Pretty(2))?);
     Ok(done(0))
+}
+
+fn log_record(bytes: &[u8]) -> Record {
+    Record::String(Text::from_os_bytes(bytes).into_owned())
 }
 
 // ── running ──────────────────────────────────────────────────────────────────────────────────────
@@ -657,10 +670,19 @@ impl Console for ProcessConsole {
     }
 }
 
-/// `sys.stdin.read()` of the process: when descriptor 0 was closed at start `sys.stdin` is `None` (the Rust runtime reopens it on the
-/// null device, so the snapshot taken before `main` decides) and the read is the `AttributeError` of `None.read`, before anything is
-/// read; otherwise everything, undecodable bytes kept as surrogate escapes and line ends untouched.
-pub fn read_process_stdin() -> Result<String, Raised> {
+impl LogConsole for ProcessConsole {
+    fn read_log_stdin(&mut self) -> Result<Vec<u8>, Raised> {
+        read_process_stdin_bytes()
+    }
+
+    fn print_log_stdout(&mut self, bytes: Vec<u8>) {
+        self.streams.print_bytes(bytes);
+    }
+}
+
+/// Read all input bytes without decoding or changing line endings. Use the snapshot taken before `main` to report a closed
+/// descriptor 0 as `None.read()` even when the Rust runtime has reopened it on the null device.
+pub(crate) fn read_process_stdin_bytes() -> Result<Vec<u8>, Raised> {
     if !startup_stdin_open() {
         return Err(Raised::plain(
             "AttributeError",
@@ -672,7 +694,11 @@ pub fn read_process_stdin() -> Result<String, Raised> {
         .lock()
         .read_to_end(&mut bytes)
         .map_err(|error| Raised::from(os_failure(&error, None)))?;
-    crate::model_files::decode_utf8(&bytes)
+    Ok(bytes)
+}
+
+pub fn read_process_stdin() -> Result<String, Raised> {
+    crate::model_files::decode_utf8(&read_process_stdin_bytes()?)
         .map(str::to_owned)
         .map_err(Raised::from)
 }

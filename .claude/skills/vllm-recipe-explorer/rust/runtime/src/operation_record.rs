@@ -682,7 +682,7 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<String, Err
     Ok(out)
 }
 
-/// Encode a JSON record printed by a CLI that carries OS path bytes.
+/// Encode a JSON record printed by a CLI that carries raw path or log bytes.
 pub(crate) fn render_os(value: &Record, layout: Layout) -> Result<Vec<u8>, Error> {
     render_wire(value, false, layout)?
         .to_os_bytes()

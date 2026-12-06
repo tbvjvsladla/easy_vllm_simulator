@@ -631,12 +631,6 @@ pub(crate) fn parse_log_record(log: &Record) -> Res<Members> {
     Ok(record_profile(measurements(&searchable(log)?)?))
 }
 
-pub(crate) fn log_cli_report(log: &str) -> Res<Record> {
-    Ok(Record::Object(record_profile(measurements(
-        &log.chars().map(u32::from).collect::<Vec<_>>(),
-    )?)))
-}
-
 fn record_profile(fields: Fields) -> Members {
     let mut profile = Members::new();
     for (name, value) in fields {
