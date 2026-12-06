@@ -1,7 +1,8 @@
 //! `verify()` of verify_distribution.py: the static contract checks and the named child runs, in the original order.
 use crate::fsglob::{glob, glob_child_literal, rglob};
 use crate::pytext::{
-    find, os_error, py_strip, read_text, read_text_replace, rel, sort_paths, splitlines, strip_chars, PyError,
+    find, os_error, py_strip, read_text, read_text_replace, rel, sort_paths, splitlines,
+    strip_chars, PyError,
 };
 use crate::runner::{execute, run, Outcome};
 use crate::{dict, get, json_int, json_str, list_ints, list_strs, opt_str, update, Value};
@@ -19,14 +20,26 @@ pub const EXPECTED_SKILLS: [&str; 6] = [
     "vllm-recipe-explorer",
     "wiki-desk",
 ];
-pub const TRUST_FILES: [&str; 2] = [".claude/policies/registry.yaml", ".claude/policies/claim_bindings.json"];
+pub const TRUST_FILES: [&str; 2] = [
+    ".claude/policies/registry.yaml",
+    ".claude/policies/claim_bindings.json",
+];
 pub const LOCAL_TOMBSTONES: [&str; 17] = [
-    "scripts/agent_control.py", "scripts/cleanup_docker.py", "scripts/completion_gate.py",
-    "scripts/doc_naming.py", "scripts/engine_liveness_watchdog.sh",
-    "scripts/evidence_publisher.py", "scripts/harness_verify.py", "scripts/hint_tag.py",
-    "scripts/host/vllm-drop-caches.sh", "scripts/install_host_safety.sh",
-    "scripts/mem_watchdog.sh", "scripts/policy_registry.py", "scripts/providers/claude_code.py",
-    "scripts/smoke_clone.sh", "scripts/sync_branches.sh",
+    "scripts/agent_control.py",
+    "scripts/cleanup_docker.py",
+    "scripts/completion_gate.py",
+    "scripts/doc_naming.py",
+    "scripts/engine_liveness_watchdog.sh",
+    "scripts/evidence_publisher.py",
+    "scripts/harness_verify.py",
+    "scripts/hint_tag.py",
+    "scripts/host/vllm-drop-caches.sh",
+    "scripts/install_host_safety.sh",
+    "scripts/mem_watchdog.sh",
+    "scripts/policy_registry.py",
+    "scripts/providers/claude_code.py",
+    "scripts/smoke_clone.sh",
+    "scripts/sync_branches.sh",
     "scripts/systemd/easy-vllm-memwatch.service",
     "scripts/templates/hint_recipe.template.md",
 ];
@@ -52,19 +65,27 @@ pub const LOCAL_REPLACEMENTS: [&str; 17] = [
     ".claude/skills/hint-publisher/templates/00-hint.prompt.md",
 ];
 pub const SUB_TOMBSTONES: [&str; 9] = [
-    ".claude/rules/references.md", "scripts/install_host_safety.sh",
-    "scripts/mem_watchdog.sh", "scripts/host/vllm-drop-caches.sh",
-    "scripts/systemd/easy-vllm-memwatch.service", "scripts/smoke_clone.sh",
-    "scripts/sync_branches.sh", "tasks/.gitkeep",
+    ".claude/rules/references.md",
+    "scripts/install_host_safety.sh",
+    "scripts/mem_watchdog.sh",
+    "scripts/host/vllm-drop-caches.sh",
+    "scripts/systemd/easy-vllm-memwatch.service",
+    "scripts/smoke_clone.sh",
+    "scripts/sync_branches.sh",
+    "tasks/.gitkeep",
     ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
 ];
 pub const SUB_RELOCATION_TOMBSTONES: [&str; 6] = [
-    ".claude/rules/references.md", "scripts/install_host_safety.sh",
-    "scripts/mem_watchdog.sh", "scripts/host/vllm-drop-caches.sh",
-    "scripts/systemd/easy-vllm-memwatch.service", "tasks/.gitkeep",
+    ".claude/rules/references.md",
+    "scripts/install_host_safety.sh",
+    "scripts/mem_watchdog.sh",
+    "scripts/host/vllm-drop-caches.sh",
+    "scripts/systemd/easy-vllm-memwatch.service",
+    "tasks/.gitkeep",
 ];
 pub const SUB_RETIREMENT_TOMBSTONES: [&str; 3] = [
-    "scripts/smoke_clone.sh", "scripts/sync_branches.sh",
+    "scripts/smoke_clone.sh",
+    "scripts/sync_branches.sh",
     ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
 ];
 pub const SCRATCH_DIR_NAMES: [&str; 4] = ["temp", "tmp", "test", "tests"];
@@ -73,7 +94,8 @@ pub const SCRATCH_DIR_NAMES: [&str; 4] = ["temp", "tmp", "test", "tests"];
 pub const POLICY_REGISTRY_LAUNCHER: &str = ".claude/policies/runtime/policy_registry.sh";
 pub const RUNTIME_SELFTEST_LAUNCHER: &str = ".claude/policies/runtime/runtime_selftest.sh";
 /// Tracked non-.py executable surfaces start no Python on the host/sub (container lines allow-listed with a reason).
-pub const INLINE_PYTHON_SCAN_LAUNCHER: &str = ".claude/rust/py-boundary-guard/inline_python_scan.sh";
+pub const INLINE_PYTHON_SCAN_LAUNCHER: &str =
+    ".claude/rust/py-boundary-guard/inline_python_scan.sh";
 pub const VERDICT_CLOCK_SCAN_LAUNCHER: &str = ".claude/policies/runtime/verdict_clock_scan.sh";
 /// Exit codes and verdict/status values of tracked sources against the code table `.claude/rules/codes.tsv` (h30).
 pub const CODE_TABLE_SCAN_LAUNCHER: &str = ".claude/policies/runtime/code_table_scan.sh";
@@ -120,7 +142,10 @@ pub fn walk_strings(v: &Value, out: &mut Vec<String>) {
 /// `_shell_array(text, name)`.
 pub fn shell_array(text: &str, name: &str) -> BTreeSet<String> {
     let pattern = format!(r"(?ms)^{}=\(\n(.*?)^\)$", fancy_regex::escape(name));
-    let caps = match Regex::new(&pattern).ok().and_then(|r| r.captures(text).ok().flatten()) {
+    let caps = match Regex::new(&pattern)
+        .ok()
+        .and_then(|r| r.captures(text).ok().flatten())
+    {
         Some(c) => c,
         None => return BTreeSet::new(),
     };
@@ -139,14 +164,37 @@ pub fn shell_array(text: &str, name: &str) -> BTreeSet<String> {
 }
 
 /// `_ordered_between_detail` → (ok, detail dict).
-pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> (bool, Value) {
+pub fn ordered_between_detail(
+    text: &str,
+    marker: &str,
+    end_marker: &str,
+    tokens: &[&str],
+) -> (bool, Value) {
     let start = match text.find(marker) {
         Some(i) => i,
-        None => return (false, dict(vec![("ok", b(false)), ("reason", s("start_anchor_missing")), ("missing", s(marker))])),
+        None => {
+            return (
+                false,
+                dict(vec![
+                    ("ok", b(false)),
+                    ("reason", s("start_anchor_missing")),
+                    ("missing", s(marker)),
+                ]),
+            )
+        }
     };
     let end = match text[start + marker.len()..].find(end_marker) {
         Some(i) => start + marker.len() + i,
-        None => return (false, dict(vec![("ok", b(false)), ("reason", s("end_anchor_missing")), ("missing", s(end_marker))])),
+        None => {
+            return (
+                false,
+                dict(vec![
+                    ("ok", b(false)),
+                    ("reason", s("end_anchor_missing")),
+                    ("missing", s(end_marker)),
+                ]),
+            )
+        }
     };
     let block = &text[start..end];
     let mut cursor = 0usize;
@@ -154,8 +202,19 @@ pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens
         match block[cursor..].find(token) {
             Some(i) => cursor = cursor + i + token.len(),
             None => {
-                let reason = if block.contains(token) { "token_out_of_order" } else { "token_absent" };
-                return (false, dict(vec![("ok", b(false)), ("reason", s(reason)), ("missing", s(token))]));
+                let reason = if block.contains(token) {
+                    "token_out_of_order"
+                } else {
+                    "token_absent"
+                };
+                return (
+                    false,
+                    dict(vec![
+                        ("ok", b(false)),
+                        ("reason", s(reason)),
+                        ("missing", s(token)),
+                    ]),
+                );
             }
         }
     }
@@ -164,17 +223,29 @@ pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens
 
 fn order_check(name: &str, text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> Value {
     let (ok, detail) = ordered_between_detail(text, marker, end_marker, tokens);
-    dict(vec![("name", s(name)), ("ok", b(ok)), ("order_detail", detail)])
+    dict(vec![
+        ("name", s(name)),
+        ("ok", b(ok)),
+        ("order_detail", detail),
+    ])
 }
 
 /// `_active_retirement_consumers()` (Err = an OSError the original does not catch here but its caller does).
 pub fn active_retirement_consumers(repo: &Path) -> Result<Vec<String>, PyError> {
     let mut hits: Vec<String> = Vec::new();
-    let roots = [repo.join(".claude/rules"), repo.join("CLAUDE.md"), repo.join("HINTS.md")];
+    let roots = [
+        repo.join(".claude/rules"),
+        repo.join("CLAUDE.md"),
+        repo.join("HINTS.md"),
+    ];
     let token = |c: u8| c.is_ascii_alphanumeric() || b"_./-".contains(&c);
     let stales = set(&SUB_RETIREMENT_TOMBSTONES);
     for root in &roots {
-        let mut files = if root.is_dir() { rglob(root, "*") } else { vec![root.clone()] };
+        let mut files = if root.is_dir() {
+            rglob(root, "*")
+        } else {
+            vec![root.clone()]
+        };
         if root.is_dir() {
             sort_paths(&mut files);
         }
@@ -222,7 +293,12 @@ pub fn active_retirement_consumers(repo: &Path) -> Result<Vec<String>, PyError> 
 }
 
 fn git_out(repo: &Path, a: &[&str]) -> Option<std::process::Output> {
-    std::process::Command::new("git").arg("-C").arg(repo).args(a).output().ok()
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(a)
+        .output()
+        .ok()
 }
 
 fn terraform_flag_issued(repo: &Path) -> bool {
@@ -233,7 +309,11 @@ fn terraform_flag_issued(repo: &Path) -> bool {
     let branch = git_out(repo, &["branch", "--show-current"])
         .map(|o| py_strip(&String::from_utf8_lossy(&o.stdout)).to_string())
         .unwrap_or_default();
-    let topo = if branch == "multi-node" { "multi" } else { "single" };
+    let topo = if branch == "multi-node" {
+        "multi"
+    } else {
+        "single"
+    };
     match std::process::Command::new("bash")
         .arg(&mc)
         .args(["--topology", topo, "--repo"])
@@ -252,18 +332,26 @@ fn terraform_flag_issued(repo: &Path) -> bool {
 pub fn tracked_scratch_paths(repo: &Path) -> Vec<String> {
     let out = git_out(repo, &["ls-files", "-z"]);
     let paths: Vec<String> = match out {
-        Some(o) if o.status.code() == Some(0) && repo.join(".git").exists() => String::from_utf8_lossy(&o.stdout)
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(String::from)
+        Some(o) if o.status.code() == Some(0) && repo.join(".git").exists() => {
+            String::from_utf8_lossy(&o.stdout)
+                .split('\0')
+                .filter(|p| !p.is_empty())
+                .map(String::from)
+                .collect()
+        }
+        _ => rglob(repo, "*")
+            .into_iter()
+            .filter(|p| p.is_file())
+            .map(|p| rel(&p, repo))
             .collect(),
-        _ => rglob(repo, "*").into_iter().filter(|p| p.is_file()).map(|p| rel(&p, repo)).collect(),
     };
     let mut hits: Vec<String> = paths
         .into_iter()
         .filter(|p| {
             let parts: Vec<&str> = p.split('/').collect();
-            parts[..parts.len() - 1].iter().any(|part| SCRATCH_DIR_NAMES.contains(&part.to_lowercase().as_str()))
+            parts[..parts.len() - 1]
+                .iter()
+                .any(|part| SCRATCH_DIR_NAMES.contains(&part.to_lowercase().as_str()))
         })
         .collect();
     hits.sort();
@@ -273,15 +361,25 @@ pub fn tracked_scratch_paths(repo: &Path) -> Vec<String> {
 /// `_codex_discovery_checks(root)`.
 pub fn codex_discovery_checks(root: &Path) -> Value {
     let mut defects: Vec<String> = Vec::new();
-    for r in ["AGENTS.md", "CLAUDE.md", ".claude/rules/workflow.md", ".claude/rules/docs.md",
-              ".claude/rules/strategy.topology.md", ".codex/config.toml"] {
+    for r in [
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".claude/rules/workflow.md",
+        ".claude/rules/docs.md",
+        ".claude/rules/strategy.topology.md",
+        ".codex/config.toml",
+    ] {
         if !root.join(r).is_file() {
             defects.push(format!("missing:{r}"));
         }
     }
     let wrappers: BTreeSet<String> = glob_child_literal(&root.join(".agents/skills"), "SKILL.md")
         .iter()
-        .filter_map(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .collect();
     if wrappers != set(&EXPECTED_SKILLS) {
         let shown: Vec<String> = wrappers.iter().map(|w| crate::pytext::py_repr(w)).collect();
@@ -297,8 +395,14 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
                 continue;
             }
         };
-        let is_link = fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
-        if is_link || !text.contains(&expected) || !path.parent().unwrap().join(&expected).is_file() || text.len() > 2048 {
+        let is_link = fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_link
+            || !text.contains(&expected)
+            || !path.parent().unwrap().join(&expected).is_file()
+            || text.len() > 2048
+        {
             defects.push(format!("wrapper-closure:{name}"));
         }
     }
@@ -320,17 +424,26 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
                     if string_of("approval_policy") != Some("never") {
                         defects.push("main-approval-policy".into());
                     }
-                    if config.get("permissions").is_some_and(|value| !approved_main_profile(value)) {
+                    if config
+                        .get("permissions")
+                        .is_some_and(|value| !approved_main_profile(value))
+                    {
                         defects.push("unexpected-custom-permission-profiles".into());
                     }
-                    if config.contains_key("sandbox_mode") || config.contains_key("sandbox_workspace_write") {
+                    if config.contains_key("sandbox_mode")
+                        || config.contains_key("sandbox_workspace_write")
+                    {
                         defects.push("legacy-sandbox-overrides-profile".into());
                     }
                 }
             },
         },
     }
-    dict(vec![("name", s("codex_entry_and_skill_closure")), ("ok", b(defects.is_empty())), ("defects", list_strs(&defects))])
+    dict(vec![
+        ("name", s("codex_entry_and_skill_closure")),
+        ("ok", b(defects.is_empty())),
+        ("defects", list_strs(&defects)),
+    ])
 }
 
 /// Match the filesystem and network tables rendered by terraforming's c22_permissions::main_profile.
@@ -382,7 +495,13 @@ fn approved_main_profile(value: &toml::Value) -> bool {
 
 /// The crate's short message on one line, with the line and column of the error's start when it has a span.
 fn toml_error_line(text: &str, e: &toml::de::Error) -> String {
-    let message = e.message().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
+    let message = e
+        .message()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
     match e.span().and_then(|span| text.get(..span.start)) {
         Some(before) => {
             let line_start = before.rfind('\n').map_or(0, |i| i + 1);
@@ -448,13 +567,23 @@ fn codex_discovery_selftest(repo: &Path) -> Value {
         Ok(t) => t,
         Err(e) => {
             let pe = os_error(&e, "");
-            return dict(vec![("name", s(name)), ("ok", b(false)), ("error", s(&format!("{}:{}", pe.type_name, pe.message)))]);
+            return dict(vec![
+                ("name", s(name)),
+                ("ok", b(false)),
+                ("error", s(&format!("{}:{}", pe.type_name, pe.message))),
+            ]);
         }
     };
     let root = td.0.clone();
     let body = || -> Result<Value, PyError> {
-        let mut paths: Vec<String> = args(&["AGENTS.md", "CLAUDE.md", ".codex/config.toml", ".claude/rules/workflow.md",
-                                            ".claude/rules/docs.md", ".claude/rules/strategy.topology.md"]);
+        let mut paths: Vec<String> = args(&[
+            "AGENTS.md",
+            "CLAUDE.md",
+            ".codex/config.toml",
+            ".claude/rules/workflow.md",
+            ".claude/rules/docs.md",
+            ".claude/rules/strategy.topology.md",
+        ]);
         for n in EXPECTED_SKILLS {
             paths.push(format!(".agents/skills/{n}/SKILL.md"));
             paths.push(format!(".claude/skills/{n}/SKILL.md"));
@@ -465,24 +594,42 @@ fn codex_discovery_selftest(repo: &Path) -> Value {
         let good = check_ok(&codex_discovery_checks(&root));
         let wrapper = root.join(".agents/skills/wiki-desk/SKILL.md");
         let wt = read_text(&wrapper)?;
-        fs::write(&wrapper, wt.replace("../../../.claude/skills/wiki-desk/SKILL.md", "../../../missing/SKILL.md"))
-            .map_err(|e| os_error(&e, &wrapper.to_string_lossy()))?;
+        fs::write(
+            &wrapper,
+            wt.replace(
+                "../../../.claude/skills/wiki-desk/SKILL.md",
+                "../../../missing/SKILL.md",
+            ),
+        )
+        .map_err(|e| os_error(&e, &wrapper.to_string_lossy()))?;
         let missing_rejected = !check_ok(&codex_discovery_checks(&root));
         copy_file(&repo.join(".agents/skills/wiki-desk/SKILL.md"), &wrapper)?;
         let config = root.join(".codex/config.toml");
         let ct = read_text(&config)?;
-        let w = |text: String| fs::write(&config, text).map_err(|e| os_error(&e, &config.to_string_lossy()));
+        let w = |text: String| {
+            fs::write(&config, text).map_err(|e| os_error(&e, &config.to_string_lossy()))
+        };
         w(format!("sandbox_mode = \"workspace-write\"\n{ct}"))?;
         let legacy_rejected = !check_ok(&codex_discovery_checks(&root));
         let original = read_text(&repo.join(".codex/config.toml"))?;
         w(original.replace("\":danger-full-access\"", "\"vllm-main\""))?;
-        let retired_rejected = defects_of(&codex_discovery_checks(&root)).contains(&"main-permission-profile".to_string());
-        w(format!("{original}\n[permissions.vllm-main]\nextends = \":workspace\"\n"))?;
-        let custom_rejected =
-            defects_of(&codex_discovery_checks(&root)).contains(&"unexpected-custom-permission-profiles".to_string());
+        let retired_rejected = defects_of(&codex_discovery_checks(&root))
+            .contains(&"main-permission-profile".to_string());
+        w(format!(
+            "{original}\n[permissions.vllm-main]\nextends = \":workspace\"\n"
+        ))?;
+        let custom_rejected = defects_of(&codex_discovery_checks(&root))
+            .contains(&"unexpected-custom-permission-profiles".to_string());
         Ok(dict(vec![
             ("name", s(name)),
-            ("ok", b(good && missing_rejected && legacy_rejected && retired_rejected && custom_rejected)),
+            (
+                "ok",
+                b(good
+                    && missing_rejected
+                    && legacy_rejected
+                    && retired_rejected
+                    && custom_rejected),
+            ),
             ("gitless_ok", b(good)),
             ("missing_target_rejected", b(missing_rejected)),
             ("legacy_override_rejected", b(legacy_rejected)),
@@ -492,7 +639,11 @@ fn codex_discovery_selftest(repo: &Path) -> Value {
     };
     match body() {
         Ok(v) => v,
-        Err(e) => dict(vec![("name", s(name)), ("ok", b(false)), ("error", s(&format!("{}:{}", e.type_name, e.message)))]),
+        Err(e) => dict(vec![
+            ("name", s(name)),
+            ("ok", b(false)),
+            ("error", s(&format!("{}:{}", e.type_name, e.message))),
+        ]),
     }
 }
 
@@ -518,7 +669,7 @@ fn copytree_skipping(src: &Path, dst: &Path, skip: &[&Path]) -> Result<(), PyErr
     items.sort();
     for p in items {
         let name = p.file_name().unwrap();
-        if name == "__pycache__" || skip.iter().any(|s| *s == p.as_path()) {
+        if name == "__pycache__" || skip.contains(&p.as_path()) {
             continue;
         }
         let target = dst.join(name);
@@ -537,15 +688,25 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
         Ok(t) => t,
         Err(e) => {
             let pe = os_error(&e, "");
-            return vec![dict(vec![("name", s("gitless_hint_match")), ("ok", b(false)), ("error", s(&pe.colon_space()))])];
+            return vec![dict(vec![
+                ("name", s("gitless_hint_match")),
+                ("ok", b(false)),
+                ("error", s(&pe.colon_space())),
+            ])];
         }
     };
     let root = td.0.clone();
     let prepared = (|| -> Result<Value, PyError> {
-        copytree_skipping(&repo.join(skill), &root.join(skill), &[&repo.join(skill).join("rust/target")])?;
+        copytree_skipping(
+            &repo.join(skill),
+            &root.join(skill),
+            &[&repo.join(skill).join("rust/target")],
+        )?;
         let bin_rel = format!("{skill}/rust/target/release/hint");
-        fs::create_dir_all(root.join(&bin_rel).parent().unwrap()).map_err(|e| os_error(&e, &bin_rel))?;
-        fs::copy(repo.join(&bin_rel), root.join(&bin_rel)).map_err(|e| os_error(&e, &repo.join(&bin_rel).to_string_lossy()))?;
+        fs::create_dir_all(root.join(&bin_rel).parent().unwrap())
+            .map_err(|e| os_error(&e, &bin_rel))?;
+        fs::copy(repo.join(&bin_rel), root.join(&bin_rel))
+            .map_err(|e| os_error(&e, &repo.join(&bin_rel).to_string_lossy()))?;
         for r in ["hints/index.json", "hints/vocab.json"] {
             copy_file(&repo.join(r), &root.join(r))?;
         }
@@ -555,25 +716,39 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
         match get(&doc, "hints") {
             Some(v) => Ok(v.clone()),
             None if matches!(doc, Value::Object(_)) => Ok(Value::Null),
-            None => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", crate::type_name(&doc)))),
+            None => Err(PyError::new(
+                "AttributeError",
+                format!("'{}' object has no attribute 'get'", crate::type_name(&doc)),
+            )),
         }
     })();
     let rows = match prepared {
         Ok(r) => r,
-        Err(e) => return vec![dict(vec![("name", s("gitless_hint_match")), ("ok", b(false)), ("error", s(&e.colon_space()))])],
+        Err(e) => {
+            return vec![dict(vec![
+                ("name", s("gitless_hint_match")),
+                ("ok", b(false)),
+                ("error", s(&e.colon_space())),
+            ])]
+        }
     };
     let row_list: Option<&Vec<Value>> = match &rows {
         Value::Array(l) => Some(l),
         _ => None,
     };
     let field = |r: &Value, k: &str| -> Option<String> {
-        match get(r, k).map(|v| v) {
+        match get(r, k) {
             Some(Value::String(t)) if !t.is_empty() => Some(t.clone()),
             _ => None,
         }
     };
     let probe = row_list.and_then(|l| {
-        l.iter().find(|r| matches!(r, Value::Object(_)) && ["tag", "vllm", "model", "arch"].iter().all(|k| field(r, k).is_some()))
+        l.iter().find(|r| {
+            matches!(r, Value::Object(_))
+                && ["tag", "vllm", "model", "arch"]
+                    .iter()
+                    .all(|k| field(r, k).is_some())
+        })
     });
     let probe = match probe {
         Some(p) => p,
@@ -585,41 +760,78 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
             ])]
         }
     };
-    let (pv, pm, pa, pt) = (field(probe, "vllm").unwrap(), field(probe, "model").unwrap(), field(probe, "arch").unwrap(), field(probe, "tag").unwrap());
+    let (pv, pm, pa, pt) = (
+        field(probe, "vllm").unwrap(),
+        field(probe, "model").unwrap(),
+        field(probe, "arch").unwrap(),
+        field(probe, "tag").unwrap(),
+    );
     let skill_dir = root.join(skill).to_string_lossy().into_owned();
-    let gitless = [("PATH", "/nonexistent"), ("HINT_SKILL_DIR", skill_dir.as_str())];
-    let cli = vec![root.join(format!("{skill}/rust/target/release/hint")).to_string_lossy().into_owned(), "match".into(), "--vllm".into(), pv.clone(), "--model".into(), pm.clone()];
+    let gitless = [
+        ("PATH", "/nonexistent"),
+        ("HINT_SKILL_DIR", skill_dir.as_str()),
+    ];
+    let cli = vec![
+        root.join(format!("{skill}/rust/target/release/hint"))
+            .to_string_lossy()
+            .into_owned(),
+        "match".into(),
+        "--vllm".into(),
+        pv.clone(),
+        "--model".into(),
+        pm.clone(),
+    ];
     let mut first = run("gitless_hint_match", &cli, &[0], &root, &gitless);
-    let run_json = |extra: &[&str]| -> (Option<i64>, Option<String>, Option<Value>, Option<String>) {
-        let mut argv = cli.clone();
-        argv.extend(extra.iter().map(|e| e.to_string()));
-        argv.push("--json".into());
-        match execute(&argv, &root, &gitless) {
-            Outcome::Failed(err) => (None, None, None, Some(err)),
-            Outcome::Done { rc, stdout, stderr } => {
-                let parsed = agent_runtime_support::serde_json::from_str::<Value>(&stdout).ok();
-                (Some(rc), Some(stderr), parsed, None)
+    let run_json =
+        |extra: &[&str]| -> (Option<i64>, Option<String>, Option<Value>, Option<String>) {
+            let mut argv = cli.clone();
+            argv.extend(extra.iter().map(|e| e.to_string()));
+            argv.push("--json".into());
+            match execute(&argv, &root, &gitless) {
+                Outcome::Failed(err) => (None, None, None, Some(err)),
+                Outcome::Done { rc, stdout, stderr } => {
+                    let parsed = agent_runtime_support::serde_json::from_str::<Value>(&stdout).ok();
+                    (Some(rc), Some(stderr), parsed, None)
+                }
             }
-        }
-    };
+        };
     let (rc, _stderr, got, err) = run_json(&["--arch", &pa]);
-    let hit = match got.as_ref().map(|g| g) {
+    let hit = match got.as_ref() {
         Some(Value::Array(items)) => items.iter().any(|g| {
             matches!(g, Value::Object(_))
-                && get(g, "tag").map(|t| matches!(t, Value::String(x) if *x == pt)).unwrap_or(false)
-                && get(g, "arch_match").map(|t| matches!(t, Value::String(x) if x == "exact")).unwrap_or(false)
+                && get(g, "tag")
+                    .map(|t| matches!(t, Value::String(x) if *x == pt))
+                    .unwrap_or(false)
+                && get(g, "arch_match")
+                    .map(|t| matches!(t, Value::String(x) if x == "exact"))
+                    .unwrap_or(false)
         }),
         _ => false,
     };
     let first_ok = check_ok(&first) && rc == Some(0) && hit && !root.join(".git").exists();
-    update(&mut first, vec![
-        ("probe", dict(vec![("vllm", s(&pv)), ("model", s(&pm)), ("arch", s(&pa)), ("tag", s(&pt))])),
-        ("json_rc", rc.map(json_int).unwrap_or(Value::Null)),
-        ("json_error", opt_str(&err)),
-        ("probe_row_returned", b(hit)),
-        ("ok", b(first_ok)),
+    update(
+        &mut first,
+        vec![
+            (
+                "probe",
+                dict(vec![
+                    ("vllm", s(&pv)),
+                    ("model", s(&pm)),
+                    ("arch", s(&pa)),
+                    ("tag", s(&pt)),
+                ]),
+            ),
+            ("json_rc", rc.map(json_int).unwrap_or(Value::Null)),
+            ("json_error", opt_str(&err)),
+            ("probe_row_returned", b(hit)),
+            ("ok", b(first_ok)),
+        ],
+    );
+    let mut second = dict(vec![
+        ("name", s("gitless_hint_match_reads_index")),
+        ("ok", b(false)),
+        ("expected_rc", list_ints(&[0])),
     ]);
-    let mut second = dict(vec![("name", s("gitless_hint_match_reads_index")), ("ok", b(false)), ("expected_rc", list_ints(&[0]))]);
     let (rc, stderr, got, err) = run_json(&["--include-other"]);
     let rc = match rc {
         None => {
@@ -628,30 +840,46 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
         }
         Some(rc) => rc,
     };
-    let got_len = match got.as_ref().map(|g| g) {
+    let got_len = match got.as_ref() {
         Some(Value::Array(l)) => Some(l.len()),
         _ => None,
     };
     let rows_len = row_list.map(|l| l.len());
     let stderr = stderr.unwrap_or_default();
-    update(&mut second, vec![
-        ("rc", json_int(rc)),
-        ("stderr_tail", s(&crate::pytext::tail_chars(&stderr, 1000))),
-        ("index_rows", rows_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null)),
-        ("matched_rows", got_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null)),
-        ("ok", b(rc == 0 && got_len.is_some() && rows_len.is_some() && got_len == rows_len)),
-    ]);
+    update(
+        &mut second,
+        vec![
+            ("rc", json_int(rc)),
+            ("stderr_tail", s(&crate::pytext::tail_chars(&stderr, 1000))),
+            (
+                "index_rows",
+                rows_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null),
+            ),
+            (
+                "matched_rows",
+                got_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null),
+            ),
+            (
+                "ok",
+                b(rc == 0 && got_len.is_some() && rows_len.is_some() && got_len == rows_len),
+            ),
+        ],
+    );
     vec![first, second]
 }
 
 fn mode_is_nonexec(p: &Path) -> bool {
-    fs::metadata(p).map(|m| m.permissions().mode() & 0o7777 & 0o111 == 0).unwrap_or(false)
+    fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o7777 & 0o111 == 0)
+        .unwrap_or(false)
 }
 fn nonempty(p: &Path) -> bool {
     fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
 }
 fn is_symlink(p: &Path) -> bool {
-    fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// An uncaught exception of the original (a traceback, exit 1): the driver stops with that error.
@@ -672,27 +900,67 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
         .flatten()
         .map(|m| m.as_str().to_string())
         .unwrap_or_default();
-    let order: &[&str] = &["verify_checksums ", "verify_destination_runner_modes ",
-        "verify_destination_host_safety_modes", "verify_destination_retirement_consumers",
-        "apply_overlay_tombstones", "git add -A"];
-    let tx0 = ordered_between_detail(sub_text, "begin_remote_transaction \"$t\" 0", "deliver_build \"$t\" 0",
-        &["begin_remote_transaction \"$t\" 0", "git checkout -q $t"]);
-    let tx1 = ordered_between_detail(sub_text, "PROVISION\" != \"1\"", "if [ $HAS_GIT = 0 ]; then",
-        &["begin_remote_transaction \"${BOOTSTRAP_POPULATE:-${TARGETS[0]}}\" 1", "sub_run_mk"]);
-    let foreign = ordered_between_detail(sub_text, "sub_assert_existing_workdir_not_foreign || exit $?", "if [ $HAS_GIT = 0 ]; then",
-        &["PROVISION\" != \"1\"", "begin_remote_transaction \"${BOOTSTRAP_POPULATE:-${TARGETS[0]}}\" 1", "sub_run_mk"]);
-    let foreign_tokens: &[&str] = &["\\\"\\$d\\\"/.[!.]* \\\"\\$d\\\"/..?*", "R3_NONEMPTY_NONGIT_WORKDIR", "R3_WORKDIR_STATE_UNREADABLE",
-        "sub_assert_existing_workdir_not_foreign || echo"];
+    let order: &[&str] = &[
+        "verify_checksums ",
+        "verify_destination_runner_modes ",
+        "verify_destination_host_safety_modes",
+        "verify_destination_retirement_consumers",
+        "apply_overlay_tombstones",
+        "git add -A",
+    ];
+    let tx0 = ordered_between_detail(
+        sub_text,
+        "begin_remote_transaction \"$t\" 0",
+        "deliver_build \"$t\" 0",
+        &["begin_remote_transaction \"$t\" 0", "git checkout -q $t"],
+    );
+    let tx1 = ordered_between_detail(
+        sub_text,
+        "PROVISION\" != \"1\"",
+        "if [ $HAS_GIT = 0 ]; then",
+        &[
+            "begin_remote_transaction \"${BOOTSTRAP_POPULATE:-${TARGETS[0]}}\" 1",
+            "sub_run_mk",
+        ],
+    );
+    let foreign = ordered_between_detail(
+        sub_text,
+        "sub_assert_existing_workdir_not_foreign || exit $?",
+        "if [ $HAS_GIT = 0 ]; then",
+        &[
+            "PROVISION\" != \"1\"",
+            "begin_remote_transaction \"${BOOTSTRAP_POPULATE:-${TARGETS[0]}}\" 1",
+            "sub_run_mk",
+        ],
+    );
+    let foreign_tokens: &[&str] = &[
+        "\\\"\\$d\\\"/.[!.]* \\\"\\$d\\\"/..?*",
+        "R3_NONEMPTY_NONGIT_WORKDIR",
+        "R3_WORKDIR_STATE_UNREADABLE",
+        "sub_assert_existing_workdir_not_foreign || echo",
+    ];
     let has = |t: &str| sub_text.contains(t);
-    let sub_runner = repo.join(".claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs");
-    let runner_text = if sub_runner.is_file() { read_text(&sub_runner)? } else { String::new() };
+    let sub_runner =
+        repo.join(".claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs");
+    let runner_text = if sub_runner.is_file() {
+        read_text(&sub_runner)?
+    } else {
+        String::new()
+    };
     let template = repo.join(".claude/skills/terraforming_node/sub_node/CLAUDE.template.md");
-    let template_text = if template.is_file() { read_text(&template)? } else { String::new() };
+    let template_text = if template.is_file() {
+        read_text(&template)?
+    } else {
+        String::new()
+    };
     let consumers = active_retirement_consumers(repo)?;
     let consumers2 = active_retirement_consumers(repo)?;
     let disjoint = sub_relocations.is_disjoint(&sub_retirements);
     let union: BTreeSet<String> = sub_relocations.union(&sub_retirements).cloned().collect();
-    let retire_calls = re(r"verify_destination_retirement_consumers\s+\S+\s*\|\|").find_iter(sub_text).flatten().count();
+    let retire_calls = re(r"verify_destination_retirement_consumers\s+\S+\s*\|\|")
+        .find_iter(sub_text)
+        .flatten()
+        .count();
     // The B0 order ends at the origin-zero attestation. Since plan_26112012 M1-① that read lives in the function
     // `assert_sub_origin_zero` (called by B0 and by each B1 target), so the end is B0's call of it; a tree without the
     // function (the frozen goldens' b1f3563e) ends at the inline `REMOTES="$(sub_run` read, as it always did.
@@ -700,9 +968,11 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
         Some(i) if sub_text[i..].contains("assert_sub_origin_zero") => "assert_sub_origin_zero",
         _ => "REMOTES=\"$(sub_run",
     };
-    let band2 = re(r"(?m)^BAND2_RUNTIME_PATCH_STEMS=\(\s*[a-z0-9][a-z0-9.-]*(?:\s+[a-z0-9][a-z0-9.-]*)*\s*\)")
-        .is_match(sub_text)
-        .unwrap_or(false);
+    let band2 = re(
+        r"(?m)^BAND2_RUNTIME_PATCH_STEMS=\(\s*[a-z0-9][a-z0-9.-]*(?:\s+[a-z0-9][a-z0-9.-]*)*\s*\)",
+    )
+    .is_match(sub_text)
+    .unwrap_or(false);
     Ok(vec![
         dict(vec![("name", s("sub_exact_relocation_tombstones")), ("ok", b(sub_actual == set(&SUB_TOMBSTONES))),
                   ("actual", sorted(&sub_actual)), ("expected", sorted(&set(&SUB_TOMBSTONES)))]),
@@ -772,52 +1042,99 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
 /// The three side-effecting seams of `verify()` (the original's `_run`, `_gitless_hint_match_checks` and
 /// `_terraform_flag_issued`), injectable so a golden check can run every static check without starting children.
 pub struct Hooks<'a> {
-    pub run: &'a dyn Fn(&str, &[String], &[i64], &Path, &[(&str, &str)]) -> Value,
+    pub run: &'a RunProbe<'a>,
     pub gitless: &'a dyn Fn(&Path) -> Vec<Value>,
     pub flag_issued: &'a dyn Fn(&Path) -> bool,
 }
 
+type RunProbe<'a> = dyn Fn(&str, &[String], &[i64], &Path, &[(&str, &str)]) -> Value + 'a;
+
 /// `verify()`. Uncaught for an exception the original does not catch (its traceback ends the run with exit 1).
 pub fn verify(repo: &Path) -> Result<Value, Uncaught> {
-    let hooks = Hooks { run: &run, gitless: &gitless_hint_match_checks, flag_issued: &terraform_flag_issued };
+    let hooks = Hooks {
+        run: &run,
+        gitless: &gitless_hint_match_checks,
+        flag_issued: &terraform_flag_issued,
+    };
     verify_with(repo, &hooks)
 }
 
 /// `verify()` with explicit seams.
 pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
-    let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| (hooks.run)(name, argv, expected, cwd, env);
-    let rr = |name: &str, argv: &[&str], expected: &[i64]| run(name, &args(argv), expected, repo, &[]);
+    let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| {
+        (hooks.run)(name, argv, expected, cwd, env)
+    };
+    let rr =
+        |name: &str, argv: &[&str], expected: &[i64]| run(name, &args(argv), expected, repo, &[]);
     let mut checks: Vec<Value> = Vec::new();
     checks.push(codex_discovery_checks(repo));
     checks.push(codex_discovery_selftest(repo));
     let dockerignore = must(read_text(&repo.join(".dockerignore")))?;
-    let lines: BTreeSet<&str> = splitlines(&dockerignore).into_iter().map(py_strip).collect();
-    checks.push(dict(vec![("name", s("codex_build_context_excludes")), ("ok", b(lines.contains(".agents/") && lines.contains(".codex/")))]));
+    let lines: BTreeSet<&str> = splitlines(&dockerignore)
+        .into_iter()
+        .map(py_strip)
+        .collect();
+    checks.push(dict(vec![
+        ("name", s("codex_build_context_excludes")),
+        (
+            "ok",
+            b(lines.contains(".agents/") && lines.contains(".codex/")),
+        ),
+    ]));
     let scratch = tracked_scratch_paths(repo);
-    checks.push(dict(vec![("name", s("scratch_dirs_untracked")), ("ok", b(scratch.is_empty())),
-                          ("found", list_strs(&scratch.iter().take(20).cloned().collect::<Vec<_>>()))]));
-    checks.push(dict(vec![("name", s("root_absent:scripts")), ("ok", b(!repo.join("scripts").exists()))]));
+    checks.push(dict(vec![
+        ("name", s("scratch_dirs_untracked")),
+        ("ok", b(scratch.is_empty())),
+        (
+            "found",
+            list_strs(&scratch.iter().take(20).cloned().collect::<Vec<_>>()),
+        ),
+    ]));
+    checks.push(dict(vec![
+        ("name", s("root_absent:scripts")),
+        ("ok", b(!repo.join("scripts").exists())),
+    ]));
 
     let skills: BTreeSet<String> = glob_child_literal(&repo.join(".claude/skills"), "SKILL.md")
         .iter()
-        .filter_map(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
         .collect();
-    checks.push(dict(vec![("name", s("exact_public_skill_set")), ("ok", b(skills == set(&EXPECTED_SKILLS))),
-                          ("actual", sorted(&skills)), ("expected", sorted(&set(&EXPECTED_SKILLS)))]));
+    checks.push(dict(vec![
+        ("name", s("exact_public_skill_set")),
+        ("ok", b(skills == set(&EXPECTED_SKILLS))),
+        ("actual", sorted(&skills)),
+        ("expected", sorted(&set(&EXPECTED_SKILLS))),
+    ]));
 
     for rf in TRUST_FILES {
         let name = format!("trust_owner_paths:{rf}");
         let loaded = read_text(&repo.join(rf)).and_then(|t| {
-            agent_runtime_support::serde_json::from_str::<Value>(&t).map_err(|e| PyError::new("JSONDecodeError", e.to_string()))
+            agent_runtime_support::serde_json::from_str::<Value>(&t)
+                .map_err(|e| PyError::new("JSONDecodeError", e.to_string()))
         });
         match loaded {
             Ok(doc) => {
                 let mut all = Vec::new();
                 walk_strings(&doc, &mut all);
-                let stale: BTreeSet<String> = all.into_iter().filter(|x| x.starts_with("scripts/")).collect();
-                checks.push(dict(vec![("name", s(&name)), ("ok", b(stale.is_empty())), ("stale_root_paths", sorted(&stale))]));
+                let stale: BTreeSet<String> = all
+                    .into_iter()
+                    .filter(|x| x.starts_with("scripts/"))
+                    .collect();
+                checks.push(dict(vec![
+                    ("name", s(&name)),
+                    ("ok", b(stale.is_empty())),
+                    ("stale_root_paths", sorted(&stale)),
+                ]));
             }
-            Err(e) => checks.push(dict(vec![("name", s(&name)), ("ok", b(false)), ("error", s(&e.colon_space()))])),
+            Err(e) => checks.push(dict(vec![
+                ("name", s(&name)),
+                ("ok", b(false)),
+                ("error", s(&e.colon_space())),
+            ])),
         }
     }
 
@@ -827,48 +1144,120 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
         Ok(local) => {
             let allow = shell_array(&local, "ALLOWLIST");
             let mirror = shell_array(&local, "MIRROR_DIRS");
-            checks.push(dict(vec![("name", s("codex_shared_branch_sync_closure")),
-                ("ok", b(["AGENTS.md", ".agents/skills", ".codex"].iter().all(|x| allow.contains(*x))
-                       && [".agents/skills", ".codex"].iter().all(|x| mirror.contains(*x))
-                       && local.contains("PATHS+=(':(exclude)*.topology.md')")))]));
+            checks.push(dict(vec![
+                ("name", s("codex_shared_branch_sync_closure")),
+                (
+                    "ok",
+                    b(["AGENTS.md", ".agents/skills", ".codex"]
+                        .iter()
+                        .all(|x| allow.contains(*x))
+                        && [".agents/skills", ".codex"]
+                            .iter()
+                            .all(|x| mirror.contains(*x))
+                        && local.contains("PATHS+=(':(exclude)*.topology.md')")),
+                ),
+            ]));
             let local_actual = shell_array(&local, "ROOT_RELOCATION_TOMBSTONES");
             let replacements = shell_array(&local, "ROOT_RELOCATION_REPLACEMENTS");
-            let local_order: &[&str] = &["git checkout ", "covered=0", "source_meta=\"$(git ls-tree",
-                                         "materialized_mode=\"$(stat -c", "git rm --ignore-unmatch"];
-            checks.push(dict(vec![("name", s("local_exact_relocation_tombstones")), ("ok", b(local_actual == set(&LOCAL_TOMBSTONES))),
-                                  ("actual", sorted(&local_actual)), ("expected", sorted(&set(&LOCAL_TOMBSTONES)))]));
-            checks.push(dict(vec![("name", s("local_exact_relocation_replacements")),
-                                  ("ok", b(replacements == set(&LOCAL_REPLACEMENTS) && replacements.len() == local_actual.len())),
-                                  ("actual", sorted(&replacements)), ("expected", sorted(&set(&LOCAL_REPLACEMENTS)))]));
-            checks.push(order_check("local_replacement_integrity_before_tombstone", &local,
-                                    "git checkout \"$SRC_BRANCH\" -- \"${PATHS[@]}\"", "echo \"[sync-branches] 완료", local_order));
+            let local_order: &[&str] = &[
+                "git checkout ",
+                "covered=0",
+                "source_meta=\"$(git ls-tree",
+                "materialized_mode=\"$(stat -c",
+                "git rm --ignore-unmatch",
+            ];
+            checks.push(dict(vec![
+                ("name", s("local_exact_relocation_tombstones")),
+                ("ok", b(local_actual == set(&LOCAL_TOMBSTONES))),
+                ("actual", sorted(&local_actual)),
+                ("expected", sorted(&set(&LOCAL_TOMBSTONES))),
+            ]));
+            checks.push(dict(vec![
+                ("name", s("local_exact_relocation_replacements")),
+                (
+                    "ok",
+                    b(replacements == set(&LOCAL_REPLACEMENTS)
+                        && replacements.len() == local_actual.len()),
+                ),
+                ("actual", sorted(&replacements)),
+                ("expected", sorted(&set(&LOCAL_REPLACEMENTS))),
+            ]));
+            checks.push(order_check(
+                "local_replacement_integrity_before_tombstone",
+                &local,
+                "git checkout \"$SRC_BRANCH\" -- \"${PATHS[@]}\"",
+                "echo \"[sync-branches] 완료",
+                local_order,
+            ));
         }
-        Err(e) => checks.push(dict(vec![("name", s("local_exact_relocation_tombstones")), ("ok", b(false)), ("error", s(&e.colon_space()))])),
+        Err(e) => checks.push(dict(vec![
+            ("name", s("local_exact_relocation_tombstones")),
+            ("ok", b(false)),
+            ("error", s(&e.colon_space())),
+        ])),
     }
 
     match read_text(&sub_sync).and_then(|t| sub_checks(repo, &t)) {
         Ok(items) => checks.extend(items),
-        Err(e) => checks.push(dict(vec![("name", s("sub_relocation_contract")), ("ok", b(false)), ("error", s(&e.colon_space()))])),
+        Err(e) => checks.push(dict(vec![
+            ("name", s("sub_relocation_contract")),
+            ("ok", b(false)),
+            ("error", s(&e.colon_space())),
+        ])),
     }
 
     let skeleton_root = repo.join(".claude/skills/terraforming_node/templates/document_skeletons");
-    let skeletons: Vec<PathBuf> = ["plan", "devlog", "testlog", "simlog", "benchmark"].iter().map(|k| skeleton_root.join(k).join("example.md")).collect();
-    checks.push(dict(vec![("name", s("terraform_owner_doc_skeletons")),
-                          ("ok", b(skeletons.iter().all(|p| p.is_file() && nonempty(p)))),
-                          ("paths", list_strs(&skeletons.iter().map(|p| rel(p, repo)).collect::<Vec<_>>()))]));
+    let skeletons: Vec<PathBuf> = ["plan", "devlog", "testlog", "simlog", "benchmark"]
+        .iter()
+        .map(|k| skeleton_root.join(k).join("example.md"))
+        .collect();
+    checks.push(dict(vec![
+        ("name", s("terraform_owner_doc_skeletons")),
+        (
+            "ok",
+            b(skeletons.iter().all(|p| p.is_file() && nonempty(p))),
+        ),
+        (
+            "paths",
+            list_strs(&skeletons.iter().map(|p| rel(p, repo)).collect::<Vec<_>>()),
+        ),
+    ]));
     let build_asset_root = repo.join(".claude/skills/upstream-version-watch/assets/build_plane");
     let mut build_assets = vec![build_asset_root.join("Dockerfile.source-build-upstage")];
     for stem in ["exaone45-33b", "hy3"] {
         for suffix in ["sh", "yaml"] {
-            build_assets.push(build_asset_root.join("model_inputs/configs").join(format!("{stem}.{suffix}")));
+            build_assets.push(
+                build_asset_root
+                    .join("model_inputs/configs")
+                    .join(format!("{stem}.{suffix}")),
+            );
         }
     }
     for stem in ["exaone45-33b", "hy3"] {
-        build_assets.push(build_asset_root.join("model_inputs/envs").join(format!(".env.{stem}")));
+        build_assets.push(
+            build_asset_root
+                .join("model_inputs/envs")
+                .join(format!(".env.{stem}")),
+        );
     }
-    checks.push(dict(vec![("name", s("upstream_owner_build_plane_assets")),
-                          ("ok", b(build_assets.iter().all(|p| p.is_file() && !is_symlink(p) && nonempty(p) && mode_is_nonexec(p)))),
-                          ("paths", list_strs(&build_assets.iter().map(|p| rel(p, repo)).collect::<Vec<_>>()))]));
+    checks.push(dict(vec![
+        ("name", s("upstream_owner_build_plane_assets")),
+        (
+            "ok",
+            b(build_assets
+                .iter()
+                .all(|p| p.is_file() && !is_symlink(p) && nonempty(p) && mode_is_nonexec(p))),
+        ),
+        (
+            "paths",
+            list_strs(
+                &build_assets
+                    .iter()
+                    .map(|p| rel(p, repo))
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+    ]));
 
     let node_identity_keys = ["MASTER_HOST_IP", "SLAVE_HOST_IP", "SSH_USER"];
     let pii = hintlib::pii::GENERIC_PII();
@@ -899,10 +1288,15 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
                     match pat.try_find_spans(line) {
                         Ok(spans) => {
                             if let Some(&(s, e)) = spans.first() {
-                                content_defects.push(format!("{rp}:{} 배포 PII {name}: {}", i + 1, &line[s..e]));
+                                content_defects.push(format!(
+                                    "{rp}:{} 배포 PII {name}: {}",
+                                    i + 1,
+                                    &line[s..e]
+                                ));
                             }
                         }
-                        Err(err) => content_defects.push(format!("{rp}:{} 배포 PII {name}: 스캔 불가 {err}", i + 1)),
+                        Err(err) => content_defects
+                            .push(format!("{rp}:{} 배포 PII {name}: 스캔 불가 {err}", i + 1)),
                     }
                 }
             }
@@ -912,8 +1306,11 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     if let Err(e) = content {
         content_defects.push(e.colon_space());
     }
-    checks.push(dict(vec![("name", s("upstream_owner_build_plane_content")), ("ok", b(content_defects.is_empty())),
-                          ("defects", list_strs(&content_defects))]));
+    checks.push(dict(vec![
+        ("name", s("upstream_owner_build_plane_content")),
+        ("ok", b(content_defects.is_empty())),
+        ("defects", list_strs(&content_defects)),
+    ]));
 
     let patch_root = build_asset_root.join("runtime_patches");
     let mut patch_defects: Vec<String> = Vec::new();
@@ -925,7 +1322,8 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
         for py_file in pys {
             pairs_checked += 1;
             let fname = py_file.file_name().unwrap().to_string_lossy().into_owned();
-            let sidecar = py_file.with_file_name(format!("{}.provenance.json", &fname[..fname.len() - 3]));
+            let sidecar =
+                py_file.with_file_name(format!("{}.provenance.json", &fname[..fname.len() - 3]));
             if !sidecar.is_file() {
                 patch_defects.push(format!("{}:missing-provenance", rel(&py_file, repo)));
                 continue;
@@ -940,7 +1338,10 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
         sort_paths(&mut sides);
         for sidecar in sides {
             let fname = sidecar.file_name().unwrap().to_string_lossy().into_owned();
-            let py_file = sidecar.with_file_name(format!("{}.py", &fname[..fname.len() - ".provenance.json".len()]));
+            let py_file = sidecar.with_file_name(format!(
+                "{}.py",
+                &fname[..fname.len() - ".provenance.json".len()]
+            ));
             if !py_file.is_file() {
                 patch_defects.push(format!("{}:orphan-provenance", rel(&sidecar, repo)));
             }
@@ -952,31 +1353,54 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
             sort_paths(&mut strays);
             for stray in strays {
                 if stray.parent() != Some(patch_root.as_path()) {
-                    patch_defects.push(format!("{}:misplaced-outside-runtime_patches", rel(&stray, repo)));
+                    patch_defects.push(format!(
+                        "{}:misplaced-outside-runtime_patches",
+                        rel(&stray, repo)
+                    ));
                 }
             }
         }
     }
     let mut guard = false;
     match read_text(&sub_sync) {
-        Ok(t) => guard = t.contains("compgen -G \"$build_assets/runtime_patches/*\"") && t.contains("\"$build_assets\"/runtime_patches/*"),
+        Ok(t) => {
+            guard = t.contains("compgen -G \"$build_assets/runtime_patches/*\"")
+                && t.contains("\"$build_assets\"/runtime_patches/*")
+        }
         Err(e) => patch_defects.push(format!("sync_to_sub.sh:unreadable:{}", e.type_name)),
     }
     if !guard {
         patch_defects.push("sync_to_sub.sh:regulated-empty-guard-missing — policy:RUNTIME_PATCH_NO_CARRY_FORWARD.C2 의 '0건 = 정상' 이 배달부에서 깨진다".into());
     }
     let mut present: Vec<String> = if patch_root.is_dir() {
-        glob(&patch_root, "*_patch.py").iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        glob(&patch_root, "*_patch.py")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
     } else {
         Vec::new()
     };
     present.sort();
-    checks.push(dict(vec![("name", s("upstream_owner_runtime_patch_pairing")), ("ok", b(patch_defects.is_empty())),
-                          ("defects", list_strs(&patch_defects)),
-                          ("subject_state", s(if pairs_checked > 0 { "evaluated" } else { "regulated-empty" })),
-                          ("pairs_checked", json_int(pairs_checked)), ("present", list_strs(&present))]));
+    checks.push(dict(vec![
+        ("name", s("upstream_owner_runtime_patch_pairing")),
+        ("ok", b(patch_defects.is_empty())),
+        ("defects", list_strs(&patch_defects)),
+        (
+            "subject_state",
+            s(if pairs_checked > 0 {
+                "evaluated"
+            } else {
+                "regulated-empty"
+            }),
+        ),
+        ("pairs_checked", json_int(pairs_checked)),
+        ("present", list_strs(&present)),
+    ]));
     let provenance = repo.join(".claude/policies/provenance/plan_26062818_RouteB_jasl-fork_SM12x_DeepSeek-V4-Flash_2노드서빙.md");
-    checks.push(dict(vec![("name", s("shipped_arch_approval_provenance")), ("ok", b(provenance.is_file() && nonempty(&provenance)))]));
+    checks.push(dict(vec![
+        ("name", s("shipped_arch_approval_provenance")),
+        ("ok", b(provenance.is_file() && nonempty(&provenance))),
+    ]));
     let mut skeleton_parts = Vec::new();
     for p in &skeletons {
         if p.is_file() {
@@ -984,66 +1408,307 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
         }
     }
     let skeleton_text = skeleton_parts.join("\n");
-    let terraforming_text = must(read_text(&repo.join(".claude/skills/terraforming_node/SKILL.md")))?;
-    checks.push(dict(vec![("name", s("owner_host_safety_documentation")),
-        ("ok", b(terraforming_text.contains(".claude/skills/terraforming_node/scripts/host_safety/")
-               && !terraforming_text.contains("호스트 안전체계(레포 루트 `scripts/`)")))]));
-    checks.push(dict(vec![("name", s("owner_doc_naming_documentation")),
-        ("ok", b(!skeleton_text.contains("`scripts/doc_naming.py`") && skeleton_text.contains(".claude/policies/runtime/doc_naming.sh")))]));
+    let terraforming_text = must(read_text(
+        &repo.join(".claude/skills/terraforming_node/SKILL.md"),
+    ))?;
+    checks.push(dict(vec![
+        ("name", s("owner_host_safety_documentation")),
+        (
+            "ok",
+            b(
+                terraforming_text.contains(".claude/skills/terraforming_node/scripts/host_safety/")
+                    && !terraforming_text.contains("호스트 안전체계(레포 루트 `scripts/`)"),
+            ),
+        ),
+    ]));
+    checks.push(dict(vec![
+        ("name", s("owner_doc_naming_documentation")),
+        (
+            "ok",
+            b(!skeleton_text.contains("`scripts/doc_naming.py`")
+                && skeleton_text.contains(".claude/policies/runtime/doc_naming.sh")),
+        ),
+    ]));
 
     let tn = ".claude/skills/terraforming_node/scripts";
-    checks.push(rr("hint_selftest", &["bash", HINT_LAUNCHER, "--self-test"], &[0]));
-    checks.push(rr("hint_image_git_release_selftest", &["bash", ".claude/skills/terraforming_node/scripts/rust_bootstrap.sh", "exec", "--",
-                    "cargo", "test", "--offline", "--locked", "--release", "--manifest-path", ".claude/skills/hint-publisher/rust/Cargo.toml",
-                    "--target-dir", ".claude/skills/hint-publisher/rust/target", "--test", "artifacts_cases", "image_git_release"], &[0]));
-    checks.push(rr("hint_bench_section_selftest", &["bash", ".claude/skills/hint-publisher/scripts/render_bench_section.sh", "--selftest"], &[0]));
-    checks.push(rr("terraform_scan_selftest_legacy", &["bash", &format!("{tn}/scan_node.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_scan_p1_native_selfcheck", &["bash", &format!("{tn}/scan_node.sh"), "--p1-self-check"], &[0]));
-    checks.push(rr("terraform_render_selftest", &["bash", &format!("{tn}/render_sub_env.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_node_role_contract_selftest", &["bash", &format!("{tn}/node_role_contract.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_library_access_selftest", &["bash", &format!("{tn}/library_access.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_staleness_gate_selftest", &["bash", &format!("{tn}/staleness_gate.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_manifest_contract_selftest", &["bash", &format!("{tn}/manifest_contract.sh"), "--self-test"], &[0]));
-    checks.push(rr("antipattern_scan_selftest", &["bash", ANTIPATTERN_SCAN_LAUNCHER, "--self-test"], &[0]));
-    checks.push(rr("constitution_lint_selftest", &["bash", CONSTITUTION_LINT_LAUNCHER, "--self-test"], &[0]));
-    checks.push(rr("agent_control_selftest", &["bash", &format!("{tn}/agent_control.sh"), "--self-test"], &[0]));
-    checks.push(rr("harness_switch_integration_selftest", &["bash", &format!("{tn}/selftest_harness_switch.sh")], &[0]));
-    checks.push(rr("claude_native_events_selftest", &["bash", &format!("{tn}/selftest_claude_native_events.sh")], &[0]));
-    checks.push(rr("terraform_turn_budget_selftest", &["bash", &format!("{tn}/turn_budget.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_relay_selftest", &["bash", &format!("{tn}/relay.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_bootstrap_canary_selftest", &["bash", &format!("{tn}/bootstrap_canary.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_bootstrap_permissions_selftest", &["bash", &format!("{tn}/selftest_bootstrap_permissions.sh")], &[0]));
-    checks.push(rr("terraform_rust_bootstrap_selftest", &["bash", &format!("{tn}/selftest_rust_bootstrap.sh")], &[0]));
-    checks.push(rr("terraform_sub_hint_write_scopes_selftest", &["bash", &format!("{tn}/selftest_sub_hint_write_scopes.sh")], &[0]));
-    checks.push(rr("terraform_check_sub_hint_equip_selftest", &["bash", &format!("{tn}/check_sub_hint_equip.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_agent_guard_selftest", &["bash", &format!("{tn}/node_blackbox/agent_guard.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_node_identity_selftest", &["bash", &format!("{tn}/node_blackbox/node_identity.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_host_safety_mem_watchdog_selftest", &["bash", &format!("{tn}/host_safety/mem_watchdog.sh"), "--self-test"], &[0]));
-    checks.push(rr("terraform_budget_renew_loop_selftest", &["bash", &format!("{tn}/node_blackbox/budget_renew_loop.sh"), "--self-test"], &[0]));
-    checks.push(rr("runtime_regression_selftest", &["bash", RUNTIME_SELFTEST_LAUNCHER], &[0]));
-    checks.push(rr("inline_python_scan", &["bash", INLINE_PYTHON_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
-    checks.push(rr("verdict_clock_scan", &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
-    checks.push(rr("verdict_clock_scan_selftest", &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "--self-test"], &[0]));
-    checks.push(rr("code_table_scan", &["bash", CODE_TABLE_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
-    checks.push(rr("code_table_scan_selftest", &["bash", CODE_TABLE_SCAN_LAUNCHER, "--self-test"], &[0]));
+    checks.push(rr(
+        "hint_selftest",
+        &["bash", HINT_LAUNCHER, "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "hint_image_git_release_selftest",
+        &[
+            "bash",
+            ".claude/skills/terraforming_node/scripts/rust_bootstrap.sh",
+            "exec",
+            "--",
+            "cargo",
+            "test",
+            "--offline",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            ".claude/skills/hint-publisher/rust/Cargo.toml",
+            "--target-dir",
+            ".claude/skills/hint-publisher/rust/target",
+            "--test",
+            "artifacts_cases",
+            "image_git_release",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "hint_bench_section_selftest",
+        &[
+            "bash",
+            ".claude/skills/hint-publisher/scripts/render_bench_section.sh",
+            "--selftest",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_scan_selftest_legacy",
+        &["bash", &format!("{tn}/scan_node.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_scan_p1_native_selfcheck",
+        &["bash", &format!("{tn}/scan_node.sh"), "--p1-self-check"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_render_selftest",
+        &["bash", &format!("{tn}/render_sub_env.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_node_role_contract_selftest",
+        &[
+            "bash",
+            &format!("{tn}/node_role_contract.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_library_access_selftest",
+        &["bash", &format!("{tn}/library_access.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_staleness_gate_selftest",
+        &["bash", &format!("{tn}/staleness_gate.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_manifest_contract_selftest",
+        &["bash", &format!("{tn}/manifest_contract.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "antipattern_scan_selftest",
+        &["bash", ANTIPATTERN_SCAN_LAUNCHER, "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "constitution_lint_selftest",
+        &["bash", CONSTITUTION_LINT_LAUNCHER, "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "agent_control_selftest",
+        &["bash", &format!("{tn}/agent_control.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "harness_switch_integration_selftest",
+        &["bash", &format!("{tn}/selftest_harness_switch.sh")],
+        &[0],
+    ));
+    checks.push(rr(
+        "claude_native_events_selftest",
+        &["bash", &format!("{tn}/selftest_claude_native_events.sh")],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_turn_budget_selftest",
+        &["bash", &format!("{tn}/turn_budget.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_relay_selftest",
+        &["bash", &format!("{tn}/relay.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_bootstrap_canary_selftest",
+        &["bash", &format!("{tn}/bootstrap_canary.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_bootstrap_permissions_selftest",
+        &["bash", &format!("{tn}/selftest_bootstrap_permissions.sh")],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_rust_bootstrap_selftest",
+        &["bash", &format!("{tn}/selftest_rust_bootstrap.sh")],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_sub_hint_write_scopes_selftest",
+        &["bash", &format!("{tn}/selftest_sub_hint_write_scopes.sh")],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_check_sub_hint_equip_selftest",
+        &[
+            "bash",
+            &format!("{tn}/check_sub_hint_equip.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_agent_guard_selftest",
+        &[
+            "bash",
+            &format!("{tn}/node_blackbox/agent_guard.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_node_identity_selftest",
+        &[
+            "bash",
+            &format!("{tn}/node_blackbox/node_identity.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_host_safety_mem_watchdog_selftest",
+        &[
+            "bash",
+            &format!("{tn}/host_safety/mem_watchdog.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "terraform_budget_renew_loop_selftest",
+        &[
+            "bash",
+            &format!("{tn}/node_blackbox/budget_renew_loop.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "runtime_regression_selftest",
+        &["bash", RUNTIME_SELFTEST_LAUNCHER],
+        &[0],
+    ));
+    checks.push(rr(
+        "inline_python_scan",
+        &["bash", INLINE_PYTHON_SCAN_LAUNCHER, "check", "--repo", "."],
+        &[0],
+    ));
+    checks.push(rr(
+        "verdict_clock_scan",
+        &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "check", "--repo", "."],
+        &[0],
+    ));
+    checks.push(rr(
+        "verdict_clock_scan_selftest",
+        &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "code_table_scan",
+        &["bash", CODE_TABLE_SCAN_LAUNCHER, "check", "--repo", "."],
+        &[0],
+    ));
+    checks.push(rr(
+        "code_table_scan_selftest",
+        &["bash", CODE_TABLE_SCAN_LAUNCHER, "--self-test"],
+        &[0],
+    ));
     checks.extend((hooks.gitless)(repo));
     let uw = ".claude/skills/upstream-version-watch/scripts";
-    checks.push(rr("upstream_slave_forward_selftest", &["bash", &format!("{uw}/slave_forward.sh"), "--self-test"], &[0]));
-    checks.push(rr("upstream_render_dockerfile_selftest", &["bash", &format!("{uw}/render_dockerfile.sh"), "--self-test"], &[0]));
-    for filename in ["resolve_torch_pin.sh", "resolve_ngc_tag.sh", "resolve_build_track.sh", "resolve_wheel.sh", "render_dockerfile.sh",
-                     "regen_requirements.sh", "classify_failure.sh", "check_smoke_model.sh", "slave_forward.sh"] {
-        checks.push(rr(&format!("upstream_help:{filename}"), &["bash", &format!("{uw}/{filename}"), "--help"], &[0]));
+    checks.push(rr(
+        "upstream_slave_forward_selftest",
+        &["bash", &format!("{uw}/slave_forward.sh"), "--self-test"],
+        &[0],
+    ));
+    checks.push(rr(
+        "upstream_render_dockerfile_selftest",
+        &["bash", &format!("{uw}/render_dockerfile.sh"), "--self-test"],
+        &[0],
+    ));
+    for filename in [
+        "resolve_torch_pin.sh",
+        "resolve_ngc_tag.sh",
+        "resolve_build_track.sh",
+        "resolve_wheel.sh",
+        "render_dockerfile.sh",
+        "regen_requirements.sh",
+        "classify_failure.sh",
+        "check_smoke_model.sh",
+        "slave_forward.sh",
+    ] {
+        checks.push(rr(
+            &format!("upstream_help:{filename}"),
+            &["bash", &format!("{uw}/{filename}"), "--help"],
+            &[0],
+        ));
     }
     if (hooks.flag_issued)(repo) {
         let na = "terraform Flag 발급 완료 — exit 4 게이트는 미테라포밍 환경에서만 발화. fresh-clone 실행 검사는 smoke_clone.sh A8 소유";
-        checks.push(dict(vec![("name", s("recipe_info_only_gate")), ("ok", b(true)), ("not_applicable", s(na))]));
-        checks.push(dict(vec![("name", s("benchmark_info_only_gate")), ("ok", b(true)), ("not_applicable", s(na))]));
+        checks.push(dict(vec![
+            ("name", s("recipe_info_only_gate")),
+            ("ok", b(true)),
+            ("not_applicable", s(na)),
+        ]));
+        checks.push(dict(vec![
+            ("name", s("benchmark_info_only_gate")),
+            ("ok", b(true)),
+            ("not_applicable", s(na)),
+        ]));
     } else {
-        checks.push(rr("recipe_info_only_gate", &["bash", ".claude/skills/vllm-recipe-explorer/scripts/recipe.sh",
-                      "estimate", "--config", "/nonexistent/config.yaml", "--auto"], &[4]));
-        checks.push(rr("benchmark_info_only_gate", &["bash", ".claude/skills/adversarial-benchmark/scripts/run_bench.sh", "freshclone-probe"], &[4]));
+        checks.push(rr(
+            "recipe_info_only_gate",
+            &[
+                "bash",
+                ".claude/skills/vllm-recipe-explorer/scripts/recipe.sh",
+                "estimate",
+                "--config",
+                "/nonexistent/config.yaml",
+                "--auto",
+            ],
+            &[4],
+        ));
+        checks.push(rr(
+            "benchmark_info_only_gate",
+            &[
+                "bash",
+                ".claude/skills/adversarial-benchmark/scripts/run_bench.sh",
+                "freshclone-probe",
+            ],
+            &[4],
+        ));
     }
-    checks.push(rr("recipe_serve_knob_parity", &["bash", ".claude/skills/vllm-recipe-explorer/scripts/gen_recipe_set.sh", "--check-parity"], &[0]));
+    checks.push(rr(
+        "recipe_serve_knob_parity",
+        &[
+            "bash",
+            ".claude/skills/vllm-recipe-explorer/scripts/gen_recipe_set.sh",
+            "--check-parity",
+        ],
+        &[0],
+    ));
     let ab = ".claude/skills/adversarial-benchmark/scripts";
     let rx = ".claude/skills/vllm-recipe-explorer/scripts";
     let bash = |name: &str, script: &str, rest: &[&str], expected: &[i64]| -> Value {
@@ -1051,54 +1716,292 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
         argv.extend(rest.iter().map(|x| x.to_string()));
         run(name, &argv, expected, repo, &[])
     };
-    checks.push(bash("benchmark_verdict_fixture", &format!("{ab}/verdict_rule.sh"), &["--measured",
-        ".claude/skills/adversarial-benchmark/fixtures/measured_pass.json", "--roofline",
-        ".claude/skills/adversarial-benchmark/fixtures/roofline_sample.json"], &[0]));
-    checks.push(bash("benchmark_verdict_selftest", &format!("{ab}/verdict_rule.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_parse_config_selftest", &format!("{rx}/parse_model_config.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_estimate_vram_selftest", &format!("{rx}/estimate_vram.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_run_trial_selftest", &format!("{rx}/run_trial.sh"), &["--self-test"], &[0]));
-    checks.push(bash("campaign_init_selftest", &format!("{tn}/campaign_init.sh"), &["--selftest"], &[0]));
-    checks.push(bash("campaign_lifecycle_selftest", &format!("{tn}/selftest_campaign_lifecycle.sh"), &[], &[0]));
-    checks.push(bash("campaign_template_validator_selftest", &format!("{tn}/campaign_template_validator.sh"), &["--selftest"], &[0]));
-    checks.push(rr("blackbox_session_selftest", &["bash", &format!("{tn}/node_blackbox/blackbox_session.sh"), "--self-test"], &[0]));
-    checks.push(bash("benchmark_sweep_meta_selftest", &format!("{ab}/selftest_sweep_meta.sh"), &[], &[0]));
-    checks.push(bash("benchmark_sweep_stop_selftest", &format!("{ab}/sweep_stop.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_parse_bench_native_selftest", &format!("{ab}/parse_bench.sh"), &["self-test"], &[0]));
-    checks.push(bash("benchmark_roofline_native_selftest", &format!("{ab}/roofline.sh"), &["self-test"], &[0]));
-    checks.push(bash("benchmark_judge_authority_required", &format!("{ab}/judge_bench.sh"), &["_probe", "--check-args"], &[2]));
-    checks.push(bash("benchmark_judge_authority_accepted", &format!("{ab}/judge_bench.sh"), &["_probe", "--authority", "weak", "--check-args"], &[0]));
-    checks.push(bash("benchmark_judge_bench_selftest", &format!("{ab}/judge_bench.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_bench_tool_pin_selftest", &format!("{ab}/resolve_bench_tool.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_guidellm_version_selftest", &format!("{ab}/resolve_guidellm.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_parse_guidellm_selftest", &format!("{ab}/parse_guidellm.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_classify_cell_selftest", &format!("{ab}/classify_cell.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_sweep_map_selftest", &format!("{ab}/render_sweep_map.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_naming_selftest", &format!("{ab}/bench_doc_naming.sh"), &[], &[0]));
-    checks.push(bash("benchmark_dataset_prep_selftest", &format!("{ab}/dataset_prep.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_repeat_axis_selftest", &format!("{ab}/repeat_axis.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_sweep_repeats_selftest", &format!("{ab}/selftest_sweep_repeats.sh"), &[], &[0]));
-    checks.push(bash("benchmark_bench_preset_selftest", &format!("{ab}/bench_preset.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_lite_report_selftest", &format!("{ab}/selftest_lite_report.sh"), &[], &[0]));
-    checks.push(bash("benchmark_lite_gate_conformance", &format!("{ab}/conformance_full_superset_lite.sh"), &[], &[0]));
-    checks.push(bash("benchmark_lite_gate_selftest", &format!("{ab}/selftest_lite_gate.sh"), &[], &[0]));
-    checks.push(bash("upstream_single_up_requires_config", &format!("{uw}/single_serve_up.sh"), &[], &[3]));
-    checks.push(bash("upstream_single_up_rejects_unknown_arg", &format!("{uw}/single_serve_up.sh"), &["_probe", "--bogus"], &[3]));
-    checks.push(bash("upstream_inventory_rejects_unknown_topology", &format!("{uw}/container_inventory.sh"), &["--topology", "bogus"], &[2]));
-    checks.push(bash("upstream_budget_preflight_selftest", &format!("{uw}/budget_preflight.sh"), &["--self-test"], &[0]));
-    checks.push(bash("upstream_layer_ledger_selftest", &format!("{uw}/layer_ledger.sh"), &["--self-test"], &[0]));
-    checks.push(bash("upstream_push_branches_selftest", &format!("{uw}/push_branches.sh"), &["--self-test"], &[0]));
-    checks.push(bash("upstream_branch_sync_mechanics_selftest", &format!("{uw}/selftest_branch_sync.sh"), &[], &[0]));
-    checks.push(bash("recipe_preload_ram_gate_selftest", &format!("{rx}/preload_ram_gate.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_escalation_predicate_selftest", &format!("{rx}/escalation_predicate.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_rope_translate_selftest", &format!("{rx}/rope_scaling_translate.sh"), &["--self-test"], &[0]));
-    checks.push(bash("benchmark_broad_search_confirm_gate", &format!("{ab}/broad_search.sh"), &["cell",
-        "--state", "/nonexistent/bs.json", "--now-utc", "2026-01-01T00:00:00Z",
-        "--cell-key", "k", "--config", "c", "--axis-citation", "x", "--bench-budget-mib", "1"], &[5]));
-    checks.push(bash("benchmark_broad_search_provenance_precheck", &format!("{ab}/selftest_broad_search_precheck.sh"), &[], &[0]));
-    checks.push(bash("benchmark_broad_search_cell_args", &format!("{ab}/selftest_broad_search_cell_args.sh"), &[], &[0]));
-    checks.push(bash("benchmark_resolve_topology_selftest", &format!("{ab}/resolve_topology.sh"), &["--self-test"], &[0]));
-    checks.push(bash("recipe_gmu_roles_batch_selftest", &format!("{rx}/selftest_gmu_roles_batch.sh"), &[], &[0]));
+    checks.push(bash(
+        "benchmark_verdict_fixture",
+        &format!("{ab}/verdict_rule.sh"),
+        &[
+            "--measured",
+            ".claude/skills/adversarial-benchmark/fixtures/measured_pass.json",
+            "--roofline",
+            ".claude/skills/adversarial-benchmark/fixtures/roofline_sample.json",
+        ],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_verdict_selftest",
+        &format!("{ab}/verdict_rule.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_parse_config_selftest",
+        &format!("{rx}/parse_model_config.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_estimate_vram_selftest",
+        &format!("{rx}/estimate_vram.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_run_trial_selftest",
+        &format!("{rx}/run_trial.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "campaign_init_selftest",
+        &format!("{tn}/campaign_init.sh"),
+        &["--selftest"],
+        &[0],
+    ));
+    checks.push(bash(
+        "campaign_lifecycle_selftest",
+        &format!("{tn}/selftest_campaign_lifecycle.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "campaign_template_validator_selftest",
+        &format!("{tn}/campaign_template_validator.sh"),
+        &["--selftest"],
+        &[0],
+    ));
+    checks.push(rr(
+        "blackbox_session_selftest",
+        &[
+            "bash",
+            &format!("{tn}/node_blackbox/blackbox_session.sh"),
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_sweep_meta_selftest",
+        &format!("{ab}/selftest_sweep_meta.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_sweep_stop_selftest",
+        &format!("{ab}/sweep_stop.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_parse_bench_native_selftest",
+        &format!("{ab}/parse_bench.sh"),
+        &["self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_roofline_native_selftest",
+        &format!("{ab}/roofline.sh"),
+        &["self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_judge_authority_required",
+        &format!("{ab}/judge_bench.sh"),
+        &["_probe", "--check-args"],
+        &[2],
+    ));
+    checks.push(bash(
+        "benchmark_judge_authority_accepted",
+        &format!("{ab}/judge_bench.sh"),
+        &["_probe", "--authority", "weak", "--check-args"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_judge_bench_selftest",
+        &format!("{ab}/judge_bench.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_bench_tool_pin_selftest",
+        &format!("{ab}/resolve_bench_tool.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_guidellm_version_selftest",
+        &format!("{ab}/resolve_guidellm.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_parse_guidellm_selftest",
+        &format!("{ab}/parse_guidellm.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_classify_cell_selftest",
+        &format!("{ab}/classify_cell.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_sweep_map_selftest",
+        &format!("{ab}/render_sweep_map.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_naming_selftest",
+        &format!("{ab}/bench_doc_naming.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_dataset_prep_selftest",
+        &format!("{ab}/dataset_prep.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_repeat_axis_selftest",
+        &format!("{ab}/repeat_axis.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_sweep_repeats_selftest",
+        &format!("{ab}/selftest_sweep_repeats.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_bench_preset_selftest",
+        &format!("{ab}/bench_preset.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_lite_report_selftest",
+        &format!("{ab}/selftest_lite_report.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_lite_gate_conformance",
+        &format!("{ab}/conformance_full_superset_lite.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_lite_gate_selftest",
+        &format!("{ab}/selftest_lite_gate.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "upstream_single_up_requires_config",
+        &format!("{uw}/single_serve_up.sh"),
+        &[],
+        &[3],
+    ));
+    checks.push(bash(
+        "upstream_single_up_rejects_unknown_arg",
+        &format!("{uw}/single_serve_up.sh"),
+        &["_probe", "--bogus"],
+        &[3],
+    ));
+    checks.push(bash(
+        "upstream_inventory_rejects_unknown_topology",
+        &format!("{uw}/container_inventory.sh"),
+        &["--topology", "bogus"],
+        &[2],
+    ));
+    checks.push(bash(
+        "upstream_budget_preflight_selftest",
+        &format!("{uw}/budget_preflight.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "upstream_layer_ledger_selftest",
+        &format!("{uw}/layer_ledger.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "upstream_push_branches_selftest",
+        &format!("{uw}/push_branches.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "upstream_branch_sync_mechanics_selftest",
+        &format!("{uw}/selftest_branch_sync.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_preload_ram_gate_selftest",
+        &format!("{rx}/preload_ram_gate.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_escalation_predicate_selftest",
+        &format!("{rx}/escalation_predicate.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_rope_translate_selftest",
+        &format!("{rx}/rope_scaling_translate.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_broad_search_confirm_gate",
+        &format!("{ab}/broad_search.sh"),
+        &[
+            "cell",
+            "--state",
+            "/nonexistent/bs.json",
+            "--now-utc",
+            "2026-01-01T00:00:00Z",
+            "--cell-key",
+            "k",
+            "--config",
+            "c",
+            "--axis-citation",
+            "x",
+            "--bench-budget-mib",
+            "1",
+        ],
+        &[5],
+    ));
+    checks.push(bash(
+        "benchmark_broad_search_provenance_precheck",
+        &format!("{ab}/selftest_broad_search_precheck.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_broad_search_cell_args",
+        &format!("{ab}/selftest_broad_search_cell_args.sh"),
+        &[],
+        &[0],
+    ));
+    checks.push(bash(
+        "benchmark_resolve_topology_selftest",
+        &format!("{ab}/resolve_topology.sh"),
+        &["--self-test"],
+        &[0],
+    ));
+    checks.push(bash(
+        "recipe_gmu_roles_batch_selftest",
+        &format!("{rx}/selftest_gmu_roles_batch.sh"),
+        &[],
+        &[0],
+    ));
 
     let wd = ".claude/skills/wiki-desk";
     let wiki_test = |name: &str, suites: &[&str]| {
@@ -1152,35 +2055,82 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
 
     let policy_runner = repo.join(POLICY_REGISTRY_LAUNCHER);
     if policy_runner.is_file() {
-        checks.push(policy_registry_check(&policy_runner, repo, |n, a, e| run(n, a, e, repo, &[])));
+        checks.push(policy_registry_check(&policy_runner, repo, |n, a, e| {
+            run(n, a, e, repo, &[])
+        }));
     } else {
-        checks.push(dict(vec![("name", s("policy_registry_verify")), ("ok", b(false)),
-                              ("error", s(&format!("missing {POLICY_REGISTRY_LAUNCHER}")))]));
+        checks.push(dict(vec![
+            ("name", s("policy_registry_verify")),
+            ("ok", b(false)),
+            ("error", s(&format!("missing {POLICY_REGISTRY_LAUNCHER}"))),
+        ]));
     }
 
     let ssu = repo.join(".claude/skills/upstream-version-watch/scripts/single_serve_up.sh");
     match read_text(&ssu) {
         Ok(t) => {
-            checks.push(order_check("single_up_grounding_before_any_state", &t,
-                "echo \"$TAG 1/7 통로·전제      : DONE", "echo \"$TAG 3/7 예산 선언       : DONE\"",
-                &["bash \"$_CI\" --grounding-check", "check_smoke_model.sh\" \"$CONFIG\"", "bash \"$SESSION_SH\" \"${DECL_ARGS[@]}\""]));
-            checks.push(order_check("single_up_engine_log_saved_before_rollback", &t,
-                "echo \"$TAG 7/7 health 대기     : FAIL — 컨테이너가 종료됐다\"", "rollback; exit 5",
-                &["_save_serve_logs exited", "rollback; exit 2", "_save_serve_logs timeout"]));
+            checks.push(order_check(
+                "single_up_grounding_before_any_state",
+                &t,
+                "echo \"$TAG 1/7 통로·전제      : DONE",
+                "echo \"$TAG 3/7 예산 선언       : DONE\"",
+                &[
+                    "bash \"$_CI\" --grounding-check",
+                    "check_smoke_model.sh\" \"$CONFIG\"",
+                    "bash \"$SESSION_SH\" \"${DECL_ARGS[@]}\"",
+                ],
+            ));
+            checks.push(order_check(
+                "single_up_engine_log_saved_before_rollback",
+                &t,
+                "echo \"$TAG 7/7 health 대기     : FAIL — 컨테이너가 종료됐다\"",
+                "rollback; exit 5",
+                &[
+                    "_save_serve_logs exited",
+                    "rollback; exit 2",
+                    "_save_serve_logs timeout",
+                ],
+            ));
         }
-        Err(e) => checks.push(dict(vec![("name", s("single_up_grounding_before_any_state")), ("ok", b(false)), ("error", s(&e.colon_space()))])),
+        Err(e) => checks.push(dict(vec![
+            ("name", s("single_up_grounding_before_any_state")),
+            ("ok", b(false)),
+            ("error", s(&e.colon_space())),
+        ])),
     }
 
     let predicate_dir = repo.join(".claude/policies/predicates");
     if predicate_dir.is_dir() {
         let pd = predicate_dir.to_string_lossy().into_owned();
-        checks.push(run("production_claim_predicates", &["bash".into(), format!("{pd}/{CLAIM_PREDICATES_LAUNCHER}")], &[0], repo, &[]));
+        checks.push(run(
+            "production_claim_predicates",
+            &["bash".into(), format!("{pd}/{CLAIM_PREDICATES_LAUNCHER}")],
+            &[0],
+            repo,
+            &[],
+        ));
         // `python3 -m unittest discover -s <dir> -p '*_predicate.py'` → every `*_predicate.sh` launcher in name order
         // (exit 5 when there is none, unittest's "no tests ran" code).
         let loop_script = "set -u; n=0; for f in \"$1\"/*_predicate.sh; do [ -f \"$f\" ] || continue; n=$((n+1)); bash \"$f\" || exit $?; done; [ \"$n\" -gt 0 ] || exit 5";
-        checks.push(run("production_companion_predicates", &["bash".into(), "-c".into(), loop_script.into(), "bash".into(), pd], &[0], repo, &[]));
+        checks.push(run(
+            "production_companion_predicates",
+            &[
+                "bash".into(),
+                "-c".into(),
+                loop_script.into(),
+                "bash".into(),
+                pd,
+            ],
+            &[0],
+            repo,
+            &[],
+        ));
     } else {
-        checks.push(dict(vec![("name", s("production_claim_predicates")), ("ok", b(false)), ("error", s("missing .claude/policies/predicates"))]));
+        checks.push(dict(vec![
+            ("name", s("production_claim_predicates")),
+            ("ok", b(false)),
+            ("error", s("missing .claude/policies/predicates")),
+        ]));
     }
 
     let all_ok = checks.iter().all(check_ok);

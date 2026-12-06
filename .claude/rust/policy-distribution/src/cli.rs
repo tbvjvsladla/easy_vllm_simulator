@@ -17,9 +17,14 @@ fn command() -> Command {
 /// (`exec -a`), else the ancestor of the native executable that holds `.claude/policies/runtime`.
 pub fn repo_root(argv0: &str) -> PathBuf {
     let p = Path::new(argv0);
-    if p.file_name().map(|n| n == "verify_distribution.sh").unwrap_or(false) {
+    if p.file_name()
+        .map(|n| n == "verify_distribution.sh")
+        .unwrap_or(false)
+    {
         let abs = std::fs::canonicalize(p).unwrap_or_else(|_| {
-            std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
+            std::env::current_dir()
+                .map(|d| d.join(p))
+                .unwrap_or_else(|_| p.to_path_buf())
         });
         if let Some(r) = abs.ancestors().nth(4) {
             return r.to_path_buf();
@@ -36,9 +41,14 @@ pub fn repo_root(argv0: &str) -> PathBuf {
 }
 
 pub fn main_with(argv: Vec<String>) -> i32 {
-    let argv0 = argv.first().cloned().unwrap_or_else(|| "verify_distribution.sh".into());
+    let argv0 = argv
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "verify_distribution.sh".into());
     let args = argv.iter().skip(1).map(String::as_str);
-    let matches = match command().try_get_matches_from(std::iter::once("verify_distribution.sh").chain(args)) {
+    let matches = match command()
+        .try_get_matches_from(std::iter::once("verify_distribution.sh").chain(args))
+    {
         Ok(m) => m,
         Err(e) if !e.use_stderr() => {
             print!("{}", e.render());
@@ -65,10 +75,19 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     if let Some(path) = json_out {
         if let Err(e) = std::fs::write(&path, format!("{text}\n")) {
             let pe = crate::pytext::os_error(&e, &path);
-            eprintln!("verify_distribution: cannot write --json-out: {}", pe.message);
+            eprintln!(
+                "verify_distribution: cannot write --json-out: {}",
+                pe.message
+            );
             return 1;
         }
     }
-    let pass = crate::get(&result, "verdict").map(|v| matches!(v, crate::Value::String(s) if s == "PASS")).unwrap_or(false);
-    if pass { 0 } else { 1 }
+    let pass = crate::get(&result, "verdict")
+        .map(|v| matches!(v, crate::Value::String(s) if s == "PASS"))
+        .unwrap_or(false);
+    if pass {
+        0
+    } else {
+        1
+    }
 }

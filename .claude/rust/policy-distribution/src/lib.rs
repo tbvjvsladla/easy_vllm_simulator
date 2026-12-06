@@ -10,8 +10,9 @@ pub mod runner;
 
 pub use agent_runtime_support::serde_json::{Map, Value};
 pub use checks::{
-    active_retirement_consumers, codex_discovery_checks, ordered_between_detail, policy_registry_check, shell_array,
-    tracked_scratch_paths, verify, verify_with, walk_strings, Hooks,
+    active_retirement_consumers, codex_discovery_checks, ordered_between_detail,
+    policy_registry_check, shell_array, tracked_scratch_paths, verify, verify_with, walk_strings,
+    Hooks,
 };
 pub use runner::run;
 

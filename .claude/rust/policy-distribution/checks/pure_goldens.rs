@@ -1,6 +1,8 @@
 use agent_runtime_support::serde_json::{self, Map, Value};
 use policy_distribution::checks::{verify_with, Hooks};
-use policy_distribution::{dict, json_int, json_str, list_ints, ordered_between_detail, shell_array};
+use policy_distribution::{
+    dict, json_int, json_str, list_ints, ordered_between_detail, shell_array,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -34,7 +36,12 @@ fn dumps(v: &Value) -> String {
     agent_runtime_support::json::pretty(v)
 }
 fn sh(cmd: &str, cwd: &Path) {
-    let st = Command::new("sh").arg("-c").arg(cmd).current_dir(cwd).status().unwrap();
+    let st = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .status()
+        .unwrap();
     assert!(st.success(), "{cmd}");
 }
 
@@ -56,13 +63,21 @@ fn frozen_tree(rev: &str, tag: &str) -> Tree {
         }
     };
     let r = repo();
-    sh(&format!("git -C '{}' archive {rev} | tar -x -C '{}'", r.display(), dir.display()), &dir);
+    sh(
+        &format!(
+            "git -C '{}' archive {rev} | tar -x -C '{}'",
+            r.display(),
+            dir.display()
+        ),
+        &dir,
+    );
     sh("git init -q -b single-node . && git add -A", &dir);
     Tree(dir)
 }
 
 fn norm_str(text: &str, tree: &Path, py: &str) -> String {
-    text.replace(&tree.to_string_lossy().to_string(), "<REPO>").replace(py, "<PY>")
+    text.replace(&tree.to_string_lossy().to_string(), "<REPO>")
+        .replace(py, "<PY>")
 }
 fn norm(v: &Value, tree: &Path, py: &str) -> Value {
     match v {
@@ -84,7 +99,12 @@ fn stub_report(tree: &Path, py: &str) -> Value {
 }
 
 fn report_with_command_failure(tree: &Path, py: &str, failed_command: Option<&str>) -> Value {
-    let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| -> Value {
+    let run = |name: &str,
+               argv: &[String],
+               expected: &[i64],
+               cwd: &Path,
+               env: &[(&str, &str)]|
+     -> Value {
         let mut e: Vec<i64> = expected.to_vec();
         e.sort();
         let failed = failed_command == Some(name);
@@ -97,19 +117,34 @@ fn report_with_command_failure(tree: &Path, py: &str, failed_command: Option<&st
             ("ok", Value::Bool(!failed)),
             ("rc", json_int(if failed { 1 } else { 0 })),
             ("expected_rc", list_ints(&e)),
-            ("argv", Value::Array(argv.iter().map(|a| json_str(a)).collect())),
+            (
+                "argv",
+                Value::Array(argv.iter().map(|a| json_str(a)).collect()),
+            ),
             ("cwd", json_str(&cwd.to_string_lossy())),
             ("env", Value::Object(envd)),
         ])
     };
     let gitless = |_: &Path| {
         vec![
-            dict(vec![("name", json_str("gitless_hint_match")), ("ok", Value::Bool(true)), ("stub", Value::Bool(true))]),
-            dict(vec![("name", json_str("gitless_hint_match_reads_index")), ("ok", Value::Bool(true)), ("stub", Value::Bool(true))]),
+            dict(vec![
+                ("name", json_str("gitless_hint_match")),
+                ("ok", Value::Bool(true)),
+                ("stub", Value::Bool(true)),
+            ]),
+            dict(vec![
+                ("name", json_str("gitless_hint_match_reads_index")),
+                ("ok", Value::Bool(true)),
+                ("stub", Value::Bool(true)),
+            ]),
         ]
     };
     let flag = |_: &Path| false;
-    let hooks = Hooks { run: &run, gitless: &gitless, flag_issued: &flag };
+    let hooks = Hooks {
+        run: &run,
+        gitless: &gitless,
+        flag_issued: &flag,
+    };
     let report = verify_with(tree, &hooks).expect("no uncaught exception");
     norm(&report, tree, py)
 }
@@ -127,12 +162,21 @@ fn missing_policy_launcher_fails_closed() {
     std::fs::remove_file(tree.0.join(".claude/policies/runtime/policy_registry.sh")).unwrap();
     let report = stub_report(&tree.0, "/usr/bin/python3-golden-stub");
     let checks = items(get(&report, "checks"));
-    let c = checks.iter().find(|c| st(get(c, "name")) == "policy_registry_verify").unwrap();
-    assert_eq!(dumps(c), dumps(&dict(vec![
-        ("name", json_str("policy_registry_verify")),
-        ("ok", Value::Bool(false)),
-        ("error", json_str("missing .claude/policies/runtime/policy_registry.sh")),
-    ])));
+    let c = checks
+        .iter()
+        .find(|c| st(get(c, "name")) == "policy_registry_verify")
+        .unwrap();
+    assert_eq!(
+        dumps(c),
+        dumps(&dict(vec![
+            ("name", json_str("policy_registry_verify")),
+            ("ok", Value::Bool(false)),
+            (
+                "error",
+                json_str("missing .claude/policies/runtime/policy_registry.sh")
+            ),
+        ]))
+    );
     assert_eq!(st(get(&report, "verdict")), "FAIL");
 }
 
@@ -141,8 +185,10 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     let tree = frozen_tree("HEAD", "native-wiki");
     let report = report_with_command_failure(&tree.0, "/unused-python-golden-stub", None);
     assert_eq!(
-        st(get(&report, "verdict")), "PASS",
-        "failed checks: {}", dumps(&Value::Array(failed_checks(&report)))
+        st(get(&report, "verdict")),
+        "PASS",
+        "failed checks: {}",
+        dumps(&Value::Array(failed_checks(&report)))
     );
     let checks = items(get(&report, "checks"));
     let names: Vec<_> = checks.iter().map(|check| st(get(check, "name"))).collect();
@@ -151,7 +197,10 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
         "wiki_native_format_check",
         "wiki_doc_naming_selftest",
     ];
-    let first = names.iter().position(|name| name == wiki_checks[0]).unwrap();
+    let first = names
+        .iter()
+        .position(|name| name == wiki_checks[0])
+        .unwrap();
     assert_eq!(names[first..first + wiki_checks.len()], wiki_checks);
     let cargo_test = [
         "bash",
@@ -191,7 +240,10 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     .enumerate()
     {
         let check = &checks[first + index];
-        assert_eq!(items(get(check, "argv")).iter().map(st).collect::<Vec<_>>(), argv);
+        assert_eq!(
+            items(get(check, "argv")).iter().map(st).collect::<Vec<_>>(),
+            argv
+        );
         assert_eq!(st(get(check, "cwd")), "<REPO>");
         assert_eq!(items(get(check, "expected_rc")), [json_int(0)]);
     }
@@ -205,7 +257,10 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     }
 
     let native_replacement = ".claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh";
-    let relocation = checks.iter().find(|c| st(get(c, "name")) == "local_exact_relocation_replacements").unwrap();
+    let relocation = checks
+        .iter()
+        .find(|c| st(get(c, "name")) == "local_exact_relocation_replacements")
+        .unwrap();
     assert_eq!(get(relocation, "ok"), &Value::Bool(true));
     let legacy = frozen_tree("HEAD", "missing-relocation");
     let script = legacy
@@ -218,9 +273,16 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     let missing = stub_report(&legacy.0, "/unused-python-golden-stub");
     assert_eq!(st(get(&missing, "verdict")), "FAIL");
     let failed = failed_checks(&missing);
-    let relocation = failed.iter().find(|c| st(get(c, "name")) == "local_exact_relocation_replacements").unwrap();
-    assert!(items(get(relocation, "expected")).iter().any(|p| st(p) == native_replacement));
-    assert!(!items(get(relocation, "actual")).iter().any(|p| st(p) == native_replacement));
+    let relocation = failed
+        .iter()
+        .find(|c| st(get(c, "name")) == "local_exact_relocation_replacements")
+        .unwrap();
+    assert!(items(get(relocation, "expected"))
+        .iter()
+        .any(|p| st(p) == native_replacement));
+    assert!(!items(get(relocation, "actual"))
+        .iter()
+        .any(|p| st(p) == native_replacement));
 }
 
 #[test]
@@ -237,14 +299,23 @@ fn shell_arrays_and_order_detail_match() {
     for case in items(get(&g, "orders")) {
         let toks: Vec<String> = items(get(&case, "tokens")).iter().map(st).collect();
         let toks: Vec<&str> = toks.iter().map(|s| s.as_str()).collect();
-        let (_, detail) = ordered_between_detail(&st(get(&case, "text")), &st(get(&case, "marker")), &st(get(&case, "end")), &toks);
+        let (_, detail) = ordered_between_detail(
+            &st(get(&case, "text")),
+            &st(get(&case, "marker")),
+            &st(get(&case, "end")),
+            &toks,
+        );
         assert_eq!(dumps(&detail), dumps(get(&case, "value")));
     }
 }
 
 #[test]
 fn the_retired_policy_as_of_option_is_a_usage_error() {
-    for args in [&["--policy-as-of", "2026-11-16"][..], &["--policy-as-of=2026-11-16"][..], &["--pol", "2026-11-16"][..]] {
+    for args in [
+        &["--policy-as-of", "2026-11-16"][..],
+        &["--policy-as-of=2026-11-16"][..],
+        &["--pol", "2026-11-16"][..],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_verify_distribution"))
             .args(args)
             .env_remove("COLUMNS")
@@ -268,25 +339,73 @@ fn the_clock_scan_and_the_policy_audit_are_wired_as_documented() {
     let report = stub_report(&tree.0, "/usr/bin/python3-golden-stub");
     let checks = items(get(&report, "checks"));
     let names: Vec<String> = checks.iter().map(|c| st(get(c, "name"))).collect();
-    let scan = names.iter().position(|n| n == "inline_python_scan").expect("inline_python_scan");
-    assert_eq!(names[scan + 1..scan + 3], ["verdict_clock_scan", "verdict_clock_scan_selftest"], "{names:?}");
-    let check = |name: &str| checks.iter().find(|c| st(get(c, "name")) == name).unwrap_or_else(|| panic!("{name}"));
-    let argv = |name: &str| items(get(check(name), "argv")).iter().map(st).collect::<Vec<_>>();
+    let scan = names
+        .iter()
+        .position(|n| n == "inline_python_scan")
+        .expect("inline_python_scan");
+    assert_eq!(
+        names[scan + 1..scan + 3],
+        ["verdict_clock_scan", "verdict_clock_scan_selftest"],
+        "{names:?}"
+    );
+    let check = |name: &str| {
+        checks
+            .iter()
+            .find(|c| st(get(c, "name")) == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let argv = |name: &str| {
+        items(get(check(name), "argv"))
+            .iter()
+            .map(st)
+            .collect::<Vec<_>>()
+    };
     let expected_rc = |name: &str| dumps(get(check(name), "expected_rc"));
     let launcher = ".claude/policies/runtime/verdict_clock_scan.sh";
-    assert_eq!(argv("verdict_clock_scan"), ["bash", launcher, "check", "--repo", "."]);
-    assert_eq!(argv("verdict_clock_scan_selftest"), ["bash", launcher, "--self-test"]);
-    assert_eq!(argv("policy_registry_verify"), ["bash", "<REPO>/.claude/policies/runtime/policy_registry.sh", "verify", "--repo-root", "<REPO>"]);
-    for name in ["verdict_clock_scan", "verdict_clock_scan_selftest", "policy_registry_verify"] {
+    assert_eq!(
+        argv("verdict_clock_scan"),
+        ["bash", launcher, "check", "--repo", "."]
+    );
+    assert_eq!(
+        argv("verdict_clock_scan_selftest"),
+        ["bash", launcher, "--self-test"]
+    );
+    assert_eq!(
+        argv("policy_registry_verify"),
+        [
+            "bash",
+            "<REPO>/.claude/policies/runtime/policy_registry.sh",
+            "verify",
+            "--repo-root",
+            "<REPO>"
+        ]
+    );
+    for name in [
+        "verdict_clock_scan",
+        "verdict_clock_scan_selftest",
+        "policy_registry_verify",
+    ] {
         assert_eq!(expected_rc(name), dumps(&list_ints(&[0])), "{name}");
     }
     for name in ["verdict_clock_scan", "verdict_clock_scan_selftest"] {
         assert_eq!(st(get(check(name), "cwd")), "<REPO>", "{name}");
     }
-    let Value::Object(row) = check("policy_registry_verify") else { panic!("a check row is an object") };
-    assert!(row.iter().all(|(k, _)| !k.clone().starts_with("as_of")), "{}", dumps(check("policy_registry_verify")));
-    let Value::Object(top) = &report else { panic!("the report is an object") };
-    assert!(top.iter().all(|(k, _)| k.clone() != "policy_as_of"), "{}", dumps(&report));
+    let Value::Object(row) = check("policy_registry_verify") else {
+        panic!("a check row is an object")
+    };
+    assert!(
+        row.iter().all(|(k, _)| !k.clone().starts_with("as_of")),
+        "{}",
+        dumps(check("policy_registry_verify"))
+    );
+    let Value::Object(top) = &report else {
+        panic!("the report is an object")
+    };
+    assert!(
+        top.iter().all(|(k, _)| k.clone() != "policy_as_of"),
+        "{}",
+        dumps(&report)
+    );
 }
 
 #[test]
@@ -300,7 +419,10 @@ fn launcher_help_and_usage_errors_have_distinct_channels() {
         let out = Command::new("bash")
             .arg(&launcher)
             .args(&args)
-            .env("VERIFY_DISTRIBUTION_BIN", env!("CARGO_BIN_EXE_verify_distribution"))
+            .env(
+                "VERIFY_DISTRIBUTION_BIN",
+                env!("CARGO_BIN_EXE_verify_distribution"),
+            )
             .env_remove("COLUMNS")
             .stdin(Stdio::null())
             .output()
@@ -333,14 +455,28 @@ fn launcher_help_and_usage_errors_have_distinct_channels() {
 fn child_run_reports_exit_status_and_output_tail() {
     let cwd = std::env::temp_dir();
     let shell = |name, script: &str, expected, env| {
-        policy_distribution::run(name, &["sh".into(), "-c".into(), script.into()], expected, &cwd, env)
+        policy_distribution::run(
+            name,
+            &["sh".into(), "-c".into(), script.into()],
+            expected,
+            &cwd,
+            env,
+        )
     };
 
-    let report = shell("crlf", "printf 'a\\r\\nb\\rc'; printf 'e' >&2; exit 3", &[3, 0], &[]);
+    let report = shell(
+        "crlf",
+        "printf 'a\\r\\nb\\rc'; printf 'e' >&2; exit 3",
+        &[3, 0],
+        &[],
+    );
     assert_eq!(st(get(&report, "name")), "crlf");
     assert_eq!(get(&report, "ok"), &Value::Bool(true));
     assert_eq!(get(&report, "rc"), &json_int(3));
-    assert_eq!(items(get(&report, "expected_rc")), [json_int(0), json_int(3)]);
+    assert_eq!(
+        items(get(&report, "expected_rc")),
+        [json_int(0), json_int(3)]
+    );
     assert_eq!(st(get(&report, "stdout_tail")), "a\nb\nc");
     assert_eq!(st(get(&report, "stderr_tail")), "e");
 
@@ -370,7 +506,9 @@ fn child_run_reports_exit_status_and_output_tail() {
 #[test]
 fn child_spawn_errors_report_the_program_and_working_directory() {
     let cwd = std::env::temp_dir();
-    let missing = cwd.join("verify-distribution-missing-child").join("missing");
+    let missing = cwd
+        .join("verify-distribution-missing-child")
+        .join("missing");
     for (program, dir) in [
         (missing.to_str().unwrap(), cwd.as_path()),
         ("sh", missing.as_path()),
@@ -380,7 +518,13 @@ fn child_spawn_errors_report_the_program_and_working_directory() {
         assert_eq!(get(&report, "rc"), &Value::Null);
         assert_eq!(items(get(&report, "expected_rc")), [json_int(0)]);
         let error = st(get(&report, "error"));
-        assert!(error.starts_with(&format!("could not start {program:?} in {}: ", dir.display())));
-        assert!(error.contains(&std::io::Error::from_raw_os_error(2).to_string()), "{error}");
+        assert!(error.starts_with(&format!(
+            "could not start {program:?} in {}: ",
+            dir.display()
+        )));
+        assert!(
+            error.contains(&std::io::Error::from_raw_os_error(2).to_string()),
+            "{error}"
+        );
     }
 }

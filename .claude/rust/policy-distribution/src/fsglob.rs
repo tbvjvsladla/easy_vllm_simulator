@@ -53,7 +53,9 @@ pub fn rglob(dir: &Path, pattern: &str) -> Vec<PathBuf> {
             if name_matches(&p, &pattern) {
                 out.push(p.clone());
             }
-            let is_link = fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+            let is_link = fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
             if !is_link && p.is_dir() {
                 stack.push(p);
             }

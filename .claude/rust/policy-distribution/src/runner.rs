@@ -12,7 +12,11 @@ pub const TIMEOUT_SECS: u64 = 180;
 
 /// Raw outcome of a child run (used by `run` and by the gitless hint check that parses the whole stdout).
 pub enum Outcome {
-    Done { rc: i64, stdout: String, stderr: String },
+    Done {
+        rc: i64,
+        stdout: String,
+        stderr: String,
+    },
     Failed(String),
 }
 
@@ -23,11 +27,15 @@ fn decode(bytes: &[u8]) -> String {
 /// Run `argv` in `cwd` with the original's environment construction and timeout.
 pub fn execute(argv: &[String], cwd: &Path, env_overrides: &[(&str, &str)]) -> Outcome {
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).current_dir(cwd).env("PYTHONDONTWRITEBYTECODE", "1");
+    cmd.args(&argv[1..])
+        .current_dir(cwd)
+        .env("PYTHONDONTWRITEBYTECODE", "1");
     for (k, v) in env_overrides {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -78,13 +86,23 @@ pub fn execute(argv: &[String], cwd: &Path, env_overrides: &[(&str, &str)]) -> O
                 Some(c) => c as i64,
                 None => -(s.signal().unwrap_or(0) as i64),
             };
-            Outcome::Done { rc, stdout: decode(&stdout), stderr: decode(&stderr) }
+            Outcome::Done {
+                rc,
+                stdout: decode(&stdout),
+                stderr: decode(&stderr),
+            }
         }
     }
 }
 
 /// `_run`.
-pub fn run(name: &str, argv: &[String], expected: &[i64], cwd: &Path, env_overrides: &[(&str, &str)]) -> Value {
+pub fn run(
+    name: &str,
+    argv: &[String],
+    expected: &[i64],
+    cwd: &Path,
+    env_overrides: &[(&str, &str)],
+) -> Value {
     let mut exp = expected.to_vec();
     exp.sort();
     match execute(argv, cwd, env_overrides) {

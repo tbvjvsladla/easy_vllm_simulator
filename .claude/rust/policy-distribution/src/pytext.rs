@@ -17,7 +17,10 @@ pub struct PyError {
 
 impl PyError {
     pub fn new(type_name: &str, message: impl Into<String>) -> Self {
-        PyError { type_name: type_name.to_string(), message: message.into() }
+        PyError {
+            type_name: type_name.to_string(),
+            message: message.into(),
+        }
     }
     /// `f"{type(exc).__name__}: {exc}"`.
     pub fn colon_space(&self) -> String {
@@ -98,7 +101,10 @@ pub fn universal_newlines(text: &str) -> String {
 pub fn decode_strict(bytes: &[u8]) -> Result<String, PyError> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Ok(s.to_string()),
-        Err(e) => Err(PyError::new("UnicodeDecodeError", format!("not valid UTF-8: {e}"))),
+        Err(e) => Err(PyError::new(
+            "UnicodeDecodeError",
+            format!("not valid UTF-8: {e}"),
+        )),
     }
 }
 
@@ -115,7 +121,18 @@ pub fn read_text_replace(path: &Path) -> Result<String, PyError> {
 }
 
 fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// `str.splitlines()` (no keepends): every Python line boundary, `\r\n` as one.
@@ -168,7 +185,9 @@ pub fn find(text: &str, needle: &str) -> i64 {
 /// Python `PurePath` ordering: component-wise comparison of the parts (not of the joined string).
 pub fn path_key(path: &Path) -> Vec<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
-    path.components().map(|c| c.as_os_str().as_bytes().to_vec()).collect()
+    path.components()
+        .map(|c| c.as_os_str().as_bytes().to_vec())
+        .collect()
 }
 
 pub fn sort_paths(paths: &mut [PathBuf]) {
@@ -177,5 +196,7 @@ pub fn sort_paths(paths: &mut [PathBuf]) {
 
 /// `str(path.relative_to(root))`.
 pub fn rel(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string_lossy().into_owned())
+    path.strip_prefix(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
 }
