@@ -137,10 +137,6 @@ name = "staleness_gate_goldens"
 path = "checks/staleness_gate_goldens.rs"
 
 [[test]]
-name = "blackbox_selftests"
-path = "checks/blackbox_selftests.rs"
-
-[[test]]
 name = "agent_guard_trace"
 path = "checks/agent_guard_trace.rs"
 

@@ -505,6 +505,13 @@ struct Stack {
     mem: Meminfo,
 }
 
+fn unreadable_budget(path: &str, error: Raised) -> Fail {
+    exit(format!(
+        "기존 예산 선언을 읽지 못했다({}) — 워치독은 그 파일을 sed 로 읽으므로 다른 모델의 살아 있는 선언일 수 있다. 덮지 않는다(fail-closed): {path}",
+        error.0
+    ))
+}
+
 /// plan_26111708 B L6: is there a **live declaration of another model** on this node? Then the new one is stacked on it.
 ///
 /// Not stacked — the single-model path, byte-identical to before: no declaration file, one the consumer cannot interpret
@@ -526,12 +533,7 @@ fn co_resident_stack(a: &A, now: &str, mt: i64, own_oh: i64, mem_fn: MeminfoFn) 
         return Ok(None);
     }
     let path = budget_path(&a.node_dir);
-    let cur = read_budget(&a.node_dir).map_err(|e| {
-        exit(format!(
-            "기존 예산 선언을 읽지 못했다({}) — 워치독은 그 파일을 sed 로 읽으므로 다른 모델의 살아 있는 선언일 수 있다. 덮지 않는다(fail-closed): {path}",
-            e.0
-        ))
-    })?;
+    let cur = read_budget(&a.node_dir).map_err(|e| unreadable_budget(&path, e))?;
     let Some(cur) = cur else {
         return Ok(None);
     };
@@ -600,7 +602,10 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     }
     let now_epoch = epoch(now);
     let lock = lock_budget_dir(&a.node_dir, now_epoch.is_ok())?;
-    if lock.is_some() && exclusive_budget_present(&budget_path(&a.node_dir), a.exclusive)? {
+    let path = budget_path(&a.node_dir);
+    if lock.is_some()
+        && exclusive_budget_present(&path, a.exclusive).map_err(|e| unreadable_budget(&path, e))?
+    {
         return Err(exit("an existing declaration prevents exclusive serving budget acquisition".into()));
     }
     if a.exclusive && a.label.as_deref().is_none_or(|label| label.is_empty() || label.len() > 64) {
@@ -1028,10 +1033,10 @@ pub fn cmd_budget_defaults(a: &A) -> R<i32> {
 }
 
 // Must be called while holding D32's directory lock.
-fn exclusive_budget_present(path: &str, any: bool) -> R<bool> {
+fn exclusive_budget_present(path: &str, any: bool) -> Result<bool, Raised> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(Raised::os(&e, path).into()),
+        Err(e) => Err(Raised::os(&e, path)),
         Ok(_) if any => Ok(true),
         Ok(meta) if meta.is_file() => {
             Ok(bb::read_text(path)?.lines().any(|line| line == "exclusive=1"))

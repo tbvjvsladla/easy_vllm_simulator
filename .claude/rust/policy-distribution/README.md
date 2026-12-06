@@ -3,7 +3,7 @@
 Rust port of `.claude/policies/runtime/verify_distribution.py` (fail-closed acceptance of the five-skill self-contained
 distribution). Entry: `bash .claude/policies/runtime/verify_distribution.sh [--json-out PATH]`
 (native binary `target/release/verify_distribution`, built by `terraforming_node/scripts/build_rust_packages.sh`; a
-missing binary is exit 2 with build guidance, never a Python start).
+missing binary returns exit 127 with build guidance, and an unusable binary returns exit 126).
 
 The command line is a `clap` command (evs-rust-261122 c7): help and usage-error texts are clap's and `--json-out` is not
 abbreviated; `checks/caller_contract.rs` fixes `-h` exit 0, usage errors exit 2 on stderr and `--json-out=PATH`.

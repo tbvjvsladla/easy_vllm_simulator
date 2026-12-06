@@ -1,7 +1,7 @@
 //! `_run(name, argv, expected, cwd, env_overrides)`: one named child process with the original's environment
 //! (inherited + `PYTHONDONTWRITEBYTECODE=1` + overrides), 180 s timeout, text-mode capture (UTF-8, universal newlines)
 //! and the same result object.
-use crate::pytext::{os_error, py_list_repr, tail_chars, universal_newlines};
+use crate::pytext::{py_list_repr, tail_chars, universal_newlines};
 use crate::{dict, json_int, json_str, list_ints, Value};
 use std::io::Read;
 use std::path::Path;
@@ -31,17 +31,11 @@ pub fn execute(argv: &[String], cwd: &Path, env_overrides: &[(&str, &str)]) -> O
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            // subprocess names the cwd when it is the missing path (the original passes a `Path`, so its repr is
-            // `PosixPath('...')`), else the program.
-            if !cwd.is_dir() {
-                let err = os_error(&e, "");
-                let message = match e.raw_os_error() {
-                    Some(n) => format!("[Errno {n}] {}: PosixPath({})", crate::pytext::strerror(&e), crate::pytext::py_repr(&cwd.to_string_lossy())),
-                    None => err.message,
-                };
-                return Outcome::Failed(format!("{}: {message}", err.type_name));
-            }
-            return Outcome::Failed(os_error(&e, &argv[0]).colon_space());
+            return Outcome::Failed(format!(
+                "could not start {:?} in {}: {e}",
+                argv[0],
+                cwd.display()
+            ));
         }
     };
     let mut out_pipe = child.stdout.take().unwrap();

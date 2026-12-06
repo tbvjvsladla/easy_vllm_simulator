@@ -806,28 +806,12 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5() -> R {
     req(acc.contains("\"local\"") && acc.contains("\"ssh\"") && acc.contains("manifest.yaml"), "접근자 권위가 manifest library 블록이 아니다")?;
     let tmpl = read_path(&root.join("manifest.template.yaml"))?;
     req(search("(?m)^library:", &tmpl).is_some(), "manifest 템플릿에 library 접근자 블록이 없다(메인·서브 동일 스키마)")?;
-    let gw = run(&["cargo", "test", "--locked", "--offline", "--release", "--test", "transport_checks"], Some(&wd), &[], None, Some(300))?;
+    let gw = run_wiki_tests(&root, &["--test", "transport_checks"])?;
     req(gw.code == 0, format!("게이트웨이 허용 목록 시험 실패(셸·목록 밖 명령·남의 미러를 거부해야 한다): {} {}", tail_chars(&gw.stdout, 600), tail_chars(&gw.stderr, 600)))
 }
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
-    let wd = repo_root().join(".claude/skills/wiki-desk/rust");
-    let r = run(
-        &[
-            "cargo",
-            "test",
-            "--locked",
-            "--offline",
-            "--release",
-            "--lib",
-            "--test",
-            "shelf_checks",
-        ],
-        Some(&wd),
-        &[],
-        None,
-        Some(300),
-    )?;
+    let r = run_wiki_tests(&repo_root(), &["--lib", "--test", "shelf_checks"])?;
     req(
         r.code == 0,
         format!(
@@ -836,6 +820,24 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
             tail_chars(&r.stderr, 600)
         ),
     )
+}
+
+fn run_wiki_tests(root: &Path, suites: &[&str]) -> R<Proc> {
+    let mut argv = vec![
+        "bash",
+        ".claude/skills/terraforming_node/scripts/rust_bootstrap.sh",
+        "exec",
+        "--",
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "--release",
+        "--manifest-path",
+        ".claude/skills/wiki-desk/rust/Cargo.toml",
+    ];
+    argv.extend_from_slice(suites);
+    run(&argv, Some(root), &[], None, Some(300))
 }
 
 // BRANCH_CONSTITUTION_LAYERING: C3 is text-only; C1/C2 read the Rust topology_parity library (claims_lib.rs).

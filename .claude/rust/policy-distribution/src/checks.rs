@@ -1101,15 +1101,26 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     checks.push(bash("recipe_gmu_roles_batch_selftest", &format!("{rx}/selftest_gmu_roles_batch.sh"), &[], &[0]));
 
     let wd = ".claude/skills/wiki-desk";
-    let wiki_rust = repo.join(wd).join("rust");
-    checks.push(run(
-        "wiki_native_shelf_and_transport",
-        &args(&[
+    let wiki_test = |name: &str, suites: &[&str]| {
+        let mut argv = vec![
+            "bash",
+            ".claude/skills/terraforming_node/scripts/rust_bootstrap.sh",
+            "exec",
+            "--",
             "cargo",
             "test",
             "--locked",
             "--offline",
             "--release",
+            "--manifest-path",
+            ".claude/skills/wiki-desk/rust/Cargo.toml",
+        ];
+        argv.extend_from_slice(suites);
+        rr(name, &argv, &[0])
+    };
+    checks.push(wiki_test(
+        "wiki_native_shelf_and_transport",
+        &[
             "--lib",
             "--test",
             "shelf_checks",
@@ -1117,25 +1128,11 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
             "search_cli_checks",
             "--test",
             "transport_checks",
-        ]),
-        &[0],
-        &wiki_rust,
-        &[],
+        ],
     ));
-    checks.push(run(
+    checks.push(wiki_test(
         "wiki_native_format_check",
-        &args(&[
-            "cargo",
-            "test",
-            "--locked",
-            "--offline",
-            "--release",
-            "--test",
-            "format_checks",
-        ]),
-        &[0],
-        &wiki_rust,
-        &[],
+        &["--test", "format_checks"],
     ));
     checks.push(rr(
         "wiki_doc_naming_selftest",

@@ -75,7 +75,7 @@ fn report(out: &Output) -> Json {
 }
 
 /// The launcher is the file the documents name; `VERIFY_DISTRIBUTION_BIN` selects the executable; an absent one is
-/// exit 2 with nothing on stdout; `--help` is exit 0.
+/// exit 127 with nothing on stdout. An installed executable returns exit 0 for `--help`.
 #[test]
 fn launcher_override_and_absent_executable() {
     let launcher = root().join(LAUNCHER_REL);
@@ -89,8 +89,9 @@ fn launcher_override_and_absent_executable() {
         )
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
+    assert!(text(&out.stderr).contains("build_rust_packages.sh"));
     let s = checkout("launcher");
     let out = verify(&s, &["--help"]);
     assert_eq!(out.status.code(), Some(0));

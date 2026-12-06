@@ -850,6 +850,12 @@
     },
     {
       "caller": ".claude/rust/policy-distribution/src/checks.rs",
+      "callee": "wiki-desk/rust/Cargo.toml",
+      "phase": "verification_plane",
+      "reason": "배포 검증이 서가·검색·전송·형식 시험을 노드 로컬 Rust로 오프라인 실행한다"
+    },
+    {
+      "caller": ".claude/rust/policy-distribution/src/checks.rs",
       "callee": "{name}/SKILL.md",
       "phase": "verification_plane",
       "reason": "Codex 발견 폐포 — EXPECTED_SKILLS의 닫힌 public skill 집합에서 각 wrapper의 canonical SKILL.md 실재를 검증한다(plan_26102623)"
@@ -1156,6 +1162,12 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
+      "callee": "terraforming_node/scripts/rust_bootstrap.sh",
+      "phase": "verification_plane",
+      "reason": "LIBRARY_GROUNDING_FAIL_CLOSED C5·C6의 시험에 노드 로컬 Rust 도구체인을 공급한다"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
       "callee": "terraforming_node/sub_node/CLAUDE.template.md",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
@@ -1213,6 +1225,12 @@
       "callee": "wiki-desk/rust",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
+      "callee": "wiki-desk/rust/Cargo.toml",
+      "phase": "verification_plane",
+      "reason": "LIBRARY_GROUNDING_FAIL_CLOSED C5·C6이 전송·서가 동시성 시험을 오프라인 실행한다"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_tf.rs",

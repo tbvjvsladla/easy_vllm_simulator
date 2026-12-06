@@ -538,6 +538,46 @@ fn consumer_self_tests_pass() {
     }
 }
 
+#[test]
+fn blackbox_session_refuses_unreadable_budget_without_rewriting_it() {
+    let s = scratch("unreadable-budget");
+    let budget = s.0.join("serve_budget.env");
+    let original = b"# \xff\nfloor_mib=40000\nexpires_epoch=1785463200\nlabel=model-a\n";
+    std::fs::write(&budget, original).unwrap();
+    let out = launch(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[
+            "--node-dir",
+            s.0.to_str().unwrap(),
+            "declare-budget",
+            "--mem-total-mib",
+            "124610",
+            "--weights-mib",
+            "13123",
+            "--kv-mib",
+            "8192",
+            "--overhead-mib",
+            "12265",
+            "--ttl-s",
+            "7200",
+            "--label",
+            "model-b",
+            "--now",
+            "2026-07-31T00:10:00Z",
+        ],
+    );
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(out.stdout.is_empty());
+    assert!(err.starts_with("기존 예산 선언을 읽지 못했다"), "{err}");
+    assert_eq!(std::fs::read(budget).unwrap(), original);
+    let event = std::fs::read_to_string(s.0.join("events/2026-07.jsonl")).unwrap();
+    let event = Json::parse(event.trim_end()).unwrap();
+    assert_eq!(event.at("kind").str(), Some("budget_declare_rejected"));
+    assert_eq!(event.at("reason").str(), Some(err.trim_end()));
+}
+
 /// The `"label": *"…"` sed of budget_renew_loop.sh:145 (label charset `[A-Za-z0-9._-]{1,64}`).
 fn sed_label(out: &str) -> Option<String> {
     out.lines().find_map(|l| {

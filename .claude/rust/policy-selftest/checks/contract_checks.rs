@@ -45,15 +45,6 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
 
-/// A scratch directory named by the process id and an atomic counter (no clock read); for new checks.
-fn scratch_counted(tag: &str) -> Scratch {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let p = std::env::temp_dir().join(format!("policy-selftest-contract-{tag}-{}-c{n}", std::process::id()));
-    std::fs::create_dir_all(&p).unwrap();
-    Scratch(std::fs::canonicalize(&p).unwrap())
-}
-
 fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
@@ -292,11 +283,7 @@ fn caller_line(name: &str) -> String {
 
 /// A scratch git repository whose owner SKILL.md carries the `## 4. 공개 표면` table listing `scripts/a.sh`.
 fn surface_repo(tag: &str) -> Scratch {
-    surface_repo_in(scratch(tag))
-}
-
-/// The `surface_repo` contents (owner SKILL.md §4 table, `ok.sh` caller, git init and add) written into `s`.
-fn surface_repo_in(s: Scratch) -> Scratch {
+    let s = scratch(tag);
     write(
         &s.0.join(SURFACE_SKILL).join("SKILL.md"),
         "# t\n## 4. 공개 표면 — 전수\n\n| 진입점 | 소유 |\n|---|---|\n| `scripts/a.sh` | x |\n\n## 5. 금지\n",
@@ -408,35 +395,42 @@ fn antipattern_inventory_rows() {
     }
 }
 
-/// The rows keep Python's `json.dumps` shape for values `serde_json::Value` cannot hold (an integer past u64 and an
-/// infinity are written as their tokens), and a constant `json.dumps` cannot write (bytes) stops the write with exit 1.
 #[test]
-fn antipattern_inventory_keeps_numbers_a_value_cannot_hold() {
-    let s = surface_repo_in(scratch_counted("inventory-numbers"));
+fn antipattern_inventory_keeps_shell_integer_defaults_exact() {
+    let s = scratch("inventory-numbers");
     write(
-        &s.0.join("nums.py"),
-        "BIG = 123456789012345678901234567890\nHUGE = 1e999\nSMALL = 4321\n",
+        &s.0.join("nums.sh"),
+        "BIG=\"${BIG:-123456789012345678901234567890}\"\nSMALL=\"${SMALL:-4321}\"\n",
     );
-    write(&s.0.join("bytes.py"), "def f(d):\n    return d.get(\"k\", b\"v\")\n");
+    write(&s.0.join("legacy.py"), "SKIPPED = 8765\n");
     let inv = s.0.join("inv.jsonl");
     let out = run(
         ANTIPATTERN_REL,
         &s.0,
-        &["--root", s.0.to_str().unwrap(), "--inventory", inv.to_str().unwrap(), "--files", "nums.py"],
+        &[
+            "--root",
+            s.0.to_str().unwrap(),
+            "--inventory",
+            inv.to_str().unwrap(),
+            "--files",
+            "nums.sh",
+            "legacy.py",
+        ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let body = std::fs::read_to_string(&inv).unwrap();
-    assert!(body.contains("\"value\": 123456789012345678901234567890, "), "{body}");
-    assert!(body.contains("\"value\": Infinity, "), "{body}");
-    assert!(body.contains("\"value\": 4321, "), "{body}");
-    assert!(body.lines().all(|l| l.starts_with("{\"file\": \"nums.py\", \"line\": ")), "{body}");
-    let out = run(
-        ANTIPATTERN_REL,
-        &s.0,
-        &["--root", s.0.to_str().unwrap(), "--inventory", inv.to_str().unwrap(), "--files", "bytes.py"],
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("is not JSON serializable"), "{}", text(&out.stderr));
+    let rows: Vec<_> = body.lines().map(|line| Json::parse(line).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "{body}");
+    for (index, (row, digits)) in rows
+        .iter()
+        .zip(["123456789012345678901234567890", "4321"])
+        .enumerate()
+    {
+        assert_eq!(row.at("file").str(), Some("nums.sh"));
+        assert_eq!(row.at("line"), &Json::Num((index + 1).to_string()));
+        assert_eq!(row.at("sub").str(), Some("shell-default"));
+        assert_eq!(row.at("value"), &Json::Num(digits.into()));
+    }
 }
 
 /// closing_sequence.sh: `constitution_lint.sh --repo R` is exit 0 with the report on stdout; `--format json` prints one

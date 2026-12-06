@@ -283,8 +283,11 @@ pub fn run(argv: &[&str], cwd: Option<&Path>, env: &[(&str, &str)], stdin: Optio
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().map_err(|e| {
-        let kind = if e.kind() == std::io::ErrorKind::NotFound { "FileNotFoundError" } else { "OSError" };
-        Fail::new(kind, format!("[Errno {}] {}: '{}'", e.raw_os_error().unwrap_or(0), errno_text(&e), argv[0]))
+        let context = cwd.map_or_else(String::new, |dir| format!(" in {}", dir.display()));
+        Fail::new(
+            "ProcessSpawnError",
+            format!("could not start {:?}{context}: {e}", argv[0]),
+        )
     })?;
     if let Some(text) = stdin {
         use std::io::Write;

@@ -53,6 +53,8 @@ fn launch(launcher: &Path, var: &str, bin: &str, cwd: &Path, args: &[&str]) -> O
         .arg(launcher)
         .args(args)
         .env(var, bin)
+        // A temporary directory may live inside the campaign checkout.
+        .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap())
         .current_dir(cwd)
         .output()
         .unwrap()

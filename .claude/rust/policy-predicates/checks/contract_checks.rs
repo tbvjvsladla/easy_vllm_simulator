@@ -248,7 +248,8 @@ fn companion_suites_pass_on_the_checkout_and_fail_closed() {
 
 /// A copy of the checkout's tracked files (`git ls-files`, read only) under `dst`: the root the predicates judge through
 /// `POLICY_PREDICATES_REPO`. The built program directories the clauses start (upstream `render_dockerfile` for the
-/// rendered compose of MODEL_ACQUISITION.C1 and HOST_SAFETY.C3) are links to the checkout's (as `tf_checks.rs` does).
+/// rendered compose of MODEL_ACQUISITION.C1 and HOST_SAFETY.C3) and the installed Rust runtime for C5 are linked
+/// from the original checkout.
 fn tracked_copy(dst: &Path) {
     let out = Command::new("git")
         .arg("--no-optional-locks")
@@ -275,6 +276,7 @@ fn tracked_copy(dst: &Path) {
         ".claude/skills/upstream-version-watch/rust/runtime/target",
         ".claude/skills/adversarial-benchmark/rust/target",
         ".claude/skills/vllm-recipe-explorer/rust/runtime/target",
+        ".claude/runtime/rust",
     ] {
         let src = root().join(target);
         if src.is_dir() {
@@ -334,10 +336,11 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
     let s = scratch("couplings");
     tracked_copy(&s.0);
     let judge = || verdict(&launch(CLAIM, &clause_args(&COUPLED_CLAUSES), Some(&s.0)));
+    let unchanged = judge();
     assert_eq!(
-        failed_clauses(&judge()),
+        failed_clauses(&unchanged),
         Vec::<String>::new(),
-        "the unchanged copy"
+        "the unchanged copy: {unchanged:?}"
     );
     let tf = ".claude/skills/terraforming_node/rust/src";
     let cases: [(String, &str, &str, Option<&str>); 12] = [

@@ -153,12 +153,20 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     ];
     let first = names.iter().position(|name| name == wiki_checks[0]).unwrap();
     assert_eq!(names[first..first + wiki_checks.len()], wiki_checks);
-    let wiki_shelf = [
+    let cargo_test = [
+        "bash",
+        ".claude/skills/terraforming_node/scripts/rust_bootstrap.sh",
+        "exec",
+        "--",
         "cargo",
         "test",
         "--locked",
         "--offline",
         "--release",
+        "--manifest-path",
+        ".claude/skills/wiki-desk/rust/Cargo.toml",
+    ];
+    let wiki_shelf = [
         "--lib",
         "--test",
         "shelf_checks",
@@ -167,11 +175,24 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
         "--test",
         "transport_checks",
     ];
-    let wiki_format = ["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"];
-    let wiki_naming = ["bash", ".claude/skills/wiki-desk/rust/launch.sh", "wiki-doc-naming", "--self-test"];
-    for (index, argv) in [&wiki_shelf[..], &wiki_format[..], &wiki_naming[..]].into_iter().enumerate() {
+    let wiki_format = ["--test", "format_checks"];
+    let wiki_naming = [
+        "bash",
+        ".claude/skills/wiki-desk/rust/launch.sh",
+        "wiki-doc-naming",
+        "--self-test",
+    ];
+    for (index, argv) in [
+        [&cargo_test[..], &wiki_shelf[..]].concat(),
+        [&cargo_test[..], &wiki_format[..]].concat(),
+        wiki_naming.to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let check = &checks[first + index];
         assert_eq!(items(get(check, "argv")).iter().map(st).collect::<Vec<_>>(), argv);
+        assert_eq!(st(get(check, "cwd")), "<REPO>");
         assert_eq!(items(get(check, "expected_rc")), [json_int(0)]);
     }
     for name in wiki_checks {
@@ -310,27 +331,56 @@ fn launcher_help_and_usage_errors_have_distinct_channels() {
 
 #[test]
 fn child_run_reports_exit_status_and_output_tail() {
-    let cwd_default = std::env::temp_dir();
-    for row in items(&golden("run.json")) {
-        let case = get(&row, "case");
-        let argv: Vec<String> = items(get(case, "argv")).iter().map(st).collect();
-        let expected: Vec<i64> = items(get(case, "expected"))
-            .iter()
-            .map(|v| match v {
-                Value::Number(n) => n.as_i64().unwrap(),
-                _ => panic!(),
-            })
-            .collect();
-        let cwd = policy_distribution::get(case, "cwd")
-            .map(|c| PathBuf::from(st(c)))
-            .unwrap_or_else(|| cwd_default.clone());
-        let env_pairs: Vec<(String, String)> = match policy_distribution::get(case, "env") {
-            Some(Value::Object(d)) => d.iter().map(|(k, v)| (k.clone(), st(v))).collect(),
-            _ => vec![],
-        };
-        let env: Vec<(&str, &str)> = env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let name = st(get(case, "name"));
-        let got = policy_distribution::run(&name, &argv, &expected, &cwd, &env);
-        assert_eq!(dumps(&got), dumps(get(&row, "result")), "{name}");
+    let cwd = std::env::temp_dir();
+    let shell = |name, script: &str, expected, env| {
+        policy_distribution::run(name, &["sh".into(), "-c".into(), script.into()], expected, &cwd, env)
+    };
+
+    let report = shell("crlf", "printf 'a\\r\\nb\\rc'; printf 'e' >&2; exit 3", &[3, 0], &[]);
+    assert_eq!(st(get(&report, "name")), "crlf");
+    assert_eq!(get(&report, "ok"), &Value::Bool(true));
+    assert_eq!(get(&report, "rc"), &json_int(3));
+    assert_eq!(items(get(&report, "expected_rc")), [json_int(0), json_int(3)]);
+    assert_eq!(st(get(&report, "stdout_tail")), "a\nb\nc");
+    assert_eq!(st(get(&report, "stderr_tail")), "e");
+
+    let report = shell(
+        "tail",
+        "i=0; while [ $i -lt 300 ]; do printf '가나다라'; i=$((i+1)); done",
+        &[0],
+        &[],
+    );
+    assert_eq!(get(&report, "ok"), &Value::Bool(true));
+    assert_eq!(st(get(&report, "stdout_tail")), "가나다라".repeat(250));
+
+    let report = shell("killed", "kill -9 $$", &[0], &[]);
+    assert_eq!(get(&report, "ok"), &Value::Bool(false));
+    assert_eq!(get(&report, "rc"), &json_int(-9));
+
+    let report = shell(
+        "env_override",
+        "printf '%s|%s' \"$PYTHONDONTWRITEBYTECODE\" \"$X_OVR\"",
+        &[0],
+        &[("X_OVR", "v")],
+    );
+    assert_eq!(get(&report, "ok"), &Value::Bool(true));
+    assert_eq!(st(get(&report, "stdout_tail")), "1|v");
+}
+
+#[test]
+fn child_spawn_errors_report_the_program_and_working_directory() {
+    let cwd = std::env::temp_dir();
+    let missing = cwd.join("verify-distribution-missing-child").join("missing");
+    for (program, dir) in [
+        (missing.to_str().unwrap(), cwd.as_path()),
+        ("sh", missing.as_path()),
+    ] {
+        let report = policy_distribution::run("spawn", &[program.into()], &[0], dir, &[]);
+        assert_eq!(get(&report, "ok"), &Value::Bool(false));
+        assert_eq!(get(&report, "rc"), &Value::Null);
+        assert_eq!(items(get(&report, "expected_rc")), [json_int(0)]);
+        let error = st(get(&report, "error"));
+        assert!(error.starts_with(&format!("could not start {program:?} in {}: ", dir.display())));
+        assert!(error.contains(&std::io::Error::from_raw_os_error(2).to_string()), "{error}");
     }
 }
