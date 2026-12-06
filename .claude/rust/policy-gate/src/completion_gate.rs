@@ -1,6 +1,6 @@
 //! Rust port of `.claude/policies/runtime/completion_gate.py`: the manifest-driven 3-state completion gate
 //! (`verify`) and the side-effect authorization gate (`authorize`). Same reason codes, messages, exit codes,
-//! JSON formatting (sort_keys, indent=2, ensure_ascii=False) and descriptor-relative O_NOFOLLOW walks.
+//! JSON (sort_keys, indent=2, ensure_ascii=False) and filesystem rules (descriptor-relative O_NOFOLLOW walks).
 //! Checked-evidence entries report type and identity without file or directory digests.
 
 use std::path::{Component, Path, PathBuf};

@@ -33,7 +33,7 @@ export type PlannedWrite =
   | Readonly<{ rel: string; data: Buffer; mode: number }>
   | Readonly<{ rel: string; data: null }>;
 
-/** plan()이 발행한 동결 계획. 쓰기 대상의 사전 상태를 함께 기록한다. */
+/** plan()이 발행한 계획(동결). 쓰기 대상의 preimage와 지문을 묶는다. */
 export type Plan = Readonly<{
   /** rel 정렬 */
   writes: readonly PlannedWrite[];
