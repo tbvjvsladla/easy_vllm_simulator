@@ -240,7 +240,7 @@ impl RaisedKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raised {
     kind: RaisedKind,
-    /// The class name used in diagnostics.
+    /// The builtin (or `JSONDecodeError`) class name.
     pub class: &'static str,
     /// Positional constructor arguments that build the exact object (`FileNotFoundError(2, strerror, filename)`).
     pub ctor: Vec<ExceptionArgument>,
