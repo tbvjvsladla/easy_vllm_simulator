@@ -31,7 +31,6 @@ use std::process::{Command, ExitCode};
 const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/inline_python_allowlist.tsv";
 const CLASSES: [&str; 2] = ["container", "golden-capture"];
 
-
 struct Entry {
     path: String,
     needle: String,
@@ -55,22 +54,41 @@ fn parse_allowlist(text: &str) -> Result<Vec<Entry>, String> {
         }
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() != 4 {
-            return Err(format!("allowlist line {}: expected <path>\\t<literal>\\t<class>\\t<reason>", no + 1));
+            return Err(format!(
+                "allowlist line {}: expected <path>\\t<literal>\\t<class>\\t<reason>",
+                no + 1
+            ));
         }
         let (path, needle, class, reason) = (f[0].trim(), f[1], f[2].trim(), f[3].trim());
         if path.is_empty() || needle.trim().is_empty() || reason.is_empty() {
-            return Err(format!("allowlist line {}: empty path, literal or reason", no + 1));
+            return Err(format!(
+                "allowlist line {}: empty path, literal or reason",
+                no + 1
+            ));
         }
         if path.starts_with('/') || path.split('/').any(|c| c == "..") {
-            return Err(format!("allowlist line {}: path must be repo-relative: {path}", no + 1));
+            return Err(format!(
+                "allowlist line {}: path must be repo-relative: {path}",
+                no + 1
+            ));
         }
         if !CLASSES.contains(&class) {
-            return Err(format!("allowlist line {}: class must be one of {CLASSES:?}: {class}", no + 1));
+            return Err(format!(
+                "allowlist line {}: class must be one of {CLASSES:?}: {class}",
+                no + 1
+            ));
         }
         if out.iter().any(|e| e.path == path && e.needle == needle) {
-            return Err(format!("allowlist line {}: duplicate entry: {path}", no + 1));
+            return Err(format!(
+                "allowlist line {}: duplicate entry: {path}",
+                no + 1
+            ));
         }
-        out.push(Entry { path: path.to_string(), needle: needle.to_string(), used: std::cell::Cell::new(0) });
+        out.push(Entry {
+            path: path.to_string(),
+            needle: needle.to_string(),
+            used: std::cell::Cell::new(0),
+        });
     }
     Ok(out)
 }
@@ -90,7 +108,20 @@ fn in_scope(path: &str, head: &[u8]) -> bool {
     if name.starts_with("Dockerfile") || path.starts_with(".claude/hooks/") {
         return true;
     }
-    const EXT: [&str; 12] = [".sh", ".bash", ".service", ".timer", ".yaml", ".yml", ".template", ".tmpl", ".j2", ".in", ".conf", ".env"];
+    const EXT: [&str; 12] = [
+        ".sh",
+        ".bash",
+        ".service",
+        ".timer",
+        ".yaml",
+        ".yml",
+        ".template",
+        ".tmpl",
+        ".j2",
+        ".in",
+        ".conf",
+        ".env",
+    ];
     if EXT.iter().any(|e| name.ends_with(e)) || name.starts_with(".env") {
         return true;
     }
@@ -137,7 +168,9 @@ fn starts_python(line: &str) -> bool {
     let b: Vec<char> = strip_trailing_comment(line).chars().collect();
     let mut i = 0;
     while i + 6 <= b.len() {
-        if b[i..i + 6].iter().collect::<String>() == "python" && is_word_left(if i == 0 { None } else { Some(b[i - 1]) }) {
+        if b[i..i + 6].iter().collect::<String>() == "python"
+            && is_word_left(if i == 0 { None } else { Some(b[i - 1]) })
+        {
             let mut j = i + 6;
             if j < b.len() && b[j] == '3' {
                 j += 1;
@@ -164,7 +197,9 @@ fn starts_python(line: &str) -> bool {
                         || r.starts_with('$')
                         || r.starts_with('/')
                         || r.starts_with("<<")
-                        || r.split_whitespace().next().is_some_and(|w| w.ends_with(".py") || w.ends_with(".py\"") || w.ends_with(".py'"))
+                        || r.split_whitespace().next().is_some_and(|w| {
+                            w.ends_with(".py") || w.ends_with(".py\"") || w.ends_with(".py'")
+                        })
                 }
                 _ => false,
             };
@@ -185,14 +220,23 @@ fn git_ls(repo: &Path) -> Result<Vec<String>, String> {
         .output()
         .map_err(|e| format!("git spawn failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    Ok(out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect())
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect())
 }
 
 fn run(repo: &Path, allow: Option<PathBuf>, rs_allow: Option<PathBuf>) -> Result<bool, String> {
     let allow_path = allow.unwrap_or_else(|| repo.join(DEFAULT_ALLOWLIST));
-    let text = std::fs::read_to_string(&allow_path).map_err(|e| format!("cannot read allowlist {}: {e}", allow_path.display()))?;
+    let text = std::fs::read_to_string(&allow_path)
+        .map_err(|e| format!("cannot read allowlist {}: {e}", allow_path.display()))?;
     let entries = parse_allowlist(&text)?;
     let tracked = git_ls(repo)?;
     let rs = rs_scan::scan(repo, &tracked, rs_allow.as_deref())?;
@@ -202,13 +246,18 @@ fn run(repo: &Path, allow: Option<PathBuf>, rs_allow: Option<PathBuf>) -> Result
     let mut violations: Vec<String> = Vec::new();
     for rel in tracked {
         let p = repo.join(&rel);
-        let Ok(bytes) = std::fs::read(&p) else { continue }; // tracked but absent in the work tree (deleted, unstaged)
+        let Ok(bytes) = std::fs::read(&p) else {
+            continue;
+        }; // tracked but absent in the work tree (deleted, unstaged)
         if bytes.contains(&0) || !in_scope(&rel, &bytes[..bytes.len().min(64)]) {
             continue;
         }
         scanned += 1;
         // A Dockerfile has no host plane: every `RUN`/`CMD` line runs inside the image being built (container-internal).
-        let dockerfile = rel.rsplit('/').next().is_some_and(|n| n.starts_with("Dockerfile"));
+        let dockerfile = rel
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n.starts_with("Dockerfile"));
         let text = String::from_utf8_lossy(&bytes);
         for (no, line) in text.lines().enumerate() {
             if !starts_python(line) {
@@ -218,7 +267,10 @@ fn run(repo: &Path, allow: Option<PathBuf>, rs_allow: Option<PathBuf>) -> Result
                 in_image += 1;
                 continue;
             }
-            match entries.iter().find(|e| e.path == rel && line.contains(&e.needle)) {
+            match entries
+                .iter()
+                .find(|e| e.path == rel && line.contains(&e.needle))
+            {
                 Some(e) => {
                     e.used.set(e.used.get() + 1);
                     allowed += 1;
@@ -228,7 +280,10 @@ fn run(repo: &Path, allow: Option<PathBuf>, rs_allow: Option<PathBuf>) -> Result
         }
     }
     for e in entries.iter().filter(|e| e.used.get() == 0) {
-        eprintln!("[inline_python_scan] STALE allowlist entry (no matching line here): {}\t{}", e.path, e.needle);
+        eprintln!(
+            "[inline_python_scan] STALE allowlist entry (no matching line here): {}\t{}",
+            e.path, e.needle
+        );
     }
     if violations.is_empty() && rs.passed() {
         rs.print_summary();
@@ -264,13 +319,21 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         other => {
-            eprintln!("[inline_python_scan] {}\n{}", other.map_or("missing command".to_string(), |o| format!("unknown command: {o}")), usage());
+            eprintln!(
+                "[inline_python_scan] {}\n{}",
+                other.map_or("missing command".to_string(), |o| format!(
+                    "unknown command: {o}"
+                )),
+                usage()
+            );
             return ExitCode::from(2);
         }
     }
     let (mut repo, mut allow, mut rs_allow) = (PathBuf::from("."), None, None);
     while let Some(a) = it.next() {
-        let need = |v: Option<&String>, what: &str| v.cloned().ok_or_else(|| format!("{a} requires {what}"));
+        let need = |v: Option<&String>, what: &str| {
+            v.cloned().ok_or_else(|| format!("{a} requires {what}"))
+        };
         let r = match a.as_str() {
             "--repo" => need(it.next(), "DIR").map(|v| repo = PathBuf::from(v)),
             "--allowlist" => need(it.next(), "FILE").map(|v| allow = Some(PathBuf::from(v))),

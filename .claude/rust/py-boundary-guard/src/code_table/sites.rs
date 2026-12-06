@@ -90,7 +90,10 @@ fn shell_code(source: &str) -> String {
             at_line_start = true;
             continue;
         }
-        let word_start = at_line_start || i == 0 || chars[i - 1].is_whitespace() || ";&|(".contains(chars[i - 1]);
+        let word_start = at_line_start
+            || i == 0
+            || chars[i - 1].is_whitespace()
+            || ";&|(".contains(chars[i - 1]);
         at_line_start = false;
         match c {
             '#' if word_start => {
@@ -149,7 +152,10 @@ fn shell_code(source: &str) -> String {
                     j += 1;
                 }
                 let start = j;
-                while chars.get(j).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+                while chars
+                    .get(j)
+                    .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+                {
                     j += 1;
                 }
                 if j > start {
@@ -172,15 +178,27 @@ fn shell_code(source: &str) -> String {
     out
 }
 
-fn skip_heredoc_bodies(chars: &[char], mut i: usize, heredocs: &mut Vec<(String, bool)>, out: &mut String) -> usize {
+fn skip_heredoc_bodies(
+    chars: &[char],
+    mut i: usize,
+    heredocs: &mut Vec<(String, bool)>,
+    out: &mut String,
+) -> usize {
     for (delimiter, strip) in std::mem::take(heredocs) {
         loop {
             if i >= chars.len() {
                 return i;
             }
-            let end = chars[i..].iter().position(|c| *c == '\n').map_or(chars.len(), |p| i + p);
+            let end = chars[i..]
+                .iter()
+                .position(|c| *c == '\n')
+                .map_or(chars.len(), |p| i + p);
             let line: String = chars[i..end].iter().collect();
-            let body = if strip { line.trim_start_matches('\t') } else { line.as_str() };
+            let body = if strip {
+                line.trim_start_matches('\t')
+            } else {
+                line.as_str()
+            };
             let done = body.trim_end_matches('\r') == delimiter;
             for _ in i..end {
                 out.push(' ');
@@ -214,7 +232,9 @@ fn shell_exits(source: &str) -> Vec<ExitSite> {
         }
         let is_word = chars[i..].starts_with(&['e', 'x', 'i', 't'])
             && (i == 0 || !is_shell_name_char(chars[i - 1]))
-            && chars.get(i + 4).is_none_or(|c| c.is_whitespace() || ";)}&|".contains(*c));
+            && chars
+                .get(i + 4)
+                .is_none_or(|c| c.is_whitespace() || ";)}&|".contains(*c));
         if !is_word || !shell_command_position(&chars, i) {
             i += 1;
             continue;
@@ -224,7 +244,10 @@ fn shell_exits(source: &str) -> Vec<ExitSite> {
             j += 1;
         }
         let start = j;
-        while chars.get(j).is_some_and(|c| !c.is_whitespace() && !";)}&|".contains(*c)) {
+        while chars
+            .get(j)
+            .is_some_and(|c| !c.is_whitespace() && !";)}&|".contains(*c))
+        {
             j += 1;
         }
         let argument: String = original[start..j].iter().collect();
@@ -232,7 +255,12 @@ fn shell_exits(source: &str) -> Vec<ExitSite> {
             Ok(n) if argument.bytes().all(|b| b.is_ascii_digit()) => ExitValue::Literal(n),
             _ => ExitValue::Dynamic,
         };
-        sites.push(ExitSite { line, form: "exit", value, name: None });
+        sites.push(ExitSite {
+            line,
+            form: "exit",
+            value,
+            name: None,
+        });
         i = j.max(i + 4);
     }
     sites
@@ -265,7 +293,9 @@ fn shell_command_position(chars: &[char], at: usize) -> bool {
 
 // ── Rust ─────────────────────────────────────────────────────────────────────────────────────
 
-const INTEGER_TYPES: [&str; 10] = ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"];
+const INTEGER_TYPES: [&str; 10] = [
+    "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+];
 
 fn rust_exits(source: &str) -> Result<Vec<ExitSite>, String> {
     let tokens: TokenStream = source
@@ -288,7 +318,10 @@ fn punct_is(token: Option<&TokenTree>, c: char) -> bool {
 
 /// `tokens[at]` is preceded by `<name> ::`.
 fn after_path(tokens: &[TokenTree], at: usize, name: &str) -> bool {
-    at >= 3 && punct_is(tokens.get(at - 1), ':') && punct_is(tokens.get(at - 2), ':') && ident_is(tokens.get(at - 3), name)
+    at >= 3
+        && punct_is(tokens.get(at - 1), ':')
+        && punct_is(tokens.get(at - 2), ':')
+        && ident_is(tokens.get(at - 3), name)
 }
 
 fn token_line(token: &TokenTree) -> usize {
@@ -301,7 +334,9 @@ fn integer_literal(tokens: &[TokenTree]) -> Option<i64> {
         [TokenTree::Punct(p), rest @ ..] if p.as_char() == '-' => (true, rest),
         rest => (false, rest),
     };
-    let [TokenTree::Literal(literal)] = rest else { return None };
+    let [TokenTree::Literal(literal)] = rest else {
+        return None;
+    };
     let text = literal.to_string();
     let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();
     let suffix = &text[digits.len()..];
@@ -313,7 +348,9 @@ fn integer_literal(tokens: &[TokenTree]) -> Option<i64> {
 }
 
 fn call_value(group: Option<&TokenTree>) -> Option<ExitValue> {
-    let Some(TokenTree::Group(g)) = group else { return None };
+    let Some(TokenTree::Group(g)) = group else {
+        return None;
+    };
     if g.delimiter() != Delimiter::Parenthesis {
         return None;
     }
@@ -333,18 +370,41 @@ fn walk_rust(tokens: &[TokenTree], sites: &mut Vec<ExitSite>) {
                 let line = token_line(token);
                 if name == "exit" && after_path(tokens, at, "process") {
                     if let Some(value) = call_value(tokens.get(at + 1)) {
-                        sites.push(ExitSite { line, form: "process::exit", value, name: None });
+                        sites.push(ExitSite {
+                            line,
+                            form: "process::exit",
+                            value,
+                            name: None,
+                        });
                     }
                 } else if name == "from" && after_path(tokens, at, "ExitCode") {
                     if let Some(value) = call_value(tokens.get(at + 1)) {
-                        sites.push(ExitSite { line, form: "ExitCode::from", value, name: None });
+                        sites.push(ExitSite {
+                            line,
+                            form: "ExitCode::from",
+                            value,
+                            name: None,
+                        });
                     }
-                } else if (name == "SUCCESS" || name == "FAILURE") && after_path(tokens, at, "ExitCode") {
+                } else if (name == "SUCCESS" || name == "FAILURE")
+                    && after_path(tokens, at, "ExitCode")
+                {
                     let value = ExitValue::Literal(i64::from(name == "FAILURE"));
-                    sites.push(ExitSite { line, form: "ExitCode::SUCCESS/FAILURE", value, name: None });
-                } else if (name == "const" || name == "static") && exit_const(tokens, at).is_some() {
+                    sites.push(ExitSite {
+                        line,
+                        form: "ExitCode::SUCCESS/FAILURE",
+                        value,
+                        name: None,
+                    });
+                } else if (name == "const" || name == "static") && exit_const(tokens, at).is_some()
+                {
                     let (constant, value) = exit_const(tokens, at).unwrap_or_default();
-                    sites.push(ExitSite { line, form: "EXIT_*", value: ExitValue::Literal(value), name: Some(constant) });
+                    sites.push(ExitSite {
+                        line,
+                        form: "EXIT_*",
+                        value: ExitValue::Literal(value),
+                        name: Some(constant),
+                    });
                 }
             }
             _ => {}
@@ -358,16 +418,24 @@ fn exit_const(tokens: &[TokenTree], at: usize) -> Option<(String, i64)> {
     if ident_is(tokens.get(k), "mut") {
         k += 1;
     }
-    let Some(TokenTree::Ident(name)) = tokens.get(k) else { return None };
+    let Some(TokenTree::Ident(name)) = tokens.get(k) else {
+        return None;
+    };
     let name = name.to_string();
     if !name.starts_with("EXIT_") || !punct_is(tokens.get(k + 1), ':') {
         return None;
     }
-    let Some(TokenTree::Ident(ty)) = tokens.get(k + 2) else { return None };
+    let Some(TokenTree::Ident(ty)) = tokens.get(k + 2) else {
+        return None;
+    };
     if !INTEGER_TYPES.contains(&ty.to_string().as_str()) || !punct_is(tokens.get(k + 3), '=') {
         return None;
     }
-    let end = tokens[k + 4..].iter().position(|t| punct_is(Some(t), ';'))? + k + 4;
+    let end = tokens[k + 4..]
+        .iter()
+        .position(|t| punct_is(Some(t), ';'))?
+        + k
+        + 4;
     integer_literal(&tokens[k + 4..end]).map(|value| (name, value))
 }
 
@@ -381,24 +449,47 @@ fn ts_exits(source: &str) -> Vec<ExitSite> {
             continue;
         }
         let code = line.split("//").next().unwrap_or(line);
-        for (needle, form) in [("process.exit(", "process.exit"), ("process.exitCode =", "process.exitCode")] {
+        for (needle, form) in [
+            ("process.exit(", "process.exit"),
+            ("process.exitCode =", "process.exitCode"),
+        ] {
             let mut rest = code;
             while let Some(p) = rest.find(needle) {
                 let after = &rest[p + needle.len()..];
-                let arg: String = after.trim_start().chars().take_while(|c| !")};,".contains(*c)).collect();
+                let arg: String = after
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| !")};,".contains(*c))
+                    .collect();
                 let arg = arg.trim();
                 let value = match arg.parse::<i64>() {
-                    Ok(n) if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) => ExitValue::Literal(n),
+                    Ok(n) if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) => {
+                        ExitValue::Literal(n)
+                    }
                     _ => ExitValue::Dynamic,
                 };
-                sites.push(ExitSite { line: index + 1, form, value, name: None });
+                sites.push(ExitSite {
+                    line: index + 1,
+                    form,
+                    value,
+                    name: None,
+                });
                 rest = after;
             }
         }
-        if let Some(rest) = code.strip_prefix("export ").unwrap_or(code).strip_prefix("const EXIT_") {
-            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if let Some(rest) = code
+            .strip_prefix("export ")
+            .unwrap_or(code)
+            .strip_prefix("const EXIT_")
+        {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
             let after = rest[name.len()..].trim_start();
-            let after = after.strip_prefix(':').map_or(after, |t| t.trim_start().trim_start_matches("number").trim_start());
+            let after = after.strip_prefix(':').map_or(after, |t| {
+                t.trim_start().trim_start_matches("number").trim_start()
+            });
             if let Some(value) = after.strip_prefix('=') {
                 let digits = value.trim().trim_end_matches(';').trim();
                 if let Ok(n) = digits.parse::<i64>() {
@@ -420,7 +511,9 @@ fn ts_exits(source: &str) -> Vec<ExitSite> {
 fn is_comment_line(trimmed: &str, surface: Surface) -> bool {
     match surface {
         Surface::Shell => trimmed.starts_with('#'),
-        Surface::Rust | Surface::TypeScript => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("* "),
+        Surface::Rust | Surface::TypeScript => {
+            trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("* ")
+        }
         Surface::Json => false,
     }
 }
@@ -441,7 +534,9 @@ fn quoted_value(rest: &str) -> Option<(String, &str)> {
     let rest = rest.strip_prefix('"')?;
     let end = rest.find(|c: char| !is_value_char(c))?;
     let close = &rest[end..];
-    let after = close.strip_prefix('"').or_else(|| close.strip_prefix("\\\""))?;
+    let after = close
+        .strip_prefix('"')
+        .or_else(|| close.strip_prefix("\\\""))?;
     is_value(&rest[..end]).then(|| (rest[..end].to_string(), after))
 }
 
@@ -468,7 +563,9 @@ fn single_or_double_quoted(rest: &str) -> Option<String> {
 }
 
 fn skip_call_head(rest: &str) -> &str {
-    let head: usize = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '!')).unwrap_or(0);
+    let head: usize = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '!'))
+        .unwrap_or(0);
     if head > 0 && rest[head..].starts_with('(') {
         rest[head + 1..].trim_start()
     } else {
@@ -499,26 +596,47 @@ pub fn values(surface: Surface, source: &str, keys: &[&str]) -> Vec<ValueSite> {
             };
             let after = &body[key.len() + if open_escaped { 2 } else { 1 }..];
             let after = after.trim_start();
-            let opens_pair = raw[..p - usize::from(open_escaped)].trim_end().ends_with('(');
+            let opens_pair = raw[..p - usize::from(open_escaped)]
+                .trim_end()
+                .ends_with('(');
             let value = if let Some(rest) = after.strip_prefix(':') {
                 quoted_value(rest.trim_start()).map(|(value, _)| value)
-            } else if let Some(rest) = after.strip_prefix(',').filter(|_| opens_pair && matches!(surface, Surface::Rust | Surface::TypeScript)) {
+            } else if let Some(rest) = after
+                .strip_prefix(',')
+                .filter(|_| opens_pair && matches!(surface, Surface::Rust | Surface::TypeScript))
+            {
                 pair_value(rest.trim_start())
             } else {
                 None
             };
             if let Some(value) = value {
-                found.push(ValueSite { line: index + 1, key: key.to_string(), value });
+                found.push(ValueSite {
+                    line: index + 1,
+                    key: key.to_string(),
+                    value,
+                });
             }
         }
         if surface == Surface::TypeScript {
             for key in keys {
                 for (p, _) in raw.match_indices(key) {
-                    let bounded = !raw[..p].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '"' || c == '.')
-                        && !raw[p + key.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-                    let Some(rest) = raw[p + key.len()..].trim_start().strip_prefix(':').filter(|_| bounded) else { continue };
+                    let bounded = !raw[..p].ends_with(|c: char| {
+                        c.is_ascii_alphanumeric() || c == '_' || c == '"' || c == '.'
+                    }) && !raw[p + key.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                    let Some(rest) = raw[p + key.len()..]
+                        .trim_start()
+                        .strip_prefix(':')
+                        .filter(|_| bounded)
+                    else {
+                        continue;
+                    };
                     if let Some(value) = single_or_double_quoted(rest.trim_start()) {
-                        found.push(ValueSite { line: index + 1, key: key.to_string(), value });
+                        found.push(ValueSite {
+                            line: index + 1,
+                            key: key.to_string(),
+                            value,
+                        });
                     }
                 }
             }
@@ -529,23 +647,33 @@ pub fn values(surface: Surface, source: &str, keys: &[&str]) -> Vec<ValueSite> {
 
 /// The string enums of a JSON Schema whose property name is one of `keys`: (property, value) in document order.
 pub fn schema_enums(source: &str, keys: &[&str]) -> Result<Vec<(String, String)>, String> {
-    let doc: serde_json::Value = serde_json::from_str(source).map_err(|e| format!("not JSON: {e}"))?;
+    let doc: serde_json::Value =
+        serde_json::from_str(source).map_err(|e| format!("not JSON: {e}"))?;
     let mut found = Vec::new();
     walk_schema(&doc, None, keys, &mut found);
     Ok(found)
 }
 
-fn walk_schema(node: &serde_json::Value, property: Option<&str>, keys: &[&str], found: &mut Vec<(String, String)>) {
+fn walk_schema(
+    node: &serde_json::Value,
+    property: Option<&str>,
+    keys: &[&str],
+    found: &mut Vec<(String, String)>,
+) {
     match node {
         serde_json::Value::Object(map) => {
-            if let (Some(property), Some(serde_json::Value::Array(values))) = (property, map.get("enum")) {
+            if let (Some(property), Some(serde_json::Value::Array(values))) =
+                (property, map.get("enum"))
+            {
                 if keys.contains(&property) {
                     for value in values.iter().filter_map(serde_json::Value::as_str) {
                         found.push((property.to_string(), value.to_string()));
                     }
                 }
             }
-            if let (Some(property), Some(serde_json::Value::String(value))) = (property, map.get("const")) {
+            if let (Some(property), Some(serde_json::Value::String(value))) =
+                (property, map.get("const"))
+            {
                 if keys.contains(&property) {
                     found.push((property.to_string(), value.clone()));
                 }
@@ -558,7 +686,12 @@ fn walk_schema(node: &serde_json::Value, property: Option<&str>, keys: &[&str], 
                         }
                     }
                 } else if key != "enum" && key != "const" {
-                    let carried = if matches!(key.as_str(), "allOf" | "anyOf" | "oneOf" | "not" | "items") { property } else { None };
+                    let carried =
+                        if matches!(key.as_str(), "allOf" | "anyOf" | "oneOf" | "not" | "items") {
+                            property
+                        } else {
+                            None
+                        };
                     walk_schema(child, carried, keys, found);
                 }
             }

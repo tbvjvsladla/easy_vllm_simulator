@@ -845,7 +845,7 @@ impl Scanner {
             if !is_quoted_at(code, field.start)
                 && is_assignment(&field.value)
                 && is_command_position(
-                    &code[..field.start].trim_end_matches(|c: char| c.is_whitespace()),
+                    code[..field.start].trim_end_matches(|c: char| c.is_whitespace()),
                 )
             {
                 let (name, _) = field.value.split_once('=').expect("assignment checked");

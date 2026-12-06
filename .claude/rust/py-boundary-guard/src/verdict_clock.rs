@@ -191,8 +191,20 @@ pub fn is_period_name(name: &str) -> bool {
             || upper.split('_').any(|unit| {
                 matches!(
                     unit,
-                    "PER" | "MS" | "US" | "NS" | "MILLIS" | "MICROS" | "NANOS" | "SEC" | "SECS"
-                        | "SECOND" | "SECONDS" | "MILLISECONDS" | "MICROSECONDS" | "NANOSECONDS"
+                    "PER"
+                        | "MS"
+                        | "US"
+                        | "NS"
+                        | "MILLIS"
+                        | "MICROS"
+                        | "NANOS"
+                        | "SEC"
+                        | "SECS"
+                        | "SECOND"
+                        | "SECONDS"
+                        | "MILLISECONDS"
+                        | "MICROSECONDS"
+                        | "NANOSECONDS"
                 )
             }))
 }

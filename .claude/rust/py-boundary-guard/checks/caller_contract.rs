@@ -41,9 +41,18 @@ fn scratch(tag: &str) -> Scratch {
 fn an_absent_executable_is_exit_127_with_nothing_on_stdout() {
     let s = scratch("absent");
     for (launcher, var) in [
-        (".claude/policies/runtime/py_boundary_guard.sh", "PY_BOUNDARY_GUARD_BIN"),
-        (".claude/rust/py-boundary-guard/inline_python_scan.sh", "INLINE_PYTHON_SCAN_BIN"),
-        (".claude/rust/py-boundary-guard/crate_allow.sh", "CRATE_ALLOW_BIN"),
+        (
+            ".claude/policies/runtime/py_boundary_guard.sh",
+            "PY_BOUNDARY_GUARD_BIN",
+        ),
+        (
+            ".claude/rust/py-boundary-guard/inline_python_scan.sh",
+            "INLINE_PYTHON_SCAN_BIN",
+        ),
+        (
+            ".claude/rust/py-boundary-guard/crate_allow.sh",
+            "CRATE_ALLOW_BIN",
+        ),
     ] {
         let path = root().join(launcher);
         assert!(path.is_file(), "{launcher}");
@@ -54,7 +63,12 @@ fn an_absent_executable_is_exit_127_with_nothing_on_stdout() {
             .current_dir(&s.0)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(127), "{launcher}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(127),
+            "{launcher}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(out.stdout.is_empty(), "{launcher}");
     }
 }

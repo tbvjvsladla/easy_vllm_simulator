@@ -23,7 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use code_table::{SourceFile, CONSUMERS_MD, CONSUMERS_TSV, DEFAULT_ALLOWLIST, DEFAULT_TABLE, EXEC_MAP, REASON_FAMILIES, TYPES_MD};
+use code_table::{
+    SourceFile, CONSUMERS_MD, CONSUMERS_TSV, DEFAULT_ALLOWLIST, DEFAULT_TABLE, EXEC_MAP,
+    REASON_FAMILIES, TYPES_MD,
+};
 
 const USAGE: &str = "Usage: code_table_scan check [--repo DIR] [--table FILE] [--allowlist FILE]\n\
      \x20      code_table_scan --self-test\n\
@@ -35,17 +38,30 @@ const GITLINK_MODE: &str = "160000";
 const SYMLINK_MODE: &str = "120000";
 
 fn git(repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git spawn failed: {e}"))
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git spawn failed: {e}"))
 }
 
 fn tracked_regular_files(repo: &Path) -> Result<Vec<String>, String> {
     let out = git(repo, &["ls-files", "-s", "-z"])?;
     if !out.status.success() {
-        return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let mut files = Vec::new();
     for entry in out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let entry = std::str::from_utf8(entry).map_err(|_| format!("a tracked path is not UTF-8: {}", String::from_utf8_lossy(entry)))?;
+        let entry = std::str::from_utf8(entry).map_err(|_| {
+            format!(
+                "a tracked path is not UTF-8: {}",
+                String::from_utf8_lossy(entry)
+            )
+        })?;
         let Some((stage, path)) = entry.split_once('\t') else {
             return Err(format!("git ls-files -s: unexpected entry {entry:?}"));
         };
@@ -61,7 +77,9 @@ fn tracked_regular_files(repo: &Path) -> Result<Vec<String>, String> {
 /// The committed text of a repo path (`None` = no commit or no such path at `HEAD`).
 fn committed(repo: &Path, rel: &str) -> Option<String> {
     let out = git(repo, &["show", &format!("HEAD:{rel}")]).ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -101,12 +119,20 @@ fn check(repo: &Path, table: Option<PathBuf>, allowlist: Option<PathBuf>) -> Res
             continue;
         }
         let head = String::from_utf8_lossy(&bytes[..bytes.len().min(128)]).into_owned();
-        let Some(surface) = code_table::surface_of(rel, &head) else { continue };
+        let Some(surface) = code_table::surface_of(rel, &head) else {
+            continue;
+        };
         let text = match surface {
-            code_table::sites::Surface::Rust => String::from_utf8(bytes).map_err(|_| format!("{rel}: not UTF-8"))?,
+            code_table::sites::Surface::Rust => {
+                String::from_utf8(bytes).map_err(|_| format!("{rel}: not UTF-8"))?
+            }
             _ => String::from_utf8_lossy(&bytes).into_owned(),
         };
-        sources.push(SourceFile { path: rel.clone(), surface, text });
+        sources.push(SourceFile {
+            path: rel.clone(),
+            surface,
+            text,
+        });
     }
     if sources.is_empty() {
         return Err(format!("no tracked source to scan in {}", repo.display()));
@@ -175,7 +201,9 @@ fn main() -> ExitCode {
             };
         }
         other => {
-            let what = other.map_or("missing command".to_string(), |o| format!("unknown command or argument: {o}"));
+            let what = other.map_or("missing command".to_string(), |o| {
+                format!("unknown command or argument: {o}")
+            });
             eprintln!("[code_table_scan] {what}\n{USAGE}");
             return ExitCode::from(2);
         }
