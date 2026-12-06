@@ -1,7 +1,8 @@
 //! Owned-peer contracts for direct HTTP, request scope and the JSONL command.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -473,11 +474,37 @@ fn bad_requests_fail_explicitly() {
 
 #[test]
 fn a_refused_connection_is_a_transport_failure_not_a_python_exception() {
-    let address = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
+    let mut bound = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: libc::INADDR_LOOPBACK.to_be(),
+        },
+        sin_zero: [0; 8],
     };
+    let mut len = std::mem::size_of_val(&bound) as libc::socklen_t;
+    // SAFETY: An owned TCP fd and sized IPv4 buffer reserve the port without listening.
+    let reservation = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(fd);
+        assert_eq!(
+            libc::bind(fd, std::ptr::from_ref(&bound).cast(), len),
+            0,
+            "bind: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::getsockname(fd, std::ptr::from_mut(&mut bound).cast(), &mut len),
+            0,
+            "getsockname: {}",
+            std::io::Error::last_os_error()
+        );
+        socket
+    };
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, u16::from_be(bound.sin_port));
     let record = ask_url("refused", &format!("http://{address}/x"));
+    drop(reservation);
     assert_eq!(kind_of(&record), "transport_failure");
     assert_eq!(text_of(member(&record, "phase")), "connect");
 }

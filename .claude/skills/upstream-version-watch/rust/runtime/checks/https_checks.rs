@@ -6,7 +6,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -501,11 +502,37 @@ fn failures_without_a_captured_python_spelling_are_transport_failures() {
         "tls_handshake"
     );
     assert_eq!(phase_of(not_tls(b"")), "tls_handshake");
-    // a port nobody listens on
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = dead.local_addr().unwrap().to_string();
-    drop(dead);
+    let mut bound = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: libc::INADDR_LOOPBACK.to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let mut len = std::mem::size_of_val(&bound) as libc::socklen_t;
+    // SAFETY: An owned TCP fd and sized IPv4 buffer reserve the port without listening.
+    let reservation = unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(fd);
+        assert_eq!(
+            libc::bind(fd, std::ptr::from_ref(&bound).cast(), len),
+            0,
+            "bind: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::getsockname(fd, std::ptr::from_mut(&mut bound).cast(), &mut len),
+            0,
+            "getsockname: {}",
+            std::io::Error::last_os_error()
+        );
+        socket
+    };
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, u16::from_be(bound.sin_port));
     let outcome = fetch(&format!("https://{address}/x"), &environment);
+    drop(reservation);
     assert!(
         matches!(&outcome, Err(FetchFailure::Transport(f)) if f.phase == "connect"),
         "{outcome:?}"
