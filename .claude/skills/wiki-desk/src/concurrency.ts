@@ -86,7 +86,7 @@ export function heldLock(): LockMode | null {
 // ───────────── 원자성 — 저널 ─────────────
 
 type JournalEntry = { rel: string; pre: { kind: "missing" } | { kind: "file"; mode: number; b64: string } };
-type Journal = { version: 1; fingerprint: string; entries: JournalEntry[]; created_dirs: string[] };
+type Journal = { version: 1; entries: JournalEntry[]; created_dirs: string[] };
 
 const journalRel = (wikiDir: string): string => `${wikiDir}/${JOURNAL_DIR}/${JOURNAL_FILE}`;
 
@@ -109,13 +109,13 @@ function writeDurable(abs: string, data: Buffer, mode: number): void {
 }
 
 /** 변경 직전 호출: 대상 원본 바이트와 새로 만들 디렉터리를 기록한다(fsync 후 반환). */
-export function writeJournal(root: string, wikiDir: string, fingerprint: string, rels: readonly string[], createdDirs: readonly string[]): void {
+export function writeJournal(root: string, wikiDir: string, rels: readonly string[], createdDirs: readonly string[]): void {
   const entries: JournalEntry[] = rels.map((rel) => {
     const st = fs.lstatSync(resolveInside(root, rel), { throwIfNoEntry: false });
     if (st === undefined) return { rel, pre: { kind: "missing" } };
     return { rel, pre: { kind: "file", mode: st.mode & 0o777, b64: readRegular(root, rel).toString("base64") } };
   });
-  const j: Journal = { version: 1, fingerprint, entries, created_dirs: [...createdDirs] };
+  const j: Journal = { version: 1, entries, created_dirs: [...createdDirs] };
   writeDurable(resolveInside(root, journalRel(wikiDir)), Buffer.from(JSON.stringify(j)), 0o644);
 }
 
@@ -165,7 +165,7 @@ export function recoverJournal(root: string, wikiDir: string): { rolled_back: st
       const abs = resolveInside(root, e.rel);
       if (e.pre.kind === "file") {
         const want = Buffer.from(e.pre.b64, "base64");
-        if (!fs.existsSync(abs) || sha256(fs.readFileSync(abs)) !== sha256(want)) { writeDurable(abs, want, e.pre.mode); rolled.push(e.rel); }
+        if (!fs.existsSync(abs) || !fs.readFileSync(abs).equals(want)) { writeDurable(abs, want, e.pre.mode); rolled.push(e.rel); }
       } else if (fs.existsSync(abs)) {
         fs.unlinkSync(abs); fsyncDir(path.dirname(abs)); rolled.push(e.rel);
       }

@@ -1,5 +1,5 @@
-use super::{depth, digest, files, utf16_cmp, Result, JOURNAL_DIR};
-use agent_runtime_support::serde_json::{self, json, Map, Value};
+use super::{depth, files, utf16_cmp, Result, JOURNAL_DIR};
+use agent_runtime_support::serde_json;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -117,48 +117,30 @@ impl<'a> Plan<'a> {
     fn journal(&self) -> Result<()> {
         let mut created_dirs = Vec::new();
         let mut seen = HashSet::new();
-        let mut preimages = Map::new();
-        let mut rows = Vec::new();
         let mut entries = Vec::new();
         for change in &self.changes {
             let rel = &change.rel;
-            let (pre, summary) = match &change.before {
-                Some(image) => (
-                    Preimage::File {
-                        mode: image.mode,
-                        b64: STANDARD.encode(&image.bytes),
-                    },
-                    json!({"kind": "file", "sha256": digest(&image.bytes), "mode": image.mode, "size": image.bytes.len()}),
-                ),
-                None => (Preimage::Missing, json!({"kind": "missing"})),
+            let pre = match &change.before {
+                Some(image) => Preimage::File {
+                    mode: image.mode,
+                    b64: STANDARD.encode(&image.bytes),
+                },
+                None => Preimage::Missing,
             };
             entries.push(Entry {
                 rel: rel.clone(),
                 pre,
             });
-            preimages.insert(rel.clone(), summary);
-            if let Some(image) = &change.after {
-                rows.push(json!([rel, digest(&image.bytes), image.mode]));
+            if change.after.is_some() {
                 for dir in parents(rel) {
                     if seen.insert(dir) && !self.fs.exists(dir)? {
                         created_dirs.push(dir.to_owned());
                     }
                 }
-            } else {
-                rows.push(json!([rel, null, null]));
             }
         }
-        // The version 1 journal carries the TS plan fingerprint for interoperability.
-        let fingerprint = digest(
-            crate::json(&Value::Array(vec![
-                Value::Array(rows),
-                Value::Object(preimages),
-            ]))
-            .as_bytes(),
-        );
         let journal = Journal {
             version: JOURNAL_VERSION,
-            fingerprint,
             entries,
             created_dirs,
         };
@@ -262,7 +244,6 @@ fn restore(fs: &files::Files, rel: &str, image: Option<&Image>) -> Result<()> {
 #[derive(Deserialize, Serialize)]
 struct Journal {
     version: u32,
-    fingerprint: String,
     entries: Vec<Entry>,
     created_dirs: Vec<String>,
 }
