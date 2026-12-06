@@ -44,7 +44,10 @@ fn empty_root() -> Scratch {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-predicates-caller-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-predicates-caller-{}-{n}",
+            std::process::id()
+        ));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -74,7 +77,13 @@ fn every_launcher_is_exit_1_on_a_root_without_its_owners() {
     let s = empty_root();
     for l in [CLAIM, COMPANION, PATCH] {
         let out = launch(l, &[], Some(&s.0));
-        assert_eq!(out.status.code(), Some(1), "{}: {}", l.0, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{}: {}",
+            l.0,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let out = launch(CLAIM, &[], Some(&s.0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"verdict\": \"FAIL\""));
@@ -85,7 +94,13 @@ fn every_launcher_is_exit_1_on_a_root_without_its_owners() {
 fn the_companion_suites_pass_on_the_checkout() {
     for l in [COMPANION, PATCH] {
         let out = launch(l, &[], None);
-        assert_eq!(out.status.code(), Some(0), "{}\nstderr:\n{}", l.0, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}\nstderr:\n{}",
+            l.0,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
 
@@ -95,7 +110,11 @@ fn every_launcher_answers_help_with_usage_on_stdout_and_exit_0() {
         for flag in ["-h", "--help"] {
             let out = launch(l, &[flag], None);
             assert_eq!(out.status.code(), Some(0), "{} {flag}", l.0);
-            assert!(String::from_utf8_lossy(&out.stdout).contains("Usage:"), "{} {flag}", l.0);
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("Usage:"),
+                "{} {flag}",
+                l.0
+            );
         }
     }
 }
@@ -123,11 +142,29 @@ fn claim_predicates_clause_option_takes_a_separate_or_an_attached_value() {
     let s = empty_root();
     let id = "KV_ABSOLUTE_CLAMP_PORTABILITY.C1";
     let separate = launch(CLAIM, &["--clause", id], Some(&s.0));
-    let attached = launch(CLAIM, &["--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C1"], Some(&s.0));
-    assert_eq!(separate.status.code(), Some(1), "{}", String::from_utf8_lossy(&separate.stderr));
+    let attached = launch(
+        CLAIM,
+        &["--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C1"],
+        Some(&s.0),
+    );
+    assert_eq!(
+        separate.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&separate.stderr)
+    );
     assert_eq!(attached.status.code(), separate.status.code());
     assert_eq!(attached.stdout, separate.stdout);
     assert!(String::from_utf8_lossy(&separate.stdout).contains(id));
-    let both = launch(CLAIM, &["--clause", id, "--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C2"], None);
-    assert_eq!(both.status.code(), Some(0), "{}", String::from_utf8_lossy(&both.stdout));
+    let both = launch(
+        CLAIM,
+        &["--clause", id, "--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C2"],
+        None,
+    );
+    assert_eq!(
+        both.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&both.stdout)
+    );
 }

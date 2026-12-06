@@ -7,12 +7,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn tracked_copy(dst: &Path) {
-    let out = Command::new("git").arg("-C").arg(repo()).args(["ls-files", "-z"]).output().unwrap();
-    for rel in String::from_utf8(out.stdout).unwrap().split('\0').filter(|r| !r.is_empty()) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo())
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    for rel in String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|r| !r.is_empty())
+    {
         let src = repo().join(rel);
         match std::fs::symlink_metadata(&src) {
             Ok(m) if m.is_file() => {}
@@ -22,16 +34,18 @@ fn tracked_copy(dst: &Path) {
         std::fs::create_dir_all(d.parent().unwrap()).unwrap();
         std::fs::copy(&src, &d).unwrap();
     }
-    for target in [".claude/skills/upstream-version-watch/rust/runtime/target"] {
-        let src = repo().join(target);
-        if src.is_dir() {
-            std::os::unix::fs::symlink(&src, dst.join(target)).unwrap();
-        }
+    let target = ".claude/skills/upstream-version-watch/rust/runtime/target";
+    let src = repo().join(target);
+    if src.is_dir() {
+        std::os::unix::fs::symlink(&src, dst.join(target)).unwrap();
     }
 }
 
 fn run_clause(clause: &str) -> Option<String> {
-    let e = claims::predicates().into_iter().find(|e| e.clause_id == clause).unwrap();
+    let e = claims::predicates()
+        .into_iter()
+        .find(|e| e.clause_id == clause)
+        .unwrap();
     match e.imp {
         Impl::Ported(f) => f().err().map(|x| format!("{}: {}", x.kind, x.message)),
         Impl::NotPorted(_) => panic!("{clause} is not ported"),
@@ -104,6 +118,9 @@ fn upstream_clauses() {
         std::env::set_var("POLICY_PREDICATES_REPO", repo());
         let _ = std::fs::remove_dir_all(&root);
         let got = got.unwrap_or_else(|| panic!("{id}: {clause} must fail"));
-        assert!(got.starts_with(want), "{id}: {clause}: got {got:?}, want prefix {want:?}");
+        assert!(
+            got.starts_with(want),
+            "{id}: {clause}: got {got:?}, want prefix {want:?}"
+        );
     }
 }

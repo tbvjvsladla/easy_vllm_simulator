@@ -3,6 +3,7 @@
 //!   * the real tree: every clause passes;
 //!   * negative controls: one mutation per clause, applied to a copy of the tracked tree (Rust build outputs linked in),
 //!     makes exactly that clause fail with the asserted `<Class>: <message>` prefix.
+//!
 //! `tf_clauses` is one sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`. The ledger-key pin
 //! test calls no predicate and reads files by the manifest-relative `repo()`, so it runs beside it safely.
 use policy_predicates::claims::{self, Impl};
@@ -10,14 +11,29 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn tracked_copy(dst: &Path) {
-    let out = Command::new("git").arg("-C").arg(repo()).args(["ls-files", "-z"]).output().unwrap();
-    for rel in String::from_utf8(out.stdout).unwrap().split('\0').filter(|r| !r.is_empty()) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo())
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    for rel in String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|r| !r.is_empty())
+    {
         let src = repo().join(rel);
-        let meta = match std::fs::symlink_metadata(&src) { Ok(m) => m, Err(_) => continue };
+        let meta = match std::fs::symlink_metadata(&src) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
         if !meta.is_file() {
             continue;
         }
@@ -25,8 +41,11 @@ fn tracked_copy(dst: &Path) {
         std::fs::create_dir_all(d.parent().unwrap()).unwrap();
         std::fs::copy(&src, &d).unwrap();
     }
-    for target in [".claude/skills/upstream-version-watch/rust/runtime/target", ".claude/skills/adversarial-benchmark/rust/target",
-                   ".claude/skills/vllm-recipe-explorer/rust/runtime/target"] {
+    for target in [
+        ".claude/skills/upstream-version-watch/rust/runtime/target",
+        ".claude/skills/adversarial-benchmark/rust/target",
+        ".claude/skills/vllm-recipe-explorer/rust/runtime/target",
+    ] {
         let src = repo().join(target);
         if src.is_dir() {
             std::fs::create_dir_all(dst.join(target).parent().unwrap()).unwrap();
@@ -49,7 +68,10 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn run_clause(clause: &str) -> Option<String> {
-    let e = claims::predicates().into_iter().find(|e| e.clause_id == clause).unwrap();
+    let e = claims::predicates()
+        .into_iter()
+        .find(|e| e.clause_id == clause)
+        .unwrap();
     match e.imp {
         Impl::Ported(f) => f().err().map(|x| format!("{}: {}", x.kind, x.message)),
         Impl::NotPorted(_) => panic!("{clause} is not ported"),
@@ -127,8 +149,14 @@ const ENV_CLAUSE_CLOSED_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT_CLO
 fn env_ledger_keys_constant_equals_the_clause_closed_list() {
     use std::collections::BTreeSet;
     let pinned: BTreeSet<&str> = ENV_CLAUSE_CLOSED_KEYS.iter().copied().collect();
-    let constant: BTreeSet<&str> = policy_predicates::claims_tf::ENV_SECRET_LEDGER_KEYS.iter().copied().collect();
-    assert_eq!(constant, pinned, "ENV_SECRET_LEDGER_KEYS differs from the three keys ENV_SECRET_KEY_LEDGER.C2 names");
+    let constant: BTreeSet<&str> = policy_predicates::claims_tf::ENV_SECRET_LEDGER_KEYS
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        constant, pinned,
+        "ENV_SECRET_LEDGER_KEYS differs from the three keys ENV_SECRET_KEY_LEDGER.C2 names"
+    );
 
     let template = std::fs::read_to_string(repo().join("envs/.env.example")).unwrap();
     let template_keys: Vec<&str> = template
@@ -138,8 +166,14 @@ fn env_ledger_keys_constant_equals_the_clause_closed_list() {
         .map(|l| l.split('=').next().unwrap_or("").trim())
         .collect();
     assert!(!template_keys.is_empty(), "envs/.env.example names no key");
-    let outside: Vec<&&str> = template_keys.iter().filter(|k| !pinned.contains(**k)).collect();
-    assert!(outside.is_empty(), "envs/.env.example names keys outside the clause's closed list: {outside:?}");
+    let outside: Vec<&&str> = template_keys
+        .iter()
+        .filter(|k| !pinned.contains(**k))
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "envs/.env.example names keys outside the clause's closed list: {outside:?}"
+    );
 }
 
 #[test]
@@ -153,13 +187,17 @@ fn tf_clauses() {
         tracked_copy(&root);
         let path = root.join(file);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(old), "{clause}: mutation anchor missing in {file}");
+        assert!(
+            text.contains(old),
+            "{clause}: mutation anchor missing in {file}"
+        );
         std::fs::write(&path, text.replacen(old, new, 1)).unwrap();
         std::env::set_var("POLICY_PREDICATES_REPO", &root);
         let got = run_clause(clause);
         std::env::set_var("POLICY_PREDICATES_REPO", repo());
         let _ = std::fs::remove_dir_all(&root);
-        let got = got.unwrap_or_else(|| panic!("{clause}: mutation of {file} must turn the clause RED"));
+        let got =
+            got.unwrap_or_else(|| panic!("{clause}: mutation of {file} must turn the clause RED"));
         assert!(got.starts_with(want), "{clause}: {got}");
     }
 }

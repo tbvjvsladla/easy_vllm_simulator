@@ -24,5 +24,9 @@ pub fn run(mut cases: Vec<Case>) -> i32 {
         failed += 1;
         eprintln!("{}.{}.{}: {detail}", c.module, c.class, c.name);
     }
-    if failed == 0 { 0 } else { 1 }
+    if failed == 0 {
+        0
+    } else {
+        1
+    }
 }

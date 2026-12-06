@@ -34,7 +34,12 @@ fn rust_fn_body(src: &str, name: &str) -> R<String> {
                     .next()
                     .is_some_and(|prefix| matches!(prefix, "" | "pub " | "pub(crate) "))
         })
-        .ok_or_else(|| Fail::predicate(format!("Rust function {} not found in the owner source", repr(name))))?;
+        .ok_or_else(|| {
+            Fail::predicate(format!(
+                "Rust function {} not found in the owner source",
+                repr(name)
+            ))
+        })?;
     let rest = &src[start..];
     let end = rest.find("\n}\n").map(|e| e + 3).unwrap_or(rest.len());
     Ok(rest[..end].to_string())
@@ -44,41 +49,94 @@ fn mib(n: i64) -> i64 {
     n * i64::from(mem::MIB)
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     // The three watchdogs (the absolute-threshold `mem_watchdog`, the ETA watchdog, the thermal watchdog) share one
     // kill-target predicate, `hostsafety/target.rs`. Its rule text, defaults and 8-case table are fixed here; the contract
     // test `target_table_and_defaults` (terraforming `checks/watchdog_contract.rs`) runs the real function over that table.
     let hs = ".claude/skills/terraforming_node/rust/src/hostsafety";
     let tgt = read(&format!("{hs}/target.rs"))?;
-    req(tgt.contains("pub const DEFAULT_FILTER: &str = \"@vllm\";"), "the watchdog must default to the broad @vllm filter")?;
-    req(tgt.contains("pub const DEFAULT_THRESH_MIB: i64 = 10240;"), "default MemAvailable threshold must be 10240 MiB")?;
-    req(tgt.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"), "target.rs must own the shared bb_target_match kill-target predicate")?;
+    req(
+        tgt.contains("pub const DEFAULT_FILTER: &str = \"@vllm\";"),
+        "the watchdog must default to the broad @vllm filter",
+    )?;
+    req(
+        tgt.contains("pub const DEFAULT_THRESH_MIB: i64 = 10240;"),
+        "default MemAvailable threshold must be 10240 MiB",
+    )?;
+    req(
+        tgt.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"),
+        "target.rs must own the shared bb_target_match kill-target predicate",
+    )?;
     req(
         tgt.contains("let repo = image.rsplit('/').next().unwrap_or(image).to_lowercase();")
             && tgt.contains("repo.contains(\"vllm\") || names.to_lowercase().contains(\"vllm\")"),
         "the kill-target rule must look at the repository name of the image (registry and organisation dropped) and at the container name, case-insensitively",
     )?;
     let cases: [(&str, &str, &str, bool); 8] = [
-        ("serve_image_local_build", "easy-vllm:0.19.1-cu130-aarch64-wheel", "vllm-serve-container", true),
-        ("serve_image_name_without_vllm", "easy-vllm:0.27.1-cu133-aarch64-source", "mn-hy3-master", true),
-        ("serve_image_upstream", "vllm/vllm-openai:latest", "openai-server", true),
+        (
+            "serve_image_local_build",
+            "easy-vllm:0.19.1-cu130-aarch64-wheel",
+            "vllm-serve-container",
+            true,
+        ),
+        (
+            "serve_image_name_without_vllm",
+            "easy-vllm:0.27.1-cu133-aarch64-source",
+            "mn-hy3-master",
+            true,
+        ),
+        (
+            "serve_image_upstream",
+            "vllm/vllm-openai:latest",
+            "openai-server",
+            true,
+        ),
         ("serve_name_only", "ubuntu:24.04", "vllm_trial01", true),
         ("case_insensitive", "EASY-VLLM:0.19.1", "SERVE", true),
-        ("measurement_tool_tag", "ghcr.io/vllm-project/guidellm:latest", "guidellm-bench", false),
-        ("measurement_tool_digest", "ghcr.io/vllm-project/guidellm@sha256:00ff", "guidellm-bench", false),
-        ("unrelated_base_image", "nvcr.io/nvidia/pytorch:25.08-py3", "build-helper", false),
+        (
+            "measurement_tool_tag",
+            "ghcr.io/vllm-project/guidellm:latest",
+            "guidellm-bench",
+            false,
+        ),
+        (
+            "measurement_tool_digest",
+            "ghcr.io/vllm-project/guidellm@sha256:00ff",
+            "guidellm-bench",
+            false,
+        ),
+        (
+            "unrelated_base_image",
+            "nvcr.io/nvidia/pytorch:25.08-py3",
+            "build-helper",
+            false,
+        ),
     ];
     for (label, img, name, want) in cases {
         let row = format!("(\"{label}\", \"{img}\", \"{name}\", {want}),");
         req(tgt.contains(&row), format!("broad-mode kill-target table: row {label} ({}, {}) expected is-target={want} is missing or changed", repr(img), repr(name)))?;
     }
     let daemon = read(&format!("{hs}/daemon.rs"))?;
-    req(daemon.contains("super::target::bb_target_match"), "the daemons' target selection must be the shared predicate")?;
+    req(
+        daemon.contains("super::target::bb_target_match"),
+        "the daemons' target selection must be the shared predicate",
+    )?;
     for f in ["mem_watchdog.rs", "eta_watchdog.rs", "thermal_watchdog.rs"] {
         let src = read(&format!("{hs}/{f}"))?;
-        req(src.contains("daemon::targets(") && !src.contains("fn bb_target_match"), format!("{f} must select its targets with the shared predicate, not a copy"))?;
+        req(
+            src.contains("daemon::targets(") && !src.contains("fn bb_target_match"),
+            format!("{f} must select its targets with the shared predicate, not a copy"),
+        )?;
     }
-    req(read(".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs")?.contains("fn target_table_and_defaults()"), "the replacement test of the kill-target table must exist")?;
+    req(
+        read(".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs")?
+            .contains("fn target_table_and_defaults()"),
+        "the replacement test of the kill-target table must exist",
+    )?;
 
     let mn = read(".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh")?;
     req(mn.contains("MAIN_WATCHDOG=\"$REPO/.claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh\"")
@@ -88,11 +146,18 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     // run_trial's harness-scoped watchdog: the Rust owner of `_start_memwatch` (run_trial_session.rs `start_memwatch`).
     let rt = rt_src("src/run_trial_session.rs")?;
     let start_fn = rust_fn_body(&rt, "start_memwatch")?;
-    req(count(&start_fn, "Command::new(") == 1, "_start_memwatch must launch exactly one scoped watchdog subprocess")?;
+    req(
+        count(&start_fn, "Command::new(") == 1,
+        "_start_memwatch must launch exactly one scoped watchdog subprocess",
+    )?;
     let launch = &start_fn[index(&start_fn, "Command::new(")?..];
     let launch = &launch[..launch.find(".spawn()").unwrap_or(launch.len())];
-    req(launch.contains(".arg(&script)") && launch.contains(".arg(container)") && start_fn.contains("\"mem_watchdog.sh\""),
-        "watchdog Popen must bind the resolved script and this trial's container identity")?;
+    req(
+        launch.contains(".arg(&script)")
+            && launch.contains(".arg(container)")
+            && start_fn.contains("\"mem_watchdog.sh\""),
+        "watchdog Popen must bind the resolved script and this trial's container identity",
+    )?;
     let session = rust_fn_body(&rt, "run_session_with_candidate")?;
     let session: String = session.split_whitespace().collect();
     req(
@@ -101,15 +166,24 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     )?;
 
     let compose = rendered("compose")?;
-    req(compose.contains("oom_score_adj: 800"), "container oom_score_adj must be 800 (kernel OOM-killer targeting)")?;
+    req(
+        compose.contains("oom_score_adj: 800"),
+        "container oom_score_adj must be 800 (kernel OOM-killer targeting)",
+    )?;
 
     // The installers' earlyoom defaults live in the Rust host-safety sources (bb_host; install_host_safety.sh is its launcher).
     let ihs = read(".claude/skills/terraforming_node/rust/src/hostsafety/units.rs")?;
-    req(ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "), "earlyoom backstop must be installed at the -m 4 threshold")?;
+    req(
+        ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "),
+        "earlyoom backstop must be installed at the -m 4 threshold",
+    )?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
     let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB, true)?;
-    req(res.ok && res.skipped, "predicate requirement failed at original line 201")?;
+    req(
+        res.ok && res.skipped,
+        "predicate requirement failed at original line 201",
+    )?;
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
     let mut measure = |checkpoint_mib, tp: i64, floor_mib: i64| {
@@ -117,17 +191,33 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     };
     let r_tp1 = measure(8192, 1, 1024)?;
     let r_tp4 = measure(8192, 4, 1024)?;
-    req(!r_tp1.ok && r_tp1.required_mib == Some(9216.into()), "tp=1: ceil(8192/1)+1024=9216 > 5000 MemAvailable must refuse")?;
-    req(r_tp4.ok && r_tp4.required_mib == Some(3072.into()), "tp=4: ceil(8192/4)+1024=3072 <= 5000 MemAvailable must pass -- proves TP division is real")?;
+    req(
+        !r_tp1.ok && r_tp1.required_mib == Some(9216.into()),
+        "tp=1: ceil(8192/1)+1024=9216 > 5000 MemAvailable must refuse",
+    )?;
+    req(
+        r_tp4.ok && r_tp4.required_mib == Some(3072.into()),
+        "tp=4: ceil(8192/4)+1024=3072 <= 5000 MemAvailable must pass -- proves TP division is real",
+    )?;
     let r_floor0 = measure(4096, 1, 0)?;
     let r_floor_big = measure(4096, 1, 1500)?;
-    req(r_floor0.ok && r_floor0.required_mib == Some(4096.into()), "predicate requirement failed at original line 221")?;
+    req(
+        r_floor0.ok && r_floor0.required_mib == Some(4096.into()),
+        "predicate requirement failed at original line 221",
+    )?;
     req(!r_floor_big.ok && r_floor_big.required_mib == Some(5596.into()), "same checkpoint/tp, only floor_mib raised, must flip pass->refuse -- proves the floor is additive")
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
     let missing = "/nonexistent/vllm-drop-caches";
-    req(!recipe_boundary::drop_caches_available(missing), "predicate requirement failed at original line 327")?;
+    req(
+        !recipe_boundary::drop_caches_available(missing),
+        "predicate requirement failed at original line 327",
+    )?;
     host_safety_c4_scenario(missing, 100)
 }
 
@@ -137,18 +227,33 @@ pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     let mut h = GateHost::new(Some(mem_mib), missing);
     let gib500 = 500i64 * (1i64 << 30);
     let res = h.measure(Some(gib500), 1, 10240, true)?;
-    req(!res.ok, "refusal must be preserved even when the drop helper is absent")?;
-    req(!res.dropped && !res.skipped, "predicate requirement failed at original line 332")?;
+    req(
+        !res.ok,
+        "refusal must be preserved even when the drop helper is absent",
+    )?;
+    req(
+        !res.dropped && !res.skipped,
+        "predicate requirement failed at original line 332",
+    )?;
 
     let mut cli = GateHost::new(Some(mem_mib), missing);
     let bytes = (500i64 * (1i64 << 30)).to_string();
     let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1"];
     let skill_root = repo_root().join(".claude/skills/vllm-recipe-explorer");
     let code = cli.run_cli(&skill_root, &args)?;
-    req(code == 7, format!("CLI must exit 7 on insufficient memory, got {code}"))?;
+    req(
+        code == 7,
+        format!("CLI must exit 7 on insufficient memory, got {code}"),
+    )?;
     let report = &cli.stderr;
-    req(report.contains("drop-caches 헬퍼 미가용"), "the CLI must truthfully report the missing drop-caches helper, never silently proceed")?;
-    req(report.contains("REFUSE") && !report.contains("PASS"), "the CLI must truthfully report REFUSE, never a fabricated PASS")
+    req(
+        report.contains("drop-caches 헬퍼 미가용"),
+        "the CLI must truthfully report the missing drop-caches helper, never silently proceed",
+    )?;
+    req(
+        report.contains("REFUSE") && !report.contains("PASS"),
+        "the CLI must truthfully report REFUSE, never a fabricated PASS",
+    )
 }
 
 /// `PATH` with a stand-in `docker` first, restored on drop (the predicates run one at a time).
@@ -176,42 +281,108 @@ impl Drop for FakePath {
     }
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     // `--apply` is a store_true flag (never defaulting to True) -- the owner's parser spec.
     let spec = cd::spec("cleanup_docker");
-    let apply: Vec<_> = spec.options.iter().filter(|o| o.flags.contains(&"--apply")).collect();
+    let apply: Vec<_> = spec
+        .options
+        .iter()
+        .filter(|o| o.flags.contains(&"--apply"))
+        .collect();
     req(apply.len() == 1, "--apply must never default to True")?;
-    req(apply[0].kind == Kind::Flag, "--apply must never default to True")?;
+    req(
+        apply[0].kind == Kind::Flag,
+        "--apply must never default to True",
+    )?;
     let src = rt_src("src/cleanup_docker.rs")?;
     let main_src = rust_fn_body(&src, "main_with_repo")?;
     let dry_run_idx = index(&main_src, "if !apply {")?;
     let apply_section_idx = index_from(&main_src, "return Ok(());", dry_run_idx)?;
     let rmi_idx = index(&main_src, "run_command(world, &rmi, 120)")?;
-    req(dry_run_idx < apply_section_idx && apply_section_idx < rmi_idx, "the dry-run early-return must precede the human-approved delete section in source order")?;
-    req(src.contains("Some(\"dry-run 표의 항목을 실제 삭제(사람 승인 후)\")"), "predicate requirement failed at original line 450")?;
+    req(
+        dry_run_idx < apply_section_idx && apply_section_idx < rmi_idx,
+        "the dry-run early-return must precede the human-approved delete section in source order",
+    )?;
+    req(
+        src.contains("Some(\"dry-run 표의 항목을 실제 삭제(사람 승인 후)\")"),
+        "predicate requirement failed at original line 450",
+    )?;
     // never periodic: no scheduler dependency of the owner package and no wait/loop timer in the cleanup command.
     let cargo = rt_src("Cargo.toml")?;
     let deps = &cargo[index(&cargo, "[dependencies]")?..];
     let deps = &deps[..deps.find("\n[[").unwrap_or(deps.len())];
-    let cleanup = [src.as_str(), &rt_src("src/cleanup_cli.rs")?, &rt_src("src/bin/cleanup_docker.rs")?].concat();
-    let banned_crates = ["cron", "schedule", "clokwerk", "job_scheduler", "tokio-cron", "apscheduler", "croniter"];
-    req(!deps.lines().filter(|l| !l.trim_start().starts_with('#')).any(|l| banned_crates.iter().any(|b| l.contains(b)))
-        && !cleanup.contains("thread::sleep") && !cleanup.contains("crontab"),
-        "no scheduling library may be imported -- this routine is never periodic")?;
+    let cleanup = [
+        src.as_str(),
+        &rt_src("src/cleanup_cli.rs")?,
+        &rt_src("src/bin/cleanup_docker.rs")?,
+    ]
+    .concat();
+    let banned_crates = [
+        "cron",
+        "schedule",
+        "clokwerk",
+        "job_scheduler",
+        "tokio-cron",
+        "apscheduler",
+        "croniter",
+    ];
+    req(
+        !deps
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .any(|l| banned_crates.iter().any(|b| l.contains(b)))
+            && !cleanup.contains("thread::sleep")
+            && !cleanup.contains("crontab"),
+        "no scheduling library may be imported -- this routine is never periodic",
+    )?;
 
     let dockerfile = rendered("dockerfile")?;
-    let dockerfile_from = findall("(?m)^FROM\\s+(\\S+)", &dockerfile).into_iter().next()
-        .ok_or_else(|| Fail::new("AttributeError", "'NoneType' object has no attribute 'group'"))?;
+    let dockerfile_from = findall("(?m)^FROM\\s+(\\S+)", &dockerfile)
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            Fail::new(
+                "AttributeError",
+                "'NoneType' object has no attribute 'group'",
+            )
+        })?;
     let repo = repo_root();
     let tmp = TempDir::new("pp-cleanup-c8-")?;
     let rmi_log = tmp.path().join("rmi.log");
-    let (repo_part, tag_part) = dockerfile_from.split_once(':').unwrap_or((dockerfile_from.as_str(), ""));
-    let tag_part = if tag_part.is_empty() { "latest" } else { tag_part };
+    let (repo_part, tag_part) = dockerfile_from
+        .split_once(':')
+        .unwrap_or((dockerfile_from.as_str(), ""));
+    let tag_part = if tag_part.is_empty() {
+        "latest"
+    } else {
+        tag_part
+    };
     let debris_ref = "easy-vllm:leftover-debris-9999";
     let img = |r: &str, t: &str, id: &str, size: &str, created: &str| {
-        format!("{{\"Repository\": {}, \"Tag\": {}, \"ID\": {}, \"Size\": {}, \"CreatedSince\": {}}}", json_str(r), json_str(t), json_str(id), json_str(size), json_str(created))
+        format!(
+            "{{\"Repository\": {}, \"Tag\": {}, \"ID\": {}, \"Size\": {}, \"CreatedSince\": {}}}",
+            json_str(r),
+            json_str(t),
+            json_str(id),
+            json_str(size),
+            json_str(created)
+        )
     };
-    let listing = format!("{}\n{}\n", img(repo_part, tag_part, "sha256:keep", "1GB", "1 day ago"), img("easy-vllm", "leftover-debris-9999", "sha256:debris", "2GB", "40 days ago"));
+    let listing = format!(
+        "{}\n{}\n",
+        img(repo_part, tag_part, "sha256:keep", "1GB", "1 day ago"),
+        img(
+            "easy-vllm",
+            "leftover-debris-9999",
+            "sha256:debris",
+            "2GB",
+            "40 days ago"
+        )
+    );
     write(&tmp.path().join("listing.jsonl"), &listing)?;
     let docker = tmp.path().join("docker");
     write(&docker, &format!(
@@ -220,38 +391,82 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     ))?;
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).map_err(|e| Fail::new("OSError", e.to_string()))?;
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| Fail::new("OSError", e.to_string()))?;
     }
     let _path = FakePath::install(tmp.path());
 
-    req(recipe_boundary::preserves_image(&repo, &dockerfile_from)?, "preserve_set() must really collect the tracked Dockerfile's FROM base as a preserved ref")?;
+    req(
+        recipe_boundary::preserves_image(&repo, &dockerfile_from)?,
+        "preserve_set() must really collect the tracked Dockerfile's FROM base as a preserved ref",
+    )?;
 
     let report = recipe_boundary::cleanup_report(&repo)?;
-    let rm_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("RM")).collect();
-    let keep_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("KEEP")).collect();
+    let rm_lines: Vec<&str> = report
+        .lines()
+        .filter(|l| l.trim().starts_with("RM"))
+        .collect();
+    let keep_lines: Vec<&str> = report
+        .lines()
+        .filter(|l| l.trim().starts_with("KEEP"))
+        .collect();
     let rmi_called = rmi_log.exists();
     req(!rmi_called, "dry-run must never call docker rmi")?;
-    req(rm_lines.iter().any(|l| l.contains(debris_ref)), "an unpreserved debris image must appear as an RM candidate")?;
-    req(!rm_lines.iter().any(|l| l.contains(&dockerfile_from)), "the preserved Dockerfile FROM base must never appear as an RM candidate")?;
-    req(keep_lines.iter().any(|l| l.contains(&dockerfile_from)), "the preserved Dockerfile FROM base must appear in the KEEP table")?;
-    req(report.contains("DRY-RUN 종료"), "predicate requirement failed at original line 510")
+    req(
+        rm_lines.iter().any(|l| l.contains(debris_ref)),
+        "an unpreserved debris image must appear as an RM candidate",
+    )?;
+    req(
+        !rm_lines.iter().any(|l| l.contains(&dockerfile_from)),
+        "the preserved Dockerfile FROM base must never appear as an RM candidate",
+    )?;
+    req(
+        keep_lines.iter().any(|l| l.contains(&dockerfile_from)),
+        "the preserved Dockerfile FROM base must appear in the KEEP table",
+    )?;
+    req(
+        report.contains("DRY-RUN 종료"),
+        "predicate requirement failed at original line 510",
+    )
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     // `inspect.signature(crosscheck)`: the Rust owner's parameter list.
     let src = rt_src("src/model_card.rs")?;
     let sig_start = index(&src, "pub fn crosscheck(")? + "pub fn crosscheck(".len();
     let sig = &src[sig_start..index_from(&src, ") -> ", sig_start)?];
-    let params: Vec<&str> = sig.split(',').filter_map(|p| p.split(':').next()).map(str::trim).filter(|p| !p.is_empty()).collect();
-    req(params.len() >= 4 && !params.contains(&"model_source") && !params.contains(&"mode"), "predicate requirement failed at original line 1164")?;
+    let params: Vec<&str> = sig
+        .split(',')
+        .filter_map(|p| p.split(':').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    req(
+        params.len() >= 4 && !params.contains(&"model_source") && !params.contains(&"mode"),
+        "predicate requirement failed at original line 1164",
+    )?;
 
     let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
     let cprec = recipe_runtime::model_card::config_precision_value(&cfg)?;
-    req(cprec.starts_with("fp8"), "predicate requirement failed at original line 1168")?;
+    req(
+        cprec.starts_with("fp8"),
+        "predicate requirement failed at original line 1168",
+    )?;
     let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
-    req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 1171")
+    req(
+        recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"),
+        "predicate requirement failed at original line 1171",
+    )
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
     use agent_runtime_support::json::wire::Record;
     use agent_runtime_support::serde_json::json;
@@ -340,42 +555,99 @@ fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {
     Ok(splitlines(&yaml).into_iter().map(str::to_string).collect())
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C1() -> R {
     // `_reject_target_gpu_phase1`: in the Rust owner the Phase-1 refusal is the first step of both Phase-1 commands
     // (estimate, generate) right after the config is read: a defined `target_gpu` dies with status 7 before any emission.
     let src = rt_src("src/recipe_cmd.rs")?;
     for cmd in ["cmd_estimate", "cmd_generate"] {
         let body = rust_fn_body(&src, cmd)?;
-        let load = index(&body, "let cfg = load_config(config_path)?;")? + "let cfg = load_config(config_path)?;".len();
+        let load = index(&body, "let cfg = load_config(config_path)?;")?
+            + "let cfg = load_config(config_path)?;".len();
         let check = "if get(&cfg, \"target_gpu\").map_or(false, |v| v.is_truthy()) {";
-        let at = index(&body, check).map_err(|_| Fail::predicate("predicate requirement failed at original line 1278"))?;
-        req(strip(&body[load..at]).is_empty(), "predicate requirement failed at original line 1278")?;
+        let at = index(&body, check)
+            .map_err(|_| Fail::predicate("predicate requirement failed at original line 1278"))?;
+        req(
+            strip(&body[load..at]).is_empty(),
+            "predicate requirement failed at original line 1278",
+        )?;
         let guard = &body[at..];
         let guard = &guard[..guard.find("\n    }\n").unwrap_or(guard.len())];
-        req(guard.contains("return Err(die(") && strip(&guard[index(guard, "die(")? + 4..]).starts_with("7,") && guard.contains("Phase-1"), "predicate requirement failed at original line 1278")?;
+        req(
+            guard.contains("return Err(die(")
+                && strip(&guard[index(guard, "die(")? + 4..]).starts_with("7,")
+                && guard.contains("Phase-1"),
+            "predicate requirement failed at original line 1278",
+        )?;
     }
     let with_kv = build_yaml_lines("{\"quantization\": \"native\", \"gpu_memory_utilization\": 0.85, \"max_model_len\": 8192, \"kv_cache_memory_bytes\": 123456789}")?;
-    req(with_kv.iter().any(|l| l == "kv-cache-memory-bytes: 123456789"), "the measured absolute byte value must be emitted verbatim, unmodified")?;
-    let no_kv = build_yaml_lines("{\"quantization\": \"native\", \"gpu_memory_utilization\": 0.85, \"max_model_len\": 8192}")?;
+    req(
+        with_kv
+            .iter()
+            .any(|l| l == "kv-cache-memory-bytes: 123456789"),
+        "the measured absolute byte value must be emitted verbatim, unmodified",
+    )?;
+    let no_kv = build_yaml_lines(
+        "{\"quantization\": \"native\", \"gpu_memory_utilization\": 0.85, \"max_model_len\": 8192}",
+    )?;
     req(!no_kv.iter().any(|l| l.contains("kv-cache-memory-bytes")), "without a measured absolute value, no kv-cache-memory-bytes line (gmu-derived or otherwise) may appear -- KV sizing is never approximated from the gmu ratio alone")
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2() -> R {
     let (per_card, gmu, model) = recipe_boundary::budget("NVIDIA RTX PRO 6000", 0.95, None)?;
-    req(per_card == 96.0 && gmu == 0.95 && model == "NVIDIA RTX PRO 6000", "discrete GPU: no hard clamp, per-card VRAM from references.md")?;
+    req(
+        per_card == 96.0 && gmu == 0.95 && model == "NVIDIA RTX PRO 6000",
+        "discrete GPU: no hard clamp, per-card VRAM from references.md",
+    )?;
     let (_per_card2, gmu2, _model2) = recipe_boundary::budget("NVIDIA GB10", 0.95, Some(120.0))?;
-    req(gmu2 == 0.9, "unified-memory GPU (GB10) must hard-clamp target_gmu to 0.90")?;
+    req(
+        gmu2 == 0.9,
+        "unified-memory GPU (GB10) must hard-clamp target_gmu to 0.90",
+    )?;
     let lines = build_yaml_lines(&format!("{{\"quantization\": \"native\", \"gpu_memory_utilization\": {gmu2:?}, \"max_model_len\": 8192, \"kv_cache_memory_bytes\": 987654321}}"))?;
-    req(lines.iter().any(|l| l == "gpu-memory-utilization: 0.9") && lines.iter().any(|l| l == "kv-cache-memory-bytes: 987654321"), "gpu-memory-utilization must be co-emitted alongside kv-cache-memory-bytes, never dropped")?;
+    req(
+        lines.iter().any(|l| l == "gpu-memory-utilization: 0.9")
+            && lines
+                .iter()
+                .any(|l| l == "kv-cache-memory-bytes: 987654321"),
+        "gpu-memory-utilization must be co-emitted alongside kv-cache-memory-bytes, never dropped",
+    )?;
     req(lines.iter().any(|l| l.contains("startup free-memory 게이트") && l.contains("cap")), "the generated yaml must carry the real comment marking gmu as gate/cap only once the absolute KV clamp controls sizing")?;
-    let lines_no_kv = build_yaml_lines("{\"quantization\": \"native\", \"gpu_memory_utilization\": 0.85, \"max_model_len\": 8192}")?;
-    req(lines_no_kv.iter().any(|l| l == "gpu-memory-utilization: 0.85"), "predicate requirement failed at original line 1331")?;
-    req(!lines_no_kv.iter().any(|l| l.contains("startup free-memory 게이트")), "predicate requirement failed at original line 1332")
+    let lines_no_kv = build_yaml_lines(
+        "{\"quantization\": \"native\", \"gpu_memory_utilization\": 0.85, \"max_model_len\": 8192}",
+    )?;
+    req(
+        lines_no_kv
+            .iter()
+            .any(|l| l == "gpu-memory-utilization: 0.85"),
+        "predicate requirement failed at original line 1331",
+    )?;
+    req(
+        !lines_no_kv
+            .iter()
+            .any(|l| l.contains("startup free-memory 게이트")),
+        "predicate requirement failed at original line 1332",
+    )
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C3() -> R {
-    let (budget_gib, margin, model) = recipe_boundary::budget("NVIDIA RTX PRO 6000", 0.90, Some(50.0))?;
-    req(budget_gib == 50.0 && margin == 0.9 && model == "NVIDIA RTX PRO 6000", "predicate requirement failed at original line 1353")?;
+    let (budget_gib, margin, model) =
+        recipe_boundary::budget("NVIDIA RTX PRO 6000", 0.90, Some(50.0))?;
+    req(
+        budget_gib == 50.0 && margin == 0.9 && model == "NVIDIA RTX PRO 6000",
+        "predicate requirement failed at original line 1353",
+    )?;
     kv_c3_scenario(budget_gib, margin, 40.0)
 }
 
@@ -383,18 +655,55 @@ pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C3() -> R {
 pub fn kv_c3_scenario(budget_gib: f64, margin: f64, weights_gib: f64) -> R {
     use recipe_runtime::simulate_math::{resolve_clamp_kv, Profile};
     let gib = recipe_runtime::estimate_vram::GIB as f64;
-    let profile = Profile { weights_gib: Some(weights_gib), non_kv_overhead_gib: Some(4.0), kv_cache_gib: Some(1.0), kv_cache_tokens: Some(1000), ..Default::default() };
+    let profile = Profile {
+        weights_gib: Some(weights_gib),
+        non_kv_overhead_gib: Some(4.0),
+        kv_cache_gib: Some(1.0),
+        kv_cache_tokens: Some(1000),
+        ..Default::default()
+    };
     let expected_kv = (10.0 * gib * recipe_runtime::estimate_vram::KV_BLOCK_ALIGN_BUFFER) as i64;
     // the measured per-token rate is present, so the dims formula (`required_kv_bytes(parsed={}, ...)`) is never consulted
     let formula = |_tokens: i64| -> i64 { i64::MAX };
-    let r_tp1 = resolve_clamp_kv(&profile, 10000, Some(1), budget_gib, margin, 1, None, &formula);
+    let r_tp1 = resolve_clamp_kv(
+        &profile,
+        10000,
+        Some(1),
+        budget_gib,
+        margin,
+        1,
+        None,
+        &formula,
+    );
     req(r_tp1.kv.is_none() && r_tp1.fail.as_ref().map(|f| f.0) == Some("vram_infeasible"), "tp_divisor=1: undivided host weights/overhead must exceed the target budget for this required KV -- if this doesn't fail, the transfer isn't using the real host measurement")?;
-    let r_tp2 = resolve_clamp_kv(&profile, 10000, Some(1), budget_gib, margin, 2, None, &formula);
+    let r_tp2 = resolve_clamp_kv(
+        &profile,
+        10000,
+        Some(1),
+        budget_gib,
+        margin,
+        2,
+        None,
+        &formula,
+    );
     req(r_tp2.fail.is_none() && r_tp2.kv == Some(expected_kv), "tp_divisor=2: dividing the SAME host-measured weights/overhead by the target TP must free enough budget to satisfy the identical KV request -- proving the transfer actually applies the host invariants (not a reversal/ignoring of them, not an independent re-approximation)")?;
-    let r_tp1_again = resolve_clamp_kv(&profile, 10000, Some(1), budget_gib, margin, 1, None, &formula);
+    let r_tp1_again = resolve_clamp_kv(
+        &profile,
+        10000,
+        Some(1),
+        budget_gib,
+        margin,
+        1,
+        None,
+        &formula,
+    );
     req(r_tp1_again == r_tp1, "porting the identical host profile through a different tp_divisor and back must not leak state -- each port is an independent recomputation, not a carried-forward verdict")
 }
 
+#[expect(
+    non_snake_case,
+    reason = "The registry binds this predicate name as its evidence ID."
+)]
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C4() -> R {
     let src = rt_src("src/recipe_cmd.rs")?;
     let lookup_src = rust_fn_body(&src, "lookup_gpu_spec")?;

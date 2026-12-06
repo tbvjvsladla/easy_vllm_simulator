@@ -4,6 +4,7 @@
 //!     makes the targeted clause fail with exactly the expected `<Class>: <message>`;
 //!   * the two clauses whose inputs are only the owner library (C4 gate machine, KV C3 transfer) are run on another
 //!     machine through their scenario functions and must fail with the expected requirement.
+//!
 //! Tests are serialized because the predicates read the repository root from `POLICY_PREDICATES_REPO`, and C8 sets `PATH`.
 use policy_predicates::claims::{self, Impl};
 use policy_predicates::claims_recipe as rx;
@@ -13,11 +14,17 @@ use std::process::Command;
 use std::sync::Mutex;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn run_clause(clause: &str) -> Option<String> {
-    let e = claims::predicates().into_iter().find(|e| e.clause_id == clause).unwrap();
+    let e = claims::predicates()
+        .into_iter()
+        .find(|e| e.clause_id == clause)
+        .unwrap();
     match e.imp {
         Impl::Ported(f) => f().err().map(|x| format!("{}: {}", x.kind, x.message)),
         Impl::NotPorted(_) => panic!("{clause} is not ported"),
@@ -25,8 +32,17 @@ fn run_clause(clause: &str) -> Option<String> {
 }
 
 fn tracked_copy(dst: &Path) {
-    let out = Command::new("git").arg("-C").arg(repo()).args(["ls-files", "-z"]).output().unwrap();
-    for rel in String::from_utf8(out.stdout).unwrap().split('\0').filter(|r| !r.is_empty()) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo())
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    for rel in String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|r| !r.is_empty())
+    {
         let src = repo().join(rel);
         match std::fs::symlink_metadata(&src) {
             Ok(m) if m.is_file() => {}
@@ -36,7 +52,10 @@ fn tracked_copy(dst: &Path) {
         std::fs::create_dir_all(d.parent().unwrap()).unwrap();
         std::fs::copy(&src, &d).unwrap();
     }
-    for target in [".claude/skills/upstream-version-watch/rust/runtime/target", ".claude/skills/vllm-recipe-explorer/rust/runtime/target"] {
+    for target in [
+        ".claude/skills/upstream-version-watch/rust/runtime/target",
+        ".claude/skills/vllm-recipe-explorer/rust/runtime/target",
+    ] {
         let src = repo().join(target);
         if src.is_dir() {
             std::os::unix::fs::symlink(&src, dst.join(target)).unwrap();
@@ -61,7 +80,13 @@ const CLEANUP_C8: &str = "HOST_SAFETY_LAYERED_DEFENSE.C8";
 static REPO_ENV: Mutex<()> = Mutex::new(());
 
 /// (clause, file, old, new, expected failure)
-fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'static str)> {
+fn mutations() -> Vec<(
+    &'static str,
+    String,
+    &'static str,
+    &'static str,
+    &'static str,
+)> {
     vec![
         ("HOST_SAFETY_LAYERED_DEFENSE.C1", format!("{RT}/run_trial_session.rs"), "        .arg(container)\n", "        .arg(\"fixed\")\n",
          "PredicateFailure: watchdog Popen must bind the resolved script and this trial's container identity"),
@@ -99,7 +124,10 @@ fn recipe_clauses() {
     }
     // the owner-library-only halves on another machine
     assert_eq!(
-        rx::host_safety_c4_scenario("/nonexistent/vllm-drop-caches", 10_000_000).err().map(|f| format!("{}: {}", f.kind, f.message)).as_deref(),
+        rx::host_safety_c4_scenario("/nonexistent/vllm-drop-caches", 10_000_000)
+            .err()
+            .map(|f| format!("{}: {}", f.kind, f.message))
+            .as_deref(),
         Some("PredicateFailure: refusal must be preserved even when the drop helper is absent")
     );
     assert_eq!(
@@ -114,12 +142,19 @@ fn recipe_clauses() {
     for (clause, file, old, new, want) in mutations() {
         let path = root.join(&file);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(old), "{clause}: mutation anchor missing in {file}");
+        assert!(
+            text.contains(old),
+            "{clause}: mutation anchor missing in {file}"
+        );
         std::fs::write(&path, text.replacen(old, new, 1)).unwrap();
         let got = run_clause(clause);
         std::fs::write(&path, &text).unwrap();
         assert_eq!(got.as_deref(), Some(want), "{clause} mutation of {file}");
-        assert_eq!(run_clause(clause), None, "{clause} must pass again after the revert");
+        assert_eq!(
+            run_clause(clause),
+            None,
+            "{clause} must pass again after the revert"
+        );
     }
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
     let _ = std::fs::remove_dir_all(&root);
@@ -135,8 +170,9 @@ fn cleanup_c8_requires_the_removal_call_after_the_dry_run_return() {
     let relative = format!("{RT}/cleanup_docker.rs");
     let source = std::fs::read_to_string(repo.join(&relative)).unwrap();
     let (before_guard, guard_and_after) = source.split_once("    if !apply {\n").unwrap();
-    let (guard_body, removals_and_after) =
-        guard_and_after.split_once("    let mut fails = 0;\n").unwrap();
+    let (guard_body, removals_and_after) = guard_and_after
+        .split_once("    let mut fails = 0;\n")
+        .unwrap();
     let (removal_loop, after_removals) = removals_and_after.split_once("\n    }\n").unwrap();
     let mutated = format!(
         "{before_guard}    let mut fails = 0;\n{removal_loop}\n    }}\n    if !apply {{\n{guard_body}{after_removals}"

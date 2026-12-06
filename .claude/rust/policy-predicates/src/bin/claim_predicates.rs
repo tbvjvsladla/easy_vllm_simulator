@@ -6,7 +6,9 @@ use clap::{Arg, ArgAction, Command};
 
 fn main() {
     let matches = Command::new("claim_predicates")
-        .about("Run the registry clause predicates and print the JSON verdict (exit 0 PASS / 1 FAIL)")
+        .about(
+            "Run the registry clause predicates and print the JSON verdict (exit 0 PASS / 1 FAIL)",
+        )
         .arg(
             Arg::new("clause")
                 .long("clause")
@@ -25,7 +27,10 @@ fn main() {
         println!("{}", policy_predicates::claims::list());
         return;
     }
-    let only: Vec<String> = matches.get_many::<String>("clause").map(|v| v.cloned().collect()).unwrap_or_default();
+    let only: Vec<String> = matches
+        .get_many::<String>("clause")
+        .map(|v| v.cloned().collect())
+        .unwrap_or_default();
     let (payload, code) = policy_predicates::claims::run_all(&only);
     println!("{payload}");
     std::process::exit(code);
