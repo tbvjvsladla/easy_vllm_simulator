@@ -246,3 +246,27 @@ fn non_utf8_text_option_is_a_usage_error() {
         .unwrap()
         .contains("argument --dtype: expected UTF-8 text"));
 }
+
+#[test]
+fn usage_errors_escape_non_utf8_argument_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    for (argument, diagnostic) in [
+        (b"/m/\xff".as_slice(), r"unrecognized arguments: /m/\udcff"),
+        (
+            b"--mo=\xff".as_slice(),
+            r"ambiguous option: --mo=\udcff could match --mock-profile, --model-host-path",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_run_trial"))
+            .arg(OsStr::from_bytes(argument))
+            .output()
+            .expect("run the parser");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+}

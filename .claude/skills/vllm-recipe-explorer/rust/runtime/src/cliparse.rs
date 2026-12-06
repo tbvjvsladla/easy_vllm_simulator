@@ -3,6 +3,7 @@
 //! the usage/help layout (`HelpFormatter` and `textwrap`) and the error report (`usage` + `prog: error: message`, status 2).
 //! Width follows `COLUMNS` (default 80) minus two, as `shutil.get_terminal_size` does without a terminal.
 
+use crate::model_files::os_display;
 use agent_runtime_support::decimal::{float_from_points, int_from_points};
 use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
@@ -207,7 +208,7 @@ fn classify(
     if tuples.len() > 1 {
         let names: Vec<&str> = tuples.iter().map(|hit| hit.text.as_str()).collect();
         let mut message = String::from("ambiguous option: ");
-        message.push_str(&original.to_string_lossy());
+        message.push_str(&os_display(original));
         message.push_str(&format!(" could match {}", names.join(", ")));
         return Err(exit(spec, width, &message));
     }
@@ -488,7 +489,7 @@ pub fn parse(spec: &Spec, args: &[OsString], columns: Option<&str>) -> Outcome {
             if position > 0 {
                 message.push(' ');
             }
-            message.push_str(&text.to_string_lossy());
+            message.push_str(&os_display(text));
         }
         return exit(spec, width, &message);
     }
