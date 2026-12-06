@@ -36,7 +36,9 @@ impl NamingError {
     }
     pub fn message(&self) -> &str {
         match self {
-            NamingError::CollisionExhausted(m) | NamingError::SourceUnreadable(m) | NamingError::Value(m) => m,
+            NamingError::CollisionExhausted(m)
+            | NamingError::SourceUnreadable(m)
+            | NamingError::Value(m) => m,
             NamingError::Other(_, m) => m,
         }
     }
@@ -76,7 +78,7 @@ fn get<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
 }
 
 fn text(v: Option<&Value>) -> Option<String> {
-    match v.map(|x| x) {
+    match v {
         Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     }
@@ -87,7 +89,9 @@ impl DocNaming {
     pub fn load(repo: &Path) -> Result<DocNaming, NamingError> {
         let bench_launcher = std::env::var_os("BENCH_REPORTING_API_LAUNCHER")
             .map(PathBuf::from)
-            .unwrap_or_else(|| repo.join(".claude/skills/adversarial-benchmark/scripts/bench_reporting_api.sh"));
+            .unwrap_or_else(|| {
+                repo.join(".claude/skills/adversarial-benchmark/scripts/bench_reporting_api.sh")
+            });
         if !bench_launcher.is_file() {
             return Err(NamingError::Other(
                 "ImportError".into(),
@@ -111,23 +115,39 @@ impl DocNaming {
         let constants = agent_runtime_support::serde_json::from_str::<Value>(&constants)
             .map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
         if !matches!(constants, Value::Object(_)) {
-            return Err(NamingError::Other("RuntimeError".into(), "reporting native constants are not an object".into()));
+            return Err(NamingError::Other(
+                "RuntimeError".into(),
+                "reporting native constants are not an object".into(),
+            ));
         }
-        me.bench_kind_default_ext = get(&constants, "BENCH_KIND_DEFAULT_EXT").cloned().unwrap_or(Value::Null);
+        me.bench_kind_default_ext = get(&constants, "BENCH_KIND_DEFAULT_EXT")
+            .cloned()
+            .unwrap_or(Value::Null);
         if !me.prose_owner.is_file() {
             return Err(NamingError::Other(
                 "ImportError".into(),
-                format!("doc_naming: prose naming SSOT missing at {}", me.prose_owner.display()),
+                format!(
+                    "doc_naming: prose naming SSOT missing at {}",
+                    me.prose_owner.display()
+                ),
             ));
         }
         let p = me.prose_run(&["--patterns".to_string()])?;
         let py = |k: &str| text(get(&p, k)).map(|s| s.replace("(?<", "(?P<"));
-        me.topic_pattern = py("topic").ok_or_else(|| NamingError::Other("KeyError".into(), "'topic'".into()))?;
-        me.dated_doc_pattern = py("dated_doc").ok_or_else(|| NamingError::Other("KeyError".into(), "'dated_doc'".into()))?;
-        me.report_pattern = py("report").ok_or_else(|| NamingError::Other("KeyError".into(), "'report'".into()))?;
-        me.dated_doc_types = match get(&p, "dated_doc_types").map(|x| x) {
+        me.topic_pattern =
+            py("topic").ok_or_else(|| NamingError::Other("KeyError".into(), "'topic'".into()))?;
+        me.dated_doc_pattern = py("dated_doc")
+            .ok_or_else(|| NamingError::Other("KeyError".into(), "'dated_doc'".into()))?;
+        me.report_pattern =
+            py("report").ok_or_else(|| NamingError::Other("KeyError".into(), "'report'".into()))?;
+        me.dated_doc_types = match get(&p, "dated_doc_types") {
             Some(Value::Array(items)) => items.iter().filter_map(|x| text(Some(x))).collect(),
-            _ => return Err(NamingError::Other("KeyError".into(), "'dated_doc_types'".into())),
+            _ => {
+                return Err(NamingError::Other(
+                    "KeyError".into(),
+                    "'dated_doc_types'".into(),
+                ))
+            }
         };
         Ok(me)
     }
@@ -144,10 +164,14 @@ impl DocNaming {
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
             return Err(NamingError::Other(
                 "RuntimeError".into(),
-                format!("wiki-doc-naming failed (exit {code}): {}", crate::pytext::strip(&stderr)),
+                format!(
+                    "wiki-doc-naming failed (exit {code}): {}",
+                    crate::pytext::strip(&stderr)
+                ),
             ));
         }
-        agent_runtime_support::serde_json::from_str::<Value>(&stdout).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))
+        agent_runtime_support::serde_json::from_str::<Value>(&stdout)
+            .map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))
     }
 
     fn prose_call(&self, function: &str, args: Vec<Value>) -> Result<Value, NamingError> {
@@ -156,7 +180,9 @@ impl DocNaming {
         if matches!(get(&out, "ok"), Some(v) if v.is_truthy()) {
             return Ok(get(&out, "value").cloned().unwrap_or(Value::Null));
         }
-        let message = get(&out, "message").map(crate::pytext::display).unwrap_or_else(|| "None".into());
+        let message = get(&out, "message")
+            .map(crate::pytext::display)
+            .unwrap_or_else(|| "None".into());
         if text(get(&out, "error")).as_deref() == Some("NamingCollisionExhausted") {
             return Err(NamingError::CollisionExhausted(message));
         }
@@ -179,7 +205,9 @@ impl DocNaming {
                 let _ = stdin.write_all(p.as_bytes());
             }
         }
-        let out = child.wait_with_output().map_err(|e| NamingError::Other("OSError".into(), e.to_string()))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| NamingError::Other("OSError".into(), e.to_string()))?;
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if !out.status.success() || !stderr.is_empty() {
             return Err(NamingError::Other(
@@ -196,24 +224,40 @@ impl DocNaming {
 
     /// One `doc_naming.<function>` row of the bench owner (`reporting_native._call`). Stderr the owner reports is
     /// returned alongside the value (the Python bridge wrote it to `sys.stderr`).
-    pub fn bench_call(&self, function: &str, arguments: Map<String, Value>) -> Result<(Value, String), NamingError> {
+    pub fn bench_call(
+        &self,
+        function: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<(Value, String), NamingError> {
         let mut row = Map::new();
         row.set("id", Value::String("call".to_string()));
         row.set("operation", Value::String(format!("doc_naming.{function}")));
         row.set("arguments", Value::Object(arguments));
         let line = agent_runtime_support::json::python_default(&Value::Object(row));
         let out = self.bench_run("evaluate-jsonl", Some(&(line + "\n")))?;
-        let records: Vec<&str> = out.lines().filter(|l| !crate::pytext::strip(l).is_empty()).collect();
+        let records: Vec<&str> = out
+            .lines()
+            .filter(|l| !crate::pytext::strip(l).is_empty())
+            .collect();
         if records.len() != 1 {
             return Err(NamingError::Other(
                 "RuntimeError".into(),
-                format!("reporting native transport returned {} rows, expected one", records.len()),
+                format!(
+                    "reporting native transport returned {} rows, expected one",
+                    records.len()
+                ),
             ));
         }
-        let rec = agent_runtime_support::serde_json::from_str::<Value>(records[0]).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
+        let rec = agent_runtime_support::serde_json::from_str::<Value>(records[0])
+            .map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
         let kind = text(get(&rec, "kind"));
-        if text(get(&rec, "id")).as_deref() != Some("call") || !matches!(kind.as_deref(), Some("value") | Some("exception")) {
-            return Err(NamingError::Other("RuntimeError".into(), "reporting native transport returned the wrong row".into()));
+        if text(get(&rec, "id")).as_deref() != Some("call")
+            || !matches!(kind.as_deref(), Some("value") | Some("exception"))
+        {
+            return Err(NamingError::Other(
+                "RuntimeError".into(),
+                "reporting native transport returned the wrong row".into(),
+            ));
         }
         let stderr = text(get(&rec, "stderr")).unwrap_or_default();
         if kind.as_deref() == Some("exception") {
@@ -226,18 +270,29 @@ impl DocNaming {
                 _ => NamingError::Other(name, message),
             });
         }
-        let value = get(&rec, "value").cloned().ok_or_else(|| NamingError::Other("RuntimeError".into(), "reporting native transport returned no value".into()))?;
+        let value = get(&rec, "value").cloned().ok_or_else(|| {
+            NamingError::Other(
+                "RuntimeError".into(),
+                "reporting native transport returned no value".into(),
+            )
+        })?;
         Ok((value, stderr))
     }
 
     // prose naming (TS owner)
 
     pub fn validate_topic(&self, topic: &str) -> Result<(), NamingError> {
-        self.prose_call("validate_topic", vec![s(topic)]).map(|_| ())
+        self.prose_call("validate_topic", vec![s(topic)])
+            .map(|_| ())
     }
 
-    pub fn is_dated_doc_basename(&self, doc_type: &str, basename: &str) -> Result<bool, NamingError> {
-        self.prose_call("is_dated_doc_basename", vec![s(doc_type), s(basename)]).map(|v| v.is_truthy())
+    pub fn is_dated_doc_basename(
+        &self,
+        doc_type: &str,
+        basename: &str,
+    ) -> Result<bool, NamingError> {
+        self.prose_call("is_dated_doc_basename", vec![s(doc_type), s(basename)])
+            .map(|v| v.is_truthy())
     }
 
     /// `dated_doc_basename(doc_type, generated_utc, topic, existing_basenames, ext)`.
@@ -253,15 +308,33 @@ impl DocNaming {
         ex.sort();
         let v = self.prose_call(
             "dated_doc_basename",
-            vec![s(doc_type), generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect()), s(ext)],
+            vec![
+                s(doc_type),
+                generated_utc.clone(),
+                s(topic),
+                Value::Array(ex.iter().map(|x| s(x)).collect()),
+                s(ext),
+            ],
         )?;
         Ok(crate::pytext::display(&v))
     }
 
-    pub fn simlog_dirname(&self, generated_utc: &Value, topic: &str, existing: &[String]) -> Result<String, NamingError> {
+    pub fn simlog_dirname(
+        &self,
+        generated_utc: &Value,
+        topic: &str,
+        existing: &[String],
+    ) -> Result<String, NamingError> {
         let mut ex = existing.to_vec();
         ex.sort();
-        let v = self.prose_call("simlog_dirname", vec![generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect())])?;
+        let v = self.prose_call(
+            "simlog_dirname",
+            vec![
+                generated_utc.clone(),
+                s(topic),
+                Value::Array(ex.iter().map(|x| s(x)).collect()),
+            ],
+        )?;
         Ok(crate::pytext::display(&v))
     }
 
@@ -273,7 +346,10 @@ impl DocNaming {
     // bench naming (Rust owner, re-exported)
 
     /// `kst_tokens(generated_utc)` -> (YYMMDDHH, MM, SS).
-    pub fn kst_tokens(&self, generated_utc: &Value) -> Result<(String, String, String), NamingError> {
+    pub fn kst_tokens(
+        &self,
+        generated_utc: &Value,
+    ) -> Result<(String, String, String), NamingError> {
         let mut a = Map::new();
         a.set("generated_utc", generated_utc.clone());
         let (v, _err) = self.bench_call("kst_tokens", a)?;
@@ -282,14 +358,18 @@ impl DocNaming {
                 let t: Vec<String> = items.iter().map(crate::pytext::display).collect();
                 Ok((t[0].clone(), t[1].clone(), t[2].clone()))
             }
-            _ => Err(NamingError::Other("ValueError".into(), "kst_tokens returned a non-triple".into())),
+            _ => Err(NamingError::Other(
+                "ValueError".into(),
+                "kst_tokens returned a non-triple".into(),
+            )),
         }
     }
 
     pub fn gpu_key(&self, gpu_model: &Value) -> Result<String, NamingError> {
         let mut a = Map::new();
         a.set("gpu_model", gpu_model.clone());
-        self.bench_call("gpu_key", a).map(|(v, _)| crate::pytext::display(&v))
+        self.bench_call("gpu_key", a)
+            .map(|(v, _)| crate::pytext::display(&v))
     }
 
     pub fn measurement_ts(&self, text: &Value) -> Result<Value, NamingError> {
@@ -298,7 +378,11 @@ impl DocNaming {
         self.bench_call("measurement_ts", a).map(|(v, _)| v)
     }
 
-    pub fn scan_bench_dir(&self, out_dir: &str, kind: Option<&str>) -> Result<(Value, String), NamingError> {
+    pub fn scan_bench_dir(
+        &self,
+        out_dir: &str,
+        kind: Option<&str>,
+    ) -> Result<(Value, String), NamingError> {
         let mut a = Map::new();
         a.set("out_dir", s(out_dir));
         if let Some(k) = kind {
@@ -340,7 +424,13 @@ fn opt_utc(t: Option<&str>) -> Value {
 
 /// `_self_test()`; Err = the AssertionError / exception text.
 pub fn self_test(dn: &DocNaming) -> Result<(), String> {
-    let req = |c: bool, m: &str| if c { Ok(()) } else { Err(format!("AssertionError: {m}")) };
+    let req = |c: bool, m: &str| {
+        if c {
+            Ok(())
+        } else {
+            Err(format!("AssertionError: {m}"))
+        }
+    };
     let e = |x: NamingError| format!("{}: {}", x.class(), x.message());
     for utc in [
         Some("2026-07-24T16:22:29Z"),
@@ -357,16 +447,36 @@ pub fn self_test(dn: &DocNaming) -> Result<(), String> {
             _ => vec![],
         };
         let b = dn.kst_tokens(&v).map_err(e)?;
-        req(prose == vec![b.0, b.1, b.2], &format!("KST 교차검증 불일치: {}", utc.map(crate::pytext::repr).unwrap_or_else(|| "None".into())))?;
+        req(
+            prose == vec![b.0, b.1, b.2],
+            &format!(
+                "KST 교차검증 불일치: {}",
+                utc.map(crate::pytext::repr)
+                    .unwrap_or_else(|| "None".into())
+            ),
+        )?;
     }
     req(
-        dn.dated_doc_basename("plan", &s("2026-07-25T06:58:00Z"), "하네스_루프_구조개선", &[], "md").map_err(e)?
+        dn.dated_doc_basename(
+            "plan",
+            &s("2026-07-25T06:58:00Z"),
+            "하네스_루프_구조개선",
+            &[],
+            "md",
+        )
+        .map_err(e)?
             == "plan_26072515_하네스_루프_구조개선.md",
         "plan",
     )?;
     req(
-        dn.dated_doc_basename("testlog", &s("2026-07-25T06:58:29Z"), "구조개선", &["testlog_26072515_구조개선.md".into()], "md")
-            .map_err(e)?
+        dn.dated_doc_basename(
+            "testlog",
+            &s("2026-07-25T06:58:29Z"),
+            "구조개선",
+            &["testlog_26072515_구조개선.md".into()],
+            "md",
+        )
+        .map_err(e)?
             == "testlog_26072515_58_29_구조개선.md",
         "collision",
     )?;
@@ -374,25 +484,38 @@ pub fn self_test(dn: &DocNaming) -> Result<(), String> {
         "testlog",
         &s("2026-07-25T06:58:29Z"),
         "구조개선",
-        &["testlog_26072515_구조개선.md".into(), "testlog_26072515_58_29_구조개선.md".into()],
+        &[
+            "testlog_26072515_구조개선.md".into(),
+            "testlog_26072515_58_29_구조개선.md".into(),
+        ],
         "md",
     ) {
         Err(NamingError::CollisionExhausted(_)) => {}
         Err(x) => return Err(e(x)),
         Ok(_) => return Err("AssertionError: expected NamingCollisionExhausted".into()),
     }
-    req(dn.dated_doc_pattern.contains("(?P<hour>") && dn.dated_doc_pattern.contains("(?P<topic>"), "lineage 가 읽는 그룹 이름")?;
     req(
-        dn.is_dated_doc_basename("testlog", "testlog_26072515_58_29_구조개선.md").map_err(e)?
-            && !dn.is_dated_doc_basename("plan", "testlog_26072515_구조개선.md").map_err(e)?,
+        dn.dated_doc_pattern.contains("(?P<hour>") && dn.dated_doc_pattern.contains("(?P<topic>"),
+        "lineage 가 읽는 그룹 이름",
+    )?;
+    req(
+        dn.is_dated_doc_basename("testlog", "testlog_26072515_58_29_구조개선.md")
+            .map_err(e)?
+            && !dn
+                .is_dated_doc_basename("plan", "testlog_26072515_구조개선.md")
+                .map_err(e)?,
         "is_dated",
     )?;
     req(
-        dn.simlog_dirname(&s("2026-06-21T12:21:00Z"), "vLLM0.22.1_KV클램프_시뮬", &[]).map_err(e)? == "26062121_vLLM0.22.1_KV클램프_시뮬",
+        dn.simlog_dirname(&s("2026-06-21T12:21:00Z"), "vLLM0.22.1_KV클램프_시뮬", &[])
+            .map_err(e)?
+            == "26062121_vLLM0.22.1_KV클램프_시뮬",
         "simlog",
     )?;
     req(
-        dn.report_basename("perf_26082421_qwen3.8-27b_레시피별_성능", "html").map_err(e)? == "perf_26082421_qwen3.8-27b_레시피별_성능.html",
+        dn.report_basename("perf_26082421_qwen3.8-27b_레시피별_성능", "html")
+            .map_err(e)?
+            == "perf_26082421_qwen3.8-27b_레시피별_성능.html",
         "report",
     )?;
     match dn.report_basename("rtxpro6000-benchmark-explorer", "html") {
@@ -428,7 +551,17 @@ pub fn main_cli(argv: &[String]) -> (String, String, i32) {
     }
     let dn = match DocNaming::load(&repo) {
         Ok(d) => d,
-        Err(x) => return (String::new(), format!("doc_naming: cannot load the naming sources: {}: {}\n", x.class(), x.message()), 1),
+        Err(x) => {
+            return (
+                String::new(),
+                format!(
+                    "doc_naming: cannot load the naming sources: {}: {}\n",
+                    x.class(),
+                    x.message()
+                ),
+                1,
+            )
+        }
     };
     let mut cmd = command();
     let args = argv.iter().skip(1).map(String::as_str);
@@ -439,8 +572,16 @@ pub fn main_cli(argv: &[String]) -> (String, String, i32) {
     };
     if matches.get_flag("self_test") {
         return match self_test(&dn) {
-            Ok(()) => ("[doc_naming shim] self-test PASS\n".into(), String::new(), 0),
-            Err(t) => (String::new(), format!("doc_naming: self-test failed: {t}\n"), 1),
+            Ok(()) => (
+                "[doc_naming shim] self-test PASS\n".into(),
+                String::new(),
+                0,
+            ),
+            Err(t) => (
+                String::new(),
+                format!("doc_naming: self-test failed: {t}\n"),
+                1,
+            ),
         };
     }
     (String::new(), cmd.render_help().to_string(), 2)

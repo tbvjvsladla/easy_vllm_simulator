@@ -26,7 +26,10 @@ fn scratch(tag: &str) -> Scratch {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-gate-runtime-tier-{tag}-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-gate-runtime-tier-{tag}-{}-{n}",
+            std::process::id()
+        ));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -55,8 +58,13 @@ const HARNESS_EVIDENCE: &str = r#""evidence":{"plan":{"path":"docs/plan.md"},"de
 /// A scratch repository holding the fixture documents and one manifest named `m.json`.
 fn repo_with(manifest_tail: &str, task_class: &str) -> Scratch {
     let s = scratch("repo");
-    copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"), &s.0);
-    let manifest = format!(r#"{{"schema_version":1,"identity":{IDENTITY},"task_class":"{task_class}",{manifest_tail}}}"#);
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"),
+        &s.0,
+    );
+    let manifest = format!(
+        r#"{{"schema_version":1,"identity":{IDENTITY},"task_class":"{task_class}",{manifest_tail}}}"#
+    );
     std::fs::write(s.0.join("m.json"), manifest).unwrap();
     s
 }
@@ -76,15 +84,28 @@ fn gate(repo: &Path, args: &[&str]) -> Output {
 }
 
 fn field(stdout: &str, key: &str) -> String {
-    let line = stdout.lines().find(|l| l.trim_start().starts_with(&format!("\"{key}\":"))).unwrap_or_else(|| panic!("no {key}: {stdout}"));
-    line.trim().trim_start_matches(&format!("\"{key}\":")).trim().trim_end_matches(',').to_string()
+    let line = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
+        .unwrap_or_else(|| panic!("no {key}: {stdout}"));
+    line.trim()
+        .trim_start_matches(&format!("\"{key}\":"))
+        .trim()
+        .trim_end_matches(',')
+        .to_string()
 }
 
 fn reason_codes(stdout: &str) -> Vec<String> {
-    let at = stdout.find("\"reason_codes\": [").unwrap_or_else(|| panic!("no reason_codes: {stdout}"));
+    let at = stdout
+        .find("\"reason_codes\": [")
+        .unwrap_or_else(|| panic!("no reason_codes: {stdout}"));
     let rest = &stdout[at + "\"reason_codes\": [".len()..];
     let body = &rest[..rest.find(']').unwrap()];
-    let mut codes: Vec<String> = body.split(',').map(|c| c.trim().trim_matches('"').to_string()).filter(|c| !c.is_empty()).collect();
+    let mut codes: Vec<String> = body
+        .split(',')
+        .map(|c| c.trim().trim_matches('"').to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
     codes.sort();
     codes
 }
@@ -100,12 +121,22 @@ fn a_harness_change_that_served_nothing_skips_the_runtime_tier() {
     let (rc, so) = verify(&s.0);
     assert_eq!(rc, Some(1), "{so}");
     assert_eq!(field(&so, "state"), "\"evidence-complete\"", "{so}");
-    assert_eq!(reason_codes(&so), ["PROMOTION_REQUIRES_FULL_BENCHMARK_CLASS", "RUNTIME_TIER_NOT_APPLICABLE"], "{so}");
+    assert_eq!(
+        reason_codes(&so),
+        [
+            "PROMOTION_REQUIRES_FULL_BENCHMARK_CLASS",
+            "RUNTIME_TIER_NOT_APPLICABLE"
+        ],
+        "{so}"
+    );
 }
 
 #[test]
 fn an_actual_trial_without_a_runtime_block_is_still_not_healthy() {
-    let s = repo_with(&format!(r#""conditions":{{"actual_trial":true}},{HARNESS_EVIDENCE}"#), "harness_change");
+    let s = repo_with(
+        &format!(r#""conditions":{{"actual_trial":true}},{HARNESS_EVIDENCE}"#),
+        "harness_change",
+    );
     let (rc, so) = verify(&s.0);
     assert_eq!(rc, Some(1), "{so}");
     assert_eq!(field(&so, "state"), "null", "{so}");
@@ -114,7 +145,10 @@ fn an_actual_trial_without_a_runtime_block_is_still_not_healthy() {
 
 #[test]
 fn a_runtime_block_is_judged_even_when_empty() {
-    let s = repo_with(&format!(r#""runtime":{{}},{HARNESS_EVIDENCE}"#), "harness_change");
+    let s = repo_with(
+        &format!(r#""runtime":{{}},{HARNESS_EVIDENCE}"#),
+        "harness_change",
+    );
     let (_, so) = verify(&s.0);
     assert_eq!(reason_codes(&so), ["PRE_RUNTIME_NOT_HEALTHY"], "{so}");
 }
@@ -131,11 +165,23 @@ fn a_minor_patch_without_a_runtime_block_keeps_the_runtime_tier() {
 
 #[test]
 fn promotion_stays_closed_for_a_harness_change_that_served_nothing() {
-    let a_ok = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx/a_ok.mf")).unwrap();
+    let a_ok = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx/a_ok.mf"),
+    )
+    .unwrap();
     let approval = &a_ok[a_ok.find("\"execution_approval\"").unwrap()..a_ok.rfind('}').unwrap()];
     let tail = format!("{HARNESS_EVIDENCE},{approval}");
     let s = repo_with(&tail, "harness_change");
-    let out = gate(&s.0, &["authorize", "--mode", "promotion", "--action", "sync_to_sub"]);
+    let out = gate(
+        &s.0,
+        &[
+            "authorize",
+            "--mode",
+            "promotion",
+            "--action",
+            "sync_to_sub",
+        ],
+    );
     let so = String::from_utf8(out.stdout).unwrap();
     assert_eq!(field(&so, "allowed"), "false", "{so}");
     assert!(so.contains("PROMOTION_GATE_NOT_ELIGIBLE"), "{so}");

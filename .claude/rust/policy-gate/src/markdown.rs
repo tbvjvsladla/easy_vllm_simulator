@@ -102,7 +102,7 @@ fn blank_code_regions(text: &T) -> Vec<char> {
             out.push('\n');
         }
         if let Some((fc, fl)) = fence {
-            out.extend(std::iter::repeat(' ').take(line.len()));
+            out.extend(std::iter::repeat_n(' ', line.len()));
             if fence_close(line, fc, fl) {
                 fence = None;
             }
@@ -111,7 +111,7 @@ fn blank_code_regions(text: &T) -> Vec<char> {
         if let Some((c, len, rest)) = fence_open(line) {
             if !(c == '`' && rest.contains(&'`')) {
                 fence = Some((c, len));
-                out.extend(std::iter::repeat(' ').take(line.len()));
+                out.extend(std::iter::repeat_n(' ', line.len()));
                 continue;
             }
         }
@@ -387,8 +387,11 @@ pub fn scan_markdown_links(text: &str) -> (Vec<String>, Vec<String>) {
         if label_end < n && sanitized[label_end] == '[' {
             if let Some(label2_end) = scan_bracket(&sanitized, label_end) {
                 let label2_text = s(&sanitized, label_end + 1, label2_end - 1);
-                let ref_label =
-                    if !crate::pytext::strip(&label2_text).is_empty() { &label2_text } else { &label_text };
+                let ref_label = if !crate::pytext::strip(&label2_text).is_empty() {
+                    &label2_text
+                } else {
+                    &label_text
+                };
                 let norm = normalize_label(ref_label);
                 if let Some(d) = lookup(&defs, &norm) {
                     raw.push(d.clone());
@@ -483,7 +486,8 @@ fn unquote_strict(t: &str) -> Result<String, ()> {
     };
     while i < cs.len() {
         if cs[i] == '%' && i + 2 < cs.len() && is_hex(cs[i + 1]) && is_hex(cs[i + 2]) {
-            let v = u8::from_str_radix(&format!("{}{}", cs[i + 1], cs[i + 2]), 16).map_err(|_| ())?;
+            let v =
+                u8::from_str_radix(&format!("{}{}", cs[i + 1], cs[i + 2]), 16).map_err(|_| ())?;
             pending.push(v);
             i += 3;
             continue;
@@ -517,8 +521,8 @@ pub fn classify_link_target(raw_target: &str) -> LinkKind {
     {
         return LinkKind::Skip;
     }
-    let path_part = target.splitn(2, '#').next().unwrap_or("");
-    let path_part = path_part.splitn(2, '?').next().unwrap_or("");
+    let path_part = target.split('#').next().unwrap_or("");
+    let path_part = path_part.split('?').next().unwrap_or("");
     if path_part.is_empty() {
         return LinkKind::Skip;
     }

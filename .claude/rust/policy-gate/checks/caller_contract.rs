@@ -30,7 +30,10 @@ fn scratch(tag: &str) -> Scratch {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-gate-caller-{tag}-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-gate-caller-{tag}-{}-{n}",
+            std::process::id()
+        ));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -57,12 +60,23 @@ fn copy_tree(src: &Path, dst: &Path) {
 fn authorize_refuses_when_the_tripwires_fail_and_allows_when_they_pass() {
     for (stub, rc, allowed, refusal) in [
         ("exit 0\n", 0, "\"allowed\": true", false),
-        ("echo '[tripwire] FAIL caller stub' >&2\nexit 1\n", 2, "\"allowed\": false", true),
+        (
+            "echo '[tripwire] FAIL caller stub' >&2\nexit 1\n",
+            2,
+            "\"allowed\": false",
+            true,
+        ),
     ] {
         let s = scratch("tripwire");
         let repo = &s.0;
-        copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"), repo);
-        copy_tree(&root().join(".claude/schemas"), &repo.join(".claude/schemas"));
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"),
+            repo,
+        );
+        copy_tree(
+            &root().join(".claude/schemas"),
+            &repo.join(".claude/schemas"),
+        );
         let runtime = repo.join(".claude/policies/runtime");
         std::fs::create_dir_all(&runtime).unwrap();
         std::fs::write(runtime.join("runtime_selftest.sh"), stub).unwrap();
@@ -70,14 +84,28 @@ fn authorize_refuses_when_the_tripwires_fail_and_allows_when_they_pass() {
             .arg("-c")
             .arg("exec -a \"$0\" \"$GATE_BIN\" \"$@\"")
             .arg(runtime.join("completion_gate.sh"))
-            .args(["authorize", "--manifest", "a_ok.mf", "--mode", "experimental", "--action", "sync_branches", "--repo-root"])
+            .args([
+                "authorize",
+                "--manifest",
+                "a_ok.mf",
+                "--mode",
+                "experimental",
+                "--action",
+                "sync_branches",
+                "--repo-root",
+            ])
             .arg(repo)
             .env("GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
             .current_dir(repo)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(out.status.code(), Some(rc), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(rc),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(stdout.contains(allowed), "{stdout}");
         assert_eq!(stdout.contains("TRIPWIRE_FAILED"), refusal, "{stdout}");
     }
@@ -96,38 +124,76 @@ fn gate(cwd: &Path, args: &[&str]) -> std::process::Output {
 
 fn cli_fixtures() -> Scratch {
     let s = scratch("cli");
-    copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"), &s.0.join("fx"));
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"),
+        &s.0.join("fx"),
+    );
     s
 }
 
 fn stdout_json(out: &std::process::Output) -> agent_runtime_support::serde_json::Value {
-    agent_runtime_support::serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}): {}", String::from_utf8_lossy(&out.stdout)))
+    agent_runtime_support::serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON document ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
 }
 
 fn keys(doc: &agent_runtime_support::serde_json::Value) -> Vec<String> {
-    let mut k: Vec<String> = doc.as_object().expect("a JSON object").keys().cloned().collect();
+    let mut k: Vec<String> = doc
+        .as_object()
+        .expect("a JSON object")
+        .keys()
+        .cloned()
+        .collect();
     k.sort();
     k
 }
 
 const VERIFY_ENVELOPE: &[&str] = &[
-    "certificate", "checked_evidence", "eligible_for_promotion", "exit_code", "identity", "messages", "reason_codes",
-    "schema_version", "state", "task_class",
+    "certificate",
+    "checked_evidence",
+    "eligible_for_promotion",
+    "exit_code",
+    "identity",
+    "messages",
+    "reason_codes",
+    "schema_version",
+    "state",
+    "task_class",
 ];
 const AUTHORIZE_ENVELOPE: &[&str] = &[
-    "action", "allowed", "authorization_state", "exit_code", "identity", "messages", "mode", "propagation_scope",
-    "reason_codes", "schema_version", "task_class",
+    "action",
+    "allowed",
+    "authorization_state",
+    "exit_code",
+    "identity",
+    "messages",
+    "mode",
+    "propagation_scope",
+    "reason_codes",
+    "schema_version",
+    "task_class",
 ];
 
 /// A usage error: exit 2, nothing on stderr, one `CLI_USAGE_ERROR` envelope on stdout with `exit_code` 2 and a message
 /// string under the code. The text of the message is not fixed.
 fn assert_usage_envelope(out: &std::process::Output, fields: &[&str], args: &[&str]) {
-    assert_eq!(out.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
     let doc = stdout_json(out);
     assert_eq!(keys(&doc), fields, "{args:?}");
-    assert_eq!(doc["reason_codes"], agent_runtime_support::serde_json::json!(["CLI_USAGE_ERROR"]), "{args:?}");
+    assert_eq!(
+        doc["reason_codes"],
+        agent_runtime_support::serde_json::json!(["CLI_USAGE_ERROR"]),
+        "{args:?}"
+    );
     assert_eq!(doc["exit_code"], 2, "{args:?}");
     assert!(doc["messages"]["CLI_USAGE_ERROR"].is_string(), "{args:?}");
     if fields == AUTHORIZE_ENVELOPE {
@@ -140,14 +206,24 @@ fn assert_usage_envelope(out: &std::process::Output, fields: &[&str], args: &[&s
 #[test]
 fn completion_gate_help_is_exit_0_on_stdout() {
     let s = cli_fixtures();
-    for args in [&["-h"][..], &["--help"], &["verify", "-h"], &["verify", "--help"], &["authorize", "-h"], &["authorize", "--help"]] {
+    for args in [
+        &["-h"][..],
+        &["--help"],
+        &["verify", "-h"],
+        &["verify", "--help"],
+        &["authorize", "-h"],
+        &["authorize", "--help"],
+    ] {
         let out = gate(&s.0, args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
         let help = String::from_utf8_lossy(&out.stdout);
         assert!(help.contains("completion_gate.sh"), "{args:?}: {help}");
         if args[0] == "authorize" {
-            assert!(help.contains("--action") && help.contains("--mode"), "{help}");
+            assert!(
+                help.contains("--action") && help.contains("--mode"),
+                "{help}"
+            );
         }
     }
 }
@@ -166,7 +242,11 @@ fn completion_gate_launcher_without_its_executable_names_the_build() {
         .unwrap();
     assert_eq!(out.status.code(), Some(127));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("build_rust_packages.sh"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("build_rust_packages.sh"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Usage errors before a subcommand, in `verify`, and unknown arguments anywhere are the verify-shaped envelope; every
@@ -183,19 +263,65 @@ fn completion_gate_usage_errors_are_the_cli_usage_error_envelope() {
         &["verify", "--manifest"],
         &["verify", "--manifest", "fx/m_harness.mf", "--bogus", "x"],
         &["verify", "--manifest", "fx/m_harness.mf", "extra"],
-        &["authorize", "--manifest", "fx/a_ok.mf", "--mode", "experimental", "--action", "sync_branches", "extra"],
+        &[
+            "authorize",
+            "--manifest",
+            "fx/a_ok.mf",
+            "--mode",
+            "experimental",
+            "--action",
+            "sync_branches",
+            "extra",
+        ],
     ];
     for args in verify_shaped {
         assert_usage_envelope(&gate(&s.0, args), VERIFY_ENVELOPE, args);
     }
     let repo = s.0.to_str().unwrap();
     let authorize_shaped: [&[&str]; 6] = [
-        &["authorize", "--action", "sync_branches", "--repo-root", repo],
-        &["authorize", "--action", "sync_to_sub", "--repo-root", repo, "--manifest", "fx/a_ok.mf"],
+        &[
+            "authorize",
+            "--action",
+            "sync_branches",
+            "--repo-root",
+            repo,
+        ],
+        &[
+            "authorize",
+            "--action",
+            "sync_to_sub",
+            "--repo-root",
+            repo,
+            "--manifest",
+            "fx/a_ok.mf",
+        ],
         &["authorize", "--manifest", "fx/a_ok.mf"],
-        &["authorize", "--manifest", "fx/a_ok.mf", "--mode", "bad", "--action", "sync_to_sub"],
-        &["authorize", "--manifest", "fx/a_ok.mf", "--mode", "experimental", "--action", "push"],
-        &["authorize", "--manifest", "fx/a_ok.mf", "--mode", "experimental", "--action"],
+        &[
+            "authorize",
+            "--manifest",
+            "fx/a_ok.mf",
+            "--mode",
+            "bad",
+            "--action",
+            "sync_to_sub",
+        ],
+        &[
+            "authorize",
+            "--manifest",
+            "fx/a_ok.mf",
+            "--mode",
+            "experimental",
+            "--action",
+            "push",
+        ],
+        &[
+            "authorize",
+            "--manifest",
+            "fx/a_ok.mf",
+            "--mode",
+            "experimental",
+            "--action",
+        ],
     ];
     for args in authorize_shaped {
         assert_usage_envelope(&gate(&s.0, args), AUTHORIZE_ENVELOPE, args);
@@ -212,18 +338,67 @@ fn completion_gate_caller_shapes_and_equals_form_are_one_invocation() {
     let same = |a: &[&str], b: &[&str]| {
         let (x, y) = (gate(&s.0, a), gate(&s.0, b));
         assert_eq!(x.status.code(), y.status.code(), "{a:?} vs {b:?}");
-        assert_eq!(String::from_utf8_lossy(&x.stdout), String::from_utf8_lossy(&y.stdout), "{a:?} vs {b:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&x.stdout),
+            String::from_utf8_lossy(&y.stdout),
+            "{a:?} vs {b:?}"
+        );
         let doc = stdout_json(&x);
-        assert_ne!(doc["reason_codes"], agent_runtime_support::serde_json::json!(["CLI_USAGE_ERROR"]), "{a:?}");
+        assert_ne!(
+            doc["reason_codes"],
+            agent_runtime_support::serde_json::json!(["CLI_USAGE_ERROR"]),
+            "{a:?}"
+        );
     };
-    same(&["verify", "--manifest", "fx/m_harness.mf", "--repo-root", "fx"], &["verify", "--repo-root=fx", "--manifest=fx/m_harness.mf"]);
-    for action in ["sync_branches", "sync_to_sub", "hint_finalize", "hint_verify", "hint_push"] {
+    same(
+        &[
+            "verify",
+            "--manifest",
+            "fx/m_harness.mf",
+            "--repo-root",
+            "fx",
+        ],
+        &["verify", "--repo-root=fx", "--manifest=fx/m_harness.mf"],
+    );
+    for action in [
+        "sync_branches",
+        "sync_to_sub",
+        "hint_finalize",
+        "hint_verify",
+        "hint_push",
+    ] {
         for mode in ["experimental", "promotion"] {
-            let hint_e1 = ["authorize", "--manifest", "fx/a_ok.mf", "--mode", mode, "--action", action, "--repo-root", "fx"];
-            let sync = ["authorize", "--action", action, "--repo-root", "fx", "--manifest", "fx/a_ok.mf", "--mode", mode];
+            let hint_e1 = [
+                "authorize",
+                "--manifest",
+                "fx/a_ok.mf",
+                "--mode",
+                mode,
+                "--action",
+                action,
+                "--repo-root",
+                "fx",
+            ];
+            let sync = [
+                "authorize",
+                "--action",
+                action,
+                "--repo-root",
+                "fx",
+                "--manifest",
+                "fx/a_ok.mf",
+                "--mode",
+                mode,
+            ];
             let eq_mode = format!("--mode={mode}");
             let eq_action = format!("--action={action}");
-            let equals = ["authorize", "--manifest=fx/a_ok.mf", eq_mode.as_str(), eq_action.as_str(), "--repo-root=fx"];
+            let equals = [
+                "authorize",
+                "--manifest=fx/a_ok.mf",
+                eq_mode.as_str(),
+                eq_action.as_str(),
+                "--repo-root=fx",
+            ];
             same(&hint_e1, &sync);
             same(&hint_e1, &equals);
         }
@@ -236,11 +411,21 @@ fn completion_gate_caller_shapes_and_equals_form_are_one_invocation() {
 #[test]
 fn doc_naming_command_line() {
     let launcher = root().join(".claude/policies/runtime/doc_naming.sh");
-    let run = |args: &[&str]| Command::new("bash").arg(&launcher).args(args).env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming")).output().unwrap();
+    let run = |args: &[&str]| {
+        Command::new("bash")
+            .arg(&launcher)
+            .args(args)
+            .env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming"))
+            .output()
+            .unwrap()
+    };
     for args in [&["-h"][..], &["--help"]] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(String::from_utf8_lossy(&out.stdout).contains("--self-test"), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("--self-test"),
+            "{args:?}"
+        );
         assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
     }
     for args in [&["--bogus"][..], &["--self-test=1"], &["extra"]] {
@@ -254,8 +439,16 @@ fn doc_naming_command_line() {
     assert_eq!(String::from_utf8_lossy(&none.stdout), "");
     assert!(String::from_utf8_lossy(&none.stderr).contains("--self-test"));
     let st = run(&["--self-test"]);
-    assert_eq!(st.status.code(), Some(0), "{}", String::from_utf8_lossy(&st.stderr));
-    assert_eq!(String::from_utf8_lossy(&st.stdout), "[doc_naming shim] self-test PASS\n");
+    assert_eq!(
+        st.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&st.stdout),
+        "[doc_naming shim] self-test PASS\n"
+    );
 }
 
 /// `doc_naming.sh` in a tree without the bench naming launcher: exit 1, one stderr line that names the program, what
@@ -265,7 +458,11 @@ fn doc_naming_without_its_bench_owner_names_the_missing_launcher() {
     let s = scratch("doc-naming");
     let launcher = s.0.join(".claude/policies/runtime/doc_naming.sh");
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-    std::fs::copy(root().join(".claude/policies/runtime/doc_naming.sh"), &launcher).unwrap();
+    std::fs::copy(
+        root().join(".claude/policies/runtime/doc_naming.sh"),
+        &launcher,
+    )
+    .unwrap();
     let out = Command::new("bash")
         .arg(&launcher)
         .env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming"))

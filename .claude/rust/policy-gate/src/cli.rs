@@ -24,7 +24,11 @@ fn repo_root_arg() -> Arg {
 }
 
 fn manifest_arg() -> Arg {
-    Arg::new("manifest").long("manifest").value_name("MANIFEST").required(true).help("path to a work-manifest JSON file")
+    Arg::new("manifest")
+        .long("manifest")
+        .value_name("MANIFEST")
+        .required(true)
+        .help("path to a work-manifest JSON file")
 }
 
 fn command() -> Command {
@@ -67,9 +71,15 @@ fn command() -> Command {
 pub fn usage_message(e: &clap::Error) -> String {
     let rendered = e.render().to_string();
     let first = rendered.split("\n\n").next().unwrap_or_default();
-    let words: Vec<&str> = first.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let words: Vec<&str> = first
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let line = words.join(" ");
-    line.strip_prefix("error: ").map(str::to_string).unwrap_or(line)
+    line.strip_prefix("error: ")
+        .map(str::to_string)
+        .unwrap_or(line)
 }
 
 /// `Path(__file__)` of the original script: argv[0] when the launcher set it (`exec -a .../completion_gate.sh`),
@@ -101,38 +111,69 @@ pub struct Outcome {
 }
 
 fn fatal(text: String) -> Outcome {
-    Outcome { stdout: String::new(), stderr: format!("{text}\n"), code: 1 }
+    Outcome {
+        stdout: String::new(),
+        stderr: format!("{text}\n"),
+        code: 1,
+    }
 }
 
 /// The whole `completion_gate.py` command line.
 pub fn completion_gate_main(argv: &[String]) -> Outcome {
     let argv0 = argv.first().cloned().unwrap_or_default();
-    let env = Env { script: script_path(&argv0, "completion_gate.sh"), argv0: argv0.clone() };
+    let env = Env {
+        script: script_path(&argv0, "completion_gate.sh"),
+        argv0: argv0.clone(),
+    };
     let sch = match Schemas::load(&env) {
         Ok(s) => s,
         Err(e) => return fatal(format!("completion_gate: schema load failed: {e}")),
     };
     let args = &argv[argv.len().min(1)..];
     let finish = |r: Result<cg::Exit, String>| match r {
-        Ok(e) => Outcome { stdout: e.stdout, stderr: String::new(), code: e.code },
+        Ok(e) => Outcome {
+            stdout: e.stdout,
+            stderr: String::new(),
+            code: e.code,
+        },
         Err(t) => fatal(format!("completion_gate: {t}")),
     };
-    let matches = match command().try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str))) {
+    let matches = match command()
+        .try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str)))
+    {
         Ok(m) => m,
-        Err(e) if !e.use_stderr() => return Outcome { stdout: e.render().to_string(), stderr: String::new(), code: 0 },
+        Err(e) if !e.use_stderr() => {
+            return Outcome {
+                stdout: e.render().to_string(),
+                stderr: String::new(),
+                code: 0,
+            }
+        }
         Err(e) => {
             let msg = format!("invalid command-line invocation: {}", usage_message(&e));
             // An unknown argument is the verify-shaped envelope even under `authorize`; every other error after
             // `authorize` is the authorize-shaped one (checks/caller_contract.rs fixes both).
-            let in_authorize = args.iter().find(|a| !a.starts_with('-')).is_some_and(|a| a == "authorize");
+            let in_authorize = args
+                .iter()
+                .find(|a| !a.starts_with('-'))
+                .is_some_and(|a| a == "authorize");
             if in_authorize && e.kind() != ErrorKind::UnknownArgument {
                 return finish(cg::emit_with_schema(
-                    with_defaults_auth(cg::authorize_bare_result(None, None, "CLI_USAGE_ERROR", &msg)),
+                    with_defaults_auth(cg::authorize_bare_result(
+                        None,
+                        None,
+                        "CLI_USAGE_ERROR",
+                        &msg,
+                    )),
                     2,
                     &sch.side_effect,
                 ));
             }
-            return finish(cg::emit_with_schema(cg::bare_result("CLI_USAGE_ERROR", &msg), 2, &sch.completion));
+            return finish(cg::emit_with_schema(
+                cg::bare_result("CLI_USAGE_ERROR", &msg),
+                2,
+                &sch.completion,
+            ));
         }
     };
     let (cmd, sub) = matches.subcommand().expect("clap requires a subcommand");
@@ -142,11 +183,20 @@ pub fn completion_gate_main(argv: &[String]) -> Outcome {
     if cmd == "verify" {
         finish(cg::cmd_verify(&sch, &env, manifest, repo_root))
     } else {
-        finish(cg::cmd_authorize(&sch, &env, value("mode").unwrap_or_default(), value("action").unwrap_or_default(), manifest, repo_root))
+        finish(cg::cmd_authorize(
+            &sch,
+            &env,
+            value("mode").unwrap_or_default(),
+            value("action").unwrap_or_default(),
+            manifest,
+            repo_root,
+        ))
     }
 }
 
-fn with_defaults_auth(mut v: agent_runtime_support::serde_json::Value) -> agent_runtime_support::serde_json::Value {
+fn with_defaults_auth(
+    mut v: agent_runtime_support::serde_json::Value,
+) -> agent_runtime_support::serde_json::Value {
     use agent_runtime_support::serde_json::{Map, Value};
     if let Value::Object(d) = &mut v {
         if !d.contains_key("messages") {

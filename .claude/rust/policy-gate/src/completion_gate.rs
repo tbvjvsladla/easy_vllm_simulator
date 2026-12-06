@@ -15,7 +15,13 @@ pub use agent_runtime_support::schema_value::validate_against_schema;
 
 pub const SCHEMA_VERSION: i64 = 1;
 
-pub const ALLOWED_ACTIONS: [&str; 5] = ["sync_to_sub", "sync_branches", "hint_finalize", "hint_verify", "hint_push"];
+pub const ALLOWED_ACTIONS: [&str; 5] = [
+    "sync_to_sub",
+    "sync_branches",
+    "hint_finalize",
+    "hint_verify",
+    "hint_push",
+];
 
 pub const STRONG_IDENTITY_FIELDS: [&str; 6] = ["model", "gpu", "vllm", "quant", "topology", "tp"];
 /// manifest identity field -> certificate artifact field name.
@@ -27,25 +33,43 @@ pub const CERTIFICATE_FIELD_MAP: [(&str, &str); 6] = [
     ("topology", "topology"),
     ("tp", "tensor_parallel_size"),
 ];
-pub const CERTIFICATE_RUN_KEY_FIELDS: [&str; 7] =
-    ["model", "gpu_model", "vllm_version", "quantization", "topology", "tensor_parallel_size", "measured_utc"];
+pub const CERTIFICATE_RUN_KEY_FIELDS: [&str; 7] = [
+    "model",
+    "gpu_model",
+    "vllm_version",
+    "quantization",
+    "topology",
+    "tensor_parallel_size",
+    "measured_utc",
+];
 pub const LITE_CERT_VERDICT: &str = "not_applicable";
 pub const RUBRIC_AUTHORITIES: [&str; 3] = ["weak", "explicit", "explore"];
 pub const OBSERVATION_ONLY_VERDICT: &str = "OBSERVATION-ONLY";
 pub const OBSERVATION_ONLY_JUDGE_VERDICT: &str = "NEEDS_RUBRIC";
 pub const ANNOTATED_NON_PASS_VERDICTS: [&str; 2] = ["REFUTE", "FAIL"];
-const OBSERVATION_ONLY_EXPECTED_RUBRIC_GAPS: [&str; 3] =
-    ["MANIFEST_RUBRIC_FLOOR_INVALID", "MANIFEST_RUBRIC_RATIO_MISSING", "MANIFEST_RUBRIC_SOURCE_MISSING"];
+const OBSERVATION_ONLY_EXPECTED_RUBRIC_GAPS: [&str; 3] = [
+    "MANIFEST_RUBRIC_FLOOR_INVALID",
+    "MANIFEST_RUBRIC_RATIO_MISSING",
+    "MANIFEST_RUBRIC_SOURCE_MISSING",
+];
 pub const MANIFEST_RUBRIC_SOURCES: [&str; 1] = ["verdict_json"];
 pub const PII_MACHINE_RAW_EXEMPTION_REASON: &str = "machine-raw(docs.md §PII 판정 대상 밖)";
 pub const PII_EXEMPTIBLE_EVIDENCE_KEYS: [&str; 1] = ["simlog"];
 pub const CERTIFICATE_ISSUING_AUTHORITIES: [&str; 1] = ["explicit"];
 pub const CERTIFICATE_NON_ISSUING_AUTHORITIES: [&str; 2] = ["weak", "explore"];
 pub const BENCH_REPORT_VERDICT_SECTION_PREFIX: &str = "## 판정 (표시만";
-pub const PROMOTION_CAPPED_TASK_CLASSES: [&str; 3] = ["capacity_rejection", "minor_patch", "read_only_audit"];
+pub const PROMOTION_CAPPED_TASK_CLASSES: [&str; 3] =
+    ["capacity_rejection", "minor_patch", "read_only_audit"];
 pub const DIR_EVIDENCE_KEYS: [&str; 1] = ["simlog"];
-pub const MARKDOWN_LIKE_EVIDENCE_KEYS: [&str; 7] =
-    ["plan", "devlog", "testlog", "bench_report", "report", "verification", "commit"];
+pub const MARKDOWN_LIKE_EVIDENCE_KEYS: [&str; 7] = [
+    "plan",
+    "devlog",
+    "testlog",
+    "bench_report",
+    "report",
+    "verification",
+    "commit",
+];
 
 /// `BASE_REQUIRED_EVIDENCE[task_class]`.
 pub fn base_required_evidence(task_class: &str) -> &'static [&'static str] {
@@ -105,7 +129,9 @@ fn opt_s(text: Option<&str>) -> Value {
 
 /// A finite float as a JSON number (a non-finite value cannot be one; the gate only emits measured finite values).
 fn opt_f(x: Option<f64>) -> Value {
-    x.and_then(Number::from_f64).map(Value::Number).unwrap_or(Value::Null)
+    x.and_then(Number::from_f64)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn list_s<S: AsRef<str>>(items: &[S]) -> Value {
@@ -161,7 +187,8 @@ pub fn dumps_sorted(v: &Value) -> String {
 fn sort_keys(v: &Value) -> Value {
     match v {
         Value::Object(d) => {
-            let mut items: Vec<(String, Value)> = d.iter().map(|(k, x)| (k.clone(), sort_keys(x))).collect();
+            let mut items: Vec<(String, Value)> =
+                d.iter().map(|(k, x)| (k.clone(), sort_keys(x))).collect();
             // UTF-8 byte order is code point order.
             items.sort_by(|a, b| a.0.cmp(&b.0));
             let mut out = Map::new();
@@ -234,14 +261,24 @@ fn path_join(a: &Path, b: &str) -> String {
 }
 
 /// `_lexical_components`: `None` = repo_escape, else the components from repo_root to the target.
-pub fn lexical_components(manifest_dir: &Path, repo_root: &Path, rel_path: &str) -> Option<Vec<String>> {
+pub fn lexical_components(
+    manifest_dir: &Path,
+    repo_root: &Path,
+    rel_path: &str,
+) -> Option<Vec<String>> {
     let lexical = normpath(&path_join(manifest_dir, rel_path));
     let lex_parts = posix_parts(&lexical);
     let root_parts = posix_parts(&repo_root.to_string_lossy());
     if lex_parts.len() < root_parts.len() || lex_parts[..root_parts.len()] != root_parts[..] {
         return None;
     }
-    Some(lex_parts[root_parts.len()..].iter().filter(|p| !p.is_empty() && *p != ".").cloned().collect())
+    Some(
+        lex_parts[root_parts.len()..]
+            .iter()
+            .filter(|p| !p.is_empty() && *p != ".")
+            .cloned()
+            .collect(),
+    )
 }
 
 /// `PurePosixPath(s).parts`.
@@ -326,8 +363,12 @@ fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
         }
         let len_prefix = (name.len() as u32).to_be_bytes();
         if fsx::is_dir(&st) {
-            let sub = fsx::openat(dir.raw(), &name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .map_err(|_| "tree_unreadable")?;
+            let sub = fsx::openat(
+                dir.raw(),
+                &name,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+            .map_err(|_| "tree_unreadable")?;
             let (sub_hash, sub_raw) = tree_fingerprint(&sub)?;
             has_raw = has_raw || sub_raw;
             records.push(b'D');
@@ -335,8 +376,12 @@ fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
             records.extend_from_slice(&name);
             records.extend_from_slice(&unhex(&sub_hash));
         } else if fsx::is_reg(&st) {
-            let fd = fsx::openat(dir.raw(), &name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .map_err(|_| "tree_unreadable")?;
+            let fd = fsx::openat(
+                dir.raw(),
+                &name,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+            .map_err(|_| "tree_unreadable")?;
             let (h, _) = hash_fd(&fd, false);
             if st.st_size > 0 {
                 has_raw = true;
@@ -353,7 +398,10 @@ fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
 }
 
 fn unhex(h: &str) -> Vec<u8> {
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0)).collect()
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0))
+        .collect()
 }
 
 /// The result dict of `resolve_and_stat_evidence`.
@@ -437,7 +485,12 @@ pub fn resolve_and_stat_evidence(
 }
 
 /// `_resolve_link_target`.
-fn resolve_link_target(repo_root_fd: &Fd, repo_root: &Path, base_dir: &Path, rel_path: &str) -> &'static str {
+fn resolve_link_target(
+    repo_root_fd: &Fd,
+    repo_root: &Path,
+    base_dir: &Path,
+    rel_path: &str,
+) -> &'static str {
     let parts = match lexical_components(base_dir, repo_root, rel_path) {
         None => return "repo_escape",
         Some(p) => p,
@@ -489,7 +542,10 @@ pub struct Fields(pub Vec<(String, String)>);
 
 impl Fields {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -504,7 +560,10 @@ pub fn parse_flat_certificate(text: &str) -> (Fields, bool) {
         if line != stripped {
             return (Fields::default(), false);
         }
-        let key_len = line.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        let key_len = line
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
         if key_len == 0 || line.as_bytes().get(key_len) != Some(&b':') {
             return (Fields::default(), false);
         }
@@ -514,7 +573,10 @@ pub fn parse_flat_certificate(text: &str) -> (Fields, bool) {
         let mut value = value.to_string();
         let vc: Vec<char> = value.chars().collect();
         if vc.len() >= 2 && vc[0] == '"' && vc[vc.len() - 1] == '"' {
-            value = vc[1..vc.len() - 1].iter().collect::<String>().replace("\\\"", "\"");
+            value = vc[1..vc.len() - 1]
+                .iter()
+                .collect::<String>()
+                .replace("\\\"", "\"");
         }
         if fields.get(key).is_some() {
             return (Fields::default(), false);
@@ -582,8 +644,7 @@ pub fn certificate_strong_identity_matches(
             }
         } else {
             let manifest_cmp = match get(identity, f) {
-                None => "N/A".to_string(),
-                Some(v) if matches!(v, Value::Null) => "N/A".to_string(),
+                None | Some(Value::Null) => "N/A".to_string(),
                 Some(v) => display(v),
             };
             if cert_val.as_deref() != Some(manifest_cmp.as_str()) {
@@ -610,8 +671,7 @@ pub fn certificate_number_text(raw: Option<&str>) -> Option<f64> {
 /// `_certificate_number` for a JSON value (`str(raw)` first).
 pub fn certificate_number(raw: Option<&Value>) -> Option<f64> {
     match raw {
-        None => None,
-        Some(v) if matches!(v, Value::Null) => None,
+        None | Some(Value::Null) => None,
         Some(v) => certificate_number_text(Some(&display(v))),
     }
 }
@@ -634,7 +694,11 @@ pub fn certificate_requirement_authority(benchmark: &Value) -> Option<String> {
 }
 
 /// `certificate_waived`.
-pub fn certificate_waived(task_class: &str, verdict: Option<&Value>, authority: Option<&str>) -> bool {
+pub fn certificate_waived(
+    task_class: &str,
+    verdict: Option<&Value>,
+    authority: Option<&str>,
+) -> bool {
     task_class == "full_benchmark"
         && eq_str(verdict, "PASS")
         && authority.is_some_and(|a| CERTIFICATE_NON_ISSUING_AUTHORITIES.contains(&a))
@@ -647,7 +711,10 @@ pub fn required_evidence_for(
     verdict: Option<&Value>,
     authority: Option<&str>,
 ) -> Vec<String> {
-    let mut required: Vec<String> = base_required_evidence(task_class).iter().map(|s| s.to_string()).collect();
+    let mut required: Vec<String> = base_required_evidence(task_class)
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     let cond = conditions.filter(|c| c.is_truthy());
     let cget = |k: &str| cond.and_then(|c| get(c, k));
     if task_class == "harness_change" && is_true(cget("actual_trial")) {
@@ -656,24 +723,33 @@ pub fn required_evidence_for(
     if task_class == "read_only_audit" && is_true(cget("report_requested")) {
         required.push("report".into());
     }
-    if task_class == "full_benchmark" && eq_str(verdict, "PASS") && !certificate_waived(task_class, verdict, authority) {
+    if task_class == "full_benchmark"
+        && eq_str(verdict, "PASS")
+        && !certificate_waived(task_class, verdict, authority)
+    {
         required.push("certificate".into());
     }
     required
 }
 
+pub type BenchVerdictRows = Vec<(&'static str, Option<String>)>;
+
 /// `bench_report_verdict_table` -> (table as ordered (field, value), state).
-pub fn bench_report_verdict_table(text: Option<&str>) -> (Option<Vec<(&'static str, Option<String>)>>, String) {
+pub fn bench_report_verdict_table(text: Option<&str>) -> (Option<BenchVerdictRows>, String) {
     let text = match text {
         None => return (None, "unparseable(본문이 UTF-8 문자열이 아니다)".into()),
         Some(t) => t,
     };
     let lines = pytext::splitlines(text);
-    let start = match lines.iter().position(|ln| pytext::strip(ln).starts_with(BENCH_REPORT_VERDICT_SECTION_PREFIX)) {
+    let start = match lines
+        .iter()
+        .position(|ln| pytext::strip(ln).starts_with(BENCH_REPORT_VERDICT_SECTION_PREFIX))
+    {
         None => return (None, "absent(판정 절 없음)".into()),
         Some(i) => i,
     };
-    let rows: [(&str, &'static str); 2] = [("verdict", "verdict"), ("루브릭 권한", "rubric_authority")];
+    let rows: [(&str, &'static str); 2] =
+        [("verdict", "verdict"), ("루브릭 권한", "rubric_authority")];
     let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
     for ln in &lines[start + 1..] {
         let stripped = pytext::strip(ln);
@@ -683,7 +759,11 @@ pub fn bench_report_verdict_table(text: Option<&str>) -> (Option<Vec<(&'static s
         if !stripped.starts_with('|') {
             continue;
         }
-        let cells: Vec<&str> = stripped.trim_matches('|').split('|').map(pytext::strip).collect();
+        let cells: Vec<&str> = stripped
+            .trim_matches('|')
+            .split('|')
+            .map(pytext::strip)
+            .collect();
         if cells.len() < 2 {
             continue;
         }
@@ -692,21 +772,40 @@ pub fn bench_report_verdict_table(text: Option<&str>) -> (Option<Vec<(&'static s
             Some((_, f)) => *f,
         };
         if out.iter().any(|(f, _)| *f == field) {
-            return (None, format!("unparseable(판정 표에 {} 행이 두 번 있다)", repr(cells[0])));
+            return (
+                None,
+                format!("unparseable(판정 표에 {} 행이 두 번 있다)", repr(cells[0])),
+            );
         }
         let value = pytext::strip(pytext::strip(cells[1]).trim_matches('*'));
         let up = value.to_uppercase();
-        out.push((field, if up.is_empty() || up == "N/A" { None } else { Some(value.to_string()) }));
+        out.push((
+            field,
+            if up.is_empty() || up == "N/A" {
+                None
+            } else {
+                Some(value.to_string())
+            },
+        ));
     }
-    let missing: Vec<&str> = rows.iter().filter(|(_, f)| !out.iter().any(|(g, _)| g == f)).map(|(k, _)| *k).collect();
+    let missing: Vec<&str> = rows
+        .iter()
+        .filter(|(_, f)| !out.iter().any(|(g, _)| g == f))
+        .map(|(k, _)| *k)
+        .collect();
     if !missing.is_empty() {
-        return (None, format!("unparseable(판정 표에 {} 행이 없다)", repr_list(&missing)));
+        return (
+            None,
+            format!("unparseable(판정 표에 {} 행이 없다)", repr_list(&missing)),
+        );
     }
     (Some(out), "parsed".into())
 }
 
 fn table_get<'a>(t: &'a [(&'static str, Option<String>)], k: &str) -> Option<&'a str> {
-    t.iter().find(|(f, _)| *f == k).and_then(|(_, v)| v.as_deref())
+    t.iter()
+        .find(|(f, _)| *f == k)
+        .and_then(|(_, v)| v.as_deref())
 }
 
 fn table_repr(t: &Option<Vec<(&'static str, Option<String>)>>) -> String {
@@ -715,7 +814,13 @@ fn table_repr(t: &Option<Vec<(&'static str, Option<String>)>>) -> String {
         Some(rows) => {
             let parts: Vec<String> = rows
                 .iter()
-                .map(|(k, v)| format!("{}: {}", repr(k), v.as_deref().map(repr).unwrap_or_else(|| "None".into())))
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        repr(k),
+                        v.as_deref().map(repr).unwrap_or_else(|| "None".into())
+                    )
+                })
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
@@ -734,7 +839,9 @@ pub struct ManifestRubric {
 }
 
 fn strip_str_or_empty(v: Option<&Value>) -> String {
-    as_str(v).map(|x| pytext::strip(&x).to_string()).unwrap_or_default()
+    as_str(v)
+        .map(|x| pytext::strip(&x).to_string())
+        .unwrap_or_default()
 }
 
 pub fn manifest_rubric_contract(benchmark: &Value) -> ManifestRubric {
@@ -802,7 +909,11 @@ pub fn manifest_rubric_contract(benchmark: &Value) -> ManifestRubric {
         ));
     }
     let ps = strip_str_or_empty(get(benchmark, "primary_source"));
-    out.primary_source = if ps.is_empty() { None } else { Some(ps.clone()) };
+    out.primary_source = if ps.is_empty() {
+        None
+    } else {
+        Some(ps.clone())
+    };
     if ps.is_empty() || ps.to_uppercase() == "N/A" {
         problems.push((
             "MANIFEST_RUBRIC_SOURCE_MISSING".to_string(),
@@ -828,7 +939,8 @@ fn read_json_file(p: &Path) -> Result<Value, String> {
         _ => "OSError".to_string(),
     })?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "UnicodeDecodeError".to_string())?;
-    agent_runtime_support::serde_json::from_str::<Value>(text).map_err(|_| "JSONDecodeError".to_string())
+    agent_runtime_support::serde_json::from_str::<Value>(text)
+        .map_err(|_| "JSONDecodeError".to_string())
 }
 
 /// Python `Path.resolve()` (non-strict).
@@ -836,7 +948,9 @@ pub fn resolve_lenient(p: &Path) -> PathBuf {
     let abs = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(p)
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(p)
     };
     if let Ok(c) = std::fs::canonicalize(&abs) {
         return c;
@@ -854,7 +968,11 @@ pub fn resolve_lenient(p: &Path) -> PathBuf {
                 let cand = out.join(n);
                 match std::fs::read_link(&cand) {
                     Ok(target) => {
-                        let t = if target.is_absolute() { target } else { out.join(target) };
+                        let t = if target.is_absolute() {
+                            target
+                        } else {
+                            out.join(target)
+                        };
                         if let Ok(c2) = std::fs::canonicalize(&t) {
                             out = c2;
                         } else {
@@ -920,16 +1038,22 @@ fn simlog_terminated(repo_root: &Path, manifest_dir: &Path, rel_path: &str) -> (
             }
         }
     }
-    let key = |p: &PathBuf| p.to_string_lossy().split('/').map(|x| x.to_string()).collect::<Vec<_>>();
+    let key = |p: &PathBuf| {
+        p.to_string_lossy()
+            .split('/')
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+    };
     first.sort_by_key(key);
     second.sort_by_key(key);
     for m in first.iter().chain(second.iter()) {
-        if let Ok(doc) = read_json_file(m) {
-            if let Value::Object(d) = doc {
-                if d.contains_key("measurement_ok") {
-                    let name = m.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    return (true, format!("bench vault: {name} 이 측정 종결을 말한다"));
-                }
+        if let Ok(Value::Object(d)) = read_json_file(m) {
+            if d.contains_key("measurement_ok") {
+                let name = m
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                return (true, format!("bench vault: {name} 이 측정 종결을 말한다"));
             }
         }
     }
@@ -950,7 +1074,10 @@ pub struct Env {
 
 impl Env {
     pub fn script_dir(&self) -> PathBuf {
-        self.script.parent().map(Path::to_path_buf).unwrap_or_default()
+        self.script
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
     }
     /// `Path(__file__).resolve().parents[3]`.
     pub fn repo_of_script(&self) -> PathBuf {
@@ -1003,16 +1130,23 @@ pub struct Exit {
 /// `_emit_with_schema`: set exit_code, self-validate, render. Err = the internal-bug RuntimeError text.
 pub fn emit_with_schema(mut obj: Value, exit_code: i32, schema: &Value) -> Result<Exit, String> {
     dict_set(&mut obj, "exit_code", json_int(i64::from(exit_code)));
-    let violations = validate_against_schema(&obj, schema).map_err(|e| format!("{}: {}", e.class, e.message))?;
+    let violations =
+        validate_against_schema(&obj, schema).map_err(|e| format!("{}: {}", e.class, e.message))?;
     if !violations.is_empty() {
         let title = as_str(get(schema, "title")).unwrap_or_else(|| "?".into());
-        let joined: Vec<String> = violations.iter().map(|(c, m)| format!("{c}: {m}")).collect();
+        let joined: Vec<String> = violations
+            .iter()
+            .map(|(c, m)| format!("{c}: {m}"))
+            .collect();
         return Err(format!(
             "completion_gate: internal bug -- own output violates {title}.schema.json: {}",
             joined.join("; ")
         ));
     }
-    Ok(Exit { stdout: dumps_sorted(&obj) + "\n", code: exit_code })
+    Ok(Exit {
+        stdout: dumps_sorted(&obj) + "\n",
+        code: exit_code,
+    })
 }
 
 type R = Result<Exit, String>;
@@ -1042,7 +1176,12 @@ pub fn bare_result(code: &str, message: &str) -> Value {
         .v()
 }
 
-pub fn authorize_bare_result(mode: Option<&str>, action: Option<&str>, code: &str, message: &str) -> Value {
+pub fn authorize_bare_result(
+    mode: Option<&str>,
+    action: Option<&str>,
+    code: &str,
+    message: &str,
+) -> Value {
     D::new()
         .put("schema_version", json_int(SCHEMA_VERSION))
         .put("mode", opt_s(mode))
@@ -1068,14 +1207,20 @@ fn read_manifest_text(path_arg: &str) -> Result<String, LoadErr> {
         Err(e) => {
             let code = e.raw_os_error().unwrap_or(libc::EIO);
             return Err(match code {
-                libc::ENOENT => LoadErr { code: "MANIFEST_FILE_NOT_FOUND", message: format!("manifest file not found: {shown}") },
+                libc::ENOENT => LoadErr {
+                    code: "MANIFEST_FILE_NOT_FOUND",
+                    message: format!("manifest file not found: {shown}"),
+                },
                 libc::EISDIR => LoadErr {
                     code: "MANIFEST_IS_A_DIRECTORY",
                     message: format!("manifest path is a directory, not a file: {shown}"),
                 },
                 _ => LoadErr {
                     code: "MANIFEST_IO_ERROR",
-                    message: format!("could not read manifest file {shown}: {}", fsx::os_error_text(code, &shown)),
+                    message: format!(
+                        "could not read manifest file {shown}: {}",
+                        fsx::os_error_text(code, &shown)
+                    ),
                 },
             });
         }
@@ -1089,7 +1234,10 @@ fn read_manifest_text(path_arg: &str) -> Result<String, LoadErr> {
 fn parse_manifest_json(text: &str) -> Result<Value, Result<LoadErr, String>> {
     match agent_runtime_support::serde_json::from_str::<Value>(text) {
         Ok(v) => Ok(v),
-        Err(e) => Err(Ok(LoadErr { code: "MANIFEST_INVALID_JSON", message: format!("manifest is not valid JSON: {e}") })),
+        Err(e) => Err(Ok(LoadErr {
+            code: "MANIFEST_INVALID_JSON",
+            message: format!("manifest is not valid JSON: {e}"),
+        })),
     }
 }
 
@@ -1162,16 +1310,32 @@ pub fn is_valid_utc_timestamp(v: Option<&Value>) -> bool {
         return false;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let dim = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(mo - 1) as usize];
+    let dim = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(mo - 1) as usize];
     (1..=dim).contains(&d)
 }
 
 fn ascii_token(t: &str, extra: &[u8]) -> bool {
-    t.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+    t.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
 }
 
 fn first_alnum(t: &str) -> bool {
-    t.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
+    t.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphanumeric())
 }
 
 fn propagation_scope_error(scope: &Value) -> Option<(&'static str, &'static str)> {
@@ -1179,18 +1343,28 @@ fn propagation_scope_error(scope: &Value) -> Option<(&'static str, &'static str)
     let ssh_host = as_str(get(scope, "ssh_host")).unwrap_or_default();
     let work_dir = as_str(get(scope, "work_dir")).unwrap_or_default();
     if !(first_alnum(&node_id) && ascii_token(&node_id, b"._-")) {
-        return Some(("PROPAGATION_AUTHORIZATION_NODE_ID_INVALID", "node_id must contain no whitespace or shell metacharacters"));
+        return Some((
+            "PROPAGATION_AUTHORIZATION_NODE_ID_INVALID",
+            "node_id must contain no whitespace or shell metacharacters",
+        ));
     }
     let host_ok = match ssh_host.split_once('@') {
-        Some((u, h)) => first_alnum(u) && ascii_token(u, b"._-") && first_alnum(h) && ascii_token(h, b".-"),
+        Some((u, h)) => {
+            first_alnum(u) && ascii_token(u, b"._-") && first_alnum(h) && ascii_token(h, b".-")
+        }
         None => false,
     };
     if !host_ok || ssh_host.contains("..") {
-        return Some(("PROPAGATION_AUTHORIZATION_SSH_HOST_INVALID", "ssh_host must be a normalized user@host token"));
+        return Some((
+            "PROPAGATION_AUTHORIZATION_SSH_HOST_INVALID",
+            "ssh_host must be a normalized user@host token",
+        ));
     }
     let wd_ok = work_dir.starts_with('/')
         && work_dir.len() > 1
-        && work_dir[1..].split('/').all(|seg| !seg.is_empty() && ascii_token(seg, b"._-"));
+        && work_dir[1..]
+            .split('/')
+            .all(|seg| !seg.is_empty() && ascii_token(seg, b"._-"));
     if !wd_ok
         || work_dir.contains("//")
         || work_dir.contains("/./")
@@ -1198,22 +1372,30 @@ fn propagation_scope_error(scope: &Value) -> Option<(&'static str, &'static str)
         || work_dir.ends_with("/.")
         || work_dir.ends_with("/..")
     {
-        return Some(("PROPAGATION_AUTHORIZATION_WORK_DIR_INVALID", "work_dir must be a normalized non-root absolute safe path"));
+        return Some((
+            "PROPAGATION_AUTHORIZATION_WORK_DIR_INVALID",
+            "work_dir must be a normalized non-root absolute safe path",
+        ));
     }
-    let expected: Value = if get(scope, "c22_b_source_commit").is_some() || eq_str(get(scope, "topology"), "single") {
+    let expected: Value = if get(scope, "c22_b_source_commit").is_some()
+        || eq_str(get(scope, "topology"), "single")
+    {
         list_s(&["overlay"])
     } else {
         list_s(&["band2", "overlay"])
     };
     if !get(scope, "planes").is_some_and(|p| py_eq(p, &expected)) {
-        return Some(("PROPAGATION_AUTHORIZATION_PLANES_INVALID", "planes must be canonical for topology"));
+        return Some((
+            "PROPAGATION_AUTHORIZATION_PLANES_INVALID",
+            "planes must be canonical for topology",
+        ));
     }
     None
 }
 
 fn propagation_scope_atoms(scope: &Value) -> Vec<String> {
     let f = |k: &str| get(scope, k).map(display).unwrap_or_default();
-    let planes: Vec<String> = match get(scope, "planes").map(|p| p) {
+    let planes: Vec<String> = match get(scope, "planes") {
         Some(Value::Array(items)) => items.iter().map(display).collect(),
         _ => vec![],
     };
@@ -1225,7 +1407,10 @@ fn propagation_scope_atoms(scope: &Value) -> Vec<String> {
         format!("propagation_planes: {}", planes.join(",")),
     ];
     if get(scope, "c22_b_source_commit").is_some() {
-        atoms.push(format!("propagation_c22_b_source_commit: {}", f("c22_b_source_commit")));
+        atoms.push(format!(
+            "propagation_c22_b_source_commit: {}",
+            f("c22_b_source_commit")
+        ));
     }
     atoms
 }
@@ -1287,8 +1472,14 @@ fn plan_path_reason(status: &str) -> &'static str {
 
 /// `(task_class_echo, identity_echo)`.
 fn echo(manifest: &Value) -> (Value, Value) {
-    let tc = get(manifest, "task_class").filter(|v| matches!(v, Value::String(_))).cloned().unwrap_or(Value::Null);
-    let id = get(manifest, "identity").filter(|v| matches!(v, Value::Object(_))).cloned().unwrap_or(Value::Null);
+    let tc = get(manifest, "task_class")
+        .filter(|v| matches!(v, Value::String(_)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let id = get(manifest, "identity")
+        .filter(|v| matches!(v, Value::Object(_)))
+        .cloned()
+        .unwrap_or(Value::Null);
     (tc, id)
 }
 
@@ -1343,10 +1534,22 @@ fn open_dir(p: &Path) -> Result<Fd, i32> {
 }
 
 /// The `authorize --mode experimental` body.
-fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg: &str, repo_root: &Path) -> R {
+fn authorize_experimental(
+    sch: &Schemas,
+    mode: &str,
+    action: &str,
+    manifest_arg: &str,
+    repo_root: &Path,
+) -> R {
     let manifest = match load_manifest(manifest_arg) {
         Ok(m) => m,
-        Err(Ok(e)) => return emit_authorization(sch, authorize_bare_result(Some(mode), Some(action), e.code, &e.message), 2),
+        Err(Ok(e)) => {
+            return emit_authorization(
+                sch,
+                authorize_bare_result(Some(mode), Some(action), e.code, &e.message),
+                2,
+            )
+        }
         Err(Err(fatal)) => return Err(fatal),
     };
     let sv = shape_violations(&manifest, &sch.work)?;
@@ -1371,8 +1574,13 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
     }
     let task_class = get(&manifest, "task_class").cloned().unwrap_or(Value::Null);
     let identity = get(&manifest, "identity").cloned().unwrap_or(Value::Null);
-    let evidence = get(&manifest, "evidence").filter(|e| e.is_truthy()).cloned().unwrap_or(Value::Object(Map::new()));
-    let ea = get(&manifest, "execution_approval").filter(|v| !matches!(v, Value::Null)).cloned();
+    let evidence = get(&manifest, "evidence")
+        .filter(|e| e.is_truthy())
+        .cloned()
+        .unwrap_or(Value::Object(Map::new()));
+    let ea = get(&manifest, "execution_approval")
+        .filter(|v| !matches!(v, Value::Null))
+        .cloned();
     let mut rs = Reasons::default();
     let fail = |rs: &Reasons, code: i32| {
         emit_authorization(
@@ -1391,37 +1599,60 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             code,
         )
     };
-    let pa = get(&manifest, "propagation_authorization").filter(|v| !matches!(v, Value::Null)).cloned();
+    let pa = get(&manifest, "propagation_authorization")
+        .filter(|v| !matches!(v, Value::Null))
+        .cloned();
     let pa_active = action == "sync_to_sub" && pa.is_some();
     if pa_active {
         let pa = pa.as_ref().unwrap();
         let ea = match &ea {
             None => {
-                rs.add("PROPAGATION_AUTHORIZATION_EXECUTION_APPROVAL_ABSENT", "propagation_authorization requires a verified execution_approval");
+                rs.add(
+                    "PROPAGATION_AUTHORIZATION_EXECUTION_APPROVAL_ABSENT",
+                    "propagation_authorization requires a verified execution_approval",
+                );
                 return fail(&rs, 1);
             }
             Some(e) => e,
         };
         if !is_valid_utc_timestamp(get(pa, "approved_utc")) {
-            rs.add("PROPAGATION_AUTHORIZATION_TIMESTAMP_INVALID", "propagation_authorization.approved_utc is not a valid UTC timestamp");
+            rs.add(
+                "PROPAGATION_AUTHORIZATION_TIMESTAMP_INVALID",
+                "propagation_authorization.approved_utc is not a valid UTC timestamp",
+            );
             return fail(&rs, 2);
         }
         if let Some((c, m)) = propagation_scope_error(pa) {
             rs.add(c, m);
             return fail(&rs, 2);
         }
-        if !py_eq(get(pa, "approved_utc").unwrap_or(&Value::Null), get(ea, "approved_at_utc").unwrap_or(&Value::Null)) {
-            rs.add("PROPAGATION_AUTHORIZATION_TIMESTAMP_MISMATCH", "propagation authorization time must equal execution approval time");
+        if !py_eq(
+            get(pa, "approved_utc").unwrap_or(&Value::Null),
+            get(ea, "approved_at_utc").unwrap_or(&Value::Null),
+        ) {
+            rs.add(
+                "PROPAGATION_AUTHORIZATION_TIMESTAMP_MISMATCH",
+                "propagation authorization time must equal execution approval time",
+            );
             return fail(&rs, 2);
         }
-        if !py_eq(get(pa, "topology").unwrap_or(&Value::Null), get(&identity, "topology").unwrap_or(&Value::Null)) {
-            rs.add("PROPAGATION_AUTHORIZATION_TOPOLOGY_MISMATCH", "propagation_authorization.topology must equal identity.topology");
+        if !py_eq(
+            get(pa, "topology").unwrap_or(&Value::Null),
+            get(&identity, "topology").unwrap_or(&Value::Null),
+        ) {
+            rs.add(
+                "PROPAGATION_AUTHORIZATION_TOPOLOGY_MISMATCH",
+                "propagation_authorization.topology must equal identity.topology",
+            );
             return fail(&rs, 2);
         }
     }
     let ea = match ea {
         None => {
-            rs.add("EXECUTION_APPROVAL_ABSENT", "manifest has no execution_approval or approved propagation_authorization block");
+            rs.add(
+                "EXECUTION_APPROVAL_ABSENT",
+                "manifest has no execution_approval or approved propagation_authorization block",
+            );
             return fail(&rs, 1);
         }
         Some(e) => e,
@@ -1430,7 +1661,10 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
     if is_absolute_path_string(&plan_path) {
         rs.add(
             "EXECUTION_APPROVAL_PLAN_PATH_ABSOLUTE",
-            format!("execution_approval.plan_path {} must be relative to the manifest, not absolute", repr(&plan_path)),
+            format!(
+                "execution_approval.plan_path {} must be relative to the manifest, not absolute",
+                repr(&plan_path)
+            ),
         );
         return fail(&rs, 2);
     }
@@ -1450,15 +1684,26 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             if !py_eq(pp, &s(&plan_path)) {
                 rs.add(
                     "EXECUTION_APPROVAL_PLAN_PATH_MISMATCH",
-                    format!("execution_approval.plan_path {} does not match evidence.plan.path {}", repr(&plan_path), pp.repr()),
+                    format!(
+                        "execution_approval.plan_path {} does not match evidence.plan.path {}",
+                        repr(&plan_path),
+                        pp.repr()
+                    ),
                 );
                 return fail(&rs, 2);
             }
         }
     }
-    let root_fd = open_dir(repo_root)
-        .map_err(|e| format!("cannot open the repository root: {}", fsx::os_error_text(e, &repo_root.to_string_lossy())))?;
-    let manifest_dir = resolve_lenient(Path::new(&pytext::pure_path_str(manifest_arg))).parent().map(Path::to_path_buf).unwrap_or_default();
+    let root_fd = open_dir(repo_root).map_err(|e| {
+        format!(
+            "cannot open the repository root: {}",
+            fsx::os_error_text(e, &repo_root.to_string_lossy())
+        )
+    })?;
+    let manifest_dir = resolve_lenient(Path::new(&pytext::pure_path_str(manifest_arg)))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let r = resolve_and_stat_evidence(&root_fd, repo_root, &manifest_dir, &plan_path, false, true);
     drop(root_fd);
     if !r.ok() {
@@ -1473,14 +1718,23 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
         return fail(&rs, 2);
     }
     if !eq_str(get(&ea, "plan_sha256"), r.sha256.as_deref().unwrap_or("")) {
-        rs.add("EXECUTION_APPROVAL_PLAN_DIGEST_MISMATCH", "execution_approval.plan_sha256 does not match the resolved plan bytes");
+        rs.add(
+            "EXECUTION_APPROVAL_PLAN_DIGEST_MISMATCH",
+            "execution_approval.plan_sha256 does not match the resolved plan bytes",
+        );
         return fail(&rs, 2);
     }
     let mut expected: Vec<String> = vec![
-        format!("approved_by: {}", get(&ea, "approved_by").map(display).unwrap_or_default()),
-        format!("approved_at_utc: {}", get(&ea, "approved_at_utc").map(display).unwrap_or_default()),
+        format!(
+            "approved_by: {}",
+            get(&ea, "approved_by").map(display).unwrap_or_default()
+        ),
+        format!(
+            "approved_at_utc: {}",
+            get(&ea, "approved_at_utc").map(display).unwrap_or_default()
+        ),
     ];
-    let allowed: Vec<Value> = match get(&ea, "allowed_actions").map(|x| x) {
+    let allowed: Vec<Value> = match get(&ea, "allowed_actions") {
         Some(Value::Array(items)) => items.clone(),
         _ => vec![],
     };
@@ -1498,12 +1752,18 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
     let plan_bytes = match r.content_bytes {
         Some(b) => b,
         None => {
-            rs.add("EXECUTION_APPROVAL_PLAN_PATH_UNREADABLE", "resolved plan produced no content bytes to verify the approval anchor against");
+            rs.add(
+                "EXECUTION_APPROVAL_PLAN_PATH_UNREADABLE",
+                "resolved plan produced no content bytes to verify the approval anchor against",
+            );
             return fail(&rs, 2);
         }
     };
     if std::str::from_utf8(&plan_bytes).is_err() {
-        rs.add("EXECUTION_APPROVAL_PLAN_UTF8_INVALID", "execution approval plan must be valid UTF-8");
+        rs.add(
+            "EXECUTION_APPROVAL_PLAN_UTF8_INVALID",
+            "execution approval plan must be valid UTF-8",
+        );
         return fail(&rs, 2);
     }
     let anchor = as_str(get(&ea, "approval_anchor")).unwrap_or_default();
@@ -1515,7 +1775,10 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
         return fail(&rs, 2);
     }
     if !is_true(get(&ea, "approved")) {
-        rs.add("EXECUTION_APPROVAL_NOT_APPROVED", "execution_approval.approved is not true");
+        rs.add(
+            "EXECUTION_APPROVAL_NOT_APPROVED",
+            "execution_approval.approved is not true",
+        );
         return fail(&rs, 1);
     }
     if !allowed.iter().any(|a| py_eq(a, &s(action))) {
@@ -1529,7 +1792,9 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
         );
         return fail(&rs, 1);
     }
-    if pa_active && !get(pa.as_ref().unwrap(), "approval_atoms").is_some_and(|x| py_eq(x, &expected_v)) {
+    if pa_active
+        && !get(pa.as_ref().unwrap(), "approval_atoms").is_some_and(|x| py_eq(x, &expected_v))
+    {
         rs.add(
             "PROPAGATION_AUTHORIZATION_APPROVAL_ATOMS_MISMATCH",
             "propagation_authorization.approval_atoms must exactly repeat execution_approval approval atoms",
@@ -1548,7 +1813,10 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             .put("reason_codes", Value::Array(vec![]))
             .put("messages", D::new().v())
             .put("identity", identity.clone())
-            .put("propagation_scope", if pa_active { pa.unwrap() } else { Value::Null })
+            .put(
+                "propagation_scope",
+                if pa_active { pa.unwrap() } else { Value::Null },
+            )
             .v(),
         0,
     )
@@ -1561,7 +1829,9 @@ pub fn run_capture(
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::process::Stdio;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
@@ -1590,23 +1860,43 @@ pub fn run_capture(
     let o = to.join().unwrap_or_default();
     let e = te.join().unwrap_or_default();
     use std::os::unix::process::ExitStatusExt;
-    let code = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
+    let code = status
+        .code()
+        .unwrap_or_else(|| -status.signal().unwrap_or(0));
     Ok((code, o, e))
 }
 
 /// The `authorize --mode promotion` body: run this program's own `verify` as a read-only child.
-fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manifest_arg: &str, repo_root: &Path) -> R {
+fn authorize_promotion(
+    sch: &Schemas,
+    env: &Env,
+    mode: &str,
+    action: &str,
+    manifest_arg: &str,
+    repo_root: &Path,
+) -> R {
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg0(&env.argv0);
-    cmd.args(["verify", "--manifest", &pytext::pure_path_str(manifest_arg), "--repo-root", &repo_root.to_string_lossy()]);
+    cmd.args([
+        "verify",
+        "--manifest",
+        &pytext::pure_path_str(manifest_arg),
+        "--repo-root",
+        &repo_root.to_string_lossy(),
+    ]);
     let (rc, out, err) = match run_capture(cmd, 120) {
         Ok(x) => x,
         Err(e) => {
             return emit_authorization(
                 sch,
-                authorize_bare_result(Some(mode), Some(action), "PROMOTION_GATE_VERIFY_UNAVAILABLE", &format!("could not execute internal verify evaluation: {e}")),
+                authorize_bare_result(
+                    Some(mode),
+                    Some(action),
+                    "PROMOTION_GATE_VERIFY_UNAVAILABLE",
+                    &format!("could not execute internal verify evaluation: {e}"),
+                ),
                 2,
             )
         }
@@ -1634,16 +1924,19 @@ fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manif
         }
     };
     let (tc, id) = echo(&verify_out);
-    let mut verify_codes: Vec<String> = match get(&verify_out, "reason_codes").map(|x| x) {
+    let mut verify_codes: Vec<String> = match get(&verify_out, "reason_codes") {
         Some(Value::Array(items)) => items.iter().filter_map(|x| as_str(Some(x))).collect(),
         _ => vec![],
     };
-    let verify_messages: Map<String, Value> = match get(&verify_out, "messages").map(|x| x) {
+    let verify_messages: Map<String, Value> = match get(&verify_out, "messages") {
         Some(Value::Object(d)) => d.clone(),
         _ => Map::new(),
     };
     let exit_is = |n: i64| get(&verify_out, "exit_code").is_some_and(|x| py_eq(x, &json_int(n)));
-    let eligible = rc == 0 && exit_is(0) && eq_str(get(&verify_out, "state"), "promotion-ready") && is_true(get(&verify_out, "eligible_for_promotion"));
+    let eligible = rc == 0
+        && exit_is(0)
+        && eq_str(get(&verify_out, "state"), "promotion-ready")
+        && is_true(get(&verify_out, "eligible_for_promotion"));
     if eligible {
         return emit_authorization(
             sch,
@@ -1662,9 +1955,14 @@ fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manif
         );
     }
     let invalid = rc == 2 || exit_is(2);
-    let wrap_code = if invalid { "PROMOTION_GATE_INVALID_MANIFEST" } else { "PROMOTION_GATE_NOT_ELIGIBLE" };
+    let wrap_code = if invalid {
+        "PROMOTION_GATE_INVALID_MANIFEST"
+    } else {
+        "PROMOTION_GATE_NOT_ELIGIBLE"
+    };
     let wrap_message = if invalid {
-        "underlying verify evaluation reported invalid input -- see other reason codes for detail".to_string()
+        "underlying verify evaluation reported invalid input -- see other reason codes for detail"
+            .to_string()
     } else {
         format!(
             "underlying verify state={} eligible_for_promotion={} -- promotion side effects blocked",
@@ -1714,14 +2012,23 @@ fn authorize_tripwire_failure(env: &Env, repo_root: &Path) -> Result<Option<Stri
         return Ok(None);
     }
     let mut cmd = std::process::Command::new("bash");
-    cmd.arg(&selftest).arg("--tripwires-only").current_dir(repo_root);
-    let (rc, out, err) = run_capture(cmd, 120).map_err(|e| format!("subprocess.TimeoutExpired: {e}"))?;
+    cmd.arg(&selftest)
+        .arg("--tripwires-only")
+        .current_dir(repo_root);
+    let (rc, out, err) =
+        run_capture(cmd, 120).map_err(|e| format!("subprocess.TimeoutExpired: {e}"))?;
     if rc == 0 {
         return Ok(None);
     }
-    let text = if !err.is_empty() { String::from_utf8_lossy(&err).into_owned() } else { String::from_utf8_lossy(&out).into_owned() };
+    let text = if !err.is_empty() {
+        String::from_utf8_lossy(&err).into_owned()
+    } else {
+        String::from_utf8_lossy(&out).into_owned()
+    };
     if text.is_empty() {
-        return Ok(Some(format!("runtime_selftest --tripwires-only exited {rc}")));
+        return Ok(Some(format!(
+            "runtime_selftest --tripwires-only exited {rc}"
+        )));
     }
     let stripped = pytext::strip(&text);
     match pytext::splitlines(stripped).last() {
@@ -1731,7 +2038,14 @@ fn authorize_tripwire_failure(env: &Env, repo_root: &Path) -> Result<Option<Stri
 }
 
 /// `cmd_authorize`.
-pub fn cmd_authorize(sch: &Schemas, env: &Env, mode: &str, action: &str, manifest: &str, repo_root_arg: Option<&str>) -> R {
+pub fn cmd_authorize(
+    sch: &Schemas,
+    env: &Env,
+    mode: &str,
+    action: &str,
+    manifest: &str,
+    repo_root_arg: Option<&str>,
+) -> R {
     let repo_root = match repo_root_arg.filter(|r| !r.is_empty()) {
         Some(r) => resolve_lenient(Path::new(r)),
         None => match find_repo_root(&env.script) {
@@ -1753,7 +2067,12 @@ pub fn cmd_authorize(sch: &Schemas, env: &Env, mode: &str, action: &str, manifes
     if let Some(f) = authorize_tripwire_failure(env, &repo_root)? {
         return emit_authorization(
             sch,
-            authorize_bare_result(Some(mode), Some(action), "TRIPWIRE_FAILED", &format!("pre-side-effect tripwire failed: {f}")),
+            authorize_bare_result(
+                Some(mode),
+                Some(action),
+                "TRIPWIRE_FAILED",
+                &format!("pre-side-effect tripwire failed: {f}"),
+            ),
             2,
         );
     }
@@ -1781,11 +2100,17 @@ fn sibling_certificates_with_key(
     for p in dir_parts {
         dir_path.push(p);
     }
-    let names = match fsx::open_path(&dir_path, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW) {
+    let names = match fsx::open_path(
+        &dir_path,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+    ) {
         Err(_) => return vec![],
         Ok(fd) => fsx::listdir_fd(fd.raw()).unwrap_or_default(),
     };
-    let mut names: Vec<String> = names.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    let mut names: Vec<String> = names
+        .iter()
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect();
     names.sort();
     let mut out = Vec::new();
     for name in names {
@@ -1817,7 +2142,11 @@ fn sibling_certificates_with_key(
 fn resolved_out(r: Option<&Resolved>) -> (Value, Value, Value) {
     match r {
         None => (Value::Null, Value::Null, Value::Null),
-        Some(r) => (opt_s(r.kind), opt_s(r.sha256.as_deref()), opt_s(r.tree_sha256.as_deref())),
+        Some(r) => (
+            opt_s(r.kind),
+            opt_s(r.sha256.as_deref()),
+            opt_s(r.tree_sha256.as_deref()),
+        ),
     }
 }
 
@@ -1875,12 +2204,27 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     let task_class = as_str(Some(&task_class_v)).unwrap_or_default();
     let identity = get(&manifest, "identity").cloned().unwrap_or(Value::Null);
     let empty = Value::Object(Map::new());
-    let evidence = get(&manifest, "evidence").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
-    let runtime = get(&manifest, "runtime").cloned().filter(|v| !matches!(v, Value::Null));
-    let capacity = get(&manifest, "capacity_rejection").cloned().filter(|v| !matches!(v, Value::Null));
-    let benchmark = get(&manifest, "benchmark").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
-    let conditions = get(&manifest, "conditions").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
-    let pii_scan = get(&manifest, "pii_scan").cloned().unwrap_or_else(|| empty.clone());
+    let evidence = get(&manifest, "evidence")
+        .filter(|e| e.is_truthy())
+        .cloned()
+        .unwrap_or_else(|| empty.clone());
+    let runtime = get(&manifest, "runtime")
+        .cloned()
+        .filter(|v| !matches!(v, Value::Null));
+    let capacity = get(&manifest, "capacity_rejection")
+        .cloned()
+        .filter(|v| !matches!(v, Value::Null));
+    let benchmark = get(&manifest, "benchmark")
+        .filter(|e| e.is_truthy())
+        .cloned()
+        .unwrap_or_else(|| empty.clone());
+    let conditions = get(&manifest, "conditions")
+        .filter(|e| e.is_truthy())
+        .cloned()
+        .unwrap_or_else(|| empty.clone());
+    let pii_scan = get(&manifest, "pii_scan")
+        .cloned()
+        .unwrap_or_else(|| empty.clone());
     let verdict = get(&benchmark, "verdict").cloned();
     let mode = get(&benchmark, "mode").cloned();
     let verdict_ref = verdict.as_ref();
@@ -1906,7 +2250,9 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     };
     let item_path = |item: Option<&Value>| -> Option<String> {
         let item = item.filter(|i| i.is_truthy())?;
-        get(item, "path").filter(|p| p.is_truthy()).and_then(|p| as_str(Some(p)))
+        get(item, "path")
+            .filter(|p| p.is_truthy())
+            .and_then(|p| as_str(Some(p)))
     };
 
     // absolute-path input contract
@@ -1916,12 +2262,19 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             if is_absolute_path_string(&p) {
                 absolute.push((
                     format!("ABSOLUTE_EVIDENCE_PATH:{key}"),
-                    format!("evidence '{key}' path {} must be relative to the manifest, not absolute", repr(&p)),
+                    format!(
+                        "evidence '{key}' path {} must be relative to the manifest, not absolute",
+                        repr(&p)
+                    ),
                 ));
             }
         }
     }
-    let gate_evidence = capacity.as_ref().and_then(|c| get(c, "gate_evidence")).filter(|g| g.is_truthy()).and_then(|g| as_str(Some(g)));
+    let gate_evidence = capacity
+        .as_ref()
+        .and_then(|c| get(c, "gate_evidence"))
+        .filter(|g| g.is_truthy())
+        .and_then(|g| as_str(Some(g)));
     if let Some(g) = &gate_evidence {
         if is_absolute_path_string(g) {
             absolute.push((
@@ -1931,7 +2284,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         }
     }
     let list_of = |v: Option<&Value>| -> Vec<Value> {
-        match v.filter(|x| x.is_truthy()).map(|x| x) {
+        match v.filter(|x| x.is_truthy()) {
             Some(Value::Array(items)) => items.clone(),
             _ => vec![],
         }
@@ -1965,7 +2318,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         return emit(sch, base_obj(&rs, &checked), 2);
     }
 
-    if truthy(get(&evidence, "certificate")) && !eq_str(verdict_ref, "PASS") && task_class != "hint_map_only" {
+    if truthy(get(&evidence, "certificate"))
+        && !eq_str(verdict_ref, "PASS")
+        && task_class != "hint_map_only"
+    {
         rs.add(
             "CERTIFICATE_PRESENT_WITHOUT_PASS_VERDICT",
             format!(
@@ -1982,20 +2338,34 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             let shown = repo_root.to_string_lossy().into_owned();
             return emit(
                 sch,
-                bare_result("REPO_ROOT_UNREADABLE", &format!("could not open repo root {shown}: {}", fsx::os_error_text(e, &shown))),
+                bare_result(
+                    "REPO_ROOT_UNREADABLE",
+                    &format!(
+                        "could not open repo root {shown}: {}",
+                        fsx::os_error_text(e, &shown)
+                    ),
+                ),
                 2,
             );
         }
     };
-    let manifest_dir = resolve_lenient(Path::new(&pytext::pure_path_str(manifest_arg))).parent().map(Path::to_path_buf).unwrap_or_default();
+    let manifest_dir = resolve_lenient(Path::new(&pytext::pure_path_str(manifest_arg)))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
 
     let requirement_authority = certificate_requirement_authority(&benchmark);
     let req_auth = requirement_authority.as_deref();
     let certificate_is_waived = certificate_waived(&task_class, verdict_ref, req_auth);
-    let required_keys = required_evidence_for(&task_class, Some(&conditions), verdict_ref, req_auth);
+    let required_keys =
+        required_evidence_for(&task_class, Some(&conditions), verdict_ref, req_auth);
 
     let mut all_keys: Vec<String> = Vec::new();
-    for k in required_keys.iter().cloned().chain(ev_items.iter().map(|(k, _)| k.clone())) {
+    for k in required_keys
+        .iter()
+        .cloned()
+        .chain(ev_items.iter().map(|(k, _)| k.clone()))
+    {
         if !all_keys.contains(&k) {
             all_keys.push(k);
         }
@@ -2012,22 +2382,41 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             }
             Some(p) => p,
         };
-        let need = key == "certificate" || (MARKDOWN_LIKE_EVIDENCE_KEYS.contains(&key.as_str()) && required_keys.contains(key));
-        let r = resolve_and_stat_evidence(&root_fd, &repo_root, &manifest_dir, &path, DIR_EVIDENCE_KEYS.contains(&key.as_str()), need);
+        let need = key == "certificate"
+            || (MARKDOWN_LIKE_EVIDENCE_KEYS.contains(&key.as_str()) && required_keys.contains(key));
+        let r = resolve_and_stat_evidence(
+            &root_fd,
+            &repo_root,
+            &manifest_dir,
+            &path,
+            DIR_EVIDENCE_KEYS.contains(&key.as_str()),
+            need,
+        );
         if r.status == "repo_escape" {
             escapes.push((
                 format!("EVIDENCE_PATH_ESCAPES_REPO:{key}"),
-                format!("evidence '{key}' path {} escapes the repo root via '..' traversal", repr(&path)),
+                format!(
+                    "evidence '{key}' path {} escapes the repo root via '..' traversal",
+                    repr(&path)
+                ),
             ));
         } else if r.status == "symlink" {
             escapes.push((
                 format!("EVIDENCE_PATH_CONTAINS_SYMLINK:{key}"),
-                format!("evidence '{key}' path {} contains a symlink at some path component", repr(&path)),
+                format!(
+                    "evidence '{key}' path {} contains a symlink at some path component",
+                    repr(&path)
+                ),
             ));
         }
         resolved.push((key.clone(), Some(r)));
     }
-    let res_get = |k: &str| -> Option<&Resolved> { resolved.iter().find(|(x, _)| x == k).and_then(|(_, r)| r.as_ref()) };
+    let res_get = |k: &str| -> Option<&Resolved> {
+        resolved
+            .iter()
+            .find(|(x, _)| x == k)
+            .and_then(|(_, r)| r.as_ref())
+    };
     let mut cr_gate: Option<Resolved> = None;
     if let Some(g) = &gate_evidence {
         let r = resolve_and_stat_evidence(&root_fd, &repo_root, &manifest_dir, g, false, false);
@@ -2056,8 +2445,14 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             "capacity_rejection.gate_evidence",
             D::new()
                 .put("required", Value::Bool(task_class == "capacity_rejection"))
-                .put("path", get(c, "gate_evidence").cloned().unwrap_or(Value::Null))
-                .put("exists", Value::Bool(cr_gate.as_ref().is_some_and(|r| r.ok())))
+                .put(
+                    "path",
+                    get(c, "gate_evidence").cloned().unwrap_or(Value::Null),
+                )
+                .put(
+                    "exists",
+                    Value::Bool(cr_gate.as_ref().is_some_and(|r| r.ok())),
+                )
                 .put("type", ty)
                 .put("sha256", sha)
                 .put("tree_sha256", tree)
@@ -2070,12 +2465,17 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     // runtime tier
     let mut runtime_ok = false;
     if task_class == "capacity_rejection" {
-        runtime_ok = capacity.as_ref().is_some_and(|c| is_true(get(c, "rejected")))
+        runtime_ok = capacity
+            .as_ref()
+            .is_some_and(|c| is_true(get(c, "rejected")))
             && cr_gate.as_ref().is_some_and(|r| r.ok());
         if !runtime_ok {
             rs.add("PRE_RUNTIME_NOT_HEALTHY", "no valid capacity_rejection substitute (rejected != true, or gate_evidence missing/unresolvable)");
         }
-    } else if task_class == "harness_change" && runtime.is_none() && !is_true(get(&conditions, "actual_trial")) {
+    } else if task_class == "harness_change"
+        && runtime.is_none()
+        && !is_true(get(&conditions, "actual_trial"))
+    {
         runtime_ok = true;
         rs.add(
             "RUNTIME_TIER_NOT_APPLICABLE",
@@ -2083,13 +2483,21 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         );
     } else {
         let rt = runtime.as_ref().filter(|r| r.is_truthy());
-        let containers = rt.map(|r| list_of(get(r, "containers"))).unwrap_or_default();
+        let containers = rt
+            .map(|r| list_of(get(r, "containers")))
+            .unwrap_or_default();
         if rt.is_none() || !is_true(rt.and_then(|r| get(r, "health_ok"))) {
             rs.add("PRE_RUNTIME_NOT_HEALTHY", "runtime.health_ok is not true");
         } else if containers.iter().any(|c| truthy(get(c, "oom_killed"))) {
-            rs.add("PRE_RUNTIME_NOT_HEALTHY", "a runtime container was oom_killed");
+            rs.add(
+                "PRE_RUNTIME_NOT_HEALTHY",
+                "a runtime container was oom_killed",
+            );
         } else if !is_true(rt.and_then(|r| get(r, "functional_smoke_passed"))) {
-            rs.add("RUNTIME_FUNCTIONAL_SMOKE_NOT_PASSED", "runtime.functional_smoke_passed is not true");
+            rs.add(
+                "RUNTIME_FUNCTIONAL_SMOKE_NOT_PASSED",
+                "runtime.functional_smoke_passed is not true",
+            );
         } else {
             match rt.and_then(|r| get_dict(r, "identity")) {
                 None => rs.add("RUNTIME_IDENTITY_MISSING", "runtime.identity is absent"),
@@ -2098,7 +2506,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     let mismatched: Vec<&str> = STRONG_IDENTITY_FIELDS
                         .iter()
                         .copied()
-                        .filter(|f| !py_eq(get(rid, f).unwrap_or(&none), get(&identity, f).unwrap_or(&none)))
+                        .filter(|f| {
+                            !py_eq(
+                                get(rid, f).unwrap_or(&none),
+                                get(&identity, f).unwrap_or(&none),
+                            )
+                        })
                         .collect();
                     if mismatched.is_empty() {
                         runtime_ok = true;
@@ -2142,7 +2555,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         let exists = r.is_some_and(|r| r.ok());
         let mut identity_checked = false;
         let mut identity_match = Value::Null;
-        let ipath = item.and_then(|i| get(i, "path")).cloned().unwrap_or(Value::Null);
+        let ipath = item
+            .and_then(|i| get(i, "path"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let ipath_repr = ipath.repr();
 
         if key == "certificate" && exists {
@@ -2156,7 +2572,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             if !parse_ok {
                 identity_ok = false;
                 identity_match = Value::Bool(false);
-                rs.add("CERTIFICATE_UNPARSEABLE", format!("certificate at {ipath_repr} is not in the recognized flat-scalar format"));
+                rs.add(
+                    "CERTIFICATE_UNPARSEABLE",
+                    format!(
+                        "certificate at {ipath_repr} is not in the recognized flat-scalar format"
+                    ),
+                );
                 certificate_output = Some(
                     D::new()
                         .put("path", ipath.clone())
@@ -2180,8 +2601,15 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                 if !mismatched.is_empty() {
                     identity_ok = false;
                     for f in &mismatched {
-                        let cert_key = CERTIFICATE_FIELD_MAP.iter().find(|(m, _)| m == f).unwrap().1;
-                        let mv = mapped.iter().find(|(m, _)| m == f).and_then(|(_, v)| v.as_deref());
+                        let cert_key = CERTIFICATE_FIELD_MAP
+                            .iter()
+                            .find(|(m, _)| m == f)
+                            .unwrap()
+                            .1;
+                        let mv = mapped
+                            .iter()
+                            .find(|(m, _)| m == f)
+                            .and_then(|(_, v)| v.as_deref());
                         rs.add(
                             format!("IDENTITY_MISMATCH:{f}"),
                             format!(
@@ -2218,11 +2646,20 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                             }
                         }
                         let cpath = as_str(Some(&ipath)).unwrap_or_default();
-                        duplicates = sibling_certificates_with_key(&root_fd, &repo_root, &manifest_dir, &cpath, rk);
+                        duplicates = sibling_certificates_with_key(
+                            &root_fd,
+                            &repo_root,
+                            &manifest_dir,
+                            &cpath,
+                            rk,
+                        );
                         if !duplicates.is_empty() {
                             identity_ok = false;
-                            let same = duplicates.iter().all(|(_, d)| Some(d.as_str()) == r.sha256.as_deref());
-                            let dpaths: Vec<&str> = duplicates.iter().map(|(p, _)| p.as_str()).collect();
+                            let same = duplicates
+                                .iter()
+                                .all(|(_, d)| Some(d.as_str()) == r.sha256.as_deref());
+                            let dpaths: Vec<&str> =
+                                duplicates.iter().map(|(p, _)| p.as_str()).collect();
                             rs.add(
                                 "CERTIFICATE_RUN_AMBIGUOUS",
                                 format!(
@@ -2245,7 +2682,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                 let cert_mode = cf.get("benchmark_mode");
                 let grade = certificate_grade(&cf);
                 let run_key_v = run_key.as_ref().map(|k| list_s(k)).unwrap_or(Value::Null);
-                let dup_v = list_s(&duplicates.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+                let dup_v = list_s(
+                    &duplicates
+                        .iter()
+                        .map(|(p, _)| p.clone())
+                        .collect::<Vec<_>>(),
+                );
                 let opt_repr = |x: Option<&str>| x.map(repr).unwrap_or_else(|| "None".into());
                 if grade == Some("lite") {
                     let mut lite_problems: Vec<(&str, String)> = vec![];
@@ -2310,16 +2752,29 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     }
                     if cert_verdict != Some("PASS") {
                         identity_ok = false;
-                        rs.add("CERTIFICATE_VERDICT_MISMATCH", format!("certificate verdict={} (must be 'PASS')", opt_repr(cert_verdict)));
+                        rs.add(
+                            "CERTIFICATE_VERDICT_MISMATCH",
+                            format!(
+                                "certificate verdict={} (must be 'PASS')",
+                                opt_repr(cert_verdict)
+                            ),
+                        );
                     }
                     if grade != Some("full") {
                         identity_ok = false;
-                        rs.add("CERTIFICATE_BENCHMARK_MODE_MISMATCH", format!("certificate benchmark_mode={} (must be 'full' or absent)", opt_repr(cert_mode)));
+                        rs.add(
+                            "CERTIFICATE_BENCHMARK_MODE_MISMATCH",
+                            format!(
+                                "certificate benchmark_mode={} (must be 'full' or absent)",
+                                opt_repr(cert_mode)
+                            ),
+                        );
                     }
                     let floor = certificate_number_text(cf.get("floor_tps"));
                     let ratio = certificate_number_text(cf.get("ratio_M_over_primary"));
                     let primary = pytext::strip(cf.get("primary_source").unwrap_or("")).to_string();
-                    let raw_auth = pytext::strip(cf.get("rubric_authority").unwrap_or("")).to_string();
+                    let raw_auth =
+                        pytext::strip(cf.get("rubric_authority").unwrap_or("")).to_string();
                     cert_rubric_ok = true;
                     if floor.is_none_or(|f| f <= 0.0) {
                         cert_rubric_ok = false;
@@ -2372,7 +2827,11 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     }
                     cert_floor = floor;
                     cert_ratio = ratio;
-                    cert_primary = if primary.is_empty() { None } else { Some(primary.clone()) };
+                    cert_primary = if primary.is_empty() {
+                        None
+                    } else {
+                        Some(primary.clone())
+                    };
                     certificate_output = Some(
                         D::new()
                             .put("path", ipath.clone())
@@ -2408,8 +2867,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                 }
                 None => manifest_dir.clone(),
             };
-            let (unreadable, broken, invalid) =
-                check_required_local_links(&root_fd, &repo_root, &base_dir, r.content_bytes.as_deref().unwrap_or(b""));
+            let (unreadable, broken, invalid) = check_required_local_links(
+                &root_fd,
+                &repo_root,
+                &base_dir,
+                r.content_bytes.as_deref().unwrap_or(b""),
+            );
             if unreadable {
                 links_ok = false;
                 rs.add(
@@ -2421,14 +2884,20 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     links_ok = false;
                     rs.add(
                         format!("EVIDENCE_BROKEN_LINK:{key}"),
-                        format!("evidence '{key}' contains broken local link target(s): {}", repr_list(&broken)),
+                        format!(
+                            "evidence '{key}' contains broken local link target(s): {}",
+                            repr_list(&broken)
+                        ),
                     );
                 }
                 if !invalid.is_empty() {
                     links_ok = false;
                     rs.add(
                         format!("EVIDENCE_INVALID_LINK:{key}"),
-                        format!("evidence '{key}' contains invalid local link target(s): {}", repr_list(&invalid)),
+                        format!(
+                            "evidence '{key}' contains invalid local link target(s): {}",
+                            repr_list(&invalid)
+                        ),
                     );
                 }
             }
@@ -2439,7 +2908,13 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             key,
             D::new()
                 .put("required", Value::Bool(required))
-                .put("path", item.filter(|i| i.is_truthy()).and_then(|i| get(i, "path")).cloned().unwrap_or(Value::Null))
+                .put(
+                    "path",
+                    item.filter(|i| i.is_truthy())
+                        .and_then(|i| get(i, "path"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
                 .put("exists", Value::Bool(exists))
                 .put("type", ty)
                 .put("sha256", sha)
@@ -2451,7 +2926,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         if required && !exists {
             all_present = false;
             let status = r.map(|r| r.status).unwrap_or("absent");
-            rs.add(format!("EVIDENCE_MISSING:{key}"), format!("required evidence '{key}' missing/unresolvable (status={status})"));
+            rs.add(
+                format!("EVIDENCE_MISSING:{key}"),
+                format!("required evidence '{key}' missing/unresolvable (status={status})"),
+            );
         } else if required && key == "simlog" && exists {
             let p = as_str(Some(&ipath)).unwrap_or_default();
             let (term, why) = simlog_terminated(&repo_root, &manifest_dir, &p);
@@ -2469,14 +2947,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     }
 
     let certificate_carried = res_get("certificate").is_some_and(|r| r.ok());
-    let report_table = || -> (Option<Vec<(&'static str, Option<String>)>>, String) {
-        match res_get("bench_report") {
-            Some(r) if r.ok() => {
-                let text = std::str::from_utf8(r.content_bytes.as_deref().unwrap_or(b"")).ok();
-                bench_report_verdict_table(text)
-            }
-            _ => (None, "absent(bench_report 미해소)".into()),
+    let report_table = || match res_get("bench_report") {
+        Some(r) if r.ok() => {
+            let text = std::str::from_utf8(r.content_bytes.as_deref().unwrap_or(b"")).ok();
+            bench_report_verdict_table(text)
         }
+        _ => (None, "absent(bench_report 미해소)".into()),
     };
     let verdict_s = verdict_ref.and_then(|v| as_str(Some(v)));
     if certificate_is_waived && !certificate_carried {
@@ -2516,9 +2992,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     }
     if task_class == "full_benchmark" && verdict_s.as_deref() == Some(OBSERVATION_ONLY_VERDICT) {
         let (table, state) = report_table();
-        let ok = table
-            .as_ref()
-            .is_some_and(|t| matches!(table_get(t, "verdict"), Some(OBSERVATION_ONLY_JUDGE_VERDICT) | Some(OBSERVATION_ONLY_VERDICT)));
+        let ok = table.as_ref().is_some_and(|t| {
+            matches!(
+                table_get(t, "verdict"),
+                Some(OBSERVATION_ONLY_JUDGE_VERDICT) | Some(OBSERVATION_ONLY_VERDICT)
+            )
+        });
         if !ok {
             all_present = false;
             rs.add(
@@ -2538,9 +3017,18 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         let tl = res_get("testlog").is_some_and(|r| r.ok());
         if !(dl || tl) {
             all_present = false;
-            rs.add("EVIDENCE_MISSING:devlog_or_testlog", "capacity_rejection requires at least one of devlog/testlog");
+            rs.add(
+                "EVIDENCE_MISSING:devlog_or_testlog",
+                "capacity_rejection requires at least one of devlog/testlog",
+            );
         }
-        or_group_key = if dl { Some("devlog") } else if tl { Some("testlog") } else { None };
+        or_group_key = if dl {
+            Some("devlog")
+        } else if tl {
+            Some("testlog")
+        } else {
+            None
+        };
     }
 
     let pii_ok = is_true(get(&pii_scan, "passed"));
@@ -2571,7 +3059,9 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             continue;
         }
         let ex = exempt.iter().find(|(k, _)| *k == p).map(|(_, r)| r);
-        if PII_EXEMPTIBLE_EVIDENCE_KEYS.contains(&key.as_str()) && ex.is_some_and(|r| eq_str(Some(r), PII_MACHINE_RAW_EXEMPTION_REASON)) {
+        if PII_EXEMPTIBLE_EVIDENCE_KEYS.contains(&key.as_str())
+            && ex.is_some_and(|r| eq_str(Some(r), PII_MACHINE_RAW_EXEMPTION_REASON))
+        {
             continue;
         }
         pii_coverage_ok = false;
@@ -2587,7 +3077,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         };
         rs.add(
             format!("PII_SCAN_COVERAGE_INCOMPLETE:{key}"),
-            format!("required evidence '{key}' path {} not present in pii_scan.scanned_paths{note}", repr(&p)),
+            format!(
+                "required evidence '{key}' path {} not present in pii_scan.scanned_paths{note}",
+                repr(&p)
+            ),
         );
     }
     if task_class == "capacity_rejection" {
@@ -2602,9 +3095,16 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         }
     }
     if !pii_ok {
-        rs.add("PII_SCAN_FAILED", "pii_scan.passed is not true -- promotion/evidence-complete side effects blocked");
+        rs.add(
+            "PII_SCAN_FAILED",
+            "pii_scan.passed is not true -- promotion/evidence-complete side effects blocked",
+        );
     }
-    let mut state = if all_present && identity_ok && links_ok && pii_ok && pii_coverage_ok { "evidence-complete" } else { "runtime-ready" };
+    let mut state = if all_present && identity_ok && links_ok && pii_ok && pii_coverage_ok {
+        "evidence-complete"
+    } else {
+        "runtime-ready"
+    };
     let capped = PROMOTION_CAPPED_TASK_CLASSES.contains(&task_class.as_str());
     if state == "evidence-complete" && capped {
         rs.add(
@@ -2621,7 +3121,11 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     let mut rubric_floor = cert_floor;
     let mut rubric_ratio = cert_ratio;
     let mut rubric_primary = cert_primary.clone();
-    let mut rubric_source: Option<&str> = if certificate_present { Some("certificate") } else { None };
+    let mut rubric_source: Option<&str> = if certificate_present {
+        Some("certificate")
+    } else {
+        None
+    };
     if certificate_output.is_none() || cert_is_lite {
         rubric_floor = None;
         rubric_ratio = None;
@@ -2643,7 +3147,9 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             }
         } else {
             for (c, m) in &mr.problems {
-                if verdict_s.as_deref() == Some(OBSERVATION_ONLY_VERDICT) && OBSERVATION_ONLY_EXPECTED_RUBRIC_GAPS.contains(&c.as_str()) {
+                if verdict_s.as_deref() == Some(OBSERVATION_ONLY_VERDICT)
+                    && OBSERVATION_ONLY_EXPECTED_RUBRIC_GAPS.contains(&c.as_str())
+                {
                     continue;
                 }
                 rs.add(c.clone(), m.clone());
@@ -2676,7 +3182,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     let src_repr = rubric_source.map(repr).unwrap_or_else(|| "None".into());
     if state == "evidence-complete" && !capped {
         if task_class == "hint_map_only" {
-            let lite_cert_ok = certificate_present && certificate_output.is_some() && cert_is_lite && cert_grade_lite_ok;
+            let lite_cert_ok = certificate_present
+                && certificate_output.is_some()
+                && cert_is_lite
+                && cert_grade_lite_ok;
             if !lite_cert_ok {
                 rs.add(
                     "HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE",
@@ -2694,13 +3203,23 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         } else if task_class != "full_benchmark" {
             rs.add(
                 "PROMOTION_REQUIRES_FULL_BENCHMARK_CLASS",
-                format!("task_class={} can never reach promotion-ready -- only 'full_benchmark' may", repr(&task_class)),
+                format!(
+                    "task_class={} can never reach promotion-ready -- only 'full_benchmark' may",
+                    repr(&task_class)
+                ),
             );
         } else if !eq_str(mode.as_ref(), "full") {
-            rs.add("BENCHMARK_MODE_NOT_FULL", format!("benchmark.mode={mode_repr} (must be 'full' for promotion)"));
+            rs.add(
+                "BENCHMARK_MODE_NOT_FULL",
+                format!("benchmark.mode={mode_repr} (must be 'full' for promotion)"),
+            );
         } else if !eq_str(verdict_ref, "PASS") {
-            let smoke_ok = runtime.as_ref().is_some_and(|r| r.is_truthy() && is_true(get(r, "functional_smoke_passed")));
-            let annotated = verdict_s.as_deref().is_some_and(|v| ANNOTATED_NON_PASS_VERDICTS.contains(&v));
+            let smoke_ok = runtime
+                .as_ref()
+                .is_some_and(|r| r.is_truthy() && is_true(get(r, "functional_smoke_passed")));
+            let annotated = verdict_s
+                .as_deref()
+                .is_some_and(|v| ANNOTATED_NON_PASS_VERDICTS.contains(&v));
             if verdict_s.as_deref() == Some(OBSERVATION_ONLY_VERDICT) {
                 let mut probs: Vec<String> = vec![];
                 if !smoke_ok {
@@ -2723,10 +3242,19 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     }
                 }
                 if !claimed.is_empty() {
-                    probs.push(format!("루브릭 수치가 실려 있다({}) — 관측 전용 셀은 문턱을 주장하지 않는다", Value::Object(claimed).repr()));
+                    probs.push(format!(
+                        "루브릭 수치가 실려 있다({}) — 관측 전용 셀은 문턱을 주장하지 않는다",
+                        Value::Object(claimed).repr()
+                    ));
                 }
                 if !probs.is_empty() {
-                    rs.add("BENCHMARK_OBSERVATION_ONLY_INVALID", format!("benchmark.verdict='OBSERVATION-ONLY' 승격 불가 — {}", probs.join(" · ")));
+                    rs.add(
+                        "BENCHMARK_OBSERVATION_ONLY_INVALID",
+                        format!(
+                            "benchmark.verdict='OBSERVATION-ONLY' 승격 불가 — {}",
+                            probs.join(" · ")
+                        ),
+                    );
                 } else {
                     eligible = true;
                     rs.add(
