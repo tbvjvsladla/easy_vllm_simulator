@@ -9,7 +9,7 @@ use crate::{dict, get, json_int, json_str, list_ints, list_strs, opt_str, update
 use fancy_regex::Regex;
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const EXPECTED_SKILLS: [&str; 6] = [
