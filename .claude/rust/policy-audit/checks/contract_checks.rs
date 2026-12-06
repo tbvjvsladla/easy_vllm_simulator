@@ -31,7 +31,10 @@ fn scratch(tag: &str) -> Scratch {
 fn scratch_counted(tag: &str) -> Scratch {
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let p = std::env::temp_dir().join(format!("policy-audit-contract-{tag}-{}-c{n}", std::process::id()));
+    let p = std::env::temp_dir().join(format!(
+        "policy-audit-contract-{tag}-{}-c{n}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&p).unwrap();
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
@@ -280,8 +283,15 @@ fn registry_unreadable_inputs_keep_exit_2_and_their_reason_code() {
         assert_eq!(out.status.code(), Some(2), "{file}");
         let doc = envelope(&out);
         assert_eq!(codes(&doc), [code], "{file}");
-        let message = doc.at("violations").arr().unwrap()[0].at("message").str().unwrap().to_string();
-        assert!(message.contains(file), "{file}: the message names the file: {message}");
+        let message = doc.at("violations").arr().unwrap()[0]
+            .at("message")
+            .str()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains(file),
+            "{file}: the message names the file: {message}"
+        );
     }
 }
 
@@ -409,9 +419,6 @@ fn harness_usage_errors_are_exit_2() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -446,12 +453,6 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
@@ -474,20 +475,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 

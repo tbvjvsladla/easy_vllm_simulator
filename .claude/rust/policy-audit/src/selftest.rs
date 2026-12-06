@@ -1,6 +1,9 @@
 //! `policy_registry.py --self-test`: an in-memory lifecycle round trip plus the selector-wiring negative controls.
 
-use crate::arch::{slave_forward_groups, smoke_forwards_image_identity, COMPOSE_MULTI_TEMPLATE_REL, SLAVE_FORWARD_REL};
+use crate::arch::{
+    slave_forward_groups, smoke_forwards_image_identity, COMPOSE_MULTI_TEMPLATE_REL,
+    SLAVE_FORWARD_REL,
+};
 use crate::registry::evaluate_lifecycle;
 use crate::value::ReprExt;
 use agent_runtime_support::serde_json::{self, Value};
@@ -38,15 +41,24 @@ pub fn self_test(repo: &Path) -> i32 {
     let v = evaluate_lifecycle(&ok, repo, None);
     if !v.is_empty() {
         let dicts: Vec<String> = v.iter().map(|x| x.to_dict().repr()).collect();
-        return fail(format!("self-test OK fixture unexpectedly flagged: [{}]", dicts.join(", ")));
+        return fail(format!(
+            "self-test OK fixture unexpectedly flagged: [{}]",
+            dicts.join(", ")
+        ));
     }
     let bad: Value = serde_json::from_str(&fixture("SELFTEST_BAD", true)).unwrap();
     let v = evaluate_lifecycle(&bad, repo, None);
     let codes: BTreeSet<String> = v.iter().map(|x| x.reason_code.clone()).collect();
     let expected = ["LAZY_REMOVE_WHEN"];
-    let missing: Vec<&str> = expected.iter().copied().filter(|c| !codes.contains(*c)).collect();
+    let missing: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|c| !codes.contains(*c))
+        .collect();
     if !missing.is_empty() {
-        return fail(format!("self-test BAD fixture missing expected codes: {missing:?}, got {codes:?}"));
+        return fail(format!(
+            "self-test BAD fixture missing expected codes: {missing:?}, got {codes:?}"
+        ));
     }
     if let Err(m) = selector_wiring(repo) {
         return fail(m);
@@ -63,8 +75,14 @@ fn selector_wiring(repo: &Path) -> Result<(), String> {
     }
     for (label, text) in [
         ("the retired hand list", retired.to_string()),
-        ("a derivation fed another env file", wired.replace("\"$EF\"", "\"$EFC\"")),
-        ("a derivation of the cluster group only", wired.replace("image_identity,cluster", "cluster")),
+        (
+            "a derivation fed another env file",
+            wired.replace("\"$EF\"", "\"$EFC\""),
+        ),
+        (
+            "a derivation of the cluster group only",
+            wired.replace("image_identity,cluster", "cluster"),
+        ),
     ] {
         if smoke_forwards_image_identity(&text) {
             return Err(format!("self-test: {label} must NOT satisfy check (2a)"));
@@ -77,28 +95,48 @@ fn selector_wiring(repo: &Path) -> Result<(), String> {
         for rel in rels {
             let dst = root.join(rel);
             std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
-            std::fs::copy(repo.join(rel), &dst).map_err(|e| format!("{e}: {}", repo.join(rel).display()))?;
+            std::fs::copy(repo.join(rel), &dst)
+                .map_err(|e| format!("{e}: {}", repo.join(rel).display()))?;
         }
         let groups = slave_forward_groups(root);
         match &groups {
             Ok(g) if g.iter().any(|k| k == "SM12X_PORT") => {}
-            other => return Err(format!("self-test: the compose template must derive SM12X_PORT as image identity ({:?})", other.as_ref().err())),
+            other => {
+                return Err(format!(
+                "self-test: the compose template must derive SM12X_PORT as image identity ({:?})",
+                other.as_ref().err()
+            ))
+            }
         }
         let compose = root.join(COMPOSE_MULTI_TEMPLATE_REL);
         let text = std::fs::read_to_string(&compose).map_err(|e| e.to_string())?;
-        let dropped: String = text.split_inclusive('\n').filter(|ln| !ln.trim_start().starts_with("SM12X_PORT:")).collect();
+        let dropped: String = text
+            .split_inclusive('\n')
+            .filter(|ln| !ln.trim_start().starts_with("SM12X_PORT:"))
+            .collect();
         if dropped == text {
-            return Err("self-test: the compose template no longer declares the SM12X_PORT build-arg line".into());
+            return Err(
+                "self-test: the compose template no longer declares the SM12X_PORT build-arg line"
+                    .into(),
+            );
         }
         std::fs::write(&compose, dropped).map_err(|e| e.to_string())?;
         match slave_forward_groups(root) {
             Ok(g) if !g.iter().any(|k| k == "SM12X_PORT") => {}
-            other => return Err(format!("self-test: a compose without the build-arg must not derive it ({:?})", other.err())),
+            other => {
+                return Err(format!(
+                    "self-test: a compose without the build-arg must not derive it ({:?})",
+                    other.err()
+                ))
+            }
         }
         std::fs::remove_file(root.join(SLAVE_FORWARD_REL)).map_err(|e| e.to_string())?;
         match slave_forward_groups(root) {
             Err(why) if !why.is_empty() => Ok(()),
-            _ => Err("self-test: an absent slave_forward owner must be 'cannot judge' with a reason".into()),
+            _ => Err(
+                "self-test: an absent slave_forward owner must be 'cannot judge' with a reason"
+                    .into(),
+            ),
         }
     })();
     result
@@ -128,5 +166,5 @@ pub fn tempdir() -> std::io::Result<TempDir> {
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::Other, "no temp dir"))
+    Err(std::io::Error::other("no temp dir"))
 }

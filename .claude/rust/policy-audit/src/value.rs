@@ -81,8 +81,17 @@ pub fn repr(v: &Value) -> String {
         Value::Bool(false) => "False".into(),
         Value::Number(n) => number_repr(n),
         Value::String(t) => r(t),
-        Value::Array(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(m) => format!("{{{}}}", m.iter().map(|(k, x)| format!("{}: {}", r(k), repr(x))).collect::<Vec<_>>().join(", ")),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(repr).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, x)| format!("{}: {}", r(k), repr(x)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 

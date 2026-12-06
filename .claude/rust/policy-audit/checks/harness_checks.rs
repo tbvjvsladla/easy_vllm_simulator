@@ -25,8 +25,14 @@ fn tree(tag: &str) -> Tree {
     stage(".claude/policies/runtime/policy_registry.sh", "registry");
     stage(".claude/policies/runtime/runtime_selftest.sh", "runtime");
     stage(".claude/policies/predicates/claim_predicates.sh", "claim");
-    stage(".claude/policies/predicates/companion_predicate.sh", "companion");
-    stage(".claude/policies/predicates/runtime_patch_predicate.sh", "patch");
+    stage(
+        ".claude/policies/predicates/companion_predicate.sh",
+        "companion",
+    );
+    stage(
+        ".claude/policies/predicates/runtime_patch_predicate.sh",
+        "patch",
+    );
     Tree(root)
 }
 
@@ -34,7 +40,9 @@ fn run(t: &Tree, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String, S
     let log = t.0.join("log");
     let _ = std::fs::remove_file(&log);
     let mut c = Command::new(env!("CARGO_BIN_EXE_harness_verify"));
-    c.arg0(t.0.join(".claude/policies/runtime/harness_verify.sh")).args(args).env("HV_LOG", &log);
+    c.arg0(t.0.join(".claude/policies/runtime/harness_verify.sh"))
+        .args(args)
+        .env("HV_LOG", &log);
     for (k, v) in env {
         c.env(k, v);
     }
@@ -52,7 +60,10 @@ fn all_green_runs_every_stage_in_order() {
     let t = tree("green");
     let (rc, out, err, log) = run(&t, &["--registry", "r.json", "--repo-root", "x"], &[]);
     assert_eq!(rc, 0, "{err}");
-    assert_eq!(log, "registry verify --registry r.json --repo-root x\nruntime \nclaim \ncompanion \npatch \n");
+    assert_eq!(
+        log,
+        "registry verify --registry r.json --repo-root x\nruntime \nclaim \ncompanion \npatch \n"
+    );
     assert_eq!(
         out,
         "registry out\nruntime out\nclaim out\ncompanion out\npatch out\n\
@@ -78,16 +89,24 @@ fn stage_failures_stop_and_map_exit_codes() {
     assert!(err.contains("BLOCKED: production predicate suite exited 1."));
     let (rc, _, _, log) = run(&t, &[], &[("RC_COMPANION", "1")]);
     assert_eq!(rc, 3);
-    assert!(log.ends_with("companion \npatch \n"), "every companion runs: {log}");
+    assert!(
+        log.ends_with("companion \npatch \n"),
+        "every companion runs: {log}"
+    );
 }
 
 #[test]
 fn a_missing_stage_launcher_fails_closed() {
     let t = tree("missing");
-    std::fs::remove_file(t.0.join(".claude/policies/predicates/runtime_patch_predicate.sh")).unwrap();
+    std::fs::remove_file(t.0.join(".claude/policies/predicates/runtime_patch_predicate.sh"))
+        .unwrap();
     let (rc, _, err, _) = run(&t, &[], &[]);
     assert_eq!(rc, 3);
-    assert!(err.contains("stage launcher is missing (no Python fallback)") && err.contains("runtime_patch_predicate.sh"), "{err}");
+    assert!(
+        err.contains("stage launcher is missing (no Python fallback)")
+            && err.contains("runtime_patch_predicate.sh"),
+        "{err}"
+    );
     std::fs::remove_file(t.0.join(".claude/policies/runtime/policy_registry.sh")).unwrap();
     let (rc, _, _, log) = run(&t, &[], &[]);
     assert_eq!((rc, log.as_str()), (2, ""));
@@ -98,7 +117,14 @@ fn the_retired_as_of_option_is_a_usage_error() {
     let t = tree("asof");
     for args in [&["--as-of", "2026-01-15"][..], &["--as-of=2026-01-15"][..]] {
         let (rc, out, err, log) = run(&t, args, &[]);
-        assert_eq!((rc, out.as_str(), log.as_str()), (2, "", ""), "{args:?}: {err}");
-        assert!(err.contains("--as-of"), "{args:?}: the usage error names the option: {err}");
+        assert_eq!(
+            (rc, out.as_str(), log.as_str()),
+            (2, "", ""),
+            "{args:?}: {err}"
+        );
+        assert!(
+            err.contains("--as-of"),
+            "{args:?}: the usage error names the option: {err}"
+        );
     }
 }

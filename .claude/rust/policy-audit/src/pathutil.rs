@@ -9,11 +9,14 @@ pub fn resolve(path: &Path) -> PathBuf {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(path)
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
     };
     let text = abs.to_string_lossy().into_owned();
     let mut resolved = String::new(); // "" means "/"
-    let mut seen: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
     realpath_join(&mut resolved, &text, &mut seen);
     if resolved.is_empty() {
         PathBuf::from("/")
@@ -22,7 +25,11 @@ pub fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-fn realpath_join(path: &mut String, rest: &str, seen: &mut std::collections::HashMap<String, Option<String>>) {
+fn realpath_join(
+    path: &mut String,
+    rest: &str,
+    seen: &mut std::collections::HashMap<String, Option<String>>,
+) {
     let mut rest = rest.to_string();
     if rest.starts_with('/') {
         path.clear();
@@ -90,9 +97,15 @@ pub fn parts(rel: &str) -> Vec<String> {
 
 /// `shutil.which(name) is not None`
 pub fn which(name: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else { return false };
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
     for dir in std::env::split_paths(&paths) {
-        let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
+        let dir = if dir.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            dir
+        };
         let p = dir.join(name);
         if let Ok(m) = std::fs::metadata(&p) {
             use std::os::unix::fs::PermissionsExt;
@@ -106,13 +119,21 @@ pub fn which(name: &str) -> bool {
 
 pub fn strerror(errno: i32) -> String {
     // SAFETY: strerror returns a pointer to a static NUL-terminated message for any errno.
-    unsafe { CStr::from_ptr(libc::strerror(errno)).to_string_lossy().into_owned() }
+    unsafe {
+        CStr::from_ptr(libc::strerror(errno))
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 /// `str(OSError)` for an error raised by `open(path)` / `path.read_bytes()`.
 pub fn os_error_text(err: &std::io::Error, path: &Path) -> String {
     match err.raw_os_error() {
-        Some(n) => format!("[Errno {n}] {}: {}", strerror(n), crate::value::r(&path.to_string_lossy())),
+        Some(n) => format!(
+            "[Errno {n}] {}: {}",
+            strerror(n),
+            crate::value::r(&path.to_string_lossy())
+        ),
         None => err.to_string(),
     }
 }

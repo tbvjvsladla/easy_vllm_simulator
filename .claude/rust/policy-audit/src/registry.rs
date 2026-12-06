@@ -19,7 +19,12 @@ pub const CLAIM_PREDICATES_SRC_DIR: &str = ".claude/rust/policy-predicates/src/"
 /// `<CLAIM_PREDICATES_SRC_DIR>claims*.rs` (one path component, no traversal).
 pub fn is_claim_predicate_source(path: &str) -> bool {
     match path.strip_prefix(CLAIM_PREDICATES_SRC_DIR) {
-        Some(name) => name.starts_with("claims") && name.ends_with(".rs") && !name.contains('/') && !name.contains(".."),
+        Some(name) => {
+            name.starts_with("claims")
+                && name.ends_with(".rs")
+                && !name.contains('/')
+                && !name.contains("..")
+        }
         None => false,
     }
 }
@@ -55,7 +60,13 @@ pub struct Violation {
 
 impl Violation {
     pub fn new(reason_code: impl Into<String>, message: impl Into<String>) -> Self {
-        Violation { reason_code: reason_code.into(), message: message.into(), policy_id: Value::Null, clause_id: Value::Null, path: Value::Null }
+        Violation {
+            reason_code: reason_code.into(),
+            message: message.into(),
+            policy_id: Value::Null,
+            clause_id: Value::Null,
+            path: Value::Null,
+        }
     }
     pub fn pid(mut self, v: &Value) -> Self {
         self.policy_id = v.clone();
@@ -92,19 +103,23 @@ fn strip_one_nl(s: &str) -> &str {
 pub fn policy_id_match(s: &str) -> bool {
     let s = strip_one_nl(s);
     let mut it = s.chars();
-    matches!(it.next(), Some('A'..='Z')) && it.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    matches!(it.next(), Some('A'..='Z'))
+        && it.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 pub fn clause_id_match(s: &str) -> bool {
     let s = strip_one_nl(s);
-    let Some(dot) = s.rfind(".C") else { return false };
+    let Some(dot) = s.rfind(".C") else {
+        return false;
+    };
     let (head, tail) = (&s[..dot], &s[dot + 2..]);
     policy_id_match_no_nl(head) && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit())
 }
 
 fn policy_id_match_no_nl(s: &str) -> bool {
     let mut it = s.chars();
-    matches!(it.next(), Some('A'..='Z')) && it.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    matches!(it.next(), Some('A'..='Z'))
+        && it.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_citation_word(c: char) -> bool {
@@ -129,7 +144,9 @@ pub fn scan_policy_citations(text: &str) -> Vec<(usize, String)> {
         if chars[i..i + lit.len()] == lit[..] && (i == 0 || !is_citation_word(chars[i - 1])) {
             let start = i + lit.len();
             let mut j = start;
-            while j < chars.len() && !(is_py_ws(chars[j]) || matches!(chars[j], '`' | ')' | ']' | '}' | ',')) {
+            while j < chars.len()
+                && !(is_py_ws(chars[j]) || matches!(chars[j], '`' | ')' | ']' | '}' | ','))
+            {
                 j += 1;
             }
             out.push((line_of(&chars, i), chars[start..j].iter().collect()));
@@ -151,7 +168,11 @@ fn embedded_policy_citations(text: &str) -> Vec<(usize, String)> {
             let start = i + lit.len();
             if start < chars.len() && chars[start].is_ascii_uppercase() {
                 let mut j = start + 1;
-                while j < chars.len() && (chars[j].is_ascii_uppercase() || chars[j].is_ascii_digit() || chars[j] == '_') {
+                while j < chars.len()
+                    && (chars[j].is_ascii_uppercase()
+                        || chars[j].is_ascii_digit()
+                        || chars[j] == '_')
+                {
                     j += 1;
                 }
                 let mut end = j;
@@ -210,13 +231,23 @@ fn live_entry(by_id: &[(Value, Value)], id: &str) -> bool {
     }
 }
 
-pub fn citation_violations(text: &str, registry_doc: &Value, source_label: Option<&str>) -> Vec<Violation> {
+pub fn citation_violations(
+    text: &str,
+    registry_doc: &Value,
+    source_label: Option<&str>,
+) -> Vec<Violation> {
     let by_id = policies_by_id(registry_doc);
     let label = opt_s(source_label);
     let mut out = Vec::new();
     for (line_no, token) in scan_policy_citations(text) {
         if token.is_empty() {
-            out.push(Violation::new("EMPTY_POLICY_CITATION", format!("bare 'policy:' citation with no id at line {line_no}")).path(&label));
+            out.push(
+                Violation::new(
+                    "EMPTY_POLICY_CITATION",
+                    format!("bare 'policy:' citation with no id at line {line_no}"),
+                )
+                .path(&label),
+            );
             continue;
         }
         let (core, _) = split_trailing_punct(&token);
@@ -254,38 +285,79 @@ fn py_type_name(v: &Value) -> &'static str {
 
 /// `safe_load_json_object(path, label)`; the Err is a Violation (message incl. `{path}` = `str(path)`). The parser and UTF-8
 /// error texts are Rust's (`serde_json::Error`, `Utf8Error`); a repeated key keeps the later value.
+#[expect(
+    clippy::result_large_err,
+    reason = "Callers consume the public Violation value with its structured policy and path fields."
+)]
 pub fn safe_load_json_object(path: &Path, label: &str) -> Result<Value, Violation> {
     let shown = path.to_string_lossy();
     let raw = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => return Err(Violation::new(format!("{label}_LOAD_ERROR"), format!("could not read {shown}: {}", pathutil::os_error_text(&e, path)))),
+        Err(e) => {
+            return Err(Violation::new(
+                format!("{label}_LOAD_ERROR"),
+                format!(
+                    "could not read {shown}: {}",
+                    pathutil::os_error_text(&e, path)
+                ),
+            ))
+        }
     };
     let text = match std::str::from_utf8(&raw) {
         Ok(t) => t,
         Err(e) => {
-            return Err(Violation::new(format!("{label}_INVALID_UTF8"), format!("{shown} is not valid UTF-8: {e}")));
+            return Err(Violation::new(
+                format!("{label}_INVALID_UTF8"),
+                format!("{shown} is not valid UTF-8: {e}"),
+            ));
         }
     };
     let doc = match serde_json::from_str::<Value>(text) {
         Ok(d) => d,
-        Err(e) => return Err(Violation::new(format!("{label}_INVALID_JSON"), format!("{shown} is not valid JSON: {e}"))),
+        Err(e) => {
+            return Err(Violation::new(
+                format!("{label}_INVALID_JSON"),
+                format!("{shown} is not valid JSON: {e}"),
+            ))
+        }
     };
     if !is_dict(&doc) {
         return Err(Violation::new(
             format!("{label}_ROOT_NOT_OBJECT"),
-            format!("{shown} must parse to a JSON object at the root, got {}", py_type_name(&doc)),
+            format!(
+                "{shown} must parse to a JSON object at the root, got {}",
+                py_type_name(&doc)
+            ),
         ));
     }
     Ok(doc)
 }
 
-const SUPPORTED_TYPES: &[&str] = &["object", "array", "string", "integer", "number", "boolean", "null"];
-const UNSUPPORTED_KEYWORDS: &[&str] = &["oneOf", "anyOf", "not", "patternProperties", "pattern", "additionalItems"];
+const SUPPORTED_TYPES: &[&str] = &[
+    "object", "array", "string", "integer", "number", "boolean", "null",
+];
+const UNSUPPORTED_KEYWORDS: &[&str] = &[
+    "oneOf",
+    "anyOf",
+    "not",
+    "patternProperties",
+    "pattern",
+    "additionalItems",
+];
 
 pub fn schema_meta_violations(schema: &Value, path: &str) -> Vec<Violation> {
     let mut out = Vec::new();
     let Some(d) = dict(schema) else {
-        out.push(Violation::new("SCHEMA_META_NOT_OBJECT", format!("{path}: schema node must be a JSON object, got {}", py_type_name(schema))).path_s(path));
+        out.push(
+            Violation::new(
+                "SCHEMA_META_NOT_OBJECT",
+                format!(
+                    "{path}: schema node must be a JSON object, got {}",
+                    py_type_name(schema)
+                ),
+            )
+            .path_s(path),
+        );
         return out;
     };
     if path == "$" && d.is_empty() {
@@ -311,38 +383,88 @@ pub fn schema_meta_violations(schema: &Value, path: &str) -> Vec<Violation> {
             Value::Array(l) => l.clone(),
             other => vec![other.clone()],
         };
-        let shape_ok = matches!(t, Value::String(_) | Value::Array(_)) && types.iter().all(|x| matches!(x, Value::String(_)));
+        let shape_ok = matches!(t, Value::String(_) | Value::Array(_))
+            && types.iter().all(|x| matches!(x, Value::String(_)));
         if !shape_ok {
-            out.push(Violation::new("SCHEMA_META_BAD_TYPE_KEYWORD", format!("{path}.type must be a string or a list of strings, got {}", repr(t))).path_s(format!("{path}.type")));
+            out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_TYPE_KEYWORD",
+                    format!(
+                        "{path}.type must be a string or a list of strings, got {}",
+                        repr(t)
+                    ),
+                )
+                .path_s(format!("{path}.type")),
+            );
         } else {
-            let bad: Vec<String> = types.iter().filter_map(as_str).filter(|x| !SUPPORTED_TYPES.contains(&x.as_str())).collect();
+            let bad: Vec<String> = types
+                .iter()
+                .filter_map(as_str)
+                .filter(|x| !SUPPORTED_TYPES.contains(&x.as_str()))
+                .collect();
             if !bad.is_empty() {
-                out.push(Violation::new("SCHEMA_META_UNSUPPORTED_TYPE_VALUE", format!("{path}.type contains unsupported value(s) {}", list_repr(&bad))).path_s(format!("{path}.type")));
+                out.push(
+                    Violation::new(
+                        "SCHEMA_META_UNSUPPORTED_TYPE_VALUE",
+                        format!(
+                            "{path}.type contains unsupported value(s) {}",
+                            list_repr(&bad)
+                        ),
+                    )
+                    .path_s(format!("{path}.type")),
+                );
             }
         }
     }
     if let Some(req) = d.get("required") {
         let ok = matches!(req, Value::Array(l) if l.iter().all(|x| matches!(x, Value::String(_))));
         if !ok {
-            out.push(Violation::new("SCHEMA_META_BAD_REQUIRED", format!("{path}.required must be a list of strings, got {}", repr(req))).path_s(format!("{path}.required")));
+            out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_REQUIRED",
+                    format!(
+                        "{path}.required must be a list of strings, got {}",
+                        repr(req)
+                    ),
+                )
+                .path_s(format!("{path}.required")),
+            );
         }
     }
     if let Some(props) = d.get("properties") {
         match dict(props) {
-            None => out.push(Violation::new("SCHEMA_META_BAD_PROPERTIES", format!("{path}.properties must be an object, got {}", repr(props))).path_s(format!("{path}.properties"))),
+            None => out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_PROPERTIES",
+                    format!("{path}.properties must be an object, got {}", repr(props)),
+                )
+                .path_s(format!("{path}.properties")),
+            ),
             Some(pd) => {
                 for (k, sub) in pd.iter() {
-                    out.extend(schema_meta_violations(sub, &format!("{path}.properties.{k}")));
+                    out.extend(schema_meta_violations(
+                        sub,
+                        &format!("{path}.properties.{k}"),
+                    ));
                 }
             }
         }
     }
     if let Some(defs) = d.get("definitions") {
         match dict(defs) {
-            None => out.push(Violation::new("SCHEMA_META_BAD_DEFINITIONS", format!("{path}.definitions must be an object, got {}", repr(defs))).path_s(format!("{path}.definitions"))),
+            None => out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_DEFINITIONS",
+                    format!("{path}.definitions must be an object, got {}", repr(defs)),
+                )
+                .path_s(format!("{path}.definitions")),
+            ),
             Some(dd) => {
                 for (k, sub) in dd.iter() {
-                    out.extend(schema_meta_violations(sub, &format!("{path}.definitions.{k}")));
+                    out.extend(schema_meta_violations(
+                        sub,
+                        &format!("{path}.definitions.{k}"),
+                    ));
                 }
             }
         }
@@ -352,17 +474,32 @@ pub fn schema_meta_violations(schema: &Value, path: &str) -> Vec<Violation> {
     }
     if let Some(ap) = d.get("additionalProperties") {
         if is_dict(ap) {
-            out.extend(schema_meta_violations(ap, &format!("{path}.additionalProperties")));
+            out.extend(schema_meta_violations(
+                ap,
+                &format!("{path}.additionalProperties"),
+            ));
         } else if !matches!(ap, Value::Bool(_)) {
             out.push(
-                Violation::new("SCHEMA_META_BAD_ADDITIONAL_PROPERTIES", format!("{path}.additionalProperties must be a boolean or an object, got {}", repr(ap)))
-                    .path_s(format!("{path}.additionalProperties")),
+                Violation::new(
+                    "SCHEMA_META_BAD_ADDITIONAL_PROPERTIES",
+                    format!(
+                        "{path}.additionalProperties must be a boolean or an object, got {}",
+                        repr(ap)
+                    ),
+                )
+                .path_s(format!("{path}.additionalProperties")),
             );
         }
     }
     if let Some(allof) = d.get("allOf") {
         match list(allof) {
-            None => out.push(Violation::new("SCHEMA_META_BAD_ALLOF", format!("{path}.allOf must be a list, got {}", repr(allof))).path_s(format!("{path}.allOf"))),
+            None => out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_ALLOF",
+                    format!("{path}.allOf must be a list, got {}", repr(allof)),
+                )
+                .path_s(format!("{path}.allOf")),
+            ),
             Some(l) => {
                 for (i, sub) in l.iter().enumerate() {
                     out.extend(schema_meta_violations(sub, &format!("{path}.allOf[{i}]")));
@@ -378,18 +515,39 @@ pub fn schema_meta_violations(schema: &Value, path: &str) -> Vec<Violation> {
     if let Some(rf) = d.get("$ref") {
         let ok = matches!(rf, Value::String(t) if t.starts_with("#/"));
         if !ok {
-            out.push(Violation::new("SCHEMA_META_BAD_REF", format!("{path}.$ref must be a local '#/...' string, got {}", repr(rf))).path_s(format!("{path}.$ref")));
+            out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_REF",
+                    format!(
+                        "{path}.$ref must be a local '#/...' string, got {}",
+                        repr(rf)
+                    ),
+                )
+                .path_s(format!("{path}.$ref")),
+            );
         }
     }
     if let Some(en) = d.get("enum") {
         if list(en).is_none() {
-            out.push(Violation::new("SCHEMA_META_BAD_ENUM", format!("{path}.enum must be a list, got {}", repr(en))).path_s(format!("{path}.enum")));
+            out.push(
+                Violation::new(
+                    "SCHEMA_META_BAD_ENUM",
+                    format!("{path}.enum must be a list, got {}", repr(en)),
+                )
+                .path_s(format!("{path}.enum")),
+            );
         }
     }
     for kw in ["minLength", "minimum", "minItems"] {
         if let Some(v) = d.get(kw) {
             if !matches!(v, Value::Number(_)) {
-                out.push(Violation::new("SCHEMA_META_BAD_NUMERIC_KEYWORD", format!("{path}.{kw} must be numeric, got {}", repr(v))).path_s(format!("{path}.{kw}")));
+                out.push(
+                    Violation::new(
+                        "SCHEMA_META_BAD_NUMERIC_KEYWORD",
+                        format!("{path}.{kw} must be numeric, got {}", repr(v)),
+                    )
+                    .path_s(format!("{path}.{kw}")),
+                );
             }
         }
     }
@@ -402,11 +560,20 @@ pub fn schema_violations(doc: &Value, schema: &Value) -> Vec<Violation> {
         return meta;
     }
     match schema_value::validate_against_schema(doc, schema) {
-        Err(e) => vec![Violation::new("SCHEMA_ENGINE_ERROR", format!("schema validation raised an unexpected exception: {}: {}", e.class, e.message))],
+        Err(e) => vec![Violation::new(
+            "SCHEMA_ENGINE_ERROR",
+            format!(
+                "schema validation raised an unexpected exception: {}: {}",
+                e.class, e.message
+            ),
+        )],
         Ok(raw) => raw
             .into_iter()
             .map(|(code, msg)| {
-                let field = code.split_once(':').map(|(_, f)| f.to_string()).unwrap_or_default();
+                let field = code
+                    .split_once(':')
+                    .map(|(_, f)| f.to_string())
+                    .unwrap_or_default();
                 let v = Violation::new(format!("SCHEMA:{code}"), msg);
                 if field.is_empty() {
                     v
@@ -444,7 +611,12 @@ pub fn duplicate_id_violations(policies: &[Value]) -> Vec<Violation> {
     sort_values(dupes.into_iter().filter(truthy).collect())
         .into_iter()
         .map(|pid| {
-            Violation::new("DUPLICATE_POLICY_ID", format!("policy_id {} appears more than once", repr(&pid))).pid(&pid).path_s(pol_path(&pid, ".policy_id"))
+            Violation::new(
+                "DUPLICATE_POLICY_ID",
+                format!("policy_id {} appears more than once", repr(&pid)),
+            )
+            .pid(&pid)
+            .path_s(pol_path(&pid, ".policy_id"))
         })
         .collect()
 }
@@ -455,20 +627,52 @@ pub fn id_pattern_violations(policies: &[Value]) -> Vec<Violation> {
         let pid = get(p, "policy_id");
         if !policy_id_match(&py_str(pid)) {
             out.push(
-                Violation::new("BAD_POLICY_ID_PATTERN", format!("{} does not match {}", repr(pid), POLICY_ID_PATTERN)).pid(pid).path_s(pol_path(pid, ".policy_id")),
+                Violation::new(
+                    "BAD_POLICY_ID_PATTERN",
+                    format!("{} does not match {}", repr(pid), POLICY_ID_PATTERN),
+                )
+                .pid(pid)
+                .path_s(pol_path(pid, ".policy_id")),
             );
         }
         for c in or_items(get(p, "clauses")) {
-            let cid = if is_dict(&c) { get(&c, "clause_id").clone() } else { Value::Null };
-            let cpath = format!("$.policies[{}].clauses[{}].clause_id", py_str(pid), py_str(&cid));
+            let cid = if is_dict(&c) {
+                get(&c, "clause_id").clone()
+            } else {
+                Value::Null
+            };
+            let cpath = format!(
+                "$.policies[{}].clauses[{}].clause_id",
+                py_str(pid),
+                py_str(&cid)
+            );
             if !clause_id_match(&py_str(&cid)) {
-                out.push(Violation::new("BAD_CLAUSE_ID_PATTERN", format!("{} does not match {}", repr(&cid), CLAUSE_ID_PATTERN)).pid(pid).cid(&cid).path_s(cpath));
-            } else if truthy(&cid) && !as_str(&cid).unwrap_or_default().starts_with(&format!("{}.", py_str(pid))) {
                 out.push(
-                    Violation::new("CLAUSE_ID_POLICY_MISMATCH", format!("clause_id {} is not namespaced under policy_id {}", repr(&cid), repr(pid)))
-                        .pid(pid)
-                        .cid(&cid)
-                        .path_s(cpath),
+                    Violation::new(
+                        "BAD_CLAUSE_ID_PATTERN",
+                        format!("{} does not match {}", repr(&cid), CLAUSE_ID_PATTERN),
+                    )
+                    .pid(pid)
+                    .cid(&cid)
+                    .path_s(cpath),
+                );
+            } else if truthy(&cid)
+                && !as_str(&cid)
+                    .unwrap_or_default()
+                    .starts_with(&format!("{}.", py_str(pid)))
+            {
+                out.push(
+                    Violation::new(
+                        "CLAUSE_ID_POLICY_MISMATCH",
+                        format!(
+                            "clause_id {} is not namespaced under policy_id {}",
+                            repr(&cid),
+                            repr(pid)
+                        ),
+                    )
+                    .pid(pid)
+                    .cid(&cid)
+                    .path_s(cpath),
                 );
             }
         }
@@ -482,7 +686,12 @@ pub fn provenance_violations(policies: &[Value]) -> Vec<Violation> {
         .filter(|p| truthy(get(p, "origin_failure")) == truthy(get(p, "universal_invariant")))
         .map(|p| {
             let pid = get(p, "policy_id");
-            Violation::new("PROVENANCE_VIOLATION", "exactly one of origin_failure/universal_invariant is required").pid(pid).path_s(pol_path(pid, ""))
+            Violation::new(
+                "PROVENANCE_VIOLATION",
+                "exactly one of origin_failure/universal_invariant is required",
+            )
+            .pid(pid)
+            .path_s(pol_path(pid, ""))
         })
         .collect()
 }
@@ -510,7 +719,10 @@ pub fn is_substantive(v: &Value) -> bool {
         return false;
     }
     let lower = stripped.to_lowercase();
-    let distinct: BTreeSet<char> = lower.chars().filter(|c| !matches!(c, ' ' | '\t' | '\n')).collect();
+    let distinct: BTreeSet<char> = lower
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n'))
+        .collect();
     distinct.len() >= MIN_SUBSTANTIVE_DISTINCT_CHARS
 }
 
@@ -520,7 +732,9 @@ pub fn remove_when_violations(policies: &[Value]) -> Vec<Violation> {
         .filter(|p| !is_substantive(get(p, "remove_when")))
         .map(|p| {
             let pid = get(p, "policy_id");
-            Violation::new("LAZY_REMOVE_WHEN", "remove_when is not substantive").pid(pid).path_s(pol_path(pid, ".remove_when"))
+            Violation::new("LAZY_REMOVE_WHEN", "remove_when is not substantive")
+                .pid(pid)
+                .path_s(pol_path(pid, ".remove_when"))
         })
         .collect()
 }
@@ -528,28 +742,48 @@ pub fn remove_when_violations(policies: &[Value]) -> Vec<Violation> {
 pub fn status_enum_violations(policies: &[Value]) -> Vec<Violation> {
     policies
         .iter()
-        .filter(|p| !matches!(as_str(get(p, "status")).as_deref(), Some("active" | "candidate" | "retired")))
+        .filter(|p| {
+            !matches!(
+                as_str(get(p, "status")).as_deref(),
+                Some("active" | "candidate" | "retired")
+            )
+        })
         .map(|p| {
             let pid = get(p, "policy_id");
-            Violation::new("STATUS_VIOLATION", "status is not one of active/candidate/retired").pid(pid).path_s(pol_path(pid, ".status"))
+            Violation::new(
+                "STATUS_VIOLATION",
+                "status is not one of active/candidate/retired",
+            )
+            .pid(pid)
+            .path_s(pol_path(pid, ".status"))
         })
         .collect()
 }
 
 pub fn retirement_metadata_closure_violations(policies: &[Value]) -> Vec<Violation> {
     let mut out = Vec::new();
-    let ids: Vec<Value> = policies.iter().map(|p| get(p, "policy_id").clone()).collect();
+    let ids: Vec<Value> = policies
+        .iter()
+        .map(|p| get(p, "policy_id").clone())
+        .collect();
     let mut edges: Vec<(Value, Value)> = Vec::new();
     for p in policies {
         let pid = get(p, "policy_id");
         let status = as_str(get(p, "status"));
         if matches!(status.as_deref(), Some("active" | "candidate")) {
-            for (key, label) in [("retirement_reason", "retirement_reason"), ("superseded_by", "superseded_by"), ("removal_evidence", "removal_evidence")] {
+            for (key, label) in [
+                ("retirement_reason", "retirement_reason"),
+                ("superseded_by", "superseded_by"),
+                ("removal_evidence", "removal_evidence"),
+            ] {
                 if has(p, key) {
                     out.push(
-                        Violation::new("RETIREMENT_METADATA_ON_LIVE_POLICY", format!("active/candidate entry carries a {label} key (even if null)"))
-                            .pid(pid)
-                            .path_s(pol_path(pid, &format!(".{key}"))),
+                        Violation::new(
+                            "RETIREMENT_METADATA_ON_LIVE_POLICY",
+                            format!("active/candidate entry carries a {label} key (even if null)"),
+                        )
+                        .pid(pid)
+                        .path_s(pol_path(pid, &format!(".{key}"))),
                     );
                 }
             }
@@ -564,16 +798,25 @@ pub fn retirement_metadata_closure_violations(policies: &[Value]) -> Vec<Violati
                 }
                 if !ids.contains(successor) {
                     out.push(
-                        Violation::new("DANGLING_SUPERSEDE", format!("superseded_by {} does not resolve to a real policy_id", repr(successor)))
-                            .pid(pid)
-                            .path_s(pol_path(pid, ".superseded_by")),
+                        Violation::new(
+                            "DANGLING_SUPERSEDE",
+                            format!(
+                                "superseded_by {} does not resolve to a real policy_id",
+                                repr(successor)
+                            ),
+                        )
+                        .pid(pid)
+                        .path_s(pol_path(pid, ".superseded_by")),
                     );
                 }
             } else if !is_substantive(get(p, "retirement_reason")) {
                 out.push(
-                    Violation::new("RETIRED_WITHOUT_REASON", "retired with neither a substantive retirement_reason nor a superseded_by")
-                        .pid(pid)
-                        .path_s(pol_path(pid, ".retirement_reason")),
+                    Violation::new(
+                        "RETIRED_WITHOUT_REASON",
+                        "retired with neither a substantive retirement_reason nor a superseded_by",
+                    )
+                    .pid(pid)
+                    .path_s(pol_path(pid, ".retirement_reason")),
                 );
             }
         }
@@ -584,9 +827,12 @@ pub fn retirement_metadata_closure_violations(policies: &[Value]) -> Vec<Violati
         while let Some((_, next)) = edges.iter().find(|(k, _)| *k == cur) {
             if seen.contains(&cur) {
                 out.push(
-                    Violation::new("SUPERSEDE_CYCLE", format!("superseded_by cycle detected starting at {}", repr(start)))
-                        .pid(start)
-                        .path_s(pol_path(start, ".superseded_by")),
+                    Violation::new(
+                        "SUPERSEDE_CYCLE",
+                        format!("superseded_by cycle detected starting at {}", repr(start)),
+                    )
+                    .pid(start)
+                    .path_s(pol_path(start, ".superseded_by")),
                 );
                 break;
             }
@@ -606,7 +852,14 @@ pub fn git_available(repo_root: &Path) -> bool {
 }
 
 fn git(repo_root: &Path, args: &[&str]) -> Option<std::process::Output> {
-    Command::new("git").args(args).current_dir(repo_root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output().ok()
+    Command::new("git")
+        .args(args)
+        .current_dir(repo_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()
 }
 
 pub fn git_inside_work_tree(repo_root: &Path) -> bool {
@@ -614,7 +867,10 @@ pub fn git_inside_work_tree(repo_root: &Path) -> bool {
         return false;
     }
     match git(repo_root, &["rev-parse", "--is-inside-work-tree"]) {
-        Some(o) => o.status.code() == Some(0) && pyids::py_strip(&String::from_utf8_lossy(&o.stdout)) == "true",
+        Some(o) => {
+            o.status.code() == Some(0)
+                && pyids::py_strip(&String::from_utf8_lossy(&o.stdout)) == "true"
+        }
         None => false,
     }
 }
@@ -644,7 +900,10 @@ fn has_symlink_component(repo_root: &Path, rel: &str) -> bool {
                 }
             }
             Err(e) => {
-                let ignored = matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP));
+                let ignored = matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+                );
                 if !ignored {
                     return true;
                 }
@@ -656,7 +915,9 @@ fn has_symlink_component(repo_root: &Path, rel: &str) -> bool {
 
 /// The status names of `_EvidenceResolution` (`ok`, `absent`, `untracked`, `path_escape`, `symlink`, `missing`, `git_unavailable`).
 pub fn resolve_evidence_path(repo_root: &Path, rel_path: &Value) -> &'static str {
-    let Some(rel) = as_str(rel_path) else { return "absent" };
+    let Some(rel) = as_str(rel_path) else {
+        return "absent";
+    };
     if rel.is_empty() {
         return "absent";
     }
@@ -670,7 +931,10 @@ pub fn resolve_evidence_path(repo_root: &Path, rel_path: &Value) -> &'static str
     if has_symlink_component(repo_root, &rel) {
         return "symlink";
     }
-    if !std::fs::metadata(repo_root.join(&rel)).map(|m| m.is_file()).unwrap_or(false) {
+    if !std::fs::metadata(repo_root.join(&rel))
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
         return "missing";
     }
     if !git_inside_work_tree(repo_root) {
@@ -712,11 +976,16 @@ pub fn clause_allowed_kinds(clause: &Value) -> Vec<String> {
     if !has(clause, "allowed_evidence_kinds") {
         return LEGACY_ALLOWED_KINDS.iter().map(|k| k.to_string()).collect();
     }
-    or_items(get(clause, "allowed_evidence_kinds")).iter().filter_map(as_str).collect()
+    or_items(get(clause, "allowed_evidence_kinds"))
+        .iter()
+        .filter_map(as_str)
+        .collect()
 }
 
 fn clause_of<'a>(clauses: &'a [Value], cid: &Value) -> Option<&'a Value> {
-    clauses.iter().find(|c| is_dict(c) && get(c, "clause_id") == cid)
+    clauses
+        .iter()
+        .find(|c| is_dict(c) && get(c, "clause_id") == cid)
 }
 
 /// A non-file evidence entry is recognised by carrying a `kind`.
@@ -728,8 +997,14 @@ pub fn is_nonfile_evidence(entry: &Value) -> bool {
 /// predicate source naming `predicate_<clause id>`), else `file`.
 fn file_entry_kind(entry: &Value, cid: &str) -> &'static str {
     let want = format!("predicate_{}", cid.replace('.', "_"));
-    let named = or_items(get(entry, "assertion_ids")).iter().any(|a| as_str(a).as_deref() == Some(want.as_str()));
-    if named && as_str(get(entry, "path")).as_deref().map_or(false, is_claim_predicate_source) {
+    let named = or_items(get(entry, "assertion_ids"))
+        .iter()
+        .any(|a| as_str(a).as_deref() == Some(want.as_str()));
+    if named
+        && as_str(get(entry, "path"))
+            .as_deref()
+            .is_some_and(is_claim_predicate_source)
+    {
         "predicate"
     } else {
         "file"
@@ -738,7 +1013,8 @@ fn file_entry_kind(entry: &Value, cid: &str) -> &'static str {
 
 fn is_campaign_id(s: &str) -> bool {
     let mut it = s.chars();
-    matches!(it.next(), Some(c) if c.is_ascii_alphanumeric()) && it.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    matches!(it.next(), Some(c) if c.is_ascii_alphanumeric())
+        && it.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn is_positive_decimal(s: &str) -> bool {
@@ -747,11 +1023,14 @@ fn is_positive_decimal(s: &str) -> bool {
 
 fn is_step_name(s: &str) -> bool {
     let mut it = s.chars();
-    matches!(it.next(), Some(c) if c.is_ascii_lowercase()) && it.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    matches!(it.next(), Some(c) if c.is_ascii_lowercase())
+        && it.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_commit_address(s: &str) -> bool {
-    s.len() == 40 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    s.len() == 40
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
 /// `hint/<one or more path segments>`: a pushed tag of the hint namespace.
@@ -759,7 +1038,14 @@ fn is_hint_tag(s: &str) -> bool {
     match s.strip_prefix("hint/") {
         Some(rest) => {
             !rest.is_empty()
-                && rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
+                && rest.split('/').all(|seg| {
+                    !seg.is_empty()
+                        && seg != "."
+                        && seg != ".."
+                        && seg.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')
+                        })
+                })
         }
         None => false,
     }
@@ -774,9 +1060,18 @@ fn skill_path_marker() -> String {
 /// Only the grammar is judged -- whether the approval or the step exists is the verification gate's question.
 pub fn nonfile_ref_problem(kind: &str, reference: &str) -> Option<(&'static str, String)> {
     if reference.to_lowercase().contains(&skill_path_marker()) {
-        return Some(("EVIDENCE_REF_SKILL_PATH", format!("ref {} names a skill path; a non-file ref is an identifier, not a path", r(reference))));
+        return Some((
+            "EVIDENCE_REF_SKILL_PATH",
+            format!(
+                "ref {} names a skill path; a non-file ref is an identifier, not a path",
+                r(reference)
+            ),
+        ));
     }
-    if reference.split(':').any(|part| PENDING_TOKENS.contains(&part.to_lowercase().as_str())) {
+    if reference
+        .split(':')
+        .any(|part| PENDING_TOKENS.contains(&part.to_lowercase().as_str()))
+    {
         return Some((
             "EVIDENCE_REF_PENDING",
             format!("ref {} is a pending notation; a registry ref names an event that happened (pending state lives in the verification ledger only)", r(reference)),
@@ -785,18 +1080,27 @@ pub fn nonfile_ref_problem(kind: &str, reference: &str) -> Option<(&'static str,
     let parts: Vec<&str> = reference.split(':').collect();
     match kind {
         "approval" => {
-            let ok = parts.len() == 2 && is_campaign_id(parts[0]) && parts[1].strip_prefix('h').map_or(false, is_positive_decimal);
+            let ok = parts.len() == 2
+                && is_campaign_id(parts[0])
+                && parts[1].strip_prefix('h').is_some_and(is_positive_decimal);
             if ok {
                 None
             } else {
-                Some(("EVIDENCE_REF_GRAMMAR", format!("approval ref {} is not <campaign-id>:h<n>", r(reference))))
+                Some((
+                    "EVIDENCE_REF_GRAMMAR",
+                    format!("approval ref {} is not <campaign-id>:h<n>", r(reference)),
+                ))
             }
         }
         "e2e_step" => {
             let ok = parts.len() == 3
                 && E2E_TOPOLOGIES.contains(&parts[0])
                 && is_step_name(parts[1])
-                && if parts[1] == E2E_HINT_STEP { is_hint_tag(parts[2]) } else { is_commit_address(parts[2]) };
+                && if parts[1] == E2E_HINT_STEP {
+                    is_hint_tag(parts[2])
+                } else {
+                    is_commit_address(parts[2])
+                };
             if ok {
                 None
             } else {
@@ -806,7 +1110,14 @@ pub fn nonfile_ref_problem(kind: &str, reference: &str) -> Option<(&'static str,
                 ))
             }
         }
-        _ => Some(("EVIDENCE_KIND_INVALID", format!("kind {} is not one of {}", r(kind), list_repr(NONFILE_KINDS.to_vec())))),
+        _ => Some((
+            "EVIDENCE_KIND_INVALID",
+            format!(
+                "kind {} is not one of {}",
+                r(kind),
+                list_repr(NONFILE_KINDS.to_vec())
+            ),
+        )),
     }
 }
 
@@ -818,7 +1129,11 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
         let clauses: Vec<Value> = or_items(get(p, "clauses"));
         let evidence = or_items(get(p, "evidence"));
         if evidence.is_empty() {
-            out.push(Violation::new("EVIDENCE_EMPTY", "no evidence entries at all").pid(pid).path_s(pol_path(pid, ".evidence")));
+            out.push(
+                Violation::new("EVIDENCE_EMPTY", "no evidence entries at all")
+                    .pid(pid)
+                    .path_s(pol_path(pid, ".evidence")),
+            );
         }
         let mut supported: Vec<Value> = Vec::new();
         for e in &evidence {
@@ -834,7 +1149,18 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
                     out.push(Violation::new("EVIDENCE_NONFILE_HAS_FILE_FIELDS", "a non-file evidence entry carries path/assertion_ids; those belong to a file entry").pid(pid).path(&label));
                 }
                 if !NONFILE_KINDS.contains(&kind.as_str()) {
-                    out.push(Violation::new("EVIDENCE_KIND_INVALID", format!("kind {} is not one of {}", r(&kind), list_repr(NONFILE_KINDS.to_vec()))).pid(pid).path(&label));
+                    out.push(
+                        Violation::new(
+                            "EVIDENCE_KIND_INVALID",
+                            format!(
+                                "kind {} is not one of {}",
+                                r(&kind),
+                                list_repr(NONFILE_KINDS.to_vec())
+                            ),
+                        )
+                        .pid(pid)
+                        .path(&label),
+                    );
                 } else if let Some((code, msg)) = nonfile_ref_problem(&kind, &reference) {
                     out.push(Violation::new(code, msg).pid(pid).path(&label));
                 }
@@ -847,7 +1173,7 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
                                 .path(&label),
                         ),
                         Some(c) => {
-                            if !clause_allowed_kinds(c).iter().any(|k| *k == kind) {
+                            if !clause_allowed_kinds(c).contains(&kind) {
                                 out.push(
                                     Violation::new(
                                         "EVIDENCE_KIND_NOT_ALLOWED",
@@ -873,21 +1199,41 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
             let assertion_ids = or_items(get(e, "assertion_ids"));
             let status = resolve_evidence_path(repo_root, path);
             if status != "ok" {
-                out.push(Violation::new(resolution_reason(status), format!("{}: {status}", path.repr())).pid(pid).path(path));
+                out.push(
+                    Violation::new(
+                        resolution_reason(status),
+                        format!("{}: {status}", path.repr()),
+                    )
+                    .pid(pid)
+                    .path(path),
+                );
             }
             if assertion_ids.is_empty() {
-                out.push(Violation::new("EVIDENCE_ASSERTION_IDS_EMPTY", "evidence entry has no assertion_ids").pid(pid).path(path));
+                out.push(
+                    Violation::new(
+                        "EVIDENCE_ASSERTION_IDS_EMPTY",
+                        "evidence entry has no assertion_ids",
+                    )
+                    .pid(pid)
+                    .path(path),
+                );
             } else if status == "ok" {
                 let rel = as_str(path).unwrap_or_default();
                 match pyids::extract_assertion_ids(&repo_root.join(&rel)) {
                     None => out.push(
-                        Violation::new("EVIDENCE_ASSERTION_KIND_UNSUPPORTED", format!("{} has no supported assertion-id extraction for its file kind", path.repr()))
-                            .pid(pid)
-                            .path(path),
+                        Violation::new(
+                            "EVIDENCE_ASSERTION_KIND_UNSUPPORTED",
+                            format!(
+                                "{} has no supported assertion-id extraction for its file kind",
+                                path.repr()
+                            ),
+                        )
+                        .pid(pid)
+                        .path(path),
                     ),
                     Some(available) => {
                         for aid in &assertion_ids {
-                            let found = as_str(aid).map_or(false, |a| available.contains(&a));
+                            let found = as_str(aid).is_some_and(|a| available.contains(&a));
                             if !found {
                                 out.push(
                                     Violation::new(
@@ -917,7 +1263,12 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
                             out.push(
                                 Violation::new(
                                     "EVIDENCE_KIND_NOT_ALLOWED",
-                                    format!("clause {} does not admit evidence kind {} (it admits {})", cid.repr(), r(kind), list_repr(clause_allowed_kinds(c))),
+                                    format!(
+                                        "clause {} does not admit evidence kind {} (it admits {})",
+                                        cid.repr(),
+                                        r(kind),
+                                        list_repr(clause_allowed_kinds(c))
+                                    ),
                                 )
                                 .pid(pid)
                                 .cid(cid)
@@ -931,13 +1282,24 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
                 }
             }
         }
-        let missing: Vec<Value> = clause_ids.iter().filter(|c| !supported.contains(c)).cloned().collect();
+        let missing: Vec<Value> = clause_ids
+            .iter()
+            .filter(|c| !supported.contains(c))
+            .cloned()
+            .collect();
         for cid in sort_values(missing) {
             out.push(
-                Violation::new("CLAUSE_WITHOUT_EVIDENCE", format!("clause {} has no supporting evidence entry", cid.repr()))
-                    .pid(pid)
-                    .cid(&cid)
-                    .path_s(format!("$.policies[{}].clauses[{}]", py_str(pid), py_str(&cid))),
+                Violation::new(
+                    "CLAUSE_WITHOUT_EVIDENCE",
+                    format!("clause {} has no supporting evidence entry", cid.repr()),
+                )
+                .pid(pid)
+                .cid(&cid)
+                .path_s(format!(
+                    "$.policies[{}].clauses[{}]",
+                    py_str(pid),
+                    py_str(&cid)
+                )),
             );
         }
         // A clause admitting `predicate` keeps its dedicated predicate whatever else supports it. The claim_bindings pass
@@ -945,12 +1307,20 @@ pub fn evidence_structural_violations(policies: &[Value], repo_root: &Path) -> V
         // (claim_bindings is the ledger of file tuples), so that pass never reaches it -- this is the same rule for exactly
         // that gap. A clause with a file entry is left to the claim_bindings pass, so no clause is reported twice.
         for c in &clauses {
-            let Some(cid_s) = as_str(get(c, "clause_id")) else { continue };
-            if !is_dict(c) || cid_s.starts_with("TEST_") || !clause_allowed_kinds(c).iter().any(|k| k == "predicate") {
+            let Some(cid_s) = as_str(get(c, "clause_id")) else {
+                continue;
+            };
+            if !is_dict(c)
+                || cid_s.starts_with("TEST_")
+                || !clause_allowed_kinds(c).iter().any(|k| k == "predicate")
+            {
                 continue;
             }
             if clause_has_only_nonfile_evidence(p, get(c, "clause_id")) {
-                let dedicated = pair_repr(&s(&format!("{CLAIM_PREDICATES_SRC_DIR}claims*.rs")), &s(&format!("predicate_{}", cid_s.replace('.', "_"))));
+                let dedicated = pair_repr(
+                    &s(&format!("{CLAIM_PREDICATES_SRC_DIR}claims*.rs")),
+                    &s(&format!("predicate_{}", cid_s.replace('.', "_"))),
+                );
                 out.push(
                     Violation::new(
                         "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE",
@@ -972,7 +1342,8 @@ pub fn clause_executable_evidence_violations(policies: &[Value]) -> Vec<Violatio
     for p in policies {
         let pid = get(p, "policy_id");
         let clause_ids = sort_values(clause_id_set(p));
-        let mut by_clause: Vec<(Value, Vec<Value>)> = clause_ids.iter().map(|c| (c.clone(), Vec::new())).collect();
+        let mut by_clause: Vec<(Value, Vec<Value>)> =
+            clause_ids.iter().map(|c| (c.clone(), Vec::new())).collect();
         for e in or_items(get(p, "evidence")) {
             if !is_dict(&e) {
                 continue;
@@ -1013,12 +1384,18 @@ fn tup_sort(mut v: Vec<Tup>) -> Vec<Tup> {
         Value::String(t) => (0u8, t.clone(), String::new()),
         other => (1u8, String::new(), other.repr()),
     };
-    v.sort_by(|a, b| (key(&a.0), key(&a.1)).cmp(&(key(&b.0), key(&b.1))));
+    v.sort_by_key(|a| (key(&a.0), key(&a.1)));
     v
 }
 
 fn tup_list_repr(v: &[Tup]) -> String {
-    format!("[{}]", v.iter().map(|(a, b)| pair_repr(a, b)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|(a, b)| pair_repr(a, b))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// A clause every supporting entry of which is non-file (and at least one exists) has no path/assertion tuple to bind:
@@ -1049,7 +1426,9 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
                 continue;
             }
             if let Some(id) = as_str(get(&c, "clause_id")) {
-                if !id.starts_with("TEST_") && !clause_has_only_nonfile_evidence(p, get(&c, "clause_id")) {
+                if !id.starts_with("TEST_")
+                    && !clause_has_only_nonfile_evidence(p, get(&c, "clause_id"))
+                {
                     canonical.insert(id);
                 }
             }
@@ -1061,14 +1440,21 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
         let shape_ok = match dict(claim_bindings) {
             Some(d) => {
                 let ks: BTreeSet<String> = keys(d).into_iter().collect();
-                ks == ["bindings", "schema_version"].iter().map(|x| x.to_string()).collect::<BTreeSet<_>>()
+                ks == ["bindings", "schema_version"]
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect::<BTreeSet<_>>()
                     && eq_int(get(claim_bindings, "schema_version"), 1)
                     && is_dict(get(claim_bindings, "bindings"))
             }
             None => false,
         };
         if !shape_ok {
-            return vec![Violation::new("CLAIM_BINDINGS_INVALID", "canonical claim_bindings must be an exact schema_version=1 bindings object").path_s(cb_path)];
+            return vec![Violation::new(
+                "CLAIM_BINDINGS_INVALID",
+                "canonical claim_bindings must be an exact schema_version=1 bindings object",
+            )
+            .path_s(cb_path)];
         }
         let cand = dict(get(claim_bindings, "bindings")).unwrap();
         let cand_keys: BTreeSet<String> = keys(cand).into_iter().collect();
@@ -1078,7 +1464,11 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
             out.push(
                 Violation::new(
                     "CLAIM_BINDINGS_INCOMPLETE",
-                    format!("canonical binding keys must equal all clause IDs; missing={} extra={}", list_repr(missing), list_repr(extra)),
+                    format!(
+                        "canonical binding keys must equal all clause IDs; missing={} extra={}",
+                        list_repr(missing),
+                        list_repr(extra)
+                    ),
                 )
                 .path_s(format!("{cb_path}.bindings")),
             );
@@ -1091,10 +1481,13 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
                     let ok = match dict(entry) {
                         Some(ed) => {
                             let ks: BTreeSet<String> = keys(ed).into_iter().collect();
-                            ks == ["assertion_ids", "path"].iter().map(|x| x.to_string()).collect::<BTreeSet<_>>()
-                                && as_str(get(entry, "path")).map_or(false, |x| !x.is_empty())
+                            ks == ["assertion_ids", "path"]
+                                .iter()
+                                .map(|x| x.to_string())
+                                .collect::<BTreeSet<_>>()
+                                && as_str(get(entry, "path")).is_some_and(|x| !x.is_empty())
                                 && matches!(get(entry, "assertion_ids"), Value::Array(l) if !l.is_empty()
-                                    && l.iter().all(|a| as_str(a).map_or(false, |x| !x.is_empty())))
+                                    && l.iter().all(|a| as_str(a).is_some_and(|x| !x.is_empty())))
                         }
                         None => false,
                     };
@@ -1106,16 +1499,22 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
             }
             if !valid {
                 out.push(
-                    Violation::new("CLAIM_BINDINGS_INVALID", format!("clause {} has malformed binding entries", r(&cid)))
-                        .cid(&s(&cid))
-                        .path_s(format!("{cb_path}.bindings.{cid}")),
+                    Violation::new(
+                        "CLAIM_BINDINGS_INVALID",
+                        format!("clause {} has malformed binding entries", r(&cid)),
+                    )
+                    .cid(&s(&cid))
+                    .path_s(format!("{cb_path}.bindings.{cid}")),
                 );
             }
         }
     }
     let bindings: Value = match dict(claim_bindings) {
         Some(d) => {
-            let b = d.get("bindings").cloned().unwrap_or_else(|| claim_bindings.clone());
+            let b = d
+                .get("bindings")
+                .cloned()
+                .unwrap_or_else(|| claim_bindings.clone());
             if is_dict(&b) {
                 b
             } else {
@@ -1128,7 +1527,8 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
     for p in policies {
         let pid = get(p, "policy_id");
         let clause_ids = clause_id_set(p);
-        let mut actual: Vec<(Value, Vec<Tup>)> = clause_ids.iter().map(|c| (c.clone(), Vec::new())).collect();
+        let mut actual: Vec<(Value, Vec<Tup>)> =
+            clause_ids.iter().map(|c| (c.clone(), Vec::new())).collect();
         for e in or_items(get(p, "evidence")) {
             if !is_dict(&e) || is_nonfile_evidence(&e) {
                 continue;
@@ -1147,7 +1547,9 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
         }
         for cid in sort_values(clause_ids.clone()) {
             let Some(cid_s) = as_str(&cid) else { continue };
-            let Some(allowed_entries) = bmap.get(&cid_s) else { continue };
+            let Some(allowed_entries) = bmap.get(&cid_s) else {
+                continue;
+            };
             let mut allowed: Vec<Tup> = Vec::new();
             if let Some(l) = list(allowed_entries) {
                 for entry in l {
@@ -1163,12 +1565,27 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
                     }
                 }
             }
-            let act = actual.iter().find(|(k, _)| *k == cid).map(|(_, v)| v.clone()).unwrap_or_default();
+            let act = actual
+                .iter()
+                .find(|(k, _)| *k == cid)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
             let same = act.len() == allowed.len() && act.iter().all(|t| allowed.contains(t));
             let cpath = format!("$.policies[{}].clauses[{}]", py_str(pid), cid_s);
             if !same {
-                let extra = tup_sort(act.iter().filter(|t| !allowed.contains(t)).cloned().collect());
-                let missing = tup_sort(allowed.iter().filter(|t| !act.contains(t)).cloned().collect());
+                let extra = tup_sort(
+                    act.iter()
+                        .filter(|t| !allowed.contains(t))
+                        .cloned()
+                        .collect(),
+                );
+                let missing = tup_sort(
+                    allowed
+                        .iter()
+                        .filter(|t| !act.contains(t))
+                        .cloned()
+                        .collect(),
+                );
                 out.push(
                     Violation::new(
                         "CLAIM_BINDING_MISMATCH",
@@ -1185,20 +1602,33 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
                 );
                 continue;
             }
-            let admits_predicate = or_items(get(p, "clauses")).iter().find(|c| is_dict(c) && get(c, "clause_id") == &cid).map_or(false, |c| clause_allowed_kinds(c).iter().any(|k| k == "predicate"));
+            let admits_predicate = or_items(get(p, "clauses"))
+                .iter()
+                .find(|c| is_dict(c) && get(c, "clause_id") == &cid)
+                .is_some_and(|c| clause_allowed_kinds(c).iter().any(|k| k == "predicate"));
             if !cid_s.starts_with("TEST_") && admits_predicate {
                 let want_id = format!("predicate_{}", cid_s.replace('.', "_"));
                 let found = act.iter().any(|(p, a)| {
-                    as_str(a).as_deref() == Some(want_id.as_str()) && as_str(p).as_deref().map_or(false, is_claim_predicate_source)
+                    as_str(a).as_deref() == Some(want_id.as_str())
+                        && as_str(p).as_deref().is_some_and(is_claim_predicate_source)
                 });
                 if !found {
-                    let dedicated = (s(&format!("{CLAIM_PREDICATES_SRC_DIR}claims*.rs")), s(&want_id));
+                    let dedicated = (
+                        s(&format!("{CLAIM_PREDICATES_SRC_DIR}claims*.rs")),
+                        s(&want_id),
+                    );
                     let drepr = pair_repr(&dedicated.0, &dedicated.1);
                     out.push(
-                        Violation::new("CLAIM_BINDING_MISSING_DEDICATED_PREDICATE", format!("canonical clause {} lacks required dedicated predicate {drepr}", r(&cid_s)))
-                            .pid(pid)
-                            .cid(&cid)
-                            .path_s(cpath),
+                        Violation::new(
+                            "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE",
+                            format!(
+                                "canonical clause {} lacks required dedicated predicate {drepr}",
+                                r(&cid_s)
+                            ),
+                        )
+                        .pid(pid)
+                        .cid(&cid)
+                        .path_s(cpath),
                     );
                 }
             }
@@ -1208,10 +1638,17 @@ pub fn claim_binding_violations(policies: &[Value], claim_bindings: &Value) -> V
 }
 
 pub fn policies_of(doc: &Value) -> Vec<Value> {
-    or_items(get(doc, "policies")).into_iter().filter(is_dict).collect()
+    or_items(get(doc, "policies"))
+        .into_iter()
+        .filter(is_dict)
+        .collect()
 }
 
-pub fn evaluate_lifecycle(doc: &Value, repo_root: &Path, claim_bindings: Option<&Value>) -> Vec<Violation> {
+pub fn evaluate_lifecycle(
+    doc: &Value,
+    repo_root: &Path,
+    claim_bindings: Option<&Value>,
+) -> Vec<Violation> {
     let policies = policies_of(doc);
     let mut out = Vec::new();
     out.extend(duplicate_id_violations(&policies));
@@ -1225,7 +1662,10 @@ pub fn evaluate_lifecycle(doc: &Value, repo_root: &Path, claim_bindings: Option<
     if let Some(cb) = claim_bindings {
         out.extend(claim_binding_violations(&policies, cb));
     }
-    if policies.iter().any(|p| as_str(get(p, "policy_id")).as_deref() == Some("ARCH_WALL_VARIANT_LADDER")) {
+    if policies
+        .iter()
+        .any(|p| as_str(get(p, "policy_id")).as_deref() == Some("ARCH_WALL_VARIANT_LADDER"))
+    {
         out.extend(crate::arch::arch_variant_contract_violations(repo_root));
     }
     out
@@ -1236,7 +1676,11 @@ fn load_removal_artifact(repo_root: &Path, rel: &Value) -> Result<Value, &'stati
     if status != "ok" {
         return Err(resolution_reason(status));
     }
-    safe_load_json_object(&repo_root.join(as_str(rel).unwrap_or_default()), "REMOVAL_EVIDENCE_ARTIFACT").map_err(|_| "REMOVAL_EVIDENCE_ARTIFACT_UNREADABLE")
+    safe_load_json_object(
+        &repo_root.join(as_str(rel).unwrap_or_default()),
+        "REMOVAL_EVIDENCE_ARTIFACT",
+    )
+    .map_err(|_| "REMOVAL_EVIDENCE_ARTIFACT_UNREADABLE")
 }
 
 /// Removal eligibility of one retired policy. The removal artifact must be a tracked JSON object naming this policy and
@@ -1245,13 +1689,28 @@ pub fn check_removal_eligibility(policy: &Value, repo_root: &Path) -> Vec<Violat
     let pid = get(policy, "policy_id");
     let mut out = Vec::new();
     if as_str(get(policy, "status")).as_deref() != Some("retired") {
-        out.push(Violation::new("REMOVAL_NOT_ELIGIBLE", "policy is not retired").pid(pid).path_s(pol_path(pid, ".status")));
+        out.push(
+            Violation::new("REMOVAL_NOT_ELIGIBLE", "policy is not retired")
+                .pid(pid)
+                .path_s(pol_path(pid, ".status")),
+        );
         return out;
     }
     let re_v = get(policy, "removal_evidence");
-    let removal = if truthy(re_v) { re_v.clone() } else { Value::Object(Map::new()) };
+    let removal = if truthy(re_v) {
+        re_v.clone()
+    } else {
+        Value::Object(Map::new())
+    };
     if as_str(get(&removal, "status")).as_deref() != Some("contract_e2e_green") {
-        out.push(Violation::new("REMOVAL_NOT_ELIGIBLE", "removal_evidence.status is not contract_e2e_green").pid(pid).path_s(pol_path(pid, ".removal_evidence.status")));
+        out.push(
+            Violation::new(
+                "REMOVAL_NOT_ELIGIBLE",
+                "removal_evidence.status is not contract_e2e_green",
+            )
+            .pid(pid)
+            .path_s(pol_path(pid, ".removal_evidence.status")),
+        );
         return out;
     }
     let path = get(&removal, "path").clone();
@@ -1267,19 +1726,39 @@ pub fn check_removal_eligibility(policy: &Value, repo_root: &Path) -> Vec<Violat
     let a_pid = get(&artifact, "policy_id");
     if a_pid != pid {
         out.push(
-            Violation::new("REMOVAL_EVIDENCE_POLICY_ID_MISMATCH", format!("removal artifact policy_id {} != {}", a_pid.repr(), pid.repr())).pid(pid).path(&path),
+            Violation::new(
+                "REMOVAL_EVIDENCE_POLICY_ID_MISMATCH",
+                format!(
+                    "removal artifact policy_id {} != {}",
+                    a_pid.repr(),
+                    pid.repr()
+                ),
+            )
+            .pid(pid)
+            .path(&path),
         );
     }
     let result = get(&artifact, "result");
     if as_str(result).as_deref() != Some("PASS") {
         out.push(
-            Violation::new("REMOVAL_EVIDENCE_RESULT_NOT_PASS", format!("removal artifact result {} is not 'PASS'", result.repr())).pid(pid).path(&path),
+            Violation::new(
+                "REMOVAL_EVIDENCE_RESULT_NOT_PASS",
+                format!("removal artifact result {} is not 'PASS'", result.repr()),
+            )
+            .pid(pid)
+            .path(&path),
         );
     }
     out
 }
 
-pub fn check_removal_full(doc: &Value, policy_id: &str, schema: &Value, repo_root: &Path, claim_bindings: &Value) -> Vec<Violation> {
+pub fn check_removal_full(
+    doc: &Value,
+    policy_id: &str,
+    schema: &Value,
+    repo_root: &Path,
+    claim_bindings: &Value,
+) -> Vec<Violation> {
     let shape = schema_violations(doc, schema);
     if !shape.is_empty() {
         return shape;
@@ -1289,8 +1768,15 @@ pub fn check_removal_full(doc: &Value, policy_id: &str, schema: &Value, repo_roo
         return lifecycle;
     }
     let by_id = policies_by_id(doc);
-    let Some((_, policy)) = by_id.iter().find(|(k, _)| as_str(k).as_deref() == Some(policy_id)) else {
-        return vec![Violation::new("UNKNOWN_POLICY_ID", format!("{} not found in registry", r(policy_id))).path_s("$.policies")];
+    let Some((_, policy)) = by_id
+        .iter()
+        .find(|(k, _)| as_str(k).as_deref() == Some(policy_id))
+    else {
+        return vec![Violation::new(
+            "UNKNOWN_POLICY_ID",
+            format!("{} not found in registry", r(policy_id)),
+        )
+        .path_s("$.policies")];
     };
     check_removal_eligibility(policy, repo_root)
 }

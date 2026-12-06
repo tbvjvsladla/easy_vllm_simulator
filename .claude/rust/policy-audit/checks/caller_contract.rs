@@ -33,7 +33,10 @@ fn scratch(tag: &str) -> Scratch {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-audit-caller-{tag}-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-audit-caller-{tag}-{}-{n}",
+            std::process::id()
+        ));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -59,52 +62,128 @@ fn text(b: &[u8]) -> String {
 }
 
 fn envelope(out: &Output) -> Value {
-    let doc: Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}): {}{}", text(&out.stdout), text(&out.stderr)));
-    let mut keys: Vec<&str> = doc.as_object().expect("a JSON object").keys().map(String::as_str).collect();
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON document ({e}): {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        )
+    });
+    let mut keys: Vec<&str> = doc
+        .as_object()
+        .expect("a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
     keys.sort();
-    assert_eq!(keys, ["exit_code", "schema_version", "violation_count", "violations"], "{doc}");
-    assert_eq!(doc["exit_code"].as_i64(), out.status.code().map(i64::from), "the envelope's exit_code is the process exit code: {doc}");
+    assert_eq!(
+        keys,
+        [
+            "exit_code",
+            "schema_version",
+            "violation_count",
+            "violations"
+        ],
+        "{doc}"
+    );
+    assert_eq!(
+        doc["exit_code"].as_i64(),
+        out.status.code().map(i64::from),
+        "the envelope's exit_code is the process exit code: {doc}"
+    );
     let violations = doc["violations"].as_array().expect("violations is a list");
-    assert_eq!(doc["violation_count"].as_u64(), Some(violations.len() as u64), "{doc}");
+    assert_eq!(
+        doc["violation_count"].as_u64(),
+        Some(violations.len() as u64),
+        "{doc}"
+    );
     doc
 }
 
 fn reason_codes(doc: &Value) -> Vec<String> {
-    doc["violations"].as_array().unwrap().iter().map(|v| v["reason_code"].as_str().unwrap_or_default().to_string()).collect()
+    doc["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["reason_code"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 fn assert_usage_error(args: &[&str]) {
     let s = scratch("usage");
     let out = registry(&s.0, args);
-    assert_eq!(out.status.code(), Some(2), "{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{args:?}: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let doc = envelope(&out);
     assert_eq!(reason_codes(&doc), ["CLI_USAGE_ERROR"], "{args:?}: {doc}");
     let v = &doc["violations"][0];
     let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
-    assert_eq!(keys, ["clause_id", "message", "path", "policy_id", "reason_code"], "{args:?}: {doc}");
+    assert_eq!(
+        keys,
+        ["clause_id", "message", "path", "policy_id", "reason_code"],
+        "{args:?}: {doc}"
+    );
     let message = v["message"].as_str().unwrap_or_default();
-    assert!(!message.is_empty() && !message.contains('\n'), "{args:?}: the message is one non-empty line: {doc}");
+    assert!(
+        !message.is_empty() && !message.contains('\n'),
+        "{args:?}: the message is one non-empty line: {doc}"
+    );
 }
 
 #[test]
 fn registry_help_is_exit_0_on_stdout() {
     let s = scratch("help");
-    for args in [&["-h"][..], &["--help"], &["verify", "-h"], &["verify", "--help"], &["check-removal", "-h"], &["check-removal", "--help"]] {
+    for args in [
+        &["-h"][..],
+        &["--help"],
+        &["verify", "-h"],
+        &["verify", "--help"],
+        &["check-removal", "-h"],
+        &["check-removal", "--help"],
+    ] {
         let out = registry(&s.0, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
         let help = text(&out.stdout);
-        assert!(!help.trim().is_empty() && out.stderr.is_empty(), "{args:?}: {help}{}", text(&out.stderr));
-        assert!(serde_json::from_slice::<Value>(&out.stdout).is_err(), "{args:?}: help is not an envelope");
+        assert!(
+            !help.trim().is_empty() && out.stderr.is_empty(),
+            "{args:?}: {help}{}",
+            text(&out.stderr)
+        );
+        assert!(
+            serde_json::from_slice::<Value>(&out.stdout).is_err(),
+            "{args:?}: help is not an envelope"
+        );
     }
     let top = text(&registry(&s.0, &["--help"]).stdout);
     for word in ["verify", "check-removal", "--self-test"] {
         assert!(top.contains(word), "--help lacks {word:?}:\n{top}");
     }
     for (sub, options) in [
-        ("verify", &["--registry", "--schema", "--claim-bindings", "--repo-root"][..]),
-        ("check-removal", &["--policy-id", "--registry", "--schema", "--claim-bindings", "--repo-root"]),
+        (
+            "verify",
+            &["--registry", "--schema", "--claim-bindings", "--repo-root"][..],
+        ),
+        (
+            "check-removal",
+            &[
+                "--policy-id",
+                "--registry",
+                "--schema",
+                "--claim-bindings",
+                "--repo-root",
+            ],
+        ),
     ] {
         let help = text(&registry(&s.0, &[sub, "--help"]).stdout);
         for o in options {
@@ -142,10 +221,32 @@ fn registry_option_forms_agree_and_the_last_repeat_wins() {
     let joined = registry(&s.0, &["verify", &format!("--registry={m}")]);
     assert_eq!(spaced.status.code(), Some(2), "{}", text(&spaced.stdout));
     assert_eq!(reason_codes(&envelope(&spaced)), ["REGISTRY_LOAD_ERROR"]);
-    assert_eq!((spaced.status.code(), &spaced.stdout), (joined.status.code(), &joined.stdout));
-    let repeated = registry(&s.0, &["verify", "--registry", "first.json", &format!("--registry={m}")]);
-    assert_eq!((repeated.status.code(), &repeated.stdout), (spaced.status.code(), &spaced.stdout));
-    let removal = registry(&s.0, &["check-removal", "--policy-id=NO_SUCH_POLICY", "--registry", m]);
+    assert_eq!(
+        (spaced.status.code(), &spaced.stdout),
+        (joined.status.code(), &joined.stdout)
+    );
+    let repeated = registry(
+        &s.0,
+        &[
+            "verify",
+            "--registry",
+            "first.json",
+            &format!("--registry={m}"),
+        ],
+    );
+    assert_eq!(
+        (repeated.status.code(), &repeated.stdout),
+        (spaced.status.code(), &spaced.stdout)
+    );
+    let removal = registry(
+        &s.0,
+        &[
+            "check-removal",
+            "--policy-id=NO_SUCH_POLICY",
+            "--registry",
+            m,
+        ],
+    );
     assert_eq!(reason_codes(&envelope(&removal)), ["REGISTRY_LOAD_ERROR"]);
 }
 
@@ -155,7 +256,17 @@ fn registry_accepts_the_harness_passthrough_options() {
     let s = scratch("passthrough");
     let out = registry(
         &s.0,
-        &["verify", "--registry", "absent.json", "--schema", "s.json", "--claim-bindings", "c.json", "--repo-root", "."],
+        &[
+            "verify",
+            "--registry",
+            "absent.json",
+            "--schema",
+            "s.json",
+            "--claim-bindings",
+            "c.json",
+            "--repo-root",
+            ".",
+        ],
     );
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
     assert_eq!(reason_codes(&envelope(&out)), ["REGISTRY_LOAD_ERROR"]);
@@ -174,8 +285,18 @@ fn the_callers_command_shapes_run_on_the_checkout() {
     assert!(matches!(plain.status.code(), Some(0 | 1)), "{plain_doc}");
     for args in [&["--self-test"][..], &["--self-test", "verify"]] {
         let out = registry(&r, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
-        assert_eq!(text(&out.stdout).trim_end(), "[policy_registry] --self-test PASS", "{args:?}");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        assert_eq!(
+            text(&out.stdout).trim_end(),
+            "[policy_registry] --self-test PASS",
+            "{args:?}"
+        );
     }
     let out = registry(&r, &["check-removal", "--policy-id", "NO_SUCH_POLICY"]);
     assert_eq!(out.status.code(), Some(2));
@@ -188,7 +309,11 @@ fn harness_tree() -> Scratch {
     for d in [".claude/policies/runtime", ".claude/policies/predicates"] {
         std::fs::create_dir_all(s.0.join(d)).unwrap();
     }
-    std::fs::copy(repo().join(".claude/policies/runtime/harness_verify.sh"), s.0.join(".claude/policies/runtime/harness_verify.sh")).unwrap();
+    std::fs::copy(
+        repo().join(".claude/policies/runtime/harness_verify.sh"),
+        s.0.join(".claude/policies/runtime/harness_verify.sh"),
+    )
+    .unwrap();
     for (rel, name) in [
         ("runtime/policy_registry.sh", "registry"),
         ("runtime/runtime_selftest.sh", "runtime"),
@@ -196,7 +321,11 @@ fn harness_tree() -> Scratch {
         ("predicates/companion_predicate.sh", "companion"),
         ("predicates/runtime_patch_predicate.sh", "patch"),
     ] {
-        std::fs::write(s.0.join(".claude/policies").join(rel), format!("#!/bin/bash\necho \"{name} $*\" >>\"$HV_LOG\"\n")).unwrap();
+        std::fs::write(
+            s.0.join(".claude/policies").join(rel),
+            format!("#!/bin/bash\necho \"{name} $*\" >>\"$HV_LOG\"\n"),
+        )
+        .unwrap();
     }
     s
 }
@@ -224,8 +353,17 @@ fn harness(t: &Scratch, args: &[&str]) -> (Output, String) {
 fn harness_without_arguments_runs_every_stage_of_its_tree() {
     let t = harness_tree();
     let (out, log) = harness(&t, &[]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert_eq!(log, "registry verify\nruntime \nclaim \ncompanion \npatch \n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(
+        log,
+        "registry verify\nruntime \nclaim \ncompanion \npatch \n"
+    );
 }
 
 #[test]
@@ -233,9 +371,18 @@ fn harness_help_is_exit_0_on_stdout_and_runs_no_stage() {
     let t = harness_tree();
     for args in [&["-h"][..], &["--help"]] {
         let (out, log) = harness(&t, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
         let help = text(&out.stdout);
-        assert!(out.stderr.is_empty() && log.is_empty(), "{args:?}: {}{log}", text(&out.stderr));
+        assert!(
+            out.stderr.is_empty() && log.is_empty(),
+            "{args:?}: {}{log}",
+            text(&out.stderr)
+        );
         for o in ["--registry", "--schema", "--claim-bindings", "--repo-root"] {
             assert!(help.contains(o), "{args:?}: help lacks {o:?}:\n{help}");
         }
@@ -247,8 +394,18 @@ fn harness_usage_errors_are_exit_2_on_stderr_and_run_no_stage() {
     let t = harness_tree();
     for args in [&["--bogus"][..], &["extra"], &["--registry"], &["--", "x"]] {
         let (out, log) = harness(&t, args);
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {}{}", text(&out.stdout), text(&out.stderr));
-        assert!(out.stdout.is_empty() && !out.stderr.is_empty() && log.is_empty(), "{args:?}: {}{log}", text(&out.stdout));
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty() && !out.stderr.is_empty() && log.is_empty(),
+            "{args:?}: {}{log}",
+            text(&out.stdout)
+        );
     }
 }
 
@@ -258,12 +415,41 @@ fn harness_passes_its_options_to_stage_1() {
     let t = harness_tree();
     let want = "registry verify --registry r.json --schema s.json --claim-bindings c.json --repo-root x\nruntime \nclaim \ncompanion \npatch \n";
     for args in [
-        &["--registry", "r.json", "--schema", "s.json", "--claim-bindings", "c.json", "--repo-root", "x"][..],
-        &["--repo-root=x", "--claim-bindings=c.json", "--schema=s.json", "--registry=r.json"],
-        &["--registry", "old.json", "--schema", "s.json", "--claim-bindings", "c.json", "--repo-root", "x", "--registry=r.json"],
+        &[
+            "--registry",
+            "r.json",
+            "--schema",
+            "s.json",
+            "--claim-bindings",
+            "c.json",
+            "--repo-root",
+            "x",
+        ][..],
+        &[
+            "--repo-root=x",
+            "--claim-bindings=c.json",
+            "--schema=s.json",
+            "--registry=r.json",
+        ],
+        &[
+            "--registry",
+            "old.json",
+            "--schema",
+            "s.json",
+            "--claim-bindings",
+            "c.json",
+            "--repo-root",
+            "x",
+            "--registry=r.json",
+        ],
     ] {
         let (out, log) = harness(&t, args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
         assert_eq!(log, want, "{args:?}");
     }
 }

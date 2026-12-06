@@ -21,14 +21,19 @@ const PROG: &str = "policy_registry.sh";
 /// direct start falls back to the executable's place in `<repo>/.claude/rust/policy-audit/target/<profile>/`.
 pub fn repo_root_from(argv0: &str, script: &str) -> PathBuf {
     let p = Path::new(argv0);
-    if p.file_name().map_or(false, |n| n == script) {
+    if p.file_name().is_some_and(|n| n == script) {
         let resolved = pathutil::resolve(p);
         if let Some(root) = resolved.ancestors().nth(4) {
             return root.to_path_buf();
         }
     }
-    let exe = std::env::current_exe().map(|e| pathutil::resolve(&e)).unwrap_or_default();
-    exe.ancestors().nth(6).map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+    let exe = std::env::current_exe()
+        .map(|e| pathutil::resolve(&e))
+        .unwrap_or_default();
+    exe.ancestors()
+        .nth(6)
+        .map(|x| x.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn input_args(cmd: Command) -> Command {
@@ -63,8 +68,15 @@ pub fn command() -> Command {
 pub fn usage_message(e: &clap::Error) -> String {
     let rendered = e.render().to_string();
     let first = rendered.split("\n\n").next().unwrap_or_default();
-    let line = first.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-    line.strip_prefix("error: ").map(str::to_string).unwrap_or(line)
+    let line = first
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    line.strip_prefix("error: ")
+        .map(str::to_string)
+        .unwrap_or(line)
 }
 
 fn usage_error(message: String) -> i32 {
@@ -75,9 +87,15 @@ fn usage_error(message: String) -> i32 {
 pub fn envelope(violations: &[Violation], exit_code: i64) -> String {
     let mut d = Map::new();
     d.insert("exit_code".into(), Value::from(exit_code));
-    d.insert("schema_version".into(), Value::from(ENVELOPE_SCHEMA_VERSION));
+    d.insert(
+        "schema_version".into(),
+        Value::from(ENVELOPE_SCHEMA_VERSION),
+    );
     d.insert("violation_count".into(), Value::from(violations.len()));
-    d.insert("violations".into(), Value::Array(violations.iter().map(|v| v.to_dict()).collect()));
+    d.insert(
+        "violations".into(),
+        Value::Array(violations.iter().map(|v| v.to_dict()).collect()),
+    );
     json::pretty(&Value::Object(d))
 }
 
@@ -89,7 +107,8 @@ fn emit(violations: &[Violation], exit_code: i64) -> i32 {
 }
 
 fn resolve_arg(v: Option<&str>) -> Option<PathBuf> {
-    v.filter(|x| !x.is_empty()).map(|x| pathutil::resolve(Path::new(x)))
+    v.filter(|x| !x.is_empty())
+        .map(|x| pathutil::resolve(Path::new(x)))
 }
 
 struct Inputs {
@@ -102,17 +121,27 @@ struct Inputs {
 fn load_inputs(sub: &ArgMatches, repo: &Path) -> Result<Inputs, i32> {
     let value = |id: &str| sub.get_one::<String>(id).map(String::as_str);
     let repo_root = resolve_arg(value("repo_root")).unwrap_or_else(|| repo.to_path_buf());
-    let registry = resolve_arg(value("registry")).unwrap_or_else(|| repo.join(".claude/policies/registry.yaml"));
-    let schema = resolve_arg(value("schema")).unwrap_or_else(|| repo.join(".claude/schemas/policy-registry.schema.json"));
-    let cb = resolve_arg(value("claim_bindings")).unwrap_or_else(|| repo_root.join(CLAIM_BINDINGS_REL));
+    let registry = resolve_arg(value("registry"))
+        .unwrap_or_else(|| repo.join(".claude/policies/registry.yaml"));
+    let schema = resolve_arg(value("schema"))
+        .unwrap_or_else(|| repo.join(".claude/schemas/policy-registry.schema.json"));
+    let cb =
+        resolve_arg(value("claim_bindings")).unwrap_or_else(|| repo_root.join(CLAIM_BINDINGS_REL));
     let doc = safe_load_json_object(&registry, "REGISTRY").map_err(|e| emit(&[e], 2))?;
     let schema = safe_load_json_object(&schema, "SCHEMA").map_err(|e| emit(&[e], 2))?;
     let claim_bindings = safe_load_json_object(&cb, "CLAIM_BINDINGS").map_err(|e| emit(&[e], 2))?;
-    Ok(Inputs { repo_root, doc, schema, claim_bindings })
+    Ok(Inputs {
+        repo_root,
+        doc,
+        schema,
+        claim_bindings,
+    })
 }
 
 pub fn main_with(args: &[String], repo: &Path) -> i32 {
-    let matches = match command().try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str))) {
+    let matches = match command()
+        .try_get_matches_from(std::iter::once(PROG).chain(args.iter().map(String::as_str)))
+    {
         Ok(m) => m,
         Err(e) if !e.use_stderr() => {
             let mut out = std::io::stdout().lock();
@@ -120,7 +149,12 @@ pub fn main_with(args: &[String], repo: &Path) -> i32 {
             let _ = out.flush();
             return 0;
         }
-        Err(e) => return usage_error(format!("invalid command-line invocation: {}", usage_message(&e))),
+        Err(e) => {
+            return usage_error(format!(
+                "invalid command-line invocation: {}",
+                usage_message(&e)
+            ))
+        }
     };
     if matches.get_flag("self_test") {
         return crate::selftest::self_test(repo);
@@ -144,8 +178,17 @@ pub fn main_with(args: &[String], repo: &Path) -> i32 {
                 Ok(i) => i,
                 Err(code) => return code,
             };
-            let pid = sub.get_one::<String>("policy_id").map(String::as_str).unwrap_or_default();
-            let v = check_removal_full(&inp.doc, pid, &inp.schema, &inp.repo_root, &inp.claim_bindings);
+            let pid = sub
+                .get_one::<String>("policy_id")
+                .map(String::as_str)
+                .unwrap_or_default();
+            let v = check_removal_full(
+                &inp.doc,
+                pid,
+                &inp.schema,
+                &inp.repo_root,
+                &inp.claim_bindings,
+            );
             if v.iter().any(|x| x.reason_code == "UNKNOWN_POLICY_ID") {
                 return emit(&v, 2);
             }
