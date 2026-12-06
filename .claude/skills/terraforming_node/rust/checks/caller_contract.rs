@@ -571,22 +571,70 @@ fn sourced(file: &Path, keys: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn eta_refuses_a_non_regular_envelope() {
+fn eta_handles_missing_and_non_regular_envelopes() {
     let s = scratch("eta-envelope");
-    let node = s.0.to_str().unwrap();
-    let run = || {
+    let run = |node: &Path| {
         launch_in(
             &s.0,
             "node_blackbox/blackbox_eta.sh",
-            &["--node-dir", node, "--explain", "100", "1"],
+            &[
+                "--node-dir",
+                node.to_str().unwrap(),
+                "--explain",
+                "100",
+                "1",
+            ],
         )
     };
 
-    let missing = run();
+    let missing = run(&s.0);
     assert_eq!(missing.status.code(), Some(0), "{}", text(&missing.stderr));
 
-    std::fs::create_dir(s.0.join("envelope.json")).unwrap();
-    let directory = run();
+    let envelope = s.0.join("envelope.json");
+    let target = s.0.join("target");
+    std::os::unix::fs::symlink(&target, &envelope).unwrap();
+    let dangling = run(&s.0);
+    assert_eq!(
+        dangling.status.code(),
+        Some(0),
+        "{}",
+        text(&dangling.stderr)
+    );
+    assert_eq!(dangling.stdout, missing.stdout);
+
+    write(&target, "{}");
+    let regular_link = run(&s.0);
+    assert_eq!(
+        regular_link.status.code(),
+        Some(0),
+        "{}",
+        text(&regular_link.stderr)
+    );
+    assert_eq!(regular_link.stdout, missing.stdout);
+
+    let not_directory = run(&target);
+    assert_eq!(
+        not_directory.status.code(),
+        Some(0),
+        "{}",
+        text(&not_directory.stderr)
+    );
+    assert_eq!(not_directory.stdout, missing.stdout);
+
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let directory_link = run(&s.0);
+    assert_eq!(
+        directory_link.status.code(),
+        Some(1),
+        "{}",
+        text(&directory_link.stderr)
+    );
+    assert!(text(&directory_link.stderr).contains("IsADirectoryError"));
+
+    std::fs::remove_file(&envelope).unwrap();
+    std::fs::create_dir(&envelope).unwrap();
+    let directory = run(&s.0);
     assert_eq!(
         directory.status.code(),
         Some(1),

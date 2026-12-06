@@ -362,10 +362,9 @@ fn local_inputs(root: &Path, preparation: &Path) -> io::Result<(Value, Pins)> {
         "invalid protected Multi receipt, pins or vLLM console",
     )?;
     let pins = read_pins(&requirements_path, &requirements)?;
-    let digest = terraforming_runtime::agent_control::pyhelp::sha256_hex(&pins.bytes);
     let inputs = json!({
         "receipt": stamp(&report_path, &report)?, "venv": stamp(&venv, &metadata(&venv)?)?,
-        "client": stamp(&client_path, &client)?, "requirements": [pins.dev, pins.ino, pins.mode, digest],
+        "client": stamp(&client_path, &client)?, "requirements": stamp(&requirements_path, &requirements)?,
     });
     Ok((inputs, pins))
 }

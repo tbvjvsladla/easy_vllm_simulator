@@ -476,20 +476,11 @@ pub fn emit_shell_params(
     Ok(runway_ms)
 }
 
-/// `load_envelope(node_dir)`: `{}` when absent.
+/// `load_envelope(node_dir)`: `{}` when stat fails, like `os.path.exists`.
 fn load_envelope(node_dir: &str) -> Result<OpenJson, Raised> {
     let path = bb::join(node_dir, "envelope.json");
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(OpenJson::Native(json!({})));
-        }
-        Err(e) => return Err(Raised::os(&e, &path)),
-    };
-    let metadata = if metadata.is_symlink() {
-        std::fs::metadata(&path).map_err(|e| Raised::os(&e, &path))?
-    } else {
-        metadata
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return Ok(OpenJson::Native(json!({})));
     };
     if metadata.is_dir() {
         return Err(Raised::os(

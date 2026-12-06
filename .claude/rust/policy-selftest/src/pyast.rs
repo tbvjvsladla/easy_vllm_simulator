@@ -458,7 +458,7 @@ fn scan_string(s: &[char], i: usize, end: usize, prefix: &str, line: usize) -> R
             continue;
         }
         if c == q && (!triple || (j + 2 < end && s[j + 1] == q && s[j + 2] == q)) {
-                    return Ok((bs, j, j + qlen, line));
+            return Ok((bs, j, j + qlen, line));
         }
         j += 1;
     }

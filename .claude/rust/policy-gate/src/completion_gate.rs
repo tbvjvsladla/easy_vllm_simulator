@@ -368,13 +368,14 @@ fn tree_has_raw_evidence(dir: &Fd) -> Result<bool, &'static str> {
             .map_err(|_| "tree_unreadable")?;
             has_raw |= tree_has_raw_evidence(&sub)?;
         } else if fsx::is_reg(&st) {
-            let fd = fsx::openat(
-                dir.raw(),
-                &name,
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-            )
-            .map_err(|_| "tree_unreadable")?;
-            fsx::read_all_dup(&fd).map_err(|_| "tree_unreadable")?;
+            drop(
+                fsx::openat(
+                    dir.raw(),
+                    &name,
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                )
+                .map_err(|_| "tree_unreadable")?,
+            );
             has_raw |= st.st_size > 0;
         } else {
             return Err("tree_contains_special_file");

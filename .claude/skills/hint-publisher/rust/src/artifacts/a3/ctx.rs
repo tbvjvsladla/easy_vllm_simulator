@@ -3312,7 +3312,7 @@ pub fn _build_context_map(c: &_Ctx, slots: &J, sel: &J, native_triplet: &J) -> H
             if reused.truthy() {
                 rows.push(jd! {"slot_path" => rel_f.clone(), "context_path" => reused["target"].clone(), "context_root" => "leaf-sm12x/context",
                     "stage" => "leaf-sm12x", "context_scope" => "reconstruction_example",
-                    "basis" => "raw slot matches the final frozen source before annotation; the selected Dockerfile may carry a generated-unverified warning and is shipped once"});
+                    "basis" => "raw slot equals explicit final frozen source before annotation; selected Dockerfile may carry the recorded generated-unverified warning; no duplicate artifact"});
                 continue;
             }
             if let Some(part) = rel_f.strip_prefix(_PARENT_PREFIX) {
