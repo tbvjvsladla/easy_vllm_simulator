@@ -201,10 +201,46 @@ fn frames_json(site: JsonSite) -> Vec<Frame> {
 
 // ── what a caller sees ───────────────────────────────────────────────────────
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaisedKind {
+    Exit(i32),
+    Attribute,
+    JsonDecode,
+    Recursion,
+    StopIteration,
+    UnicodeDecode,
+    Value,
+    PermissionDenied,
+    NotFound,
+    NotADirectory,
+    IsADirectory,
+    Io,
+}
+
+impl RaisedKind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Exit(_) => "SystemExit",
+            Self::Attribute => "AttributeError",
+            Self::JsonDecode => "JSONDecodeError",
+            Self::Recursion => "RecursionError",
+            Self::StopIteration => "StopIteration",
+            Self::UnicodeDecode => "UnicodeDecodeError",
+            Self::Value => "ValueError",
+            Self::PermissionDenied => "PermissionError",
+            Self::NotFound => "FileNotFoundError",
+            Self::NotADirectory => "NotADirectoryError",
+            Self::IsADirectory => "IsADirectoryError",
+            Self::Io => "OSError",
+        }
+    }
+}
+
 /// An exception of the original: how to build the Python object, and what a traceback shows of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raised {
-    /// The builtin (or `JSONDecodeError`) class name.
+    kind: RaisedKind,
+    /// The class name used in diagnostics.
     pub class: &'static str,
     /// Positional constructor arguments that build the exact object (`FileNotFoundError(2, strerror, filename)`).
     pub ctor: Vec<ExceptionArgument>,
@@ -235,13 +271,14 @@ fn string(value: &str) -> Record {
 }
 
 impl Raised {
-    fn new(class: &'static str, message: &str, frames: Vec<Frame>) -> Raised {
-        Self::with_text(class, Text::from(message), frames)
+    fn new(kind: RaisedKind, message: &str, frames: Vec<Frame>) -> Raised {
+        Self::with_text(kind, Text::from(message), frames)
     }
 
-    fn with_text(class: &'static str, message: Text<'_>, frames: Vec<Frame>) -> Raised {
+    fn with_text(kind: RaisedKind, message: Text<'_>, frames: Vec<Frame>) -> Raised {
         Raised {
-            class,
+            kind,
+            class: kind.class(),
             ctor: vec![ExceptionArgument::Json(Record::String(
                 message.clone().into_owned(),
             ))],
@@ -261,7 +298,11 @@ impl Raised {
     }
 
     pub fn is_system_exit(&self) -> bool {
-        self.class == "SystemExit"
+        matches!(self.kind, RaisedKind::Exit(_))
+    }
+
+    pub fn kind(&self) -> RaisedKind {
+        self.kind
     }
 
     /// Frames of a caller that sit above this exception's own frames.
@@ -287,7 +328,7 @@ impl From<Raised> for Failure {
 }
 
 fn exit(message: String, frames: Vec<Frame>) -> Raised {
-    Raised::with_text("SystemExit", Text::from(message), frames)
+    Raised::with_text(RaisedKind::Exit(1), Text::from(message), frames)
 }
 
 fn fail_text(body: &str) -> String {
@@ -323,13 +364,13 @@ pub fn request_schema_relative() -> String {
     REQUEST_SCHEMA_SEGMENTS.join("/")
 }
 
-fn os_class(errno: i32) -> &'static str {
+fn os_kind(errno: i32) -> RaisedKind {
     match errno {
-        1 | 13 => "PermissionError",
-        2 => "FileNotFoundError",
-        20 => "NotADirectoryError",
-        21 => "IsADirectoryError",
-        _ => "OSError",
+        1 | 13 => RaisedKind::PermissionDenied,
+        2 => RaisedKind::NotFound,
+        20 => RaisedKind::NotADirectory,
+        21 => RaisedKind::IsADirectory,
+        _ => RaisedKind::Io,
     }
 }
 
@@ -352,8 +393,10 @@ fn os_raised(error: &std::io::Error, filename: Option<&Path>, frames: Vec<Frame>
         message.push_str(&repr_code_points(name.code_points(), 0));
         ctor.push(ExceptionArgument::Json(Record::String(name)));
     }
+    let kind = os_kind(errno);
     Raised {
-        class: os_class(errno),
+        kind,
+        class: kind.class(),
         ctor,
         ctor_kwargs: Box::default(),
         message: Text::from(message),
@@ -365,7 +408,9 @@ fn os_raised(error: &std::io::Error, filename: Option<&Path>, frames: Vec<Frame>
 
 fn check_path_nul(path: &Path) -> Result<(), Failure> {
     if path.as_os_str().as_bytes().contains(&0) {
-        return Err(Raised::new("ValueError", "embedded null byte", vec![frame_open()]).into());
+        return Err(
+            Raised::new(RaisedKind::Value, "embedded null byte", vec![frame_open()]).into(),
+        );
     }
     Ok(())
 }
@@ -395,7 +440,7 @@ fn load_document(path: &Path) -> Result<String, Failure> {
         .map_err(|error| {
             let mut frames = frames_json_load();
             frames.push(stdlib("<frozen codecs>", 322, "decode", "", ""));
-            let mut raised = Raised::new("UnicodeDecodeError", &error.to_string(), frames);
+            let mut raised = Raised::new(RaisedKind::UnicodeDecode, &error.to_string(), frames);
             raised.ctor = vec![
                 ExceptionArgument::Json(string("utf-8")),
                 ExceptionArgument::Bytes(bytes.to_vec()),
@@ -428,14 +473,15 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
                 JsonSite::Scanner
             };
             let hides_stop = matches!(site, JsonSite::ExpectingValue);
-            let mut raised = Raised::new("JSONDecodeError", &shown, frames_json(site));
+            let mut raised = Raised::new(RaisedKind::JsonDecode, &shown, frames_json(site));
             raised.ctor = vec![
                 ExceptionArgument::Json(string(message)),
                 ExceptionArgument::Json(string(doc)),
                 integer_arg(*position),
             ];
             if hides_stop {
-                let mut stop = Raised::new("StopIteration", &position.to_string(), vec![]);
+                let mut stop =
+                    Raised::new(RaisedKind::StopIteration, &position.to_string(), vec![]);
                 stop.ctor = vec![integer_arg(*position)];
                 raised.context = Some(Box::new(stop));
                 raised.suppress_context = true;
@@ -443,14 +489,14 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
             raised
         }
         wire::Error::IntegerTooLong { .. } => Raised::new(
-            "ValueError",
+            RaisedKind::Value,
             &error.to_string(),
             frames_json(JsonSite::Scanner),
         ),
         wire::Error::TooDeep { .. } => {
             let shown = error.to_string();
             let body = shown.strip_prefix("RecursionError: ").unwrap_or(&shown);
-            Raised::new("RecursionError", body, frames_json(JsonSite::Scanner))
+            Raised::new(RaisedKind::Recursion, body, frames_json(JsonSite::Scanner))
         }
         wire::Error::DuplicateKey(_) | wire::Error::Encoding(_) => {
             unreachable!("the schema is decoded UTF-8 and duplicate keys are accepted")
@@ -465,21 +511,21 @@ fn attribute_error(owner_value: Record, frame: Frame) -> Raised {
         "'{}' object has no attribute 'get'",
         owner_value.type_name()
     );
-    let mut raised = Raised::new("AttributeError", &message, vec![frame]);
+    let mut raised = Raised::new(RaisedKind::Attribute, &message, vec![frame]);
     raised.ctor_kwargs = Box::new(vec![("name", string("get")), ("obj", owner_value)]);
     raised
 }
 
-fn schema_fields<'a>(value: wire::Value<'a>, frame: Frame) -> Result<wire::Fields<'a>, Raised> {
+fn schema_fields<'a>(value: wire::Value<'a>, frame: Frame) -> Result<wire::Fields<'a>, Failure> {
     value
         .as_object()
-        .ok_or_else(|| attribute_error(Record::decode(value), frame))
+        .ok_or_else(|| attribute_error(Record::decode(value), frame).into())
 }
 
 fn schema_object<'a>(
     value: Option<wire::Value<'a>>,
     frame: Frame,
-) -> Result<wire::Fields<'a>, Raised> {
+) -> Result<wire::Fields<'a>, Failure> {
     match value {
         Some(value) if crate::topology::wire_truthy(value) => schema_fields(value, frame),
         _ => Ok(wire::Fields::default()),
@@ -552,7 +598,7 @@ fn read_schema_cap(field: &str, path: &Path) -> Result<SchemaCap, Failure> {
         "raise SystemExit(f\"[turn-budget] FAIL: 요청 스키마에서 {field} 상한을 읽지 못했다 — {path}\")",
         "",
     );
-    Err(Raised::with_text("SystemExit", message, vec![frame]).into())
+    Err(Raised::with_text(RaisedKind::Exit(1), message, vec![frame]).into())
 }
 
 // ── declare ───────────────────────────────────────────────────────────
@@ -819,14 +865,14 @@ fn validate_amount<'a>(
     Err(exit(message, frames.to_vec()).into())
 }
 
-fn checked_integer_text(value: &BigInt, frames: &[Frame]) -> Result<String, Raised> {
+fn checked_integer_text(value: &BigInt, frames: &[Frame]) -> Result<String, Failure> {
     let decimal = value.to_string();
     if decimal.trim_start_matches('-').len() > MAX_INT_DIGITS {
         return Err(Raised::new(
-            "ValueError",
+            RaisedKind::Value,
             "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
             frames.to_vec(),
-        ));
+        ).into());
     }
     Ok(decimal)
 }
@@ -876,7 +922,7 @@ pub struct PrintSite {
 /// Why the self-test stopped before its summary line.
 pub enum SelfTestStop<E> {
     /// An exception of the owner that no `except SystemExit` caught (the failing frame below `_self_test` included).
-    Raised(Raised),
+    Raised(Box<Raised>),
     /// The sink (a `print`) failed, at this site.
     Print(E, PrintSite),
 }
@@ -899,9 +945,12 @@ pub fn self_test<E>(
         Ok(())
     };
     let wrap = |failure: Failure, line: u32, code: &'static str, expr: &'static str| match failure {
-        Failure::Raised(raised) => {
-            SelfTestStop::Raised(raised.under(vec![owner(line, "_self_test", code, expr)]))
-        }
+        Failure::Raised(raised) => SelfTestStop::Raised(Box::new(raised.under(vec![owner(
+            line,
+            "_self_test",
+            code,
+            expr,
+        )]))),
     };
 
     // tripwire: the module namespace never holds the revived grade-table names (the importer's own names when it marshals them)
@@ -1178,4 +1227,36 @@ pub fn self_test<E>(
     );
     emit(summary, at).map_err(|error| SelfTestStop::Print(error, at))?;
     Ok(if ok { 0 } else { EXIT_SELF_TEST_FAILED })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_cap_distinguishes_budget_refusal_from_read_failure() {
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../.claude/schemas/agent-control-request.schema.json");
+        let Err(Failure::Raised(refused)) = schema_cap_at("missing_cap", &schema) else {
+            panic!("an absent schema cap must be refused");
+        };
+        assert_eq!(refused.kind(), RaisedKind::Exit(1));
+        assert!(refused.is_system_exit());
+        assert_eq!(refused.class, "SystemExit");
+        assert_eq!(
+            refused.message_text(),
+            format!(
+                "[turn-budget] FAIL: 요청 스키마에서 missing_cap 상한을 읽지 못했다 — {}",
+                schema.display()
+            )
+        );
+
+        let Err(Failure::Raised(unreadable)) = schema_cap_at("max_turns", Path::new("\0")) else {
+            panic!("a path with a NUL byte must be rejected");
+        };
+        assert_eq!(unreadable.kind(), RaisedKind::Value);
+        assert!(!unreadable.is_system_exit());
+        assert_eq!(unreadable.class, "ValueError");
+        assert_eq!(unreadable.message_text(), "embedded null byte");
+    }
 }
