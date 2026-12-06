@@ -65,15 +65,28 @@ fn green_on_this_checkout() {
     let mut bad = Vec::new();
     for (name, r) in [
         ("_test_hint_binding_source", hs::hint_binding_source(&root)),
-        ("_test_hint_cli_publication", hs::hint_cli_publication(&root)),
-        ("_test_hint_cli_refute_paths", hs::hint_cli_refute_paths(&root)),
-        ("_test_hint_map_only_publication", hs::hint_map_only_publication(&root)),
+        (
+            "_test_hint_cli_publication",
+            hs::hint_cli_publication(&root),
+        ),
+        (
+            "_test_hint_cli_refute_paths",
+            hs::hint_cli_refute_paths(&root),
+        ),
+        (
+            "_test_hint_map_only_publication",
+            hs::hint_map_only_publication(&root),
+        ),
     ] {
         if let Err(Fail::Selftest(m) | Fail::Crash(m)) = r {
             bad.push(format!("{name}: {m}"));
         }
     }
-    assert!(bad.is_empty(), "failed on the real checkout:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "failed on the real checkout:\n{}",
+        bad.join("\n")
+    );
 }
 
 #[test]
@@ -81,13 +94,31 @@ fn red_inert_hint_executable() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let root = repo();
     let fake = scratch("inert-hint");
-    shadow(&root, &fake, ".claude/skills/hint-publisher/rust/target/release/hint", "#!/bin/bash\nexit 0\n", true);
+    shadow(
+        &root,
+        &fake,
+        ".claude/skills/hint-publisher/rust/target/release/hint",
+        "#!/bin/bash\nexit 0\n",
+        true,
+    );
     for (name, r) in [
-        ("_test_hint_cli_publication", hs::hint_cli_publication(&fake)),
-        ("_test_hint_cli_refute_paths", hs::hint_cli_refute_paths(&fake)),
-        ("_test_hint_map_only_publication", hs::hint_map_only_publication(&fake)),
+        (
+            "_test_hint_cli_publication",
+            hs::hint_cli_publication(&fake),
+        ),
+        (
+            "_test_hint_cli_refute_paths",
+            hs::hint_cli_refute_paths(&fake),
+        ),
+        (
+            "_test_hint_map_only_publication",
+            hs::hint_map_only_publication(&fake),
+        ),
     ] {
-        assert!(is_failure(r), "{name} passed against a hint executable that does nothing");
+        assert!(
+            is_failure(r),
+            "{name} passed against a hint executable that does nothing"
+        );
     }
     let _ = std::fs::remove_dir_all(&fake);
 }
@@ -103,9 +134,12 @@ fn red_missing_hint_executable() {
     std::fs::remove_file(fake.join(rel)).unwrap();
     match hs::hint_cli_publication(&fake) {
         Err(Fail::Selftest(m)) => assert!(m.contains("hint native executable is absent"), "{m}"),
-        other => panic!("an absent hint executable must fail closed with the build hint: {:?}", other.err().map(|e| match e {
-            Fail::Selftest(m) | Fail::Crash(m) => m,
-        })),
+        other => panic!(
+            "an absent hint executable must fail closed with the build hint: {:?}",
+            other.err().map(|e| match e {
+                Fail::Selftest(m) | Fail::Crash(m) => m,
+            })
+        ),
     }
     let _ = std::fs::remove_dir_all(&fake);
 }
@@ -118,12 +152,27 @@ fn red_binding_source_without_gate_contract() {
     // the gate the judge requires (owner `hintlib::evidence::cgate`): its launcher and the `.py` original both absent
     // (plan_26111615 pass 3: the gate is the launcher; its API is judged on the built policy-gate source).
     // one shadow of the runtime directory (siblings are symlinks), then both gate entries go
-    shadow(&root, &fake, ".claude/policies/runtime/completion_gate.py", "", false);
-    for rel in [".claude/policies/runtime/completion_gate.py", ".claude/policies/runtime/completion_gate.sh"] {
+    shadow(
+        &root,
+        &fake,
+        ".claude/policies/runtime/completion_gate.py",
+        "",
+        false,
+    );
+    for rel in [
+        ".claude/policies/runtime/completion_gate.py",
+        ".claude/policies/runtime/completion_gate.sh",
+    ] {
         let _ = std::fs::remove_file(fake.join(rel));
-        assert!(fake.join(rel).symlink_metadata().is_err(), "{rel} must be absent in the fixture");
+        assert!(
+            fake.join(rel).symlink_metadata().is_err(),
+            "{rel} must be absent in the fixture"
+        );
     }
-    assert!(is_failure(hs::hint_binding_source(&fake)), "the binding-source judge passed without the gate");
+    assert!(
+        is_failure(hs::hint_binding_source(&fake)),
+        "the binding-source judge passed without the gate"
+    );
     let _ = std::fs::remove_dir_all(&fake);
 }
 
@@ -133,12 +182,29 @@ fn docker_predicate_vacuity() {
     let c1 = format!("c0ffee{:058x}", 1);
     let ok = vec![
         v(&["image", "inspect", "fixture"]),
-        v(&["create", "--pull", "never", "--network", "none", "--entrypoint", "/bin/true", "fixture"]),
-        v(&["cp", "-L", &format!("{c1}:/opt/easy-vllm/build_ledger.json"), "/tmp/x"]),
+        v(&[
+            "create",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--entrypoint",
+            "/bin/true",
+            "fixture",
+        ]),
+        v(&[
+            "cp",
+            "-L",
+            &format!("{c1}:/opt/easy-vllm/build_ledger.json"),
+            "/tmp/x",
+        ]),
         v(&["rm", &c1]),
     ];
     assert!(hs::docker_calls_non_starting(&ok).is_empty());
     assert!(!hs::docker_calls_non_starting(&[v(&["image", "rm", "x"])]).is_empty());
-    assert!(!hs::docker_calls_non_starting(&ok[..3]).is_empty(), "a container left behind must be a violation");
+    assert!(
+        !hs::docker_calls_non_starting(&ok[..3]).is_empty(),
+        "a container left behind must be a violation"
+    );
     assert!(!hs::docker_calls_non_starting(&[v(&["start", &c1])]).is_empty());
 }

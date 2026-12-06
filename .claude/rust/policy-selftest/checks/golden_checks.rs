@@ -17,8 +17,16 @@ fn bin(name: &str) -> &'static str {
 }
 
 fn fixtures(args: &[&str]) -> String {
-    let out = Command::new("bash").arg(checks().join("fixtures.sh")).args(args).output().expect("bash");
-    assert!(out.status.success(), "fixtures.sh {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("bash")
+        .arg(checks().join("fixtures.sh"))
+        .args(args)
+        .output()
+        .expect("bash");
+    assert!(
+        out.status.success(),
+        "fixtures.sh {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -47,7 +55,10 @@ fn run_case(case: &str, code: i32, channel: &str, marker: &str) {
     let rest: Vec<&str> = words.collect();
     let real = std::fs::canonicalize(&root).unwrap();
     let out = Command::new(bin(prog))
-        .arg0(real.join(".claude/policies/runtime").join(format!("{prog}.sh")))
+        .arg0(
+            real.join(".claude/policies/runtime")
+                .join(format!("{prog}.sh")),
+        )
         .args(&rest)
         .current_dir(&real)
         .env_remove("GIT_DIR")

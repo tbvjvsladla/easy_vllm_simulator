@@ -35,12 +35,16 @@ pub fn py_eq(a: &JV, b: &JV) -> bool {
         (JV::Null, JV::Null) => true,
         (JV::Bool(x), JV::Bool(y)) => x == y,
         (JV::Num(x), JV::Num(y)) => x == y || x.parse::<f64>().ok() == y.parse::<f64>().ok(),
-        (JV::Bool(x), JV::Num(y)) | (JV::Num(y), JV::Bool(x)) => y.parse::<f64>().ok() == Some(if *x { 1.0 } else { 0.0 }),
+        (JV::Bool(x), JV::Num(y)) | (JV::Num(y), JV::Bool(x)) => {
+            y.parse::<f64>().ok() == Some(if *x { 1.0 } else { 0.0 })
+        }
         (JV::Const(x), JV::Const(y)) => x == y && x != "NaN",
         (JV::Str(x), JV::Str(y)) => x == y,
         (JV::Arr(x), JV::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
         (JV::Obj(x), JV::Obj(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && py_eq(v, v2)))
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && py_eq(v, v2)))
         }
         _ => false,
     }
@@ -74,12 +78,12 @@ impl<'a> P<'a> {
             false
         }
     }
-    fn val(&mut self, depth: usize) -> Result<JV, ()> {
+    fn val(&mut self, depth: usize) -> Result<JV, SyntaxError> {
         if depth > 900 {
-            return Err(());
+            return Err(SyntaxError);
         }
         self.ws();
-        let c = *self.s.get(self.i).ok_or(())?;
+        let c = *self.s.get(self.i).ok_or(SyntaxError)?;
         match c {
             '{' => {
                 self.i += 1;
@@ -92,12 +96,12 @@ impl<'a> P<'a> {
                 loop {
                     self.ws();
                     if self.s.get(self.i) != Some(&'"') {
-                        return Err(());
+                        return Err(SyntaxError);
                     }
                     let k = self.string()?;
                     self.ws();
                     if self.s.get(self.i) != Some(&':') {
-                        return Err(());
+                        return Err(SyntaxError);
                     }
                     self.i += 1;
                     let x = self.val(depth + 1)?;
@@ -114,7 +118,7 @@ impl<'a> P<'a> {
                             self.i += 1;
                             return Ok(JV::Obj(v));
                         }
-                        _ => return Err(()),
+                        _ => return Err(SyntaxError),
                     }
                 }
             }
@@ -135,7 +139,7 @@ impl<'a> P<'a> {
                             self.i += 1;
                             return Ok(JV::Arr(v));
                         }
-                        _ => return Err(()),
+                        _ => return Err(SyntaxError),
                     }
                 }
             }
@@ -145,24 +149,26 @@ impl<'a> P<'a> {
             'f' if self.lit("false") => Ok(JV::Bool(false)),
             'N' if self.lit("NaN") => Ok(JV::Const("NaN".into())),
             'I' if self.lit("Infinity") => Ok(JV::Const("Infinity".into())),
-            '-' if self.s.get(self.i + 1) == Some(&'I') && self.lit("-Infinity") => Ok(JV::Const("-Infinity".into())),
+            '-' if self.s.get(self.i + 1) == Some(&'I') && self.lit("-Infinity") => {
+                Ok(JV::Const("-Infinity".into()))
+            }
             _ => self.number(),
         }
     }
-    fn number(&mut self) -> Result<JV, ()> {
+    fn number(&mut self) -> Result<JV, SyntaxError> {
         let st = self.i;
-        let d = |p: &P, i: usize| p.s.get(i).map_or(false, |c| c.is_ascii_digit());
+        let d = |p: &P, i: usize| p.s.get(i).is_some_and(|c| c.is_ascii_digit());
         if self.s.get(self.i) == Some(&'-') {
             self.i += 1;
         }
         if self.s.get(self.i) == Some(&'0') {
             self.i += 1;
-        } else if self.s.get(self.i).map_or(false, |c| ('1'..='9').contains(c)) {
+        } else if self.s.get(self.i).is_some_and(|c| ('1'..='9').contains(c)) {
             while d(self, self.i) {
                 self.i += 1;
             }
         } else {
-            return Err(());
+            return Err(SyntaxError);
         }
         if self.s.get(self.i) == Some(&'.') && d(self, self.i + 1) {
             self.i += 1;
@@ -186,16 +192,16 @@ impl<'a> P<'a> {
         self.nums.push(t.clone());
         Ok(JV::Num(t))
     }
-    fn string(&mut self) -> Result<String, ()> {
+    fn string(&mut self) -> Result<String, SyntaxError> {
         self.i += 1;
         let mut out = String::new();
         loop {
-            let c = *self.s.get(self.i).ok_or(())?;
+            let c = *self.s.get(self.i).ok_or(SyntaxError)?;
             self.i += 1;
             match c {
                 '"' => return Ok(out),
                 '\\' => {
-                    let e = *self.s.get(self.i).ok_or(())?;
+                    let e = *self.s.get(self.i).ok_or(SyntaxError)?;
                     self.i += 1;
                     match e {
                         '"' => out.push('"'),
@@ -207,11 +213,24 @@ impl<'a> P<'a> {
                         'r' => out.push('\r'),
                         't' => out.push('\t'),
                         'u' => {
-                            let h: String = self.s.get(self.i..self.i + 4).ok_or(())?.iter().collect();
-                            let mut v = u32::from_str_radix(&h, 16).map_err(|_| ())?;
+                            let h: String = self
+                                .s
+                                .get(self.i..self.i + 4)
+                                .ok_or(SyntaxError)?
+                                .iter()
+                                .collect();
+                            let mut v = u32::from_str_radix(&h, 16).map_err(|_| SyntaxError)?;
                             self.i += 4;
-                            if (0xd800..0xdc00).contains(&v) && self.s.get(self.i) == Some(&'\\') && self.s.get(self.i + 1) == Some(&'u') {
-                                let h2: String = self.s.get(self.i + 2..self.i + 6).ok_or(())?.iter().collect();
+                            if (0xd800..0xdc00).contains(&v)
+                                && self.s.get(self.i) == Some(&'\\')
+                                && self.s.get(self.i + 1) == Some(&'u')
+                            {
+                                let h2: String = self
+                                    .s
+                                    .get(self.i + 2..self.i + 6)
+                                    .ok_or(SyntaxError)?
+                                    .iter()
+                                    .collect();
                                 if let Ok(lo) = u32::from_str_radix(&h2, 16) {
                                     if (0xdc00..0xe000).contains(&lo) {
                                         v = 0x10000 + ((v - 0xd800) << 10) + (lo - 0xdc00);
@@ -221,23 +240,35 @@ impl<'a> P<'a> {
                             }
                             out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
                         }
-                        _ => return Err(()),
+                        _ => return Err(SyntaxError),
                     }
                 }
-                c if (c as u32) < 0x20 => return Err(()),
+                c if (c as u32) < 0x20 => return Err(SyntaxError),
                 c => out.push(c),
             }
         }
     }
 }
 
-pub fn loads(text: &str) -> Result<Parsed, ()> {
+#[derive(Debug)]
+pub struct SyntaxError;
+
+pub fn loads(text: &str) -> Result<Parsed, SyntaxError> {
     let chars: Vec<char> = text.chars().collect();
-    let mut p = P { s: &chars, i: 0, dup: false, nums: Vec::new() };
+    let mut p = P {
+        s: &chars,
+        i: 0,
+        dup: false,
+        nums: Vec::new(),
+    };
     let v = p.val(0)?;
     p.ws();
     if p.i != chars.len() {
-        return Err(());
+        return Err(SyntaxError);
     }
-    Ok(Parsed { value: v, duplicate_keys: p.dup, numeric_tokens: p.nums })
+    Ok(Parsed {
+        value: v,
+        duplicate_keys: p.dup,
+        numeric_tokens: p.nums,
+    })
 }

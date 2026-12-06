@@ -4,7 +4,10 @@
 use crate::antipattern;
 use crate::gitx;
 use crate::pjson::{self, JV};
-use crate::pytext::{self, py_repr_list, py_repr_str, py_splitlines, py_strip, repr_value, str_value, take_chars, truthy};
+use crate::pytext::{
+    self, py_repr_list, py_repr_str, py_splitlines, py_strip, repr_value, str_value, take_chars,
+    truthy,
+};
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use fancy_regex::Regex;
@@ -29,17 +32,28 @@ pub fn require(cond: bool, msg: impl FnOnce() -> String) -> R<()> {
     }
 }
 
-pub const CANONICAL_MARKERS: [&str; 3] = ["CLAUDE.md", ".claude/rules/workflow.md", ".claude/policies/registry.yaml"];
+pub const CANONICAL_MARKERS: [&str; 3] = [
+    "CLAUDE.md",
+    ".claude/rules/workflow.md",
+    ".claude/policies/registry.yaml",
+];
 pub const ALLOWED_BRANCHES: [&str; 3] = ["single-node", "multi-node", "hint"];
 pub const ALLOWED_TAG_PREFIX: &str = "hint/";
 /// `_BACKUP_SUFFIXES` / `_BACKUP_PATH_TOKENS`: the working-tree backup predicate (`백업` = this repo's actual Korean naming).
 pub const BACKUP_SUFFIXES: [&str; 2] = [".bak", ".orig"];
 pub const BACKUP_PATH_TOKENS: [&str; 2] = ["backup", "백업"];
 pub const BACKUP_SCAN_PRUNE_TOP: [&str; 4] = [".git", "seed", "output", ".native-e2e"];
-pub const RETIRED_HASH_MECHANISMS: [&str; 6] =
-    ["tracked_index", "evidence_manifest", "governed_prose_snapshot", "plan_blob_sha1", "image_version_match", "patch_sha256"];
+pub const RETIRED_HASH_MECHANISMS: [&str; 6] = [
+    "tracked_index",
+    "evidence_manifest",
+    "governed_prose_snapshot",
+    "plan_blob_sha1",
+    "image_version_match",
+    "patch_sha256",
+];
 pub const PROSE_SCAN_EXTRA: [&str; 2] = ["CLAUDE.md", "README.md"];
-pub const FORBIDDEN_SCANNER_REL: &str = ".claude/skills/wiki-desk/rust/target/release/scan-forbidden-strings";
+pub const FORBIDDEN_SCANNER_REL: &str =
+    ".claude/skills/wiki-desk/rust/target/release/scan-forbidden-strings";
 pub const ROOT_REGISTRY_REL: &str = ".claude/policies/root_registry.json";
 pub const REPO_STATE_ASSERTIONS: [&str; 11] = [
     "tripwire①no-backup-artifacts(+refs/heads·tags·.gitignore)",
@@ -65,9 +79,17 @@ fn resolve(p: &Path) -> PathBuf {
 
 // canonical repository
 pub fn canonical_repo_reason(root: &Path) -> Option<String> {
-    let missing: Vec<String> = CANONICAL_MARKERS.iter().filter(|m| !root.join(m).is_file()).map(|m| m.to_string()).collect();
+    let missing: Vec<String> = CANONICAL_MARKERS
+        .iter()
+        .filter(|m| !root.join(m).is_file())
+        .map(|m| m.to_string())
+        .collect();
     if !missing.is_empty() {
-        return Some(format!("missing canonical marker(s) {} under {}", py_repr_list(&missing), ps(root)));
+        return Some(format!(
+            "missing canonical marker(s) {} under {}",
+            py_repr_list(&missing),
+            ps(root)
+        ));
     }
     let out = gitx::git(&ps(root), &["rev-parse", "--show-toplevel"]);
     if out.code != 0 {
@@ -80,7 +102,11 @@ pub fn canonical_repo_reason(root: &Path) -> Option<String> {
     }
     let toplevel = PathBuf::from(py_strip(&out.text()));
     if resolve(&toplevel) != resolve(root) {
-        return Some(format!("{} is not a git work-tree root (toplevel={})", ps(root), ps(&toplevel)));
+        return Some(format!(
+            "{} is not a git work-tree root (toplevel={})",
+            ps(root),
+            ps(&toplevel)
+        ));
     }
     None
 }
@@ -101,7 +127,12 @@ pub fn announce_non_canonical(root: &Path, prefix: &str) -> Option<String> {
 fn git_out(root: &Path, args: &[&str]) -> R<String> {
     let out = gitx::git(&ps(root), args);
     if out.code != 0 {
-        return Err(Fail::Selftest(format!("git {} failed in {}: {}", args.join(" "), ps(root), py_strip(&out.err_text()))));
+        return Err(Fail::Selftest(format!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            ps(root),
+            py_strip(&out.err_text())
+        )));
     }
     Ok(out.text())
 }
@@ -109,7 +140,11 @@ fn git_out(root: &Path, args: &[&str]) -> R<String> {
 pub fn tracked_paths(root: &Path) -> R<Vec<String>> {
     let out = gitx::git(&ps(root), &["ls-files", "-z"]);
     if out.code != 0 {
-        return Err(Fail::Selftest(format!("git ls-files -z failed in {}: {}", ps(root), py_strip(&out.err_text()))));
+        return Err(Fail::Selftest(format!(
+            "git ls-files -z failed in {}: {}",
+            ps(root),
+            py_strip(&out.err_text())
+        )));
     }
     Ok(gitx::split_z(&out.stdout))
 }
@@ -137,7 +172,10 @@ pub fn live_registered_worktree_branches(root: &Path) -> R<BTreeSet<String>> {
             stanza.push(item);
         }
         let location = &attr[b"worktree ".len()..];
-        let branch = stanza.iter().find(|i| i.starts_with(b"branch refs/heads/")).map(|i| &i[b"branch refs/heads/".len()..]);
+        let branch = stanza
+            .iter()
+            .find(|i| i.starts_with(b"branch refs/heads/"))
+            .map(|i| &i[b"branch refs/heads/".len()..]);
         let prunable = stanza.iter().any(|i| i.starts_with(b"prunable"));
         let Some(branch) = branch else { continue };
         if branch.is_empty() || prunable {
@@ -149,10 +187,16 @@ pub fn live_registered_worktree_branches(root: &Path) -> R<BTreeSet<String>> {
             continue;
         }
         // the worktree path is raw bytes (it may not be UTF-8): pass it to git as an OsStr, never a lossy string
-        let check = std::process::Command::new("git").arg("-C").arg(&wt).args(["rev-parse", "--show-toplevel"]).output();
+        let check = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["rev-parse", "--show-toplevel"])
+            .output();
         let Ok(check) = check else { continue };
         let reported = check.stdout.strip_suffix(b"\n").unwrap_or(&check.stdout);
-        if check.status.success() && resolve(&PathBuf::from(std::ffi::OsStr::from_bytes(reported))) == resolve(&wt) {
+        if check.status.success()
+            && resolve(&PathBuf::from(std::ffi::OsStr::from_bytes(reported))) == resolve(&wt)
+        {
             live.insert(String::from_utf8_lossy(branch).into_owned());
         }
     }
@@ -160,11 +204,15 @@ pub fn live_registered_worktree_branches(root: &Path) -> R<BTreeSet<String>> {
 }
 
 // ① backup artifacts
-fn walk_backup(root: &Path, dir: &Path, rel_dir: &str, offenders: &mut Vec<String>, errors: &mut Vec<String>) {
+fn walk_backup(dir: &Path, rel_dir: &str, offenders: &mut Vec<String>, errors: &mut Vec<String>) {
     let rd = match std::fs::read_dir(dir) {
         Ok(r) => r,
         Err(e) => {
-            let where_ = if rel_dir.is_empty() { ".".to_string() } else { rel_dir.to_string() };
+            let where_ = if rel_dir.is_empty() {
+                ".".to_string()
+            } else {
+                rel_dir.to_string()
+            };
             errors.push(format!("{}: {}", where_, os_strerror(&e)));
             return;
         }
@@ -188,11 +236,21 @@ fn walk_backup(root: &Path, dir: &Path, rel_dir: &str, offenders: &mut Vec<Strin
         dirs.clear();
     }
     for name in &files {
-        let rel = if rel_dir.is_empty() { name.clone() } else { format!("{rel_dir}/{name}") };
+        let rel = if rel_dir.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_dir}/{name}")
+        };
         let low = rel.to_lowercase();
-        if BACKUP_SUFFIXES.iter().any(|s| rel.ends_with(s)) || BACKUP_PATH_TOKENS.iter().any(|t| low.contains(t)) {
+        if BACKUP_SUFFIXES.iter().any(|s| rel.ends_with(s))
+            || BACKUP_PATH_TOKENS.iter().any(|t| low.contains(t))
+        {
             let parts: Vec<&str> = rel.split('/').collect();
-            if parts.len() > 2 && parts[0] == "__llm-wiki" && (parts[1] == "cards" || parts[1] == "archive") && BACKUP_SCAN_PRUNE_TOP.contains(&parts[2]) {
+            if parts.len() > 2
+                && parts[0] == "__llm-wiki"
+                && (parts[1] == "cards" || parts[1] == "archive")
+                && BACKUP_SCAN_PRUNE_TOP.contains(&parts[2])
+            {
                 continue;
             }
             offenders.push(rel);
@@ -200,11 +258,18 @@ fn walk_backup(root: &Path, dir: &Path, rel_dir: &str, offenders: &mut Vec<Strin
     }
     for d in &dirs {
         let p = dir.join(d);
-        if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        if std::fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
             continue;
         }
-        let rel = if rel_dir.is_empty() { d.clone() } else { format!("{rel_dir}/{d}") };
-        walk_backup(root, &p, &rel, offenders, errors);
+        let rel = if rel_dir.is_empty() {
+            d.clone()
+        } else {
+            format!("{rel_dir}/{d}")
+        };
+        walk_backup(&p, &rel, offenders, errors);
     }
 }
 
@@ -222,9 +287,12 @@ pub fn no_backup_artifacts(root: &Path) -> R<()> {
     }
     let mut offenders = Vec::new();
     let mut errors = Vec::new();
-    walk_backup(root, root, "", &mut offenders, &mut errors);
+    walk_backup(root, "", &mut offenders, &mut errors);
     require(offenders.is_empty(), || {
-        format!("backup artifact in working tree (백업 금지 · 숨김 금지): {}", py_repr_list(&offenders[..offenders.len().min(20)]))
+        format!(
+            "backup artifact in working tree (백업 금지 · 숨김 금지): {}",
+            py_repr_list(&offenders[..offenders.len().min(20)])
+        )
     })?;
     require(errors.is_empty(), || {
         format!(
@@ -232,33 +300,71 @@ pub fn no_backup_artifacts(root: &Path) -> R<()> {
             py_repr_list(&errors[..errors.len().min(20)])
         )
     })?;
-    let branches: BTreeSet<String> = git_out(root, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?
+    let branches: BTreeSet<String> = git_out(
+        root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?
+    .split('\n')
+    .filter(|b| !b.is_empty())
+    .map(String::from)
+    .collect();
+    let registered = live_registered_worktree_branches(root)?;
+    let stray: Vec<String> = branches
+        .iter()
+        .filter(|b| !ALLOWED_BRANCHES.contains(&b.as_str()) && !registered.contains(*b))
+        .cloned()
+        .collect();
+    require(stray.is_empty(), || {
+        format!(
+            "refs/heads must be allowed durable branches or live registered worktrees: {}",
+            py_repr_list(&stray)
+        )
+    })?;
+    let tags: BTreeSet<String> = git_out(root, &["tag", "-l"])?
         .split('\n')
-        .filter(|b| !b.is_empty())
+        .filter(|t| !t.is_empty())
         .map(String::from)
         .collect();
-    let registered = live_registered_worktree_branches(root)?;
-    let stray: Vec<String> =
-        branches.iter().filter(|b| !ALLOWED_BRANCHES.contains(&b.as_str()) && !registered.contains(*b)).cloned().collect();
-    require(stray.is_empty(), || {
-        format!("refs/heads must be allowed durable branches or live registered worktrees: {}", py_repr_list(&stray))
+    let bad: Vec<String> = tags
+        .iter()
+        .filter(|t| !t.starts_with(ALLOWED_TAG_PREFIX))
+        .cloned()
+        .collect();
+    require(bad.is_empty(), || {
+        format!(
+            "tags must all be under {}: {}",
+            py_repr_str(ALLOWED_TAG_PREFIX),
+            py_repr_list(&bad)
+        )
     })?;
-    let tags: BTreeSet<String> = git_out(root, &["tag", "-l"])?.split('\n').filter(|t| !t.is_empty()).map(String::from).collect();
-    let bad: Vec<String> = tags.iter().filter(|t| !t.starts_with(ALLOWED_TAG_PREFIX)).cloned().collect();
-    require(bad.is_empty(), || format!("tags must all be under {}: {}", py_repr_str(ALLOWED_TAG_PREFIX), py_repr_list(&bad)))?;
-    let gi = std::fs::read(root.join(".gitignore"))
-        .map_err(|e| Fail::Crash(format!("FileNotFoundError: [Errno {}] {}: '{}'", e.raw_os_error().unwrap_or(0), os_strerror(&e), ps(&root.join(".gitignore")))))?;
-    let gi = String::from_utf8(gi).map_err(|_| Fail::Crash("UnicodeDecodeError: .gitignore".into()))?;
+    let gi = std::fs::read(root.join(".gitignore")).map_err(|e| {
+        Fail::Crash(format!(
+            "FileNotFoundError: [Errno {}] {}: '{}'",
+            e.raw_os_error().unwrap_or(0),
+            os_strerror(&e),
+            ps(&root.join(".gitignore"))
+        ))
+    })?;
+    let gi =
+        String::from_utf8(gi).map_err(|_| Fail::Crash("UnicodeDecodeError: .gitignore".into()))?;
     let lines: BTreeSet<&str> = py_splitlines(&gi).into_iter().map(py_strip).collect();
-    let resurrected: Vec<String> = ["*.bak", "*.orig"].iter().filter(|x| lines.contains(*x)).map(|x| x.to_string()).collect();
+    let resurrected: Vec<String> = ["*.bak", "*.orig"]
+        .iter()
+        .filter(|x| lines.contains(*x))
+        .map(|x| x.to_string())
+        .collect();
     require(resurrected.is_empty(), || {
-        format!(".gitignore must not hide backup artifacts (deleted 2026-09-03): {}", py_repr_list(&resurrected))
+        format!(
+            ".gitignore must not hide backup artifacts (deleted 2026-09-03): {}",
+            py_repr_list(&resurrected)
+        )
     })
 }
 
 // ② digests
 /// `_HEX_CONST_RE`: a git blob sha1 (40-hex) or sha256 (64-hex) constant, not part of a longer hex run.
-pub const HEX_CONST_PATTERN: &str = r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?![0-9a-fA-F])";
+pub const HEX_CONST_PATTERN: &str =
+    r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?![0-9a-fA-F])";
 
 pub fn hex_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -273,11 +379,20 @@ pub fn hex_const_findall(text: &str) -> Vec<String> {
 pub fn tracked_blob_digests(root: &Path) -> R<BTreeSet<String>> {
     let out = gitx::git(&ps(root), &["ls-files", "-s", "-z"]);
     if out.code != 0 {
-        return Err(Fail::Selftest(format!("git ls-files -s -z failed in {}: {}", ps(root), py_strip(&out.err_text()))));
+        return Err(Fail::Selftest(format!(
+            "git ls-files -s -z failed in {}: {}",
+            ps(root),
+            py_strip(&out.err_text())
+        )));
     }
     let mut sha1s: BTreeSet<String> = BTreeSet::new();
     for entry in gitx::split_z(&out.stdout) {
-        let meta: Vec<&str> = entry.splitn(2, '\t').next().unwrap_or("").split_whitespace().collect();
+        let meta: Vec<&str> = entry
+            .split('\t')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
         if meta.len() < 2 || meta[0] == "160000" {
             continue;
         }
@@ -287,7 +402,12 @@ pub fn tracked_blob_digests(root: &Path) -> R<BTreeSet<String>> {
     if sha1s.is_empty() {
         return Ok(digests);
     }
-    let input: String = sha1s.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n") + "\n";
+    let input: String = sha1s
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     let proc_ = gitx::git_stdin(&ps(root), &["cat-file", "--batch"], input.as_bytes());
     let buf = proc_.stdout;
     let mut pos = 0;
@@ -300,8 +420,16 @@ pub fn tracked_blob_digests(root: &Path) -> R<BTreeSet<String>> {
         };
         let header_text = String::from_utf8_lossy(&buf[pos..nl]).into_owned();
         let header: Vec<&str> = header_text.split_whitespace().collect();
-        if header.len() < 3 || header[1] != "blob" || !header[2].chars().all(|c| c.is_ascii_digit()) || header[2].is_empty() {
-            unresolved.push(if header.is_empty() { "<empty header>".into() } else { header.join(" ") });
+        if header.len() < 3
+            || header[1] != "blob"
+            || !header[2].chars().all(|c| c.is_ascii_digit())
+            || header[2].is_empty()
+        {
+            unresolved.push(if header.is_empty() {
+                "<empty header>".into()
+            } else {
+                header.join(" ")
+            });
             pos = nl + 1;
             continue;
         }
@@ -355,8 +483,12 @@ pub fn digest_identity_literals(text: &str, rel: &str) -> BTreeSet<String> {
     if !rel.ends_with(".json") || !format!("/{rel}").contains("/rust/checks/data/") {
         return raw;
     }
-    let Ok(parsed) = pjson::loads(text) else { return raw };
-    let JV::Arr(rows) = &parsed.value else { return raw };
+    let Ok(parsed) = pjson::loads(text) else {
+        return raw;
+    };
+    let JV::Arr(rows) = &parsed.value else {
+        return raw;
+    };
     if parsed.duplicate_keys {
         return raw;
     }
@@ -376,7 +508,7 @@ pub fn digest_identity_literals(text: &str, rel: &str) -> BTreeSet<String> {
             let ephemeral = matches!(args, Some(JV::Obj(a)) if a.iter().any(|(_, v)| matches!(v, JV::Str(s) if s == "@ROOT@" || s.starts_with("@ROOT@/"))));
             let readonly = matches!(before, Some(JV::Obj(_)))
                 && (matches!(row.get("after"), Some(JV::Str(s)) if s == "same")
-                    || row.get("after").map_or(false, |a| py_eq_opt(a, before)));
+                    || row.get("after").is_some_and(|a| py_eq_opt(a, before)));
             let op_ok = matches!(row.get("operation"), Some(JV::Str(s)) if !s.is_empty());
             let exp_ok = match expected {
                 Some(JV::Obj(_)) => {
@@ -404,7 +536,7 @@ pub fn digest_identity_literals(text: &str, rel: &str) -> BTreeSet<String> {
 }
 
 fn py_eq_opt(a: &JV, b: Option<&JV>) -> bool {
-    b.map_or(false, |b| pjson::py_eq(a, b))
+    b.is_some_and(|b| pjson::py_eq(a, b))
 }
 
 pub fn digest_data_roles() -> R<()> {
@@ -436,45 +568,105 @@ pub fn digest_data_roles() -> R<()> {
     let args0 = obj(vec![("d", st("@ROOT@"))]);
     let row = row_pairs(expected.clone(), args0.clone(), st("same"), None);
     let dumps = |v: &Value| json::python_default(v);
-    let check = |data: &Value, path: &str| digest_identity_literals(&dumps(data), path).contains(&digest);
+    let check =
+        |data: &Value, path: &str| digest_identity_literals(&dumps(data), path).contains(&digest);
     let list = |v: Vec<Value>| Value::Array(v);
-    require(!check(&list(vec![row.clone()]), rel), || "algorithm golden result was classified as tracked-file integrity metadata".into())?;
-    let with_sha = row_pairs(expected.clone(), args0.clone(), st("same"), Some(("content_sha256", st(&digest))));
-    require(check(&list(vec![with_sha]), rel), || "same-row integrity metadata escaped through an oracle".into())?;
-    require(check(&list(vec![row.clone(), obj(vec![("content_sha256", st(&digest))])]), rel), || {
-        "neighbouring integrity metadata escaped through an oracle".into()
+    require(!check(&list(vec![row.clone()]), rel), || {
+        "algorithm golden result was classified as tracked-file integrity metadata".into()
     })?;
-    let exp_extra = obj(vec![("kind", st("value")), ("value", st(&digest)), ("content_sha256", st(&digest))]);
-    require(check(&list(vec![row_pairs(exp_extra.clone(), args0.clone(), st("same"), None)]), rel), || {
-        "extra expected metadata escaped through an oracle".into()
-    })?;
-    require(check(&list(vec![row.clone()]), ".claude/policies/integrity.json"), || "ordinary data acquired the Rust fixture role".into())?;
-    require(check(&list(vec![row.clone()]), "package/notrust/checks/data/observations.json"), || {
-        "partial directory name acquired the Rust fixture role".into()
+    let with_sha = row_pairs(
+        expected.clone(),
+        args0.clone(),
+        st("same"),
+        Some(("content_sha256", st(&digest))),
+    );
+    require(check(&list(vec![with_sha]), rel), || {
+        "same-row integrity metadata escaped through an oracle".into()
     })?;
     require(
-        check(&list(vec![row_pairs(expected.clone(), obj(vec![("d", st(".claude/tracked.py"))]), st("same"), None)]), rel),
+        check(
+            &list(vec![
+                row.clone(),
+                obj(vec![("content_sha256", st(&digest))]),
+            ]),
+            rel,
+        ),
+        || "neighbouring integrity metadata escaped through an oracle".into(),
+    )?;
+    let exp_extra = obj(vec![
+        ("kind", st("value")),
+        ("value", st(&digest)),
+        ("content_sha256", st(&digest)),
+    ]);
+    require(
+        check(
+            &list(vec![row_pairs(
+                exp_extra.clone(),
+                args0.clone(),
+                st("same"),
+                None,
+            )]),
+            rel,
+        ),
+        || "extra expected metadata escaped through an oracle".into(),
+    )?;
+    require(
+        check(&list(vec![row.clone()]), ".claude/policies/integrity.json"),
+        || "ordinary data acquired the Rust fixture role".into(),
+    )?;
+    require(
+        check(
+            &list(vec![row.clone()]),
+            "package/notrust/checks/data/observations.json",
+        ),
+        || "partial directory name acquired the Rust fixture role".into(),
+    )?;
+    require(
+        check(
+            &list(vec![row_pairs(
+                expected.clone(),
+                obj(vec![("d", st(".claude/tracked.py"))]),
+                st("same"),
+                None,
+            )]),
+            rel,
+        ),
         || "tracked input acquired a generated-root role".into(),
     )?;
     require(
-        check(&list(vec![row_pairs(expected.clone(), args0.clone(), obj(vec![("new", obj(vec![("kind", st("file"))]))]), None)]), rel),
+        check(
+            &list(vec![row_pairs(
+                expected.clone(),
+                args0.clone(),
+                obj(vec![("new", obj(vec![("kind", st("file"))]))]),
+                None,
+            )]),
+            rel,
+        ),
         || "writing operation acquired a read-only role".into(),
     )?;
-    require(check(&obj(vec![("expected", expected.clone())]), rel), || "ordinary expected metadata escaped".into())?;
+    require(
+        check(&obj(vec![("expected", expected.clone())]), rel),
+        || "ordinary expected metadata escaped".into(),
+    )?;
     let dq = format!("\"{digest}\"");
     let duplicate = format!("\"content_sha256\":{dq},\"content_sha256\":\"later-value\"");
-    require(digest_identity_literals(&format!("[{{\"metadata\":{{{duplicate}}}}}]"), rel).contains(&digest), || {
-        "earlier duplicate-key metadata was lost while parsing JSON".into()
-    })?;
+    require(
+        digest_identity_literals(&format!("[{{\"metadata\":{{{duplicate}}}}}]"), rel)
+            .contains(&digest),
+        || "earlier duplicate-key metadata was lost while parsing JSON".into(),
+    )?;
     let dup_exp = dumps(&list(vec![row_pairs(exp_extra, args0, st("same"), None)]))
         .replace(&format!("\"content_sha256\": {dq}"), &duplicate);
-    require(digest_identity_literals(&dup_exp, rel).contains(&digest), || {
-        "earlier duplicate-key metadata in expected escaped through an oracle".into()
-    })?;
+    require(
+        digest_identity_literals(&dup_exp, rel).contains(&digest),
+        || "earlier duplicate-key metadata in expected escaped through an oracle".into(),
+    )?;
     let numeric = "1".repeat(40);
-    require(digest_identity_literals(&format!("[{{\"metadata\":{numeric}}}]"), rel).contains(&numeric), || {
-        "numeric literal was lost while parsing JSON".into()
-    })
+    require(
+        digest_identity_literals(&format!("[{{\"metadata\":{numeric}}}]"), rel).contains(&numeric),
+        || "numeric literal was lost while parsing JSON".into(),
+    )
 }
 
 pub fn no_tracked_digest_rewrite(root: &Path) -> R<()> {
@@ -491,19 +683,33 @@ pub fn no_tracked_digest_rewrite(root: &Path) -> R<()> {
         if !path.is_file() {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        let Ok(text) = String::from_utf8(bytes) else { continue };
-        let mut hits: Vec<String> =
-            findall_hex(&text).into_iter().filter(|m| digests.contains(&m.to_lowercase())).collect::<BTreeSet<_>>().into_iter().collect();
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let mut hits: Vec<String> = findall_hex(&text)
+            .into_iter()
+            .filter(|m| digests.contains(&m.to_lowercase()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if !hits.is_empty() {
-            hits = digest_identity_literals(&text, &rel).into_iter().filter(|m| digests.contains(&m.to_lowercase())).collect();
+            hits = digest_identity_literals(&text, &rel)
+                .into_iter()
+                .filter(|m| digests.contains(&m.to_lowercase()))
+                .collect();
         }
         if !hits.is_empty() {
             offenders.push(format!("{}:{} (e.g. {})", rel, hits.len(), hits[0]));
         }
     }
     require(offenders.is_empty(), || {
-        format!("tracked data re-states a digest git already owns (single authority = git): {}", py_repr_list(&offenders))
+        format!(
+            "tracked data re-states a digest git already owns (single authority = git): {}",
+            py_repr_list(&offenders)
+        )
     })
 }
 
@@ -533,7 +739,14 @@ fn drop_git_ignored(root: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let ignored: BTreeSet<String> = gitx::split_z(&out.stdout).into_iter().collect();
     paths
         .into_iter()
-        .filter(|p| !ignored.contains(&p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned()))
+        .filter(|p| {
+            !ignored.contains(
+                &p.strip_prefix(root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
         .collect()
 }
 
@@ -542,7 +755,9 @@ pub fn walk_governing_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
     let claude = root.join(".claude");
     let mut found = Vec::new();
     fn rec(dir: &Path, top: &Path, pattern: &str, found: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         let mut dirs = Vec::new();
         for ent in rd.flatten() {
             let p = ent.path();
@@ -557,7 +772,10 @@ pub fn walk_governing_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
             dirs.retain(|(n, _)| n != "worktrees" && n != "runtime");
         }
         for (_, p) in dirs {
-            if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            if std::fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
                 continue;
             }
             rec(&p, top, pattern, found);
@@ -568,7 +786,9 @@ pub fn walk_governing_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
 }
 
 fn path_parts_key(p: &Path) -> Vec<String> {
-    p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect()
 }
 
 pub fn no_retired_hash_mechanism_prose(root: &Path) -> R<()> {
@@ -584,17 +804,27 @@ pub fn no_retired_hash_mechanism_prose(root: &Path) -> R<()> {
             continue;
         }
         let Ok(b) = std::fs::read(path) else { continue };
-        let Ok(text) = String::from_utf8(b) else { continue };
+        let Ok(text) = String::from_utf8(b) else {
+            continue;
+        };
         for (i, line) in py_splitlines(&text).iter().enumerate() {
             for name in RETIRED_HASH_MECHANISMS {
                 if line.contains(name) {
-                    offenders.push(format!("{}:{}:{}", ps(path.strip_prefix(root).unwrap_or(path)), i + 1, name));
+                    offenders.push(format!(
+                        "{}:{}:{}",
+                        ps(path.strip_prefix(root).unwrap_or(path)),
+                        i + 1,
+                        name
+                    ));
                 }
             }
         }
     }
     require(offenders.is_empty(), || {
-        format!("retired hash mechanism named in governing prose: {}", py_repr_list(&offenders[..offenders.len().min(20)]))
+        format!(
+            "retired hash mechanism named in governing prose: {}",
+            py_repr_list(&offenders[..offenders.len().min(20)])
+        )
     })
 }
 
@@ -602,7 +832,9 @@ pub fn no_retired_hash_mechanism_prose(root: &Path) -> R<()> {
 pub type CertKey = Vec<String>;
 
 /// `duplicate_certificate_groups(certs)`; `certs` in insertion order.
-pub fn duplicate_certificate_groups(certs: &[(String, String)]) -> (Vec<(CertKey, Vec<String>)>, Vec<String>) {
+pub fn duplicate_certificate_groups(
+    certs: &[(String, String)],
+) -> (Vec<(CertKey, Vec<String>)>, Vec<String>) {
     let mut groups: Vec<(CertKey, Vec<String>)> = Vec::new();
     let mut unkeyed = Vec::new();
     for (rel, text) in certs {
@@ -642,8 +874,16 @@ pub fn no_duplicate_certificates(root: &Path) -> R<()> {
         }
         match std::fs::read(&path).map(String::from_utf8) {
             Ok(Ok(t)) => certs.push((rel, t)),
-            Ok(Err(e)) => return Err(Fail::Selftest(format!("tracked certificate unreadable — fail-closed: {rel}: {e}"))),
-            Err(e) => return Err(Fail::Selftest(format!("tracked certificate unreadable — fail-closed: {rel}: {e}"))),
+            Ok(Err(e)) => {
+                return Err(Fail::Selftest(format!(
+                    "tracked certificate unreadable — fail-closed: {rel}: {e}"
+                )))
+            }
+            Err(e) => {
+                return Err(Fail::Selftest(format!(
+                    "tracked certificate unreadable — fail-closed: {rel}: {e}"
+                )))
+            }
         }
     }
     let (mut dups, unkeyed) = duplicate_certificate_groups(&certs);
@@ -656,14 +896,26 @@ pub fn no_duplicate_certificates(root: &Path) -> R<()> {
     dups.sort_by(|a, b| a.1[0].cmp(&b.1[0]));
     let mut lines = Vec::new();
     for (key, rels) in &dups {
-        let digests: BTreeSet<String> =
-            rels.iter().map(|r| hex(&Sha256::digest(std::fs::read(root.join(r)).unwrap_or_default()))).collect();
+        let digests: BTreeSet<String> = rels
+            .iter()
+            .map(|r| {
+                hex(&Sha256::digest(
+                    std::fs::read(root.join(r)).unwrap_or_default(),
+                ))
+            })
+            .collect();
         let kind = if digests.len() == 1 {
             "byte-identical (duplicate layer — delete all but one)"
         } else {
             "DIFFERENT bytes for the same measurement (publication-chain defect)"
         };
-        lines.push(format!("{}@{} [{}]: {}", key[0], key[key.len() - 1], kind, py_repr_list(rels)));
+        lines.push(format!(
+            "{}@{} [{}]: {}",
+            key[0],
+            key[key.len() - 1],
+            kind,
+            py_repr_list(rels)
+        ));
     }
     require(dups.is_empty(), || {
         format!(
@@ -690,24 +942,34 @@ impl ForbiddenScanner {
                 let c: Vec<char> = e.chars().collect();
                 c[c.len().saturating_sub(300)..].iter().collect()
             };
-            return Err(Fail::Selftest(format!("forbidden-string scanner failed (exit {}): {}", out.code, tail)));
+            return Err(Fail::Selftest(format!(
+                "forbidden-string scanner failed (exit {}): {}",
+                out.code, tail
+            )));
         }
         Ok(out)
     }
 
     pub fn new(path: PathBuf) -> R<Self> {
         let out = Self::run(&path, &["--meta"], None)?;
-        let meta: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
-        let Value::Object(d) = &meta else { return Err(Fail::Crash("TypeError: meta".into())) };
+        let meta: Value = serde_json::from_str(&out.text())
+            .map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
+        let Value::Object(d) = &meta else {
+            return Err(Fail::Crash("TypeError: meta".into()));
+        };
         let exempt_mark = match d.get("exempt_mark") {
             Some(Value::String(s)) => s.clone(),
             _ => return Err(Fail::Crash("KeyError: 'exempt_mark'".into())),
         };
         let max_bytes = match d.get("max_bytes").and_then(|v| v.as_i64()) {
-            Some(n) => n.try_into().unwrap_or(0),
+            Some(n) => n,
             None => return Err(Fail::Crash("KeyError: 'max_bytes'".into())),
         };
-        Ok(Self { path, exempt_mark, max_bytes })
+        Ok(Self {
+            path,
+            exempt_mark,
+            max_bytes,
+        })
     }
 
     /// `scan_lines(text, terms)` -> [(line, what, exempt)].
@@ -718,8 +980,11 @@ impl ForbiddenScanner {
             args.push(t);
         }
         let out = Self::run(&self.path, &args, Some(text.as_bytes()))?;
-        let v: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))?;
-        let Value::Array(items) = &v else { return Err(Fail::Crash("TypeError: scan_lines".into())) };
+        let v: Value = serde_json::from_str(&out.text())
+            .map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))?;
+        let Value::Array(items) = &v else {
+            return Err(Fail::Crash("TypeError: scan_lines".into()));
+        };
         let mut res = Vec::new();
         for h in items {
             let Value::Object(d) = h else { continue };
@@ -736,7 +1001,11 @@ impl ForbiddenScanner {
 
     pub fn scan_files(&self, root: &Path, rels: &[String]) -> R<Value> {
         let stdin: Vec<String> = rels.iter().map(|r| ps(&root.join(r))).collect();
-        let out = Self::run(&self.path, &["--files-from", "-", "--json"], Some(stdin.join("\n").as_bytes()))?;
+        let out = Self::run(
+            &self.path,
+            &["--files-from", "-", "--json"],
+            Some(stdin.join("\n").as_bytes()),
+        )?;
         serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))
     }
 }
@@ -761,7 +1030,12 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     }
     let scanner = ForbiddenScanner::new(scanner_repo.join(FORBIDDEN_SCANNER_REL))?;
     let targets = tracked_paths(root)?;
-    require(!targets.is_empty(), || format!("tripwire5 scanned nothing under {} -- deployed surface enumeration is empty", ps(root)))?;
+    require(!targets.is_empty(), || {
+        format!(
+            "tripwire5 scanned nothing under {} -- deployed surface enumeration is empty",
+            ps(root)
+        )
+    })?;
     let report = scanner.scan_files(root, &targets)?;
     for p in list_of(&report, "skippedLarge")? {
         eprintln!("[tripwire] WARN 5 skipped (too large) {}", str_of(p));
@@ -773,7 +1047,10 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     for h in list_of(&report, "hits")? {
         let Value::Object(d) = h else { continue };
         let path = d.get("path").map(str_of).unwrap_or_default();
-        let rel = Path::new(&path).strip_prefix(root).map(ps).unwrap_or(path.clone());
+        let rel = Path::new(&path)
+            .strip_prefix(root)
+            .map(ps)
+            .unwrap_or(path.clone());
         let line = d.get("line").map(repr_value).unwrap_or_default();
         let what = d.get("what").map(str_of).unwrap_or_default();
         offenders.push(format!("{rel}:{line}:{what}"));
@@ -794,7 +1071,9 @@ pub fn no_revived_antipatterns(root: &Path) -> R<()> {
         let e = py_strip(&stderr).to_string();
         let c: Vec<char> = e.chars().collect();
         let tail: String = c[c.len().saturating_sub(1200)..].iter().collect();
-        return Err(Fail::Selftest(format!("제거한 안티패턴이 되돌아왔다(rc={rc}):\n{tail}")));
+        return Err(Fail::Selftest(format!(
+            "제거한 안티패턴이 되돌아왔다(rc={rc}):\n{tail}"
+        )));
     }
     Ok(())
 }
@@ -802,16 +1081,27 @@ pub fn no_revived_antipatterns(root: &Path) -> R<()> {
 // ⑦ root registry
 pub fn load_root_registry(root: &Path) -> R<Value> {
     let path = root.join(ROOT_REGISTRY_REL);
-    require(path.is_file(), || format!("root registry missing -- tripwire7 has no authority to compare against: {}", ps(&path)))?;
-    let bytes = std::fs::read(&path).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
-    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
+    require(path.is_file(), || {
+        format!(
+            "root registry missing -- tripwire7 has no authority to compare against: {}",
+            ps(&path)
+        )
+    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
+    let doc: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
     let ok = matches!(&doc, Value::Object(d) if matches!(d.get("entries"), Some(Value::Array(_))));
     require(ok, || "root registry must carry an `entries` list".into())?;
     Ok(doc)
 }
 
 pub fn root_names_of(paths: &[String]) -> BTreeSet<String> {
-    paths.iter().filter(|r| !r.is_empty()).map(|r| r.split('/').next().unwrap().to_string()).collect()
+    paths
+        .iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| r.split('/').next().unwrap().to_string())
+        .collect()
 }
 
 fn dict_str(d: &Map<String, Value>, k: &str) -> Option<String> {
@@ -826,8 +1116,12 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
         return Ok(());
     }
     let doc = load_root_registry(root)?;
-    let Value::Object(d) = &doc else { unreachable!() };
-    let Value::Array(entries) = d.get("entries").unwrap() else { unreachable!() };
+    let Value::Object(d) = &doc else {
+        unreachable!()
+    };
+    let Value::Array(entries) = d.get("entries").unwrap() else {
+        unreachable!()
+    };
     let mut declared: Vec<(String, Option<String>)> = Vec::new();
     for e in entries {
         if let Value::Object(ed) = e {
@@ -840,11 +1134,23 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
             }
         }
     }
-    let trackable: BTreeSet<String> =
-        declared.iter().filter(|(_, g)| matches!(g.as_deref(), Some("tracked") | Some("either"))).map(|(n, _)| n.clone()).collect();
-    let must_exist: BTreeSet<String> = declared.iter().filter(|(_, g)| g.as_deref() == Some("tracked")).map(|(n, _)| n.clone()).collect();
+    let trackable: BTreeSet<String> = declared
+        .iter()
+        .filter(|(_, g)| matches!(g.as_deref(), Some("tracked") | Some("either")))
+        .map(|(n, _)| n.clone())
+        .collect();
+    let must_exist: BTreeSet<String> = declared
+        .iter()
+        .filter(|(_, g)| g.as_deref() == Some("tracked"))
+        .map(|(n, _)| n.clone())
+        .collect();
     let tracked = tracked_paths(root)?;
-    require(!tracked.is_empty(), || format!("tripwire7 saw an empty index under {} -- the comparison would be vacuous", ps(root)))?;
+    require(!tracked.is_empty(), || {
+        format!(
+            "tripwire7 saw an empty index under {} -- the comparison would be vacuous",
+            ps(root)
+        )
+    })?;
     let index_roots = root_names_of(&tracked);
     let stray: Vec<String> = index_roots.difference(&trackable).cloned().collect();
     require(stray.is_empty(), || {
@@ -856,15 +1162,26 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
     })?;
     let vanished: Vec<String> = must_exist.difference(&index_roots).cloned().collect();
     require(vanished.is_empty(), || {
-        format!("registry declares these root entries tracked but the index has none: {}", py_repr_list(&vanished))
+        format!(
+            "registry declares these root entries tracked but the index has none: {}",
+            py_repr_list(&vanished)
+        )
     })?;
     let mut tombstoned = Vec::new();
     if let Some(Value::Array(ts)) = d.get("tombstones") {
         for t in ts {
             let Value::Object(td) = t else { continue };
-            let Some(name) = dict_str(td, "name") else { continue };
-            let retired = td.get("retired_utc").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
-            let succ = td.get("successor").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
+            let Some(name) = dict_str(td, "name") else {
+                continue;
+            };
+            let retired = td
+                .get("retired_utc")
+                .map(str_of)
+                .unwrap_or_else(|| "None".into());
+            let succ = td
+                .get("successor")
+                .map(str_of)
+                .unwrap_or_else(|| "None".into());
             for n in index_roots.iter().filter(|n| name_matches(n, &name)) {
                 tombstoned.push(format!("{n} (retired {retired} -> {succ})"));
             }
@@ -881,8 +1198,28 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
 
 // ⑧ topology layer parity
 pub const TOPOLOGY_ONLY_VOCABULARY: [(&str, &[&str]); 2] = [
-    ("multi", &["Ray 워커", "ray-worker", "집단 연산", "빌드킷 배달", "동일 ABI", "슬레이브", "양노드", "쌍노드"]),
-    ("single", &["a2a-agent", "A2A 원격 에이전트", "위임 셀", "push-attestation"]),
+    (
+        "multi",
+        &[
+            "Ray 워커",
+            "ray-worker",
+            "집단 연산",
+            "빌드킷 배달",
+            "동일 ABI",
+            "슬레이브",
+            "양노드",
+            "쌍노드",
+        ],
+    ),
+    (
+        "single",
+        &[
+            "a2a-agent",
+            "A2A 원격 에이전트",
+            "위임 셀",
+            "push-attestation",
+        ],
+    ),
 ];
 /// `(rel, term, line fragment, reason)` — an exemption is admitted only with its reason (a reasonless one is a silent hole).
 pub const TOPOLOGY_VOCABULARY_EXEMPTIONS: [(&str, &str, &str, &str); 1] = [(
@@ -904,7 +1241,10 @@ pub fn common_layer_prose(root: &Path) -> Vec<PathBuf> {
                 rd.flatten()
                     .map(|e| e.path())
                     .filter(|p| {
-                        let n = p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                        let n = p
+                            .file_name()
+                            .map(|x| x.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         name_matches(&n, "*.md") && !n.ends_with(".topology.md")
                     })
                     .collect()
@@ -920,8 +1260,12 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for path in common_layer_prose(root) {
         let rel = ps(path.strip_prefix(root).unwrap_or(&path));
-        let Ok(b) = std::fs::read(&path) else { continue };
-        let Ok(text) = String::from_utf8(b) else { continue };
+        let Ok(b) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(b) else {
+            continue;
+        };
         let lines = py_splitlines(&text);
         for (topo, terms) in TOPOLOGY_ONLY_VOCABULARY {
             for term in terms.iter() {
@@ -929,7 +1273,10 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
                     if !line.contains(term) {
                         continue;
                     }
-                    if TOPOLOGY_VOCABULARY_EXEMPTIONS.iter().any(|(r, t, f, _)| *r == rel && t == term && line.contains(f)) {
+                    if TOPOLOGY_VOCABULARY_EXEMPTIONS
+                        .iter()
+                        .any(|(r, t, f, _)| *r == rel && t == term && line.contains(f))
+                    {
                         continue;
                     }
                     out.push(format!("{}:{} '{}' ({} 전용)", rel, i + 1, term, topo));
@@ -943,10 +1290,15 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
 /// The four-way parity verdict document of the owner library (`topology_parity.evaluate(root)`).
 pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Value)> {
     use std::os::unix::ffi::OsStrExt;
-    let report = role_contract::topology::Predicate.report(root.as_os_str().as_bytes(), None)
+    let report = role_contract::topology::Predicate
+        .report(root.as_os_str().as_bytes(), None)
         .map_err(|c| Fail::Crash(format!("{}: {}", c.class, c.message)))?;
-    let res = report.into_value().map_err(|e| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
-    let Value::Object(d) = &res else { return Err(Fail::Crash("TypeError: parity".into())) };
+    let res = report
+        .into_value()
+        .map_err(|e| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
+    let Value::Object(d) = &res else {
+        return Err(Fail::Crash("TypeError: parity".into()));
+    };
     let verdict = d.get("verdict").map(str_of).unwrap_or_default();
     let codes = match d.get("reason_codes") {
         Some(Value::Array(l)) => l.iter().map(str_of).collect(),
@@ -961,7 +1313,13 @@ pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Valu
 
 pub fn topology_layer_parity(root: &Path) -> R<()> {
     let (verdict, codes, reasons, _) = parity_evaluate(root)?;
-    require(verdict == "PASS", || format!("topology parity FAIL ({}): {}", codes.join(", "), reasons.join(" · ")))?;
+    require(verdict == "PASS", || {
+        format!(
+            "topology parity FAIL ({}): {}",
+            codes.join(", "),
+            reasons.join(" · ")
+        )
+    })?;
     let offenders = vocabulary_offenders(root);
     require(offenders.is_empty(), || {
         format!(
@@ -972,7 +1330,10 @@ pub fn topology_layer_parity(root: &Path) -> R<()> {
     })?;
     let sync = root.join(".claude/skills/upstream-version-watch/scripts/sync_branches.sh");
     if sync.is_file() {
-        let src = std::fs::read(&sync).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+        let src = std::fs::read(&sync)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
         require(src.contains(LAYER_EXCLUDE_PATHSPEC), || {
             format!(
                 "동기화가 특화층을 제외하지 않는다 — {} 리터럴이 sync_branches.sh 에 없다. 이 두 자리가 갈라지면 다음 sync 가 특화 파일을 반대 브랜치로 실어 두 브랜치를 다시 같게 만든다",
@@ -1000,7 +1361,10 @@ pub fn tripwire_executor_wiring(root: &Path) -> Vec<String> {
     if !root.join(".claude/hooks/pre-commit").is_file() {
         w.push(".claude/hooks/pre-commit is missing".into());
     } else {
-        let t = gitx::git(&ps(root), &["ls-files", "--error-unmatch", ".claude/hooks/pre-commit"]);
+        let t = gitx::git(
+            &ps(root),
+            &["ls-files", "--error-unmatch", ".claude/hooks/pre-commit"],
+        );
         if t.code != 0 {
             w.push(".claude/hooks/pre-commit exists but is NOT tracked (untracked hooks do not reach a clone)".into());
         }
@@ -1016,7 +1380,9 @@ fn skill_rx() -> &'static (Regex, Regex, Regex) {
     R.get_or_init(|| {
         (
             pytext::re(r"(?:(?<=\.claude/)|(?<![\w./]))skills/([\w*\-{}]+)((?:/[\w.*\-{}]+)*)"),
-            pytext::re(r#"["']skills["']\s*([,/])\s*["']([\w\-]+)["']((?:\s*[,/]\s*["'][\w.\-]+["'])*)"#),
+            pytext::re(
+                r#"["']skills["']\s*([,/])\s*["']([\w\-]+)["']((?:\s*[,/]\s*["'][\w.\-]+["'])*)"#,
+            ),
             pytext::re(r#"["']([\w.\-]+)["']"#),
         )
     })
@@ -1026,8 +1392,12 @@ pub fn skill_edge_targets(line: &str) -> BTreeSet<String> {
     let (slash, join, q) = skill_rx();
     let mut out = BTreeSet::new();
     for c in slash.captures_iter(line).flatten() {
-        let t = format!("{}{}", c.get(1).map_or("", |m| m.as_str()), c.get(2).map_or("", |m| m.as_str()));
-        out.insert(t.trim_end_matches(|ch| ch == '.' || ch == '/').to_string());
+        let t = format!(
+            "{}{}",
+            c.get(1).map_or("", |m| m.as_str()),
+            c.get(2).map_or("", |m| m.as_str())
+        );
+        out.insert(t.trim_end_matches(['.', '/']).to_string());
     }
     for c in join.captures_iter(line).flatten() {
         let mut parts = vec![c.get(2).map_or("", |m| m.as_str()).to_string()];
@@ -1045,16 +1415,24 @@ pub fn skill_edge_targets(line: &str) -> BTreeSet<String> {
 /// Golden/check data (`.claude/rust/policy-*/checks/**`, captured outputs) is outside the plane.
 pub fn is_base_edge_source(rel: &str) -> bool {
     if rel.starts_with(".claude/policies/") {
-        return [".sh", ".json", ".yaml", ".yml", ".md"].iter().any(|s| rel.ends_with(s));
+        return [".sh", ".json", ".yaml", ".yml", ".md"]
+            .iter()
+            .any(|s| rel.ends_with(s));
     }
     if let Some(rest) = rel.strip_prefix(".claude/rust/policy-") {
-        return rest.split_once('/').map_or(false, |(_, tail)| tail.starts_with("src/")) && [".rs", ".txt"].iter().any(|s| rel.ends_with(s));
+        return rest
+            .split_once('/')
+            .is_some_and(|(_, tail)| tail.starts_with("src/"))
+            && [".rs", ".txt"].iter().any(|s| rel.ends_with(s));
     }
     false
 }
 
 pub fn scan_base_skill_edges(root: &Path) -> BTreeSet<(String, String)> {
-    let out = gitx::git(&ps(root), &["ls-files", "-z", "--", ".claude/policies", ".claude/rust"]);
+    let out = gitx::git(
+        &ps(root),
+        &["ls-files", "-z", "--", ".claude/policies", ".claude/rust"],
+    );
     let mut listed = gitx::split_z(&out.stdout);
     listed.sort();
     let mut found = BTreeSet::new();
@@ -1088,10 +1466,14 @@ fn repr_opt(v: &Option<String>) -> String {
 pub fn base_skill_edge_violations(root: &Path) -> R<Vec<String>> {
     let lp = root.join(BASE_SKILL_EDGES_REL);
     if !lp.is_file() {
-        return Ok(vec![format!("{BASE_SKILL_EDGES_REL} 부재 — 기초층→스킬 간선의 닫힌 목록이 없다")]);
+        return Ok(vec![format!(
+            "{BASE_SKILL_EDGES_REL} 부재 — 기초층→스킬 간선의 닫힌 목록이 없다"
+        )]);
     }
-    let text = String::from_utf8(std::fs::read(&lp).unwrap_or_default()).map_err(|_| Fail::Crash("UnicodeDecodeError".into()))?;
-    let data: Value = serde_json::from_str(&text).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
+    let text = String::from_utf8(std::fs::read(&lp).unwrap_or_default())
+        .map_err(|_| Fail::Crash("UnicodeDecodeError".into()))?;
+    let data: Value = serde_json::from_str(&text)
+        .map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
     let mut listed: BTreeSet<(Option<String>, Option<String>)> = BTreeSet::new();
     let mut problems = Vec::new();
     let edges = match &data {
@@ -1100,10 +1482,16 @@ pub fn base_skill_edge_violations(root: &Path) -> R<Vec<String>> {
             None => vec![],
             _ => return Err(Fail::Crash("TypeError: edges".into())),
         },
-        _ => return Err(Fail::Crash("AttributeError: 'list' object has no attribute 'get'".into())),
+        _ => {
+            return Err(Fail::Crash(
+                "AttributeError: 'list' object has no attribute 'get'".into(),
+            ))
+        }
     };
     for row in &edges {
-        let Value::Object(rd) = row else { return Err(Fail::Crash("AttributeError: row".into())) };
+        let Value::Object(rd) = row else {
+            return Err(Fail::Crash("AttributeError: row".into()));
+        };
         let key = (dict_str(rd, "caller"), dict_str(rd, "callee"));
         let phase = dict_str(rd, "phase");
         let reason_ok = match rd.get("reason") {
@@ -1113,13 +1501,23 @@ pub fn base_skill_edge_violations(root: &Path) -> R<Vec<String>> {
                 !py_strip(&t).is_empty() && truthy(v)
             }
         };
-        if !matches!(phase.as_deref(), Some("runtime_operational") | Some("verification_plane")) || !reason_ok {
-            problems.push(format!("원장 행에 phase/reason 이 없다: ({}, {})", repr_opt(&key.0), repr_opt(&key.1)));
+        if !matches!(
+            phase.as_deref(),
+            Some("runtime_operational") | Some("verification_plane")
+        ) || !reason_ok
+        {
+            problems.push(format!(
+                "원장 행에 phase/reason 이 없다: ({}, {})",
+                repr_opt(&key.0),
+                repr_opt(&key.1)
+            ));
         }
         listed.insert(key);
     }
-    let found: BTreeSet<(Option<String>, Option<String>)> =
-        scan_base_skill_edges(root).into_iter().map(|(a, b)| (Some(a), Some(b))).collect();
+    let found: BTreeSet<(Option<String>, Option<String>)> = scan_base_skill_edges(root)
+        .into_iter()
+        .map(|(a, b)| (Some(a), Some(b)))
+        .collect();
     for (c, e) in found.difference(&listed).take(12) {
         problems.push(format!(
             "미등재 간선 {} → skill:{} (이유를 달아 {BASE_SKILL_EDGES_REL} 에 등재하거나 간선을 없앤다)",
@@ -1142,7 +1540,9 @@ pub fn base_skill_edges(root: &Path) -> R<()> {
         return Ok(());
     }
     let p = base_skill_edge_violations(root)?;
-    require(p.is_empty(), || format!("tripwire⑨ base_to_skill_edges: {}", p.join(" | ")))
+    require(p.is_empty(), || {
+        format!("tripwire⑨ base_to_skill_edges: {}", p.join(" | "))
+    })
 }
 
 // ⑩ router bindings
@@ -1183,19 +1583,40 @@ pub fn router_binding_violations(root: &Path) -> R<Vec<String>> {
     if !skill_path.is_file() {
         return Ok(vec![format!("{TN_SKILL_REL} 부재")]);
     }
-    let skill = String::from_utf8(std::fs::read(&skill_path).unwrap_or_default()).map_err(|_| Fail::Crash("UnicodeDecodeError: SKILL.md".into()))?;
-    let grep = gitx::git(&ps(root), &["grep", "-lz", "-I", "-e", "terraforming_node", "--", ".", ":!docs", ":!seed"]);
+    let skill = String::from_utf8(std::fs::read(&skill_path).unwrap_or_default())
+        .map_err(|_| Fail::Crash("UnicodeDecodeError: SKILL.md".into()))?;
+    let grep = gitx::git(
+        &ps(root),
+        &[
+            "grep",
+            "-lz",
+            "-I",
+            "-e",
+            "terraforming_node",
+            "--",
+            ".",
+            ":!docs",
+            ":!seed",
+        ],
+    );
     let sk = gitx::git(&ps(root), &["ls-files", "-z", "--", TN_DIR_REL]);
     let mut rels: BTreeSet<String> = gitx::split_z(&grep.stdout).into_iter().collect();
     rels.extend(gitx::split_z(&sk.stdout));
     let (anchor_re, abs_re, rel_re) = tn_rx();
     let mut problems: Vec<String> = Vec::new();
     for rel in &rels {
-        if rel.starts_with("docs/") || rel.starts_with("seed/") || rel == ".claude/policies/branch_layer_ledger.json" {
+        if rel.starts_with("docs/")
+            || rel.starts_with("seed/")
+            || rel == ".claude/policies/branch_layer_ledger.json"
+        {
             continue;
         }
-        let Ok(b) = std::fs::read(root.join(rel)) else { continue };
-        let Ok(text) = String::from_utf8(b) else { continue };
+        let Ok(b) = std::fs::read(root.join(rel)) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(b) else {
+            continue;
+        };
         let in_skill = rel.starts_with(TN_DIR_REL);
         if !text.contains("terraforming_node") && !(in_skill && text.contains("references/")) {
             continue;
@@ -1241,8 +1662,10 @@ pub fn rust_literal_binding_violations(root: &Path, skill: &str, lit: &str) -> R
     let let_re = pytext::re(r"let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=([^;]*);");
     let mut res = Vec::new();
     for rel in rels {
-        let bytes = std::fs::read(root.join(&rel)).map_err(|e| Fail::Crash(format!("OSError: {e}: {rel}")))?;
-        let src = String::from_utf8(bytes).map_err(|_| Fail::Crash(format!("UnicodeDecodeError: {rel}")))?;
+        let bytes = std::fs::read(root.join(&rel))
+            .map_err(|e| Fail::Crash(format!("OSError: {e}: {rel}")))?;
+        let src = String::from_utf8(bytes)
+            .map_err(|_| Fail::Crash(format!("UnicodeDecodeError: {rel}")))?;
         if !src.contains(lit) {
             continue;
         }
@@ -1250,33 +1673,56 @@ pub fn rust_literal_binding_violations(root: &Path, skill: &str, lit: &str) -> R
         let mut i = 0;
         while i < lines.len() {
             let head = lines[i];
-            let is_fn = ["pub fn ", "fn ", "pub(crate) fn "].iter().any(|p| head.starts_with(p));
+            let is_fn = ["pub fn ", "fn ", "pub(crate) fn "]
+                .iter()
+                .any(|p| head.starts_with(p));
             if !is_fn {
                 i += 1;
                 continue;
             }
-            let end = (i..lines.len()).find(|&j| lines[j] == "}" || (j == i && head.trim_end().ends_with('}'))).unwrap_or(lines.len() - 1);
+            let end = (i..lines.len())
+                .find(|&j| lines[j] == "}" || (j == i && head.trim_end().ends_with('}')))
+                .unwrap_or(lines.len() - 1);
             let body = lines[i..=end].join("\n");
             if body.contains(lit) {
                 let mut names: Vec<String> = Vec::new();
                 for c in let_re.captures_iter(&body).flatten() {
-                    let (name, rhs) = (c.get(1).map_or("", |m| m.as_str()), c.get(2).map_or("", |m| m.as_str()));
-                    let hit = rhs.contains(lit) || names.iter().any(|v| pytext::search(&pytext::re(&format!(r"\b{}\b", re_escape(v))), rhs));
+                    let (name, rhs) = (
+                        c.get(1).map_or("", |m| m.as_str()),
+                        c.get(2).map_or("", |m| m.as_str()),
+                    );
+                    let hit = rhs.contains(lit)
+                        || names.iter().any(|v| {
+                            pytext::search(&pytext::re(&format!(r"\b{}\b", re_escape(v))), rhs)
+                        });
                     if hit && !names.iter().any(|n| n == name) {
                         names.push(name.to_string());
                     }
                 }
                 for (k, line) in lines[i..=end].iter().enumerate() {
                     for v in &names {
-                        let call = pytext::re(&format!(r#"(!?)\b{}\.contains\("((?:[^"\\]|\\.)*)"\)"#, re_escape(v)));
+                        let call = pytext::re(&format!(
+                            r#"(!?)\b{}\.contains\("((?:[^"\\]|\\.)*)"\)"#,
+                            re_escape(v)
+                        ));
                         for c in call.captures_iter(line).flatten() {
-                            let neg = c.get(1).map_or(false, |m| m.as_str() == "!");
+                            let neg = c.get(1).is_some_and(|m| m.as_str() == "!");
                             let l = rust_unescape(c.get(2).map_or("", |m| m.as_str()));
                             if !neg && !skill.contains(l.as_str()) {
-                                res.push(format!("④ 결속 리터럴 부재 {}:{}: {}", rel, i + k + 1, py_repr_str(&l)));
+                                res.push(format!(
+                                    "④ 결속 리터럴 부재 {}:{}: {}",
+                                    rel,
+                                    i + k + 1,
+                                    py_repr_str(&l)
+                                ));
                             }
                             if neg && skill.contains(l.as_str()) {
-                                res.push(format!("④ 금지 리터럴 존재 {}:{}: {}", rel, i + k + 1, py_repr_str(&l)));
+                                res.push(format!(
+                                    "④ 금지 리터럴 존재 {}:{}: {}",
+                                    rel,
+                                    i + k + 1,
+                                    py_repr_str(&l)
+                                ));
                             }
                         }
                     }
@@ -1313,7 +1759,10 @@ pub fn router_bindings(root: &Path) -> R<()> {
     }
     let p = router_binding_violations(root)?;
     require(p.is_empty(), || {
-        format!("tripwire⑩ ghost_section_anchors/skill_literal_binding: {}", p[..p.len().min(12)].join(" | "))
+        format!(
+            "tripwire⑩ ghost_section_anchors/skill_literal_binding: {}",
+            p[..p.len().min(12)].join(" | ")
+        )
     })
 }
 

@@ -419,7 +419,10 @@ fn antipattern_inventory_keeps_shell_integer_defaults_exact() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let body = std::fs::read_to_string(&inv).unwrap();
-    let rows: Vec<_> = body.lines().map(|line| Json::parse(line).unwrap()).collect();
+    let rows: Vec<_> = body
+        .lines()
+        .map(|line| Json::parse(line).unwrap())
+        .collect();
     assert_eq!(rows.len(), 2, "{body}");
     for (index, (row, digits)) in rows
         .iter()
@@ -469,9 +472,6 @@ fn constitution_lint_report_and_exit_codes() {
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.
 mod json {
-    // Each crate's checks use a different part of this shared reader.
-    #![allow(dead_code)]
-
     #[derive(Debug, Clone, PartialEq)]
     pub enum Json {
         Null,
@@ -506,21 +506,9 @@ mod json {
             self.get(key)
                 .unwrap_or_else(|| panic!("key {key:?} missing in {self:?}"))
         }
-        pub fn keys(&self) -> Vec<&str> {
-            match self {
-                Json::Obj(m) => m.iter().map(|(k, _)| k.as_str()).collect(),
-                _ => Vec::new(),
-            }
-        }
         pub fn str(&self) -> Option<&str> {
             match self {
                 Json::Str(s) => Some(s),
-                _ => None,
-            }
-        }
-        pub fn arr(&self) -> Option<&[Json]> {
-            match self {
-                Json::Arr(a) => Some(a),
                 _ => None,
             }
         }
@@ -534,20 +522,6 @@ mod json {
                 Json::Arr(_) => "array",
                 Json::Obj(_) => "object",
             }
-        }
-        /// A list of strings (e.g. `reason_codes`), failing the check on any other shape.
-        pub fn strs(&self) -> Vec<String> {
-            let items = self
-                .arr()
-                .unwrap_or_else(|| panic!("not an array: {self:?}"));
-            items
-                .iter()
-                .map(|v| {
-                    v.str()
-                        .unwrap_or_else(|| panic!("not a string: {v:?}"))
-                        .to_string()
-                })
-                .collect()
         }
     }
 
