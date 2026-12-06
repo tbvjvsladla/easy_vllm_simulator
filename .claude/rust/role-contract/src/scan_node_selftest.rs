@@ -301,30 +301,51 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         base.set(key, j(value));
         base
     };
-    let homo_cases: Vec<(&str, Record, bool)> = vec![
-        ("동질 pass", j(hl), true),
-        ("arch 불일치 → block", with("cpu_arch", "\"x86_64\""), false),
-        ("gpu_model 불일치 → block", with("gpu_model", "\"NVIDIA RTX 5090\""), false),
-        ("gpus_per_node 불일치 → block", with("gpus_per_node", "2"), false),
-        ("cuda minor drift → warn-pass", with("cuda", "\"13.1\""), true),
-        ("cuda major 불일치 → block", with("cuda", "\"12.9\""), false),
-        ("driver minor drift → warn-pass", with("driver", "\"565.90.07\""), true),
-        ("gpu_model 미상(None) → block(WARN-4)", with("gpu_model", "null"), false),
-        ("peer 수집실패 → block", j("{}"), false),
+    let homo_cases = [
+        ("동질 pass", j(hl), true, None),
+        ("arch 불일치 → block", with("cpu_arch", "\"x86_64\""), false, None),
+        (
+            "gpu_model 불일치 → block",
+            with("gpu_model", "\"NVIDIA RTX 5090\""),
+            false,
+            None,
+        ),
+        ("gpus_per_node 불일치 → block", with("gpus_per_node", "2"), false, None),
+        (
+            "cuda minor drift → warn-pass",
+            with("cuda", "\"13.1\""),
+            true,
+            Some("cuda minor/patch drift(허용·경고): main=13.2 sub=13.1"),
+        ),
+        ("cuda major 불일치 → block", with("cuda", "\"12.9\""), false, None),
+        (
+            "driver minor drift → warn-pass",
+            with("driver", "\"565.90.07\""),
+            true,
+            Some("driver minor/patch drift(허용·경고): main=565.57.01 sub=565.90.07"),
+        ),
+        (
+            "gpu_model 미상(None) → block(WARN-4)",
+            with("gpu_model", "null"),
+            false,
+            None,
+        ),
+        ("peer 수집실패 → block", j("{}"), false, None),
     ];
     let local = fixture_hardware(&j(hl), "cuda", "driver").expect("self-test fixture hardware");
-    for (name, peer, want) in homo_cases {
-        let peer = peer.is_truthy().then(|| fixture_hardware(&peer, "cuda", "driver").expect("self-test peer hardware"));
-        let (verified, blocks, warns) = compare_hardware(&local, peer.as_ref(), false)
-            .map_or((false, 0, 0), |h| (h.blocks.is_empty(), h.blocks.len(), h.warnings.len()));
-        let mut ok = verified == want;
-        if !want {
-            ok = ok && blocks >= 1;
-        }
-        if name.contains("warn-pass") {
-            ok = ok && blocks == 0 && warns >= 1;
-        }
-        t.line(ok, &format!("homo:{name}: verified={} blocks={blocks} warns={warns}", py(verified)));
+    for (name, peer, want, warning) in homo_cases {
+        let peer = peer
+            .is_truthy()
+            .then(|| fixture_hardware(&peer, "cuda", "driver").expect("self-test peer hardware"));
+        let verdict = compare_hardware(&local, peer.as_ref(), false).expect("self-test verdict");
+        let blocks = verdict.blocks.len();
+        let warns = verdict.warnings.len();
+        let verified = blocks == 0;
+        let ok = verified == want && verdict.warnings.iter().map(String::as_str).eq(warning);
+        t.line(
+            ok,
+            &format!("homo:{name}: verified={} blocks={blocks} warns={warns}", py(verified)),
+        );
     }
 
     let s = Record::literal;

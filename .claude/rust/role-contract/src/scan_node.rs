@@ -761,7 +761,7 @@ pub fn compare_hardware<'a>(
                 ));
             } else if main_ver != sub_ver {
                 verdict.warnings.push(format!(
-                    "{field} minor/patch drift(허용·경고): main={main} ≠ sub={sub}"
+                    "{field} minor/patch drift(허용·경고): main={main} sub={sub}"
                 ));
             }
             verdict.details.push(HardwareCheck {
