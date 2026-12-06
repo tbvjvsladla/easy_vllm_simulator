@@ -484,9 +484,20 @@ fn safe_replace_file(dir: &Fd, name: &str, content: &[u8], prefix: &str) -> R<()
             )
         }
     };
-    let _ = fsx::write_all(fd.raw(), content);
-    let _ = fsx::fsync(fd.raw());
+    let written = fsx::write_all(fd.raw(), content).and_then(|()| fsx::fsync(fd.raw()));
     drop(fd);
+    if let Err(e) = written {
+        if let Err(cleanup) = fsx::unlinkat(dir.raw(), &tmp) {
+            eprintln!("OSError: {}", fsx::os_error(cleanup, Some(&tmp)));
+        }
+        return fail(
+            &format!("{prefix}_TMP_WRITE_FAILED"),
+            format!(
+                "could not write temp file: {}",
+                fsx::os_error(e, Some(&tmp))
+            ),
+        );
+    }
     if let Err(e) = fsx::renameat(dir.raw(), &tmp, name) {
         eprintln!("OSError: {}", fsx::os_error(e, Some(&tmp)));
         return Err(Exit {
@@ -1585,9 +1596,17 @@ fn append_jsonl_locked(dir: &Fd, name: &str, entry: Vec<(&str, V)>, prefix: &str
         items.push(("seq", int(seq)));
         let line = format!("{}\n", dumps_compact_sorted(&obj(items)));
         fsx::lseek(fd.raw(), libc::SEEK_END);
-        let _ = fsx::write_all(fd.raw(), line.as_bytes());
-        let _ = fsx::fsync(fd.raw());
-        Ok(seq)
+        match fsx::write_all(fd.raw(), line.as_bytes()).and_then(|()| fsx::fsync(fd.raw())) {
+            Ok(()) => Ok(seq),
+            Err(e) => fail(
+                &format!("{prefix}_IO_ERROR"),
+                format!(
+                    "could not append {}: {}",
+                    repr(name),
+                    fsx::os_error(e, Some(name))
+                ),
+            ),
+        }
     })();
     fsx::flock(fd.raw(), libc::LOCK_UN);
     result
@@ -1690,9 +1709,18 @@ pub fn cmd_append_raw(ctx: &Ctx, a: &Args) -> R<Exit> {
                 });
             }
         };
-        let _ = fsx::write_all(fd.raw(), &content);
-        let _ = fsx::fsync(fd.raw());
+        let written = fsx::write_all(fd.raw(), &content).and_then(|()| fsx::fsync(fd.raw()));
         drop(fd);
+        if let Err(e) = written {
+            if let Err(cleanup) = fsx::unlinkat(dir.raw(), &dest) {
+                eprintln!("OSError: {}", fsx::os_error(cleanup, Some(&dest)));
+            }
+            eprintln!("OSError: {}", fsx::os_error(e, Some(&dest)));
+            return Err(Exit {
+                code: 1,
+                stdout: String::new(),
+            });
+        }
         drop(dir);
         let recorded_rel = format!("{simlog_rel}/{dest}");
         set_path(&mut record, "raw_log_paths", "simlog", s(&simlog_rel));
@@ -1829,7 +1857,16 @@ fn bind_existing_narrative(
                 drop(fd);
                 let old_text = String::from_utf8_lossy(&old);
                 if old_text.contains(PLACEHOLDER_MARK) && old_text.contains(NARRATIVE_BEGIN) {
-                    let _ = fsx::unlinkat(dir.raw(), base);
+                    if let Err(e) = fsx::unlinkat(dir.raw(), base) {
+                        return fail(
+                            &format!("{prefix}_IO_ERROR"),
+                            format!(
+                                "could not remove {}: {}",
+                                repr(base),
+                                fsx::os_error(e, Some(base))
+                            ),
+                        );
+                    }
                     removed = true;
                 }
             }

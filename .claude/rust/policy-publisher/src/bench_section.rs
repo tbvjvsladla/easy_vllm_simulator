@@ -5,7 +5,7 @@
 //! publisher calls (plus its constants), kept byte-for-byte on its contract strings so that the publisher's Rust path
 //! never starts an interpreter. When hint-publisher moves to Rust this module is replaced by a call into that owner.
 
-use crate::json::{int, obj, s, V};
+use crate::json::{int, s, V};
 use agent_runtime_support::serde_json::{Map, Value};
 
 pub const MEASUREMENT_CONFIG_TITLE: &str =
@@ -180,7 +180,6 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
             "측정 구성 절은 있는데 표 행이 하나도 없다 — 빈 기재로 접지 않는다".to_string(),
         );
     }
-    let _ = obj; // (builder kept for symmetry with the other modules)
     Ok(Some(Value::Object(out)))
 }
 

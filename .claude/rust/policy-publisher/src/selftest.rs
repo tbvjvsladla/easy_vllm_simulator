@@ -6,7 +6,7 @@ use crate::gate;
 use crate::json::*;
 use crate::publisher::{relpath, validate_record_shape, Ctx, Exit, PLACEHOLDER};
 use agent_runtime_support::serde_json::{self, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct TempDir(PathBuf);
 impl TempDir {
@@ -1586,6 +1586,5 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
             code.map(|c| c.to_string()).unwrap_or("None".into())
         )
     })?;
-    let _ = Path::new("");
     Ok(())
 }
