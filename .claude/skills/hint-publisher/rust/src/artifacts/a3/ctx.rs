@@ -2513,7 +2513,10 @@ pub fn _file_records(
                             .and_then(|scripts| scripts.iter().find(|(file, _, _)| file == &name))
                             .map(|(_, bytes, _)| bytes.as_slice());
                         let observed = match image_bytes {
-                            Some(bytes) => read_bytes(&payload.join(&rel_f))? == bytes,
+                            Some(bytes) => {
+                                let path = payload.join(&rel_f);
+                                std::fs::read(&path).map_err(|e| core::io_err(&e, &path))? == bytes
+                            }
                             None => false,
                         };
                         rec.set("bytes_observed", observed);

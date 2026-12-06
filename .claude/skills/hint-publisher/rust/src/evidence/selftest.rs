@@ -1122,10 +1122,10 @@ fn st_main(c: &mut Ck, td: &Path) -> HR<()> {
     _selftest_round3(c, &repo, td, &ev, &fx, dk)?;
     _selftest_v7(c, &repo, td, &ev)?;
     _selftest_fix2(c, td, &ev)?;
-    st_main2(c, &repo, td, &ev, &fx, dk, &dn.tag)
+    st_main2(c, &repo, &ev, &fx, dk, &dn.tag)
 }
 
-fn st_main2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk, tag: &str) -> HR<()> {
+fn st_main2(c: &mut Ck, repo: &Path, ev: &J, fx: &J, dk: Dk, tag: &str) -> HR<()> {
     let repo = repo.to_path_buf();
     let repo = repo.as_path();
     let m = measurement(ev)?;
