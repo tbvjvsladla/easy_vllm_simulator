@@ -161,6 +161,13 @@ fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<Text<'static>> {
                 Record::Integer(digits) => digits.parse().ok(),
                 _ => None,
             },
+            host_cpu_count: match g(record, "host_cpu_count") {
+                Record::Integer(digits) => digits.parse().ok().map(|count| crate::scan_node_probe::CpuCount {
+                    count,
+                    source: crate::scan_node_probe::CPU_COUNT_NPROC_SOURCE,
+                }),
+                _ => None,
+            },
         },
         clock,
     )
@@ -304,7 +311,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ),
         (
             "multi RoCE(채워짐)",
-            r#"{"topology_declared":"multi","cpu_arch":"aarch64","cuda_version":"132","gpus_per_node":1,"gpu_model":"NVIDIA GB10","gpu_memory_model":"unified","host_ram_mib":124000,"model_source":"managed","nas_model_path":"/srv/fixture-nas/models","nodes":[{"role":"main","node_id":"main","host":"node-a","hostname":"node-a","ssh_user":"u","work_dir":"/w"},{"role":"sub","node_id":"sub","host":"node-b","hostname":"node-b","ssh_user":"u","work_dir":"/w"}],"homogeneity":{"verified":true,"peer":{"gpu_model":"NVIDIA GB10","driver":"580.173.02","cuda":"13.2"}},"interconnect":{"type":"RoCE v2","hca_devices":["mlx5_0"],"gid_index":3,"mtu":9000,"socket_iface":"enp1s0f0","bandwidth_gbps":208.2,"platform_preset":"dgx-spark-gb10"}}"#,
+            r#"{"topology_declared":"multi","cpu_arch":"aarch64","cuda_version":"132","gpus_per_node":1,"gpu_model":"NVIDIA GB10","gpu_memory_model":"unified","host_ram_mib":124000,"host_cpu_count":20,"model_source":"managed","nas_model_path":"/srv/fixture-nas/models","nodes":[{"role":"main","node_id":"main","host":"node-a","hostname":"node-a","ssh_user":"u","work_dir":"/w"},{"role":"sub","node_id":"sub","host":"node-b","hostname":"node-b","ssh_user":"u","work_dir":"/w"}],"homogeneity":{"verified":true,"peer":{"gpu_model":"NVIDIA GB10","driver":"580.173.02","cuda":"13.2"}},"interconnect":{"type":"RoCE v2","hca_devices":["mlx5_0"],"gid_index":3,"mtu":9000,"socket_iface":"enp1s0f0","bandwidth_gbps":208.2,"platform_preset":"dgx-spark-gb10"}}"#,
             vec!["main", "sub"],
         ),
         (
@@ -342,7 +349,10 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
             .filter(|l| !l.trim_start().starts_with('#'))
             .any(|l| l.contains("__REQUIRED__"));
         let sentinel_ok = if name.starts_with("multi RoCE") {
-            !has_sentinel && blk.contains("hw_verified: true")
+            !has_sentinel
+                && blk.contains("hw_verified: true")
+                && blk.contains("host_cpu_count: 20")
+                && blk.contains("host_cpu_count_source: \"probe:nproc\"")
         } else if name.starts_with("multi 서브 미상") {
             has_sentinel && blk.contains("hw_verified: false")
         } else {

@@ -566,6 +566,8 @@ pub struct ManifestScan<'a> {
     pub verified_peer: Option<&'a crate::scan_node_probe::Hardware>,
     /// The measured host `MemTotal` (MiB): the input of the `host_safety` floor derivation.
     pub host_ram_mib: Option<u64>,
+    /// The probed online CPU count: the `BUILD_JOBS` render input recorded in `host_safety`.
+    pub host_cpu_count: Option<crate::scan_node_probe::CpuCount>,
 }
 
 struct NodeBlock {
@@ -731,6 +733,7 @@ fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'
             scan.memory.model,
             hw.gpu_model.as_deref(),
             scan.host_ram_mib,
+            scan.host_cpu_count,
         )),
     })
 }

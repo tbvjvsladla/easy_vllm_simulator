@@ -360,6 +360,12 @@ mod build_method {
             .as_str()
             .unwrap()
             .starts_with("underivable(gpu_memory_model=discrete"));
+        // The CPU count (BUILD_JOBS render input) is probed and carries its probe as the source.
+        assert!(body["host_safety"]["host_cpu_count"].as_u64().is_some_and(|n| n > 0), "{emitted}");
+        assert!(matches!(
+            body["host_safety"]["host_cpu_count_source"].as_str(),
+            Some("probe:nproc" | "probe:/proc/cpuinfo")
+        ));
         assert!(body["host_safety"].get("installed").is_none());
         fixture.install("single", &emitted);
         assert_eq!(success(fixture.resolve("single", &[])), "docker\n");

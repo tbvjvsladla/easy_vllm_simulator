@@ -41,6 +41,8 @@ host_safety:
   mem_floor_mib: <auto: 파생>       # 메모리 워치독 MemAvailable 하한(MiB) — scan 이 gpu_memory_model·gpu_model·MemTotal 로 노드별 파생(D6'). 근거 없으면 __REQUIRED__(웹 근거 + plan HITL)
   mem_floor_source: "<auto>"        # 값 옆 출처. 예 "field-verified(GB10 unified)" · "underivable(...)"
   host_ram_mib: <auto: /proc/meminfo MemTotal>
+  host_cpu_count: <auto: nproc>          # 온라인 CPU 수 실측 — source-build BUILD_JOBS 렌더 입력(없으면 렌더 fail-closed)
+  host_cpu_count_source: "<auto>"   # "probe:nproc" · nproc 가 수를 못 내면 "probe:/proc/cpuinfo"
 
 # === 모델 확보 정책 3종 (인터뷰 — 헌법 §모델 획득 모드 따름정리 3종 · 결정트리 · plan_26063018) ===
 # managed   = 사람이 사전 다운로드해 관리 NAS 경로(nas_model_path)에 둔 모델을 read-only 마운트(관리 NAS read-only 마운트 기본·권장).

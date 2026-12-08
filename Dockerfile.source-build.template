@@ -18,7 +18,8 @@ FROM nvcr.io/nvidia/pytorch:{{ NGC_TAG }}
 
 ARG VLLM_REF={{ VLLM_REF }}
 ARG TORCH_CUDA_ARCH={{ TORCH_CUDA_ARCH }}
-ARG BUILD_JOBS=16
+# BUILD_JOBS: manifest host_safety(host_cpu_count·host_ram_mib−mem_floor_mib) ÷ source_build_ledger compile_job_mib 로 렌더 파생(render_dockerfile --template).
+ARG BUILD_JOBS={{ BUILD_JOBS }}
 
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
     MAX_JOBS=${BUILD_JOBS} \

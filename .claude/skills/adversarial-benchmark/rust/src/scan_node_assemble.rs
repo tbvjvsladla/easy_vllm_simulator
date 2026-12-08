@@ -241,6 +241,7 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         hw["gpu_memory_model"].as_str(),
         hw["gpu_model"].as_str(),
         probe::scan_host_ram_mib(world.host),
+        probe::scan_host_cpu_count(world.host),
     );
     let installed = manifest["host_safety"]["installed"].clone();
     let mut block = floor.fields();

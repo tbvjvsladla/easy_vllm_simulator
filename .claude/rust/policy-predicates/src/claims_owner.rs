@@ -354,6 +354,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
         egress: None,
         verified_peer: None,
         host_ram_mib: None,
+        host_cpu_count: None,
     };
     let block = emit_observed_manifest_text(&scan, "2026-01-01T00");
     let block = block

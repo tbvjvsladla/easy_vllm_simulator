@@ -1082,6 +1082,11 @@ fn scan_flow(
         } else {
             None
         },
+        host_cpu_count: if a.emit_manifest {
+            probe::scan_host_cpu_count(host)
+        } else {
+            None
+        },
     };
     let mut gate_ok = report_member(gate.value(), "status").text_is("ok");
     if a.emit_manifest && gate_ok {

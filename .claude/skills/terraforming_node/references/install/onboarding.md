@@ -117,7 +117,7 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
 선택을 생략한 재설치는 저장한 방식을 유지한다. 새 프로비저닝 사실과
 저장한 Docker 방식이 충돌하면 `--build-method native`로 함께 재설정한다. Docker 지원 여부는 장비 이름으로 추정하지 않는다.
 emission 은 `gpu_memory_model`(unified|discrete · 미상이면 발행 차단)과 `host_safety` 의 `mem_floor_mib`·`mem_floor_source`·
-`host_ram_mib` 도 쓴다. 하한은 현장 검증 기록(GB10 unified = 10240 MiB)에서만 값을 내고, 근거가 없으면 `__REQUIRED__` 로 남겨
+`host_ram_mib`·`host_cpu_count`(+`host_cpu_count_source` = `probe:nproc`, 없으면 `probe:/proc/cpuinfo` · source-build `BUILD_JOBS` 렌더 입력) 도 쓴다. 하한은 현장 검증 기록(GB10 unified = 10240 MiB)에서만 값을 내고, 근거가 없으면 `__REQUIRED__` 로 남겨
 에이전트가 웹 근거를 찾아 plan HITL 에서 승인받는다(plan_26120817 D6'). `host_safety.installed` 는 여전히 사람의 Y/N 답이다.
 
 런타임 호출자는 기존 준비 검사를 유지하고 기동 전에 `role_contract::build_method::read_installed`와

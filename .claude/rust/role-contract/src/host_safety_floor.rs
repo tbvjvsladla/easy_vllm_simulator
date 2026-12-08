@@ -24,6 +24,8 @@ pub struct HostSafetyFloor {
     pub mem_floor_source: String,
     /// The measured host `MemTotal` (MiB) the derivation saw; recorded for the later re-derivation and HITL.
     pub host_ram_mib: Option<u64>,
+    /// The probed online CPU count (the `BUILD_JOBS` render input) and where it came from; `None` = unprobed.
+    pub host_cpu_count: Option<crate::scan_node_probe::CpuCount>,
 }
 
 /// Derive the floor of a node from its scanned facts.
@@ -31,6 +33,7 @@ pub fn derive(
     gpu_memory_model: Option<&str>,
     gpu_model: Option<&str>,
     host_ram_mib: Option<u64>,
+    host_cpu_count: Option<crate::scan_node_probe::CpuCount>,
 ) -> HostSafetyFloor {
     let verified = FIELD_VERIFIED.iter().find(|(model, gpu, _, _)| {
         gpu_memory_model == Some(*model) && gpu_model.is_some_and(|name| name.contains(gpu))
@@ -40,6 +43,7 @@ pub fn derive(
             mem_floor_mib: Some(*floor),
             mem_floor_source: (*source).to_owned(),
             host_ram_mib,
+            host_cpu_count,
         },
         None => HostSafetyFloor {
             mem_floor_mib: None,
@@ -50,6 +54,7 @@ pub fn derive(
                 host_ram_mib.map_or_else(|| "unknown".to_owned(), |mib| mib.to_string()),
             ),
             host_ram_mib,
+            host_cpu_count,
         },
     }
 }
@@ -64,8 +69,12 @@ impl HostSafetyFloor {
         let ram = self
             .host_ram_mib
             .map_or_else(|| "null".to_owned(), |mib| mib.to_string());
+        let (cpus, cpus_source) = match &self.host_cpu_count {
+            Some(probed) => (probed.count.to_string(), probed.source),
+            None => ("null".to_owned(), "unprobed"),
+        };
         format!(
-            "host_safety:\n  mem_floor_mib: {floor}   # 메모리 워치독 MemAvailable 하한(MiB) · 스킬·워치독은 이 값만 읽는다\n  mem_floor_source: \"{}\"\n  host_ram_mib: {ram}   # /proc/meminfo MemTotal 실측\n",
+            "host_safety:\n  mem_floor_mib: {floor}   # 메모리 워치독 MemAvailable 하한(MiB) · 스킬·워치독은 이 값만 읽는다\n  mem_floor_source: \"{}\"\n  host_ram_mib: {ram}   # /proc/meminfo MemTotal 실측\n  host_cpu_count: {cpus}   # 온라인 CPU 수 실측(BUILD_JOBS 렌더 입력)\n  host_cpu_count_source: \"{cpus_source}\"\n",
             self.mem_floor_source
         )
     }
@@ -86,6 +95,20 @@ impl HostSafetyFloor {
             "host_ram_mib".into(),
             self.host_ram_mib.map_or(Value::Null, Value::from),
         );
+        out.insert(
+            "host_cpu_count".into(),
+            self.host_cpu_count
+                .as_ref()
+                .map_or(Value::Null, |probed| Value::from(probed.count)),
+        );
+        out.insert(
+            "host_cpu_count_source".into(),
+            Value::from(
+                self.host_cpu_count
+                    .as_ref()
+                    .map_or("unprobed", |probed| probed.source),
+            ),
+        );
         out
     }
 }
@@ -96,8 +119,12 @@ mod tests {
 
     #[test]
     fn gb10_unified_is_the_field_verified_floor() {
-        let floor = derive(Some("unified"), Some("NVIDIA GB10"), Some(124_000));
+        let cpus = crate::scan_node_probe::CpuCount { count: 20, source: crate::scan_node_probe::CPU_COUNT_NPROC_SOURCE };
+        let floor = derive(Some("unified"), Some("NVIDIA GB10"), Some(124_000), Some(cpus));
         assert_eq!(floor.mem_floor_mib, Some(10240));
+        assert!(floor.yaml_lines().contains("host_cpu_count: 20"));
+        assert!(floor.yaml_lines().contains("host_cpu_count_source: \"probe:nproc\""));
+        assert_eq!(floor.fields()["host_cpu_count"], 20);
         assert_eq!(floor.mem_floor_source, "field-verified(GB10 unified)");
         assert!(floor.yaml_lines().contains("mem_floor_mib: 10240"));
         assert!(!floor.yaml_lines().contains("installed"));
@@ -111,11 +138,25 @@ mod tests {
             (None, Some("NVIDIA GB10")),
             (Some("discrete"), Some("NVIDIA GB10")),
         ] {
-            let floor = derive(model, gpu, Some(64_000));
+            let floor = derive(model, gpu, Some(64_000), None);
             assert_eq!(floor.mem_floor_mib, None, "{model:?} {gpu:?}");
             assert!(floor.mem_floor_source.starts_with("underivable("));
             assert!(floor.mem_floor_source.contains("host_ram_mib=64000"));
             assert!(floor.yaml_lines().contains("mem_floor_mib: __REQUIRED__"));
+            assert!(floor.yaml_lines().contains("host_cpu_count: null"));
+            assert_eq!(floor.fields()["host_cpu_count_source"], "unprobed");
         }
+    }
+}
+
+#[cfg(test)]
+mod cpu_count_tests {
+    use crate::scan_node_probe::parse_cpuinfo_processors;
+
+    #[test]
+    fn cpuinfo_processor_rows_are_counted() {
+        let text = "processor\t: 0\nBogoMIPS\t: 2000\n\nprocessor\t: 1\nmodel name : x\n";
+        assert_eq!(parse_cpuinfo_processors(text), Some(2));
+        assert_eq!(parse_cpuinfo_processors("BogoMIPS : 1\n"), None);
     }
 }
