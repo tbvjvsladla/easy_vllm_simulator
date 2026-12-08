@@ -996,6 +996,11 @@ sub_assert_existing_workdir_not_foreign() {
     esac
 }
 
+# The buildkit plane is not delivered: --overlay-only, or a dormant single delivery plane.
+buildkit_plane_skipped() {  # $1=topology
+    [ "$OVERLAY_ONLY" = "1" ] || { [ "$1" = "single" ] && [ "${SINGLE_ACTIVE:-0}" = "0" ]; }
+}
+
 render_topology() {
     normalize_canonical_runner_modes || return 9
     local output_dir="${SRC%/}/output/$1"
@@ -1012,9 +1017,15 @@ render_topology() {
     #   토폴로지 통로 완결성은 assert_buildkit_completeness 가 이미 존재로 단언한다.
     # 변종 Dockerfile 도 렌더한다(2026-12-08 plan_26120817 D9): TORCH_CUDA_ARCH·BUILD_JOBS·RAY_REQUIREMENT 는 손 기본값이 아니라
     #   이 토폴로지의 manifest(compute_capability·host_safety)와 이번 bump 의 resolved.json 에서 파생한다. 둘 중 하나라도 없으면 실패한다.
-    "${SRC%/}/.claude/skills/upstream-version-watch/scripts/render_dockerfile.sh" \
+    #   빌드킷 평면을 배달하지 않는 배달(--overlay-only · single dormant)은 이 렌더가 필요 없다. 그때 resolved.json 을
+    #   요구하면 bump 전의 오버레이 배달이 막힌다(plan_26120822_41_18 단계 5 실측) — 건너뛰고 그 사실을 기록한다.
+    if buildkit_plane_skipped "$1"; then
+        echo "[sync] info: [$1] 빌드킷 평면 미배달 → 변종 Dockerfile 렌더 생략(resolved.json 불요)" >&2
+    else
+        "${SRC%/}/.claude/skills/upstream-version-watch/scripts/render_dockerfile.sh" \
         --template "$build_assets/Dockerfile.source-build-upstage" --manifest "$output_dir/manifest.yaml" \
         --resolved "${CANONICAL_SRC%/}/output/$1/resolved.json" --out "$output_dir/Dockerfile.source-build-upstage" >/dev/null || return 9
+    fi
     if [ "$1" = "multi" ]; then
         # 패치 0건은 **정상 상태**다: policy:RUNTIME_PATCH_NO_CARRY_FORWARD.C2 가 버전 bump 마다 재유도를
         # 요구하므로, bump 직후엔 정본 runtime_patches/ 가 비어 있는 게 규정된 결과다(또한 fresh clone 도 동일).

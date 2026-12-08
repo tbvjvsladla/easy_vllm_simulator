@@ -2642,4 +2642,13 @@ fn sync_to_sub_codex_config_drift_guard() {
     // The presence-only stop and the separate two-file C22 path are gone; --c22-b now means --overlay-only.
     assert!(!script.contains("C22_SUB_CONFIG_REPLACEMENT") && !script.contains("deliver_c22"));
     assert!(script.contains("--c22-b) C22_B=1; OVERLAY_ONLY=1; shift ;;"));
+    // An overlay-only (or dormant single) delivery does not render the variant Dockerfile, so it needs no resolved.json.
+    let render = &script[script.find("render_topology() {").unwrap()..];
+    let render = &render[..render.find("\n}\n").unwrap()];
+    let gate = render
+        .find("if buildkit_plane_skipped \"$1\"; then")
+        .expect("buildkit gate");
+    assert!(gate < render.find("--resolved").expect("variant render"));
+    assert!(script
+        .contains("buildkit_plane_skipped() {  # $1=topology\n    [ \"$OVERLAY_ONLY\" = \"1\" ]"));
 }
