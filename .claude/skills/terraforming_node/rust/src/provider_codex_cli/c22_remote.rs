@@ -174,7 +174,7 @@ pub(super) fn command(
         text_of(get(request, "timeout_seconds")),
         digest.into(),
         workspace.clone(),
-        // sync_to_sub --c22-b requires the installed branch to equal the topology.
+        // The executor checks that the installed branch equals the topology.
         policy.topology.into(),
         SUB.into(),
         policy.config.clone(),

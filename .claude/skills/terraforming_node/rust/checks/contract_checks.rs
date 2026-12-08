@@ -881,11 +881,23 @@ fn eta_and_thermal_params_files() {
     let out = launch(
         &s.0,
         "node_blackbox/blackbox_eta.sh",
-        &["--emit-params", unbanded.to_str().unwrap(), "--mem-total-mib", "1"],
+        &[
+            "--emit-params",
+            unbanded.to_str().unwrap(),
+            "--mem-total-mib",
+            "1",
+        ],
     );
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("abs_band_mib 미지정"), "{}", text(&out.stderr));
-    assert!(!unbanded.exists(), "a parameter file without the band is not written");
+    assert!(
+        text(&out.stderr).contains("abs_band_mib 미지정"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(
+        !unbanded.exists(),
+        "a parameter file without the band is not written"
+    );
     let keys = [
         "BB_HARD_FLOOR_MIB",
         "BB_RUNWAY_MS",
@@ -2575,4 +2587,59 @@ mod json {
             }
         }
     }
+}
+
+/// sync_to_sub's Codex sub config decision (plan_26120822_41_18 R3), run from the delivered script bytes:
+/// an installed config the render reproduces or the bare template is delivered without a stop; any other installed
+/// bytes stop apply (dry-run only previews) unless HITL ② accepted that exact installed hash. The A2A render carries
+/// the sub profile, so an ordinary overlay keeps an installed profile instead of erasing it.
+#[test]
+fn sync_to_sub_codex_config_drift_guard() {
+    let script = std::fs::read_to_string(
+        root().join(".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh"),
+    )
+    .unwrap();
+    let start = script
+        .find("codex_config_verdict() {")
+        .expect("verdict function");
+    let end = script[start..]
+        .find("# end codex_config_verdict")
+        .map(|i| start + i)
+        .expect("verdict end marker");
+    let function = &script[start..end];
+    let (inst, rend, bare, other) = (
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64),
+        "d".repeat(64),
+    );
+    for (installed, accepted, dry, want) in [
+        ("", "", "0", "absent"),
+        (rend.as_str(), "", "0", "same"),
+        (bare.as_str(), "", "0", "bare"),
+        (inst.as_str(), inst.as_str(), "0", "accepted"),
+        (inst.as_str(), other.as_str(), "0", "drift"),
+        (inst.as_str(), "", "0", "drift"),
+        (inst.as_str(), "", "1", "review"),
+    ] {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!("{function}\ncodex_config_verdict \"$@\""))
+            .args(["verdict", installed, &rend, &bare, accepted, dry])
+            .output()
+            .unwrap();
+        assert_eq!(
+            text(&out.stdout).trim(),
+            want,
+            "installed={installed} accepted={accepted} dry={dry}"
+        );
+    }
+    // Apply runs the guard in the source preflight (before remote mutation) and maps drift to exit 5.
+    let preflight = &script[script.find("preflight_topology() {").unwrap()..];
+    let preflight = &preflight[..preflight.find("\n}\n").unwrap()];
+    assert!(preflight.contains("assert_codex_sub_config \"$t\" 0 || return $?"));
+    assert!(script.contains("STOP(CODEX_SUB_CONFIG_DRIFT)") && script.contains("    return 5\n}"));
+    // The presence-only stop and the separate two-file C22 path are gone; --c22-b now means --overlay-only.
+    assert!(!script.contains("C22_SUB_CONFIG_REPLACEMENT") && !script.contains("deliver_c22"));
+    assert!(script.contains("--c22-b) C22_B=1; OVERLAY_ONLY=1; shift ;;"));
 }
