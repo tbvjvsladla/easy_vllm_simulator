@@ -138,7 +138,14 @@ fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<Text<'static>> {
         &ManifestScan {
             topology,
             hardware: &fixture_hardware(record, "cuda_version", "driver_version")?,
-            memory: &GpuMemory::default(),
+            memory: &GpuMemory {
+                model: match field_text(record, "gpu_memory_model") {
+                    Some("unified") => Some("unified"),
+                    Some("discrete") => Some("discrete"),
+                    _ => None,
+                },
+                ..GpuMemory::default()
+            },
             interconnect: &fixture_interconnect(interconnect),
             bandwidth,
             nodes: &nodes,
@@ -150,6 +157,10 @@ fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<Text<'static>> {
                 .as_ref(),
             egress: None,
             verified_peer: verified_peer.as_ref(),
+            host_ram_mib: match g(record, "host_ram_mib") {
+                Record::Integer(digits) => digits.parse().ok(),
+                _ => None,
+            },
         },
         clock,
     )
@@ -293,7 +304,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ),
         (
             "multi RoCE(채워짐)",
-            r#"{"topology_declared":"multi","cpu_arch":"aarch64","cuda_version":"132","gpus_per_node":1,"gpu_model":"NVIDIA GB10","model_source":"managed","nas_model_path":"/srv/fixture-nas/models","nodes":[{"role":"main","node_id":"main","host":"node-a","hostname":"node-a","ssh_user":"u","work_dir":"/w"},{"role":"sub","node_id":"sub","host":"node-b","hostname":"node-b","ssh_user":"u","work_dir":"/w"}],"homogeneity":{"verified":true,"peer":{"gpu_model":"NVIDIA GB10","driver":"580.173.02","cuda":"13.2"}},"interconnect":{"type":"RoCE v2","hca_devices":["mlx5_0"],"gid_index":3,"mtu":9000,"socket_iface":"enp1s0f0","bandwidth_gbps":208.2,"platform_preset":"dgx-spark-gb10"}}"#,
+            r#"{"topology_declared":"multi","cpu_arch":"aarch64","cuda_version":"132","gpus_per_node":1,"gpu_model":"NVIDIA GB10","gpu_memory_model":"unified","host_ram_mib":124000,"model_source":"managed","nas_model_path":"/srv/fixture-nas/models","nodes":[{"role":"main","node_id":"main","host":"node-a","hostname":"node-a","ssh_user":"u","work_dir":"/w"},{"role":"sub","node_id":"sub","host":"node-b","hostname":"node-b","ssh_user":"u","work_dir":"/w"}],"homogeneity":{"verified":true,"peer":{"gpu_model":"NVIDIA GB10","driver":"580.173.02","cuda":"13.2"}},"interconnect":{"type":"RoCE v2","hca_devices":["mlx5_0"],"gid_index":3,"mtu":9000,"socket_iface":"enp1s0f0","bandwidth_gbps":208.2,"platform_preset":"dgx-spark-gb10"}}"#,
             vec!["main", "sub"],
         ),
         (

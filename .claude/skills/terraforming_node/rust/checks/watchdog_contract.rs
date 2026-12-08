@@ -828,6 +828,10 @@ fn mem_watchdog_rejects_malformed_arguments() {
         vec!["myfilter", "10240", "2", "--pgid", "5"],
         vec!["--self-test", "extra"],
         vec!["x", "notanumber"],
+        // A given value out of range is a usage error, never a silent default (plan_26120817 stage 0).
+        vec!["@vllm", "99999999999999999999", "1"],
+        vec!["@vllm", "10240", "99999999999999999999999"],
+        vec!["--pgid", "12345", "--starttime", "5", "--thresh-mib", "99999999999999999999"],
     ] {
         assert_eq!(exit_code(&args), Some(2), "{args:?}");
     }

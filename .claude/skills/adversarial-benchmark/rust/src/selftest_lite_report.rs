@@ -286,7 +286,7 @@ IMAGE_TAG=easy-vllm:9.8.7-cu130-wheel\n"
         };
         write_str(
             &self.root.join("output/single/manifest.yaml"),
-            &format!("topology: single\ngpus_per_node: 1\n{gpu}"),
+            &format!("topology: single\nbuild_method: docker\ndocker_capable: true\ngpus_per_node: 1\n{gpu}"),
         )
     }
 
@@ -842,7 +842,7 @@ fn run_remaining_cases(
             )?;
             write_str(
                 &base.join("manifest.yaml"),
-                "gpu_model: NVIDIA GB10\ngpus_per_node: 1\ntopology: single\n",
+                "gpu_model: NVIDIA GB10\ngpus_per_node: 1\ntopology: single\nbuild_method: docker\ndocker_capable: true\n",
             )?;
             let log = if engine.is_some() {
                 engine_log_line("fp8", "fp8")

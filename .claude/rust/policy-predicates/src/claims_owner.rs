@@ -353,6 +353,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
         nas_model_path: None,
         egress: None,
         verified_peer: None,
+        host_ram_mib: None,
     };
     let block = emit_observed_manifest_text(&scan, "2026-01-01T00");
     let block = block
@@ -362,8 +363,9 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
         block.contains("terraforming:") && block.contains("complete: true"),
         "predicate requirement failed at original line 282",
     )?;
+    // The scan records the watchdog floor under host_safety (plan_26120817 D6') but never the human's installed answer.
     req(
-        !block.contains("host_safety:"),
+        block.contains("host_safety:") && !block.contains("installed:"),
         "predicate requirement failed at original line 283",
     )?;
     req(

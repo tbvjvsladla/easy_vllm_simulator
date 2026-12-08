@@ -349,6 +349,37 @@ pub fn scan_driver_version(host: &dyn Host) -> Option<String> {
     first_query_line(host, "--query-gpu=driver_version")
 }
 
+/// The docker daemon probe of the terraforming emission: `docker info --format {{.ServerVersion}}` exits 0 with a
+/// server version. A missing `docker` binary, an unreachable daemon or an empty answer is `false` (a measured fact,
+/// recorded with [`DOCKER_PROBE_SOURCE`]; it is not a default).
+pub fn scan_docker_reachable(host: &dyn Host) -> bool {
+    !run_quiet(
+        host,
+        &["docker", "info", "--format", "{{.ServerVersion}}"],
+        10.0,
+    )
+    .trim_matches(trim_space)
+    .is_empty()
+}
+
+/// The provenance the emission records next to a probed `docker_capable`.
+pub const DOCKER_PROBE_SOURCE: &str = "probe:docker-info";
+
+/// `MemTotal` of `/proc/meminfo` in MiB (kB / 1024, rounded down), `None` when the file or the row cannot be read.
+pub fn scan_host_ram_mib(host: &dyn Host) -> Option<u64> {
+    let bytes = host.read_file(b"/proc/meminfo")?;
+    parse_mem_total_mib(std::str::from_utf8(&bytes).ok()?)
+}
+
+/// The `MemTotal:  <n> kB` row of a meminfo text, in MiB.
+pub fn parse_mem_total_mib(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemTotal:")?.trim();
+        let kib: u64 = rest.strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib / 1024)
+    })
+}
+
 pub fn scan_gpu_memory(host: &dyn Host) -> Res<GpuMemory> {
     let output = run_quiet(
         host,

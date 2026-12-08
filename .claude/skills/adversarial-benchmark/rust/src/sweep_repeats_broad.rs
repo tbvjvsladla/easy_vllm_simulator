@@ -801,7 +801,7 @@ impl Program<'_, '_> {
         self.sb.clear_events();
         write_str(
             &self.sb.root().join("output/multi/manifest.yaml"),
-            "topology: multi\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n    host: 192.0.2.10\n  - role: sub\n    host: 192.0.2.11\n",
+            "topology: multi\nbuild_method: docker\ndocker_capable: true\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n    host: 192.0.2.10\n  - role: sub\n    host: 192.0.2.11\n",
         )?;
         self.sb.config("cfg-m", "multi")?;
         let mut words = arguments(&[

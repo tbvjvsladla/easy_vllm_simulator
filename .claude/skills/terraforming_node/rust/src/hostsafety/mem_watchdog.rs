@@ -171,11 +171,35 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
             .unwrap_or_else(|| target::DEFAULT_FILTER.to_string());
         (filter, Kind::Container, t, i)
     };
+    // An omitted value takes the documented default loudly; a given value that does not parse (out of range) is a
+    // usage error, never a silent default (plan_26120817 stage 0).
+    let thresh_mib = if thresh_s.is_empty() {
+        eprintln!(
+            "{P} NOTE: threshold omitted -> default {}MiB (target::DEFAULT_THRESH_MIB). The node value is manifest host_safety.mem_floor_mib",
+            target::DEFAULT_THRESH_MIB
+        );
+        target::DEFAULT_THRESH_MIB
+    } else {
+        thresh_s.parse::<i64>().map_err(|error| {
+            usage_fail(&format!(
+                "threshold_mib 를 해석할 수 없다(got=[{thresh_s}]: {error})"
+            ))
+        })?
+    };
+    let interval_s = if interval_s.is_empty() {
+        1
+    } else {
+        interval_s.parse::<u64>().map_err(|error| {
+            usage_fail(&format!(
+                "interval 을 해석할 수 없다(got=[{interval_s}]: {error})"
+            ))
+        })?
+    };
     Ok(Some(Cfg {
         filter,
         kind,
-        thresh_mib: thresh_s.parse().unwrap_or(target::DEFAULT_THRESH_MIB),
-        interval_s: interval_s.parse().unwrap_or(1),
+        thresh_mib,
+        interval_s,
         hb_sec: env_int("MEMWATCH_HEARTBEAT_SEC", 15),
         grace_s: env_int("MEMWATCH_PGID_GRACE_S", 2) as u64,
         docker: "docker".into(),

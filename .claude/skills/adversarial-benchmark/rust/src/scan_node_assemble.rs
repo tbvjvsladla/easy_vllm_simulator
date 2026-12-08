@@ -11,7 +11,7 @@
 //! Both are decided before the argparse interface of the original (like `--narrow-env-mode`), so the original usage and help stay as they were.
 
 use crate::scan_node_build_method::{
-    initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
+    initialize_at, parse_capability, CAPABILITY_FLAG, CAPABILITY_SOURCE_KEY, METHOD_FLAG,
 };
 use crate::scan_node_cli::World;
 use agent_runtime_support::yaml::to_block_text;
@@ -20,6 +20,7 @@ use agent_runtime_support::{
     serde_json::{self, json, Value},
 };
 use role_contract::build_method::BuildMethod;
+use role_contract::host_safety_floor;
 use role_contract::load::load_yaml_at;
 use role_contract::manifest_gate::{evaluate_manifest_value, EXIT_NO_FLAG};
 use role_contract::scan_node_probe as probe;
@@ -179,6 +180,7 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         &topology_name,
         options.build_method,
         options.docker_capable,
+        &|| probe::scan_docker_reachable(world.host),
     ) {
         Ok(policy) => policy,
         Err(error) => return fail(io, EXIT_USAGE, &error.to_string()),
@@ -208,6 +210,16 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
             )
         }
     };
+    if !matches!(
+        hw["gpu_memory_model"].as_str(),
+        Some("unified" | "discrete")
+    ) {
+        return fail(
+            io,
+            EXIT_NOT_VALID,
+            "gpu_memory_model 미관측(unified|discrete 아님) — 서브 manifest 를 쓰지 않는다(추측 ✗ · terraforming 초기화 갱신 필요)",
+        );
+    }
     let clock = world.clock;
     let mut manifest = match assemble_sub_manifest(&values, &hw, clock) {
         Ok(manifest) => manifest,
@@ -219,9 +231,23 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
             )
         }
     };
+    let (policy, capability_source) = policy;
     for (key, value) in policy.fields() {
         manifest[&key] = value;
     }
+    manifest[CAPABILITY_SOURCE_KEY] = Value::from(capability_source);
+    // The host-safety floor travels with the self-assembled manifest (plan_26120817 D6'); `installed` stays the sub's own answer.
+    let floor = host_safety_floor::derive(
+        hw["gpu_memory_model"].as_str(),
+        hw["gpu_model"].as_str(),
+        probe::scan_host_ram_mib(world.host),
+    );
+    let installed = manifest["host_safety"]["installed"].clone();
+    let mut block = floor.fields();
+    if !installed.is_null() {
+        block.insert("installed".into(), installed);
+    }
+    manifest["host_safety"] = Value::Object(block);
     let (flag, code, reason) = match gate(&manifest, &topology_name) {
         Ok(verdict) => verdict,
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),

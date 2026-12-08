@@ -681,7 +681,8 @@ fn run_bench_scenario() -> R {
     )?;
     write(
         &root.join("output/single/manifest.yaml"),
-        "topology: single\n",
+        // Initialized: both build fields (a missing one is refused before the gate, plan_26120817 D10).
+        "topology: single\nbuild_method: docker\ndocker_capable: true\n",
     )?;
     // The Flag gate ANSWER is faked (as the original's fake python3 did): the launcher stand-in answers success. The real
     // launcher and the native gate are proven by layer B above / C3 and the owner's shell checks.

@@ -111,16 +111,22 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
 싱글 서브는 자기 설치값을 사용한다. 멀티 런의 방식은 메인 checkout의 manifest에서 해소한다.
 
 설치 선택은 `output/<topology>/manifest.yaml`의 `build_method`에 기록한다. 확인한 Docker 지원 여부는
-별도 YAML boolean `docker_capable`에 기록한다. 처음 설치할 때 선택을 생략하면 Docker 지원 환경은 `docker`,
-Native 전용 환경은 `native`를 사용한다. 선택을 생략한 재설치는 저장한 방식을 유지한다. 새 프로비저닝 사실과
+별도 YAML boolean `docker_capable`에 기록하고 그 출처를 `docker_capable_source`에 적는다. 지원 여부는
+`--docker-capable` 명시 > 저장값 > docker 데몬 프로브(`docker info`, 출처 `probe:docker-info`) 순으로 정하며 emission 은
+두 필드를 항상 쓴다. 처음 설치할 때 선택을 생략하면 확인된 지원 여부에서 파생한다(지원 = `docker`, 미지원 = `native`).
+선택을 생략한 재설치는 저장한 방식을 유지한다. 새 프로비저닝 사실과
 저장한 Docker 방식이 충돌하면 `--build-method native`로 함께 재설정한다. Docker 지원 여부는 장비 이름으로 추정하지 않는다.
+emission 은 `gpu_memory_model`(unified|discrete · 미상이면 발행 차단)과 `host_safety` 의 `mem_floor_mib`·`mem_floor_source`·
+`host_ram_mib` 도 쓴다. 하한은 현장 검증 기록(GB10 unified = 10240 MiB)에서만 값을 내고, 근거가 없으면 `__REQUIRED__` 로 남겨
+에이전트가 웹 근거를 찾아 plan HITL 에서 승인받는다(plan_26120817 D6'). `host_safety.installed` 는 여전히 사람의 Y/N 답이다.
 
 런타임 호출자는 기존 준비 검사를 유지하고 기동 전에 `role_contract::build_method::read_installed`와
 `ManifestPolicy::resolve`를 호출한다. 셸 진입점은 `scan_node.sh --resolve-build-method --help`의 읽기 전용
-인터페이스를 쓸 수 있다. 구형 manifest에서 값이 없으면 Docker 호환 기본값을 사용하며, 확인된 Native 전용 사실이
+인터페이스를 쓸 수 있다. 두 필드 중 하나라도 없고 호출자가 명시로 채우지 않으면 초기화 결함으로 보고 거부한다(`Uninitialized` ·
+테라포밍 초기화 갱신을 먼저 실행 · plan_26120817 D10). 방식을 추측하지 않는다. 확인된 Native 전용 사실이
 있으면 Native로 해소한다. Native 전용 또는 설치 방식이 Native인 노드의 명시 Docker 요청은 입력 오류다.
-설치 정책이 Native인 노드를 Docker로 전환하려면 테라포밍에서 Docker 지원을 확인한다. 저장된 지원 여부가
-없으면 인터뷰에서 확인한 프로비저닝 사실을 설치 입력 `--docker-capable true`로 전달한다. 런타임에서
+설치 정책이 Native인 노드를 Docker로 전환하려면 테라포밍에서 Docker 지원을 확인한다(저장값이 없으면 emission 의
+데몬 프로브, 또는 인터뷰에서 확인한 프로비저닝 사실을 설치 입력 `--docker-capable true`로 전달). 런타임에서
 전달하는 지원 여부는 설치 정책을 바꿀 수 없다.
 설치 정책이 Docker일 때의 단발 Native 요청은 manifest에 쓰지 않는다. 해소 결과는 런의 선택이며 실제 기동은
 런타임 소유자가 확인한다. wheel/source 빌드 트랙은 기존 절차를 따른다.

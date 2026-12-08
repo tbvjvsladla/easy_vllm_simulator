@@ -564,6 +564,8 @@ pub struct ManifestScan<'a> {
     pub nas_model_path: Option<&'a Text<'static>>,
     pub egress: Option<&'a str>,
     pub verified_peer: Option<&'a crate::scan_node_probe::Hardware>,
+    /// The measured host `MemTotal` (MiB): the input of the `host_safety` floor derivation.
+    pub host_ram_mib: Option<u64>,
 }
 
 struct NodeBlock {
@@ -602,6 +604,8 @@ struct ManifestBlock {
     bandwidth_source: &'static str,
     preset: &'static str,
     preset_source: String,
+    /// The observed emission always carries it; the frozen fixture replay of the original (`emit_manifest_block`) has none.
+    host_safety: Option<crate::host_safety_floor::HostSafetyFloor>,
 }
 
 fn null_text() -> Text<'static> {
@@ -723,6 +727,11 @@ fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'
         bandwidth_source: bandwidth_source(scan.bandwidth.is_some()),
         preset,
         preset_source,
+        host_safety: Some(crate::host_safety_floor::derive(
+            scan.memory.model,
+            hw.gpu_model.as_deref(),
+            scan.host_ram_mib,
+        )),
     })
 }
 
@@ -890,6 +899,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
         bandwidth_source,
         preset,
         preset_source,
+        host_safety: None,
     }))
 }
 
@@ -919,6 +929,7 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
         bandwidth_source,
         preset,
         preset_source,
+        host_safety,
     } = block;
     let mut out = Text::from(String::new());
     macro_rules! line {
@@ -1022,6 +1033,9 @@ fn render_manifest(block: ManifestBlock) -> Text<'static> {
             preset_source, "   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"
         )
     );
+    if let Some(host_safety) = host_safety {
+        out.push_str(&host_safety.yaml_lines());
+    }
     line!("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가");
     line!("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다.");
     line!("# ⚠ host_safety.installed(true|false): terraforming 세션 최종 Y/N 답변 후 기입(scan 무증거 기입 ✗ · Flag 와 독립 —");

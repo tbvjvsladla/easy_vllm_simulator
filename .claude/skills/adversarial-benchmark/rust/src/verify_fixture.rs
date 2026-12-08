@@ -892,11 +892,12 @@ impl IsolatedCheckout {
         )
     }
 
-    /// The legacy installed manifest and the serving environment of the configuration the cells name.
+    /// An initialized installed manifest (both build fields: a missing one is refused, plan_26120817 D10) and the serving
+    /// environment of the configuration the cells name.
     pub fn write_serving_env(&self) -> Result<(), Raised> {
         write_str(
             &self.root.join("output/single/manifest.yaml"),
-            "topology: single\n",
+            "topology: single\nbuild_method: docker\ndocker_capable: true\n",
         )?;
         write_str(
             &self

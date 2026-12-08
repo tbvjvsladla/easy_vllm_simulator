@@ -261,7 +261,8 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
         ("lite_bench.sh", "[lite_bench]"),
     ] {
         let f = fixture(Some(b"#!/bin/sh\necho started >> \"$MC_TEST_MARKER\"\n"));
-        f.manifest("topology: single\n");
+        // An initialized manifest (both build fields): the callers resolve the build method before the gate (plan_26120817 D10).
+        f.manifest("topology: single\nbuild_method: docker\ndocker_capable: true\n");
         let args: Vec<&str> = if script == "run_bench.sh" {
             RUN_BENCH.to_vec()
         } else {
@@ -292,7 +293,7 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
 
 #[test]
 fn a_native_gate_keeps_the_old_flag_statuses_and_stops_before_the_workload() {
-    let issued = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\n";
+    let issued = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\nbuild_method: docker\ndocker_capable: true\n";
     let unissued = issued.replace("complete: true", "complete: false");
     for (script, tag) in [
         ("run_bench.sh", "[run_bench]"),

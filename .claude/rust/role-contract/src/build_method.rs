@@ -49,7 +49,8 @@ pub enum Error {
     InvalidMethod,
     InvalidCapability,
     NativeOnly,
-    UnconfirmedDockerCapability,
+    /// `docker_capable` or `build_method` is absent and nothing explicit supplies it: a terraforming initialization defect.
+    Uninitialized,
     InstalledNative,
 }
 
@@ -64,7 +65,7 @@ impl fmt::Display for Error {
             Self::InvalidMethod => out.write_str("build_method must be docker or native"),
             Self::InvalidCapability => out.write_str("docker_capable must be true or false"),
             Self::NativeOnly => out.write_str("Docker capability is unavailable. Use Native and configure --build-method native through Terraforming"),
-            Self::UnconfirmedDockerCapability => out.write_str("confirm Docker capability through Terraforming before changing the installed build_method from native to docker"),
+            Self::Uninitialized => out.write_str("the installed manifest lacks docker_capable or build_method (terraforming initialization defect). Run the terraforming initialization update first (scan_node.sh --topology T --emit-manifest, then apply the emitted block); the run does not assume a build method"),
             Self::InstalledNative => out.write_str("the installed build_method is native. On a Docker-capable node, configure --build-method docker through Terraforming before requesting Docker"),
         }
     }
@@ -107,50 +108,57 @@ impl ManifestPolicy {
     }
 
     /// Terraforming merges an explicit selection and provisioned capability with its installed values.
+    ///
+    /// `docker_capable` is the installer's own input: an explicit `--docker-capable` or the docker daemon probe the
+    /// emission runs when neither that flag nor the stored manifest carries the fact. The capability is never assumed:
+    /// with none of the three the installation stops with [`Error::Uninitialized`]. A missing method is derived from
+    /// that confirmed capability (the install decision terraforming owns), never from the field's absence.
     pub fn initialize(
         self,
         requested: Option<BuildMethod>,
         docker_capable: Option<bool>,
     ) -> Result<Self, Error> {
-        let docker_capable = docker_capable.or(self.docker_capable);
-        let default = default_for(docker_capable != Some(false));
-        let build_method = requested.or(self.build_method).unwrap_or(default);
-        if build_method == BuildMethod::Docker {
-            match docker_capable {
-                Some(false) => return Err(Error::NativeOnly),
-                None if self.build_method == Some(BuildMethod::Native) => {
-                    return Err(Error::UnconfirmedDockerCapability);
-                }
-                _ => {}
-            }
+        let docker_capable = docker_capable
+            .or(self.docker_capable)
+            .ok_or(Error::Uninitialized)?;
+        let build_method = requested
+            .or(self.build_method)
+            .unwrap_or_else(|| install_method_for(docker_capable));
+        if build_method == BuildMethod::Docker && !docker_capable {
+            return Err(Error::NativeOnly);
         }
         Ok(Self {
             build_method: Some(build_method),
-            docker_capable,
+            docker_capable: Some(docker_capable),
         })
     }
 
-    /// Resolve before starting any build, serving, or benchmark process. Additional verified
-    /// capability (for example on a legacy install) can restrict Docker, never lift stored policy.
+    /// Resolve before starting any build, serving, or benchmark process. Priority: the hardware constraint
+    /// (stored or verified `docker_capable: false`) > the explicit request > the stored method. Additional verified
+    /// capability can restrict Docker or stand in for a missing stored capability, never lift stored policy. A field
+    /// that neither the manifest nor the caller supplies is an initialization defect ([`Error::Uninitialized`]): the
+    /// run never guesses a method.
     pub fn resolve(
         self,
         requested: Option<BuildMethod>,
         verified_docker_capable: Option<bool>,
     ) -> Result<BuildMethod, Error> {
-        let docker_capable =
-            self.docker_capable != Some(false) && verified_docker_capable != Some(false);
+        let docker_capable = match (self.docker_capable, verified_docker_capable) {
+            (Some(false), _) | (_, Some(false)) => false,
+            (Some(true), _) | (None, Some(true)) => true,
+            (None, None) => return Err(Error::Uninitialized),
+        };
         match requested {
             Some(BuildMethod::Docker) if !docker_capable => Err(Error::NativeOnly),
             Some(BuildMethod::Docker) if self.build_method == Some(BuildMethod::Native) => {
                 Err(Error::InstalledNative)
             }
             Some(method) => Ok(method),
-            None if !docker_capable && self.build_method == Some(BuildMethod::Docker) => {
-                Err(Error::NativeOnly)
-            }
-            None => Ok(self
-                .build_method
-                .unwrap_or_else(|| default_for(docker_capable))),
+            None => match self.build_method {
+                None => Err(Error::Uninitialized),
+                Some(BuildMethod::Docker) if !docker_capable => Err(Error::NativeOnly),
+                Some(method) => Ok(method),
+            },
         }
     }
 
@@ -167,7 +175,9 @@ impl ManifestPolicy {
     }
 }
 
-fn default_for(docker_capable: bool) -> BuildMethod {
+/// The installer's derivation of a method from a CONFIRMED capability (explicit, stored or probed). Only
+/// [`ManifestPolicy::initialize`] calls it; runtime resolution never derives a method.
+fn install_method_for(docker_capable: bool) -> BuildMethod {
     if docker_capable {
         BuildMethod::Docker
     } else {
@@ -193,4 +203,73 @@ pub fn read_installed(repo: &Path, topology: &str) -> Result<ManifestPolicy, Err
         return Err(Error::MultiMainRequired);
     }
     Ok(policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BuildMethod, Error, ManifestPolicy};
+
+    fn policy(build_method: Option<BuildMethod>, docker_capable: Option<bool>) -> ManifestPolicy {
+        ManifestPolicy {
+            build_method,
+            docker_capable,
+        }
+    }
+
+    #[test]
+    fn resolution_never_guesses_a_missing_field() {
+        for stored in [
+            policy(None, None),
+            policy(Some(BuildMethod::Docker), None),
+            policy(None, Some(true)),
+            policy(None, Some(false)),
+        ] {
+            assert!(
+                matches!(stored.resolve(None, None), Err(Error::Uninitialized)),
+                "{stored:?}"
+            );
+        }
+        // Explicit inputs supply the missing facts; the hardware constraint still wins.
+        assert_eq!(
+            policy(None, None)
+                .resolve(Some(BuildMethod::Native), Some(true))
+                .unwrap(),
+            BuildMethod::Native
+        );
+        assert!(matches!(
+            policy(Some(BuildMethod::Docker), None).resolve(None, Some(false)),
+            Err(Error::NativeOnly)
+        ));
+        assert!(matches!(
+            policy(Some(BuildMethod::Docker), Some(true)).resolve(None, Some(false)),
+            Err(Error::NativeOnly)
+        ));
+        assert_eq!(
+            policy(Some(BuildMethod::Docker), Some(true))
+                .resolve(Some(BuildMethod::Native), None)
+                .unwrap(),
+            BuildMethod::Native
+        );
+    }
+
+    #[test]
+    fn installation_needs_a_confirmed_capability_and_derives_the_method_from_it() {
+        assert!(matches!(
+            policy(None, None).initialize(None, None),
+            Err(Error::Uninitialized)
+        ));
+        let installed = policy(None, None).initialize(None, Some(true)).unwrap();
+        assert_eq!(installed, policy(Some(BuildMethod::Docker), Some(true)));
+        let installed = policy(None, None).initialize(None, Some(false)).unwrap();
+        assert_eq!(installed, policy(Some(BuildMethod::Native), Some(false)));
+        assert!(matches!(
+            policy(None, None).initialize(Some(BuildMethod::Docker), Some(false)),
+            Err(Error::NativeOnly)
+        ));
+        // The stored method is kept; the stored capability fills an absent input.
+        let kept = policy(Some(BuildMethod::Native), Some(true))
+            .initialize(None, None)
+            .unwrap();
+        assert_eq!(kept, policy(Some(BuildMethod::Native), Some(true)));
+    }
 }

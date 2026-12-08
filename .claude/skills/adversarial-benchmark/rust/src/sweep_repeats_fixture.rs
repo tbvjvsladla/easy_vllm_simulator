@@ -187,7 +187,7 @@ impl Sandbox {
         // owner rule (`node_identity.sh`: the only `role: main`). The roster is the real manifest shape.
         write_str(
             &root.join("output/single/manifest.yaml"),
-            "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n",
+            "topology: single\nbuild_method: docker\ndocker_capable: true\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n",
         )?;
         let model = root.join("models/fx-dense");
         write_str(
