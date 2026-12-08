@@ -4,7 +4,8 @@
 //! resolve_wheel.py [-h] [--arch ARCH] [--cuda CUDA] vllm_version
 //! ```
 //!
-//! Exit status: 0 and the JSON of the chosen wheel on standard output; 4 (no wheel asset for the architecture, JSON error on standard error);
+//! Exit status: 0 and the JSON of the chosen wheel on standard output; 4 (no wheel asset for the architecture, JSON error on standard error); 6 (with
+//! `--base-cuda` and no `--cuda`: no `cuNNN` asset at or below the NGC base CUDA);
 //! 5 (an explicit CUDA text without an exact asset, JSON with the neighbours on standard error); 2 (argparse); 1 (an exception nothing handles, as a
 //! traceback on standard error). The business keeps the original's order: the arguments are parsed, then the release is fetched, then the names are
 //! read, matched and chosen; `--arch` defaults to `platform.machine()` as given (no mapping), and an empty `--cuda` is no request.
@@ -134,6 +135,12 @@ pub fn spec(prog: &str) -> Spec {
                 Kind::Utf8,
                 Some("예 129. 미지정 시 자산에서 최고 cuXXX 자동"),
             ),
+            option(
+                &["--base-cuda"],
+                "base_cuda",
+                Kind::Utf8,
+                Some("선택한 NGC 베이스의 CUDA_VERSION(예 13.2.1.009). 자동 선택을 이 버전 이하 cuXXX 로 한정"),
+            ),
         ],
         group_required: false,
         positional: Some(Positional {
@@ -148,6 +155,7 @@ struct Arguments {
     vllm_version: String,
     arch: String,
     cuda: Option<String>,
+    base_cuda: Option<String>,
 }
 
 fn arguments_of(values: &BTreeMap<&'static str, Value>, machine: &str) -> Option<Arguments> {
@@ -155,6 +163,7 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>, machine: &str) -> Option
         vllm_version: crate::gate_cli::text(values, "vllm_version")?,
         arch: crate::gate_cli::text(values, "arch").unwrap_or_else(|| machine.to_owned()),
         cuda: crate::gate_cli::text(values, "cuda"),
+        base_cuda: crate::gate_cli::text(values, "base_cuda").filter(|text| !text.is_empty()),
     })
 }
 
@@ -427,6 +436,29 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             candidates,
             default_variants,
         } => {
+            let explicit = arguments.cuda.as_deref().is_some_and(|text| !text.is_empty());
+            let chosen = match (arguments.base_cuda.as_deref(), explicit, chosen.cuda.is_some()) {
+                (Some(base), false, true) => {
+                    let Some(ceiling) = base_cuda_digits(base) else {
+                        print_error(world, &format!("{{\"error\": \"--base-cuda {base:?} 를 CUDA major.minor 로 읽을 수 없다\"}}"), MAIN_PRINT_NO_CUDA, &script)?;
+                        return Err(Stop::Exit(2));
+                    };
+                    match at_or_below(&candidates, ceiling) {
+                        Some(fit) => fit,
+                        None => {
+                            let report = Report::Object(vec![
+                                ("error", Report::Text(format!("NGC 베이스 CUDA {base} (cu{ceiling}) 이하의 cuXXX wheel 자산 없음 — 베이스보다 새 CUDA 로 빌드된 wheel 은 이 베이스에서 쓰지 않는다; source-build 제안(HITL ①)"))),
+                                ("available", candidates_report(&candidates)),
+                                ("default_variants", candidates_report(&default_variants)),
+                            ]);
+                            let text = report.pretty();
+                            print_error(world, &text, MAIN_PRINT_NO_CUDA, &script)?;
+                            return Err(Stop::Exit(6));
+                        }
+                    }
+                }
+                _ => chosen,
+            };
             let mut wheel_url = (DOWNLOAD_BASE).to_owned();
             wheel_url.push_str(&arguments.vllm_version);
             wheel_url.push('/');
@@ -444,5 +476,58 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             let text = report.pretty();
             print_result(world, &text, &script)
         }
+    }
+}
+
+/// `13.2.1.009` / `13.2` / `132` → the `cuNNN` number of that CUDA (`132`).
+fn base_cuda_digits(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse().ok();
+    }
+    let mut parts = text.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    (minor < 10).then_some(major * 10 + minor)
+}
+
+/// The candidate with the greatest `cuNNN` not above `ceiling` (the last of equals, as the automatic choice takes it).
+fn at_or_below(candidates: &[Candidate], ceiling: u32) -> Option<Candidate> {
+    candidates
+        .iter()
+        .filter_map(|candidate| {
+            let digits: u32 = candidate.cuda.as_deref()?.parse().ok()?;
+            (digits <= ceiling).then_some((digits, candidate))
+        })
+        .fold(None, |best: Option<(u32, &Candidate)>, (digits, candidate)| match best {
+            Some((held, _)) if held > digits => best,
+            _ => Some((digits, candidate)),
+        })
+        .map(|(_, candidate)| candidate.clone())
+}
+
+#[cfg(test)]
+mod base_cuda_tests {
+    use super::*;
+
+    fn candidate(cuda: &str) -> Candidate {
+        Candidate {
+            name: format!("vllm-0.34.0+cu{cuda}-cp38-abi3-manylinux_2_35_aarch64.whl"),
+            cuda: Some(cuda.to_owned()),
+            manylinux: "manylinux_2_35".to_owned(),
+            variant: None,
+        }
+    }
+
+    #[test]
+    fn the_automatic_pick_stays_at_or_below_the_base_cuda() {
+        assert_eq!(base_cuda_digits("13.2.1.009"), Some(132));
+        assert_eq!(base_cuda_digits("12.9"), Some(129));
+        assert_eq!(base_cuda_digits("130"), Some(130));
+        assert_eq!(base_cuda_digits("x"), None);
+        let candidates = [candidate("129"), candidate("130"), candidate("133")];
+        assert_eq!(at_or_below(&candidates, 132).unwrap().cuda.as_deref(), Some("130"));
+        assert_eq!(at_or_below(&candidates, 129).unwrap().cuda.as_deref(), Some("129"));
+        assert!(at_or_below(&candidates, 128).is_none());
     }
 }

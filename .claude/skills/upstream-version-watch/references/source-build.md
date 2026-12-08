@@ -48,10 +48,9 @@
   `*.source-build.template` 에 임베드 + **post-assert(fail-loud)**. 미인식 키 → **HITL-discovery 플레이스홀더 + 명시적 빌드 실패**
   (조용한 통과 금지 — 단 이 실패는 *미검증*이지 *불가 판정* 아님). **시도-빌드 우회(전방호환 시도-우선)**: 사람 승인 시
   `render_dockerfile.sh --allow-unvalidated` 로 가드를 WARN 강등해 그대로 시도-빌드 → 스모크 중재 → **통과 시 그 (NGC×vLLM) 키를
-  `VALIDATED_SOURCE_BUILD_KEYS` 에 codify**(+testlog 기록 의무 — 무기록 우회 금지). 키는 **pyproject torch핀이 아님**.
-- **role화·파일추출 보류 불변식**: `VALIDATED_SOURCE_BUILD_KEYS` 2키 frozen-set + fail-loud 가드가 현재 충분 — 별도
-  `source_build_patches.yaml`+resolver 는 오버엔지니어링(Karpathy B2/B3). **추출 트리거 = 인라인 셋 비대화(3번째+ 키)** 또는
-  패치-바디 다양화. 근거 E2E = `testlog_26062217_25_17`(0.23.0 source 26.05) · `testlog_26062422`(듀얼모델 E2E 26.05 재검증).
+  추적 원장 `.claude/policies/source_build_ledger.json` `validated_keys` 에 근거와 함께 codify**(+testlog 기록 의무 — 무기록 우회 금지). 키는 **pyproject torch핀이 아님**.
+- **원장 추출(2026-12-08 plan_26120817 D9)**: 옛 인라인 frozen-set(코드 상수)의 추출 트리거(3번째+ 키)가 8키로 이미 넘었으므로
+  추적 원장으로 옮겼다 — 키 추가는 그 파일 한 줄(+근거) 편집이고 렌더 가드는 그 파일을 읽는다(판독 불가 = fail-closed). 근거 E2E = `testlog_26062217_25_17`(0.23.0 source 26.05) · `testlog_26062422`(듀얼모델 E2E 26.05 재검증).
 - strip-hoist 가 torch 2.12 에서 자동 skip 된 것은 **조건부 패치의 재사용 가능 패턴**이다(부재감지 = 적용여부 자동결정).
 
 ## 3.1 가드 3출구 — 상속(inherit) · 시도-빌드(attempt) · 발견(discovery)
@@ -71,7 +70,7 @@
 렌더는 매번 아래를 **전부** 확인하고, 하나라도 걸리면 `exit 1` 한다(사유를 스탠자에 열거한다):
 
 - 항목 4필드(`inherits`·`attestation`·`approved_by`·`approved_kst`) 전부 존재
-- 상속원이 **같은 NGC 베이스**이고 `VALIDATED_SOURCE_BUILD_KEYS` 에 실재 (→ **상속의 상속=체인 금지**)
+- 상속원이 **같은 NGC 베이스**이고 검증 원장(`source_build_ledger.json` `validated_keys`)에 실재 (→ **상속의 상속=체인 금지**)
 - `attestation` 포인터가 `<경로>#upstream_delta` 형식
 - 렌더 입력 `resolved` 에 `upstream_delta` 블록이 실재하고 `provenance == "measured"`, `schema_version` 이 승인 목록 안
 - attestation 의 `from_ref → to_ref` 가 상속 주장 `vllm_old → vllm_new` 와 **일치** (다른 bump 의 증거 재활용 차단)

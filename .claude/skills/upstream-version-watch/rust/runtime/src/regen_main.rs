@@ -1,16 +1,19 @@
 //! `main()` of `regen_requirements.py` (lines 149-184) and its `--self-test` branch (`self_test`, lines 109-146).
 //!
 //! ```text
-//! regen_requirements.py [-h] (--from-wheel-url FROM_WHEEL_URL | --use-installed | --self-test) [-o OUT]
+//! regen_requirements.sh [-h] (--from-wheel-url URL | --from-source-tag TAG | --use-installed | --self-test) [--source-repo OWNER/NAME]
+//!                         [--ceiling-ledger PATH] [--resolved PATH] [-o OUT]
 //! ```
 //!
-//! The order of the original is kept: the command line is parsed (the mode group is required and exclusive), `--self-test` runs and returns, else the
-//! requirements are read (installed metadata or the wheel at the URL), `parse_requires` filters them, and only then is `OUT` opened for writing
+//! The command line is parsed (the mode group is required and exclusive), `--self-test` runs and returns, else the ceiling ledger is loaded (fail
+//! closed), the requirements are read per build track (wheel METADATA, the installed METADATA, or the tag's `requirements/cuda.txt` with its `-r`
+//! includes for the source-build track), [`crate::ceiling_ledger::filter`] filters them and judges every ledger entry, and only then is `OUT` opened for writing
 //! (created or truncated in place, symbolic links followed, the name taken as given, `-` being a file called `-`); the file is written whole BEFORE
 //! anything is printed, so a failing print leaves the finished file behind. The report lines go to standard output through the shared console
 //! (a closed standard output ends with status 120 at exit; a strict ASCII profile fails the first non-ASCII line with its `UnicodeEncodeError`).
 //!
-//! Exit status: 0; 2 (argparse); 1 (an exception nothing handles, as a traceback). A situation outside the named scope of the shared pieces is
+//! Exit status: 0; 2 (argparse); 1 (an exception nothing handles, as a traceback, or a fail-closed refusal: an unreadable ledger, an
+//! unreadable upstream declaration, an upstream line for a ledger package whose specifier cannot be read). A situation outside the named scope of the shared pieces is
 //! [`Stop::Refused`] (status 70): an unsupported scheme or proxy, a lone surrogate in the output text, an unmodelled `PYTHONPATH`.
 //!
 //! The self-test is the source's own checks run on the native pieces: its mocks of `importlib.metadata` and `urlretrieve` become inputs of the
@@ -29,9 +32,8 @@ use crate::regen_flow::{
     Stage,
 };
 use crate::regen_traceback::{report, PrintSite, Scheme, Site};
-use crate::requirements_rules::{
-    mentions_transformers, parse_utf8_requirements, Metadata, Parsed, EXEMPT_VERSION,
-};
+use crate::ceiling_ledger::{filter, resolved_record, write_resolved, Filtered, Ledger, LEDGER_RELATIVE};
+use crate::requirements_rules::Metadata;
 use crate::runtime_patch::StdioProfile;
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::thrown::Done;
@@ -45,11 +47,7 @@ use std::os::unix::ffi::OsStrExt;
 
 pub const PROGRAM: &str = "regen_requirements.sh";
 const INSTALLED_SOURCE: &str = "importlib.metadata.distribution('vllm').metadata (container)";
-const SELF_TEST_PASS: &str = "[regen] self-test PASS: exact version, prior guard, wheel/installed metadata, malformed identity";
-const EXEMPTION_NOTE: &str = "KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact METADATA Version 0.32.0; compatibility and smoke unverified.";
-/// The text line 180 of the original searches the rendered header for.
-const EXEMPTION_MARKER: &str = "KNOWN_INCOMPAT exemption:";
-const EXEMPTION_PRINT: &str = "[regen] KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact 0.32.0; compatibility and smoke unverified";
+const SELF_TEST_PASS: &str = "[regen] self-test PASS: ceiling judgment (duplicate/withdrawn/applied/not_applicable), wheel/installed metadata, source includes, malformed identity";
 
 /// Where the executable's temporary directory base comes from.
 pub enum BaseChoice {
@@ -178,6 +176,13 @@ pub fn spec(prog: &str) -> Spec {
                 Some(0),
             ),
             option(
+                &["--from-source-tag"],
+                "from_source_tag",
+                Kind::Utf8,
+                Some("source-build 트랙: 태그의 requirements/cuda.txt(-r 포함) 기준 (예 v0.34.0)"),
+                Some(0),
+            ),
+            option(
                 &["--use-installed"],
                 "use_installed",
                 Kind::Flag,
@@ -191,6 +196,27 @@ pub fn spec(prog: &str) -> Spec {
                 Some("오프라인 회귀 검사"),
                 Some(0),
             ),
+            option(
+                &["--source-repo"],
+                "source_repo",
+                Kind::Utf8,
+                Some("--from-source-tag 의 저장소 OWNER/NAME (기본 vllm-project/vllm)"),
+                None,
+            ),
+            option(
+                &["--ceiling-ledger"],
+                "ceiling_ledger",
+                Kind::Text,
+                Some("천장 원장 (기본: 실행 파일 위 저장소의 .claude/policies/requirements_ceiling_ledger.json)"),
+                None,
+            ),
+            option(
+                &["--resolved"],
+                "resolved",
+                Kind::Text,
+                Some("천장 판정·출처를 이 resolved.json 의 requirements 에 병합"),
+                None,
+            ),
             option(&["-o", "--out"], "out", Kind::Text, None, None),
         ],
         group_required: true,
@@ -202,10 +228,14 @@ pub fn spec(prog: &str) -> Spec {
 struct Arguments {
     mode: Mode,
     out: std::path::PathBuf,
+    source_repo: Option<String>,
+    ceiling_ledger: Option<std::path::PathBuf>,
+    resolved: Option<std::path::PathBuf>,
 }
 
 enum Mode {
     Wheel(String),
+    Source(String),
     Installed,
     SelfTest,
 }
@@ -216,12 +246,17 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
         Mode::SelfTest
     } else if values.contains_key("use_installed") {
         Mode::Installed
+    } else if let Some(tag) = text("from_source_tag") {
+        Mode::Source(tag)
     } else {
         Mode::Wheel(text("from_wheel_url").expect("the mode group is required"))
     };
     Arguments {
         mode,
         out: crate::gate_cli::path(values, "out").unwrap_or_else(|| "requirements.txt".into()),
+        source_repo: text("source_repo"),
+        ceiling_ledger: crate::gate_cli::path(values, "ceiling_ledger"),
+        resolved: crate::gate_cli::path(values, "resolved"),
     }
 }
 
@@ -333,41 +368,40 @@ fn print_line_bytes(
     })
 }
 
-/// The header text and report lines of a finished read.
-struct Report {
-    header: String,
-    exemption_printed: bool,
+/// What a run read: its source text, the build track the source stands for, the target version and the declared lines.
+struct Declaration {
+    source: String,
+    track: &'static str,
+    version: String,
+    requirements: Vec<String>,
 }
 
-fn build_header(source: &str, version: &str, requirements: &[String], parsed: &Parsed) -> Report {
-    let mut header =
-        ("# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ")
-            .to_owned();
-    header.push_str(source);
-    header.push_str("\n# distribution METADATA Version: ");
-    header.push_str(version);
+fn build_header(declaration: &Declaration, filtered: &Filtered) -> String {
+    let authority = match declaration.track {
+        "source-build" => "태그의 requirements/cuda.txt(-r 포함) 기준(source-build 트랙 권위 소스)",
+        _ => "wheel 의 Requires-Dist(METADATA) 기준(wheel 트랙 권위 소스)",
+    };
+    let mut header = format!("# vLLM 런타임 의존성 — {authority}.\n# source: ");
+    header.push_str(&declaration.source);
+    header.push_str("\n# target vLLM version: ");
+    header.push_str(&declaration.version);
     header.push_str(
         "\n# base 제공분(torch/torchvision/torchaudio/setuptools)은 제외(--no-deps 보호).\n# extra(fastapi[standard] 등)는 그대로 — pip 가 빌드 시 transitive(uvicorn→uvloop) 해소.\n",
     );
-    if !parsed.applied.is_empty() {
-        header.push_str("# ⚠ KNOWN_INCOMPAT 천장 적용(시간드리프트 회귀 차단; upstream 수정 시 regen_requirements.sh KNOWN_INCOMPAT 에서 제거): ");
-        header.push_str(&parsed.applied.join("; "));
+    header.push_str(&format!(
+        "# requirement ceilings ({LEDGER_RELATIVE}) — 상류 선언 대비 판정(applied 만 아래 줄에 반영):\n"
+    ));
+    if filtered.judgments.is_empty() {
+        header.push_str("#   (원장에 활성 항목 없음)\n");
+    }
+    for judgment in &filtered.judgments {
+        header.push_str("#   ");
+        header.push_str(&judgment.line());
         header.push('\n');
     }
-    let exact_version = version == EXEMPT_VERSION;
-    if exact_version && mentions_transformers(requirements) {
-        header.push_str(&format!("# {EXEMPTION_NOTE}\n"));
-    }
-    // line 180 of the original asks the RENDERED header, not the condition that wrote the note: any header text that carries the marker counts,
-    // the `# source:` line included
-    let exemption_printed = exact_version && header.contains(EXEMPTION_MARKER);
-    Report {
-        header,
-        exemption_printed,
-    }
+    header
 }
 
-/// `needle in text` for code points.
 /// `open(a.out, "w", encoding="utf-8")` and the one write of `text`: the file is created or truncated in place (links followed).
 fn write_output(out: &std::path::Path, text: &str) -> Flow<()> {
     use std::io::Write;
@@ -396,8 +430,10 @@ fn write_output(out: &std::path::Path, text: &str) -> Flow<()> {
         .map_err(|error| refusal("output_write", error.to_string()))
 }
 
-/// The source's `_self_test`: its checks over the native pieces. The first failing check is its `AssertionError`.
+/// The self-test: the ceiling judgment on a fixture ledger, the source-track include walk on fixture files, and the metadata readers over a real
+/// temporary directory. The first failing check is its `AssertionError`.
 fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
+    use agent_runtime_support::serde_json::json;
     fn check(condition: bool, label: &str) -> Result<(), Stop> {
         if condition {
             Ok(())
@@ -408,29 +444,65 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
             })
         }
     }
-    let inputs = ["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"];
-    let requirements = inputs.map(str::to_owned);
-    for version in [None, Some("0.31.0"), Some("0.32.1"), Some("0.32.0+local")] {
-        let parsed = parse_utf8_requirements(&requirements, version.unwrap_or_default());
-        let guarded = parsed.lines.iter().any(|line| line.contains("<5.15.0"));
-        check(
-            guarded
-                && parsed
-                    .applied
-                    .iter()
-                    .any(|note| note == "transformers<5.15.0"),
-            &format!("older/unknown guard: {}", version.unwrap_or("None")),
-        )?;
-    }
-    let parsed = parse_utf8_requirements(&requirements, EXEMPT_VERSION);
-    check(
-        parsed.lines.join("|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.16.1,<5.20.0",
-        "exact-version requirements",
+    let ledger = Ledger::from_value(
+        std::path::Path::new("self-test"),
+        &json!({"schema_version": 1, "ceilings": [
+            {"package": "fastapi", "ceiling": "<0.137.0", "applies_vllm": ">=0", "evidence": "self-test", "status": "active"},
+            {"package": "transformers", "ceiling": "<5.15.0", "applies_vllm": ">=0.27.0", "evidence": "self-test", "status": "active"}
+        ]}),
+    )
+    .map_err(Stop::Rendered)?;
+    let verdicts = |lines: &[&str], version: &str| -> Result<(Vec<String>, Vec<String>), Stop> {
+        let owned: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        let filtered = filter(&owned, version, &ledger).map_err(Stop::Rendered)?;
+        let words = filtered
+            .judgments
+            .iter()
+            .map(|j| format!("{}={}", j.package, j.verdict.word()))
+            .collect();
+        Ok((filtered.lines, words))
+    };
+    let (lines, words) = verdicts(
+        &["transformers >= 5.16.1, < 5.23.0", "fastapi[standard] >= 0.133.0, < 0.137.0"],
+        "0.34.0",
     )?;
     check(
-        parsed.applied.join("|") == "fastapi<0.137.0",
-        "fastapi ceiling",
+        words == ["fastapi=duplicate", "transformers=withdrawn"]
+            && !lines.iter().any(|line| line.contains("<5.15.0")),
+        "0.34.0: fastapi duplicate, transformers withdrawn",
     )?;
+    let (lines, words) = verdicts(&["transformers>=5.10.4", "fastapi>=0.133.0"], "0.27.0")?;
+    check(
+        words == ["fastapi=applied", "transformers=applied"]
+            && lines.join("|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.10.4,<5.15.0",
+        "applied ceilings",
+    )?;
+    let (_, words) = verdicts(&["transformers==5.16.1"], "0.32.0")?;
+    check(
+        words == ["fastapi=not_applicable", "transformers=withdrawn"],
+        "== pin conflict withdrawn",
+    )?;
+    check(
+        filter(&["transformers===5".to_owned()], "0.34.0", &ledger).is_err(),
+        "unreadable upstream fails closed",
+    )?;
+    let files = [
+        ("requirements/cuda.txt", "-r common.txt\ntorch==2.14.0\n"),
+        ("requirements/common.txt", "fastapi>=0.1 # c\n"),
+    ];
+    let fetch = |url: &str, _: &[(&str, &str)]| -> Result<Vec<u8>, String> {
+        files
+            .iter()
+            .find(|(path, _)| url.ends_with(path))
+            .map(|(_, body)| body.as_bytes().to_vec())
+            .ok_or_else(|| format!("{url}: 404"))
+    };
+    let walked = crate::source_requirements::read("vllm-project/vllm", "v0.34.0", &fetch);
+    check(
+        matches!(&walked, Ok(lines) if lines.join("|") == "fastapi>=0.1|torch==2.14.0"),
+        "source includes",
+    )?;
+    let requirements = ["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"].map(str::to_owned);
     let metadata = "Metadata-Version: 2.3\nName: vllm\nVersion: 0.32.0\nRequires-Dist: transformers>=5.16.1,<5.20.0\nRequires-Dist: fastapi>=0.133.0\n\n";
     let installed_ok = matches!(identity_of(metadata), Ok((requires, version)) if requires == requirements && version == "0.32.0")
         && matches!(identity_of(metadata), Ok((requires, _)) if requires == requirements);
@@ -479,24 +551,45 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
     print_line(world, SELF_TEST_PASS, PrintSite::Written, &script)
 }
 
+
+fn fail_closed(message: String) -> Stop {
+    Stop::Rendered(format!("[regen] FAIL (fail-closed): {message}\n"))
+}
+
 pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
         world.argv.first().map(|arg| arg.as_os_str()),
     )));
     let arguments = parse_arguments(world)?;
-    let (metadata, source) = match arguments.mode {
-        Mode::SelfTest => return self_test(world),
+    if matches!(arguments.mode, Mode::SelfTest) {
+        return self_test(world);
+    }
+    let ledger_path = Ledger::resolve_path(arguments.ceiling_ledger.as_deref()).map_err(fail_closed)?;
+    let ledger = Ledger::load(&ledger_path).map_err(fail_closed)?;
+    let declaration = match arguments.mode {
+        Mode::SelfTest => unreachable!("handled above"),
         Mode::Installed => {
             let profile = InstalledProfile::from_pythonpath(world.pythonpath.as_deref())
                 .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
-            let metadata = read_installed_metadata(&profile, &mut world.provenance)
+            let Metadata {
+                requirements,
+                version,
+            } = read_installed_metadata(&profile, &mut world.provenance)
                 .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
-            (metadata, (INSTALLED_SOURCE).to_owned())
+            Declaration {
+                source: INSTALLED_SOURCE.to_owned(),
+                track: "wheel",
+                version,
+                requirements,
+            }
         }
         Mode::Wheel(url) => {
             let scheme = scheme_of(&url);
             let base = world.temp_base()?;
-            let metadata = read_wheel_metadata_text(
+            let Metadata {
+                requirements,
+                version,
+            } = read_wheel_metadata_text(
                 &url,
                 world.environment,
                 world.dialer,
@@ -504,22 +597,45 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
                 &mut world.provenance,
             )
             .map_err(|error| flow_failure(error, |stage| Site::Wheel { stage, scheme }))?;
-            (metadata, url)
+            Declaration {
+                source: url,
+                track: "wheel",
+                version,
+                requirements,
+            }
+        }
+        Mode::Source(tag) => {
+            let repo = arguments
+                .source_repo
+                .clone()
+                .unwrap_or_else(|| crate::target_version::UPSTREAM_REPO.to_owned());
+            let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+            let requirements = crate::source_requirements::read(&repo, &tag, &crate::upstream_http::get)
+                .map_err(|error| fail_closed(format!("{error} — HITL")))?;
+            Declaration {
+                source: crate::source_requirements::raw_url(&repo, &tag, crate::source_requirements::ENTRY),
+                track: "source-build",
+                version,
+                requirements,
+            }
         }
     };
-    let Metadata {
-        requirements,
-        version,
-    } = metadata;
-    let parsed = parse_utf8_requirements(&requirements, &version);
-    let Report {
-        header: mut body,
-        exemption_printed,
-    } = build_header(&source, &version, &requirements, &parsed);
-    body.push_str(&parsed.lines.join("\n"));
+    let filtered = filter(&declaration.requirements, &declaration.version, &ledger).map_err(fail_closed)?;
+    let mut body = build_header(&declaration, &filtered);
+    body.push_str(&filtered.lines.join("\n"));
     body.push('\n');
     write_output(&arguments.out, &body)?;
-    let suffix = format!(" : {} packages (source: {source})", parsed.lines.len());
+    if let Some(resolved) = &arguments.resolved {
+        let record = resolved_record(
+            &declaration.source,
+            declaration.track,
+            &declaration.version,
+            &filtered,
+            &declaration.requirements,
+        );
+        write_resolved(resolved, record).map_err(fail_closed)?;
+    }
+    let suffix = format!(" : {} packages (source: {})", filtered.lines.len(), declaration.source);
     let written = [
         b"[regen] ".as_slice(),
         arguments.out.as_os_str().as_bytes(),
@@ -527,15 +643,11 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     ]
     .concat();
     print_line_bytes(world, &written, PrintSite::Written, &script)?;
-    let mut shown_version = ("[regen] distribution METADATA Version: ").to_owned();
-    shown_version.push_str(&version);
+    let shown_version = format!("[regen] target vLLM version: {}", declaration.version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
-    if exemption_printed {
-        print_line(world, EXEMPTION_PRINT, PrintSite::Exemption, &script)?;
-    }
-    if !parsed.applied.is_empty() {
-        let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", parsed.applied.join(", "));
-        print_line(world, &text.to_owned(), PrintSite::Ceilings, &script)?;
+    for judgment in &filtered.judgments {
+        let text = format!("[regen] ceiling {}", judgment.line());
+        print_line(world, &text, PrintSite::Ceilings, &script)?;
     }
     Ok(())
 }
@@ -543,56 +655,55 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
 #[cfg(test)]
 mod header_tests {
     use super::*;
+    use agent_runtime_support::serde_json::json;
 
-    /// The header of a finished read and whether the exemption line is printed, for a source text, a METADATA version and requirement lines.
-    fn render(source: &str, version: &str, requirements: &[&str]) -> (String, bool) {
-        let requirements: Vec<_> = requirements.iter().map(|item| (*item).to_owned()).collect();
-        let parsed = parse_utf8_requirements(&requirements, version);
-        let report = build_header(source, version, &requirements, &parsed);
-        (report.header.to_owned(), report.exemption_printed)
+    fn ledger() -> Ledger {
+        Ledger::from_value(
+            std::path::Path::new("fixture"),
+            &json!({"schema_version": 1, "ceilings": [
+                {"package": "fastapi", "ceiling": "<0.137.0", "applies_vllm": ">=0", "evidence": "e", "status": "active"},
+                {"package": "transformers", "ceiling": "<5.15.0", "applies_vllm": ">=0.27.0", "evidence": "e", "status": "active"}
+            ]}),
+        )
+        .unwrap()
     }
 
-    const NOTE_LINE: &str = "# KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact METADATA Version 0.32.0; compatibility and smoke unverified.\n";
+    fn render(track: &'static str, version: &str, requirements: &[&str]) -> String {
+        let declaration = Declaration {
+            source: "fixture".to_owned(),
+            track,
+            version: version.to_owned(),
+            requirements: requirements.iter().map(|r| (*r).to_owned()).collect(),
+        };
+        let filtered = filter(&declaration.requirements, version, &ledger()).unwrap();
+        build_header(&declaration, &filtered)
+    }
 
     #[test]
-    fn the_exact_version_with_transformers_writes_the_note_and_prints_the_line() {
-        let (header, printed) = render(
-            "file:///a/pkg.whl",
-            "0.32.0",
-            &["transformers>=5.16.1", "fastapi>=0.133"],
+    fn the_header_records_every_verdict_with_its_reason() {
+        let header = render(
+            "wheel",
+            "0.34.0",
+            &["transformers >= 5.16.1, < 5.23.0", "fastapi[standard] >= 0.133.0, < 0.137.0"],
         );
-        assert!(header.contains(NOTE_LINE));
-        assert_eq!(header.matches("KNOWN_INCOMPAT exemption:").count(), 1);
-        assert!(printed);
+        assert!(header.contains("# target vLLM version: 0.34.0\n"));
+        assert!(header.contains("#   fastapi<0.137.0: duplicate — "));
+        assert!(header.contains("#   transformers<5.15.0: withdrawn — upstream >= 5.16.1, < 5.23.0 ∩ <5.15.0 = ∅"));
+        assert!(header.contains("Requires-Dist(METADATA)"));
     }
 
     #[test]
-    fn without_the_marker_anywhere_nothing_is_printed() {
-        // exact version, no transformers: no note, and the source text carries no marker
-        assert!(!render("file:///a/pkg.whl", "0.32.0", &["fastapi>=0.133"]).1);
-        assert!(!render("file:///a/pkg.whl", "0.32.0", &["fastapi"])
-            .0
-            .contains("KNOWN_INCOMPAT exemption:"));
-        // another version: the ceiling applies, no note, no line
-        let (header, printed) = render("file:///a/pkg.whl", "0.31.0", &["transformers>=5.16.1"]);
-        assert!(!header.contains("KNOWN_INCOMPAT exemption:") && !printed);
-    }
-
-    #[test]
-    fn a_marker_in_the_source_text_triggers_the_line_exactly_as_the_original_condition_does() {
-        // the original asks the rendered header: the `# source:` line is part of it, so the marker there counts for the exact version only
-        let marked = "file:///tmp/KNOWN_INCOMPAT exemption: x/pkg.whl";
-        let (header, printed) = render(marked, "0.32.0", &["fastapi>=0.133"]);
-        assert!(
-            !header.contains(NOTE_LINE),
-            "no transformers requirement: the note itself is not written"
-        );
-        assert!(header.contains(marked));
-        assert!(printed);
-        let (_, printed) = render(marked, "0.31.0", &["fastapi>=0.133"]);
-        assert!(!printed, "the version condition still applies");
-        // with transformers present the note is written as well and the line is printed once
-        let (header, printed) = render(marked, "0.32.0", &["transformers>=5"]);
-        assert!(header.contains(NOTE_LINE) && printed);
+    fn the_source_track_header_names_its_authority_and_an_empty_ledger_says_so() {
+        let header = render("source-build", "0.34.0", &["fastapi"]);
+        assert!(header.contains("requirements/cuda.txt(-r 포함)"));
+        let declaration = Declaration {
+            source: "fixture".to_owned(),
+            track: "wheel",
+            version: "0.34.0".to_owned(),
+            requirements: Vec::new(),
+        };
+        let empty = Ledger::from_value(std::path::Path::new("e"), &json!({"schema_version": 1, "ceilings": []})).unwrap();
+        let filtered = filter(&[], "0.34.0", &empty).unwrap();
+        assert!(build_header(&declaration, &filtered).contains("(원장에 활성 항목 없음)"));
     }
 }

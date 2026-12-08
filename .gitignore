@@ -76,6 +76,9 @@ CLAUDE.local.md
 #   거쳤는가" 가 다음 사람에게 아예 보이지 않는다.
 !.claude/policies/branch_layer_ledger.json
 !.claude/policies/arch_variant_ledger.json
+# 요구사항 천장 원장·소스빌드 원장(2026-12-08 · plan_26120817 D3·D9) — 코드 상수에서 옮긴 추적 원장. 같은 C-4 함정 — 재포함 없으면 add 가 no-op.
+!.claude/policies/requirements_ceiling_ledger.json
+!.claude/policies/source_build_ledger.json
 # 루트 표면 등록부(policy:ROOT_SURFACE_REGISTRY 의 단일 권위). `.claude/policies/*` 에 걸려
 #   `git add` 가 조용히 no-op 이 되는 자리다 — 재포함이 없으면 등록부 자체가 배포되지 않는다.
 !.claude/policies/root_registry.json

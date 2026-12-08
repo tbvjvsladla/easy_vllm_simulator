@@ -1,8 +1,8 @@
 //! `main()` of `resolve_ngc_tag.py`: the torch pin becomes its release text, the candidate tags (the explicit list, else the months counted down
-//! from `--start`) are probed newest first through `inspect_env`, the first tag whose build version normalizes to the pin is printed as JSON,
+//! from `--start`, else the registry's own monthly tags newest first) are probed newest first through `inspect_env`, the first tag whose build version normalizes to the pin is printed as JSON,
 //! the tuple-prefix matches are collected on the way, and no match ends with the error JSON on standard error.
 //!
-//! Exit status: 0 (a match); 2 (argparse, or neither `--candidates` nor `--start`); 1 (the architecture cannot be decided, or an exception nothing
+//! Exit status: 0 (a match); 2 (argparse); 5 (neither `--candidates` nor `--start`, and the registry tag list is unreadable: fail closed); 1 (the architecture cannot be decided, or an exception nothing
 //! handles); 4 (no exact match). The business keeps the original's order: `--arch` is validated after parsing and before anything else, `norm` of
 //! the pin runs before the candidates are chosen, a truthy `--candidates` wins over `--start` (even when it holds only separators), and an exception
 //! of `gen_candidates` or `inspect_env` ends the run uncaught.
@@ -32,7 +32,7 @@ use recipe_runtime::cliparse::{
 
 pub const PROGRAM: &str = "resolve_ngc_tag.sh";
 const ARCHITECTURES: [&str; 2] = ["arm64", "amd64"];
-const NO_CANDIDATES: &str = "--candidates 또는 --start 필요";
+const REGISTRY_UNREADABLE: &str = "NGC 레지스트리 태그 목록 판독 불가 — 베이스 후보를 추정하지 않는다. --candidates 로 사람이 지정하라(HITL)";
 const PREFIX_NOTE: &str = "prefix-match — 최종 중재=스모크";
 const NO_MATCH: &str = "매칭 NGC 태그 없음(완전일치) — 매칭 베이스 없음 ≠ 빌드 불가 — 후속: NGC release-notes 매트릭스 확인 + 더 새 베이스 승격 검토(라우팅: .claude/rules/workflow.md §실패 라우팅 'NGC base mismatch' — 후보 헤더/로그 증거 → HITL → 해소값 override → S3. 시도-빌드 우회는 .claude/skills/upstream-version-watch/references/source-build.md §3)";
 
@@ -43,6 +43,8 @@ pub struct NgcWorld<'a> {
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     pub docker: &'a dyn Docker,
+    /// The registry's monthly tags, newest first ([`crate::ngc_registry::list`]); used when neither `--candidates` nor `--start` is given.
+    pub registry: &'a dyn Fn() -> Result<Vec<String>, String>,
     /// `platform.machine()` (`uname -m`).
     pub machine: String,
     /// The frames an uncaught exception shows, innermost first.
@@ -97,7 +99,7 @@ pub fn spec(prog: &str, host: Option<&str>) -> Spec {
                 &["--months"],
                 "months",
                 Kind::Int,
-                Some("--start 부터 거슬러 프로빙할 개월수"),
+                Some("프로빙할 최대 태그 수(--start 부터 거슬러 · 또는 레지스트리 최신부터)"),
             ),
             option(
                 &["--candidates"],
@@ -346,11 +348,18 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
             months: &arguments.months,
         })
         .map_err(|error| exception_report(error, Entry::Candidates, world))?,
-        _ => {
-            let report = serde_json::json!({ "error": NO_CANDIDATES });
-            print_error(world, &json::python_default(&report).to_owned())?;
-            return Err(Stop::Exit(2));
-        }
+        // Neither: the registry's own list, newest first, at most `--months` tags (no fixed starting month).
+        _ => match (world.registry)() {
+            Ok(tags) => {
+                let limit = usize::try_from(&arguments.months).unwrap_or(0);
+                tags.into_iter().take(limit).collect()
+            }
+            Err(detail) => {
+                let report = serde_json::json!({ "error": REGISTRY_UNREADABLE, "detail": detail });
+                print_error(world, &json::python_default(&report).to_owned())?;
+                return Err(Stop::Exit(5));
+            }
+        },
     };
     let target_tuple = release_of_text(&arguments.torch_pin).ok().flatten();
     let mut probed = Vec::new();

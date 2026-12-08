@@ -1,10 +1,10 @@
 //! The eleven functions as a JSON-lines service, wire-compatible with the other owners' services (`ABI.md` of the R33 round).
 //!
-//! * `constants`: `{"resolve_build_track": {"SOURCE_BUILD_MIN": <DTO>, "_MANIFEST_SM_KEYS": <DTO>}}`.
+//! * `constants`: `{"resolve_build_track": {"_MANIFEST_SM_KEYS": <DTO>}}` (the build-track threshold constant is retired: plan_26120817 D8).
 //! * `evaluate-jsonl`: one request per line `{id, operation, args, kwargs, globals?}` with `operation` `resolve_build_track.<function>`; one record
 //!   per request: `{id, kind: "value", value, stdout, stderr, args_after, kwargs_after}` or `{id, kind: "exception", type, message,
 //!   exception_chain, stdout, stderr, args_after, kwargs_after}`. The value is a typed DTO. `globals` is a member of its own: `argv`, and the
-//!   two source constants only when they equal the source's.
+//!   source constant only when it equals the source's.
 
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
@@ -14,7 +14,7 @@ use recipe_runtime::operation_record::{object, string};
 
 use crate::business::{
     manifest_sm_keys, map_torch_cuda_arch, norm_release, propose_track, require, resolve,
-    sm_from_manifest, source_build_min, strip_inline_comment,
+    sm_from_manifest, strip_inline_comment,
 };
 use crate::dto::encode_record;
 use crate::dto_decode::bind_required;
@@ -100,7 +100,6 @@ pub fn constants() -> Result<Record, String> {
     Ok(object([(
         MODULE,
         object([
-            ("SOURCE_BUILD_MIN", encode_record(&source_build_min())?),
             ("_MANIFEST_SM_KEYS", encode_record(&manifest_sm_keys())?),
         ]),
     )]))
@@ -127,19 +126,15 @@ impl Globals {
         };
         for (key, _) in members.iter() {
             if key.as_str() != Some("argv")
-                && key.as_str() != Some("SOURCE_BUILD_MIN")
                 && key.as_str() != Some("_MANIFEST_SM_KEYS")
             {
                 return Err(format!(
-                    "globals holds argv and the two source constants only: {}",
+                    "globals holds argv and the source constant only: {}",
                     repr_code_points(key.code_points(), 0)
                 ));
             }
         }
-        for (name, canonical) in [
-            ("SOURCE_BUILD_MIN", source_build_min()),
-            ("_MANIFEST_SM_KEYS", manifest_sm_keys()),
-        ] {
+        for (name, canonical) in [("_MANIFEST_SM_KEYS", manifest_sm_keys())] {
             if let Some(value) = given.get(name) {
                 let want = encode_record(&canonical)?;
                 if !same_record(&want, value) {

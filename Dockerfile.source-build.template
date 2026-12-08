@@ -29,10 +29,10 @@ ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
 # ccache 설치(NGC 베이스엔 ccache 없음 — ninja/git 는 존재). 증분 재컴파일 가속.
 RUN apt-get update && apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/*
 
-# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.py KNOWN_INCOMPAT 천장으로 대체.
+# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.sh 가 requirements.txt 에 반영한 applied 천장(.claude/policies/requirements_ceiling_ledger.json)으로 대체.
 #   ⚠ source-build 는 `pip install -e .`가 vLLM 자신의 pyproject.toml 만 읽어 requirements.txt 를
 #   직접 소비하지 않는다(wheel 트랙 Dockerfile.template 과 다름) — 그래서 constraint 파일 경유로
-#   KNOWN_INCOMPAT(예 fastapi<0.137.0·transformers<5.15.0 — 시간드리프트 회귀 핀)를 강제한다.
+#   원장 천장 중 상류 선언 대비 applied 로 판정된 것만(duplicate·withdrawn 은 반영되지 않음 — 헤더에 사유 기록) 강제한다.
 #   requirements.txt 는 대부분 `>=` 하한이라 constraint 로 써도 과잉제약 없음(상한 항목만 실제로 조인다).
 #   pip 제약파일은 extras 표기(`pkg[extra]`)를 허용하지 않는다("Constraints cannot have extras") —
 #   requirements.txt 는 일부 항목이 extras 를 쓰므로(fastapi[standard] 등) 대괄호를 벗겨낸 사본을 쓴다.

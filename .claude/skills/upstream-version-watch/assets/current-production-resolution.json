@@ -1,7 +1,8 @@
 {
   "_meta": {
-    "purpose": "토폴로지-중립 프로덕션 해소값 정본(SSOT). 렌더·런타임패치 검증·cleanup 이 함께 읽는다.",
-    "structure": "top-level = default_track 의 해소값(기존 소비자 6곳이 그대로 읽는다). 다른 트랙은 tracks.<name> 에만 둔다 — default 를 tracks 에 중복 기재하지 않는다(목록 두 벌 = 갈라짐).",
+    "record_kind": "last-verified-record",
+    "purpose": "마지막으로 검증된 해소 실적의 기록(참고용)이다 — 기본값이 아니다(2026-12-08 plan_26120817 D5 강등). 렌더(--canonical-kind 는 --resolved 필수)·런타임 패치 검증(sync_to_sub = output/<t>/resolved.json)은 이 파일을 기본 입력으로 읽지 않는다. recipe cleanup 만 여기 적힌 베이스 이미지를 삭제 보호 목록에 더한다(보호 추가일 뿐 값의 기본값이 아니다). 새 bump 는 resolve_target_version.sh → resolve_* → regen_requirements.sh --resolved 로 그 bump 의 resolved.json 을 만든다.",
+    "structure": "기록 형식: top-level = 당시 default_track 의 해소값. 다른 트랙은 tracks.<name> 에만 둔다 — default 를 tracks 에 중복 기재하지 않는다(목록 두 벌 = 갈라짐).",
     "updated": "2026-09-07",
     "why_updated": "Qwen3-4B KV양자화 대조군 캠페인(plan_26090720) — default_track 을 0.27.0 → 0.26.0 으로 내린다. 0.26.0 은 (26.05-py3 × 0.26.0) VALIDATED_SOURCE_BUILD_KEYS 승급 키(2026-07-30 · testlog_26073015 양노드 빌드+TP=2+스모크 PASS)가 있어 가드 정상 통과 경로다. source-build 트랙은 torch 핀을 걷어내므로(헌법 레이어 커플링) torch 2.11.0 선언과 NGC 26.05 의 torch 2.12.0a0 불일치는 트랙 설계상 정상. S1.5 judge(v0.18.0→v0.26.0): axis_A=UNDETERMINED(unknown=.yapfignore 1건, 포맷터 설정이라 빌드무관 — 사용자 게이트 ①.5 확인) · axis_B=NO_IMPACT(stock) · axis_C=NOT_IMPLEMENTED. 사용자 HITL ① 승인(2026-09-07).",
     "tracks_rationale": "사용자 지시(2026-08-13): 정본을 빌드 트랙별 두 벌로 나눈다. 갈림의 진짜 축은 브랜치나 토폴로지가 아니라 **빌드 트랙**이다 — torch 2.11+ 는 prebuilt wheel 의 _C 가 NGC alpha torch 와 C++ ABI 불일치를 일으켜 소스빌드가 강제되고, 2.10 이하만 wheel 이 성립한다. wheel 트랙은 그 대가로 구동 가능한 모델 범위가 좁다(신규 아키텍처 미지원)."

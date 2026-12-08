@@ -1,9 +1,11 @@
 # upstream-version-watch 스킬 입력 (예시). 실제 사용 시 config.yaml 로 복사해 채운다.
 #
 # === 색인 트리거 ===
-# vLLM 버전 하나면 충분. cuda·manylinux·wheel URL 은 지정하지 않는다 —
-# resolve_wheel.py 가 GitHub Release 자산에서 자동 도출해 Dockerfile ARG 를 채운다. arch 는 $(uname -m).
-target_vllm_version: "0.18.0"        # Phase 1 안정 앵커(torch 2.10, prebuilt 동작 검증된 구간)
+# 대상 vLLM 버전은 여기에 기본값으로 적지 않는다(plan_26120817 D1). 사람이 지시한 버전이 있으면 그것을,
+# 없으면 scripts/resolve_target_version.sh 가 GitHub releases 의 PEP 440 최종 릴리즈 최댓값을 해소한다
+# (조회 불가 = fail-closed · 사람이 --version 으로 지정). 지정하려면 아래 줄의 주석을 풀고 값을 적는다.
+# target_vllm_version: "<사람이 지정한 버전>"
+# cuda·manylinux·wheel URL 은 지정하지 않는다 — resolve_wheel.sh 가 GitHub Release 자산에서 도출한다. arch 는 $(uname -m).
 
 # === 스모크 대상 (트리플릿 config_name 으로 지정) ===
 # 스모크는 기존 서빙 트리플릿으로 컨테이너를 띄워 검증한다:
@@ -20,8 +22,8 @@ smoke:
   multi_node:                                    # Phase 2(멀티노드 확장)에서 사용
     config_name: "Qwen3.5-397B-A17B-NVFP4-normal"
 
-# NGC 태그 프로빙 시작점(YY.MM, 최신). resolve_ngc_tag.py --start 로 전달.
-ngc_probe_start: "26.05"
+# NGC 태그는 고정 시작점 없이 레지스트리 목록 최신부터 탐색한다(resolve_ngc_tag.sh 에 --start/--candidates 를 주지 않으면
+# nvcr.io tags/list 를 최신순으로 최대 --months 개 프로빙 · 목록 판독 불가 = exit 5 fail-closed).
 
 # Loop-Until-Done 재조정 캡: requirements-fixable 실패(조정→재빌드→스모크)의 최대 반복.
 # 소진 시 무한루프 대신 Model-C HITL("소스빌드 필요? Y/N")로 분기.

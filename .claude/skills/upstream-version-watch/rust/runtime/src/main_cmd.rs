@@ -1,7 +1,7 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
 use crate::business::{
-    map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
+    map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, Facts, TrackProposal,
 };
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::tagged::Argument;
@@ -16,6 +16,7 @@ use std::path::PathBuf;
 pub const PROGRAM: &str = "resolve_build_track.sh";
 
 const TOPOLOGIES: &[&str] = &["single", "multi"];
+const TRACKS: &[&str] = &["wheel", "source-build"];
 
 fn option(
     flags: &'static [&'static str],
@@ -63,6 +64,24 @@ pub fn spec(prog: &str) -> Spec {
                 "topology",
                 Kind::Choice(TOPOLOGIES),
                 Some("manifest 통로 파생(output/<t>/manifest.yaml) — 루트 manifest.yaml 은 없다(plan_26103120)"),
+            ),
+            option(
+                &["--ngc-torch"],
+                "ngc_torch",
+                Kind::Utf8,
+                Some("선택한 NGC 이미지의 PYTORCH_BUILD_VERSION (resolve_ngc_tag.sh)"),
+            ),
+            option(
+                &["--wheel-asset"],
+                "wheel_asset",
+                Kind::Utf8,
+                Some("arch wheel 자산 이름(resolve_wheel.sh) 또는 none"),
+            ),
+            option(
+                &["--track"],
+                "track",
+                Kind::Choice(TRACKS),
+                Some("사람이 명시한 트랙(있으면 우선)"),
             ),
             option(
                 &["--self-test"],
@@ -200,8 +219,38 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
         decision("2.12.0", &none)? == "source-build",
         "2.12 source build",
     )?;
-    check(decision("2.10.0", &none)? == "wheel", "2.10 wheel")?;
-    check(decision("2.9.1", &none)? == "wheel", "2.9 wheel")?;
+    check(
+        decision("2.10.0", &none)? == "source-build",
+        "no wheel facts: no wheel proposal",
+    )?;
+    let with_facts = |pin: &str, ngc: &str, asset: &str| -> Done<&'static str> {
+        let facts = Facts {
+            ngc_torch: Some(ngc.to_owned()),
+            wheel_asset: Some(asset.to_owned()),
+            requested: None,
+        };
+        Ok(resolve_text(pin, None, &facts)?.0.decision)
+    };
+    check(
+        with_facts("2.10.0", "2.10.0a0+a36e1d3", "vllm-0.18.0+cu130-cp38-abi3-manylinux_2_35_aarch64.whl")? == "wheel",
+        "prefix match + asset: wheel",
+    )?;
+    check(
+        with_facts("2.14.0", "2.12.0a0+5aff392", "vllm-0.34.0+cu130-x.whl")? == "source-build",
+        "prefix mismatch: source-build",
+    )?;
+    check(
+        with_facts("2.14.0", "2.14.0a0+x", "none")? == "source-build",
+        "no arch asset: source-build",
+    )?;
+    let requested = Facts {
+        requested: Some("wheel".to_owned()),
+        ..Facts::default()
+    };
+    check(
+        resolve_text("2.14.0", None, &requested)?.0.decision == "wheel",
+        "a named track wins",
+    )?;
     let resolved = resolve(&Argument::str("2.11.0"), &none)?;
     let arbiter = match &resolved {
         Argument::Dict(map) => match map.get("build_track") {
@@ -283,8 +332,13 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
             None => (None, None),
         }
     };
-    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_deref())?;
-    let shown = format_proposal(track, arch, sm_arch, sm_source);
+    let facts = Facts {
+        ngc_torch: crate::gate_cli::text(&values, "ngc_torch").filter(|text| !text.is_empty()),
+        wheel_asset: crate::gate_cli::text(&values, "wheel_asset").filter(|text| !text.is_empty()),
+        requested: crate::gate_cli::text(&values, "track"),
+    };
+    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_deref(), &facts)?;
+    let shown = format_proposal(track, arch, sm_arch, sm_source, &facts);
     print(world, &shown)?;
     Ok(Argument::None)
 }
@@ -294,12 +348,16 @@ fn format_proposal(
     arch: Option<String>,
     input: Option<String>,
     source: Option<String>,
+    facts: &Facts,
 ) -> String {
     let missing_arch = arch.is_none();
     let mut report = json!({
         "build_track": {"decision": track.decision, "rationale": track.rationale, "arbiter": "smoke"},
         "source_build": {"torch_cuda_arch": arch, "sm_arch_input": input, "sm_arch_source": source},
     });
+    if facts.ngc_torch.is_some() || facts.wheel_asset.is_some() || facts.requested.is_some() {
+        report["build_track"]["facts"] = json!({"ngc_torch": facts.ngc_torch, "wheel_asset": facts.wheel_asset, "requested_track": facts.requested});
+    }
     if missing_arch {
         report["source_build"]["note"] = json!("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)");
     }

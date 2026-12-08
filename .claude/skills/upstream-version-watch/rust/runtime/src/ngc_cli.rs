@@ -67,12 +67,14 @@ pub fn run(
     let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
         argv.first().map(|arg| arg.as_os_str()),
     )));
+    let registry = || crate::ngc_registry::list(&crate::upstream_http::get);
     let mut world = NgcWorld {
         host: console,
         argv,
         columns,
         profile,
         docker,
+        registry: &registry,
         machine,
         frames: Vec::new(),
     };

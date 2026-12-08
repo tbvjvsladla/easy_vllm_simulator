@@ -1,49 +1,19 @@
-//! `parse_requires` and `_metadata_fields` of `regen_requirements.py` (lines 25-78): the source's OWN string rules over `Requires-Dist` lines.
+//! The requirement filter of `regen_requirements` over typed values, and `_metadata_fields`: the distribution identity of a METADATA header.
 //!
-//! This is deliberately not a PEP 508 / `packaging.Requirement` reader: a line is cut at its first `;` (every marker that is not an `extra` marker is
-//! DELETED, as the original does), the package name is the text before the first of `< > = ! [` or a space, and the literal `KNOWN_INCOMPAT` ceilings are
-//! appended to the cut text with a comma when it already has a constraint character. Every oddity of that is kept: `~=` counts as a constraint, names
-//! are lower-cased with Unicode rules after a Unicode `strip`, the base-provided set is matched on that name, `extra` is a lower-case substring test of
-//! the text after the first `;`, and the one exemption is `transformers` for a version equal to the text `0.32.0`.
-//!
-//! The public function takes typed Python values because the original is called with whatever the caller passes: the iteration of `reqs` and the
-//! membership and `split` calls on its elements fail with the exceptions CPython raises for that type, at the element where they happen.
+//! The filter itself is [`crate::ceiling_ledger::filter`] (PEP 508 names, base-provided drop, marker handling and the per-entry ceiling judgment
+//! against the tracked ledger). This module keeps what the service needs around it: the typed elements of a `reqs` argument fail with the exceptions
+//! CPython raises for that type at the element where they happen, and a version that is not text is a `TypeError`.
 
+use crate::ceiling_ledger::{filter, Filtered, Ledger};
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use crate::tagged::{Argument, SpecialKind};
 use recipe_runtime::error::ErrorKind;
 
-/// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
-pub const BASE_PROVIDED: [&str; 8] = [
-    "torch",
-    "torchvision",
-    "torchaudio",
-    "torchao",
-    "setuptools",
-    "numpy",
-    "pip",
-    "wheel",
-];
-
-/// `KNOWN_INCOMPAT`: package name to the constraint appended to its requirement line, in the source's order.
-pub const KNOWN_INCOMPAT: [(&str, &str); 2] =
-    [("fastapi", "<0.137.0"), ("transformers", "<5.15.0")];
-
-/// The one metadata version for which the `transformers` ceiling is omitted.
-pub const EXEMPT_VERSION: &str = "0.32.0";
+pub use crate::ceiling_ledger::BASE_PROVIDED;
 
 /// The `RuntimeError` text of an unusable METADATA identity.
 pub const IDENTITY_FAILURE: &str = "vLLM METADATA Name/Version missing, malformed or ambiguous";
-
-/// The two lists `parse_requires` returns.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parsed {
-    /// `sorted(set(out))`: the requirement lines.
-    pub lines: Vec<String>,
-    /// `sorted(set(applied))`: the ceilings that were appended, as `name + ceiling`.
-    pub applied: Vec<String>,
-}
 
 pub(crate) struct Metadata {
     pub(crate) requirements: Vec<String>,
@@ -56,100 +26,8 @@ impl Metadata {
     }
 }
 
-const NAME_END: &str = "<>=![ ";
-const CONSTRAINT: &str = "<>=!~";
-
-enum RequirementPolicy {
-    Drop,
-    Keep,
-    Ceiling {
-        name: &'static str,
-        constraint: &'static str,
-    },
-}
-
-fn requirement_policy(name: &str, exempt_transformers: bool) -> RequirementPolicy {
-    if name.is_empty() || BASE_PROVIDED.contains(&name) {
-        return RequirementPolicy::Drop;
-    }
-    if name == "transformers" && exempt_transformers {
-        return RequirementPolicy::Keep;
-    }
-    match KNOWN_INCOMPAT.iter().find(|(known, _)| *known == name) {
-        Some(&(name, constraint)) => RequirementPolicy::Ceiling { name, constraint },
-        None => RequirementPolicy::Keep,
-    }
-}
-
 fn trim(text: &str) -> &str {
     text.trim()
-}
-
-fn requirement_name(text: &str) -> &str {
-    trim(
-        text.split_once(|ch| NAME_END.contains(ch))
-            .map_or(text, |(name, _)| name),
-    )
-}
-
-fn filter_utf8(
-    requirement: &str,
-    exempt_transformers: bool,
-    applied: &mut Vec<String>,
-) -> Option<String> {
-    let base = match requirement.split_once(';') {
-        Some((_, marker)) if marker.contains("extra") => return None,
-        Some((base, _)) => base,
-        None => requirement,
-    };
-    let base = trim(base);
-    match requirement_policy(&requirement_name(base).to_lowercase(), exempt_transformers) {
-        RequirementPolicy::Drop => None,
-        RequirementPolicy::Keep => Some(base.to_owned()),
-        RequirementPolicy::Ceiling { name, constraint } => {
-            let separator = if base.contains(|ch| CONSTRAINT.contains(ch)) {
-                ","
-            } else {
-                ""
-            };
-            applied.push(format!("{name}{constraint}"));
-            Some(format!("{base}{separator}{constraint}"))
-        }
-    }
-}
-
-fn sorted_utf8(mut items: Vec<String>) -> Vec<String> {
-    items.sort_unstable();
-    items.dedup();
-    items
-}
-
-pub(crate) fn parse_utf8_requirements(requirements: &[String], version: &str) -> Parsed {
-    parse_requirement_texts(requirements, version == EXEMPT_VERSION)
-}
-
-fn parse_requirement_texts(requirements: &[String], exempt_transformers: bool) -> Parsed {
-    let mut applied = Vec::new();
-    let lines = requirements
-        .iter()
-        .filter_map(|line| filter_utf8(line, exempt_transformers, &mut applied))
-        .collect();
-    Parsed {
-        lines: sorted_utf8(lines),
-        applied: sorted_utf8(applied),
-    }
-}
-
-pub(crate) fn mentions_transformers(requirements: &[String]) -> bool {
-    requirements.iter().any(|line| {
-        requirement_name(line.split_once(';').map_or(line, |(name, _)| name)).to_lowercase()
-            == "transformers"
-    })
-}
-
-/// `version == "0.32.0"` for any Python value.
-pub fn is_exempt_version(version: &Argument) -> bool {
-    matches!(version.peel(), Argument::Str(text) if text.as_str() == Some(EXEMPT_VERSION))
 }
 
 /// The elements `for r in reqs` yields. A `str` yields its characters, a `dict` its keys, a `set` its members in the order the caller observed,
@@ -200,13 +78,33 @@ fn element_text(element: &Argument) -> Result<String, Box<PyException>> {
     }
 }
 
-/// `parse_requires(reqs, version)` for any typed arguments.
-pub fn parse_requires(reqs: &Argument, version: &Argument) -> Result<Parsed, Box<PyException>> {
+/// `parse_requires(reqs, version)` for any typed arguments, judged against `ledger`: the elements must be text, the version a text that is a PEP 440
+/// version; an unreadable upstream line for a ledger package is a `ValueError` (fail closed).
+pub fn parse_requires(
+    reqs: &Argument,
+    version: &Argument,
+    ledger: &Ledger,
+) -> Result<Filtered, Box<PyException>> {
     let mut texts = Vec::new();
     for element in elements(reqs)? {
         texts.push(element_text(&element)?);
     }
-    Ok(parse_requirement_texts(&texts, is_exempt_version(version)))
+    let version = match version.peel() {
+        Argument::Str(text) => text
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Box::new(builtin(ErrorKind::Value, "version must be UTF-8")))?,
+        other => {
+            return Err(Box::new(builtin(
+                ErrorKind::Type,
+                &format!(
+                    "version must be the vLLM version text, not '{}'",
+                    other.type_name()
+                ),
+            )))
+        }
+    };
+    filter(&texts, &version, ledger).map_err(|message| Box::new(builtin(ErrorKind::Value, &message)))
 }
 
 /// `re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]*", text)`.
@@ -244,125 +142,58 @@ pub(crate) fn read_metadata_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_runtime_support::serde_json::json;
+    use std::path::Path;
 
-    fn parse(items: &[&str], exempt: bool) -> (Vec<String>, Vec<String>) {
-        let items: Vec<_> = items.iter().map(|item| (*item).to_owned()).collect();
-        let parsed = parse_requirement_texts(&items, exempt);
-        (parsed.lines, parsed.applied)
-    }
-
-    #[test]
-    fn ceilings_join_with_a_comma_only_after_a_constraint_character() {
-        let (lines, applied) = parse(&["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"], false);
-        assert_eq!(
-            lines,
-            [
-                "fastapi>=0.133.0,<0.137.0",
-                "transformers>=5.16.1,<5.20.0,<5.15.0"
-            ]
-        );
-        assert_eq!(applied, ["fastapi<0.137.0", "transformers<5.15.0"]);
-        // a bare name takes the ceiling without a comma
-        let (lines, _) = parse(&["fastapi", "fastapi[standard]"], false);
-        assert_eq!(lines, ["fastapi<0.137.0", "fastapi[standard]<0.137.0"]);
-        // quirk kept: the name ends at `< > = ! [` or a space only, so for `~=` it is `transformers~` and no ceiling is found;
-        // `~` still counts as a constraint character once a ceiling does apply
-        let (lines, applied) = parse(
-            &["transformers~=5.0", "fastapi~=0.1", "fastapi[standard]~=1"],
-            false,
-        );
-        assert_eq!(
-            lines,
-            [
-                "fastapi[standard]~=1,<0.137.0",
-                "fastapi~=0.1",
-                "transformers~=5.0"
-            ]
-        );
-        assert_eq!(applied, ["fastapi<0.137.0"]);
-    }
-
-    #[test]
-    fn only_the_exact_version_text_exempts_transformers_and_only_transformers() {
-        let (lines, applied) = parse(&["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"], true);
-        assert_eq!(
-            lines,
-            ["fastapi>=0.133.0,<0.137.0", "transformers>=5.16.1,<5.20.0"]
-        );
-        assert_eq!(applied, ["fastapi<0.137.0"]);
-        assert!(is_exempt_version(&Argument::str("0.32.0")));
-        for other in [
-            Argument::str("0.32.0+local"),
-            Argument::str(" 0.32.0"),
-            Argument::None,
-            Argument::int(32),
-        ] {
-            assert!(!is_exempt_version(&other));
-        }
-    }
-
-    #[test]
-    fn markers_other_than_extra_are_deleted_and_extra_markers_drop_the_line() {
-        let (lines, _) = parse(
-            &[
-                "numpy>=1.2; python_version<'3.9'",
-                "uvloop>=0.1 ; sys_platform=='linux'",
-                "Pillow; extra == 'x'",
-                "pyyaml ; EXTRA == 'y'",
-                "requests[socks] >= 2 ; python_version >= '3'",
-                "  TORCH==2 ",
-                "wheel",
-                "",
-                " ; marker only",
-            ],
-            false,
-        );
-        // `EXTRA` is not the lower-case substring, so that line is kept; the base-provided names and empty names are dropped
-        assert_eq!(lines, ["pyyaml", "requests[socks] >= 2", "uvloop>=0.1"]);
-    }
-
-    #[test]
-    fn the_result_is_sorted_by_code_point_and_deduplicated() {
-        let (lines, _) = parse(&["b", "a", "b", "B", "\u{e9}", "z"], false);
-        assert_eq!(lines, ["B", "a", "b", "z", "\u{e9}"]);
+    fn ledger() -> Ledger {
+        Ledger::from_value(
+            Path::new("fixture.json"),
+            &json!({"schema_version": 1, "ceilings": [
+                {"package": "fastapi", "ceiling": "<0.137.0", "applies_vllm": ">=0", "evidence": "e", "status": "active"}
+            ]}),
+        )
+        .unwrap()
     }
 
     #[test]
     fn typed_arguments_fail_as_the_interpreter_does_at_the_element_that_fails() {
-        let none = parse_requires(&Argument::None, &Argument::None).unwrap_err();
+        let ledger = ledger();
+        let version = Argument::str("0.34.0");
+        let none = parse_requires(&Argument::None, &version, &ledger).unwrap_err();
         assert_eq!(none.message.to_owned(), "'NoneType' object is not iterable");
         let integer_element = Argument::List(vec![Argument::str("a"), Argument::int(3)]);
-        let error = parse_requires(&integer_element, &Argument::None).unwrap_err();
+        let error = parse_requires(&integer_element, &version, &ledger).unwrap_err();
         assert_eq!(
             error.message.to_owned(),
             "argument of type 'int' is not iterable"
         );
         let bytes_element = Argument::List(vec![Argument::Bytes(b"a".to_vec())]);
-        let error = parse_requires(&bytes_element, &Argument::None).unwrap_err();
+        let error = parse_requires(&bytes_element, &version, &ledger).unwrap_err();
         assert_eq!(
             error.message.to_owned(),
             "a bytes-like object is required, not 'str'"
         );
         let list_element = Argument::List(vec![Argument::List(Vec::new())]);
-        let error = parse_requires(&list_element, &Argument::None).unwrap_err();
+        let error = parse_requires(&list_element, &version, &ledger).unwrap_err();
         assert_eq!(
             (error.class(), error.message.to_owned().as_str()),
             ("AttributeError", "'list' object has no attribute 'split'")
         );
-        // a string iterates its characters; a dict its keys; `bytes` its integers
-        let parsed = parse_requires(&Argument::str("ab"), &Argument::None).unwrap();
+        // a string iterates its characters
+        let parsed = parse_requires(&Argument::str("ab"), &version, &ledger).unwrap();
         assert_eq!(parsed.lines, ["a", "b"]);
-        let error = parse_requires(&Argument::Bytes(b"x".to_vec()), &Argument::None).unwrap_err();
-        assert_eq!(
-            error.message.to_owned(),
-            "argument of type 'int' is not iterable"
-        );
-        assert!(
-            parse_requires(&Argument::Bytes(Vec::new()), &Argument::None)
-                .unwrap()
-                .lines
-                .is_empty()
-        );
+    }
+
+    #[test]
+    fn the_version_must_be_a_version_text() {
+        let ledger = ledger();
+        let reqs = Argument::List(vec![Argument::str("fastapi>=0.1")]);
+        let error = parse_requires(&reqs, &Argument::None, &ledger).unwrap_err();
+        assert_eq!(error.class(), "TypeError");
+        let error = parse_requires(&reqs, &Argument::str("bad version"), &ledger).unwrap_err();
+        assert_eq!(error.class(), "ValueError");
+        let parsed = parse_requires(&reqs, &Argument::str("0.34.0"), &ledger).unwrap();
+        assert_eq!(parsed.lines, ["fastapi>=0.1,<0.137.0"]);
     }
 
     #[test]

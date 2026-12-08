@@ -70,8 +70,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 netcat-openbsd iputils-ping dnsutils \
     && rm -rf /var/lib/apt/lists/*
-ARG RAY_VERSION=2.48.0
-RUN pip install ray==${RAY_VERSION}
+# ray: 대상 vLLM requirements 가 ray 를 선언하면 그 선언, 없으면 .claude/policies/source_build_ledger.json 의 ray 항목(렌더 파생 · 손 핀 ✗).
+ARG RAY_REQUIREMENT={{ RAY_REQUIREMENT }}
+RUN pip install "${RAY_REQUIREMENT}"
 
 {{ BUILD_LEDGER_STANZA }}
 

@@ -896,6 +896,10 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
         ),
     )?;
     write(&man, "topology: single\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\n")?;
+    // the canonical render takes this bump's resolved.json explicitly (plan_26120817 D5: no default resolution)
+    let canonical_resolved = tmp3.path().join("canonical_resolved.json");
+    write(&canonical_resolved, "{\"vllm_version\": \"0.26.0\", \"torch\": {\"pin\": \"2.11.0\"}, \"ngc_base\": {\"tag\": \"26.05-py3\", \"cuda_version\": \"13.2.1.009\"}, \"build_track\": {\"decision\": \"source-build\"}, \"source_build\": {\"torch_cuda_arch\": \"12.1a\"}}")?;
+    let cr = ps(&canonical_resolved);
     let valid = run(
         &[
             "bash",
@@ -906,6 +910,8 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
             "single",
             "--manifest",
             &m,
+            "--resolved",
+            &cr,
         ],
         None,
         &[],

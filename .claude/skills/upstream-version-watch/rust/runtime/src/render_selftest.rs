@@ -133,6 +133,8 @@ fn res_of(
     if let Some(w) = wheel {
         items.push(("wheel", w));
     }
+    // the record `regen_requirements.sh --resolved` writes (no ray declared: the ledger's ray entry is rendered)
+    items.push(("requirements", dv(vec![("declared_ray", V::None)])));
     dv(items)
 }
 
@@ -346,9 +348,10 @@ fn inherit_self_test(tpl: &str, man: &V) -> R {
             format!("음성대조 실패 — [{name}] 인데 상속이 통과:\n{o}"),
         )?;
     }
+    let validated = source_build_ledger().map_err(raised)?;
     for e in INHERITED_SOURCE_BUILD_KEYS {
         req(
-            !VALIDATED_SOURCE_BUILD_KEYS.contains(&e.key),
+            !validated.has(e.key.0, e.key.1),
             format!(
                 "INHERITED 항목 {:?} 이 VALIDATED 에도 있음 — 두 주장이 겹치면 출처가 흐려진다",
                 e.key
@@ -359,7 +362,7 @@ fn inherit_self_test(tpl: &str, man: &V) -> R {
             format!("INHERITED 항목 {:?} 필수 필드 결손", e.key),
         )?;
         req(
-            VALIDATED_SOURCE_BUILD_KEYS.contains(&e.inherits),
+            validated.has(e.inherits.0, e.inherits.1),
             format!(
                 "INHERITED 항목 {:?} 의 상속원 {:?} 이 VALIDATED 에 없음(체인 금지)",
                 e.key, e.inherits
@@ -670,6 +673,14 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
     let man = dv(vec![
         ("cpu_arch", sv("aarch64")),
         ("nas_model_path", sv("/nas")),
+        (
+            "host_safety",
+            dv(vec![
+                ("mem_floor_mib", V::Int("10240".into())),
+                ("host_ram_mib", V::Int("124608".into())),
+                ("host_cpu_count", V::Int("20".into())),
+            ]),
+        ),
     ]);
     let res_src = res_of(
         "0.26.0",
@@ -741,8 +752,8 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
     std::fs::write(
         &probe,
         ttext.replacen(
-            "ARG BUILD_JOBS=16\n",
-            "ARG BUILD_JOBS=16\nARG SELFTEST_NEW_ARG=0\n",
+            "ARG BUILD_JOBS={{ BUILD_JOBS }}\n",
+            "ARG BUILD_JOBS={{ BUILD_JOBS }}\nARG SELFTEST_NEW_ARG=0\n",
             1,
         ),
     )

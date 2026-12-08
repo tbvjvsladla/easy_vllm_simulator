@@ -3,7 +3,7 @@
 //!
 //! The original imported `render_dockerfile.py` / `classify_failure.py` / `policy_registry.py` and called them in-process.
 //! Here the same owner functions are linked in-process from their Rust owners:
-//!   * `upstream_runtime::render_template::{build_context, patch_guard, VALIDATED_SOURCE_BUILD_KEYS}` and
+//!   * `upstream_runtime::render_template::{build_context, patch_guard, validated_source_build_keys}` and
 //!     `upstream_runtime::render_dockerfile::RUNNER_SCRIPTS` (render_dockerfile);
 //!   * `upstream_runtime::classify_source::{load_pattern_records, PatternRecord}` (classify_failure);
 //!   * `policy_audit::arch::arch_variant_contract_violations` (policy_registry).
@@ -13,7 +13,7 @@
 //!     source (`render_template.rs`). The Rust function carries the original's module global `ALLOW_UNVALIDATED` as an
 //!     explicit `allow_unvalidated` render flag; the invariant kept is the same: no model/patch-identifying input.
 //!   * the `ALLOW_UNVALIDATED = True` monkeypatch -> `patch_guard(.., allow_unvalidated=true)`; "the frozen set is never
-//!     mutated" -> the set is a Rust `const` in the owner source (asserted textually) and equal before/after.
+//!     mutated" -> the set is the tracked ledger the owner reads (its path asserted textually) and equal before/after.
 //!   * `_arch_fixture_git` (stubs git's index oracle so the index = the bytes on disk) -> a real `git init` in the fixture
 //!     and `git add -A` before each verdict, which makes the index exactly the bytes on disk.
 use crate::support::*;
@@ -61,9 +61,7 @@ fn ctx_get(ctx: &[(&'static str, String)], key: &str) -> R<String> {
 }
 
 fn validated_has(ngc: &str, vllm: &str) -> bool {
-    rt::VALIDATED_SOURCE_BUILD_KEYS
-        .iter()
-        .any(|(a, b)| *a == ngc && *b == vllm)
+    rt::source_build_ledger().is_ok_and(|ledger| ledger.has(ngc, vllm))
 }
 
 /// The parameter names of `pub fn <name>(` in a Rust source (the Rust form of `list(inspect.signature(fn).parameters)`).
@@ -189,10 +187,10 @@ pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4() -> R {
         "predicate requirement failed at original line 1616",
     )?;
 
-    // The frozen set is a compile-time `const` of the owner (the only way to add a key is a source edit) ...
+    // The frozen set is the tracked ledger the owner reads (the only way to add a key is an edit of that tracked file, plan_26120817 D9) ...
     let owner = read(RENDER_TEMPLATE_RS)?;
-    req(search(r"(?m)^pub const VALIDATED_SOURCE_BUILD_KEYS: \[\(&str, &str\); \d+\] = \[", &owner).is_some(), "the validated source-build key set must be a compile-time constant of render_template.rs -- freezing a key must be a source edit")?;
-    let before: Vec<(&str, &str)> = rt::VALIDATED_SOURCE_BUILD_KEYS.to_vec();
+    req(owner.contains("pub const SOURCE_BUILD_LEDGER: &str = \".claude/policies/source_build_ledger.json\";") && read(".claude/policies/source_build_ledger.json").is_ok(), "the validated source-build key set must be read from the tracked ledger .claude/policies/source_build_ledger.json -- freezing a key must be an edit of that tracked file")?;
+    let before: Vec<(String, String)> = rt::validated_source_build_keys().map_err(|e| Fail::new(e.kind.class(), e.message))?;
     // ... and the HITL override flag (the original's ALLOW_UNVALIDATED = True) only warns.
     let warned = rt::patch_guard("99.99-py3", "9.9.9", true);
     req(
@@ -200,7 +198,7 @@ pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4() -> R {
         "predicate requirement failed at original line 1623",
     )?;
     req(
-        rt::VALIDATED_SOURCE_BUILD_KEYS.to_vec() == before,
+        rt::validated_source_build_keys().map_err(|e| Fail::new(e.kind.class(), e.message))? == before,
         "even an approved attempt-build must never silently mutate the frozen validated set",
     )?;
     let default_refused = rt::patch_guard("99.99-py3", "9.9.9", false);

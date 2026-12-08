@@ -927,7 +927,7 @@ mod contract_cases {
         assert!(same_argument(
             &got,
             &dto(
-                r#"{"resolve_build_track": {"SOURCE_BUILD_MIN": ["tuple", [["int", "2"], ["int", "11"]]], "_MANIFEST_SM_KEYS": ["tuple", [["str", "compute_capability"], ["str", "sm_arch"], ["str", "gpu_compute_capability"], ["str", "cuda_arch"]]]}}"#
+                r#"{"resolve_build_track": {"_MANIFEST_SM_KEYS": ["tuple", [["str", "compute_capability"], ["str", "sm_arch"], ["str", "gpu_compute_capability"], ["str", "cuda_arch"]]]}}"#
             )
         ));
         // the same constants are the saved records' globals
@@ -937,10 +937,9 @@ mod contract_cases {
             "globals_before",
         );
         let module = member(&got, "resolve_build_track");
-        assert!(same_argument(
-            member(saved, "SOURCE_BUILD_MIN"),
-            member(module, "SOURCE_BUILD_MIN")
-        ));
+        // the build-track threshold constant is retired (plan_26120817 D8): neither the service nor the rebaselined records hold it
+        assert!(!matches!(saved, Argument::Dict(map) if map.get("SOURCE_BUILD_MIN").is_some()));
+        assert!(!matches!(module, Argument::Dict(map) if map.get("SOURCE_BUILD_MIN").is_some()));
         assert!(same_argument(
             member(saved, "_MANIFEST_SM_KEYS"),
             member(module, "_MANIFEST_SM_KEYS")
@@ -965,7 +964,7 @@ mod contract_cases {
             request(11, "norm_release", "[]", "{}", r#"{"argv": ["a", 1]}"#),
             request(12, "norm_release", "[]", "{}", "[]"),
             request(13, "norm_release", "[]", "{}", r#"{"SOURCE_BUILD_MIN": ["tuple", [["int", "2"], ["int", "12"]]]}"#),
-            request(14, "norm_release", "[\"2.11\"]", "{}", r#"{"SOURCE_BUILD_MIN": ["tuple", [["int", "2"], ["int", "11"]]], "_MANIFEST_SM_KEYS": ["tuple", [["str", "compute_capability"], ["str", "sm_arch"], ["str", "gpu_compute_capability"], ["str", "cuda_arch"]]], "argv": ["resolve_build_track.sh"]}"#),
+            request(14, "norm_release", "[\"2.11\"]", "{}", r#"{"_MANIFEST_SM_KEYS": ["tuple", [["str", "compute_capability"], ["str", "sm_arch"], ["str", "gpu_compute_capability"], ["str", "cuda_arch"]]], "argv": ["resolve_build_track.sh"]}"#),
             r#"{"id": 15, "operation": "resolve_build_track", "args": []}"#.to_string(),
             request(16, "norm_release", "[\"2.11\"]", r#"{"v": "2.12"}"#, globals),
         ];

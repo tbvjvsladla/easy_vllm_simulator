@@ -244,7 +244,8 @@ RENDER="$SRC.claude/skills/terraforming_node/scripts/render_sub_env.sh"
 #   적고 있었으니 배선만 빠진 것이다(만든 것과 도는 것은 다르다).
 ROLE_CONTRACT="$SRC.claude/skills/terraforming_node/scripts/node_role_contract.sh"
 PATCH_VALIDATOR="$SRC.claude/skills/upstream-version-watch/scripts/validate_runtime_patch.sh"
-PATCH_RESOLUTION="$SRC.claude/skills/upstream-version-watch/assets/current-production-resolution.json"
+# 런타임 패치가 결속되는 해소값 = 그 토폴로지의 이번 bump resolved.json(output/<t>/resolved.json). assets/ 의
+#   current-production-resolution.json 은 마지막 검증 실적 기록일 뿐 기본값이 아니다(plan_26120817 D5).
 
 # ── manifest 해소(서브 접속·work_dir = 항상 multi 통로 manifest. single 은 nodes:[] 라 서브 미정의) ──
 # 2026-09-03(P3 · plan_26090317): 두 해소기가 `output/multi/manifest.yaml` 을 **하드코딩**했다.
@@ -631,17 +632,18 @@ _band2_filters() {  # rsync include/exclude(첫매치우선). 소스 루트 = ou
 
 validate_runtime_patches() {  # $1=topology; every patch must bind current patch/model/resolution bytes
     local topology="$1" cdir="${SRC%/}/output/$1/configs" edir="${SRC%/}/output/$1/envs"
+    local resolution="${CANONICAL_SRC%/}/output/$1/resolved.json"   # untracked: read from the canonical tree, not the index snapshot
     local patch sidecar found=0
     for patch in "$cdir"/*_patch.py; do
         [ -f "$patch" ] || continue
         if [ "$found" = 0 ]; then
             [ -f "$PATCH_VALIDATOR" ] || { echo "[sync] FAIL(runtime patch): validator missing: $PATCH_VALIDATOR" >&2; return 1; }
-            [ -f "$PATCH_RESOLUTION" ] || { echo "[sync] FAIL(runtime patch): canonical resolution missing" >&2; return 1; }
+            [ -f "$resolution" ] || { echo "[sync] FAIL(runtime patch): resolution missing: output/$topology/resolved.json (이번 bump 의 해소값 — 기본값 없음)" >&2; return 1; }
             found=1
         fi
         EASY_VLLM_UPSTREAM_RUNTIME_ROOT="${CANONICAL_SRC%/}/.claude/skills/upstream-version-watch/rust/runtime" \
             /bin/bash "$PATCH_VALIDATOR" verify --patch "$patch" --topology "$topology" \
-            --config-dir "$cdir" --env-dir "$edir" --resolution "$PATCH_RESOLUTION" || return 1
+            --config-dir "$cdir" --env-dir "$edir" --resolution "$resolution" || return 1
     done
     # Orphan sidecars are stale authority too: never deliver one without its exact patch.
     for sidecar in "$cdir"/*_patch.provenance.json; do
@@ -1000,7 +1002,11 @@ render_topology() {
     #   침묵한 이유: verify_distribution 의 단언은 존재·비어있지않음·비실행뿐이라 **내용 신선도**를 못 본다.
     #   ∴ 소유자는 per-topology `output/<t>/requirements.txt` 하나다(핀은 브랜치별로 독립 — CLAUDE.md).
     #   토폴로지 통로 완결성은 assert_buildkit_completeness 가 이미 존재로 단언한다.
-    install -m 0644 "$build_assets/Dockerfile.source-build-upstage" "$output_dir/Dockerfile.source-build-upstage" || return 9
+    # 변종 Dockerfile 도 렌더한다(2026-12-08 plan_26120817 D9): TORCH_CUDA_ARCH·BUILD_JOBS·RAY_REQUIREMENT 는 손 기본값이 아니라
+    #   이 토폴로지의 manifest(compute_capability·host_safety)와 이번 bump 의 resolved.json 에서 파생한다. 둘 중 하나라도 없으면 실패한다.
+    "${SRC%/}/.claude/skills/upstream-version-watch/scripts/render_dockerfile.sh" \
+        --template "$build_assets/Dockerfile.source-build-upstage" --manifest "$output_dir/manifest.yaml" \
+        --resolved "${CANONICAL_SRC%/}/output/$1/resolved.json" --out "$output_dir/Dockerfile.source-build-upstage" >/dev/null || return 9
     if [ "$1" = "multi" ]; then
         # 패치 0건은 **정상 상태**다: policy:RUNTIME_PATCH_NO_CARRY_FORWARD.C2 가 버전 bump 마다 재유도를
         # 요구하므로, bump 직후엔 정본 runtime_patches/ 가 비어 있는 게 규정된 결과다(또한 fresh clone 도 동일).
@@ -1412,7 +1418,6 @@ prepare_transactional_source() {
     RENDER="$SRC.claude/skills/terraforming_node/scripts/render_sub_env.sh"
     ROLE_CONTRACT="$SRC.claude/skills/terraforming_node/scripts/node_role_contract.sh"
     PATCH_VALIDATOR="$SRC.claude/skills/upstream-version-watch/scripts/validate_runtime_patch.sh"
-    PATCH_RESOLUTION="$SRC.claude/skills/upstream-version-watch/assets/current-production-resolution.json"
     # 재생성기 = Rust 런처(로컬 verify·bundle) + 서브에 배달된 같은 ELF(unbundle·verify · deliver_sub_runner_elfs).
     #   인덱스 판정은 런처(추적물)로 한다 — .py 원본은 어느 평면에서도 실행되지 않는다.
     REGEN_TOOL="$SRC.claude/skills/upstream-version-watch/scripts/regen_build_patches_src.sh"
