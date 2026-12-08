@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 pub const SELF_REL: &str = ".claude/policies/runtime/antipattern_scan.py";
+/// This Rust port, which spells every removed shape in [`REMOVED_SHAPES`]: the definition of a shape is not an instance.
+pub const SELF_RS: &str = ".claude/rust/policy-selftest/src/antipattern.rs";
 pub const RC_OK: i32 = 0;
 pub const RC_ARGS: i32 = 2;
 pub const RC_REVIVED: i32 = 3;
@@ -21,7 +23,7 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 8] = [
+pub const REMOVED_SHAPES: [Shape; 22] = [
     Shape {
         id: "G-A1-sonnet-gate",
         path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
@@ -83,6 +85,114 @@ pub const REMOVED_SHAPES: [Shape; 8] = [
         path_re: r"^\.claude/rust/policy-audit/src/registry\.rs$",
         pattern: r"worktree_drift|_git_worktree_blob_sha",
         why: "정책 증거의 워크트리 대조 — 드리프트는 git status 가 답한다(G-C1)",
+    },
+    // ── plan_26120817 stage 5 (D13): the shapes stages 0–4 removed. Each path scope names where the shape was removed
+    //    (render sources, harness scripts, runtime `src/`); legitimate homes stay outside it: the ledgers
+    //    (`.claude/policies/*.json`), the rendered `output/` trees, the history docs, the negative tests under `checks/`
+    //    that plant or assert-absent a shape, and this definition file (skipped by `SELF_RS`).
+    Shape {
+        id: "H-D3-exempt-version",
+        path_re: r"^\.claude/(skills/[^/]+/(rust/.*/src|rust/src|scripts)/.*\.(rs|sh)|rust/[^/]+/src/.*\.rs)$",
+        pattern: r"\bEXEMPT_VERSION\b",
+        why: "천장 면제 버전 상수 — 천장은 원장(requirements_ceiling_ledger)이 duplicate/withdrawn/applied 로 판정한다(D3)",
+    },
+    Shape {
+        id: "H-D3-known-incompat",
+        path_re: r"^\.claude/(skills/[^/]+/(rust/.*/src|rust/src|scripts)/.*\.(rs|sh)|rust/[^/]+/src/.*\.rs)$",
+        pattern: r"\bKNOWN_INCOMPAT\b",
+        why: "손 천장 표 상수 — 천장의 정본은 추적 원장 requirements_ceiling_ledger.json 이다(D3)",
+    },
+    Shape {
+        id: "H-D1-vllm-version-default",
+        path_re: concat!(
+            r"^(Dockerfile[^/]*\.template|docker-compose[^/]*\.template\.yaml",
+            r"|\.claude/skills/upstream-version-watch/(templates/[^/]+|assets/build_plane/Dockerfile[^/]*)",
+            r"|\.claude/skills/[^/]+/scripts/.*\.sh)$"
+        ),
+        pattern: r"VLLM_VERSION:-[0-9]",
+        why: "compose 의 침묵 기본 vLLM 버전 — target 은 HITL 값 또는 조회 시점 최신 릴리즈, 미해소면 정지(D1)",
+    },
+    Shape {
+        id: "H-D6-gmu-grid",
+        path_re: r"^\.claude/skills/vllm-recipe-explorer/(rust/runtime/src/.*\.rs|scripts/.*\.sh)$",
+        pattern: r"\[\s*0\.85\s*,\s*0\.90?\s*,\s*0\.95\s*\]",
+        why: "gmu 격자 — unified 는 gmu_policy 의 단일 상수, discrete 는 미지정이다(D6)",
+    },
+    Shape {
+        id: "H-D5-context-cap",
+        path_re: r"^\.claude/skills/vllm-recipe-explorer/(rust/runtime/src/.*\.rs|scripts/.*\.sh)$",
+        pattern: concat!(
+            r"\.min\(\s*(big\(\s*)?131072\b",
+            r"|\[\s*4096\s*,\s*8192\s*,\s*16384\s*,\s*32768\s*\]"
+        ),
+        why: "context 손 상한 131072·4096~32768 폴백 — 상한은 config(max_position_embeddings+rope) 파생, 부재는 원장 대체+출처(D5)",
+    },
+    Shape {
+        id: "H-D4-source-build-min",
+        path_re: r"^\.claude/(skills/[^/]+/(rust/.*/src|rust/src|scripts)/.*\.(rs|sh)|rust/[^/]+/src/.*\.rs)$",
+        pattern: r"\bSOURCE_BUILD_MIN\b",
+        why: "빌드 트랙 torch 임계 상수 — wheel 우선(NGC torch 접두어 일치+아키텍처 wheel 자산), 아니면 source 제안(D4·D8)",
+    },
+    Shape {
+        id: "H-D9-ray-pin",
+        path_re: concat!(
+            r"^(Dockerfile[^/]*\.template|docker-compose[^/]*\.template\.yaml",
+            r"|\.claude/skills/upstream-version-watch/(templates/[^/]+|assets/build_plane/Dockerfile[^/]*)",
+            r"|\.claude/skills/[^/]+/scripts/.*\.sh)$"
+        ),
+        pattern: r"\bray==[0-9]|RAY_VERSION\s*=\s*[0-9]|RAY_VERSION:-[0-9]",
+        why: "ray 손 핀 — 대상 requirements 의 선언, 없으면 source_build_ledger.json 의 ray 항목을 렌더한다(D9)",
+    },
+    Shape {
+        id: "H-D9-build-jobs-literal",
+        path_re: concat!(
+            r"^(Dockerfile[^/]*\.template|docker-compose[^/]*\.template\.yaml",
+            r"|\.claude/skills/upstream-version-watch/(templates/[^/]+|assets/build_plane/Dockerfile[^/]*)",
+            r"|\.claude/skills/[^/]+/scripts/.*\.sh)$"
+        ),
+        pattern: r"BUILD_JOBS\s*=\s*[0-9]|BUILD_JOBS:-[0-9]",
+        why: "빌드 병렬도 손 기본값 — manifest host_safety(host_cpu_count·host_ram_mib−mem_floor_mib)÷원장 compile_job_mib 렌더(D9)",
+    },
+    Shape {
+        id: "H-D9-torch-cuda-arch-literal",
+        path_re: concat!(
+            r"^(Dockerfile[^/]*\.template|docker-compose[^/]*\.template\.yaml",
+            r"|\.claude/skills/upstream-version-watch/(templates/[^/]+|assets/build_plane/Dockerfile[^/]*)",
+            r"|\.claude/skills/[^/]+/scripts/.*\.sh)$"
+        ),
+        pattern: r#"TORCH_CUDA_ARCH(_LIST)?\s*=\s*["']?[0-9]|TORCH_CUDA_ARCH(_LIST)?:-[0-9]"#,
+        why: "CUDA arch 손 리터럴(12.1a 등) — manifest compute_capability 에서 렌더 파생한다(D9)",
+    },
+    Shape {
+        id: "H-D6p-memwatch-default-thresh",
+        path_re: r"^\.claude/skills/[^/]+/(rust/.*/src|rust/src|scripts)/.*\.(rs|sh)$",
+        pattern: r"\bDEFAULT_THRESH_MIB\b",
+        why: "메모리 워치독 기본 임계 — 임계는 manifest host_safety.mem_floor_mib 이고 누락은 사용 오류다(D6')",
+    },
+    Shape {
+        id: "H-D12-watchdog-thresh-literal",
+        path_re: r"^\.claude/skills/[^/]+/(rust/.*/src|rust/src|scripts)/.*\.(rs|sh)$",
+        pattern: r"WATCHDOG_THRESH_MIB(:-|\s*:\s*[ui](64|32|size)\s*=\s*)[0-9]",
+        why: "협역 워치독·Native 하한의 손 사본(10240) — 노드 하한은 manifest host_safety.mem_floor_mib 하나다(D12)",
+    },
+    Shape {
+        id: "H-D7-native-guidellm-pin-gate",
+        path_re: r"^\.claude/(skills/[^/]+/rust/.*\.rs|rust/[^/]+/src/.*\.rs)$",
+        pattern: r"include_str!\s*\([^)]*native_guidellm_pin\.json",
+        why: "native GuideLLM 버전 컴파일 게이트 — 버전은 벤치 진입 직전 조회·기록한다(D7)",
+    },
+    Shape {
+        id: "H-D7-bench-pin-default-version",
+        // the record only: the Rust readers legitimately strip the legacy key and assert its absence
+        path_re: r"^\.claude/skills/adversarial-benchmark/bench_tool_pin\.json$",
+        pattern: r#""default_version"\s*:"#,
+        why: "벤치 도구 기본 버전 — 마지막 스테이징분이 조용히 이기던 키. 버전은 선언하거나 진입 직전 최신 해소(D7)",
+    },
+    Shape {
+        id: "H-D10-build-method-default-for",
+        path_re: r"^\.claude/(rust/[^/]+/src/.*\.rs|skills/[^/]+/rust/src/.*\.rs)$",
+        pattern: r"\bdefault_for\s*\(",
+        why: "build_method 부재 → docker 가정 — 필드 부재는 Uninitialized 로 fail-closed(D10)",
     },
 ];
 
@@ -366,7 +476,7 @@ pub fn staged_files(root: &str) -> Vec<String> {
     }
     py_splitlines(&out.text())
         .into_iter()
-        .filter(|p| p.ends_with(".py") || p.ends_with(".sh") || p.ends_with(".rs"))
+        .filter(|p| tripwire_target(p))
         .map(String::from)
         .collect()
 }
@@ -399,7 +509,8 @@ pub fn code_lines(text: &str, is_py: bool) -> Vec<(usize, String)> {
                 }
             }
         }
-        if stripped.starts_with('#') {
+        // a `#` line (shell, YAML, Dockerfile, Python) or a `//` line (Rust) is a comment: the removal is told there
+        if stripped.starts_with('#') || stripped.starts_with("//") {
             continue;
         }
         out.push((i + 1, line.to_string()));
@@ -415,6 +526,48 @@ pub struct Violation {
     pub src: String,
 }
 
+/// A path the removal tripwire reads: harness code (`.py` `.sh` `.rs` `pre-commit`) and, since plan_26120817 stage 5, the
+/// render sources and records the removed shapes lived in (`*.template`, `*.template.yaml`, `Dockerfile*`, `*.json`).
+/// Each shape's own path scope still decides whether a file is looked at; this only widens what is offered.
+pub fn tripwire_target(p: &str) -> bool {
+    let base = basename(p);
+    p.ends_with(".py")
+        || p.ends_with(".sh")
+        || p.ends_with(".rs")
+        || p.ends_with("/pre-commit")
+        || p.ends_with(".json")
+        || base.ends_with(".template")
+        || base.ends_with(".template.yaml")
+        || base.starts_with("Dockerfile")
+}
+
+/// The tracked files the removal tripwire reads: `.claude/**`, `CLAUDE.md` and the root render templates, filtered by
+/// [`tripwire_target`] (the rendered `output/` trees are products, not sources, and are not offered).
+pub fn tripwire_files(root: &str) -> Result<Vec<String>, String> {
+    let out = gitx::git(
+        root,
+        &[
+            "ls-files",
+            "--",
+            ".claude",
+            "CLAUDE.md",
+            ":(glob)*.template",
+            ":(glob)*.template.yaml",
+        ],
+    );
+    if out.code != 0 {
+        return Err(format!(
+            "[antipattern_scan] FAIL: git ls-files 실패 — {}",
+            take_chars(py_strip(&out.err_text()), 200)
+        ));
+    }
+    Ok(py_splitlines(&out.text())
+        .into_iter()
+        .filter(|p| tripwire_target(p))
+        .map(String::from)
+        .collect())
+}
+
 pub fn tripwire(root: &str, files: Option<Vec<String>>) -> Vec<Violation> {
     let files = match files {
         Some(f) => f,
@@ -422,7 +575,15 @@ pub fn tripwire(root: &str, files: Option<Vec<String>>) -> Vec<Violation> {
     };
     let mut v = Vec::new();
     for rel in &files {
-        if pytext::normpath(rel) == SELF_REL {
+        let norm = pytext::normpath(rel);
+        if norm == SELF_REL || norm == SELF_RS {
+            continue;
+        }
+        // only a file some shape scopes is read (the offered set includes large JSON records)
+        let scoped: Vec<usize> = (0..REMOVED_SHAPES.len())
+            .filter(|k| pytext::search(&rx().shapes[*k].0, rel))
+            .collect();
+        if scoped.is_empty() {
             continue;
         }
         let full = Path::new(root).join(rel);
@@ -432,11 +593,9 @@ pub fn tripwire(root: &str, files: Option<Vec<String>>) -> Vec<Violation> {
         let Some(text) = read_replace(&full) else {
             continue;
         };
-        for (k, shape) in REMOVED_SHAPES.iter().enumerate() {
-            let (path_re, pat) = &rx().shapes[k];
-            if !pytext::search(path_re, rel) {
-                continue;
-            }
+        for k in scoped {
+            let shape = &REMOVED_SHAPES[k];
+            let pat = &rx().shapes[k].1;
             for (i, line) in code_lines(&text, rel.ends_with(".py")) {
                 if !pytext::search(pat, &line) {
                     continue;
@@ -704,13 +863,80 @@ pub fn self_test(repo: &str) -> i32 {
             }),
             String::new(),
         );
+        // plan_26120817 stage 5: every shape the plan removed comes back as a violation where it was removed, and its
+        // legitimate homes (ledgers, rendered output, negative tests, history, comments) stay quiet.
+        let planted: [(&str, &str, &str); 15] = [
+            (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const EXEMPT_VERSION: &str = \"0.32.0\";\n", "H-D3-exempt-version"),
+            (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const KNOWN_INCOMPAT: [(&str, &str); 1] = [(\"fastapi\", \"<0.137.0\")];\n", "H-D3-known-incompat"),
+            (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n", "H-D1-vllm-version-default"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/rank_recipes.rs", "            for gmu in [0.85, 0.90, 0.95] {\n", "H-D6-gmu-grid"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/rank_recipes.rs", "        let cap = cap.min(big(131072));\n", "H-D5-context-cap"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/rank_recipes.rs", "        [4096, 8192, 16384, 32768].into_iter().map(big).collect()\n", "H-D5-context-cap"),
+            (".claude/skills/upstream-version-watch/rust/runtime/src/business.rs", "pub const SOURCE_BUILD_MIN: (i64, i64) = (2, 11);\n", "H-D4-source-build-min"),
+            ("Dockerfile.template", "ARG RAY_VERSION=2.48.0\n", "H-D9-ray-pin"),
+            (".claude/skills/upstream-version-watch/templates/Dockerfile.source-build.template", "ARG BUILD_JOBS=16\n", "H-D9-build-jobs-literal"),
+            ("Dockerfile.source-build.template", "ARG TORCH_CUDA_ARCH=12.1a\n", "H-D9-torch-cuda-arch-literal"),
+            (".claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs", "        .unwrap_or(target::DEFAULT_THRESH_MIB)\n", "H-D6p-memwatch-default-thresh"),
+            (".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh", "  bash \"$W\" \"$F\" \"${WATCHDOG_THRESH_MIB:-10240}\" 2\n", "H-D12-watchdog-thresh-literal"),
+            (".claude/skills/adversarial-benchmark/rust/src/native_guidellm_install.rs", "pub(crate) const PIN: &str = include_str!(\"../../native_guidellm_pin.json\");\n", "H-D7-native-guidellm-pin-gate"),
+            (".claude/skills/adversarial-benchmark/bench_tool_pin.json", "{\"tools\": {\"guidellm\": {\"default_version\": \"0.7.3\"}}}\n", "H-D7-bench-pin-default-version"),
+            (".claude/rust/role-contract/src/build_method.rs", "        let default = default_for(docker_capable != Some(false));\n", "H-D10-build-method-default-for"),
+        ];
+        let mut planted_ok = true;
+        for (rel, text, id) in planted {
+            write(d.path(), rel, text);
+            let got = shapes(&tripwire(&ds, Some(vec![rel.into()])));
+            if got != [id] {
+                println!("    planted {id} in {rel}: got {got:?}");
+                planted_ok = false;
+            }
+        }
+        check(
+            "T16 plan_26120817 제거 형태가 제거된 자리로 돌아오면 잡는다(15 사례 · 형태마다 정확히 그 id)",
+            planted_ok,
+            String::new(),
+        );
+        let legit: [(&str, &str); 10] = [
+            (".claude/policies/source_build_ledger.json", "    \"requirement\": \"ray==2.48.0\",\n    \"evidence\": \"BUILD_JOBS=16 is the parallelism\"\n"),
+            ("output/single/Dockerfile", "ARG RAY_VERSION=2.48.0\nARG BUILD_JOBS=16\nARG TORCH_CUDA_ARCH=12.1a\n"),
+            (".claude/skills/upstream-version-watch/rust/runtime/checks/upstream_checks.rs", "request(13, \"norm_release\", \"[]\", \"{}\", r#\"{\"SOURCE_BUILD_MIN\": 1}\"#),\n"),
+            (".claude/rust/policy-predicates/checks/recipe_checks.rs", "(\"C1\", \"target.rs\", \"pub const DEFAULT_THRESH_MIB: i64 = 10240;\"),\n"),
+            (".claude/skills/adversarial-benchmark/rust/checks/data/resolve_bench_tool/width_cases.json", "{\"help\": \"--tool-version (기록의 default_version = 없음)\", \"x\": {\"default_version\": \"1\"}}\n"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/api_cases.json", "{\"max_model_len_source\": \"derived(config max_position_embeddings=131072)\"}\n"),
+            (".claude/skills/upstream-version-watch/templates/Dockerfile.source-build.template", "#      핀: ray==2.48.0 (옛 검증치 — 이제 원장이 소유) · ARG BUILD_JOBS=16 은 폐기\nARG BUILD_JOBS={{ BUILD_JOBS }}\nARG RAY_REQUIREMENT={{ RAY_REQUIREMENT }}\nARG TORCH_CUDA_ARCH={{ TORCH_CUDA_ARCH }}\n"),
+            (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-{{ VLLM_VERSION }}}\n      BUILD_JOBS: ${BUILD_JOBS:-{{ BUILD_JOBS }}}\n"),
+            (".claude/skills/upstream-version-watch/rust/runtime/src/slave_forward/selftest.rs", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n      BUILD_JOBS: ${BUILD_JOBS:-16}\n"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory.rs", "// KNOWN_INCOMPAT · EXEMPT_VERSION · SOURCE_BUILD_MIN 은 2026-12-08 원장으로 옮겼다\nlet cap = derived.min(context);\n"),
+        ];
+        let mut quiet = Vec::new();
+        for (rel, text) in legit {
+            write(d.path(), rel, text);
+            let got = shapes(&tripwire(&ds, Some(vec![rel.into()])));
+            if !got.is_empty() {
+                quiet.push(format!("{rel}: {got:?}"));
+            }
+        }
+        check(
+            "T17 정당한 거처(원장·렌더 산출물·음성 시험·골든·주석·렌더 변수·fixture)는 잡지 않는다",
+            quiet.is_empty(),
+            pytext::py_repr_list(&quiet),
+        );
+        check(
+            "T18 tripwire 는 렌더 원천·기록을 받고 산출물(output/)은 받지 않는다",
+            tripwire_target("Dockerfile.template")
+                && tripwire_target(".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml")
+                && tripwire_target(".claude/skills/upstream-version-watch/assets/build_plane/Dockerfile.source-build-upstage")
+                && tripwire_target(".claude/skills/adversarial-benchmark/bench_tool_pin.json")
+                && tripwire(&ds, Some(vec!["output/single/Dockerfile".into()])).is_empty(),
+            String::new(),
+        );
     }
     check(
         "T7b 스캐너 자신은 대상에서 빠진다(형태의 정의 ≠ 형태의 사례)",
-        tripwire(repo, Some(vec![SELF_REL.into()])).is_empty(),
+        tripwire(repo, Some(vec![SELF_REL.into(), SELF_RS.into()])).is_empty(),
         String::new(),
     );
-    let live = match harness_files(repo) {
+    let live = match tripwire_files(repo) {
         Ok(f) => tripwire(repo, Some(f)),
         Err(e) => {
             eprintln!("{e}");
@@ -761,7 +987,7 @@ pub fn self_test(repo: &str) -> i32 {
         pytext::py_repr_list(&first3),
     );
     if failures.is_empty() {
-        println!("[antipattern_scan --self-test] OK — T1~T15 전부 통과");
+        println!("[antipattern_scan --self-test] OK — T1~T18 전부 통과");
         0
     } else {
         let f: Vec<String> = failures.iter().map(|s| s.to_string()).collect();

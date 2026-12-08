@@ -57,12 +57,14 @@ fn argv_builders() {
         session_py: "s.py".into(),
         renew_sh: "renew.sh".into(),
         watchdog_sh: "wd.sh".into(),
+        watchdog_thresh_mib: 9216,
+        watchdog_thresh_source: "manifest:host_safety.mem_floor_mib (fixture)".into(),
         node_dir: "/n".into(),
         wheel_tool: "t".into(),
         wheel_accept: "a".into(),
     };
     let w = watchdog_argv(&spec, "7", "99");
-    assert_eq!(w.join(" "), "bash wd.sh --pgid 7 --starttime 99 --thresh-mib 10240 --interval-s 2");
+    assert_eq!(w.join(" "), "bash wd.sh --pgid 7 --starttime 99 --thresh-mib 9216 --interval-s 2");
     assert_eq!(renew_argv(&spec, "7", "99", 60).last().unwrap(), "60");
     assert_eq!(pip_freeze_argv("/r/x")[0], "/r/x/venv/bin/python");
     assert_eq!(wheelhouse_verify_argv("/l.sh", "/r/x", "U", "a")[..2], ["/l.sh", "verify"]);

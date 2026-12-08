@@ -11,6 +11,8 @@ const PAYLOAD: u32 = 968;
 const SOURCE: &str = "fixture:source";
 const MODEL: &str = "fixture-model";
 const NOW_US: u64 = 20_000_000;
+/// A fixture node floor (not the GB10 value: the scope reads whatever the manifest says).
+const FLOOR: u64 = 9216;
 
 struct Fixture {
     root: PathBuf,
@@ -41,6 +43,7 @@ impl Fixture {
             campaign: "campaign".into(),
             cell: "cell".into(),
             id: "run".into(),
+            floor_mib: FLOOR,
         }
     }
 
@@ -105,7 +108,7 @@ impl Fixture {
             proc: &proc,
             cgroup: &cgroup,
         };
-        let (leader, watchdog_ping) = verify_membership(&kernel, MANAGER, record, |unit| {
+        let (leader, watchdog_ping) = verify_membership(&kernel, MANAGER, record, FLOOR, |unit| {
             assert_eq!(unit, UNIT);
             Ok(observation)
         })?;
@@ -152,6 +155,7 @@ fn fresh_witness_uses_owned_process_and_kernel_and_manager_observations_twice() 
     let record = fixture.scope();
     let reads = std::cell::Cell::new(0);
     let proof = verify_with(
+        FLOOR,
         || {
             reads.set(reads.get() + 1);
             Ok((999, record.clone()))
@@ -166,7 +170,7 @@ fn fresh_witness_uses_owned_process_and_kernel_and_manager_observations_twice() 
     assert_eq!(proof["protection"]["c1_active"], true);
     assert_eq!(
         proof["protection"]["host_mem_available_floor_mib"],
-        WATCHDOG_THRESH_MIB
+        FLOOR
     );
     assert_eq!(proof["health"]["http_status"], 200);
     assert_eq!(proof["inference"]["ok"], true);
@@ -183,6 +187,7 @@ fn unknown_or_ineffective_protection_and_switched_listener_never_yield_proof() {
         manager(NOW_US - 1).replace("Delegate=no", "Delegate=yes"),
     ] {
         assert!(verify_with(
+            FLOOR,
             || Ok((999, record.clone())),
             |_, report| fixture.inspect(report, properties.clone()),
             |_, _, _| panic!("probe must wait for live protection")
@@ -191,6 +196,7 @@ fn unknown_or_ineffective_protection_and_switched_listener_never_yield_proof() {
     }
     let inspection = std::cell::Cell::new(0);
     let result = verify_with(
+        FLOOR,
         || Ok((999, record.clone())),
         |_, report| {
             let mut endpoint = fixture.inspect(report, manager(NOW_US - 1))?;
@@ -257,15 +263,15 @@ fn stale_budget_or_other_owner_or_closed_session_refuses() {
     let run = fixture.run();
     fixture.session(Value::Null);
     let check = || budget_and_session(&run, "node", MODEL, SOURCE, 10);
-    fixture.budget("run", WATCHDOG_THRESH_MIB + 1, 11);
+    fixture.budget("run", FLOOR + 1, 11);
     check().unwrap();
-    fixture.budget("other", WATCHDOG_THRESH_MIB + 1, 11);
+    fixture.budget("other", FLOOR + 1, 11);
     assert!(check().is_err());
-    fixture.budget("run", WATCHDOG_THRESH_MIB + 1, 10);
+    fixture.budget("run", FLOOR + 1, 10);
     assert!(check().is_err());
-    fixture.budget("run", WATCHDOG_THRESH_MIB, 11);
+    fixture.budget("run", FLOOR, 11);
     assert!(check().is_err());
-    fixture.budget("run", WATCHDOG_THRESH_MIB + 1, 11);
+    fixture.budget("run", FLOOR + 1, 11);
     fixture.session(json!(9));
     assert!(check().is_err());
 }
@@ -298,4 +304,20 @@ fn stage_receipt_has_to_match_accepted_vllm_and_current_source() {
     report["gates"]["import_cuda"]["result"] = json!("FAIL");
     fixture.write("prep/wheelhouse-verify.json", report.to_string());
     assert!(preparation(&run, &client, SOURCE).is_err());
+}
+
+#[test]
+fn run_floor_is_the_manifest_value_and_fails_closed_without_it() {
+    let fixture = Fixture::new();
+    assert!(manifest_floor_mib(&fixture.root).is_err(), "absent manifest must refuse");
+    fixture.write(
+        MANIFEST,
+        "host_safety:\n  mem_floor_mib: __REQUIRED__\n  mem_floor_source: \"underivable(fixture)\"\n",
+    );
+    assert!(manifest_floor_mib(&fixture.root).is_err(), "__REQUIRED__ must refuse");
+    fixture.write(
+        MANIFEST,
+        &format!("host_safety:\n  mem_floor_mib: {FLOOR}\n  mem_floor_source: \"fixture\"\n"),
+    );
+    assert_eq!(manifest_floor_mib(&fixture.root).unwrap(), FLOOR);
 }

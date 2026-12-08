@@ -42,7 +42,6 @@ pub const SHORT_BASE: &str = "/tmp/native-mn";
 pub const AF_UNIX_BUDGET: usize = 107;
 pub const HEALTH_INTERVAL_S: u64 = 5;
 pub const RAY_JOIN_MAX_S: u64 = 300;
-pub const WATCHDOG_THRESH_MIB: u64 = 10240;
 pub const WATCHDOG_INTERVAL_S: u64 = 2;
 pub const STOP_WAIT_S: u64 = 30;
 pub const NATIVE_LAUNCH_FILE: &str = "native-launch.md";
@@ -1130,6 +1129,9 @@ pub struct NodeSpec {
     pub session_py: String,
     pub renew_sh: String,
     pub watchdog_sh: String,
+    /// The narrow watchdog threshold: manifest `host_safety.mem_floor_mib` (plan_26120817 D12 · no default) and its source.
+    pub watchdog_thresh_mib: u64,
+    pub watchdog_thresh_source: String,
     pub node_dir: String,
     pub wheel_tool: String,
     pub wheel_accept: String,
@@ -1150,6 +1152,8 @@ impl NodeSpec {
             "session_py": self.session_py,
             "renew_sh": self.renew_sh,
             "watchdog_sh": self.watchdog_sh,
+            "watchdog_thresh_mib": self.watchdog_thresh_mib,
+            "watchdog_thresh_source": self.watchdog_thresh_source,
             "node_dir": self.node_dir,
             "wheel_tool": self.wheel_tool,
             "wheel_accept": self.wheel_accept,
@@ -1360,6 +1364,9 @@ pub fn load_ctx(
             "run-id 가 길어 Ray 소켓 경로가 AF_UNIX {AF_UNIX_BUDGET}B 를 넘는다 — 더 짧은 --run-id"
         ));
     }
+    // The multi topology is lockstep (one HW class): the main manifest's host_safety floor arms both narrow watchdogs.
+    let (thresh_mib, thresh_src) = role_contract::host_safety_floor::read_mem_floor_mib(&man).map_err(Err::Serve)?;
+    let thresh_source = format!("manifest:host_safety.mem_floor_mib ({thresh_src})");
     let nb = ".claude/skills/terraforming_node/scripts";
     let rp = repo.to_string_lossy().into_owned();
     let main = NodeSpec {
@@ -1371,6 +1378,8 @@ pub fn load_ctx(
         session_py: format!("{rp}/{nb}/node_blackbox/blackbox_session.sh"),
         renew_sh: format!("{rp}/{nb}/node_blackbox/budget_renew_loop.sh"),
         watchdog_sh: format!("{rp}/{nb}/host_safety/mem_watchdog.sh"),
+        watchdog_thresh_mib: thresh_mib,
+        watchdog_thresh_source: thresh_source.clone(),
         node_dir: format!("{rp}/docs/logs/main"),
         wheel_tool: format!("{rp}/{WHEEL_LAUNCHER_REL}"),
         wheel_accept: format!("{rp}/{WHEEL_ACCEPT_REL}"),
@@ -1384,6 +1393,8 @@ pub fn load_ctx(
         session_py: format!("{sub_wd}/.claude/runtime/node_blackbox/blackbox_session.sh"),
         renew_sh: format!("{sub_wd}/.claude/runtime/node_blackbox/budget_renew_loop.sh"),
         watchdog_sh: format!("{sub_wd}/.claude/runtime/host_safety/mem_watchdog.sh"),
+        watchdog_thresh_mib: thresh_mib,
+        watchdog_thresh_source: thresh_source,
         node_dir: format!("{sub_wd}/docs/logs/sub"),
         wheel_tool: format!("{root}/{SUB_WHEEL_TOOL}"),
         wheel_accept: format!("{root}/tools/native_wheelhouse_accept.json"),
@@ -1521,7 +1532,7 @@ pub fn watchdog_argv(spec: &NodeSpec, pgid: &str, starttime: &str) -> Vec<String
         "--starttime",
         starttime,
         "--thresh-mib",
-        &WATCHDOG_THRESH_MIB.to_string(),
+        &spec.watchdog_thresh_mib.to_string(),
         "--interval-s",
         &WATCHDOG_INTERVAL_S.to_string(),
     ])

@@ -207,7 +207,7 @@ fn write(p: &Path, text: &str) {
 }
 
 fn fixture_repo(base: &Path, main_ip: &str, sub_ip: &str) -> (PathBuf, String) {
-    let extra = format!("nodes:\n  - role: main\n    host: \"{main_ip}\"\n    ssh_user: \"u\"\n    work_dir: \"/fx/repo\"\n  - role: sub\n    host: \"{sub_ip}\"\n    ssh_user: \"u\"\n    work_dir: \"/fx/sub\"\n");
+    let extra = format!("host_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture\"\nnodes:\n  - role: main\n    host: \"{main_ip}\"\n    ssh_user: \"u\"\n    work_dir: \"/fx/repo\"\n  - role: sub\n    host: \"{sub_ip}\"\n    ssh_user: \"u\"\n    work_dir: \"/fx/sub\"\n");
     let repo = crate::native_triplet::fixture_extra(&base.join("repo"), &extra);
     let rendered = crate::native_triplet::render(&repo, "multi", "src", "src-native").ok().expect("render fixture");
     crate::native_triplet::apply(&repo, &rendered).ok().expect("apply fixture");

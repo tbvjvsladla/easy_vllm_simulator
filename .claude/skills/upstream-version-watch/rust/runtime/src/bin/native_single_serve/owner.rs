@@ -288,6 +288,8 @@ impl Scope {
                 &input.image,
                 "--ram-required-mib",
                 &input.required.to_string(),
+                "--host-floor-mib",
+                &input.host_floor.to_string(),
             ]);
         for var in payload_env.keys() {
             scope.args(["--env", var]);

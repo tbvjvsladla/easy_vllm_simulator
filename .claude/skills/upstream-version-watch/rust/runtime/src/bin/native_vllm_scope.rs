@@ -13,9 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{self, Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
-use upstream_runtime::native_multinode::{
-    Clock, RealClock, WATCHDOG_INTERVAL_S, WATCHDOG_THRESH_MIB,
-};
+use upstream_runtime::native_multinode::{Clock, RealClock, WATCHDOG_INTERVAL_S};
 
 #[path = "native_vllm_scope/admission.rs"]
 mod admission;
@@ -29,7 +27,9 @@ const WATCHDOG_SECS: u64 = 6;
 const CHECK: Duration = Duration::from_millis(50);
 const FRAME_MAX: usize = libc::PIPE_BUF;
 const RELEASE: u8 = b'G';
-const USAGE: &str = "--ram-required-mib MIB [--env NAME]... -- /absolute/venv/bin/vllm [args]";
+/// `--host-floor-mib` is the node's manifest `host_safety.mem_floor_mib` (plan_26120817 D12): the caller reads it and passes it;
+/// there is no default (an owned run also checks it against the run's manifest).
+const USAGE: &str = "--ram-required-mib MIB --host-floor-mib MIB [--env NAME]... -- /absolute/venv/bin/vllm [args]";
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -53,6 +53,7 @@ fn positive(value: &OsStr) -> io::Result<u64> {
 
 struct Request {
     ram_mib: u64,
+    floor_mib: u64,
     frame: Vec<u8>,
     serving: Option<admission::Serving>,
 }
@@ -75,11 +76,13 @@ impl Request {
             }
             _ => (None, args),
         };
-        let [flag, ram, tail @ ..] = args else {
+        let [flag, ram, floor_flag, floor, tail @ ..] = args else {
             return Err(invalid(format!("usage: {USAGE}")));
         };
         require(flag == "--ram-required-mib", "expected --ram-required-mib")?;
+        require(floor_flag == "--host-floor-mib", "expected --host-floor-mib (manifest host_safety.mem_floor_mib)")?;
         let ram_mib = positive(ram)?;
+        let floor_mib = positive(floor)?;
         let mut frame = vec![0; 4];
         append(&mut frame, env::current_dir()?.as_os_str());
         let mut tail = tail;
@@ -126,8 +129,15 @@ impl Request {
             .as_ref()
             .map(|args| admission::Serving::parse(args, program))
             .transpose()?;
+        if let Some(serving) = &serving {
+            require(
+                serving.floor_mib() == floor_mib,
+                "--host-floor-mib differs from the run manifest host_safety.mem_floor_mib",
+            )?;
+        }
         Ok(Self {
             ram_mib,
+            floor_mib,
             frame,
             serving,
         })
@@ -259,7 +269,7 @@ impl Kernel<'_> {
         Ok((format!("/{path}"), directory))
     }
 
-    fn arm(&self, pid: u32, unit: &str, ram_mib: u64) -> io::Result<Armed> {
+    fn arm(&self, pid: u32, unit: &str, ram_mib: u64, floor_mib: u64) -> io::Result<Armed> {
         let (group, directory) = self.member(pid, unit)?;
         let pids = fs::read_to_string(directory.join("cgroup.procs"))?;
         require(
@@ -274,7 +284,7 @@ impl Kernel<'_> {
         }
         let events = File::open(directory.join("cgroup.events"))?;
         require(populated(&events)?, "service cgroup is not populated")?;
-        let available_mib = self.available_mib(ram_mib.max(WATCHDOG_THRESH_MIB))?;
+        let available_mib = self.available_mib(ram_mib.max(floor_mib))?;
         let metadata = events.metadata()?;
         Ok(Armed {
             pid,
@@ -393,7 +403,14 @@ impl Manager {
         command
     }
 
-    fn runner(&self, executable: &Path, helper: &Path, unit: &str, ram_mib: u64) -> Command {
+    fn runner(
+        &self,
+        executable: &Path,
+        helper: &Path,
+        unit: &str,
+        ram_mib: u64,
+        floor_mib: u64,
+    ) -> Command {
         let mut command = self.command(executable);
         command
             .args([
@@ -425,7 +442,8 @@ impl Manager {
             .arg("--guard")
             .arg(unit)
             .arg(self.pid.to_string())
-            .arg(ram_mib.to_string());
+            .arg(ram_mib.to_string())
+            .arg(floor_mib.to_string());
         command
     }
 
@@ -639,7 +657,7 @@ fn supervise(
     lease: &mut (impl Read + AsFd),
     report: &mut impl Write,
 ) -> io::Result<()> {
-    kernel.available_mib(request.ram_mib.max(WATCHDOG_THRESH_MIB))?;
+    kernel.available_mib(request.ram_mib.max(request.floor_mib))?;
     let deadline = Deadline::after(Duration::from_secs(START_SECS));
     let mut client = runner
         .stdin(Stdio::piped())
@@ -660,7 +678,7 @@ fn supervise(
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|n| *n > 1)
             .ok_or_else(|| invalid("invalid guard PID"))?;
-        armed = Some(kernel.arm(pid, unit, request.ram_mib)?);
+        armed = Some(kernel.arm(pid, unit, request.ram_mib, request.floor_mib)?);
         let scope = armed.as_ref().ok_or_else(|| invalid("scope unavailable"))?;
         manager_ready(&show, scope, deadline)?;
         let publisher = request
@@ -680,7 +698,7 @@ fn supervise(
                 let mut byte = [0];
                 lease.read_exact(&mut byte)?;
                 require(byte == [RELEASE], "invalid producer release")?;
-                let current = kernel.arm(pid, unit, request.ram_mib)?;
+                let current = kernel.arm(pid, unit, request.ram_mib, request.floor_mib)?;
                 require(
                     (scope.device, scope.inode) == (current.device, current.inode),
                     "service cgroup was replaced before release",
@@ -780,6 +798,7 @@ struct Guard<'a> {
     unit: &'a str,
     pid: u32,
     ram_mib: u64,
+    floor_mib: u64,
     report_payload: bool,
 }
 
@@ -794,9 +813,10 @@ fn guard_loop(
         unit,
         pid,
         ram_mib,
+        floor_mib,
         report_payload,
     } = guard;
-    let initial = kernel.arm(pid, unit, ram_mib)?;
+    let initial = kernel.arm(pid, unit, ram_mib, floor_mib)?;
     notify(b"READY=1\nWATCHDOG=1")?;
     writeln!(report, "GUARD {pid}")?;
     report.flush()?;
@@ -804,11 +824,11 @@ fn guard_loop(
     let deadline = Deadline::after(Duration::from_secs(START_SECS));
     while !input_ready(control, interval)? {
         require(deadline.pending(), "guard release timed out")?;
-        kernel.arm(pid, unit, ram_mib)?;
+        kernel.arm(pid, unit, ram_mib, floor_mib)?;
         notify(b"WATCHDOG=1")?;
     }
     let mut command = payload(control)?;
-    kernel.arm(pid, unit, ram_mib)?;
+    kernel.arm(pid, unit, ram_mib, floor_mib)?;
     notify(b"WATCHDOG=1")?;
     let mut child = command.spawn()?;
     let result = (|| {
@@ -840,7 +860,7 @@ fn guard_loop(
                     continue;
                 }
             }
-            kernel.available_mib(WATCHDOG_THRESH_MIB)?;
+            kernel.available_mib(floor_mib)?;
             notify(b"WATCHDOG=1")?;
         }
     })();
@@ -858,9 +878,10 @@ fn guard_loop(
 fn check_capability(
     kernel: &Kernel<'_>,
     ram_mib: u64,
+    floor_mib: u64,
     connect: impl FnOnce() -> io::Result<Manager>,
 ) -> io::Result<Manager> {
-    kernel.available_mib(ram_mib.max(WATCHDOG_THRESH_MIB))?;
+    kernel.available_mib(ram_mib.max(floor_mib))?;
     connect()
 }
 
@@ -878,14 +899,16 @@ fn run(args: &[OsString]) -> io::Result<()> {
             return Ok(());
         }
         if flag == "--check-capability" {
-            let [mib] = scope else {
-                return Err(invalid("expected --check-capability RAM_REQUIRED_MIB"));
+            let [mib, floor] = scope else {
+                return Err(invalid(
+                    "expected --check-capability RAM_REQUIRED_MIB HOST_FLOOR_MIB (manifest host_safety.mem_floor_mib)",
+                ));
             };
-            check_capability(&kernel, positive(mib)?, Manager::connect)?;
+            check_capability(&kernel, positive(mib)?, positive(floor)?, Manager::connect)?;
             return Ok(());
         }
     }
-    if let [flag, unit, manager, ram, mode @ ..] = args {
+    if let [flag, unit, manager, ram, floor, mode @ ..] = args {
         if flag == "--guard" {
             require(
                 mode.is_empty() || mode == ["--owned"],
@@ -915,6 +938,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                     unit,
                     pid: process::id(),
                     ram_mib: positive(ram)?,
+                    floor_mib: positive(floor)?,
                     report_payload: !mode.is_empty(),
                 },
                 &mut lease,
@@ -929,7 +953,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
     }
     let request = Request::new(args)?;
-    let manager = check_capability(&kernel, request.ram_mib, Manager::connect)?;
+    let manager = check_capability(&kernel, request.ram_mib, request.floor_mib, Manager::connect)?;
     if let Some(serving) = &request.serving {
         serving.preflight()?;
     }
@@ -946,6 +970,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         &helper,
         &unit,
         request.ram_mib,
+        request.floor_mib,
     );
     if request.serving.is_some() {
         runner.arg("--owned");

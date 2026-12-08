@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const UNIT: &str = "evs-native-fixture.service";
 const GROUP: &str = "app.slice/evs-native-fixture.service";
 const PID: u32 = 4242;
+/// A fixture node floor (manifest host_safety.mem_floor_mib is passed in; no GB10 value is assumed).
+const FLOOR: u64 = 9216;
 const HIGH_RAM: u64 = 32_768;
 const SHOW: &str = concat!(
     "ActiveState=active\nMainPID=4242\nControlGroup=/app.slice/evs-native-fixture.service\n",
@@ -130,6 +132,7 @@ impl Fixture {
         frame[..4].copy_from_slice(&size.to_le_bytes());
         Request {
             ram_mib: 20_000,
+            floor_mib: FLOOR,
             frame,
             serving: None,
         }
@@ -146,6 +149,7 @@ impl Fixture {
             Path::new("/trusted/bin/native_vllm_scope"),
             UNIT,
             request.ram_mib,
+            request.floor_mib,
         );
         let show = || manager.show(&self.root.join("show"), UNIT);
         supervise(runner, show, &self.kernel(), UNIT, &request, input, output)
@@ -173,6 +177,7 @@ fn guard_command(f: &Fixture, control: &mut PipeReader, report: &mut PipeWriter)
             unit: UNIT,
             pid: PID,
             ram_mib: 20_000,
+            floor_mib: FLOOR,
             report_payload: false,
         },
         control,
@@ -257,6 +262,7 @@ fn manager_command_release_and_clean() {
             UNIT,
             "3131",
             "20000",
+            "9216",
         ];
         assert_eq!(
             fs::read_to_string(f.root.join("runner.argv")).unwrap(),
@@ -484,6 +490,7 @@ fn guard_rejects_unverified_protection_and_failed_notify() {
                 unit: UNIT,
                 pid: PID,
                 ram_mib: 20_000,
+                floor_mib: FLOOR,
                 report_payload: false
             },
             &mut control,
@@ -501,6 +508,7 @@ fn guard_rejects_unverified_protection_and_failed_notify() {
             unit: UNIT,
             pid: PID,
             ram_mib: 20_000,
+            floor_mib: FLOOR,
             report_payload: false
         },
         &mut control,
@@ -531,7 +539,7 @@ fn watchdog_pressure_stops_guard_for_manager_cleanup() {
                 assert!(deadline.pending());
                 thread::sleep(CHECK);
             }
-            f.ram(WATCHDOG_THRESH_MIB - 1);
+            f.ram(FLOOR - 1);
             let error = guard.join().unwrap().unwrap_err();
             let pid = fs::read_to_string(f.root.join("payload")).unwrap();
             assert!(
@@ -580,12 +588,12 @@ fn replaced_scope_and_invalid_release_leave_payload_untouched() {
 fn capability_observation_refuses_before_dispatch() {
     let fixture = Fixture::new();
     fixture.write("proc/meminfo", "MemAvailable: 1 kB\n");
-    let refused = check_capability(&fixture.kernel(), 20_000, || {
+    let refused = check_capability(&fixture.kernel(), 20_000, FLOOR, || {
         panic!("manager probe after RAM refusal")
     });
     assert!(matches!(refused, Err(error) if error.to_string().contains("below required")));
     fixture.write("proc/meminfo", "MemAvailable: 33554432 kB\n");
-    let unknown = check_capability(&fixture.kernel(), 20_000, || {
+    let unknown = check_capability(&fixture.kernel(), 20_000, FLOOR, || {
         Err(invalid("no verified user manager"))
     });
     assert!(matches!(unknown, Err(error) if error.to_string() == "no verified user manager"));
