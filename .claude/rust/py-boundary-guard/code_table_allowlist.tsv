@@ -138,12 +138,12 @@ path	form	count	reason
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/classify_failure.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/inline_json.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/judge_version_delta.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/upstream-version-watch/rust/runtime/src/bin/layer_ledger.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_multinode_serve.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime-main/src/bin/layer_ledger.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime-main/src/bin/native_multinode_serve.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/native_remote.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/native_wheelhouse.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/node_role_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/upstream-version-watch/rust/runtime/src/bin/push_branches.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime-main/src/bin/push_branches.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/regen_build_patches_src.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/regen_requirements.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/render_dockerfile.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
@@ -152,7 +152,7 @@ path	form	count	reason
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_ngc_tag.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_torch_pin.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_wheel.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/upstream-version-watch/rust/runtime/src/bin/selftest_branch_sync.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/rust/runtime-main/src/bin/selftest_branch_sync.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/slave_forward.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/src/bin/upstream_fixture_cli.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30

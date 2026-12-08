@@ -440,6 +440,7 @@ dependencies = [
  "terraforming-main",
  "terraforming-runtime",
  "upstream-runtime",
+ "upstream-runtime-main",
 ]
 
 [[package]]
@@ -854,6 +855,15 @@ dependencies = [
  "role-contract",
  "rustls",
  "ureq",
+]
+
+[[package]]
+name = "upstream-runtime-main"
+version = "0.1.0"
+dependencies = [
+ "agent-runtime-support",
+ "fancy-regex",
+ "upstream-runtime",
 ]
 
 [[package]]

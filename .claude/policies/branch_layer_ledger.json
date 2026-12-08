@@ -14541,13 +14541,13 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/layer_ledger.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/bin/layer_ledger.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_multinode_serve.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/bin/native_multinode_serve.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
@@ -14559,7 +14559,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/push_branches.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/bin/push_branches.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
@@ -14619,13 +14619,13 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger_selftest.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger_selftest.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
@@ -14667,13 +14667,13 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches_selftest.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches_selftest.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 단일→멀티 동기화(Rust 이식 S1~S4 진입점·골든·하네스 포함) · 특화층·원장 제외 필터 통과분",
           "provenance": "agent-judged"
@@ -15062,7 +15062,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger_selftest.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger_selftest.rs",
           "verdict": "common_promote",
           "reason": "sync_branches allowlist 공통층 경로 — 2차 단일→멀티 동기화",
           "provenance": "agent-judged"
@@ -21286,7 +21286,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/branch_sync_selftest.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/branch_sync_selftest.rs",
           "provenance": "agent-judged"
         },
         {
@@ -21316,7 +21316,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/help/push_branches.txt",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/help/push_branches.txt",
           "provenance": "agent-judged"
         },
         {
@@ -21334,7 +21334,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs",
           "provenance": "agent-judged"
         },
         {
@@ -21382,7 +21382,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches.rs",
           "provenance": "agent-judged"
         },
         {
@@ -22134,7 +22134,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs",
           "verdict": "common_promote",
           "reason": "54a53a12: layer_ledger -h 25줄 사용법·인자 없음 usage 10 하위명령(hitl h4·h5). 원장 판정기는 closing_sequence ⑤가 반대 브랜치 워크트리로 당겨 쓰는 파일이라 양 브랜치가 같은 바이트여야 한다(갈라지면 LEDGER_JUDGE_STALE)",
           "provenance": "agent-judged"
@@ -23964,19 +23964,19 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/help/push_branches.txt",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/help/push_branches.txt",
           "verdict": "common_promote",
           "reason": "push_branches 도움말에 ssh-only 정책 서술(#9 #5a #5c #5d · h95). 고정 표면 변경, 승인 h106–h109 · h121. 공통.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches.rs",
           "verdict": "common_promote",
           "reason": "push_branches 가 선언된 push 주소(pushurl, 없으면 url)를 판정 — 새 사유코드 BRANCH_PUSH_HTTPS_REFUSED(고정 표면 변경, 승인 h95·h106–h109·h121). 공통 실행체.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches_selftest.rs",
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches_selftest.rs",
           "verdict": "common_promote",
           "reason": "push_branches 자체검사 11→15 ok. 공통.",
           "provenance": "agent-judged"

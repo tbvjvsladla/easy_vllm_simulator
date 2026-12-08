@@ -948,7 +948,20 @@ fn body(ctx: &Ctx) -> Res<bool> {
         .collect();
     unclassified.sort();
     unclassified.dedup();
-    let c4b2 = leaked.is_empty() && absent.is_empty() && unclassified.is_empty();
+    // main-plane crates (their Cargo.toml declares plane = "main") never reach the tree; the delivered sibling does
+    let main_crates = [
+        ".claude/skills/upstream-version-watch/rust/runtime-main",
+        ".claude/skills/terraforming_node/rust-main",
+    ];
+    let main_leaked: Vec<&str> = main_crates.iter().copied().filter(|c| exists(&pj(&o, c))).collect();
+    let runtime_ok = isfile(&pj(&uw, "rust/runtime/Cargo.toml"));
+    println!(
+        "  [{}] main 평면 크레이트 미배달(Cargo.toml plane 선언 파생): 누수={} · 배달 크레이트 rust/runtime={}",
+        if main_leaked.is_empty() && runtime_ok { "PASS" } else { "FAIL" },
+        if main_leaked.is_empty() { "없음".to_string() } else { main_leaked.join(", ") },
+        runtime_ok
+    );
+    let c4b2 = leaked.is_empty() && absent.is_empty() && unclassified.is_empty() && main_leaked.is_empty() && runtime_ok;
     let none_or = |v: Vec<String>| {
         if v.is_empty() {
             "없음".to_string()

@@ -3,7 +3,6 @@
 //! The typed call protocol keeps its tuple, byte and key distinctions at the service boundary.
 
 pub mod api;
-pub mod branch_sync_selftest;
 pub mod budget_preflight;
 pub mod business;
 pub mod cli;
@@ -48,7 +47,7 @@ pub mod ceiling_ledger;
 pub mod source_requirements;
 pub mod target_version;
 pub mod upstream_http;
-mod protocol_record;
+pub mod protocol_record;
 pub mod pyhash;
 pub mod pytext;
 pub mod render_dockerfile;
@@ -100,9 +99,6 @@ pub mod classify_source;
 pub mod classify_traceback;
 pub mod unicode_escape;
 // R41 `node_role_contract.py`
-pub mod layer_ledger;
-pub mod push_branches;
-pub mod push_branches_selftest;
 pub mod role_cli;
 pub mod role_errors;
 pub mod role_main;

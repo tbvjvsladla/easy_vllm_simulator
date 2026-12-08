@@ -127,40 +127,15 @@ path = "src/bin/render_native_triplet.rs"
 name = "render_dockerfile"
 path = "src/bin/render_dockerfile.rs"
 
-# The branch-push part of `push_branches.py` (token-free remotes only; https remotes fail loud, self-test in Rust, hintlib cross-checks stay in Python).
-[[bin]]
-name = "push_branches"
-path = "src/bin/push_branches.rs"
-
 # The replay, local-clone and `--write-resolved` parts of `judge_version_delta.py` (compare-API fallback, `--emit-fixture` stay in Python; `--self-test` is ported).
 [[bin]]
 name = "judge_version_delta"
 path = "src/bin/judge_version_delta.rs"
 
-# The branch-layer ledger and sync-point judge of `layer_ledger.py` (+ four subcommands replacing the inline Python of `closing_sequence.sh`); `--self-test` is ported (layer_ledger_selftest.rs).
-[[bin]]
-name = "layer_ledger"
-path = "src/bin/layer_ledger.rs"
-
-# `selftest_branch_sync.py` in full: the isolated-fixture run of sync_to_sub / sync_branches / closing_sequence (launcher selftest_branch_sync.sh).
-[[bin]]
-name = "selftest_branch_sync"
-path = "src/bin/selftest_branch_sync.rs"
-
 # The `prefix`, `json`, `default` subcommands of `slave_forward.py` (+ new `non-identity`); `--self-test` is ported.
 [[bin]]
 name = "slave_forward"
 path = "src/bin/slave_forward.rs"
-
-# The `build` subcommand of `native_wheelhouse.py` (+ `build-dir`, the same build over a local directory root); `verify` is ported too; `--self-test` is ported (wheelhouse_selftest.rs).
-[[bin]]
-name = "native_wheelhouse"
-path = "src/bin/native_wheelhouse.rs"
-
-# `native_multinode_serve.py` in full: `up` (dry-run plan and `--apply`), `client`, `down` and `--self-test` (the launch-record PII substitution stays outside; the Sub runs `native_remote` and the `blackbox_session.sh` launcher — no Python).
-[[bin]]
-name = "native_multinode_serve"
-path = "src/bin/native_multinode_serve.rs"
 
 [[bin]]
 name = "native_single_serve"
@@ -308,11 +283,6 @@ path = "checks/regen_checks.rs"
 name = "classify_checks"
 path = "checks/classify_checks.rs"
 
-# The focused checks of the `native_wheelhouse` build port: JSON layout, digests, path helpers and one synthetic tree through `build-dir`.
-[[test]]
-name = "wheelhouse_checks"
-path = "checks/wheelhouse_checks.rs"
-
 # The focused checks of the `native_multinode_serve` part-A port: owned-tree primitives, quoting, pure builders.
 [[test]]
 name = "native_multinode_checks"
@@ -331,3 +301,13 @@ path = "checks/caller_contract.rs"
 [[bin]]
 name = "native_serve_admission"
 path = "src/bin/native_serve_admission.rs"
+# The `build` subcommand of `native_wheelhouse.py` (+ `build-dir`, the same build over a local directory root); `verify` is ported too; `--self-test` is ported (wheelhouse_selftest.rs).
+[[bin]]
+name = "native_wheelhouse"
+path = "src/bin/native_wheelhouse.rs"
+
+# The focused checks of the `native_wheelhouse` build port: JSON layout, digests, path helpers and one synthetic tree through `build-dir`.
+[[test]]
+name = "wheelhouse_checks"
+path = "checks/wheelhouse_checks.rs"
+

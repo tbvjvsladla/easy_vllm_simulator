@@ -164,8 +164,8 @@ exec	exit	budget_preflight	5	벤치 예산 부족	fixed	-	.claude/skills/upstrea
 exec	exit	judge_version_delta	1	IMPACT(판정 결과 — 1 의 뜻 '검사 실패'에 든다, E3)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/judge_delta.rs:84	evs-rust-261122:h32
 exec	exit	judge_version_delta	3	델타 수집 실패(--repo-cache 없음·로컬 clone 실패)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/judge_delta.rs:895	-
 exec	exit	judge_version_delta	4	UNDETERMINED(옛 workflow.md 의 "비-0 = 수집 실패"는 틀렸다, K24 — 표로 해소)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/judge_delta.rs:85	evs-rust-261122:h32
-exec	exit	layer_ledger	5	divergence 있음, 또는 append·validate rejected	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1591	-
-exec	exit	push_branches	5	push 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs:180	-
+exec	exit	layer_ledger	5	divergence 있음, 또는 append·validate rejected	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1591	-
+exec	exit	push_branches	5	push 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/push_branches.rs:180	-
 exec	exit	native_multinode_serve	3	일반 실행 실패의 옛 코드 — 1(E2)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs	evs-rust-261122:h32
 exec	exit	native_multinode_serve	4	fail-closed(소유 정체 불명)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs:32	-
 exec	exit	native_remote	3	요청 거절(die) — 메인은 비0 을 거절로 읽고 stderr 꼬리를 사유로 싣는다(native_multinode.rs:754-757) · 0 은 요청 처리(결과 JSON)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/remote.rs:13;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」native multinode 고정 러너	-
@@ -488,28 +488,28 @@ upstream-version-watch	verdict	result	FAIL(diagnostic 진행)	wheelhouse closure
 upstream-version-watch	status	status	PASS	native proof·wheelhouse 검사 통과	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs:1585	-
 upstream-version-watch	status	status	FAIL	wheelhouse 검사 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/wheelhouse_checks.rs:70	-
 upstream-version-watch	status	status	FAIL_CLOSED	native attestation: 정리 실패를 막는 표식(W3 유지)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs:1585	evs-rust-261122:h32
-upstream-version-watch	status	status	ok	원장·점검 연산 정상(판정 아님 · W4)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:389	-
+upstream-version-watch	status	status	ok	원장·점검 연산 정상(판정 아님 · W4)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:389	-
 upstream-version-watch	status	status	unavailable	ngc 조회 불가의 옛 철자(h32 W7: UNAVAILABLE 로 바꿨다)	retired	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime/src/ngc_main.rs:407	evs-rust-261122:h32
 upstream-version-watch	status	status	UNAVAILABLE	쓸 수 없음(h32 W7 정본 철자)	fixed	-	h32 W7	evs-rust-261122:h32
-upstream-version-watch	status	status	unjudged	층 원장: 판정되지 않음의 옛 낱말(h32 W6: UNDETERMINED 로 바꿨다)	retired	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:711	evs-rust-261122:h32
+upstream-version-watch	status	status	unjudged	층 원장: 판정되지 않음의 옛 낱말(h32 W6: UNDETERMINED 로 바꿨다)	retired	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:711	evs-rust-261122:h32
 upstream-version-watch	status	status	UNDETERMINED	판정 불가(h32 W6 정본 철자)	fixed	-	h32 W6	evs-rust-261122:h32
-upstream-version-watch	status	status	unreadable	층 원장·입력을 읽을 수 없음(W11 유지)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1076	-
-upstream-version-watch	status	status	ledger-unreadable	층 원장 파일을 읽을 수 없음(W11 유지 · 대상이 다른 unreadable)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:542	-
-upstream-version-watch	status	status	ledger-conflict	층 원장 충돌	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:521	-
-upstream-version-watch	status	status	empty-ledger	층 원장이 비었음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:549	-
-upstream-version-watch	status	status	departure	출발 가지	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:573	-
-upstream-version-watch	status	status	departure-landed	출발 가지가 착지함	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:607	-
-upstream-version-watch	status	status	converged	수렴함	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:610	-
-upstream-version-watch	status	status	unresolved	해소되지 않음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:616	-
-upstream-version-watch	status	status	no-sync-point	동기 지점 없음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:828	-
+upstream-version-watch	status	status	unreadable	층 원장·입력을 읽을 수 없음(W11 유지)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1076	-
+upstream-version-watch	status	status	ledger-unreadable	층 원장 파일을 읽을 수 없음(W11 유지 · 대상이 다른 unreadable)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:542	-
+upstream-version-watch	status	status	ledger-conflict	층 원장 충돌	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:521	-
+upstream-version-watch	status	status	empty-ledger	층 원장이 비었음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:549	-
+upstream-version-watch	status	status	departure	출발 가지	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:573	-
+upstream-version-watch	status	status	departure-landed	출발 가지가 착지함	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:607	-
+upstream-version-watch	status	status	converged	수렴함	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:610	-
+upstream-version-watch	status	status	unresolved	해소되지 않음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:616	-
+upstream-version-watch	status	status	no-sync-point	동기 지점 없음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:828	-
 upstream-version-watch	status	status	clean	공통층 갈라짐 없음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs:232	-
-upstream-version-watch	status	status	diverged	공통층 갈라짐	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:902	-
-upstream-version-watch	status	status	rejected	원장 append·validate 거부(W10)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1024	-
-upstream-version-watch	status	status	already-recorded	이미 기록됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1044	-
-upstream-version-watch	status	status	appended	덧붙임	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1066	-
-upstream-version-watch	status	status	absent	없음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1072	-
-upstream-version-watch	status	status	merged	병합됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1106	-
-upstream-version-watch	status	status	error	원장 처리 오류	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1366	-
+upstream-version-watch	status	status	diverged	공통층 갈라짐	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:902	-
+upstream-version-watch	status	status	rejected	원장 append·validate 거부(W10)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1024	-
+upstream-version-watch	status	status	already-recorded	이미 기록됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1044	-
+upstream-version-watch	status	status	appended	덧붙임	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1066	-
+upstream-version-watch	status	status	absent	없음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1072	-
+upstream-version-watch	status	status	merged	병합됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1106	-
+upstream-version-watch	status	status	error	원장 처리 오류	fixed	-	.claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs:1366	-
 upstream-version-watch	status	status	approved	propagation_scope 승인됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs:243	-
 upstream-version-watch	status	status	recorded	예산 선판정 기록됨	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs:302	-
 upstream-version-watch	status	status	invalid	예산 선판정 무효	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs:312	-

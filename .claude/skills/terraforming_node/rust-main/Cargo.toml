@@ -6,6 +6,10 @@ description = "Main-only terraforming_node programs (A2A caller plane: relay, ag
 publish = false
 autotests = false
 
+# Delivery plane (plan_26120905 X3): `main` = never delivered to a sub. The sub render reads this table, not a list.
+[package.metadata.easy-vllm]
+plane = "main"
+
 [lib]
 name = "terraforming_main"
 path = "src/lib.rs"

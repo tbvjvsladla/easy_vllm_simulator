@@ -157,7 +157,7 @@ const NATIVE_RUNTIME_DELIVERY: &[&str] = &[
     // Both sub permission renderers read this declaration at compile time.
     ".claude/skills/terraforming_node/sub_node/write_roots.tsv",
 ];
-pub const UPSTREAM_EXCLUDES: [&str; 17] = [
+pub const UPSTREAM_EXCLUDES: [&str; 13] = [
     "assets/current-production-resolution.json",
     "scripts/sync_to_sub.sh",
     "scripts/sync_branches.sh",
@@ -165,15 +165,11 @@ pub const UPSTREAM_EXCLUDES: [&str; 17] = [
     "scripts/smoke_clone.sh",
     "scripts/multinode_comms_smoke.sh",
     "scripts/multinode_serve_smoke.sh",
-    "scripts/native_multinode_serve.py",
     "scripts/native_wheelhouse.sh",
     "scripts/native_multinode_serve.sh",
-    "scripts/selftest_branch_sync.py",
     "scripts/selftest_branch_sync.sh",
     "scripts/closing_sequence.sh",
-    "scripts/layer_ledger.py",
     "scripts/layer_ledger.sh",
-    "scripts/push_branches.py",
     "scripts/push_branches.sh",
 ];
 pub fn runtime_block_excludes(name: &str) -> Option<&'static [&'static str]> {
@@ -1504,10 +1500,14 @@ pub fn copy_tracked(
             "[render] FAIL: 런타임블럭 {rel} 의 tracked 파일이 0개 — 배달할 것이 없다(계약 위반)."
         )));
     }
+    let main_only = main_only_crate_dirs(repo, &files)?;
     let mut cnt = 0;
     for rf in &files {
         let srcf = pj(repo, rf);
         if !isfile(&srcf) || is_retired_py(rf) {
+            continue;
+        }
+        if main_only.iter().any(|d| rf.starts_with(d.as_str())) {
             continue;
         }
         let sub_rel = relpath(&srcf, &src_skill);
@@ -1527,6 +1527,53 @@ pub fn copy_tracked(
     Ok((cnt, source))
 }
 
+
+/// The table a crate's `Cargo.toml` opens to declare its delivery plane (plan_26120905 X1·X3).
+pub const CRATE_PLANE_TABLE: &str = "[package.metadata.easy-vllm]";
+
+/// The directories (`<dir>/`, repository-relative) of the crates among `files` whose `Cargo.toml` declares
+/// `plane = "main"` under [`CRATE_PLANE_TABLE`]: main-only crates are never delivered, whatever block holds them. The crate
+/// says what it is; no list here names it. A `plane` value other than `main`/`runtime` is a render failure.
+pub fn main_only_crate_dirs(repo: &str, files: &[String]) -> Res<Vec<String>> {
+    let mut dirs = Vec::new();
+    for rf in files {
+        if rf != "Cargo.toml" && !rf.ends_with("/Cargo.toml") {
+            continue;
+        }
+        let Some(plane) = crate_plane(&read_text(&pj(repo, rf))?) else {
+            continue;
+        };
+        match plane.as_str() {
+            "main" => dirs.push(rf[..rf.len() - "Cargo.toml".len()].to_string()),
+            "runtime" => {}
+            other => {
+                return Err(sys(format!(
+                    "[render] FAIL: {rf} 의 {CRATE_PLANE_TABLE} plane 값이 닫힌 집합(main·runtime) 밖이다: {other:?}"
+                )))
+            }
+        }
+    }
+    Ok(dirs)
+}
+
+/// The `plane = "<v>"` value under [`CRATE_PLANE_TABLE`] of a `Cargo.toml` body (`None` when the table or the key is absent).
+pub fn crate_plane(body: &str) -> Option<String> {
+    let mut inside = false;
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            inside = t == CRATE_PLANE_TABLE;
+            continue;
+        }
+        if inside {
+            if let Some(rest) = t.strip_prefix("plane") {
+                let v = rest.trim_start().strip_prefix('=')?.trim();
+                return Some(v.trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
 /// `Path(p).resolve()` (non-strict): the longest existing prefix canonicalized, the rest normalized lexically.
 pub fn resolve_path(p: &str) -> String {
     let abs = if p.starts_with('/') {

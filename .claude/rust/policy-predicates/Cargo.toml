@@ -74,6 +74,7 @@ role-contract = { path = "../role-contract" }
 hint-publisher = { path = "../../skills/hint-publisher/rust" }
 recipe-runtime = { path = "../../skills/vllm-recipe-explorer/rust/runtime" }
 upstream-runtime = { path = "../../skills/upstream-version-watch/rust/runtime" }
+upstream-runtime-main = { path = "../../skills/upstream-version-watch/rust/runtime-main" }
 terraforming-runtime = { path = "../../skills/terraforming_node/rust" }
 terraforming-main = { path = "../../skills/terraforming_node/rust-main" }
 policy-audit = { path = "../policy-audit" }

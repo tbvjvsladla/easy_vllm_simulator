@@ -3047,7 +3047,7 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C3() -> R {
 
     // ④ the closing-sequence push_branches refuses a declared http(s) push address (pushurl, else url, else the argument) and
     //    passes an ssh, scp-like or local one -- its judgement in process, over the same fixture checkout.
-    use upstream_runtime::push_branches as pb;
+    use upstream_runtime_main::push_branches as pb;
     let checkout = repo.display().to_string();
     let pushes_refused = |remote: &str| pb::refuses_http_push_address(&checkout, remote);
     git_ok(&repo, &["remote", "add", "url-http", http])?;

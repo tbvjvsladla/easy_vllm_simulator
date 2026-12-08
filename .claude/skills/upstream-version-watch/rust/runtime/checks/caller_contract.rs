@@ -1140,17 +1140,16 @@ fn resolve_build_track_fragment_keys() {
 
 /// The launchers the shells, hooks and policy-distribution start (relative to the repository root); each runs
 /// `$EASY_VLLM_UPSTREAM_RUNTIME_ROOT/target/release/<file stem>`, except `node_role_contract.sh` (terraforming_node's).
-const LAUNCHER_SCRIPTS: [&str; 22] = [
+/// The main-only launchers (`layer_ledger.sh`·`push_branches.sh`·`selftest_branch_sync.sh`·`native_multinode_serve.sh`) are
+/// checked by `../runtime-main/checks/contract_checks.rs` (plan_26120905 X3).
+const LAUNCHER_SCRIPTS: [&str; 18] = [
     "budget_preflight.sh",
     "check_smoke_model.sh",
     "check_spec_layout.sh",
     "classify_failure.sh",
     "inline_json.sh",
     "judge_version_delta.sh",
-    "layer_ledger.sh",
-    "native_multinode_serve.sh",
     "native_wheelhouse.sh",
-    "push_branches.sh",
     "regen_build_patches_src.sh",
     "regen_requirements.sh",
     "render_dockerfile.sh",
@@ -1159,7 +1158,6 @@ const LAUNCHER_SCRIPTS: [&str; 22] = [
     "resolve_ngc_tag.sh",
     "resolve_torch_pin.sh",
     "resolve_wheel.sh",
-    "selftest_branch_sync.sh",
     "slave_forward.sh",
     "validate_runtime_patch.sh",
     "node_role_contract.sh",

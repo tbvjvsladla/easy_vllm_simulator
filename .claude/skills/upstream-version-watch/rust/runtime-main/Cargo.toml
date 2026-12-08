@@ -1,0 +1,51 @@
+[package]
+autobins = false
+name = "upstream-runtime-main"
+version = "0.1.0"
+edition = "2021"
+description = "Main-only upstream-version-watch programs (branch sync self-test, branch-layer ledger, branch push, multinode serve driver). Never delivered to a sub; depends on ../runtime"
+publish = false
+# `tests/` is a scratch name in this repository; integration checks live in `checks/`.
+autotests = false
+
+# Delivery plane (plan_26120905 X3): `main` = never delivered to a sub. The sub render reads this table, not a list.
+[package.metadata.easy-vllm]
+plane = "main"
+
+[lib]
+name = "upstream_runtime_main"
+path = "src/lib.rs"
+
+[dependencies]
+# The sub-delivered sibling crate; its public modules are re-exported by src/lib.rs.
+upstream-runtime = { path = "../runtime" }
+fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
+# Python-compatible typed data, text, JSON and YAML semantics shared with the other owner packages (path dependency, read-only).
+agent-runtime-support = { path = "../../../../rust/runtime-support" }
+
+
+# The branch-push part of `push_branches.py` (token-free remotes only; https remotes fail loud, self-test in Rust, hintlib cross-checks stay in Python).
+[[bin]]
+name = "push_branches"
+path = "src/bin/push_branches.rs"
+
+# The branch-layer ledger and sync-point judge of `layer_ledger.py` (+ four subcommands replacing the inline Python of `closing_sequence.sh`); `--self-test` is ported (layer_ledger_selftest.rs).
+[[bin]]
+name = "layer_ledger"
+path = "src/bin/layer_ledger.rs"
+
+# `selftest_branch_sync.py` in full: the isolated-fixture run of sync_to_sub / sync_branches / closing_sequence (launcher selftest_branch_sync.sh).
+[[bin]]
+name = "selftest_branch_sync"
+path = "src/bin/selftest_branch_sync.rs"
+
+# `native_multinode_serve.py` in full: `up` (dry-run plan and `--apply`), `client`, `down` and `--self-test` (the launch-record PII substitution stays outside; the Sub runs `native_remote` and the `blackbox_session.sh` launcher — no Python).
+[[bin]]
+name = "native_multinode_serve"
+path = "src/bin/native_multinode_serve.rs"
+
+
+# Contract checks of the main-only programs' fixed surface (split from ../runtime's contract checks, plan_26120905 X3).
+[[test]]
+name = "contract_checks"
+path = "checks/contract_checks.rs"

@@ -25,6 +25,9 @@ q="$REPO/.claude/rust/runtime-support"
 t="$REPO/.claude/rust/role-contract"
 p="$REPO/.claude/skills/vllm-recipe-explorer/rust/runtime"
 u="$REPO/.claude/skills/upstream-version-watch/rust/runtime"
+# Main-only upstream programs (branch-layer ledger, branch push, branch-sync self-test, multinode serve driver; plan_26120905 X3):
+# never delivered to a sub. Built after "$u": its contract checks run the sibling crate's delivered ELFs.
+um="$REPO/.claude/skills/upstream-version-watch/rust/runtime-main"
 # terraforming_node programs ported to Rust (R): built first, its `rust_package_check` verifies every crate after its build.
 r="$REPO/.claude/skills/terraforming_node/rust"
 # Main-only terraforming_node programs (A2A caller plane etc.; plan_26120905 X3): never delivered to a sub, so absent there.
@@ -69,7 +72,7 @@ done
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rust-packages.XXXXXX")"
 trap 'rm -f -- "$tmp/metadata.json"; rmdir -- "$tmp"' EXIT
 applicable=0
-for crate in "$r" "$rm_" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
+for crate in "$r" "$rm_" "$q" "$t" "$p" "$u" "$um" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
   [ -f "$crate/Cargo.toml" ] || continue
   applicable=$((applicable+1))
   [ -f "$crate/Cargo.lock" ] || { echo "Missing lock: $crate" >&2; exit 2; }

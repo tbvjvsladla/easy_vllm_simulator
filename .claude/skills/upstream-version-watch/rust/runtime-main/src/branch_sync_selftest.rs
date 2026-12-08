@@ -3,7 +3,7 @@
 //! The checks run the **byte copies of the deployed scripts** in throwaway git repositories (S6 sync_to_sub entry guard and the
 //! render_sub_env guard · S1/S3/S4/S7 closing_sequence execute multi-node → single-node · S8 delete respects excludes · the
 //! inline_json locator · S9 B0 build-kit checksum scope). Check names and conditions follow the original one for one; the
-//! differences are the judge (`layer_ledger.sh` + `rust/runtime/src/layer_ledger.rs`, the node-built ELF of the real runtime
+//! differences are the judge (`layer_ledger.sh` + `rust/runtime-main/src/layer_ledger.rs`, the node-built ELF of the real runtime
 //! root) and the broken-judge injection (a fake runtime root whose `layer_ledger` is this program in fault mode).
 //! Other bundles' programs the scripts call (completion gate, campaign_init, render_sub_env, hint) run through their launchers as those scripts call them.
 //! Remote, sub node and real ledger are never touched: the remote is a temporary bare repository, ssh is a shim that records calls.
@@ -19,7 +19,7 @@ const SYNC_TO_SUB: &str = ".claude/skills/upstream-version-watch/scripts/sync_to
 const SYNC_BRANCHES: &str = ".claude/skills/upstream-version-watch/scripts/sync_branches.sh";
 /// The judge: its launcher and its rule source (the ELF is the real runtime root's, the env below points the launcher at it).
 const LAYER_LEDGER_SH: &str = ".claude/skills/upstream-version-watch/scripts/layer_ledger.sh";
-const LAYER_LEDGER_RS: &str = ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs";
+const LAYER_LEDGER_RS: &str = ".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs";
 const INLINE_JSON_SH: &str = ".claude/skills/upstream-version-watch/scripts/inline_json.sh";
 const CLOSING: &str = ".claude/skills/upstream-version-watch/scripts/closing_sequence.sh";
 const PARITY_SH: &str = ".claude/policies/runtime/topology_parity.sh";
@@ -44,8 +44,9 @@ const LEDGER_REL: &str = ".claude/policies/branch_layer_ledger.json";
 const TOPOLOGY_RULES: &str = ".claude/rules/strategy.topology.md";
 const CERT_REL: &str = "docs/benchmark/benchmark_26091400_fixture_gb10_v1.yaml";
 const GUARD_CALL: &str = "assert_delivery_topology || exit \"$TOPOLOGY_GUARD_EXIT\"\n";
-const PREPULL_JUDGE: &str = "    .claude/skills/upstream-version-watch/scripts/layer_ledger.sh \\\n    .claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs\n";
+const PREPULL_JUDGE: &str = "    .claude/skills/upstream-version-watch/scripts/layer_ledger.sh \\\n    .claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs\n";
 const RUNTIME_REL: &str = ".claude/skills/upstream-version-watch/rust/runtime";
+const RUNTIME_MAIN_REL: &str = ".claude/skills/upstream-version-watch/rust/runtime-main";
 const ENTRY_UTC: &str = "2026-09-14T00:00:00Z";
 const APPROVED_AT: &str = "2026-09-14T00:01:00Z";
 const HINT_TAG: &str = "hint/9.9.9/fixture-model/gb10-main-x/qfp8";
@@ -120,6 +121,7 @@ impl Sandbox {
         set(&mut env, "PYTHONDONTWRITEBYTECODE", "1".into());
         // the copy trees hold no ELF: the launchers use the real runtime root's binaries
         set(&mut env, "EASY_VLLM_UPSTREAM_RUNTIME_ROOT", real.join(RUNTIME_REL).display().to_string());
+        set(&mut env, "EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT", real.join(RUNTIME_MAIN_REL).display().to_string());
         set(&mut env, "TERRAFORMING_BIN_DIR", real.join(TERRAFORMING_BIN_REL).display().to_string());
         set(&mut env, "TOPOLOGY_PARITY_BIN", real.join(".claude/skills/adversarial-benchmark/rust/target/release/topology_parity").display().to_string());
         Ok(Sandbox { root, tmp, ssh_marker, env, real: real.to_path_buf() })
@@ -652,7 +654,7 @@ fn worktree_count(sb: &Sandbox, repo: &Path) -> usize {
 /// A fake runtime root: every top-level file of the real `target/release` linked in, except `layer_ledger`, which is this
 /// program in fault mode (fails `divergence` with the injected text; passes every other subcommand to the real ELF).
 fn fault_runtime_root(sb: &Sandbox) -> R<(PathBuf, String)> {
-    let real_rel = sb.real.join(RUNTIME_REL).join("target/release");
+    let real_rel = sb.real.join(RUNTIME_MAIN_REL).join("target/release");
     let fake = sb.root.join("fault-runtime");
     let rel = fake.join("target/release");
     mkdirs(&rel)?;
@@ -872,7 +874,7 @@ fn test_closing_sequence(real: &Path) -> R<()> {
         let repo = &fx.repo;
         let (fake, real_ledger) = fault_runtime_root(&sb)?;
         let single_before = sb.git(repo, &["rev-parse", "single-node"])?;
-        let r = execute(&sb, &fx, &entry(&fx, "selftest"), None, &[("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", p2s(&fake)), (FAULT_ENV, real_ledger)])?;
+        let r = execute(&sb, &fx, &entry(&fx, "selftest"), None, &[("EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT", p2s(&fake)), (FAULT_ENV, real_ledger)])?;
         let out = r.all();
         ck(
             "★S1 음성대조: 판정기 실패 → COMMON_LAYER_UNJUDGED · closing rc=5 · 대상 브랜치 불변(판정 못 한 덮어쓰기 ✗)",
@@ -985,7 +987,7 @@ fn test_inline_json_locator(real: &Path) -> R<()> {
         c.args([p2s(&repo.join(SYNC_BRANCHES)), "--from".into(), "single-node".into(), "--mode".into(), "experimental".into()])
             .current_dir(repo)
             .env_clear()
-            .envs(sb.env.iter().filter(|(k, _)| k != "EASY_VLLM_UPSTREAM_RUNTIME_ROOT").cloned())
+            .envs(sb.env.iter().filter(|(k, _)| k != "EASY_VLLM_UPSTREAM_RUNTIME_ROOT" && k != "EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT").cloned())
             .stdin(Stdio::null());
         match c.output() {
             Ok(o) => Out { rc: o.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() },

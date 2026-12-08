@@ -5,7 +5,7 @@
 > adapter로 라우팅한다. 정본 계약: `agent-control-request.schema.json`, `agent-control-result.schema.json`.
 > **소유 = terraforming_node**(plan_26093022, 07-25 "agent_control = Constitution-owned" 결정은 폐기됐다: 호출자가 이 스킬의
 > relay·canary 뿐이라 기초층 런타임이 아니다). **Claude CLI 구문 격리 경계는 그대로다**. `claude` argv 의
-> 유일한 발행처는 `rust/src/provider_claude_code.rs` 이고, `scripts/agent_control.sh --self-test` 가 그 경계를 검사한다.
+> 유일한 발행처는 `rust-main/src/provider_claude_code.rs` 이고, `scripts/agent_control.sh --self-test` 가 그 경계를 검사한다.
 
 ## 1. provider-neutral request
 
@@ -65,7 +65,7 @@ claude -p '<task>' --model <요청이 선언한 model> --output-format json --ma
 증거용 위임은 Bash 전체를 열지 않고 선택 필드 `allowed_commands`(Claude 전용 · `Bash(...)` 괄호 안 패턴의 배열,
 예 `git status:*`)로 허용할 호출만 적는다. 그 줄이 없으면 거부됐을 명령을 고르고, 차단 명령의
 `PERMISSION_DENIED`(exit 4)는 기대 결과로 읽는다. 허용 명령의 `tool_use`/`tool_result` 와 마지막 result 이벤트의
-`permission_denials` 가 함께 `raw_events` 에 남는다(계약 시험 `rust/checks/agent_control_native_events.rs`).
+`permission_denials` 가 함께 `raw_events` 에 남는다(계약 시험 `rust-main/checks/agent_control_native_events.rs`).
 요청 쪽 좁힘은 노드 settings 의 allow 와 합집합이라 허용을 줄이지 못한다. 넓은 allow 가 있는 노드에서는 deny 에
 걸리는 명령을 차단 명령으로 고른다.
 최종 result·session·turn/budget 판정은 동일하며, 잘린 stream·중복 terminal result를 성공으로 바꾸지 않는다.
@@ -136,7 +136,7 @@ stdout은 항상 `agent-control-result.schema.json`의 정렬된 JSON이다. 성
 
 ### 3.1 Codex adapter (v2)
 
-`rust/src/provider_codex_cli.rs`가 `codex exec` 구문의 유일한 발행처다. 선택적 `reasoning_effort`의 구체 값은 `-c model_reasoning_effort="<값>"`로 전달한다. 생략 또는 `default`는 override가 없다. Claude 요청도 아래 §3.2의 provider별 계약으로 effort를 지원한다. relay의 명시 값은 request와 재개 선택에 보존된다; 실제 모델 관측은 별도다. runner의 정체성은
+`rust-main/src/provider_codex_cli.rs`가 `codex exec` 구문의 유일한 발행처다. 선택적 `reasoning_effort`의 구체 값은 `-c model_reasoning_effort="<값>"`로 전달한다. 생략 또는 `default`는 override가 없다. Claude 요청도 아래 §3.2의 provider별 계약으로 effort를 지원한다. relay의 명시 값은 request와 재개 선택에 보존된다; 실제 모델 관측은 별도다. runner의 정체성은
 `provider × backend × model`이며 `backend=openai`인 Claude shim과 Codex는 다른 provider다.
 `agent_control.sh runners --provider all`로 전체 별칭을 읽는다. 이번 명시적 선택은
 `codex-gpt-6.1-sol`이고 기존 기본 사다리는 바꾸지 않는다.
