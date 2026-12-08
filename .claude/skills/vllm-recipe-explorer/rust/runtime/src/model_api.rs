@@ -436,13 +436,14 @@ pub fn constants() -> Record {
         }
         Record::Object(dict)
     };
-    all.set(
-        "_SAFETENSORS_DTYPE_BPW",
-        table(&model_config::SAFETENSORS_DTYPE_BPW),
-    );
+    let weight_rows: Vec<(&str, f64)> = crate::dtype_bytes::header_rows()
+        .filter(|(_, _, weight)| *weight)
+        .map(|(name, bits, _)| (name, f64::from(bits) / 8.0))
+        .collect();
+    all.set("_SAFETENSORS_DTYPE_BPW", table(&weight_rows));
     let mut elem = Members::new();
-    for (name, bytes) in model_config::SAFETENSORS_DTYPE_ELEM_BYTES {
-        elem.set(name, integer(BigInt::from(bytes)));
+    for (name, bits, _) in crate::dtype_bytes::header_rows().filter(|(_, bits, _)| bits % 8 == 0) {
+        elem.set(name, integer(BigInt::from(bits / 8)));
     }
     all.set("_SAFETENSORS_DTYPE_ELEM_BYTES", Record::Object(elem));
     all.set(

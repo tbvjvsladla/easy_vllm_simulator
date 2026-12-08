@@ -607,9 +607,24 @@ pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2() -> R {
         "discrete GPU: no hard clamp, per-card VRAM from references.md",
     )?;
     let (_per_card2, gmu2, _model2) = recipe_boundary::budget("NVIDIA GB10", 0.95, Some(120.0))?;
+    // plan_26120817 D6: the clamp is the one code constant (no second literal here), and the node rule is unified → that
+    // constant, discrete → no gmu emitted (left to the target vLLM).
+    use recipe_runtime::gmu_policy::{MemoryModel, UNIFIED_GMU};
     req(
-        gmu2 == 0.9,
-        "unified-memory GPU (GB10) must hard-clamp target_gmu to 0.90",
+        gmu2 == UNIFIED_GMU,
+        "unified-memory GPU must hard-clamp target_gmu to gmu_policy::UNIFIED_GMU",
+    )?;
+    req(
+        MemoryModel::Unified.default_gmu() == Some(UNIFIED_GMU)
+            && MemoryModel::Discrete.default_gmu().is_none(),
+        "node gmu rule: unified → UNIFIED_GMU, discrete → absent (upstream default)",
+    )?;
+    let discrete = build_yaml_lines(
+        "{\"quantization\": \"native\", \"gpu_memory_utilization\": null, \"max_model_len\": 8192}",
+    )?;
+    req(
+        !discrete.iter().any(|l| l.starts_with("gpu-memory-utilization:")),
+        "a discrete (null) gmu must not be emitted — vLLM applies its own default",
     )?;
     let lines = build_yaml_lines(&format!("{{\"quantization\": \"native\", \"gpu_memory_utilization\": {gmu2:?}, \"max_model_len\": 8192, \"kv_cache_memory_bytes\": 987654321}}"))?;
     req(

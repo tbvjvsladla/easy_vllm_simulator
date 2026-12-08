@@ -32,12 +32,13 @@ pub fn require_image(image: Option<&OsStr>) -> Result<&OsStr, &'static str> {
 
 pub const DEFAULT_TIMEOUT: f64 = 900.0;
 pub const DEFAULT_PORT: i64 = 8903;
-pub const NAS_MOUNT: &str = "/mnt/models";
 pub const CONTAINER_MODELS: &str = "/app/models";
 pub const CONTAINER_ENCODINGS: &str = "/encodings";
 pub const HEALTH_POLL_INTERVAL: f64 = 3.0;
-/// The host safety floor the trial watchdog trips under (single owner; lowering it is not a remedy).
-pub const HOST_FLOOR_MIB: i64 = 10240;
+// The host safety floor the trial watchdog trips under is manifest `host_safety.mem_floor_mib` (single owner · plan_26120817
+// D6' · lowering it is not a remedy); the NAS model root is manifest `nas_model_path`. Neither has a code default.
+/// The self-test fixture floor (the field-verified value the manifest records on the unified-memory nodes).
+const FIXTURE_FLOOR_MIB: i64 = 10240; // antipattern-ok: floor-fixture — self-test fixture of the field-verified manifest floor
 pub const HOST_FLOOR_HEADROOM_MIB: i64 = 2048;
 pub const MIN_MEASURE_KV_MIB: i64 = 4096;
 /// Self-test fixture overhead only: production requires a declared overhead.
@@ -123,6 +124,11 @@ fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<String>> {
             "--gpu-memory-utilization",
             float_repr(gmu.float()?),
         );
+    }
+    // The engine flag, not the env: vLLM v0.13.0 added `--attention-backend`, v0.15.0 stopped reading VLLM_ATTENTION_BACKEND.
+    let attention = field(candidate, "attention_backend");
+    if attention.is_truthy() {
+        push(&mut args, "--attention-backend", attention.display_text());
     }
     let gdn = field(candidate, "gdn_prefill_backend");
     if gdn.is_truthy() {
@@ -292,11 +298,6 @@ pub(crate) fn docker_cmd_for(
         cmd.push(OsString::from(&format!("MAX_JOBS={}", jobs)));
     }
 
-    let backend = field(candidate, "attention_backend");
-    if backend.is_truthy() {
-        cmd.push(OsString::from("-e"));
-        cmd.push(joined(&["VLLM_ATTENTION_BACKEND=", &backend.display_text()]).into());
-    }
     if let Some(extra) = candidate.get("extra_env").filter(|extra| extra.is_truthy()) {
         for (key, value) in extra.mapping("items")?.iter() {
             cmd.push(OsString::from("-e"));
@@ -333,7 +334,7 @@ pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[OsString]) 
         ("max_num_batched_tokens", "--max-num-batched-tokens"),
         ("kv_cache_memory_bytes", "--kv-cache-memory-bytes"),
         ("kv_cache_quant", "--kv-cache-dtype"),
-        ("attention_backend", "VLLM_ATTENTION_BACKEND="),
+        ("attention_backend", "--attention-backend"),
         ("moe_backend", "--moe-backend"),
     ]
     .iter()
@@ -991,7 +992,7 @@ pub fn self_test(log_lines: &mut String) -> Result<String, Vec<String>> {
         "unknown",
     );
 
-    let (total, weights, floor) = (124610i64, 52989i64, HOST_FLOOR_MIB);
+    let (total, weights, floor) = (124610i64, 52989i64, FIXTURE_FLOOR_MIB);
     let avail = 119215i64;
     let b = host_floor_gmu_cap(
         Some(0.90),

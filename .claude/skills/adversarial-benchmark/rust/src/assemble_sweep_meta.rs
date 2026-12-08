@@ -798,7 +798,9 @@ fn engine_axes(
     // Attention and MoE backends: the request and the effective choice can differ.
     let attention_measured = scan::attention_backend(engine_log);
     let attention_candidates = scan::attention_candidates(engine_log);
-    let attention_declared_raw = scan::declared_attention_backend(runner);
+    // The recipe yaml `attention-backend:` (the engine flag the explorer now emits · vLLM >= 0.13), else the legacy runner export.
+    let attention_declared_raw = scan::grep_yaml(cfg_text, "attention-backend")
+        .or_else(|| scan::declared_attention_backend(runner));
     let attention = measured_first(
         attention_measured.as_deref(),
         attention_declared_raw.as_deref(),

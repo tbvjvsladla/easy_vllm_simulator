@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "_note": "Tracked conservative substitutes for serving values the explorer could not derive (plan_26120817 D5 · D5'). A substitute is used only when the deterministic source is absent, and every output that carries one marks it provenance=derivation-failed-substitute with this ledger key; it is never a silent default. Each entry names the upstream fact that makes the value conservative. Changing a value is an edit of this tracked file with new evidence. The unified-memory gmu is not here (a code constant, D6) and no discrete gmu is recorded anywhere (D6'''').",
+  "entries": [
+    {
+      "key": "max_model_len",
+      "value": 2048,
+      "applies_to": "context length of a model whose config carries no max_position_embeddings (Phase-1 candidate grid)",
+      "evidence": "vLLM v0.34.0 vllm/config/model.py _get_and_verify_max_len: when config.json carries none of the max-length keys and no --max-model-len is given, vLLM itself assumes default_max_len = 2048 and logs 'Assuming the model's maximum length is 2048'. Using the engine's own assumption cannot exceed what the engine would accept."
+    },
+    {
+      "key": "kv_cache_dtype_bytes",
+      "value": 2,
+      "applies_to": "KV-cache bytes per element when the kv dtype is auto/unset and the checkpoint declares no quantization_config.kv_cache_scheme, or when the kv dtype spelling is not in the shared dtype table",
+      "evidence": "vLLM v0.34.0 vllm/config/cache.py CacheDType: every non-auto entry is a 16-bit (float16, bfloat16) or sub-16-bit quantized format; auto follows the served model dtype, which vllm/config/model.py _resolve_auto_dtype downcasts from float32 to the platform's 16-bit dtype. 2 bytes is therefore an upper bound (over-estimates KV, never under-estimates)."
+    },
+    {
+      "key": "weight_dtype_bytes",
+      "value": 2.0,
+      "applies_to": "bytes per weight of an unquantized serve whose dtype name is absent or not in the shared dtype table",
+      "evidence": "vLLM v0.34.0 vllm/config/model.py ModelDType = auto|half|float16|bfloat16|float|float32 and _resolve_auto_dtype downcasts a float32 config to the platform's 16-bit dtype under auto; an explicit float32 is a table entry (4 bytes). An unknown name under auto is served at 16 bits: 2.0 bytes/weight."
+    }
+  ]
+}

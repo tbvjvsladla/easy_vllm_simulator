@@ -458,7 +458,7 @@ impl GenerateTree {
         isolate_fixture_repo(&base);
         std::fs::create_dir_all(base.join("output/single")).unwrap();
         let mut manifest = format!(
-            "topology: {manifest_topology}\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n"
+            "topology: {manifest_topology}\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\ngpu_memory_model: unified\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n"
         );
         if nodes > 0 {
             manifest.push_str("nodes:\n");

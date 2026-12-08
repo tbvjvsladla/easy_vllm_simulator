@@ -83,12 +83,39 @@ impl<'a> EstimateModel<'a> {
         }
     }
 
-    pub(crate) fn context_cap(self) -> Res<Option<BigInt>> {
-        let value = match self {
-            Self::Parsed(model) => model.max_position_embeddings.value(),
-            Self::Report(report) => report.get("max_position_embeddings")?,
-        };
-        value.is_truthy().then(|| value.int()).transpose()
+    /// The model context vLLM derives and its provenance (`context_length`), `None` when the checkpoint gives none.
+    pub(crate) fn context_cap(self) -> Res<Option<(BigInt, String)>> {
+        match self {
+            Self::Parsed(model) => {
+                let value = model.max_position_embeddings.value();
+                if !value.is_truthy() {
+                    return Ok(None);
+                }
+                let native = value.int()?;
+                Ok(Some(match &model.context_scaling {
+                    Some(scaling) => scaling.apply(&native),
+                    None => {
+                        let source = crate::context_length::native_source(&native);
+                        (native, source)
+                    }
+                }))
+            }
+            Self::Report(report) => {
+                // A parse report carries `derived_max_model_len` only when RoPE changes the context.
+                let derived = report.get("derived_max_model_len")?;
+                if derived.is_truthy() {
+                    let source = report.get("derived_max_model_len_source")?.display_text();
+                    return Ok(Some((derived.int()?, source)));
+                }
+                let value = report.get("max_position_embeddings")?;
+                if !value.is_truthy() {
+                    return Ok(None);
+                }
+                let native = value.int()?;
+                let source = crate::context_length::native_source(&native);
+                Ok(Some((native, source)))
+            }
+        }
     }
 
     pub(crate) fn parameters(self) -> Res<Option<BigInt>> {
@@ -206,7 +233,11 @@ pub(crate) struct Candidate {
     pub(crate) id: Record,
     pub(crate) quantization: Record,
     pub(crate) max_model_len: BigInt,
-    pub(crate) gmu: f64,
+    /// `None` = not emitted: the target vLLM keeps its own default (discrete node, plan_26120817 D6).
+    pub(crate) gmu: Option<f64>,
+    /// Provenance of an explorer-chosen gmu / context (auto grid only; a supplied candidate carries none).
+    pub(crate) gmu_source: Option<String>,
+    pub(crate) max_model_len_source: Option<String>,
 }
 
 impl Candidate {
@@ -218,6 +249,7 @@ impl Candidate {
         let map = value.mapping("get")?;
         let echoed = |key| map.get(key).unwrap_or(ModelValue::NULL).to_record();
         let required = |key| map.get(key).ok_or_else(|| crate::pyexpr::missing_key(key));
+        let gmu = required("gpu_memory_utilization")?;
         Ok(Self {
             id: map.get("id").map_or_else(
                 || index.map_or(Record::Null, |index| string(&format!("r{}", index + 1))),
@@ -225,17 +257,31 @@ impl Candidate {
             ),
             quantization: echoed("quantization"),
             max_model_len: required("max_model_len")?.int()?,
-            gmu: required("gpu_memory_utilization")?.float()?,
+            // An explicit null is a human "leave it to vLLM"; the key itself stays required.
+            gmu: if gmu.is_null() { None } else { Some(gmu.float()?) },
+            gmu_source: None,
+            max_model_len_source: None,
         })
     }
 
     pub(crate) fn into_record(self) -> Members {
-        fields([
+        let mut record = fields([
             ("id", self.id),
             ("quantization", self.quantization),
             ("max_model_len", integer(self.max_model_len)),
-            ("gpu_memory_utilization", f(self.gmu)),
-        ])
+            ("gpu_memory_utilization", self.gmu.map_or(Record::Null, f)),
+        ]);
+        set_sources(&mut record, self.gmu_source.as_deref(), self.max_model_len_source.as_deref());
+        record
+    }
+}
+
+fn set_sources(record: &mut Members, gmu: Option<&str>, context: Option<&str>) {
+    if let Some(source) = gmu {
+        record.set("gmu_source", string(source));
+    }
+    if let Some(source) = context {
+        record.set("max_model_len_source", string(source));
     }
 }
 
@@ -302,6 +348,9 @@ fn divide_by(numerator: f64, denominator: f64) -> Res<f64> {
 
 pub(crate) const OFFLINE_QUANT_WARNING: &str = "offline_quant_on_non_prequantized_checkpoint";
 
+/// The `provenance` of every Phase-1 estimate record (the workflow.md provenance vocabulary: an estimate is not `measured`).
+pub const ESTIMATE_PROVENANCE: &str = "estimate";
+
 pub(crate) struct Estimate {
     pub(crate) candidate: Candidate,
     pub(crate) offline_quant_warning: bool,
@@ -358,7 +407,7 @@ impl Estimate {
                 "max_model_len",
                 integer(candidate.max_model_len.clone()),
             ),
-            ("gpu_memory_utilization", f(candidate.gmu)),
+            ("gpu_memory_utilization", candidate.gmu.map_or(Record::Null, f)),
             ("weight_gib", field(|usage| usage.weight_gib)),
             ("kv_gib", field(|usage| usage.kv_gib)),
             ("overhead_gib", field(|usage| usage.overhead_gib)),
@@ -369,6 +418,13 @@ impl Estimate {
                 Record::Bool(usage.is_some_and(|usage| usage.gate_pass)),
             ),
         ]);
+        set_sources(
+            &mut record,
+            candidate.gmu_source.as_deref(),
+            candidate.max_model_len_source.as_deref(),
+        );
+        // A Phase-1 number is a formula, never a measurement (plan_26120817 stage 2 · 출처 표시).
+        record.set("provenance", string(ESTIMATE_PROVENANCE));
         if self.offline_quant_warning {
             record.set("warning", string(OFFLINE_QUANT_WARNING));
         }
@@ -459,7 +515,7 @@ fn estimate_usage(
         }
         match model {
             EstimateModel::Parsed(model) => {
-                let Some(bpw) = crate::quant_table::estimate_bpw(quant, model.serve_bpw)? else {
+                let Some(bpw) = crate::quant_table::estimate_bpw(quant, model.serve_bpw, model.checkpoint_weight_bits)? else {
                     return Ok(Err(EstimateError::UnknownQuant));
                 };
                 params.float()? * bpw
@@ -497,7 +553,13 @@ fn estimate_usage(
         + framework_overhead();
     let per_device = budget.weight_per_device(weight_bytes)? + float_of_int(&kv_cache)?;
     let used = per_device + float_of_int(&overhead)?;
-    let total_gib = divide_by(used, candidate.gmu)? / GIB as f64;
+    // The gate sizes the device memory the engine would claim: `used / gmu`. With no gmu (discrete, left to vLLM) it is the
+    // bytes the serve needs, `used` itself — the explorer does not assume the upstream default.
+    let claimed = match candidate.gmu {
+        Some(gmu) => divide_by(used, gmu)?,
+        None => used,
+    };
+    let total_gib = claimed / GIB as f64;
     let (headroom_gib, gate_pass) = budget.gate(total_gib)?;
 
     Ok(Ok(EstimateUsage {

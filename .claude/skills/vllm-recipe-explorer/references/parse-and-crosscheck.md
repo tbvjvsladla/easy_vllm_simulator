@@ -97,8 +97,9 @@ bash scripts/crosscheck_model_card.sh --ephemeral-estimate --hf-repo-id <org/nam
 
 - `quantization`: prequantized 면 **native 고정**(`quant_method_native`). 비prequantized 면 `{none, fp8}`
   (비prequantized 체크포인트에 `awq`/`gptq` 를 제안할 땐 **경고 표기** — 런타임 양자화 불가).
-- `max-model-len`: **4096부터 `max_position_embeddings` 까지 2의 거듭제곱**. 미상이면 `[4096, 8192, 16384, 32768]`.
-- `gpu-memory-utilization`: 0.80~0.95(기본 그리드 `[0.85, 0.90, 0.95]`).
+- `max-model-len`: **4096부터 모델 context 까지 2의 거듭제곱**(상한 고정값 없음). 모델 context = `max_position_embeddings` × RoPE factor(vLLM v0.34.0 `_get_and_verify_max_len` 규칙: yarn·llama3·longrope 류는 이미 반영돼 곱하지 않고 Gemma3 은 재조정 없음 · longrope 는 `original_max_position_embeddings`). 원천이 없으면 추적 원장 `.claude/policies/serving_substitute_ledger.json#max_model_len`(vLLM 자체 가정 2048) 1건 + 출처 `derivation-failed-substitute`(plan_26120817 D5).
+- `gpu-memory-utilization`: **랭킹 축이 아니다**(plan_26120817 D6). manifest `gpu_memory_model=unified` → 코드 상수 `gmu_policy::UNIFIED_GMU`(0.90 · 출처 기재) · `discrete` → 미지정(vLLM 기본값에 맡기고 적용값은 엔진 로그 measured) · 사람이 후보/lockset 에 적은 값이 우선. `gpu_memory_model` 부재/미상 = fail-closed(terraforming 초기화 갱신). 독립 `rank_recipes.sh --auto` 는 `--gpu-memory-model unified|discrete` 를 요구한다.
+- KV 원소 바이트: config 선언 `kv_cache_dtype_bytes` > 체크포인트 `quantization_config.kv_cache_scheme.num_bits` > 원장 보수값(출처 기재). 추정 레코드는 `provenance: estimate` 를 단다.
 
 생성 후보를 `candidates.json` 으로 저장 → `recipe.sh estimate --candidates candidates.json`. 결정론 기본 그리드만 쓰려면 `--auto`.
 

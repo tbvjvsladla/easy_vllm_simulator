@@ -60,7 +60,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"dtype is None; defaulting bpw=2.0"
+"dtype is None; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -128,7 +128,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"dtype is empty; defaulting bpw=2.0"
+"dtype is empty; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -196,7 +196,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype ' none '; defaulting bpw=2.0"
+"unknown dtype ' none '; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -264,7 +264,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'null'; defaulting bpw=2.0"
+"unknown dtype 'null'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -332,7 +332,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'AWQ'; defaulting bpw=2.0"
+"unknown dtype 'AWQ'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -400,7 +400,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'GPTQ_MARLIN'; defaulting bpw=2.0"
+"unknown dtype 'GPTQ_MARLIN'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -468,7 +468,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'nvfp4'; defaulting bpw=2.0"
+"unknown dtype 'nvfp4'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -536,7 +536,7 @@ null
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'modelopt_fp8'; defaulting bpw=2.0"
+"unknown dtype 'modelopt_fp8'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -673,7 +673,7 @@ null,
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype 'unknown'; defaulting bpw=2.0"
+"unknown dtype 'unknown'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -742,7 +742,7 @@ null,
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype '\u0345FP8'; defaulting bpw=2.0"
+"unknown dtype '\u0345FP8'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -811,7 +811,7 @@ null,
 "value": {
 "__tuple__": [
 2.0,
-"unknown dtype '\u0130NT8'; defaulting bpw=2.0"
+"unknown dtype '\u0130NT8'; substitute bpw=2.0 (derivation-failed-substitute(serving_substitute_ledger.json#weight_dtype_bytes))"
 ]
 },
 "stdout": "",
@@ -1472,8 +1472,9 @@ null
 ],
 "kwargs": {},
 "expected": {
-"kind": "value",
-"value": 0.5,
+"kind": "exception",
+"type": "ValueError",
+"message": "'compressed-tensors' bytes per weight are the checkpoint's quantization_config.config_groups.*.weights.num_bits \u2014 no table value (estimate it from the pre-quantized checkpoint)",
 "stdout": "",
 "stderr": ""
 }
@@ -1799,6 +1800,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -2051,6 +2053,7 @@ null
 "estimated_total_gib": 34.570159647199844,
 "headroom_gib": 45.429840352800156,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 16,
 "kv_layers_source": "num_full_attention_layers"
 },
@@ -2282,6 +2285,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "num_params_unknown"
 },
 "stdout": "",
@@ -2485,6 +2489,7 @@ null
 "estimated_total_gib": 11.419015725453695,
 "headroom_gib": 68.58098427454631,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -2740,6 +2745,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "native_weight_bytes_unknown"
 },
 "stdout": "",
@@ -2986,6 +2992,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "num_params_unknown"
 },
 "stdout": "",
@@ -3235,6 +3242,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -3493,6 +3501,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -3751,6 +3760,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -4009,6 +4019,7 @@ null
 "estimated_total_gib": 12.780449390411377,
 "headroom_gib": 67.21955060958862,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 12,
 "kv_layers_source": "num_full_attention_layers"
 },
@@ -4267,6 +4278,7 @@ null
 "estimated_total_gib": 12.224893834855822,
 "headroom_gib": 67.77510616514418,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 8,
 "kv_layers_source": "num_full_attention_layers"
 },
@@ -4522,6 +4534,7 @@ null
 "estimated_total_gib": 1.1175870895385743e+41,
 "headroom_gib": -1.1175870895385743e+41,
 "gate_pass": false,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -4727,6 +4740,7 @@ null
 "estimated_total_gib": 9.349410004085964,
 "headroom_gib": 70.65058999591403,
 "gate_pass": true,
+"provenance": "estimate",
 "warning": "offline_quant_on_non_prequantized_checkpoint",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
@@ -4772,6 +4786,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "unknown_quant_method",
 "note": "quant \ud14c\uc774\ube14 \ubbf8\ub4f1\ub85d \u2260 vLLM \ubbf8\uc9c0\uc6d0 \u2014 vLLM \uc18c\uc2a4/HF \uce74\ub4dc\ub85c \uc678\ubd80 \ud655\uc778 \ud544\uc694(HITL surface)"
 },
@@ -4816,6 +4831,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -4860,6 +4876,7 @@ null
 "estimated_total_gib": 11.419015725453695,
 "headroom_gib": 68.58098427454631,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -4904,6 +4921,7 @@ null
 "estimated_total_gib": 5.732807848188612,
 "headroom_gib": 74.26719215181139,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -4980,6 +4998,7 @@ null
 "estimated_total_gib": -102.77114152908325,
 "headroom_gib": 182.77114152908325,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -5009,7 +5028,7 @@ null
 "expected": {
 "kind": "exception",
 "type": "KeyError",
-"message": "'max_model_len'",
+"message": "'gpu_memory_utilization'",
 "stdout": "",
 "stderr": ""
 }
@@ -5260,7 +5279,8 @@ null
 "operation": "rank_recipes.auto_candidates",
 "args": [
 {},
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -5269,146 +5289,18 @@ null
 {
 "id": "r1",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"max_model_len": 2048,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derivation-failed-substitute(serving_substitute_ledger.json#max_model_len) \u00b7 config has no max_position_embeddings"
 },
 {
 "id": "r2",
-"quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r3",
-"quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r4",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r5",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r6",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r7",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r8",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r9",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r10",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r11",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r12",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r13",
 "quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r14",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r15",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r16",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r17",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r18",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r19",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r20",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r21",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r22",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r23",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r24",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
+"max_model_len": 2048,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derivation-failed-substitute(serving_substitute_ledger.json#max_model_len) \u00b7 config has no max_position_embeddings"
 }
 ],
 "stdout": "",
@@ -5428,7 +5320,8 @@ null
 "prequantized": false,
 "serve_bpw": 2.0
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -5438,217 +5331,97 @@ null
 "id": "r1",
 "quantization": "none",
 "max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r2",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r3",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
+"max_model_len": 16384,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r4",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
+"max_model_len": 32768,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r5",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
+"max_model_len": 65536,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r6",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
+"max_model_len": 131072,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r7",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
+"quantization": "fp8",
+"max_model_len": 4096,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r8",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
+"quantization": "fp8",
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r9",
-"quantization": "none",
+"quantization": "fp8",
 "max_model_len": 16384,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r10",
-"quantization": "none",
+"quantization": "fp8",
 "max_model_len": 32768,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r11",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
+"quantization": "fp8",
+"max_model_len": 65536,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r12",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r13",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r14",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r15",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r16",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r17",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r18",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r19",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r20",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r21",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r22",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r23",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r24",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r25",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r26",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r27",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r28",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r29",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r30",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r31",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r32",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r33",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r34",
 "quantization": "fp8",
 "max_model_len": 131072,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r35",
-"quantization": "fp8",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r36",
-"quantization": "fp8",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 }
 ],
 "stdout": "",
@@ -5669,7 +5442,8 @@ null
 "serve_bpw": 2.0,
 "num_full_attention_layers": 16
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -5679,217 +5453,97 @@ null
 "id": "r1",
 "quantization": "none",
 "max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r2",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r3",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
+"max_model_len": 16384,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r4",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
+"max_model_len": 32768,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r5",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
+"max_model_len": 65536,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r6",
 "quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
+"max_model_len": 131072,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r7",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
+"quantization": "fp8",
+"max_model_len": 4096,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r8",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
+"quantization": "fp8",
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r9",
-"quantization": "none",
+"quantization": "fp8",
 "max_model_len": 16384,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r10",
-"quantization": "none",
+"quantization": "fp8",
 "max_model_len": 32768,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r11",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
+"quantization": "fp8",
+"max_model_len": 65536,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r12",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r13",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r14",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r15",
-"quantization": "none",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r16",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r17",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r18",
-"quantization": "none",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r19",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r20",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r21",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r22",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r23",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r24",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r25",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r26",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r27",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r28",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r29",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r30",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r31",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r32",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r33",
-"quantization": "fp8",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r34",
 "quantization": "fp8",
 "max_model_len": 131072,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r35",
-"quantization": "fp8",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r36",
-"quantization": "fp8",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 }
 ],
 "stdout": "",
@@ -5910,7 +5564,8 @@ null
 "serve_bpw": 2.0,
 "quant_method_native": "awq"
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -5920,109 +5575,49 @@ null
 "id": "r1",
 "quantization": "awq",
 "max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r2",
 "quantization": "awq",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r3",
 "quantization": "awq",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
+"max_model_len": 16384,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r4",
 "quantization": "awq",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
+"max_model_len": 32768,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r5",
 "quantization": "awq",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
+"max_model_len": 65536,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 },
 {
 "id": "r6",
 "quantization": "awq",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r7",
-"quantization": "awq",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r8",
-"quantization": "awq",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r9",
-"quantization": "awq",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r10",
-"quantization": "awq",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r11",
-"quantization": "awq",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r12",
-"quantization": "awq",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r13",
-"quantization": "awq",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r14",
-"quantization": "awq",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r15",
-"quantization": "awq",
-"max_model_len": 65536,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r16",
-"quantization": "awq",
 "max_model_len": 131072,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r17",
-"quantization": "awq",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r18",
-"quantization": "awq",
-"max_model_len": 131072,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
 }
 ],
 "stdout": "",
@@ -6042,7 +5637,8 @@ null
 "prequantized": false,
 "serve_bpw": 2.0
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -6052,37 +5648,17 @@ null
 "id": "r1",
 "quantization": "none",
 "max_model_len": 1024,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=1024)"
 },
 {
 "id": "r2",
-"quantization": "none",
-"max_model_len": 1024,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r3",
-"quantization": "none",
-"max_model_len": 1024,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r4",
 "quantization": "fp8",
 "max_model_len": 1024,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r5",
-"quantization": "fp8",
-"max_model_len": 1024,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r6",
-"quantization": "fp8",
-"max_model_len": 1024,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=1024)"
 }
 ],
 "stdout": "",
@@ -6102,7 +5678,8 @@ null
 "prequantized": false,
 "serve_bpw": 2.0
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -6111,146 +5688,18 @@ null
 {
 "id": "r1",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"max_model_len": 2048,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derivation-failed-substitute(serving_substitute_ledger.json#max_model_len) \u00b7 config has no max_position_embeddings"
 },
 {
 "id": "r2",
-"quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r3",
-"quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r4",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r5",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r6",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r7",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r8",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r9",
-"quantization": "none",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r10",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r11",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r12",
-"quantization": "none",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r13",
 "quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r14",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r15",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r16",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r17",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r18",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r19",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r20",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r21",
-"quantization": "fp8",
-"max_model_len": 16384,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r22",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r23",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r24",
-"quantization": "fp8",
-"max_model_len": 32768,
-"gpu_memory_utilization": 0.95
+"max_model_len": 2048,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derivation-failed-substitute(serving_substitute_ledger.json#max_model_len) \u00b7 config has no max_position_embeddings"
 }
 ],
 "stdout": "",
@@ -6270,7 +5719,8 @@ null
 "prequantized": false,
 "serve_bpw": 2.0
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -6280,73 +5730,33 @@ null
 "id": "r1",
 "quantization": "none",
 "max_model_len": 4096,
-"gpu_memory_utilization": 0.85
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=8192)"
 },
 {
 "id": "r2",
 "quantization": "none",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
+"max_model_len": 8192,
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=8192)"
 },
 {
 "id": "r3",
-"quantization": "none",
+"quantization": "fp8",
 "max_model_len": 4096,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=8192)"
 },
 {
 "id": "r4",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r5",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r6",
-"quantization": "none",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r7",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r8",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r9",
-"quantization": "fp8",
-"max_model_len": 4096,
-"gpu_memory_utilization": 0.95
-},
-{
-"id": "r10",
 "quantization": "fp8",
 "max_model_len": 8192,
-"gpu_memory_utilization": 0.85
-},
-{
-"id": "r11",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.9
-},
-{
-"id": "r12",
-"quantization": "fp8",
-"max_model_len": 8192,
-"gpu_memory_utilization": 0.95
+"gpu_memory_utilization": 0.9,
+"gmu_source": "code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices)",
+"max_model_len_source": "derived(config max_position_embeddings=8192)"
 }
 ],
 "stdout": "",
@@ -6366,7 +5776,8 @@ null
 "prequantized": false,
 "serve_bpw": 2.0
 },
-1
+1,
+"unified"
 ],
 "kwargs": {},
 "expected": {
@@ -6460,6 +5871,7 @@ null
 "estimated_total_gib": 11.419015725453695,
 "headroom_gib": 68.58098427454631,
 "gate_pass": true,
+"provenance": "estimate",
 "warning": "offline_quant_on_non_prequantized_checkpoint",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
@@ -6475,6 +5887,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -6489,6 +5902,7 @@ null
 "estimated_total_gib": 23.836650053660076,
 "headroom_gib": 56.16334994633992,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 }
@@ -6506,6 +5920,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -6520,6 +5935,7 @@ null
 "estimated_total_gib": 23.836650053660076,
 "headroom_gib": 56.16334994633992,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -6534,6 +5950,7 @@ null
 "estimated_total_gib": 11.419015725453695,
 "headroom_gib": 68.58098427454631,
 "gate_pass": true,
+"provenance": "estimate",
 "warning": "offline_quant_on_non_prequantized_checkpoint",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
@@ -6591,6 +6008,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -6605,6 +6023,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 }
@@ -6622,6 +6041,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -6636,6 +6056,7 @@ null
 "estimated_total_gib": 15.558227168189154,
 "headroom_gib": 64.44177283181085,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 32,
 "kv_layers_source": "num_hidden_layers"
 }
@@ -6687,6 +6108,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "unknown_quant_method",
 "note": "quant \ud14c\uc774\ube14 \ubbf8\ub4f1\ub85d \u2260 vLLM \ubbf8\uc9c0\uc6d0 \u2014 vLLM \uc18c\uc2a4/HF \uce74\ub4dc\ub85c \uc678\ubd80 \ud655\uc778 \ud544\uc694(HITL surface)"
 }
@@ -6703,6 +6125,7 @@ null
 "estimated_total_gib": null,
 "headroom_gib": null,
 "gate_pass": false,
+"provenance": "estimate",
 "error": "unknown_quant_method",
 "note": "quant \ud14c\uc774\ube14 \ubbf8\ub4f1\ub85d \u2260 vLLM \ubbf8\uc9c0\uc6d0 \u2014 vLLM \uc18c\uc2a4/HF \uce74\ub4dc\ub85c \uc678\ubd80 \ud655\uc778 \ud544\uc694(HITL surface)"
 }
@@ -6947,6 +6370,152 @@ Infinity
 "expected": {
 "kind": "value",
 "value": "========================================================================\nvLLM Recipe Ranking \u2014 \ubaa8\ub378\n========================================================================\nmodel_id     : \ubaa8\ub378\nnum_params   : 8,000,000,000\nbudget (GiB) : 80.00   safety_margin: 0.90   hard-gate: 72.00 GiB\ntensor_parallel_size: 1\nwarnings:\n  - \uccab \uacbd\uace0\n  - \ub458\uc9f8\n------------------------------------------------------------------------\nid     quant               max_len   gmu     est_vram_gib   headroom_gib   verdict\n-----  ------------------  --------  ------  -------------  -------------  -------\nr1     fp8                 32768     0.90    30.00          50.00          PASS   \n  --------------------------------------------------------------------\nf      fp8                 32768     0.90    ERR            -              FAIL(!)\n------------------------------------------------------------------------\nrecipe warnings (\uacb0\uc815\ub860 \uacc4\uce35):\n  ! f quant=fp8: offline_quant_on_non_prequantized_checkpoint\n    (awq/gptq \ub958\ub294 \uc0ac\uc804\uc591\uc790\ud654 \uccb4\ud06c\ud3ec\uc778\ud2b8 \ud544\uc218 \u2014 \uc774 \ube44prequantized \ubaa8\ub378\uc5d0 \uc9c0\uc815 \uc2dc `vllm serve` \uc2e4\ud328 \uac00\ub2a5. fp8\u00b7bitsandbytes \ub294 \uc628\ub77c\uc778 \uac00\ub2a5.)\n------------------------------------------------------------------------\nPASS: 1 / 1 candidates\ntop recipe: r1 (quant=fp8, max_len=32768, gmu=0.90, headroom=50.00 GiB)\n========================================================================",
+"stdout": "",
+"stderr": ""
+}
+},
+{
+"id": "255",
+"operation": "rank_recipes.auto_candidates",
+"args": [
+{
+"num_hidden_layers": 32,
+"num_key_value_heads": 8,
+"head_dim": 128,
+"max_position_embeddings": 131072,
+"num_params": 8000000000,
+"prequantized": false,
+"serve_bpw": 2.0
+},
+1,
+"discrete"
+],
+"kwargs": {},
+"expected": {
+"kind": "value",
+"value": [
+{
+"id": "r1",
+"quantization": "none",
+"max_model_len": 4096,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r2",
+"quantization": "none",
+"max_model_len": 8192,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r3",
+"quantization": "none",
+"max_model_len": 16384,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r4",
+"quantization": "none",
+"max_model_len": 32768,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r5",
+"quantization": "none",
+"max_model_len": 65536,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r6",
+"quantization": "none",
+"max_model_len": 131072,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r7",
+"quantization": "fp8",
+"max_model_len": 4096,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r8",
+"quantization": "fp8",
+"max_model_len": 8192,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r9",
+"quantization": "fp8",
+"max_model_len": 16384,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r10",
+"quantization": "fp8",
+"max_model_len": 32768,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r11",
+"quantization": "fp8",
+"max_model_len": 65536,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+},
+{
+"id": "r12",
+"quantization": "fp8",
+"max_model_len": 131072,
+"gpu_memory_utilization": null,
+"gmu_source": "upstream-default(discrete: not emitted \u00b7 the applied value is measured from the engine log)",
+"max_model_len_source": "derived(config max_position_embeddings=131072)"
+}
+],
+"stdout": "",
+"stderr": ""
+}
+},
+{
+"id": "256",
+"operation": "rank_recipes.auto_candidates",
+"args": [
+{
+"num_hidden_layers": 32,
+"num_key_value_heads": 8,
+"head_dim": 128,
+"max_position_embeddings": 131072,
+"num_params": 8000000000,
+"prequantized": false,
+"serve_bpw": 2.0
+},
+1,
+null
+],
+"kwargs": {},
+"expected": {
+"kind": "exception",
+"type": "ValueError",
+"message": "[recipe] FAIL: manifest gpu_memory_model=\"None\" \u2014 unified|discrete \uac00 \uc544\ub2c8\ub2e4. gmu\u00b7\ub514\ubc14\uc774\uc2a4 \uba54\ubaa8\ub9ac \ud310\uc815\uc758 \uad8c\uc704\uac00 \uc5c6\ub2e4(\ucd94\uce21 \u2717 \u00b7 /proc/meminfo\u00b7GPU \uc774\ub984\uc73c\ub85c \uba54\uc6b0\uc9c0 \uc54a\ub294\ub2e4). terraforming_node \ucd08\uae30\ud654 \uac31\uc2e0\uc73c\ub85c gpu_memory_model \uc744 \ucc44\uc6b4 \ub4a4 \ub2e4\uc2dc \uc2e4\ud589\ud558\ub77c(plan_26120817 D6'' \u00b7 fail-closed).",
 "stdout": "",
 "stderr": ""
 }

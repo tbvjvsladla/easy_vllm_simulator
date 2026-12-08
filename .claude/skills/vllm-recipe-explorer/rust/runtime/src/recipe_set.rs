@@ -470,12 +470,15 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &str) -> Res<S
     if !kv_bytes.is_null() {
         lines.push(line("# gpu-memory-utilization = startup free-memory 게이트(기동 전 free ≥ ceil(total×gmu) · 통합메모리 ≤0.90) + 총량 cap 은 관측된 작용(한 셀 관측 · 유효맥락 kv-clamp.md §1 · vLLM 소스에서 기전 미확정); 실제 KV·이식성은 kv-cache-memory-bytes 절대 클램프가 제어"));
     }
-    lines.push(
-        Message::new()
-            .lit("gpu-memory-utilization: ")
-            .field(gmu)
-            .done(),
-    );
+    // A null gmu is "leave it to the target vLLM" (discrete node, plan_26120817 D6): no line, so vLLM applies its own default.
+    if !gmu.is_null() {
+        lines.push(
+            Message::new()
+                .lit("gpu-memory-utilization: ")
+                .field(gmu)
+                .done(),
+        );
+    }
     lines.push(
         Message::new()
             .lit("max-model-len: ")
@@ -526,7 +529,10 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &str) -> Res<S
             );
         }
     }
+    // attention-backend is the engine flag: vLLM v0.13.0 added `--attention-backend` and v0.15.0 dropped the
+    // `VLLM_ATTENTION_BACKEND` env (v0.34.0 `vllm/envs.py` no longer reads it — an unread env is only a warning there).
     for (key, flag, is_bool) in [
+        ("attention_backend", "attention-backend", false),
         ("moe_backend", "moe-backend", false),
         ("gdn_prefill_backend", "gdn-prefill-backend", false),
         ("max_num_batched_tokens", "max-num-batched-tokens", false),
@@ -626,7 +632,6 @@ fn render_sh(name: &str, recipe: ModelValue<'_>) -> Res<String> {
             recipe.get(key)
         }
     };
-    let attention = field("attention_backend")?;
     let tool_parser = field("tool_call_parser")?;
     let reasoning_parser = field("reasoning_parser")?;
     let mut lines: Vec<String> = vec![line("#!/bin/bash")];
@@ -652,16 +657,6 @@ fn render_sh(name: &str, recipe: ModelValue<'_>) -> Res<String> {
         "if [ -f /app/configs/arm_patch.sh ]; then source /app/configs/arm_patch.sh; fi",
     ));
     lines.push(line(""));
-    if !attention.is_null() {
-        lines.push(line("# attention backend 고정"));
-        lines.push(
-            Message::new()
-                .lit("export VLLM_ATTENTION_BACKEND=")
-                .field(attention)
-                .done(),
-        );
-        lines.push(line(""));
-    }
     let env_pairs = serve_env_field_pairs(field("serve_env")?);
     if !env_pairs.is_empty() {
         lines.push(line("# 선언된 서빙 env (recipe.serve_env)"));

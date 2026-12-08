@@ -44,7 +44,7 @@ pub const QUANT_BYTES_PER_WEIGHT: [(&str, f64); 30] = [
 ];
 
 /// `VLLM_QUANT_BYTES`: vLLM `--quantization` flag (lower-case) to bytes per weight; `None` = use the caller's dtype weight.
-pub const VLLM_QUANT_BYTES: [(&str, Option<f64>); 27] = [
+pub const VLLM_QUANT_BYTES: [(&str, Option<f64>); 26] = [
     ("none", None),
     ("null", None),
     ("", None),
@@ -55,7 +55,6 @@ pub const VLLM_QUANT_BYTES: [(&str, Option<f64>); 27] = [
     ("int4", Some(0.5)),
     ("mxfp4", Some(0.5)),
     ("nvfp4", Some(0.5)),
-    ("compressed-tensors", Some(0.5)),
     ("awq_marlin", Some(0.5)),
     ("gptq_marlin", Some(0.5)),
     ("marlin", Some(0.5)),
@@ -88,21 +87,7 @@ pub const OFFLINE_ONLY_QUANT: [&str; 7] = [
 /// `FRAMEWORK_OVERHEAD_BYTES`: resident framework overhead (~500 MB).
 pub const FRAMEWORK_OVERHEAD_BYTES: i64 = 500_000_000;
 
-/// `DTYPE_BPW`: on-disk / serve dtype name to bytes per weight.
-pub const DTYPE_BPW: [(&str, f64); 12] = [
-    ("float32", 4.0),
-    ("fp32", 4.0),
-    ("f32", 4.0),
-    ("float16", 2.0),
-    ("fp16", 2.0),
-    ("f16", 2.0),
-    ("bfloat16", 2.0),
-    ("bf16", 2.0),
-    ("float8_e4m3fn", 1.0),
-    ("float8", 1.0),
-    ("fp8", 1.0),
-    ("f8", 1.0),
-];
+/// `DTYPE_BPW` is no longer a table of its own: the name plane of `crate::dtype_bytes::DTYPE_BITS` answers it (plan_26120817 · D12).
 
 /// Quantization methods vLLM registers whose bytes per weight are not one number (plan_26111708 B L9). `modelopt_mixed` is
 /// ModelOpt MIXED_PRECISION: a per-layer `quant_algo` (FP8, NVFP4, W4A16_NVFP4, MXFP8, ...) read from
@@ -146,6 +131,7 @@ fn known_flags() -> String {
     let mut names: Vec<&str> = VLLM_QUANT_BYTES
         .iter()
         .map(|&(name, _)| name)
+        .chain(CHECKPOINT_BITS_QUANT)
         .filter(|name| !name.is_empty())
         .collect();
     names.sort_unstable();
@@ -156,9 +142,32 @@ fn known_flags() -> String {
     format!("[{}]", shown.join(", "))
 }
 
+/// Methods whose bytes per weight are the checkpoint's own declaration, not one table number (plan_26120817 stage 2):
+/// compressed-tensors stores `quantization_config.config_groups.*.weights.num_bits` (W4A16, W8A8, NVFP4 ... all share the flag).
+/// It replaced the hand row `("compressed-tensors", Some(0.5))`, which assumed W4 for every checkpoint.
+pub const CHECKPOINT_BITS_QUANT: [&str; 1] = ["compressed-tensors"];
+
+fn is_checkpoint_bits_quant(quant: &Record) -> Res<bool> {
+    if matches!(quant, Record::Null) {
+        return Ok(false);
+    }
+    Ok(stripped_lower(quant)?
+        .as_deref()
+        .is_some_and(|key| CHECKPOINT_BITS_QUANT.contains(&key)))
+}
+
 /// `vllm_quant_bpw(quant, serve_bpw)`: the flag's bytes per weight, or `serve_bpw` (returned as it is, whatever it is)
 /// for no flag and for the `none`/`null`/empty flags; an unknown flag is a `ValueError`.
 pub fn vllm_quant_bpw(quant: &Record, serve_bpw: &Record) -> Res<Record> {
+    if is_checkpoint_bits_quant(quant)? {
+        return Err(Error::new(
+            ErrorKind::Value,
+            format!(
+                "{} bytes per weight are the checkpoint's quantization_config.config_groups.*.weights.num_bits — no table value (estimate it from the pre-quantized checkpoint)",
+                quant.repr()
+            ),
+        ));
+    }
     match quant_entry(quant)? {
         None => {
             let shown = quant.repr();
@@ -187,7 +196,16 @@ fn quant_entry(quant: &Record) -> Res<Option<Option<f64>>> {
     })
 }
 
-pub(crate) fn estimate_bpw(quant: &Record, serve_bpw: f64) -> Res<Option<f64>> {
+/// Bytes per weight of a candidate quantization for a parsed model; a checkpoint-bits method reads the checkpoint's
+/// `config_groups` width (`None` when the checkpoint declares none).
+pub(crate) fn estimate_bpw(
+    quant: &Record,
+    serve_bpw: f64,
+    checkpoint_weight_bits: Option<u32>,
+) -> Res<Option<f64>> {
+    if is_checkpoint_bits_quant(quant)? {
+        return Ok(checkpoint_weight_bits.map(|bits| f64::from(bits) / 8.0));
+    }
     Ok(quant_entry(quant)?.map(|entry| entry.unwrap_or(serve_bpw)))
 }
 
@@ -233,14 +251,14 @@ pub fn dtype_bpw(dtype: &Record) -> Res<Record> {
 
 pub(crate) fn dtype_bpw_parts(dtype: &Record) -> Res<(f64, Option<String>)> {
     if matches!(dtype, Record::Null) {
-        return Ok(resolve_dtype(None, || dtype.repr()));
+        return resolve_dtype(None, || dtype.repr());
     }
     let normalized = stripped_lower(dtype)?;
     // An argv surrogate cannot match a known dtype.
-    Ok(match normalized.as_deref() {
+    match normalized.as_deref() {
         Some(key) => resolve_dtype(Some(key), || dtype.repr()),
         None => unknown_dtype(dtype.repr()),
-    })
+    }
 }
 
 pub(crate) fn dtype_bpw_field(
@@ -251,7 +269,7 @@ pub(crate) fn dtype_bpw_field(
         ModelValue::Native(value) => dtype_bpw_value(value),
         ModelValue::Wire(value) => {
             if dtype.is_null() {
-                return Ok(resolve_dtype(None, || value.repr()));
+                return resolve_dtype(None, || value.repr());
             }
             let text = dtype.text().ok_or_else(|| {
                 Error::new(
@@ -260,10 +278,10 @@ pub(crate) fn dtype_bpw_field(
                 )
             })?;
             let key = text.as_str().map(|text| text.trim().to_lowercase());
-            Ok(match key.as_deref() {
+            match key.as_deref() {
                 Some(key) => resolve_dtype(Some(key), || value.repr()),
                 None => unknown_dtype(value.repr()),
-            })
+            }
         }
     }
 }
@@ -282,27 +300,35 @@ pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
             ));
         }
     };
-    Ok(resolve_dtype(key.as_deref(), || {
-        Record::from(dtype.clone()).repr()
-    }))
+    resolve_dtype(key.as_deref(), || Record::from(dtype.clone()).repr())
 }
 
-fn resolve_dtype(key: Option<&str>, repr: impl FnOnce() -> String) -> (f64, Option<String>) {
+fn resolve_dtype(key: Option<&str>, repr: impl FnOnce() -> String) -> Res<(f64, Option<String>)> {
     match key {
-        None => (2.0, Some("dtype is None; defaulting bpw=2.0".to_string())),
-        Some("") => (2.0, Some("dtype is empty; defaulting bpw=2.0".to_string())),
-        Some(key) => match DTYPE_BPW.iter().find(|(name, _)| key == *name) {
-            Some(&(_, bpw)) => (bpw, None),
+        None => substituted("dtype is None"),
+        Some("") => substituted("dtype is empty"),
+        Some(key) => match crate::dtype_bytes::name_bits(key) {
+            Some(bits) => Ok((f64::from(bits) / 8.0, None)),
             None => unknown_dtype(repr()),
         },
     }
 }
 
-fn unknown_dtype(repr: String) -> (f64, Option<String>) {
-    (
-        2.0,
-        Some(format!("unknown dtype {repr}; defaulting bpw=2.0")),
-    )
+fn unknown_dtype(repr: String) -> Res<(f64, Option<String>)> {
+    substituted(&format!("unknown dtype {repr}"))
+}
+
+/// An underivable serve dtype takes the tracked conservative substitute and says so in the warning (plan_26120817 D5').
+fn substituted(what: &str) -> Res<(f64, Option<String>)> {
+    let substitute = crate::serving_substitute::lookup("weight_dtype_bytes")
+        .map_err(|message| Error::new(ErrorKind::Runtime, message))?;
+    let bpw = substitute
+        .as_f64()
+        .map_err(|message| Error::new(ErrorKind::Runtime, message))?;
+    Ok((
+        bpw,
+        Some(format!("{what}; substitute bpw={bpw:?} ({})", substitute.source)),
+    ))
 }
 
 /// The constants as the original module exposes them (names, values, key order); `OFFLINE_ONLY_QUANT` as a sorted array.
@@ -319,7 +345,7 @@ pub fn constants() -> Members {
     let all = json!({
         "QUANT_BYTES_PER_WEIGHT": Value::Object(table(&QUANT_BYTES_PER_WEIGHT)),
         "VLLM_QUANT_BYTES": Value::Object(vllm),
-        "DTYPE_BPW": Value::Object(table(&DTYPE_BPW)),
+        "DTYPE_BPW": Value::Object(table(&crate::dtype_bytes::name_rows().collect::<Vec<_>>())),
         "FRAMEWORK_OVERHEAD_BYTES": FRAMEWORK_OVERHEAD_BYTES,
         "OFFLINE_ONLY_QUANT": OFFLINE_ONLY_QUANT,
     });

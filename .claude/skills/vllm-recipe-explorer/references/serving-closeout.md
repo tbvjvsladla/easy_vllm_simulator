@@ -55,7 +55,7 @@ run_trial(candidate)            # docker run -d → /health 200 폴링 → funct
   수행하고 **검색어·URL·일자를 testlog "탐색 증거" 섹션에 기록** — ⑤ 수행·기록 없이 "이 조합은 불가" 부정 보고 금지
   (egress-restricted 서브 = ⑤ 생략 + 증상 상향 · egress-online+위임 서브 = ⑤ 자율 수행). ①–⑤ 로도 미해소면 그제서야 Model-C HITL.
 - **수렴 시**: `configs/<name>.yaml`(VRAM 분해 주석 + `max-num-seqs`·`kv-cache-memory-bytes`·`kv-cache-dtype`),
-  `configs/<name>.sh`(`VLLM_ATTENTION_BACKEND` export + tool/reasoning 파서 플래그), `envs/.env.<name>` 생성.
+  `configs/<name>.sh`(tool/reasoning 파서 플래그 · attention backend 는 yaml `attention-backend:` = 엔진 플래그 — vLLM v0.13.0 도입 · v0.15.0 부터 `VLLM_ATTENTION_BACKEND` env 미판독), `envs/.env.<name>` 생성.
 - **미수렴(cap 소진/infeasible/unknown)** → **Model-C HITL** 보고: 증거 simlog 경로 제시, 비0 종료(3).
 - **증거 발행**: `docs/simlog/<run_id>/` 에 `trialNN_vllm.log`·`_profile.json`·`_candidate.yaml`·`_smoke.json`,
   `correction_history.jsonl`, `run_summary.json`. 빌드/검증 판정은 `docs/testlog/` 에 별도 기록(`.claude/rules/docs.md`).
