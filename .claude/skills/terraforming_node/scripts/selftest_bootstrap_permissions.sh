@@ -1,5 +1,5 @@
 #!/bin/bash
-# The `selftest_bootstrap_permissions` suite through its node-local Rust executable (`terraforming_node/rust`, binary `selftest_bootstrap_permissions`; the
+# The `selftest_bootstrap_permissions` suite through its node-local Rust executable (`terraforming_node/rust-main`, binary `selftest_bootstrap_permissions`; the
 # port of `selftest_bootstrap_permissions.py`, plan_26111615). Offline fixtures only. Installation and build are explicit operations
 # (`build_rust_packages.sh`); a missing or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance). There is no
 # Python route.
@@ -8,7 +8,7 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
 SDIR="$(cd "$SDIR_RAW" && pwd)"
-BIN="${TERRAFORMING_BIN_DIR:-$SDIR/../rust/target/release}/selftest_bootstrap_permissions"
+BIN="${TERRAFORMING_BIN_DIR:-$SDIR/../rust-main/target/release}/selftest_bootstrap_permissions"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[selftest_bootstrap_permissions] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[selftest_bootstrap_permissions] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/build_rust_packages.sh" >&2

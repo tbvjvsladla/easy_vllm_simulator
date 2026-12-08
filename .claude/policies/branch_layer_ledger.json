@@ -20273,12 +20273,12 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/checks/library_access_checks.rs"
+          "file": ".claude/skills/terraforming_node/rust-main/checks/library_access_checks.rs"
         },
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/checks/install_request_owner.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/install_request_owner.rs",
           "provenance": "agent-judged"
         },
         {
@@ -20320,29 +20320,29 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.help",
           "provenance": "agent-judged"
         },
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.invoke.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.invoke.help",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.invoke.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.invoke.usage",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
         },
         {
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.runners.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.runners.help",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.runners.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.runners.usage",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20350,7 +20350,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/agent_control.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/agent_control.usage",
           "provenance": "agent-judged"
         },
         {
@@ -20369,11 +20369,11 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/audit_session_ssh.help"
+          "file": ".claude/skills/terraforming_node/rust-main/help/audit_session_ssh.help"
         },
         {
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/audit_session_ssh.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/audit_session_ssh.usage",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
@@ -20572,12 +20572,12 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/bootstrap_canary.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/bootstrap_canary.help",
           "provenance": "agent-judged"
         },
         {
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/bootstrap_canary.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/bootstrap_canary.usage",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
@@ -20607,12 +20607,12 @@
         },
         {
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/library_access.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/library_access.help",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/library_access.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/library_access.usage",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20630,7 +20630,7 @@
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/publish_install_request.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/publish_install_request.help",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20639,7 +20639,7 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/publish_install_request.usage"
+          "file": ".claude/skills/terraforming_node/rust-main/help/publish_install_request.usage"
         },
         {
           "provenance": "agent-judged",
@@ -20693,24 +20693,24 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/relay.help"
+          "file": ".claude/skills/terraforming_node/rust-main/help/relay.help"
         },
         {
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/relay.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/relay.usage",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/render_sub_env.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/render_sub_env.help",
           "provenance": "agent-judged"
         },
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/help/render_sub_env.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/render_sub_env.usage",
           "provenance": "agent-judged"
         },
         {
@@ -20729,10 +20729,10 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.help"
+          "file": ".claude/skills/terraforming_node/rust-main/help/staleness_gate.help"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/staleness_gate.usage",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20746,7 +20746,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/src/agent_control.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/agent_control.rs",
           "provenance": "agent-judged"
         },
         {
@@ -20758,7 +20758,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/src/audit_ssh.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/audit_ssh.rs",
           "provenance": "agent-judged"
         },
         {
@@ -20794,7 +20794,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/src/bootstrap_canary.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
           "provenance": "agent-judged"
         },
         {
@@ -20810,7 +20810,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/library_access.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20822,7 +20822,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/publish_install_request.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/publish_install_request.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20836,11 +20836,11 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/src/relay/cli.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cli.rs",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/relay/core.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/core.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20849,7 +20849,7 @@
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "provenance": "agent-judged",
-          "file": ".claude/skills/terraforming_node/rust/src/render_sub_env.rs"
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs"
         },
         {
           "verdict": "common_promote",
@@ -20858,13 +20858,13 @@
           "file": ".claude/skills/terraforming_node/rust/src/seed_journal.rs"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/selftests/sub_hint_write_scopes.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/sub_hint_write_scopes.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"
@@ -20872,7 +20872,7 @@
         {
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote",
-          "file": ".claude/skills/terraforming_node/rust/src/staleness_gate.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/staleness_gate.rs",
           "provenance": "agent-judged"
         },
         {
@@ -23088,283 +23088,283 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-absent/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-absent/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-absent/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-drift/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-drift/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-drift/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-fresh/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-fresh/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-fresh/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-help/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-help/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-help/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-badyaml/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-badyaml/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-badyaml/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-empty/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-empty/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-empty/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-wrongtopo/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-wrongtopo/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-man-wrongtopo/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-multi-drift/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-multi-drift/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-multi-drift/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-noflag/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-noflag/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-noflag/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-badjson/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-badjson/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-badjson/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-invalid/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-invalid/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-invalid/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-missing/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-missing/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-missing/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-null/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-null/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-obs-null/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/exit_code",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-self-test/exit_code",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stderr",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-self-test/stderr",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stdout",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/TC-03-self-test/stdout",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/cases.json",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/data/staleness_gate/cases.json",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/checks/staleness_gate_goldens.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/checks/staleness_gate_goldens.rs",
           "verdict": "common_promote",
           "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.help",
+          "file": ".claude/skills/terraforming_node/rust-main/help/staleness_gate.help",
           "verdict": "common_promote",
           "reason": "staleness_gate 구현·런처·도움말. --now·--max-age-days·ATTESTATION_STALE(attestation 나이 축)을 뺐다. 고정 표면 변경 D17 — h21 Q1·h23 승인 · plan_26111808 §2.3 원장 기록(개정 plan b7). 공통 스킬이며 원장 과거 판정 common_promote.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.usage",
+          "file": ".claude/skills/terraforming_node/rust-main/help/staleness_gate.usage",
           "verdict": "common_promote",
           "reason": "staleness_gate 구현·런처·도움말. --now·--max-age-days·ATTESTATION_STALE(attestation 나이 축)을 뺐다. 고정 표면 변경 D17 — h21 Q1·h23 승인 · plan_26111808 §2.3 원장 기록(개정 plan b7). 공통 스킬이며 원장 과거 판정 common_promote.",
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/staleness_gate.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/staleness_gate.rs",
           "verdict": "common_promote",
           "reason": "staleness_gate 구현·런처·도움말. --now·--max-age-days·ATTESTATION_STALE(attestation 나이 축)을 뺐다. 고정 표면 변경 D17 — h21 Q1·h23 승인 · plan_26111808 §2.3 원장 기록(개정 plan b7). 공통 스킬이며 원장 과거 판정 common_promote.",
           "provenance": "agent-judged"
@@ -23934,7 +23934,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/terraforming_node/rust/src/selftests/sub_hint_write_scopes.rs",
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/sub_hint_write_scopes.rs",
           "verdict": "common_promote",
           "reason": "equip 자체검사 22→46(새 모드·판정 키 시험). 공통.",
           "provenance": "agent-judged"

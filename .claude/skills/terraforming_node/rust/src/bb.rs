@@ -215,11 +215,11 @@ pub fn rjust(text: &str, n: usize) -> String {
 }
 
 pub mod record;
-pub(crate) use record::{Exact, JsonRef, OpenJson, ScalarNumber, TextRef};
+pub use record::{Exact, JsonRef, OpenJson, ScalarNumber, TextRef};
 
 /// Try the ordinary JSON reader where its numeric decoder preserves the old
 /// value. The native parser still validates the syntax, including escapes.
-pub(crate) fn native_json(text: &str) -> Option<Value> {
+pub fn native_json(text: &str) -> Option<Value> {
     if native_json_numbers(text) {
         serde_json::from_str(text).ok()
     } else {
@@ -227,7 +227,7 @@ pub(crate) fn native_json(text: &str) -> Option<Value> {
     }
 }
 
-pub(crate) fn native_json_numbers(text: &str) -> bool {
+pub fn native_json_numbers(text: &str) -> bool {
     let mut bytes = text.as_bytes().iter().copied().peekable();
     let mut offset = 0;
     while let Some(byte) = bytes.next() {
@@ -277,7 +277,7 @@ pub(crate) fn native_json_numbers(text: &str) -> bool {
     true
 }
 
-pub(crate) fn read_json_text(path: &str) -> Result<String, Raised> {
+pub fn read_json_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised::os(&e, path))?;
     encoding::decode_file_utf8(&bytes)
         .map(Cow::into_owned)

@@ -227,7 +227,7 @@ fn check_skill_ids(ids: &[JsonRef<'_>]) -> Result<(), Raised> {
 }
 
 /// `validate_card(card)`.
-pub(crate) fn validate_card(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
+pub fn validate_card(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
     let mut v: Vec<String> = vec![];
     if !card.is_object() {
         return Ok(vec!["카드가 JSON 객체가 아니다".into()]);
@@ -578,7 +578,7 @@ fn has_duplicate_ids(ids: &[JsonRef<'_>]) -> Result<bool, Raised> {
     }))
 }
 
-pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
+pub fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
     if !card.is_object() {
         return Err(Raised(format!(
             "AttributeError: '{}' object has no attribute 'get'",
@@ -728,7 +728,7 @@ pub static SPEC: Spec = Spec {
 };
 
 /// `json.load(open(path, encoding="utf-8"))`; `Err` = the traceback's last line.
-pub(crate) fn load_card(path: &str) -> Result<OpenJson, Raised> {
+pub fn load_card(path: &str) -> Result<OpenJson, Raised> {
     let text = bb::read_json_text(path)?;
     OpenJson::parse(&text).map_err(|e| match e {
         wire::Error::Syntax { .. } => Raised(format!("json.decoder.JSONDecodeError: {e}")),

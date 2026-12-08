@@ -855,7 +855,7 @@ fn sub_runner_delivered_subcommands() {
     assert_eq!(out.status.code(), Some(1), "an empty surface list is a derivation failure");
     std::os::unix::fs::symlink(work.join("docs/a.md"), work.join("docs/link.md")).unwrap();
     assert_eq!(sr(&["retirement-scan", stale], Some("docs/a.md\ndocs/link.md\n")).status.code(), Some(1), "a symbolic link in the surface");
-    let owners = [".claude/skills/terraforming_node/rust/src/render_sub_env.rs", ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs"];
+    let owners = [".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs", ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs"];
     for owner in owners {
         assert!(root().join(owner).is_file(), "the renderer that declares the retired paths: {owner}");
         write(&work.join(owner), "excludes scripts/old_tool.sh\n");

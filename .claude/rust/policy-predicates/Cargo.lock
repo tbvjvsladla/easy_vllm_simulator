@@ -437,6 +437,7 @@ dependencies = [
  "role-contract",
  "sha2",
  "sweep-stop",
+ "terraforming-main",
  "terraforming-runtime",
  "upstream-runtime",
 ]
@@ -742,6 +743,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "terraforming-main"
+version = "0.1.0"
+dependencies = [
+ "agent-runtime-support",
+ "clap",
+ "crc32fast",
+ "libc",
+ "miniz_oxide",
+ "role-contract",
+ "sha2",
+ "terraforming-runtime",
 ]
 
 [[package]]

@@ -27,6 +27,8 @@ p="$REPO/.claude/skills/vllm-recipe-explorer/rust/runtime"
 u="$REPO/.claude/skills/upstream-version-watch/rust/runtime"
 # terraforming_node programs ported to Rust (R): built first, its `rust_package_check` verifies every crate after its build.
 r="$REPO/.claude/skills/terraforming_node/rust"
+# Main-only terraforming_node programs (A2A caller plane etc.; plan_26120905 X3): never delivered to a sub, so absent there.
+rm_="$REPO/.claude/skills/terraforming_node/rust-main"
 # py 경계 가드(plan_26111615 D5 · bin 전용).
 bg="$REPO/.claude/rust/py-boundary-guard"
 # Policies bundle (.claude/policies/**): completion gate+doc naming, evidence publisher, registry audit, runtime selftest, distribution check, claim predicates.
@@ -67,7 +69,7 @@ done
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/rust-packages.XXXXXX")"
 trap 'rm -f -- "$tmp/metadata.json"; rmdir -- "$tmp"' EXIT
 applicable=0
-for crate in "$r" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
+for crate in "$r" "$rm_" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "$h" "$wd"; do
   [ -f "$crate/Cargo.toml" ] || continue
   applicable=$((applicable+1))
   [ -f "$crate/Cargo.lock" ] || { echo "Missing lock: $crate" >&2; exit 2; }

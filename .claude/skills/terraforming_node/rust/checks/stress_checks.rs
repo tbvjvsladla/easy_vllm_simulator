@@ -1,7 +1,7 @@
 //! `adversarial_stress` prompt and payload bytes against values captured once from the original Python
 //! (`random.Random(seed).choice` over CPython's MT19937, `json.dumps` of `_payload`): `checks/data/stress_*.json`.
 
-use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire};
+use terraforming_runtime::pyhelp::{get_text, load_wire};
 use terraforming_runtime::stress;
 
 fn data(name: &str) -> String {
@@ -40,6 +40,6 @@ fn payload_matches_original() {
     };
     assert_eq!(
         data("stress_payload.json").trim_end(),
-        terraforming_runtime::agent_control::pyhelp::dumps_ascii(&stress::payload(&p, 3))
+        terraforming_runtime::pyhelp::dumps_ascii(&stress::payload(&p, 3))
     );
 }

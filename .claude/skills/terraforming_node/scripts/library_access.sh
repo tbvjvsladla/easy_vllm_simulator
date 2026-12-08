@@ -1,5 +1,5 @@
 #!/bin/bash
-# `library_access.py` through the node-local Rust executable (`terraforming_node/rust`, binary `library_access`). Same command line, exit
+# `library_access.py` through the node-local Rust executable (`terraforming_node/rust-main`, binary `library_access`). Same command line, exit
 # codes, text and files as the original. Installation and build are explicit operations (`build_rust_packages.sh`); a missing
 # or non-executable binary is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens. There is no Python
 # route and no silent start of another program.
@@ -8,7 +8,7 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
 SDIR="$(cd "$SDIR_RAW" && pwd)"
-BIN="${TERRAFORMING_BIN_DIR:-$SDIR/../rust/target/release}/library_access"
+BIN="${TERRAFORMING_BIN_DIR:-$SDIR/../rust-main/target/release}/library_access"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[library_access] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[library_access] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/build_rust_packages.sh" >&2

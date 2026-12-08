@@ -121,12 +121,12 @@ pub fn carried_proof(path: &Path) -> String {
         ))
     }
     match proof(path) {
-        Some(OpenJson::Native(proof)) => crate::agent_control::pyhelp::dumps_unicode(&proof),
+        Some(OpenJson::Native(proof)) => crate::pyhelp::dumps_unicode(&proof),
         Some(OpenJson::Historical(proof)) => {
             if proof.as_ref().has_surrogate() {
                 "null".into()
             } else {
-                crate::agent_control::pyhelp::record_spaced(proof.as_ref(), false)
+                crate::pyhelp::record_spaced(proof.as_ref(), false)
             }
         }
         None => "null".into(),

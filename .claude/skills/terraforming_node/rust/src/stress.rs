@@ -475,7 +475,7 @@ pub fn main(args: &[String]) -> i32 {
                     }
                 }
                 seed += 1;
-                let body = crate::agent_control::pyhelp::dumps_ascii(&payload(&params, seed));
+                let body = crate::pyhelp::dumps_ascii(&payload(&params, seed));
                 stat.lock().unwrap().sent += 1;
                 let r = post(&url, body.as_bytes(), timeout);
                 let mut s = stat.lock().unwrap();

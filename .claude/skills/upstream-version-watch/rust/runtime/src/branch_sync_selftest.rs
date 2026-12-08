@@ -28,7 +28,7 @@ const CAMPAIGN_INIT: &str = ".claude/skills/terraforming_node/scripts/campaign_i
 /// The renderer: its launcher (the ELF is the real tree's terraforming_node/rust, the env below points the launcher at it)
 /// and its Rust source (the guard's anchor; a compiled binary cannot be mutated in place).
 const RENDER: &str = ".claude/skills/terraforming_node/scripts/render_sub_env.sh";
-const RENDER_RS: &str = ".claude/skills/terraforming_node/rust/src/render_sub_env.rs";
+const RENDER_RS: &str = ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs";
 const TERRAFORMING_BIN_REL: &str = ".claude/skills/terraforming_node/rust/target/release";
 /// The gate launcher sync_branches.sh calls, and its node-built ELF (crate .claude/rust/policy-gate).
 const GATE_SH: &str = ".claude/policies/runtime/completion_gate.sh";

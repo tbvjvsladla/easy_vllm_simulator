@@ -75,6 +75,7 @@ hint-publisher = { path = "../../skills/hint-publisher/rust" }
 recipe-runtime = { path = "../../skills/vllm-recipe-explorer/rust/runtime" }
 upstream-runtime = { path = "../../skills/upstream-version-watch/rust/runtime" }
 terraforming-runtime = { path = "../../skills/terraforming_node/rust" }
+terraforming-main = { path = "../../skills/terraforming_node/rust-main" }
 policy-audit = { path = "../policy-audit" }
 policy-selftest = { path = "../policy-selftest" }
 # campaign_init / campaign_template_validator / scan_node command line (lib `sweep_stop`: campaign_write, campaign_validator,

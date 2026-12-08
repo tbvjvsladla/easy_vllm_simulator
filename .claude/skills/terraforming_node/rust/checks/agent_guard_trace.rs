@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire, str_of};
+use terraforming_runtime::pyhelp::{get_text, load_wire, str_of};
 use terraforming_runtime::agent_guard::{self, Hooks};
 
 fn repo() -> PathBuf {

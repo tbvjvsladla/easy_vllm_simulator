@@ -5,7 +5,7 @@
 //!
 //! Exit codes: 0 = success · 1 = argument/input refused · 2 = self-test failed · 3 = key consistency violated.
 
-use crate::agent_control::pyhelp::dumps_sorted_unicode;
+use crate::pyhelp::dumps_sorted_unicode;
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
 use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta::{self as eta};

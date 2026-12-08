@@ -1606,7 +1606,7 @@ nodes:
     work_dir: /srv/tester/ws
 ";
 
-fn rf<T>(r: terraforming_runtime::render_sub_env::Res<T>) -> R<T> {
+fn rf<T>(r: terraforming_main::render_sub_env::Res<T>) -> R<T> {
     r.map_err(|f| Fail::new("Exception", f.text()))
 }
 
@@ -1832,7 +1832,7 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
     )?;
 
     // (3) the real renderer: engine + contract/vocab for single only; catalog and role markers never.
-    use terraforming_runtime::render_sub_env as rse;
+    use terraforming_main::render_sub_env as rse;
     let never: Vec<&str> = rse::HINT_NEVER_DELIVER.to_vec();
     for must in [
         "hints/index.json",

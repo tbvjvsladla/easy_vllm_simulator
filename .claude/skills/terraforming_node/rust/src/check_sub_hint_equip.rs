@@ -15,7 +15,7 @@
 //! * #2 — `checks.env_file_mode` reports the file's kind and mode (lstat only); `--narrow-env-mode` narrows it to `mode & 0o600`
 //!   (`role_contract::env_file_mode`, shared with the main's `scan_node --narrow-env-mode`).
 
-use crate::agent_control::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
+use crate::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use role_contract::env_file_mode::{self, NarrowAction};

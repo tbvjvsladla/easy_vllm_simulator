@@ -2275,8 +2275,8 @@ fn sub_runner_delivered_subcommands() {
     // sub_runner.rs:113-125): counted, not read — and both are files of this tree, since a renamed owner loses its
     // exemption and sync_to_sub.sh stops on the hit (consumers.md 「소스 본문·경로 결합」, "W만")
     let owners = [
-        ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
-        ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs",
+        ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+        ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
     ];
     for owner in owners {
         assert!(crate::root().join(owner).is_file(), "{owner}");
@@ -2969,7 +2969,7 @@ fn selftest_branch_sync_source_anchors_in_the_tree() {
         );
     }
     let render = std::fs::read_to_string(
-        root().join(".claude/skills/terraforming_node/rust/src/render_sub_env.rs"),
+        root().join(".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs"),
     )
     .unwrap();
     assert_eq!(

@@ -82,22 +82,22 @@ exec	exit	seed_from_journal	2	--self-test 실패의 옛 코드 — 1(K08)	retire
 exec	exit	mem_watchdog	2	--self-test 실패와 무장 실행 실패의 옛 코드 — 1(K08·K30). 잘못된 인자는 사용법 2	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs	evs-rust-261122:h30
 exec	exit	adversarial_stress	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/stress.rs	evs-rust-261122:h30
 exec	exit	adversarial_stress	3	연결 오류 > 성공(서빙 사망 의심)	fixed	-	.claude/skills/terraforming_node/rust/src/stress.rs:565	-
-exec	exit	bootstrap_canary	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs	evs-rust-261122:h30
-exec	exit	bootstrap_canary	4	native 결과가 JSON 이 아님·미증명	fixed	-	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:1079	-
-exec	exit	render_sub_env	3	manifest 없음 — verify-sub-assembly 의 입력 오류는 2, 검사·기록 실패는 1(K28·K03)	fixed	c14-value-s2-role-tf	.claude/skills/terraforming_node/rust/src/render_sub_env.rs;.claude/skills/terraforming_node/rust/src/sub_supervision.rs	evs-rust-261122:h30
-exec	exit	render_sub_env	5	토폴로지 규칙 불일치(TOPOLOGY_RULES_MISMATCH)	fixed	-	.claude/skills/terraforming_node/rust/src/render_sub_env.rs:1833	-
-exec	exit	library_access	3	차단(EXIT_BLOCKED)	fixed	-	.claude/skills/terraforming_node/rust/src/library_access.rs:42;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	-
+exec	exit	bootstrap_canary	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs	evs-rust-261122:h30
+exec	exit	bootstrap_canary	4	native 결과가 JSON 이 아님·미증명	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:1079	-
+exec	exit	render_sub_env	3	manifest 없음 — verify-sub-assembly 의 입력 오류는 2, 검사·기록 실패는 1(K28·K03)	fixed	c14-value-s2-role-tf	.claude/skills/terraforming_node/rust-main/src/render_sub_env.rs;.claude/skills/terraforming_node/rust-main/src/sub_supervision.rs	evs-rust-261122:h30
+exec	exit	render_sub_env	5	토폴로지 규칙 불일치(TOPOLOGY_RULES_MISMATCH)	fixed	-	.claude/skills/terraforming_node/rust-main/src/render_sub_env.rs:1833	-
+exec	exit	library_access	3	차단(EXIT_BLOCKED)	fixed	-	.claude/skills/terraforming_node/rust-main/src/library_access.rs:42;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	-
 exec	exit	check_sub_hint_equip	3	미준비·push 전송 차단(서브에서 돌고 메인이 rc 로 판정)	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:34;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	-
 exec	exit	check_sub_hint_equip	4	장착 실패	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:35	-
-exec	exit	staleness_gate	4	preflight 필요	fixed	-	.claude/skills/terraforming_node/rust/src/staleness_gate.rs:14	-
+exec	exit	staleness_gate	4	preflight 필요	fixed	-	.claude/skills/terraforming_node/rust-main/src/staleness_gate.rs:14	-
 exec	exit	agent_card_contract	5	카드 계약 위반	fixed	-	.claude/skills/terraforming_node/rust/src/agent_card.rs:16	-
-exec	exit	agent_control	4	provider 실행 실패(EXIT_EXECUTION_FAILED, K06)	fixed	c21-clash-cleanup	.claude/skills/terraforming_node/rust/src/agent_control.rs;.claude/skills/terraforming_node/rust/src/provider_codex_cli.rs	evs-rust-261122:h30
-exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs	-
-exec	exit	agent_control	124	provider 타임아웃(EXIT_TIMEOUT, GNU timeout 관례, K26)	fixed	c4-terraforming	.claude/skills/terraforming_node/rust/src/agent_control.rs;.claude/skills/terraforming_node/rust/src/provider_codex_cli.rs	evs-rust-261122:h30
-exec	exit	relay	2	완료되지 않은 서브 과업 결과의 옛 코드 — 1(K18)	retired	c11-a2a-report-defects	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs	evs-rust-261122:h30
-exec	exit	relay	3	정지(재발급 보류·예산 소진·러너 사다리 소진)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:607	-
-exec	exit	relay	4	서브 리포트 JSON 없음	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1299	-
-exec	exit	relay	5	러너 평면 실패(runner_unavailable)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1291	-
+exec	exit	agent_control	4	provider 실행 실패(EXIT_EXECUTION_FAILED, K06)	fixed	c21-clash-cleanup	.claude/skills/terraforming_node/rust-main/src/agent_control.rs;.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs	evs-rust-261122:h30
+exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_control.rs	-
+exec	exit	agent_control	124	provider 타임아웃(EXIT_TIMEOUT, GNU timeout 관례, K26)	fixed	c4-terraforming	.claude/skills/terraforming_node/rust-main/src/agent_control.rs;.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs	evs-rust-261122:h30
+exec	exit	relay	2	완료되지 않은 서브 과업 결과의 옛 코드 — 1(K18)	retired	c11-a2a-report-defects	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs	evs-rust-261122:h30
+exec	exit	relay	3	정지(재발급 보류·예산 소진·러너 사다리 소진)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:607	-
+exec	exit	relay	4	서브 리포트 JSON 없음	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1299	-
+exec	exit	relay	5	러너 평면 실패(runner_unavailable)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1291	-
 exec	exit	rust_bootstrap.sh	3	Rust 미설치(install 안내)	fixed	-	.claude/skills/terraforming_node/scripts/rust_bootstrap.sh:14	-
 exec	exit	rust_bootstrap.sh	4	선행 도구 부재	fixed	-	.claude/skills/terraforming_node/scripts/rust_bootstrap.sh:30	-
 exec	exit	build_rust_packages.sh	4	선행 도구(mktemp) 부재 — 서브 정비 경로에서도 돈다	fixed	-	.claude/skills/terraforming_node/scripts/build_rust_packages.sh:60	-
@@ -408,51 +408,51 @@ terraforming_node	verdict	verdict	pass	호스트 안전 verify 항목 통과 —
 terraforming_node	verdict	verdict	fail	호스트 안전 verify 항목 실패 — FAIL 과 대소문자만 다르다(h32 미답 묶음 · 정하지 않은 뜻)	clash-pending	c24-clash-followup	.claude/skills/terraforming_node/rust/checks/host_safety_contract.rs:574	evs-rust-261122:h30
 terraforming_node	verdict	result	PASS	Native 휠하우스 검증의 개별 게이트 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:42-46	evs-rust-261122:h69
 terraforming_node	verdict	outcome	allowed	권한 탐침: 허용	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:338	-
-terraforming_node	verdict	outcome	denied	권한 탐침: 권한 거부(W10)	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/bootstrap_permissions.rs:280	-
+terraforming_node	verdict	outcome	denied	권한 탐침: 권한 거부(W10)	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs:280	-
 terraforming_node	verdict	outcome	unobserved	권한 탐침: 관측하지 않음	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:273	-
 terraforming_node	verdict	outcome	not_applicable	권한 탐침: 해당 없음	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:311	-
-terraforming_node	verdict	cell_outcome	measured	셀 측정 완료	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:420	-
+terraforming_node	verdict	cell_outcome	measured	셀 측정 완료	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:420	-
 terraforming_node	status	budget_outcome	within_budget	provider 결과: 예산 안에서 끝남	fixed	-	.claude/skills/terraforming_node/rust/checks/contract_checks.rs:1927	-
-terraforming_node	status	budget_outcome	exhausted	provider 결과: 예산 소진 — end_reason budget_exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust/src/provider_claude_code.rs:540;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
-terraforming_node	status	budget_outcome	external_interruption	provider 결과: 외부 중단 — 리포트 enum 에 없고 aborted 와 같은 키의 두 어휘(W12)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:418;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
+terraforming_node	status	budget_outcome	exhausted	provider 결과: 예산 소진 — end_reason budget_exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs:540;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
+terraforming_node	status	budget_outcome	external_interruption	provider 결과: 외부 중단 — 리포트 enum 에 없고 aborted 와 같은 키의 두 어휘(W12)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:418;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
 terraforming_node	status	control_status	completed	relay 시도 제어 결과: 완료	fixed	-	.claude/skills/terraforming_node/rust/checks/contract_checks.rs:1927	-
-terraforming_node	status	control_status	execution_failed	relay 시도 제어 결과: 실행 실패(스키마 값 · W2 유지)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1844	evs-rust-261122:h32
-terraforming_node	status	control_status	malformed_output	relay 시도 제어 결과: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:449	-
-terraforming_node	status	control_status	timeout	relay 시도 제어 결과: 시간 초과	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:419	-
-terraforming_node	status	end_reason	completed	relay 끝난 이유: 완료	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:544	-
-terraforming_node	status	end_reason	completed_with_denials	relay 끝난 이유: 완료했으나 권한 거부가 있었음(경고)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:545	-
-terraforming_node	status	end_reason	permission_denied	relay 끝난 이유: 권한 거부	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:558	-
-terraforming_node	status	end_reason	budget_exhausted	relay 끝난 이유: 예산 소진 — budget_outcome exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:547;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
-terraforming_node	status	end_reason	malformed_output	relay 끝난 이유: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:449	-
-terraforming_node	status	end_reason	runner_unavailable	relay 끝난 이유: 러너 평면 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:683	-
-terraforming_node	status	end_reason	runner_ladder_exhausted	relay 끝난 이유: 러너 사다리 한 바퀴 소진	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1843	-
-terraforming_node	status	end_reason	sub_input_required	relay 끝난 이유: 서브가 사람 입력을 요구	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:563	-
-terraforming_node	status	end_reason	transport_or_launch_failure	relay 끝난 이유: 전송·기동 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:557	-
-terraforming_node	status	end_reason	unclassified	relay 끝난 이유: 분류되지 않음	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:549	-
-terraforming_node	status	end_reason	process_interrupted	relay 끝난 이유: 프로세스가 끊김	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:367	-
-terraforming_node	status	end_reason	control_failure	relay 끝난 이유: 제어 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:380	-
-terraforming_node	status	end_reason	external_interruption	relay 끝난 이유: 외부 중단(budget_outcome external_interruption 또는 TIMEOUT)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:387	-
-terraforming_node	status	end_reason	invalid_request	relay 끝난 이유: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:390	-
-terraforming_node	status	end_reason	model_blocked	relay 끝난 이유: 모델 안전 차단(control_status model_safety_blocked)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:393	-
-terraforming_node	status	end_reason	sub_failed	relay 끝난 이유: 서브 과업 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:405	-
+terraforming_node	status	control_status	execution_failed	relay 시도 제어 결과: 실행 실패(스키마 값 · W2 유지)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1844	evs-rust-261122:h32
+terraforming_node	status	control_status	malformed_output	relay 시도 제어 결과: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:449	-
+terraforming_node	status	control_status	timeout	relay 시도 제어 결과: 시간 초과	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:419	-
+terraforming_node	status	end_reason	completed	relay 끝난 이유: 완료	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:544	-
+terraforming_node	status	end_reason	completed_with_denials	relay 끝난 이유: 완료했으나 권한 거부가 있었음(경고)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:545	-
+terraforming_node	status	end_reason	permission_denied	relay 끝난 이유: 권한 거부	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:558	-
+terraforming_node	status	end_reason	budget_exhausted	relay 끝난 이유: 예산 소진 — budget_outcome exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:547;.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
+terraforming_node	status	end_reason	malformed_output	relay 끝난 이유: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:449	-
+terraforming_node	status	end_reason	runner_unavailable	relay 끝난 이유: 러너 평면 실패	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:683	-
+terraforming_node	status	end_reason	runner_ladder_exhausted	relay 끝난 이유: 러너 사다리 한 바퀴 소진	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1843	-
+terraforming_node	status	end_reason	sub_input_required	relay 끝난 이유: 서브가 사람 입력을 요구	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:563	-
+terraforming_node	status	end_reason	transport_or_launch_failure	relay 끝난 이유: 전송·기동 실패	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:557	-
+terraforming_node	status	end_reason	unclassified	relay 끝난 이유: 분류되지 않음	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:549	-
+terraforming_node	status	end_reason	process_interrupted	relay 끝난 이유: 프로세스가 끊김	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:367	-
+terraforming_node	status	end_reason	control_failure	relay 끝난 이유: 제어 실패	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:380	-
+terraforming_node	status	end_reason	external_interruption	relay 끝난 이유: 외부 중단(budget_outcome external_interruption 또는 TIMEOUT)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:387	-
+terraforming_node	status	end_reason	invalid_request	relay 끝난 이유: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:390	-
+terraforming_node	status	end_reason	model_blocked	relay 끝난 이유: 모델 안전 차단(control_status model_safety_blocked)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:393	-
+terraforming_node	status	end_reason	sub_failed	relay 끝난 이유: 서브 과업 실패	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:405	-
 terraforming_node	status	control_status	invalid_request	relay 시도 제어 결과: 요청 무효	fixed	-	.claude/schemas/agent-control-result.schema.json	-
-terraforming_node	status	control_status	model_safety_blocked	relay 시도 제어 결과: 모델 안전 차단(소비만 있고 생산자를 찾지 못함)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:392	-
+terraforming_node	status	control_status	model_safety_blocked	relay 시도 제어 결과: 모델 안전 차단(소비만 있고 생산자를 찾지 못함)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:392	-
 terraforming_node	status	status	unknown	check_sub_hint_equip: 알 수 없음	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:971	-
-terraforming_node	status	state	active	캠페인 수명: 진행 중	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:542	-
-terraforming_node	status	state	suspended	캠페인 수명: 일시 중지	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:541	-
-terraforming_node	status	state	closed	캠페인 수명: 종결	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:619	-
-terraforming_node	status	state	orphan	캠페인 수명: 고아	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:632	-
+terraforming_node	status	state	active	캠페인 수명: 진행 중	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:542	-
+terraforming_node	status	state	suspended	캠페인 수명: 일시 중지	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:541	-
+terraforming_node	status	state	closed	캠페인 수명: 종결	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:619	-
+terraforming_node	status	state	orphan	캠페인 수명: 고아	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:632	-
 terraforming_node	status	state	seed	journal 씨앗 상태	fixed	-	.claude/skills/terraforming_node/rust/src/seed_journal.rs:485	-
 terraforming_node	status	state	unknown	호스트 안전 상태: 알 수 없음	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs:205	-
-terraforming_node	status	status	completed	A2A·provider 상태: 완료	fixed	-	.claude/skills/terraforming_node/rust/checks/agent_control_native_events.rs:149	-
-terraforming_node	status	status	input-required	A2A 상태: 사람 입력 필요(bootstrap_canary status 포함)	fixed	-	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:1075	-
-terraforming_node	status	status	failed	relay 원장 status 칸: 실패(A2A 규격 낱말 · W2 정본)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:425	evs-rust-261122:h32
-terraforming_node	status	status	execution_failed	relay 원장 status 칸에 섞여 든 제어 결과 낱말 — failed 와 같은 뜻으로 받는다(W2, x1 경계)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust/src/relay/core.rs:404;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	evs-rust-261122:h32
-terraforming_node	status	status	invalid_request	provider 상태: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs:400	-
-terraforming_node	status	status	malformed_output	provider 상태: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs:421	-
-terraforming_node	status	status	pass	bootstrap_canary 증거 통과의 옛 철자(h32 W1: PASS 로 바꿨다)	retired	c20-code-table	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:570;.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:639	evs-rust-261122:h32
+terraforming_node	status	status	completed	A2A·provider 상태: 완료	fixed	-	.claude/skills/terraforming_node/rust-main/checks/agent_control_native_events.rs:149	-
+terraforming_node	status	status	input-required	A2A 상태: 사람 입력 필요(bootstrap_canary status 포함)	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:1075	-
+terraforming_node	status	status	failed	relay 원장 status 칸: 실패(A2A 규격 낱말 · W2 정본)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:425	evs-rust-261122:h32
+terraforming_node	status	status	execution_failed	relay 원장 status 칸에 섞여 든 제어 결과 낱말 — failed 와 같은 뜻으로 받는다(W2, x1 경계)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust-main/src/relay/core.rs:404;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	evs-rust-261122:h32
+terraforming_node	status	status	invalid_request	provider 상태: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_control.rs:400	-
+terraforming_node	status	status	malformed_output	provider 상태: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_control.rs:421	-
+terraforming_node	status	status	pass	bootstrap_canary 증거 통과의 옛 철자(h32 W1: PASS 로 바꿨다)	retired	c20-code-table	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:570;.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:639	evs-rust-261122:h32
 terraforming_node	status	status	PASS	bootstrap_canary 증거 통과(h32 W1 정본 철자)	fixed	-	h32 W1	evs-rust-261122:h32
-terraforming_node	status	status	unproven	bootstrap_canary 증거 없음(증명되지 않음 · W6 유지)	fixed	-	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:1076	evs-rust-261122:h32
+terraforming_node	status	status	unproven	bootstrap_canary 증거 없음(증명되지 않음 · W6 유지)	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:1076	evs-rust-261122:h32
 terraforming_node	status	status	ok	check_sub_hint_equip 점검 정상	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:393	-
 terraforming_node	status	status	missing	check_sub_hint_equip: 장착이 필요한 결함(absent 와 뜻이 다르다 · W9 유지)	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:391	evs-rust-261122:h32
 terraforming_node	status	status	absent	없음(정상일 수 있음 · W9 정본)	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:418	evs-rust-261122:h32

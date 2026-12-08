@@ -58,7 +58,7 @@ pub const LOCAL_REPLACEMENTS: [&str; 17] = [
     ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
     ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
     ".claude/policies/runtime/policy_registry.sh",
-    ".claude/skills/terraforming_node/rust/src/provider_claude_code.rs",
+    ".claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs",
     ".claude/skills/upstream-version-watch/scripts/smoke_clone.sh",
     ".claude/skills/upstream-version-watch/scripts/sync_branches.sh",
     ".claude/skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",

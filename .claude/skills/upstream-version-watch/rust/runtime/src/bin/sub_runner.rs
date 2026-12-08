@@ -115,8 +115,8 @@ fn rust_checks_path(p: &str) -> bool {
 /// retired path to exclude it (the 2026-09-10 reverse-oracle: a declaration is not a call). Closed list — a new declaring
 /// owner is added here by review, never by pattern.
 const RETIREMENT_DECLARING_OWNERS: [&str; 2] = [
-    ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
-    ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs",
+    ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+    ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
 ];
 
 fn py_splitlines(s: &str) -> Vec<&str> {
