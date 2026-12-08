@@ -12,7 +12,6 @@ use crate::cliparse::{
 use crate::error::{Error, ErrorKind};
 use crate::memory::{
     checkpoint_at, gate_integers, gate_with_reading, GateArguments, Host, LogChoice, Provider,
-    DEFAULT_FLOOR_MIB,
 };
 use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
@@ -111,7 +110,7 @@ pub fn spec() -> Spec {
                 &["--floor-mib"],
                 "floor_mib",
                 Kind::Int,
-                Some("가산 안전마진(기본 10240=워치독 임계)"),
+                Some("가산 안전마진 = 노드 manifest host_safety.mem_floor_mib(워치독 임계 · 기본값 없음 · 체크포인트 크기가 정해지면 필수)"),
                 None,
             ),
             opt(
@@ -168,7 +167,11 @@ fn gate_command(
         }
     }
     let tp = integer_or(values, "tp", 1);
-    let floor = integer_or(values, "floor_mib", DEFAULT_FLOOR_MIB);
+    // No default floor: the caller passes the node manifest's host_safety.mem_floor_mib; absent, the gate refuses to judge.
+    let floor = match values.get("floor_mib") {
+        Some(Value::Int(number)) => Some(number.clone()),
+        _ => None,
+    };
     let auto_drop = !values.contains_key("no_drop");
     let (ok, line) = match mode {
         GateMode::Integer => {
@@ -188,7 +191,7 @@ fn gate_command(
                 &GateArguments {
                     checkpoint_bytes: &checkpoint.map_or(Record::Null, integer),
                     tp: &integer(tp),
-                    floor_mib: &integer(floor),
+                    floor_mib: floor.map(integer).as_ref(),
                     auto_drop: &Record::Bool(auto_drop),
                     log: LogChoice::Default,
                 },

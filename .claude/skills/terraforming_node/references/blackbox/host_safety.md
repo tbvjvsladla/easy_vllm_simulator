@@ -23,8 +23,8 @@
 - **② Y 분기(설치)**: 승인 시 **사용자 실행**, 설치자는 **노드블랙박스**다(아래 ⚠ 승계 참고):
 
   ```bash
-  sudo bash .claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh --level L3           # dry-run(기본)
-  sudo bash .claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh --apply --level=L3   # 적용
+  sudo bash .claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh --level L3 --manifest output/<topology>/manifest.yaml           # dry-run(기본)
+  sudo bash .claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh --apply --level=L3 --manifest output/<topology>/manifest.yaml   # 적용
   ```
 
   → **에이전트 무인 sudo 실행 ✗**(실행 주체는 사람). dry-run 선행으로 무엇을·왜·트레이드오프를 고지한다.

@@ -831,6 +831,10 @@ fn budget_preflight_json_render_and_exit_4() {
     let rt = runtime_root(&s);
     let serve = s.0.join("serve.yaml");
     write(&serve, "gpu-memory-utilization: 0.8\n");
+    // the node band is the manifest floor (plan_26120817 D12 · no default): a fixture manifest, not the checkout's
+    let manifest = s.0.join("manifest.yaml");
+    write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: \"fixture(contract)\"\n");
+    let m = manifest.to_str().unwrap();
     let pf = |weights: &str| {
         let out = Command::new("bash")
             .arg("-c")
@@ -846,6 +850,7 @@ fn budget_preflight_json_render_and_exit_4() {
                 weights,
             ])
             .args(["--kv-mib", "10000", "--overhead-mib", "4000"])
+            .args(["--manifest", m])
             .env("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", &rt)
             .stdin(Stdio::null())
             .output()
@@ -903,9 +908,20 @@ fn budget_preflight_json_render_and_exit_4() {
         &rt,
         &s.0,
         &scripts("budget_preflight.sh"),
-        &["--floor-mib", "30000", "--bench-budget-mib", "10000"],
+        &["--manifest", m, "--floor-mib", "30000", "--bench-budget-mib", "10000"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // a manifest without the floor: refused (exit 1), never a default band
+    let incomplete = s.0.join("incomplete.yaml");
+    write(&incomplete, "host_safety:\n  mem_floor_mib: __REQUIRED__\n");
+    let out = launch(
+        &rt,
+        &s.0,
+        &scripts("budget_preflight.sh"),
+        &["--manifest", incomplete.to_str().unwrap(), "--floor-mib", "30000"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("mem_floor_mib"), "{}", text(&out.stderr));
 }
 
 const SINGLE_WITH_SUB: &str = "topology: single\ngpus_per_node: 1\nterraforming:\n  complete: true\n  branch_verified: true\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: u\n    work_dir: /w\n  - role: sub\n    host: sub.invalid\n    ssh_user: u\n    work_dir: /w\n";

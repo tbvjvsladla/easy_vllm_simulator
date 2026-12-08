@@ -34,6 +34,8 @@ pub type RunResult = Result<(i32, String, String), String>;
 pub type Runner<'a> = dyn FnMut(&[String], u64) -> RunResult + 'a;
 const DECL_CONST_SOURCE: &str = "derived:blackbox_eta.DEFAULTS";
 const LITERAL: &str = "default:agent_guard literal";
+/// The refusal when the daemon threshold has no owner value (no envelope band, no manifest).
+const BAND_UNRESOLVED: &str = "[agent-guard] FAIL: 데몬 임계(kill_threshold)를 해소하지 못했다 — envelope derived.abs_band_mib 부재 · --manifest 미지정. 숫자로 채우지 않는다(plan_26120817 D12): --manifest <output/<topology>/manifest.yaml> 를 주거나 regen_envelope.sh regen --manifest 로 envelope 를 재생성하라";
 
 pub fn decl_margin_mib() -> i64 {
     blackbox_eta::default_int("decl_margin_mib")
@@ -178,9 +180,11 @@ fn or_empty<'a>(value: Option<JsonRef<'a>>, empty: &'a Value) -> JsonRef<'a> {
         .unwrap_or(JsonRef::Native(empty))
 }
 
-/// `load_envelope(node_dir)`: the contract values (fail-safe literal defaults), the source banner and the WARN when an
-/// envelope exists but lacks contract keys.
-pub fn load_envelope(node_dir: &str, err: &mut dyn Write) -> Result<Env, Raised> {
+/// `load_envelope(node_dir, manifest)`: the contract values (fail-safe literal defaults for the timing fields), the source
+/// banner and the WARN when an envelope exists but lacks contract keys. The daemon threshold is the exception: it is the
+/// node floor (`derived.abs_band_mib`, else manifest `host_safety.mem_floor_mib` via `--manifest`) and has no literal —
+/// neither resolving it stops the guard (plan_26120817 D12).
+pub fn load_envelope(node_dir: &str, manifest: Option<&str>, err: &mut dyn Write) -> R<Env> {
     let path = bb::join(node_dir, "envelope.json");
     let empty = json!({});
     let env = OpenJson::read(&path).ok();
@@ -232,16 +236,24 @@ pub fn load_envelope(node_dir: &str, err: &mut dyn Write) -> Result<Env, Raised>
         "envelope:eta_params.kill_latency_s".into(),
     );
     let dk = blackbox_eta::as_float(dk.as_ref())?;
-    let band_src = match get(derived, "abs_band_source")? {
-        Some(x) if x.truthy() => x.display(),
-        _ => "envelope:derived.abs_band_mib".into(),
+    let (band, band_src) = match get(derived, "abs_band_mib")?.filter(|value| !value.is_null()) {
+        Some(v) => (
+            v.to_owned(),
+            match get(derived, "abs_band_source")? {
+                Some(x) if x.truthy() => x.display(),
+                _ => "envelope:derived.abs_band_mib".into(),
+            },
+        ),
+        None => match manifest.filter(|m| !m.is_empty()) {
+            Some(m) => {
+                let (mib, source) = blackbox_eta::manifest_band(m)
+                    .map_err(|e| Fail::Exit(format!("[agent-guard] FAIL: 데몬 임계 해소 실패 — {e}")))?;
+                (native(mib), source)
+            }
+            None => return Err(Fail::Exit(BAND_UNRESOLVED.into())),
+        },
     };
-    let kt = pick(
-        get(derived, "abs_band_mib")?,
-        10240,
-        "kill_threshold_mib",
-        band_src,
-    );
+    let kt = pick(Some(band.as_ref()), 0, "kill_threshold_mib", band_src);
     let kt = kt
         .as_ref()
         .integer_text()?
@@ -519,6 +531,8 @@ pub struct Opts {
     pub max_s: f64,
     pub once: bool,
     pub dry_run: bool,
+    /// The node manifest: the daemon threshold when the envelope does not carry `derived.abs_band_mib`.
+    pub manifest: Option<String>,
 }
 
 fn act_rec(a: &Act, extra: Vec<(&str, OpenJson)>) -> OpenJson {
@@ -555,7 +569,7 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
     let anchor = parse_now(a.now.as_deref())?;
     let t0 = (h.monotonic)();
     let node_dir = a.node_dir.clone().unwrap();
-    let env = load_envelope(&node_dir, &mut *h.err)?;
+    let env = load_envelope(&node_dir, a.manifest.as_deref(), &mut *h.err)?;
     let _ = writeln!(
         h.out,
         "[agent-guard] 계약 로드: notify={}s act={}s daemon_kill={}s kill_thresh={}MiB kill_lat_max={}s  src={}",
@@ -752,9 +766,14 @@ fn self_test() -> i32 {
     let mut err = std::io::stderr();
     {
         let td = bb::TempDir::new();
-        let fix = r#"{"schema_version": 2, "eta_params": {"agent_act_s": 111.0, "agent_notify_s": 222.0, "kill_latency_s": 3.0}, "eta_params_source": {"kill_latency_s": "measured:events"}, "kill": {"latency_s": {"max": 4.0, "p50": 0.0, "n": 2, "scope": "window"}, "trip_mem_mib": [3858], "trips": 1}, "derived": {"abs_band_mib": 9999, "abs_band_source": "default:blackbox_eta.DEFAULTS.abs_band_mib"}}"#;
+        let fix = r#"{"schema_version": 2, "eta_params": {"agent_act_s": 111.0, "agent_notify_s": 222.0, "kill_latency_s": 3.0}, "eta_params_source": {"kill_latency_s": "measured:events"}, "kill": {"latency_s": {"max": 4.0, "p50": 0.0, "n": 2, "scope": "window"}, "trip_mem_mib": [3858], "trips": 1}, "derived": {"abs_band_mib": 9999, "abs_band_source": "manifest:host_safety.mem_floor_mib(fixture)"}}"#;
         let _ = std::fs::write(bb::join(td.path(), "envelope.json"), fix);
-        let e = load_envelope(td.path(), &mut err).expect("fixture envelope");
+        let manifest = bb::join(td.path(), "manifest.yaml");
+        let _ = std::fs::write(
+            &manifest,
+            "host_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(self-test)\"\n",
+        );
+        let e = load_envelope(td.path(), None, &mut err).expect("fixture envelope");
         let literal: Vec<&str> = e
             .field_sources
             .iter()
@@ -793,7 +812,22 @@ fn self_test() -> i32 {
             bb::join(td.path(), "envelope.json"),
             r#"{"eta_params": {"daemon_kill_s": 6}, "kill": {"latency_upper_bound_s": {"max": 14}}}"#,
         );
-        let e2 = load_envelope(td.path(), &mut err).expect("bad envelope");
+        let e2 = load_envelope(td.path(), Some(&manifest), &mut err).expect("bad envelope");
+        let kt_src = e2
+            .field_sources
+            .iter()
+            .find(|(k, _)| *k == "kill_threshold_mib")
+            .map(|x| x.1.clone())
+            .unwrap_or_default();
+        chk(
+            e2.kill_threshold_mib == 9216
+                && kt_src == "manifest:host_safety.mem_floor_mib(fixture(self-test))",
+            "★ envelope 에 밴드가 없으면 데몬 임계 = manifest host_safety.mem_floor_mib(출처 동반 · 리터럴 ✗)",
+        );
+        chk(
+            matches!(load_envelope(td.path(), None, &mut err), Err(Fail::Exit(m)) if m == BAND_UNRESOLVED),
+            "★ envelope 밴드·--manifest 둘 다 없으면 거부(숫자로 채우지 않는다)",
+        );
         let lm_src = e2
             .field_sources
             .iter()
@@ -886,11 +920,12 @@ fn self_test() -> i32 {
         !act_graceful_stop(None, 5, &mut never).ok,
         "컨테이너 미지정 → 거짓 성공 금지",
     );
-    let e2 =
-        load_envelope("/nonexistent-node-dir-for-selftest", &mut err).expect("absent envelope");
     chk(
-        e2.agent_act_s == 300.0 && e2.kill_threshold_mib == 10240,
-        "envelope 부재 → 계약 기본값으로 fail-safe",
+        matches!(
+            load_envelope("/nonexistent-node-dir-for-selftest", None, &mut err),
+            Err(Fail::Exit(_))
+        ),
+        "envelope 부재 · --manifest 없음 → 거부(데몬 임계에 리터럴 기본값 없음)",
     );
     let c2 = |e: f64, m: i64, c: i64| classify(Some(e), &env, Some(m), Some(c));
     chk(
@@ -1008,7 +1043,7 @@ fn self_test() -> i32 {
     }
 }
 
-static ARGS: [Arg; 15] = [
+static ARGS: [Arg; 16] = [
     HELP,
     store(&["--node-dir"]),
     store(&["--now"]),
@@ -1024,6 +1059,7 @@ static ARGS: [Arg; 15] = [
     flag(&["--once"]),
     flag(&["--dry-run"]),
     flag(&["--self-test"]),
+    store(&["--manifest"]),
 ];
 
 pub static SPEC: Spec = Spec {
@@ -1051,6 +1087,7 @@ pub fn opts(p: &argp::Parsed) -> Opts {
         max_s: p.float(11).unwrap_or(0.0),
         once: p.flag(12),
         dry_run: p.flag(13),
+        manifest: t(15),
     }
 }
 

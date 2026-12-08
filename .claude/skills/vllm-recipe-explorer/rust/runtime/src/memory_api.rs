@@ -14,7 +14,7 @@
 use crate::error::{Error, ErrorKind};
 use crate::memory::{
     checkpoint_bytes_for, gate, gate_for_system, offloadable_bytes_for, try_drop_caches,
-    DropSystem, GateArguments, Host, LogChoice, MeminfoSource, Provider, DEFAULT_FLOOR_MIB,
+    DropSystem, GateArguments, Host, LogChoice, MeminfoSource, Provider,
     DROP_HELPER, MIB,
 };
 use crate::memory_system::System;
@@ -60,9 +60,6 @@ fn none() -> Value {
 fn one() -> Value {
     Value::from(1)
 }
-fn default_floor() -> Value {
-    Value::from(DEFAULT_FLOOR_MIB)
-}
 fn truth() -> Value {
     Value::Bool(true)
 }
@@ -102,7 +99,8 @@ pub const FUNCTIONS: &[Function] = &[
         params: &[
             required("checkpoint_bytes"),
             optional("tp", one),
-            optional("floor_mib", default_floor),
+            // No default floor (plan_26120817 D12): absent = None, which the gate refuses once a checkpoint size is known.
+            optional("floor_mib", none),
             optional("auto_drop", truth),
             optional("log", none),
         ],
@@ -183,7 +181,7 @@ impl Function {
                     &GateArguments {
                         checkpoint_bytes: &bound[0],
                         tp: &bound[1],
-                        floor_mib: &bound[2],
+                        floor_mib: supplied(2).then(|| bound[2].as_ref()),
                         auto_drop: &bound[3],
                         log: choice,
                     },

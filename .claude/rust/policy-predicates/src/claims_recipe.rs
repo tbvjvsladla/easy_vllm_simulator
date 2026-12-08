@@ -184,7 +184,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     )?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
-    let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB, true)?;
+    let res = real.measure(None, 1, None, true)?;
     req(
         res.ok && res.skipped,
         "predicate requirement failed at original line 201",
@@ -192,7 +192,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
     let mut measure = |checkpoint_mib, tp: i64, floor_mib: i64| {
-        h.measure(Some(mib(checkpoint_mib)), tp, floor_mib, false)
+        h.measure(Some(mib(checkpoint_mib)), tp, Some(floor_mib), false)
     };
     let r_tp1 = measure(8192, 1, 1024)?;
     let r_tp4 = measure(8192, 4, 1024)?;
@@ -231,7 +231,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
 pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     let mut h = GateHost::new(Some(mem_mib), missing);
     let gib500 = 500i64 * (1i64 << 30);
-    let res = h.measure(Some(gib500), 1, 10240, true)?;
+    let res = h.measure(Some(gib500), 1, Some(10240), true)?;
     req(
         !res.ok,
         "refusal must be preserved even when the drop helper is absent",
@@ -243,7 +243,7 @@ pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
 
     let mut cli = GateHost::new(Some(mem_mib), missing);
     let bytes = (500i64 * (1i64 << 30)).to_string();
-    let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1"];
+    let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1", "--floor-mib", "10240"];
     let skill_root = repo_root().join(".claude/skills/vllm-recipe-explorer");
     let code = cli.run_cli(&skill_root, &args)?;
     req(

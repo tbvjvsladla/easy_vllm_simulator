@@ -580,6 +580,8 @@ fn eta_handles_missing_and_non_regular_envelopes() {
             &[
                 "--node-dir",
                 node.to_str().unwrap(),
+                "--set",
+                "abs_band_mib=9216",
                 "--explain",
                 "100",
                 "1",
@@ -663,9 +665,18 @@ fn eta_and_thermal_params_files() {
             eta.to_str().unwrap(),
             "--mem-total-mib",
             "1",
+            "--set",
+            "abs_band_mib=9216",
         ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        std::fs::read_to_string(&eta)
+            .unwrap()
+            .lines()
+            .any(|l| l == "BB_ABS_BAND_MIB=9216"),
+        "the band is the value the caller passed (manifest floor), not a default"
+    );
     let keys = [
         "BB_HARD_FLOOR_MIB",
         "BB_RUNWAY_MS",
@@ -705,6 +716,8 @@ fn eta_and_thermal_params_files() {
             "detect_margin_s=5",
             "--set",
             "debounce_polls=3",
+            "--set",
+            "abs_band_mib=9216",
             "--explain",
             "10000",
             "100",
@@ -948,6 +961,14 @@ fn blackbox_daemons_run_as_installed() {
         std::fs::create_dir_all(node.join(d)).unwrap();
     }
     let n = node.to_str().unwrap();
+    // the node manifest the envelope regen reads its band from (plan_26120817 D12)
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(
+        &manifest,
+        "host_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(unit)\"\n",
+    )
+    .unwrap();
+    let m = manifest.to_str().unwrap();
     run_collector_as_installed(&sbin, &tools, &node);
     let days: Vec<PathBuf> = std::fs::read_dir(node.join("samples"))
         .unwrap()
@@ -975,7 +996,7 @@ fn blackbox_daemons_run_as_installed() {
             sbin.display()
         ),
         format!(
-            r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "2026-11-18T03:00:00Z""#,
+            r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "2026-11-18T03:00:00Z" --manifest {m}"#,
             sbin.display()
         ),
     ] {

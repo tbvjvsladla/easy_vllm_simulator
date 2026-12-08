@@ -302,7 +302,8 @@ fn flag_value(value: bool) -> OpenJson {
     OpenJson::Native(json!(value))
 }
 
-/// `build_envelope(node_id, node_dir, now_utc, window_days, mem_total_mib, mem_total_source)`.
+/// `build_envelope(node_id, node_dir, now_utc, window_days, mem_total_mib, mem_total_source, abs_band)`. `abs_band` is the
+/// node floor and its source from the manifest (`blackbox_eta::manifest_band`, plan_26120817 D12 — no default).
 fn build_envelope(
     node_id: &str,
     node_dir: &str,
@@ -310,6 +311,7 @@ fn build_envelope(
     window_days: i64,
     mem_total_mib: Option<i64>,
     mem_total_source: &str,
+    abs_band: (i64, &str),
 ) -> Result<OpenJson, Raised> {
     let day0 = epoch(now_utc)?;
     let mut days: Vec<String> = (0..window_days.max(0))
@@ -493,14 +495,8 @@ fn build_envelope(
                     "max_rate_source",
                     text("derived:int(mem_total // runway) — 셸 정수 산술과 동일 경계"),
                 ),
-                (
-                    "abs_band_mib",
-                    int(eta::default_int("abs_band_mib")),
-                ),
-                (
-                    "abs_band_source",
-                    text("default:blackbox_eta.DEFAULTS.abs_band_mib (레거시 절대임계 재사용)"),
-                ),
+                ("abs_band_mib", int(abs_band.0)),
+                ("abs_band_source", text(abs_band.1)),
             ])
         }
     };
@@ -695,6 +691,8 @@ pub struct A {
     pub dry_run: bool,
     pub envelope: Option<String>,
     pub max_age_days: f64,
+    /// `regen --manifest`: the node manifest the band (`derived.abs_band_mib`) is read from.
+    pub manifest: Option<String>,
 }
 
 fn env_path(a: &A) -> String {
@@ -945,7 +943,27 @@ fn cmd_regen_with(a: &A, mem_reader: fn() -> Option<i64>) -> R<i32> {
             )
         }
     };
-    let env = build_envelope(&node_id, &node_dir, &now, a.window_days, mt, &mts)?;
+    // The band is the node floor of its manifest (no default): an unreadable or incomplete manifest writes nothing.
+    let band = match a.manifest.as_deref().filter(|m| !m.is_empty()) {
+        None => Err("--manifest <output/<topology>/manifest.yaml> 필수 — derived.abs_band_mib 는 manifest host_safety.mem_floor_mib 에서만 읽는다(기본값 없음)".to_string()),
+        Some(m) => eta::manifest_band(m),
+    };
+    let (band_mib, band_source) = match band {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[regen] FAIL(envelope 미기록): {e}");
+            return Ok(1);
+        }
+    };
+    let env = build_envelope(
+        &node_id,
+        &node_dir,
+        &now,
+        a.window_days,
+        mt,
+        &mts,
+        (band_mib, &band_source),
+    )?;
     let (ok, errs, _) = check_keys(env.as_ref())?;
     if !ok {
         eprintln!("[regen] FAIL: 생성한 envelope 이 키 정합을 위반했다(생성기 결함):");
@@ -1067,6 +1085,19 @@ fn self_test() -> i32 {
     let evs = "{\"ts\": \"2026-07-31T00:00:10Z\", \"kind\": \"watchdog_trip\", \"mem_avail_mib\": 31487, \"targets\": \"abc\"}\n{\"ts\": \"2026-07-31T00:00:13Z\", \"kind\": \"watchdog_kill_ack\", \"targets\": \"abc\"}\n";
     let month_events = std::fs::write(bb::join(&nd, "events/2026-07.jsonl"), evs);
     let watchdog_events = std::fs::write(bb::join(&nd, "events/watchdog.jsonl"), evs);
+    // The node manifest the band comes from: a floor (9216) unlike any historical literal, so the envelope proves where
+    // its band came from (plan_26120817 D12).
+    let manifest = bb::join(td.path(), "manifest.yaml");
+    let manifest_fixture = std::fs::write(
+        &manifest,
+        "host_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(self-test)\"\n",
+    );
+    let band = eta::manifest_band(&manifest).unwrap_or((0, String::new()));
+    c(
+        "manifest 하한 판독(host_safety.mem_floor_mib + 출처)",
+        manifest_fixture.is_ok()
+            && band == (9216, "manifest:host_safety.mem_floor_mib(fixture(self-test))".to_string()),
+    );
 
     fn field<'a>(env: &'a OpenJson, path: &[&str]) -> Option<JsonRef<'a>> {
         path.iter()
@@ -1084,6 +1115,7 @@ fn self_test() -> i32 {
         3,
         Some(124610),
         "explicit:self-test",
+        (band.0, &band.1),
     )
     .unwrap();
     c(
@@ -1173,6 +1205,7 @@ fn self_test() -> i32 {
         3,
         Some(62305),
         "explicit:self-test",
+        (band.0, &band.1),
     )
     .unwrap();
     c(
@@ -1192,12 +1225,13 @@ fn self_test() -> i32 {
         equals(&env2, &["derived", "max_rate_mib_s"], json!(8900)),
     );
     c(
-        "절대 밴드가 정본(blackbox_eta.DEFAULTS)에서 온다",
-        equals(
-            &env,
-            &["derived", "abs_band_mib"],
-            json!(eta::default_int("abs_band_mib")),
-        ),
+        "★ 절대 밴드가 manifest host_safety.mem_floor_mib 에서 온다(출처 동반)",
+        equals(&env, &["derived", "abs_band_mib"], json!(9216))
+            && equals(
+                &env,
+                &["derived", "abs_band_source"],
+                json!("manifest:host_safety.mem_floor_mib(fixture(self-test))"),
+            ),
     );
     let ck = |view| check_keys(view).unwrap_or((false, vec![], vec![]));
     let (ok, errs, _) = ck(env.as_ref());
@@ -1271,6 +1305,7 @@ fn self_test() -> i32 {
         mem_total_mib: Some(124610),
         output: None,
         dry_run: false,
+        manifest: Some(manifest.clone()),
         ..Default::default()
     };
     let rc = |r: R<i32>| match r {
@@ -1324,6 +1359,20 @@ fn self_test() -> i32 {
         "--node-id 명시로 우회 가능",
         rc(cmd_regen(&mk(&bad_nd, Some("sub")))) == 0,
     );
+    let no_manifest_nd = bb::join(td.path(), "node-nm");
+    let nm_fixture = std::fs::create_dir_all(bb::join(&no_manifest_nd, "samples"));
+    let mut nm = mk(&no_manifest_nd, None);
+    nm.manifest = None;
+    let rc_nm = rc(cmd_regen(&nm));
+    nm.manifest = Some(bb::join(td.path(), "absent.yaml"));
+    let rc_absent = rc(cmd_regen(&nm));
+    c(
+        "★ manifest 없음·판독 불가 → 거부(rc=1) · envelope 미기록(밴드 기본값 없음)",
+        nm_fixture.is_ok()
+            && rc_nm == 1
+            && rc_absent == 1
+            && std::fs::metadata(bb::join(&no_manifest_nd, "envelope.json")).is_err(),
+    );
     c(
         "비ISO --now 거부",
         parse_now(Some("2026-07-31 12:00:00")).is_err(),
@@ -1342,7 +1391,7 @@ fn self_test() -> i32 {
     }
 }
 
-static REGEN_ARGS: [Arg; 7] = [
+static REGEN_ARGS: [Arg; 8] = [
     HELP,
     store(&["--now"]).required(),
     store(&["--node-id"]),
@@ -1350,6 +1399,7 @@ static REGEN_ARGS: [Arg; 7] = [
     store(&["--mem-total-mib"]).int(),
     store(&["-o", "--output"]),
     flag(&["--dry-run"]),
+    store(&["--manifest"]).required(),
 ];
 static CHECK_ARGS: [Arg; 2] = [HELP, store(&["--envelope"])];
 static STALE_ARGS: [Arg; 4] = [
@@ -1418,6 +1468,7 @@ fn run(p: &Parsed) -> R<i32> {
             a.mem_total_mib = sp.int(4);
             a.output = sp.text(5).map(String::from);
             a.dry_run = sp.flag(6);
+            a.manifest = sp.text(7).map(String::from);
             cmd_regen(&a)
         }
         "check-keys" => {

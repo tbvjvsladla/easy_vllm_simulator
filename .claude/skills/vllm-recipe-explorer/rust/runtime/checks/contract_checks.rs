@@ -901,3 +901,32 @@ mod json {
         }
     }
 }
+
+/// plan_26120817 D12: the host floor and the NAS root are the node manifest's values, never this crate's defaults. Without
+/// them a gate that has a checkpoint size and a container model path both refuse (nothing is judged, no machine step).
+#[test]
+fn no_default_floor_and_no_default_nas_root() {
+    let s = scratch("nodefault");
+    let gate = Command::new(exe("preload_ram_gate"))
+        .args(["--checkpoint-bytes", "1048576", "--no-drop"])
+        .env_clear()
+        .current_dir(&s.0)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the gate");
+    assert_eq!(gate.status.code(), Some(1), "{}", text(&gate.stderr));
+    assert!(text(&gate.stderr).contains("floor_mib 미지정"), "{}", text(&gate.stderr));
+    let parse = Command::new(exe("parse_model_config"))
+        .args(["/app/models/Org/Name", "--json"])
+        .env_clear()
+        .current_dir(&s.0)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run the parser");
+    assert_ne!(parse.status.code(), Some(0), "{}", text(&parse.stdout));
+    assert!(
+        text(&parse.stderr).contains("NAS 호스트 루트 미지정"),
+        "{}",
+        text(&parse.stderr)
+    );
+}

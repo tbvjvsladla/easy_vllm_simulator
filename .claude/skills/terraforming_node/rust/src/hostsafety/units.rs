@@ -92,9 +92,15 @@ EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(sy
     }
 }
 
-/// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc` and the log
-/// tree `node_dir`. Always placed; the level only decides which are enabled.
-pub fn blackbox_units(bin: &str, etc: &str, node_dir: &str) -> Vec<(&'static str, String)> {
+/// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc`, the log tree
+/// `node_dir` and the node `manifest` (the envelope regen reads its band from it, plan_26120817 D12). Always placed; the
+/// level only decides which are enabled.
+pub fn blackbox_units(
+    bin: &str,
+    etc: &str,
+    node_dir: &str,
+    manifest: &str,
+) -> Vec<(&'static str, String)> {
     vec![
         (
             "easy-vllm-blackbox-collect.service",
@@ -192,7 +198,7 @@ Description=easy-vllm node blackbox: logs lifecycle (rollup -> envelope regen ->
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-lifecycle --node-dir {node_dir} --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" --apply'
-ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\"'
+ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" --manifest {manifest}'
 "
             ),
         ),

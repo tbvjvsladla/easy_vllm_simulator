@@ -41,7 +41,7 @@ h="$REPO/.claude/skills/hint-publisher/rust"
 # Native wiki-desk.
 wd="$REPO/.claude/skills/wiki-desk/rust"
 # Every role consumer must carry its library and Q path dependency.
-for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u"; do
+for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u" "$p"; do
   if [ -f "$consumer/Cargo.toml" ]; then
     [ -f "$t/Cargo.toml" ] && [ -f "$q/Cargo.toml" ] || {
       echo "Delivered role-contract/Q path dependency missing: $consumer" >&2; exit 2;

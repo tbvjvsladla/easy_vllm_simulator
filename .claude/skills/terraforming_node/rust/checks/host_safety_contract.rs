@@ -203,8 +203,15 @@ impl Fx {
         p
     }
 
-    /// `bb_host <sub> --root <root> <args…>` as the launcher in `dir` starts it.
+    /// `bb_host <sub> --root <root> <args…>` as the launcher in `dir` starts it. `install` requires the node manifest (the
+    /// ETA band is its host_safety.mem_floor_mib, plan_26120817 D12): it gets the fixture manifest unless the test names
+    /// its own `--manifest` or passes [`NO_MANIFEST`] to run it without one.
     fn run(&self, launcher: &str, sub: &str, args: &[&str]) -> Output {
+        let mut args: Vec<&str> = args.to_vec();
+        if sub == "install" && !args.contains(&"--manifest") && !args.contains(&NO_MANIFEST) {
+            args.extend(["--manifest", FX_MANIFEST]);
+        }
+        args.retain(|a| *a != NO_MANIFEST);
         exec_gate::output(
             Command::new(env!("CARGO_BIN_EXE_bb_host"))
                 .arg(sub)
@@ -273,6 +280,8 @@ const NB: &str = "node_blackbox/install_node_blackbox.sh";
 const HS: &str = "host_safety/install_host_safety.sh";
 /// The `--manifest` placeholder [`Fx::run`] replaces with the fixture manifest path.
 const FX_MANIFEST: &str = "@fixture-manifest";
+/// A `Fx::run` argument that keeps `install` from getting the fixture manifest (the argument itself is dropped).
+const NO_MANIFEST: &str = "@no-manifest";
 const FX_UNIFIED_MANIFEST: &str = "gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(unified)\"\n  vram_margin_mib: null\n  vram_margin_source: \"not-applicable(gpu_memory_model=unified: the VRAM watchdog is discrete-only)\"\n";
 
 /// The kernel facts an L1/L3 apply reads on a disarmed node, and today's sample file.
@@ -493,10 +502,50 @@ fn install_l1_apply_places_copies_units_and_one_sudoers_line() {
         "{earlyoom}"
     );
     assert!(!calls.iter().any(|c| c.contains("reboot")), "{calls:?}");
+    // the ETA band is the manifest floor (plan_26120817 D12): passed to the emitter with its source, and the lifecycle
+    // unit's envelope regen reads the same manifest
+    assert!(
+        calls.iter().any(|c| c.starts_with("blackbox_eta.sh ")
+            && c.contains("--set abs_band_mib=9216 --abs-band-source manifest:host_safety.mem_floor_mib(fixture(unified))")),
+        "{calls:?}"
+    );
+    let lifecycle =
+        std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-blackbox-lifecycle.service")).unwrap();
+    let manifest = std::fs::canonicalize(f.manifest()).unwrap();
+    assert!(
+        lifecycle.contains(&format!(" --manifest {}'", manifest.display())),
+        "{lifecycle}"
+    );
     assert!(
         !calls.iter().any(|c| c.starts_with("docker ")),
         "an installer never runs docker: {calls:?}"
     );
+}
+
+#[test]
+fn install_reads_the_band_from_the_manifest_or_refuses() {
+    // no manifest: a usage error before anything happens
+    let f = fx("no-manifest");
+    let before = f.tree();
+    let o = f.run(NB, "install", &["--apply", "--node-id", NODE, NO_MANIFEST]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stderr).contains("--manifest"), "{}", both(&o));
+    assert_eq!(f.tree(), before);
+    assert_eq!(f.calls(), Vec::<String>::new());
+    // a manifest without the floor: refused, nothing changed (no default band)
+    let f = fx("no-floor");
+    let incomplete = f._s.0.join("incomplete.yaml");
+    write(&incomplete, "gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: __REQUIRED__\n");
+    let before = f.tree();
+    let o = f.run(
+        NB,
+        "install",
+        &["--apply", "--node-id", NODE, "--manifest", incomplete.to_str().unwrap()],
+    );
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(text(&o.stderr).contains("mem_floor_mib"), "{}", both(&o));
+    assert_eq!(f.tree(), before);
+    assert_eq!(f.calls(), Vec::<String>::new());
 }
 
 // Linux clears setgid on an executable regular file on chown, even when an unprivileged owner keeps the same ids.
@@ -1010,6 +1059,11 @@ fn install_and_verify_validate_now_before_host_work() {
                     .arg("--root")
                     .arg(&f.root)
                     .args(["--node-id", NODE, "--now", now])
+                    .args(if launcher == NB {
+                        vec!["--manifest".to_string(), f.manifest().display().to_string()]
+                    } else {
+                        vec![]
+                    })
                     .env_clear()
                     .env("PATH", &f.bin)
                     .env("TMPDIR", f.tmp())

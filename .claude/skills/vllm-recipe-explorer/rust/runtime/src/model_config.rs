@@ -28,8 +28,9 @@ use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-/// `DEFAULT_NAS_HOST_ROOT`: the host directory `/app/models` is mapped to.
-pub const DEFAULT_NAS_HOST_ROOT: &str = "/mnt/models";
+/// The refusal of a container model path with no host NAS root: the root is the node manifest's `nas_model_path` (or an
+/// explicit `--nas-root`), never a default of this parser (plan_26120817 D12).
+pub const NAS_ROOT_UNSET: &str = "NAS 호스트 루트 미지정 — 컨테이너 모델 경로를 호스트 경로로 옮기려면 노드 manifest nas_model_path 를 --nas-root 로 넘겨라(기본값 없음 · plan_26120817 D12)";
 /// `_SAFETENSORS_MAX_HEADER` (safetensors `MAX_HEADER_SIZE`).
 pub const SAFETENSORS_MAX_HEADER: u64 = 100_000_000;
 // The safetensors header dtype widths are rows of the one dtype table (`crate::dtype_bytes` · plan_26120817 D12).
@@ -413,6 +414,9 @@ pub fn resolve_host_path(
     let prefix = path_of(nas_container_root, "rstrip")?;
     let path = path_of(model, "startswith")?;
     match relative_model_path(&path, &prefix) {
+        Some(_) if matches!(nas_host_root, Record::Null) => {
+            Err(Error::new(ErrorKind::Value, NAS_ROOT_UNSET))
+        }
         Some(relative) => Ok(join(
             &model_path(ModelValue::Wire(nas_host_root), true)?,
             relative,
@@ -1582,7 +1586,7 @@ impl ParsedModel {
     }
 }
 
-/// `parse(model_path, nas_host_root=DEFAULT_NAS_HOST_ROOT, nas_container_root="/app/models")`: the normalised description of
+/// `parse(model_path, nas_host_root=None, nas_container_root="/app/models")` (no default root · plan_26120817 D12): the normalised description of
 /// a model directory's `config.json` and weights, with warnings for everything inferred or missing.
 pub fn parse(
     model_path: &Record,
@@ -1594,15 +1598,19 @@ pub fn parse(
     Ok(result.into_record(model_path.clone()))
 }
 
+/// `nas_host_root` is `None` when the caller gave none: a host path parses as before, a container path is refused.
 pub(crate) fn parse_at(
     model_path: &Path,
-    nas_host_root: &Path,
+    nas_host_root: Option<&Path>,
     nas_container_root: &Path,
 ) -> Res<ParsedModel> {
-    let host_path = relative_model_path(model_path, nas_container_root).map_or_else(
-        || model_path.to_owned(),
-        |relative| join(nas_host_root, relative),
-    );
+    let host_path = match relative_model_path(model_path, nas_container_root) {
+        None => model_path.to_owned(),
+        Some(relative) => join(
+            nas_host_root.ok_or_else(|| Error::new(ErrorKind::Value, NAS_ROOT_UNSET))?,
+            relative,
+        ),
+    };
     parse_config_at(model_path, host_path)
 }
 

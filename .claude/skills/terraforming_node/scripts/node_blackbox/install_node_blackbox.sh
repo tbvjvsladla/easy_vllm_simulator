@@ -3,8 +3,8 @@
 #   Levels: L1 no reboot (collector · ETA/thermal watchdogs · events · lifecycle · drop-caches · earlyoom) ·
 #   L2 netconsole (multi only) · L3 efi_pstore secured (crashkernel/ramoops removed, one reboot by a human).
 #   Run by a human with sudo; the default is a dry-run:
-#     sudo bash install_node_blackbox.sh --apply --level L1
-#     sudo bash install_node_blackbox.sh --apply --level=L3
+#     sudo bash install_node_blackbox.sh --apply --level L1 --manifest output/<topology>/manifest.yaml
+#     sudo bash install_node_blackbox.sh --apply --level=L3 --manifest output/<topology>/manifest.yaml
 #     sudo bash install_node_blackbox.sh --suggest-ramoops
 #   Exit codes: 0 = success (including dry-run) or help · 1 = precondition, install or verification failure ·
 #   2 = invalid arguments. `--help` lists every flag (including `--root DIR`, staging under a directory instead of `/`).

@@ -497,6 +497,7 @@ dependencies = [
  "num-traits",
  "openssl-probe",
  "ring",
+ "role-contract",
  "rustls",
  "rustls-native-certs",
  "ureq",

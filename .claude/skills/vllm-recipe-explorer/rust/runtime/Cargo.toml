@@ -192,6 +192,8 @@ inherits = "release"
 [dependencies]
 # Python-compatible typed data and text semantics shared with the other owner packages (path dependency).
 agent-runtime-support = { path = "../../../../rust/runtime-support" }
+# The single reader of the manifest host-safety floor (`host_safety.mem_floor_mib` + source · plan_26120817 D12).
+role-contract = { path = "../../../../rust/role-contract" }
 # The same locked versions the common package uses; needed directly for the arbitrary-precision integers of the formulas.
 num-bigint = "0.4"
 # The fixed exception patterns of the classifier; the same version and features the other packages pin.

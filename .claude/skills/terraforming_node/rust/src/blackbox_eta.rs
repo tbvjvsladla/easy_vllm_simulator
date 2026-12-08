@@ -27,7 +27,7 @@ pub enum D {
 }
 
 /// `DEFAULTS`, in the original's key order (initial arbitrary values; see the original's header).
-pub const DEFAULTS: [(&str, D); 11] = [
+pub const DEFAULTS: [(&str, D); 10] = [
     ("kill_latency_s", D::F(4.0)),
     ("detect_margin_s", D::F(2.0)),
     ("debounce_polls", D::F(3.0)),
@@ -38,11 +38,51 @@ pub const DEFAULTS: [(&str, D); 11] = [
     ("decl_margin_mib", D::I(3072)),
     ("decl_min_ceiling_mib", D::I(8192)),
     ("hard_floor_mib", D::F(5120.0)),
-    ("abs_band_mib", D::I(10240)),
 ];
+
+/// The dual rule's absolute band. It has no default: it is the node's memory-watchdog floor, manifest
+/// `host_safety.mem_floor_mib` (plan_26120817 D12 — one concept, one owner). The installer reads the manifest and passes
+/// it as `--set abs_band_mib=<MiB>`; without it the parameters are refused (`validate_params`), never filled in.
+pub const ABS_BAND_KEY: &str = "abs_band_mib";
+
+/// The parameters without a default (supplied by the caller from their owner).
+pub const REQUIRED_KEYS: [&str; 1] = [ABS_BAND_KEY];
 
 pub fn is_default_key(k: &str) -> bool {
     DEFAULTS.iter().any(|(n, _)| *n == k)
+}
+
+/// A parameter this engine accepts: a key of [`DEFAULTS`] or of [`REQUIRED_KEYS`].
+pub fn is_param_key(k: &str) -> bool {
+    is_default_key(k) || REQUIRED_KEYS.contains(&k)
+}
+
+/// Every accepted parameter name, sorted (the `가능:` list of the refusal messages).
+fn param_names() -> Vec<&'static str> {
+    let mut v: Vec<&str> = DEFAULTS.iter().map(|x| x.0).chain(REQUIRED_KEYS).collect();
+    v.sort();
+    v
+}
+
+/// The band of a node: its manifest `host_safety.mem_floor_mib` (read by the single reader
+/// `role_contract::host_safety_floor::read_mem_floor_mib`: absent, `__REQUIRED__`, non-integer or sourceless is an
+/// error) and the source to record next to it. The one way the blackbox programs turn a manifest into a band.
+pub fn manifest_band(manifest_path: &str) -> Result<(i64, String), String> {
+    let text = std::fs::read(manifest_path).map_err(|e| format!("{manifest_path} 판독 실패: {e}"))?;
+    let manifest = agent_runtime_support::yaml::from_slice(&text)
+        .map_err(|e| format!("{manifest_path} manifest YAML 판독 실패: {e}"))?;
+    let (mib, source) = role_contract::host_safety_floor::read_mem_floor_mib(&manifest)?;
+    let mib = i64::try_from(mib).map_err(|_| format!("manifest host_safety.mem_floor_mib 범위 밖: {mib}"))?;
+    Ok((
+        mib,
+        format!("manifest:host_safety.mem_floor_mib({source})"),
+    ))
+}
+
+const BAND_MISSING: &str = "abs_band_mib 미지정 — 노드 manifest host_safety.mem_floor_mib 를 --set abs_band_mib=<MiB> 로 넘겨라(기본값 없음 · plan_26120817 D12)";
+
+fn band_missing() -> Raised {
+    Raised::new("ValueError", BAND_MISSING)
 }
 
 fn dv(value: D) -> OpenJson {
@@ -94,7 +134,7 @@ fn merged(params: Option<&Params>) -> Params {
     let mut effective = defaults();
     if let Some(params) = params {
         for (key, value) in &params.0 {
-            if is_default_key(key) {
+            if is_param_key(key) {
                 effective.set(key, value.clone());
             }
         }
@@ -152,6 +192,19 @@ pub(crate) fn numeric_value(value: JsonRef<'_>) -> Result<f64, Raised> {
 
 fn g<'a>(params: &'a Params, key: &str) -> JsonRef<'a> {
     params.get(key).expect("merged params hold every default")
+}
+
+/// The absolute band of merged parameters; an error when the caller did not supply it (no default).
+fn band<'a>(params: &'a Params) -> Result<JsonRef<'a>, Raised> {
+    params.get(ABS_BAND_KEY).ok_or_else(band_missing)
+}
+
+/// The band as recorded in a verdict or a replay: the value, or `null` when it was not supplied (only judged rules
+/// that need it fail).
+fn band_or_null(params: &Params) -> OpenJson {
+    params
+        .get(ABS_BAND_KEY)
+        .map_or_else(null, JsonRef::to_owned)
 }
 
 /// Kill latency + detect margin + the (N-1) polls the debounce delays the kill.
@@ -256,7 +309,7 @@ pub fn compute_eta(
         return Err(Raised::new("ValueError", "mem_avail_mib must be >= 0"));
     }
     let ceiling = max_rate_mib_s(mem_total_mib, Some(&p))?;
-    let band_v = g(&p, "abs_band_mib").to_owned();
+    let band_v = band_or_null(&p);
     let mk = |eta_zero_s, eta_actionable_s, band, trip, reason, rule| Eta {
         max_rate_mib_s: ceiling,
         abs_band_mib: band_v.clone(),
@@ -283,7 +336,7 @@ pub fn compute_eta(
     let eta_zero = mem / r;
     if let Some(c) = ceiling {
         if r >= c as f64 {
-            let trip = mem <= numeric_value(g(&p, "abs_band_mib"))?;
+            let trip = mem <= numeric_value(band(&p)?)?;
             return Ok(mk(
                 Some(round3(eta_zero)),
                 None,
@@ -332,7 +385,7 @@ pub fn trip_threshold_mib(
     let ceiling = max_rate_mib_s(mem_total_mib, Some(&p))?;
     if let Some(c) = ceiling {
         if r >= c as f64 {
-            return Ok(Some(as_float(g(&p, "abs_band_mib"))?));
+            return Ok(Some(as_float(band(&p)?)?));
         }
     }
     Ok(Some(bb::round_decimal(r * runway_s(&p)?, 1)))
@@ -392,12 +445,14 @@ pub fn validate_params(params: &Params) -> Result<(bool, Vec<String>), Raised> {
             g(&p, "hard_floor_mib").display()
         ));
     }
-    if as_float(g(&p, "abs_band_mib"))? <= as_float(g(&p, "hard_floor_mib"))? {
-        errs.push(format!(
+    match p.get(ABS_BAND_KEY) {
+        None => errs.push(BAND_MISSING.into()),
+        Some(b) if as_float(b)? <= as_float(g(&p, "hard_floor_mib"))? => errs.push(format!(
             "abs_band_mib({}) must exceed hard_floor_mib({}) — 밴드가 절대바닥 이하면 이중규칙이 상한 위 구간을 조용히 무장해제한다",
-            g(&p, "abs_band_mib").display(),
+            b.display(),
             g(&p, "hard_floor_mib").display()
-        ));
+        )),
+        Some(_) => {}
     }
     for k in ["agent_act_s", "agent_notify_s"] {
         if as_float(raw_get(params, k).as_ref())? <= runway {
@@ -430,20 +485,25 @@ fn round_int(x: f64) -> i64 {
     }
 }
 
-/// `emit_shell_params(params, path, mem_total_mib, mem_total_source)`: the constants the 1 s hot loop sources.
+/// `emit_shell_params(params, path, mem_total_mib, mem_total_source, abs_band_source)`: the constants the 1 s hot loop
+/// sources. Refused when the band (no default) was not supplied; its source is written next to it.
 pub fn emit_shell_params(
     params: Option<&Params>,
     path: &str,
     mem_total_mib: Option<i64>,
     mem_total_source: Option<&str>,
+    abs_band_source: &str,
 ) -> Result<i64, Raised> {
     let p = merged(params);
+    // The band is the node floor from its owner (no default): a parameter file without it is not written.
+    band(&p)?;
     let mut lines: Vec<String> = vec![
         "# generated by blackbox_eta.sh -- 편집 금지(재생성으로 갱신)".into(),
         "# 산식: eta_actionable = mem_avail/rate - kill_latency ; TRIP <=> eta_actionable <= detect_margin".into(),
         "# 핫루프는 등가 형태를 정수로 쓴다: TRIP <=> mem_avail_mib*1000 <= rate_mib_s*RUNWAY_MS".into(),
         "# 이중규칙(C1-A): rate >= BB_MAX_RATE_MIB_S 이면 위 식 대신 TRIP <=> mem <= BB_ABS_BAND_MIB".into(),
     ];
+    lines.push(format!("# abs_band_mib 출처: {abs_band_source}"));
     let runway_ms = round_int(runway_s(&p)? * 1000.0);
     let max_rate = max_rate_mib_s(mem_total_mib, Some(&p))?;
     for (key, value) in &p.0 {
@@ -742,7 +802,7 @@ fn replay_samples(
         max_rate,
         min_mem,
         max_rate_ceiling: max_rate_mib_s(mem_total_mib, Some(&p))?,
-        abs_band: g(&p, "abs_band_mib").to_owned(),
+        abs_band: band_or_null(&p),
         runway: runway_s(&p)?,
         arm_ceiling: (!(ceil_arm.is_infinite() && ceil_arm > 0.0)).then_some(ceil_arm),
         debounce,
@@ -786,14 +846,31 @@ fn pf(value: f64) -> OpenJson {
     OpenJson::float(value)
 }
 
+/// The band the self-test runs with: the GB10 field-verified floor of the role-contract emitter (the single owner of that
+/// value), i.e. what the GB10 main manifest records as `host_safety.mem_floor_mib`. A self-test input, not a default: the
+/// engine itself has none (see [`ABS_BAND_KEY`]).
+fn fixture_band() -> i64 {
+    role_contract::host_safety_floor::derive(Some("unified"), Some("NVIDIA GB10"), None, None)
+        .mem_floor_mib
+        .and_then(|mib| i64::try_from(mib).ok())
+        .expect("the GB10 field-verified row")
+}
+/// Self-test parameters: `pairs` plus the fixture band unless `pairs` sets one.
+fn fx(pairs: &[(&str, OpenJson)]) -> Params {
+    let mut p = pd(pairs);
+    if p.get(ABS_BAND_KEY).is_none() {
+        p.set(ABS_BAND_KEY, int(fixture_band()));
+    }
+    p
+}
 fn ce(mem: f64, rate: f64) -> Eta {
-    compute_eta(mem, Some(rate), None, None).expect("compute_eta")
+    compute_eta(mem, Some(rate), Some(&fx(&[])), None).expect("compute_eta")
 }
 fn cem(mem: f64, rate: f64, mt: i64) -> Eta {
-    compute_eta(mem, Some(rate), None, Some(mt)).expect("compute_eta")
+    compute_eta(mem, Some(rate), Some(&fx(&[])), Some(mt)).expect("compute_eta")
 }
 fn vp(pairs: &[(&str, OpenJson)]) -> (bool, Vec<String>) {
-    validate_params(&pd(pairs)).expect("validate_params")
+    validate_params(&fx(pairs)).expect("validate_params")
 }
 
 fn self_test() -> i32 {
@@ -888,7 +965,7 @@ fn self_test() -> i32 {
 
     let td = bb::TempDir::new();
     let p = bb::join(td.path(), "eta_params.env");
-    let runway_ms = emit_shell_params(Some(&Params::default()), &p, None, None).unwrap();
+    let runway_ms = emit_shell_params(Some(&fx(&[])), &p, None, None, "fixture:self-test").unwrap();
     let txt = std::fs::read_to_string(&p).unwrap_or_default();
     let floor = 5120.0;
     let mut agree = true;
@@ -930,22 +1007,24 @@ fn self_test() -> i32 {
     let mt = 124610i64;
     let emit2 = bb::join(td.path(), "eta_params_dual.env");
     let runway_ms2 = emit_shell_params(
-        Some(&Params::default()),
+        Some(&fx(&[])),
         &emit2,
         Some(mt),
         Some("explicit:self-test"),
+        "fixture:self-test",
     )
     .unwrap();
     let txt2 = std::fs::read_to_string(&emit2).unwrap_or_default();
     let sh_max = max_rate_mib_s(Some(mt), None).unwrap().unwrap();
-    let band = 10240.0;
+    let band = fixture_band() as f64;
     c(
         "emit 에 BB_MAX_RATE_MIB_S 파생값",
         txt2.contains(&format!("BB_MAX_RATE_MIB_S={sh_max}\n")),
     );
     c(
-        "emit 에 BB_ABS_BAND_MIB=10240(정수)",
-        txt2.contains("BB_ABS_BAND_MIB=10240\n"),
+        "emit 에 BB_ABS_BAND_MIB=<주어진 밴드>(정수) + 출처",
+        txt2.contains(&format!("BB_ABS_BAND_MIB={}\n", fixture_band()))
+            && txt2.contains("# abs_band_mib 출처: fixture:self-test\n"),
     );
     c(
         "emit 에 BB_MEM_TOTAL_MIB 실값",
@@ -1004,10 +1083,11 @@ fn self_test() -> i32 {
     );
     let emit3 = bb::join(td.path(), "eta_params_nomt.env");
     emit_shell_params(
-        Some(&Params::default()),
+        Some(&fx(&[])),
         &emit3,
         None,
         Some("unknown:self-test"),
+        "fixture:self-test",
     )
     .unwrap();
     let txt3 = std::fs::read_to_string(&emit3).unwrap_or_default();
@@ -1194,7 +1274,8 @@ fn self_test() -> i32 {
     );
     c(
         "상한 위 역산 = 절대 밴드",
-        trip_threshold_mib(Some(20000.0), None, Some(mt)).unwrap() == Some(10240.0),
+        trip_threshold_mib(Some(20000.0), Some(&fx(&[])), Some(mt)).unwrap()
+            == Some(fixture_band() as f64),
     );
     c(
         "상한 아래 역산 = rate x runway(기존)",
@@ -1205,17 +1286,41 @@ fn self_test() -> i32 {
         "밴드 <= 절대바닥 거부(조용한 무장해제 방지)",
         !bad_band && errs_b.iter().any(|e| e.contains("abs_band_mib")),
     );
-    c("정상 밴드 통과", vp(&[("abs_band_mib", int(10240))]).0);
+    c("정상 밴드 통과", vp(&[("abs_band_mib", int(fixture_band()))]).0);
 
-    // the absolute-threshold watchdog (`mem_watchdog`, threshold = manifest host_safety.mem_floor_mib) and this engine's
-    // band are two views of one number on the GB10 fixture node: the field-verified floor the role-contract emitter
-    // derives for it (the single owner of that value) must equal the band default.
+    // The band has no default (plan_26120817 D12): it is the node's manifest host_safety.mem_floor_mib, which the
+    // installer passes as `--set abs_band_mib=<floor>` (checks/host_safety_contract.rs pins that argv). Without it the
+    // engine refuses instead of falling back to a number.
+    let (no_band_ok, no_band_errs) = validate_params(&pd(&[])).expect("validate_params");
     c(
-        "★ GB10 픽스처 노드의 manifest 하한(mem_floor_mib)과 abs_band_mib 일치(교차검증)",
-        role_contract::host_safety_floor::derive(Some("unified"), Some("NVIDIA GB10"), None, None)
-            .mem_floor_mib
-            == u64::try_from(default_int("abs_band_mib")).ok(),
+        "★ 밴드 미지정 → 하한 가드가 거부(기본값 없음)",
+        !no_band_ok && no_band_errs.iter().any(|e| e.contains("abs_band_mib 미지정")),
     );
+    let td_nb = bb::TempDir::new();
+    let nb_path = bb::join(td_nb.path(), "eta_params_noband.env");
+    c(
+        "★ 밴드 미지정 → emit 거부 · 파일 미생성",
+        emit_shell_params(Some(&pd(&[])), &nb_path, Some(mt), None, "-").is_err()
+            && !bb::is_file(&nb_path),
+    );
+    c(
+        "★ 밴드 미지정 → 상한 위 판정은 거부(상한 아래 ETA 판정은 밴드 불요)",
+        compute_eta(60000.0, Some(20000.0), Some(&pd(&[])), Some(mt)).is_err()
+            && compute_eta(37000.0, Some(6241.07), Some(&pd(&[])), Some(mt)).is_ok(),
+    );
+    let other = fixture_band() + 2048;
+    c(
+        "밴드가 호출자가 준 값을 따른다(하드코딩 아님)",
+        compute_eta(
+            (other - 1) as f64,
+            Some(20000.0),
+            Some(&pd(&[("abs_band_mib", int(other))])),
+            Some(mt),
+        )
+        .map(|r| r.trip)
+        .unwrap_or(false),
+    );
+    drop(td_nb);
 
     let td2 = bb::TempDir::new();
     let hdr = "ts,mem_avail,mem_rate,gpu_temp,gpu_pwr,gpu_sm,gpu_util,gpu_mem,load1,ctr_n\n";
@@ -1245,7 +1350,7 @@ fn self_test() -> i32 {
             (24100.0, 0.0),
         ],
     );
-    let r = replay_samples(&load, None, Some(mt), None)
+    let r = replay_samples(&load, Some(&fx(&[])), Some(mt), None)
         .unwrap()
         .unwrap();
     c(
@@ -1259,7 +1364,7 @@ fn self_test() -> i32 {
             .get("max_rate_ceiling_mib_s")
             .map(JsonRef::to_owned)
             == Some(opt_int(ceil))
-            && r.as_ref().get("abs_band_mib").map(JsonRef::to_owned) == Some(int(10240)),
+            && r.as_ref().get("abs_band_mib").map(JsonRef::to_owned) == Some(int(fixture_band())),
     );
     let thru = write(
         "through.csv",
@@ -1271,7 +1376,7 @@ fn self_test() -> i32 {
             (8000.0, 20000.0),
         ],
     );
-    let r2 = replay_samples(&thru, None, Some(mt), None)
+    let r2 = replay_samples(&thru, Some(&fx(&[])), Some(mt), None)
         .unwrap()
         .unwrap();
     c(
@@ -1287,7 +1392,7 @@ fn self_test() -> i32 {
             (99970.0, 10.0),
         ],
     );
-    let r3 = replay_samples(&idle, None, Some(mt), None)
+    let r3 = replay_samples(&idle, Some(&fx(&[])), Some(mt), None)
         .unwrap()
         .unwrap();
     c(
@@ -1303,12 +1408,12 @@ fn self_test() -> i32 {
             (30000.0, 0.0),
         ],
     );
-    let r4 = replay_samples(&two, None, Some(mt), None).unwrap().unwrap();
+    let r4 = replay_samples(&two, Some(&fx(&[])), Some(mt), None).unwrap().unwrap();
     c(
         "재생: 2폴만 지속 → 미발동(디바운스 보존)",
         r4.eta_only.kill_count() == 0 && r4.dual.kill_count() == 0,
     );
-    let r5 = replay_samples(&load, None, Some(mt), Some(32768))
+    let r5 = replay_samples(&load, Some(&fx(&[])), Some(mt), Some(32768))
         .unwrap()
         .unwrap();
     c(
@@ -1394,8 +1499,9 @@ const A_MT: usize = 6;
 const A_REPLAY: usize = 7;
 const A_ARM: usize = 8;
 const A_SELF: usize = 9;
+const A_BAND_SRC: usize = 10;
 
-static ARGS: [Arg; 10] = [
+static ARGS: [Arg; 11] = [
     HELP,
     store(&["--node-dir"]),
     store(&["--emit-params"]),
@@ -1406,6 +1512,7 @@ static ARGS: [Arg; 10] = [
     store(&["--replay"]).nargs_plus(),
     store(&["--replay-arm-ceiling"]).int(),
     flag(&["--self-test"]),
+    store(&["--abs-band-source"]),
 ];
 
 pub static SPEC: Spec = Spec {
@@ -1421,6 +1528,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
         return Ok(self_test());
     }
     let mut params = Params::default();
+    let mut band_source: Option<String> = None;
     let node_dir = a.text(A_NODE).filter(|s| !s.is_empty());
     if let Some(nd) = node_dir {
         let env = load_envelope(nd)?;
@@ -1470,16 +1578,33 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 &format!("--set 는 K=V 형식: {}", repr(kv)),
             ));
         };
-        if !is_default_key(k) {
-            let mut all: Vec<&str> = DEFAULTS.iter().map(|x| x.0).collect();
-            all.sort();
+        if !is_param_key(k) {
             return Err(bb::ap_error(
                 &SPEC,
-                &format!("알 수 없는 파라미터 {} (가능: {})", repr(k), all.join(", ")),
+                &format!(
+                    "알 수 없는 파라미터 {} (가능: {})",
+                    repr(k),
+                    param_names().join(", ")
+                ),
             ));
+        }
+        if k == ABS_BAND_KEY {
+            // An amount of MiB the hot loop compares as an integer; anything else is refused, not rounded.
+            let Some(n) = v.trim().parse::<i64>().ok() else {
+                return Err(bb::ap_error(
+                    &SPEC,
+                    &format!("--set abs_band_mib 는 정수 MiB: {}", repr(v)),
+                ));
+            };
+            params.set(k, int(n));
+            band_source = Some("argv:--set abs_band_mib".to_owned());
+            continue;
         }
         let x = bb::parse_float(v)?;
         params.set(k, OpenJson::float(x));
+    }
+    if let Some(src) = a.text(A_BAND_SRC).filter(|s| !s.is_empty()) {
+        band_source = Some(src.to_owned());
     }
     let (ok, errs) = validate_params(&params)?;
     if !ok {
@@ -1499,7 +1624,8 @@ fn run(a: &argp::Parsed) -> R<i32> {
         let display_params = OpenJson::object(
             DEFAULTS
                 .into_iter()
-                .map(|(key, _)| (key, g(&eff, key).to_owned())),
+                .map(|(key, _)| (key, g(&eff, key).to_owned()))
+                .chain([(ABS_BAND_KEY, band_or_null(&eff))]),
         );
         let doc = OpenJson::object([
             (
@@ -1582,7 +1708,15 @@ fn run(a: &argp::Parsed) -> R<i32> {
     }
 
     if let Some(path) = a.text(A_EMIT).filter(|s| !s.is_empty()) {
-        let runway_ms = emit_shell_params(Some(&params), path, mem_total, Some(&mt_src))?;
+        let runway_ms = emit_shell_params(
+            Some(&params),
+            path,
+            mem_total,
+            Some(&mt_src),
+            band_source
+                .as_deref()
+                .expect("validate_params refuses parameters without the band"),
+        )?;
         let mr = max_rate_mib_s(mem_total, Some(&params))?;
         println!(
             "[eta] emit {} (runway={}ms · mem_total={}[{}] · 이중규칙 상한={})",

@@ -4,7 +4,7 @@ usage: agent_guard.sh [-h] [--node-dir NODE_DIR] [--now NOW]
                       [--grace-s GRACE_S] [--poll-s POLL_S]
                       [--poll-hot-s POLL_HOT_S] [--rate-window RATE_WINDOW]
                       [--debounce-n DEBOUNCE_N] [--max-s MAX_S] [--once]
-                      [--dry-run] [--self-test]
+                      [--dry-run] [--self-test] [--manifest MANIFEST]
 
 에이전트 예방 트리거 가드 (plan_26080121)
 
@@ -29,3 +29,6 @@ options:
   --once                1회 판정 후 종료(시험용)
   --dry-run             판정만 하고 행동하지 않는다
   --self-test
+  --manifest MANIFEST   노드 manifest — envelope 에 derived.abs_band_mib 가 없을 때
+                        데몬 임계 = host_safety.mem_floor_mib(둘 다 없으면 거부 ·
+                        기본값 없음)

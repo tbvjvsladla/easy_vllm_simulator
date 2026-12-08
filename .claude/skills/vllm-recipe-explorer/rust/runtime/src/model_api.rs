@@ -10,7 +10,7 @@
 use crate::api::{bind_failure, read_request, WireRequest};
 use crate::error::{Error, ErrorKind};
 use crate::model_card::{self, Origin, HF_API_BASE};
-use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
+use crate::model_config;
 use crate::model_dyn::Warnings;
 use crate::operation_record::{integer, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
@@ -22,10 +22,6 @@ use std::ops::Index;
 
 fn none() -> Value {
     Value::Null
-}
-
-fn nas_host_root() -> Value {
-    Value::from(DEFAULT_NAS_HOST_ROOT)
 }
 
 fn container_root() -> Value {
@@ -232,7 +228,8 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         name: "parse",
         params: &[
             required("model_path"),
-            optional("nas_host_root", nas_host_root),
+            // No default root (plan_26120817 D12): None, which a container model path is refused with.
+            optional("nas_host_root", none),
             optional("nas_container_root", container_root),
         ],
         body: |c| dict(model_config::parse(&c[0], &c[1], &c[2])),
@@ -424,7 +421,6 @@ impl ModelFunction {
 /// The module constants of both scripts as one object.
 pub fn constants() -> Record {
     let mut all = Members::new();
-    all.set("DEFAULT_NAS_HOST_ROOT", string(DEFAULT_NAS_HOST_ROOT));
     all.set(
         "_SAFETENSORS_MAX_HEADER",
         integer(BigInt::from(model_config::SAFETENSORS_MAX_HEADER)),

@@ -1195,6 +1195,14 @@ pub fn cmd_simulate_engine(
         );
 
         if !a.dry_run && a.mock_profile.is_none() && engine.is_none() {
+            // The gate's floor is the node manifest's watchdog threshold (single owner · no default, plan_26120817 D12).
+            let (floor_mib, floor_source) =
+                role_contract::host_safety_floor::read_mem_floor_mib(&man).map_err(|why| {
+                    die(5, &format!("로드-전 RAM 게이트의 하한을 정할 수 없다: {why} ({})", mpath.display()))
+                })?;
+            streams.eprint(&format!(
+                "[recipe] 로드-전 RAM 게이트 하한 floor={floor_mib}MiB (출처 manifest host_safety.mem_floor_mib · {floor_source})"
+            ));
             let gate = {
                 let mut host = GateHost {
                     system: System::new(),
@@ -1204,7 +1212,7 @@ pub fn cmd_simulate_engine(
                     &mut host,
                     parsed.native_weight_bytes.as_ref(),
                     BigInt::from(tp),
-                    BigInt::from(memory::DEFAULT_FLOOR_MIB),
+                    Some(BigInt::from(floor_mib)),
                     true,
                     &memory::LogChoice::Default,
                 ))?

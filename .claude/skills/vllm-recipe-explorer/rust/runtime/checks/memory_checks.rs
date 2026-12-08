@@ -966,7 +966,7 @@ mod session_cases {
     }
 
     const MEM_TWICE: &str = r#"{"mem": [0, 0], "drop": true}"#;
-    const SHORT_GATE: &str = r#"{"id": "g", "operation": "preload_ram_gate.gate", "args": [21474836480], "kwargs": {"log": null}, "log": {"kind": "callable"}}"#;
+    const SHORT_GATE: &str = r#"{"id": "g", "operation": "preload_ram_gate.gate", "args": [21474836480], "kwargs": {"log": null, "floor_mib": 10240}, "log": {"kind": "callable"}}"#;
 
     fn saved(number: usize) -> Record {
         let bundle = load("bundle.json");
@@ -1000,7 +1000,7 @@ mod session_cases {
             assert!(same_record(member(event, "seq"), &integer(number)));
         }
         let want = loads_text(&format!(
-            "{{\"id\": \"g\", \"kind\": \"value\", \"value\": {}, \"stdout\": \"\", \"stderr\": \"\", \"args_after\": [21474836480], \"kwargs_after\": {{\"log\": null}}}}",
+            "{{\"id\": \"g\", \"kind\": \"value\", \"value\": {}, \"stdout\": \"\", \"stderr\": \"\", \"args_after\": [21474836480], \"kwargs_after\": {{\"log\": null, \"floor_mib\": 10240}}}}",
             member(member(&saved(106), "original"), "value").dumps_ascii().expect("json")
         ))
         .expect("the expected record");
@@ -1082,7 +1082,7 @@ mod session_cases {
     ) {
         let ended = drive(
             r#"{"mem": [20480], "drop": false}"#,
-            r#"{"id": "d", "operation": "preload_ram_gate.gate", "args": [21474836480], "kwargs": {"log": null}, "log": {"kind": "default"}}"#,
+            r#"{"id": "d", "operation": "preload_ram_gate.gate", "args": [21474836480], "kwargs": {"log": null, "floor_mib": 10240}, "log": {"kind": "default"}}"#,
             |_, _| Reply::Continue,
         );
         let texts: Vec<String> = ended

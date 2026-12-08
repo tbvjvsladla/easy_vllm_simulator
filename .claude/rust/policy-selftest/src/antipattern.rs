@@ -23,7 +23,7 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 22] = [
+pub const REMOVED_SHAPES: [Shape; 28] = [
     Shape {
         id: "G-A1-sonnet-gate",
         path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
@@ -193,6 +193,42 @@ pub const REMOVED_SHAPES: [Shape; 22] = [
         path_re: r"^\.claude/(rust/[^/]+/src/.*\.rs|skills/[^/]+/rust/src/.*\.rs)$",
         pattern: r"\bdefault_for\s*\(",
         why: "build_method 부재 → docker 가정 — 필드 부재는 Uninitialized 로 fail-closed(D10)",
+    },
+    Shape {
+        id: "H-D12-eta-band-default",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/.*\.rs$",
+        pattern: r#"\(\s*"abs_band_mib"\s*,\s*D::[IF]\(|default_(int|float)\(\s*"abs_band_mib"|DEFAULTS\.abs_band_mib"#,
+        why: "ETA 이중규칙 절대밴드의 기본값(10240) — 밴드는 노드 manifest host_safety.mem_floor_mib 이고 설치기가 --set abs_band_mib 로 넘긴다(D12)",
+    },
+    Shape {
+        id: "H-D12-eta-watchdog-band-fallback",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/hostsafety/.*\.rs$",
+        pattern: r"\babs_band_mib:\s*(Some\(\s*)?[0-9]",
+        why: "ETA 워치독의 내장 절대밴드 — 파라미터 파일에 밴드가 없으면 이중규칙 OFF(더 죽이는 쪽)이지 숫자가 아니다(D12)",
+    },
+    Shape {
+        id: "H-D12-agent-guard-band-literal",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/agent_guard\.rs$",
+        pattern: r#"get\(derived,\s*"abs_band_mib"\)\?\s*,\s*$"#,
+        why: "에이전트 가드가 envelope 밴드를 리터럴 기본값(10240) 피커에 넘기던 자리 — 밴드는 envelope 또는 --manifest 이고 둘 다 없으면 거부(D12)",
+    },
+    Shape {
+        id: "H-D12-recipe-floor-default",
+        path_re: r"^\.claude/(skills/vllm-recipe-explorer/rust/runtime/src|rust/policy-predicates/src)/.*\.rs$",
+        pattern: r"\bDEFAULT_FLOOR_MIB\b",
+        why: "preload RAM 게이트의 기본 하한(10240) — 하한은 manifest host_safety.mem_floor_mib 이고 호출자가 명시한다(D12)",
+    },
+    Shape {
+        id: "H-D12-nas-root-default",
+        path_re: r"^\.claude/skills/vllm-recipe-explorer/rust/runtime/src/.*\.rs$",
+        pattern: r#"\bDEFAULT_NAS_HOST_ROOT\b|"/mnt/models""#,
+        why: "/app/models 매핑 호스트 루트 기본값 — 루트는 manifest nas_model_path 이고 --nas-root 로 명시한다(D12)",
+    },
+    Shape {
+        id: "H-D12-smoke-floor-literal",
+        path_re: r"^\.claude/skills/upstream-version-watch/rust/runtime/src/smoke_model\.rs$",
+        pattern: r"\bfloor\s*=\s*integer\(\s*[0-9]+\s*\)",
+        why: "스모크 RAM 게이트의 손 하한(10240) — manifest host_safety.mem_floor_mib 를 읽는다(D12)",
     },
 ];
 
@@ -865,7 +901,7 @@ pub fn self_test(repo: &str) -> i32 {
         );
         // plan_26120817 stage 5: every shape the plan removed comes back as a violation where it was removed, and its
         // legitimate homes (ledgers, rendered output, negative tests, history, comments) stay quiet.
-        let planted: [(&str, &str, &str); 15] = [
+        let planted: [(&str, &str, &str); 24] = [
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const EXEMPT_VERSION: &str = \"0.32.0\";\n", "H-D3-exempt-version"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const KNOWN_INCOMPAT: [(&str, &str); 1] = [(\"fastapi\", \"<0.137.0\")];\n", "H-D3-known-incompat"),
             (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n", "H-D1-vllm-version-default"),
@@ -881,6 +917,15 @@ pub fn self_test(repo: &str) -> i32 {
             (".claude/skills/adversarial-benchmark/rust/src/native_guidellm_install.rs", "pub(crate) const PIN: &str = include_str!(\"../../native_guidellm_pin.json\");\n", "H-D7-native-guidellm-pin-gate"),
             (".claude/skills/adversarial-benchmark/bench_tool_pin.json", "{\"tools\": {\"guidellm\": {\"default_version\": \"0.7.3\"}}}\n", "H-D7-bench-pin-default-version"),
             (".claude/rust/role-contract/src/build_method.rs", "        let default = default_for(docker_capable != Some(false));\n", "H-D10-build-method-default-for"),
+            (".claude/skills/terraforming_node/rust/src/blackbox_eta.rs", "    (\"abs_band_mib\", D::I(10240)),\n", "H-D12-eta-band-default"),
+            (".claude/skills/terraforming_node/rust/src/regen_envelope.rs", "                    int(eta::default_int(\"abs_band_mib\")),\n", "H-D12-eta-band-default"),
+            (".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs", "            abs_band_mib: 10240,\n", "H-D12-eta-watchdog-band-fallback"),
+            (".claude/skills/terraforming_node/rust/src/agent_guard.rs", "        get(derived, \"abs_band_mib\")?,\n", "H-D12-agent-guard-band-literal"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory.rs", "pub const DEFAULT_FLOOR_MIB: i64 = 10240;\n", "H-D12-recipe-floor-default"),
+            (".claude/rust/policy-predicates/src/recipe_boundary.rs", "        mem::DEFAULT_FLOOR_MIB,\n", "H-D12-recipe-floor-default"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_config.rs", "pub const DEFAULT_NAS_HOST_ROOT: &str = \"/mnt/models\";\n", "H-D12-nas-root-default"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs", "        .unwrap_or(\"/mnt/models\")\n", "H-D12-nas-root-default"),
+            (".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs", "    let floor = integer(10240);\n", "H-D12-smoke-floor-literal"),
         ];
         let mut planted_ok = true;
         for (rel, text, id) in planted {
@@ -892,11 +937,11 @@ pub fn self_test(repo: &str) -> i32 {
             }
         }
         check(
-            "T16 plan_26120817 제거 형태가 제거된 자리로 돌아오면 잡는다(15 사례 · 형태마다 정확히 그 id)",
+            "T16 plan_26120817 제거 형태가 제거된 자리로 돌아오면 잡는다(24 사례 · 형태마다 정확히 그 id)",
             planted_ok,
             String::new(),
         );
-        let legit: [(&str, &str); 10] = [
+        let legit: [(&str, &str); 18] = [
             (".claude/policies/source_build_ledger.json", "    \"requirement\": \"ray==2.48.0\",\n    \"evidence\": \"BUILD_JOBS=16 is the parallelism\"\n"),
             ("output/single/Dockerfile", "ARG RAY_VERSION=2.48.0\nARG BUILD_JOBS=16\nARG TORCH_CUDA_ARCH=12.1a\n"),
             (".claude/skills/upstream-version-watch/rust/runtime/checks/upstream_checks.rs", "request(13, \"norm_release\", \"[]\", \"{}\", r#\"{\"SOURCE_BUILD_MIN\": 1}\"#),\n"),
@@ -907,6 +952,14 @@ pub fn self_test(repo: &str) -> i32 {
             (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-{{ VLLM_VERSION }}}\n      BUILD_JOBS: ${BUILD_JOBS:-{{ BUILD_JOBS }}}\n"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/slave_forward/selftest.rs", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n      BUILD_JOBS: ${BUILD_JOBS:-16}\n"),
             (".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory.rs", "// KNOWN_INCOMPAT · EXEMPT_VERSION · SOURCE_BUILD_MIN 은 2026-12-08 원장으로 옮겼다\nlet cap = derived.min(context);\n"),
+            (".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs", "    p.abs_band_mib = Some(10240);\n"),
+            (".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs", "            abs_band_mib: None,\n            \"\\\"abs_band_mib\\\":{}\",\n"),
+            (".claude/skills/terraforming_node/rust/src/blackbox_eta.rs", "        p.set(ABS_BAND_KEY, int(fixture_band()));\n    if let Some(src) = a.text(A_BAND_SRC) {}\n"),
+            (".claude/skills/terraforming_node/rust/src/agent_guard.rs", "    let (band, band_src) = match get(derived, \"abs_band_mib\")?.filter(|value| !value.is_null()) {\n"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/checks/model_cases.rs", "    assert!(!text.contains(\"DEFAULT_NAS_HOST_ROOT\"));\n"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs", "    help: \"/app/models 매핑 호스트 NAS 루트 (manifest nas_model_path, 예 `/mnt/models`)\",\n"),
+            (".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial.rs", "pub const FIXTURE_FLOOR_MIB: i64 = 10240;\n"),
+            (".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs", "    let floor = integer(floor_mib);\n"),
         ];
         let mut quiet = Vec::new();
         for (rel, text) in legit {

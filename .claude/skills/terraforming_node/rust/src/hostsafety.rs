@@ -48,7 +48,8 @@ fn cli() -> Command {
                 .arg(Arg::new("logs_root").long("logs-root").value_name("DIR").help("로그 루트(기본 <repo>/docs/logs)"))
                 .arg(Arg::new("user").long("user").value_name("NAME").help("sudoers 위임·로그 소유 사용자(기본 SUDO_USER)"))
                 .arg(Arg::new("node_id").long("node-id").value_name("SLUG").value_parser(node_id).help("node_id 명시(없으면 manifest 에서 해소)"))
-                .arg(Arg::new("now").long("now").value_name("ISO").value_parser(utc_timestamp).help("설치 직후 검증이 찾을 오늘 샘플 파일의 UTC 시각(YYYY-MM-DDTHH:MM:SSZ, 기본 현재 시각)")),
+                .arg(Arg::new("now").long("now").value_name("ISO").value_parser(utc_timestamp).help("설치 직후 검증이 찾을 오늘 샘플 파일의 UTC 시각(YYYY-MM-DDTHH:MM:SSZ, 기본 현재 시각)"))
+                .arg(Arg::new("manifest").long("manifest").value_name("PATH").help("노드 manifest(output/<topology>/manifest.yaml · 필수) — ETA 절대밴드 abs_band_mib = host_safety.mem_floor_mib(기본값 없음), 수명 유닛의 envelope 재생성도 이 경로를 읽는다")),
         )
         .subcommand(
             Command::new("host-safety")
@@ -154,6 +155,7 @@ pub fn main_with(argv: impl IntoIterator<Item = OsString>) -> i32 {
                 user: s(sm, "user"),
                 node_id: s(sm, "node_id"),
                 now: s(sm, "now"),
+                manifest: s(sm, "manifest"),
             })
         }
         Some(("host-safety", sm)) => host_safety::run(host_safety::Args {

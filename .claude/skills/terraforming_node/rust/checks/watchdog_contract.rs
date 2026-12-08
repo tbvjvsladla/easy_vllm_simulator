@@ -156,6 +156,8 @@ fn new_executables_make_no_forbidden_call() {
 
 fn eta_params() -> Params {
     let mut p = Params::fallback();
+    // the band the emitter writes from the manifest; the GB10 main manifest floor (a test input, plan_26120817 D12)
+    p.abs_band_mib = Some(10240);
     p.decl_margin_mib = Some(8192);
     p.decl_min_ceiling_mib = Some(16384);
     p
@@ -170,7 +172,6 @@ fn fallback_constants_agree_with_the_rule_owner() {
     assert_eq!(f.runway_ms, (runway * 1000.0).round() as i64);
     for (k, want) in [
         ("hard_floor_mib", f.hard_floor_mib),
-        ("abs_band_mib", f.abs_band_mib),
         ("min_rate_mib_s", f.min_rate_mib_s),
     ] {
         let (_, v) = blackbox_eta::DEFAULTS
@@ -187,6 +188,10 @@ fn fallback_constants_agree_with_the_rule_owner() {
     assert_eq!(
         f.max_rate_mib_s, 0,
         "a missing file must leave the dual rule off (the stricter direction)"
+    );
+    assert_eq!(
+        f.abs_band_mib, None,
+        "the band has no built-in value: it is the manifest floor the emitter writes (plan_26120817 D12)"
     );
 }
 
@@ -332,7 +337,7 @@ fn settings(text: &str) -> Vec<(String, String)> {
 
 #[test]
 fn parameter_file_is_read_not_executed() {
-    let s = settings("# comment\nBB_HARD_FLOOR_MIB=3072.5\nBB_MAX_RATE_MIB_S=15576\nBB_DECL_MARGIN_MIB=3072\nBB_DECL_MIN_CEILING_MIB=8192\nBB_AGENT_NOTIFY_S=900\n_CANARY=$(touch /nonexistent/x)\nBB_TP_UNCALIBRATED=\"a b\"\n");
+    let s = settings("# comment\nBB_HARD_FLOOR_MIB=3072.5\nBB_MAX_RATE_MIB_S=15576\nBB_ABS_BAND_MIB=9216\nBB_DECL_MARGIN_MIB=3072\nBB_DECL_MIN_CEILING_MIB=8192\nBB_AGENT_NOTIFY_S=900\n_CANARY=$(touch /nonexistent/x)\nBB_TP_UNCALIBRATED=\"a b\"\n");
     let (p, bad) = Params::load(&s, &|_| None);
     assert!(bad.is_empty());
     assert_eq!(
@@ -340,6 +345,18 @@ fn parameter_file_is_read_not_executed() {
         "the whole part of a fractional value"
     );
     assert_eq!(p.max_rate_mib_s, 15576);
+    assert_eq!(p.abs_band_mib, Some(9216), "the band is the file's value");
+    let (nb, bad) = Params::load(&settings("BB_MAX_RATE_MIB_S=15576\n"), &|_| None);
+    assert!(bad.is_empty());
+    assert_eq!(
+        (nb.abs_band_mib, nb.max_rate_mib_s),
+        (None, 0),
+        "a file without the band switches the dual rule off instead of inventing one"
+    );
+    assert!(
+        eta::trip_now(&nb, NO_CEILING, 50772, 21943).0,
+        "without the band the fast drop is judged by the plain (stricter) rule"
+    );
     assert_eq!(
         (p.decl_margin_mib, p.decl_min_ceiling_mib),
         (Some(3072), Some(8192))

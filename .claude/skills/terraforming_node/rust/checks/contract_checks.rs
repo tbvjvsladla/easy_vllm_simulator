@@ -864,9 +864,28 @@ fn eta_and_thermal_params_files() {
             eta.to_str().unwrap(),
             "--mem-total-mib",
             "1",
+            "--set",
+            "abs_band_mib=9216",
         ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        std::fs::read_to_string(&eta)
+            .unwrap()
+            .lines()
+            .any(|l| l == "BB_ABS_BAND_MIB=9216"),
+        "the band is the value the caller passed (manifest floor), not a default"
+    );
+    // no band, no file: the engine has no default for it (plan_26120817 D12)
+    let unbanded = s.0.join("eta_params_noband.env");
+    let out = launch(
+        &s.0,
+        "node_blackbox/blackbox_eta.sh",
+        &["--emit-params", unbanded.to_str().unwrap(), "--mem-total-mib", "1"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("abs_band_mib 미지정"), "{}", text(&out.stderr));
+    assert!(!unbanded.exists(), "a parameter file without the band is not written");
     let keys = [
         "BB_HARD_FLOOR_MIB",
         "BB_RUNWAY_MS",
@@ -910,6 +929,8 @@ fn eta_and_thermal_params_files() {
             "detect_margin_s=5",
             "--set",
             "debounce_polls=3",
+            "--set",
+            "abs_band_mib=9216",
             "--explain",
             "10000",
             "100",
@@ -1204,7 +1225,7 @@ fn blackbox_daemons_run_as_installed() {
             "bb_host install lacks the copy {exe} -> {name}"
         );
     }
-    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR");
+    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR", "$MANIFEST");
     let execs: Vec<&str> = unit_texts
         .iter()
         .flat_map(|(_, u)| units::exec_starts(u))
@@ -1215,7 +1236,7 @@ fn blackbox_daemons_run_as_installed() {
         "$BIN/easy-vllm-bb-watchdog mem @vllm 1",
         "$BIN/easy-vllm-bb-tp-watchdog thermal @vllm 1",
         r#"/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
-        r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
+        r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --manifest $MANIFEST'"#,
     ] {
         assert!(
             execs.contains(&exec),
@@ -1290,6 +1311,14 @@ fn blackbox_daemons_run_as_installed() {
         std::fs::create_dir_all(node.join(d)).unwrap();
     }
     let n = node.to_str().unwrap();
+    // the node manifest the envelope regen reads its band from (plan_26120817 D12)
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(
+        &manifest,
+        "host_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(unit)\"\n",
+    )
+    .unwrap();
+    let m = manifest.to_str().unwrap();
     // the collector unit: samples every second until stopped
     if euid() == 0 {
         eprintln!("blackbox_daemons_run_as_installed: as root the collector would also write the kernel log (/dev/kmsg); its unit command is not run");
@@ -1374,7 +1403,7 @@ fn blackbox_daemons_run_as_installed() {
             sbin.display()
         ),
         format!(
-            r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)""#,
+            r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --manifest {m}"#,
             sbin.display()
         ),
     ] {

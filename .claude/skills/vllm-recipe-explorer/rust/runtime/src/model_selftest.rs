@@ -214,7 +214,7 @@ impl Scratch {
 fn parse_directory(path: &Record) -> Res<Members> {
     model_config::parse(
         path,
-        &text(model_config::DEFAULT_NAS_HOST_ROOT),
+        &Record::Null,
         &text("/app/models"),
     )
 }
