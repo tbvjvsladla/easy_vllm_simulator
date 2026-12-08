@@ -41,7 +41,10 @@ preview_lines(){   # stdin → 앞부분 + (잘렸으면) 남은 줄 수 고지
     if [ "$limit" = "0" ] || [ "$n" -le "$limit" ]; then
         printf '%s\n' "$buf"
     else
-        printf '%s\n' "$buf" | head -n "$limit"
+        # Not `| head`: under `set -o pipefail` a buffer larger than the pipe makes printf die of SIGPIPE (141) and
+        # set -e then aborts the whole delivery (plan_26120822_41_18 step 5: a 566-line residue report rolled back an
+        # apply). sed reads its whole here-string input, so nothing upstream is cut off.
+        sed -n "1,${limit}p" <<<"$buf"
         echo "      … 이하 $(( n - limit ))줄 생략(전량: SYNC_PREVIEW_LINES=0)"
     fi
 }
@@ -2060,7 +2063,7 @@ verify_destination_retirement_consumers() {  # $1=topology — 활성 표면의 
             echo "[sync] FAIL(retirement consumer): scanner/transport failed for $stale" >&2
             return 98
         fi
-        scanned="$(printf '%s\n' "$out" | head -1)"
+        scanned="$(sed -n 1p <<<"$out")"
         hits="$(printf '%s\n' "$out" | tail -n +2)"
         if [ -n "$hits" ]; then
             echo "[sync] FAIL(retirement consumer): $stale is still referenced on active sub surfaces:" >&2
@@ -2614,13 +2617,13 @@ for t in "${TARGETS[@]}"; do
         || { echo "[sync] STOP(F1): 서브 git status 판독 실패 — dirty 여부를 모르면 배달하지 않는다(소실 방지)." >&2; exit 8; }
     if [ -n "$DIRT" ]; then
         echo "[sync] [$t] 서브 트리 dirty — 덮어쓰기 前 [improve] 커밋으로 보존한다(소실 방지)." >&2
-        echo "$DIRT" | head -20 | sed 's/^/    /' >&2
+        sed -n '1,20s/^/    /p' <<<"$DIRT" >&2
         sub_run "git add -A" || { echo "[sync] STOP: 서브 작업물 stage 실패 — 보존 없는 배달은 소실 위험이므로 거부." >&2; exit 8; }
         sub_commit "[improve] pre-sync autosave ($(date -u +%Y%m%dT%H%M%SZ)) — main-initiated 보존" \
             || { echo "[sync] STOP: 서브 작업물 보존 커밋 실패 — 보존 없는 배달은 소실 위험이므로 거부." >&2; exit 8; }
         RE_DIRT="$(sub_dirty)" \
             || { echo "[sync] STOP(F1): 보존 후 재판독 실패 — 배달 거부." >&2; exit 8; }
-        [ -z "$RE_DIRT" ] || { echo "[sync] STOP: 보존 후에도 dirty 잔존 — 배달 거부." >&2; echo "$RE_DIRT" | head -10 | sed 's/^/    /' >&2; exit 8; }
+        [ -z "$RE_DIRT" ] || { echo "[sync] STOP: 보존 후에도 dirty 잔존 — 배달 거부." >&2; sed -n '1,10s/^/    /p' <<<"$RE_DIRT" >&2; exit 8; }
         echo "[sync] [$t] 보존 완료(서브 로컬 git) — 배달 계속." >&2
     fi
     # (2) transaction before checkout — complete source preflight ran globally before mutation.
