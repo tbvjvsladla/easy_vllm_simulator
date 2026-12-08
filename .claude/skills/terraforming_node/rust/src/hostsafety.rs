@@ -21,6 +21,7 @@ pub mod target;
 pub mod thermal_watchdog;
 pub mod units;
 pub mod verify;
+pub mod vram_watchdog;
 pub mod watchdog_cli;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -57,7 +58,8 @@ fn cli() -> Command {
                 .arg(Arg::new("user").long("user").value_name("NAME").help("sudoers 위임 사용자(기본 SUDO_USER)"))
                 .arg(Arg::new("earlyoom_deb").long("earlyoom-deb").value_name("PATH").help("오프라인 earlyoom .deb"))
                 .arg(Arg::new("watchdog_sec").long("watchdog-sec").value_name("N").default_value("60").help("하드웨어 워치독 타임아웃(초, 하한 15)"))
-                .arg(Arg::new("no_watchdog").long("no-watchdog").action(ArgAction::SetTrue).help("하드웨어 워치독 무장을 건너뛴다")),
+                .arg(Arg::new("no_watchdog").long("no-watchdog").action(ArgAction::SetTrue).help("하드웨어 워치독 무장을 건너뛴다"))
+                .arg(Arg::new("manifest").long("manifest").value_name("PATH").help("노드 manifest(output/<topology>/manifest.yaml · 필수) — memwatch 임계 host_safety.mem_floor_mib · gpu_memory_model(discrete 면 VRAM 워치독 배치, host_safety.vram_margin_mib 필수)")),
         )
         .subcommand(
             Command::new("verify")
@@ -162,6 +164,7 @@ pub fn main_with(argv: impl IntoIterator<Item = OsString>) -> i32 {
             earlyoom_deb: s(sm, "earlyoom_deb"),
             watchdog_sec: s(sm, "watchdog_sec").unwrap_or_else(|| "60".into()),
             no_watchdog: sm.get_flag("no_watchdog"),
+            manifest: s(sm, "manifest"),
         }),
         Some(("verify", sm)) => verify::run(verify::Args {
             root,

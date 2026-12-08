@@ -12,8 +12,6 @@
 
 /// The filter that selects containers by [`bb_target_match`] instead of by name.
 pub const DEFAULT_FILTER: &str = "@vllm";
-/// The `MemAvailable` threshold, in MiB, below which the memory watchdog trips when none is given.
-pub const DEFAULT_THRESH_MIB: i64 = 10240;
 
 /// Whether a running container with this image and these names is a kill target.
 pub fn bb_target_match(image: &str, names: &str) -> bool {

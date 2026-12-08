@@ -63,9 +63,14 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
         tgt.contains("pub const DEFAULT_FILTER: &str = \"@vllm\";"),
         "the watchdog must default to the broad @vllm filter",
     )?;
+    // No default threshold (plan_26120817 D6'): the node value is manifest host_safety.mem_floor_mib, which every caller
+    // passes; `mem_watchdog` refuses an omitted one instead of falling back to a number.
+    let mw = read(&format!("{hs}/mem_watchdog.rs"))?;
     req(
-        tgt.contains("pub const DEFAULT_THRESH_MIB: i64 = 10240;"),
-        "default MemAvailable threshold must be 10240 MiB",
+        !tgt.contains("THRESH")
+            && mw.contains("pub fn threshold_mib(given: &str) -> Result<i64, String>")
+            && mw.contains("if given.is_empty() {\n        return Err(\"임계 누락"),
+        "the MemAvailable threshold must have no default: an omitted threshold is refused (manifest host_safety.mem_floor_mib)",
     )?;
     req(
         tgt.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"),

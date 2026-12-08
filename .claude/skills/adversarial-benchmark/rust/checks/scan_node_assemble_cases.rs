@@ -366,6 +366,12 @@ mod build_method {
             body["host_safety"]["host_cpu_count_source"].as_str(),
             Some("probe:nproc" | "probe:/proc/cpuinfo")
         ));
+        // The discrete-only VRAM watchdog margin has no field evidence: left required with the facts in the source (D6''').
+        assert_eq!(body["host_safety"]["vram_margin_mib"], "__REQUIRED__", "{emitted}");
+        assert!(body["host_safety"]["vram_margin_source"]
+            .as_str()
+            .unwrap()
+            .starts_with("underivable(gpu_memory_model=discrete"));
         assert!(body["host_safety"].get("installed").is_none());
         fixture.install("single", &emitted);
         assert_eq!(success(fixture.resolve("single", &[])), "docker\n");

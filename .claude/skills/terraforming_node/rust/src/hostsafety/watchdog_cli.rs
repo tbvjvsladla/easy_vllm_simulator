@@ -1,6 +1,7 @@
-//! The command line of `blackbox_watchdog`: `mem` (the ETA watchdog) and `thermal` (the thermal/power watchdog). The
+//! The command line of `blackbox_watchdog`: `mem` (the ETA watchdog), `thermal` (the thermal/power watchdog) and `vram`
+//! (the discrete-only VRAM watchdog, installed as `easy-vllm-vramwatch`). The
 //! arguments after the sub-command are the ones of the daemon itself and pass through unread.
-use super::{eta_watchdog, thermal_watchdog};
+use super::{eta_watchdog, thermal_watchdog, vram_watchdog};
 use clap::{Arg, ArgAction, Command};
 
 fn sub(name: &'static str, about: &'static str) -> Command {
@@ -21,6 +22,7 @@ fn cli() -> Command {
         .subcommand_required(true)
         .subcommand(sub("mem", "ETA 기반 메모리 반사 방어(하강 속도로 0 까지 남은 시간을 외삽해 서빙 컨테이너를 죽인다)"))
         .subcommand(sub("thermal", "열·전력 봉투 워치독(GPU 전력·SoC 온도의 지속 시간이 임계를 넘으면 서빙 컨테이너를 죽인다)"))
+        .subcommand(sub("vram", "discrete 전용 VRAM 워치독(서빙 프로세스의 GPU 메모리가 엔진 로그의 적용 예산 + manifest host_safety.vram_margin_mib 를 넘으면 서빙을 죽인다 · 라이브 미검증)"))
 }
 
 /// Parses `argv` (without the program name) and runs the daemon; the return value is the exit code.
@@ -42,6 +44,7 @@ pub fn main_with(argv: Vec<String>) -> i32 {
         .unwrap_or_default();
     match name {
         "mem" => eta_watchdog::main_with(rest),
+        "vram" => vram_watchdog::main_with(rest),
         _ => thermal_watchdog::main_with(rest),
     }
 }

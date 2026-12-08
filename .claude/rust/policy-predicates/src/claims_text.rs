@@ -140,9 +140,11 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
             && units.contains("pub const MEMWATCH_UNIT: &str = \"easy-vllm-memwatch.service\";"),
         "the daemon must be a persistent, auto-starting systemd unit (the exception itself)",
     )?;
+    // The threshold is the node's manifest host_safety.mem_floor_mib, rendered by the installer (plan_26120817 D6').
     req(
-        units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"),
-        "the persistent unit runs the installed copy with the wide filter",
+        units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1")
+            && ihs.contains("units::memwatch_service(node.mem_floor_mib)"),
+        "the persistent unit runs the installed copy with the wide filter and the manifest floor",
     )?;
     hs_cases(&["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"])?;
     // The daemons are Rust executables (`mem_watchdog`, `blackbox_watchdog`); they call docker from one place, `daemon.rs`.

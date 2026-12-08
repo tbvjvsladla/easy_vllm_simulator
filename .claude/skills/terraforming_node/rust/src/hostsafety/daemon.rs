@@ -1,5 +1,6 @@
 //! What the resident watchdogs (`mem_watchdog`, `blackbox_watchdog`) share: stop signals, interruptible waits, the
-//! time stamp of a log line, the event file, the parameter files and the `docker` calls.
+//! time stamp of a log line, the event file, the parameter files and the external calls (`docker`, and `nvidia-smi` for
+//! the VRAM watchdog).
 //!
 //! The only wall-clock read of the watchdogs is `clock::epoch_secs()`; it feeds log time stamps, the heartbeat period,
 //! the budget-declaration expiry and the name and freshness of the collector's sample file (runtime facts and records).
@@ -234,4 +235,49 @@ pub fn docker_kill(docker: &str, ids: &[String]) -> (i32, String) {
         }
         Err(e) => (-1, format!("{docker}: {e}\n")),
     }
+}
+
+/// `docker top <id> -eo pid`: the host pids of a running container's processes (the VRAM watchdog attributes
+/// `nvidia-smi` compute apps to the serving by them). A failed call or an unreadable row is an error, never an empty set.
+pub fn container_pids(docker: &str, id: &str) -> Result<Vec<u32>, String> {
+    let o = Command::new(docker)
+        .args(["top", id, "-eo", "pid"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{docker} top {id}: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "{docker} top {id} rc={}: {}",
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .skip(1) // the `PID` header
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            l.parse::<u32>()
+                .map_err(|e| format!("{docker} top {id}: pid 행 판독 실패 [{l}]: {e}"))
+        })
+        .collect()
+}
+
+/// One `nvidia-smi` query (`--query-gpu=…` or `--query-compute-apps=…`, always `--format=csv,noheader,nounits`): its
+/// stdout, or the reason it gave none. Parsing is the caller's (pure functions over this text).
+pub fn nvidia_smi_query(nvidia_smi: &str, query: &str) -> Result<String, String> {
+    let o = Command::new(nvidia_smi)
+        .args([query, "--format=csv,noheader,nounits"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{nvidia_smi} {query}: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "{nvidia_smi} {query} rc={}: {}",
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
+    String::from_utf8(o.stdout).map_err(|e| format!("{nvidia_smi} {query}: UTF-8 아님: {e}"))
 }

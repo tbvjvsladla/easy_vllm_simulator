@@ -226,11 +226,11 @@
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
-        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
-        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+        "assertion_ids": ["DEFAULT_FILTER", "bb_target_match"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
@@ -306,7 +306,7 @@
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
-        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
@@ -324,11 +324,11 @@
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
-        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "memwatch_service"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
-        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+        "assertion_ids": ["DEFAULT_FILTER", "bb_target_match"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",

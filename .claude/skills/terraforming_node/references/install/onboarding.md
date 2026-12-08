@@ -119,6 +119,9 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
 emission 은 `gpu_memory_model`(unified|discrete · 미상이면 발행 차단)과 `host_safety` 의 `mem_floor_mib`·`mem_floor_source`·
 `host_ram_mib`·`host_cpu_count`(+`host_cpu_count_source` = `probe:nproc`, 없으면 `probe:/proc/cpuinfo` · source-build `BUILD_JOBS` 렌더 입력) 도 쓴다. 하한은 현장 검증 기록(GB10 unified = 10240 MiB)에서만 값을 내고, 근거가 없으면 `__REQUIRED__` 로 남겨
 에이전트가 웹 근거를 찾아 plan HITL 에서 승인받는다(plan_26120817 D6'). `host_safety.installed` 는 여전히 사람의 Y/N 답이다.
+같은 블록에 discrete 전용 VRAM 워치독 여유 `vram_margin_mib`·`vram_margin_source` 도 쓴다(D6'''): discrete 는 현장 검증 값이 아직 없어
+`__REQUIRED__`(`underivable(...)` 출처 · 웹 근거 + plan HITL), unified 는 `null`(`not-applicable(gpu_memory_model=unified...)` 출처 —
+워치독 미설치를 명시). 설치기 `install_host_safety.sh --manifest <manifest>` 는 이 블록만 읽으며 기본값이 없다(부재 = 설치 거부).
 
 런타임 호출자는 기존 준비 검사를 유지하고 기동 전에 `role_contract::build_method::read_installed`와
 `ManifestPolicy::resolve`를 호출한다. 셸 진입점은 `scan_node.sh --resolve-build-method --help`의 읽기 전용

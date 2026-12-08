@@ -5,6 +5,15 @@
 //! manifest value; the constants below are local to this installer (workflow.md: a local constant of one file).
 //! Where the facts give no verified ground the field is left `__REQUIRED__`: the agent finds a web-grounded value and
 //! the human approves it at the terraforming plan HITL. The emitter never invents a number.
+//!
+//! The same block carries the margin of the discrete-only VRAM watchdog (`vram_margin_mib`, plan_26120817 D6'''): the
+//! MiB a serving process may hold above its applied budget (CUDA-graph pool, allocator fragmentation, the profiling
+//! underestimate vLLM itself pads) before the watchdog trips. No field evidence exists for any discrete GPU yet, so a
+//! discrete node gets `__REQUIRED__` with an `underivable(...)` source; a unified node gets `null` with a
+//! `not-applicable(...)` source (the watchdog is never installed there), so the absence is written, not silent.
+//!
+//! [`read_mem_floor_mib`] and [`read_vram_watchdog_inputs`] are the readers of the installer and the watchdog: they fail
+//! closed on an absent, `__REQUIRED__` or non-integer value and never fall back to a number.
 
 use agent_runtime_support::serde_json::{Map, Value};
 
@@ -26,6 +35,126 @@ pub struct HostSafetyFloor {
     pub host_ram_mib: Option<u64>,
     /// The probed online CPU count (the `BUILD_JOBS` render input) and where it came from; `None` = unprobed.
     pub host_cpu_count: Option<crate::scan_node_probe::CpuCount>,
+    /// The VRAM watchdog margin as derived (never a number today: see [`VramMargin`]).
+    pub vram_margin: VramMargin,
+}
+
+/// The VRAM watchdog margin of a node as the emitter derives it. There is no field-verified row, so the emitter never
+/// writes a number; the human-approved value replaces `__REQUIRED__` in the manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VramMargin {
+    /// Unified memory: the discrete-only watchdog does not apply; emitted as `null` with the reason as the source.
+    NotApplicable(String),
+    /// Discrete (or an unknown memory model): emitted as `__REQUIRED__` with an `underivable(...)` source.
+    Required(String),
+}
+
+impl VramMargin {
+    fn derive(gpu_memory_model: Option<&str>, gpu_model: Option<&str>) -> VramMargin {
+        match gpu_memory_model {
+            Some("unified") => VramMargin::NotApplicable(format!(
+                "not-applicable({GPU_MEMORY_MODEL_UNIFIED}: the VRAM watchdog is discrete-only)"
+            )),
+            other => VramMargin::Required(format!(
+                "underivable(gpu_memory_model={}, gpu_model={}): no field-verified VRAM margin; web-grounded value + terraforming plan HITL required",
+                other.unwrap_or("unknown"),
+                gpu_model.unwrap_or("unknown"),
+            )),
+        }
+    }
+
+    fn value(&self) -> Value {
+        match self {
+            VramMargin::NotApplicable(_) => Value::Null,
+            VramMargin::Required(_) => Value::from(REQUIRED),
+        }
+    }
+
+    pub fn source(&self) -> &str {
+        match self {
+            VramMargin::NotApplicable(source) | VramMargin::Required(source) => source,
+        }
+    }
+}
+
+const REQUIRED: &str = "__REQUIRED__";
+const GPU_MEMORY_MODEL_UNIFIED: &str = "gpu_memory_model=unified";
+
+/// The node's GPU memory model as the manifest records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuMemoryModel {
+    Unified,
+    Discrete,
+}
+
+/// The top-level `gpu_memory_model`; null, `unknown` or anything else is an error (plan_26120817 D6'').
+pub fn read_gpu_memory_model(manifest: &Value) -> Result<GpuMemoryModel, String> {
+    match manifest.get("gpu_memory_model").and_then(Value::as_str) {
+        Some("unified") => Ok(GpuMemoryModel::Unified),
+        Some("discrete") => Ok(GpuMemoryModel::Discrete),
+        other => Err(format!(
+            "manifest gpu_memory_model 이 unified|discrete 가 아니다(got={}) — terraforming 초기화 갱신(scan) 먼저 (plan_26120817 D6'')",
+            other.unwrap_or("null/absent")
+        )),
+    }
+}
+
+/// A positive integer field of `host_safety` and its non-empty `*_source`; absent, `__REQUIRED__`, non-integer or a
+/// missing source is an error naming the field.
+fn read_host_safety_mib(
+    manifest: &Value,
+    field: &str,
+    source_field: &str,
+) -> Result<(u64, String), String> {
+    let block = manifest
+        .get("host_safety")
+        .ok_or_else(|| format!("manifest host_safety 블록 부재 — host_safety.{field} 를 읽을 수 없다(terraforming emit 먼저)"))?;
+    let value = block.get(field);
+    let mib = value
+        .and_then(Value::as_u64)
+        .filter(|mib| *mib > 0)
+        .ok_or_else(|| {
+            format!(
+                "manifest host_safety.{field} 가 양의 정수가 아니다(got={}) — 근거 값 + terraforming plan HITL 로 기입하라(기본값 없음)",
+                value.map_or_else(|| "absent".to_owned(), Value::to_string)
+            )
+        })?;
+    let source = block
+        .get(source_field)
+        .and_then(Value::as_str)
+        .filter(|source| !source.trim().is_empty())
+        .ok_or_else(|| {
+            format!("manifest host_safety.{source_field} 부재 — 값 옆 출처가 없으면 읽지 않는다")
+        })?;
+    Ok((mib, source.to_owned()))
+}
+
+/// `host_safety.mem_floor_mib` (the memory watchdog threshold) with its source. No default.
+pub fn read_mem_floor_mib(manifest: &Value) -> Result<(u64, String), String> {
+    read_host_safety_mib(manifest, "mem_floor_mib", "mem_floor_source")
+}
+
+/// What the VRAM watchdog reads from the manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VramWatchdogInputs {
+    pub vram_margin_mib: u64,
+    pub vram_margin_source: String,
+}
+
+/// The VRAM watchdog's manifest inputs. `Ok(None)` = unified (not applicable, the caller says so and does not arm);
+/// unknown memory model or a missing/`__REQUIRED__` margin on a discrete node is an error (fail-closed).
+pub fn read_vram_watchdog_inputs(manifest: &Value) -> Result<Option<VramWatchdogInputs>, String> {
+    match read_gpu_memory_model(manifest)? {
+        GpuMemoryModel::Unified => Ok(None),
+        GpuMemoryModel::Discrete => {
+            let (vram_margin_mib, vram_margin_source) =
+                read_host_safety_mib(manifest, "vram_margin_mib", "vram_margin_source")?;
+            Ok(Some(VramWatchdogInputs {
+                vram_margin_mib,
+                vram_margin_source,
+            }))
+        }
+    }
 }
 
 /// Derive the floor of a node from its scanned facts.
@@ -35,6 +164,7 @@ pub fn derive(
     host_ram_mib: Option<u64>,
     host_cpu_count: Option<crate::scan_node_probe::CpuCount>,
 ) -> HostSafetyFloor {
+    let vram_margin = VramMargin::derive(gpu_memory_model, gpu_model);
     let verified = FIELD_VERIFIED.iter().find(|(model, gpu, _, _)| {
         gpu_memory_model == Some(*model) && gpu_model.is_some_and(|name| name.contains(gpu))
     });
@@ -44,6 +174,7 @@ pub fn derive(
             mem_floor_source: (*source).to_owned(),
             host_ram_mib,
             host_cpu_count,
+            vram_margin,
         },
         None => HostSafetyFloor {
             mem_floor_mib: None,
@@ -55,6 +186,7 @@ pub fn derive(
             ),
             host_ram_mib,
             host_cpu_count,
+            vram_margin,
         },
     }
 }
@@ -74,8 +206,13 @@ impl HostSafetyFloor {
             None => ("null".to_owned(), "unprobed"),
         };
         format!(
-            "host_safety:\n  mem_floor_mib: {floor}   # 메모리 워치독 MemAvailable 하한(MiB) · 스킬·워치독은 이 값만 읽는다\n  mem_floor_source: \"{}\"\n  host_ram_mib: {ram}   # /proc/meminfo MemTotal 실측\n  host_cpu_count: {cpus}   # 온라인 CPU 수 실측(BUILD_JOBS 렌더 입력)\n  host_cpu_count_source: \"{cpus_source}\"\n",
-            self.mem_floor_source
+            "host_safety:\n  mem_floor_mib: {floor}   # 메모리 워치독 MemAvailable 하한(MiB) · 스킬·워치독은 이 값만 읽는다\n  mem_floor_source: \"{}\"\n  host_ram_mib: {ram}   # /proc/meminfo MemTotal 실측\n  host_cpu_count: {cpus}   # 온라인 CPU 수 실측(BUILD_JOBS 렌더 입력)\n  host_cpu_count_source: \"{cpus_source}\"\n  vram_margin_mib: {vram}   # discrete 전용 VRAM 워치독 여유(MiB) · unified 는 null(미적용)\n  vram_margin_source: \"{}\"\n",
+            self.mem_floor_source,
+            self.vram_margin.source(),
+            vram = match self.vram_margin.value() {
+                Value::Null => "null".to_owned(),
+                other => other.as_str().unwrap_or_default().to_owned(),
+            },
         )
     }
 
@@ -109,6 +246,11 @@ impl HostSafetyFloor {
                     .map_or("unprobed", |probed| probed.source),
             ),
         );
+        out.insert("vram_margin_mib".into(), self.vram_margin.value());
+        out.insert(
+            "vram_margin_source".into(),
+            Value::from(self.vram_margin.source()),
+        );
         out
     }
 }
@@ -119,11 +261,21 @@ mod tests {
 
     #[test]
     fn gb10_unified_is_the_field_verified_floor() {
-        let cpus = crate::scan_node_probe::CpuCount { count: 20, source: crate::scan_node_probe::CPU_COUNT_NPROC_SOURCE };
-        let floor = derive(Some("unified"), Some("NVIDIA GB10"), Some(124_000), Some(cpus));
+        let cpus = crate::scan_node_probe::CpuCount {
+            count: 20,
+            source: crate::scan_node_probe::CPU_COUNT_NPROC_SOURCE,
+        };
+        let floor = derive(
+            Some("unified"),
+            Some("NVIDIA GB10"),
+            Some(124_000),
+            Some(cpus),
+        );
         assert_eq!(floor.mem_floor_mib, Some(10240));
         assert!(floor.yaml_lines().contains("host_cpu_count: 20"));
-        assert!(floor.yaml_lines().contains("host_cpu_count_source: \"probe:nproc\""));
+        assert!(floor
+            .yaml_lines()
+            .contains("host_cpu_count_source: \"probe:nproc\""));
         assert_eq!(floor.fields()["host_cpu_count"], 20);
         assert_eq!(floor.mem_floor_source, "field-verified(GB10 unified)");
         assert!(floor.yaml_lines().contains("mem_floor_mib: 10240"));
@@ -145,6 +297,72 @@ mod tests {
             assert!(floor.yaml_lines().contains("mem_floor_mib: __REQUIRED__"));
             assert!(floor.yaml_lines().contains("host_cpu_count: null"));
             assert_eq!(floor.fields()["host_cpu_count_source"], "unprobed");
+        }
+    }
+
+    #[test]
+    fn the_vram_margin_is_required_on_discrete_and_not_applicable_on_unified() {
+        let discrete = derive(
+            Some("discrete"),
+            Some("NVIDIA GeForce RTX 5090"),
+            Some(64_000),
+            None,
+        );
+        assert!(discrete
+            .yaml_lines()
+            .contains("vram_margin_mib: __REQUIRED__"));
+        assert!(discrete
+            .vram_margin
+            .source()
+            .starts_with("underivable(gpu_memory_model=discrete"));
+        assert_eq!(discrete.fields()["vram_margin_mib"], "__REQUIRED__");
+        let unified = derive(Some("unified"), Some("NVIDIA GB10"), Some(124_000), None);
+        assert!(unified.yaml_lines().contains("vram_margin_mib: null"));
+        assert!(unified
+            .yaml_lines()
+            .contains("vram_margin_source: \"not-applicable(gpu_memory_model=unified"));
+        assert!(unified.fields()["vram_margin_mib"].is_null());
+        let emitted = agent_runtime_support::yaml::from_str(&unified.yaml_lines()).unwrap();
+        assert!(emitted["host_safety"]["vram_margin_mib"].is_null());
+    }
+
+    fn manifest(text: &str) -> Value {
+        agent_runtime_support::yaml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn the_readers_fail_closed_and_never_default() {
+        let ok = manifest("gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 8192\n  mem_floor_source: \"web(x)\"\n  vram_margin_mib: 1024\n  vram_margin_source: \"web(y)\"\n");
+        assert_eq!(
+            read_mem_floor_mib(&ok).unwrap(),
+            (8192, "web(x)".to_owned())
+        );
+        assert_eq!(
+            read_vram_watchdog_inputs(&ok).unwrap(),
+            Some(VramWatchdogInputs {
+                vram_margin_mib: 1024,
+                vram_margin_source: "web(y)".into()
+            })
+        );
+        let unified = manifest("gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: \"f\"\n");
+        assert_eq!(read_vram_watchdog_inputs(&unified).unwrap(), None);
+        for bad in [
+            "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: __REQUIRED__\n  vram_margin_source: \"underivable(x)\"\n",
+            "gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 1\n",
+            "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1024\n",
+            "gpu_memory_model: discrete\n",
+            "gpu_memory_model: unknown\nhost_safety:\n  vram_margin_mib: 1024\n  vram_margin_source: \"s\"\n",
+            "host_safety:\n  vram_margin_mib: 1024\n  vram_margin_source: \"s\"\n",
+        ] {
+            assert!(read_vram_watchdog_inputs(&manifest(bad)).is_err(), "{bad}");
+        }
+        for bad in [
+            "host_safety:\n  mem_floor_mib: __REQUIRED__\n  mem_floor_source: \"underivable(x)\"\n",
+            "host_safety:\n  mem_floor_mib: 0\n  mem_floor_source: \"s\"\n",
+            "host_safety:\n  mem_floor_mib: 10240\n",
+            "gpu_memory_model: unified\n",
+        ] {
+            assert!(read_mem_floor_mib(&manifest(bad)).is_err(), "{bad}");
         }
     }
 }

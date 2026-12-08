@@ -353,6 +353,8 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
                 && blk.contains("hw_verified: true")
                 && blk.contains("host_cpu_count: 20")
                 && blk.contains("host_cpu_count_source: \"probe:nproc\"")
+                && blk.contains("vram_margin_mib: null")
+                && blk.contains("vram_margin_source: \"not-applicable(gpu_memory_model=unified")
         } else if name.starts_with("multi 서브 미상") {
             has_sentinel && blk.contains("hw_verified: false")
         } else {

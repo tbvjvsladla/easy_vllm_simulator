@@ -1,10 +1,12 @@
 #!/bin/bash
 # Host-safety installer — the launcher of `bb_host host-safety` (terraforming_node/rust, src/hostsafety/host_safety.rs).
-#   Installs ① the persistent memwatch unit (easy-vllm-memwatch.service, `@vllm 10240 1`) ② the vllm-drop-caches helper
-#   and its single sudoers NOPASSWD line ③ earlyoom ⑤ the SBSA hardware watchdog (RuntimeWatchdogSec). ④ kdump is
+#   Installs ① the persistent memwatch unit (easy-vllm-memwatch.service, `@vllm <host_safety.mem_floor_mib> 1`) ② the vllm-drop-caches helper
+#   and its single sudoers NOPASSWD line (②b on a discrete-GPU node: the VRAM watchdog copy easy-vllm-vramwatch) ③ earlyoom
+#   ⑤ the SBSA hardware watchdog (RuntimeWatchdogSec). ④ kdump is
 #   removed: `--with-kdump` is refused (efi_pstore capture is install_node_blackbox.sh --level=L3).
 #   Run by a human with sudo (the terraforming "호스트 안전체계" step); the default is a dry-run:
-#     sudo bash .claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh --apply
+#     sudo bash .claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh --apply --manifest output/<topology>/manifest.yaml
+#   The node values (threshold, GPU memory model, VRAM margin) come only from that manifest; none has a default.
 #   See --help for the bb_host exit codes.
 # A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail

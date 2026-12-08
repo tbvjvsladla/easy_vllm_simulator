@@ -1207,10 +1207,14 @@ fn self_test() -> i32 {
     );
     c("정상 밴드 통과", vp(&[("abs_band_mib", int(10240))]).0);
 
-    // the absolute-threshold watchdog (`mem_watchdog`) and this engine's band are two views of one number
+    // the absolute-threshold watchdog (`mem_watchdog`, threshold = manifest host_safety.mem_floor_mib) and this engine's
+    // band are two views of one number on the GB10 fixture node: the field-verified floor the role-contract emitter
+    // derives for it (the single owner of that value) must equal the band default.
     c(
-        "★ 레거시 워치독 절대임계와 abs_band_mib 일치(교차검증)",
-        crate::hostsafety::target::DEFAULT_THRESH_MIB == default_int("abs_band_mib"),
+        "★ GB10 픽스처 노드의 manifest 하한(mem_floor_mib)과 abs_band_mib 일치(교차검증)",
+        role_contract::host_safety_floor::derive(Some("unified"), Some("NVIDIA GB10"), None, None)
+            .mem_floor_mib
+            == u64::try_from(default_int("abs_band_mib")).ok(),
     );
 
     let td2 = bb::TempDir::new();

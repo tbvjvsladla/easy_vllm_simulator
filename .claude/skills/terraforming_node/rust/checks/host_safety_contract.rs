@@ -193,6 +193,16 @@ impl Fx {
         self._s.0.join("tmp")
     }
 
+    /// The node manifest host-safety reads (`--manifest`), outside the staging root and the repository. A unified GB10-like
+    /// fixture with a floor (9216) that differs from any historical literal, so the rendered unit proves where it came from.
+    fn manifest(&self) -> PathBuf {
+        let p = self._s.0.join("node-manifest.yaml");
+        if !p.exists() {
+            write(&p, FX_UNIFIED_MANIFEST);
+        }
+        p
+    }
+
     /// `bb_host <sub> --root <root> <args…>` as the launcher in `dir` starts it.
     fn run(&self, launcher: &str, sub: &str, args: &[&str]) -> Output {
         exec_gate::output(
@@ -200,7 +210,13 @@ impl Fx {
                 .arg(sub)
                 .arg("--root")
                 .arg(&self.root)
-                .args(args)
+                .args(args.iter().map(|a| {
+                    if *a == FX_MANIFEST {
+                        self.manifest().display().to_string()
+                    } else {
+                        (*a).to_string()
+                    }
+                }))
                 .env_clear()
                 .env("PATH", &self.bin)
                 .env("TMPDIR", self.tmp())
@@ -255,6 +271,9 @@ fn both(o: &Output) -> String {
 
 const NB: &str = "node_blackbox/install_node_blackbox.sh";
 const HS: &str = "host_safety/install_host_safety.sh";
+/// The `--manifest` placeholder [`Fx::run`] replaces with the fixture manifest path.
+const FX_MANIFEST: &str = "@fixture-manifest";
+const FX_UNIFIED_MANIFEST: &str = "gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: 9216\n  mem_floor_source: \"fixture(unified)\"\n  vram_margin_mib: null\n  vram_margin_source: \"not-applicable(gpu_memory_model=unified: the VRAM watchdog is discrete-only)\"\n";
 
 /// The kernel facts an L1/L3 apply reads on a disarmed node, and today's sample file.
 fn healthy(f: &Fx) {
@@ -283,7 +302,7 @@ fn healthy(f: &Fx) {
 fn without_apply_nothing_is_written_and_nothing_is_run() {
     for (launcher, sub, extra) in [
         (NB, "install", vec!["--node-id", NODE, "--level", "L3"]),
-        (HS, "host-safety", vec![]),
+        (HS, "host-safety", vec!["--manifest", FX_MANIFEST]),
     ] {
         let f = fx("dry");
         f.put("/sys/class/watchdog/watchdog0/state", "inactive\n");
@@ -308,7 +327,11 @@ fn without_apply_nothing_is_written_and_nothing_is_run() {
 fn apply_refuses_without_privilege() {
     for (launcher, sub, extra) in [
         (NB, "install", vec!["--apply", "--node-id", NODE]),
-        (HS, "host-safety", vec!["--apply"]),
+        (
+            HS,
+            "host-safety",
+            vec!["--apply", "--manifest", FX_MANIFEST],
+        ),
     ] {
         let f = fx("unpriv");
         std::fs::set_permissions(&f.root, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -326,7 +349,8 @@ fn apply_refuses_without_privilege() {
         let f = fx("live");
         let o = exec_gate::output(
             Command::new(env!("CARGO_BIN_EXE_bb_host"))
-                .args(["host-safety", "--apply"])
+                .args(["host-safety", "--apply", "--manifest"])
+                .arg(f.manifest())
                 .env_clear()
                 .env("PATH", &f.bin)
                 .env("BB_STUB_LOG", &f.log)
@@ -652,7 +676,11 @@ fn a_failing_visudo_leaves_no_fragment_and_exits_2() {
             "install",
             vec!["--apply", "--node-id", NODE, "--now", NOW],
         ),
-        (HS, "host-safety", vec!["--apply", "--no-watchdog"]),
+        (
+            HS,
+            "host-safety",
+            vec!["--apply", "--no-watchdog", "--manifest", FX_MANIFEST],
+        ),
     ] {
         let f = fx("visudo");
         healthy(&f);
@@ -835,14 +863,22 @@ fn host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog() {
     );
     f.put("/sys/class/watchdog/watchdog0/options", "0x81a0\n");
     f.put("/sys/class/watchdog/watchdog0/timeout", "60\n");
-    let o = f.run(HS, "host-safety", &["--apply"]);
+    let o = f.run(HS, "host-safety", &["--apply", "--manifest", FX_MANIFEST]);
     assert_eq!(code(&o), 0, "{}", both(&o));
     let unit =
         std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-memwatch.service")).unwrap();
+    // the threshold is the manifest's host_safety.mem_floor_mib (fixture 9216), rendered by the installer (no default)
     assert!(
         unit.lines()
-            .any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"),
+            .any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 9216 1"),
         "{unit}"
+    );
+    // unified: the discrete-only VRAM watchdog is not placed, and the run says so
+    assert!(!f.at("/usr/local/sbin/easy-vllm-vramwatch").exists());
+    assert!(
+        text(&o.stdout).contains("VRAM 워치독: 미적용(gpu_memory_model=unified"),
+        "{}",
+        both(&o)
     );
     // the installed copies are byte copies of the built executables (not links), and the drop helper is its own executable
     let copy = std::fs::read(f.at("/usr/local/sbin/easy-vllm-memwatch")).unwrap();
@@ -1760,5 +1796,73 @@ fn purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy() {
     assert!(
         matches!(procs.0[1].try_wait(), Ok(None)),
         "the decoy was killed"
+    );
+}
+
+// ── plan_26120817 D6'/D6''': the node values come from the manifest; the VRAM watchdog only on discrete ─────────────
+
+#[test]
+fn host_safety_needs_the_manifest_and_refuses_before_any_change() {
+    let f = fx("hs-manifest");
+    f.put("/sys/class/watchdog/watchdog0/state", "inactive\n");
+    let before = f.tree();
+    // no --manifest: an argument error
+    let o = f.run(HS, "host-safety", &["--apply"]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stderr).contains("--manifest"), "{}", both(&o));
+    // a floor left __REQUIRED__, a discrete node without its VRAM margin, an unknown memory model: refused, nothing changed
+    for (name, body) in [
+        ("required-floor", "gpu_memory_model: unified\nhost_safety:\n  mem_floor_mib: __REQUIRED__\n  mem_floor_source: \"underivable(x)\"\n"),
+        ("discrete-no-margin", "gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 8192\n  mem_floor_source: \"fixture\"\n  vram_margin_mib: __REQUIRED__\n  vram_margin_source: \"underivable(x)\"\n"),
+        ("unknown-model", "gpu_memory_model: unknown\nhost_safety:\n  mem_floor_mib: 8192\n  mem_floor_source: \"fixture\"\n"),
+    ] {
+        let p = f._s.0.join(format!("{name}.yaml"));
+        write(&p, body);
+        let o = f.run(HS, "host-safety", &["--apply", "--manifest", p.to_str().unwrap()]);
+        assert_eq!(code(&o), 1, "{name}: {}", both(&o));
+        assert!(text(&o.stderr).contains("설치 거부"), "{name}: {}", both(&o));
+        assert_eq!(f.tree(), before, "{name}: the staging root changed");
+        assert_eq!(f.calls(), Vec::<String>::new(), "{name}: programs ran");
+    }
+}
+
+#[test]
+fn a_discrete_node_gets_the_vram_watchdog_copy() {
+    let f = fx("hs-discrete");
+    f.put("/sys/class/watchdog/watchdog0/state", "inactive\n");
+    let p = f._s.0.join("discrete.yaml");
+    write(
+        &p,
+        "gpu_memory_model: discrete\nhost_safety:\n  mem_floor_mib: 8192\n  mem_floor_source: \"fixture\"\n  vram_margin_mib: 1024\n  vram_margin_source: \"fixture\"\n",
+    );
+    let o = f.run(
+        HS,
+        "host-safety",
+        &[
+            "--apply",
+            "--no-watchdog",
+            "--manifest",
+            p.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let unit =
+        std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-memwatch.service")).unwrap();
+    assert!(
+        unit.lines()
+            .any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 8192 1"),
+        "{unit}"
+    );
+    assert_eq!(
+        std::fs::read(f.at("/usr/local/sbin/easy-vllm-vramwatch")).unwrap(),
+        std::fs::read(env!("CARGO_BIN_EXE_blackbox_watchdog")).unwrap()
+    );
+    let out = text(&o.stdout);
+    assert!(out.contains("라이브 미검증(픽스처 합격만)"), "{out}");
+    // no resident unit for it: its budget is the serving's applied one, known per serve
+    assert!(
+        !f.calls().iter().any(|c| c.contains("vramwatch")),
+        "{:?}",
+        f.calls()
     );
 }

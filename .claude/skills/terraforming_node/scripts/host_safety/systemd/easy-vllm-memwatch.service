@@ -4,13 +4,15 @@
 # 하네스 협역 인스턴스(run_trial.py·multinode_serve_smoke.sh)와 병행 — 임계 동급이나 필터가 넓어
 # 상시층이 최후 커버리지를 보장(δ2-1 "미기동 상황이 유일한 실패 원인" 교훈).
 [Unit]
-Description=easy-vllm mem watchdog (GB10 unified-memory host hard-down guard)
+Description=easy-vllm mem watchdog (host MemAvailable hard-down guard)
 After=docker.service
 Wants=docker.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1
+# 임계 = manifest host_safety.mem_floor_mib — 설치기(bb_host host-safety --manifest)가 units::memwatch_service 로 렌더한다.
+# 이 파일은 참고 사본이다(기본 임계 없음 · plan_26120817 D6'). 그대로 복사하면 워치독이 임계 판독 실패로 거부(exit 2)한다.
+ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm <host_safety.mem_floor_mib> 1
 Restart=always
 RestartSec=5
 # 메모리 압박 하에서도 워치독 자신은 살아남아야 함
