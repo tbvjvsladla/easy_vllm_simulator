@@ -2478,11 +2478,13 @@ pub fn run_attempt(
             ));
         };
         if provider_of(runner) != "codex_cli"
-            || !is(g(runner, "model"), crate::c22_permissions::MODEL)
+            || !g(runner, "model")
+                .as_str()
+                .is_some_and(crate::c22_permissions::model_declared)
             || runner_effort(a, runner).0 != crate::c22_permissions::EFFORT
         {
             return Err(Exit::msg(
-                "[relay] STOP: --c22-live-evidence requires Codex gpt-6.2-sol with high reasoning",
+                "[relay] STOP: --c22-live-evidence requires a Codex model from the provider runner table with high reasoning",
             ));
         }
         return run_attempt_once(a, doc, lp, task0, bud, resume_declared, runner);

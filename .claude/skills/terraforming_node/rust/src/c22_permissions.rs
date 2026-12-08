@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 
 pub const MAIN: &str = "c22-b-main";
 pub const SUB: &str = "c22-b-sub";
-pub const MODEL: &str = "gpt-6.2-sol";
+/// The C22 B profiles run a Codex model the provider adapter declares (its runner alias table is the one owner).
+pub fn model_declared(model: &str) -> bool {
+    crate::provider_codex_cli::declared_model(model)
+}
 pub const EFFORT: &str = "high";
 pub const MAX_LAST_MESSAGE_BYTES: usize = 1024 * 1024;
 
@@ -289,10 +292,10 @@ pub fn validate(request: &Value, repo: &Path, name: &str) -> Result<Option<SubPo
     }
     if get_text(request, "provider").as_deref() != Some("codex_cli")
         || get(request, "sandbox_mode").is_some()
-        || get_text(request, "model").as_deref() != Some(MODEL)
+        || !get_text(request, "model").is_some_and(|m| model_declared(&m))
         || get_text(request, "reasoning_effort").as_deref() != Some(EFFORT)
     {
-        return Err(format!("c22 B requires explicit Codex {MODEL} with {EFFORT} reasoning and the named profile alone"));
+        return Err(format!("c22 B requires an explicit Codex model from the provider runner table with {EFFORT} reasoning and the named profile alone"));
     }
     let workspace =
         PathBuf::from(get_text(target, "work_dir").ok_or("c22 B requires a workspace")?);

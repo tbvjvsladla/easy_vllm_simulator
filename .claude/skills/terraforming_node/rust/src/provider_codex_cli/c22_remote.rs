@@ -79,7 +79,9 @@ verify_config() {
 }
 verify_config || block installed_config
 codex=$(type -P codex) && codex=$(realpath -e -- "$codex") || block codex_version
-[[ $(timeout --kill-after=1s 1s "$codex" --version) == 'codex-cli 0.172.0' ]] || block codex_version
+# The observed version is recorded by the rollout capture (cli_version); only a well-formed reply is required here.
+codex_version=$(timeout --kill-after=1s 1s "$codex" --version) || block codex_version
+[[ $codex_version =~ ^codex-cli\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || block codex_version
 outer_mount=$(readlink /proc/self/ns/mnt) && outer_net=$(readlink /proc/self/ns/net) || block native_scope
 probe=$(timeout --kill-after=1s 4s "$codex" sandbox --include-managed-config --permission-profile "$profile" \
   --cd "$workspace" -- /bin/bash -c "$check_scope" c22-scope "$outer_mount" "$outer_net" "$workspace" "${roots[@]}") || block native_scope
@@ -236,6 +238,41 @@ mod tests {
     };
 
     const DISPATCH: &str = "149256ab892bbca21d38efb9cf213557";
+
+    // plan_26120822_41_18 R5: the executor pins no Codex CLI version; it requires a well-formed reply.
+    #[test]
+    fn executor_checks_version_shape_not_a_literal() {
+        let re =
+            "[[ $codex_version =~ ^codex-cli\\ [0-9]+\\.[0-9]+\\.[0-9]+$ ]] || block codex_version";
+        assert!(EXECUTE.contains(re), "version shape check");
+        assert!(!EXECUTE.contains("codex-cli 0."));
+        for (reply, ok) in [
+            ("codex-cli 0.172.0", true),
+            ("codex-cli 1.0.3", true),
+            ("codex-cli 0.172", false),
+            ("codex 0.172.0", false),
+            ("codex-cli 0.172.0-beta", false),
+        ] {
+            let out = Command::new("bash")
+                .args([
+                    "-c",
+                    "[[ $1 =~ ^codex-cli\\ [0-9]+\\.[0-9]+\\.[0-9]+$ ]]",
+                    "shape",
+                    reply,
+                ])
+                .status()
+                .unwrap();
+            assert_eq!(out.success(), ok, "{reply}");
+        }
+    }
+
+    #[test]
+    fn c22_model_comes_from_the_runner_table() {
+        assert!(crate::c22_permissions::model_declared("gpt-6.2-sol"));
+        assert!(crate::c22_permissions::model_declared("gpt-6.1-sol"));
+        assert!(!crate::c22_permissions::model_declared("gpt-9-unlisted"));
+        assert!(!crate::c22_permissions::model_declared(""));
+    }
     const SESSION: &str = "2b0dc911-ff37-4856-afa8-b35ed04fefe1";
     const PROJECTION: &str = r#"{"type":"turn_context","payload":{"turn_id":"real-turn","approval_policy":"never","permission_profile":{"type":"managed","network":"restricted","file_system":{"type":"restricted"}}}}"#;
     const NEGATIVE_SCRIPT: &str = "set -uC\nexport LC_ALL=C\n: > \"$1\"";

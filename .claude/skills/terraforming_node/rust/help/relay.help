@@ -111,6 +111,6 @@ options:
                         묶이지 않는다)
   --c22-live-evidence   Run one approved live boundary probe on the provisioned SSH sub.
                         Requires a new context, --resume new, --permission-profile
-                        c22-b-sub, and one Codex gpt-6.2-sol runner with high effort.
+                        c22-b-sub, and one Codex runner from the provider table with high effort.
                         Incompatible with --emit-only, continuation, supervision,
                         reconciliation, and capacity retries.
