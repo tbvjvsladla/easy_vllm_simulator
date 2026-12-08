@@ -72151,6 +72151,29 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612082334-single-to-multi-sub-closure-s6-fix",
+      "utc": "2026-12-08T23:34:13Z",
+      "departure": "multi-node",
+      "departure_commit": "ee80dfd9687f2dd8a9948e4021d0c132029b8449",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120905_서브_배달_클로저_파생_잔재은퇴 승인 전사 · 단계 6 후속 = multi-node 공통층 재동기화(s6-fix) · push 는 HITL ④ 별도 · 게이트 원자 plan_26120908_33_47_서브_배달_클로저_멀티_공통층_sync_후속 · 2026-12-08T21:53:24Z)",
+      "approved_utc": "2026-12-08T21:53:24Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 4bc7fe41d257(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/policy-distribution/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 6 후속) — role-contract 의존 추가에 따른 잠금 파일 갱신 · sub-closure/s6-fix [single-node@ee80dfd9]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/artifacts/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 6 후속) — 출력 폴더 시험 경로를 join 으로 구성해 multi 전용 추적물과의 우연한 일치 제거 · sub-closure/s6-fix [single-node@ee80dfd9]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
