@@ -19,8 +19,14 @@ approval_policy = "never"
 C22 서브용 `c22-b-sub`로 한정한다. 메인 `.codex/config.toml`은
 `c22-b-main`의 파일 범위를 `:workspace_roots` 아래 상대 경로로 정의하고 네트워크를 끈다.
 C22 메인 호출은 설치된 프로필과 정본 및 실제 작업공간 경로를 대조한다.
-서브 정본은 `sub_node/codex.config.template.toml`이며 승인된 C22 배달 시에만
-`render_sub_env.sh --c22-b`가 설치 대상 경로로 `c22-b-sub`를 렌더한다.
+서브 정본은 `sub_node/codex.config.template.toml`이다. `sub_mode: a2a-agent` 서브의 렌더에는 항상
+`c22-b-sub`가 붙는다. 쓰기 루트는 `sub_node/write_roots.tsv` 한 곳에 선언하며, Claude `Edit(...)` 규칙과
+이 프로필이 둘 다 그 선언에서 렌더된다. Codex 항목은 디렉터리만 렌더하고, 파일 행은 Claude 에만 간다.
+기본값은 여전히 `:danger-full-access`이며, 이 프로필은 `--permission-profile c22-b-sub`로 명시할 때만 쓰인다.
+일반 오버레이(`sync_to_sub.sh --overlay-only`)가 이 설정을 배달한다. 설치본이 렌더본이나 프로필 없는
+기본 템플릿과 같으면 그대로 진행한다. 그 밖의 바이트면 dry-run 이 diff 를 보이고, apply 는
+`STOP(CODEX_SUB_CONFIG_DRIFT)`(exit 5)로 멈춘다. HITL ② 가 그 설치본 해시를 `--accept-codex-config <sha256>`로
+승인해야 교체한다. `--c22-b`는 승인 소스 커밋을 고정하는 `--overlay-only` 별칭이다(plan_26120822_41_18).
 재설치에도 역할별 정본과 승인된 프로필을 적용한다. 사용자 설정·managed 정책·자격증명은 보존하며
 서브로 복사하지 않는다. `sandbox_mode`·`[sandbox_workspace_write]`·CLI `--sandbox`는 기본 권한을
 덮을 수 있으므로 표준 운영 설정에 섞지 않는다. 상위 설정/managed 제약으로 선택이 거부되면 그 출처와

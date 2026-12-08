@@ -14,7 +14,8 @@
    diff를 준비하고 사람이 적용한다. Linux managed 정책의 설치 경로는
    `/etc/claude-code/managed-settings.json`이며, 호스트 설치는 사람이 sudo로 한다. 서브 변경은
    `sub_node/settings.local.template.json`, `sub_node/codex.sub.rules`,
-   `sub_node/managed-settings.template.json`(permissions 항목만) 중 해당 정본을 편집한 뒤
+   `sub_node/managed-settings.template.json`(permissions 항목만), 쓰기 루트라면 `sub_node/write_roots.tsv`
+   (Claude `Edit(...)`·Codex 서브 프로필 공통 선언) 중 해당 정본을 편집한 뒤
    렌더하고 공식 sync로 배달한다. managed 파일의 호스트 적용은 사람의 설치 절차를 따른다.
    메인과 서브의 Codex 고정값 `default_permissions = ":danger-full-access"`와
    `approval_policy = "never"`를 유지한다. 사용자 설정과 managed 정책의 권한 경계를 지킨다.
