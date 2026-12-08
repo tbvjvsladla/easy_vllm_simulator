@@ -28,10 +28,8 @@ pub fn load(repo: &Path) -> Result<(), String> {
     if OWNERS.get().is_some() {
         return Ok(());
     }
-    let work_schema = cg::load_schema(
-        &repo.join(".claude").join("schemas"),
-        "work-manifest.schema.json",
-    )?;
+    let schema = policy_gate::inputs::WORK_MANIFEST_SCHEMA.at(repo);
+    let work_schema = cg::load_schema(schema.parent().unwrap_or(repo), policy_gate::inputs::WORK_MANIFEST_SCHEMA.file_name())?;
     let naming = DocNaming::load(repo).map_err(|e| format!("{}: {}", e.class(), e.message()))?;
     let _ = OWNERS.set(Owners {
         work_schema,

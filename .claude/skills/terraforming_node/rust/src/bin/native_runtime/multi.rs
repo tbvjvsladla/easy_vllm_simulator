@@ -15,8 +15,10 @@ const PREPARATIONS: &str = ".claude/runtime/native/multi-vllm";
 const REQUIREMENTS: &str = "requirements-closure.txt";
 const VERIFIER: &str =
     ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_wheelhouse";
-const ACCEPT: &str =
-    ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json";
+const ACCEPT: &str = role_contract::repo_input::RepoInput::runtime(
+    ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json",
+)
+.rel;
 const RECEIPT: &str = "wheelhouse-verify.json";
 const SEAL: &str = "prepared.json";
 const MAX_REPORT: u64 = 8 * 1024 * 1024;

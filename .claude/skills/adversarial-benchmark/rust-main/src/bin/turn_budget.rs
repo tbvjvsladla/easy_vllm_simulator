@@ -2,7 +2,7 @@ use std::io::{stderr, stdin, stdout};
 use std::process::ExitCode;
 use sweep_stop::cli::{on_large_stack, Streams};
 use sweep_stop::stdout::StdoutProfile;
-use sweep_stop::turn_budget_cli::{run, Environment};
+use adversarial_main::turn_budget_cli::{run, Environment};
 
 /// Load-time constructor: records which standard descriptors the CALLER left closed, before Rust's start-up re-opens them as `/dev/null`
 /// (`sys.stdout` is `None` in a Python started with descriptor 1 closed, a real stream with `/dev/null`: the difference is observable).

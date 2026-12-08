@@ -5796,7 +5796,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/turn_budget/stream_fixes.json",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/checks/data/turn_budget/stream_fixes.json",
           "verdict": "common_promote",
           "reason": "벤치 Rust 소스의 검사·fixture 데이터 — 공통 소스 제어 자산(scratch 승격 아님)",
           "provenance": "agent-judged"
@@ -5862,7 +5862,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/checks/turn_budget_original_cases.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/checks/turn_budget_original_cases.rs",
           "verdict": "common_promote",
           "reason": "벤치 Rust 소스의 검사·fixture 데이터 — 공통 소스 제어 자산(scratch 승격 아님)",
           "provenance": "agent-judged"
@@ -5874,7 +5874,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/checks/turn_budget_stream_fixes.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/checks/turn_budget_stream_fixes.rs",
           "verdict": "common_promote",
           "reason": "벤치 Rust 소스의 검사·fixture 데이터 — 공통 소스 제어 자산(scratch 승격 아님)",
           "provenance": "agent-judged"
@@ -5904,7 +5904,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/src/bin/turn_budget.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/bin/turn_budget.rs",
           "verdict": "common_promote",
           "reason": "벤치 B 패키지 Rust 소스(manifest_contract·scan_node·turn_budget 신규 bin 포함) — 측정·게이트 도구는 공통",
           "provenance": "agent-judged"
@@ -5922,7 +5922,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts_turn_budget.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/help_layouts_turn_budget.rs",
           "verdict": "common_promote",
           "reason": "벤치 B 패키지 Rust 소스(manifest_contract·scan_node·turn_budget 신규 bin 포함) — 측정·게이트 도구는 공통",
           "provenance": "agent-judged"
@@ -6000,7 +6000,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/turn_budget_cli.rs",
           "verdict": "common_promote",
           "reason": "벤치 B 패키지 Rust 소스(manifest_contract·scan_node·turn_budget 신규 bin 포함) — 측정·게이트 도구는 공통",
           "provenance": "agent-judged"
@@ -19958,7 +19958,7 @@
           "provenance": "agent-judged"
         },
         {
-          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts_turn_budget.rs",
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/help_layouts_turn_budget.rs",
           "provenance": "agent-judged",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
           "verdict": "common_promote"

@@ -276,8 +276,8 @@ fn _link_native(repo: &Path) -> HR<()> {
     }
     for rel in [
         ".claude/skills/terraforming_node/scripts/campaign_init.sh",
-        ".claude/policies/runtime/completion_gate.sh",
-        ".claude/policies/runtime/evidence_publisher.sh",
+        core::REL_COMPLETION_GATE,
+        core::REL_EVIDENCE_PUBLISHER,
         ".claude/skills/terraforming_node/scripts/campaign_template_validator.sh",
         ".claude/skills/adversarial-benchmark/scripts/parse_guidellm.sh",
     ] {
@@ -3147,7 +3147,7 @@ fn _selftest_round2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, ident: &J) -> HR
         "★docs.md 부재 = 정의 미관측 → 충족 판정 None(모름 ≠ 미충족)",
         bd0["current_full_definition"].is_null() && bd0["meets_current_full"].is_null(),
     );
-    let skill = repo.join(".claude/skills/adversarial-benchmark/SKILL.md");
+    let skill = repo.join(core::REL_BENCH_SKILL_DOC);
     wr(
         &skill,
         "- **full bench 의 정의** — **`full = lite ∪ GuideLLM × 반복 ≥3`**\n",

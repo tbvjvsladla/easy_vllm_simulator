@@ -189,7 +189,7 @@ pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4() -> R {
 
     // The frozen set is the tracked ledger the owner reads (the only way to add a key is an edit of that tracked file, plan_26120817 D9) ...
     let owner = read(RENDER_TEMPLATE_RS)?;
-    req(owner.contains("pub const SOURCE_BUILD_LEDGER: &str = \".claude/policies/source_build_ledger.json\";") && read(".claude/policies/source_build_ledger.json").is_ok(), "the validated source-build key set must be read from the tracked ledger .claude/policies/source_build_ledger.json -- freezing a key must be an edit of that tracked file")?;
+    req(owner.contains("RepoInput::runtime(\".claude/policies/source_build_ledger.json\").rel;") && read(".claude/policies/source_build_ledger.json").is_ok(), "the validated source-build key set must be read from the tracked ledger .claude/policies/source_build_ledger.json -- freezing a key must be an edit of that tracked file")?;
     let before: Vec<(String, String)> = rt::validated_source_build_keys().map_err(|e| Fail::new(e.kind.class(), e.message))?;
     // ... and the HITL override flag (the original's ALLOW_UNVALIDATED = True) only warns.
     let warned = rt::patch_guard("99.99-py3", "9.9.9", true);

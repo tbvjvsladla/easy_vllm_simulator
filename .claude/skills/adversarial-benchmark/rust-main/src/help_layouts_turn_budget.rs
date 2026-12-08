@@ -5,7 +5,7 @@
 //! `gen_help_layouts_turn_budget.py` (the original is not run) and checked against the saved original output at COLUMNS 80, 40
 //! and the pseudo-terminal width of the unset-COLUMNS row. See PORTING.md.
 
-use crate::help_layouts::Layout;
+use sweep_stop::help_layouts::Layout;
 
 pub(crate) const LAYOUTS: &[Layout] = &[
     Layout {

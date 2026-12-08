@@ -1,7 +1,8 @@
 # hint-publisher Rust 이행 기록
 
-plan_26111615 D1(하네스 py 전부 Rust 이식) 의 hint-publisher 묶음. 원본 `scripts/hint.py` · `scripts/hintlib/*.py` ·
-`scripts/render_bench_section.py` 는 라이브 1회 증거 전까지 **대조용으로 보존**한다(삭제는 P6). 이 패키지는 Python 을
+> **은퇴 표시(2026-12-09 · plan_26120905 X6)**: 이 문서는 이행 당시의 기록이다. 본문이 언급하는 Python 원본·대조 오라클·포트 벤치(`*_bench`)·parity 실행기는 모두 삭제되어 **더 이상 사용하지 않는 기능**이며, 기록된 수치와 검사는 그 시점의 근거일 뿐이다. 현재 동작의 정본은 크레이트 소스와 그 계약 시험이다.
+
+plan_26111615 D1(하네스 py 전부 Rust 이식) 의 hint-publisher 묶음. 원본 Python(`scripts/hint.py` 등)은 삭제되었다. 이 패키지는 Python 을
 띄우지 않는다. 소유자가 다른 기능은 그 소유자의 native 진입점으로만 부르고, 없으면 `HINT_OWNER_LAUNCHER_MISSING`
 으로 fail-closed 한다(대체 구현 ✗ · Python 대체 ✗).
 

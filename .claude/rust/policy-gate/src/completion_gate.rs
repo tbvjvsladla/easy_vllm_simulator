@@ -1092,9 +1092,9 @@ impl Schemas {
     pub fn load(env: &Env) -> Result<Schemas, String> {
         let d = env.schema_dir();
         Ok(Schemas {
-            work: load_schema(&d, "work-manifest.schema.json")?,
-            completion: load_schema(&d, "completion-manifest.schema.json")?,
-            side_effect: load_schema(&d, "side-effect-authorization.schema.json")?,
+            work: load_schema(&d, crate::inputs::WORK_MANIFEST_SCHEMA.file_name())?,
+            completion: load_schema(&d, crate::inputs::COMPLETION_MANIFEST_SCHEMA.file_name())?,
+            side_effect: load_schema(&d, crate::inputs::SIDE_EFFECT_AUTHORIZATION_SCHEMA.file_name())?,
         })
     }
 }

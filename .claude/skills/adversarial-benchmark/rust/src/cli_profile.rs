@@ -8,7 +8,7 @@ use role_contract::topology::Frame;
 use std::fmt::Write;
 use std::path::Path;
 
-pub(crate) fn encode_text(
+pub fn encode_text(
     text: &str,
     encoding: Encoding,
     errors: Errors,
@@ -104,7 +104,7 @@ fn push_escape(out: &mut String, point: u32) {
 }
 
 /// Display the filename with the traceback stream's backslash replacement policy.
-pub(crate) fn push_frame(out: &mut String, frame: &Frame, filesystem: Encoding) {
+pub fn push_frame(out: &mut String, frame: &Frame, filesystem: Encoding) {
     out.push_str("  File \"");
     for point in path_points(&frame.file, filesystem) {
         if let Some(character) = char::from_u32(point) {

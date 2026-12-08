@@ -87,7 +87,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// The launchers (repository-relative) and the bin each one starts (`target/release/<bin>` of the runtime root).
-const LAUNCHERS: [(&str, &str); 4] = [
+const LAUNCHERS: [(&str, &str); 5] = [
+    // its ELF is the sibling crate's (put on a sub by the main); the launcher is the main's (plan_26120905 X3)
+    (
+        ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh",
+        "native_wheelhouse",
+    ),
     (
         ".claude/skills/upstream-version-watch/scripts/layer_ledger.sh",
         "layer_ledger",
@@ -218,7 +223,8 @@ fn launchers_and_the_runtime_root_override() {
 fn documented_subcommands_and_long_options() {
     let s = scratch("argv");
     let rt = runtime_root(&s);
-    let table: [(&str, &[&str], &[&str]); 5] = [
+    let table: [(&str, &[&str], &[&str]); 6] = [
+        ("native_wheelhouse.sh", &[], &["build", "verify", "--self-test"]),
         (
             "layer_ledger.sh",
             &[],

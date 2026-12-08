@@ -37,7 +37,7 @@ fn owners_layout(label: &str) -> (PathBuf, Owners) {
     );
     put(
         &root,
-        ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
+        &format!("{}node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel),
         b"# presence only: the native resolver does not execute this file\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
@@ -125,7 +125,7 @@ fn a_missing_helper_is_a_named_configuration_error_never_a_bash_or_python_fallba
     );
     put(
         &root,
-        ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
+        &format!("{}node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel),
         b"#!/bin/bash\necho SHOULD_NOT_RUN\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");

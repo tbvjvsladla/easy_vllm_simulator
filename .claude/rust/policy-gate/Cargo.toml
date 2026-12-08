@@ -43,5 +43,7 @@ path = "checks/runtime_tier_contract.rs"
 clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Native value layer (serde_json `Value`, duplicate-key reader, Python-layout writers, schema over `Value`; local path dependency).
 agent-runtime-support = { path = "../runtime-support" }
+# The repository inputs this crate reads, declared where they are read (`RepoInput` · plan_26120905 X1 · path dependency, read-only).
+role-contract = { path = "../role-contract" }
 sha2 = "=0.10.9"
 libc = "=0.2.191"

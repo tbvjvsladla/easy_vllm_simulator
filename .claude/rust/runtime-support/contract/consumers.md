@@ -348,7 +348,7 @@
 | `branch_layer_ledger.json`의 `.rs` 행 | `up/layer_ledger.rs:16`·`:988-1010` | 경로 기록(추가만, 존재 확인 없음) | 없음(다음 닫기 순서에서 새 미분류 차이가 된다) | W만 |
 | `rs_python_allowlist.tsv` 13행의 `.rs` | `.claude/rust/py-boundary-guard/src/rs_scan.rs:26`·`:90-127` | 경로 + 정규화한 호출 텍스트 + 개수 | `RS-STALE`·`RS-VIOLATION` → 종료 1(본문을 고쳐 호출 텍스트가 바뀌어도) | 예(`inline_scan_checks :: this_repository_passes`) |
 | `tf/render_sub_env.rs`의 줄 `    let card_path = render_file("Agent_Card.template.json"`, `hp/tag.rs`의 줄 `    args.push(refspec);` | `.claude/rust/policy-predicates/checks/data/mutations.json`(M05·M11, 위 훑기 밖) | 줄 전체(변이 시험의 닻) | "mutation anchor missing" | PP |
-| `ab/` 등 경로 정규식 범위(`rc/turn_budget.rs`, `ab/turn_budget*.rs`, `ab/(resolve_)?bench_tool*.rs`) | `.claude/rust/policy-selftest/src/antipattern.rs:33-47` | 경로 정규식(금지 모양 훑기의 범위) | 없음, 파일이 옮겨지면 **조용히** 범위 밖 | W만 |
+| `ab/` 등 경로 정규식 범위(`rc/turn_budget.rs`, `abm/turn_budget*.rs`(adversarial-benchmark/rust-main), `ab/(resolve_)?bench_tool*.rs`) | `.claude/rust/policy-selftest/src/antipattern.rs:33-47` | 경로 정규식(금지 모양 훑기의 범위) | 없음, 파일이 옮겨지면 **조용히** 범위 밖 | W만 |
 
 **한 번의 이름 바꾸기에 함께 고칠 곳(lockstep):**
 - `tf/provider_claude_code.rs`: `sync_branches.sh:179`, `policy-distribution checks.rs:52`, 실제 트리.

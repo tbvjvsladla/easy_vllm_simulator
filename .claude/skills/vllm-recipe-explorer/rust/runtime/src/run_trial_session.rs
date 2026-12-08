@@ -381,10 +381,9 @@ fn bounded(cmd: &mut Command, seconds: u64) -> Result<(Option<i32>, Vec<u8>, Vec
 }
 
 fn blackbox_session_path(root: &Path) -> PathBuf {
-    node_tool_path(root, "node_blackbox", BLACKBOX_SESSION).unwrap_or_else(|| {
-        root.join(".claude/skills/terraforming_node/scripts/node_blackbox")
-            .join(BLACKBOX_SESSION)
-    })
+    // the blackbox placements (role_contract::repo_input · plan_26120905 X5); absent from both = the owner path, run fail-loud
+    role_contract::repo_input::node_blackbox_file(root, BLACKBOX_SESSION)
+        .unwrap_or_else(|| role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(root).join(BLACKBOX_SESSION))
 }
 
 /// `_budget_session(node_dir, *args)`: one sidecar subcommand → `(succeeded, output stripped)`. The original merged stderr into
@@ -451,10 +450,11 @@ fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<PathBuf> {
     {
         return Some(explicit);
     }
-    let Some(resolver) = node_tool_path(root, "node_blackbox", "node_identity.sh") else {
+    let Some(resolver) = role_contract::repo_input::node_blackbox_file(root, "node_identity.sh") else {
         err(&format!(
-            "[budget] node_id 해소기 부재 — {}(정본) · .claude/runtime/node_blackbox(서브 배달분) 어디에도 없다. 선언을 생략한다(추측하지 않는다).\n",
-            root.join(".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh").display()
+            "[budget] node_id 해소기 부재 — {}(정본) · {}(서브 배달분) 어디에도 없다. 선언을 생략한다(추측하지 않는다).\n",
+            role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(root).join("node_identity.sh").display(),
+            role_contract::repo_input::NODE_BLACKBOX_SUB
         ));
         return None;
     };
@@ -1112,7 +1112,7 @@ mod tests {
     #[test]
     fn the_budget_sidecar_is_the_rust_launcher_and_a_failing_call_is_reported() {
         let dir = std::env::temp_dir().join(format!("rts-budget-{}", std::process::id()));
-        let plane = dir.join(".claude/skills/terraforming_node/scripts/node_blackbox");
+        let plane = role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(&dir);
         std::fs::create_dir_all(&plane).unwrap();
         assert_eq!(blackbox_session_path(&dir), plane.join(BLACKBOX_SESSION));
         // a stand-in launcher (test plane): echoes its argv, refuses declare-budget

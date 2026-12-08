@@ -4,7 +4,8 @@
 //!   `(1, str(error))`, otherwise `(returncode, stdout decoded as UTF-8 with replacement)`.
 //! * `preserve_set(canonical_only=False)`: the refs that must never be deleted: the `IMAGE_TAG=` lines of the delivered env files (multi,
 //!   then single, in the directory's own order), the image-like strings of the `resolved.json` files (found by the original's regular
-//!   expression over `json.dumps` of the loaded JSON, not by walking it), the mandatory canonical production resolution and the two canonical
+//!   expression over `json.dumps` of the loaded JSON, not by walking it), the canonical production resolution (mandatory on the main, the
+//!   main's alone: a sub checkout keeps what its own env files and resolved.json name — plan_26120905 X4) and the two canonical
 //!   Dockerfile templates (any defect is a `RuntimeError` raised from its cause), the optional delivered Dockerfiles, and the images
 //!   of `docker ps -a`; each ref keeps the first reason it was given.
 //! * `list_images()`: `docker image ls -a --format {{json .}}`, one JSON value per non-blank line.
@@ -660,18 +661,15 @@ fn with(prefix: &str, middle: &str, suffix: &str) -> String {
     out
 }
 
+/// The main's canonical production resolution (`RepoInput::main_only`: a sub derives its keep-set from its own resolved.json).
+const CANONICAL_RESOLUTION: role_contract::repo_input::RepoInput = role_contract::repo_input::RepoInput::main_only(
+    ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
+);
+
 /// The mandatory canonical production resolution: every track's base image, or the `ValueError` the original raises.
 fn read_resolution(world: &mut World<'_>, repo: &Path, keep: &mut Keep) -> Done<()> {
-    let path = join_repo(
-        repo,
-        &[
-            ".claude",
-            "skills",
-            "upstream-version-watch",
-            "assets",
-            "current-production-resolution.json",
-        ],
-    );
+    let parts: Vec<&str> = CANONICAL_RESOLUTION.rel.split('/').collect();
+    let path = join_repo(repo, &parts);
     let inner = |world: &mut World<'_>, keep: &mut Keep| -> Done<()> {
         let body = read_file(world, &path, Errors::Default)?;
         let resolution = load_json(&body)?;
@@ -859,12 +857,15 @@ pub(crate) fn preserve_set_wire(
             keep.add(&reference, &text("resolved.json"));
         }
     }
-    // ③ the mandatory canonical resolution and templates
+    // ③ the canonical resolution (mandatory on the main; the main's alone, so a sub keeps what its own env files and
+    // resolved.json name above — plan_26120905 X4) and the templates
     let templates = join_repo(
         repo,
         &[".claude", "skills", "upstream-version-watch", "templates"],
     );
-    read_resolution(world, repo, &mut keep)?;
+    if !role_contract::checkout::checkout_is_sub(repo) {
+        read_resolution(world, repo, &mut keep)?;
+    }
     for (name, label) in [
         ("Dockerfile.template", "shared/Dockerfile.template"),
         (

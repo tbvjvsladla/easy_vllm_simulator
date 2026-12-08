@@ -157,7 +157,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let tmp = mkdtemp("render_sub_env_selftest_");
     let mpath = pj(&tmp, "manifest.yaml");
     write_text(&mpath, FIXTURE_MANIFEST)?;
-    let phs = |m: &Man| build_placeholders(ctx, m, None);
+    let phs = |m: &Man| build_placeholders(ctx, m, None, None);
 
     // (1)
     let data = parse_manifest(&mpath)?;
@@ -245,7 +245,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         base_expect.extend(
             BLACKBOX_FILES
                 .iter()
-                .map(|(f, _)| format!(".claude/runtime/node_blackbox/{f}")),
+                .map(|(f, _)| format!("{}/{f}", role_contract::repo_input::NODE_BLACKBOX_SUB)),
         );
         let mut missing_art: Vec<String> = base_expect
             .iter()
@@ -502,12 +502,19 @@ fn body(ctx: &Ctx) -> Res<bool> {
         render_tree(ctx, &p, &o, true, None, None, None)?;
         let skills_dir = pj(&o, ".claude/skills");
         let got: Vec<String> = glob_names(&skills_dir, Some("SKILL.md"));
+        // the delivered crates' repository inputs, derived from their sources (plan_26120905 X1·X2)
+        let derived_inputs = derived_closure(ctx, &want)?.inputs;
         let mut ronly_ok = true;
         for (rn, manifest) in RUST_OWNER_MANIFESTS {
             let rd = pj(&skills_dir, rn);
             let has_rust = isfile(&pj(&o, manifest));
             let full = isfile(&pj(&rd, "SKILL.md"));
-            let extra = ["references", "assets"].iter().any(|x| exists(&pj(&rd, x)));
+            // a Rust-only owner carries no skill surface beyond what its crates declare (the closure is the authority)
+            let extra = ["references", "assets"].iter().any(|x| {
+                rglob_files(&pj(&rd, x))
+                    .iter()
+                    .any(|f| !derived_inputs.contains(&relpath(f, &o)))
+            });
             let wr = exists(&pj(&o, &format!(".agents/skills/{rn}")));
             if !has_rust || full != want.iter().any(|w| w == rn) || (!full && (extra || wr)) {
                 ronly_ok = false;
@@ -588,30 +595,12 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 )],
                 60,
             )? == 0;
-        let bench_need = [
-            (
-                ".claude/policies/runtime/topology_parity.sh",
-                ".claude/skills/adversarial-benchmark/rust/src/resolve_topology_selftest.rs",
-            ),
-            (
-                ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
-                ".claude/skills/adversarial-benchmark/rust/src/sweep_repeats_fixture.rs",
-            ),
-            (
-                ".claude/skills/terraforming_node/scripts/scan_node.sh",
-                ".claude/skills/adversarial-benchmark/scripts/build_rust.sh",
-            ),
-        ];
-        let need_keys: Vec<String> = bench_need.iter().map(|(a, _)| a.to_string()).collect();
-        let found: Vec<String> = SUB_BENCH_FOUNDATION_RUNTIME
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let mut bench_ok = set_eq(&need_keys, &found);
-        for (rel, consumer) in bench_need {
-            let cons = read_text(&pj(&ctx.repo, consumer))?;
+        // every derived input is in the tree byte-for-byte (the render's own gate has already refused an undeclared literal
+        // the tree lacks)
+        let mut bench_ok = !derived_inputs.is_empty();
+        for rel in &derived_inputs {
             let dst = pj(&o, rel);
-            bench_ok &= cons.contains(rel) && isfile(&dst) && bytes_eq(&dst, &pj(&ctx.repo, rel))?;
+            bench_ok &= isfile(&dst) && bytes_eq(&dst, &pj(&ctx.repo, rel))?;
         }
         let bscr = pj(&skills_dir, "adversarial-benchmark/scripts");
         let bskill = dirname(&bscr);
@@ -641,8 +630,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
                     .into_iter()
                     .map(|m| crate::pathfmt::py_path(&format!("{bscr_rel}/{m}"))),
             );
+            // A relocated path is checked where the render puts it on the sub (sub_placement · X5), not at its source.
             for r in refs {
-                if !exists(&pj(&o, &r)) {
+                if !exists(&pj(&o, &role_contract::repo_input::sub_placement(&r))) {
                     called_missing.push(format!("{sf}→{r}"));
                 }
             }
@@ -660,12 +650,6 @@ fn body(ctx: &Ctx) -> Res<bool> {
                     called_missing.push(format!("{f}→skills/{m}"));
                 }
             }
-        }
-        let mut deps: Vec<&str> = SUB_B_CHECK_INPUTS.to_vec();
-        deps.extend(sub_b_evidence_deps());
-        for rel in deps {
-            let pth = pj(&o, rel);
-            bench_ok &= isfile(&pth) && bytes_eq(&pth, &pj(&ctx.repo, rel))?;
         }
         bench_ok &= called_missing.is_empty();
         if !called_missing.is_empty() {
@@ -698,14 +682,14 @@ fn body(ctx: &Ctx) -> Res<bool> {
             &o,
             ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
         ));
-        let sup = support_delivery(ctx, &sorted(want.clone()))?;
+        let sup = support_delivery(ctx, &sorted(want.clone()), None)?;
         let mut real: Vec<String> = vec![];
         for f in all_files(&o) {
             let r = relpath(&f, &o);
             let pick = r.starts_with(".claude/skills/terraforming_node/")
                 || r.starts_with(".claude/policies/")
                 || r.starts_with("hints/")
-                || HINT_ENGINE_DEPENDENCIES.contains(&r.as_str());
+                || derived_inputs.contains(&r);
             if pick {
                 real.push(if r.starts_with(&format!("{TERRAFORMING_RUST}/")) {
                     format!("{TERRAFORMING_RUST}/")
@@ -738,7 +722,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
             && sup_ok
             && never.is_empty();
         println!(
-            "  [{}] tool_plane 게이팅 {topo}({label}): 배달={} refs={} 캠페인도구={} 해소자산누수={} 지원배달목록일치={} 금지경로누수={} Codex발견폐포={} 역할계약리더자체검사={} 벤치owner의존={} 프로브리더의존={}",
+            "  [{}] tool_plane 게이팅 {topo}({label}): 배달={} refs={} 캠페인도구={} 해소자산누수={} 지원배달목록일치={} 금지경로누수={} Codex발견폐포={} 역할계약리더자체검사={} 벤치owner의존={} 프로브리더의존={} 배달일치={} 캠페인도구일치={} rust={} 읽기전용={} want={}",
             pf(c),
             list_repr(&sorted(got.clone())),
             tf(refs),
@@ -749,7 +733,12 @@ fn body(ctx: &Ctx) -> Res<bool> {
             tf(wrapper_ok),
             tf(nrc_ok),
             tf(bench_ok),
-            tf(probe_ok)
+            tf(probe_ok),
+            tf(set_eq(&got_wo, &want)),
+            tf(tn_ok),
+            tf(rust_ok),
+            tf(ronly_ok),
+            list_repr(&want)
         );
         ok &= c && shared_rust_ok;
         println!(
@@ -777,48 +766,9 @@ fn body(ctx: &Ctx) -> Res<bool> {
         ok &= no_py;
     }
 
-    // (4d) hint engine dependency closure
-    // Derived from the Rust owners (plan_26111615): the `REL_*` constants of the hint engine (`hintlib` core + evidence) and
-    // the schemas the completion gate / evidence publisher load. A `.py` constant names a retired original whose owner runs
-    // its sibling `.sh` launcher (`core::owner_launcher`), so it is classified as that launcher.
-    let hp = pj(&ctx.repo, ".claude/skills/hint-publisher/rust/src");
-    let mut hint_sources = vec![pj(&hp, "core.rs")];
-    let ev = pj(&hp, "evidence");
-    let mut ev_files: Vec<String> = glob_all(&ev)
-        .into_iter()
-        .filter(|n| n.ends_with(".rs"))
-        .map(|n| pj(&ev, &n))
-        .collect();
-    ev_files.sort();
-    hint_sources.extend(ev_files);
-    let mut derived: Vec<String> = vec![];
-    for f in &hint_sources {
-        for rel in textre::find_rust_rel_constants(&read_text(f)?) {
-            derived.push(match rel.strip_suffix(".py") {
-                Some(stem) => format!("{stem}.sh"),
-                None => rel,
-            });
-        }
-    }
-    for f in [
-        ".claude/rust/policy-gate/src/completion_gate.rs",
-        ".claude/rust/policy-publisher/src/gate.rs",
-    ] {
-        let t = read_text(&pj(&ctx.repo, f))?;
-        derived.extend(
-            textre::find_rust_load_schema(&t)
-                .into_iter()
-                .map(|m| format!(".claude/schemas/{m}")),
-        );
-    }
-    derived.sort();
-    derived.dedup();
-    let node_local = [
-        ".claude/pii_terms.txt",
-        "docs/_evidence",
-        "docs/logs",
-        "sync_staging/sub_docs/logs",
-    ];
+    // (4d) the repository-input gate of the delivered crates (plan_26120905 X2) — derived from their sources, no list:
+    // the real tree's closure renders with an empty gate, and a planted undeclared literal / a planted declaration each
+    // trip their rule (a gate that cannot fail is not a gate).
     let tp: Vec<String> =
         role_contract::tool_plane(&Value::from("single"), &Value::from("a2a-agent"))
             .map(|v| {
@@ -831,75 +781,32 @@ fn body(ctx: &Ctx) -> Res<bool> {
                     .collect()
             })
             .unwrap_or_default();
-    let single_rb: Vec<String> = tp.iter().map(|n| format!(".claude/skills/{n}")).collect();
-    let ex: Vec<String> = UPSTREAM_EXCLUDES
-        .iter()
-        .map(|x| format!(".claude/skills/upstream-version-watch/{x}"))
-        .collect();
-    let mut tn_rel: Vec<String> = vec![];
-    for t in CAMPAIGN_TOOLS
-        .iter()
-        .chain(SUB_CONTRACT_READERS.iter())
-        .chain(SUB_HINT_EQUIP_TOOLS.iter())
-    {
-        tn_rel.push(tn_script(t));
-    }
-    let covered = |rel: &str| -> bool {
-        if HINT_ENGINE_DEPENDENCIES.contains(&rel)
-            || tn_rel.iter().any(|x| x == rel)
-            || node_local.contains(&rel)
-        {
-            return true;
-        }
-        if HINT_NEVER_DELIVER.contains(&rel) || HINT_ENGINE_TOLERATED_ABSENT.contains(&rel) {
-            return true;
-        }
-        // Sources of the delivered policy crates (the hint engine reads the gate's Rust API as text, e.g.
-        // policy-gate/src/completion_gate.rs): the whole crate travels to every B Sub, so the path is delivered.
-        if POLICY_RUST_LIBRARIES
-            .iter()
-            .any(|c| rel.starts_with(&format!("{c}/")))
-        {
-            return true;
-        }
-        single_rb
-            .iter()
-            .any(|rb| rel == rb || rel.starts_with(&format!("{rb}/")))
-            && !ex.iter().any(|x| x == rel)
+    let real = derived_closure(ctx, &tp)?;
+    let planted = closure::Closure {
+        inputs: vec![],
+        plain: vec![closure::Finding {
+            source: "x/src/lib.rs".into(),
+            line: 1,
+            path: ".claude/rules/docs.md".into(),
+        }],
     };
-    let unclassified: Vec<String> = derived.iter().filter(|r| !covered(r)).cloned().collect();
-    let dep_exist: Vec<&str> = HINT_ENGINE_DEPENDENCIES
-        .iter()
-        .copied()
-        .filter(|r| !isfile(&pj(&ctx.repo, r)))
-        .collect();
-    let c4d = !derived.is_empty() && unclassified.is_empty() && dep_exist.is_empty();
+    let caught = closure::undelivered_literals(&planted, &|_| false).len() == 1
+        && closure::undelivered_literals(&planted, &|_| true).is_empty();
+    let lits = role_contract::repo_input::scan(
+        "const A: RepoInput = RepoInput::runtime(\".claude/a/b.json\"); let p = \"hints/x.json\";",
+    );
+    let sites_ok = lits.len() == 2
+        && lits[0].site == role_contract::repo_input::Site::Runtime
+        && lits[1].site == role_contract::repo_input::Site::Plain;
+    let c4d = !real.inputs.is_empty() && caught && sites_ok;
     println!(
-        "  [{}] hint 엔진 의존 폐포: 파생 {}경로 · 미분류={} · 의존목록 부재={}",
+        "  [{}] 배달 크레이트 저장소 입력 폐포(소스 파생): 입력 {}건 · 미선언 리터럴 차단={} · 선언 판별={}",
         pf(c4d),
-        derived.len(),
-        if unclassified.is_empty() {
-            "없음".to_string()
-        } else {
-            list_repr(&unclassified)
-        },
-        if dep_exist.is_empty() {
-            "없음".to_string()
-        } else {
-            list_repr(&dep_exist)
-        }
+        real.inputs.len(),
+        tf(caught),
+        tf(sites_ok)
     );
     ok &= c4d;
-    // information, not a verdict of this renderer: constants that still name a retired original without a sibling launcher
-    // are read by the hint engine as source text (its owner's port gap) — named here so the gap is not silent.
-    let no_launcher: Vec<String> = derived
-        .iter()
-        .filter(|r| r.ends_with(".sh") && !isfile(&pj(&ctx.repo, r)))
-        .cloned()
-        .collect();
-    if !no_launcher.is_empty() {
-        println!("  [INFO] hint 엔진 상수 중 런처 없는 은퇴 원본(엔진 소유 이식 공백 · 배달 대상 아님): {}", list_repr(&no_launcher));
-    }
 
     // (4b-2) upstream path split
     let mut d = parse_manifest(&mpath)?;
@@ -1162,7 +1069,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
     write_text(&sub_man_path, sub_text)?;
     let sub_parsed = parse_manifest(&sub_man_path)?;
-    let (ph7b, _) = build_placeholders(ctx, &data7s, Some(&sub_parsed))?;
+    let (ph7b, _) = build_placeholders(ctx, &data7s, Some(&sub_parsed), None)?;
     let out7b = pj(&tmp, "sub_provision_metadata");
     render_tree(ctx, &ph7b, &out7b, false, None, Some(&sub_man_path), None)?;
     let rendered_card = load_json(&pj(&out7b, "Agent_Card.json"))?;
@@ -1330,4 +1237,12 @@ mod tests {
         assert!(!super::iso_utc_zero("2026-11-16+00:00"));
         assert!(super::iso_utc_zero("2026-11-16T00:00:00.123+00:00"));
     }
+}
+
+/// The repository-input closure of the crates a render with `tool_plane` delivers (the render's own derivation).
+fn derived_closure(ctx: &Ctx, tool_plane: &[String]) -> Res<closure::Closure> {
+    let all = tracked_all(ctx, None)?;
+    let set = closure::Tracked::new(&all);
+    let crates = closure::delivered_crate_dirs(&ctx.repo, &crate_roots(tool_plane), &set)?;
+    closure::repo_input_closure(&ctx.repo, &crates, &compile_only_crates(tool_plane), &set)
 }

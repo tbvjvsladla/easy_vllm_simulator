@@ -194,7 +194,7 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/selftest_claude_native_events.sh` (Rust `rust-main/src/selftests/` · 원본 `scripts/selftest_claude_native_events.py` 는 지워졌다) | §2.5.2 | — | opt-in native 도구 실행 기록과 기존 Claude 호출 호환 회귀 |
 | `scripts/relay.sh` (원본 `scripts/relay.py` 는 지워졌다) | §2.7.7a · §2.7.11 | — | 턴제 릴레이·감독 스텝·러너 사다리 |
 | `scripts/turn_budget.py` | §2.7.7a | — | 퇴역 경로. 현행 진입점은 `scripts/turn_budget.sh`다. |
-| `scripts/turn_budget.sh` | §2.7.7a | — | `turn_budget` Rust 실행파일 런처(실행파일 없음/실행 불가 = 상태 2 + 빌드 안내 · Python 경로 없음 · `TURN_BUDGET_VALIDATE_ONLY=1` 은 가용성 확인일 뿐 업무 통과가 아니다 · `TURN_BUDGET_OWNER_PATH`=기본 스키마의 어휘적 출처) |
+| `scripts/turn_budget.sh` | §2.7.7a | — | `turn_budget` Rust 실행파일 런처(메인 전용 크레이트 `adversarial-benchmark/rust-main` · 실행파일 없음/실행 불가 = 상태 2 + 빌드 안내 · Python 경로 없음 · `TURN_BUDGET_VALIDATE_ONLY=1` 은 가용성 확인일 뿐 업무 통과가 아니다 · `TURN_BUDGET_OWNER_PATH`=기본 스키마의 어휘적 출처) |
 | `scripts/agent_control.sh` (Rust `rust-main/src/agent_control.rs` · 원본 `scripts/agent_control.py` · `scripts/providers/` 는 지워졌다) · `rust-main/src/provider_claude_code.rs` · `rust-main/src/provider_codex_cli.rs` | §2.7.7 | — | provider-neutral 전송 orchestrator · native 실행 구문은 각 provider adapter만 발행 · v1 native-turn / v2 wall-time 계약 |
 | `scripts/selftest_harness_switch.sh` (Rust `rust-main/src/selftests/harness_switch.rs` · 부분 이식, 이식 안 된 dispatch 경로 사례는 모듈 문서에 열거 · 원본 `scripts/selftest_harness_switch.py` 는 지워졌다) | §2.7.7 | — | 하네스 전환·예산·세션 결속·중복 실행·원장 경쟁 음성대조 |
 | `scripts/library_access.sh` | §2.7.8 | — | 서브 서고 접근점 발급·회수(키·강제명령·manifest library 블록 · HITL), `terraforming_node/rust` 의 `library_access` Rust 실행파일 런처(부재/ELF 아님 = 상태 2 + 빌드 안내 · Python 경로 없음) |
@@ -214,7 +214,7 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh`, `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/` · `publish_install_request.sh`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
 | `.claude/skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 `mem_watchdog.sh`(`mem_watchdog` 실행파일의 런처) · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처, memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
 
-- 벤치 owner 의 build→native 자체검사가 원래 정본 경로에서 읽는 기초층 의존은 닫힌 목록 `SUB_BENCH_FOUNDATION_RUNTIME`(`render_sub_env.rs` · 목록의 정본)으로 adversarial-benchmark 가 가는 서브에만 배달된다. 오케스트레이터가 아니며 `.claude/runtime/node_blackbox/` 의 설치용 사본과는 다른 자리다.
+- 배달 크레이트가 읽는 저장소 입력은 손 목록이 아니라 **소스에서 파생**한다(plan_26120905 X2). 읽는 자리가 `RepoInput::runtime`(배달) 또는 `RepoInput::main_only`(메인 단독)로 선언하고, 렌더가 배달 크레이트를 토큰 스캔해 선언·`include_str!` 대상을 배달 집합에 넣는다. 선언 없이 서브 트리에 없는 추적 경로 리터럴을 쓰면 렌더가 침묵 누락으로 fail-closed 한다(허용목록 ✗ · 메인 전용 코드는 `plane = "main"` 크레이트로 옮긴다).
 - `scan_node.sh`의 설치 방식 입력과 읽기 전용 방식 해소 명령은 [onboarding](references/install/onboarding.md#설치-빌드-방식)을 따른다.
 - 서브 배달에는 `.py` 가 없다. 하네스 프로그램은 `.sh` 런처 + 그것을 빌드하는 Rust 크레이트 **소스**(경로 의존 폐포 포함 · `target/` 제외)로만 가고, 서브가 배달된 `build_rust_packages.sh`·adversarial-benchmark `build_rust.sh` 로 자기 아키텍처용 ELF 를 빌드한다. 런타임블럭 복제는 추적 `.py` 를 건너뛴다.
 

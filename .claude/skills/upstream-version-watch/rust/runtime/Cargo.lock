@@ -265,6 +265,7 @@ dependencies = [
  "clap",
  "fancy-regex",
  "ring",
+ "role-contract",
  "wiki-desk",
 ]
 

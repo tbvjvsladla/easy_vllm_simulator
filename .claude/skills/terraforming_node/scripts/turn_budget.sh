@@ -1,5 +1,5 @@
 #!/bin/bash
-# `turn_budget.py` command line through the node-local Rust executable (B build, `turn_budget`). Installation and build are
+# `turn_budget.py` command line through the node-local Rust executable (main-only build `adversarial-benchmark/rust-main`, `turn_budget`). Installation and build are
 # explicit operations; a missing or non-executable file is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else
 # happens - there is no Python route and no silent start of another program.
 set -euo pipefail
@@ -8,10 +8,10 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
 SDIR="$(cd "$SDIR_RAW" && pwd)"
-BIN="${TURN_BUDGET_BIN:-$SDIR/../../adversarial-benchmark/rust/target/release/turn_budget}"
+BIN="${TURN_BUDGET_BIN:-$SDIR/../../adversarial-benchmark/rust-main/target/release/turn_budget}"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[turn_budget] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
-  printf '[turn_budget] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../adversarial-benchmark/scripts/build_rust.sh" >&2
+  printf '[turn_budget] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/build_rust_packages.sh" >&2
   if [ ! -e "$BIN" ]; then
     exit 127
   fi

@@ -86,7 +86,7 @@ impl StdoutProfile {
 /// A failed write as Python names it: the exception class and `str(exception)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFailure {
-    pub(crate) kind: ErrorKind,
+    pub kind: ErrorKind,
     pub message: String,
 }
 

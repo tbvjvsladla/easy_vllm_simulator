@@ -17,6 +17,7 @@
 //! (runtime-support, role-contract, policy-gate, policy-publisher, hint-publisher, terraforming_node, and the owner
 //! crates of the runtime blocks) are delivered with their path-dependency closure checked ([`assert_rust_path_closure`]).
 
+pub mod closure;
 mod selftest;
 pub mod textre;
 pub mod toml;
@@ -28,6 +29,7 @@ use crate::raise::Raised;
 use crate::sysexit::Exit;
 use agent_runtime_support::json::{self, wire};
 use agent_runtime_support::serde_json::{Map, Value};
+pub use role_contract::repo_input::BLACKBOX_FILES;
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,33 +44,6 @@ pub const RUNTIME_BLOCK_NAMES: [&str; 5] = [
     "wiki-desk",
 ];
 
-pub const HINT_ENGINE_DEPENDENCIES: [&str; 8] = [
-    "hints/HINT_ISSUANCE_CONTRACT.md",
-    "hints/vocab.json",
-    ".claude/policies/runtime/completion_gate.sh",
-    ".claude/policies/runtime/evidence_publisher.sh",
-    ".claude/schemas/work-manifest.schema.json",
-    ".claude/schemas/completion-manifest.schema.json",
-    ".claude/schemas/side-effect-authorization.schema.json",
-    ".claude/policies/runtime/doc_naming.sh",
-];
-/// The 4-way parity predicate's launcher (Rust `topology_parity` of the adversarial-benchmark crate; was `topology_parity.py`).
-pub const SUB_RUST_BUILD_INPUTS: [&str; 1] = [".claude/policies/runtime/topology_parity.sh"];
-/// Files the B self-checks read besides the delivered trees. Empty since plan_26111615 pass 3: the hint reader those checks
-/// asked (`render_bench_section.py`) is the hint-publisher Rust library, delivered as [`HINT_RUST_LIBRARY`].
-pub const SUB_B_CHECK_INPUTS: [&str; 0] = [];
-pub fn sub_b_evidence_deps() -> Vec<&'static str> {
-    HINT_ENGINE_DEPENDENCIES
-        .iter()
-        .copied()
-        .filter(|r| !r.starts_with("hints/"))
-        .collect()
-}
-pub const SUB_BENCH_FOUNDATION_RUNTIME: [&str; 3] = [
-    ".claude/policies/runtime/topology_parity.sh",
-    ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
-    ".claude/skills/terraforming_node/scripts/scan_node.sh",
-];
 pub const HINT_NEVER_DELIVER: [&str; 5] = [
     "hints/index.json",
     "HINTS.md",
@@ -76,7 +51,6 @@ pub const HINT_NEVER_DELIVER: [&str; 5] = [
     "hints/.push_authority",
     "hints/.drafts",
 ];
-pub const HINT_ENGINE_TOLERATED_ABSENT: [&str; 1] = [".claude/rules/docs.md"];
 /// The hint-equip judge, delivered as its Rust launcher (was `check_sub_hint_equip.py`).
 pub const SUB_HINT_EQUIP_TOOLS: [&str; 1] = ["check_sub_hint_equip.sh"];
 /// The campaign state writer/validator launchers (Rust `campaign_init` / `campaign_template_validator` of the
@@ -150,13 +124,61 @@ pub fn shared_rust_libraries() -> Vec<&'static str> {
 }
 pub const RUST_RUNTIME_REFERENCE: &str =
     ".claude/skills/terraforming_node/references/install/rust_runtime.md";
-const NATIVE_RUNTIME_DELIVERY: &[&str] = &[
-    ".claude/skills/terraforming_node/references/install/native_runtime.md",
-    // The Terraforming crate embeds this tracked sub template at compile time.
-    ".claude/skills/terraforming_node/sub_node/codex.config.template.toml",
-    // Both sub permission renderers read this declaration at compile time.
-    ".claude/skills/terraforming_node/sub_node/write_roots.tsv",
-];
+/// The install references delivered for the sub agent to read (guidance, not crate inputs): the Rust runtime reference
+/// always, the native runtime reference with the upstream skill.
+pub const NATIVE_RUNTIME_REFERENCE: &str =
+    ".claude/skills/terraforming_node/references/install/native_runtime.md";
+pub fn install_references(tool_plane: &[String]) -> Vec<&'static str> {
+    let mut v = vec![RUST_RUNTIME_REFERENCE];
+    if tool_plane.iter().any(|n| n == "upstream-version-watch") {
+        v.push(NATIVE_RUNTIME_REFERENCE);
+    }
+    v
+}
+
+/// The directories whose crates the render delivers: the shared libraries, the Rust owner crates and the runtime-block
+/// skills (`tool_plane`). Main-plane crates under them are left out by [`closure::delivered_crate_dirs`].
+pub fn crate_roots(tool_plane: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = shared_rust_libraries().iter().map(|s| s.to_string()).collect();
+    for (_, manifest) in RUST_OWNER_MANIFESTS {
+        v.push(manifest.trim_end_matches("/Cargo.toml").to_string());
+    }
+    for name in tool_plane {
+        v.push(format!(".claude/skills/{name}"));
+    }
+    v
+}
+
+/// The delivered library crates this sub only compiles: a shared library inside a skill tree whose skill is not in the
+/// `tool_plane` (the terraforming support crate excepted — its campaign tools run on every sub). Their runtime inputs are
+/// not delivered ([`closure::repo_input_closure`]); e.g. the hint engine library on a ray-worker, a dependency of the
+/// bench crate there, never reads the hint contract or the bench skill document.
+pub fn compile_only_crates(tool_plane: &[String]) -> Vec<String> {
+    shared_rust_libraries()
+        .into_iter()
+        .filter(|lib| *lib != TERRAFORMING_RUST)
+        .filter(|lib| match lib.strip_prefix(".claude/skills/") {
+            Some(rest) => {
+                let skill = rest.split('/').next().unwrap_or("");
+                !tool_plane.iter().any(|n| n == skill)
+            }
+            None => false,
+        })
+        .map(|lib| format!("{lib}/"))
+        .collect()
+}
+
+/// The tracked files of the repository: the injected list, or `git ls-files`.
+pub fn tracked_all(ctx: &Ctx, tracked: Option<&[String]>) -> Res<Vec<String>> {
+    if let Some(list) = tracked {
+        return Ok(list.to_vec());
+    }
+    let out = git(&ctx.repo, &["ls-files", "-z"]).map_err(|r| sys(format!("[render] FAIL: git ls-files 실행 불가 — {}", r.0)))?;
+    if out.returncode != 0 {
+        return Err(sys(format!("[render] FAIL: git ls-files rc={} — 추적 목록 없이 입력 폐포를 파생하지 않는다", out.returncode)));
+    }
+    Ok(out.stdout.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
+}
 pub const UPSTREAM_EXCLUDES: [&str; 13] = [
     "assets/current-production-resolution.json",
     "scripts/sync_to_sub.sh",
@@ -759,6 +781,7 @@ pub fn build_placeholders(
     ctx: &Ctx,
     data: &Man,
     sub_manifest: Option<&Man>,
+    tracked: Option<&[String]>,
 ) -> Res<(Ph, Vec<String>)> {
     // single without a sub manifest = the bootstrap render: the sub assembles its own manifest after install, so the main's hardware
     // facts are never written into the sub's identity (the sub reads them from its own manifest).
@@ -823,7 +846,7 @@ pub fn build_placeholders(
             or(egress, "unknown")
         },
     );
-    for (k, v) in contract_placeholders(ctx, data)? {
+    for (k, v) in contract_placeholders(ctx, data, tracked)? {
         ph.insert(k, v);
     }
     let required = [
@@ -860,7 +883,7 @@ pub fn evaluate_contract_manifest(data: &Man, topology: Option<&str>) -> Value {
 }
 
 /// `_contract_placeholders(data)`.
-pub fn contract_placeholders(ctx: &Ctx, data: &Man) -> Res<Vec<(String, String)>> {
+pub fn contract_placeholders(ctx: &Ctx, data: &Man, tracked: Option<&[String]>) -> Res<Vec<(String, String)>> {
     let topo = data.s("topology");
     let res = evaluate_contract_manifest(data, Some(&topo));
     let text = |section: &str, key: &str| res[section][key].as_str().unwrap_or_default().to_owned();
@@ -872,7 +895,7 @@ pub fn contract_placeholders(ctx: &Ctx, data: &Man) -> Res<Vec<(String, String)>
         .map(str::to_owned)
         .collect();
     let rank_text = res["rank"]["value"].to_string();
-    let support = support_delivery(ctx, &tp_value)?;
+    let support = support_delivery(ctx, &tp_value, tracked)?;
     let viol = res["violations"]
         .as_array()
         .into_iter()
@@ -924,50 +947,27 @@ fn delivered_tn_tools() -> Vec<&'static str> {
 }
 
 /// `support_delivery(tool_plane)`.
-pub fn support_delivery(ctx: &Ctx, tool_plane: &[String]) -> Res<Vec<String>> {
+pub fn support_delivery(ctx: &Ctx, tool_plane: &[String], tracked: Option<&[String]>) -> Res<Vec<String>> {
     let mut out: Vec<String> = delivered_tn_tools().iter().map(|t| tn_script(t)).collect();
-    out.push(RUST_RUNTIME_REFERENCE.into());
-    out.extend(
-        native_runtime_delivery(tool_plane)
-            .iter()
-            .map(|path| path.to_string()),
-    );
+    out.extend(install_references(tool_plane).iter().map(|r| r.to_string()));
     out.push(format!("{TERRAFORMING_RUST}/"));
-    out.extend(SUB_RUST_BUILD_INPUTS.iter().map(|s| s.to_string()));
     let rules = ctx.topology_rules();
     if isfile(&rules) && read_text(&rules)?.contains("handoff_exception.topology.md") {
         out.push(".claude/policies/handoff_exception.topology.md".into());
     }
-    for r in SUB_BENCH_FOUNDATION_RUNTIME {
-        if !out.iter().any(|x| x == r) {
-            out.push(r.into());
-        }
-    }
-    for r in sub_b_evidence_deps() {
-        if !out.iter().any(|x| x == r) {
-            out.push(r.into());
+    // the delivered crates' declared repository inputs and includes (plan_26120905 X1·X2) — the same derivation the render runs
+    let all = tracked_all(ctx, tracked)?;
+    let set = closure::Tracked::new(&all);
+    let crates = closure::delivered_crate_dirs(&ctx.repo, &crate_roots(tool_plane), &set)?;
+    for r in closure::repo_input_closure(&ctx.repo, &crates, &compile_only_crates(tool_plane), &set)?.inputs {
+        if !out.contains(&r) {
+            out.push(r);
         }
     }
     if tool_plane.iter().any(|t| t == "hint-publisher") {
-        for r in HINT_ENGINE_DEPENDENCIES {
-            if !out.iter().any(|x| x == r) {
-                out.push(r.into());
-            }
-        }
         out.extend(SUB_HINT_EQUIP_TOOLS.iter().map(|t| tn_script(t)));
     }
     Ok(out)
-}
-
-fn native_runtime_delivery(tool_plane: &[String]) -> &'static [&'static str] {
-    if tool_plane
-        .iter()
-        .any(|name| name == "upstream-version-watch")
-    {
-        NATIVE_RUNTIME_DELIVERY
-    } else {
-        &[]
-    }
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<crate::proc::Completed, Raised> {
@@ -1694,6 +1694,8 @@ pub fn render_tree(
         rmtree(out_dir)?;
     }
     let claude = pj(out_dir, ".claude");
+    // set when the runtime blocks are rendered; its plain-literal gate runs on the finished tree (end of this function)
+    let mut gate_closure: Option<closure::Closure> = None;
     makedirs(&pj(&claude, "rules"))?;
     makedirs(&pj(&claude, "schemas"))?;
     let mut produced: Vec<String> = vec![];
@@ -1976,68 +1978,28 @@ pub fn render_tree(
             )?;
             produced.push(format!("{support}/ ({count} tracked files)"));
         }
-        for &rel in native_runtime_delivery(&names) {
-            tracked_or_die(ctx, rel, tracked)?;
+        // The repository inputs the delivered crates declare (`RepoInput::runtime`) and their compile-time includes,
+        // derived from the crates' sources (plan_26120905 X1·X2); the plain-literal gate runs on the finished tree.
+        let all_tracked = tracked_all(ctx, tracked)?;
+        let tracked_set = closure::Tracked::new(&all_tracked);
+        let crates = closure::delivered_crate_dirs(&ctx.repo, &crate_roots(&names), &tracked_set)?;
+        let derived = closure::repo_input_closure(&ctx.repo, &crates, &compile_only_crates(&names), &tracked_set)?;
+        for rel in &derived.inputs {
             let dst = pj(out_dir, rel);
-            makedirs(&dirname(&dst))?;
-            copy2(&pj(&ctx.repo, rel), &dst)?;
-            produced.push(rel.into());
-        }
-        assert_rust_path_closure(out_dir)?;
-        for rel in SUB_RUST_BUILD_INPUTS {
-            let src = pj(&ctx.repo, rel);
-            if !isfile(&src) {
-                return Err(sys(format!("[render] FAIL: Rust 빌드 입력이 없다 — {rel}")));
-            }
-            tracked_or_die(ctx, rel, tracked)?;
-            let dst = pj(out_dir, rel);
-            makedirs(&dirname(&dst))?;
-            copy2(&src, &dst)?;
-            produced.push(rel.into());
-        }
-        for rel in SUB_BENCH_FOUNDATION_RUNTIME {
-            let src = pj(&ctx.repo, rel);
-            if !isfile(&src) {
-                return Err(sys(format!(
-                    "[render] FAIL: 벤치 owner 자체검사 의존이 없다 — {rel}"
-                )));
-            }
-            tracked_or_die(ctx, rel, tracked)?;
-            let dst = pj(out_dir, rel);
-            makedirs(&dirname(&dst))?;
-            copy2(&src, &dst)?;
-            produced.push(rel.into());
-        }
-        for rel in SUB_B_CHECK_INPUTS {
-            let src = pj(&ctx.repo, rel);
-            if !isfile(&src) {
-                return Err(sys(format!(
-                    "[render] FAIL: B 자체검사 입력이 없다 — {rel}"
-                )));
-            }
-            tracked_or_die(ctx, rel, tracked)?;
-            let dst = pj(out_dir, rel);
-            makedirs(&dirname(&dst))?;
-            copy2(&src, &dst)?;
-            produced.push(rel.into());
-        }
-        let hint = names.iter().any(|n| n == "hint-publisher");
-        for rel in HINT_ENGINE_DEPENDENCIES {
-            if rel.starts_with("hints/") && !hint {
+            if exists(&dst) {
                 continue;
             }
-            let src = pj(&ctx.repo, rel);
-            if !isfile(&src) {
-                return Err(sys(format!(
-                    "[render] FAIL: hint 엔진 의존이 없다 — {rel}\n   스킬을 주고 그 의존을 안 주면 그 스킬은 없는 것이다(2026-09-29 계약 리더 선례).\n   트랜잭션 소스에서 도는 중이면 sync_to_sub 의 checkout-index 경로 목록에 `hints` 가 있는지 본다."
-                )));
-            }
-            tracked_or_die(ctx, rel, tracked)?;
-            let dst = pj(out_dir, rel);
             makedirs(&dirname(&dst))?;
-            copy2(&src, &dst)?;
-            produced.push(rel.into());
+            copy2(&pj(&ctx.repo, rel), &dst)?;
         }
+        produced.push(format!(
+            "배달 크레이트 {}개의 선언 입력·include {}건(소스 파생)",
+            crates.len(),
+            derived.inputs.len()
+        ));
+        gate_closure = Some(derived);
+        assert_rust_path_closure(out_dir)?;
+        let hint = names.iter().any(|n| n == "hint-publisher");
         if hint {
             for tool in SUB_HINT_EQUIP_TOOLS {
                 let src = pj(&ctx.here, tool);
@@ -2107,12 +2069,18 @@ pub fn render_tree(
         copy2(&abs, &pj(&ci_dst, tool))?;
         produced.push(tn_script(tool));
     }
-    let rust_ref = pj(&ctx.repo, RUST_RUNTIME_REFERENCE);
-    tracked_or_die(ctx, RUST_RUNTIME_REFERENCE, tracked)?;
-    let rust_ref_dst = pj(out_dir, RUST_RUNTIME_REFERENCE);
-    makedirs(&dirname(&rust_ref_dst))?;
-    copy2(&rust_ref, &rust_ref_dst)?;
-    produced.push(RUST_RUNTIME_REFERENCE.into());
+    let ref_plane: Vec<String> = if copy_runtime_block {
+        ph.get("TOOL_PLANE").map(String::as_str).unwrap_or_default().split(',').map(pystrip).filter(|x| !x.is_empty()).map(String::from).collect()
+    } else {
+        Vec::new()
+    };
+    for reference in install_references(&ref_plane) {
+        tracked_or_die(ctx, reference, tracked)?;
+        let dst = pj(out_dir, reference);
+        makedirs(&dirname(&dst))?;
+        copy2(&pj(&ctx.repo, reference), &dst)?;
+        produced.push(reference.into());
+    }
 
     let readme_src = pj(&ctx.repo, "campaigns/README.md");
     if !isfile(&readme_src) {
@@ -2151,10 +2119,7 @@ pub fn render_tree(
         produced.push(rel);
     }
     // 4.6) node blackbox
-    let bb_src = pj(
-        &ctx.repo,
-        ".claude/skills/terraforming_node/scripts/node_blackbox",
-    );
+    let bb_src = pj(&ctx.repo, role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel);
     for (rel_src, mode) in BLACKBOX_FILES {
         let src = pj(&bb_src, rel_src);
         if !isfile(&src) {
@@ -2162,7 +2127,7 @@ pub fn render_tree(
                 "[render_sub_env] NODE_BLACKBOX_SOURCE_MISSING: canonical terraforming asset absent: {rel_src}"
             )));
         }
-        let rel = format!(".claude/runtime/node_blackbox/{rel_src}");
+        let rel = role_contract::repo_input::sub_placement(&format!("{}/{rel_src}", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel.trim_end_matches('/'))).into_owned();
         let dst = pj(out_dir, &rel);
         makedirs(&dirname(&dst))?;
         copyfile(&src, &dst)?;
@@ -2186,6 +2151,17 @@ pub fn render_tree(
         copyfile(&ex, &dst)?;
     }
     produced.push(format!("docs/*/example.md ({} skeletons)", DOC_TYPES.len()));
+    if let Some(c) = &gate_closure {
+        let missing = closure::undelivered_literals(c, &|rel| exists(&pj(out_dir, rel)));
+        if !missing.is_empty() {
+            let lines: Vec<String> = missing.iter().map(|m| format!("{}:{} {}", m.source, m.line, m.path)).collect();
+            return Err(sys(format!(
+                "[render] FAIL: 배달 크레이트가 서브에 없는 저장소 경로를 선언 없이 쓴다({}건) — 침묵 누락:\n   {}\n   읽는 자리에서 RepoInput::runtime(배달) 또는 RepoInput::main_only(메인 단독)로 선언하거나, 그 코드를 main 평면 크레이트로 옮긴다(허용목록 ✗).",
+                lines.len(),
+                lines.join("\n   ")
+            )));
+        }
+    }
     Ok(RenderOut {
         out_dir: out_dir.to_string(),
         produced,
@@ -2193,27 +2169,6 @@ pub fn render_tree(
     })
 }
 
-/// The node blackbox delivered to a Sub under `.claude/runtime/node_blackbox/`: shell tools and the Rust launchers (plan_26111615
-/// pass 3 — the launchers run the ELFs of the terraforming crate built on the Sub; no `.py` tool and no Python on the Sub).
-pub const BLACKBOX_FILES: [(&str, u32); 17] = [
-    ("mem_watchdog_eta.sh", 0o755),
-    ("blackbox_collect.sh", 0o755),
-    ("blackbox_events.sh", 0o755),
-    ("blackbox_eta.sh", 0o755),
-    ("blackbox_session.sh", 0o755),
-    ("logs_lifecycle.sh", 0o755),
-    ("seed_from_journal.sh", 0o755),
-    ("install_node_blackbox.sh", 0o755),
-    ("verify_node_blackbox.sh", 0o755),
-    ("purge_host_safety.sh", 0o755),
-    ("agent_guard.sh", 0o755),
-    ("adversarial_stress.sh", 0o755),
-    ("regen_envelope.sh", 0o755),
-    ("node_identity.sh", 0o755),
-    ("budget_renew_loop.sh", 0o755),
-    ("blackbox_thermal.sh", 0o755),
-    ("thermal_watchdog.sh", 0o755),
-];
 
 // ── main ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -2313,23 +2268,6 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         Some(p) => Some(parse_manifest(p)?),
         None => None,
     };
-    let (ph, missing) = build_placeholders(ctx, &data, sub_parsed.as_ref())?;
-    if !missing.is_empty() {
-        eprintln!(
-            "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",
-            list_repr(&missing)
-        );
-        let v = ph
-            .get("SUB_CONTRACT_VIOLATIONS")
-            .cloned()
-            .unwrap_or_default();
-        if !v.is_empty() {
-            eprintln!(
-                "[render]       ↳ 토폴로지 축 계약 위반: {v} (bash .claude/skills/terraforming_node/scripts/node_role_contract.sh evaluate --manifest {manifest} 로 상세 확인)"
-            );
-        }
-        return Ok(2);
-    }
     let tracked: Option<Vec<String>> = match a.text(5) {
         Some(p) => {
             let blob = read_text(p)?;
@@ -2347,6 +2285,23 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         }
         None => None,
     };
+    let (ph, missing) = build_placeholders(ctx, &data, sub_parsed.as_ref(), tracked.as_deref())?;
+    if !missing.is_empty() {
+        eprintln!(
+            "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",
+            list_repr(&missing)
+        );
+        let v = ph
+            .get("SUB_CONTRACT_VIOLATIONS")
+            .cloned()
+            .unwrap_or_default();
+        if !v.is_empty() {
+            eprintln!(
+                "[render]       ↳ 토폴로지 축 계약 위반: {v} (bash .claude/skills/terraforming_node/scripts/node_role_contract.sh evaluate --manifest {manifest} 로 상세 확인)"
+            );
+        }
+        return Ok(2);
+    }
     let scopes = load_hint_write_scopes(a.text(7))?;
     // The A2A sub profile is part of every render (render_tree). --c22-b only asserts the role.
     if a.flag(9) && ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {

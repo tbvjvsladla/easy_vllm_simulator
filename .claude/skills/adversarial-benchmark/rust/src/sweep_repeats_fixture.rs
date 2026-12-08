@@ -41,7 +41,7 @@ pub const LEVEL_REASON: [&str; 2] = ["--knob-reason", "levels=serving_concurrenc
 /// The deployed files the sandbox copies, in the original's order (`COPIES`). `classify_cell` / `classify_cell_api` ask the
 /// private native helper `node_identity_resolve` for the node identity (one normal sibling in the same release directory), so
 /// the helper is copied with them: a mirrored caller without its helper fails loud, by design.
-const COPIES: [&str; 56] = [
+const COPIES: [&str; 55] = [
     // The native stand-in the run_bench.sh / lite_bench.sh shims call (no program in the sandbox runs Python).
     ".claude/skills/adversarial-benchmark/rust/target/release/selftest_load_shim",
     ".claude/skills/adversarial-benchmark/scripts/render_report.sh",
@@ -98,7 +98,6 @@ const COPIES: [&str; 56] = [
     ".claude/skills/terraforming_node/scripts/campaign_init.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/campaign_init",
     ".claude/skills/terraforming_node/scripts/node_role_contract.sh",
-    ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
     "campaigns/_template/campaign.schema.json",
 ];
 
@@ -168,6 +167,13 @@ impl Sandbox {
         let checkout = IsolatedCheckout::create("sweep-repeats.")?;
         let root = checkout.root().to_path_buf();
         checkout.copy_from(repo, &COPIES)?;
+        // the node-identity resolver at the placement this node has it (role_contract::repo_input, plan_26120905 X5: the main
+        // keeps the owner copy, a sub the delivered runtime copy); neither present = the copy's own not-found, at the owner path
+        let resolver = role_contract::repo_input::node_blackbox_file(repo, "node_identity.sh").unwrap_or_else(|| {
+            role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(repo).join("node_identity.sh")
+        });
+        let resolver_rel = resolver.strip_prefix(repo).unwrap_or(&resolver).to_string_lossy().into_owned();
+        checkout.copy_from(repo, &[resolver_rel.as_str()])?;
         let scripts = root.join(SKILL).join("scripts");
         write_str(
             &scripts.join("run_bench.sh"),

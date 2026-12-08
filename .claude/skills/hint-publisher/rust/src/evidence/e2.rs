@@ -39,7 +39,7 @@ re_priv!(re_shlex_safe, r"[A-Za-z0-9_@%+=:,./-]+");
 
 pub const REL_EVENTS_ROOT: &str = "docs/logs";
 pub const REL_EVENTS_RECOVERED_ROOT: &str = "sync_staging/sub_docs/logs";
-pub const REL_DOCS_RULES: &str = ".claude/rules/docs.md";
+pub const REL_DOCS_RULES: &str = role_contract::repo_input::RepoInput::runtime(".claude/rules/docs.md").rel;
 pub const _EVENT_LABEL_PREFIXES: [&str; 2] = ["smoke", "serve"];
 pub const _EVENT_OPEN_KINDS: [&str; 2] = ["budget_declare", "budget_honored"];
 pub const _EVENT_CLOSE_KINDS: [&str; 3] = ["budget_clear", "budget_none", "budget_expired"];
@@ -1757,17 +1757,9 @@ pub fn _node_identity_candidates() -> Vec<PathBuf> {
     let skill = core::skill_dir();
     let skills = skill.parent().map(Path::to_path_buf).unwrap_or_default();
     let dotclaude = skills.parent().map(Path::to_path_buf).unwrap_or_default();
-    vec![
-        skills
-            .join("terraforming_node")
-            .join("scripts")
-            .join("node_blackbox")
-            .join("node_identity.sh"),
-        dotclaude
-            .join("runtime")
-            .join("node_blackbox")
-            .join("node_identity.sh"),
-    ]
+    let root = dotclaude.parent().map(Path::to_path_buf).unwrap_or_default();
+    // the blackbox placements (role_contract::repo_input · plan_26120905 X5)
+    role_contract::repo_input::node_blackbox_dirs(&root).into_iter().map(|d| d.join("node_identity.sh")).collect()
 }
 
 type SelfNode = (Option<String>, String);
@@ -2867,7 +2859,7 @@ pub fn bench_definition(repo: &Path, ev: &J) -> HR<J> {
         }
     }
     if !out["current_full_definition"].truthy() {
-        let skill_rel = ".claude/skills/adversarial-benchmark/SKILL.md";
+        let skill_rel = core::REL_BENCH_SKILL_DOC;
         let skill = repo.join(skill_rel);
         if skill.is_file() {
             for (i, ln) in py_splitlines(&read_text_universal(&skill)?)

@@ -133,30 +133,11 @@ impl Owners {
     /// `_node_identity_resolver()`: the first existing of the owner copy and the delivered runtime copy.
     pub fn node_identity_resolver(&self) -> Result<Option<PathBuf>, Failure> {
         let here = self.scripts_dir()?;
-        let candidates = [
-            ospath::join_all(
-                &here,
-                &[
-                    "..",
-                    "..",
-                    "terraforming_node",
-                    "scripts",
-                    "node_blackbox",
-                    "node_identity.sh",
-                ],
-            ),
-            ospath::join_all(
-                &here,
-                &[
-                    "..",
-                    "..",
-                    "..",
-                    "runtime",
-                    "node_blackbox",
-                    "node_identity.sh",
-                ],
-            ),
-        ];
+        // the checkout root (`<root>/.claude/skills/adversarial-benchmark/scripts`) and its blackbox placements
+        // (role_contract::repo_input, plan_26120905 X5: one placement table for the render and every reader)
+        let root = ospath::join_all(&here, &["..", "..", "..", ".."]);
+        let candidates =
+            role_contract::repo_input::node_blackbox_dirs(&root).map(|d| d.join("node_identity.sh"));
         Ok(candidates
             .into_iter()
             .find(|path| ospath::isfile(path))

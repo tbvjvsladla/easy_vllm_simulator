@@ -8,7 +8,7 @@ use agent_runtime_support::serde_json::{self, Value};
 use std::path::{Path, PathBuf};
 
 /// The ledger path relative to the repository root.
-pub const LEDGER: &str = ".claude/policies/serving_substitute_ledger.json";
+pub const LEDGER: &str = role_contract::repo_input::RepoInput::runtime(".claude/policies/serving_substitute_ledger.json").rel;
 
 /// The provenance word every substituted value carries.
 pub const PROVENANCE: &str = "derivation-failed-substitute";

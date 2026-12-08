@@ -16,7 +16,7 @@ path	target	reason
 .claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs	scan_node	--assemble-sub-manifest·--confirm-sub-manifest 는 scan_node 의 플래그다
 .claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs	scan_node	bin scan_node 의 본체 모듈
 .claude/skills/adversarial-benchmark/rust/src/stdout.rs	library:sweep-stop-stdout	EXIT_FLUSH_FAILED 를 sweep-stop 크레이트의 stdout 쓰는 bin 이 모두 함께 쓴다
-.claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs	turn_budget	bin turn_budget 의 본체 모듈
+.claude/skills/adversarial-benchmark/rust-main/src/turn_budget_cli.rs	turn_budget	bin turn_budget 의 본체 모듈
 .claude/skills/hint-publisher/rust/src/catalog.rs	hint	EXIT_LOCAL_TAG_OBJECT_MISSING 은 cli/ops.rs 를 거쳐 bin hint 로 나간다(hint_api 는 다리 bin)
 .claude/skills/terraforming_node/rust/src/agent_card.rs	agent_card_contract	bin agent_card_contract 의 본체 모듈
 .claude/skills/terraforming_node/rust-main/src/agent_control.rs	agent_control	bin agent_control 의 본체 모듈

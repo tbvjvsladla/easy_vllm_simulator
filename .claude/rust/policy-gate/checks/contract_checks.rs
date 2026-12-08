@@ -74,7 +74,7 @@ fn text(b: &[u8]) -> String {
 /// `bash .claude/policies/runtime/completion_gate.sh <args>` with `COMPLETION_GATE_BIN` = this build.
 fn gate(cwd: &Path, args: &[&str]) -> Output {
     Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .args(args)
         .env("COMPLETION_GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
         .current_dir(cwd)
@@ -602,7 +602,7 @@ fn cli_usage_errors_and_accepted_names() {
 /// documents name.
 #[test]
 fn launcher_override_and_absent_executable() {
-    let launcher = root().join(".claude/policies/runtime/completion_gate.sh");
+    let launcher = root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel);
     assert!(launcher.is_file());
     let out = Command::new("bash")
         .arg(&launcher)
@@ -612,7 +612,7 @@ fn launcher_override_and_absent_executable() {
         .unwrap();
     assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
-    let dn = root().join(".claude/policies/runtime/doc_naming.sh");
+    let dn = root().join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel);
     assert!(dn.is_file());
     let out = Command::new("bash")
         .arg(&dn)
@@ -690,7 +690,7 @@ fn non_utf8_text_argument_is_exit_2() {
     let bad = std::ffi::OsStr::from_bytes(b"sync_\xffbranches");
     let s = fixtures("nonutf8");
     let out = Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .args([
             "authorize",
             "--manifest",
@@ -711,7 +711,7 @@ fn non_utf8_text_argument_is_exit_2() {
         ["CLI_USAGE_ERROR"]
     );
     let out = Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/doc_naming.sh"))
+        .arg(root().join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel))
         .arg(bad)
         .env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming"))
         .output()
@@ -779,7 +779,7 @@ fn non_json_number_tokens_are_invalid_json_exit_2() {
 fn doc_naming_self_test_and_usage() {
     let dn = |args: &[&str]| {
         Command::new("bash")
-            .arg(root().join(".claude/policies/runtime/doc_naming.sh"))
+            .arg(root().join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel))
             .args(args)
             .env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming"))
             .output()

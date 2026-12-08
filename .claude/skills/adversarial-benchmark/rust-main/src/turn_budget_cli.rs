@@ -13,14 +13,15 @@
 //! `TURN_BUDGET_ROUTE_OBSERVER` names a file; an unwritable requested observer is also a control failure. Once the native business
 //! has started nothing is retried.
 
-use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
-use crate::campaign_record::encode_error_text;
-use crate::campaign_record::CampaignRecord;
-use crate::cli::{PrintFailure, Streams};
-use crate::cli_profile::{encode_text, push_frame};
-use crate::report_support::{json_text, JsonText};
-use crate::stdout::OutputFailure;
-use crate::terminal;
+use crate::argv::{turn_budget_args as arg, TURN_BUDGET};
+use sweep_stop::argv::{self, Outcome};
+use sweep_stop::campaign_record::encode_error_text;
+use sweep_stop::campaign_record::CampaignRecord;
+use sweep_stop::cli::{PrintFailure, Streams};
+use sweep_stop::cli_profile::{encode_text, push_frame};
+use sweep_stop::report_support::{json_text, JsonText};
+use sweep_stop::stdout::OutputFailure;
+use sweep_stop::terminal;
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::EncodeError;
 use agent_runtime_support::serde_json::Value;

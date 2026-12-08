@@ -33,14 +33,14 @@ pub const SINGLE_COMPOSE_CONTAINER_PORT: i64 = 8000;
 /// The compose sources that serve the single topology (repo-relative): the template first (required), then the files rendered
 /// or kept from it (checked when present on this checkout — the other branch's channel may be absent).
 pub const SINGLE_COMPOSE_SOURCES: [&str; 3] = [
-    ".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml",
+    role_contract::repo_input::RepoInput::runtime(".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml").rel,
     "docker-compose.template.yaml",
     "output/single/docker-compose.yaml",
 ];
 
 /// The compose sources that serve the multi topology (repo-relative), the template first (required).
 pub const MULTI_COMPOSE_SOURCES: [&str; 2] = [
-    ".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+    role_contract::repo_input::RepoInput::runtime(".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml").rel,
     "output/multi/docker-compose.yaml",
 ];
 

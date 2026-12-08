@@ -23,7 +23,7 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 34] = [
+pub const REMOVED_SHAPES: [Shape; 35] = [
     Shape {
         id: "G-A1-sonnet-gate",
         path_re: r"^\.claude/skills/terraforming_node/rust-main/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
@@ -35,7 +35,7 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
         path_re: concat!(
             r"^\.claude/skills/terraforming_node/scripts/(turn_budget|relay|bootstrap_canary)\.py$",
             r"|^\.claude/rust/role-contract/src/turn_budget\.rs$",
-            r"|^\.claude/skills/adversarial-benchmark/rust/src/(bin/)?turn_budget[^/]*\.rs$"
+            r"|^\.claude/skills/adversarial-benchmark/rust-main/src/(bin/)?turn_budget[^/]*\.rs$"
         ),
         pattern: r"^GRADES\s*=|MAX_ATTEMPTS_BEFORE_HITL|ESCALATION_FACTOR|GRADE_MAX_TURNS",
         why: "턴 예산 등급표 — 예산은 선언이다(G-A2)",
@@ -268,6 +268,13 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
         path_re: r"^\.claude/skills/terraforming_node/rust-main/src/bootstrap_canary\.rs$",
         pattern: r#""codex_cli"\s*=>\s*&\[\("openai""#,
         why: "카나리의 provider 기본 모델 사본 — provider 어댑터의 BACKEND_DEFAULT_MODEL 을 읽는다(R5)",
+    },
+    // plan_26120905 X2: the sub delivery set is derived from the delivered crates' `RepoInput` declarations and includes.
+    Shape {
+        id: "X2-sub-delivery-hand-lists",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/render_sub_env(/[a-z_]+)?\.rs$",
+        pattern: r"\b(HINT_ENGINE_DEPENDENCIES|SUB_RUST_BUILD_INPUTS|SUB_B_CHECK_INPUTS|sub_b_evidence_deps|SUB_BENCH_FOUNDATION_RUNTIME|HINT_ENGINE_TOLERATED_ABSENT|NATIVE_RUNTIME_DELIVERY|native_runtime_delivery)\b",
+        why: "서브 배달 손 목록 — 배달 집합은 배달 크레이트의 RepoInput 선언·include 에서 파생한다(X2)",
     },
 ];
 
@@ -940,7 +947,7 @@ pub fn self_test(repo: &str) -> i32 {
         );
         // plan_26120817 stage 5: every shape the plan removed comes back as a violation where it was removed, and its
         // legitimate homes (ledgers, rendered output, negative tests, history, comments) stay quiet.
-        let planted: [(&str, &str, &str); 30] = [
+        let planted: [(&str, &str, &str); 31] = [
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const EXEMPT_VERSION: &str = \"0.32.0\";\n", "H-D3-exempt-version"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const KNOWN_INCOMPAT: [(&str, &str); 1] = [(\"fastapi\", \"<0.137.0\")];\n", "H-D3-known-incompat"),
             (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n", "H-D1-vllm-version-default"),
@@ -971,6 +978,7 @@ pub fn self_test(repo: &str) -> i32 {
             (".claude/skills/terraforming_node/rust-main/src/c22_permissions.rs", "pub const MODEL: &str = \"gpt-6.2-sol\";\n", "P-R5-c22-model-literal"),
             (".claude/skills/terraforming_node/rust-main/src/provider_codex_cli/c22_remote.rs", "[[ $(\"$codex\" --version) == 'codex-cli 0.172.0' ]] || block codex_version\n", "P-R5-codex-cli-version-literal"),
             (".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs", "        \"codex_cli\" => &[(\"openai\", \"gpt-6.1-sol\")],\n", "P-R5-canary-model-mirror"),
+            (".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs", "pub const SUB_BENCH_FOUNDATION_RUNTIME: [&str; 1] = [\"x\"];\n", "X2-sub-delivery-hand-lists"),
         ];
         let mut planted_ok = true;
         for (rel, text, id) in planted {

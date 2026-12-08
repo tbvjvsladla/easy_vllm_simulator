@@ -90,7 +90,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// The launchers (repository-relative) and the bin each one starts (`target/release/<bin>` of the runtime root).
-const LAUNCHERS: [(&str, &str); 18] = [
+const LAUNCHERS: [(&str, &str); 17] = [
     (
         ".claude/skills/upstream-version-watch/scripts/budget_preflight.sh",
         "budget_preflight",
@@ -114,10 +114,6 @@ const LAUNCHERS: [(&str, &str); 18] = [
     (
         ".claude/skills/upstream-version-watch/scripts/judge_version_delta.sh",
         "judge_version_delta",
-    ),
-    (
-        ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh",
-        "native_wheelhouse",
     ),
     (
         ".claude/skills/upstream-version-watch/scripts/regen_build_patches_src.sh",
@@ -285,7 +281,7 @@ fn launchers_and_the_runtime_root_override() {
 fn documented_subcommands_and_long_options() {
     let s = scratch("argv");
     let rt = runtime_root(&s);
-    let table: [(&str, &[&str], &[&str]); 16] = [
+    let table: [(&str, &[&str], &[&str]); 15] = [
         (
             "budget_preflight.sh",
             &[],
@@ -312,11 +308,6 @@ fn documented_subcommands_and_long_options() {
             "judge_version_delta.sh",
             &[],
             &["--check-fixture", "--self-test", "--write-resolved"],
-        ),
-        (
-            "native_wheelhouse.sh",
-            &[],
-            &["build", "verify", "--self-test"],
         ),
         (
             "regen_build_patches_src.sh",

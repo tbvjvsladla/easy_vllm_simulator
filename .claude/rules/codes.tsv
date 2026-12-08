@@ -50,7 +50,7 @@ exec	exit	manifest_contract	4	Flag 미발행	fixed	-	.claude/rust/role-contract/
 exec	exit	manifest_contract	5	Flag 있으나 필드 누락·무효	fixed	-	.claude/rust/role-contract/src/manifest_gate.rs:33	-
 exec	exit	manifest_contract	6	토폴로지 불일치	fixed	-	.claude/rust/role-contract/src/manifest_gate.rs:34	-
 exec	exit	campaign_read	2	실행 준비 실패(EXIT_CONTROL_FAILURE=2, K01·K33)	clash-pending	c24-clash-followup	.claude/skills/adversarial-benchmark/rust/src/campaign_read.rs:31	evs-rust-261122:h30
-exec	exit	turn_budget	2	self-test 실패를 2 로 냄 · EXIT_CONTROL_FAILURE 와 EXIT_USAGE 가 둘 다 2(K07·K01)	clash-pending	c24-clash-followup	.claude/rust/role-contract/src/turn_budget.rs:39;.claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs:39	evs-rust-261122:h30
+exec	exit	turn_budget	2	self-test 실패를 2 로 냄 · EXIT_CONTROL_FAILURE 와 EXIT_USAGE 가 둘 다 2(K07·K01)	clash-pending	c24-clash-followup	.claude/rust/role-contract/src/turn_budget.rs:39;.claude/skills/adversarial-benchmark/rust-main/src/turn_budget_cli.rs:45	evs-rust-261122:h30
 exec	exit	topology_parity	5	4자일치 계약 위반	fixed	-	.claude/rust/role-contract/src/topology_cli.rs:19	-
 library	exit	role-contract	5	계약 위반(EXIT_CONTRACT_VIOLATION) — 같은 5 에 EXIT_CONTRACT·EXIT_MISSING_FIELD·EXIT_NOT_VALID·EXIT_UNRESOLVED 이름이 흩어짐(K05)	clash-pending	c24-clash-followup	.claude/rust/role-contract/src/lib.rs:46	evs-rust-261122:h30
 exec	exit	scan_node	3	이식이 나르지 않는 경계·제어 실패, 또는 서브 manifest 조립·확인 거부 — 뜻 둘·이름 셋(K04) · EXIT_CONTROL_FAILURE=3(K01)	clash-pending	c24-clash-followup	.claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs:33;.claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs:28	evs-rust-261122:h30

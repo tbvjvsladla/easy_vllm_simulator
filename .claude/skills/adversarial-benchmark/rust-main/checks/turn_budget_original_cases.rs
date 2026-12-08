@@ -1,6 +1,6 @@
 //! Native turn-budget CLI behavior with stream encoding and route observation.
 
-#[path = "common.rs"]
+#[path = "../../rust/checks/common.rs"]
 mod common;
 
 use agent_runtime_support::json::wire::Record;

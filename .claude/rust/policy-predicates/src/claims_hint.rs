@@ -1845,12 +1845,6 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
             format!("render_sub_env.HINT_NEVER_DELIVER must list {}", repr(must)),
         )?;
     }
-    req(
-        ["hints/HINT_ISSUANCE_CONTRACT.md", "hints/vocab.json"]
-            .iter()
-            .all(|x| rse::HINT_ENGINE_DEPENDENCIES.contains(x)),
-        "the engine dependencies must carry the hints/ contract and vocabulary",
-    )?;
     let root = repo_root();
     let ctx = rse::Ctx {
         here: root
@@ -1865,7 +1859,7 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
     for (topology, want) in [("single", true), ("multi", false)] {
         let mut data = rf(rse::parse_manifest(&mpath.display().to_string()))?;
         data.set("topology", rse::MVal::Str(topology.into()));
-        let (ph, missing) = rf(rse::build_placeholders(&ctx, &data, None))?;
+        let (ph, missing) = rf(rse::build_placeholders(&ctx, &data, None, None))?;
         req(
             missing.is_empty(),
             format!(
@@ -1884,11 +1878,14 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
             None,
         ))?;
         let got_engine = out.join(core::REL_HINT_CLI).is_file();
-        let got_vocab = out.join("hints/vocab.json").is_file();
+        // The engine's contract and vocabulary reach the sub through the render's derived closure (plan_26120905 X2),
+        // not a hand list: the rendered tree is the evidence.
+        let got_vocab = out.join("hints/vocab.json").is_file()
+            && out.join("hints/HINT_ISSUANCE_CONTRACT.md").is_file();
         req(
             got_engine == want && got_vocab == want,
             format!(
-                "{topology}: engine staged={got_engine} vocab staged={got_vocab}, expected {want}"
+                "{topology}: engine staged={got_engine} contract+vocab staged={got_vocab}, expected {want}"
             ),
         )?;
         let leaked: Vec<&str> = never

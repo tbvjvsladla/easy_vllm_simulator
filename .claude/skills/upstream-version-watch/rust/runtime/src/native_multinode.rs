@@ -46,11 +46,15 @@ pub const WATCHDOG_INTERVAL_S: u64 = 2;
 pub const STOP_WAIT_S: u64 = 30;
 pub const NATIVE_LAUNCH_FILE: &str = "native-launch.md";
 pub const CLIENT_REL: &str = "bin/vllm-client";
-pub const WHEEL_ACCEPT_REL: &str =
-    ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json";
+pub const WHEEL_ACCEPT_REL: &str = role_contract::repo_input::RepoInput::runtime(
+    ".claude/skills/upstream-version-watch/references/native_wheelhouse_accept.json",
+)
+.rel;
 /// The main node runs the wheelhouse tool through its Rust launcher (repo-relative · `build` and `verify`).
-pub const WHEEL_LAUNCHER_REL: &str =
-    ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh";
+pub const WHEEL_LAUNCHER_REL: &str = role_contract::repo_input::RepoInput::main_only(
+    ".claude/skills/upstream-version-watch/scripts/native_wheelhouse.sh",
+)
+.rel;
 /// The node-built ELF the launcher starts; its bytes are what the main node puts on the sub run root (no Python on either node).
 pub const WHEEL_ELF_REL: &str =
     ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_wheelhouse";

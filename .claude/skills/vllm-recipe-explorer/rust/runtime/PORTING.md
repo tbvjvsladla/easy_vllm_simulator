@@ -1,5 +1,7 @@
 # recipe-runtime: native port of `quant_table.py`, `estimate_vram.py` and `rank_recipes.py`
 
+> **은퇴 표시(2026-12-09 · plan_26120905 X6)**: 이 문서는 이행 당시의 기록이다. 본문이 언급하는 Python 원본·대조 오라클·포트 벤치(`*_bench`)·parity 실행기는 모두 삭제되어 **더 이상 사용하지 않는 기능**이며, 기록된 수치와 검사는 그 시점의 근거일 뿐이다. 현재 동작의 정본은 크레이트 소스와 그 계약 시험이다.
+
 Package `recipe-runtime` (unpublished, no `license` field, like the other owner packages) at
 `.claude/skills/vllm-recipe-explorer/rust/runtime`. It depends only on the common `agent-runtime-support` package (path
 `../../../../rust/runtime-support`, checked with `cargo metadata`/the locked build) and on the same locked `num-bigint` 0.4.8 and

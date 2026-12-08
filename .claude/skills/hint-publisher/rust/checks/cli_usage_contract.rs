@@ -52,7 +52,7 @@ fn index_repo(tag: &str) -> EmptyPathDir {
         r#"{{"tag": "{tag}", "vllm": "0.31.0", "model": "m-one", "arch": "gb10", "recipe": "r1", "brief": "b", "grammar": "g"}}"#
     );
     std::fs::write(
-        p.join("hints/index.json"),
+        p.join(hintlib::core::REL_INDEX),
         format!(r#"{{"schema": 5, "hints": [{hint}]}}"#),
     )
     .unwrap();

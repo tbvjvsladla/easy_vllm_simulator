@@ -112,7 +112,7 @@ impl<'a> Streams<'a> {
     }
 
     /// `sys.stdout.write(text)` for a text the stream's codec already encoded: one write, no newline added.
-    pub(crate) fn write_encoded(&mut self, encoded: &[u8]) -> Result<(), OutputFailure> {
+    pub fn write_encoded(&mut self, encoded: &[u8]) -> Result<(), OutputFailure> {
         self.model.write(self.stdout, encoded)
     }
 
@@ -135,7 +135,7 @@ impl<'a> Streams<'a> {
 
     /// `parser.print_help()`: a single write that `argparse` does not let fail the program (it ignores an
     /// `OSError` there), and that goes to stderr when `sys.stdout` is `None`.
-    pub(crate) fn print_help(&mut self, text: &str) {
+    pub fn print_help(&mut self, text: &str) {
         if self.model.is_absent() {
             write_stderr(self, text);
             return;
@@ -145,7 +145,7 @@ impl<'a> Streams<'a> {
 
     /// What a line-buffered `sys.stdout` does after each `print`: when descriptor 1 is a terminal the text goes out
     /// at once (a file or pipe keeps its block buffer until exit, so inherited child output can come first).
-    pub(crate) fn flush_if_terminal(&mut self) -> Result<(), PrintFailure> {
+    pub fn flush_if_terminal(&mut self) -> Result<(), PrintFailure> {
         if rustix::termios::isatty(std::io::stdout()) {
             return self.model.flush(self.stdout).map_err(PrintFailure::Write);
         }
@@ -164,7 +164,7 @@ impl<'a> Streams<'a> {
 
     /// [`Streams::finish`] for a stdout whose codec is not UTF-8: the notice names the codec the text layer really has
     /// (`encoding='ascii'` under `PYTHONIOENCODING=ascii`).
-    pub(crate) fn finish_with_codec(&mut self, status: i32, codec: &str) -> i32 {
+    pub fn finish_with_codec(&mut self, status: i32, codec: &str) -> i32 {
         match self.model.flush(self.stdout) {
             Ok(()) => status,
             Err(failure) => {
@@ -178,19 +178,19 @@ impl<'a> Streams<'a> {
     }
 
     /// Descriptor 1 is not open: `sys.stdout` is `None`.
-    pub(crate) fn stdout_is_absent(&self) -> bool {
+    pub fn stdout_is_absent(&self) -> bool {
         self.model.is_absent()
     }
 
     /// What the interpreter does before it prints the traceback of an UNHANDLED exception (`PyErr_PrintEx` flushes `sys.stdout` and `sys.stderr` first):
     /// the pending stdout bytes are written, and a failure of that flush is discarded (what stays in the buffer fails again at exit).
-    pub(crate) fn flush_before_traceback(&mut self) {
+    pub fn flush_before_traceback(&mut self) {
         let _ = self.model.flush(self.stdout);
     }
 }
 
 /// Why a `print` did not complete.
-pub(crate) enum PrintFailure {
+pub enum PrintFailure {
     /// A lone surrogate cannot be encoded: `UnicodeEncodeError`, nothing was written.
     Encode(EncodeFailure),
     /// The operating system refused the write that the `print` triggered.

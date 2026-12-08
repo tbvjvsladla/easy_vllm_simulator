@@ -37,9 +37,10 @@ pub const SLOTS: [&str; 7] = [
 ];
 pub const LEDGER_IN_IMAGE: &str = "/opt/easy-vllm/build_ledger.json";
 pub const LEDGER_REQUIREMENTS_IN_IMAGE: &str = "/tmp/requirements.txt";
-pub const REL_ARCH_VARIANT_LEDGER: &str = ".claude/policies/arch_variant_ledger.json";
+pub const REL_ARCH_VARIANT_LEDGER: &str = role_contract::repo_input::RepoInput::runtime(".claude/policies/arch_variant_ledger.json").rel;
+/// Multi-topology only: a sub is a single-topology a2a agent, so it never composes a multi cell.
 pub const REL_SMOKE_MULTI: &str =
-    ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh";
+    role_contract::repo_input::RepoInput::main_only(".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh").rel;
 pub const REL_SMOKE_SINGLE: &str =
     ".claude/skills/upstream-version-watch/scripts/single_serve_up.sh";
 /// hintlib/artifacts.py:114 PATCH_DIRS (python literal as JSON)

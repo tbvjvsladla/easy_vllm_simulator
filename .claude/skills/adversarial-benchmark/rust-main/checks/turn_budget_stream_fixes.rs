@@ -15,7 +15,7 @@ fn elf() -> &'static str {
     env!("CARGO_BIN_EXE_turn_budget")
 }
 
-#[path = "common.rs"]
+#[path = "../../rust/checks/common.rs"]
 mod common;
 
 fn golden_text(case: &str, field: &str) -> String {

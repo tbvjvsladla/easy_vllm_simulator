@@ -72,7 +72,7 @@ const MUTATIONS: [(&str, &str, &str, &str, &str, &str); 9] = [
      "pub fn build_context(manifest: &V, resolved: &V, model_name: &str, allow_unvalidated: bool)",
      "RUNTIME_PATCH_NO_CARRY_FORWARD.C1", "PredicateFailure: the image-tag builder must never accept a model/patch parameter -- a model-derived image would require exactly that, and its absence is what forces the stock-image, no-rebuild path"),
     ("U03-validated-keys-ledger-moved", ".claude/skills/upstream-version-watch/rust/runtime/src/render_template.rs",
-     "pub const SOURCE_BUILD_LEDGER: &str = \".claude/policies/source_build_ledger.json\";", "pub const SOURCE_BUILD_LEDGER: &str = \"source_build_ledger.json\";",
+     "RepoInput::runtime(\".claude/policies/source_build_ledger.json\").rel;", "RepoInput::runtime(\"source_build_ledger.json\").rel;",
      "RUNTIME_PATCH_NO_CARRY_FORWARD.C4", "PredicateFailure: the validated source-build key set must be read from the tracked ledger .claude/policies/source_build_ledger.json -- freezing a key must be an edit of that tracked file"),
     ("U04-classifier-signature", ".claude/skills/upstream-version-watch/failure_patterns.yaml",
      "  - signature: \"ModuleNotFoundError: No module named '([^']+)'\"\n    class: requirements-fixable",

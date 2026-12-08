@@ -470,7 +470,7 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
             set_mtime(&env_p, _FX_ENV_MTIME_EPOCH)?;
         }
     }
-    let assets = root.join(".claude/skills/upstream-version-watch/assets/configs");
+    let assets = root.join(core::REL_UPSTREAM_CONFIGS);
     for name in ["serve_runner.sh", "arm_patch.sh", "debug-init.sh"] {
         if assets.join(name).is_file() {
             copy2(&assets.join(name), &out.join("configs").join(name))?;

@@ -585,25 +585,12 @@ impl Ctx {
     }
 
     fn manifest_text(&self, topology: &str) -> Option<String> {
-        let bytes = std::fs::read(
-            self.root
-                .join("output")
-                .join(topology)
-                .join("manifest.yaml"),
-        )
-        .ok()?;
-        String::from_utf8(bytes).ok()
+        role_contract::checkout::manifest_text(&self.root, topology)
     }
 
-    /// `checkout_is_sub()`: a manifest line `self_role: sub`.
+    /// `checkout_is_sub()`: a manifest line `self_role: sub` (role_contract::checkout, the one reader of it).
     pub fn checkout_is_sub(&self) -> bool {
-        ["single", "multi"]
-            .iter()
-            .filter_map(|t| self.manifest_text(t))
-            .any(|text| {
-                text.lines()
-                    .any(|line| key_line_value(line, "self_role").as_deref() == Some("sub"))
-            })
+        role_contract::checkout::checkout_is_sub(&self.root)
     }
 
     /// `_manifest_topology(root)`: the one `output/<t>/manifest.yaml` whose own `topology:` names its channel.
@@ -612,7 +599,7 @@ impl Ctx {
         for t in ["single", "multi"] {
             if let Some(text) = self.manifest_text(t) {
                 let hit = text.lines().any(
-                    |line| matches!(key_line_value(line, "topology").as_deref(), Some(v) if v == t),
+                    |line| matches!(role_contract::checkout::manifest_line_value(line, "topology").as_deref(), Some(v) if v == t),
                 );
                 if hit {
                     found.push(t);
@@ -661,24 +648,6 @@ impl Ctx {
             "multi-node" => Some("multi".to_string()),
             _ => None,
         }
-    }
-}
-
-/// `^key:\s*['"]?(value)['"]?\s*(?:#.*)?$` on one line: the value, or `None`.
-fn key_line_value(line: &str, key: &str) -> Option<String> {
-    let rest = line.strip_prefix(key)?.strip_prefix(':')?;
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
-    let end = rest
-        .find(|c: char| c == '\'' || c == '"' || c.is_whitespace() || c == '#')
-        .unwrap_or(rest.len());
-    let (value, tail) = rest.split_at(end);
-    let tail = tail.strip_prefix(['\'', '"']).unwrap_or(tail);
-    let tail = tail.trim_start();
-    if tail.is_empty() || tail.starts_with('#') {
-        Some(value.to_string())
-    } else {
-        None
     }
 }
 
@@ -4680,8 +4649,33 @@ fn matches_tombstone(name: &str, pattern: &str) -> bool {
         .matches(name)
 }
 
-fn residue_scan(ctx: &Ctx) -> Fields {
-    let registry = read_json(&ctx.root.join(".claude/policies/root_registry.json"));
+/// The root surface a checkout declares: `(declared names, tombstone patterns)`. The main reads its root registry; a sub
+/// has none (it is the main's alone) and derives its surface instead (plan_26120905 X4): the roots the delivery put there
+/// (the first components of this checkout's tracked files — the sub's git only ever commits what was delivered) and the
+/// write roots the sub is given (`write_roots.tsv`). A sub has no tombstones: what is neither is unclassified.
+fn root_surface(ctx: &Ctx) -> (Vec<String>, Vec<String>) {
+    if ctx.checkout_is_sub() {
+        let mut declared: Vec<String> = git_stdout(&ctx.root, &["ls-files", "-z"])
+            .unwrap_or_default()
+            .split('\0')
+            .filter_map(|p| p.split('/').next())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+        let roots = std::fs::read_to_string(crate::inputs::SUB_WRITE_ROOTS.at(&ctx.root)).unwrap_or_default();
+        declared.extend(
+            roots
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .filter_map(|l| l.split('\t').next())
+                .filter_map(|p| p.split('/').next())
+                .map(str::to_string),
+        );
+        declared.sort();
+        declared.dedup();
+        return (declared, Vec::new());
+    }
+    let registry = read_json(&crate::inputs::ROOT_REGISTRY.at(&ctx.root));
     let registry = registry
         .as_ref()
         .and_then(dict_of)
@@ -4698,6 +4692,11 @@ fn residue_scan(ctx: &Ctx) -> Fields {
         .filter_map(|t| get_text(t, "name"))
         .filter(|n| !n.is_empty())
         .collect();
+    (declared, tombs)
+}
+
+fn residue_scan(ctx: &Ctx) -> Fields {
+    let (declared, tombs) = root_surface(ctx);
     let (mut workspace, mut leak, mut unclassified, mut volatile) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut children: Vec<String> = std::fs::read_dir(&ctx.root)
@@ -7612,7 +7611,7 @@ fn release_resources(
             &[],
         ),
         Some("multi") => (
-            ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+            crate::inputs::MULTINODE_SERVE_SMOKE.rel,
             &["--down"],
         ),
         other => {

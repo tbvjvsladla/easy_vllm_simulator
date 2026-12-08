@@ -1,10 +1,10 @@
-//! Contract checks of the campaign, Flag-gate, scan, turn-budget and topology bins this crate builds for terraforming_node
+//! Contract checks of the campaign, Flag-gate, scan and topology bins this crate builds for terraforming_node
 //! and the policies (plan 26111805 「보존 계약」, cell c21c-contract-tests): what their consumers read
 //! (runtime-support/contract/consumers.tsv L1·L2 rows of campaign_init, campaign_template_validator, manifest_contract,
-//! scan_node, turn_budget, topology_parity and node_identity_resolve) —
+//! scan_node, topology_parity and node_identity_resolve) —
 //! - every consumer starts a bin through its launcher (`terraforming_node/scripts/*.sh`,
 //!   `.claude/policies/runtime/topology_parity.sh`); the launchers honour the override variables (`CAMPAIGN_READ_BIN`,
-//!   `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`, `SCAN_NODE_BIN`, `TURN_BUDGET_BIN`, `TOPOLOGY_PARITY_BIN`) and the
+//!   `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`, `SCAN_NODE_BIN`, `TOPOLOGY_PARITY_BIN`) and the
 //!   availability checks (`*_VALIDATE_ONLY=1`), export the owner path the programs derive the checkout root from, and
 //!   refuse an absent executable with exit 127 and nothing on stdout;
 //! - broad_search.sh·sweep_bench.sh·lite_bench.sh·fetch_sub_docs.sh·single_serve_up.sh·multinode_serve_smoke.sh,
@@ -19,7 +19,7 @@
 //! - policy-distribution `checks.rs`: the self-tests (`--selftest`, `--self-test`, `--p1-self-check`) need exit 0;
 //! - run_bench.sh·lite_bench.sh, policy-predicates `claims_owner.rs`·`claims_tf.rs`: the Flag gate `--topology --repo
 //!   --require-flag|--json, exit 0 = Flag, 3 = no manifest, 4 = Flag not issued. The native health probes check the public
-//!   manifest-contract JSON for TP and missing GPUs and the turn-budget self-test for PASS lines.
+//!   manifest-contract JSON for TP and missing GPUs.
 //! - closing_sequence.sh·sync_to_sub.sh (the launcher run directly, without `bash`): `topology_parity evaluate --repo
 //!   --expect --format json|value`, JSON `verdict`·`topology`·`reason_codes`·`legs_judged`·`legs_checked`·`reasons`,
 //!   exit 0 / 2 / 5.
@@ -38,7 +38,7 @@ use json::Json;
 
 /// The terraforming_node launchers (repository-relative).
 const TS: &str = ".claude/skills/terraforming_node/scripts";
-const TOPOLOGY_PARITY_SH: &str = ".claude/policies/runtime/topology_parity.sh";
+const TOPOLOGY_PARITY_SH: &str = sweep_stop::inputs::TOPOLOGY_PARITY_LAUNCHER.rel;
 const UTC: &str = "2026-11-18T00:00:00Z";
 
 /// The plumbing variables a launcher reads or exports: never inherited from the environment of the check run.
@@ -61,9 +61,6 @@ const PLUMBING: &[&str] = &[
     "SCAN_NODE_OWNER_PATH",
     "SCAN_NODE_CALLER_ENV",
     "SCAN_NODE_BRIDGE",
-    "TURN_BUDGET_BIN",
-    "TURN_BUDGET_VALIDATE_ONLY",
-    "TURN_BUDGET_OWNER_PATH",
     "TOPOLOGY_PARITY_BIN",
     "EASY_VLLM_SOURCE_ROOT",
     "GIT_DIR",
@@ -246,7 +243,7 @@ struct Launcher {
     elf_only: bool,
 }
 
-fn launchers() -> [Launcher; 6] {
+fn launchers() -> [Launcher; 5] {
     [
         Launcher {
             rel: ".claude/skills/terraforming_node/scripts/campaign_init.sh",
@@ -270,18 +267,11 @@ fn launchers() -> [Launcher; 6] {
             elf_only: false,
         },
         Launcher {
-            rel: ".claude/skills/terraforming_node/scripts/scan_node.sh",
+            rel: sweep_stop::inputs::SCAN_NODE_LAUNCHER.rel,
             var: "SCAN_NODE_BIN",
             bin: env!("CARGO_BIN_EXE_scan_node"),
             validate_only: Some("SCAN_NODE_VALIDATE_ONLY"),
             elf_only: true,
-        },
-        Launcher {
-            rel: ".claude/skills/terraforming_node/scripts/turn_budget.sh",
-            var: "TURN_BUDGET_BIN",
-            bin: env!("CARGO_BIN_EXE_turn_budget"),
-            validate_only: Some("TURN_BUDGET_VALIDATE_ONLY"),
-            elf_only: false,
         },
         Launcher {
             rel: TOPOLOGY_PARITY_SH,
@@ -371,7 +361,7 @@ fn launchers_overrides_validate_only_and_absent_executable() {
 }
 
 /// The launchers hand the arguments through unchanged and export what the programs read: `CAMPAIGN_READ_COMPAT_OWNER`,
-/// `CAMPAIGN_VALIDATOR_COMPAT_OWNER`, `TURN_BUDGET_OWNER_PATH`, `SCAN_NODE_OWNER_PATH` (= the launcher's own path unless
+/// `CAMPAIGN_VALIDATOR_COMPAT_OWNER`, `SCAN_NODE_OWNER_PATH` (= the launcher's own path unless
 /// the caller set it), `MANIFEST_CONTRACT_CALLER_ENV=1` with the `MANIFEST_CONTRACT_CALLER_<suffix>` carriers and
 /// `MANIFEST_CONTRACT_COMPAT_OWNER`, `SCAN_NODE_CALLER_ENV=1`; a validate-only value other than 1 is not handed on.
 #[test]
@@ -401,12 +391,6 @@ fn launchers_export_owner_paths_and_pass_arguments() {
             "CAMPAIGN_VALIDATOR_BIN",
             "CAMPAIGN_VALIDATOR_COMPAT_OWNER",
             "CAMPAIGN_VALIDATOR_VALIDATE_ONLY",
-        ),
-        (
-            "turn_budget.sh",
-            "TURN_BUDGET_BIN",
-            "TURN_BUDGET_OWNER_PATH",
-            "TURN_BUDGET_VALIDATE_ONLY",
         ),
         (
             "manifest_contract.sh",
@@ -606,100 +590,14 @@ fn public_native_health_probe() {
         release.join("manifest_contract"),
     )
     .unwrap();
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_turn_budget"),
-        release.join("turn_budget"),
-    )
-    .unwrap();
     let probe = root().join(".claude/skills/adversarial-benchmark/scripts/native_health_probes.sh");
     let mut cmd = Command::new("/bin/bash");
     cmd.arg(&probe).arg(&crate_dir).current_dir(&s.0).env("TMPDIR", &s.0);
     let out = clean(cmd).output().unwrap();
     assert_rc(&out, 0, "native_health_probes.sh");
     assert!(text(&out.stdout).contains("manifest_contract(public --json TP and missing-GPU)"));
-    assert!(text(&out.stdout).contains("turn_budget(--self-test)"));
     assert!(out.stderr.is_empty());
     assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 1, "private fixture was removed");
-}
-
-fn turn_budget(cwd: &Path, args: &[&str]) -> Output {
-    bash(
-        &root().join(TS).join("turn_budget.sh"),
-        &os(args),
-        cwd,
-        &[(
-            "TURN_BUDGET_BIN",
-            OsStr::new(env!("CARGO_BIN_EXE_turn_budget")),
-        )],
-    )
-}
-
-/// turn_budget (native_health_probes.sh, policy-distribution `checks.rs`, sub_agent_env.md): `--self-test` is exit 0 with
-/// `[PASS]` lines and no `[FAIL]` line; `--caps` prints `{max_turns, timeout_seconds, source}`; a declaration
-/// `--max-turns --timeout-seconds --source` prints the declared values; a refused declaration is exit 1 with nothing on
-/// stdout; a usage error is exit 2.
-#[test]
-fn turn_budget_self_test_caps_and_declaration() {
-    let s = scratch("turn-budget");
-    let out = turn_budget(&s.0, &["--self-test"]);
-    assert_rc(&out, 0, "--self-test");
-    let so = text(&out.stdout);
-    assert!(so.contains("[PASS]") && !so.contains("[FAIL]"), "{so}");
-
-    let out = turn_budget(&s.0, &["--caps"]);
-    assert_rc(&out, 0, "--caps");
-    let doc = stdout_json(&out);
-    assert_eq!(doc.at("max_turns").kind(), "number");
-    assert_eq!(doc.at("timeout_seconds").kind(), "number");
-    assert_eq!(doc.at("source").kind(), "string");
-
-    let out = turn_budget(
-        &s.0,
-        &[
-            "--max-turns",
-            "10",
-            "--timeout-seconds",
-            "600",
-            "--source",
-            "contract",
-        ],
-    );
-    assert_rc(&out, 0, "declaration");
-    let doc = stdout_json(&out);
-    assert_eq!(num(doc.at("max_turns")), "10");
-    assert_eq!(num(doc.at("timeout_seconds")), "600");
-    assert_eq!(doc.at("source").str(), Some("contract"));
-
-    for args in [
-        &["--max-turns", "10", "--timeout-seconds", "600"][..],
-        &[
-            "--max-turns",
-            "0",
-            "--timeout-seconds",
-            "600",
-            "--source",
-            "x",
-        ],
-    ] {
-        let out = turn_budget(&s.0, args);
-        assert_rc(&out, 1, "refused declaration");
-        assert!(out.stdout.is_empty(), "{args:?}");
-    }
-    let out = turn_budget(&s.0, &["--max-turns", "abc", "--source", "x"]);
-    assert_rc(&out, 2, "usage");
-    assert!(out.stdout.is_empty());
-    let out = turn_budget(&s.0, &["--help"]);
-    assert_rc(&out, 0, "--help");
-    let help = text(&out.stdout);
-    for opt in [
-        "--max-turns",
-        "--timeout-seconds",
-        "--source",
-        "--caps",
-        "--self-test",
-    ] {
-        assert!(names_option(&help, opt), "turn_budget option {opt}");
-    }
 }
 
 /// scan_node (policy-distribution `checks.rs`): `--self-test` and `--p1-self-check` are exit 0 (no hardware, no host
@@ -1017,7 +915,7 @@ impl Checkout {
             &real.join("campaigns/README.md"),
             &repo.join("campaigns/README.md"),
         );
-        let gate = ".claude/policies/runtime/completion_gate.sh";
+        let gate = policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel;
         copy_file(&real.join(gate), &repo.join(gate));
         write(
             &repo.join("output/single/manifest.yaml"),

@@ -55,7 +55,7 @@ fn text(b: &[u8]) -> String {
 /// `bash evidence_publisher.sh <args>` with this build behind the launcher, cwd = `cwd`.
 fn publish(cwd: &Path, args: &[&str]) -> Output {
     Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/evidence_publisher.sh"))
+        .arg(root().join(policy_publisher::EVIDENCE_PUBLISHER_LAUNCHER.rel))
         .args(args)
         .env(
             "EVIDENCE_PUBLISHER_BIN",

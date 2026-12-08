@@ -57,7 +57,7 @@ fn text(b: &[u8]) -> String {
 }
 
 fn launcher() -> PathBuf {
-    root().join(".claude/policies/runtime/evidence_publisher.sh")
+    root().join(policy_publisher::EVIDENCE_PUBLISHER_LAUNCHER.rel)
 }
 
 /// The completion gate executable `finalize` delegates to (the built repository's; the publisher never re-implements it).
@@ -346,7 +346,7 @@ fn init_append_raw_and_finalize_relay_the_gate() {
     let manifest = s.0.join("docs/_evidence/t1.work-manifest.json");
     assert!(manifest.is_file());
     let gate = Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .args(["verify", "--manifest"])
         .arg(&manifest)
         .arg("--repo-root")

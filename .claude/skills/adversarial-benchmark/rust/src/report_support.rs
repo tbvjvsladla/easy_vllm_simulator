@@ -29,7 +29,7 @@ pub(crate) fn display_json(value: &Value) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JsonText {
+pub enum JsonText {
     Display,
     Wire,
     AsciiWire,
@@ -39,7 +39,7 @@ pub(crate) enum JsonText {
 }
 
 /// Preserve the established JSON spelling while walking native ordered values.
-pub(crate) fn json_text(value: &Value, style: JsonText) -> String {
+pub fn json_text(value: &Value, style: JsonText) -> String {
     format_json_text(value, style, None).expect("unbounded JSON layout")
 }
 

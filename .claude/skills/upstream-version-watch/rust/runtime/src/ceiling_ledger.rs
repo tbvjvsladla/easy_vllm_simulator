@@ -18,7 +18,8 @@ use agent_runtime_support::serde_json::{self, json, Value};
 use std::path::{Path, PathBuf};
 
 /// The tracked location of the ledger, relative to the repository root.
-pub const LEDGER_RELATIVE: &str = ".claude/policies/requirements_ceiling_ledger.json";
+pub const LEDGER_RELATIVE: &str =
+    role_contract::repo_input::RepoInput::runtime(".claude/policies/requirements_ceiling_ledger.json").rel;
 const SCHEMA_VERSION: u64 = 1;
 const STATUSES: [&str; 2] = ["active", "retired"];
 

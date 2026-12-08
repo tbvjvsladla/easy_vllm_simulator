@@ -30,7 +30,8 @@ pub const DEFAULT_ROOTS: [&str; 6] = [
     "docs/plan",
     "docs/devlog",
     "docs/testlog",
-    "docs/report",
+    // the outbound-report plane is the main's alone (docs.md §서브 docs 계약): a sub lineage walks the other five
+    role_contract::repo_input::RepoInput::main_only("docs/report").rel,
     "docs/benchmark",
     "docs/simlog",
 ];
