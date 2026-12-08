@@ -68,7 +68,7 @@ pub struct ActionDef {
 }
 
 /// An action that takes no restrictions; the base of the tables below.
-const PLAIN: ActionDef = ActionDef {
+pub const PLAIN: ActionDef = ActionDef {
     name: "",
     kind: Kind::Flag,
     required: false,
@@ -76,7 +76,7 @@ const PLAIN: ActionDef = ActionDef {
     choices: &[],
 };
 
-const fn flag(name: &'static str) -> ActionDef {
+pub const fn flag(name: &'static str) -> ActionDef {
     ActionDef {
         name,
         kind: Kind::Flag,
@@ -84,7 +84,7 @@ const fn flag(name: &'static str) -> ActionDef {
     }
 }
 
-const fn text_option(name: &'static str, required: bool) -> ActionDef {
+pub const fn text_option(name: &'static str, required: bool) -> ActionDef {
     ActionDef {
         name,
         kind: Kind::Value,
@@ -108,7 +108,7 @@ const fn append_option(name: &'static str) -> ActionDef {
     }
 }
 
-const fn number(name: &'static str, conversion: Conversion) -> ActionDef {
+pub const fn number(name: &'static str, conversion: Conversion) -> ActionDef {
     ActionDef {
         name,
         kind: Kind::Value,
@@ -138,7 +138,7 @@ pub struct Spec {
 
 impl Spec {
     /// A table for a parser whose help layouts live in another module.
-    pub(crate) const fn with_layouts(
+    pub const fn with_layouts(
         prog: &'static str,
         actions: &'static [ActionDef],
         options: &'static [(&'static str, usize)],
@@ -178,7 +178,7 @@ impl Spec {
     }
 }
 
-const HELP_ACTION: usize = 0;
+pub const HELP_ACTION: usize = 0;
 const STATE: usize = 1;
 const NOW_UTC: usize = 2;
 const SELF_TEST: usize = 3;
@@ -372,43 +372,6 @@ pub const RESOLVE_TOPOLOGY: Spec = Spec {
         ("--self-test", resolve_topology_args::SELF_TEST),
     ],
     layouts: crate::help_layouts_resolve_topology::LAYOUTS,
-};
-
-/// Indices of the `turn_budget.py` actions.
-pub mod turn_budget_args {
-    pub const MAX_TURNS: usize = 1;
-    pub const TIMEOUT_SECONDS: usize = 2;
-    pub const SOURCE: usize = 3;
-    pub const CAPS: usize = 4;
-    pub const SELF_TEST: usize = 5;
-}
-
-/// The original `turn_budget.py` parser (`main()`): `--max-turns` and `--timeout-seconds` as `type=int`, `--source`, `--caps`
-/// and `--self-test`; every option is optional and may be abbreviated to an unambiguous prefix.
-pub const TURN_BUDGET: Spec = Spec {
-    prog: "turn_budget.sh",
-    actions: &[
-        ActionDef {
-            name: "-h/--help",
-            kind: Kind::Help,
-            ..PLAIN
-        },
-        number("--max-turns", Conversion::Int),
-        number("--timeout-seconds", Conversion::Int),
-        text_option("--source", false),
-        flag("--caps"),
-        flag("--self-test"),
-    ],
-    options: &[
-        ("-h", HELP_ACTION),
-        ("--help", HELP_ACTION),
-        ("--max-turns", turn_budget_args::MAX_TURNS),
-        ("--timeout-seconds", turn_budget_args::TIMEOUT_SECONDS),
-        ("--source", turn_budget_args::SOURCE),
-        ("--caps", turn_budget_args::CAPS),
-        ("--self-test", turn_budget_args::SELF_TEST),
-    ],
-    layouts: crate::help_layouts_turn_budget::LAYOUTS,
 };
 
 /// Indices of the `classify_cell.py` actions.

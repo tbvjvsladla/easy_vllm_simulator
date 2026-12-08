@@ -19,7 +19,7 @@ macro_rules! error_kinds {
                 }
             }
 
-            pub(crate) fn class(self) -> &'static str {
+            pub fn class(self) -> &'static str {
                 match self {
                     $(Self::$kind => $name,)+
                 }

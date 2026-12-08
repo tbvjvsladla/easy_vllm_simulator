@@ -18,7 +18,7 @@
 //! exit 3 once the declaration carries another label. Anything it cannot decide fails closed and leaves the live
 //! declaration untouched; with no live declaration of another label the path is byte-identical to before.
 
-use crate::agent_control::pyhelp::{dumps_sorted_pretty, dumps_sorted_unicode};
+use crate::pyhelp::{dumps_sorted_pretty, dumps_sorted_unicode};
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
 use crate::bb::{self, repr, Fail, JsonRef, OpenJson, R};
 use crate::blackbox_eta;
@@ -1075,7 +1075,7 @@ pub fn cmd_budget_defaults(a: &A) -> R<i32> {
                     .map_or_else(|| value.to_string(), str::to_owned)
             );
         }
-        None => println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc)),
+        None => println!("{}", crate::pyhelp::dumps_pretty(&doc)),
     }
     Ok(0)
 }

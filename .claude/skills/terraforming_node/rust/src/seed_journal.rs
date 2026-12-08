@@ -4,7 +4,7 @@
 //! README.json}`, `events/<YYYY-MM>.jsonl`, `envelope.json`. Time comes from `--generated-utc` only.
 //! Exit: 0 success · 1 input/argument error · 2 gate failure (retention, expected trips) or self-test failure.
 
-use crate::agent_control::pyhelp::{dict, dumps_sorted_pretty, dumps_sorted_unicode, s, str_of};
+use crate::pyhelp::{dict, dumps_sorted_pretty, dumps_sorted_unicode, s, str_of};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::bb;
 use crate::py;

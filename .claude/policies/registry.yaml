@@ -1664,7 +1664,7 @@
           ]
         },
         {
-          "path": ".claude/skills/terraforming_node/rust/src/agent_control.rs",
+          "path": ".claude/skills/terraforming_node/rust-main/src/agent_control.rs",
           "supports": [
             "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3"
           ],
@@ -1683,7 +1683,7 @@
           ]
         },
         {
-          "path": ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
+          "path": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
           "supports": [
             "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4"
           ],
@@ -2222,7 +2222,7 @@
           ]
         },
         {
-          "path": ".claude/skills/terraforming_node/rust/src/library_access.rs",
+          "path": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
           "supports": [
             "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
           ],

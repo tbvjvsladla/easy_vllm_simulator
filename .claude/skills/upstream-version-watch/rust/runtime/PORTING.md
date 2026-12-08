@@ -1,5 +1,7 @@
 # PORTING.md — `resolve_build_track.py` (R33)
 
+> **은퇴 표시(2026-12-09 · plan_26120905 X6)**: 이 문서는 이행 당시의 기록이다. 본문이 언급하는 Python 원본·대조 오라클·포트 벤치(`*_bench`)·parity 실행기는 모두 삭제되어 **더 이상 사용하지 않는 기능**이며, 기록된 수치와 검사는 그 시점의 근거일 뿐이다. 현재 동작의 정본은 크레이트 소스와 그 계약 시험이다.
+
 **Status: COMPLETE for this conversion scope and the applicable checks; the whole task stays INCOMPLETE.** Not connected to any caller (Root's Python facade, the shell/build/skill delivery, the Git-less build, the NoPython runs, the official 72-process measurement and the independent audit are not done here). No original was imported or run by this work: the saved frozen records (`r33-reference`, 280 API calls and 34 command lines) were read as data.
 
 **YAML since cell c12 (approvals h10, h29).** The manifest loader reads through `agent_runtime_support::yaml` (YAML 1.2 core over yaml-rust2), not the PyYAML 6.0.3 port. A YAML failure is one `YAMLError` carrying message, line and column; the mark objects (`YamlMark`) and PyYAML's exception classes are gone. The `pyyaml-6.0.3` profile name of the saved cases and the notes below that speak of PyYAML 6.0.3 semantics, timestamps and `!!set` identity describe the earlier port and its recordings; they are not what the loader does now.

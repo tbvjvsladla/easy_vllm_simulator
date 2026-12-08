@@ -6,7 +6,7 @@
 //! constant from COLUMNS 77 up). See notices/NOTICE.md.
 
 /// One layout, valid from `from_columns` up to the next entry.
-pub(crate) struct Layout {
+pub struct Layout {
     pub from_columns: u32,
     /// What `parser.format_usage()` prints (also the first lines of the help).
     pub usage: &'static str,

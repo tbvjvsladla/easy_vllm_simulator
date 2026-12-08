@@ -23,10 +23,10 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 34] = [
+pub const REMOVED_SHAPES: [Shape; 35] = [
     Shape {
         id: "G-A1-sonnet-gate",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
         pattern: r#"request\[["']model["']\]\s*!=\s*["']sonnet["']|REQUESTED_MODEL_NOT_SONNET"#,
         why: "모델 게이트 — 모델은 요청의 선언이고 실행 모델은 기록한다(G-A1)",
     },
@@ -35,7 +35,7 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
         path_re: concat!(
             r"^\.claude/skills/terraforming_node/scripts/(turn_budget|relay|bootstrap_canary)\.py$",
             r"|^\.claude/rust/role-contract/src/turn_budget\.rs$",
-            r"|^\.claude/skills/adversarial-benchmark/rust/src/(bin/)?turn_budget[^/]*\.rs$"
+            r"|^\.claude/skills/adversarial-benchmark/rust-main/src/(bin/)?turn_budget[^/]*\.rs$"
         ),
         pattern: r"^GRADES\s*=|MAX_ATTEMPTS_BEFORE_HITL|ESCALATION_FACTOR|GRADE_MAX_TURNS",
         why: "턴 예산 등급표 — 예산은 선언이다(G-A2)",
@@ -196,7 +196,7 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
     },
     Shape {
         id: "H-D12-eta-band-default",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/.*\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust(-main)?/src/.*\.rs$",
         pattern: r#"\(\s*"abs_band_mib"\s*,\s*D::[IF]\(|default_(int|float)\(\s*"abs_band_mib"|DEFAULTS\.abs_band_mib"#,
         why: "ETA 이중규칙 절대밴드의 기본값(10240) — 밴드는 노드 manifest host_safety.mem_floor_mib 이고 설치기가 --set abs_band_mib 로 넘긴다(D12)",
     },
@@ -235,7 +235,7 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
     //    sub Codex config is guarded by content, not by profile presence.
     Shape {
         id: "P-R1-codex-sub-roots-hand-list",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/c22_permissions\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/c22_permissions\.rs$",
         pattern: r#"\bSUB_ROOTS\b|"output/(single|multi)/(configs|envs|build_patches)"#,
         why: "Codex 서브 쓰기 루트 손 목록 — 루트는 sub_node/write_roots.tsv 한 곳에 선언한다(R1)",
     },
@@ -253,21 +253,28 @@ pub const REMOVED_SHAPES: [Shape; 34] = [
     },
     Shape {
         id: "P-R5-c22-model-literal",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/c22_permissions\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/c22_permissions\.rs$",
         pattern: r#"\bconst MODEL\s*:\s*&str\s*=\s*"gpt-"#,
         why: "C22 Codex 모델 손 고정 — 모델은 provider 러너 표(declared_model)가 단일 소유한다(R5)",
     },
     Shape {
         id: "P-R5-codex-cli-version-literal",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_remote\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/provider_codex_cli/c22_remote\.rs$",
         pattern: r"==\s*'codex-cli\s",
         why: "Codex CLI 버전 손 고정 — 형식만 확인하고 관측 버전은 rollout cli_version 이 기록한다(R5)",
     },
     Shape {
         id: "P-R5-canary-model-mirror",
-        path_re: r"^\.claude/skills/terraforming_node/rust/src/bootstrap_canary\.rs$",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/bootstrap_canary\.rs$",
         pattern: r#""codex_cli"\s*=>\s*&\[\("openai""#,
         why: "카나리의 provider 기본 모델 사본 — provider 어댑터의 BACKEND_DEFAULT_MODEL 을 읽는다(R5)",
+    },
+    // plan_26120905 X2: the sub delivery set is derived from the delivered crates' `RepoInput` declarations and includes.
+    Shape {
+        id: "X2-sub-delivery-hand-lists",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/render_sub_env(/[a-z_]+)?\.rs$",
+        pattern: r"\b(HINT_ENGINE_DEPENDENCIES|SUB_RUST_BUILD_INPUTS|SUB_B_CHECK_INPUTS|sub_b_evidence_deps|SUB_BENCH_FOUNDATION_RUNTIME|HINT_ENGINE_TOLERATED_ABSENT|NATIVE_RUNTIME_DELIVERY|native_runtime_delivery)\b",
+        why: "서브 배달 손 목록 — 배달 집합은 배달 크레이트의 RepoInput 선언·include 에서 파생한다(X2)",
     },
 ];
 
@@ -873,7 +880,7 @@ pub fn self_test(repo: &str) -> i32 {
             tripwire(&ds, Some(vec![rel.into()])).is_empty(),
             String::new(),
         );
-        let rel2 = ".claude/skills/terraforming_node/rust/src/provider_claude_code.rs";
+        let rel2 = ".claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs";
         write(
             d.path(),
             rel2,
@@ -940,7 +947,7 @@ pub fn self_test(repo: &str) -> i32 {
         );
         // plan_26120817 stage 5: every shape the plan removed comes back as a violation where it was removed, and its
         // legitimate homes (ledgers, rendered output, negative tests, history, comments) stay quiet.
-        let planted: [(&str, &str, &str); 30] = [
+        let planted: [(&str, &str, &str); 31] = [
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const EXEMPT_VERSION: &str = \"0.32.0\";\n", "H-D3-exempt-version"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const KNOWN_INCOMPAT: [(&str, &str); 1] = [(\"fastapi\", \"<0.137.0\")];\n", "H-D3-known-incompat"),
             (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n", "H-D1-vllm-version-default"),
@@ -965,12 +972,13 @@ pub fn self_test(repo: &str) -> i32 {
             (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_config.rs", "pub const DEFAULT_NAS_HOST_ROOT: &str = \"/mnt/models\";\n", "H-D12-nas-root-default"),
             (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs", "        .unwrap_or(\"/mnt/models\")\n", "H-D12-nas-root-default"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs", "    let floor = integer(10240);\n", "H-D12-smoke-floor-literal"),
-            (".claude/skills/terraforming_node/rust/src/c22_permissions.rs", "const SUB_ROOTS: &[&str] = &[\"configs\"];\n", "P-R1-codex-sub-roots-hand-list"),
+            (".claude/skills/terraforming_node/rust-main/src/c22_permissions.rs", "const SUB_ROOTS: &[&str] = &[\"configs\"];\n", "P-R1-codex-sub-roots-hand-list"),
             (".claude/skills/terraforming_node/sub_node/settings.local.template.json", "      \"MODE:a2a-agent Edit(/{{ WORKSPACE_PATH }}/hints/.drafts/**)\",\n", "P-R1-claude-sub-edit-hand-rows"),
             (".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh", "    deliver_c22\n", "P-R3-codex-profile-presence-stop"),
-            (".claude/skills/terraforming_node/rust/src/c22_permissions.rs", "pub const MODEL: &str = \"gpt-6.2-sol\";\n", "P-R5-c22-model-literal"),
-            (".claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_remote.rs", "[[ $(\"$codex\" --version) == 'codex-cli 0.172.0' ]] || block codex_version\n", "P-R5-codex-cli-version-literal"),
-            (".claude/skills/terraforming_node/rust/src/bootstrap_canary.rs", "        \"codex_cli\" => &[(\"openai\", \"gpt-6.1-sol\")],\n", "P-R5-canary-model-mirror"),
+            (".claude/skills/terraforming_node/rust-main/src/c22_permissions.rs", "pub const MODEL: &str = \"gpt-6.2-sol\";\n", "P-R5-c22-model-literal"),
+            (".claude/skills/terraforming_node/rust-main/src/provider_codex_cli/c22_remote.rs", "[[ $(\"$codex\" --version) == 'codex-cli 0.172.0' ]] || block codex_version\n", "P-R5-codex-cli-version-literal"),
+            (".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs", "        \"codex_cli\" => &[(\"openai\", \"gpt-6.1-sol\")],\n", "P-R5-canary-model-mirror"),
+            (".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs", "pub const SUB_BENCH_FOUNDATION_RUNTIME: [&str; 1] = [\"x\"];\n", "X2-sub-delivery-hand-lists"),
         ];
         let mut planted_ok = true;
         for (rel, text, id) in planted {

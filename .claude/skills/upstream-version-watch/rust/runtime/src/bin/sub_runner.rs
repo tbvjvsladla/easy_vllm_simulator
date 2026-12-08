@@ -114,9 +114,11 @@ fn rust_checks_path(p: &str) -> bool {
 /// The renderer that declares what the Sub must not receive has to name each
 /// retired path to exclude it (the 2026-09-10 reverse-oracle: a declaration is not a call). Closed list — a new declaring
 /// owner is added here by review, never by pattern.
+/// Both are the main's (`RepoInput::main_only`): on a sub they are never in the surface, so the skip is the main's alone.
 const RETIREMENT_DECLARING_OWNERS: [&str; 2] = [
-    ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
-    ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs",
+    role_contract::repo_input::RepoInput::main_only(".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs").rel,
+    role_contract::repo_input::RepoInput::main_only(".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs")
+        .rel,
 ];
 
 fn py_splitlines(s: &str) -> Vec<&str> {

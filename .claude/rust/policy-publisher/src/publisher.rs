@@ -2796,7 +2796,7 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
         );
     }
     let mut cmd = std::process::Command::new("bash");
-    cmd.arg(ctx.repo.join(".claude/policies/runtime/completion_gate.sh"))
+    cmd.arg(ctx.repo.join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .args(["verify", "--manifest"])
         .arg(&manifest_path)
         .arg("--repo-root")

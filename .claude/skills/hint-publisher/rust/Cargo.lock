@@ -216,6 +216,7 @@ dependencies = [
  "clap",
  "fancy-regex",
  "ring",
+ "role-contract",
  "wiki-desk",
 ]
 
@@ -322,6 +323,14 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys",
+]
+
+[[package]]
+name = "role-contract"
+version = "0.1.0"
+dependencies = [
+ "agent-runtime-support",
+ "clap",
 ]
 
 [[package]]

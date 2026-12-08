@@ -22,7 +22,8 @@ const LEDGER_BODY: &str = include_str!("render_ledger_body.txt");
 
 /// The tracked source-build ledger (validated keys, the ray requirement used when the target declares none, the compile-job memory that turns
 /// manifest host facts into `BUILD_JOBS`), relative to the repository root. Freezing a key is an edit of this file with its evidence.
-pub const SOURCE_BUILD_LEDGER: &str = ".claude/policies/source_build_ledger.json";
+pub const SOURCE_BUILD_LEDGER: &str =
+    role_contract::repo_input::RepoInput::runtime(".claude/policies/source_build_ledger.json").rel;
 
 /// The parsed source-build ledger.
 #[derive(Clone, Debug)]

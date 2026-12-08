@@ -16,20 +16,23 @@ use crate::value::{dumps_pretty_sorted, dumps_tight_sorted, loads, J};
 
 // ── 파일 위치 ─────────────────────────────────────────────────────────────────────────────────
 pub const REL_SKILL: &str = ".claude/skills/hint-publisher";
-pub const REL_SCRIPTS: &str = ".claude/skills/hint-publisher/scripts";
+pub const REL_SCRIPTS: &str = role_contract::repo_input::RepoInput::runtime(".claude/skills/hint-publisher/scripts").rel;
 /// The single CLI entry (Rust launcher). Python: `scripts/hint.py`.
-pub const REL_HINT_CLI: &str = ".claude/skills/hint-publisher/scripts/hint.sh";
-pub const REL_VOCAB: &str = "hints/vocab.json";
-pub const REL_INDEX: &str = "hints/index.json";
+pub const REL_HINT_CLI: &str = role_contract::repo_input::RepoInput::runtime(".claude/skills/hint-publisher/scripts/hint.sh").rel;
+/// Repository inputs are declared where they are read (`RepoInput` · plan_26120905 X1): `runtime` travels with this crate to
+/// a sub, `main_only` is the main's alone (the catalog and its index are main-derived; a sub publishes its own cells).
+use role_contract::repo_input::RepoInput;
+pub const REL_VOCAB: &str = RepoInput::runtime("hints/vocab.json").rel;
+pub const REL_INDEX: &str = RepoInput::main_only("hints/index.json").rel;
 pub const REL_HINTS_MD: &str = "HINTS.md";
-pub const REL_CONTRACT: &str = "hints/HINT_ISSUANCE_CONTRACT.md";
+pub const REL_CONTRACT: &str = RepoInput::runtime("hints/HINT_ISSUANCE_CONTRACT.md").rel;
 pub const REL_CENTRAL_FLAG: &str = "hints/.central_authority";
 pub const REL_PUSH_FLAG: &str = "hints/.push_authority";
 pub const REL_DRAFTS: &str = "hints/.drafts";
 pub const REL_PII_TERMS: &str = ".claude/pii_terms.txt";
 pub const REL_EVIDENCE_DIR: &str = "docs/_evidence";
-pub const REL_COMPLETION_GATE: &str = ".claude/policies/runtime/completion_gate.sh";
-pub const REL_EVIDENCE_PUBLISHER: &str = ".claude/policies/runtime/evidence_publisher.py";
+pub const REL_COMPLETION_GATE: &str = RepoInput::runtime(".claude/policies/runtime/completion_gate.sh").rel;
+pub const REL_EVIDENCE_PUBLISHER: &str = RepoInput::runtime(".claude/policies/runtime/evidence_publisher.sh").rel;
 pub const REL_CAMPAIGN_INIT: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
 pub const REL_CAMPAIGN_VALIDATOR: &str =
     ".claude/skills/terraforming_node/scripts/campaign_template_validator.sh";
@@ -47,9 +50,13 @@ pub const REL_RENDER_DOCKERFILE_PRE_PORT: &str =
     ".claude/skills/upstream-version-watch/scripts/render_dockerfile.py";
 /// The bench-section reader (Rust launcher). Python: `scripts/render_bench_section.py`.
 pub const REL_RENDER_BENCH_SECTION: &str =
-    ".claude/skills/hint-publisher/scripts/render_bench_section.sh";
+    RepoInput::runtime(".claude/skills/hint-publisher/scripts/render_bench_section.sh").rel;
+/// The upstream serve assets the artifact layer and its self-tests read (delivered with this crate).
+pub const REL_UPSTREAM_CONFIGS: &str = RepoInput::runtime(".claude/skills/upstream-version-watch/assets/configs").rel;
+/// The bench owner's skill document (the evidence layer reads its `full` definition).
+pub const REL_BENCH_SKILL_DOC: &str = RepoInput::runtime(".claude/skills/adversarial-benchmark/SKILL.md").rel;
 /// The prose naming launcher and the source of its grammar in wiki-desk.
-pub const REL_DOC_NAMING_WIKI: &str = ".claude/policies/runtime/doc_naming.sh";
+pub const REL_DOC_NAMING_WIKI: &str = RepoInput::runtime(".claude/policies/runtime/doc_naming.sh").rel;
 pub const REL_DOC_NAMING_RS: &str = ".claude/skills/wiki-desk/rust/src/doc_naming.rs";
 /// The bench naming grammar authority: the adversarial-benchmark Rust `bench_naming` module (plan_26111615 · no `.py` read).
 pub const REL_DOC_NAMING_BENCH: &str =

@@ -24,7 +24,10 @@ pub use publisher::{
 };
 use std::path::{Path, PathBuf};
 
-pub const SCRIPT_NAME: &str = "evidence_publisher.sh";
+/// This crate's launcher (plan_26120905 X1: declared where it is read; the sub render delivers it with the crate).
+pub const EVIDENCE_PUBLISHER_LAUNCHER: policy_gate::inputs::RepoInput =
+    policy_gate::inputs::RepoInput::runtime(".claude/policies/runtime/evidence_publisher.sh");
+pub const SCRIPT_NAME: &str = EVIDENCE_PUBLISHER_LAUNCHER.file_name();
 
 /// `Path(__file__).resolve()` of the original: argv[0] when the launcher named it, else derived from the binary location
 /// (`<repo>/.claude/rust/policy-publisher/target/<profile>/evidence_publisher`).
@@ -37,7 +40,7 @@ pub fn context(argv0: &str) -> Ctx {
         for _ in 0..5 {
             repo.pop();
         }
-        repo.join(".claude/policies/runtime").join(SCRIPT_NAME)
+        EVIDENCE_PUBLISHER_LAUNCHER.at(&repo)
     };
     let script = match std::fs::canonicalize(script.parent().unwrap_or(Path::new("/"))) {
         Ok(d) => d.join(SCRIPT_NAME),

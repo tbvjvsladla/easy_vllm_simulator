@@ -6,7 +6,7 @@
 //! integrity check of its bytes) to read the manifest/compose YAML; the port reads them natively (`<<` merge reads through
 //! `agent_runtime_support::yaml`, `effective_model_source` inline), so there is no Python helper to verify or run.
 
-use crate::agent_control::pyhelp::{dumps_tight_unicode, truthy};
+use crate::pyhelp::{dumps_tight_unicode, truthy};
 use crate::argp::{self, store, Outcome, Spec, HELP};
 use agent_runtime_support::serde_json::{self, json, Map, Value};
 use agent_runtime_support::yaml;
@@ -505,7 +505,7 @@ fn scratch_dir(logs: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
-pub(crate) const WIKI_LAUNCHER: &str = ".claude/skills/wiki-desk/rust/launch.sh";
+pub const WIKI_LAUNCHER: &str = ".claude/skills/wiki-desk/rust/launch.sh";
 
 pub fn observe(
     workspace: &Path,

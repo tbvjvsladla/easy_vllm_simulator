@@ -26,7 +26,7 @@ use crate::resolve_topology::{
 use agent_runtime_support::json::wire::{self, Record};
 
 /// The Rust launcher of the parity predicate, relative to a checkout.
-const PARITY_LAUNCHER_REL: &str = ".claude/policies/runtime/topology_parity.sh";
+const PARITY_LAUNCHER_REL: &str = crate::inputs::TOPOLOGY_PARITY_LAUNCHER.rel;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 

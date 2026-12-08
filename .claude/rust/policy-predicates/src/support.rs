@@ -600,7 +600,7 @@ pub(crate) fn evidence_record(text: &str) -> R<Record> {
 }
 
 pub(crate) fn wiki_probe_contract(path: &Path) -> R<String> {
-    use terraforming_runtime::agent_control::pyhelp::{dumps_ascii, load_wire, WireReadError};
+    use terraforming_runtime::pyhelp::{dumps_ascii, load_wire, WireReadError};
 
     let text = read_path(path)?;
     let mut contract = match load_wire(&text) {

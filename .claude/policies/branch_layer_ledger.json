@@ -70244,6 +70244,1913 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612082318-single-to-multi-sub-closure-s6",
+      "utc": "2026-12-08T23:18:41Z",
+      "departure": "multi-node",
+      "departure_commit": "4bc7fe41d25761464a95a68e0701ff37412942aa",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120905_서브_배달_클로저_파생_잔재은퇴 승인 전사 · 단계 6 = multi-node 공통층 재동기화 · push 는 HITL ④ 별도 · 게이트 원자 plan_26120908_서브_배달_클로저_멀티_공통층_sync · 2026-12-08T21:53:24Z)",
+      "approved_utc": "2026-12-08T21:53:24Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 8721c343e663(converged)",
+      "classification": [
+        {
+          "file": ".claude/policies/base_skill_edges.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/claim_bindings.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/registry.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rules/reason_families.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-audit/checks/data/cli/PA-real-evidence-drift/case.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-distribution/src/checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/checks/golden_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/checks/runtime_tier_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/src/completion_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/src/inputs.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-gate/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/checks/data/mutations.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/checks/upstream_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_hint.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_text.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_upstream.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/support.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/checks/finalize_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/src/gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-publisher/src/publisher.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/src/antipattern.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_allowlist.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_exec_map.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/checkout.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/repo_input.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/yaml_inputs.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/checks/launcher_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/argv.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/PORTING.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/bench_verifier_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/classify_cell_files.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/turn_budget/stream_fixes.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/node_identity_native.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/scan_node_boundary_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/sweep_repeats_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/turn_budget_original_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/turn_budget_stream_fixes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/argv.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bin/turn_budget.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_record.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/classify_cell_owner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/cli_profile.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/error.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts_turn_budget.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/inputs.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/report_support.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/resolve_topology_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/stdout.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/sweep_repeats_fixture.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/native_health_probes.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/PORTING.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/checks/cli_usage_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/checks/evidence_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/artifacts/a1.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/artifacts/a3.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/artifacts/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/branch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/cli/selftest_e2e.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/evidence/e2.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/evidence/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/lineage.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/permission_charter.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/rust_runtime.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/sub_agent_env.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/orchestration/agent-control-adapter.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/agent_control.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/audit_session_ssh.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/publish_install_request.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/relay.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/selftest_bootstrap_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/selftest_campaign_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/selftest_claude_native_events.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/selftest_harness_switch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/selftest_sub_hint_write_scopes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/staleness_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/closure.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/agent_control_native_events.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/agent_guard_trace.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/exit_code",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stderr",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stdout",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/install_request_owner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/library_access_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/staleness_gate_goldens.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/stress_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/sub_assembly_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.invoke.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.invoke.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.runners.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.runners.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_control.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/audit_session_ssh.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/audit_session_ssh.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/bootstrap_canary.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/bootstrap_canary.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/library_access.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/library_access.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/publish_install_request.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/publish_install_request.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/relay.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/relay.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/render_sub_env.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/render_sub_env.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/staleness_gate.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_card.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_control.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_control/process.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_control/pyhelp.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_control/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/audit_ssh.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bb.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bb/record.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/agent_control.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/audit_session_ssh.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/native_runtime/multi.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/native_runtime_report.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/publish_install_request.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/relay.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/rust_package_check.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/selftest_bootstrap_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/selftest_campaign_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/selftest_claude_native_events.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/selftest_harness_switch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/selftest_sub_hint_write_scopes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/staleness_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_session.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_thermal.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/c22_capture_result.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/c22_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/harness_permission_probe.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/verify.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/logs_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/provider_claude_code.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/provider_codex_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_live_capture.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_remote.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/publish_install_request.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/pytime.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/regen_envelope.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/dispatch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/pv.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/relay/stored.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/render_sub_env/textre.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/render_sub_env/toml.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/seed_journal.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/bootstrap_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/claude_native_events.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/harness_switch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/mod.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/selftests/sub_hint_write_scopes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/staleness_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/stress.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/sub_supervision.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/sub_write_roots.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/agent_control.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/audit_session_ssh.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/bootstrap_canary.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/build_rust_packages.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/library_access.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/node_blackbox/publish_install_request.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/relay.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/render_sub_env.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/selftest_bootstrap_permissions.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/selftest_campaign_lifecycle.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/selftest_claude_native_events.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/selftest_harness_switch.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/selftest_sub_hint_write_scopes.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/staleness_gate.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/turn_budget.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/closing-sequence.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/bin/native_multinode_serve.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/PORTING.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/layer_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_multinode_serve.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve/plan.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/push_branches.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/selftest_branch_sync.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/branch_sync_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/help/push_branches.txt",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger/open_records.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/protocol_record.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/push_branches_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/shell_json.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/closing_sequence.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/layer_ledger.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/native_multinode_serve.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/push_branches.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/selftest_branch_sync.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_branches.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3b [single-node@d50a682a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/PORTING.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/cleanup_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/cleanup_docker.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_set.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/serving_substitute.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x1-x6 [single-node@d2d8e12c]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "README.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120905 서브 배달 클로저 파생·잔재 은퇴) — sub-closure/x3a [single-node@8ce5d295]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

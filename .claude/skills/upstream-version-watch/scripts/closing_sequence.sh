@@ -170,7 +170,7 @@ git -C "$REPO" worktree add -q "$WT" "$OTHER"
 # 로 멈춘다. ELF 는 워크트리에 없으므로 sync_branches 가 주 작업 트리(이 체크아웃 · $CUR)의 빌드를 쓴다.
 git -C "$WT" checkout "$CUR" -- .claude/skills/upstream-version-watch/scripts/sync_branches.sh \
     .claude/skills/upstream-version-watch/scripts/layer_ledger.sh \
-    .claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs
+    .claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs
 
 # ── 승인 증거를 워크트리에 임시 배치한다 ──────────────────────────────────────────
 # 왜: `completion_gate authorize` 는 `--repo-root` **아래에서만** 증거를 해소한다(경로 탈출 차단).

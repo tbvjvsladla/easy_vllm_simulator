@@ -8,14 +8,14 @@ use std::borrow::Cow;
 use std::fmt;
 
 #[derive(Clone, Debug)]
-pub(crate) enum OpenJson {
+pub enum OpenJson {
     Native(Value),
     Historical(Exact),
 }
 
 /// Values from the bounded wire reader, including tokens serde cannot hold.
 #[derive(Clone, Debug)]
-pub(crate) enum Exact {
+pub enum Exact {
     Null,
     Bool(bool),
     Integer(String),
@@ -26,7 +26,7 @@ pub(crate) enum Exact {
 }
 
 impl Exact {
-    pub(crate) fn decode(value: wire::Value<'_>) -> Self {
+    pub fn decode(value: wire::Value<'_>) -> Self {
         match value.kind() {
             Kind::Null => Self::Null,
             Kind::Bool(flag) => Self::Bool(flag),
@@ -47,7 +47,7 @@ impl Exact {
         }
     }
 
-    pub(crate) fn from_native(value: Value) -> Self {
+    pub fn from_native(value: Value) -> Self {
         match value {
             Value::Null => Self::Null,
             Value::Bool(v) => Self::Bool(v),
@@ -63,7 +63,7 @@ impl Exact {
         }
     }
 
-    pub(crate) fn set(fields: &mut Vec<(Text<'static>, Exact)>, key: Text<'static>, value: Exact) {
+    pub fn set(fields: &mut Vec<(Text<'static>, Exact)>, key: Text<'static>, value: Exact) {
         if let Some((_, old)) = fields.iter_mut().find(|(name, _)| *name == key) {
             *old = value;
         } else {
@@ -71,12 +71,12 @@ impl Exact {
         }
     }
 
-    pub(crate) fn as_ref(&self) -> JsonRef<'_> {
+    pub fn as_ref(&self) -> JsonRef<'_> {
         JsonRef::Historical(self)
     }
 }
 
-pub(crate) fn normalize_integer(text: &str) -> &str {
+pub fn normalize_integer(text: &str) -> &str {
     if text == "-0" {
         "0"
     } else {
@@ -85,20 +85,20 @@ pub(crate) fn normalize_integer(text: &str) -> &str {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum TextRef<'a> {
+pub enum TextRef<'a> {
     Native(&'a str),
     Exact(&'a Text<'a>),
 }
 
 impl<'a> TextRef<'a> {
-    pub(crate) fn as_str(self) -> Option<&'a str> {
+    pub fn as_str(self) -> Option<&'a str> {
         match self {
             Self::Native(text) => Some(text),
             Self::Exact(text) => text.as_str(),
         }
     }
 
-    pub(crate) fn code_points(self) -> impl Iterator<Item = u32> + Clone + 'a {
+    pub fn code_points(self) -> impl Iterator<Item = u32> + Clone + 'a {
         let (native, exact) = match self {
             Self::Native(text) => (text, None),
             Self::Exact(text) => ("", Some(text)),
@@ -109,7 +109,7 @@ impl<'a> TextRef<'a> {
             .chain(exact.into_iter().flat_map(Text::code_points))
     }
 
-    pub(crate) fn lossy(self) -> Cow<'a, str> {
+    pub fn lossy(self) -> Cow<'a, str> {
         if let Some(text) = self.as_str() {
             Cow::Borrowed(text)
         } else {
@@ -121,7 +121,7 @@ impl<'a> TextRef<'a> {
         }
     }
 
-    pub(crate) fn repr(self) -> String {
+    pub fn repr(self) -> String {
         match self {
             Self::Native(text) => repr(text),
             Self::Exact(text) => repr_code_points(text.code_points(), 0),
@@ -130,7 +130,7 @@ impl<'a> TextRef<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum JsonRef<'a> {
+pub enum JsonRef<'a> {
     Native(&'a Value),
     Historical(&'a Exact),
 }
@@ -145,7 +145,7 @@ impl PartialEq for OpenJson {
 }
 
 impl OpenJson {
-    pub(crate) fn parse(text: &str) -> Result<Self, wire::Error> {
+    pub fn parse(text: &str) -> Result<Self, wire::Error> {
         if let Some(value) = native_json(text) {
             return Ok(Self::Native(value));
         }
@@ -153,33 +153,33 @@ impl OpenJson {
         Ok(Self::from_exact(Exact::decode(parsed.root())))
     }
 
-    pub(crate) fn read(path: &str) -> Result<Self, Raised> {
+    pub fn read(path: &str) -> Result<Self, Raised> {
         Self::parse(&read_json_text(path)?)
             .map_err(|e| Raised::new("json.decoder.JSONDecodeError", &e.to_string()))
     }
 
-    pub(crate) fn from_exact(value: Exact) -> Self {
+    pub fn from_exact(value: Exact) -> Self {
         match value.as_ref().project() {
             Ok(native) => Self::Native(native),
             Err(_) => Self::Historical(value),
         }
     }
 
-    pub(crate) fn as_ref(&self) -> JsonRef<'_> {
+    pub fn as_ref(&self) -> JsonRef<'_> {
         match self {
             Self::Native(value) => JsonRef::Native(value),
             Self::Historical(value) => JsonRef::Historical(value),
         }
     }
 
-    pub(crate) fn into_exact(self) -> Exact {
+    pub fn into_exact(self) -> Exact {
         match self {
             Self::Native(value) => Exact::from_native(value),
             Self::Historical(value) => value,
         }
     }
 
-    pub(crate) fn object(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
+    pub fn object(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
         let mut record = Self::Native(Value::Object(Map::new()));
         for (key, value) in fields {
             record.set(&key.into(), value);
@@ -187,7 +187,7 @@ impl OpenJson {
         record
     }
 
-    pub(crate) fn array(items: impl IntoIterator<Item = Self>) -> Self {
+    pub fn array(items: impl IntoIterator<Item = Self>) -> Self {
         let mut native = Vec::new();
         let mut items = items.into_iter();
         for item in items.by_ref() {
@@ -208,17 +208,17 @@ impl OpenJson {
         Self::Native(Value::Array(native))
     }
 
-    pub(crate) fn float(value: f64) -> Self {
+    pub fn float(value: f64) -> Self {
         JsonNumber::from_f64(value).map_or(Self::Historical(Exact::Float(value)), |n| {
             Self::Native(Value::Number(n))
         })
     }
 
-    pub(crate) fn integer(digits: String) -> Self {
+    pub fn integer(digits: String) -> Self {
         native_integer(&digits).map_or(Self::Historical(Exact::Integer(digits)), Self::Native)
     }
 
-    pub(crate) fn set(&mut self, key: &str, value: Self) {
+    pub fn set(&mut self, key: &str, value: Self) {
         match (self, value) {
             (Self::Native(Value::Object(fields)), Self::Native(value)) => {
                 fields.insert(key.into(), value);
@@ -238,16 +238,16 @@ impl OpenJson {
         }
     }
 
-    pub(crate) fn pretty(&self) -> String {
-        crate::agent_control::pyhelp::record_pretty(self.as_ref(), false)
+    pub fn pretty(&self) -> String {
+        crate::pyhelp::record_pretty(self.as_ref(), false)
     }
 
-    pub(crate) fn sorted_pretty(&self) -> String {
-        crate::agent_control::pyhelp::record_pretty(self.as_ref(), true)
+    pub fn sorted_pretty(&self) -> String {
+        crate::pyhelp::record_pretty(self.as_ref(), true)
     }
 
-    pub(crate) fn sorted_spaced(&self) -> String {
-        crate::agent_control::pyhelp::record_spaced(self.as_ref(), true)
+    pub fn sorted_spaced(&self) -> String {
+        crate::pyhelp::record_spaced(self.as_ref(), true)
     }
 }
 
@@ -260,14 +260,14 @@ fn native_integer(digits: &str) -> Option<Value> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ScalarNumber<'a> {
+pub enum ScalarNumber<'a> {
     Integer(i128),
     Wide(&'a str),
     Float(f64),
 }
 
 impl ScalarNumber<'_> {
-    pub(crate) fn numeric_eq(self, other: Self) -> bool {
+    pub fn numeric_eq(self, other: Self) -> bool {
         match (self, other) {
             (Self::Float(a), Self::Float(b)) => a == b,
             (Self::Float(float), integer) | (integer, Self::Float(float)) => {
@@ -293,7 +293,7 @@ impl ScalarNumber<'_> {
         }
     }
 
-    pub(crate) fn repr(self) -> String {
+    pub fn repr(self) -> String {
         match self {
             Self::Integer(n) => n.to_string(),
             Self::Wide(n) => n.to_owned(),
@@ -303,7 +303,7 @@ impl ScalarNumber<'_> {
 }
 
 impl<'a> JsonRef<'a> {
-    pub(crate) fn get(self, key: &str) -> Option<Self> {
+    pub fn get(self, key: &str) -> Option<Self> {
         match self {
             Self::Native(value) => value.get(key).map(Self::Native),
             Self::Historical(Exact::Object(fields)) => fields
@@ -314,7 +314,7 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn string(self) -> Option<TextRef<'a>> {
+    pub fn string(self) -> Option<TextRef<'a>> {
         match self {
             Self::Native(Value::String(value)) => Some(TextRef::Native(value)),
             Self::Historical(Exact::String(value)) => Some(TextRef::Exact(value)),
@@ -322,18 +322,18 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn text(self) -> Option<Cow<'a, str>> {
+    pub fn text(self) -> Option<Cow<'a, str>> {
         self.string().map(TextRef::lossy)
     }
 
-    pub(crate) fn boolean(self) -> Option<bool> {
+    pub fn boolean(self) -> Option<bool> {
         match self {
             Self::Native(Value::Bool(v)) | Self::Historical(Exact::Bool(v)) => Some(*v),
             _ => None,
         }
     }
 
-    pub(crate) fn number(self) -> Option<ScalarNumber<'a>> {
+    pub fn number(self) -> Option<ScalarNumber<'a>> {
         match self {
             Self::Native(Value::Number(n)) => Some(if let Some(v) = n.as_i64() {
                 ScalarNumber::Integer(v.into())
@@ -348,9 +348,9 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn truthy(self) -> bool {
+    pub fn truthy(self) -> bool {
         match self {
-            Self::Native(value) => crate::agent_control::pyhelp::truthy(value),
+            Self::Native(value) => crate::pyhelp::truthy(value),
             Self::Historical(value) => match value {
                 Exact::Null => false,
                 Exact::Bool(flag) => *flag,
@@ -363,9 +363,9 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn type_name(self) -> &'static str {
+    pub fn type_name(self) -> &'static str {
         match self {
-            Self::Native(value) => crate::agent_control::pyhelp::type_name(value),
+            Self::Native(value) => crate::pyhelp::type_name(value),
             Self::Historical(value) => match value {
                 Exact::Null => "NoneType",
                 Exact::Bool(_) => "bool",
@@ -378,9 +378,9 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn repr(self) -> String {
+    pub fn repr(self) -> String {
         if let Self::Native(value) = self {
-            return crate::agent_control::pyhelp::repr(value);
+            return crate::pyhelp::repr(value);
         }
         match self {
             Self::Historical(Exact::Object(_)) => {
@@ -401,32 +401,32 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn display(self) -> String {
+    pub fn display(self) -> String {
         self.text().map_or_else(|| self.repr(), Cow::into_owned)
     }
 
-    pub(crate) fn is_object(self) -> bool {
+    pub fn is_object(self) -> bool {
         matches!(
             self,
             Self::Native(Value::Object(_)) | Self::Historical(Exact::Object(_))
         )
     }
 
-    pub(crate) fn is_array(self) -> bool {
+    pub fn is_array(self) -> bool {
         matches!(
             self,
             Self::Native(Value::Array(_)) | Self::Historical(Exact::Array(_))
         )
     }
 
-    pub(crate) fn is_null(self) -> bool {
+    pub fn is_null(self) -> bool {
         matches!(
             self,
             Self::Native(Value::Null) | Self::Historical(Exact::Null)
         )
     }
 
-    pub(crate) fn entries(self) -> impl Iterator<Item = (TextRef<'a>, Self)> + 'a {
+    pub fn entries(self) -> impl Iterator<Item = (TextRef<'a>, Self)> + 'a {
         let (native, exact) = match self {
             Self::Native(Value::Object(fields)) => (Some(fields), None),
             Self::Historical(Exact::Object(fields)) => (None, Some(fields)),
@@ -444,13 +444,13 @@ impl<'a> JsonRef<'a> {
             )
     }
 
-    pub(crate) fn fields(self) -> Vec<(Cow<'a, str>, Self)> {
+    pub fn fields(self) -> Vec<(Cow<'a, str>, Self)> {
         self.entries()
             .map(|(key, value)| (key.lossy(), value))
             .collect()
     }
 
-    pub(crate) fn elements(self) -> impl Iterator<Item = Self> + 'a {
+    pub fn elements(self) -> impl Iterator<Item = Self> + 'a {
         let (native, exact) = match self {
             Self::Native(Value::Array(items)) => (Some(items), None),
             Self::Historical(Exact::Array(items)) => (None, Some(items)),
@@ -463,11 +463,11 @@ impl<'a> JsonRef<'a> {
             .chain(exact.into_iter().flatten().map(Self::Historical))
     }
 
-    pub(crate) fn items(self) -> Option<Vec<Self>> {
+    pub fn items(self) -> Option<Vec<Self>> {
         self.is_array().then(|| self.elements().collect())
     }
 
-    pub(crate) fn integer_text(self) -> Result<String, Raised> {
+    pub fn integer_text(self) -> Result<String, Raised> {
         if let Some(number) = self.number() {
             return match number {
                 ScalarNumber::Float(n) => {
@@ -505,7 +505,7 @@ impl<'a> JsonRef<'a> {
         ))
     }
 
-    pub(crate) fn to_owned(self) -> OpenJson {
+    pub fn to_owned(self) -> OpenJson {
         match self {
             Self::Native(value) => OpenJson::Native(value.clone()),
             Self::Historical(value) => match self.project() {
@@ -515,7 +515,7 @@ impl<'a> JsonRef<'a> {
         }
     }
 
-    pub(crate) fn scalar_eq(self, other: Self, numeric: bool) -> bool {
+    pub fn scalar_eq(self, other: Self, numeric: bool) -> bool {
         if let (Some(a), Some(b)) = (self.string(), other.string()) {
             return a.code_points().eq(b.code_points());
         }
@@ -540,7 +540,7 @@ impl<'a> JsonRef<'a> {
                 .is_some_and(|flag| other.boolean() == Some(flag))
     }
 
-    pub(crate) fn strict_eq(self, other: Self) -> bool {
+    pub fn strict_eq(self, other: Self) -> bool {
         if self.is_array() && other.is_array() {
             return same_sequence(self.elements(), other.elements(), Self::strict_eq);
         }
@@ -552,7 +552,7 @@ impl<'a> JsonRef<'a> {
         self.scalar_eq(other, false)
     }
 
-    pub(crate) fn numeric_eq(self, other: Self) -> bool {
+    pub fn numeric_eq(self, other: Self) -> bool {
         if self.is_array() && other.is_array() {
             return same_sequence(self.elements(), other.elements(), Self::numeric_eq);
         }
@@ -567,7 +567,7 @@ impl<'a> JsonRef<'a> {
         self.scalar_eq(other, true)
     }
 
-    pub(crate) fn has_surrogate(self) -> bool {
+    pub fn has_surrogate(self) -> bool {
         self.string().is_some_and(|text| text.as_str().is_none())
             || self
                 .entries()
@@ -575,7 +575,7 @@ impl<'a> JsonRef<'a> {
             || self.elements().any(Self::has_surrogate)
     }
 
-    pub(crate) fn project(self) -> Result<Value, ProjectionError> {
+    pub fn project(self) -> Result<Value, ProjectionError> {
         self.project_at(&mut "$".into())
     }
 
@@ -658,11 +658,11 @@ fn same_sequence<T>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionError {
     path: String,
-    pub(crate) kind: ProjectionKind,
+    pub kind: ProjectionKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectionKind {
+pub enum ProjectionKind {
     Integer { digits: usize },
     NonFinite,
     Surrogate,

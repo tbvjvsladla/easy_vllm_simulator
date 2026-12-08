@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub mod build_method;
 pub mod campaign;
+pub mod checkout;
 pub mod env_file_mode;
 pub mod env_secret;
 pub mod host_safety_floor;
@@ -17,6 +18,7 @@ pub mod manifest_gate_cli;
 pub mod manifest_self_test;
 pub mod native_install;
 pub mod pyprofile;
+pub mod repo_input;
 pub mod scan_node;
 pub mod scan_node_files;
 pub mod scan_node_fixture;

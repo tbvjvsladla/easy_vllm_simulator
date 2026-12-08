@@ -7,7 +7,7 @@
    "old": "sub_dirty() { sub_run \"git status --porcelain\"; }", "new": "sub_dirty() { sub_run \"git status --porcelain\" 2>/dev/null; }", "clause": "SUB_SYNC_DIRTY_AUTOSAVE.C1"},
   {"id": "M04-band2-envs-wildcard", "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
    "old": "BAND2_ENVS=(.env.interconnect .env.cluster)", "new": "BAND2_ENVS=(.env.interconnect .env.cluster .env.*)", "clause": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3"},
-  {"id": "M05-signing-key", "file": ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
+  {"id": "M05-signing-key", "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
    "old": "    let card_path = render_file(\"Agent_Card.template.json\"", "new": "    let signing_key: Option<&str> = None;\n    let card_path = render_file(\"Agent_Card.template.json\"", "clause": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4"},
   {"id": "M06-fetch-mentions-git", "file": ".claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh",
    "old": "# 방향: 서브 → 메인 (read-only on sub", "new": "# git pull\n# 방향: 서브 → 메인 (read-only on sub", "clause": "SUB_GIT_LOCAL_ONLY.C3"},

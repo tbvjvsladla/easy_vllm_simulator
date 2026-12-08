@@ -8,5 +8,6 @@ pub mod cli;
 pub mod completion_gate;
 pub mod doc_naming;
 pub mod fsx;
+pub mod inputs;
 pub mod markdown;
 pub mod pytext;

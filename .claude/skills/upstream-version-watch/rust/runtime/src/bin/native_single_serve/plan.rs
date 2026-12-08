@@ -388,12 +388,8 @@ fn tool(bin: &Path) -> io::Result<()> {
 }
 
 fn blackbox(repo: &Path) -> io::Result<PathBuf> {
-    [
-        repo.join(".claude/runtime/node_blackbox"),
-        repo.join(TERRA).join("node_blackbox"),
-    ]
-    .into_iter()
-    .find(|path| path.is_dir())
+    // the blackbox placement this node has (role_contract::repo_input · plan_26120905 X5)
+    role_contract::repo_input::node_blackbox_dir(repo)
     .ok_or_else(|| fail("installed node blackbox tools are unavailable"))
 }
 

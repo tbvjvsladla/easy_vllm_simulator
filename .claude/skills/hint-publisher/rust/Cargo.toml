@@ -35,6 +35,8 @@ path = "checks/value_cases.rs"
 [dependencies]
 # Native value layer (serde_json `Value`, repr text) and the YAML reader still owned by the YAML cell (path dependency).
 agent-runtime-support = { path = "../../../rust/runtime-support" }
+# The repository inputs this crate reads, declared where they are read (`RepoInput` · plan_26120905 X1 · path dependency, read-only).
+role-contract = { path = "../../../rust/role-contract" }
 clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Hint patterns use look-around and backreferences.
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }

@@ -15,7 +15,7 @@
 //! * #2 — `checks.env_file_mode` reports the file's kind and mode (lstat only); `--narrow-env-mode` narrows it to `mode & 0o600`
 //!   (`role_contract::env_file_mode`, shared with the main's `scan_node --narrow-env-mode`).
 
-use crate::agent_control::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
+use crate::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use role_contract::env_file_mode::{self, NarrowAction};
@@ -29,8 +29,14 @@ const PUSH_FLAG_REL: &str = "hints/.push_authority";
 const CENTRAL_FLAG_REL: &str = "hints/.central_authority";
 const PII_TERMS_REL: &str = ".claude/pii_terms.txt";
 const HINT_BRANCH: &str = "hint";
-const REQUEST_TEMPLATE_REL: &str =
-    ".claude/skills/terraforming_node/templates/requests/sub_hint_push_equip.md";
+/// The human request template is the main's alone (request documents are a main-only plane, docs.md §서브 docs 계약).
+const REQUEST_TEMPLATE_REL: &str = role_contract::repo_input::RepoInput::main_only(
+    ".claude/skills/terraforming_node/templates/requests/sub_hint_push_equip.md",
+)
+.rel;
+/// The terraforming skill document: present on the main tree only, so it tells the two trees apart here.
+const TERRAFORMING_SKILL_DOC: &str =
+    role_contract::repo_input::RepoInput::main_only(".claude/skills/terraforming_node/SKILL.md").rel;
 const EXIT_READY: i32 = 0;
 const EXIT_USAGE: i32 = 2;
 const EXIT_NOT_READY: i32 = 3;
@@ -1473,7 +1479,7 @@ fn self_test() -> i32 {
     let _ = std::fs::remove_dir_all(&td);
     let dw = default_workspace();
     let main_tree = dw
-        .join(".claude/skills/terraforming_node/SKILL.md")
+        .join(TERRAFORMING_SKILL_DOC)
         .is_file();
     ck(
         "사람 요청 템플릿이 실재한다(메인 트리 · 서브 렌더 트리는 메인 전용이라 부재 정상)",

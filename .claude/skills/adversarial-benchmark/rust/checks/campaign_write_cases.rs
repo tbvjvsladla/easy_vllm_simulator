@@ -392,7 +392,7 @@ fn lifecycle_prints_the_fold_and_residue_scan_classifies_root_entries() {
     let (status, out, _) = call(&root, &["--lifecycle", "camp-a"]);
     assert_eq!(status, Some(0));
     assert!(out.contains("\"state\": \"active\"") && out.contains("\"source\": \"campaigns/camp-a/journey.jsonl fold\""), "{out}");
-    put(&root, ".claude/policies/root_registry.json", "{\"entries\": [{\"name\": \"campaigns\"}], \"tombstones\": [{\"name\": \"old_*\"}]}");
+    put(&root, sweep_stop::inputs::ROOT_REGISTRY.rel, "{\"entries\": [{\"name\": \"campaigns\"}], \"tombstones\": [{\"name\": \"old_*\"}]}");
     put(&root, "old_x", "");
     put(&root, "stray", "");
     let (_, out, err) = call(&root, &["--residue-scan"]);
@@ -705,7 +705,7 @@ fn declared(name: &str) -> PathBuf {
     )
     .unwrap();
     // the validator asks for the schema engine's launcher by presence only (the engine itself is in-process)
-    put(&root, ".claude/policies/runtime/completion_gate.sh", "#");
+    put(&root, policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel, "#");
     put(&root, "campaigns/ACTIVE", "camp-a\n");
     put(&root, "campaigns/camp-a/campaign.yaml", WELL_FORMED);
     root

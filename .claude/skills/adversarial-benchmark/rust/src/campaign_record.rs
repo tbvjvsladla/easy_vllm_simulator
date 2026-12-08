@@ -59,7 +59,7 @@ impl RecordNumber {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum CampaignRecord {
+pub enum CampaignRecord {
     Native(Value),
     Open(Record),
 }
@@ -150,7 +150,7 @@ impl CampaignRecord {
         crate::pyfs::optional_json(Self::parse_file(&bytes))
     }
 
-    pub(crate) fn object() -> Self {
+    pub fn object() -> Self {
         Self::Native(Value::Object(Map::new()))
     }
 
@@ -180,7 +180,7 @@ impl CampaignRecord {
         Self::Open(Record::String(text)).into_native_if_lossless()
     }
 
-    pub(crate) fn from_path(path: &std::path::Path) -> Self {
+    pub fn from_path(path: &std::path::Path) -> Self {
         Self::Open(record_path(path)).into_native_if_lossless()
     }
 
@@ -229,11 +229,11 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn set(&mut self, key: &str, value: Value) {
+    pub fn set(&mut self, key: &str, value: Value) {
         self.set_record(key, Self::Native(value));
     }
 
-    pub(crate) fn set_record(&mut self, key: &str, record: Self) {
+    pub fn set_record(&mut self, key: &str, record: Self) {
         match (&mut *self, record) {
             (Self::Native(Value::Object(fields)), Self::Native(value)) => {
                 fields.insert(key.to_owned(), value);
@@ -293,7 +293,7 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn open_ascii(value: &Record, tight: bool) -> Result<Text<'static>, EncodeError> {
+    pub fn open_ascii(value: &Record, tight: bool) -> Result<Text<'static>, EncodeError> {
         if tight {
             dump_open(value, None, true, true)
         } else {
@@ -427,7 +427,7 @@ pub(crate) fn record_encode_failure(error: EncodeError) -> Failure {
     }
 }
 
-pub(crate) fn encode_error_text(error: EncodeError) -> String {
+pub fn encode_error_text(error: EncodeError) -> String {
     record_encode_failure(error).line()
 }
 

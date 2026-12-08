@@ -2,7 +2,7 @@
 name = "terraforming-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "Rust ports of terraforming_node programs (audit_session_ssh, agent_card_contract, library_access, node_blackbox lifecycle tools): same command lines, exit codes, text and files as the original Python"
+description = "Rust ports of terraforming_node programs that run on every node, the sub included (node blackbox, host safety, agent guard, Agent Card, sub-side probes); main-only programs are the sibling crate ../rust-main"
 publish = false
 autotests = false
 
@@ -21,16 +21,8 @@ libc = "=0.2.191"
 clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 
 [[bin]]
-name = "audit_session_ssh"
-path = "src/bin/audit_session_ssh.rs"
-
-[[bin]]
 name = "agent_card_contract"
 path = "src/bin/agent_card_contract.rs"
-
-[[bin]]
-name = "library_access"
-path = "src/bin/library_access.rs"
 
 [[bin]]
 name = "logs_lifecycle"
@@ -97,44 +89,12 @@ name = "agent_guard"
 path = "src/bin/agent_guard.rs"
 
 [[bin]]
-name = "publish_install_request"
-path = "src/bin/publish_install_request.rs"
-
-[[bin]]
-name = "relay"
-path = "src/bin/relay.rs"
-
-[[bin]]
-name = "agent_control"
-path = "src/bin/agent_control.rs"
-
-[[bin]]
-name = "render_sub_env"
-path = "src/bin/render_sub_env.rs"
-
-[[bin]]
-name = "bootstrap_canary"
-path = "src/bin/bootstrap_canary.rs"
-
-[[bin]]
 name = "harness_permission_probe"
 path = "src/bin/harness_permission_probe.rs"
 
 [[bin]]
-name = "staleness_gate"
-path = "src/bin/staleness_gate.rs"
-
-[[bin]]
 name = "check_sub_hint_equip"
 path = "src/bin/check_sub_hint_equip.rs"
-
-[[test]]
-name = "library_access_checks"
-path = "checks/library_access_checks.rs"
-
-[[test]]
-name = "staleness_gate_goldens"
-path = "checks/staleness_gate_goldens.rs"
 
 [[test]]
 name = "agent_guard_trace"
@@ -144,45 +104,9 @@ path = "checks/agent_guard_trace.rs"
 name = "stress_checks"
 path = "checks/stress_checks.rs"
 
-[[bin]]
-name = "selftest_bootstrap_permissions"
-path = "src/bin/selftest_bootstrap_permissions.rs"
-
-[[bin]]
-name = "selftest_campaign_lifecycle"
-path = "src/bin/selftest_campaign_lifecycle.rs"
-
-[[bin]]
-name = "selftest_claude_native_events"
-path = "src/bin/selftest_claude_native_events.rs"
-
-[[bin]]
-name = "selftest_harness_switch"
-path = "src/bin/selftest_harness_switch.rs"
-
-[[bin]]
-name = "selftest_sub_hint_write_scopes"
-path = "src/bin/selftest_sub_hint_write_scopes.rs"
-
-[[test]]
-name = "install_request_owner"
-path = "checks/install_request_owner.rs"
-
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
-
-[[test]]
-name = "sub_assembly_contract"
-path = "checks/sub_assembly_contract.rs"
-
-[[test]]
-name = "caller_contract"
-path = "checks/caller_contract.rs"
-
-[[test]]
-name = "agent_control_native_events"
-path = "checks/agent_control_native_events.rs"
 
 [[test]]
 name = "host_safety_contract"
@@ -203,3 +127,7 @@ path = "checks/watchdog_contract.rs"
 [[bin]]
 name = "native_runtime"
 path = "src/bin/native_runtime.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"

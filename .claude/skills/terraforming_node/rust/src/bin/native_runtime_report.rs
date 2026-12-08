@@ -387,7 +387,7 @@ fn lite_report(
     let measured = text(raw, "measured_utc")?;
     measured
         .is_ascii()
-        .then(|| terraforming_runtime::relay::core::parse_utc(measured))
+        .then(|| terraforming_runtime::pytime::parse_utc(measured))
         .flatten()
         .ok_or("invalid lite measurement time")?;
     let verdict = text(raw, "lite_verdict")?;

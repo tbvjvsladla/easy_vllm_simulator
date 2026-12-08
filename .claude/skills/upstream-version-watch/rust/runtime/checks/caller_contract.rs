@@ -855,14 +855,7 @@ fn sub_runner_delivered_subcommands() {
     assert_eq!(out.status.code(), Some(1), "an empty surface list is a derivation failure");
     std::os::unix::fs::symlink(work.join("docs/a.md"), work.join("docs/link.md")).unwrap();
     assert_eq!(sr(&["retirement-scan", stale], Some("docs/a.md\ndocs/link.md\n")).status.code(), Some(1), "a symbolic link in the surface");
-    let owners = [".claude/skills/terraforming_node/rust/src/render_sub_env.rs", ".claude/skills/terraforming_node/rust/src/render_sub_env/selftest.rs"];
-    for owner in owners {
-        assert!(root().join(owner).is_file(), "the renderer that declares the retired paths: {owner}");
-        write(&work.join(owner), "excludes scripts/old_tool.sh\n");
-    }
-    let out = sr(&["retirement-scan", stale], Some(&format!("{}\n{}\ndocs/a.md\n", owners[0], owners[1])));
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout).lines().collect::<Vec<_>>(), ["3", "docs/a.md:2:see scripts/old_tool.sh here"]);
+    // the retirement-declaring owners are the main's renderer (main-only): checked by ../runtime-main/checks/contract_checks.rs
     assert_eq!(sr(&["retirement-scan"], Some(list)).status.code(), Some(2));
     assert_eq!(sr(&["no-such-subcommand"], None).status.code(), Some(2));
 }
@@ -1140,17 +1133,16 @@ fn resolve_build_track_fragment_keys() {
 
 /// The launchers the shells, hooks and policy-distribution start (relative to the repository root); each runs
 /// `$EASY_VLLM_UPSTREAM_RUNTIME_ROOT/target/release/<file stem>`, except `node_role_contract.sh` (terraforming_node's).
-const LAUNCHER_SCRIPTS: [&str; 22] = [
+/// The main-only launchers (`layer_ledger.sh`·`push_branches.sh`·`selftest_branch_sync.sh`·`native_multinode_serve.sh`·
+/// `native_wheelhouse.sh` — its ELF is built here and put on a sub by the main, its launcher is the main's) are
+/// checked by `../runtime-main/checks/contract_checks.rs` (plan_26120905 X3).
+const LAUNCHER_SCRIPTS: [&str; 17] = [
     "budget_preflight.sh",
     "check_smoke_model.sh",
     "check_spec_layout.sh",
     "classify_failure.sh",
     "inline_json.sh",
     "judge_version_delta.sh",
-    "layer_ledger.sh",
-    "native_multinode_serve.sh",
-    "native_wheelhouse.sh",
-    "push_branches.sh",
     "regen_build_patches_src.sh",
     "regen_requirements.sh",
     "render_dockerfile.sh",
@@ -1159,7 +1151,6 @@ const LAUNCHER_SCRIPTS: [&str; 22] = [
     "resolve_ngc_tag.sh",
     "resolve_torch_pin.sh",
     "resolve_wheel.sh",
-    "selftest_branch_sync.sh",
     "slave_forward.sh",
     "validate_runtime_patch.sh",
     "node_role_contract.sh",

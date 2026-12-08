@@ -64,21 +64,21 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/rust/src/agent_control.rs",
+      "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/rust/src/library_access.rs",
+      "callee": "terraforming_node/rust-main/src/library_access.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/rust/src/render_sub_env.rs",
+      "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
@@ -358,21 +358,21 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/rust/src/agent_control.rs",
+      "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/rust/src/library_access.rs",
+      "callee": "terraforming_node/rust-main/src/library_access.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/library_access.rs 가 잇는다(원본 terraforming_node/scripts/library_access.py)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/rust/src/render_sub_env.rs",
+      "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
@@ -730,7 +730,7 @@
     },
     {
       "caller": ".claude/rust/policy-distribution/src/checks.rs",
-      "callee": "terraforming_node/rust/src/provider_claude_code.rs",
+      "callee": "terraforming_node/rust-main/src/provider_claude_code.rs",
       "phase": "verification_plane",
       "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 D4: ROOT_RELOCATION_REPLACEMENTS 의 후계 = Rust launcher/원본(원본 terraforming_node/scripts/providers/claude_code.py)"
     },
@@ -1102,21 +1102,21 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/rust/src/agent_control.rs",
+      "callee": "terraforming_node/rust-main/src/agent_control.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/agent_control.rs 가 잇는다(원본 terraforming_node/scripts/agent_control.py)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/rust/src/relay.rs",
+      "callee": "terraforming_node/rust-main/src/relay.rs",
       "phase": "verification_plane",
-      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/relay.rs 가 잇는다(원본 terraforming_node/scripts/relay.py)"
+      "reason": "배포 무결성 러너 — 스킬 --self-test·스모크 실행과 경로 실재 검사 — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/relay.rs 가 잇는다(원본 terraforming_node/scripts/relay.py)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/rust/src/render_sub_env.rs",
+      "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
       "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — plan_26111615 Rust 이식: 같은 간선을 terraforming_node/rust-main/src/render_sub_env.rs 가 잇는다(원본 terraforming_node/scripts/render_sub_env.py)"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
@@ -1468,19 +1468,31 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/bootstrap_canary.rs",
+      "callee": "terraforming_node/rust-main/src/bootstrap_canary.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/c22_permissions.rs",
+      "callee": "terraforming_node/rust-main/src/render_sub_env",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire X2-sub-delivery-hand-lists(plan_26120905 X2)의 path_re 와 음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust-main/src/render_sub_env.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire X2-sub-delivery-hand-lists(plan_26120905 X2)의 path_re 와 음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust-main/src/c22_permissions.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/provider_codex_cli/c22_remote.rs",
+      "callee": "terraforming_node/rust-main/src/provider_codex_cli/c22_remote.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
     },
@@ -1498,19 +1510,19 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/bootstrap_canary",
+      "callee": "terraforming_node/rust-main/src/bootstrap_canary",
       "phase": "verification_plane",
       "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/c22_permissions",
+      "callee": "terraforming_node/rust-main/src/c22_permissions",
       "phase": "verification_plane",
       "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/provider_codex_cli/c22_remote",
+      "callee": "terraforming_node/rust-main/src/provider_codex_cli/c22_remote",
       "phase": "verification_plane",
       "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
     },
@@ -1636,6 +1648,12 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "adversarial-benchmark/rust-main/src",
+      "phase": "verification_plane",
+      "reason": "턴 예산 등급표 tripwire(G-A2)의 path_re — turn_budget 이 메인 전용 크레이트로 옮겨 간 자리(plan_26120905 X3); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "adversarial-benchmark/rust/src/bench_tool_pin.rs",
       "phase": "verification_plane",
       "reason": "Rust 벤치 도구 해소기의 제거 tripwire 경로와 양성/음성 Git-discovery fixture; 실제 운영 호출이 아니다(R11)"
@@ -1660,13 +1678,13 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src",
+      "callee": "terraforming_node/rust-main/src",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(모델 게이트 G-A1 의 Rust 소유자 agent_control·provider_*)"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/provider_claude_code.rs",
+      "callee": "terraforming_node/rust-main/src/provider_claude_code.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T3 의 픽스처 경로"
     },
@@ -1714,7 +1732,7 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/rust/src/.*",
+      "callee": "terraforming_node/rust",
       "phase": "verification_plane",
       "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
     },

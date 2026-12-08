@@ -133,10 +133,8 @@ pub fn band(repo: &Path, manifest: Option<&str>) -> Result<(i64, String), String
 /// band `band_mib` (the owner refuses parameters without it), or the `SystemExit` text of the original when the table
 /// cannot be read.
 pub fn constants(repo: &Path, band_mib: i64) -> Result<(i64, i64, i64), String> {
-    let candidates = [
-        repo.join(".claude/skills/terraforming_node/scripts/node_blackbox"),
-        repo.join(".claude/runtime/node_blackbox"),
-    ];
+    // the blackbox placements (role_contract::repo_input · plan_26120905 X5): the owner copy on the main, the installed copy on a sub
+    let candidates = role_contract::repo_input::node_blackbox_dirs(repo);
     let listing = candidates
         .iter()
         .map(|p| p.display().to_string())

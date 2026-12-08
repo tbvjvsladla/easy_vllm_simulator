@@ -288,7 +288,7 @@ fn encode_rollup(day: &str, count: usize, sections: &[Section]) -> String {
                 .collect(),
         );
     }
-    let text = crate::agent_control::pyhelp::dumps_sorted_pretty(&record);
+    let text = crate::pyhelp::dumps_sorted_pretty(&record);
     if nonfinite {
         // The validated day is the only string field. The statistic strings
         // above mark the unquoted tokens accepted by historical readers.
@@ -609,7 +609,7 @@ fn self_test() -> i32 {
             Some(&[46, 47, 91, 92, 93, 47, 46, 46, 47, 95]),
         );
         let r_soc = build_rollup(&sd2.join("2026-07-30.csv"), "2026-07-30")
-            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .and_then(|text| crate::pyhelp::load_wire(&text).ok())
             .unwrap_or(Value::Null);
         let sc = r_soc.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
@@ -630,7 +630,7 @@ fn self_test() -> i32 {
                 && !matches!(sc.get("p99"), Some(Value::Null)),
         );
         let r_old = build_rollup(&sd.join("2026-07-30.csv"), "2026-07-30")
-            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .and_then(|text| crate::pyhelp::load_wire(&text).ok())
             .unwrap_or(Value::Null);
         let so = r_old.get("soc_temp_c").cloned().unwrap_or(Value::Null);
         ck(
@@ -651,7 +651,7 @@ fn self_test() -> i32 {
             "rollup 파일 생성",
             nd.join("rollup").join("2026-07-30.json").exists(),
         );
-        let r = crate::agent_control::pyhelp::load_wire(
+        let r = crate::pyhelp::load_wire(
             &std::fs::read_to_string(nd.join("rollup").join("2026-07-30.json"))
                 .map_err(|e| e.to_string())?,
         )

@@ -1758,6 +1758,26 @@ mod new_cases {
         assert_eq!(why_of(&record, "easy-vllm:key"), "resolved.json");
     }
 
+    /// plan_26120905 X4: the canonical resolution is the main's alone. A sub checkout (`self_role: sub`) without it keeps what
+    /// its own resolved.json and the templates name; the same tree without the sub line is the main's mandatory-file failure.
+    #[test]
+    fn a_sub_checkout_keeps_its_own_resolution_without_the_main_canonical_one() {
+        let work = lab("sub-keep", &no_containers(), true);
+        std::fs::remove_file(work.area.root.join(RESOLUTION)).expect("the canonical resolution");
+        put(&work.area.root, "node/resolved.json", br#"{"image": "easy-vllm:sub"}"#);
+        let main = call1(&work, "preserve_set", "[]", "{}");
+        assert_eq!(kind_of(&main), "exception", "{}", main.repr());
+        put(
+            &work.area.root,
+            "node/output/single/manifest.yaml",
+            b"topology: single\nself_role: sub\n",
+        );
+        let record = call1(&work, "preserve_set", "[]", "{}");
+        assert_eq!(keep_of(&record), sorted_keep(&["easy-vllm:sub"]));
+        assert_eq!(why_of(&record, "easy-vllm:sub"), "resolved.json");
+        assert_eq!(why_of(&record, BASE_REF), "FROM shared/Dockerfile.template");
+    }
+
     #[test]
     fn canonical_only_is_a_truthiness_test_and_leaves_only_the_canonical_files() {
         let work = lab("canonical-only", &no_containers(), true);

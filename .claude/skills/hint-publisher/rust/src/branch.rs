@@ -1452,7 +1452,7 @@ pub fn guide_commit(repo: &Path, remote: &str, pinned: Option<&str>) -> HR<(Stri
 // ── 형식 전환 ────────────────────────────────────────────────────────────────────────────────
 pub const _BRANCH_TRANSITION_MESSAGE: &str = "hint: branch transition → v7\n";
 pub const _BRANCH_TEMPLATE_REL: &str =
-    ".claude/skills/hint-publisher/templates/hint-branch-README.md";
+    role_contract::repo_input::RepoInput::runtime(".claude/skills/hint-publisher/templates/hint-branch-README.md").rel;
 
 /// 추적 HEAD 템플릿 바이트 · 첫 줄 = 형식 마커 · 배포면 PII 거부.
 pub fn _transition_template_bytes(repo: &Path) -> HR<Vec<u8>> {

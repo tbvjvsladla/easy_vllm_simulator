@@ -4,14 +4,14 @@ set -euo pipefail
 SCRIPT_PATH=${BASH_SOURCE[0]}
 case "$SCRIPT_PATH" in */*) SCRIPT_DIR=${SCRIPT_PATH%/*}; [ -n "$SCRIPT_DIR" ] || SCRIPT_DIR=/ ;; *) SCRIPT_DIR=. ;; esac
 SDIR="$(cd "$SCRIPT_DIR" && pwd -P)"
-if [ "${EASY_VLLM_UPSTREAM_RUNTIME_ROOT+set}" = set ]; then
-  runtime_root="$EASY_VLLM_UPSTREAM_RUNTIME_ROOT"
+if [ "${EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT+set}" = set ]; then
+  runtime_root="$EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT"
   if [ -z "$runtime_root" ]; then
-    printf '[selftest_branch_sync] ERROR explicit upstream runtime root is empty\n' >&2
+    printf '[selftest_branch_sync] ERROR explicit upstream main runtime root is empty\n' >&2
     exit 2
   fi
 else
-  runtime_root="$SDIR/../rust/runtime"
+  runtime_root="$SDIR/../rust/runtime-main"
 fi
 binary="$runtime_root/target/release/selftest_branch_sync"
 if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then

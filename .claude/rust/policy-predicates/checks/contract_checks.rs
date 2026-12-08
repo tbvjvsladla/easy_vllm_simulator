@@ -342,7 +342,7 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
         Vec::<String>::new(),
         "the unchanged copy: {unchanged:?}"
     );
-    let tf = ".claude/skills/terraforming_node/rust/src";
+    let tf = ".claude/skills/terraforming_node/rust-main/src";
     let cases: [(String, &str, &str, Option<&str>); 12] = [
         (
             format!("{tf}/agent_control.rs"),

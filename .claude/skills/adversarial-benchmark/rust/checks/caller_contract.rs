@@ -13,7 +13,7 @@ use agent_runtime_support::json::wire::{self, Record};
 use sweep_stop::campaign_record::{record_int, record_text};
 
 const TS: &str = ".claude/skills/terraforming_node/scripts";
-const TOPOLOGY_PARITY_SH: &str = ".claude/policies/runtime/topology_parity.sh";
+const TOPOLOGY_PARITY_SH: &str = sweep_stop::inputs::TOPOLOGY_PARITY_LAUNCHER.rel;
 
 /// Variables the launchers read: never inherited from the environment of the check run.
 const PLUMBING: &[&str] = &[

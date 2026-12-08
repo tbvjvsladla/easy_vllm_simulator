@@ -176,7 +176,7 @@ ROOT_RELOCATION_REPLACEMENTS=(
     .claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh
     .claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh
     .claude/policies/runtime/policy_registry.sh
-    .claude/skills/terraforming_node/rust/src/provider_claude_code.rs
+    .claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs
     .claude/skills/upstream-version-watch/scripts/smoke_clone.sh
     .claude/skills/upstream-version-watch/scripts/sync_branches.sh
     .claude/skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service
@@ -484,14 +484,14 @@ fi
 #   diverged 였다(안내대로 했는데 막히는 교착).
 #
 # ★ 판정기도 정본 버전이어야 한다 -- 아래 자기 일관성 가드와 **같은 논리**다. 반대 브랜치 워크트리의
-#   판정기(Rust 런처 `layer_ledger.sh` + 판정 규칙 소스 `rust/runtime/src/layer_ledger.rs`)는 반대 브랜치 판본이라,
+#   판정기(Rust 런처 `layer_ledger.sh` + 판정 규칙 소스 `rust/runtime-main/src/layer_ledger.rs`)는 반대 브랜치 판본이라,
 #   판정 규칙이 바뀐 회차에는 옛 규칙(또는 모르는 인자로 죽는 판정기)이 판정한다. 그래서 출발 브랜치와 바이트가
 #   다르면 판정 전에 멈추고 당겨오라고 말한다(종료 시퀀스는 sync_branches.sh 와 함께 미리 당겨온다 · RED ① 은
 #   출발 브랜치와 바이트 동일한 경로를 뺀다). ELF 는 비추적 빌드 산출물이라 inline_json 과 같은 규칙으로 찾는다:
 #   호출자의 EASY_VLLM_UPSTREAM_RUNTIME_ROOT → 이 체크아웃의 runtime → 같은 저장소 주 작업 트리의 runtime(정본 체크아웃).
 #   어디에도 없으면 판정하지 못한 것이다(COMMON_LAYER_UNJUDGED · Python 폴백 ✗).
 _LEDGER_REL=".claude/skills/upstream-version-watch/scripts/layer_ledger.sh"
-_LEDGER_SRC_REL=".claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs"
+_LEDGER_SRC_REL=".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs"
 _LEDGER_RT_REL=".claude/skills/upstream-version-watch/rust/runtime"
 _LEDGER="$REPO_ROOT/$_LEDGER_REL"
 if git cat-file -e "$SRC_BRANCH:$_LEDGER_SRC_REL" 2>/dev/null && git cat-file -e "$SRC_BRANCH:$_LEDGER_REL" 2>/dev/null; then

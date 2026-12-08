@@ -987,7 +987,9 @@ pub const _LITE_TOOL_LOAD_FLAGS: [&str; 8] = [
 ];
 pub const SMOKE_INFERENCE_REQUESTS: i64 = 1;
 /// The native serve owner = its Rust launcher (plan_26111615 D4 · recipients run `bash <launcher>`, never Python).
-pub const REL_NATIVE_SERVE: &str =
-    ".claude/skills/upstream-version-watch/scripts/native_multinode_serve.sh";
+pub const REL_NATIVE_SERVE: &str = role_contract::repo_input::RepoInput::main_only(
+    ".claude/skills/upstream-version-watch/scripts/native_multinode_serve.sh",
+)
+.rel;
 
 include!("a3/ctx.rs");

@@ -8,7 +8,7 @@ use agent_runtime_support::serde_json::{json, Value};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use terraforming_runtime::agent_control::pyhelp::{dumps_ascii, load_wire, truthy};
+use terraforming_runtime::pyhelp::{dumps_ascii, load_wire, truthy};
 
 fn fail(m: &str) -> ! {
     eprintln!("{m}");

@@ -400,7 +400,7 @@ impl Layout {
     fn resolver(&self, body: &str) {
         put(
             &self.root,
-            ".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh",
+            &format!("{}node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel),
             body.as_bytes(),
         );
     }
@@ -408,7 +408,7 @@ impl Layout {
     fn runtime_resolver(&self, body: &str) {
         put(
             &self.root,
-            ".claude/runtime/node_blackbox/node_identity.sh",
+            &format!("{}/node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SUB),
             body.as_bytes(),
         );
     }
@@ -484,7 +484,7 @@ fn the_resolvers_answer_failure_and_runtime_copy_are_relayed_as_the_original_doe
     std::fs::remove_file(
         layout
             .root
-            .join(".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh"),
+            .join(&format!("{}node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel)),
     )
     .expect("remove");
     layout.runtime_resolver("#!/bin/bash\necho sub\n");
@@ -500,7 +500,7 @@ fn a_resolver_that_does_not_answer_in_time_is_a_reported_failure_naming_the_comm
     assert_eq!(node, None);
     let resolver = layout
         .root
-        .join(".claude/skills/terraforming_node/scripts/node_blackbox/node_identity.sh");
+        .join(&format!("{}node_identity.sh", role_contract::repo_input::NODE_BLACKBOX_SOURCE.rel));
     let expected = format!(
         "node_identity.sh 실행 실패: Command '['bash', '{}', '--resolve', '--repo', '{}']' timed out after 1 seconds",
         resolver.display(),

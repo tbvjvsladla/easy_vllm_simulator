@@ -77,7 +77,7 @@ mod e1 {
         // a launcher that is not the gate (its stdout is not the gate's JSON) = unreadable gate output (exit 2). The old
         // "source present, launcher absent" case cannot occur any more: the owner path is the launcher (plan_26111717).
         std::fs::write(
-            d.join(".claude/policies/runtime/completion_gate.sh"),
+            d.join(hintlib::core::REL_COMPLETION_GATE),
             "x = 1\n",
         )
         .unwrap();
@@ -96,7 +96,7 @@ mod e1 {
         let g = e::cgate(&d).expect("launcher present: the API comes from the built gate source");
         assert!(
             g.path
-                .ends_with(".claude/policies/runtime/completion_gate.sh"),
+                .ends_with(hintlib::core::REL_COMPLETION_GATE),
             "{:?}",
             g.path
         );

@@ -27,7 +27,7 @@
         "assertion_ids": ["cmd_authorize"]
       },
       {
-        "path": ".claude/skills/terraforming_node/rust/src/agent_control.rs",
+        "path": ".claude/skills/terraforming_node/rust-main/src/agent_control.rs",
         "assertion_ids": ["request_contract_violations", "cmd_invoke"]
       },
       {
@@ -37,7 +37,7 @@
     ],
     "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4": [
       {
-        "path": ".claude/skills/terraforming_node/rust/src/render_sub_env.rs",
+        "path": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
         "assertion_ids": ["render_tree"]
       },
       {
@@ -908,7 +908,7 @@
         "assertion_ids": ["vet", "wiki_args"]
       },
       {
-        "path": ".claude/skills/terraforming_node/rust/src/library_access.rs",
+        "path": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
         "assertion_ids": ["gateway_line", "run"]
       }
     ],

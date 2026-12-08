@@ -1033,7 +1033,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 format!("이 입력이 유지돼도 TRIP 하지 않는다({limit} 폴까지 확인)")
             },
         });
-        println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc));
+        println!("{}", crate::pyhelp::dumps_pretty(&doc));
         return Ok(0);
     }
 
@@ -1082,7 +1082,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
             "params": parameter_values(&p),
             "uncalibrated": uncalibrated(),
         });
-        println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc));
+        println!("{}", crate::pyhelp::dumps_pretty(&doc));
         return Ok(0);
     }
 

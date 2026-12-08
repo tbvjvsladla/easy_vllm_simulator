@@ -260,6 +260,7 @@ dependencies = [
  "clap",
  "fancy-regex",
  "ring",
+ "role-contract",
  "wiki-desk",
 ]
 
@@ -372,6 +373,7 @@ dependencies = [
  "agent-runtime-support",
  "clap",
  "libc",
+ "role-contract",
  "sha2",
 ]
 

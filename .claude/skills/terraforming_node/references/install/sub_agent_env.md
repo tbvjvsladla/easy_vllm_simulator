@@ -45,7 +45,7 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 `references/install/rust_runtime.md`다. renderer가 두 topology에 전달하고, 서브는 자기 노드에서
 기존 승인/A2A 경로로 install → check와 자기 tool_plane의 Rust 업무 패키지 build/native 검사를 실행한다.
 메인의 컴파일 결과/개인 Cargo 환경은 배달하지 않는다.
-벤치 owner 를 받는 서브는 `build_rust.sh` 의 마지막 자체검사가 부르는 `scan_node.sh` 도 함께 받는다(`render_sub_env.rs::SUB_BENCH_FOUNDATION_RUNTIME` 닫힌 목록). wiki-desk 도구 평면은 Native Rust 소스·계약·스킬 문서를 받아 노드에서 빌드한다.
+배달 크레이트가 읽는 저장소 입력(예: 벤치 owner 자체검사의 `scan_node.sh`)은 읽는 자리의 `RepoInput::runtime` 선언에서 파생되어 함께 간다(손 목록 ✗ · plan_26120905 X2). wiki-desk 도구 평면은 Native Rust 소스·계약·스킬 문서를 받아 노드에서 빌드한다.
 
 | 경로(서브 루트) | 내용 | 전달타입 |
 |---|---|---|
@@ -56,7 +56,7 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 | `Agent_Card.json` | A2A 능력카드(skills[]·노드정체성) | 렌더(gitignored) |
 | `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗ · `Edit(...)` 쓰기 루트는 `sub_node/write_roots.tsv` 에서 렌더) | 렌더(gitignored) |
 | `.claude/skills/vllm-recipe-explorer/` | 런타임블럭(git-tracked만) | 복제 |
-| `.claude/skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/rust/src/doc_naming.rs`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(정본 `render_sub_env.HINT_ENGINE_DEPENDENCIES` · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
+| `.claude/skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/rust/src/doc_naming.rs`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(엔진 의존은 hint-publisher 크레이트의 `RepoInput::runtime` 선언에서 파생 · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
 | `.claude/rules/comms.md` | 통신 정적계약 | 복제 |
 | `.claude/rules/strategy.topology.md` | 이 체크아웃의 특화헌법 | 복제(반대 브랜치의 특화 바이트는 옮기지 않음) |
 | `.claude/schemas/task-report.schema.json` | 자기검증 스키마 | 복제 |

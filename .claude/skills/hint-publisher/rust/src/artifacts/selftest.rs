@@ -615,7 +615,7 @@ fn run_fixture(st: &mut St, own: &Path, repo: &Path, operator_root: String) -> H
     }
     mkd(repo.join(core::REL_PII_TERMS).parent().unwrap())?;
     wt(&repo.join(core::REL_PII_TERMS), "fixture-secret-literal\n")?;
-    let assets = repo.join(".claude/skills/upstream-version-watch/assets/configs");
+    let assets = repo.join(core::REL_UPSTREAM_CONFIGS);
     mkd(&assets)?;
     let runner_txt = "#!/bin/bash\nif [ -f /app/configs/arm_patch.sh ]; then\n    source /app/configs/arm_patch.sh\nfi\n\
 GPU_COUNT=$(ray status | head -1)\nif [ \"${GPU_COUNT}\" = \"2\" ] || ray status | grep -q \"0.0/2.0 GPU\"; then :; fi\n"
@@ -3441,7 +3441,7 @@ fn sec_real_armer(st: &mut St, fx: &mut Fx) -> HR<()> {
     let assets = fx.assets.clone();
     let real_arm = fx
         .own
-        .join(".claude/skills/upstream-version-watch/assets/configs")
+        .join(core::REL_UPSTREAM_CONFIGS)
         .join(RUNTIME_PATCH_ARMER);
     let envc = out.join("envs").join(format!(".env.{cell}"));
     let (arm0, envc0) = (rb(&assets.join(RUNTIME_PATCH_ARMER))?, rt(&envc)?);
@@ -4107,7 +4107,8 @@ fn sec_git_compose(
     let (repo, out, ev) = (fx.repo.clone(), fx.out.clone(), fx.ev.clone());
     let docker_old = fx.docker_old.clone();
     let assets = fx.assets.clone();
-    let asset_rel = ".claude/skills/upstream-version-watch/assets/configs/serve_runner.sh";
+    let asset_rel = format!("{}/serve_runner.sh", core::REL_UPSTREAM_CONFIGS);
+    let asset_rel = asset_rel.as_str();
     let compose0 = rb(&out.join("docker-compose.yaml"))?;
     let runner0 = rb(&assets.join("serve_runner.sh"))?;
     let ev_nomeas = with(&ev, vec![("sweep", without(&ev["sweep"], "generated_utc"))]);

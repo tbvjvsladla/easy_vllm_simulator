@@ -507,7 +507,7 @@ const INDEX: &str = r#"{"schema": 5, "hints": [
 #[test]
 fn match_json_rows_without_git() {
     let s = scratch("match");
-    write(&s.0.join("hints/index.json"), INDEX);
+    write(&s.0.join(hintlib::core::REL_INDEX), INDEX);
     let run = |extra: &[&str]| {
         let mut args = vec![
             "--repo",
@@ -560,7 +560,7 @@ fn match_json_rows_without_git() {
 
     // the distribution form: no --repo and no git; the root is found from the executable's place in the tree
     let d = scratch("match-dist");
-    write(&d.0.join("hints/index.json"), INDEX);
+    write(&d.0.join(hintlib::core::REL_INDEX), INDEX);
     let exe =
         d.0.join(".claude/skills/hint-publisher/rust/target/release/hint");
     install_exe(Path::new(env!("CARGO_BIN_EXE_hint")), &exe);
@@ -704,7 +704,7 @@ fn catalog_derive_and_classify_for_the_closing_sequence() {
     );
     git(&work, &["remote", "add", "fx", bare.to_str().unwrap()]);
     write(&work.join("hints/.central_authority"), "contract\n");
-    let index = work.join("hints/index.json");
+    let index = work.join(hintlib::core::REL_INDEX);
     write(&index, "{\"before\": true}\n");
     let w = work.to_str().unwrap();
 
@@ -853,7 +853,7 @@ fn gate_fixture(tag: &str) -> (Scratch, PathBuf, String) {
     git(&repo, &["remote", "add", "fx", bare.to_str().unwrap()]);
     write(&repo.join("hints/.central_authority"), "contract\n");
     write(
-        &repo.join(".claude/policies/runtime/completion_gate.sh"),
+        &repo.join(hintlib::core::REL_COMPLETION_GATE),
         "#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$GATE_ARGV\"\nprintf '%s' \"$GATE_OUT\"\nexit \"$GATE_RC\"\n",
     );
     let anchor = String::from_utf8(
@@ -1089,7 +1089,7 @@ fn render_bench_section_selftest_and_verify() {
 
 // ── hint's side of other bins' surfaces ─────────────────────────────────────────────────────────────────────────────
 // consumers.md 「계약 시험에 반영할 것」 hint-publisher: the evidence layer starts `evidence_publisher` through its `.sh`
-// launcher (core.rs `REL_EVIDENCE_PUBLISHER` is the `.py` name, `owner_launcher` swaps it), checks the native serve
+// launcher (core.rs `REL_EVIDENCE_PUBLISHER`), checks the native serve
 // proof's `pip_freeze_paths` keys, reads the blackbox session data and binds `output/<t>/resolved.json`. The `hint` CLI
 // reaches these only inside a full `publish` (fake docker, every owner ELF — policy-selftest
 // `hint_suite_cases.rs::green_on_this_checkout`); here the crate's `hint_api` ELF drives the same library paths one call
@@ -1168,7 +1168,7 @@ fn error_code(r: &Json) -> String {
         .to_string()
 }
 
-const PUBLISHER_SH: &str = ".claude/policies/runtime/evidence_publisher.sh";
+const PUBLISHER_SH: &str = hintlib::core::REL_EVIDENCE_PUBLISHER;
 
 /// `evidence_publisher <sub> --repo-root <repo> <args…>` starts `.claude/policies/runtime/evidence_publisher.sh` (the
 /// `.sh` beside the `.py` name; the `.py` is never run) with cwd = the repository: its stdout JSON comes back with the
@@ -1489,8 +1489,8 @@ fn resolved_json_keys_hint_binds_and_hint_missing_resolve() {
     for (case, env, resolved) in &cases {
         let repo = s.0.join(case);
         for owner in [
-            ".claude/skills/hint-publisher/scripts/render_bench_section.sh",
-            ".claude/skills/upstream-version-watch/scripts/slave_forward.sh",
+            hintlib::core::REL_RENDER_BENCH_SECTION,
+            hintlib::core::REL_SLAVE_FORWARD,
         ] {
             write(&repo.join(owner), "");
         }

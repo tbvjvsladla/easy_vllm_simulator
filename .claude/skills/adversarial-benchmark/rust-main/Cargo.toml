@@ -1,0 +1,47 @@
+[package]
+autobins = false
+name = "adversarial-main"
+version = "0.1.0"
+edition = "2021"
+description = "Main-only adversarial-benchmark programs (turn_budget: the A2A request turn-budget declaration checker). Never delivered to a sub; depends on ../rust"
+publish = false
+# `tests/` is a scratch name in this repository; integration checks live in `checks/`.
+autotests = false
+
+# Delivery plane (plan_26120905 X3): `main` = never delivered to a sub. The sub render reads this table, not a list.
+[package.metadata.easy-vllm]
+plane = "main"
+
+[lib]
+name = "adversarial_main"
+path = "src/lib.rs"
+
+[dependencies]
+# The sub-delivered sibling crate (argument tables, stream profile, terminal and report helpers).
+sweep-stop = { path = "../rust" }
+# The turn-budget business (`role_contract::turn_budget`) and text profiles (path dependency, read-only).
+role-contract = { path = "../../../rust/role-contract" }
+# Python-compatible typed data, text and JSON semantics shared with the other owner packages (path dependency, read-only).
+agent-runtime-support = { path = "../../../rust/runtime-support" }
+
+[dev-dependencies]
+# The shared check helpers of ../rust/checks/common.rs (pseudo-terminal rows) — same pin as the sibling crate.
+rustix = { version = "1", default-features = false, features = ["std", "termios", "pty", "fs"] }
+
+# Public `turn_budget.py` command line (launcher: terraforming_node/scripts/turn_budget.sh).
+[[bin]]
+name = "turn_budget"
+path = "src/bin/turn_budget.rs"
+
+[[test]]
+name = "turn_budget_stream_fixes"
+path = "checks/turn_budget_stream_fixes.rs"
+
+[[test]]
+name = "turn_budget_original_cases"
+path = "checks/turn_budget_original_cases.rs"
+
+# The launcher's fixed surface (moved with the bin from sweep_stop's contract_checks_campaign Launcher table).
+[[test]]
+name = "launcher_contract"
+path = "checks/launcher_contract.rs"

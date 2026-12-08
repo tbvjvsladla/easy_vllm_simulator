@@ -114,7 +114,7 @@ fn authorize_refuses_when_the_tripwires_fail_and_allows_when_they_pass() {
 /// `bash <real completion_gate.sh> <args>` in `cwd` with `COMPLETION_GATE_BIN` = this build.
 fn gate(cwd: &Path, args: &[&str]) -> std::process::Output {
     Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .args(args)
         .env("COMPLETION_GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
         .current_dir(cwd)
@@ -234,7 +234,7 @@ fn completion_gate_help_is_exit_0_on_stdout() {
 fn completion_gate_launcher_without_its_executable_names_the_build() {
     let s = cli_fixtures();
     let out = Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .arg("--help")
         .env("COMPLETION_GATE_BIN", s.0.join("absent/completion_gate"))
         .current_dir(&s.0)
@@ -410,7 +410,7 @@ fn completion_gate_caller_shapes_and_equals_form_are_one_invocation() {
 /// `--self-test` (policy-distribution `doc_naming_shim_selftest`) is exit 0 with its PASS line.
 #[test]
 fn doc_naming_command_line() {
-    let launcher = root().join(".claude/policies/runtime/doc_naming.sh");
+    let launcher = root().join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel);
     let run = |args: &[&str]| {
         Command::new("bash")
             .arg(&launcher)
@@ -456,10 +456,10 @@ fn doc_naming_command_line() {
 #[test]
 fn doc_naming_without_its_bench_owner_names_the_missing_launcher() {
     let s = scratch("doc-naming");
-    let launcher = s.0.join(".claude/policies/runtime/doc_naming.sh");
+    let launcher = s.0.join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel);
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     std::fs::copy(
-        root().join(".claude/policies/runtime/doc_naming.sh"),
+        root().join(policy_gate::inputs::DOC_NAMING_LAUNCHER.rel),
         &launcher,
     )
     .unwrap();

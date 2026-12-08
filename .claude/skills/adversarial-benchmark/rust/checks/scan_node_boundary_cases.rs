@@ -234,7 +234,7 @@ fn narrow_env_mode_corrects_only_the_file_of_the_workspace_the_owner_path_names(
             .expect("scan_node")
     };
     let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777;
-    let owner = root.join(".claude/skills/terraforming_node/scripts/scan_node.sh");
+    let owner = root.join(sweep_stop::inputs::SCAN_NODE_LAUNCHER.rel);
     let record = |before: &str, after: &str, action: &str| {
         format!("{{\"path_rel\": \"envs/.env\", \"before\": \"{before}\", \"after\": \"{after}\", \"action\": \"{action}\", \"provenance\": \"measured\"}}\n")
     };

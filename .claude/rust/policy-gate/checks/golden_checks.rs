@@ -8,7 +8,7 @@ fn repo() -> PathBuf {
 
 #[test]
 fn launcher_runs_the_native_program() {
-    let launcher = repo().join(".claude/policies/runtime/completion_gate.sh");
+    let launcher = repo().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel);
     let out = Command::new("bash")
         .arg(&launcher)
         .arg("--help")

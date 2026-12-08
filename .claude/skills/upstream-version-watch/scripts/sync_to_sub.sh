@@ -1368,7 +1368,7 @@ prepare_transactional_source() {
     #   만들면 이 경로 목록도 함께 갱신해야 한다(ALLOWLIST·MIRROR_DIRS 와 같은 계열의 표면).
     # ★ `hints` 는 2026-10-11 추가(plan_26101104 Step 3 · single 서브 hint 자체 발행). 엔진의 계약·어휘가 이 루트에
     #   산다. **트랜잭션 소스에 들어오는 것 ≠ 서브로 가는 것**이다 — 서브로 가는 것은 render_sub_env 가 스테이징에
-    #   복사하는 것뿐이고(HINT_ENGINE_DEPENDENCIES · tool_plane 이 hint-publisher 를 지목할 때만), 색인·카탈로그·
+    #   복사하는 것뿐이고(배달 크레이트의 RepoInput 선언에서 파생 · tool_plane 이 hint-publisher 를 지목할 때만), 색인·카탈로그·
     #   역할 마커는 렌더가 단언으로 막는다(HINT_NEVER_DELIVER). 비추적인 역할 마커는 인덱스 권위라 애초에 여기 없다.
     git -C "$CANONICAL_SRC" ls-files -z -- .claude CLAUDE.md AGENTS.md .agents .codex .gitignore campaigns hints output/multi output/single \
         | git -C "$CANONICAL_SRC" checkout-index -z --stdin --prefix="$TRANSACTIONAL_SRC/"

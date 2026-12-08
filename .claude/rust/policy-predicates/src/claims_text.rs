@@ -1650,10 +1650,10 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C3() -> R {
 
 /// The Rust owners that now carry the A2A/sub-plane behaviour these clauses read (plan_26111615: the `.py` modules
 /// are reference originals pending deletion -- never the evidence).
-pub const RENDER_SUB_ENV_RS: &str = ".claude/skills/terraforming_node/rust/src/render_sub_env.rs";
+pub const RENDER_SUB_ENV_RS: &str = ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs";
 pub const SCAN_NODE_PROBE_RS: &str = ".claude/rust/role-contract/src/scan_node_probe.rs";
-pub const AGENT_CONTROL_RS: &str = ".claude/skills/terraforming_node/rust/src/agent_control.rs";
-pub const RELAY_RS: &str = ".claude/skills/terraforming_node/rust/src/relay.rs";
+pub const AGENT_CONTROL_RS: &str = ".claude/skills/terraforming_node/rust-main/src/agent_control.rs";
+pub const RELAY_RS: &str = ".claude/skills/terraforming_node/rust-main/src/relay.rs";
 
 #[expect(
     non_snake_case,

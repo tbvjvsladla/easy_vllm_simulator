@@ -107,7 +107,7 @@ impl ShellJson {
             .map_err(Into::into)
     }
 
-    pub(crate) fn point_text(text: &Text<'static>) -> Result<Self, LoadError> {
+    pub fn point_text(text: &Text<'static>) -> Result<Self, LoadError> {
         if let Some(text) = text.as_str().map(str::to_owned) {
             return Self::text(&text);
         }
@@ -151,7 +151,7 @@ impl ShellJson {
         }
     }
 
-    pub(crate) fn array(values: Vec<Self>) -> Self {
+    pub fn array(values: Vec<Self>) -> Self {
         if values.iter().all(|value| matches!(value, Self::Native(_))) {
             return Self::Native(Value::Array(
                 values
@@ -170,7 +170,7 @@ impl ShellJson {
         ))
     }
 
-    pub(crate) fn insert(&mut self, key: &str, value: Self) {
+    pub fn insert(&mut self, key: &str, value: Self) {
         let value = match (&mut *self, value) {
             (Self::Native(fields), Self::Native(value)) => {
                 fields[key] = value;
@@ -204,7 +204,7 @@ impl ShellJson {
             .map(|text| text.into_utf8().expect("ASCII record output"))
     }
 
-    pub(crate) fn pretty(&self) -> String {
+    pub fn pretty(&self) -> String {
         match self {
             Self::Native(value) => json::pretty(value),
             Self::Wire(value) => match render(value, Layout::Pretty(2)) {
@@ -214,7 +214,7 @@ impl ShellJson {
         }
     }
 
-    pub(crate) fn sorted_text(mut self, layout: Layout) -> Result<Text<'static>, WriteError> {
+    pub fn sorted_text(mut self, layout: Layout) -> Result<Text<'static>, WriteError> {
         match &mut self {
             Self::Native(value) => {
                 value.sort_all_objects();
@@ -232,7 +232,7 @@ impl ShellJson {
         }
     }
 
-    pub(crate) fn sorted(self, layout: Layout) -> Result<String, String> {
+    pub fn sorted(self, layout: Layout) -> Result<String, String> {
         self.sorted_text(layout)
             .map_err(|_| {
                 if matches!(layout, Layout::Pretty(_)) {
@@ -276,7 +276,7 @@ fn sort_fields(value: &mut Record) {
 }
 
 #[derive(Debug)]
-pub(crate) enum WriteError {
+pub enum WriteError {
     IntegerTooLong,
     TooDeep,
 }
@@ -317,7 +317,7 @@ impl<'a> Field<'a> {
         self.member(key).flatten()
     }
 
-    pub(crate) fn object_len(self) -> Option<usize> {
+    pub fn object_len(self) -> Option<usize> {
         match self {
             Self::Native(Value::Object(fields)) => Some(fields.len()),
             Self::Wire(Record::Object(fields)) => Some(fields.len()),
@@ -325,7 +325,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn object(self) -> Option<impl Iterator<Item = (Cow<'a, str>, Self)>> {
+    pub fn object(self) -> Option<impl Iterator<Item = (Cow<'a, str>, Self)>> {
         let (native, wire) = match self {
             Self::Native(Value::Object(fields)) => (Some(fields), &[][..]),
             Self::Wire(Record::Object(fields)) => (None, fields.as_slice()),
@@ -346,7 +346,7 @@ impl<'a> Field<'a> {
         )
     }
 
-    pub(crate) fn equals_count(self, count: usize) -> bool {
+    pub fn equals_count(self, count: usize) -> bool {
         match self {
             Self::Native(Value::Number(number)) if !number.is_f64() => {
                 number.as_u64() == Some(count as u64)
@@ -446,7 +446,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn repr(self) -> String {
+    pub fn repr(self) -> String {
         match self {
             Self::Native(Value::String(text)) => repr_code_points(text.chars().map(u32::from), 0),
             Self::Native(value) => Record::from(value.clone()).repr(),
@@ -462,7 +462,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn display_utf8(self) -> String {
+    pub fn display_utf8(self) -> String {
         match self {
             Self::Wire(Record::String(text)) => text.as_str().unwrap_or_default().to_owned(),
             _ => self.display(),
@@ -476,7 +476,7 @@ impl<'a> Field<'a> {
         )
     }
 
-    pub(crate) fn integer(self) -> Option<i64> {
+    pub fn integer(self) -> Option<i64> {
         match self {
             Self::Native(Value::Number(number)) => number.as_i64(),
             Self::Wire(Record::Integer(number)) => number.parse().ok(),
@@ -505,14 +505,14 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn to_owned_json(self) -> ShellJson {
+    pub fn to_owned_json(self) -> ShellJson {
         match self {
             Self::Native(value) => ShellJson::Native(value.clone()),
             Self::Wire(value) => ShellJson::Wire(value.clone()),
         }
     }
 
-    pub(crate) fn type_name(self) -> &'static str {
+    pub fn type_name(self) -> &'static str {
         match self {
             Self::Native(Value::Null) => "NoneType",
             Self::Native(Value::Bool(_)) => "bool",
@@ -525,7 +525,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn same_ordered(self, other: Self) -> bool {
+    pub fn same_ordered(self, other: Self) -> bool {
         match (self, other) {
             (Self::Wire(a), Self::Wire(b)) => a == b,
             (Self::Native(a), Self::Wire(b)) | (Self::Wire(b), Self::Native(a)) => {
@@ -549,11 +549,11 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn same_ledger(self, other: Self) -> bool {
+    pub fn same_ledger(self, other: Self) -> bool {
         self.same_unordered(other, true)
     }
 
-    pub(crate) fn same_value(self, other: Self) -> bool {
+    pub fn same_value(self, other: Self) -> bool {
         self.same_unordered(other, false)
     }
 
@@ -611,7 +611,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn less_than(self, other: Self) -> Result<bool, OperationError> {
+    pub fn less_than(self, other: Self) -> Result<bool, OperationError> {
         if let Some(order) = numeric_order(
             self.whole_number().as_ref(),
             self.float(),
@@ -641,7 +641,7 @@ impl<'a> Field<'a> {
         ))
     }
 
-    pub(crate) fn code_point_text(self) -> Option<Text<'static>> {
+    pub fn code_point_text(self) -> Option<Text<'static>> {
         match self {
             Self::Native(Value::String(text)) => Some(Text::from((text).to_string())),
             Self::Wire(Record::String(text)) => Some(code_points(text)),
@@ -698,7 +698,7 @@ fn numeric_order(
     }
 }
 
-pub(crate) fn code_points(text: &Text<'_>) -> Text<'static> {
+pub fn code_points(text: &Text<'_>) -> Text<'static> {
     text.clone().into_owned()
 }
 

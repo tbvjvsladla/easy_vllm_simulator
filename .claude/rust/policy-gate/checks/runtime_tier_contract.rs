@@ -71,7 +71,7 @@ fn repo_with(manifest_tail: &str, task_class: &str) -> Scratch {
 
 fn gate(repo: &Path, args: &[&str]) -> Output {
     Command::new("bash")
-        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .arg(root().join(policy_gate::inputs::COMPLETION_GATE_LAUNCHER.rel))
         .env("COMPLETION_GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
         .args(args)
         .arg("--manifest")
