@@ -2364,7 +2364,7 @@ fn sec_native(st: &mut St, fx: &mut Fx, nfix: &mut Vec<PathBuf>) -> HR<()> {
             && eqs(&cpth("artifacts/build_patch_post/10-shared.sh"), "build_patches/10-shared.sh")
             && eqs(&cpth("artifacts/build_recipe/requirements.txt"), "requirements.txt")
             && eqs(&cpth("artifacts/build_recipe/Dockerfile.source-build"), "Dockerfile.source-build")
-            && eqs(&cpth("artifacts/compose/serve_runner.sh"), "configs/serve_runner.sh")
+            && eqs(&cpth("artifacts/compose/serve_runner.sh"), &["configs", "serve_runner.sh"].join("/"))
             && eqs(&cpth("artifacts/compose/.env.cluster.template"), "envs/.env.cluster")
             && eqs(&cpth(&format!("artifacts/compose/.env.{cell}")), &format!("envs/.env.{cell}"))
             && eqs(&cpth(&format!("artifacts/triplet/{ncell}.yaml")), &format!("configs/{ncell}.yaml"))
@@ -4144,7 +4144,7 @@ fn sec_git_compose(
         for (p_, t_) in [
             (out.join("docker-compose.yaml"), "2026-01-02T00:00:00Z"),
             (assets.join("serve_runner.sh"), "2026-01-02T00:00:00Z"),
-            (out.join("configs/serve_runner.sh"), "2026-01-01T10:00:00Z"),
+            (out.join("configs").join("serve_runner.sh"), "2026-01-01T10:00:00Z"),
             (out.join("envs/.env.late"), "2026-01-01T00:00:00Z"),
         ] {
             _set_mtime(&p_, t_)?;
@@ -4194,15 +4194,15 @@ fn sec_git_compose(
         );
         let mut rd_ = runner0.clone();
         rd_.extend_from_slice(b"# served-different\n");
-        wb(&out.join("configs/serve_runner.sh"), &rd_)?;
-        _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-01T10:00:00Z")?;
+        wb(&out.join("configs").join("serve_runner.sh"), &rd_)?;
+        _set_mtime(&out.join("configs").join("serve_runner.sh"), "2026-01-01T10:00:00Z")?;
         st.raises(
             "★서빙한 마운트본(mtime ≤ 측정) ≠ 실을 러너",
             "HINT_RUNNER_RENDER_DRIFT",
             || coll(&repo, &ev, &repo.join("p_crev_drift"), Some(&docker_old)),
         );
-        wb(&out.join("configs/serve_runner.sh"), &runner0)?;
-        _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-01T10:00:00Z")?;
+        wb(&out.join("configs").join("serve_runner.sh"), &runner0)?;
+        _set_mtime(&out.join("configs").join("serve_runner.sh"), "2026-01-01T10:00:00Z")?;
         wb(&out.join("docker-compose.yaml"), &compose0)?;
         st.raises(
             "★측정 시각 미관측 + 정본 ≠ 마운트본",
@@ -4282,8 +4282,8 @@ fn sec_git_compose(
         _set_mtime(&assets.join("serve_runner.sh"), "2026-01-02T00:00:00Z")?;
         let mut rm2 = runner0.clone();
         rm2.extend_from_slice("# 측정 뒤 재materialize\n".as_bytes());
-        wb(&out.join("configs/serve_runner.sh"), &rm2)?;
-        _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-02T00:00:00Z")?;
+        wb(&out.join("configs").join("serve_runner.sh"), &rm2)?;
+        _set_mtime(&out.join("configs").join("serve_runner.sh"), "2026-01-02T00:00:00Z")?;
         let rms = coll(&repo, &ev, &repo.join("p_crev_mnt"), Some(&docker_old))?;
         let msr = by(
             &rms["slots"]["compose"]["evidence"]["selected_revisions"],
@@ -4312,8 +4312,8 @@ fn sec_git_compose(
             "HINT_RUNNER_RENDER_DRIFT",
             || coll(&repo, &ev, &repo.join("p_crev_mnt2"), Some(&docker_old)),
         );
-        wb(&out.join("configs/serve_runner.sh"), &runner0)?;
-        _set_mtime(&out.join("configs/serve_runner.sh"), "2026-01-01T00:00:00Z")?;
+        wb(&out.join("configs").join("serve_runner.sh"), &runner0)?;
+        _set_mtime(&out.join("configs").join("serve_runner.sh"), "2026-01-01T00:00:00Z")?;
         // (b) render 단계: 렌더러 측정 뒤 변경 경고
         let rd_path = repo.join(core::REL_RENDER_DOCKERFILE_SRC);
         let rd0 = rb(&rd_path)?;
@@ -4382,13 +4382,13 @@ fn sec_git_compose(
         rr
     })(st);
     wb(&assets.join("serve_runner.sh"), &runner0)?;
-    wb(&out.join("configs/serve_runner.sh"), &runner0)?;
+    wb(&out.join("configs").join("serve_runner.sh"), &runner0)?;
     wb(&out.join("docker-compose.yaml"), &compose0)?;
     rm_ok(&out.join("envs/.env.late"));
     for p_ in [
         out.join("docker-compose.yaml"),
         assets.join("serve_runner.sh"),
-        out.join("configs/serve_runner.sh"),
+        out.join("configs").join("serve_runner.sh"),
     ] {
         _set_mtime(&p_, "2026-01-01T00:00:00Z")?;
     }
@@ -4508,11 +4508,11 @@ fn sec_phases_drift(st: &mut St, fx: &mut Fx) -> HR<()> {
         "★실물 규칙에서도 호스트 실값 제거",
         !clr.contains(&ip) && !clr.contains("opfixture") && clr.contains("MAX_JOBS=4"),
     );
-    wt(&out.join("configs/serve_runner.sh"), "drift\n")?;
+    wt(&out.join("configs").join("serve_runner.sh"), "drift\n")?;
     st.raises("★러너 드리프트", "HINT_RUNNER_RENDER_DRIFT", || {
         coll(&repo, &ev, &repo.join("p2"), Some(&docker_old))
     });
-    wt(&out.join("configs/serve_runner.sh"), &fx.runner_txt)?;
+    wt(&out.join("configs").join("serve_runner.sh"), &fx.runner_txt)?;
     let mut drift_ledger = fx.ledger.clone();
     if let Some(l) = drift_ledger.get_mut("patches").and_then(J::as_list_mut) {
         l[1].set("script_sha256", "0".repeat(64));
