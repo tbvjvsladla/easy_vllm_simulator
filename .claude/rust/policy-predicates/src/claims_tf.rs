@@ -681,7 +681,8 @@ fn run_bench_scenario() -> R {
     )?;
     write(
         &root.join("output/single/manifest.yaml"),
-        "topology: single\n",
+        // Initialized: both build fields (a missing one is refused before the gate, plan_26120817 D10).
+        "topology: single\nbuild_method: docker\ndocker_capable: true\n",
     )?;
     // The Flag gate ANSWER is faked (as the original's fake python3 did): the launcher stand-in answers success. The real
     // launcher and the native gate are proven by layer B above / C3 and the owner's shell checks.
@@ -895,6 +896,10 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
         ),
     )?;
     write(&man, "topology: single\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\n")?;
+    // the canonical render takes this bump's resolved.json explicitly (plan_26120817 D5: no default resolution)
+    let canonical_resolved = tmp3.path().join("canonical_resolved.json");
+    write(&canonical_resolved, "{\"vllm_version\": \"0.26.0\", \"torch\": {\"pin\": \"2.11.0\"}, \"ngc_base\": {\"tag\": \"26.05-py3\", \"cuda_version\": \"13.2.1.009\"}, \"build_track\": {\"decision\": \"source-build\"}, \"source_build\": {\"torch_cuda_arch\": \"12.1a\"}}")?;
+    let cr = ps(&canonical_resolved);
     let valid = run(
         &[
             "bash",
@@ -905,6 +910,8 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
             "single",
             "--manifest",
             &m,
+            "--resolved",
+            &cr,
         ],
         None,
         &[],

@@ -528,3 +528,14 @@ wiki-desk	status	state	owned	문서 소유 상태: 서고 소유	fixed	-	.claude
 wiki-desk	status	state	edited	문서 소유 상태: 사람이 고침	fixed	-	.claude/skills/wiki-desk/src/commands.ts:169	-
 wiki-desk	status	state	owned-with-human-keys	문서 소유 상태: 서고 소유 + 사람 키	fixed	-	.claude/skills/wiki-desk/src/commands.ts:197	-
 wiki-desk	status	status	issued	frontmatter 상태: 발행됨	fixed	-	.claude/skills/wiki-desk/checks/frontmatter.check.ts:56	-
+exec	exit	resolve_target_version	3	대상 vLLM 버전 해소 불가(릴리즈 목록 판독 불가·PEP 440 최종 릴리즈 없음) — fail-closed, 사람이 --version 으로 지정(plan_26120817 D1)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/target_version.rs:43	-
+exec	exit	resolve_ngc_tag	5	--candidates·--start 없이 NGC 레지스트리 태그 목록 판독 불가 — fail-closed(HITL --candidates · plan_26120817 D4)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ngc_main.rs:360	-
+exec	exit	resolve_wheel	6	--base-cuda 이하 cuNNN wheel 자산 없음(베이스보다 새 CUDA wheel 미사용 → source-build 제안 · plan_26120817 D8)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/wheel_main.rs:456	-
+upstream-version-watch	verdict	verdict	applied	요구사항 천장 판정: 상류 범위가 천장 밖 버전을 허용 → 그 줄에 천장을 덧붙임	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:67	-
+upstream-version-watch	verdict	verdict	duplicate	요구사항 천장 판정: 상류가 이미 같거나 더 엄격 → 기록만, 미적용	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:68	-
+upstream-version-watch	verdict	verdict	withdrawn	요구사항 천장 판정: 상류 범위 ∩ 천장 = ∅ → 미적용·사유 기록(HITL 없음)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:69	-
+upstream-version-watch	verdict	verdict	not_applicable	요구사항 천장 판정: 대상 버전이 applies_vllm 밖이거나 상류가 패키지를 선언하지 않음	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:70	-
+upstream-version-watch	status	status	active	요구사항 천장 원장 항목: 판정 대상	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:23	-
+upstream-version-watch	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:23	-
+policies	status	status	active	요구사항 천장 원장 항목(.claude/policies/requirements_ceiling_ledger.json): 판정 대상	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-
+policies	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-

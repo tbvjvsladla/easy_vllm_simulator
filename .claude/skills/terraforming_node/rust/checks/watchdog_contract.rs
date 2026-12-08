@@ -57,7 +57,12 @@ fn target_table_and_defaults() {
     ));
     assert!(target::bb_target_match("ghcr.io/org/easy-vllm:1", "x"));
     assert_eq!(target::DEFAULT_FILTER, "@vllm");
-    assert_eq!(target::DEFAULT_THRESH_MIB, 10240);
+    // No default threshold exists any more (plan_26120817 D6'): the node value is manifest host_safety.mem_floor_mib.
+    assert!(!std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hostsafety/target.rs")
+    )
+    .unwrap()
+    .contains("THRESH"));
 }
 
 #[test]
@@ -68,7 +73,12 @@ fn the_three_watchdogs_use_the_one_predicate() {
         daemon_rs.contains("super::target::bb_target_match"),
         "the target selection of all three daemons is daemon::targets"
     );
-    for f in ["mem_watchdog.rs", "eta_watchdog.rs", "thermal_watchdog.rs"] {
+    for f in [
+        "mem_watchdog.rs",
+        "eta_watchdog.rs",
+        "thermal_watchdog.rs",
+        "vram_watchdog.rs",
+    ] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();
         assert!(
             text.contains("daemon::targets("),
@@ -94,6 +104,7 @@ fn new_executables_make_no_forbidden_call() {
         "drop_caches.rs",
         "target.rs",
         "watchdog_cli.rs",
+        "vram_watchdog.rs",
     ] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();
         for forbidden in [
@@ -126,12 +137,14 @@ fn new_executables_make_no_forbidden_call() {
         .collect();
     assert_eq!(
         starts.len(),
-        3,
-        "daemon.rs starts docker in three places (list, list by name, kill): {starts:?}"
+        5,
+        "daemon.rs starts docker in four places (list, list by name, kill, top) and nvidia-smi in one (the VRAM watchdog's query): {starts:?}"
     );
     assert!(
-        starts.iter().all(|l| l.contains("Command::new(docker)")),
-        "the only program started is docker: {starts:?}"
+        starts
+            .iter()
+            .all(|l| l.contains("Command::new(docker)") || l.contains("Command::new(nvidia_smi)")),
+        "the only programs started are docker and nvidia-smi: {starts:?}"
     );
     assert!(
         daemon_rs.contains(".arg(\"kill\")"),
@@ -143,6 +156,8 @@ fn new_executables_make_no_forbidden_call() {
 
 fn eta_params() -> Params {
     let mut p = Params::fallback();
+    // the band the emitter writes from the manifest; the GB10 main manifest floor (a test input, plan_26120817 D12)
+    p.abs_band_mib = Some(10240);
     p.decl_margin_mib = Some(8192);
     p.decl_min_ceiling_mib = Some(16384);
     p
@@ -157,7 +172,6 @@ fn fallback_constants_agree_with_the_rule_owner() {
     assert_eq!(f.runway_ms, (runway * 1000.0).round() as i64);
     for (k, want) in [
         ("hard_floor_mib", f.hard_floor_mib),
-        ("abs_band_mib", f.abs_band_mib),
         ("min_rate_mib_s", f.min_rate_mib_s),
     ] {
         let (_, v) = blackbox_eta::DEFAULTS
@@ -174,6 +188,10 @@ fn fallback_constants_agree_with_the_rule_owner() {
     assert_eq!(
         f.max_rate_mib_s, 0,
         "a missing file must leave the dual rule off (the stricter direction)"
+    );
+    assert_eq!(
+        f.abs_band_mib, None,
+        "the band has no built-in value: it is the manifest floor the emitter writes (plan_26120817 D12)"
     );
 }
 
@@ -319,7 +337,7 @@ fn settings(text: &str) -> Vec<(String, String)> {
 
 #[test]
 fn parameter_file_is_read_not_executed() {
-    let s = settings("# comment\nBB_HARD_FLOOR_MIB=3072.5\nBB_MAX_RATE_MIB_S=15576\nBB_DECL_MARGIN_MIB=3072\nBB_DECL_MIN_CEILING_MIB=8192\nBB_AGENT_NOTIFY_S=900\n_CANARY=$(touch /nonexistent/x)\nBB_TP_UNCALIBRATED=\"a b\"\n");
+    let s = settings("# comment\nBB_HARD_FLOOR_MIB=3072.5\nBB_MAX_RATE_MIB_S=15576\nBB_ABS_BAND_MIB=9216\nBB_DECL_MARGIN_MIB=3072\nBB_DECL_MIN_CEILING_MIB=8192\nBB_AGENT_NOTIFY_S=900\n_CANARY=$(touch /nonexistent/x)\nBB_TP_UNCALIBRATED=\"a b\"\n");
     let (p, bad) = Params::load(&s, &|_| None);
     assert!(bad.is_empty());
     assert_eq!(
@@ -327,6 +345,18 @@ fn parameter_file_is_read_not_executed() {
         "the whole part of a fractional value"
     );
     assert_eq!(p.max_rate_mib_s, 15576);
+    assert_eq!(p.abs_band_mib, Some(9216), "the band is the file's value");
+    let (nb, bad) = Params::load(&settings("BB_MAX_RATE_MIB_S=15576\n"), &|_| None);
+    assert!(bad.is_empty());
+    assert_eq!(
+        (nb.abs_band_mib, nb.max_rate_mib_s),
+        (None, 0),
+        "a file without the band switches the dual rule off instead of inventing one"
+    );
+    assert!(
+        eta::trip_now(&nb, NO_CEILING, 50772, 21943).0,
+        "without the band the fast drop is judged by the plain (stricter) rule"
+    );
     assert_eq!(
         (p.decl_margin_mib, p.decl_min_ceiling_mib),
         (Some(3072), Some(8192))
@@ -828,6 +858,17 @@ fn mem_watchdog_rejects_malformed_arguments() {
         vec!["myfilter", "10240", "2", "--pgid", "5"],
         vec!["--self-test", "extra"],
         vec!["x", "notanumber"],
+        // A given value out of range is a usage error, never a silent default (plan_26120817 stage 0).
+        vec!["@vllm", "99999999999999999999", "1"],
+        vec!["@vllm", "10240", "99999999999999999999999"],
+        vec![
+            "--pgid",
+            "12345",
+            "--starttime",
+            "5",
+            "--thresh-mib",
+            "99999999999999999999",
+        ],
     ] {
         assert_eq!(exit_code(&args), Some(2), "{args:?}");
     }
@@ -839,22 +880,34 @@ fn mem_watchdog_self_test_passes() {
 }
 
 #[test]
-fn mem_watchdog_defaults_come_from_the_predicate_module() {
+fn mem_watchdog_threshold_has_no_default() {
+    // The threshold is the node's manifest host_safety.mem_floor_mib, passed by every caller (plan_26120817 D6'); an
+    // omitted or zero one is a usage error, never a silent number. The value 8192 below is a fixture, not a node's.
     let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let c = mw::parse(&argv(&[])).unwrap().unwrap();
+    for omitted in [
+        &[][..],
+        &["@vllm"][..],
+        &["--pgid", "12345", "--starttime", "77"][..],
+        &["@vllm", "0", "1"][..],
+    ] {
+        assert_eq!(mw::parse(&argv(omitted)).err(), Some(2), "{omitted:?}");
+    }
+    let c = mw::parse(&argv(&["@vllm", "8192", "1"])).unwrap().unwrap();
     assert_eq!(
         (c.filter.as_str(), c.thresh_mib, c.interval_s),
-        ("@vllm", 10240, 1)
+        ("@vllm", 8192, 1),
+        "the argument shape of the resident unit"
     );
-    let c = mw::parse(&argv(&["@vllm", "10240", "1"])).unwrap().unwrap();
-    assert_eq!(
-        (c.filter.as_str(), c.thresh_mib, c.interval_s),
-        ("@vllm", 10240, 1),
-        "the arguments of the resident unit"
-    );
-    let c = mw::parse(&argv(&["--pgid", "12345", "--starttime", "77"]))
-        .unwrap()
-        .unwrap();
+    let c = mw::parse(&argv(&[
+        "--pgid",
+        "12345",
+        "--starttime",
+        "77",
+        "--thresh-mib",
+        "8192",
+    ]))
+    .unwrap()
+    .unwrap();
     assert_eq!(
         c.kind,
         mw::Kind::Pgid {
@@ -862,14 +915,13 @@ fn mem_watchdog_defaults_come_from_the_predicate_module() {
             starttime: "77".into()
         }
     );
-    assert_eq!((c.filter.as_str(), c.thresh_mib), ("pgid:12345", 10240));
+    assert_eq!((c.filter.as_str(), c.thresh_mib), ("pgid:12345", 8192));
 }
 
 #[test]
 fn mem_watchdog_normalizes_empty_positional_filter() {
     for (args, expected) in [
-        (&[][..], target::DEFAULT_FILTER),
-        (&[""][..], target::DEFAULT_FILTER),
+        (&["", "2048"][..], target::DEFAULT_FILTER),
         (&["", "2048", "3"][..], target::DEFAULT_FILTER),
         (&["serve-custom", "2048", "3"][..], "serve-custom"),
     ] {
@@ -1161,7 +1213,7 @@ fn mem_watchdog_pgid_mode_ends_by_itself_when_the_leader_goes() {
     let (bin, _) = fake_docker(&s.0, 0);
     let target = Group::spawn(false);
     let out = s.0.join("end.log");
-    let args = pgid_args(&target, &["--thresh-mib", "0", "--interval-s", "1"]);
+    let args = pgid_args(&target, &["--thresh-mib", "1", "--interval-s", "1"]);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut child = spawn_daemon(&mem_bin(), &argv, &[], &bin, &out);
     assert!(wait_for(&out, "start filter='pgid:", 100));
@@ -1193,7 +1245,7 @@ fn mem_watchdog_refuses_to_arm_on_a_wrong_target() {
             "--starttime".into(),
             "1".into(),
             "--thresh-mib".into(),
-            "0".into(),
+            "1".into(),
         ],
         vec![
             "--pgid".to_string(),
@@ -1201,7 +1253,7 @@ fn mem_watchdog_refuses_to_arm_on_a_wrong_target() {
             "--starttime".into(),
             wrong,
             "--thresh-mib".into(),
-            "0".into(),
+            "1".into(),
         ],
     ] {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1602,4 +1654,127 @@ fn the_eta_and_thermal_launchers_pass_the_sub_command_and_keep_their_names() {
         assert_eq!(argv[1], sub, "{argv:?}");
         assert_eq!(stop_with_term(child), Some(143));
     }
+}
+
+// ── the discrete-only VRAM watchdog (plan_26120817 D6''' · 라이브 미검증, fixtures only) ─────────────────────────
+
+#[test]
+fn vram_watchdog_self_test_passes_and_says_it_is_unproven_live() {
+    let o = exec_gate::output(
+        Command::new(env!("CARGO_BIN_EXE_blackbox_watchdog"))
+            .args(["vram", "--self-test"])
+            .stdin(Stdio::null()),
+    );
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("정상 전량 선할당(gmu 1.0 · extensible KV) = 비발동"),
+        "{text}"
+    );
+    assert!(text.contains("라이브 미검증"), "{text}");
+    assert!(!text.contains("[FAIL]"), "{text}");
+}
+
+#[test]
+fn vram_watchdog_refuses_to_arm_without_its_manifest_inputs() {
+    let s = scratch();
+    let write = |name: &str, text: &str| {
+        let p = s.0.join(name);
+        std::fs::write(&p, text).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    let unified = write("unified.yaml", "gpu_memory_model: unified\n");
+    let required = write(
+        "required.yaml",
+        "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: __REQUIRED__\n  vram_margin_source: \"underivable(x)\"\n",
+    );
+    let unknown = write("unknown.yaml", "gpu_memory_model: unknown\n");
+    let ok = write(
+        "ok.yaml",
+        "gpu_memory_model: discrete\nhost_safety:\n  vram_margin_mib: 1024\n  vram_margin_source: \"fixture\"\n",
+    );
+    for args in [
+        vec!["vram", "@vllm"],
+        vec![
+            "vram",
+            "--manifest",
+            &unified,
+            "--gmu",
+            "0.9",
+            "--budget-source",
+            "x",
+            "@vllm",
+        ],
+        vec![
+            "vram",
+            "--manifest",
+            &required,
+            "--gmu",
+            "0.9",
+            "--budget-source",
+            "x",
+            "@vllm",
+        ],
+        vec![
+            "vram",
+            "--manifest",
+            &unknown,
+            "--gmu",
+            "0.9",
+            "--budget-source",
+            "x",
+            "@vllm",
+        ],
+        // the budget is the engine log's applied value: none, two or no source is refused
+        vec!["vram", "--manifest", &ok, "--budget-source", "x", "@vllm"],
+        vec![
+            "vram",
+            "--manifest",
+            &ok,
+            "--gmu",
+            "0.9",
+            "--budget-mib",
+            "100",
+            "--budget-source",
+            "x",
+            "@vllm",
+        ],
+        vec!["vram", "--manifest", &ok, "--gmu", "0.9", "@vllm"],
+    ] {
+        let o = exec_gate::output(
+            Command::new(env!("CARGO_BIN_EXE_blackbox_watchdog"))
+                .args(&args)
+                .stdin(Stdio::null()),
+        );
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    // a readable manifest and budget, but nvidia-smi gives no answer: the watchdog does not arm (no silent pass)
+    let empty_path = s.0.join("nopath");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let o = exec_gate::output(
+        Command::new(env!("CARGO_BIN_EXE_blackbox_watchdog"))
+            .args([
+                "vram",
+                "--manifest",
+                &ok,
+                "--gmu",
+                "0.9",
+                "--budget-source",
+                "fixture",
+                "@vllm",
+            ])
+            .env("PATH", &empty_path)
+            .stdin(Stdio::null()),
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }

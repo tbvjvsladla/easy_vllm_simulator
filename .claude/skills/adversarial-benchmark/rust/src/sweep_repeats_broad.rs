@@ -73,6 +73,9 @@ fn cell_head(state: &Path, key: &str, config: &str) -> Vec<OsString> {
         "fixture",
         "--bench-budget-mib",
         "4096",
+        // A declared GuideLLM version: the self-test never queries the network (D7 · plan_26120817).
+        "--tool-version",
+        "0.0.0-selftest",
     ]));
     words
 }
@@ -555,6 +558,9 @@ impl Program<'_, '_> {
             &[
                 "--tool",
                 "guidellm",
+                // A declared version: the self-test never queries the network (D7 · plan_26120817).
+                "--tool-version",
+                "0.0.0-selftest",
                 "--bench-budget-mib",
                 "4096",
                 "--backend",
@@ -801,7 +807,7 @@ impl Program<'_, '_> {
         self.sb.clear_events();
         write_str(
             &self.sb.root().join("output/multi/manifest.yaml"),
-            "topology: multi\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n    host: 192.0.2.10\n  - role: sub\n    host: 192.0.2.11\n",
+            "topology: multi\nbuild_method: docker\ndocker_capable: true\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nnodes:\n  - role: main\n    host: 192.0.2.10\n  - role: sub\n    host: 192.0.2.11\n",
         )?;
         self.sb.config("cfg-m", "multi")?;
         let mut words = arguments(&[
@@ -810,6 +816,9 @@ impl Program<'_, '_> {
             "multi",
             "--tool",
             "guidellm",
+            // A declared version: the self-test never queries the network (D7 · plan_26120817).
+            "--tool-version",
+            "0.0.0-selftest",
             "--bench-budget-mib",
             "4096",
             "--backend",
@@ -1146,6 +1155,9 @@ impl Program<'_, '_> {
             "multi",
             "--tool",
             "guidellm",
+            // A declared version: the self-test never queries the network (D7 · plan_26120817).
+            "--tool-version",
+            "0.0.0-selftest",
             "--bench-budget-mib",
             "4096",
             "--backend",

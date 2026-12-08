@@ -26,7 +26,7 @@ const SUB_INSTALLER: &str = ".claude/runtime/node_blackbox/install_node_blackbox
 const CONTRACT: [(&str, &[&str]); 2] = [
     (
         "install_node_blackbox.sh",
-        &["--apply", "--level", "L1", "L2", "L3"],
+        &["--apply", "--level", "L1", "L2", "L3", "--manifest"],
     ),
     ("verify_node_blackbox.sh", &["--check", "--post-crash"]),
 ];
@@ -223,16 +223,20 @@ pub fn render(
         }
         let sub = multi && *node == "서브";
         let installer = if sub { SUB_INSTALLER } else { INSTALLER };
+        // the node manifest: the ETA band is its host_safety.mem_floor_mib (plan_26120817 D12 · the installer requires it)
+        let manifest = format!("output/{topology}/manifest.yaml");
         for lv in levels {
             step += 1;
             add(&format!("#### 단계 {step} — {lv} 적용 ({node})"));
             add("");
             add("```bash");
             add("# 먼저 dry-run 으로 무엇을·왜 바꾸는지 확인한다 (기본이 dry-run)");
-            add(&format!("sudo bash {installer} --level {lv}"));
+            add(&format!("sudo bash {installer} --level {lv} --manifest {manifest}"));
             add("");
             add("# 확인했으면 적용");
-            add(&format!("sudo bash {installer} --apply --level {lv}"));
+            add(&format!(
+                "sudo bash {installer} --apply --level {lv} --manifest {manifest}"
+            ));
             add("```");
             add("");
             add("- **성공 판정**: 종료코드 `0`. dry-run 출력의 변경 목록과 적용 결과가 일치.");

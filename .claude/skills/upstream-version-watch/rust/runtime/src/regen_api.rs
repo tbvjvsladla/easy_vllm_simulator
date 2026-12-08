@@ -3,8 +3,9 @@
 //!
 //! **Request** (one JSON object per line, exactly these members): `schema` (the schema string), `id` (a string), `operation`
 //! (`regen_requirements.parse_requires | wheel_metadata | from_wheel_url | installed_metadata | from_installed`), `args_dto` (list DTO),
-//! `kwargs_dto` (dict DTO), `globals` (`{BASE_PROVIDED: set DTO, KNOWN_INCOMPAT: ordered dict DTO}`, which must equal the source's own constants: they are
-//! never replaced). Arguments are bound as CPython binds them. Any other member, or a malformed value, is a `request_error`.
+//! `kwargs_dto` (dict DTO), `globals` (`{BASE_PROVIDED: set DTO}`, which must equal the module constant: it is never replaced). The requirement
+//! ceilings are not a module constant: `parse_requires` judges against the tracked ledger (`ceiling_ledger`), loaded per call (an unreadable ledger is a
+//! `RuntimeError`), and returns `(lines, judgments)` where each judgment is a dict `{package, ceiling, upstream, verdict, reason}`. Arguments are bound as CPython binds them. Any other member, or a malformed value, is a `request_error`.
 //!
 //! **Record**: `schema`, `id`, `kind`, `phase`, `owner_call_attempted`, `stdout`, `stderr` (the BUSINESS streams: empty, none of these functions prints)
 //! and `provenance`, plus per `kind`: `value` (`args_after`, `kwargs_after`, `globals_after`, `value`, `return_aliases` always empty),
@@ -25,7 +26,8 @@ use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::{Dial, PyException, UreqDialer};
 use crate::installed_dist::{InstalledError, InstalledProfile};
 use crate::regen_flow::{read_installed_metadata, read_wheel_metadata, FlowError};
-use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED, KNOWN_INCOMPAT};
+use crate::ceiling_ledger::{Judgment, Ledger};
+use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED};
 use crate::tempdir::{Provenance, TempBase};
 use crate::wheel_api::exception_row;
 
@@ -104,6 +106,8 @@ pub struct ApiEnvironment<'a> {
     pub dialer: &'a dyn Dial,
     pub pythonpath: Option<std::ffi::OsString>,
     pub base: Option<TempBase>,
+    /// The ceiling ledger `parse_requires` judges against (`None`: the tracked ledger above the running executable).
+    pub ceiling_ledger: Option<std::path::PathBuf>,
     resolved_base: RefCell<Option<TempBase>>,
 }
 
@@ -119,6 +123,7 @@ impl<'a> ApiEnvironment<'a> {
             dialer,
             pythonpath,
             base,
+            ceiling_ledger: None,
             resolved_base: RefCell::new(None),
         }
     }
@@ -136,7 +141,7 @@ impl<'a> ApiEnvironment<'a> {
     }
 }
 
-/// The source's module constants as the DTO the saved originals write.
+/// The module constant as the DTO the saved originals write.
 fn canonical_globals() -> Record {
     let members = BASE_PROVIDED
         .iter()
@@ -149,16 +154,8 @@ fn canonical_globals() -> Record {
         typed: SpecialKind::Set(members),
         identity: None,
     });
-    let mut incompat = ArgumentMap::new();
-    for (name, ceiling) in KNOWN_INCOMPAT {
-        incompat.set(name, Argument::str(ceiling));
-    }
     let mut globals = Record::Object(Vec::new());
     globals.set("BASE_PROVIDED", encode_record(&set).unwrap_or(Record::Null));
-    globals.set(
-        "KNOWN_INCOMPAT",
-        encode_record(&Argument::Dict(incompat)).unwrap_or(Record::Null),
-    );
     globals
 }
 
@@ -263,7 +260,7 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
     };
     if let Some(globals) = members.get("globals") {
         if *globals != canonical_globals() {
-            return Err(request_error(id, "globals must equal the source's BASE_PROVIDED set and KNOWN_INCOMPAT dict (output DTO form): the constants are never replaced"));
+            return Err(request_error(id, "globals must equal the BASE_PROVIDED set (output DTO form): the constant is never replaced"));
         }
     }
     let (args, kwargs) = decode_optional_record_call(&members)
@@ -299,6 +296,20 @@ impl From<FlowError> for Ended {
 
 fn texts(items: Vec<String>) -> Argument {
     Argument::List(items.into_iter().map(|text| Argument::str(&text)).collect())
+}
+
+/// One judgment as the dict the service returns.
+fn judgment_value(judgment: &Judgment) -> Argument {
+    let mut map = ArgumentMap::new();
+    map.set("package", Argument::str(&judgment.package));
+    map.set("ceiling", Argument::str(&judgment.ceiling));
+    map.set(
+        "upstream",
+        judgment.upstream.as_deref().map_or(Argument::None, Argument::str),
+    );
+    map.set("verdict", Argument::str(judgment.verdict.word()));
+    map.set("reason", Argument::str(&judgment.reason));
+    Argument::Dict(map)
 }
 
 fn installed_profile(environment: &ApiEnvironment<'_>) -> Result<InstalledProfile, Ended> {
@@ -338,13 +349,26 @@ fn run(
         Ended::Value(value)
     };
     match operation {
-        Operation::ParseRequires => match parse_requires(&bound[0], &bound[1]) {
-            Ok(parsed) => Ended::Value(Argument::Tuple(vec![
-                texts(parsed.lines),
-                texts(parsed.applied),
-            ])),
-            Err(error) => Ended::Exception(error),
-        },
+        Operation::ParseRequires => {
+            let ledger = match Ledger::resolve_path(environment.ceiling_ledger.as_deref())
+                .and_then(|path| Ledger::load(&path))
+            {
+                Ok(ledger) => ledger,
+                Err(message) => {
+                    return Ended::Exception(Box::new(crate::py_errors::builtin(
+                        recipe_runtime::error::ErrorKind::Runtime,
+                        &message,
+                    )))
+                }
+            };
+            match parse_requires(&bound[0], &bound[1], &ledger) {
+                Ok(parsed) => Ended::Value(Argument::Tuple(vec![
+                    texts(parsed.lines),
+                    Argument::List(parsed.judgments.iter().map(judgment_value).collect()),
+                ])),
+                Err(error) => Ended::Exception(error),
+            }
+        }
         Operation::WheelMetadata | Operation::FromWheelUrl => {
             let base = match environment.temp_base() {
                 Ok(base) => base,
@@ -492,26 +516,35 @@ mod tests {
     }
 
     #[test]
-    fn parse_requires_returns_the_two_lists_as_a_tuple_and_echoes_the_constants() {
+    fn parse_requires_returns_the_lines_and_the_judgments_and_echoes_the_constant() {
         let (fetch, dialer) = (FetchEnvironment::default(), UreqDialer::unbounded());
         let env = environment(&fetch, &dialer, None, None);
         let row = ask(
             &line(
                 "a",
                 "parse_requires",
-                r#"["list",[["list",[["str","fastapi>=1"],["str","numpy"]]],["none"]]]"#,
+                r#"["list",[["list",[["str","fastapi>=0.1"],["str","numpy"]]],["str","0.34.0"]]]"#,
             ),
             &env,
         );
         assert_eq!(member(&row, "kind"), &string("value"));
+        let ledger = Ledger::load(&Ledger::resolve_path(None).unwrap()).unwrap();
+        let filtered = crate::ceiling_ledger::filter(&["fastapi>=0.1".to_owned()], "0.34.0", &ledger).unwrap();
+        assert_eq!(filtered.lines, ["fastapi>=0.1,<0.137.0"]);
         assert_eq!(
             member(&row, "value"),
             &encode_record(&Argument::Tuple(vec![
-                texts(vec!["fastapi>=1,<0.137.0".to_owned()]),
-                texts(vec!["fastapi<0.137.0".to_owned()])
+                texts(filtered.lines.clone()),
+                Argument::List(filtered.judgments.iter().map(judgment_value).collect()),
             ]))
             .unwrap()
         );
+        // a version that is not text is the TypeError of the new contract (the ceiling range needs the target)
+        let typed = ask(
+            &line("a2", "parse_requires", r#"["list",[["list",[]],["none"]]]"#),
+            &env,
+        );
+        assert_eq!(member(&typed, "kind"), &string("exception"));
         assert_eq!(member(&row, "globals_after"), &canonical_globals());
         assert_eq!(member(&row, "return_aliases"), &Record::Array(Vec::new()));
         let provenance = member(&row, "provenance");
@@ -546,7 +579,7 @@ mod tests {
             r#"{"schema":"regen_requirements-api/1","id":"x","operation":"regen_requirements.main"}"#.to_string(),
             r#"{"schema":"regen_requirements-api/1","id":"x","operation":"regen_requirements.from_installed","extra":1}"#.to_string(),
             r#"{"schema":"regen_requirements-api/1","id":7,"operation":"regen_requirements.from_installed"}"#.to_string(),
-            r#"{"schema":"regen_requirements-api/1","id":"x","operation":"regen_requirements.from_installed","globals":{"BASE_PROVIDED":["set",[]],"KNOWN_INCOMPAT":["dict",[]]}}"#.to_string(),
+            r#"{"schema":"regen_requirements-api/1","id":"x","operation":"regen_requirements.from_installed","globals":{"BASE_PROVIDED":["set",[]]}}"#.to_string(),
         ] {
             let row = ask(&bad, &env);
             assert_eq!(member(&row, "kind"), &string("request_error"), "{bad}");

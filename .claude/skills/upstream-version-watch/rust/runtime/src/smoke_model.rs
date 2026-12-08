@@ -503,14 +503,36 @@ fn ram_gate(
     }
     let mut host = GateHost(System::new());
     let tp_v = integer(tp as i64);
-    let floor = integer(10240);
+    // The floor is the node manifest's watchdog threshold (single owner · no default, plan_26120817 D12). A manifest
+    // without it is a configuration failure (exit 3), never a skipped gate.
+    let manifest_path = base.join("manifest.yaml");
+    let floor_read = std::fs::read(&manifest_path)
+        .map_err(|e| format!("{} 판독 실패: {e}", manifest_path.display()))
+        .and_then(|bytes| {
+            agent_runtime_support::yaml::from_slice(&bytes)
+                .map_err(|e| format!("{} YAML 판독 실패: {e:?}", manifest_path.display()))
+        })
+        .and_then(|manifest| role_contract::host_safety_floor::read_mem_floor_mib(&manifest));
+    let (floor_mib, floor_source) = match floor_read {
+        Ok(found) => found,
+        Err(why) => {
+            err(&format!(
+                "[NAS-check] FAIL: 로드-전 RAM 게이트 하한을 정할 수 없다 — {why}\n"
+            ));
+            return Ok(Some(3));
+        }
+    };
+    err(&format!(
+        "[NAS-check] RAM 게이트 하한 floor={floor_mib}MiB (출처 manifest host_safety.mem_floor_mib · {floor_source})\n"
+    ));
+    let floor = integer(i64::try_from(floor_mib).unwrap_or(i64::MAX));
     let auto_drop = Record::Bool(!native);
     let res = memory::gate(
         &mut host,
         &GateArguments {
             checkpoint_bytes: &ckpt_gate,
             tp: &tp_v,
-            floor_mib: &floor,
+            floor_mib: Some(&floor),
             auto_drop: &auto_drop,
             log: LogChoice::Default,
         },

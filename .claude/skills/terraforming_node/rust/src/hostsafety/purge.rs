@@ -252,6 +252,8 @@ pub fn run(a: Args) -> i32 {
     }
     let unit = format!("{}/{}", units::UNIT_DIR, units::MEMWATCH_UNIT);
     rm_step(&mut ctx, &[&unit, units::MEMWATCH_BIN]);
+    // the discrete-only VRAM watchdog copy (placed by host-safety on discrete nodes; absent elsewhere)
+    rm_step(&mut ctx, &[units::VRAMWATCH_BIN]);
     ctx.cmd(&["systemctl", "daemon-reload"]);
     ctx.cmd(&["systemctl", "reset-failed"]);
 
@@ -466,6 +468,7 @@ pub fn run(a: Args) -> i32 {
     for (what, p) in [
         ("memwatch 유닛", unit.as_str()),
         ("memwatch 바이너리", units::MEMWATCH_BIN),
+        ("vramwatch 바이너리", units::VRAMWATCH_BIN),
         ("drop-caches 헬퍼", units::DROP_HELPER),
         ("sudoers 엔트리", units::SUDOERS_FRAGMENT),
         ("earlyoom 설정", "/etc/default/earlyoom"),

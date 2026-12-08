@@ -228,9 +228,11 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
                 member(meta, "quantization").text_is("fp8")
                     && member(meta, "quantization_source").text_is("measured(engine log)")
                     && member(meta, "gpu_key").text_is("GB10")
-                    && member(meta, "vllm_version").text_is("9.9.9")
+                    // The engine's own report (v0.9.9) beats the image line (9.9.9): measured > declared.
+                    && member(meta, "vllm_version").text_is("0.9.9")
+                    && member(meta, "vllm_version_source").text_is("measured(engine log 자기보고)")
                     && member(meta, "model").text_is("acme-7b"),
-                "measured beats declared, the GPU key and the model axis are derived, the version comes from the image line",
+                "measured beats declared, the GPU key and the model axis are derived, the version is the engine log's own report",
             );
             expect(
                 member(index, "truncated").repr() == "['level 2 truncated: run_bench exit 1']",

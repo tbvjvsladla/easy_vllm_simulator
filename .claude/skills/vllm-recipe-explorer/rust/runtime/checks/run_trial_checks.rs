@@ -8,7 +8,9 @@ use std::os::unix::ffi::OsStrExt;
 
 const CANDIDATE: &str = r#"{"model_path_container":"/app/models/x","served_model_name":"m","max_model_len":4096,"batch":8,"max_num_batched_tokens":8192,"gpu_memory_utilization":0.9,"enforce_eager":true,"quantization":"None","moe_backend":"Auto","kv_cache_memory_bytes":1073741824,"kv_cache_quant":"fp8","tool_call_parser":"hermes","reasoning_parser":"r","model_capabilities":{"tool_call":true},"attention_backend":"FLASHINFER","extra_env":{"A":1},"serve_env":{"Z":"1","B":2}}"#;
 
-const EXPECTED: &str = r#"docker run -d --name cn --runtime nvidia --ipc host --ulimit memlock=-1 --oom-score-adj 800 -p 8903:8903 -v /mnt/m:/app/models:ro -e MAX_JOBS=4 -e VLLM_ATTENTION_BACKEND=FLASHINFER -e A=1 -e B=2 -e Z=1 img vllm serve /app/models/x --served-model-name m --max-model-len 4096 --max-num-seqs 8 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.9 --enforce-eager --kv-cache-memory-bytes 1073741824 --kv-cache-dtype fp8 --enable-auto-tool-choice --tool-call-parser hermes --host 0.0.0.0 --port 8903"#;
+// Rebaselined (plan_26120817 stage 2): the attention backend is the `--attention-backend` engine flag — vLLM v0.13.0 added it
+// and v0.15.0 stopped reading `VLLM_ATTENTION_BACKEND`, so the original `-e VLLM_ATTENTION_BACKEND=` had no effect on any pinned vLLM.
+const EXPECTED: &str = r#"docker run -d --name cn --runtime nvidia --ipc host --ulimit memlock=-1 --oom-score-adj 800 -p 8903:8903 -v /mnt/m:/app/models:ro -e MAX_JOBS=4 -e A=1 -e B=2 -e Z=1 img vllm serve /app/models/x --served-model-name m --max-model-len 4096 --max-num-seqs 8 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.9 --attention-backend FLASHINFER --enforce-eager --kv-cache-memory-bytes 1073741824 --kv-cache-dtype fp8 --enable-auto-tool-choice --tool-call-parser hermes --host 0.0.0.0 --port 8903"#;
 
 fn docker_cmd(candidate: &Map<String, Value>, image: &OsStr) -> Vec<OsString> {
     let mut warnings = Vec::new();

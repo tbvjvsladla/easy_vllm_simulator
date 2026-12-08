@@ -40,7 +40,9 @@ pub struct Params {
     pub debounce_n: i64,
     pub min_rate_mib_s: i64,
     pub max_rate_mib_s: i64,
-    pub abs_band_mib: i64,
+    /// The dual rule's band: the node floor `blackbox_eta --emit-params` wrote from the manifest (`BB_ABS_BAND_MIB`,
+    /// plan_26120817 D12). It has no built-in value: `None` switches the dual rule off (the stricter direction).
+    pub abs_band_mib: Option<i64>,
     /// `None` = the parameter file did not give it; a declaration is then not interpreted.
     pub decl_margin_mib: Option<i64>,
     pub decl_min_ceiling_mib: Option<i64>,
@@ -55,7 +57,7 @@ impl Params {
             debounce_n: 3,
             min_rate_mib_s: 1,
             max_rate_mib_s: 0,
-            abs_band_mib: 10240,
+            abs_band_mib: None,
             decl_margin_mib: None,
             decl_min_ceiling_mib: None,
             expiring_s: 900,
@@ -83,7 +85,17 @@ impl Params {
         num("BB_DEBOUNCE_N", &mut p.debounce_n);
         num("BB_MIN_RATE_MIB_S", &mut p.min_rate_mib_s);
         num("BB_MAX_RATE_MIB_S", &mut p.max_rate_mib_s);
-        num("BB_ABS_BAND_MIB", &mut p.abs_band_mib);
+        if let Some(v) = daemon::setting(settings, "BB_ABS_BAND_MIB") {
+            match daemon::whole_part(v) {
+                Some(n) => p.abs_band_mib = Some(n),
+                None => bad.push("BB_ABS_BAND_MIB".to_string()),
+            }
+        }
+        // A ceiling without a band cannot be judged by the dual rule: switch it off (the plain rule kills more).
+        // (announced by `main_with` as BAND-ABSENT; never filled in with a number).
+        if p.abs_band_mib.is_none() {
+            p.max_rate_mib_s = 0;
+        }
         let from = |key: &str| {
             daemon::setting(settings, key)
                 .map(str::to_string)
@@ -111,8 +123,8 @@ pub fn trip_now(p: &Params, ceiling: i64, mem: i64, rate: i64) -> (bool, &'stati
     if mem > ceiling {
         return (false, "arm_ceiling");
     }
-    if p.max_rate_mib_s > 0 && rate >= p.max_rate_mib_s {
-        return (mem <= p.abs_band_mib, "abs_band");
+    if let (true, Some(band)) = (p.max_rate_mib_s > 0 && rate >= p.max_rate_mib_s, p.abs_band_mib) {
+        return (mem <= band, "abs_band");
     }
     (mem * 1000 <= rate * p.runway_ms, "eta")
 }
@@ -414,24 +426,23 @@ fn run_loop(w: &mut Watch) -> i32 {
         }
         let p = &w.params;
         // The dual rule holds a trip the plain rule would have fired; that hold is recorded once per episode.
-        if p.max_rate_mib_s > 0
-            && rate >= p.max_rate_mib_s
-            && mem > p.abs_band_mib
-            && mem > p.hard_floor_mib
-        {
+        let held_band = p.abs_band_mib.filter(|band| {
+            p.max_rate_mib_s > 0 && rate >= p.max_rate_mib_s && mem > *band && mem > p.hard_floor_mib
+        });
+        if let Some(band) = held_band {
             if !highrate_ep {
                 highrate_ep = true;
                 println!(
                     "{P} HIGHRATE-HOLD mem={mem}MiB rate={rate}MiB/s ≥ 상한 {} — 밴드({}MiB) 위라 보류. 옛 규칙이었으면 트립했다. {}",
                     p.max_rate_mib_s,
-                    p.abs_band_mib,
+                    band,
                     daemon::ts()
                 );
                 w.event(
                     "watchdog_highrate_hold",
                     &format!(
                         "\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"max_rate_mib_s\":{},\"abs_band_mib\":{},\"legacy_rule_would_trip\":true",
-                        p.max_rate_mib_s, p.abs_band_mib
+                        p.max_rate_mib_s, band
                     ),
                 );
             }
@@ -608,11 +619,18 @@ pub fn main_with(args: Vec<String>) -> i32 {
         );
     }
     let p = &w.params;
-    let dual = if p.max_rate_mib_s > 0 {
+    let dual = if let (true, Some(band)) = (p.max_rate_mib_s > 0, p.abs_band_mib) {
         format!(
-            "이중규칙 ON(상한={}MiB/s 위는 밴드 {}MiB 판정)",
-            p.max_rate_mib_s, p.abs_band_mib
+            "이중규칙 ON(상한={}MiB/s 위는 밴드 {band}MiB 판정)",
+            p.max_rate_mib_s
         )
+    } else if p.abs_band_mib.is_none() {
+        println!(
+            "{P} BAND-ABSENT BB_ABS_BAND_MIB 부재({}) — 이중규칙 OFF(상한 위도 옛 규칙=무조건 트립). 숫자로 채우지 않는다: blackbox_eta --emit-params --set abs_band_mib=<manifest host_safety.mem_floor_mib> 로 재생성 {}",
+            w.params_src,
+            daemon::ts()
+        );
+        "이중규칙 OFF(절대밴드 부재 — 상한 위도 옛 규칙=무조건 트립)".to_string()
     } else {
         "이중규칙 OFF(mem_total 미상 — 상한 위도 옛 규칙=무조건 트립)".to_string()
     };
@@ -641,7 +659,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
             w.params.debounce_n,
             w.params.hard_floor_mib,
             w.params.max_rate_mib_s,
-            w.params.abs_band_mib,
+            w.params
+                .abs_band_mib
+                .map_or_else(|| "null".to_string(), |band| band.to_string()),
             daemon::json_escape(&w.cfg.decl_path),
             w.params.decl_margin_mib.unwrap_or(0)
         ),

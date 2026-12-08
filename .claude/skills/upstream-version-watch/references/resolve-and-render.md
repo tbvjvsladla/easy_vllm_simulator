@@ -7,11 +7,11 @@
 
 사람이 미리 작성한 `config.yaml`(영속)을 읽는다. 없으면 `config.example.yaml` 참고해 요청한다.
 
-- `target_vllm_version`: 대상 vLLM 버전(채팅 지시로 덮어쓸 수 있음). cuda/manylinux는 미지정 — ③이 자동 도출.
+- 대상 vLLM 버전: 사람이 지시한 버전이 우선이다. 없으면 `scripts/resolve_target_version.sh` 가 GitHub releases 의 태그를 PEP 440 으로 읽어 최종 릴리즈(pre/rc/dev 제외 · GitHub `prerelease` 표시와 무관) 최댓값을 고른다. 조회 불가·최종 릴리즈 없음 = exit 3(fail-closed · 사람이 `--version` 지정). 설정 파일에 기본 버전을 두지 않는다. cuda/manylinux는 미지정 — ③이 자동 도출.
 - `smoke.single_node.config_name` / `smoke.multi_node.config_name`: 서빙 **트리플릿 키**.
   Docker 스모크는 아래 [Docker 빌드와 스모크](#docker-빌드와-스모크)의 진입점을 사용한다.
   모델 경로는 `configs/<config_name>.yaml`의 `model:`(/app/models/<벤더>/<모델>)에 있고, docker-compose가 NAS를 /app/models로 마운트.
-- `ngc_probe_start`: NGC 태그 프로빙 시작 YY.MM.
+- NGC 태그 프로빙은 고정 시작점이 없다 — `--start`/`--candidates` 를 주지 않으면 레지스트리(`nvcr.io` tags/list)의 `YY.MM-py3` 태그를 최신순으로 최대 `--months` 개 탐색한다(목록 판독 불가 = exit 5).
 - `reconciliation_cap`: 실패 재조정 상한(기본 3).
 
 **하드 제약**: `configs/<config_name>.yaml`의 모델이 NAS 경로에 없으면 **다운로드하지 말고 중단·보고**.
@@ -33,12 +33,11 @@ build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
 
 ## 0.5 Phase 분기 (torch 세대에 따른 빌드 경로 — Step 3 교훈)
 
-- **Phase 1 (prebuilt, 안정)**: 대상 vLLM의 torch 핀이 **2.10대**면 prebuilt wheel 경로가 동작한다(NGC 26.01 등).
-  torch < 2.11 이라 `register_opaque_type(hoist)`·C++ ABI 이슈 미발생. **검증된 routine.**
-- **Phase 2 (source build, 검증됨)**: torch 핀이 **2.11+**면 NGC alpha torch와 prebuilt `_C`의 C++ ABI가 어긋나
+- **wheel 트랙 우선(사실 판정 · plan_26120817 D8)**: 대상 vLLM 이 선언한 torch 핀이 선택한 NGC 이미지의 `PYTORCH_BUILD_VERSION` 과 접두어 일치하고 그 아키텍처의 wheel 자산이 실재하면 wheel 트랙을 제안한다. 손 임계값(torch 세대 경계)은 두지 않는다. 사람이 트랙을 지정하면 그것이 우선한다.
+- **source build(검증됨)**: 접두어가 어긋나거나 arch wheel 자산이 없으면 source-build 를 사유와 함께 제안한다(HITL ①). 접두어가 어긋난 prebuilt `_C` 는 NGC alpha torch 와 C++ ABI가 어긋나
   스모크에서 실패한다(`docs/testlog/testlog_260607_2`). → **소스 빌드 경로**(`source-build.md`)로 전환: `_C`를 NGC torch에
   맞춰 직접 컴파일하면 ABI 벽이 해소된다. 0.22.1 검증 완료(`docs/testlog/testlog_260608_1`), 산출물 `Dockerfile.source-build`.
-- resolve 후 torch 핀으로 분기를 판정하고, **스모크가 최종 중재자**다(빌드 성공 ≠ 서빙).
+- resolve 후 ⑦ 이 위 사실로 분기를 제안하고, **스모크가 최종 중재자**다(빌드 성공 ≠ 서빙).
 - **aarch64 트랙 가용성**: aarch64는 prebuilt wheel `cuNNN` 커버리지가 희소하고, cu129(CUDA12.9) wheel을 CUDA13.x 베이스에서 쓰는 것은
   forward-compat 의존(brittle)이다 → 많은 경우 **wheel 트랙이 부재**해 **source-build가 사실상 1차/유일** 경로가 된다.
   **단 cu-마이너 불일치 wheel 은 사전 기각 금지(전방호환 시도-우선 따름정리)** — CUDA minor forward-compat 로
@@ -51,15 +50,17 @@ build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
 대상 vLLM 버전에 대해 아래를 순서대로 실행해 사실을 수집한다(`docker` 필요 · 진입점은 Rust 런처 `scripts/*.sh` → 노드 빌드 ELF, Python 폴백 없음).
 
 ```bash
-V=<target_vllm_version>; ARCH=$(uname -m)          # aarch64 | x86_64 (두 해소기의 --arch 기본값도 이 호스트다)
+# ⓪ 대상 버전: 사람 지시가 있으면 --version, 없으면 PEP 440 최종 릴리즈 최댓값(조회 불가 = exit 3 · HITL)
+V=$(bash scripts/resolve_target_version.sh [--version <사람 지시>] | jq -r .target_vllm_version); ARCH=$(uname -m)   # aarch64 | x86_64
 # ① vLLM → torch 핀
 bash scripts/resolve_torch_pin.sh "$V"
 # ② torch 핀 → 매칭 NGC 태그 (PYTORCH_BUILD_VERSION 접두어 매칭, 최신 우선)
-bash scripts/resolve_ngc_tag.sh <torch_prefix> --start <ngc_probe_start>   # --arch 기본 = 호스트(arm64|amd64)
+bash scripts/resolve_ngc_tag.sh <torch_prefix>   # 레지스트리 최신부터 · --arch 기본 = 호스트(arm64|amd64) · 사람이 정하면 --candidates
 # ③ wheel URL (GitHub Release 자산 실재 검증, 404 방지)
-bash scripts/resolve_wheel.sh "$V" --arch "$ARCH"          # cuda 미지정 시 자동
-# ④ requirements 재생성 — wheel METADATA(Requires-Dist) 기준 (권위 소스, requirements/*.txt 아님)
-bash scripts/regen_requirements.sh --from-wheel-url <wheel URL> -o requirements.txt   # 빌드 전(호스트)
+bash scripts/resolve_wheel.sh "$V" --arch "$ARCH" --base-cuda <②의 cuda_version>   # 베이스 CUDA 이하 최고 cuNNN · 없으면 exit 6
+# ④ requirements 재생성 — 트랙별 권위 소스 + 천장 원장 판정(헤더·resolved.json#requirements 에 기록)
+bash scripts/regen_requirements.sh --from-wheel-url <wheel URL> --resolved resolved.json -o requirements.txt   # wheel 트랙: METADATA Requires-Dist
+bash scripts/regen_requirements.sh --from-source-tag v"$V" --resolved resolved.json -o requirements.txt      # source-build 트랙: 태그의 requirements/cuda.txt(+ -r)
 # ④′ 컨테이너 내부 정합(**미검증** — 컨테이너 실행 확인 전): 런처·ELF 는 호스트, 읽을 대상은 컨테이너의 vLLM 설치 메타데이터.
 #    Rust --use-installed 는 선언된 PYTHONPATH(절대 경로)와 CPython 3.12 의 격리 검색 프로필 범위다 — 컨테이너의 dist-info 를 꺼내 선언한다.
 D="$(mktemp -d)"
@@ -69,8 +70,8 @@ PYTHONPATH="$D" bash scripts/regen_requirements.sh --use-installed -o requiremen
 bash scripts/check_smoke_model.sh <config_name> --topology <single|multi> --repo .
 # ⑥ 실패 분류 (빌드/스모크 실패 시): requirements-fixable(0)/source-build-class(1)/unknown(2)
 docker logs <c> 2>&1 | bash scripts/classify_failure.sh
-# ⑦ 빌드 트랙 제안 (proposer): torch핀 휴리스틱(2.10→wheel/2.11+→source) + SM arch(manifest scan)
-bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --topology <single|multi>   # build_track.decision·source_build.torch_cuda_arch(← manifest compute_capability · --sm-arch 가 우선) → resolved.json
+# ⑦ 빌드 트랙 제안 (proposer): torch 접두어 일치 ∧ arch wheel 자산 → wheel, 아니면 source-build(사유 · HITL ①) + SM arch(manifest scan)
+bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --ngc-torch <②의 build_version> --wheel-asset <③의 asset_name|none> --topology <single|multi>   # build_track.decision·source_build.torch_cuda_arch(← manifest compute_capability · --sm-arch 가 우선) → resolved.json
 ```
 
 - ①torch 핀: vLLM `pyproject.toml` `[build-system].requires` 에서 추출.
@@ -79,11 +80,11 @@ bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --topology <single|m
   접두어 일치는 prebuilt wheel 트랙의 요건이다(wheel `_C` 의 ABI). source-build 트랙은 렌더가 torch 핀을 걷어내
   NGC 베이스의 torch 를 그대로 쓰므로 이 불변식이 적용되지 않는다. 빌드트랙 판정과 세대 경계·보강 원칙은 ⑦이 소유한다.
 - ③wheel: 실제 Release 자산명에서 `cuXXX`·`manylinux_X_YY`·arch를 읽어 URL 구성(추측 금지).
-- ④deps: **wheel METADATA Requires-Dist가 정본**(requirements/common.txt엔 서버 deps·extra가 없어 누락 — 예 `fastapi[standard]`→uvloop). extra는 그대로 두어 pip가 transitive 해소(Option A).
-  - **known-incompat 천장(불변식)**: regen 은 `KNOWN_INCOMPAT` 천장 테이블 적용 **후**가 정본 — 시간드리프트(upstream `>=` 가 최신으로 해소되며 깨진 고정 회귀)를 영속 차단한다(예 `fastapi<0.137.0` / vLLM #45596: 0.137 include_router 리팩터 × prometheus-instrumentator → /health 500). regen 마다 적용 override 를 **stdout·헤더에 표면화**해 게이트서 재평가/만료를 강제(전역-영속 핀의 역-드리프트 방지). `failure_patterns.yaml` 분류기가 사후 탐지하면 regen 이 예방으로 닫는다.
+- ④deps: 원천은 빌드 트랙을 따른다 — wheel 트랙은 **wheel METADATA Requires-Dist**, source-build 트랙은 **태그의 `requirements/cuda.txt`(`-r` 포함)**. extra는 그대로 두어 pip가 transitive 해소(Option A).
+  - **천장 원장(`.claude/policies/requirements_ceiling_ledger.json`)**: 항목마다 근거와 적용 vLLM 범위를 둔다. regen 은 대상 버전의 상류 선언과 PEP 440 범위 교집합으로 판정한다 — `duplicate`(상류가 같거나 더 엄격 · 미적용) · `withdrawn`(교집합 공집합 · 미적용 · 사유 기록 · HITL 없음) · `applied`(덧붙임) · `not_applicable`(범위 밖·미선언). 판정과 사유는 requirements 헤더·stdout·`resolved.json#requirements` 에 남는다. 원장 판독 불가, 원장 패키지의 상류 줄 판독 불가 = fail-closed. 새 천장은 근거와 함께 원장에 사람이 추가한다.
 - ⑤NAS: `configs/<config_name>.yaml`의 `model:` 경로를 `/app/models` 마운트 하에서 확인. 부재 시 다운로드 금지·중단.
 - ⑥분류: `failure_patterns.yaml`(시그니처→class)로 결정론 1차 분류. 미매칭=unknown→Model-C(`failure-recovery.md`).
-- ⑦트랙 제안자(proposer): torch핀 휴리스틱(2.10→wheel / 2.11+→source) + SM arch(manifest scan)**만** 결정론, **최종은 스모크 중재**.
+- ⑦트랙 제안자(proposer): NGC `PYTORCH_BUILD_VERSION` 접두어 일치 ∧ arch wheel 자산 실재 → wheel, 아니면(또는 사실 미제공) source-build 를 사유와 함께 제안 · `--track` 사람 지정 우선 · SM arch(manifest scan) 매핑. **최종은 스모크 중재**.
   `build_track.decision`·`source_build.torch_cuda_arch`를 `resolved.json`에 채운다.
 
 ## 1.5 델타 판정 (Judge — spine 2.5 · HITL 게이트 ①.5)
@@ -151,15 +152,16 @@ risk-memo에 새로 도입하지 않는다. 불명·미매칭은 **"확인 필�
 **render 는 단일 호출이 아니라 시퀀스다** — 빠뜨리면 serve 단계서 잠복 실패(NAS 미전파). `render_dockerfile.sh` 를 아래 순서로 부른다(전부 `--topology <single|multi>` · `--manifest output/<t>/manifest.yaml`):
 
 ```bash
-# ① 컨테이너 정본(트랙별 Dockerfile + compose + requirements)
+# ① 컨테이너 정본(트랙별 requirements → Dockerfile + compose). requirements 가 먼저다 — 렌더의 RAY_REQUIREMENT 는 resolved.json#requirements 를 읽는다
+bash scripts/regen_requirements.sh --from-wheel-url <…> --resolved resolved.json -o output/<t>/requirements.txt   # source-build 트랙은 --from-source-tag v<V>
 bash scripts/render_dockerfile.sh --template <Dockerfile[.source-build].template> --manifest … --resolved resolved.json -o output/<t>/Dockerfile[.source-build]
 bash scripts/render_dockerfile.sh --template docker-compose.template.yaml          --manifest … --resolved resolved.json -o output/<t>/docker-compose.yaml
-bash scripts/regen_requirements.sh --from-wheel-url <…> -o output/<t>/requirements.txt
 # ② (multi 전용) 러너 스크립트 통로 materialize
 bash scripts/render_dockerfile.sh --materialize-configs --topology <t>
 # ③ serve-time env 통로 materialize (필수 — 누락 시 compose 가 /mnt/models 기본 마운트 → 모델 못 찾음. testlog_26062422 결함#2)
 bash scripts/render_dockerfile.sh --materialize-env --topology <t>
 ```
 
+- **렌더 파생값(plan_26120817 D9)**: `TORCH_CUDA_ARCH` ← resolved.source_build.torch_cuda_arch(manifest compute_capability) · `BUILD_JOBS` ← manifest `host_safety`(`host_cpu_count`·`host_ram_mib`−`mem_floor_mib`) ÷ `source_build_ledger.json` `compile_job_mib` · `RAY_REQUIREMENT` ← 대상 requirements 의 ray 선언, 없으면 원장 `ray` 항목 · source-build `IMAGE_TAG` 의 cu ← NGC cuda_version. 어느 것이든 원천이 없으면 렌더가 fail-closed 한다(손 기본값 없음). `--canonical-kind` 는 그 bump 의 `--resolved` 를 요구한다 — `assets/current-production-resolution.json` 은 마지막 검증 실적 기록이지 기본값이 아니다.
 - **③ `--materialize-env` 가 정본**: manifest.nas_model_path + tiktoken_cache → `output/<t>/.env`(compose 변수치환). serve 가 의존하는 `NAS_MODEL_PATH`·`TIKTOKEN_HOST_PATH` 를 manifest 에서 박는다. 헌법 `serve-time env 통로 불변식` 참조. nas_model_path 부재면 fail-loud(무증거 진행 금지).
 - 단계 독립: ③의 fail-loud 가 ①(template render)를 막지 않는다(각 호출 분리). dormant single(`nodes:[]`)도 manifest 의 nas_model_path 만 있으면 ③ 성립.

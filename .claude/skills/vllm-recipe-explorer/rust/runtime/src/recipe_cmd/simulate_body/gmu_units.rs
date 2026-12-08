@@ -30,7 +30,7 @@ const BUFFER: f64 = 1.02;
 const MAX_LEN: i64 = 32768;
 const L_TYP: i64 = 8192;
 const SAFETY: f64 = 0.90;
-const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n";
+const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\ngpu_memory_model: unified\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n";
 const TARGET: &str = r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib": 96, "target_gmu": 0.85, "cards_per_node": 1}"#;
 const REFERENCES_REL: &str = ".claude/skills/wiki-desk/reference/references.md";
 
@@ -107,7 +107,9 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     );
     let froot = tmp.join("unit_root");
     let droot = tmp.join("unit_root_discrete");
-    let discrete = MANIFEST.replace("NVIDIA GB10", "NVIDIA RTX PRO 6000");
+    let discrete = MANIFEST
+        .replace("NVIDIA GB10", "NVIDIA RTX PRO 6000")
+        .replace("gpu_memory_model: unified", "gpu_memory_model: discrete");
     for (root, man) in [(&froot, MANIFEST.to_string()), (&droot, discrete)] {
         for topo in ["single", "multi"] {
             let dir = root.join("output").join(topo);

@@ -38,8 +38,9 @@ RUN echo "[guard] source-build-upstage key (26.05-py3 x vLLM 0.22.0+solar-open2)
 #      force-push 면역 = content-addressed SHA. 태그명/브랜치명 핀 금지(헌법 변종 트랙 따름정리).
 ARG VLLM_REPO=https://github.com/UpstageAI/vllm.git
 ARG VLLM_REF=00907fc9b982f973808a0193ad0f8c61fbb62854
-ARG TORCH_CUDA_ARCH=12.1a
-ARG BUILD_JOBS=16
+ARG TORCH_CUDA_ARCH={{ TORCH_CUDA_ARCH }}
+# BUILD_JOBS: manifest host_safety(host_cpu_count·host_ram_mib−mem_floor_mib) ÷ source_build_ledger compile_job_mib 로 렌더 파생.
+ARG BUILD_JOBS={{ BUILD_JOBS }}
 
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
     MAX_JOBS=${BUILD_JOBS} \
@@ -117,8 +118,9 @@ RUN python3 -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spe
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 netcat-openbsd iputils-ping dnsutils \
     && rm -rf /var/lib/apt/lists/*
-ARG RAY_VERSION=2.48.0
-RUN pip install ray==${RAY_VERSION}
+# ray: 대상 vLLM requirements 가 ray 를 선언하면 그 선언, 없으면 .claude/policies/source_build_ledger.json 의 ray 항목(렌더 파생 · 손 핀 ✗).
+ARG RAY_REQUIREMENT={{ RAY_REQUIREMENT }}
+RUN pip install "${RAY_REQUIREMENT}"
 
 # [nvcc 런타임 노출 — Dockerfile.source-build 에서 계승(필수)]
 #   위 ENV 가 ccache 위해 PATH 를 재정의하며 /usr/local/cuda/bin 을 누락 → 런타임 nvcc 미발견.

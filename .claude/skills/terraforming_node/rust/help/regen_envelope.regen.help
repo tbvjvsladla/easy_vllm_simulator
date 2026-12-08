@@ -1,7 +1,7 @@
 usage: regen_envelope.sh regen [-h] --now NOW [--node-id NODE_ID]
                                [--window-days WINDOW_DAYS]
                                [--mem-total-mib MEM_TOTAL_MIB] [-o OUTPUT]
-                               [--dry-run]
+                               [--dry-run] --manifest MANIFEST
 
 options:
   -h, --help            show this help message and exit
@@ -13,3 +13,6 @@ options:
   -o OUTPUT, --output OUTPUT
                         기본 = <node-dir>/envelope.json
   --dry-run             stdout 으로만 출력
+  --manifest MANIFEST   노드 manifest(output/<topology>/manifest.yaml) —
+                        derived.abs_band_mib 는 host_safety.mem_floor_mib 에서만
+                        읽는다(기본값 없음)

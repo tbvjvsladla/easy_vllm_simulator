@@ -16,6 +16,11 @@ path = "src/lib.rs"
 name = "resolve_build_track"
 path = "src/bin/resolve_build_track.rs"
 
+# The target vLLM version of a bump: the human-given version, else the greatest PEP 440 final release of the upstream releases (plan_26120817 D1).
+[[bin]]
+name = "resolve_target_version"
+path = "src/bin/resolve_target_version.rs"
+
 [[bin]]
 name = "upstream_api"
 path = "src/bin/upstream_api.rs"

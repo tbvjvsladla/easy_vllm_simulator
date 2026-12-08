@@ -966,8 +966,9 @@ fn the_service_answers_every_line_and_reports_a_failing_stream_with_a_non_zero_s
         .output()
         .expect("run the service");
     let text = String::from_utf8(output.stdout).expect("ASCII");
+    // No NAS root constant (plan_26120817 D12): the root is the node manifest's nas_model_path, passed explicitly.
     assert!(
-        text.contains(r#""DEFAULT_NAS_HOST_ROOT": "/mnt/models""#)
+        !text.contains("DEFAULT_NAS_HOST_ROOT")
             && text.contains(r#""HF_API_BASE": "https://huggingface.co/api/models""#)
     );
 }

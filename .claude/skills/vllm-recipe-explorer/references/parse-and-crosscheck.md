@@ -8,7 +8,7 @@
 사람이 미리 작성한 `config.yaml`(영속)을 읽는다. 없으면 `config.example.yaml` 을 참고해 요청한다.
 
 - `target_model.path`: 대상 모델의 **컨테이너 경로**(`/app/models/<Org>/<Name>`, `configs/*.yaml` 의 `model:` 과 동일).
-- `nas_host_root`: `/app/models` 가 매핑되는 호스트 NAS 루트(기본 `/mnt/models` — 실제 값은 `config.yaml`).
+- `nas_host_root`: `/app/models` 가 매핑되는 호스트 NAS 루트(기본값 없음 — `config.yaml` 이 비우면 env `NAS_MODEL_PATH` · manifest `nas_model_path` 순 · plan_26120817 D12).
 - `vram_budget_gb`: carve-out 가상 GPU 예산(예: RTX4090=24).
 - `safety_margin`: 하드게이트 임계(기본 0.90).
 - `kv_cache_dtype_bytes`: KV dtype 바이트(기본 2=fp16).
@@ -19,9 +19,9 @@
 - `serving.{config_name, port, served_model_name}`: 생성될 3종 세트의 base 이름·포트·서빙명.
 
 **NAS 마운트 불변식(포인터 원칙)**: 컨테이너 NAS 마운트 경로를 스크립트에 하드코딩하지 않는다 — 호스트 NAS 루트 해소
-(recipe 호스트파싱 평면) = `config.yaml.nas_host_root > env(NAS_MODEL_PATH) > manifest.nas_model_path > DEFAULT(/mnt/models)`
+(recipe 호스트파싱 평면) = `config.yaml.nas_host_root > env(NAS_MODEL_PATH) > manifest.nas_model_path` (기본값 없음 — 셋 다 비면 컨테이너 경로는 fail-closed)
 (`_cfg_common`·`run_trial` 파라미터화 — 유지해야 할 불변식) → `/app/models` 에 매핑. 컨테이너 경로 ↔ 호스트 경로 변환은
-이 4-tier 포인터로만 이뤄진다(manifest = 단일 권위).
+이 3-tier 포인터로만 이뤄진다(manifest = 단일 권위).
 
 ## 1. 결정론 / 확률론 경계
 
@@ -45,7 +45,7 @@
 ## 2. ① parse (결정론)
 
 ```bash
-bash scripts/parse_model_config.sh <path> [--nas-root R] [--json] > parsed.json
+bash scripts/parse_model_config.sh <path> [--nas-root <manifest nas_model_path>] [--json] > parsed.json   # 컨테이너 경로(/app/models/...)면 --nas-root 필수(기본값 없음)
 ```
 
 - `/app/models/...` 입력은 `nas_host_root` 로 치환해 호스트 NAS 에서 읽는다.
@@ -97,8 +97,9 @@ bash scripts/crosscheck_model_card.sh --ephemeral-estimate --hf-repo-id <org/nam
 
 - `quantization`: prequantized 면 **native 고정**(`quant_method_native`). 비prequantized 면 `{none, fp8}`
   (비prequantized 체크포인트에 `awq`/`gptq` 를 제안할 땐 **경고 표기** — 런타임 양자화 불가).
-- `max-model-len`: **4096부터 `max_position_embeddings` 까지 2의 거듭제곱**. 미상이면 `[4096, 8192, 16384, 32768]`.
-- `gpu-memory-utilization`: 0.80~0.95(기본 그리드 `[0.85, 0.90, 0.95]`).
+- `max-model-len`: **4096부터 모델 context 까지 2의 거듭제곱**(상한 고정값 없음). 모델 context = `max_position_embeddings` × RoPE factor(vLLM v0.34.0 `_get_and_verify_max_len` 규칙: yarn·llama3·longrope 류는 이미 반영돼 곱하지 않고 Gemma3 은 재조정 없음 · longrope 는 `original_max_position_embeddings`). 원천이 없으면 추적 원장 `.claude/policies/serving_substitute_ledger.json#max_model_len`(vLLM 자체 가정 2048) 1건 + 출처 `derivation-failed-substitute`(plan_26120817 D5).
+- `gpu-memory-utilization`: **랭킹 축이 아니다**(plan_26120817 D6). manifest `gpu_memory_model=unified` → 코드 상수 `gmu_policy::UNIFIED_GMU`(0.90 · 출처 기재) · `discrete` → 미지정(vLLM 기본값에 맡기고 적용값은 엔진 로그 measured) · 사람이 후보/lockset 에 적은 값이 우선. `gpu_memory_model` 부재/미상 = fail-closed(terraforming 초기화 갱신). 독립 `rank_recipes.sh --auto` 는 `--gpu-memory-model unified|discrete` 를 요구한다.
+- KV 원소 바이트: config 선언 `kv_cache_dtype_bytes` > 체크포인트 `quantization_config.kv_cache_scheme.num_bits` > 원장 보수값(출처 기재). 추정 레코드는 `provenance: estimate` 를 단다.
 
 생성 후보를 `candidates.json` 으로 저장 → `recipe.sh estimate --candidates candidates.json`. 결정론 기본 그리드만 쓰려면 `--auto`.
 

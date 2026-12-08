@@ -523,13 +523,26 @@ fn argument_errors_and_business_exits_keep_their_streams_and_statuses() {
         "{}",
         arch.stderr
     );
-    let none = command(&dir, &["2.11", "--arch", "arm64"], &[]);
-    assert_eq!(
-        (none.status, none.stderr.as_str()),
-        (2, "{\"error\": \"--candidates 또는 --start 필요\"}\n")
+    // neither --candidates nor --start: the registry list is read (plan_26120817 D4); an unreachable registry is exit 5, fail-closed. The
+    // proxy points at a closed local port so the check never leaves the host.
+    let none = command(
+        &dir,
+        &["2.11", "--arch", "arm64"],
+        &[("https_proxy", "http://127.0.0.1:9"), ("HTTPS_PROXY", "http://127.0.0.1:9")],
     );
-    let empty = command(&dir, &["2.11", "--arch", "arm64", "--candidates", ""], &[]);
-    assert_eq!(empty.status, 2);
+    assert_eq!(none.status, 5, "{}", none.stderr);
+    assert!(
+        none.stderr.starts_with("{\"error\": \"NGC 레지스트리 태그 목록 판독 불가")
+            && none.stderr.contains("HITL"),
+        "{}",
+        none.stderr
+    );
+    let empty = command(
+        &dir,
+        &["2.11", "--arch", "arm64", "--candidates", ""],
+        &[("https_proxy", "http://127.0.0.1:9"), ("HTTPS_PROXY", "http://127.0.0.1:9")],
+    );
+    assert_eq!(empty.status, 5, "an empty --candidates is no list: the registry is asked");
     // a truthy separator-only --candidates wins over --start (cli-006): empty scan, status 4, nothing probed
     let separators = command(
         &dir,

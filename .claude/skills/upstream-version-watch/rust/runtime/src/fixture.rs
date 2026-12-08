@@ -7,7 +7,7 @@
 //! meets; the record carries it in `globals_*` as the collector's does.
 
 use crate::api::{call, event, resolve_operation, Capture, Function};
-use crate::business::{manifest_sm_keys, source_build_min};
+use crate::business::manifest_sm_keys;
 use crate::cli::{conclude, exit_status, run, End};
 use crate::dto::encode_record;
 use crate::host::{Host, Sink, YamlProfile};
@@ -153,10 +153,6 @@ impl Case {
 
 fn globals_of(profile: YamlProfile) -> Record {
     object([
-        (
-            "SOURCE_BUILD_MIN",
-            encode_record(&source_build_min()).unwrap_or(Record::Null),
-        ),
         (
             "_MANIFEST_SM_KEYS",
             encode_record(&manifest_sm_keys()).unwrap_or(Record::Null),

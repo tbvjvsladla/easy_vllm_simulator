@@ -163,14 +163,14 @@ impl GateHost {
         &mut self,
         checkpoint_bytes: Option<i64>,
         tp: i64,
-        floor_mib: i64,
+        floor_mib: Option<i64>,
         try_drop: bool,
     ) -> R<mem::GateReport<Option<BigInt>>> {
         mem::gate_integers(
             self,
             checkpoint_bytes.map(BigInt::from).as_ref(),
             tp.into(),
-            floor_mib.into(),
+            floor_mib.map(BigInt::from),
             try_drop,
             &LogChoice::Default,
         )

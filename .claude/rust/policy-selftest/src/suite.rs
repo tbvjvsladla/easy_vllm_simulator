@@ -232,7 +232,12 @@ pub fn nested_worktree_isolation() -> R<()> {
             &generated.join("Cargo.toml.orig"),
             "third-party Cargo metadata\n",
         );
+        // The scratch plane may hold anything, a file named like a backup included.
+        write(&root.join("temp/backup_note/build_backup.py"), "scratch\n");
+        write(&root.join("docs/nested/tests/old.bak"), "scratch\n");
         tw::no_backup_artifacts(&root)?;
+        let _ = std::fs::remove_dir_all(root.join("temp"));
+        let _ = std::fs::remove_dir_all(root.join("docs/nested"));
         tw::no_retired_hash_mechanism_prose(&root)?;
         let cb = root.join(".claude/current.bak");
         write(&cb, "current violation\n");

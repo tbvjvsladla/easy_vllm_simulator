@@ -484,7 +484,9 @@ fn assign(target: &mut Record, key: &str, value: Record) -> Result<(), Failure> 
 }
 
 /// `merge_record(path, res, digest)`: merges one resolution into the record file and returns `path`. Existing versions,
-/// unknown fields, digests and platforms are kept; the new version becomes `default_version`.
+/// unknown fields, digests and platforms are kept. The row is a record of what was resolved, never a default: no
+/// `default_version` is written, and one left by an older record is removed (D7 · plan_26120817 — the bench passes the
+/// version it queried just before it ran).
 ///
 /// The order of the original is kept, because each step can fail on a record that is not the expected shape: read and
 /// decode the file; `tools`, `guidellm` and `versions` are taken (or created) in turn; `res["version"]` names the row;
@@ -518,7 +520,9 @@ pub fn merge_record(path: &Record, res: &Record, digest: &Record) -> Result<Reco
         assign(row, "digest_source", Record::string(DIGEST_SOURCE))?;
     }
     let entry = setdefault_empty(setdefault_empty(&mut document, "tools")?, "guidellm")?;
-    assign(entry, "default_version", version.clone())?;
+    if let Record::Object(fields) = entry {
+        fields.retain(|(field, _)| field.as_str() != Some("default_version"));
+    }
 
     // `with open(path, "w", encoding="utf-8")`: the file is truncated first, the document is dumped chunk by chunk, a
     // newline follows, and closing flushes what was accepted whether or not the dump failed.

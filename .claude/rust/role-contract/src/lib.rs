@@ -9,6 +9,7 @@ pub mod build_method;
 pub mod campaign;
 pub mod env_file_mode;
 pub mod env_secret;
+pub mod host_safety_floor;
 pub mod identity;
 pub mod load;
 pub mod manifest_gate;

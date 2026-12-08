@@ -1,4 +1,10 @@
-# syntax=docker/dockerfile:1
+#   flashinfer-python 핀은 손으로 적지 않는다: 핀된 포크 SHA 의 requirements/cuda.txt 가 선언한 `flashinfer-python==` 을 그대로 쓴다
+#   (plan_26120817 D9 — 0.6.14 는 이 포크가 선언한 값이었다). 선언이 없으면 빌드를 멈춘다(fail-closed · 기본값 없음).
+RUN FI_REQ="$(sed -e 's/#.*//' /workspace/vllm-src/requirements/cuda.txt | tr -d ' ' | grep -E '^flashinfer-python==' | head -n1)" \
+ && { [ -n "$FI_REQ" ] || { echo "[flashinfer] FAIL: 포크 requirements/cuda.txt @ ${VLLM_REF} 에 flashinfer-python== 선언 없음 — HITL"; exit 1; }; } \
+ && pip install --no-cache-dir "$FI_REQ" \
+ && (pip uninstall -y flashinfer-cubin flashinfer-jit-cache 2>/dev/null || true) \
+ && python3 -c "import inspect,flashinfer,flashinfer.mla._core as m; assert 'swa_topk_lens' in inspect.signature(m.trtllm_batch_decode_sparse_mla_dsv4).parameters; print('[flashinfer] ' + flashinfer.__version__ + ' swa_topk_lens 파라미터 확인 OK (포크 requirements/cuda.txt 선언)')"# syntax=docker/dockerfile:1
 # 스켈레톤(source-build 트랙) — render_dockerfile.py(G2)가 manifest+resolved로 채운다.
 #
 # 왜 source-build 인가 (torch 2.11+ 구간): prebuilt vLLM wheel 의 _C(public torch 빌드)가
@@ -30,8 +36,9 @@ ARG VLLM_REPO=https://github.com/vllm-project/vllm.git
 #   enablement #43477 → stock 서빙 실증). stock 스모크 실패(arch-wall) 시에만 콤보 env 가 포크(jasl/vllm@SHA)로
 #   오버라이드 → …-source-sm12x 변종(반응적, 무증거 포크 금지). carry-forward 금지 — 스모크가 졸업 여부 중재.
 ARG VLLM_REF={{ VLLM_REF }}
-ARG TORCH_CUDA_ARCH=12.1a
-ARG BUILD_JOBS=16
+ARG TORCH_CUDA_ARCH={{ TORCH_CUDA_ARCH }}
+# BUILD_JOBS: manifest host_safety(host_cpu_count·host_ram_mib−mem_floor_mib) ÷ source_build_ledger compile_job_mib 로 렌더 파생.
+ARG BUILD_JOBS={{ BUILD_JOBS }}
 
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
     MAX_JOBS=${BUILD_JOBS} \
@@ -42,10 +49,10 @@ ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH} \
 # ccache 설치(NGC 베이스엔 ccache 없음 — ninja/git 는 존재). 증분 재컴파일 가속.
 RUN apt-get update && apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/*
 
-# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.py KNOWN_INCOMPAT 천장으로 대체.
+# NGC pip constraint 비우기(핀 충돌 회피) 후 regen_requirements.sh 가 requirements.txt 에 반영한 applied 천장(.claude/policies/requirements_ceiling_ledger.json)으로 대체.
 #   ⚠ source-build 는 `pip install -e .`가 vLLM 자신의 pyproject.toml 만 읽어 requirements.txt 를
 #   직접 소비하지 않는다(wheel 트랙 Dockerfile.template 과 다름) — 그래서 constraint 파일 경유로
-#   KNOWN_INCOMPAT(예 fastapi<0.137.0·transformers<5.15.0 — 시간드리프트 회귀 핀)를 강제한다.
+#   원장 천장 중 상류 선언 대비 applied 로 판정된 것만(duplicate·withdrawn 은 반영되지 않음 — 헤더에 사유 기록) 강제한다.
 #   requirements.txt 는 대부분 `>=` 하한이라 constraint 로 써도 과잉제약 없음(상한 항목만 실제로 조인다).
 #   pip 제약파일은 extras 표기(`pkg[extra]`)를 허용하지 않는다("Constraints cannot have extras") —
 #   requirements.txt 는 일부 항목이 extras 를 쓰므로(fastapi[standard] 등) 대괄호를 벗겨낸 사본을 쓴다.
@@ -148,8 +155,9 @@ RUN python3 -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spe
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 netcat-openbsd iputils-ping dnsutils \
     && rm -rf /var/lib/apt/lists/*
-ARG RAY_VERSION=2.48.0
-RUN pip install ray==${RAY_VERSION}
+# ray: 대상 vLLM requirements 가 ray 를 선언하면 그 선언, 없으면 .claude/policies/source_build_ledger.json 의 ray 항목(렌더 파생 · 손 핀 ✗).
+ARG RAY_REQUIREMENT={{ RAY_REQUIREMENT }}
+RUN pip install "${RAY_REQUIREMENT}"
 
 # ═════════════════════════════════════════════════════════════════════════════
 # [빌드-바깥 의존 패치] build_patches 모듈 — upstream-version-watch §4.7 · 헌법 3+1+1 따름정리.
@@ -177,9 +185,13 @@ RUN for p in $(ls /tmp/build_patches/*.sh 2>/dev/null | sort); do echo "[build-p
 #       stale flashinfer-cubin(0.6.12) 잔존 + python 0.6.14 → "version does not match" 빌드실패(T-A3 실증). GB10 sm_121a
 #       프리빌트 cubin 어차피 부재 → cubin/jit-cache 제거 후 런타임 JIT(nvcc). (빌드는 CUDA_HOME 로 nvcc 찾으므로 line34 무영향.)
 #   flashinfer-python=py3-none-any(무컴파일). build_patches(위) 뒤 = nv_dev DeepGEMM 캐시 보존. 최종중재 = serve 스모크.
-RUN pip install --no-cache-dir "flashinfer-python==0.6.14" \
+#   flashinfer-python 핀은 손으로 적지 않는다: 핀된 포크 SHA 의 requirements/cuda.txt 가 선언한 `flashinfer-python==` 을 그대로 쓴다
+#   (plan_26120817 D9 — 이전의 손 핀은 이 포크가 선언한 값이었다). 선언이 없으면 빌드를 멈춘다(fail-closed · 기본값 없음).
+RUN FI_REQ="$(sed -e 's/#.*//' /workspace/vllm-src/requirements/cuda.txt | tr -d ' ' | grep -E '^flashinfer-python==' | head -n1)" \
+ && { [ -n "$FI_REQ" ] || { echo "[flashinfer] FAIL: 포크 requirements/cuda.txt @ ${VLLM_REF} 에 flashinfer-python== 선언 없음 — HITL"; exit 1; }; } \
+ && pip install --no-cache-dir "$FI_REQ" \
  && (pip uninstall -y flashinfer-cubin flashinfer-jit-cache 2>/dev/null || true) \
- && python3 -c "import inspect,flashinfer.mla._core as m; assert 'swa_topk_lens' in inspect.signature(m.trtllm_batch_decode_sparse_mla_dsv4).parameters; print('[flashinfer] 0.6.14 swa_topk_lens 파라미터 확인 OK (jasl 포크 requirements/cuda.txt 정렬 — cubin도 0.6.14)')"
+ && python3 -c "import inspect,flashinfer,flashinfer.mla._core as m; assert 'swa_topk_lens' in inspect.signature(m.trtllm_batch_decode_sparse_mla_dsv4).parameters; print('[flashinfer] ' + flashinfer.__version__ + ' swa_topk_lens 파라미터 확인 OK (포크 requirements/cuda.txt 선언)')"
 
 # [DSA sparse-indexer topk sm_121a · plan_2026070213_1 T-A7] 소스-게이트 패치(vLLM editable install → /workspace/vllm-src 편집 런타임 반영).
 #   stock 0.24.0 sparse_attn_indexer 는 topk_tokens∈(512,1024,2048) & SM90+ 서 _C.cooperative_topk 선택 → 그 launch_cooperative_cluster

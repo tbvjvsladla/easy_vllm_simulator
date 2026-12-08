@@ -6,18 +6,7 @@ use crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER;
 
 const GIB: f64 = 1073741824.0;
 
-/// The 1-byte KV dtype spellings (`_KV_ONE_BYTE_DTYPES`).
-const KV_ONE_BYTE_DTYPES: [&str; 3] = ["fp8", "fp8_e4m3", "fp8_e5m2"];
-
-/// `_kv_dtype_bytes`: 1 for an fp8 family spelling (trimmed, lowercased), else 2.
-pub fn kv_dtype_bytes(kv_cache_quant: Option<&str>) -> i64 {
-    let q = kv_cache_quant.unwrap_or("").trim().to_lowercase();
-    if KV_ONE_BYTE_DTYPES.contains(&q.as_str()) {
-        1
-    } else {
-        2
-    }
-}
+// `_kv_dtype_bytes` moved to `crate::dtype_bytes::kv_cache_bytes` (one dtype table, provenance instead of a silent 2).
 
 /// The measured `vllm_profile` fields the numerics read (GiB values and engine-reported tokens).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -374,13 +363,6 @@ pub fn raise_to_one_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dtype_bytes() {
-        assert_eq!(kv_dtype_bytes(Some(" FP8_E5M2 ")), 1);
-        assert_eq!(kv_dtype_bytes(Some("bf16")), 2);
-        assert_eq!(kv_dtype_bytes(None), 2);
-    }
 
     #[test]
     fn derive_requirement_wins_and_lowers() {

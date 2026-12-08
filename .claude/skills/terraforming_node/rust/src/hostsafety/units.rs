@@ -2,7 +2,8 @@
 //!
 //! The units start installed copies under `/usr/local/sbin` (no repository path, no launcher). `blackbox_session`
 //! reads the trip threshold back from the memwatch unit's `ExecStart` (`easy-vllm-memwatch <filter> <MiB> <interval>`),
-//! so that line is fixed here once.
+//! so that line is spelled here once ([`memwatch_service`]); its MiB is the manifest's `host_safety.mem_floor_mib`, which
+//! the installer reads and passes (plan_26120817 D6' — no default threshold).
 
 pub const BIN: &str = "/usr/local/sbin";
 pub const ETC: &str = "/etc/easy-vllm";
@@ -11,22 +12,28 @@ pub const SUDOERS_FRAGMENT: &str = "/etc/sudoers.d/easy-vllm-host-safety";
 pub const DROP_HELPER: &str = "/usr/local/sbin/vllm-drop-caches";
 pub const MEMWATCH_BIN: &str = "/usr/local/sbin/easy-vllm-memwatch";
 pub const MEMWATCH_UNIT: &str = "easy-vllm-memwatch.service";
+/// The installed copy of the discrete-only VRAM watchdog (`blackbox_watchdog vram`); placed only when the manifest says
+/// `gpu_memory_model: discrete`. No resident unit: its budget is the serving's applied one, known per serve.
+pub const VRAMWATCH_BIN: &str = "/usr/local/sbin/easy-vllm-vramwatch";
 
-/// The persistent wide memwatch unit (plan_26071019 §2.2 layer 1): `@vllm`, 10240 MiB, 1 s.
-pub const MEMWATCH_SERVICE: &str = "\
+/// The persistent wide memwatch unit (plan_26071019 §2.2 layer 1): `@vllm`, the node's `host_safety.mem_floor_mib`, 1 s.
+pub fn memwatch_service(thresh_mib: u64) -> String {
+    format!(
+        "\
 # easy-vllm-memwatch.service — mem_watchdog 상시(광역) 인스턴스 (plan_26071019 §2.2 계층 방어 1층).
 # 설치 = terraforming_node install_host_safety.sh (bb_host host-safety · HITL sudo). ExecStart 는 /usr/local/sbin 설치본을 가리킴
 # (레포 경로 비의존 — 포인터 원칙: 갱신은 installer 재실행).
+# 임계 = manifest host_safety.mem_floor_mib(설치기가 읽어 렌더 · 기본값 없음 · plan_26120817 D6').
 # 하네스 협역 인스턴스(run_trial·multinode_serve_smoke.sh)와 병행 — 임계 동급이나 필터가 넓어
 # 상시층이 최후 커버리지를 보장(δ2-1 \"미기동 상황이 유일한 실패 원인\" 교훈).
 [Unit]
-Description=easy-vllm mem watchdog (GB10 unified-memory host hard-down guard)
+Description=easy-vllm mem watchdog (host MemAvailable hard-down guard)
 After=docker.service
 Wants=docker.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1
+ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1
 Restart=always
 RestartSec=5
 # 메모리 압박 하에서도 워치독 자신은 살아남아야 함
@@ -35,7 +42,9 @@ OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target
-";
+"
+    )
+}
 
 /// The node blackbox's `/usr/local/sbin` copies: (installed name, executable of this crate it is a byte copy of, found in
 /// `target/release`). Every row is an ELF; `easy-vllm-bb-watchdog` and `easy-vllm-bb-tp-watchdog` are two copies of one
@@ -53,10 +62,12 @@ pub const BLACKBOX_ASSETS: [(&str, &str); 9] = [
 ];
 
 /// The host-safety installer's copies. `vllm-drop-caches` is the single-purpose helper the sudoers line delegates by
-/// path without arguments, so it is an executable of its own (no sub-commands).
-pub const HOST_SAFETY_ASSETS: [(&str, &str); 2] = [
+/// path without arguments, so it is an executable of its own (no sub-commands). `easy-vllm-vramwatch` (a copy of
+/// `blackbox_watchdog`, run as `easy-vllm-vramwatch vram …`) is placed on discrete-memory nodes only.
+pub const HOST_SAFETY_ASSETS: [(&str, &str); 3] = [
     ("easy-vllm-memwatch", "mem_watchdog"),
     ("vllm-drop-caches", "vllm_drop_caches"),
+    ("easy-vllm-vramwatch", "blackbox_watchdog"),
 ];
 
 /// The single sudoers line: `<user>` may run the drop-caches helper (that one fixed path, no arguments) as root
@@ -81,9 +92,15 @@ EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(sy
     }
 }
 
-/// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc` and the log
-/// tree `node_dir`. Always placed; the level only decides which are enabled.
-pub fn blackbox_units(bin: &str, etc: &str, node_dir: &str) -> Vec<(&'static str, String)> {
+/// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc`, the log tree
+/// `node_dir` and the node `manifest` (the envelope regen reads its band from it, plan_26120817 D12). Always placed; the
+/// level only decides which are enabled.
+pub fn blackbox_units(
+    bin: &str,
+    etc: &str,
+    node_dir: &str,
+    manifest: &str,
+) -> Vec<(&'static str, String)> {
     vec![
         (
             "easy-vllm-blackbox-collect.service",
@@ -181,7 +198,7 @@ Description=easy-vllm node blackbox: logs lifecycle (rollup -> envelope regen ->
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-lifecycle --node-dir {node_dir} --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" --apply'
-ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\"'
+ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" --manifest {manifest}'
 "
             ),
         ),

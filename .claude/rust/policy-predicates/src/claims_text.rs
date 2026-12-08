@@ -140,9 +140,11 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
             && units.contains("pub const MEMWATCH_UNIT: &str = \"easy-vllm-memwatch.service\";"),
         "the daemon must be a persistent, auto-starting systemd unit (the exception itself)",
     )?;
+    // The threshold is the node's manifest host_safety.mem_floor_mib, rendered by the installer (plan_26120817 D6').
     req(
-        units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"),
-        "the persistent unit runs the installed copy with the wide filter",
+        units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm {thresh_mib} 1")
+            && ihs.contains("units::memwatch_service(node.mem_floor_mib)"),
+        "the persistent unit runs the installed copy with the wide filter and the manifest floor",
     )?;
     hs_cases(&["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"])?;
     // The daemons are Rust executables (`mem_watchdog`, `blackbox_watchdog`); they call docker from one place, `daemon.rs`.
@@ -577,7 +579,7 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
             .map_err(|e| Fail::new("OSError", e.to_string()))?;
     }
     let pin = work.path().join("pin.json");
-    write(&pin, "{\"tools\": {\"fixture\": {\"default_version\": \"1\", \"versions\": {\"1\": {\"image_ref\": \"fixture/tool:1\", \"index_digest\": \"sha256:recorded\", \"platform_digests\": {\"linux/arm64\": \"sha256:platform\"}, \"version_source\": \"policy fixture\"}}}}}")?;
+    write(&pin, "{\"tools\": {\"fixture\": {\"versions\": {\"1\": {\"image_ref\": \"fixture/tool:1\", \"index_digest\": \"sha256:recorded\", \"platform_digests\": {\"linux/arm64\": \"sha256:platform\"}, \"version_source\": \"policy fixture\"}}}}}")?;
     let log = work.path().join("docker-argv");
     let expected_argv = [
         "image",
@@ -635,6 +637,9 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
             &pin_s,
             "--tool",
             "fixture",
+            // No default version exists (D7 · plan_26120817): the version is always declared.
+            "--tool-version",
+            "1",
             "--platform",
             "linux/amd64",
             "--json",

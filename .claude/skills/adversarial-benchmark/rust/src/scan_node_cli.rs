@@ -27,7 +27,7 @@ use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
-use role_contract::build_method::{BuildMethod, ManifestPolicy};
+use role_contract::build_method::BuildMethod;
 use role_contract::scan_node::{
     self as scan, Failure, GateReportValue, ObservedGate, Res, ScanTopology,
 };
@@ -658,15 +658,16 @@ fn scan_flow(
             topology,
             a.build_method,
             a.docker_capable,
+            &|| probe::scan_docker_reachable(host),
         ) {
-            Ok(policy) => policy,
+            Ok(policy) => Some(policy),
             Err(error) => {
                 say(stderr, &format!("[scan_node] {error}\n"));
                 return Ok(role_contract::EXIT_USAGE);
             }
         }
     } else {
-        ManifestPolicy::default()
+        None
     };
 
     let ic = probe::detect_interconnect(host)?;
@@ -1076,6 +1077,16 @@ fn scan_flow(
         nas_model_path: nas_model_path.as_ref(),
         egress: egress_self,
         verified_peer: verified_peer.as_ref(),
+        host_ram_mib: if a.emit_manifest {
+            probe::scan_host_ram_mib(host)
+        } else {
+            None
+        },
+        host_cpu_count: if a.emit_manifest {
+            probe::scan_host_cpu_count(host)
+        } else {
+            None
+        },
     };
     let mut gate_ok = report_member(gate.value(), "status").text_is("ok");
     if a.emit_manifest && gate_ok {
@@ -1114,7 +1125,11 @@ fn scan_flow(
         // The production predicate binds this call to the gate above.
         #[rustfmt::skip]
         stdout.push(manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour()));
-        stdout.policy = yaml::to_block_text(&Value::Object(install_policy.fields()));
+        if let Some((policy, source)) = install_policy {
+            let mut fields = policy.fields();
+            fields.insert(method_cli::CAPABILITY_SOURCE_KEY.into(), source.into());
+            stdout.policy = yaml::to_block_text(&Value::Object(fields));
+        }
     }
     Ok(exit_code)
 }

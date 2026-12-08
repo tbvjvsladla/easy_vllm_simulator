@@ -94,18 +94,8 @@ fn shipped_record_shape() -> Result<(bool, String), Failure> {
         let Some(Record::Object(versions)) = guidellm.checked_field("versions")? else {
             return Ok(false);
         };
-        let default = guidellm.get_or_null("default_version")?;
-        if matches!(default, Record::Array(_) | Record::Object(_)) {
-            return Err(Failure::builtin(
-                ErrorKind::TypeError,
-                &format!("unhashable type: '{}'", default.type_name()),
-            ));
-        }
-        Ok(default.text().is_some_and(|name| {
-            versions
-                .iter()
-                .any(|(key, _)| key.code_points().eq(name.code_points()))
-        }))
+        // A record, not a default (D7): at least one recorded row, and no `default_version` to fall back to.
+        Ok(!versions.is_empty() && guidellm.checked_field("default_version")?.is_none())
     })();
     match outcome {
         Ok(found) => Ok((found, String::new())),
@@ -220,16 +210,20 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
                 "tools",
                 object(&[(
                     "guidellm",
-                    object(&[(
-                        "versions",
-                        object(&[(
-                            "0.7.3",
-                            object(&[
-                                ("image_ref", Record::string("ghcr.io/x:v0.7.3")),
-                                ("index_digest", Record::string("sha256:old")),
-                            ]),
-                        )]),
-                    )]),
+                    object(&[
+                        // An older record's default is removed by the merge (T8).
+                        ("default_version", Record::string("0.7.3")),
+                        (
+                            "versions",
+                            object(&[(
+                                "0.7.3",
+                                object(&[
+                                    ("image_ref", Record::string("ghcr.io/x:v0.7.3")),
+                                    ("index_digest", Record::string("sha256:old")),
+                                ]),
+                            )]),
+                        ),
+                    ]),
                 )]),
             ),
         ]);
@@ -249,18 +243,17 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
                 && versions.checked_field("0.9.1")?.is_some(),
             "",
         )?;
-        let default_version = guidellm.required("default_version")?;
         let digest = versions.required("0.9.1")?.required("index_digest")?;
         report.check(
-            "T8 새 기본 버전과 digest 가 기록된다",
-            default_version.text_is("0.9.1") && digest.text_is("sha256:new"),
+            "T8 새 버전의 digest 가 기록되고 기본 버전은 적지 않는다",
+            guidellm.checked_field("default_version")?.is_none() && digest.text_is("sha256:new"),
             "",
         )?;
     }
 
     let (shaped, detail) = shipped_record_shape()?;
     report.check(
-        "T9 배포 기록이 versions/default_version 형태다",
+        "T9 배포 기록이 versions 형태이고 default_version 이 없다",
         shaped,
         &detail,
     )?;

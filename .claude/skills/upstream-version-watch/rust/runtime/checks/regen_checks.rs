@@ -23,7 +23,7 @@ fn text_of(value: &Argument) -> String {
 #[test]
 fn the_json_lines_program_answers_one_request_with_one_record_and_nothing_else() {
     let request = format!(
-        r#"{{"schema":"{SCHEMA}","id":"one","operation":"regen_requirements.parse_requires","args_dto":["list",[["list",[["str","fastapi"]]],["none"]]],"kwargs_dto":["dict",[]]}}"#
+        r#"{{"schema":"{SCHEMA}","id":"one","operation":"regen_requirements.parse_requires","args_dto":["list",[["list",[["str","fastapi"]]],["str","0.34.0"]]],"kwargs_dto":["dict",[]]}}"#
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_upstream_requirements_api"))
         .arg("evaluate-jsonl")

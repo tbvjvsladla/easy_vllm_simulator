@@ -28,6 +28,8 @@ pub struct Args {
     pub user: Option<String>,
     pub node_id: Option<String>,
     pub now: Option<String>,
+    /// The node manifest (`output/<topology>/manifest.yaml`); required: the ETA band is its `host_safety.mem_floor_mib`.
+    pub manifest: Option<String>,
 }
 
 const PREFIX: &str = "bb-install";
@@ -54,10 +56,33 @@ pub fn run(a: Args) -> i32 {
     if a.suggest_ramoops {
         return suggest_ramoops(&ctx);
     }
+    // The ETA dual rule's absolute band is the node floor of the manifest (plan_26120817 D12 · no default); it is read
+    // before anything happens so an incomplete manifest stops a dry-run as well.
+    let Some(manifest_arg) = a.manifest.as_deref().filter(|m| !m.is_empty()) else {
+        eprintln!("[{PREFIX}] --manifest <output/<topology>/manifest.yaml> 필수 — ETA 절대밴드(abs_band_mib)는 manifest host_safety.mem_floor_mib 에서만 읽는다(기본값 없음)");
+        return 2;
+    };
+    let manifest_path = match std::fs::canonicalize(manifest_arg) {
+        Ok(p) => p.display().to_string(),
+        Err(e) => {
+            eprintln!("[{PREFIX}] FAIL(설치 거부 — 아무것도 바꾸지 않았다): {manifest_arg} 판독 실패: {e}");
+            return 1;
+        }
+    };
+    let (band_mib, band_source) = match crate::blackbox_eta::manifest_band(&manifest_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("[{PREFIX}] FAIL(설치 거부 — 아무것도 바꾸지 않았다): {e}");
+            return 1;
+        }
+    };
     if ctx.apply && !ctx.host.privileged() {
         ctx.say(common::privilege_refusal(
             &ctx,
-            &format!("sudo bash {me} --apply --level={}", a.level),
+            &format!(
+                "sudo bash {me} --apply --level={} --manifest {manifest_path}",
+                a.level
+            ),
         ));
         return 1;
     }
@@ -184,7 +209,7 @@ pub fn run(a: Args) -> i32 {
         .to_string();
     let node_dir_host = ctx.host.p(&node_dir).display().to_string();
     ctx.say(format!(
-        "   ETA 상수 생성 → {ETC}/eta_params.env (envelope 환류 + 하한 가드 통과 시에만 기록)"
+        "   ETA 상수 생성 → {ETC}/eta_params.env (envelope 환류 + 하한 가드 통과 시에만 기록 · 절대밴드 {band_mib} MiB = {band_source})"
     ));
     if ctx.apply {
         let eta = assets
@@ -201,6 +226,10 @@ pub fn run(a: Args) -> i32 {
                 &node_dir_host,
                 "--emit-params",
                 &etc_eta,
+                "--set",
+                &format!("abs_band_mib={band_mib}"),
+                "--abs-band-source",
+                &band_source,
             ])
             .ok()
         {
@@ -244,7 +273,7 @@ pub fn run(a: Args) -> i32 {
     }
 
     // Units (always placed).
-    let unit_list = units::blackbox_units(BIN, ETC, &node_dir);
+    let unit_list = units::blackbox_units(BIN, ETC, &node_dir, &manifest_path);
     ctx.say("   systemd 유닛 6종 배치(collect·watchdog·thermal·events.timer·lifecycle.timer)");
     if ctx.apply {
         for (name, body) in &unit_list {
@@ -312,7 +341,7 @@ pub fn run(a: Args) -> i32 {
     if !ctx.apply {
         println!();
         ctx.say(format!(
-            "DRY-RUN 종료. 실제 설치: sudo bash {me} --apply --level={}",
+            "DRY-RUN 종료. 실제 설치: sudo bash {me} --apply --level={} --manifest {manifest_path}",
             a.level
         ));
         return 0;

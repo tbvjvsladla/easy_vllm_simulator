@@ -544,11 +544,22 @@ pub fn shlex_quote(s: &str) -> String {
 pub fn rendered(kind: &str) -> R<String> {
     let tmp = TempDir::new("policy-predicates-render-")?;
     let manifest = tmp.path().join("manifest.yaml");
-    write(&manifest, "topology: multi\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\n")?;
+    write(&manifest, "topology: multi\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\nhost_safety:\n  mem_floor_mib: 10240\n  host_ram_mib: 124608\n  host_cpu_count: 20\n")?;
+    // The canonical render takes this bump's resolved.json explicitly (the last verified record under upstream assets/ is not a default,
+    // plan_26120817 D5): the fixture carries the facts of that record's tracks — the wheel track for the wheel Dockerfile, the source
+    // track otherwise — plus the `requirements` record regen writes (no ray declared, so the ledger's ray entry is rendered).
+    let resolved = tmp.path().join("resolved.json");
+    let fixture = if kind == "dockerfile" {
+        r#"{"vllm_version": "0.18.0", "torch": {"pin": "2.10.0"}, "ngc_base": {"tag": "26.01-py3", "cuda_version": "13.1.1.006"}, "build_track": {"decision": "wheel"}, "source_build": {"torch_cuda_arch": "12.1a"}, "wheel": {"cuda": "130", "manylinux": "manylinux_2_35"}, "requirements": {"declared_ray": null}}"#
+    } else {
+        r#"{"vllm_version": "0.26.0", "torch": {"pin": "2.11.0"}, "ngc_base": {"tag": "26.05-py3", "cuda_version": "13.2.1.009"}, "build_track": {"decision": "source-build"}, "source_build": {"torch_cuda_arch": "12.1a"}, "wheel": {"cuda": "129", "manylinux": "manylinux_2_28"}, "requirements": {"declared_ray": null}}"#
+    };
+    write(&resolved, fixture)?;
     let launcher =
         repo_root().join(".claude/skills/upstream-version-watch/scripts/render_dockerfile.sh");
     let l = launcher.to_string_lossy().into_owned();
     let m = manifest.to_string_lossy().into_owned();
+    let r = resolved.to_string_lossy().into_owned();
     let p = run(
         &[
             "bash",
@@ -559,6 +570,8 @@ pub fn rendered(kind: &str) -> R<String> {
             "multi",
             "--manifest",
             &m,
+            "--resolved",
+            &r,
         ],
         None,
         &[],

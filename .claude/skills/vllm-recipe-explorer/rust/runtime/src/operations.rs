@@ -216,8 +216,8 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         module: "rank_recipes",
         name: "auto_candidates",
-        params: &[required("parsed"), required("tp")],
-        body: |a| rr::auto_candidates(&a[0], &a[1]),
+        params: &[required("parsed"), required("tp"), required("gpu_memory_model")],
+        body: |a| rr::auto_candidates(&a[0], &a[1], &a[2]),
     },
     Function {
         module: "rank_recipes",

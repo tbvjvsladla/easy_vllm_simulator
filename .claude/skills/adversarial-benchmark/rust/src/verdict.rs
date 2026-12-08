@@ -159,6 +159,15 @@ fn finite_value<V: VerdictValue>(raw: &V) -> Result<(bool, Option<f64>), NumberE
 
 // ── D3: CLI input contract ──────────────────────────────────────────────────────
 
+/// The PASS tolerance when none is declared: `M ≥ primary × (1 − tol)`. The single owner of this value (the CLI default
+/// and the self-test defaults read it; `config.example.yaml` and the references point here instead of restating it).
+/// Provenance: the rubric's design value (plan_26063014 · rubric-and-lenses.md); the verdict output records the
+/// tolerance it applied (`rubric.tolerance`).
+pub const TOLERANCE: f64 = 0.15;
+/// The node-balance tolerance when none is declared: `balance_dev ≤ tol`. Single owner as [`TOLERANCE`]; the verdict
+/// output records the value it applied (`balance.tolerance`).
+pub const BALANCE_TOL: f64 = 0.10;
+
 /// The arguments `_validate_cli` takes, untyped as the API passes them.
 #[derive(Clone, Debug)]
 pub struct CliArguments<V = Record> {
@@ -178,9 +187,9 @@ impl Default for CliArguments {
             authority: Record::String("weak".to_owned().into()),
             reference_tps: Record::Null,
             target_tps: Record::Null,
-            tolerance: Record::Float(0.15),
+            tolerance: Record::Float(TOLERANCE),
             node_vram_gib: Record::Null,
-            balance_tol: Record::Float(0.10),
+            balance_tol: Record::Float(BALANCE_TOL),
             spec_declared: Record::String("unknown".to_owned().into()),
         }
     }

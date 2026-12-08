@@ -1,12 +1,16 @@
 //! `mem_watchdog` — the memory reflex of the host-safety layer: it watches `MemAvailable` and, below a threshold, kills
 //! the serving. Two target kinds:
 //!
-//! * container mode (`[name_filter|@vllm] [threshold_mib] [interval_sec]`): `docker kill <ids>` on the running containers
-//!   the filter selects (the resident unit runs `easy-vllm-memwatch @vllm 10240 1`; the harness starts narrow instances
-//!   with a container name through `scripts/host_safety/mem_watchdog.sh`).
-//! * pgid mode (`--pgid N --starttime S [--thresh-mib T] [--interval-s I]`): a native serving that is one process group.
+//! * container mode (`<name_filter|@vllm> <threshold_mib> [interval_sec]`): `docker kill <ids>` on the running containers
+//!   the filter selects (the resident unit runs `easy-vllm-memwatch @vllm <host_safety.mem_floor_mib> 1`, rendered by the
+//!   installer from the manifest; the harness starts narrow instances with a container name through
+//!   `scripts/host_safety/mem_watchdog.sh`).
+//! * pgid mode (`--pgid N --starttime S --thresh-mib T [--interval-s I]`): a native serving that is one process group.
 //!   TERM to the group, a grace period, then KILL to what is left. The leader's start time guards against a reused pid;
 //!   the daemon ends by itself (exit 0) when the leader is gone.
+//!
+//! The threshold has no default (plan_26120817 D6'): the node value is manifest `host_safety.mem_floor_mib`, and every
+//! caller passes it. An omitted threshold is a usage error (exit 2), never a silent number.
 //!
 //! Stop it with `kill <pid>` (TERM): it logs `stop rc=143 signal=TERM` and leaves. The log lines keep their original text:
 //! `blackbox_events` and the operators read them.
@@ -15,7 +19,7 @@ use clap::{Arg, Command};
 use std::path::{Path, PathBuf};
 
 const P: &str = "[mem-watchdog]";
-const USAGE: &str = "사용: mem_watchdog.sh --pgid <N> --starttime <S> [--thresh-mib <T>] [--interval-s <I>] | [name_filter|@vllm] [threshold_mib] [interval_sec]";
+const USAGE: &str = "사용: mem_watchdog.sh --pgid <N> --starttime <S> --thresh-mib <T> [--interval-s <I>] | <name_filter|@vllm> <threshold_mib> [interval_sec] (임계 = manifest host_safety.mem_floor_mib · 기본값 없음)";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -55,7 +59,7 @@ fn cli() -> Command {
         .arg(Arg::new("starttime").long("starttime").value_name("S"))
         .arg(Arg::new("thresh_mib").long("thresh-mib").value_name("T"))
         .arg(Arg::new("interval_s").long("interval-s").value_name("I"))
-        .arg(Arg::new("self_test").long("self-test").action(clap::ArgAction::SetTrue).help("결정론 점검(표·기본값). 부수효과 없음"))
+        .arg(Arg::new("self_test").long("self-test").action(clap::ArgAction::SetTrue).help("결정론 점검(표·필터 기본값·임계 필수). 부수효과 없음"))
 }
 
 /// The environment the daemon reads: the heartbeat period and the TERM grace of pgid mode.
@@ -171,16 +175,43 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
             .unwrap_or_else(|| target::DEFAULT_FILTER.to_string());
         (filter, Kind::Container, t, i)
     };
+    let thresh_mib = threshold_mib(&thresh_s).map_err(|msg| usage_fail(&msg))?;
+    let interval_s = if interval_s.is_empty() {
+        1
+    } else {
+        interval_s.parse::<u64>().map_err(|error| {
+            usage_fail(&format!(
+                "interval 을 해석할 수 없다(got=[{interval_s}]: {error})"
+            ))
+        })?
+    };
     Ok(Some(Cfg {
         filter,
         kind,
-        thresh_mib: thresh_s.parse().unwrap_or(target::DEFAULT_THRESH_MIB),
-        interval_s: interval_s.parse().unwrap_or(1),
+        thresh_mib,
+        interval_s,
         hb_sec: env_int("MEMWATCH_HEARTBEAT_SEC", 15),
         grace_s: env_int("MEMWATCH_PGID_GRACE_S", 2) as u64,
         docker: "docker".into(),
         proc_dir: PathBuf::from("/proc"),
     }))
+}
+
+/// The threshold argument. It has no default (plan_26120817 D6'): an omitted one is an error, as is one that does not
+/// parse (out of range) or is zero (a zero floor never trips: a silently disarmed watchdog).
+pub fn threshold_mib(given: &str) -> Result<i64, String> {
+    if given.is_empty() {
+        return Err("임계 누락 — manifest host_safety.mem_floor_mib 를 넘겨라(기본값 없음 · 설치기·하네스가 manifest 에서 읽어 전달한다)".into());
+    }
+    let mib = given
+        .parse::<i64>()
+        .map_err(|error| format!("threshold_mib 를 해석할 수 없다(got=[{given}]: {error})"))?;
+    if mib <= 0 {
+        return Err(format!(
+            "threshold_mib 는 양의 정수여야 한다(got=[{given}])"
+        ));
+    }
+    Ok(mib)
 }
 
 /// What `/proc/<pid>/stat` says about a process: its process group, its start time (clock ticks since boot) and its state.
@@ -276,18 +307,22 @@ fn pids_text(pids: &[i32], sep_after_each: bool) -> String {
 /// Ends the armed group: TERM, a grace period, KILL for what is left. Returns 0 the group is gone · 4 the target had
 /// already ended · 3 the identity no longer matches (nothing killed) · 1 members survived the KILL.
 pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
-    let proc_dir = cfg.proc_dir.as_path();
+    kill_pgid_at(P, &cfg.proc_dir, cfg.grace_s, pgid, starttime)
+}
+
+/// [`kill_pgid`] for any watchdog: `p` is the log prefix of the caller (the VRAM watchdog reuses this teardown).
+pub fn kill_pgid_at(p: &str, proc_dir: &Path, grace_s: u64, pgid: i32, starttime: &str) -> i32 {
     match target_state(proc_dir, pgid, starttime) {
         TargetState::Gone(why) => {
             println!(
-                "{P} KILL-SKIP target_kind=pgid pgid={pgid} — 표적 이미 종료({why}) {}",
+                "{p} KILL-SKIP target_kind=pgid pgid={pgid} — 표적 이미 종료({why}) {}",
                 daemon::ts()
             );
             return 4;
         }
         TargetState::Mismatch(why) => {
             eprintln!(
-                "{P} KILL-REFUSED target_kind=pgid pgid={pgid} — {why}. 죽이지 않는다 {}",
+                "{p} KILL-REFUSED target_kind=pgid pgid={pgid} — {why}. 죽이지 않는다 {}",
                 daemon::ts()
             );
             return 3;
@@ -295,15 +330,15 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
         TargetState::Alive => {}
     }
     println!(
-        "{P} SIGTERM target_kind=pgid pgid={pgid} starttime={starttime} members={}{}",
+        "{p} SIGTERM target_kind=pgid pgid={pgid} starttime={starttime} members={}{}",
         pids_text(&group_live_pids(proc_dir, pgid), true),
         daemon::ts()
     );
     signal_group(pgid, libc::SIGTERM);
-    for _ in 0..cfg.grace_s * 4 {
+    for _ in 0..grace_s * 4 {
         if group_live_pids(proc_dir, pgid).is_empty() {
             println!(
-                "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
+                "{p} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
                 daemon::ts()
             );
             return 0;
@@ -313,20 +348,20 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
     let live = group_live_pids(proc_dir, pgid);
     if live.is_empty() {
         println!(
-            "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
+            "{p} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGTERM {}",
             daemon::ts()
         );
         return 0;
     }
     if proc_ident(proc_dir, pgid).is_some() {
         if let TargetState::Mismatch(why) = target_state(proc_dir, pgid, starttime) {
-            eprintln!("{P} KILL-REFUSED target_kind=pgid pgid={pgid} — SIGKILL 직전 재확인: {why}. 죽이지 않는다 {}", daemon::ts());
+            eprintln!("{p} KILL-REFUSED target_kind=pgid pgid={pgid} — SIGKILL 직전 재확인: {why}. 죽이지 않는다 {}", daemon::ts());
             return 3;
         }
     }
     println!(
-        "{P} SIGKILL target_kind=pgid pgid={pgid} (유예 {}s 뒤 잔존: {}){}",
-        cfg.grace_s,
+        "{p} SIGKILL target_kind=pgid pgid={pgid} (유예 {}s 뒤 잔존: {}){}",
+        grace_s,
         pids_text(&live, false),
         daemon::ts()
     );
@@ -334,7 +369,7 @@ pub fn kill_pgid(cfg: &Cfg, pgid: i32, starttime: &str) -> i32 {
     for _ in 0..8 {
         if group_live_pids(proc_dir, pgid).is_empty() {
             println!(
-                "{P} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGKILL {}",
+                "{p} GROUP-GONE target_kind=pgid pgid={pgid} after=SIGKILL {}",
                 daemon::ts()
             );
             return 0;
@@ -462,7 +497,7 @@ fn watch(cfg: &Cfg) -> i32 {
     }
 }
 
-/// The deterministic self-check: the kill-target table and the defaults. No process, container or file is touched.
+/// The deterministic self-check: the kill-target table, the filter default and the mandatory threshold. No process, container or file is touched.
 fn self_test() -> i32 {
     let mut fails = 0;
     let mut chk = |label: String, ok: bool| {
@@ -478,9 +513,12 @@ fn self_test() -> i32 {
         );
     }
     chk("기본 필터 @vllm".into(), target::DEFAULT_FILTER == "@vllm");
+    // The threshold has no default: an omitted or zero one is refused.
     chk(
-        "기본 임계 10240 MiB".into(),
-        target::DEFAULT_THRESH_MIB == 10240,
+        "임계 생략·0 = 오류(기본값 없음)".into(),
+        threshold_mib("").is_err()
+            && threshold_mib("0").is_err()
+            && threshold_mib("8192") == Ok(8192),
     );
     println!("self-test: {}", if fails == 0 { "PASS" } else { "FAIL" });
     if fails == 0 {

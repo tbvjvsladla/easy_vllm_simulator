@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::model_files::{read_model_json, ModelJson};
 use crate::operation_record::{render_os, Layout};
 use crate::run_trial::{
-    mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT, PROVENANCE_DRY_RUN,
+    mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, PROVENANCE_DRY_RUN,
     PROVENANCE_MOCK,
 };
 use agent_runtime_support::serde_json::Value as Json;
@@ -47,7 +47,7 @@ pub fn spec() -> Spec {
             opt(&["--smoke-timeout"], "smoke_timeout", Kind::Float, Some("스모크 HTTP 타임아웃(초)")),
             opt(&["--served-model-name"], "served_model_name", Kind::Utf8, Some("스모크용 served_model_name")),
             opt(&["--container-name"], "container_name", Kind::Utf8, Some("컨테이너 이름(기본 vllm_trialNN)")),
-            opt(&["--nas-mount"], "nas_mount", Kind::Text, Some("호스트 NAS 모델 루트(config.nas_host_root; 기본 /mnt/models). terraforming_node CLI 배선")),
+            opt(&["--nas-mount"], "nas_mount", Kind::Text, Some("호스트 NAS 모델 루트(config.nas_host_root). 미지정 시 --manifest 의 nas_model_path(없으면 중단 · 기본값 없음)")),
             opt(&["--tiktoken-host-path"], "tiktoken_host_path", Kind::Text, Some("에어갭 tiktoken 인코딩 자산 호스트 경로(config.tiktoken_host_path) → /encodings:ro 마운트(C8)")),
             opt(&["--dry-run"], "dry_run", Kind::Flag, Some("docker 없이 mock_profile/빈 결과를 반환(루프 테스트용)")),
             opt(&["--mock-profile"], "mock_profile", Kind::Text, Some("docker 없이 사용할 vllm_profile(+functional) JSON 경로")),
@@ -190,7 +190,7 @@ fn mock_main(
     };
     // The unused option defaults of the original live here only to document them (the docker path reads them). The image has
     // no default any more (plan_26111708 B L1 · `run_trial::MISSING_IMAGE`).
-    let _ = (DEFAULT_TIMEOUT, DEFAULT_PORT, NAS_MOUNT);
+    let _ = (DEFAULT_TIMEOUT, DEFAULT_PORT);
     let log_path = crate::model_files::join(simlog_dir, format!("trial{trial_number:02}_vllm.log"));
     let mock = mock_path
         .as_deref()

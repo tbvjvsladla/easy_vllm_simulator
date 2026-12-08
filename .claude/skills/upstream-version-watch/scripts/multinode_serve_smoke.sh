@@ -196,6 +196,15 @@ _mf_node() {  # $1=role $2=field → nodes[role=$1].field (role 정확매칭 —
   ' "$MANIFEST_MF"
 }
 _mf_sub() { _mf_node sub "$1"; }   # 기존 호출부 보존(얇은 래퍼)
+# 최상위 host_safety 블록의 키 하나(들여쓴 줄만 · 다음 최상위 키에서 끝난다). 값이 없으면 빈 문자열.
+_mf_host_safety() {  # $1=field
+  [ -f "$MANIFEST_MF" ] || return 1
+  awk -v field="$1" '
+    /^host_safety:[[:space:]]*(#.*)?$/ { in_b=1; next }
+    in_b && /^[^[:space:]#]/              { in_b=0 }
+    in_b && $0 ~ "^[[:space:]]+" field ":" { sub("^[[:space:]]+" field ":[[:space:]]*",""); sub(/[[:space:]]+#.*/,""); gsub(/^"|"$|\r/,""); print; exit }
+  ' "$MANIFEST_MF"
+}
 
 # ── node-identity (plan_26081514 §3 스킴 R · SKILL.md §2.7.6) ────────────────────────────────
 #   로그 경로 성분은 **manifest nodes[].role** 이다. 예전엔 메인은 `$(hostname)`, 서브는
@@ -648,9 +657,21 @@ if [ "$WATCHDOG" = "1" ]; then
   SUB_WATCHDOG_REL=".claude/runtime/host_safety/mem_watchdog.sh"
   [ -f "$MAIN_WATCHDOG" ] || { echo "[mn] FAIL: canonical host-safety watchdog absent: $MAIN_WATCHDOG"; exit 127; }
   reap_stale_watchdogs master
-  bash "$MAIN_WATCHDOG" "$WFILTER_MAIN" "${WATCHDOG_THRESH_MIB:-10240}" 2 >/tmp/mn_watchdog_master.log 2>&1 & WD_MAIN_PID=$!
+  # 임계 = 환경 주입 > manifest host_safety.mem_floor_mib(노드 하한 · plan_26120817 D12). 리터럴 기본값은 없다 —
+  #   둘 다 없거나 정수가 아니면 무장하지 않고 멈춘다(조용한 GB10 값 대입 ✗). 멀티는 lockstep 이라 메인 manifest 값이 양 노드에 간다.
+  if [ -n "${WATCHDOG_THRESH_MIB:-}" ]; then
+    WD_THRESH_MIB="$WATCHDOG_THRESH_MIB"; WD_THRESH_SRC="env:WATCHDOG_THRESH_MIB"
+  else
+    WD_THRESH_MIB="$(_mf_host_safety mem_floor_mib || true)"
+    WD_THRESH_SRC="manifest:host_safety.mem_floor_mib ($(_mf_host_safety mem_floor_source || true))"
+    [ -n "$(_mf_host_safety mem_floor_source || true)" ] || WD_THRESH_MIB=""
+  fi
+  case "$WD_THRESH_MIB" in
+    ''|*[!0-9]*|0) echo "[mn] FAIL: 워치독 임계 미해소 — $MANIFEST_MF host_safety.mem_floor_mib(+mem_floor_source) 를 terraforming 으로 기입하거나 WATCHDOG_THRESH_MIB 를 주입하라(기본값 없음). got=[$WD_THRESH_MIB]"; exit 3 ;;
+  esac
+  bash "$MAIN_WATCHDOG" "$WFILTER_MAIN" "$WD_THRESH_MIB" 2 >/tmp/mn_watchdog_master.log 2>&1 & WD_MAIN_PID=$!
   echo "$WD_MAIN_PID" > /tmp/mn_watchdog_master.pid
-  echo "[mn] 워치독(master) pid=$WD_MAIN_PID filter=$WFILTER_MAIN thresh=${WATCHDOG_THRESH_MIB:-10240}MiB (/tmp/mn_watchdog_master.log)"
+  echo "[mn] 워치독(master) pid=$WD_MAIN_PID filter=$WFILTER_MAIN thresh=${WD_THRESH_MIB}MiB 출처=$WD_THRESH_SRC (/tmp/mn_watchdog_master.log)"
   if $SSH "$SUB_HOST" "bash -lc '[ -f $SUB_WORK_DIR/$SUB_WATCHDOG_REL ]'" 2>/dev/null; then
     reap_stale_watchdogs slave
     # ⚠ 원격 백그라운드 detach — 3-FD 리다이렉트(</dev/null + ssh -n)만으론 여전히 hang(2026-07-11 hy3 serve#1 실증:
@@ -658,7 +679,7 @@ if [ "$WATCHDOG" = "1" ]; then
     #   백그라운드 프로세스가 ssh 세션 프로세스그룹에 남아 sshd 가 채널 EOF 를 안 보냄(stdin 분리만으론 부족).
     #   해소 = setsid(새 세션 완전 분리 → sshd 즉시 채널 close) + exit 0(원격 셸 즉시 종료) + timeout 20(백스톱:
     #   그래도 hang 시 20s 후 ssh 만 종료 — 워치독은 이미 기동·PID 는 이미 echo 됨). PID 캡처 동작 보존.
-    WD_SUB_PID=$(timeout 20 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD setsid nohup bash $SUB_WATCHDOG_REL $WFILTER_SUB ${WATCHDOG_THRESH_MIB:-10240} 2 </dev/null >/tmp/mn_watchdog_slave.log 2>&1 & echo \$!; exit 0'" 2>/dev/null || true)
+    WD_SUB_PID=$(timeout 20 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD setsid nohup bash $SUB_WATCHDOG_REL $WFILTER_SUB $WD_THRESH_MIB 2 </dev/null >/tmp/mn_watchdog_slave.log 2>&1 & echo \$!; exit 0'" 2>/dev/null || true)
     echo "[mn] 워치독(slave) pid=${WD_SUB_PID:-?} filter=$WFILTER_SUB (원격 /tmp/mn_watchdog_slave.log)"
   else
     echo "[mn] ⚠ 서브에 $SUB_WATCHDOG_REL 부재 — 슬레이브 워치독 생략(상시 systemd 층만. render_sub_env/sync_to_sub 재배달 필요)"

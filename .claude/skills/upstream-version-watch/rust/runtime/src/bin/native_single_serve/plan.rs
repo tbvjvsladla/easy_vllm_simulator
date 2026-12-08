@@ -19,6 +19,8 @@ pub(super) struct Input {
     pub model_path: String,
     pub session: PathBuf,
     pub required: u64,
+    /// The node's protected MemAvailable floor: manifest `host_safety.mem_floor_mib` (plan_26120817 D12 · no default).
+    pub host_floor: u64,
     pub tp: u64,
     pub ttl: u64,
     pub ready: u64,
@@ -424,6 +426,8 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
     ManifestPolicy::from_manifest(&manifest, "single")
         .and_then(|policy| policy.resolve(Some(BuildMethod::Native), None))
         .map_err(io::Error::other)?;
+    let (host_floor, _host_floor_source) =
+        role_contract::host_safety_floor::read_mem_floor_mib(&manifest).map_err(io::Error::other)?;
     let role = single_role(&manifest)?;
     let config_path = output.join("configs").join(format!("{cell}.yaml"));
     let recipe = text_input(&config_path)?;
@@ -714,7 +718,7 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
     need(
         pf["declare_ok"] == true
             && pf["floor_mib"].as_u64().is_some_and(|floor| {
-                floor > upstream_runtime::native_multinode::WATCHDOG_THRESH_MIB
+                floor > host_floor
             }),
         "serving budget does not clear the D30 protected RAM floor",
     )?;
@@ -737,7 +741,11 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
     checked(
         "D30 scope capability",
         command(repo.join(BIN).join("native_vllm_scope"))
-            .args(["--check-capability", &required.to_string()])
+            .args([
+                "--check-capability",
+                &required.to_string(),
+                &host_floor.to_string(),
+            ])
             .output()?,
     )?;
     files.extend(
@@ -766,6 +774,7 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
         model_path,
         session,
         required,
+        host_floor,
         tp,
         ttl,
         ready,

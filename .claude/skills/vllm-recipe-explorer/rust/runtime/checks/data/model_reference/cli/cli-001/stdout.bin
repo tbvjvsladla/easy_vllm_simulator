@@ -9,5 +9,6 @@ positional arguments:
 options:
   -h, --help           show this help message and exit
   --self-test          하이브리드 KV·MXFP4 헤더/교차검증 회귀(모델/하드웨어/네트워크 불요)
-  --nas-root NAS_ROOT  /app/models 매핑 호스트 NAS 루트 (기본 /mnt/models)
+  --nas-root NAS_ROOT  /app/models 매핑 호스트 NAS 루트 = 노드 manifest nas_model_path
+                       (기본값 없음 · 컨테이너 경로면 필수)
   --json               JSON 으로 출력

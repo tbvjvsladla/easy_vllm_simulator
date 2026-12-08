@@ -513,22 +513,10 @@ fn enrich_trial_profile(
     }
 }
 
-fn is_unified_memory(man: &Value, root: &Path, device_total: f64) -> Option<bool> {
-    let (mm, _) = memory_model(man, root);
-    if let Some(m) = mm {
-        return Some(m == "unified");
-    }
-    if device_total == 0.0 {
-        return None;
-    }
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let kib: i64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    let total = kib as f64 / (1024.0 * 1024.0);
-    if total <= 0.0 {
-        return None;
-    }
-    Some((device_total - total).abs() / total <= 0.05)
+/// The node's memory model from the manifest fact only (plan_26120817 D6''): no `/proc/meminfo` guess, absent = fail closed.
+fn is_unified_memory(man: &Value) -> Step<Option<bool>> {
+    let (mm, _) = memory_model(man)?;
+    Ok(Some(mm == crate::gmu_policy::MemoryModel::Unified))
 }
 
 fn is_campaign_cell_lockset(root: &Path, path: &Path) -> bool {
@@ -902,7 +890,15 @@ pub fn cmd_simulate_engine(
         .field("kv_cache_quant")
         .text()
         .and_then(|text| text.as_str().map(str::to_owned));
-    let kv_dtype_bytes = sm::kv_dtype_bytes(quant.as_deref());
+    // KV bytes per element: the shared dtype table, the checkpoint kv_cache_scheme, else the tracked substitute (never a
+    // silent 2 · plan_26120817 stage 2).
+    let kv_bytes = crate::dtype_bytes::kv_cache_bytes(quant.as_deref(), parsed.kv_scheme_bits)
+        .map_err(|message| die(5, &message))?;
+    streams.eprint(&format!(
+        "[recipe] KV 원소 바이트 = {} ← {}",
+        kv_bytes.bytes, kv_bytes.source
+    ));
+    let kv_dtype_bytes = kv_bytes.bytes;
     let plan = batch_plan(&mut candidate, &cfg, &vocab)?;
     let mut kv_origin: Option<&str> = if !candidate
         .value()
@@ -1065,7 +1061,7 @@ pub fn cmd_simulate_engine(
             .native_weight_bytes
             .as_ref()
             .and_then(|bytes| i64::try_from(bytes).ok()),
-        unified_memory: is_unified_memory(&man, root, device_total),
+        unified_memory: is_unified_memory(&man)?,
         overhead_mib: overhead_cli.or_else(|| {
             json_truthy(overhead_cfg)
                 .then(|| trial_integer(overhead_cfg))
@@ -1199,6 +1195,14 @@ pub fn cmd_simulate_engine(
         );
 
         if !a.dry_run && a.mock_profile.is_none() && engine.is_none() {
+            // The gate's floor is the node manifest's watchdog threshold (single owner · no default, plan_26120817 D12).
+            let (floor_mib, floor_source) =
+                role_contract::host_safety_floor::read_mem_floor_mib(&man).map_err(|why| {
+                    die(5, &format!("로드-전 RAM 게이트의 하한을 정할 수 없다: {why} ({})", mpath.display()))
+                })?;
+            streams.eprint(&format!(
+                "[recipe] 로드-전 RAM 게이트 하한 floor={floor_mib}MiB (출처 manifest host_safety.mem_floor_mib · {floor_source})"
+            ));
             let gate = {
                 let mut host = GateHost {
                     system: System::new(),
@@ -1208,7 +1212,7 @@ pub fn cmd_simulate_engine(
                     &mut host,
                     parsed.native_weight_bytes.as_ref(),
                     BigInt::from(tp),
-                    BigInt::from(memory::DEFAULT_FLOOR_MIB),
+                    Some(BigInt::from(floor_mib)),
                     true,
                     &memory::LogChoice::Default,
                 ))?

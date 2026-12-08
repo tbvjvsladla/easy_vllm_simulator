@@ -24,7 +24,7 @@
   "path": "node/configs/generated.yaml",
   "mode": 436,
   "kind": "file",
-  "base64": "IyBPcmcvTW9kZWwg7ISc67mZIOyEpOyglSAodmxsbS1yZWNpcGUtZXhwbG9yZXIg7IOd7ISxKQojIOugiOyLnO2UvDogcXVhbnQ9Tm9uZSBtYXhfbW9kZWxfbGVuPU5vbmUgZ3B1X21lbV91dGlsPU5vbmUKbW9kZWw6IC9hcHAvbW9kZWxzL09yZy9Nb2RlbApob3N0OiAwLjAuMC4wCnBvcnQ6IDgwMDAKZ3B1LW1lbW9yeS11dGlsaXphdGlvbjogTm9uZQptYXgtbW9kZWwtbGVuOiBOb25lCg=="
+  "base64": "IyBPcmcvTW9kZWwg7ISc67mZIOyEpOyglSAodmxsbS1yZWNpcGUtZXhwbG9yZXIg7IOd7ISxKQojIOugiOyLnO2UvDogcXVhbnQ9Tm9uZSBtYXhfbW9kZWxfbGVuPU5vbmUgZ3B1X21lbV91dGlsPU5vbmUKbW9kZWw6IC9hcHAvbW9kZWxzL09yZy9Nb2RlbApob3N0OiAwLjAuMC4wCnBvcnQ6IDgwMDAKbWF4LW1vZGVsLWxlbjogTm9uZQo="
  },
  {
   "path": "node/envs",

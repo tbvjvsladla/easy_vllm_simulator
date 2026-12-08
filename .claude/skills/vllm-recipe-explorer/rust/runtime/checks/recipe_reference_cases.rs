@@ -76,7 +76,7 @@ fn text(value: &Record) -> String {
 #[test]
 fn every_saved_function_call_is_reproduced_by_one_api_process() {
     let cases = read_rows("api_cases.json");
-    assert_eq!(cases.len(), 255);
+    assert_eq!(cases.len(), 257);
     let mut input = String::new();
     for case in &cases {
         let mut request = Members::new();
@@ -163,7 +163,7 @@ fn every_saved_function_call_is_reproduced_by_one_api_process() {
 #[test]
 fn every_saved_command_line_run_is_reproduced() {
     let cases = read_rows("cli_cases.json");
-    assert_eq!(cases.len(), 24);
+    assert_eq!(cases.len(), 25);
     let input = data("cli_input");
     let input_text = input.to_str().expect("path");
     let mut problems = Vec::new();

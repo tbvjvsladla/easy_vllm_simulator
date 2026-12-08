@@ -68631,6 +68631,1458 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612081301-single-to-multi-hardcode-fix-s7",
+      "utc": "2026-12-08T13:01:40Z",
+      "departure": "single-node",
+      "departure_commit": "1a9387b1f66ba31bda368f2df503cea85ec8b0c0",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수\" (plan_26120817_런타임_하드코딩_폴백_교정 승인 전사 · §7 전파 = 공통층 sync_branches → multi-node · push 는 HITL ④ 별도 · 게이트 원자 plan_26120821_멀티노드_공통층_sync_apply · 2026-12-08T08:36:38Z)",
+      "approved_utc": "2026-12-08T08:36:38Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 a8c62f6b0f58(converged)",
+      "classification": [
+        {
+          "file": ".claude/policies/base_skill_edges.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/claim_bindings.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/registry.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/requirements_ceiling_ledger.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/serving_substitute_ledger.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/policies/source_build_ledger.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-audit/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/checks/recipe_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/checks/upstream_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_owner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1b [single-node@1b0bb45a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_recipe.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_text.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_tf.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_upstream.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/recipe_boundary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/support.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/src/antipattern.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/src/suite.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0b [single-node@283d68d1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/src/tripwires.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0b [single-node@283d68d1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_allowlist.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/build_method.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/host_safety_floor.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node_manifest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1b [single-node@1b0bb45a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node_probe.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1b [single-node@1b0bb45a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/bench_tool_pin.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/config.example.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/config/guide-llm/README.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/native_guidellm_pin.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/references/native-guidellm.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/references/rubric-and-lenses.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/bench_tool_row_shapes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/guidellm/api_raw_cases.jsonl",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/guidellm/extra_cases.jsonl",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/reporting/io_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/resolve_bench_tool/cli_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/resolve_bench_tool/io_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/resolve_bench_tool/width_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/resolve_guidellm/cli_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/resolve_guidellm/io_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/c3-measured-over-declared/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/c5-mismatch-warning/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/duplicate-completed-levels/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/engine-version/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/lite-record-unreadable/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/measured-image/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/multi-two-nodes/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/native-serve-proof/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/reassemble-legacy-index/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/repeat-clamp-record-missing/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s1-json-declaration/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s10-reassemble-retro/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s4-block-declaration/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s6-no-config-yaml/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s7-runner-flag/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/s9-reassemble-inherits/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/single-control-peer/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/version-override/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/guidellm_release_io_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/manifest_contract_shell.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/scan_node_assemble_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/sweep_meta_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_shell.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_shell/envelope.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_shell/projection.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_tool_pin.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_tool_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/guidellm.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/guidellm_release.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/guidellm_release_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts_resolve_bench_tool.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/native_guidellm_install.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/render_report.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/roofline.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/roofline_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1b [single-node@1b0bb45a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/scan_node_build_method.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1b [single-node@1b0bb45a]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/selftest_judge_bench.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/selftest_lite_report.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/sweep_meta_scan.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/sweep_repeats_broad.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/sweep_repeats_fixture.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/verdict.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/verdict_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/verdict_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/verify_fixture.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s0 [single-node@419b8cc0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/bench_serve.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/broad_search.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/run_bench.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/sweep_bench.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/blackbox/host_safety.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/onboarding.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/data/selftest/agent_guard.trace.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_guard.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_guard.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/blackbox_eta.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/blackbox_eta.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/regen_envelope.regen.help",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/regen_envelope.regen.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_guard.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/native_runtime_report.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s3 [single-node@e7433b41]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_eta.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/install.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/purge.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/vram_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/watchdog_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/publish_install_request.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/regen_envelope.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/build_rust_packages.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/host_safety/systemd/easy-vllm-memwatch.service",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/assets/build_plane/Dockerfile.source-build-upstage",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/config.example.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/failure-recovery.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/resolve-and-render.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/source-build.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/data/upstream_reference/bundle.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/native_multinode_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/ngc_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/regen_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/upstream_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/api.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve/owner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve/plan.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_vllm_scope.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_vllm_scope/admission.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_vllm_scope/admission_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_vllm_scope_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/resolve_target_version.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/business.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/fixture.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/main_cmd.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/self_test.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/ngc_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/ngc_main.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/ngc_registry.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/pep440.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/pep440_spec.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/regen_api.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/regen_main.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/regen_traceback.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/source_requirements.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/target_version.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/upstream_http.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/wheel_main.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5 [single-node@9a95e5f5]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/resolve_target_version.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/Dockerfile.source-build-dsv4.template",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/Dockerfile.source-build.template",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/Dockerfile.template",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s1 [single-node@e9285e02]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/parse-and-crosscheck.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/serving-closeout.md",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/api_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/cli_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/generation_reference/api/api-056/original.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/generation_reference/api/api-078/after.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/generation_reference/api/api-094/after.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/generation_reference/cli/cli-005/after.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/memory_reference/bundle.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/model_argparse_oracle.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/model_reference/cli/cli-001/stdout.bin",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/v2_cases.json",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/memory_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/model_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/recipe_cmd_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/recipe_reference_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/run_trial_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/context_length.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/dtype_bytes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/estimate_vram.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/functional_smoke.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/gmu_policy.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/gmu_roles_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory_api.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/memory_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_api.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_config.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/operations.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/quant_table.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/rank_recipes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s5b [single-node@1a9387b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body/gmu_units.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_set.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/serving_substitute.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/simulate_math.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".gitignore",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s2 [single-node@62b996d3]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "manifest.template.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 개정(plan_26120817 런타임 하드코딩 교정) — hardcode-fix/s4 [single-node@5317422b]",
+          "provenance": "agent-judged"
+        }
+      ],
+      "_note": "240행 전부 common_promote. 행 집합 = sync_branches --from single-node --apply staged 결과(A 17 · M 223 · D 0) = git diff --name-only 433cae03 single-node 의 공통층 도달 범위(루트 Dockerfile.template·Dockerfile.source-build.template 2건은 allowlist 밖이라 제외). 출발 single-node 1a9387b1f66b (433cae03 이후 9커밋 419b8cc0..1a9387b1 = plan_26120817 단계 0~5b) · 대상 기준 multi-node a8c62f6b0f58. 특화층(*.topology.md · HINTS.md · output/<t>/)은 도달 범위 밖. 갈라짐 검사 clean(basis ledger-sync-point · converged)."
     }
   ]
 }

@@ -789,6 +789,8 @@ fn a_sidecar_that_is_not_an_object_ends_the_run_with_the_attribute_error_and_wri
 fn a_native_serve_proof_names_the_image_only_when_it_passed_and_nothing_measured_it() {
     let cell = Cell::new("proof");
     cell.scratch.write(".env.x", "");
+    // Without the engine's own report the version comes from the image the proof names (measured would win, D5).
+    cell.scratch.write("sweep_x/level_01/engine_x.log", "");
     cell.scratch.write(
         "serve_proof_x.json",
         "{\"plane\": \"native\", \"status\": \"PASS\", \"wheelhouse\": {\"source_image_tag\": \"  easy-vllm:7.1.2-src  \"}}",
@@ -1036,34 +1038,55 @@ fn the_model_axis_falls_back_loudly_and_the_measured_node_says_where_it_came_fro
 
 #[test]
 fn the_vllm_version_follows_the_documented_precedence() {
+    // plan_26120817 D5: the engine's own report first (measured > declared), then a declaration, then the image line.
+    // A config yaml comment is prose and never a source. Every value carries `vllm_version_source`.
     let cell = Cell::new("version");
     let version = |env: MapEnv| {
         let _ = done_line(&produce(&env));
-        text_of(&member(&meta_of(&cell), "vllm_version"))
+        let meta = meta_of(&cell);
+        (
+            text_of(&member(&meta, "vllm_version")),
+            text_of(&member(&meta, "vllm_version_source")),
+        )
     };
+    let pair = |value: &str, source: &str| (value.to_string(), source.to_string());
     assert_eq!(
         version(
             cell.env()
                 .with("VLLM_VER", "1.2.3")
                 .with("EASY_VLLM_VERSION", "4.5.6")
         ),
-        "1.2.3"
+        pair("0.27.1", "measured(engine log 자기보고)"),
+        "the engine's own report beats any declaration"
+    );
+    cell.scratch.write("sweep_x/level_01/engine_x.log", "");
+    assert_eq!(
+        version(
+            cell.env()
+                .with("VLLM_VER", "1.2.3")
+                .with("EASY_VLLM_VERSION", "4.5.6")
+        ),
+        pair("1.2.3", "declared(--vllm-version)")
     );
     assert_eq!(
         version(cell.env().with("EASY_VLLM_VERSION", "4.5.6")),
-        "4.5.6"
+        pair("4.5.6", "declared(env EASY_VLLM_VERSION)")
     );
-    assert_eq!(version(cell.env()), "9.9.9", "the declared image line");
+    assert_eq!(
+        version(cell.env()),
+        pair("9.9.9", "derived(image tag easy-vllm:<version>)"),
+        "the declared image line"
+    );
     cell.scratch.write(".env.x", "");
-    assert_eq!(version(cell.env()), "0.27.1", "the engine's own report");
-    cell.scratch.write("sweep_x/level_01/engine_x.log", "");
     cell.scratch.write(
         "cfg.yaml",
         "# rendered for vLLM   3.2.1 images\nmodel: /m/A\n",
     );
-    assert_eq!(version(cell.env()), "3.2.1", "the config comment");
-    cell.scratch.write("cfg.yaml", "model: /m/A\n");
-    assert_eq!(version(cell.env()), "NA");
+    assert_eq!(
+        version(cell.env()),
+        pair("NA", "absent(engine log·선언·image tag 모두)"),
+        "a config comment is not a source"
+    );
 }
 
 #[test]

@@ -28,39 +28,12 @@ use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-/// `DEFAULT_NAS_HOST_ROOT`: the host directory `/app/models` is mapped to.
-pub const DEFAULT_NAS_HOST_ROOT: &str = "/mnt/models";
+/// The refusal of a container model path with no host NAS root: the root is the node manifest's `nas_model_path` (or an
+/// explicit `--nas-root`), never a default of this parser (plan_26120817 D12).
+pub const NAS_ROOT_UNSET: &str = "NAS 호스트 루트 미지정 — 컨테이너 모델 경로를 호스트 경로로 옮기려면 노드 manifest nas_model_path 를 --nas-root 로 넘겨라(기본값 없음 · plan_26120817 D12)";
 /// `_SAFETENSORS_MAX_HEADER` (safetensors `MAX_HEADER_SIZE`).
 pub const SAFETENSORS_MAX_HEADER: u64 = 100_000_000;
-/// `_SAFETENSORS_DTYPE_BPW`: header dtype to on-disk bytes per weight.
-pub const SAFETENSORS_DTYPE_BPW: [(&str, f64); 11] = [
-    ("F64", 8.0),
-    ("I64", 8.0),
-    ("F32", 4.0),
-    ("I32", 4.0),
-    ("F16", 2.0),
-    ("BF16", 2.0),
-    ("I16", 2.0),
-    ("F8_E4M3", 1.0),
-    ("F8_E5M2", 1.0),
-    ("I8", 1.0),
-    ("U8", 1.0),
-];
-/// `_SAFETENSORS_DTYPE_ELEM_BYTES`: header dtype to bytes per element.
-pub const SAFETENSORS_DTYPE_ELEM_BYTES: [(&str, i64); 12] = [
-    ("F64", 8),
-    ("I64", 8),
-    ("F32", 4),
-    ("I32", 4),
-    ("F16", 2),
-    ("BF16", 2),
-    ("I16", 2),
-    ("F8_E4M3", 1),
-    ("F8_E5M2", 1),
-    ("I8", 1),
-    ("U8", 1),
-    ("BOOL", 1),
-];
+// The safetensors header dtype widths are rows of the one dtype table (`crate::dtype_bytes` · plan_26120817 D12).
 /// `_KV_FREE_LAYER_TYPES`: layer types that hold no standard KV cache (a closed list on purpose).
 ///
 /// `moe` and `mlp` joined with plan_26111708 B L9: they are the FFN-only blocks of the NemotronH layer vocabulary
@@ -192,17 +165,50 @@ pub const MMAP_OFFLOADABLE_PATTERNS: [(&str, &str); 2] = [
     ("engram_file", r"\.engram\.embed\.(weight|scale)$"),
 ];
 
-fn elem_bytes_of(dtype: ModelValue<'_>) -> Res<i64> {
-    Ok(match dtype.text() {
-        Some(text) => SAFETENSORS_DTYPE_ELEM_BYTES
-            .iter()
-            .find(|(name, _)| text.as_str().eq(&Some(name)))
-            .map_or(2, |&(_, bytes)| bytes),
+/// Bits per element of a safetensors header dtype, from the one dtype table (`crate::dtype_bytes`). An unknown dtype fails
+/// closed: a guessed element size would corrupt the byte count every later estimate stands on (plan_26120817 stage 2 ·
+/// workflow.md §4종 안티패턴 — a decision path does not swallow the cause).
+fn elem_bits_of(dtype: ModelValue<'_>) -> Res<u32> {
+    let known = match dtype.text() {
+        Some(text) => text.as_str().and_then(crate::dtype_bytes::header_bits),
         None => {
             ensure_hashable(&dtype.to_record())?;
-            2
+            None
         }
+    };
+    known.ok_or_else(|| {
+        Error::new(
+            ErrorKind::Value,
+            format!(
+                "unknown safetensors dtype {} — not in the dtype table (crate::dtype_bytes); the weight byte count cannot be formed (fail-closed)",
+                dtype.to_record().repr()
+            ),
+        )
     })
+}
+
+/// `(storage, extra)` checkpoint widths of a `quantization_config`: the widest `config_groups.*.weights.num_bits` and
+/// `kv_cache_scheme.num_bits` (compressed-tensors layout), each `None` when not declared.
+fn checkpoint_bits(quant: ModelObject<'_>) -> (Option<u32>, Option<u32>) {
+    let bits_of = |value: ModelValue<'_>| {
+        value
+            .object()?
+            .get("num_bits")?
+            .strict_integer()?
+            .to_u32()
+            .filter(|bits| *bits > 0)
+    };
+    let weights = quant
+        .get("config_groups")
+        .and_then(ModelValue::object)
+        .and_then(|groups| {
+            groups
+                .iter()
+                .filter_map(|(_, group)| group.object()?.get("weights").and_then(bits_of))
+                .max()
+        });
+    let kv = quant.get("kv_cache_scheme").and_then(bits_of);
+    (weights, kv)
 }
 
 /// What `resolve_kv_layers` returns: `(num_full_attention_layers, is_hybrid, counts, warnings)`.
@@ -408,6 +414,9 @@ pub fn resolve_host_path(
     let prefix = path_of(nas_container_root, "rstrip")?;
     let path = path_of(model, "startswith")?;
     match relative_model_path(&path, &prefix) {
+        Some(_) if matches!(nas_host_root, Record::Null) => {
+            Err(Error::new(ErrorKind::Value, NAS_ROOT_UNSET))
+        }
         Some(relative) => Ok(join(
             &model_path(ModelValue::Wire(nas_host_root), true)?,
             relative,
@@ -548,7 +557,7 @@ fn measure_disk_dtype_at(st_path: &Path) -> Res<(Option<Record>, Option<f64>)> {
             continue;
         }
         let numel = numel_of(shape)?;
-        let size = numel * BigInt::from(elem_bytes_of(dtype)?);
+        let size = numel * BigInt::from(elem_bits_of(dtype)?);
         if size > best_size {
             best_size = size;
             best_dtype = Some(dtype);
@@ -557,12 +566,9 @@ fn measure_disk_dtype_at(st_path: &Path) -> Res<(Option<Record>, Option<f64>)> {
     match best_dtype {
         None => Ok((None, None)),
         Some(dtype) => {
-            let bpw = dtype.text().and_then(|text| {
-                SAFETENSORS_DTYPE_BPW
-                    .iter()
-                    .find(|(name, _)| text.as_str().eq(&Some(name)))
-                    .map(|&(_, bpw)| bpw)
-            });
+            let bpw = dtype
+                .text()
+                .and_then(|text| text.as_str().and_then(crate::dtype_bytes::header_weight_bpw));
             Ok((Some(dtype.to_record()), bpw))
         }
     }
@@ -1293,11 +1299,11 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
             for d in &shape_values {
                 numel *= d;
             }
+            // `dt` is one of the float types or U8 checked above: every one is a whole-byte row of the dtype table.
             let elem = BigInt::from(
-                SAFETENSORS_DTYPE_ELEM_BYTES
-                    .iter()
-                    .find(|(known, _)| *known == dt)
-                    .map_or(2, |&(_, bytes)| bytes),
+                crate::dtype_bytes::header_bits(dt)
+                    .map(|bits| bits / 8)
+                    .ok_or_else(|| mxfp4_failure(&format!("{name}: dtype {dt} 가 dtype 표에 없다")))?,
             );
             let span = meta
                 .get("data_offsets")
@@ -1475,6 +1481,12 @@ pub(crate) struct ParsedModel {
     weight_basis: Option<&'static str>,
     parameter_count: Option<Mxfp4Count>,
     pub(crate) warnings: Vec<String>,
+    /// The RoPE effect on the context vLLM derives (`context_length`); `None` = `max_position_embeddings` as is.
+    pub(crate) context_scaling: Option<crate::context_length::ContextScaling>,
+    /// `quantization_config.config_groups.*.weights.num_bits` (the widest group), when the checkpoint declares it.
+    pub(crate) checkpoint_weight_bits: Option<u32>,
+    /// `quantization_config.kv_cache_scheme.num_bits`, when the checkpoint declares it.
+    pub(crate) kv_scheme_bits: Option<u32>,
 }
 
 impl ParsedModel {
@@ -1531,6 +1543,15 @@ impl ParsedModel {
         out.set("head_dim", self.head_dim.into_record());
         out.set("hidden_size", self.hidden_size.into_record());
         out.set("vocab_size", self.vocab_size.into_record());
+        // Emitted only when RoPE changes the context, so an unscaled model keeps its record (plan_26120817 D5).
+        if let (Some(scaling), Some(native)) = (
+            self.context_scaling.as_ref(),
+            self.max_position_embeddings.value().strict_integer(),
+        ) {
+            let (tokens, source) = scaling.apply(&native);
+            out.set("derived_max_model_len", integer(tokens));
+            out.set("derived_max_model_len_source", string(&source));
+        }
         out.set(
             "max_position_embeddings",
             self.max_position_embeddings.into_record(),
@@ -1565,7 +1586,7 @@ impl ParsedModel {
     }
 }
 
-/// `parse(model_path, nas_host_root=DEFAULT_NAS_HOST_ROOT, nas_container_root="/app/models")`: the normalised description of
+/// `parse(model_path, nas_host_root=None, nas_container_root="/app/models")` (no default root · plan_26120817 D12): the normalised description of
 /// a model directory's `config.json` and weights, with warnings for everything inferred or missing.
 pub fn parse(
     model_path: &Record,
@@ -1577,15 +1598,19 @@ pub fn parse(
     Ok(result.into_record(model_path.clone()))
 }
 
+/// `nas_host_root` is `None` when the caller gave none: a host path parses as before, a container path is refused.
 pub(crate) fn parse_at(
     model_path: &Path,
-    nas_host_root: &Path,
+    nas_host_root: Option<&Path>,
     nas_container_root: &Path,
 ) -> Res<ParsedModel> {
-    let host_path = relative_model_path(model_path, nas_container_root).map_or_else(
-        || model_path.to_owned(),
-        |relative| join(nas_host_root, relative),
-    );
+    let host_path = match relative_model_path(model_path, nas_container_root) {
+        None => model_path.to_owned(),
+        Some(relative) => join(
+            nas_host_root.ok_or_else(|| Error::new(ErrorKind::Value, NAS_ROOT_UNSET))?,
+            relative,
+        ),
+    };
     parse_config_at(model_path, host_path)
 }
 
@@ -1806,6 +1831,17 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
     let quant_method = quant_config
         .and_then(|quant| quant.get("quant_method"))
         .unwrap_or(ModelValue::NULL);
+    let (checkpoint_weight_bits, kv_scheme_bits) =
+        quant_config.map_or((None, None), checkpoint_bits);
+    let context_scaling = crate::context_length::rope_scaling(
+        field("model_type"),
+        ["rope_parameters", "rope_scaling"]
+            .into_iter()
+            .map(field)
+            .find(|rope| rope.object().is_some())
+            .unwrap_or(ModelValue::NULL),
+        field("original_max_position_embeddings"),
+    );
 
     let num_experts = ["num_experts", "num_local_experts", "n_routed_experts"]
         .into_iter()
@@ -1966,6 +2002,9 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
         weight_basis,
         parameter_count,
         warnings,
+        context_scaling,
+        checkpoint_weight_bits,
+        kv_scheme_bits,
     })
 }
 
@@ -2193,5 +2232,37 @@ mod text_config_tests {
         assert!(failure
             .message()
             .contains("mixed_precision_requires_prequantized_checkpoint"));
+    }
+
+    /// plan_26120817 stage 2: a linear-RoPE context is derived (vLLM `_get_and_verify_max_len`) and a compressed-tensors
+    /// checkpoint carries its weight and KV widths into the parse (not emitted; read in process).
+    #[test]
+    fn rope_scaling_and_checkpoint_widths_are_derived_from_the_config() {
+        let dir = std::env::temp_dir().join(format!("rx_rope_ct_{}", std::process::id()));
+        let model = dir.join("org/Linear-CT");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(
+            model.join("config.json"),
+            r#"{"model_type": "llama", "torch_dtype": "bfloat16", "hidden_size": 1024, "num_attention_heads": 8,
+                "num_key_value_heads": 2, "num_hidden_layers": 4, "vocab_size": 1000, "max_position_embeddings": 8192,
+                "rope_scaling": {"rope_type": "linear", "factor": 4.0},
+                "quantization_config": {"quant_method": "compressed-tensors",
+                    "config_groups": {"g0": {"weights": {"num_bits": 4}}, "g1": {"weights": {"num_bits": 8}}},
+                    "kv_cache_scheme": {"num_bits": 8, "type": "float"}}}"#,
+        )
+        .unwrap();
+        std::fs::File::create(model.join("pytorch_model.bin")).unwrap().set_len(1 << 20).unwrap();
+        let (_, parsed) = parse_for_serving(
+            ModelValue::Native(&agent_runtime_support::serde_json::json!(model.to_str().unwrap())),
+            ModelValue::NULL,
+            ModelValue::Native(&agent_runtime_support::serde_json::json!("/app/models")),
+        )
+        .expect("parse");
+        assert_eq!((parsed.checkpoint_weight_bits, parsed.kv_scheme_bits), (Some(8), Some(8)));
+        let report = parsed.into_record(string("x"));
+        assert_eq!(report.field("derived_max_model_len"), Some(&integer(32768)));
+        let source = render_line(report.field("derived_max_model_len_source").unwrap()).unwrap();
+        assert!(source.contains("rope_type=linear"), "{source}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,10 +14,16 @@
 //! stalls of seconds are normal during 100 GiB model loads). efi_pstore writes in under a second, so the timeout does
 //! not cut the capture.
 //!
+//! The node values come from the manifest (`--manifest`, plan_26120817 D6'/D6'''): the memwatch unit's threshold is
+//! `host_safety.mem_floor_mib`, and on a `gpu_memory_model: discrete` node the VRAM watchdog copy is placed, which needs
+//! `host_safety.vram_margin_mib`. Unified = the VRAM watchdog is not applicable (said, not placed). An unknown memory
+//! model, a missing floor or a discrete node without its margin refuses the whole install before anything changes.
+//!
 //! Exit codes: 0 = success or help · 1 = precondition, install or verification failure · 2 = invalid arguments.
 use super::common::{self, Assets, Ctx};
 use super::host::{invoking_user, systemd_hint, Host};
 use super::units::{self, BIN, MEMWATCH_UNIT, UNIT_DIR};
+use role_contract::host_safety_floor::{self as floor, GpuMemoryModel};
 
 pub struct Args {
     pub root: std::path::PathBuf,
@@ -27,6 +33,34 @@ pub struct Args {
     pub earlyoom_deb: Option<String>,
     pub watchdog_sec: String,
     pub no_watchdog: bool,
+    /// The node manifest (`output/<topology>/manifest.yaml`); required.
+    pub manifest: Option<String>,
+}
+
+/// What the installer takes from the manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeValues {
+    pub mem_floor_mib: u64,
+    pub mem_floor_source: String,
+    /// `Some` on a discrete node (the margin is then required), `None` on unified (not applicable).
+    pub vram: Option<floor::VramWatchdogInputs>,
+}
+
+/// Reads the installer's inputs from the manifest text; every gap is an error (no default, plan_26120817 D6').
+pub fn node_values(manifest_text: &[u8]) -> Result<NodeValues, String> {
+    let manifest = agent_runtime_support::yaml::from_slice(manifest_text)
+        .map_err(|e| format!("manifest YAML 판독 실패: {e}"))?;
+    let (mem_floor_mib, mem_floor_source) = floor::read_mem_floor_mib(&manifest)?;
+    // The memory model decides the VRAM watchdog; unknown is refused here as well (D6'').
+    let vram = match floor::read_gpu_memory_model(&manifest)? {
+        GpuMemoryModel::Unified => None,
+        GpuMemoryModel::Discrete => floor::read_vram_watchdog_inputs(&manifest)?,
+    };
+    Ok(NodeValues {
+        mem_floor_mib,
+        mem_floor_source,
+        vram,
+    })
 }
 
 const PREFIX: &str = "host-safety";
@@ -103,6 +137,20 @@ pub fn run(a: Args) -> i32 {
             Ok(v) => v,
         }
     };
+    let Some(manifest_path) = a.manifest.as_deref().filter(|m| !m.is_empty()) else {
+        eprintln!("[{PREFIX}] --manifest <output/<topology>/manifest.yaml> 필수 — 워치독 임계·GPU 메모리 모델은 manifest 에서만 읽는다(기본값 없음)");
+        return 2;
+    };
+    let node = match std::fs::read(manifest_path)
+        .map_err(|e| format!("{manifest_path} 판독 실패: {e}"))
+        .and_then(|text| node_values(&text))
+    {
+        Ok(node) => node,
+        Err(e) => {
+            eprintln!("[{PREFIX}] FAIL(설치 거부 — 아무것도 바꾸지 않았다): {e}");
+            return 1;
+        }
+    };
     let assets = match Assets::locate() {
         Ok(x) => x,
         Err(e) => {
@@ -130,7 +178,7 @@ pub fn run(a: Args) -> i32 {
     if ctx.apply && !ctx.host.privileged() {
         ctx.say(common::privilege_refusal(
             &ctx,
-            &format!("sudo bash {me} --apply"),
+            &format!("sudo bash {me} --apply --manifest {manifest_path}"),
         ));
         return 1;
     }
@@ -157,8 +205,10 @@ pub fn run(a: Args) -> i32 {
 
     // ① memwatch.
     ctx.say(format!(
-        "① mem_watchdog → {} + systemd enable --now",
-        units::MEMWATCH_BIN
+        "① mem_watchdog → {} + systemd enable --now (임계 {} MiB · 출처 manifest host_safety.mem_floor_mib = {})",
+        units::MEMWATCH_BIN,
+        node.mem_floor_mib,
+        node.mem_floor_source
     ));
     if ctx.apply {
         let src = assets.source(units::HOST_SAFETY_ASSETS[0].1);
@@ -171,7 +221,7 @@ pub fn run(a: Args) -> i32 {
         );
         let unit = format!("{UNIT_DIR}/{MEMWATCH_UNIT}");
         ctx.step(&format!("install -m 0644 <memwatch unit> {unit}"), |h| {
-            h.write(&unit, units::MEMWATCH_SERVICE, 0o644)
+            h.write(&unit, &units::memwatch_service(node.mem_floor_mib), 0o644)
                 .map_err(|e| e.to_string())
         });
         ctx.host.run(&["systemctl", "daemon-reload"]);
@@ -219,6 +269,33 @@ pub fn run(a: Args) -> i32 {
         } else {
             // In a root context this self-check can be a false negative; the user's shell decides.
             ctx.say("  ⚠ 무암호 자기검증 미통과 — 사용자 셸에서 'sudo -n /usr/local/sbin/vllm-drop-caches' 로 확인 필요");
+        }
+    }
+
+    // ②b the discrete-only VRAM watchdog: the executable copy only (no resident unit — its budget is the serving's
+    // applied one, known per serve). Unified = not applicable, said once.
+    match &node.vram {
+        None => ctx.say(format!(
+            "②b VRAM 워치독: 미적용(gpu_memory_model=unified — discrete 전용) · {} 미배치",
+            units::VRAMWATCH_BIN
+        )),
+        Some(vram) => {
+            ctx.say(format!(
+                "②b VRAM 워치독(discrete) → {} (여유 {} MiB · 출처 {}) · 상주 유닛 없음: 서빙마다 적용 예산과 함께 기동 · 라이브 미검증(픽스처 합격만)",
+                units::VRAMWATCH_BIN,
+                vram.vram_margin_mib,
+                vram.vram_margin_source
+            ));
+            if ctx.apply {
+                let src = assets.source(units::HOST_SAFETY_ASSETS[2].1);
+                ctx.step(
+                    &format!("install -m 0755 {} {}", src.display(), units::VRAMWATCH_BIN),
+                    |h| {
+                        h.install_file(&src, units::VRAMWATCH_BIN, 0o755)
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
         }
     }
 
@@ -320,7 +397,7 @@ pub fn run(a: Args) -> i32 {
     }
 
     if !ctx.apply {
-        ctx.say(format!("DRY-RUN 종료 — 실제 설치: sudo bash {me} --apply"));
+        ctx.say(format!("DRY-RUN 종료 — 실제 설치: sudo bash {me} --apply --manifest {manifest_path}"));
         return 0;
     }
     let active = |u: &str| {

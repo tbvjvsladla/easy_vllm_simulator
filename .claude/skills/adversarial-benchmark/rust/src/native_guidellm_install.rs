@@ -8,12 +8,21 @@ const B_RELEASE: &str = ".claude/skills/adversarial-benchmark/rust/target/releas
 const U_VERIFIER: &str =
     ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_serve_admission";
 const VENV: &str = ".claude/runtime/guidellm/venv";
-pub(crate) const PIN: &str = include_str!("../../native_guidellm_pin.json");
+/// The tracked identity of the Native GuideLLM distribution: its upstream origin and the supervisor implementation.
+/// It names no version (D7 · plan_26120817): the version that runs is the one the managed venv's distribution
+/// metadata reports (measured), and a requested version must equal it. The file is read at run time through the
+/// installation's trusted-path check, not compiled in.
+const IDENTITY: &str = ".claude/skills/adversarial-benchmark/native_guidellm_pin.json";
 
 pub(crate) struct Installation {
     pub(crate) supervisor: PathBuf,
     pub(crate) client: PathBuf,
+    /// `Version:` of the managed distribution metadata (measured).
     pub(crate) version: String,
+    /// `origin` of the tracked identity, which the installer-recorded provenance matched.
+    pub(crate) origin: String,
+    /// `supervisor` of the tracked identity.
+    pub(crate) supervisor_id: String,
 }
 
 struct Bootstrap {
@@ -260,8 +269,7 @@ fn verify_distribution(
     venv: &Path,
     client: &Path,
     origin: &str,
-    version: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let lib = venv.join("lib");
     owner.checked(&lib, true)?;
     let mut site = None;
@@ -290,11 +298,13 @@ fn verify_distribution(
     }
     let dist = distribution.ok_or("managed GuideLLM distribution metadata is unavailable")?;
     let meta = owner.read(&dist.join("METADATA"))?;
-    if header(&meta, "Name: ").is_none_or(|name| !name.eq_ignore_ascii_case("guidellm"))
-        || header(&meta, "Version: ") != Some(version)
-    {
-        return Err("installed Native GuideLLM distribution differs from the tracked pin".into());
+    if header(&meta, "Name: ").is_none_or(|name| !name.eq_ignore_ascii_case("guidellm")) {
+        return Err("managed venv distribution is not GuideLLM".into());
     }
+    // The version that runs is measured here, from the distribution metadata; no tracked file names it.
+    let version = header(&meta, "Version: ")
+        .filter(|version| !version.trim().is_empty())
+        .ok_or("managed GuideLLM distribution metadata has no single Version header")?;
     verify_origin(&owner.read(&dist.join("direct_url.json"))?, origin, version)?;
     let entry_points = owner.read(&dist.join("entry_points.txt"))?;
     let record = owner.read(&dist.join("RECORD"))?;
@@ -303,7 +313,7 @@ fn verify_distribution(
             "installed distribution does not own the managed GuideLLM console script".into(),
         );
     }
-    Ok(())
+    Ok(version.to_owned())
 }
 
 pub(crate) fn installed(
@@ -313,35 +323,46 @@ pub(crate) fn installed(
 ) -> Result<Installation, String> {
     let owner = Bootstrap::current()?;
     let venv = owner.repo.join(VENV);
-    let selected = Installation {
-        client: venv.join("bin/guidellm"),
-        supervisor: owner.repo.join(B_RELEASE).join("guidellm_host_supervisor"),
-        version: String::new(),
-    };
-    if (!client.as_os_str().is_empty() && client != selected.client)
-        || (!supervisor.as_os_str().is_empty() && supervisor != selected.supervisor)
+    let (selected_client, selected_supervisor) = (
+        venv.join("bin/guidellm"),
+        owner.repo.join(B_RELEASE).join("guidellm_host_supervisor"),
+    );
+    if (!client.as_os_str().is_empty() && client != selected_client)
+        || (!supervisor.as_os_str().is_empty() && supervisor != selected_supervisor)
     {
         return Err("Native GuideLLM paths must match the installed checkout layout".into());
     }
-    if [&selected.client, &selected.supervisor].iter().any(|path| {
+    if [&selected_client, &selected_supervisor].iter().any(|path| {
         path.to_str()
             .is_none_or(|text| text.contains(['\t', '\n', '\r', '\0']))
     }) {
         return Err("Native GuideLLM installation paths must be single-line UTF-8".into());
     }
-    let pin: Value = json::from_str_unique(PIN).map_err(|e| e.to_string())?;
-    let (Some(version), Some(origin)) = (pin["version"].as_str(), pin["origin"].as_str()) else {
-        return Err("missing tracked Native GuideLLM pin".into());
+    let identity: Value = json::from_str_unique(&owner.read(&owner.repo.join(IDENTITY))?)
+        .map_err(|e| e.to_string())?;
+    let (Some(origin), Some(supervisor_id)) = (
+        identity["origin"].as_str().filter(|text| !text.is_empty()),
+        identity["supervisor"].as_str().filter(|text| !text.is_empty()),
+    ) else {
+        return Err("missing tracked Native GuideLLM identity (origin and supervisor)".into());
     };
-    if !requested.is_empty() && requested != version {
-        return Err("requested Native GuideLLM version differs from the tracked pin".into());
+    if identity.get("version").is_some() {
+        return Err("the tracked Native GuideLLM identity names a version; the version that runs is measured from the managed distribution, not pinned".into());
     }
-    owner.elf(&selected.supervisor)?;
-    verify_venv(&owner, &venv, &selected.client)?;
-    verify_distribution(&owner, &venv, &selected.client, origin, version)?;
+    owner.elf(&selected_supervisor)?;
+    verify_venv(&owner, &venv, &selected_client)?;
+    let version = verify_distribution(&owner, &venv, &selected_client, origin)?;
+    if !requested.is_empty() && requested != version {
+        return Err(format!(
+            "requested Native GuideLLM version {requested} differs from the installed distribution {version} — stage the requested release into the managed venv first"
+        ));
+    }
     Ok(Installation {
-        version: version.to_owned(),
-        ..selected
+        supervisor: selected_supervisor,
+        client: selected_client,
+        version,
+        origin: origin.to_owned(),
+        supervisor_id: supervisor_id.to_owned(),
     })
 }
 
@@ -400,6 +421,6 @@ mod tests {
         assert!(verify_origin(&installed.to_string(), url, "0.7.3").is_ok());
         assert!(verify_origin(&installed.to_string(), url, "0.7.4").is_err());
         assert!(verify_origin(&installed.to_string(), "file:///fixture/guide", "0.7.3").is_err());
-        assert!(verify_origin(PIN, url, "0.7.3").is_err());
+        assert!(verify_origin(r#"{"distribution": "guidellm", "origin": "https://github.com/vllm-project/guidellm"}"#, url, "0.7.3").is_err());
     }
 }

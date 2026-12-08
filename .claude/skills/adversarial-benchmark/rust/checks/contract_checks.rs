@@ -1248,6 +1248,19 @@ fn bench_shell_operations_lines_and_exit_codes() {
         ),
         "ghcr.io/x/y:v1\n"
     );
+    // The version a resolve_guidellm resolution names (D7): the bench runs exactly that release.
+    assert_eq!(
+        ok(
+            &bs_in(&["tool-version"], "{\"tool\": \"guidellm\", \"version\": \"0.8.1\"}"),
+            "tool-version"
+        ),
+        "0.8.1\n"
+    );
+    assert_ne!(
+        bs_in(&["tool-version"], "{\"tool\": \"guidellm\"}").status.code(),
+        Some(0),
+        "a resolution without a version stops the bench"
+    );
     let dk = d.join("ds.json");
     write(&dk, "{\"dataset_kind\": \"synthetic\"}");
     assert_eq!(
@@ -3266,7 +3279,8 @@ fn resolve_bench_tool_json_and_status() {
     let engine = bin.join("docker");
     let path = format!("{}:{}", ps(&bin), std::env::var("PATH").unwrap_or_default());
     let ask = |extra: &[&str]| {
-        let mut args = vec!["--tool", "guidellm", "--pin", ps(&pin), "--json"];
+        // The shipped record's row, declared: there is no default version (D7 · plan_26120817).
+        let mut args = vec!["--tool", "guidellm", "--tool-version", "0.7.3", "--pin", ps(&pin), "--json"];
         args.extend_from_slice(extra);
         Run::new(&s.0, "resolve_bench_tool.sh", &args)
             .env("PATH", &path)
@@ -3337,7 +3351,7 @@ fn resolve_bench_tool_json_and_status() {
     let out = Run::new(
         &s.0,
         "resolve_bench_tool.sh",
-        &["--tool", "guidellm", "--pin", ps(&pin)],
+        &["--tool", "guidellm", "--tool-version", "0.7.3", "--pin", ps(&pin)],
     )
     .env("PATH", &path)
     .out();
@@ -4202,9 +4216,9 @@ fn verdict_rule_consumer_options_by_argument_probe() {
 }
 
 /// run_bench.sh `resolve_bench_tool --tool guidellm --tool-version V --json`: the value of `--tool-version` selects the
-/// record entry the answer is built from (review r2 D2-3). The pin copy holds a second version beside the recorded
-/// default: without the option and with the default version the answer is the default entry; with the second version
-/// it is that entry (`version`, `image_ref`, `recorded_digest`, `version_source`) and the engine is asked about that
+/// record entry the answer is built from (review r2 D2-3). The pin copy holds a second version beside the shipped
+/// recorded one. There is no default (D7 · plan_26120817): without the option the answer is the domain refusal exit 2
+/// and the engine is not asked; with either recorded version it is that entry (`version`, `image_ref`, `recorded_digest`, `version_source`) and the engine is asked about that
 /// image (status absent = exit 3 here: the engine stand-in has no image). A version the record lacks is the domain
 /// refusal exit 2 with nothing on stdout and the `[resolve_bench_tool] ERROR` line on stderr, before the engine is
 /// asked; it is not a usage error (the parser takes the option).
@@ -4237,14 +4251,19 @@ fn resolve_bench_tool_consumer_options_by_argument_probe() {
         ps(&bin),
         std::env::var("PATH").unwrap_or_default()
     ));
-    let default = read_json(&pin)
+    assert!(
+        read_json(&pin).at("tools").at("guidellm").get("default_version").is_none(),
+        "the shipped record names no default version"
+    );
+    let recorded_version = read_json(&pin)
         .at("tools")
         .at("guidellm")
-        .at("default_version")
-        .str()
+        .at("versions")
+        .keys()
+        .into_iter()
+        .find(|key| *key != "0.0.1-contract")
         .unwrap()
-        .to_string();
-    assert_ne!(default, "0.0.1-contract");
+        .to_owned();
     let ask = |version: Option<&str>| {
         let _ = std::fs::remove_file(&log);
         let mut args = vec!["--tool", "guidellm", "--pin", ps(&pin), "--json"];
@@ -4264,9 +4283,15 @@ fn resolve_bench_tool_consumer_options_by_argument_probe() {
             .at(version)
             .clone()
     };
+    {
+        let (out, engine_log) = ask(None);
+        assert_eq!(out.status.code(), Some(2), "no declared version: {}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "", "no answer without a version");
+        assert!(text(&out.stderr).starts_with("[resolve_bench_tool] ERROR"), "{}", text(&out.stderr));
+        assert_eq!(engine_log, "", "the engine is not asked without a version");
+    }
     for (asked, answered) in [
-        (None, default.as_str()),
-        (Some(default.as_str()), default.as_str()),
+        (Some(recorded_version.as_str()), recorded_version.as_str()),
         (Some("0.0.1-contract"), "0.0.1-contract"),
     ] {
         let (out, engine_log) = ask(asked);
@@ -4695,4 +4720,54 @@ mod json {
             }
         }
     }
+}
+
+/// `bench_serve.sh` `bench_resolve_tool_version` (D7 · plan_26120817): a declared `--tool-version` wins without any
+/// query; an undeclared version is queried just before the bench (`resolve_guidellm.sh --json`, with `--record` only on
+/// the Docker plane); a failed query stops with status 2 and no version — there is no remembered default. The
+/// resolver is a stand-in here: the check never touches the network.
+#[test]
+fn guidellm_version_is_declared_or_queried_and_a_failed_query_is_fail_closed() {
+    let s = scratch("tool-version");
+    let sdir = s.0.join("scripts");
+    std::fs::create_dir_all(&sdir).unwrap();
+    std::fs::copy(scripts("bench_serve.sh"), sdir.join("bench_serve.sh")).unwrap();
+    std::fs::copy(scripts("bench_shell.sh"), sdir.join("bench_shell.sh")).unwrap();
+    let calls = s.0.join("resolver.calls");
+    let resolve = |rc: u8| {
+        let _ = std::fs::remove_file(sdir.join("resolve_guidellm.sh"));
+        write_exe(
+            &sdir.join("resolve_guidellm.sh"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nprintf '{{\"tool\": \"guidellm\", \"version\": \"0.8.1\"}}'\nexit {rc}\n",
+                ps(&calls)
+            ),
+        );
+    };
+    let ask = |declared: &str, plane: &str| {
+        let _ = std::fs::remove_file(&calls);
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg("set -euo pipefail; source \"$SDIR/bench_serve.sh\"; rc=0; bench_resolve_tool_version || rc=$?; printf '%s|%s' \"$rc\" \"$BENCH_TOOL_VERSION\"")
+            .env("SDIR", &sdir)
+            .env("TOOL", "guidellm")
+            .env("TOOL_VERSION", declared)
+            .env("SERVE_PLANE", plane)
+            .env("BENCH_SHELL_BIN", env!("CARGO_BIN_EXE_bench_shell"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            text(&out.stdout),
+            std::fs::read_to_string(&calls).unwrap_or_default(),
+        )
+    };
+    resolve(0);
+    assert_eq!(ask("0.7.3", "docker"), ("0|0.7.3".into(), String::new()), "a declaration is not queried");
+    assert_eq!(ask("", "docker"), ("0|0.8.1".into(), "--record --json\n".into()), "Docker records");
+    assert_eq!(ask("", "native"), ("0|0.8.1".into(), "--json\n".into()), "Native only reads");
+    resolve(3);
+    let (shown, asked) = ask("", "docker");
+    assert_eq!(shown, "2|", "a failed query stops without a version");
+    assert_eq!(asked, "--record --json\n");
 }

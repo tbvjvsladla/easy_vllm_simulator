@@ -786,11 +786,17 @@ pub(crate) fn build_record(
         _ => null_record(),
     };
 
-    let total_is_nonzero = total.as_ref().filter(|total| !total.is_zero());
-    let error_rate = match (&failed, total_is_nonzero) {
-        (Some(failed), Some(total)) => quotient(failed, total)?,
-        _ => 0.0,
+    // A rate is known only when its counts are (plan_26120817 D5): a report without `errored`, `incomplete` or `total`
+    // has no error rate, and an unknown rate is not 0 — it leaves the measurement invalid instead of passing it.
+    // A zero total is a known empty run (rate 0; it has no successes, so it is invalid anyway).
+    let known_rate = |failed: &Option<BigInt>| -> Result<Option<f64>, Failure> {
+        match (failed, &total) {
+            (Some(failed), Some(total)) if !total.is_zero() => Ok(Some(quotient(failed, total)?)),
+            (Some(_), Some(_)) => Ok(Some(0.0)),
+            _ => Ok(None),
+        }
     };
+    let error_rate = known_rate(&failed)?;
     // A tool-boundary rejection is not a server fault: split them, but swallow neither.
     let liveness = match request.server_alive_at_bench_end.boolean() {
         Some(false) => Liveness::Dead,
@@ -806,17 +812,16 @@ pub(crate) fn build_record(
         Some(split) => {
             // The list may be longer than the aggregate (warm-up requests are left out of the latter); summing
             // them over-counts server faults, which is the safe direction.
-            let incomplete_count = incomplete.clone().unwrap_or_else(BigInt::zero);
+            // An absent `incomplete` count is unknown, not zero.
             (
-                Some(BigInt::from(split.server) + incomplete_count),
+                incomplete
+                    .clone()
+                    .map(|incomplete| BigInt::from(split.server) + incomplete),
                 "measured(requests.errored[].info.error + output_tokens)",
             )
         }
     };
-    let server_error_rate = match (&server_failed, total_is_nonzero) {
-        (Some(server_failed), Some(total)) => quotient(server_failed, total)?,
-        _ => 0.0,
-    };
+    let server_error_rate = known_rate(&server_failed)?;
 
     // `spec = spec or {}` and its `.get`s come after the error split and before anything of the output.
     let accept_len = request.spec.optional_member("accept_len")?;
@@ -918,10 +923,10 @@ pub(crate) fn build_record(
         ("num_prompts", int_or_none(total)),
         ("engine_gen_throughput_max", request.engine_max.to_record()),
         ("client_engine_agreement", agreement),
-        ("error_rate", JsonRecord::from_float(error_rate)),
+        ("error_rate", error_rate.map_or_else(null_record, JsonRecord::from_float)),
         (
             "server_error_rate",
-            JsonRecord::from_float(server_error_rate),
+            server_error_rate.map_or_else(null_record, JsonRecord::from_float),
         ),
         ("tool_boundary_errors", tool_boundary_errors),
         ("server_errors", server_errors),
@@ -940,12 +945,13 @@ pub(crate) fn build_record(
             request.max_error_rate.to_record(),
         ),
         // `bool(successful and decode_tps is not None and server_error_rate <= max_error_rate)`: the ceiling is
-        // compared only when the first two hold, so a ceiling that does not order fails only then.
+        // compared only when the first two hold, so a ceiling that does not order fails only then. An unknown server
+        // error rate (a count the report lacks) is invalid, never an implicit 0 (plan_26120817 D5).
         (
             "measurement_ok",
-            JsonRecord::Native(Value::Bool(match &successful {
-                Some(successful) if !successful.is_zero() && decode_tps.is_some() => {
-                    rate_within(server_error_rate, request.max_error_rate)?
+            JsonRecord::Native(Value::Bool(match (&successful, server_error_rate) {
+                (Some(successful), Some(rate)) if !successful.is_zero() && decode_tps.is_some() => {
+                    rate_within(rate, request.max_error_rate)?
                 }
                 _ => false,
             })),

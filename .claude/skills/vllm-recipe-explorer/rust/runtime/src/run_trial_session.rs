@@ -18,11 +18,11 @@ use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::run_trial::{
     audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, poll_health, require_image,
     DockerOptions, CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT, HEALTH_POLL_INTERVAL,
-    HOST_FLOOR_HEADROOM_MIB, HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
+    HOST_FLOOR_HEADROOM_MIB, PROVENANCE_MEASURED,
 };
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -528,11 +528,11 @@ pub fn budget_inputs(
     let Some(ckpt) = checkpoint_bytes.filter(|c| *c > 0) else {
         return Ok(Err("checkpoint_size_unavailable"));
     };
-    let tp = tp.filter(|t| *t != 0).unwrap_or(1);
     let overhead_mib = overhead.map_err(|m| SessionError::Stop {
         status: 1,
         text: format!("{}\n", m),
     })?;
+    let tp = resolved_tp(tp)?;
     Ok(Ok(BudgetInputs {
         mem_total_mib,
         // `-(-int(ckpt) // tp // M)`: ceil(ceil(ckpt ÷ tp) ÷ MiB) (ceil-div, the RAM gate's axis)
@@ -767,17 +767,25 @@ pub(crate) fn run_session_with_candidate(
 
     docker_teardown(container);
 
-    let nas_mount = opts
-        .nas_mount
-        .as_deref()
-        .unwrap_or_else(|| OsStr::new(NAS_MOUNT));
-    let memwatch_thresh = opts.memwatch_thresh_mib.unwrap_or(HOST_FLOOR_MIB);
+    // Node facts come from the manifest, the single owner (plan_26120817 D12): no `/mnt/models` or 10240 default here.
+    let manifest_nas;
+    let nas_mount = match opts.nas_mount.as_deref().filter(|mount| !mount.is_empty()) {
+        Some(mount) => mount,
+        None => {
+            manifest_nas = OsString::from(manifest_nas_model_path(opts)?);
+            manifest_nas.as_os_str()
+        }
+    };
+    let memwatch_thresh = match opts.memwatch_thresh_mib {
+        Some(floor) => floor,
+        None => manifest_mem_floor_mib(opts)?,
+    };
 
     let mut gmu_cap_info = Value::Null;
     let fields = candidate.value().mapping("get")?;
     let requested_gmu = fields.field("gpu_memory_utilization");
     if fields.field("kv_cache_memory_bytes").is_null() && opts.unified_memory == Some(true) {
-        let tp = opts.tp.filter(|t| *t != 0).unwrap_or(1);
+        let tp = resolved_tp(opts.tp)?;
         let weights = opts.checkpoint_bytes.map(|ck| -(-ck / tp / (1024 * 1024)));
         let requested = if requested_gmu.is_null() {
             None
@@ -1081,7 +1089,14 @@ mod tests {
             budget_inputs(Some(1), Some(1), Some(1), None, Err("no".into())),
             Err(SessionError::Stop { status: 1, .. })
         ));
-        let one = budget_inputs(Some(MIB), Some(1), Some(3 * MIB), Some(0), Ok(1))
+        // an unresolved TP is a stop (TP 1 is never guessed · plan_26120817 D12)
+        for unresolved in [None, Some(0)] {
+            assert!(matches!(
+                budget_inputs(Some(MIB), Some(1), Some(3 * MIB), unresolved, Ok(1)),
+                Err(SessionError::Stop { status: 2, .. })
+            ));
+        }
+        let one = budget_inputs(Some(MIB), Some(1), Some(3 * MIB), Some(1), Ok(1))
             .ok()
             .unwrap()
             .unwrap();
@@ -1125,4 +1140,59 @@ mod tests {
         assert_eq!(budget_ttl_floor_s(&dir).ok(), Some(7200));
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The manifest this session reads its node facts from (`--manifest` / the simulate manifest); absent = fail closed.
+fn session_manifest(opts: &SessionOpts, wanted: &str) -> Result<Value, SessionError> {
+    let Some(path) = opts.manifest.as_deref() else {
+        return Err(SessionError::Stop {
+            status: 2,
+            text: format!("[trial] 중단: {wanted} 를 정할 manifest 가 없다 — --manifest <output/<t>/manifest.yaml> 을 넘기거나 값을 명시하라(기본값 없음 · plan_26120817 D12)\n"),
+        });
+    };
+    let bytes = std::fs::read(path).map_err(|e| SessionError::Stop {
+        status: 2,
+        text: format!("[trial] 중단: manifest {} 를 읽을 수 없다: {e}\n", path.display()),
+    })?;
+    agent_runtime_support::yaml::from_slice(&bytes).map_err(|e| SessionError::Stop {
+        status: 2,
+        text: format!("[trial] 중단: manifest {} 파싱 실패: {e:?}\n", path.display()),
+    })
+}
+
+/// The host NAS model root: manifest `nas_model_path` (fail closed when absent or empty).
+fn manifest_nas_model_path(opts: &SessionOpts) -> Result<String, SessionError> {
+    let manifest = session_manifest(opts, "NAS 모델 루트(nas_model_path)")?;
+    manifest["nas_model_path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && !path.contains("__REQUIRED__"))
+        .map(str::to_owned)
+        .ok_or_else(|| SessionError::Stop {
+            status: 2,
+            text: "[trial] 중단: manifest nas_model_path 부재 — --nas-mount 를 넘기거나 terraforming_node 로 채워라(fail-closed)\n".to_owned(),
+        })
+}
+
+/// The memory-watchdog floor: manifest `host_safety.mem_floor_mib` (D6' · fail closed when absent or not an integer).
+fn manifest_mem_floor_mib(opts: &SessionOpts) -> Result<i64, SessionError> {
+    let manifest = session_manifest(opts, "호스트 메모리 하한(host_safety.mem_floor_mib)")?;
+    manifest["host_safety"]["mem_floor_mib"]
+        .as_i64()
+        .filter(|floor| *floor > 0)
+        .ok_or_else(|| SessionError::Stop {
+            status: 2,
+            text: format!(
+                "[trial] 중단: manifest host_safety.mem_floor_mib={} — 정수 하한이 없다. terraforming_node 초기화 갱신으로 채워라(기본값 없음 · plan_26120817 D6')\n",
+                manifest["host_safety"]["mem_floor_mib"]
+            ),
+        })
+}
+
+/// The resolved tensor-parallel size passed down by the caller; absent or 0 = fail closed (TP 1 is never guessed).
+fn resolved_tp(tp: Option<i64>) -> Result<i64, SessionError> {
+    tp.filter(|t| *t > 0).ok_or_else(|| SessionError::Stop {
+        status: 2,
+        text: "[trial] 중단: TP 미해소 — 해소된 tensor_parallel_size 를 --tp 로 넘겨라(manifest 가 TP 의 권위 · 1 로 가정하지 않는다 · plan_26120817 D12)\n".to_owned(),
+    })
 }

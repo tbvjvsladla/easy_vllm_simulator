@@ -124,11 +124,15 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         authority: text(arg::AUTHORITY, "weak"),
         reference_tps: optional(arg::REFERENCE_TPS),
         target_tps: optional(arg::TARGET_TPS),
-        tolerance: Record::Float(matches.float(arg::TOLERANCE).unwrap_or(0.15)),
+        tolerance: Record::Float(matches.float(arg::TOLERANCE).unwrap_or(crate::verdict::TOLERANCE)),
         node_vram_gib: matches
             .value(arg::NODE_VRAM_GIB)
             .map_or(Record::Null, Record::string),
-        balance_tol: Record::Float(matches.float(arg::BALANCE_TOL).unwrap_or(0.10)),
+        balance_tol: Record::Float(
+            matches
+                .float(arg::BALANCE_TOL)
+                .unwrap_or(crate::verdict::BALANCE_TOL),
+        ),
         spec_declared: text(arg::SPEC_DECLARED, "unknown"),
     };
     let (mut opts, errors) = match validate_cli_record(&arguments) {

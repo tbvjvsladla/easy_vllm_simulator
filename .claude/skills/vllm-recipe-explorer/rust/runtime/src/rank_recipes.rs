@@ -3,6 +3,7 @@
 //! (headroom, max_model_len) descending, so equal keys keep their candidate order.
 
 use crate::error::{Error, ErrorKind};
+use crate::gmu_policy::MemoryModel;
 use crate::estimate_vram::{
     estimate_candidate, Candidate, Estimate, EstimateBudget, EstimateLimits, EstimateModel,
     OFFLINE_QUANT_WARNING,
@@ -20,27 +21,46 @@ use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
-/// The deterministic grid. The numeric API accepts an unused TP argument.
-pub fn auto_candidates(parsed: &Record, _tp: &Record) -> Res<Record> {
+/// The deterministic grid. `gpu_memory_model` is the node's manifest fact (`unified` / `discrete`); anything else fails
+/// closed (plan_26120817 D6''). The numeric API accepts an unused TP argument.
+pub fn auto_candidates(parsed: &Record, _tp: &Record, gpu_memory_model: &Record) -> Res<Record> {
     let model = EstimateModel::Report(ModelValue::Wire(parsed));
+    let memory = match gpu_memory_model {
+        Record::String(text) => text.as_str().and_then(MemoryModel::parse),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        Error::new(
+            ErrorKind::Value,
+            crate::gmu_policy::uninitialized_message(&agent_runtime_support::serde_json::Value::from(
+                gpu_memory_model.repr(),
+            )),
+        )
+    })?;
     Ok(Record::Array(
-        auto_candidates_for(model)?
+        auto_candidates_for(model, memory)?
             .into_iter()
             .map(|candidate| Record::Object(candidate.into_record()))
             .collect(),
     ))
 }
 
-pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate>> {
+/// The first context of the doubling grid (a local constant of this grid: the lengths are 4096·2^k up to the model context).
+const GRID_FIRST_LENGTH: i64 = 4096;
+
+/// The Phase-1 grid: one candidate per (quantization × context length). The context lengths double from
+/// [`GRID_FIRST_LENGTH`] up to the context the model derives (`context_length` — no hand cap); a model without one takes the
+/// tracked conservative substitute with its provenance. The gmu is not a ranked axis: it is the node rule of
+/// [`crate::gmu_policy`] (unified → the one constant, discrete → not emitted).
+pub(crate) fn auto_candidates_for(model: EstimateModel<'_>, memory: MemoryModel) -> Res<Vec<Candidate>> {
     let quantizations = if model.prequantized()? {
         vec![model.native_quant()?]
     } else {
         vec![string("none"), string("fp8")]
     };
-    let lengths = if let Some(cap) = model.context_cap()? {
-        let cap = cap.min(big(131072));
+    let (lengths, length_source) = if let Some((cap, source)) = model.context_cap()? {
         let mut lengths = Vec::new();
-        let mut length = big(4096);
+        let mut length = big(GRID_FIRST_LENGTH);
         while length <= cap {
             lengths.push(length.clone());
             length *= 2;
@@ -48,22 +68,32 @@ pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate
         if lengths.is_empty() {
             lengths.push(cap);
         }
-        lengths
+        (lengths, source)
     } else {
-        [4096, 8192, 16384, 32768].into_iter().map(big).collect()
+        let substitute = crate::serving_substitute::lookup("max_model_len")
+            .map_err(|message| Error::new(ErrorKind::Runtime, message))?;
+        let length = substitute
+            .as_i64()
+            .map_err(|message| Error::new(ErrorKind::Runtime, message))?;
+        (
+            vec![big(length)],
+            format!("{} · config has no max_position_embeddings", substitute.source),
+        )
     };
+    let gmu = memory.default_gmu();
+    let gmu_source = memory.default_gmu_source();
     let mut candidates = Vec::new();
     for quantization in quantizations {
         for length in &lengths {
-            for gmu in [0.85, 0.90, 0.95] {
-                let number = candidates.len() + 1;
-                candidates.push(Candidate {
-                    id: string(&format!("r{number}")),
-                    quantization: quantization.clone(),
-                    max_model_len: length.clone(),
-                    gmu,
-                });
-            }
+            let number = candidates.len() + 1;
+            candidates.push(Candidate {
+                id: string(&format!("r{number}")),
+                quantization: quantization.clone(),
+                max_model_len: length.clone(),
+                gmu,
+                gmu_source: Some(gmu_source.to_owned()),
+                max_model_len_source: Some(length_source.clone()),
+            });
         }
     }
     Ok(candidates)
@@ -595,7 +625,7 @@ pub(crate) fn render_ranking(
                 display(&candidate.id),
                 display(&candidate.quantization),
                 candidate.max_model_len.to_string(),
-                fixed2(candidate.gmu),
+                candidate.gmu.map_or_else(|| String::from("-"), fixed2),
                 total,
                 headroom,
                 verdict,
@@ -628,6 +658,12 @@ pub(crate) fn render_ranking(
         ranking.passing.len(),
         ranking.all.len()
     ));
+    // The explorer-chosen axes say where they came from (plan_26120817 D5·D6); the numbers are estimates, not measurements.
+    if let Some(first) = ranking.all.first().map(|estimate| &estimate.candidate) {
+        if let (Some(gmu), Some(context)) = (&first.gmu_source, &first.max_model_len_source) {
+            lines.push(format!("출처: gmu ← {gmu} · max_model_len 상한 ← {context} · provenance=estimate"));
+        }
+    }
     if let Some(&index) = ranking.passing.first() {
         let estimate = &ranking.all[index];
         let usage = estimate
@@ -640,7 +676,7 @@ pub(crate) fn render_ranking(
             &display(&candidate.id),
             &display(&candidate.quantization),
             &candidate.max_model_len.to_string(),
-            &fixed2(candidate.gmu),
+            &candidate.gmu.map_or_else(|| String::from("-"), fixed2),
             &fixed2(usage.headroom_gib),
         ));
     } else {

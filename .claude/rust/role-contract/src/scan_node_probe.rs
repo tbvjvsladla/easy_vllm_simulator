@@ -349,6 +349,83 @@ pub fn scan_driver_version(host: &dyn Host) -> Option<String> {
     first_query_line(host, "--query-gpu=driver_version")
 }
 
+/// The docker daemon probe of the terraforming emission: `docker info --format {{.ServerVersion}}` exits 0 with a
+/// server version. A missing `docker` binary, an unreachable daemon or an empty answer is `false` (a measured fact,
+/// recorded with [`DOCKER_PROBE_SOURCE`]; it is not a default).
+pub fn scan_docker_reachable(host: &dyn Host) -> bool {
+    !run_quiet(
+        host,
+        &["docker", "info", "--format", "{{.ServerVersion}}"],
+        10.0,
+    )
+    .trim_matches(trim_space)
+    .is_empty()
+}
+
+/// The provenance the emission records next to a probed `docker_capable`.
+pub const DOCKER_PROBE_SOURCE: &str = "probe:docker-info";
+
+/// `MemTotal` of `/proc/meminfo` in MiB (kB / 1024, rounded down), `None` when the file or the row cannot be read.
+pub fn scan_host_ram_mib(host: &dyn Host) -> Option<u64> {
+    let bytes = host.read_file(b"/proc/meminfo")?;
+    parse_mem_total_mib(std::str::from_utf8(&bytes).ok()?)
+}
+
+/// A probed online CPU count with the probe that produced it (`host_safety.host_cpu_count` + `_source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuCount {
+    pub count: u64,
+    pub source: &'static str,
+}
+
+/// Provenance of a count read from `nproc`.
+pub const CPU_COUNT_NPROC_SOURCE: &str = "probe:nproc";
+/// Provenance of a count read from the `processor` rows of `/proc/cpuinfo` (when `nproc` gave no number).
+pub const CPU_COUNT_CPUINFO_SOURCE: &str = "probe:/proc/cpuinfo";
+
+/// The online CPU count: `nproc`, else the `processor` rows of `/proc/cpuinfo`; `None` when neither gives a positive
+/// number (the render that needs it then fails closed — no default count).
+pub fn scan_host_cpu_count(host: &dyn Host) -> Option<CpuCount> {
+    let nproc = run_quiet(host, &["nproc"], 5.0);
+    if let Some(count) = nproc
+        .trim_matches(trim_space)
+        .parse::<u64>()
+        .ok()
+        .filter(|count| *count > 0)
+    {
+        return Some(CpuCount {
+            count,
+            source: CPU_COUNT_NPROC_SOURCE,
+        });
+    }
+    let bytes = host.read_file(b"/proc/cpuinfo")?;
+    parse_cpuinfo_processors(std::str::from_utf8(&bytes).ok()?).map(|count| CpuCount {
+        count,
+        source: CPU_COUNT_CPUINFO_SOURCE,
+    })
+}
+
+/// The number of `processor : <n>` rows of a cpuinfo text; `None` when there is none.
+pub fn parse_cpuinfo_processors(cpuinfo: &str) -> Option<u64> {
+    let count = cpuinfo
+        .lines()
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim() == "processor")
+        })
+        .count() as u64;
+    (count > 0).then_some(count)
+}
+
+/// The `MemTotal:  <n> kB` row of a meminfo text, in MiB.
+pub fn parse_mem_total_mib(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemTotal:")?.trim();
+        let kib: u64 = rest.strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib / 1024)
+    })
+}
+
 pub fn scan_gpu_memory(host: &dyn Host) -> Res<GpuMemory> {
     let output = run_quiet(
         host,

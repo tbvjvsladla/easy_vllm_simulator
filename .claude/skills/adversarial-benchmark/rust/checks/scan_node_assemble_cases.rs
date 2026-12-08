@@ -123,6 +123,11 @@ mod build_method {
 
     impl Fixture {
         fn new(tag: &str) -> Self {
+            Self::with_docker(tag, "exit 99")
+        }
+
+        /// `docker` answers the emission's daemon probe (`docker info`) with `docker`; every other call fails.
+        fn with_docker(tag: &str, docker: &str) -> Self {
             let root = scratch(tag);
             let bin = root.join("fixture-bin");
             let trace = root.join("started");
@@ -140,7 +145,7 @@ mod build_method {
                     *) exit 99;;
                 esac",
                 ),
-                ("docker", "exit 99"),
+                ("docker", docker),
                 ("uv", "exit 99"),
                 ("vllm", "exit 99"),
                 ("guidellm", "exit 99"),
@@ -287,11 +292,19 @@ mod build_method {
     }
 
     #[test]
-    fn changing_an_installed_native_method_requires_confirmed_docker_capability() {
+    fn an_installed_manifest_without_docker_capable_is_uninitialized_and_emission_probes_the_daemon() {
         let fixture = Fixture::new("unconfirmed-docker");
         let native = "topology: single\nbuild_method: native\n";
         let manifest = fixture.install("single", native);
-        assert_eq!(success(fixture.resolve("single", &[])), "native\n");
+        refusal(
+            fixture.resolve("single", &[]),
+            "terraforming initialization update",
+        );
+        assert_eq!(
+            success(fixture.resolve("single", &["--docker-capable", "true"])),
+            "native\n",
+            "a verified capability can stand in for the missing stored fact"
+        );
         refusal(
             fixture.resolve(
                 "single",
@@ -299,6 +312,8 @@ mod build_method {
             ),
             "configure --build-method docker through Terraforming",
         );
+        assert_eq!(fixture.trace(), "");
+        // Neither the flag nor the manifest carries the capability: the emission probes the daemon (unreachable here).
         refusal(
             fixture.run(&[
                 "--topology",
@@ -307,17 +322,82 @@ mod build_method {
                 "--build-method",
                 "docker",
             ]),
-            "confirm Docker capability through Terraforming",
+            "Docker capability is unavailable",
         );
-        assert_eq!(fixture.trace(), "");
+        assert_eq!(fixture.trace(), "docker\n", "only the daemon probe ran");
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
+        let probed = fixture.emitted(&[]);
+        assert_eq!(method(&probed), "native");
+        let probed_yaml = yaml::from_str(&probed).unwrap();
+        assert_eq!(probed_yaml["docker_capable"], false);
+        assert_eq!(probed_yaml["docker_capable_source"], "probe:docker-info");
 
         let docker = fixture.emitted(&["--build-method", "docker", "--docker-capable", "true"]);
         assert_eq!(method(&docker), "docker");
-        assert_eq!(yaml::from_str(&docker).unwrap()["docker_capable"], true);
+        let docker_yaml = yaml::from_str(&docker).unwrap();
+        assert_eq!(docker_yaml["docker_capable"], true);
+        assert_eq!(docker_yaml["docker_capable_source"], "explicit:--docker-capable");
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
         fixture.install("single", &docker);
         assert_eq!(success(fixture.resolve("single", &[])), "docker\n");
+    }
+
+    #[test]
+    fn a_fresh_emission_records_the_probed_daemon_and_the_host_safety_floor() {
+        let fixture = Fixture::with_docker(
+            "fresh-probe",
+            "case \"$1\" in info) printf '27.0.1\\n';; *) exit 99;; esac",
+        );
+        let emitted = fixture.emitted(&[]);
+        let body = yaml::from_str(&emitted).unwrap();
+        assert_eq!(body["build_method"], "docker", "{emitted}");
+        assert_eq!(body["docker_capable"], true);
+        assert_eq!(body["docker_capable_source"], "probe:docker-info");
+        assert_eq!(body["gpu_memory_model"], "discrete");
+        // A discrete fixture GPU has no field-verified floor: left required with its facts in the source.
+        assert_eq!(body["host_safety"]["mem_floor_mib"], "__REQUIRED__");
+        assert!(body["host_safety"]["mem_floor_source"]
+            .as_str()
+            .unwrap()
+            .starts_with("underivable(gpu_memory_model=discrete"));
+        // The CPU count (BUILD_JOBS render input) is probed and carries its probe as the source.
+        assert!(body["host_safety"]["host_cpu_count"].as_u64().is_some_and(|n| n > 0), "{emitted}");
+        assert!(matches!(
+            body["host_safety"]["host_cpu_count_source"].as_str(),
+            Some("probe:nproc" | "probe:/proc/cpuinfo")
+        ));
+        // The discrete-only VRAM watchdog margin has no field evidence: left required with the facts in the source (D6''').
+        assert_eq!(body["host_safety"]["vram_margin_mib"], "__REQUIRED__", "{emitted}");
+        assert!(body["host_safety"]["vram_margin_source"]
+            .as_str()
+            .unwrap()
+            .starts_with("underivable(gpu_memory_model=discrete"));
+        assert!(body["host_safety"].get("installed").is_none());
+        fixture.install("single", &emitted);
+        assert_eq!(success(fixture.resolve("single", &[])), "docker\n");
+    }
+
+    #[test]
+    fn an_unknown_gpu_memory_model_is_not_emitted() {
+        let fixture = Fixture::new("unknown-memory-model");
+        let smi = fixture.bin.join("nvidia-smi");
+        let script = std::fs::read_to_string(&smi)
+            .unwrap()
+            .replace("printf '16384, 12.0\\n'", "printf 'garbage, x\\n'");
+        std::fs::write(&smi, script).unwrap();
+        let out = fixture.run(&[
+            "--topology",
+            "single",
+            "--emit-manifest",
+            "--model-source",
+            "managed",
+            "--docker-capable",
+            "true",
+        ]);
+        assert_ne!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("# ===== manifest"), "{stdout}");
+        assert!(stdout.contains("gpu_memory_model"), "{stdout}");
     }
 
     #[test]
@@ -402,15 +482,21 @@ mod build_method {
     }
 
     #[test]
-    fn legacy_manifests_and_multi_authority_are_resolved_from_yaml() {
+    fn legacy_manifests_are_uninitialized_and_multi_authority_is_resolved_from_yaml() {
         let fixture = Fixture::new("legacy-resolve");
         refusal(fixture.resolve("single", &[]), "manifest.yaml");
         let legacy = "topology: single\n";
         let path = fixture.install("single", legacy);
-        assert_eq!(success(fixture.resolve("single", &[])), "docker\n");
+        // A manifest without the two fields is an initialization defect: the run never assumes Docker (plan_26120817 D10).
+        refusal(fixture.resolve("single", &[]), "terraforming initialization update");
+        refusal(
+            fixture.resolve("single", &["--docker-capable", "false"]),
+            "terraforming initialization update",
+        );
         assert_eq!(
-            success(fixture.resolve("single", &["--docker-capable", "false"])),
-            "native\n"
+            success(fixture.resolve("single", &["--docker-capable", "true", "--build-method", "native"])),
+            "native\n",
+            "explicit inputs supply both fields"
         );
         refusal(
             fixture.resolve(
@@ -421,10 +507,13 @@ mod build_method {
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
         fixture.install("single", "topology: single\nbuild_method: docker\n");
+        refusal(fixture.resolve("single", &[]), "terraforming initialization update");
         refusal(
             fixture.resolve("single", &["--docker-capable", "false"]),
             "Docker capability is unavailable",
         );
+        fixture.install("single", "topology: single\ndocker_capable: true\n");
+        refusal(fixture.resolve("single", &[]), "terraforming initialization update");
         for (document, message) in [
             (
                 "topology: single\nbuild_method: null\n",
@@ -455,7 +544,7 @@ mod build_method {
         refusal(fixture.resolve("multi", &[]), "main checkout");
         fixture.install(
             "multi",
-            "topology: multi\nself_role: main\nbuild_method: 'native'\n",
+            "topology: multi\nself_role: main\nbuild_method: 'native'\ndocker_capable: true\n",
         );
         assert_eq!(success(fixture.resolve("multi", &[])), "native\n");
         assert_eq!(fixture.trace(), "");

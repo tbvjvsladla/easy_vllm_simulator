@@ -111,7 +111,7 @@ fn a_scalar_version_key_keeps_its_insertion_position_even_if_its_text_already_ex
         assert_eq!(
             written,
             format!(
-                "{{\n  \"tools\": {{\n    \"guidellm\": {{\n      \"versions\": {{\n        \"{key_text}\": {{\n          \"image_ref\": \"old\"\n        }},\n        \"{key_text}\": {{\n          \"image_ref\": \"new\",\n          \"version_source\": \"declared\"\n        }}\n      }},\n      \"default_version\": {version}\n    }}\n  }}\n}}\n"
+                "{{\n  \"tools\": {{\n    \"guidellm\": {{\n      \"versions\": {{\n        \"{key_text}\": {{\n          \"image_ref\": \"old\"\n        }},\n        \"{key_text}\": {{\n          \"image_ref\": \"new\",\n          \"version_source\": \"declared\"\n        }}\n      }}\n    }}\n  }}\n}}\n"
             )
         );
     }

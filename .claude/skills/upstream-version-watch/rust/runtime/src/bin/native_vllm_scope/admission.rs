@@ -8,6 +8,7 @@ use upstream_runtime::native_multinode::{up::SMOKE_PROMPT, WHEEL_ACCEPT_REL};
 
 const RUNTIME: &str = ".claude/skills/upstream-version-watch/rust/runtime/target/release";
 const RUN_DIR: &str = ".claude/runtime/native-serving/single";
+const MANIFEST: &str = "output/single/manifest.yaml";
 const SOCKET: &str = "admission.sock";
 const MAX_REPORT: u64 = 16 * 1024;
 
@@ -30,6 +31,17 @@ struct Run {
     campaign: String,
     cell: String,
     id: String,
+    /// The node's manifest `host_safety.mem_floor_mib` (plan_26120817 D12: no hand copy, no default).
+    floor_mib: u64,
+}
+
+/// The protected MemAvailable floor of this single-node checkout: manifest `host_safety.mem_floor_mib` (fail-closed).
+fn manifest_floor_mib(repo: &Path) -> io::Result<u64> {
+    let text = fs::read(repo.join(MANIFEST))?;
+    let manifest = agent_runtime_support::yaml::from_slice(&text).map_err(io::Error::other)?;
+    role_contract::host_safety_floor::read_mem_floor_mib(&manifest)
+        .map(|(mib, _source)| mib)
+        .map_err(invalid)
 }
 
 impl Run {
@@ -43,11 +55,13 @@ impl Run {
             "Native admission needs a single-node run with valid campaign, cell and run IDs",
         )?;
         let repo = fs::canonicalize(repo)?;
+        let floor_mib = manifest_floor_mib(&repo)?;
         let run = Self {
             repo,
             campaign: campaign.into(),
             cell: cell.into(),
             id: id.into(),
+            floor_mib,
         };
         run.active_campaign()?;
         Ok(run)
@@ -157,6 +171,10 @@ impl Serving {
             source: text(source)?.into(),
             client_identity,
         })
+    }
+
+    pub(super) fn floor_mib(&self) -> u64 {
+        self.run.floor_mib
     }
 
     fn log(&self) -> PathBuf {
@@ -450,7 +468,7 @@ fn budget_and_session(
         .parse::<u64>()
         .map_err(io::Error::other)?;
     require(
-        property(&budget, "label")? == run.id && floor > WATCHDOG_THRESH_MIB && expiry > now,
+        property(&budget, "label")? == run.id && floor > run.floor_mib && expiry > now,
         "this run does not own a live blackbox budget above the Native floor",
     )?;
     let session: Value = json::from_str_unique(&fs::read_to_string(
@@ -476,6 +494,7 @@ fn verify_membership(
     kernel: &Kernel<'_>,
     manager_pid: u32,
     record: &Value,
+    floor_mib: u64,
     manager_show: impl FnOnce(&str) -> io::Result<String>,
 ) -> io::Result<(u32, u64)> {
     let group = field(record, "group")?;
@@ -515,7 +534,7 @@ fn verify_membership(
         events,
         device: meta.dev(),
         inode: meta.ino(),
-        available_mib: kernel.available_mib(WATCHDOG_THRESH_MIB)?,
+        available_mib: kernel.available_mib(floor_mib)?,
     };
     let output = manager_show(unit)?;
     require(
@@ -607,7 +626,7 @@ fn inspect_live(run: &Run, owner: u32, record: &Value) -> io::Result<Endpoint> {
         cgroup: Path::new(CGROUP),
     };
     let manager = Manager::connect()?;
-    let (leader, watchdog_ping) = verify_membership(&kernel, manager.pid, record, |unit| {
+    let (leader, watchdog_ping) = verify_membership(&kernel, manager.pid, record, run.floor_mib, |unit| {
         let show = manager.show(Path::new("/usr/bin/systemctl"), unit);
         manager_output(show, Deadline::after(Duration::from_secs(WATCHDOG_SECS)))
     })?;
@@ -702,6 +721,7 @@ fn readiness(port: u16, model: &str, http: Http) -> io::Result<()> {
 }
 
 fn verify_with(
+    floor_mib: u64,
     mut observe: impl FnMut() -> io::Result<(u32, Value)>,
     inspect: impl Fn(u32, &Value) -> io::Result<Endpoint>,
     http: Http,
@@ -734,7 +754,7 @@ fn verify_with(
     result["kind"] = json!("native_serve_admission");
     result["provenance"] = json!("live_owner_kernel_manager_and_inference");
     result["protection"] = json!({
-        "c1_active": true, "oom_score_adj": 800, "host_mem_available_floor_mib": WATCHDOG_THRESH_MIB,
+        "c1_active": true, "oom_score_adj": 800, "host_mem_available_floor_mib": floor_mib,
     });
     result["health"] = json!({"http_status": 200});
     result["inference"] = json!({"ok": true});
@@ -744,6 +764,7 @@ fn verify_with(
 pub(super) fn verify(args: &[OsString]) -> io::Result<Value> {
     let run = Run::parse(args)?;
     verify_with(
+        run.floor_mib,
         || peer_snapshot(&run),
         |owner, record| inspect_live(&run, owner, record),
         local_http,

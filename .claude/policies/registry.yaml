@@ -81,8 +81,7 @@
           ],
           "assertion_ids": [
             "bb_target_match",
-            "DEFAULT_FILTER",
-            "DEFAULT_THRESH_MIB"
+            "DEFAULT_FILTER"
           ]
         },
         {
@@ -118,7 +117,7 @@
           "assertion_ids": [
             "earlyoom_defaults",
             "sudoers_line",
-            "MEMWATCH_SERVICE"
+            "memwatch_service"
           ]
         },
         {

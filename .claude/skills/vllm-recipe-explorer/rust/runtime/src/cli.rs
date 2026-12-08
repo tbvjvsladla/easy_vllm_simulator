@@ -11,6 +11,7 @@ use crate::model_files::{read_model_json, ModelValue};
 use crate::operation_record::{display, integer, render, string, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::quant_table::{dtype_bpw_parts, vllm_quant_bpw};
+use crate::gmu_policy::MemoryModel;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -377,7 +378,9 @@ fn estimate_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run>
         id: arg(&values, "id"),
         quantization: arg(&values, "quant"),
         max_model_len: max_model_len.clone(),
-        gmu: *gmu,
+        gmu: Some(*gmu),
+        gmu_source: None,
+        max_model_len_source: None,
     };
     let result = estimate_candidate(
         EstimateModel::Report(parsed.value()),
@@ -436,6 +439,12 @@ fn rank_spec() -> Spec {
             opt(&["--tp"], "tp", Kind::Int, Some("tensor_parallel_size")),
             budget,
             opt(
+                &["--gpu-memory-model"],
+                "gpu_memory_model",
+                Kind::Text,
+                Some("manifest gpu_memory_model (unified|discrete) — --auto 의 gmu 규칙 입력(plan_26120817 D6)"),
+            ),
+            opt(
                 &["--margin"],
                 "margin",
                 Kind::Float,
@@ -473,9 +482,22 @@ fn rank_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
     let limits = estimate_limits(&values);
     let budget = EstimateBudget::Configured(&limits);
     let result = if matches!(values.get("auto"), Some(Value::Flag)) {
+        let memory = match values.get("gpu_memory_model") {
+            Some(Value::Text(text)) => text.to_str().and_then(MemoryModel::parse),
+            _ => None,
+        };
+        let Some(memory) = memory else {
+            return Ok(exit_of(crate::cliparse::exit_with(
+                &rank_spec(),
+                crate::cliparse::terminal_width(columns),
+                "--auto requires --gpu-memory-model unified|discrete (the manifest gpu_memory_model · plan_26120817 D6)",
+            ))
+            .err()
+            .expect("an exit outcome"));
+        };
         rank_candidates(
             model,
-            auto_candidates_for(model)?.into_iter().map(Ok),
+            auto_candidates_for(model, memory)?.into_iter().map(Ok),
             budget,
         )?
     } else {

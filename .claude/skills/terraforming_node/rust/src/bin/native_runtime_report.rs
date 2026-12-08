@@ -320,17 +320,19 @@ fn full_report(
     pin: &Value,
     binding: &ReportBinding<'_>,
 ) -> Result<Value> {
-    let version = text(pin, "version")?;
+    // The tracked identity names no version (D7 · plan_26120817): the run's own sidecar records the measured
+    // installed version, and the report must carry the same one.
+    let version = text(tool, "version")?;
     let backend = &report["config"]["spec"]["backend"];
     let route = &tool["endpoint"];
     let model = text(backend, "model")?;
     require(
         pin["distribution"] == "guidellm"
+            && pin.get("version").is_none()
             && tool["tool"] == "guidellm"
             && tool["execution_plane"] == "native"
             && scope.matches(tool, "native_campaign_id", "native_run_id")
             && tool["native_process_id"] == binding.process
-            && tool["version"] == version
             && tool["tool_origin"] == text(pin, "origin")?
             && tool["native_supervisor"] == text(pin, "supervisor")?
             && report["metadata"]["version"] == 2

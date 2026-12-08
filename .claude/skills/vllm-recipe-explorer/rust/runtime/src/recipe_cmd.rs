@@ -12,6 +12,7 @@ use crate::model_dyn::{json_mapping, json_truthy, Message};
 use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelValue};
 use crate::operation_record::{self, integer, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
+use crate::gmu_policy::MemoryModel;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
 use crate::recipe_set::{self, Environment, Image, ServingModel};
 use agent_runtime_support::json::wire::Record;
@@ -24,9 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const DEFAULT_NAS_HOST_ROOT: &str = "/mnt/models";
 const DEFAULT_SAFETY_MARGIN: f64 = 0.90;
-const DEFAULT_KV_BYTES: i64 = 2;
 
 /// `_die(msg, code)`; code -1 marks an uncaught exception line (status 1, no `[recipe] 중단:` prefix).
 pub struct Die {
@@ -469,6 +468,9 @@ fn model_path(cfg: &JsonValue) -> Step<&JsonValue> {
     Ok(path)
 }
 
+/// The host NAS model root: config `nas_host_root` > env `NAS_MODEL_PATH` > manifest `nas_model_path` (the node fact). None of
+/// them = null, and a container model path then fails closed (plan_26120817 D12: the old `/mnt/models` default named a path
+/// this node does not have).
 fn nas_root<'a>(cfg: &'a JsonValue, manifest: &'a JsonValue) -> Cow<'a, JsonValue> {
     let configured = &cfg["nas_host_root"];
     if json_truthy(configured) {
@@ -483,15 +485,25 @@ fn nas_root<'a>(cfg: &'a JsonValue, manifest: &'a JsonValue) -> Cow<'a, JsonValu
     if json_truthy(declared) {
         Cow::Borrowed(declared)
     } else {
-        Cow::Owned(JsonValue::from(DEFAULT_NAS_HOST_ROOT))
+        // Unset: only a container model path needs it, and `parse_serving_model` stops there (a host path does not).
+        Cow::Owned(JsonValue::Null)
     }
 }
+
+const NAS_ROOT_UNSET: &str = "NAS 모델 루트를 정할 수 없다 — 컨테이너 모델 경로인데 config.nas_host_root · env NAS_MODEL_PATH · manifest nas_model_path 모두 없다. terraforming_node 로 manifest nas_model_path 를 채워라(기본값 없음 · fail-closed · plan_26120817 D12).";
 
 fn parse_serving_model(
     model_path: &JsonValue,
     nas_root: &JsonValue,
     container_root: &JsonValue,
 ) -> Step<(PathBuf, model_config::ParsedModel)> {
+    if nas_root.is_null() {
+        let container = container_root.as_str().unwrap_or_default().trim_end_matches('/');
+        let path = model_path.as_str().unwrap_or_default();
+        if !container.is_empty() && (path == container || path.starts_with(&format!("{container}/"))) {
+            return Err(die(5, NAS_ROOT_UNSET));
+        }
+    }
     match model_config::parse_for_serving(
         ModelValue::Native(model_path),
         ModelValue::Native(nas_root),
@@ -591,8 +603,6 @@ fn cmd_estimate(
     }
     let budget_gib = ModelValue::Native(budget_raw).float().map_err(raised)?;
     let margin = config_number(&cfg, "safety_margin", DEFAULT_SAFETY_MARGIN)?;
-    let kv_dtype_bytes =
-        config_integer(&cfg, "kv_cache_dtype_bytes", DEFAULT_KV_BYTES).map_err(raised)?;
     let default_container_root = JsonValue::from("/app/models");
     let container_root = cfg
         .get("nas_container_root")
@@ -603,6 +613,20 @@ fn cmd_estimate(
 
     let (container_path, parsed) = parse_serving_model(model_path, &nas_root, container_root)?;
     guard_kv_heads(parsed.num_key_value_heads.value(), tp)?;
+    // KV bytes: a declared config value (human) wins; otherwise the checkpoint kv_cache_scheme, else the tracked substitute.
+    let (kv_dtype_bytes, kv_dtype_bytes_source) = match cfg.get("kv_cache_dtype_bytes") {
+        Some(value) => (
+            ModelValue::Native(value).int().map_err(raised)?,
+            "declared(config kv_cache_dtype_bytes)".to_owned(),
+        ),
+        None => {
+            let derived = crate::dtype_bytes::kv_cache_bytes(None, parsed.kv_scheme_bits)
+                .map_err(|message| die(5, &message))?;
+            (BigInt::from(derived.bytes), derived.source)
+        }
+    };
+    // The gmu rule needs the node memory model (plan_26120817 D6 · D6'' fail-closed).
+    let memory = MemoryModel::from_manifest(&man).map_err(|message| die(5, &message))?;
 
     let limits = EstimateLimits {
         tp: BigInt::from(tp),
@@ -631,7 +655,7 @@ fn cmd_estimate(
             .map(|(index, value)| Candidate::from_rank_input(value, Some(index)));
         rank_candidates(model, inputs, budget)
     } else if auto {
-        let generated = auto_candidates_for(model).map_err(raised)?;
+        let generated = auto_candidates_for(model, memory).map_err(raised)?;
         rank_candidates(model, generated.into_iter().map(Ok), budget)
     } else {
         return Err(die(
@@ -656,6 +680,11 @@ fn cmd_estimate(
     snapshot.set("vram_budget_gb", Record::Float(limits.budget_gib));
     snapshot.set("safety_margin", Record::Float(limits.margin));
     snapshot.set("kv_cache_dtype_bytes", integer(limits.kv_dtype_bytes));
+    snapshot.set(
+        "kv_cache_dtype_bytes_source",
+        crate::operation_record::string(&kv_dtype_bytes_source),
+    );
+    snapshot.set("gpu_memory_model", crate::operation_record::string(memory.name()));
     snapshot.set("result", Record::Object(result.to_record()));
     let text = operation_record::render(&Record::Object(snapshot), false, Layout::Pretty(2))
         .map_err(|e| die(-1, &format!("{}: json dump 실패", e.class())))?;
@@ -801,27 +830,12 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
     (per_card, Some(is_unified))
 }
 
-/// `_memory_model(man)`: `unified`/`discrete`/unknown from observed facts only, and the source sentence.
-fn memory_model(man: &JsonValue, root: &Path) -> (Option<&'static str>, String) {
-    let mm = stripped_field(man, "gpu_memory_model");
-    if mm == "unified" {
-        return (Some("unified"), "manifest.gpu_memory_model".to_string());
-    }
-    if mm == "discrete" {
-        return (Some("discrete"), "manifest.gpu_memory_model".to_string());
-    }
-    let gpu_model = stripped_field(man, "gpu_model");
-    let (_, unified) = lookup_gpu_spec(&gpu_model, root);
-    match unified {
-        Some(u) => (
-            Some(if u { "unified" } else { "discrete" }),
-            format!("references.md §4 헤더(gpu_model={})", gpu_model),
-        ),
-        None => (
-            None,
-            "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string(),
-        ),
-    }
+/// `_memory_model(man)`: the manifest `gpu_memory_model` and its source sentence. Absent or unknown fails closed with the
+/// initialization-defect message (plan_26120817 D6''): it is no longer guessed from `references.md` or `/proc/meminfo`.
+fn memory_model(man: &JsonValue) -> Step<(MemoryModel, String)> {
+    MemoryModel::from_manifest(man)
+        .map(|model| (model, "manifest.gpu_memory_model".to_string()))
+        .map_err(|message| system_exit(&message))
 }
 
 /// `resolve_target_gpu_budget`: `(per_card_vram_gib, deploy_gmu, gpu_model)`; the unified-memory hard clamp warns on stderr.
@@ -884,15 +898,21 @@ fn target_gpu_budget(
 }
 
 fn clamp_target_gmu(streams: &mut Streams, name: &str, gmu: f64, unified: Option<bool>) -> f64 {
-    if unified == Some(true) && gmu > 0.90 {
-        streams.eprint(&format!(
-            "[recipe] 경고: 통합메모리 타겟(gpu_model={})은 target_gmu ≤ 0.90 하드클램프 — {:.2} → 0.90 하향(HITL 재확인 요망).",
-            name, gmu
-        ));
-        0.90
-    } else {
-        gmu
+    if unified != Some(true) {
+        return gmu;
     }
+    let (used, clamped) = crate::gmu_policy::clamp_unified(gmu);
+    if clamped {
+        streams.eprint(&format!(
+            "[recipe] 경고: 통합메모리 타겟(gpu_model={})은 target_gmu ≤ {:.2} 하드클램프 — {:.2} → {:.2} 하향(HITL 재확인 요망 · {}).",
+            name,
+            crate::gmu_policy::UNIFIED_GMU,
+            gmu,
+            used,
+            crate::gmu_policy::UNIFIED_GMU_SOURCE
+        ));
+    }
+    used
 }
 
 /// `_target_tp`: `target_gpu.cards_per_node × node_count` (node_count 1 on a single topology).
@@ -925,7 +945,8 @@ fn resolve_device_total_gib(cfg: &JsonValue, root: &Path) -> Step<(f64, String)>
         ));
     }
     let (man, _) = read_manifest(root)?;
-    let (mm, mm_src) = memory_model(&man, root);
+    let (mm, mm_src) = memory_model(&man)?;
+    let mm = Some(mm.name());
     if mm == Some("discrete") {
         let vram = &man["gpu_vram_mib"];
         if json_truthy(vram) {
@@ -996,7 +1017,8 @@ fn host_target_gpu(cfg: &JsonValue, root: &Path) -> Step<HostBlock> {
         ));
     }
     let (looked_up, _) = lookup_gpu_spec(&gpu_model, root);
-    let (mm, mm_src) = memory_model(&man, root);
+    let (mm, mm_src) = memory_model(&man)?;
+    let mm = Some(mm.name());
     let declared_total = &cfg["test_device_total_gib"];
     let (per_card, per_card_src) = if mm == Some("unified") {
         let (v, src) = resolve_device_total_gib(cfg, root)?;
@@ -1322,7 +1344,9 @@ fn cmd_generate(
     }
     let budget = ModelValue::Native(budget_raw).float().map_err(raised)?;
     let margin = config_number(&cfg, "safety_margin", DEFAULT_SAFETY_MARGIN)?;
-    config_integer(&cfg, "kv_cache_dtype_bytes", DEFAULT_KV_BYTES).map_err(raised)?;
+    if let Some(value) = cfg.get("kv_cache_dtype_bytes") {
+        ModelValue::Native(value).int().map_err(raised)?;
+    }
     let default_container_root = JsonValue::from("/app/models");
     let container_root = cfg
         .get("nas_container_root")

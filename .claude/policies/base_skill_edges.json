@@ -1468,6 +1468,108 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/checks/upstream_checks.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/src/business.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/src/requirements_rules.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/src/slave_forward/selftest.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/templates/Dockerfile.source-build.template",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "adversarial-benchmark/bench_tool_pin",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "adversarial-benchmark/bench_tool_pin.json",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "adversarial-benchmark/rust/checks/data/resolve_bench_tool/width_cases.json",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "adversarial-benchmark/rust/src/native_guidellm_install.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/assets/build_plane/Dockerfile.source-build-upstage",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/templates/docker-compose.multi.template.yaml",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/checks/data/api_cases.json",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/memory.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/rank_recipes.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5 · D13)의 path_re(제거 형태가 살던 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "adversarial-benchmark/rust/src",
       "phase": "verification_plane",
       "reason": "Rust 벤치 도구 해소기의 제거 tripwire 경로와 양성/음성 Git-discovery fixture; 실제 운영 호출이 아니다(R11)"
@@ -1543,6 +1645,102 @@
       "callee": "upstream-version-watch/scripts/multinode_serve_smoke.sh",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/.*",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/agent_guard",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/agent_guard.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/blackbox_eta.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/.*",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/regen_envelope.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/src/smoke_model",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/rust/runtime/src/smoke_model.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/checks/model_cases.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/.*",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/model_cli.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/model_config.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "vllm-recipe-explorer/rust/runtime/src/run_trial.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire(plan_26120817 단계 5b · D12·D13)의 path_re(ETA 절대밴드·preload 하한·NAS 루트·스모크 하한의 제거 자리)와 self-test T16·T17 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/constitution_lint.rs",

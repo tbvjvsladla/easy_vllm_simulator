@@ -11,7 +11,7 @@ use crate::error::{Error, ErrorKind};
 use crate::model_card::{
     self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
 };
-use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
+use crate::model_config;
 use crate::model_dyn::{is_value_error, Message};
 use crate::model_selftest;
 use crate::operation_record::{self, display, Layout, Members, ObjectFields};
@@ -186,7 +186,7 @@ fn parse_spec() -> Spec {
                 &["--nas-root"],
                 "nas_root",
                 Kind::Text,
-                Some("/app/models 매핑 호스트 NAS 루트 (기본 /mnt/models)"),
+                Some("/app/models 매핑 호스트 NAS 루트 = 노드 manifest nas_model_path (기본값 없음 · 컨테이너 경로면 필수)"),
             ),
             opt(&["--json"], "json", Kind::Flag, Some("JSON 으로 출력")),
         ],
@@ -218,9 +218,9 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
         return exited(outcome).expect_err("an error exit");
     };
     let mut streams = Streams::default();
-    let nas_root =
-        path_value(&values, "nas_root").unwrap_or_else(|| PathBuf::from(DEFAULT_NAS_HOST_ROOT));
-    let result = model_config::parse_at(&path, &nas_root, Path::new("/app/models"));
+    // No default root (plan_26120817 D12): a container path needs --nas-root (the node manifest's nas_model_path).
+    let nas_root = path_value(&values, "nas_root");
+    let result = model_config::parse_at(&path, nas_root.as_deref(), Path::new("/app/models"));
     let result = match result {
         Ok(result) => result,
         Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
@@ -502,7 +502,7 @@ fn crosscheck_with_hf(
     let local_count = |path: &Path| {
         model_config::parse_at(
             path,
-            Path::new(DEFAULT_NAS_HOST_ROOT),
+            None,
             Path::new("/app/models"),
         )
         .map(|report| report.num_params)

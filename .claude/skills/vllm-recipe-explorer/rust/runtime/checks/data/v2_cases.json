@@ -228,6 +228,7 @@ Infinity,
 "estimated_total_gib": Infinity,
 "headroom_gib": NaN,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 1,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -242,6 +243,7 @@ Infinity,
 "estimated_total_gib": Infinity,
 "headroom_gib": NaN,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 1,
 "kv_layers_source": "num_hidden_layers"
 }
@@ -259,6 +261,7 @@ Infinity,
 "estimated_total_gib": Infinity,
 "headroom_gib": NaN,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 1,
 "kv_layers_source": "num_hidden_layers"
 },
@@ -273,6 +276,7 @@ Infinity,
 "estimated_total_gib": Infinity,
 "headroom_gib": NaN,
 "gate_pass": true,
+"provenance": "estimate",
 "kv_layers": 1,
 "kv_layers_source": "num_hidden_layers"
 }
@@ -369,12 +373,14 @@ null,
 "--parsed",
 "{INPUT}/parsed.json",
 "--auto",
+"--gpu-memory-model",
+"unified",
 "--budget",
 "80",
 "--json"
 ],
-"exit": 1,
-"stderr": "OSError: [Errno 28] No space left on device\n"
+"exit": 120,
+"stderr": "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\nOSError: [Errno 28] No space left on device\n"
 }
 ],
 "cr": {
@@ -383,11 +389,13 @@ null,
 "--parsed",
 "{CRINPUT}/parsed.json",
 "--auto",
+"--gpu-memory-model",
+"unified",
 "--budget",
 "80"
 ],
 "exit": 0,
-"stdout": "========================================================================\nvLLM Recipe Ranking \u2014 x\ry\r\nz\n========================================================================\nmodel_id     : x\ry\r\nz\nnum_params   : 8,000,000,000\nbudget (GiB) : 80.00   safety_margin: 0.90   hard-gate: 72.00 GiB\ntensor_parallel_size: 1\nwarnings:\n  - warn\rvalue\r\nend\n------------------------------------------------------------------------\nid     quant               max_len   gmu     est_vram_gib   headroom_gib   verdict\n-----  ------------------  --------  ------  -------------  -------------  -------\nr12    fp8                 4096      0.95    10.03          69.97          PASS   \nr11    fp8                 4096      0.90    10.58          69.42          PASS   \nr15    fp8                 8192      0.95    10.70          69.30          PASS   \nr10    fp8                 4096      0.85    11.21          68.79          PASS   \nr14    fp8                 8192      0.90    11.29          68.71          PASS   \nr13    fp8                 8192      0.85    11.96          68.04          PASS   \nr18    fp8                 16384     0.95    12.05          67.95          PASS   \nr17    fp8                 16384     0.90    12.72          67.28          PASS   \nr16    fp8                 16384     0.85    13.46          66.54          PASS   \nr3     none                4096      0.95    17.87          62.13          PASS   \nr6     none                8192      0.95    18.54          61.46          PASS   \nr2     none                4096      0.90    18.86          61.14          PASS   \nr5     none                8192      0.90    19.57          60.43          PASS   \nr9     none                16384     0.95    19.89          60.11          PASS   \nr1     none                4096      0.85    19.97          60.03          PASS   \nr4     none                8192      0.85    20.72          59.28          PASS   \nr8     none                16384     0.90    20.99          59.01          PASS   \nr7     none                16384     0.85    22.23          57.77          PASS   \n------------------------------------------------------------------------\nPASS: 18 / 18 candidates\ntop recipe: r12 (quant=fp8, max_len=4096, gmu=0.95, headroom=69.97 GiB)\n========================================================================\n",
+"stdout": "========================================================================\nvLLM Recipe Ranking \u2014 x\ry\r\nz\n========================================================================\nmodel_id     : x\ry\r\nz\nnum_params   : 8,000,000,000\nbudget (GiB) : 80.00   safety_margin: 0.90   hard-gate: 72.00 GiB\ntensor_parallel_size: 1\nwarnings:\n  - warn\rvalue\r\nend\n------------------------------------------------------------------------\nid     quant               max_len   gmu     est_vram_gib   headroom_gib   verdict\n-----  ------------------  --------  ------  -------------  -------------  -------\nr4     fp8                 4096      0.90    10.58          69.42          PASS   \nr5     fp8                 8192      0.90    11.29          68.71          PASS   \nr6     fp8                 16384     0.90    12.72          67.28          PASS   \nr1     none                4096      0.90    18.86          61.14          PASS   \nr2     none                8192      0.90    19.57          60.43          PASS   \nr3     none                16384     0.90    20.99          59.01          PASS   \n------------------------------------------------------------------------\nPASS: 6 / 6 candidates\n\ucd9c\ucc98: gmu \u2190 code-constant(unified-memory gmu 0.90 \u00b7 plan_26120817 D6 \u00b7 vLLM: set gmu explicitly on unified-memory devices) \u00b7 max_model_len \uc0c1\ud55c \u2190 derived(config max_position_embeddings=16384) \u00b7 provenance=estimate\ntop recipe: r4 (quant=fp8, max_len=4096, gmu=0.90, headroom=69.42 GiB)\n========================================================================\n",
 "stderr": ""
 }
 }

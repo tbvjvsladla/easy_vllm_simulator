@@ -9,7 +9,6 @@ use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, print_failed, raise, write_stderr, Streams};
 use crate::roofline::{measure_moe_bytes, run_record, RooflineOptions, Stop};
 use crate::terminal;
-use num_bigint::BigInt;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +69,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             .expect("required"),
     );
     if let Some(root) = matches.path(arg::NAS_ROOT) {
-        options.nas_root = root.to_path_buf();
+        options.nas_root = Some(root.to_path_buf());
     }
     options.quant_root = matches.path(arg::QUANT_ROOT).map(Path::to_path_buf);
     options.manifest = matches.path(arg::MANIFEST).map(Path::to_path_buf);
@@ -80,13 +79,16 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     options.accept_len_evidence = matches.value(arg::ACCEPT_LEN_EVIDENCE).map(str::to_owned);
     options.bandwidth_gbps = matches.float(arg::BANDWIDTH_GBPS);
     options.interconnect_gbps = matches.float(arg::INTERCONNECT_GBPS);
-    options.act_dtype_bytes = matches
-        .int(arg::ACT_DTYPE_BYTES)
-        .cloned()
-        .unwrap_or_else(|| BigInt::from(2));
-    options.comm_latency_us_per_layer =
-        matches.float(arg::COMM_LATENCY_US_PER_LAYER).unwrap_or(0.0);
-    options.realistic_fraction = matches.float(arg::REALISTIC_FRACTION).unwrap_or(0.35);
+    // Undeclared values keep the defaults `RooflineOptions::new` owns (one place, not restated here).
+    if let Some(bytes) = matches.int(arg::ACT_DTYPE_BYTES) {
+        options.act_dtype_bytes = bytes.clone();
+    }
+    if let Some(latency) = matches.float(arg::COMM_LATENCY_US_PER_LAYER) {
+        options.comm_latency_us_per_layer = latency;
+    }
+    if let Some(fraction) = matches.float(arg::REALISTIC_FRACTION) {
+        options.realistic_fraction = fraction;
+    }
 
     let finished = on_large_stack(move || {
         let (stderr, result) = run_record(&options);

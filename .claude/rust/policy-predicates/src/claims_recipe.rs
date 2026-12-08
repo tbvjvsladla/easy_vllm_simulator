@@ -63,9 +63,14 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
         tgt.contains("pub const DEFAULT_FILTER: &str = \"@vllm\";"),
         "the watchdog must default to the broad @vllm filter",
     )?;
+    // No default threshold (plan_26120817 D6'): the node value is manifest host_safety.mem_floor_mib, which every caller
+    // passes; `mem_watchdog` refuses an omitted one instead of falling back to a number.
+    let mw = read(&format!("{hs}/mem_watchdog.rs"))?;
     req(
-        tgt.contains("pub const DEFAULT_THRESH_MIB: i64 = 10240;"),
-        "default MemAvailable threshold must be 10240 MiB",
+        !tgt.contains("THRESH")
+            && mw.contains("pub fn threshold_mib(given: &str) -> Result<i64, String>")
+            && mw.contains("if given.is_empty() {\n        return Err(\"임계 누락"),
+        "the MemAvailable threshold must have no default: an omitted threshold is refused (manifest host_safety.mem_floor_mib)",
     )?;
     req(
         tgt.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"),
@@ -179,7 +184,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     )?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
-    let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB, true)?;
+    let res = real.measure(None, 1, None, true)?;
     req(
         res.ok && res.skipped,
         "predicate requirement failed at original line 201",
@@ -187,7 +192,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
     let mut measure = |checkpoint_mib, tp: i64, floor_mib: i64| {
-        h.measure(Some(mib(checkpoint_mib)), tp, floor_mib, false)
+        h.measure(Some(mib(checkpoint_mib)), tp, Some(floor_mib), false)
     };
     let r_tp1 = measure(8192, 1, 1024)?;
     let r_tp4 = measure(8192, 4, 1024)?;
@@ -226,7 +231,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
 pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     let mut h = GateHost::new(Some(mem_mib), missing);
     let gib500 = 500i64 * (1i64 << 30);
-    let res = h.measure(Some(gib500), 1, 10240, true)?;
+    let res = h.measure(Some(gib500), 1, Some(10240), true)?;
     req(
         !res.ok,
         "refusal must be preserved even when the drop helper is absent",
@@ -238,7 +243,7 @@ pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
 
     let mut cli = GateHost::new(Some(mem_mib), missing);
     let bytes = (500i64 * (1i64 << 30)).to_string();
-    let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1"];
+    let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1", "--floor-mib", "10240"];
     let skill_root = repo_root().join(".claude/skills/vllm-recipe-explorer");
     let code = cli.run_cli(&skill_root, &args)?;
     req(
@@ -607,9 +612,24 @@ pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2() -> R {
         "discrete GPU: no hard clamp, per-card VRAM from references.md",
     )?;
     let (_per_card2, gmu2, _model2) = recipe_boundary::budget("NVIDIA GB10", 0.95, Some(120.0))?;
+    // plan_26120817 D6: the clamp is the one code constant (no second literal here), and the node rule is unified → that
+    // constant, discrete → no gmu emitted (left to the target vLLM).
+    use recipe_runtime::gmu_policy::{MemoryModel, UNIFIED_GMU};
     req(
-        gmu2 == 0.9,
-        "unified-memory GPU (GB10) must hard-clamp target_gmu to 0.90",
+        gmu2 == UNIFIED_GMU,
+        "unified-memory GPU must hard-clamp target_gmu to gmu_policy::UNIFIED_GMU",
+    )?;
+    req(
+        MemoryModel::Unified.default_gmu() == Some(UNIFIED_GMU)
+            && MemoryModel::Discrete.default_gmu().is_none(),
+        "node gmu rule: unified → UNIFIED_GMU, discrete → absent (upstream default)",
+    )?;
+    let discrete = build_yaml_lines(
+        "{\"quantization\": \"native\", \"gpu_memory_utilization\": null, \"max_model_len\": 8192}",
+    )?;
+    req(
+        !discrete.iter().any(|l| l.starts_with("gpu-memory-utilization:")),
+        "a discrete (null) gmu must not be emitted — vLLM applies its own default",
     )?;
     let lines = build_yaml_lines(&format!("{{\"quantization\": \"native\", \"gpu_memory_utilization\": {gmu2:?}, \"max_model_len\": 8192, \"kv_cache_memory_bytes\": 987654321}}"))?;
     req(

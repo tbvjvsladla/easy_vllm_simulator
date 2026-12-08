@@ -20,17 +20,94 @@ use std::path::{Path, PathBuf};
 const IMAGE_NAME: &str = "easy-vllm";
 const LEDGER_BODY: &str = include_str!("render_ledger_body.txt");
 
-/// tripwire: the closed list of (NGC base, vLLM version) pairs a build and smoke have passed for (the original's `VALIDATED_SOURCE_BUILD_KEYS`).
-pub const VALIDATED_SOURCE_BUILD_KEYS: [(&str, &str); 8] = [
-    ("26.03-py3", "0.22.1"),
-    ("26.05-py3", "0.23.0"),
-    ("26.05-py3", "0.24.0"),
-    ("26.05-py3", "0.25.1"),
-    ("26.05-py3", "0.26.0"),
-    ("26.07-py3", "0.27.0"),
-    ("26.07-py3", "0.31.0"),
-    ("26.07-py3", "0.32.0"),
-];
+/// The tracked source-build ledger (validated keys, the ray requirement used when the target declares none, the compile-job memory that turns
+/// manifest host facts into `BUILD_JOBS`), relative to the repository root. Freezing a key is an edit of this file with its evidence.
+pub const SOURCE_BUILD_LEDGER: &str = ".claude/policies/source_build_ledger.json";
+
+/// The parsed source-build ledger.
+#[derive(Clone, Debug)]
+pub struct SourceBuildLedger {
+    /// `(NGC base tag, vLLM version)` pairs whose source build and smoke passed.
+    pub validated: Vec<(String, String)>,
+    /// The ray requirement used only when the target's requirements declare no ray.
+    pub ray: String,
+    /// MiB of host memory one compile job is given.
+    pub compile_job_mib: u64,
+}
+
+impl SourceBuildLedger {
+    pub fn has(&self, ngc_tag: &str, vllm: &str) -> bool {
+        self.validated.iter().any(|(a, b)| a == ngc_tag && b == vllm)
+    }
+}
+
+fn ledger_error(message: String) -> Raised {
+    Raised {
+        kind: ErrorKind::Value,
+        message: format!("source-build ledger ({SOURCE_BUILD_LEDGER}): {message} — fail-closed"),
+    }
+}
+
+/// Reads and validates the ledger at `path`.
+pub fn load_source_build_ledger(path: &Path) -> Result<SourceBuildLedger, Raised> {
+    let bytes = std::fs::read(path).map_err(|e| ledger_error(format!("{}: {e}", path.display())))?;
+    let doc: Value = agent_runtime_support::serde_json::from_slice(&bytes)
+        .map_err(|e| ledger_error(format!("not JSON: {e}")))?;
+    if doc.get("schema_version").and_then(Value::as_u64) != Some(1) {
+        return Err(ledger_error("schema_version must be 1".into()));
+    }
+    let text = |v: Option<&Value>, what: &str| -> Result<String, Raised> {
+        v.and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| ledger_error(format!("{what} must be a non-empty string")))
+    };
+    let mut validated = Vec::new();
+    for (at, key) in doc
+        .get("validated_keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ledger_error("validated_keys must be an array".into()))?
+        .iter()
+        .enumerate()
+    {
+        text(key.get("evidence"), &format!("validated_keys[{at}].evidence"))?;
+        validated.push((
+            text(key.get("ngc_tag"), &format!("validated_keys[{at}].ngc_tag"))?,
+            text(key.get("vllm"), &format!("validated_keys[{at}].vllm"))?,
+        ));
+    }
+    let ray = doc.get("ray");
+    text(ray.and_then(|r| r.get("evidence")), "ray.evidence")?;
+    let ray = text(ray.and_then(|r| r.get("requirement")), "ray.requirement")?;
+    let jobs = doc.get("compile_job_mib");
+    text(jobs.and_then(|j| j.get("evidence")), "compile_job_mib.evidence")?;
+    let compile_job_mib = jobs
+        .and_then(|j| j.get("value"))
+        .and_then(Value::as_u64)
+        .filter(|v| *v > 0)
+        .ok_or_else(|| ledger_error("compile_job_mib.value must be a positive integer".into()))?;
+    Ok(SourceBuildLedger {
+        validated,
+        ray,
+        compile_job_mib,
+    })
+}
+
+/// The tracked ledger found above the running executable.
+pub fn source_build_ledger() -> Result<SourceBuildLedger, Raised> {
+    let exe = std::env::current_exe().map_err(|e| ledger_error(format!("current executable unknown: {e}")))?;
+    let path = exe
+        .ancestors()
+        .map(|dir| dir.join(SOURCE_BUILD_LEDGER))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| ledger_error(format!("not found above {}", exe.display())))?;
+    load_source_build_ledger(&path)
+}
+
+/// The validated `(NGC base, vLLM)` keys of the tracked ledger.
+pub fn validated_source_build_keys() -> Result<Vec<(String, String)>, Raised> {
+    source_build_ledger().map(|ledger| ledger.validated)
+}
 
 /// One hand-written entry of `INHERITED_SOURCE_BUILD_KEYS` (a human adds a line at gate G1.6; the ledger is empty on purpose).
 #[derive(Clone)]
@@ -125,6 +202,7 @@ type Checks = Vec<(&'static str, bool, String)>;
 
 /// `_inherit_eligibility`: (ok, checks, attestation)
 fn inherit_eligibility<'a>(
+    validated: &SourceBuildLedger,
     ngc_tag: &str,
     vllm_version: &str,
     entry: &InheritEntry,
@@ -158,9 +236,9 @@ fn inherit_eligibility<'a>(
     );
     ck(
         "base_validated",
-        VALIDATED_SOURCE_BUILD_KEYS.contains(&entry.inherits),
+        validated.has(entry.inherits.0, entry.inherits.1),
         format!(
-            "상속원 ('{}', '{}') 가 VALIDATED_SOURCE_BUILD_KEYS 에 없음 — 상속의 상속(체인) 금지",
+            "상속원 ('{}', '{}') 가 검증 원장(source_build_ledger.json validated_keys)에 없음 — 상속의 상속(체인) 금지",
             entry.inherits.0, entry.inherits.1
         ),
     );
@@ -255,6 +333,7 @@ fn inherit_eligibility<'a>(
 }
 
 fn patch_guard_with(
+    validated: &SourceBuildLedger,
     ledger: &[InheritEntry],
     ngc_tag: &str,
     vllm: &str,
@@ -262,13 +341,13 @@ fn patch_guard_with(
     allow_unvalidated: bool,
 ) -> String {
     let key = (ngc_tag, vllm);
-    if VALIDATED_SOURCE_BUILD_KEYS.contains(&key) {
+    if validated.has(ngc_tag, vllm) {
         return format!(
             "RUN echo \"[guard] source-build key ({ngc_tag} x vLLM {vllm}): validated patch set ((ngc_base x vllm_version) keyed) — proceeding.\""
         );
     }
     if let Some(entry) = ledger.iter().find(|e| e.key == key) {
-        let (ok, checks, att) = inherit_eligibility(ngc_tag, vllm, entry, resolved);
+        let (ok, checks, att) = inherit_eligibility(validated, ngc_tag, vllm, entry, resolved);
         let base_s = format!("('{}', '{}')", entry.inherits.0, entry.inherits.1);
         if let (true, Some(att)) = (ok, att) {
             let ax_c = att
@@ -326,7 +405,7 @@ fn patch_guard_with(
     }
     if allow_unvalidated {
         return format!(
-            "RUN echo \"WARN: source-build key ({ngc_tag} x vLLM {vllm}) is UNVALIDATED — attempt-build under HITL override (--allow-unvalidated).\" && \\\n    echo \"  -> arbiter = smoke (workflow S3). REQUIRED: record this attempt in docs/testlog/.\" && \\\n    echo \"  -> on smoke PASS: codify the key into VALIDATED_SOURCE_BUILD_KEYS (.claude/skills/upstream-version-watch/references/source-build.md §3).\""
+            "RUN echo \"WARN: source-build key ({ngc_tag} x vLLM {vllm}) is UNVALIDATED — attempt-build under HITL override (--allow-unvalidated).\" && \\\n    echo \"  -> arbiter = smoke (workflow S3). REQUIRED: record this attempt in docs/testlog/.\" && \\\n    echo \"  -> on smoke PASS: codify the key into .claude/policies/source_build_ledger.json validated_keys (.claude/skills/upstream-version-watch/references/source-build.md §3).\""
         );
     }
     format!(
@@ -337,7 +416,17 @@ fn patch_guard_with(
 /// `_patch_guard(ngc_tag, vllm_version)` of the original (`resolved=None`, the production `INHERITED_SOURCE_BUILD_KEYS`);
 /// the original's module global `ALLOW_UNVALIDATED` is the explicit `allow_unvalidated` argument here.
 pub fn patch_guard(ngc_tag: &str, vllm: &str, allow_unvalidated: bool) -> String {
+    let validated = match source_build_ledger() {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            return format!(
+                "RUN echo \"ERROR: {}\" && exit 1",
+                echo_safe(&error.message)
+            )
+        }
+    };
     patch_guard_with(
+        &validated,
         INHERITED_SOURCE_BUILD_KEYS,
         ngc_tag,
         vllm,
@@ -400,6 +489,7 @@ fn build_context_with(
         return key_error("cpu_arch".into());
     };
     let arch = arch.py_str();
+    let validated = source_build_ledger()?;
     let torch_pin = str_or(chain(resolved, &["torch", "pin"])?, "");
     let ngc_tag = str_or(chain(resolved, &["ngc_base", "tag"])?, "");
     let decision = str_or(chain(resolved, &["build_track", "decision"])?, "");
@@ -411,7 +501,12 @@ fn build_context_with(
     let dockerfile;
     if source {
         let c = compact_cuda(&str_or(chain(resolved, &["ngc_base", "cuda_version"])?, ""));
-        cuda = if c.is_empty() { "src".to_string() } else { c };
+        if c.is_empty() {
+            return value_error(
+                "[render] FAIL: source-build 인데 resolved.ngc_base.cuda_version 미해소 — IMAGE_TAG 의 cu 를 정할 수 없다(resolve_ngc_tag.sh 의 cuda_version 을 넣어라 · 기본값 없음)".into(),
+            );
+        }
+        cuda = c;
         dockerfile = "Dockerfile.source-build";
         let a = chain(resolved, &["source_build", "torch_cuda_arch"])?;
         let bad = match a {
@@ -447,7 +542,7 @@ fn build_context_with(
         ("DOCKERFILE", dockerfile.to_string()),
         (
             "SOURCE_BUILD_PATCH_GUARD",
-            patch_guard_with(ledger, &ngc_tag, &vllm, resolved, allow_unvalidated),
+            patch_guard_with(&validated, ledger, &ngc_tag, &vllm, resolved, allow_unvalidated),
         ),
         ("CUDA_VERSION", wheel_cuda),
         ("VLLM_MANYLINUX", wheel_manylinux),
@@ -654,6 +749,16 @@ fn render(
 ) -> Result<String, Raised> {
     let text = read_text(template_path)?;
     let mut ctx = build_context(manifest, resolution, allow_unvalidated)?;
+    // Values only some templates use are derived only when the template asks for them, so a wheel render does not need build-host facts.
+    if uses_placeholder(&text, "BUILD_JOBS") || uses_placeholder(&text, "RAY_REQUIREMENT") {
+        let ledger = source_build_ledger()?;
+        if uses_placeholder(&text, "BUILD_JOBS") {
+            ctx.push(("BUILD_JOBS", build_jobs(manifest, &ledger)?));
+        }
+        if uses_placeholder(&text, "RAY_REQUIREMENT") {
+            ctx.push(("RAY_REQUIREMENT", ray_requirement(resolution, &ledger)?));
+        }
+    }
     let stanza = build_ledger_stanza(
         &ledger_build_args(&text),
         &ledger_dockerfile_name(template_path),
@@ -682,62 +787,12 @@ fn shared_template(topology: &str, kind: &str) -> Option<&'static str> {
     }
 }
 
-fn kind_track(kind: &str) -> Option<&'static str> {
-    match kind {
-        "dockerfile" => Some("wheel"),
-        "source-build" => Some("source-build"),
-        _ => None,
-    }
-}
-
-fn load_shared_resolution(skill_root: &Path, track: Option<&str>) -> Result<V, Raised> {
-    let path = skill_root
-        .join("assets")
-        .join("current-production-resolution.json");
-    let unreadable = |e: Raised| Raised {
-        kind: ErrorKind::Value,
-        message: format!("shared production resolution unreadable: {}", e.message),
-    };
-    let mut value = load_json(&path).map_err(unreadable)?;
-    if !matches!(value, V::Dict(_)) {
-        return value_error("shared production resolution is not an object".into());
-    }
-    if let Some(track) = track {
-        let default_track = value.get("default_track").cloned();
-        if !matches!(&default_track, Some(V::Str(s)) if s == track) {
-            let picked = match value.get("tracks") {
-                Some(t @ V::Dict(_)) => t.get(track).filter(|v| matches!(v, V::Dict(_))).cloned(),
-                _ => None,
-            };
-            match picked {
-                Some(p) => value = p,
-                None => {
-                    return value_error(format!(
-                        "shared production resolution lacks tracks.{track} (default_track={})",
-                        opt_repr(default_track.as_ref())
-                    ))
-                }
-            }
-        }
-    }
-    if !str_truthy_present(chain(&value, &["ngc_base", "tag"])?) {
-        return value_error(format!(
-            "shared production resolution lacks ngc_base.tag{}",
-            track.map_or(String::new(), |t| format!(" for track {}", py_repr_str(t)))
-        ));
-    }
-    Ok(value)
-}
-
-fn str_truthy_present(v: Option<&V>) -> bool {
-    v.is_some_and(V::truthy)
-}
-
 fn render_shared(
     skill_root: &Path,
     kind: &str,
     topology: &str,
     manifest: &V,
+    resolved: &V,
     allow_unvalidated: bool,
 ) -> Result<String, Raised> {
     let Some(name) = shared_template(topology, kind) else {
@@ -754,8 +809,7 @@ fn render_shared(
             message: format!("shared template missing: {}", path.display()),
         });
     }
-    let resolution = load_shared_resolution(skill_root, kind_track(kind))?;
-    render(&path, manifest, &resolution, allow_unvalidated)
+    render(&path, manifest, resolved, allow_unvalidated)
 }
 
 // ── Flag gate · COPY context dirs ──────────────────────────────────────────────────────────────────
@@ -955,16 +1009,18 @@ pub fn run_render(
     };
     let out = if let Some(kind) = kind {
         let topology = non_empty(values, "topology");
-        if topology.is_none() || template.is_some() || non_empty_path(values, "resolved").is_some()
-        {
-            gate_cli::write_err("[render] FAIL: --canonical-kind requires --topology and forbids --template/--resolved\n");
+        let resolved_path = non_empty_path(values, "resolved");
+        if topology.is_none() || template.is_some() || resolved_path.is_none() {
+            gate_cli::write_err("[render] FAIL: --canonical-kind requires --topology and --resolved (this bump's resolved.json — the last verified record under assets/ is not a default) and forbids --template\n");
             return Ok(Some(2));
         }
+        let resolved = load_json(&resolved_path.unwrap_or_default())?;
         render_shared(
             &skill_root,
             &kind,
             &topology.unwrap_or_default(),
             &load_render_manifest()?,
+            &resolved,
             allow_unvalidated,
         )?
     } else {
@@ -988,4 +1044,121 @@ pub fn run_render(
         None => gate_cli::write_out(&out),
     }
     Ok(Some(0))
+}
+
+/// Whether `{{ KEY }}` occurs in the template.
+fn uses_placeholder(text: &str, key: &str) -> bool {
+    replace_key(text, key, "\u{0}") != text
+}
+
+fn host_fact(manifest: &V, key: &str) -> Result<u64, Raised> {
+    let value = chain(manifest, &["host_safety", key])?;
+    let number = match value {
+        Some(V::Int(text)) => text.parse::<u64>().ok(),
+        _ => None,
+    };
+    number.ok_or_else(|| Raised {
+        kind: ErrorKind::Value,
+        message: format!(
+            "[render] FAIL: manifest host_safety.{key} 부재/비정수({}) — BUILD_JOBS 를 정할 수 없다. terraforming_node 초기화 갱신으로 채운다(기본값 없음 · fail-closed)",
+            opt_repr(value)
+        ),
+    })
+}
+
+/// `BUILD_JOBS` from the manifest's host facts: `min(host_cpu_count, (host_ram_mib − mem_floor_mib) / compile_job_mib)`, at least 1.
+pub fn build_jobs(manifest: &V, ledger: &SourceBuildLedger) -> Result<String, Raised> {
+    let cpus = host_fact(manifest, "host_cpu_count")?;
+    let ram = host_fact(manifest, "host_ram_mib")?;
+    let floor = host_fact(manifest, "mem_floor_mib")?;
+    if cpus == 0 || ram <= floor {
+        return value_error(format!(
+            "[render] FAIL: host_safety host_cpu_count={cpus} host_ram_mib={ram} mem_floor_mib={floor} — 컴파일에 쓸 메모리가 없다(fail-closed)"
+        ));
+    }
+    let by_memory = (ram - floor) / ledger.compile_job_mib;
+    Ok(by_memory.clamp(1, cpus).to_string())
+}
+
+/// `RAY_REQUIREMENT`: the target's own ray declaration (`resolved.requirements.declared_ray`, written by `regen_requirements.sh --resolved`),
+/// else the ledger entry. A resolved without the `requirements` record has not been through regen: fail closed.
+pub fn ray_requirement(resolved: &V, ledger: &SourceBuildLedger) -> Result<String, Raised> {
+    let Some(record) = resolved.get("requirements").filter(|r| matches!(r, V::Dict(_))) else {
+        return value_error(
+            "[render] FAIL: resolved.requirements 부재 — regen_requirements.sh --resolved 를 먼저 실행해 대상의 ray 선언 여부를 기록하라(fail-closed)"
+                .into(),
+        );
+    };
+    let text = match record.get("declared_ray") {
+        Some(V::Str(declared)) if !declared.trim().is_empty() => declared.clone(),
+        Some(V::None) | None => ledger.ray.clone(),
+        Some(other) => {
+            return value_error(format!(
+                "[render] FAIL: resolved.requirements.declared_ray={} 를 읽을 수 없다",
+                other.py_repr()
+            ))
+        }
+    };
+    Ok(text.split_whitespace().collect())
+}
+
+#[cfg(test)]
+mod derived_input_tests {
+    use super::*;
+
+    fn dict(items: Vec<(&str, V)>) -> V {
+        V::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+
+    fn host(cpu: Option<&str>, ram: &str, floor: &str) -> V {
+        let mut facts = vec![
+            ("host_ram_mib", V::Int(ram.into())),
+            ("mem_floor_mib", V::Int(floor.into())),
+        ];
+        if let Some(cpu) = cpu {
+            facts.push(("host_cpu_count", V::Int(cpu.into())));
+        }
+        dict(vec![("cpu_arch", V::Str("aarch64".into())), ("host_safety", dict(facts))])
+    }
+
+    #[test]
+    fn the_tracked_ledger_reads_and_carries_the_validated_keys() {
+        let ledger = source_build_ledger().unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(ledger.has("26.07-py3", "0.32.0") && !ledger.has("26.07-py3", "0.34.0"));
+        assert!(ledger.ray.starts_with("ray"));
+    }
+
+    #[test]
+    fn build_jobs_come_from_manifest_host_facts_and_fail_closed_without_them() {
+        let ledger = source_build_ledger().unwrap_or_else(|e| panic!("{}", e.message));
+        // GB10 main: (124608 − 10240) / compile_job_mib, capped by the CPU count
+        let jobs: u64 = build_jobs(&host(Some("20"), "124608", "10240"), &ledger).unwrap_or_else(|e| panic!("{}", e.message)).parse().unwrap();
+        assert_eq!(jobs, ((124_608 - 10_240) / ledger.compile_job_mib).min(20));
+        assert_eq!(build_jobs(&host(Some("4"), "124608", "10240"), &ledger).unwrap_or_else(|e| panic!("{}", e.message)), "4");
+        assert_eq!(build_jobs(&host(Some("20"), "12000", "10240"), &ledger).unwrap_or_else(|e| panic!("{}", e.message)), "1");
+        assert!(build_jobs(&host(None, "124608", "10240"), &ledger).is_err());
+        assert!(build_jobs(&host(Some("20"), "10240", "10240"), &ledger).is_err());
+    }
+
+    #[test]
+    fn ray_comes_from_the_target_declaration_else_the_ledger_and_needs_the_regen_record() {
+        let ledger = source_build_ledger().unwrap_or_else(|e| panic!("{}", e.message));
+        let declared = dict(vec![("requirements", dict(vec![("declared_ray", V::Str("ray[cgraph] >= 2.50.0".into()))]))]);
+        assert_eq!(ray_requirement(&declared, &ledger).unwrap_or_else(|e| panic!("{}", e.message)), "ray[cgraph]>=2.50.0");
+        let silent = dict(vec![("requirements", dict(vec![("declared_ray", V::None)]))]);
+        assert_eq!(ray_requirement(&silent, &ledger).unwrap_or_else(|e| panic!("{}", e.message)), ledger.ray);
+        assert!(ray_requirement(&dict(vec![]), &ledger).is_err());
+    }
+
+    #[test]
+    fn a_source_build_without_the_base_cuda_fails_closed_instead_of_tagging_src() {
+        let resolved = dict(vec![
+            ("vllm_version", V::Str("0.32.0".into())),
+            ("ngc_base", dict(vec![("tag", V::Str("26.07-py3".into()))])),
+            ("build_track", dict(vec![("decision", V::Str("source-build".into()))])),
+            ("source_build", dict(vec![("torch_cuda_arch", V::Str("12.1a".into()))])),
+        ]);
+        let error = build_context(&host(Some("20"), "124608", "10240"), &resolved, false).unwrap_err();
+        assert!(error.message.contains("cuda_version"), "{}", error.message);
+    }
 }

@@ -106,7 +106,7 @@ impl Sandbox {
         ])?;
         write_str(
             &root.join("output/single/manifest.yaml"),
-            "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\n",
+            "topology: single\nbuild_method: docker\ndocker_capable: true\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\n",
         )?;
         let model = root.join("models/fx-dense");
         write_json_text(

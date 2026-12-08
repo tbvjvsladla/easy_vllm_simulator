@@ -16,8 +16,10 @@ serving:
 #     광범위 탐색은 `--authority explore`(CLI 트리거 — reference_tps 에도 동일 규칙 적용).
 #   ※ `authority` 는 이 파일의 키가 아니다 — 트리거는 사용자 HITL 이며, 파일에 적히면
 #     "사용자가 당겼다"는 증거가 약해진다(SKILL.md §2).
-tolerance: 0.15                       # PASS 허용오차(M ≥ primary×(1−tol)) — 0 ≤ tol < 1(tol=1 이면 floor=0)
-realistic_fraction: 0.35              # MBU 보정(batch=1 MoE 통상 0.25~0.4). expected_achievable = fraction × R_token
+# tolerance:                          # (선택) PASS 허용오차(M ≥ primary×(1−tol)) — 0 ≤ tol < 1(tol=1 이면 floor=0).
+#                                     미지정 시 기본값의 단일 소유자 = rust/src/verdict.rs `TOLERANCE`(값을 여기 다시 적지 않는다).
+# realistic_fraction:                 # (선택) MBU 보정(batch=1 MoE 통상 0.25~0.4). expected_achievable = fraction × R_token.
+#                                     미지정 시 기본값의 단일 소유자 = rust/src/roofline.rs `REALISTIC_FRACTION`.
 reconciliation_cap: 3                 # 루브릭 못 충족 시 재탐색 루프 상한(소진→escalation/음성정직)
 
 # === 모델 (루프라인 입력) — 보통 serving config 에서 자동 해소 ===

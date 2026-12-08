@@ -60,6 +60,7 @@ pub enum Operation {
     MaxIndex,
     DatasetKind,
     ImageRef,
+    ToolVersion,
     ToolSidecar,
     NativeToolVersion,
     NativeToolRun,
@@ -109,6 +110,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
     ("max-index", Operation::MaxIndex),
     ("dataset-kind", Operation::DatasetKind),
     ("image-ref", Operation::ImageRef),
+    ("tool-version", Operation::ToolVersion),
     ("tool-sidecar", Operation::ToolSidecar),
     ("native-tool-version", Operation::NativeToolVersion),
     ("native-tool-run", Operation::NativeToolRun),
@@ -213,6 +215,7 @@ impl Operation {
                 | Operation::EventsScanned
                 | Operation::JsonEscapeStdin
                 | Operation::ImageRef
+                | Operation::ToolVersion
                 | Operation::ToolSidecar
                 | Operation::FloorMib
                 | Operation::PrefixSnapshot
@@ -398,6 +401,8 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::MaxIndex => envelope::max_index(context, console),
         Operation::DatasetKind => projection::dataset_kind(context, console),
         Operation::ImageRef => projection::stdin_required(context, console, "image_ref"),
+        // The `version` of a resolve_guidellm resolution: the GuideLLM release the bench runs (D7).
+        Operation::ToolVersion => projection::stdin_required(context, console, "version"),
         Operation::ToolSidecar => projection::tool_sidecar(context),
         Operation::NativeToolVersion => projection::native_tool_version(context, console),
         Operation::NativeToolRun => native_resource::measure(context, console),

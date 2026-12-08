@@ -350,10 +350,18 @@ trait SmokeValue: Clone {
     fn non_blank(&self) -> bool;
     fn is_text(&self, literal: &str) -> bool;
     fn wire_payload(&self) -> Record;
+    /// The value as an `i64` when it is an integer.
+    fn as_i64(&self) -> Option<i64>;
     fn decode_reply(text: &str) -> Result<Self, Raised>;
 }
 
 impl SmokeValue for Record {
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Record::Integer(digits) => digits.parse().ok(),
+            _ => None,
+        }
+    }
     fn object(pairs: Vec<(&str, Self)>) -> Self {
         Self::Object(
             pairs
@@ -423,6 +431,9 @@ impl SmokeValue for Record {
 }
 
 impl SmokeValue for Value {
+    fn as_i64(&self) -> Option<i64> {
+        Value::as_i64(self)
+    }
     fn object(pairs: Vec<(&str, Self)>) -> Self {
         Self::Object(
             pairs
@@ -572,6 +583,7 @@ impl Check {
         constants: &Constants<V>,
         model: &V,
         want_reasoning: bool,
+        max_model_len: Option<i64>,
     ) -> V {
         let (prompt, max_tokens) = match self {
             Self::Completion => (
@@ -590,6 +602,17 @@ impl Check {
             fields.push(("tools", V::array(vec![constants.weather_tool.clone()])));
             fields.push(("tool_choice", V::text("auto")));
         }
+        // The request must fit the served context: cap at max_model_len minus the request text (its JSON bytes bound the prompt
+        // tokens from above · plan_26120817 stage 2), never below one token.
+        let max_tokens = match max_model_len {
+            Some(limit) => {
+                let request_bytes = operation_record::render_line(&V::object(fields.clone()).wire_payload())
+                    .map_or(0, |text| text.len());
+                let room = limit.saturating_sub(i64::try_from(request_bytes).unwrap_or(i64::MAX));
+                max_tokens.min(room).max(1)
+            }
+            None => max_tokens,
+        };
         fields.push(("max_tokens", V::integer(max_tokens)));
         fields.push(("temperature", V::zero_float()));
         if let Self::Reasoning = self {
@@ -618,12 +641,16 @@ fn run_smoke<V: SmokeValue, R: SmokeValue>(
             None => Ok(false),
         }
     };
+    let max_model_len = candidate
+        .member("max_model_len")?
+        .and_then(V::as_i64)
+        .filter(|limit| *limit > 0);
     let want_tool = wants("tool_call")?;
     let want_reasoning = wants("reasoning")?;
     let mut evidence = Vec::new();
     let mut check = |kind: Check| {
         let response = if mocks.is_null() {
-            post(&kind.payload(constants, model, want_reasoning))?
+            post(&kind.payload(constants, model, want_reasoning, max_model_len))?
         } else {
             mocks
                 .member(kind.key())?
@@ -846,5 +873,25 @@ mod tests {
         let record = Record::from(choice);
         assert!(!check_completion(&record));
         assert!(!check_reasoning(&record));
+    }
+
+    #[test]
+    fn the_smoke_request_fits_the_served_context() {
+        let constants = Constants::canonical();
+        let model = Record::from(serde_json::json!("m"));
+        let tokens = |payload: Record| match payload {
+            Record::Object(fields) => match fields.field("max_tokens") {
+                Some(Record::Integer(n)) => n.parse::<i64>().unwrap(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{}", other.repr()),
+        };
+        // No served context known: the fixed budgets.
+        assert_eq!(tokens(Check::Completion.payload(&constants, &model, true, None)), 4096);
+        // A short context caps the reasoning completion below the context minus the request text, never below one token.
+        let capped = tokens(Check::Completion.payload(&constants, &model, true, Some(1024)));
+        assert!(capped < 1024 && capped >= 1, "{capped}");
+        assert_eq!(tokens(Check::ToolCall.payload(&constants, &model, false, Some(8))), 1);
+        assert_eq!(tokens(Check::ToolCall.payload(&constants, &model, false, Some(1_000_000))), 256);
     }
 }

@@ -39,7 +39,7 @@ const EXTRA_COPIES: [&str; 2] = [
 ];
 /// Untracked local products inside the skill (`.gitignore`) and build output: the copy never carries an operator's inputs.
 const SKIP_NAMES: [&str; 4] = ["__pycache__", "feedback", "config.yaml", "target"];
-const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n";
+const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\ngpu_memory_model: unified\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n";
 const MODEL_CONFIG: &str = r#"{"architectures": ["LlamaForCausalLM"], "model_type": "llama", "hidden_size": 4096, "num_hidden_layers": 32, "num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128, "max_position_embeddings": 131072, "torch_dtype": "bfloat16", "vocab_size": 128256}"#;
 /// Near the deployment ceiling (96 GiB x 0.85 - 10 - 2 = 69.6 GiB): engine tokens 700,000 exceed the phase-1 KV-fit (about
 /// 682k), so phase 2 passes.
@@ -910,7 +910,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
 
 // ── F layer (a deterministic fake engine in place of the trial engine) ──────────────────────────────────────────────
 
-const MANIFEST_MULTI2: &str = "topology: multi\ngpus_per_node: 1\ngpu_model: \"NVIDIA RTX PRO 6000\"\nmodel_source: managed\nnodes:\n  - role: main\n  - role: sub\nterraforming:\n  complete: true\n  branch_verified: true\n";
+const MANIFEST_MULTI2: &str = "topology: multi\ngpus_per_node: 1\ngpu_model: \"NVIDIA RTX PRO 6000\"\ngpu_memory_model: discrete\nmodel_source: managed\nnodes:\n  - role: main\n  - role: sub\nterraforming:\n  complete: true\n  branch_verified: true\n";
 
 /// The fake engine's physics (`ENGINE` of the original plus the per-case overrides).
 #[derive(Clone)]

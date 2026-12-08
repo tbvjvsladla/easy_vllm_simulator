@@ -360,6 +360,10 @@ fn budget_preflight_json_render_and_exit_4() {
     let rt = runtime_root(&s);
     let serve = s.0.join("serve.yaml");
     write(&serve, "gpu-memory-utilization: 0.8\n");
+    // the node band is the manifest floor (plan_26120817 D12 · no default): a fixture manifest, not the checkout's
+    let manifest = s.0.join("manifest.yaml");
+    write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: \"fixture(contract)\"\n");
+    let m = manifest.to_str().unwrap();
     let pf = |weights: &str| {
         let out = Command::new("bash")
             .arg("-c")
@@ -367,6 +371,7 @@ fn budget_preflight_json_render_and_exit_4() {
             .arg(root().join(scripts("budget_preflight.sh")))
             .args(["--json", "--declared-gmu-yaml", serve.to_str().unwrap(), "--mem-total-mib", "131072", "--weights-mib", weights])
             .args(["--kv-mib", "10000", "--overhead-mib", "4000"])
+            .args(["--manifest", m])
             .env("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", &rt)
             .stdin(Stdio::null())
             .output()
@@ -391,7 +396,7 @@ fn budget_preflight_json_render_and_exit_4() {
             }
         }
     }
-    let out = launch(&rt, &s.0, &scripts("budget_preflight.sh"), &["--floor-mib", "30000", "--bench-budget-mib", "10000"]);
+    let out = launch(&rt, &s.0, &scripts("budget_preflight.sh"), &["--manifest", m, "--floor-mib", "30000", "--bench-budget-mib", "10000"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
 
@@ -1111,14 +1116,20 @@ fn judge_version_delta_write_resolved_keeps_keys() {
 }
 
 /// `resolve_build_track --torch-pin P --sm-arch S` (`references/resolve-and-render.md:58`) prints the JSON fragment the agent merges into
-/// `resolved.json`: `build_track.decision` (`wheel` below torch 2.11, `source-build` from 2.11), `build_track.arbiter` `smoke` and
+/// `resolved.json`: `build_track.decision` (`wheel` only with a matching NGC torch prefix and an arch wheel asset, else `source-build` — plan_26120817 D8), `build_track.arbiter` `smoke` and
 /// `source_build.torch_cuda_arch`, the keys hint-publisher `e1.rs` and this crate's `render_template.rs` read. Exit 0.
 #[test]
 fn resolve_build_track_fragment_keys() {
     let s = scratch("track");
     let rt = runtime_root(&s);
-    for (pin, sm, decision, arch) in [("2.11.0", "sm_121a", "source-build", "12.1a"), ("2.10.0", "121a", "wheel", "12.1a"), ("2.9.1", "12.0", "wheel", "12.0")] {
-        let out = launch(&rt, &s.0, &scripts("resolve_build_track.sh"), &["--torch-pin", pin, "--sm-arch", sm]);
+    for (pin, sm, facts, decision, arch) in [
+        ("2.11.0", "sm_121a", &[][..], "source-build", "12.1a"),
+        ("2.10.0", "121a", &["--ngc-torch", "2.10.0a0+a36e1d3", "--wheel-asset", "vllm-0.18.0+cu130-x.whl"][..], "wheel", "12.1a"),
+        ("2.14.0", "12.0", &["--ngc-torch", "2.12.0a0+5aff392", "--wheel-asset", "vllm-0.34.0+cu130-x.whl"][..], "source-build", "12.0"),
+    ] {
+        let mut args = vec!["--torch-pin", pin, "--sm-arch", sm];
+        args.extend_from_slice(facts);
+        let out = launch(&rt, &s.0, &scripts("resolve_build_track.sh"), &args);
         assert_eq!(out.status.code(), Some(0), "{pin}: {}", text(&out.stderr));
         let doc = parse(&text(&out.stdout));
         assert_eq!(string(at(at(&doc, "build_track"), "decision")).as_deref(), Some(decision), "{pin}: {}", doc.repr());

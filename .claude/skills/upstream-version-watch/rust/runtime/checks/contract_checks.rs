@@ -831,6 +831,10 @@ fn budget_preflight_json_render_and_exit_4() {
     let rt = runtime_root(&s);
     let serve = s.0.join("serve.yaml");
     write(&serve, "gpu-memory-utilization: 0.8\n");
+    // the node band is the manifest floor (plan_26120817 D12 · no default): a fixture manifest, not the checkout's
+    let manifest = s.0.join("manifest.yaml");
+    write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: \"fixture(contract)\"\n");
+    let m = manifest.to_str().unwrap();
     let pf = |weights: &str| {
         let out = Command::new("bash")
             .arg("-c")
@@ -846,6 +850,7 @@ fn budget_preflight_json_render_and_exit_4() {
                 weights,
             ])
             .args(["--kv-mib", "10000", "--overhead-mib", "4000"])
+            .args(["--manifest", m])
             .env("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", &rt)
             .stdin(Stdio::null())
             .output()
@@ -903,9 +908,20 @@ fn budget_preflight_json_render_and_exit_4() {
         &rt,
         &s.0,
         &scripts("budget_preflight.sh"),
-        &["--floor-mib", "30000", "--bench-budget-mib", "10000"],
+        &["--manifest", m, "--floor-mib", "30000", "--bench-budget-mib", "10000"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // a manifest without the floor: refused (exit 1), never a default band
+    let incomplete = s.0.join("incomplete.yaml");
+    write(&incomplete, "host_safety:\n  mem_floor_mib: __REQUIRED__\n");
+    let out = launch(
+        &rt,
+        &s.0,
+        &scripts("budget_preflight.sh"),
+        &["--manifest", incomplete.to_str().unwrap(), "--floor-mib", "30000"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("mem_floor_mib"), "{}", text(&out.stderr));
 }
 
 const SINGLE_WITH_SUB: &str = "topology: single\ngpus_per_node: 1\nterraforming:\n  complete: true\n  branch_verified: true\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: u\n    work_dir: /w\n  - role: sub\n    host: sub.invalid\n    ssh_user: u\n    work_dir: /w\n";
@@ -1264,9 +1280,15 @@ fn render_dockerfile_envfiles_env_tier_and_flag_gate() {
     // with the Flag the compose render is exit 0 and prints the compose text (policy-predicates `claims_tf.rs:567-568`
     // with `--topology single`, `support.rs:413-425` with `multi`, both from this minimal manifest: the facts the shared
     // templates read and the Flag fields the gate requires; the text itself is the predicates' golden, not fixed here)
+    // the canonical render takes this bump's resolved.json explicitly (plan_26120817 D5) and the multi compose derives BUILD_JOBS from
+    // the manifest host facts; without --resolved it is a usage error
+    let resolved = s.0.join("canonical-resolved.json");
+    write(&resolved, r#"{"vllm_version": "0.26.0", "torch": {"pin": "2.11.0"}, "ngc_base": {"tag": "26.05-py3", "cuda_version": "13.2.1.009"}, "build_track": {"decision": "source-build"}, "source_build": {"torch_cuda_arch": "12.1a"}, "requirements": {"declared_ray": null}}"#);
     for topology in ["single", "multi"] {
         let flagged = s.0.join(format!("flagged-{topology}.yaml"));
-        write(&flagged, &format!("topology: {topology}\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\n"));
+        write(&flagged, &format!("topology: {topology}\ncpu_arch: aarch64\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /models\nterraforming:\n  complete: true\n  branch_verified: true\nhost_safety:\n  mem_floor_mib: 10240\n  host_ram_mib: 124608\n  host_cpu_count: 20\n"));
+        let without = rd(&["--canonical-kind", "compose", "--topology", topology, "--manifest", flagged.to_str().unwrap()]);
+        assert_eq!(without.status.code(), Some(2), "{topology}: {}", text(&without.stderr));
         let out = rd(&[
             "--canonical-kind",
             "compose",
@@ -1274,6 +1296,8 @@ fn render_dockerfile_envfiles_env_tier_and_flag_gate() {
             topology,
             "--manifest",
             flagged.to_str().unwrap(),
+            "--resolved",
+            resolved.to_str().unwrap(),
         ]);
         assert_eq!(
             out.status.code(),
@@ -2878,23 +2902,29 @@ fn judge_version_delta_write_resolved_keeps_keys() {
 }
 
 /// `resolve_build_track --torch-pin P --sm-arch S` (S1, references/resolve-and-render.md:58) prints the JSON fragment the
-/// agent merges into `resolved.json`: `build_track.decision` (`wheel` below torch 2.11, `source-build` from 2.11),
+/// agent merges into `resolved.json`: `build_track.decision` (`wheel` only when the NGC torch prefix matches and an arch wheel asset is
+/// supplied, `source-build` otherwise or without the facts — plan_26120817 D8),
 /// `build_track.arbiter` `smoke` and `source_build.torch_cuda_arch` — the keys hint-publisher `e1.rs:2021-2026` and this
 /// crate's `render_template.rs:315`·`:334` read. Exit 0.
 #[test]
 fn resolve_build_track_fragment_keys() {
     let s = scratch("track");
     let rt = runtime_root(&s);
-    for (pin, sm, decision, arch) in [
-        ("2.11.0", "sm_121a", "source-build", "12.1a"),
-        ("2.10.0", "121a", "wheel", "12.1a"),
-        ("2.9.1", "12.0", "wheel", "12.0"),
+    for (pin, sm, facts, decision, arch) in [
+        ("2.11.0", "sm_121a", &[][..], "source-build", "12.1a"),
+        ("2.10.0", "121a", &[][..], "source-build", "12.1a"),
+        ("2.10.0", "121a", &["--ngc-torch", "2.10.0a0+a36e1d3", "--wheel-asset", "vllm-0.18.0+cu130-cp38-abi3-manylinux_2_35_aarch64.whl"][..], "wheel", "12.1a"),
+        ("2.14.0", "12.0", &["--ngc-torch", "2.12.0a0+5aff392", "--wheel-asset", "vllm-0.34.0+cu130-x.whl"][..], "source-build", "12.0"),
+        ("2.14.0", "12.0", &["--ngc-torch", "2.14.0a0+x", "--wheel-asset", "none"][..], "source-build", "12.0"),
+        ("2.14.0", "12.0", &["--track", "wheel"][..], "wheel", "12.0"),
     ] {
+        let mut args = vec!["--torch-pin", pin, "--sm-arch", sm];
+        args.extend_from_slice(facts);
         let out = launch(
             &rt,
             &s.0,
             &scripts("resolve_build_track.sh"),
-            &["--torch-pin", pin, "--sm-arch", sm],
+            &args,
         );
         assert_eq!(out.status.code(), Some(0), "{pin}: {}", text(&out.stderr));
         let doc = Json::parse(&text(&out.stdout)).unwrap();

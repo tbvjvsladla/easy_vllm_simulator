@@ -10,9 +10,6 @@ use crate::thrown::{Done, Thrown};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
-/// `SOURCE_BUILD_MIN`: torch from this (major, minor) on is proposed as `source-build`.
-pub const SOURCE_BUILD_MIN: (i64, i64) = (2, 11);
-
 /// `_MANIFEST_SM_KEYS`: the manifest keys that may hold the compute capability, in priority order.
 pub const MANIFEST_SM_KEYS: [&str; 4] = [
     "compute_capability",
@@ -23,14 +20,6 @@ pub const MANIFEST_SM_KEYS: [&str; 4] = [
 
 fn text(value: &str) -> Argument {
     Argument::str(value)
-}
-
-/// `SOURCE_BUILD_MIN` as the value Python holds.
-pub fn source_build_min() -> Argument {
-    Argument::Tuple(vec![
-        Argument::int(SOURCE_BUILD_MIN.0),
-        Argument::int(SOURCE_BUILD_MIN.1),
-    ])
 }
 
 /// `_MANIFEST_SM_KEYS` as the value Python holds.
@@ -96,7 +85,7 @@ pub fn propose_track(torch_pin: &Argument) -> Done<Argument> {
     let TrackProposal {
         decision,
         rationale,
-    } = proposal(&pin, release);
+    } = proposal(&pin, release, &Facts::default());
     Ok(Argument::Dict(dict(vec![
         ("decision", text(decision)),
         ("rationale", Argument::str(&rationale)),
@@ -108,7 +97,48 @@ pub(crate) struct TrackProposal {
     pub(crate) rationale: String,
 }
 
-fn proposal(pin: &str, release: Option<(BigInt, BigInt)>) -> TrackProposal {
+/// The facts the wheel track stands on (plan_26120817 D8): the NGC image's `PYTORCH_BUILD_VERSION`, whether a wheel asset exists for the
+/// architecture, and a track the human named. Nothing here is a threshold: without the facts no wheel is proposed.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// `PYTORCH_BUILD_VERSION` of the chosen NGC image (`resolve_ngc_tag.sh`).
+    pub ngc_torch: Option<String>,
+    /// The arch wheel asset (`resolve_wheel.sh`): `Some(name)`, `Some("none")` when the release has none, `None` when not supplied.
+    pub wheel_asset: Option<String>,
+    /// A track the human named (`wheel` or `source-build`); it wins.
+    pub requested: Option<String>,
+}
+
+/// The release parts of a version text with trailing zeros removed (`2.10.0a0+x` → `[2, 10]`).
+fn trimmed_release(text: &str) -> Option<Vec<String>> {
+    let version = crate::pep440_spec::parse_version(text)?;
+    let mut parts: Vec<String> = version
+        .release_parts()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    while parts.last().is_some_and(|part| part == "0") {
+        parts.pop();
+    }
+    Some(parts)
+}
+
+/// Whether the declared torch pin's release is a prefix of the NGC build's release (`2.10.0` ↔ `2.10.0a0+a36e1d3`).
+pub fn torch_prefix_matches(pin: &str, ngc_torch: &str) -> bool {
+    match (trimmed_release(pin), trimmed_release(ngc_torch)) {
+        (Some(pin), Some(ngc)) => !pin.is_empty() && ngc.starts_with(&pin),
+        _ => false,
+    }
+}
+
+fn proposal(pin: &str, release: Option<(BigInt, BigInt)>, facts: &Facts) -> TrackProposal {
+    if let Some(requested) = facts.requested.as_deref() {
+        let decision = if requested == "wheel" { "wheel" } else { "source-build" };
+        return TrackProposal {
+            decision,
+            rationale: format!("사람이 명시한 트랙 {decision} 우선(HITL). 스모크가 최종 중재."),
+        };
+    }
     let Some((major, minor)) = release else {
         let rationale = format!(
             "torch 핀 '{pin}' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재."
@@ -118,31 +148,30 @@ fn proposal(pin: &str, release: Option<(BigInt, BigInt)>) -> TrackProposal {
             rationale,
         };
     };
-    let (min_major, min_minor) = (
-        BigInt::from(SOURCE_BUILD_MIN.0),
-        BigInt::from(SOURCE_BUILD_MIN.1),
-    );
-    let source_build = (&major, &minor) >= (&min_major, &min_minor);
-    let (decision, rationale) = if source_build {
-        (
-            "source-build",
-            format!(
-                "torch {major}.{minor} >= {}.{} → 하드 ABI 벽(_C 를 NGC torch 에 링크) → source-build 제안. 최종 변별자=(NGC 베이스/실-링크 torch)×vLLM source version, 스모크가 중재.",
-                SOURCE_BUILD_MIN.0, SOURCE_BUILD_MIN.1
-            ),
-        )
-    } else {
-        (
-            "wheel",
-            format!(
-                "torch {major}.{minor} < {}.{} → pre-built wheel 트랙 제안(--no-deps 설치). 스모크가 중재.",
-                SOURCE_BUILD_MIN.0, SOURCE_BUILD_MIN.1
-            ),
-        )
-    };
-    TrackProposal {
-        decision,
+    let source = |rationale: String| TrackProposal {
+        decision: "source-build",
         rationale,
+    };
+    let (Some(ngc), Some(asset)) = (facts.ngc_torch.as_deref(), facts.wheel_asset.as_deref()) else {
+        return source(format!(
+            "torch {major}.{minor} — wheel 성립 사실(NGC PYTORCH_BUILD_VERSION·arch wheel 자산) 미제공 → source-build 제안(HITL ①). 스모크가 최종 중재."
+        ));
+    };
+    if !torch_prefix_matches(pin, ngc) {
+        return source(format!(
+            "torch {pin} 이 NGC PYTORCH_BUILD_VERSION {ngc} 와 접두어 불일치 → prebuilt _C ABI 불성립 → source-build 제안(HITL ①). 스모크가 최종 중재."
+        ));
+    }
+    if asset.is_empty() || asset == "none" {
+        return source(format!(
+            "torch {pin} ↔ NGC {ngc} 접두어 일치하나 arch wheel 자산 부재 → source-build 제안(HITL ①). 스모크가 최종 중재."
+        ));
+    }
+    TrackProposal {
+        decision: "wheel",
+        rationale: format!(
+            "torch {pin} ↔ NGC PYTORCH_BUILD_VERSION {ngc} 접두어 일치 + arch wheel 자산 {asset} 실재 → wheel 트랙 제안(--no-deps 설치). 스모크가 최종 중재."
+        ),
     }
 }
 
@@ -198,8 +227,12 @@ fn cuda_arch(sm: &str) -> Done<String> {
     Ok(original.to_owned())
 }
 
-pub(crate) fn resolve_text(pin: &str, sm: Option<&str>) -> Done<(TrackProposal, Option<String>)> {
-    let track = proposal(pin, release_parts(pin)?);
+pub(crate) fn resolve_text(
+    pin: &str,
+    sm: Option<&str>,
+    facts: &Facts,
+) -> Done<(TrackProposal, Option<String>)> {
+    let track = proposal(pin, release_parts(pin)?, facts);
     let arch = sm.filter(|sm| !sm.is_empty()).map(cuda_arch).transpose()?;
     Ok((track, arch))
 }

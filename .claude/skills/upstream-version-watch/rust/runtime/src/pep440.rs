@@ -22,21 +22,21 @@ use std::cmp::Ordering;
 const MAX_INT_DIGITS: usize = 4300;
 
 /// A letter label with its number (`("rc", 1)`).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Tagged {
     label: Vec<u32>,
     number: BigInt,
 }
 
 /// A part of the local version: text sorts before a number, texts as `str`, numbers as `int`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Local {
     Text(Vec<u32>),
     Number(BigInt),
 }
 
 /// A parsed version (`packaging.version.Version._version` plus what the sort key needs).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Version {
     epoch: BigInt,
     release: Vec<BigInt>,
@@ -458,6 +458,22 @@ impl Version {
             dev,
             local,
         })
+    }
+
+    /// Whether this is a final release in the PEP 440 sense used by the target resolver: no pre-release and no development part
+    /// (a post-release counts as final).
+    pub(crate) fn is_final(&self) -> bool {
+        self.pre.is_none() && self.dev.is_none()
+    }
+
+    /// The release segment as numbers.
+    pub(crate) fn release_parts(&self) -> &[BigInt] {
+        &self.release
+    }
+
+    /// The epoch number.
+    pub(crate) fn epoch_number(&self) -> &BigInt {
+        &self.epoch
     }
 
     /// `".".join(map(str, self.release))`: the whole release, no padding or truncation.

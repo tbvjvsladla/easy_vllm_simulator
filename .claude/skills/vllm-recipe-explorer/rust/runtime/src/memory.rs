@@ -35,8 +35,9 @@ pub const MIB: u32 = 1024 * 1024;
 pub const DROP_HELPER: &str = "/usr/local/sbin/vllm-drop-caches";
 /// The file `mem_available_mib` reads.
 pub const MEMINFO_PATH: &str = "/proc/meminfo";
-/// The default additive safety margin of `gate` (`floor_mib=10240`).
-pub const DEFAULT_FLOOR_MIB: i64 = 10240;
+/// The refusal of a gate that would judge a load without a floor. The floor is the node manifest's
+/// `host_safety.mem_floor_mib` (the memory-watchdog threshold); the gate has no default of its own (plan_26120817 D12).
+pub const FLOOR_UNSET: &str = "floor_mib 미지정 — 노드 manifest host_safety.mem_floor_mib(메모리 워치독 임계)를 넘겨라(기본값 없음 · plan_26120817 D12)";
 /// How long the helper may run before it is killed.
 pub const HELPER_TIMEOUT_SECONDS: u64 = 30;
 /// What the default log writes before each message.
@@ -335,7 +336,8 @@ impl LogChoice {
 pub struct GateArguments<'a> {
     pub checkpoint_bytes: &'a Record,
     pub tp: &'a Record,
-    pub floor_mib: &'a Record,
+    /// `None` = the caller supplied no floor (there is no default · plan_26120817 D12); an explicit null is `Some(Null)`.
+    pub floor_mib: Option<&'a Record>,
     pub auto_drop: &'a Record,
     pub log: LogChoice,
 }
@@ -579,13 +581,14 @@ pub fn gate_integers(
     host: &mut dyn Host,
     checkpoint_bytes: Option<&BigInt>,
     tp: BigInt,
-    floor_mib: BigInt,
+    floor_mib: Option<BigInt>,
     auto_drop: bool,
     choice: &LogChoice,
 ) -> Res<GateReport<Option<BigInt>>> {
     let Some(checkpoint) = checkpoint_bytes.filter(|bytes| **bytes > BigInt::ZERO) else {
         return skipped_gate(host, choice);
     };
+    let floor_mib = floor_mib.ok_or_else(|| Error::new(ErrorKind::Value, FLOOR_UNSET))?;
     let tp = tp.max(BigInt::one());
     let required = required_mib(checkpoint.clone(), &tp, floor_mib.clone())?;
     enforce_gate::<Option<BigInt>>(host, choice, required, auto_drop, |available, required| {
@@ -609,14 +612,14 @@ pub(crate) fn gate_for_system(host: &mut dyn Host, args: &GateArguments<'_>) -> 
         Record::Null => None,
         _ => return gate(host, args),
     };
-    let (Record::Integer(tp), Record::Integer(floor_mib)) = (args.tp, args.floor_mib) else {
+    let (Record::Integer(tp), Some(Record::Integer(floor_mib))) = (args.tp, args.floor_mib) else {
         return gate(host, args);
     };
     let report = gate_integers(
         host,
         checkpoint.as_ref(),
         tp.parse().expect("validated integer"),
-        floor_mib.parse().expect("validated integer"),
+        Some(floor_mib.parse().expect("validated integer")),
         truthy(args.auto_drop),
         &args.log,
     )?;
@@ -637,7 +640,9 @@ pub(crate) fn gate_with_reading(
     }
     let tp = int_of(arguments.tp)?.max(BigInt::one());
     let checkpoint_bytes = int_of(checkpoint)?;
-    let floor = arguments.floor_mib;
+    let Some(floor) = arguments.floor_mib else {
+        return Err(Error::new(ErrorKind::Value, FLOOR_UNSET));
+    };
     let required = required_mib(checkpoint_bytes, &tp, int_of(floor)?)?;
     enforce_gate::<Record>(
         host,

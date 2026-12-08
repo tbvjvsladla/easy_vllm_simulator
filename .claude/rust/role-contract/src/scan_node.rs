@@ -1735,6 +1735,10 @@ pub fn observed_emission_blockers(
     if !scan.topology.equals("single") && !scan.topology.equals("multi") {
         blockers.push("topology_declared".into());
     }
+    // unified|discrete decides the host-safety floor and the serving gmu rule: an unknown model is not emitted (plan_26120817 D6'').
+    if !matches!(scan.memory.model, Some("unified" | "discrete")) {
+        blockers.push("gpu_memory_model".into());
+    }
     if scan
         .bandwidth
         .is_some_and(|value| !value.is_finite() || value < 0.0)

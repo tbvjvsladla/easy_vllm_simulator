@@ -150,16 +150,13 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
                 "tools",
                 object(&[(
                     "t",
-                    object(&[
-                        ("default_version", text("1")),
-                        (
-                            "versions",
-                            object(&[(
-                                "1",
-                                object(&[("image_ref", text("a")), ("index_digest", text("x"))]),
-                            )]),
-                        ),
-                    ]),
+                    object(&[(
+                        "versions",
+                        object(&[(
+                            "1",
+                            object(&[("image_ref", text("a")), ("index_digest", text("x"))]),
+                        )]),
+                    )]),
                 )]),
             )]),
             "sha256:",
@@ -170,7 +167,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let name = format!("P7 불량 핀 거부({fragment})");
         let document = crate::repeat_api_cli::ascii_record(broken)?;
         pyfs::write_text(&path, &document)?;
-        match load_pin(&record_path(&path), &text("t"), &Record::Null) {
+        match load_pin(&record_path(&path), &text("t"), &text("1")) {
             Err(failure) if is_pin_error(&failure) => {
                 let shown = failure.message();
                 report.check(
@@ -189,7 +186,33 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     }
 
     let shipped = record_path(&default_pin_path());
+    // P8 (rebaselined 2026-12-08 · plan_26120817 D7): the shipped record has no default version. An undeclared
+    // version is refused, and a recorded row satisfies the schema when it is named.
     match load_pin(&shipped, &text(DEFAULT_TOOL), &Record::Null) {
+        Ok(_) => report.check(
+            "P8 버전 미선언은 기본값 없이 fail-closed",
+            false,
+            "(예외가 나지 않았다)",
+        )?,
+        Err(failure) if is_pin_error(&failure) => report.check(
+            "P8 버전 미선언은 기본값 없이 fail-closed",
+            failure.message().contains("기본 버전은 없다"),
+            &format!("({})", failure.message()),
+        )?,
+        Err(failure) => return Err(failure),
+    }
+    use crate::report_support::ReportValue;
+    let recorded = crate::guidellm_release::load_record(&default_pin_path())?;
+    let first = match recorded
+        .required("tools")?
+        .required(DEFAULT_TOOL)?
+        .required("versions")?
+    {
+        Record::Object(rows) => rows.first().map(|(key, _)| Record::String(key.clone())),
+        _ => None,
+    }
+    .unwrap_or(Record::Null);
+    match load_pin(&shipped, &text(DEFAULT_TOOL), &first) {
         Ok(real) => {
             let image_is_ghcr = matches!(
                 real.get("image_ref"),
@@ -197,13 +220,13 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             );
             let versioned = real.get("version").is_some_and(Record::is_truthy);
             report.check(
-                "P8 배포 기록이 스키마를 만족한다(default_version 항목)",
+                "P8b 배포 기록의 버전 행이 스키마를 만족한다",
                 image_is_ghcr && versioned,
                 "",
             )?;
         }
         Err(failure) if is_pin_error(&failure) => report.check(
-            "P8 배포 기록이 스키마를 만족한다",
+            "P8b 배포 기록의 버전 행이 스키마를 만족한다",
             false,
             &format!("({})", failure.message()),
         )?,

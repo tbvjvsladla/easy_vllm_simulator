@@ -43,7 +43,6 @@ pub enum Site {
 pub enum PrintSite {
     Written,
     Version,
-    Exemption,
     Ceilings,
 }
 
@@ -192,16 +191,10 @@ const PRINT_VERSION: Frame = script(
     "    print(f\"[regen] distribution METADATA Version: {version}\")",
     Underline::None,
 );
-const PRINT_EXEMPTION: Frame = script(
-    181,
-    "main",
-    "        print(\"[regen] KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact 0.32.0; compatibility and smoke unverified\")",
-    Underline::None,
-);
 const PRINT_CEILINGS: Frame = script(
     183,
     "main",
-    "        print(\"[regen] ⚠ KNOWN_INCOMPAT 천장 적용: \" + \", \".join(applied)",
+    "        print(f\"[regen] ceiling {judgment.line()}\")",
     Underline::None,
 );
 
@@ -337,7 +330,6 @@ pub fn print_report(print: PrintSite, block: &str, script: &str) -> String {
     let frame = match print {
         PrintSite::Written => PRINT_WRITTEN,
         PrintSite::Version => PRINT_VERSION,
-        PrintSite::Exemption => PRINT_EXEMPTION,
         PrintSite::Ceilings => PRINT_CEILINGS,
     };
     let mut out = String::default();
