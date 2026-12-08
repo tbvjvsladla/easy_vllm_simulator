@@ -228,6 +228,11 @@ fn walk_backup(dir: &Path, rel_dir: &str, offenders: &mut Vec<String>, errors: &
             files.push(name);
         }
     }
+    // The scratch plane (`temp`·`tmp`·`test`·`tests` at any depth) is not an asset: whatever an agent or a unit test
+    // leaves there is outside the backup prohibition (constitution §scratch plane). The names have one owner.
+    dirs.retain(|d| {
+        !policy_distribution::checks::SCRATCH_DIR_NAMES.contains(&d.to_lowercase().as_str())
+    });
     if rel_dir.is_empty() {
         dirs.retain(|d| !BACKUP_SCAN_PRUNE_TOP.contains(&d.as_str()));
     } else if rel_dir == ".claude" {
