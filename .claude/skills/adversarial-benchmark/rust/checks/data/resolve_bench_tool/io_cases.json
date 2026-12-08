@@ -21,16 +21,9 @@
    }
   },
   "expected": {
-   "kind": "value",
-   "value": {
-    "image_ref": "fixture/image:0.7.3",
-    "index_digest": "sha256:original",
-    "version_source": "declared original",
-    "extra": {
-     "kept": true
-    },
-    "version": "0.7.3"
-   }
+   "kind": "exception",
+   "type": "PinError",
+   "message": "guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라"
   }
  },
  {
@@ -116,16 +109,9 @@
    }
   },
   "expected": {
-   "kind": "value",
-   "value": {
-    "image_ref": "fixture/image:0.7.3",
-    "index_digest": "sha256:original",
-    "version_source": "declared original",
-    "extra": {
-     "kept": true
-    },
-    "version": "0.7.3"
-   }
+   "kind": "exception",
+   "type": "PinError",
+   "message": "guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라"
   }
  },
  {
@@ -150,16 +136,9 @@
    }
   },
   "expected": {
-   "kind": "value",
-   "value": {
-    "image_ref": "fixture/image:0.7.3",
-    "index_digest": "sha256:original",
-    "version_source": "declared original",
-    "extra": {
-     "kept": true
-    },
-    "version": "0.7.3"
-   }
+   "kind": "exception",
+   "type": "PinError",
+   "message": "guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라"
   }
  },
  {
@@ -184,16 +163,9 @@
    }
   },
   "expected": {
-   "kind": "value",
-   "value": {
-    "image_ref": "fixture/image:0.7.3",
-    "index_digest": "sha256:original",
-    "version_source": "declared original",
-    "extra": {
-     "kept": true
-    },
-    "version": "0.7.3"
-   }
+   "kind": "exception",
+   "type": "PinError",
+   "message": "guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라"
   }
  },
  {
@@ -545,7 +517,8 @@
   "operation": "load_pin",
   "arguments": {
    "tool": "guidellm",
-   "path": "@ROOT@/record.json"
+   "path": "@ROOT@/record.json",
+   "version": "0.7.3"
   },
   "before": {
    "record.json": {
@@ -571,7 +544,8 @@
   "operation": "load_pin",
   "arguments": {
    "tool": "guidellm",
-   "path": "@ROOT@/record.json"
+   "path": "@ROOT@/record.json",
+   "version": "0.7.3"
   },
   "before": {
    "record.json": {
@@ -597,7 +571,8 @@
   "operation": "load_pin",
   "arguments": {
    "tool": "guidellm",
-   "path": "@ROOT@/record.json"
+   "path": "@ROOT@/record.json",
+   "version": "0.7.3"
   },
   "before": {
    "record.json": {

@@ -154,7 +154,7 @@ fn roof(accept: f64, source: Option<&str>, evidence: Option<&str>) -> String {
     let mut text = format!(
         r#"{{"R_fp": {r_fp}, "R_token": {}, "expected_achievable": {}, "accept_len": {accept:?}, "gpu_model": "NVIDIA GB10", "tp": 2, "bandwidth_gbps": 273.0"#,
         round2(accept * r_fp),
-        round2(0.35 * accept * r_fp)
+        round2(crate::roofline::REALISTIC_FRACTION * accept * r_fp)
     );
     if let Some(source) = source {
         text.push_str(&format!(
@@ -326,7 +326,7 @@ pub fn run_self_test() -> SelfTestReport {
     let (v, e) = run(
         FIX_MEASURED,
         FIX_ROOFLINE,
-        &kw().reference(41.0).nodes("60.1,66.8").balance(0.10),
+        &kw().reference(41.0).nodes("60.1,66.8").balance(crate::verdict::BALANCE_TOL),
     );
     rec.check(
         "T13",
@@ -342,7 +342,7 @@ pub fn run_self_test() -> SelfTestReport {
     let (v, e) = run(
         FIX_MEASURED,
         FIX_ROOFLINE,
-        &kw().reference(41.0).nodes("66.0,66.8").balance(0.10),
+        &kw().reference(41.0).nodes("66.0,66.8").balance(crate::verdict::BALANCE_TOL),
     );
     rec.check(
         "T13b",
@@ -360,7 +360,7 @@ pub fn run_self_test() -> SelfTestReport {
             .reference(41.0)
             .target(30.0)
             .nodes("60.1,66.8")
-            .balance(0.10),
+            .balance(crate::verdict::BALANCE_TOL),
     );
     rec.check(
         "T13c",
@@ -375,7 +375,7 @@ pub fn run_self_test() -> SelfTestReport {
     let (v, e) = run(
         FIX_MEASURED,
         FIX_ROOFLINE,
-        &kw().authority("explore").nodes("60.1,66.8").balance(0.10),
+        &kw().authority("explore").nodes("60.1,66.8").balance(crate::verdict::BALANCE_TOL),
     );
     rec.check("T16", e.is_empty() && v.as_ref().is_some_and(|v| is(v, &["verdict"], "PASS") && !is(v, &["failure_axis"], "balance") && flag(v, &["balance", "pass"]) == Some(false) && flag(v, &["balance", "gates_verdict"]) == Some(false) && !list(v, &["refuted_claims"]).iter().any(|c| matches!(at(c, &["claim"]), Some(Record::String(t)) if t.as_str().is_some_and(|t| t.contains("VRAM")))) && list(v, &["diagnosis_hint"]).iter().any(|h| matches!(h, Record::String(t) if t.as_str().is_some_and(|t| t.contains("서술"))))), "explore 밸런스 서술 계약 실패");
     let (v, e) = run(

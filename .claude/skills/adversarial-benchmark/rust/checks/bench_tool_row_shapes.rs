@@ -13,11 +13,13 @@ use sweep_stop::dataset_prep::Recorder;
 fn load(row_json: &str) -> Result<String, (String, String)> {
     let scratch = Scratch::new("row");
     let record =
-        format!(r#"{{"tools":{{"t":{{"default_version":"1","versions":{{"1":{row_json}}}}}}}}}"#);
+        format!(r#"{{"tools":{{"t":{{"versions":{{"1":{row_json}}}}}}}}}"#);
     std::fs::write(scratch.root.join("pin.json"), record).expect("record");
     let mut arguments = Record::Object(Vec::new());
     arguments.set("path", record_text(&format!("{}/pin.json", scratch.text())));
     arguments.set("tool", record_text("t"));
+    // No default version (D7 · plan_26120817): the row is named.
+    arguments.set("version", record_text("1"));
     let mut streams = Recorder::default();
     evaluate_operation("load_pin", arguments.members(), &mut streams)
         .map(|value| key(&value))

@@ -414,6 +414,9 @@ impl Sandbox {
                 "single",
                 "--tool",
                 "guidellm",
+                // A declared version: the self-test never queries the network (D7 · plan_26120817).
+                "--tool-version",
+                "0.0.0-selftest",
                 "--bench-budget-mib",
                 "4096",
                 "--backend",

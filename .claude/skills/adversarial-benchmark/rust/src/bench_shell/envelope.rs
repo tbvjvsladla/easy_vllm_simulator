@@ -81,11 +81,23 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     let serve_config = read_text(&context.required_path("CFGYAML")?);
     let gpu = or_text(declared(&manifest, "gpu_model"), "NA");
     let gpu_key = crate::bench_naming::gpu_key_text(&gpu);
-    let vllm = match context.non_empty("EASY_VLLM_VERSION")? {
-        Some(version) => version,
-        None => or_text(scan::comment_version(&serve_config), "NA"),
+    // No engine log exists for the walk itself: a declaration, then the image tag of the envfile. A config yaml comment
+    // is prose and not a source (plan_26120817 D5). The origin is recorded beside the value.
+    let image_tag = context
+        .non_empty("EF")?
+        .map(|path| read_text(Path::new(&path)))
+        .and_then(|env_text| scan::grep_env(&env_text, "IMAGE_TAG"))
+        .and_then(|tag| scan::image_line_version(&tag.chars().collect::<Vec<_>>()));
+    let (vllm, vllm_source) = match (context.non_empty("EASY_VLLM_VERSION")?, image_tag) {
+        (Some(version), _) => (version, "declared(env EASY_VLLM_VERSION)"),
+        (None, Some(version)) => (version, "derived(envfile IMAGE_TAG easy-vllm:<version>)"),
+        (None, None) => ("NA".to_owned(), "absent(env·envfile 모두)"),
     };
-    let tensor_parallel = or_text(declared(&serve_config, "tensor-parallel-size"), "1");
+    // An undeclared size is vLLM's own default (1); the record says which it is (plan_26120817 D5).
+    let (tensor_parallel, tensor_parallel_source) = match declared(&serve_config, "tensor-parallel-size") {
+        Some(size) => (size, "declared(config yaml)"),
+        None => ("1".to_owned(), "defaulted(config yaml 미선언 → vLLM 기본 1)"),
+    };
     let mut levels: Vec<BigInt> = Vec::new();
     for word in context
         .variable("SAFE_LEVELS")?
@@ -114,8 +126,10 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
         ("gpu_model", gpu),
         ("gpu_key", gpu_key),
         ("vllm_version", vllm),
+        ("vllm_version_source", vllm_source.to_owned()),
         ("topology", topology.clone()),
         ("tensor_parallel_size", tensor_parallel),
+        ("tensor_parallel_size_source", tensor_parallel_source.to_owned()),
         (
             "driver_version",
             or_text(declared(&manifest, "driver_version"), "NA"),

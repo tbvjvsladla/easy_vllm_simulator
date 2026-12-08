@@ -1127,19 +1127,6 @@ fn image_tag_version(text: &[u32]) -> Option<String> {
         })
 }
 
-/// `vLLM\s*X.Y.Z` anywhere in the text.
-fn config_comment_version(text: &[u32]) -> Option<String> {
-    (0..text.len())
-        .filter(|&at| starts_at(text, at, "vLLM"))
-        .find_map(|at| {
-            let mut from = at + 4;
-            while from < text.len() && char::from_u32(text[from]).is_some_and(char::is_whitespace) {
-                from += 1;
-            }
-            dotted_triple(text, from).map(|end| scalar_text(text[from..end].to_vec()))
-        })
-}
-
 /// The `quantization=` value of the engine's config line: `Initializing a V1 LLM engine ... with config: ...`.
 fn engine_quantization(log: &[u32]) -> Option<String> {
     let config = (0..log.len())
@@ -1310,8 +1297,18 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
     let vllm_build = engine_build(&engine_text.chars().map(u32::from).collect::<Vec<_>>());
     let declared_version = environment.version()?;
     let image_tag = grep_env(&env_text, "IMAGE_TAG");
+    // Measured first (plan_26120817 D5): the engine's own report of its version, then a declaration, then the image
+    // tag. A config yaml comment is prose, not a source, and is no longer read.
     let mut version: Option<(V, String)> = None;
-    if declared_version.truthy() {
+    if let Some(build) = &vllm_build {
+        if let Some(end) = dotted_triple(&build.chars().map(u32::from).collect::<Vec<_>>(), 0) {
+            version = Some((
+                V::string(&build.chars().take(end).collect::<String>()),
+                String::from("measured(engine log 자기보고)"),
+            ));
+        }
+    }
+    if version.is_none() && declared_version.truthy() {
         version = Some((
             declared_version,
             String::from("declared(env EASY_VLLM_VERSION)"),
@@ -1328,31 +1325,12 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             ));
         }
     }
-    if version.is_none() {
-        if let Some(build) = &vllm_build {
-            if let Some(end) = dotted_triple(&build.chars().map(u32::from).collect::<Vec<_>>(), 0) {
-                version = Some((
-                    V::string(&build.chars().take(end).collect::<String>()),
-                    String::from("measured(engine log 자기보고)"),
-                ));
-            }
-        }
-    }
-    let (vllm, vllm_source) = match version {
-        Some(found) => found,
-        None => {
-            match config_comment_version(&config_text.chars().map(u32::from).collect::<Vec<_>>()) {
-                Some(found) => (
-                    V::from_text(found),
-                    String::from("declared(config yaml comment)"),
-                ),
-                None => (
-                    V::string("NA"),
-                    String::from("absent(env·envfile·엔진 로그·config 모두)"),
-                ),
-            }
-        }
-    };
+    let (vllm, vllm_source) = version.unwrap_or_else(|| {
+        (
+            V::string("NA"),
+            String::from("absent(엔진 로그·env·envfile 모두)"),
+        )
+    });
     let measured_quant =
         engine_quantization(&engine_text.chars().map(u32::from).collect::<Vec<_>>())
             .map(|q| strip_both_quotes(q.trim()));

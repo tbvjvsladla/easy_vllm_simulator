@@ -1,6 +1,6 @@
 # config/guide-llm — full-bench 프리셋
 
-full-bench(현재 구현체 GuideLLM `v0.7.3`)의 측정 형상을 정하는 프리셋 폴더다. 바인딩은 `../bench_bindings.yaml` 의
+full-bench(현재 구현체 GuideLLM — 버전은 벤치 직전 최신 릴리즈 조회 · `plan_26120817` D7)의 측정 형상을 정하는 프리셋 폴더다. 바인딩은 `../bench_bindings.yaml` 의
 `full-bench: guide-llm` 한 줄이다.
 
 - `default_preset.yaml` — 유일한 기본값 층. git 이 추적하고 배포된다.

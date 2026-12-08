@@ -247,11 +247,15 @@ fn select_pin<'a>(
             "기록 {tool_name}.versions 가 비었다 — 스테이징한 버전이 없다(resolve_guidellm.sh --record 로 먼저 해소·스테이징하라)",
         )));
     };
-    let wanted = if version.truthy() {
-        version
-    } else {
-        entry.get("default_version").unwrap_or(CampaignField::NULL)
-    };
+    // No remembered default (D7 · plan_26120817): the version is the one queried just before the bench
+    // (`resolve_guidellm.sh --record`) or a human declaration, passed as `--tool-version`. A record row is a record of
+    // what was staged, never a fallback.
+    if !version.truthy() {
+        return Err(Failure::Pin(format!(
+            "{tool_name} 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라",
+        )));
+    }
+    let wanted = version;
     let Some(chosen) = member(versions, wanted)? else {
         return Err(Failure::Pin(format!(
             "기록에 {tool_name} 버전 {} 이 없다(있는 것: {}) — 버전을 스테이징하라",
@@ -286,7 +290,7 @@ fn pin_fields(
     )))
 }
 
-/// The selected record's own fields, with `version` added. Any falsy version selects `default_version`.
+/// The selected record's own fields, with `version` added. A falsy version is a record error: there is no default.
 pub fn load_pin(path: &Record, tool: &Record, version: &Record) -> Result<Record, Failure> {
     let document = read_pin_document(&pin_path(path)?)?;
     let tool = CampaignField::Open(tool);

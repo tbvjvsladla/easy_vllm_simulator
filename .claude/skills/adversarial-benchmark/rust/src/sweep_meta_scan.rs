@@ -210,14 +210,6 @@ pub fn leading_version(text: &[char]) -> Option<String> {
     dotted_triplet(text, 0).map(|end| to_string(&text[..end]))
 }
 
-/// `re.search(r"vLLM[\s]*([0-9]+\.[0-9]+\.[0-9]+)", text)`.
-pub fn comment_version(text: &[char]) -> Option<String> {
-    occurrences(text, "vLLM").find_map(|start| {
-        let from = skip_space(text, start + 4);
-        dotted_triplet(text, from).map(|end| to_string(&text[from..end]))
-    })
-}
-
 /// `re.search(r"Initializing a V1 LLM engine[^\n]*?with config:([^\n]*)", log)`: the rest of the line after the first
 /// `with config:` that follows the literal on the same line.
 pub fn engine_config_line(log: &[char]) -> Option<String> {

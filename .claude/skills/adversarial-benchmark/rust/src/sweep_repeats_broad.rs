@@ -73,6 +73,9 @@ fn cell_head(state: &Path, key: &str, config: &str) -> Vec<OsString> {
         "fixture",
         "--bench-budget-mib",
         "4096",
+        // A declared GuideLLM version: the self-test never queries the network (D7 · plan_26120817).
+        "--tool-version",
+        "0.0.0-selftest",
     ]));
     words
 }
@@ -555,6 +558,9 @@ impl Program<'_, '_> {
             &[
                 "--tool",
                 "guidellm",
+                // A declared version: the self-test never queries the network (D7 · plan_26120817).
+                "--tool-version",
+                "0.0.0-selftest",
                 "--bench-budget-mib",
                 "4096",
                 "--backend",
@@ -810,6 +816,9 @@ impl Program<'_, '_> {
             "multi",
             "--tool",
             "guidellm",
+            // A declared version: the self-test never queries the network (D7 · plan_26120817).
+            "--tool-version",
+            "0.0.0-selftest",
             "--bench-budget-mib",
             "4096",
             "--backend",
@@ -1146,6 +1155,9 @@ impl Program<'_, '_> {
             "multi",
             "--tool",
             "guidellm",
+            // A declared version: the self-test never queries the network (D7 · plan_26120817).
+            "--tool-version",
+            "0.0.0-selftest",
             "--bench-budget-mib",
             "4096",
             "--backend",

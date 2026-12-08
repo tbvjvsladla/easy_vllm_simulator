@@ -48,6 +48,7 @@
 #                              cell 은 --authority 를 받지 않는다(plan_26100113 D1).
 #                            [--serve-failed REASON --serve-started-utc T] [--symptom KIND]...
 #                            --bench-budget-mib N --now-utc T --confirm-risk [--topology t]
+#                            [--tool-version X.Y.Z]  (GuideLLM 사람 선언 · 없으면 셀 측정 직전 최신 릴리즈 조회)
 #                            [--serve-plane docker|native] [--native-run-id ID]
 #                            [--client-guidellm PATH --native-guidellm-runner PATH]
 #                            [--sweep-dir output/<topo>/benchlog/sweep_<unique-run>] (기존 원시 경로 보존)
@@ -70,6 +71,8 @@ CMD="${1:?서브커맨드 필요: init|cell|status|map}"; shift || true
 STATE=""; NOW=""; SWEEP_ID=""; CELLS=""; CTRL=""; AUTHORITY=""; NODE=""
 MAX_CELLS=""; WALL=""; FAILLIMIT=""; DECLARED_BY=""; BASIS=""
 CELL_KEY=""; CONFIG=""; CITATION=""; BENCH_BUDGET=""; TOPO=""; CONFIRM=0
+# GuideLLM 버전 선언(사람 지시)은 셀의 sweep 으로 그대로 넘긴다. 빈 값 = 그 셀의 측정 진입 직전 최신 릴리즈 조회(plan_26120817 D7).
+TOOL_VERSION=""
 SERVE_PLANE_REQUEST=""; NATIVE_RUN_ID=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""
 CLIENT_GUIDELLM=""; NATIVE_GUIDELLM_RUNNER=""
 NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
@@ -138,6 +141,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --next-intent) NEXT_INTENT="$2"; shift 2;;
   --ack-uncalibrated-thermal) ACK_UNCAL=1; shift;;
   --bench-budget-mib) BENCH_BUDGET="$2"; shift 2;;
+  --tool-version) TOOL_VERSION="$2"; shift 2;;
   --max-error-rate) MAX_ERROR_RATE="$2"; shift 2;;
   --levels) LEVELS="$2"; shift 2;;
   --cross-node-tolerance-s) XNODE_TOL="$2"; shift 2;;
@@ -583,6 +587,7 @@ MSG
     SB_ARGS=("$CONFIG" --topology "$TOPO" --tool guidellm --bench-budget-mib "$BENCH_BUDGET" "${SB_SERVE_ARGS[@]}")
     [ -n "$SWEEP_DIR_ARG" ] && SB_ARGS+=(--sweep-dir "$SWEEPDIR")
     [ -n "$BACKEND" ] && SB_ARGS+=(--backend "$BACKEND")
+    [ -n "$TOOL_VERSION" ] && SB_ARGS+=(--tool-version "$TOOL_VERSION")
     [ -n "$MAX_ERROR_RATE" ] && SB_ARGS+=(--max-error-rate "$MAX_ERROR_RATE")
     [ -n "$LEVELS" ] && SB_ARGS+=(--levels "$LEVELS")
     [ -n "$XNODE_TOL$XNODE_TOL_SRC" ] && SB_ARGS+=(--cross-node-tolerance-s "$XNODE_TOL" --cross-node-tolerance-source "$XNODE_TOL_SRC")

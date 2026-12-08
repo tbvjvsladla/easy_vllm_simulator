@@ -391,32 +391,38 @@ fn int_text(number: &BigInt) -> Option<String> {
 
 /// The tensor-parallel size when the config does not declare one: from the manifest's per-node GPU count, with a
 /// single-node topology counting one node (a `role: sub` entry of a single manifest is a control peer, not a worker).
-fn derived_tensor_parallel(manifest: &[char], topology: &str) -> String {
+/// The second value says where it came from: a manifest without the GPU count does not let the size be derived, and
+/// the `1` it then takes is marked as such instead of passing for a derived value (plan_26120817 D5).
+fn derived_tensor_parallel(manifest: &[char], topology: &str) -> (String, &'static str) {
+    const DERIVED: &str = "derived(manifest gpus_per_node × nodes)";
+    const DEFAULTED: &str = "defaulted(manifest gpus_per_node·nodes 부재 → 1)";
     let gpus = scan::grep_yaml(manifest, "gpus_per_node");
     let manifest_topology = scan::grep_yaml(manifest, "topology")
         .filter(|own| !own.is_empty())
         .unwrap_or_else(|| topology.to_owned());
     let parse = |value: &str| int_from_text(value);
-    let derived = || -> Option<String> {
+    let derived = || -> Option<(String, &'static str)> {
         if manifest_topology
             .trim()
             .trim_start_matches('"')
             .starts_with("single")
         {
             return match gpus.as_deref().filter(|own| !own.is_empty()) {
-                Some(count) => int_text(&parse(count).ok()?.max(BigInt::from(1))),
-                None => Some("1".to_string()),
+                Some(count) => {
+                    int_text(&parse(count).ok()?.max(BigInt::from(1))).map(|tp| (tp, DERIVED))
+                }
+                None => Some(("1".to_string(), DEFAULTED)),
             };
         }
         let nodes = scan::role_entries(manifest);
         match gpus.as_deref().filter(|own| !own.is_empty()) {
             Some(count) if nodes > 0 => {
-                int_text(&(BigInt::from(nodes.max(1)) * parse(count).ok()?))
+                int_text(&(BigInt::from(nodes.max(1)) * parse(count).ok()?)).map(|tp| (tp, DERIVED))
             }
-            _ => Some("1".to_string()),
+            _ => Some(("1".to_string(), DEFAULTED)),
         }
     };
-    derived().unwrap_or_else(|| "1".to_string())
+    derived().unwrap_or_else(|| ("1".to_string(), DEFAULTED))
 }
 
 /// The recorded fields of the first level (in level order) whose sidecar can be read.
@@ -1226,22 +1232,24 @@ fn assemble_inner(
     let engine_build = scan::engine_version(&engine_log);
     let vllm_build = engine_build.clone().unwrap_or_else(|| "NA".to_string());
     let image_chars: Vec<char> = image.version_hint().chars().collect();
-    let mut vllm = non_empty(env, "VLLM_VER")?;
-    if vllm.is_none() {
-        vllm = non_empty(env, "EASY_VLLM_VERSION")?;
-    }
-    if vllm.is_none() {
-        vllm = scan::image_line_version(&image_chars);
-    }
-    if vllm.is_none() {
-        if let Some(build) = &engine_build {
-            let build_chars: Vec<char> = build.chars().collect();
-            vllm = scan::leading_version(&build_chars);
-        }
-    }
-    let vllm = vllm
-        .or_else(|| scan::comment_version(&cfg_text))
-        .unwrap_or_else(|| String::from("NA"));
+    // The vLLM version: what the engine said about itself first (measured > declared), then a declaration, then the
+    // image tag. A yaml comment is not a source (plan_26120817 D5): a comment that says `vLLM X` is prose, not the
+    // version that ran. Each value carries its origin in `vllm_version_source`.
+    let measured = engine_build.as_ref().and_then(|build| {
+        let build_chars: Vec<char> = build.chars().collect();
+        scan::leading_version(&build_chars)
+    });
+    let (vllm, vllm_source) = if let Some(version) = measured {
+        (version, "measured(engine log 자기보고)")
+    } else if let Some(version) = non_empty(env, "VLLM_VER")? {
+        (version, "declared(--vllm-version)")
+    } else if let Some(version) = non_empty(env, "EASY_VLLM_VERSION")? {
+        (version, "declared(env EASY_VLLM_VERSION)")
+    } else if let Some(version) = scan::image_line_version(&image_chars) {
+        (version, "derived(image tag easy-vllm:<version>)")
+    } else {
+        (String::from("NA"), "absent(engine log·선언·image tag 모두)")
+    };
 
     // The GPU model is the manifest's alone; without it the certificate key would be `NA`, so the run stops here.
     let gpu_model = scan::grep_yaml(&manifest, "gpu_model").filter(|own| !own.is_empty());
@@ -1256,8 +1264,10 @@ fn assemble_inner(
     };
     let gpu_key = crate::bench_naming::gpu_key_text(&gpu_model);
 
-    let tensor_parallel = scan::grep_yaml(&cfg_text, "tensor-parallel-size")
-        .unwrap_or_else(|| derived_tensor_parallel(&manifest, &topo));
+    let (tensor_parallel, tensor_parallel_source) = match scan::grep_yaml(&cfg_text, "tensor-parallel-size") {
+        Some(declared) => (declared, "declared(config yaml)"),
+        None => derived_tensor_parallel(&manifest, &topo),
+    };
 
     // The model axis is derived from the checkpoint directory name; the operating name is its own axis.
     let model_path = scan::grep_yaml(&cfg_text, "model").unwrap_or_default();
@@ -1332,10 +1342,12 @@ fn assemble_inner(
     meta.set("gpu_model", text(&gpu_model));
     meta.set_record("gpu_key", JsonRecord::from_text(gpu_key));
     meta.set_record("vllm_version", JsonRecord::from_text(vllm));
+    meta.set("vllm_version_source", text(vllm_source));
     meta.set("vllm_build", text(&vllm_build));
     append_measured(&mut meta, "quantization", &quantization);
     meta.set_record("topology", JsonRecord::from_text(topo.clone()));
     meta.set("tensor_parallel_size", text(&tensor_parallel));
+    meta.set("tensor_parallel_size_source", text(tensor_parallel_source));
     meta.set("driver_version", manifest_or_na("driver_version"));
     meta.set("cuda_version", manifest_or_na("cuda_version"));
     image.append(&mut meta);

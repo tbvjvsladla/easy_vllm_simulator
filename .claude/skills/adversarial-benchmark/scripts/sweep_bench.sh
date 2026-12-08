@@ -10,6 +10,7 @@
 # 비용 규율(편지 B.5): 이 스윕은 재탐색 루프 내부가 아니라 **full 런 종결 시 1회**만 호출한다.
 #
 # 사용: sweep_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL] [--engine-log PATH]
+#        [--tool-version X.Y.Z]  (GuideLLM 사람 선언 · 없으면 측정 진입 직전 최신 릴리즈 조회 · 조회 실패 = exit 2)
 #        Native measurement requires --native-run-id ID and, for GuideLLM,
 #        --client-guidellm PATH --native-guidellm-runner PATH.
 #        [--campaign-cell CELL(캠페인 셀 bench phase 를 직접 적는다 · 명시로만 · plan_26101722 K5 · 종료 시 셀 sweep 기록을
@@ -90,6 +91,8 @@ BACKEND=""
 #   `--tool guidellm` 은 **레벨 측정만** 옮긴다.
 TOOL="vllm"
 BENCH_BUDGET_MIB=""
+# GuideLLM 버전 선언(사람 지시). 빈 값 = 측정 진입 직전 최신 릴리즈 조회(기본 버전 없음 · plan_26120817 D7).
+TOOL_VERSION=""
 # 오류 허용치는 **선언에서만** 온다(기본 빈값 = 파서 기본 0 = 엄격).
 MAX_ERROR_RATE=""
 # 반복 축(위 헤더 ★). 빈 값 = repeat_axis 가 캠페인 선언·full 정의에서 해소한다(여기에 기본 숫자를 적지 않는다).
@@ -136,6 +139,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --engine-log) NATIVE_ELOG="$2"; shift 2;;
   --tool) TOOL="$2"; shift 2;;
+  --tool-version) TOOL_VERSION="$2"; shift 2;;
   --bench-budget-mib) BENCH_BUDGET_MIB="$2"; shift 2;;
   --max-error-rate) MAX_ERROR_RATE="$2"; shift 2;;
   --backend) BACKEND="$2"; shift 2;;
@@ -188,7 +192,10 @@ if [ "$REASSEMBLE" = 1 ]; then
   [ -z "$NATIVE_RUN_ID$NATIVE_CAMPAIGN_ID$NATIVE_PROCESS_ID$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ] || {
     echo "[sweep_bench] Native attachment and GuideLLM inputs require measurement" >&2; exit 2;
   }
-  SERVE_PLANE="${SERVE_PLANE_REQUEST:-docker}"
+  # 재조립도 실행 평면을 가정하지 않는다(2026-12-08 · plan_26120817 D10): 종전 `:-docker` 는 미선언을 Docker 로 접었다.
+  #   선언이 있으면 그것을, 없으면 Terraforming 설치 정책(HW 제약 > 지시 > manifest)에서 해소한다.
+  source "$SDIR/bench_serve.sh"
+  bench_resolve_serve_plane "$SERVE_PLANE_REQUEST" || exit 2
 else
   source "$SDIR/bench_serve.sh"
   bench_select_serve_plane || exit 2
@@ -353,6 +360,16 @@ if [ "$DRYRUN" = "1" ]; then
   rm -f "$KNOB_RECORD" "${DATASET_SPEC:-}"
   echo "[sweep_bench] DRY-RUN 종료(실제 벤치·assemble 생략)"
   exit 0
+fi
+
+# ── 측정 도구 버전(2026-12-08 · plan_26120817 D7) ──────────────────────────────────────────────────────
+#   선언(--tool-version)이 없으면 **측정 진입 직전에 한 번** 상류 최신 릴리즈를 조회해 모든 레벨·반복에 같은 값을 넘긴다
+#   (레벨마다 조회하면 스윕 도중 릴리즈가 바뀔 때 한 지도 안에서 도구가 갈라진다). 조회 실패 = fail-closed —
+#   기억한 기본 버전은 없다. 실제로 잰 버전은 리포트 metadata.guidellm_version 이 meta·인증서에 남긴다.
+if [ "$REASSEMBLE" != 1 ] && [ "$TOOL" = guidellm ]; then
+  declare -F bench_resolve_tool_version >/dev/null || source "$SDIR/bench_serve.sh"
+  bench_resolve_tool_version || exit 2
+  TOOL_VERSION="$BENCH_TOOL_VERSION"
 fi
 
 # ── 미완 표식(2026-10-26 · plan_26102607 · testlog_26102504 §2 #4) ─────────────────────────────────────
@@ -572,6 +589,7 @@ for L in "${SORTED[@]}"; do
     RB_ARGS=("$CONFIG" --topology "$TOPO" --serve-plane "$SERVE_PLANE" --concurrency "$L"
              --input-len "$ILEN" --output-len "$OLEN" --num-prompts "$NPROMPTS"
              --warmups "$WARMUPS" --backend "$BACKEND" --out-dir "$RDIR" --tool "$TOOL")
+    [ -z "$TOOL_VERSION" ] || RB_ARGS+=(--tool-version "$TOOL_VERSION")
     if [ "$SERVE_PLANE" = native ]; then
       RB_ARGS+=("${BENCH_NATIVE_ARGS[@]}" --engine-log "$NATIVE_ELOG")
       if [ "$TOOL" = guidellm ]; then

@@ -577,7 +577,7 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
             .map_err(|e| Fail::new("OSError", e.to_string()))?;
     }
     let pin = work.path().join("pin.json");
-    write(&pin, "{\"tools\": {\"fixture\": {\"default_version\": \"1\", \"versions\": {\"1\": {\"image_ref\": \"fixture/tool:1\", \"index_digest\": \"sha256:recorded\", \"platform_digests\": {\"linux/arm64\": \"sha256:platform\"}, \"version_source\": \"policy fixture\"}}}}}")?;
+    write(&pin, "{\"tools\": {\"fixture\": {\"versions\": {\"1\": {\"image_ref\": \"fixture/tool:1\", \"index_digest\": \"sha256:recorded\", \"platform_digests\": {\"linux/arm64\": \"sha256:platform\"}, \"version_source\": \"policy fixture\"}}}}}")?;
     let log = work.path().join("docker-argv");
     let expected_argv = [
         "image",
@@ -635,6 +635,9 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
             &pin_s,
             "--tool",
             "fixture",
+            // No default version exists (D7 · plan_26120817): the version is always declared.
+            "--tool-version",
+            "1",
             "--platform",
             "linux/amd64",
             "--json",

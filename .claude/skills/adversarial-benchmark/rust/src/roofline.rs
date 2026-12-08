@@ -173,7 +173,7 @@ fn points(text: &str) -> Vec<u32> {
 /// Map a container model path to its host location.
 pub fn resolve_host_path(
     model_path: &Path,
-    nas_host_root: &Path,
+    nas_host_root: Option<&Path>,
     quant_host_root: Option<&Path>,
 ) -> Result<PathBuf, Stop> {
     let model = model_path.as_os_str().as_bytes();
@@ -198,7 +198,14 @@ pub fn resolve_host_path(
         return Ok(ospath::join(root, &[relative]));
     }
     if let Some(relative) = relative(b"/app/models") {
-        return Ok(ospath::join(nas_host_root, &[relative]));
+        // The NAS root is the manifest's `nas_model_path` (D12 · plan_26120817): no remembered `/mnt/models`.
+        let Some(root) = nas_host_root.filter(|root| !root.as_os_str().is_empty()) else {
+            return Err(die(format!(
+                "manifest nas_model_path 미전달 — /app/models 매핑 불가(추측 금지): {}",
+                crate::cli::path_display(model_path)
+            )));
+        };
+        return Ok(ospath::join(root, &[relative]));
     }
     Ok(model_path.to_path_buf())
 }
@@ -771,7 +778,8 @@ fn scale_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
 #[derive(Clone, Debug)]
 pub struct RooflineOptions {
     pub model_path: PathBuf,
-    pub nas_root: PathBuf,
+    /// The host root of `/app/models` (manifest `nas_model_path`); none = a container path cannot be mapped.
+    pub nas_root: Option<PathBuf>,
     pub quant_root: Option<PathBuf>,
     pub manifest: Option<PathBuf>,
     pub tp: Option<BigInt>,
@@ -785,11 +793,17 @@ pub struct RooflineOptions {
     pub realistic_fraction: f64,
 }
 
+/// The MBU correction when none is declared: `expected_achievable = realistic_fraction × R_token`. The single owner of
+/// this value; the CLI default reads it and `config.example.yaml` points here instead of restating it. Provenance: the
+/// batch-1 MoE memory-bandwidth utilisation range 0.25–0.4 the rubric was designed on (rubric-and-lenses.md); the
+/// roofline output records the fraction it applied (`realistic_fraction`).
+pub const REALISTIC_FRACTION: f64 = 0.35;
+
 impl RooflineOptions {
     pub fn new(model_path: PathBuf) -> Self {
         RooflineOptions {
             model_path,
-            nas_root: PathBuf::from("/mnt/models"),
+            nas_root: None,
             quant_root: None,
             manifest: None,
             tp: None,
@@ -800,7 +814,7 @@ impl RooflineOptions {
             interconnect_gbps: None,
             act_dtype_bytes: BigInt::from(2),
             comm_latency_us_per_layer: 0.0,
-            realistic_fraction: 0.35,
+            realistic_fraction: REALISTIC_FRACTION,
         }
     }
 }
@@ -887,7 +901,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
 
     let host_dir = resolve_host_path(
         &options.model_path,
-        &options.nas_root,
+        options.nas_root.as_deref(),
         options.quant_root.as_deref(),
     )?;
     if !host_dir.is_dir() {

@@ -29,7 +29,7 @@
   "before": {},
   "after": {},
   "exit_code": 0,
-  "stdout": "  [PASS] T1 태그 v0.7.3 → 0.7.3\n  [PASS] T2 v 없는 태그도 읽는다\n  [PASS] T3 형태가 아니면 거부('')\n  [PASS] T3 형태가 아니면 거부(None)\n  [PASS] T3 형태가 아니면 거부('release-candidate')\n  [PASS] T3 형태가 아니면 거부('v')\n  [PASS] T3 형태가 아니면 거부('latest')\n  [PASS] T4 이미지 참조 조립\n  [PASS] T5 최신 릴리즈 해소 → 버전·이미지·출처\n  [PASS] T6 선언 override 는 출처가 declared 다\n  [PASS] T7 기록 병합이 옛 버전을 지우지 않는다\n  [PASS] T8 새 기본 버전과 digest 가 기록된다\n  [PASS] T9 배포 기록이 versions/default_version 형태다\n[resolve_guidellm --self-test] OK — T1~T9 전부 통과\n",
+  "stdout": "  [PASS] T1 태그 v0.7.3 → 0.7.3\n  [PASS] T2 v 없는 태그도 읽는다\n  [PASS] T3 형태가 아니면 거부('')\n  [PASS] T3 형태가 아니면 거부(None)\n  [PASS] T3 형태가 아니면 거부('release-candidate')\n  [PASS] T3 형태가 아니면 거부('v')\n  [PASS] T3 형태가 아니면 거부('latest')\n  [PASS] T4 이미지 참조 조립\n  [PASS] T5 최신 릴리즈 해소 → 버전·이미지·출처\n  [PASS] T6 선언 override 는 출처가 declared 다\n  [PASS] T7 기록 병합이 옛 버전을 지우지 않는다\n  [PASS] T8 새 버전의 digest 가 기록되고 기본 버전은 적지 않는다\n  [PASS] T9 배포 기록이 versions 형태이고 default_version 이 없다\n[resolve_guidellm --self-test] OK — T1~T9 전부 통과\n",
   "stderr": ""
  },
  {
@@ -277,7 +277,7 @@
   "after": {
    "pin.json": {
     "kind": "file",
-    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgImRlZmF1bHRfdmVyc2lvbiI6ICIwLjkuMSIsCiAgICAgICJ2ZXJzaW9ucyI6IHsKICAgICAgICAiMC43LjMiOiB7CiAgICAgICAgICAiaW1hZ2VfcmVmIjogImdoY3IuaW8vb3JpZ2luYWw6djAuNy4zIiwKICAgICAgICAgICJpbmRleF9kaWdlc3QiOiAic2hhMjU2Om9sZCIsCiAgICAgICAgICAicGxhdGZvcm1fZGlnZXN0cyI6IHsKICAgICAgICAgICAgImxpbnV4L2FybTY0IjogInNoYTI1NjpwbGF0Zm9ybSIKICAgICAgICAgIH0sCiAgICAgICAgICAiZXh0cmEiOiAia2VwdCIKICAgICAgICB9LAogICAgICAgICIwLjkuMSI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuOS4xIiwKICAgICAgICAgICJ2ZXJzaW9uX3NvdXJjZSI6ICJkZWNsYXJlZCgtLXZlcnNpb24pIgogICAgICAgIH0KICAgICAgfQogICAgfQogIH0KfQo="
+    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjcuMyI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby9vcmlnaW5hbDp2MC43LjMiLAogICAgICAgICAgImluZGV4X2RpZ2VzdCI6ICJzaGEyNTY6b2xkIiwKICAgICAgICAgICJwbGF0Zm9ybV9kaWdlc3RzIjogewogICAgICAgICAgICAibGludXgvYXJtNjQiOiAic2hhMjU2OnBsYXRmb3JtIgogICAgICAgICAgfSwKICAgICAgICAgICJleHRyYSI6ICJrZXB0IgogICAgICAgIH0sCiAgICAgICAgIjAuOS4xIjogewogICAgICAgICAgImltYWdlX3JlZiI6ICJnaGNyLmlvL3ZsbG0tcHJvamVjdC9ndWlkZWxsbTp2MC45LjEiLAogICAgICAgICAgInZlcnNpb25fc291cmNlIjogImRlY2xhcmVkKC0tdmVyc2lvbikiCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgfQp9Cg=="
    }
   },
   "exit_code": 0,
@@ -303,7 +303,7 @@
   "after": {
    "pin.json": {
     "kind": "file",
-    "bytes_base64": "ewogICJ0b29scyI6IHsKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjkuMSI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuOS4xIiwKICAgICAgICAgICJ2ZXJzaW9uX3NvdXJjZSI6ICJkZWNsYXJlZCgtLXZlcnNpb24pIgogICAgICAgIH0KICAgICAgfSwKICAgICAgImRlZmF1bHRfdmVyc2lvbiI6ICIwLjkuMSIKICAgIH0KICB9Cn0K"
+    "bytes_base64": "ewogICJ0b29scyI6IHsKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjkuMSI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuOS4xIiwKICAgICAgICAgICJ2ZXJzaW9uX3NvdXJjZSI6ICJkZWNsYXJlZCgtLXZlcnNpb24pIgogICAgICAgIH0KICAgICAgfQogICAgfQogIH0KfQo="
    }
   },
   "exit_code": 0,
@@ -491,7 +491,7 @@
   "after": {
    "pin.json": {
     "kind": "file",
-    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgImRlZmF1bHRfdmVyc2lvbiI6ICIwLjcuMyIsCiAgICAgICJ2ZXJzaW9ucyI6IHsKICAgICAgICAiMC43LjMiOiB7CiAgICAgICAgICAiaW1hZ2VfcmVmIjogImdoY3IuaW8vdmxsbS1wcm9qZWN0L2d1aWRlbGxtOnYwLjcuMyIsCiAgICAgICAgICAiaW5kZXhfZGlnZXN0IjogInNoYTI1NjpvbGQiLAogICAgICAgICAgInBsYXRmb3JtX2RpZ2VzdHMiOiB7CiAgICAgICAgICAgICJsaW51eC9hcm02NCI6ICJzaGEyNTY6cGxhdGZvcm0iCiAgICAgICAgICB9LAogICAgICAgICAgImV4dHJhIjogImtlcHQiLAogICAgICAgICAgInZlcnNpb25fc291cmNlIjogImRlY2xhcmVkKC0tdmVyc2lvbikiCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgfQp9Cg=="
+    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjcuMyI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuNy4zIiwKICAgICAgICAgICJpbmRleF9kaWdlc3QiOiAic2hhMjU2Om9sZCIsCiAgICAgICAgICAicGxhdGZvcm1fZGlnZXN0cyI6IHsKICAgICAgICAgICAgImxpbnV4L2FybTY0IjogInNoYTI1NjpwbGF0Zm9ybSIKICAgICAgICAgIH0sCiAgICAgICAgICAiZXh0cmEiOiAia2VwdCIsCiAgICAgICAgICAidmVyc2lvbl9zb3VyY2UiOiAiZGVjbGFyZWQoLS12ZXJzaW9uKSIKICAgICAgICB9CiAgICAgIH0KICAgIH0KICB9Cn0K"
    }
   },
   "exit_code": 0,
@@ -517,7 +517,7 @@
   "after": {
    "pin.json": {
     "kind": "file",
-    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgImRlZmF1bHRfdmVyc2lvbiI6ICIwLjkuMSIsCiAgICAgICJ2ZXJzaW9ucyI6IHsKICAgICAgICAiMC43LjMiOiB7CiAgICAgICAgICAiaW1hZ2VfcmVmIjogImdoY3IuaW8vb3JpZ2luYWw6djAuNy4zIiwKICAgICAgICAgICJpbmRleF9kaWdlc3QiOiAic2hhMjU2Om9sZCIsCiAgICAgICAgICAicGxhdGZvcm1fZGlnZXN0cyI6IHsKICAgICAgICAgICAgImxpbnV4L2FybTY0IjogInNoYTI1NjpwbGF0Zm9ybSIKICAgICAgICAgIH0sCiAgICAgICAgICAiZXh0cmEiOiAia2VwdCIKICAgICAgICB9LAogICAgICAgICIwLjkuMSI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuOS4xIiwKICAgICAgICAgICJ2ZXJzaW9uX3NvdXJjZSI6ICJkZWNsYXJlZCgtLXZlcnNpb24pIgogICAgICAgIH0KICAgICAgfQogICAgfQogIH0sCiAgInVuaWNvZGUiOiAi7ZWc6riAIgp9Cg=="
+    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjcuMyI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby9vcmlnaW5hbDp2MC43LjMiLAogICAgICAgICAgImluZGV4X2RpZ2VzdCI6ICJzaGEyNTY6b2xkIiwKICAgICAgICAgICJwbGF0Zm9ybV9kaWdlc3RzIjogewogICAgICAgICAgICAibGludXgvYXJtNjQiOiAic2hhMjU2OnBsYXRmb3JtIgogICAgICAgICAgfSwKICAgICAgICAgICJleHRyYSI6ICJrZXB0IgogICAgICAgIH0sCiAgICAgICAgIjAuOS4xIjogewogICAgICAgICAgImltYWdlX3JlZiI6ICJnaGNyLmlvL3ZsbG0tcHJvamVjdC9ndWlkZWxsbTp2MC45LjEiLAogICAgICAgICAgInZlcnNpb25fc291cmNlIjogImRlY2xhcmVkKC0tdmVyc2lvbikiCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgfSwKICAidW5pY29kZSI6ICLtlZzquIAiCn0K"
    }
   },
   "exit_code": 0,
@@ -543,7 +543,7 @@
   "after": {
    "pin.json": {
     "kind": "file",
-    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgImRlZmF1bHRfdmVyc2lvbiI6ICIwLjkuMSIsCiAgICAgICJ2ZXJzaW9ucyI6IHsKICAgICAgICAiMC43LjMiOiB7CiAgICAgICAgICAiaW1hZ2VfcmVmIjogImdoY3IuaW8vb3JpZ2luYWw6djAuNy4zIiwKICAgICAgICAgICJpbmRleF9kaWdlc3QiOiAic2hhMjU2Om9sZCIsCiAgICAgICAgICAicGxhdGZvcm1fZGlnZXN0cyI6IHsKICAgICAgICAgICAgImxpbnV4L2FybTY0IjogInNoYTI1NjpwbGF0Zm9ybSIKICAgICAgICAgIH0sCiAgICAgICAgICAiZXh0cmEiOiAia2VwdCIKICAgICAgICB9LAogICAgICAgICIwLjkuMSI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby92bGxtLXByb2plY3QvZ3VpZGVsbG06djAuOS4xIiwKICAgICAgICAgICJ2ZXJzaW9uX3NvdXJjZSI6ICJkZWNsYXJlZCgtLXZlcnNpb24pIgogICAgICAgIH0KICAgICAgfQogICAgfQogIH0sCiAgInVuaWNvZGUiOiA="
+    "bytes_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDIsCiAgIm5vdGVzIjogInByZXNlcnZlZCIsCiAgInRvb2xzIjogewogICAgIm90aGVyIjogewogICAgICAidW50b3VjaGVkIjogdHJ1ZQogICAgfSwKICAgICJndWlkZWxsbSI6IHsKICAgICAgInZlcnNpb25zIjogewogICAgICAgICIwLjcuMyI6IHsKICAgICAgICAgICJpbWFnZV9yZWYiOiAiZ2hjci5pby9vcmlnaW5hbDp2MC43LjMiLAogICAgICAgICAgImluZGV4X2RpZ2VzdCI6ICJzaGEyNTY6b2xkIiwKICAgICAgICAgICJwbGF0Zm9ybV9kaWdlc3RzIjogewogICAgICAgICAgICAibGludXgvYXJtNjQiOiAic2hhMjU2OnBsYXRmb3JtIgogICAgICAgICAgfSwKICAgICAgICAgICJleHRyYSI6ICJrZXB0IgogICAgICAgIH0sCiAgICAgICAgIjAuOS4xIjogewogICAgICAgICAgImltYWdlX3JlZiI6ICJnaGNyLmlvL3ZsbG0tcHJvamVjdC9ndWlkZWxsbTp2MC45LjEiLAogICAgICAgICAgInZlcnNpb25fc291cmNlIjogImRlY2xhcmVkKC0tdmVyc2lvbikiCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgfSwKICAidW5pY29kZSI6IA=="
    }
   },
   "exit_code": 1,

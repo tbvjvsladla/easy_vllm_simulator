@@ -31,7 +31,7 @@
     "bytes_base64": "eyJzY2hlbWFfdmVyc2lvbiI6IDIsICJleHRyYSI6ICJrZXB0IiwgInRvb2xzIjogeyJndWlkZWxsbSI6IHsiZGVmYXVsdF92ZXJzaW9uIjogIjAuNy4zIiwgInZlcnNpb25zIjogeyIwLjcuMyI6IHsiaW1hZ2VfcmVmIjogImZpeHR1cmUvaW1hZ2U6MC43LjMiLCAiaW5kZXhfZGlnZXN0IjogInNoYTI1NjphIiwgInZlcnNpb25fc291cmNlIjogIm9yaWdpbmFsLWZpeHR1cmUiLCAicGxhdGZvcm1fZGlnZXN0cyI6IHsiYXJtIjogInNoYTI1NjpiIiwgIng4NiI6ICJzaGEyNTY6YyJ9fSwgIjAuOC4wIjogeyJpbWFnZV9yZWYiOiAiZml4dHVyZS9pbWFnZTowLjguMCIsICJpbmRleF9kaWdlc3QiOiAic2hhMjU2OmQiLCAidmVyc2lvbl9zb3VyY2UiOiAib3JpZ2luYWwtc2Vjb25kIn19fX19"
    }
   },
-  "stdout": "usage: resolve_bench_tool.sh [-h] [--tool TOOL] [--tool-version TOOL_VERSION]\n                             [--pin PIN] [--platform PLATFORM] [--json]\n                             [--self-test]\n\n측정 도구 컨테이너 핀 해소(digest 단일 권위)\n\noptions:\n  -h, --help            show this help message and exit\n  --tool TOOL\n  --tool-version TOOL_VERSION\n                        쓸 버전(미지정 시 기록의 default_version = 마지막 스테이징분). 최신 해소는\n                        스테이징 평면의 resolve_guidellm.sh 가 한다.\n  --pin PIN\n  --platform PLATFORM   예 linux/arm64 — 출력 주석용. 판정을 좁히지 않는다(위 accepted_digests\n                        주석)\n  --json\n  --self-test\n",
+  "stdout": "usage: resolve_bench_tool.sh [-h] [--tool TOOL] [--tool-version TOOL_VERSION]\n                             [--pin PIN] [--platform PLATFORM] [--json]\n                             [--self-test]\n\n측정 도구 컨테이너 핀 해소(digest 단일 권위)\n\noptions:\n  -h, --help            show this help message and exit\n  --tool TOOL\n  --tool-version TOOL_VERSION\n                        쓸 버전(필수다 · 기록의 default_version = 없음) 벤치진입직전의 최신 해소는\n                        스테이징 평면의 resolve_guidellm.sh 가 한다.\n  --pin PIN\n  --platform PLATFORM   예 linux/arm64 — 출력 주석용. 판정을 좁히지 않는다(위 accepted_digests\n                        주석)\n  --json\n  --self-test\n",
   "exit_code": 0,
   "environment": {
    "BENCH_TOOL_FIXTURE_STDOUT": "[\"fixture/image@sha256:a\"]",
@@ -115,7 +115,7 @@
     "bytes_base64": "eyJzY2hlbWFfdmVyc2lvbiI6IDIsICJleHRyYSI6ICJrZXB0IiwgInRvb2xzIjogeyJndWlkZWxsbSI6IHsiZGVmYXVsdF92ZXJzaW9uIjogIjAuNy4zIiwgInZlcnNpb25zIjogeyIwLjcuMyI6IHsiaW1hZ2VfcmVmIjogImZpeHR1cmUvaW1hZ2U6MC43LjMiLCAiaW5kZXhfZGlnZXN0IjogInNoYTI1NjphIiwgInZlcnNpb25fc291cmNlIjogIm9yaWdpbmFsLWZpeHR1cmUiLCAicGxhdGZvcm1fZGlnZXN0cyI6IHsiYXJtIjogInNoYTI1NjpiIiwgIng4NiI6ICJzaGEyNTY6YyJ9fSwgIjAuOC4wIjogeyJpbWFnZV9yZWYiOiAiZml4dHVyZS9pbWFnZTowLjguMCIsICJpbmRleF9kaWdlc3QiOiAic2hhMjU2OmQiLCAidmVyc2lvbl9zb3VyY2UiOiAib3JpZ2luYWwtc2Vjb25kIn19fX19"
    }
   },
-  "stdout": "  [PASS] P1 이미지 부재 → RC_ABSENT(자동 pull ✗)\n  [PASS] P2 인덱스 digest 일치 → OK·기록일치\n  [PASS] P3 플랫폼(arm64) digest 일치 → OK\n  [PASS] P4 다른 플랫폼(amd64) digest 도 기록 안이면 일치(아키텍처는 docker 가 강제한다)\n  [PASS] P5 ★기록 밖 digest 도 **막지 않는다** — 관측을 그대로 싣고 불일치를 표시한다(버전 갱신이 하네스 수정을 부르지 않는다)\n  [PASS] P6 RepoDigests 가 비면 관측 digest 는 없음(로컬 빌드 등) — 그 사실만 남는다\n  [PASS] P6b 기록에 digest 가 아예 없으면 대조 자체가 성립하지 않는다(None)\n  [PASS] P7 불량 핀 거부(도구)\n  [PASS] P7 불량 핀 거부(비었다)\n  [PASS] P7 불량 핀 거부(sha256:)\n  [PASS] P8 배포 기록이 스키마를 만족한다(default_version 항목)\n  [PASS] P9 스테이징하지 않은 버전 요청은 fail-loud\n[resolve_bench_tool --self-test] OK — P1~P9 전부 통과\n",
+  "stdout": "  [PASS] P1 이미지 부재 → RC_ABSENT(자동 pull ✗)\n  [PASS] P2 인덱스 digest 일치 → OK·기록일치\n  [PASS] P3 플랫폼(arm64) digest 일치 → OK\n  [PASS] P4 다른 플랫폼(amd64) digest 도 기록 안이면 일치(아키텍처는 docker 가 강제한다)\n  [PASS] P5 ★기록 밖 digest 도 **막지 않는다** — 관측을 그대로 싣고 불일치를 표시한다(버전 갱신이 하네스 수정을 부르지 않는다)\n  [PASS] P6 RepoDigests 가 비면 관측 digest 는 없음(로컬 빌드 등) — 그 사실만 남는다\n  [PASS] P6b 기록에 digest 가 아예 없으면 대조 자체가 성립하지 않는다(None)\n  [PASS] P7 불량 핀 거부(도구)\n  [PASS] P7 불량 핀 거부(비었다)\n  [PASS] P7 불량 핀 거부(sha256:)\n  [PASS] P8 버전 미선언은 기본값 없이 fail-closed\n  [PASS] P8b 배포 기록의 버전 행이 스키마를 만족한다\n  [PASS] P9 스테이징하지 않은 버전 요청은 fail-loud\n[resolve_bench_tool --self-test] OK — P1~P9 전부 통과\n",
   "exit_code": 0,
   "environment": {
    "BENCH_TOOL_FIXTURE_STDOUT": "[\"fixture/image@sha256:a\"]",
@@ -150,24 +150,20 @@
     "kind": "file",
     "bytes_base64": "IyEvYmluL2Jhc2gKIyB0ZXN0LXBsYW5lIGRvY2tlciBzdGFuZC1pbjogdGhlIG5hdGl2ZSBoZWxwZXIgc2VsZnRlc3RfZml4dHVyZV9kb2NrZXIgKG5vIFB5dGhvbikKZXhlYyAiJFNFTEZURVNUX0ZJWFRVUkVfRE9DS0VSX0JJTiIgYmVuY2gtdG9vbCAiJEAiCg=="
    },
-   "docker_calls.jsonl": {
-    "kind": "file",
-    "bytes_base64": "WyJpbWFnZSIsICJpbnNwZWN0IiwgImdoY3IuaW8vdmxsbS1wcm9qZWN0L2d1aWRlbGxtOnYwLjcuMyIsICItLWZvcm1hdCIsICJ7e2pzb24gLlJlcG9EaWdlc3RzfX0iXQo="
-   },
    "pin.json": {
     "kind": "file",
     "bytes_base64": "eyJzY2hlbWFfdmVyc2lvbiI6IDIsICJleHRyYSI6ICJrZXB0IiwgInRvb2xzIjogeyJndWlkZWxsbSI6IHsiZGVmYXVsdF92ZXJzaW9uIjogIjAuNy4zIiwgInZlcnNpb25zIjogeyIwLjcuMyI6IHsiaW1hZ2VfcmVmIjogImZpeHR1cmUvaW1hZ2U6MC43LjMiLCAiaW5kZXhfZGlnZXN0IjogInNoYTI1NjphIiwgInZlcnNpb25fc291cmNlIjogIm9yaWdpbmFsLWZpeHR1cmUiLCAicGxhdGZvcm1fZGlnZXN0cyI6IHsiYXJtIjogInNoYTI1NjpiIiwgIng4NiI6ICJzaGEyNTY6YyJ9fSwgIjAuOC4wIjogeyJpbWFnZV9yZWYiOiAiZml4dHVyZS9pbWFnZTowLjguMCIsICJpbmRleF9kaWdlc3QiOiAic2hhMjU2OmQiLCAidmVyc2lvbl9zb3VyY2UiOiAib3JpZ2luYWwtc2Vjb25kIn19fX19"
    }
   },
   "stdout": "",
-  "exit_code": 0,
+  "exit_code": 2,
   "environment": {
    "BENCH_TOOL_FIXTURE_STDOUT": "[\"fixture/image@sha256:a\"]",
    "BENCH_TOOL_FIXTURE_STDERR": "",
    "BENCH_TOOL_FIXTURE_RC": "0"
   },
   "fixture_path": ".fixture-bin",
-  "stderr": "[resolve_bench_tool] NOTE ghcr.io/vllm-project/guidellm:v0.7.3 의 로컬 digest(sha256:a)가 기록(sha256:e3ad2371bfa8e42f2c3d1251b62d0d9c9706c27ae2143c8c048eb5fc6aebb558)과 다르다. 막지 않는다 — 실제로 돈 digest 를 결과·리포트에 적는다(측정 provenance). 기록을 갱신하려면 resolve_guidellm.sh --record 를 쓴다.\n"
+  "stderr": "[resolve_bench_tool] ERROR guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라\n"
  },
  {
   "id": "004-pin-missing-arg",
@@ -217,7 +213,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -265,7 +263,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -313,7 +313,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -361,7 +363,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -409,7 +413,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -457,7 +463,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -505,7 +513,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -553,7 +563,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -601,7 +613,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -649,7 +663,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -697,7 +713,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -745,7 +763,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -794,7 +814,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -843,7 +865,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -890,7 +914,9 @@
   "owner": "resolve_bench_tool",
   "argv": [
    "--pin",
-   "@ROOT@/pin.json"
+   "@ROOT@/pin.json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -937,7 +963,9 @@
   "owner": "resolve_bench_tool",
   "argv": [
    "--pin",
-   "@ROOT@/pin.json"
+   "@ROOT@/pin.json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -984,7 +1012,9 @@
   "owner": "resolve_bench_tool",
   "argv": [
    "--pin",
-   "@ROOT@/pin.json"
+   "@ROOT@/pin.json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1034,7 +1064,9 @@
    "@ROOT@/pin.json",
    "--json",
    "--platform",
-   "linux/arm64"
+   "linux/arm64",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1203,24 +1235,20 @@
     "kind": "file",
     "bytes_base64": "IyEvYmluL2Jhc2gKIyB0ZXN0LXBsYW5lIGRvY2tlciBzdGFuZC1pbjogdGhlIG5hdGl2ZSBoZWxwZXIgc2VsZnRlc3RfZml4dHVyZV9kb2NrZXIgKG5vIFB5dGhvbikKZXhlYyAiJFNFTEZURVNUX0ZJWFRVUkVfRE9DS0VSX0JJTiIgYmVuY2gtdG9vbCAiJEAiCg=="
    },
-   "docker_calls.jsonl": {
-    "kind": "file",
-    "bytes_base64": "WyJpbWFnZSIsICJpbnNwZWN0IiwgImZpeHR1cmUvaW1hZ2U6MC43LjMiLCAiLS1mb3JtYXQiLCAie3tqc29uIC5SZXBvRGlnZXN0c319Il0K"
-   },
    "pin.json": {
     "kind": "file",
     "bytes_base64": "eyJzY2hlbWFfdmVyc2lvbiI6IDIsICJleHRyYSI6ICJrZXB0IiwgInRvb2xzIjogeyJndWlkZWxsbSI6IHsiZGVmYXVsdF92ZXJzaW9uIjogIjAuNy4zIiwgInZlcnNpb25zIjogeyIwLjcuMyI6IHsiaW1hZ2VfcmVmIjogImZpeHR1cmUvaW1hZ2U6MC43LjMiLCAiaW5kZXhfZGlnZXN0IjogInNoYTI1NjphIiwgInZlcnNpb25fc291cmNlIjogIm9yaWdpbmFsLWZpeHR1cmUiLCAicGxhdGZvcm1fZGlnZXN0cyI6IHsiYXJtIjogInNoYTI1NjpiIiwgIng4NiI6ICJzaGEyNTY6YyJ9fSwgIjAuOC4wIjogeyJpbWFnZV9yZWYiOiAiZml4dHVyZS9pbWFnZTowLjguMCIsICJpbmRleF9kaWdlc3QiOiAic2hhMjU2OmQiLCAidmVyc2lvbl9zb3VyY2UiOiAib3JpZ2luYWwtc2Vjb25kIn19fX19"
    }
   },
-  "stdout": "{\n  \"tool\": \"guidellm\",\n  \"version\": \"0.7.3\",\n  \"version_source\": \"original-fixture\",\n  \"image_ref\": \"fixture/image:0.7.3\",\n  \"recorded_digest\": \"sha256:a\",\n  \"observed_digest\": \"sha256:a\",\n  \"digest_source\": \"measured(docker image inspect .RepoDigests)\",\n  \"matches_record\": true,\n  \"platform_note\": null,\n  \"status\": \"resolved\"\n}\n",
-  "exit_code": 0,
+  "stdout": "",
+  "exit_code": 2,
   "environment": {
    "BENCH_TOOL_FIXTURE_STDOUT": "[\"fixture/image@sha256:a\"]",
    "BENCH_TOOL_FIXTURE_STDERR": "",
    "BENCH_TOOL_FIXTURE_RC": "0"
   },
   "fixture_path": ".fixture-bin",
-  "stderr": ""
+  "stderr": "[resolve_bench_tool] ERROR guidellm 버전이 선언되지 않았다 — 기본 버전은 없다. 벤치 직전 최신 릴리즈를 조회·기록한 값(resolve_guidellm.sh --record --json 의 version)이나 사람 선언을 --tool-version 으로 넘겨라\n"
  },
  {
   "id": "026-missing-tool",
@@ -1585,7 +1613,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1629,7 +1659,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1673,7 +1705,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1717,7 +1751,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {
@@ -1765,7 +1801,9 @@
   "argv": [
    "--pin",
    "@ROOT@/pin.json",
-   "--json"
+   "--json",
+   "--tool-version",
+   "0.7.3"
   ],
   "before": {
    ".fixture-bin": {

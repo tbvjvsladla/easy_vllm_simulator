@@ -11,13 +11,15 @@
     "  Q1 git 이 이 바이트를 blob 으로 드는가? 아니오(상류 레지스트리의 이미지다).",
     "  Q2 추적 입력만으로 결정론적으로 재생성되는가? 아니오(우리가 빌드하지 않는다).",
     "  둘 다 아니오 → 맹점층이므로 digest 는 중복이 아니라 유일한 증거다. 다만 **증거이지 관문이 아니다**.",
-    "쓰는 법: 스테이징 = `resolve_guidellm.sh --record`(네트워크·최신 해소) →",
-    "  실행 = `resolve_bench_tool.sh [--tool-version X]`(네트워크 ✗ · 로컬 확인만 · 자동 pull ✗).",
+    "쓰는 법: 벤치 진입 직전 `resolve_guidellm.sh --record --json`(네트워크·최신 해소 · 20 초 타임아웃 · 실패 = fail-closed) →",
+    "  실행 = `resolve_bench_tool.sh --tool-version X`(네트워크 ✗ · 로컬 확인만 · 자동 pull ✗). X 는 필수다.",
+    "2026-12-08 개정(plan_26120817 D7): `default_version` 을 걷어냈다. 그 키는 '마지막 스테이징분'을 조용히 이기는",
+    "  기본값이었고, 상류 최신(v0.8.1)과 무관하게 0.7.3 으로 재게 했다. 버전 행은 **기록**일 뿐 기본값이 아니다 —",
+    "  어떤 버전으로 쟀는지는 sweep meta·인증서의 bench_tool_version(측정: 리포트 metadata.guidellm_version)이 말한다.",
     "이미지 부재는 여전히 fail-closed 다 — 조용한 pull 은 airgap-safe 불변식을 깬다(§U4)."
   ],
   "tools": {
     "guidellm": {
-      "default_version": "0.7.3",
       "versions": {
         "0.7.3": {
           "image_ref": "ghcr.io/vllm-project/guidellm:v0.7.3",

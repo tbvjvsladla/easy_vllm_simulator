@@ -287,7 +287,7 @@ pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) 
     if !requested.is_empty() && requested != expected {
         return Err(Failure::builtin(
             ErrorKind::NativeGuideLlmError,
-            "requested Native GuideLLM version differs from the tracked pin",
+            "requested Native GuideLLM version differs from the installed distribution — stage the requested release into the managed venv first",
         )
         .into());
     }
@@ -328,11 +328,11 @@ pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
         "native_process_id",
         JsonRecord::from_text(context.argument(4)?.to_owned()),
     );
-    let pin: Value =
-        agent_runtime_support::json::from_str_unique(crate::native_guidellm_install::PIN)
-            .map_err(|e| Failure::builtin(ErrorKind::NativeGuideLlmError, &e.to_string()))?;
-    document.set("tool_origin", pin["origin"].clone());
-    document.set("native_supervisor", pin["supervisor"].clone());
+    // The identity and the installed version come from the managed installation (measured), not a compiled-in pin.
+    let install = crate::native_guidellm_install::installed(std::path::Path::new(""), std::path::Path::new(""), installed)
+        .map_err(|e| Failure::builtin(ErrorKind::NativeGuideLlmError, &e))?;
+    document.set("tool_origin", Value::String(install.origin));
+    document.set("native_supervisor", Value::String(install.supervisor_id));
     document.set_record("version", JsonRecord::from_text(installed.to_owned()));
     document.set("version_source", "measured(selected venv distribution metadata and GuideLLM report metadata.guidellm_version)".into());
     document.set_record(

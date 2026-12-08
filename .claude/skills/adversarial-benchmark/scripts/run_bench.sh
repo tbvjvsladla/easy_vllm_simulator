@@ -32,7 +32,7 @@ BACKEND=""
 #   **이질적으로 유지**하는 것이 설계다 — 통합하면 같은 버그가 양쪽에 균일하게 먹어 "일치해 보이면서
 #   둘 다 틀리는" 상태가 된다(실결함 2건이 이질성 덕에 잡혔다: 2026-09-01·09-03).
 TOOL="vllm"
-TOOL_VERSION=""      # 미선언이면 기록의 default_version(= 마지막 스테이징분)
+TOOL_VERSION=""      # 사람 선언. 미선언이면 벤치 직전에 최신 릴리즈를 조회한다(기본 버전 없음 · plan_26120817 D7)
 BENCH_BUDGET_MIB=""
 TOPO=""; SERVE_PLANE_REQUEST=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; CONC=1; OUTDIR=""
 NATIVE_RUN_ID=""; NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
@@ -362,12 +362,13 @@ native_guidellm_phase() {
 bench_with_guidellm(){
   # 예산 유효성은 **인자 평면**이 이미 쳤다(위 case). 여기서 다시 적으면 두 벌이 갈라진다.
   local PINJSON IMAGE PRC GL_VERSION
-  # 버전은 **선언**이면 그것을, 아니면 기록의 default_version(= 마지막 스테이징분)을 쓴다.
-  # 최신 릴리즈 해소는 스테이징 평면(resolve_guidellm.py)의 일이다 — 벤치 도중 상류를 조회하지 않는다.
-  local VERARG=()
-  # `[ ... ] && x=(...)` 로 쓰면 조건이 거짓일 때 AND-리스트가 1 을 돌려주고 `set -e` 가 스크립트를
-  # 죽인다 — 버전 미선언(정상 경로)에서 벤치가 통째로 사라지는 형태다. if 로 쓴다.
-  if [ -n "${TOOL_VERSION:-}" ]; then VERARG=(--tool-version "$TOOL_VERSION"); fi
+  # 버전은 **선언**이면 그것을, 아니면 **벤치 직전**에 상류 최신 릴리즈를 조회해 쓴다(2026-12-08 · plan_26120817 D7).
+  #   종전 기본(기록의 default_version = 마지막 스테이징분)은 상류가 v0.8.1 인데 0.7.3 으로 재게 했다 — 걷어냈다.
+  #   조회 실패 = fail-closed(기억한 버전으로 떨어지지 않는다). 스윕은 진입에서 한 번 정해 레벨마다 같은 값을 넘긴다.
+  local BENCH_TOOL_VERSION=""
+  declare -F bench_resolve_tool_version >/dev/null || source "$SDIR/bench_serve.sh"
+  bench_resolve_tool_version || return 2
+  local VERARG=(--tool-version "$BENCH_TOOL_VERSION")
   local BENCH_TOOL_JSON="$OUTDIR/bench_tool_${CONFIG}.json"
   local ABS_OUTDIR TOKSTAGE TOK_ARG OUTPUT_ARG DATA_ROWS
   ABS_OUTDIR="$(cd "$OUTDIR" && pwd)" || return 2
@@ -383,7 +384,7 @@ bench_with_guidellm(){
     export NATIVE_GUIDELLM_CLIENT="$CLIENT_GUIDELLM"
     export NATIVE_GUIDELLM_RUNNER
     export NATIVE_GUIDELLM_BUDGET_MIB="$BENCH_BUDGET_MIB"
-    native_guidellm_phase bash "$SDIR/bench_shell.sh" native-tool-version "$TOOL_VERSION" \
+    native_guidellm_phase bash "$SDIR/bench_shell.sh" native-tool-version "$BENCH_TOOL_VERSION" \
       > "$NATIVE_GUIDELLM_WORK_DIR/version" || return 2
     read -r GL_VERSION < "$NATIVE_GUIDELLM_WORK_DIR/version" || return 2
     TOKSTAGE="$NATIVE_GUIDELLM_WORK_DIR/tok"

@@ -112,3 +112,28 @@ bench_native_resource_check() {
     "$NATIVE_RUN_ID" "$NATIVE_CAMPAIGN_ID" "$BENCH_NATIVE_RECORD" "$BENCH_BUDGET_MIB" \
     "$CLIENT_GUIDELLM" "$NATIVE_GUIDELLM_RUNNER" "${TOOL_VERSION:-}"
 }
+
+# GuideLLM version for this bench (D7 · plan_26120817). A declared --tool-version (a human instruction) wins; otherwise
+# the latest upstream release is queried right before the bench (resolve_guidellm: 20 s per socket operation; the whole
+# query is bounded too). The Docker plane records the resolution in bench_tool_pin.json (a record, never a default);
+# the Native plane only reads it, because its version is the managed venv's. A failed query stops the bench — there is
+# no remembered version to fall back to. Sets BENCH_TOOL_VERSION.
+bench_resolve_tool_version() {
+  BENCH_TOOL_VERSION="${TOOL_VERSION:-}"
+  [ "$TOOL" = guidellm ] || return 0
+  [ -z "$BENCH_TOOL_VERSION" ] || return 0
+  local res rc=0 record=()
+  [ "$SERVE_PLANE" != docker ] || record=(--record)
+  res="$(timeout --kill-after=5 60 bash "$SDIR/resolve_guidellm.sh" "${record[@]}" --json)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "[bench] GuideLLM 최신 릴리즈를 벤치 직전에 조회하지 못했다(rc=$rc) — 기본 버전으로 떨어지지 않는다(fail-closed)." >&2
+    echo "  네트워크를 확인하거나 쓸 버전을 사람이 선언하라: --tool-version <x.y.z>" >&2
+    return 2
+  fi
+  BENCH_TOOL_VERSION="$(printf '%s' "$res" | bash "$SDIR/bench_shell.sh" tool-version)" || return 2
+  if [ -z "$BENCH_TOOL_VERSION" ]; then
+    echo "[bench] GuideLLM 해소 결과에 version 이 없다 — 벤치하지 않는다." >&2
+    return 2
+  fi
+  echo "[bench] GuideLLM $BENCH_TOOL_VERSION (벤치 직전 조회 · 기록=$([ "${#record[@]}" -gt 0 ] && echo bench_tool_pin.json || echo 없음))" >&2
+}
