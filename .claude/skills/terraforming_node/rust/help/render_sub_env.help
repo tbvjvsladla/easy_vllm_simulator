@@ -27,5 +27,5 @@ options:
                         결속한 JSON. 원격 경로를 추정하거나 새 승인을 생성하지 않는다. 미지정은 외부 발행 권한
                         미검증.
   --self-test           fixture 렌더 회귀(하드웨어/실 manifest 불요)
-  --c22-b               Add the c22 B sub profile to the rendered Codex config.
+  --c22-b               Require the A2A sub role. Every A2A render already carries the sub profile.
   --c22-b-main-profile  Print the c22 B main profile for review and installation.

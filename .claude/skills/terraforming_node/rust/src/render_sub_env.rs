@@ -154,6 +154,8 @@ const NATIVE_RUNTIME_DELIVERY: &[&str] = &[
     ".claude/skills/terraforming_node/references/install/native_runtime.md",
     // The Terraforming crate embeds this tracked sub template at compile time.
     ".claude/skills/terraforming_node/sub_node/codex.config.template.toml",
+    // Both sub permission renderers read this declaration at compile time.
+    ".claude/skills/terraforming_node/sub_node/write_roots.tsv",
 ];
 pub const UPSTREAM_EXCLUDES: [&str; 17] = [
     "assets/current-production-resolution.json",
@@ -1654,6 +1656,12 @@ pub fn render_tree(
     let render_file =
         |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
             let mut raw = read_text(&pj(&subnode, tmpl))?;
+            if raw.contains(crate::sub_write_roots::CLAUDE_SENTINEL) {
+                let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
+                let items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
+                    .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+                raw = raw.replace(crate::sub_write_roots::CLAUDE_SENTINEL, &items);
+            }
             if kind == "md" || kind == "toml" {
                 raw = textre::strip_template_header(&raw);
                 raw = apply_mode_blocks(&raw, &sub_mode)?;
@@ -1711,12 +1719,25 @@ pub fn render_tree(
         "json",
         &mut produced,
     )?;
-    render_file(
+    let codex_config = render_file(
         "codex.config.template.toml",
         ".codex/config.toml",
         "toml",
         &mut produced,
     )?;
+    // R2: the A2A sub carries its Codex profile in every render, so an overlay keeps it.
+    if sub_mode == "a2a-agent" {
+        let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
+        let workspace = ph
+            .get("WORKSPACE_PATH")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology)
+            .map_err(|e| sys(format!("[render] FAIL: Codex sub profile — {e}")))?;
+        let text = read_text(&codex_config)? + &profile;
+        toml::loads(&text).map_err(|e| sys(format!("[render] Codex sub profile: {e}")))?;
+        write_text(&codex_config, &text)?;
+    }
     let codex_rules = pj(out_dir, ".codex/rules/sub.rules");
     makedirs(&dirname(&codex_rules))?;
     copyfile(&pj(&subnode, "codex.sub.rules"), &codex_rules)?;
@@ -2280,17 +2301,10 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         None => None,
     };
     let scopes = load_hint_write_scopes(a.text(7))?;
-    let c22_profile = if a.flag(9) {
-        if ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
-            return Err(sys("[render] c22 B requires the A2A sub role"));
-        }
-        Some(
-            crate::c22_permissions::sub_profile(Path::new(&ph["WORKSPACE_PATH"]), &topology)
-                .map_err(sys)?,
-        )
-    } else {
-        None
-    };
+    // The A2A sub profile is part of every render (render_tree). --c22-b only asserts the role.
+    if a.flag(9) && ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
+        return Err(sys("[render] c22 B requires the A2A sub role"));
+    }
     let res = render_tree(
         ctx,
         &ph,
@@ -2300,12 +2314,6 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         sub_manifest.as_deref(),
         scopes.as_ref(),
     )?;
-    if let Some(profile) = c22_profile {
-        let path = pj(&out_dir, ".codex/config.toml");
-        let text = read_text(&path)? + &profile;
-        toml::loads(&text).map_err(|e| sys(format!("[render] c22 B Codex config: {e}")))?;
-        write_text(&path, &text)?;
-    }
     let mut produced = res.produced.clone();
     if sub_manifest.is_none() && topology == "single" {
         let rel = pj(

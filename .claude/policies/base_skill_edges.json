@@ -1468,6 +1468,66 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/bootstrap_canary.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/c22_permissions.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/provider_codex_cli/c22_remote.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/sub_node/settings.local.template.json",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/scripts/sync_to_sub.sh",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/bootstrap_canary",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/c22_permissions",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/provider_codex_cli/c22_remote",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/sub_node/settings",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "upstream-version-watch/scripts/sync_to_sub",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 형태의 path_re 정규식(\\. 앞에서 끊겨 읽힘 · plan_26120822_41_18 단계 4); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "upstream-version-watch/rust/runtime/checks/upstream_checks.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T16·T17(plan_26120817 단계 5)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"

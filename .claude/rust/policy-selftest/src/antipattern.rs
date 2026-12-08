@@ -23,7 +23,7 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 28] = [
+pub const REMOVED_SHAPES: [Shape; 34] = [
     Shape {
         id: "G-A1-sonnet-gate",
         path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
@@ -229,6 +229,45 @@ pub const REMOVED_SHAPES: [Shape; 28] = [
         path_re: r"^\.claude/skills/upstream-version-watch/rust/runtime/src/smoke_model\.rs$",
         pattern: r"\bfloor\s*=\s*integer\(\s*[0-9]+\s*\)",
         why: "스모크 RAM 게이트의 손 하한(10240) — manifest host_safety.mem_floor_mib 를 읽는다(D12)",
+    },
+    // ── plan_26120822_41_18 (sub harness permissions · 4 pairs): write roots have one declaration
+    //    (`sub_node/write_roots.tsv`, not offered: `.tsv`), Codex models one table (provider adapter), and the
+    //    sub Codex config is guarded by content, not by profile presence.
+    Shape {
+        id: "P-R1-codex-sub-roots-hand-list",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/c22_permissions\.rs$",
+        pattern: r#"\bSUB_ROOTS\b|"output/(single|multi)/(configs|envs|build_patches)"#,
+        why: "Codex 서브 쓰기 루트 손 목록 — 루트는 sub_node/write_roots.tsv 한 곳에 선언한다(R1)",
+    },
+    Shape {
+        id: "P-R1-claude-sub-edit-hand-rows",
+        path_re: r"^\.claude/skills/terraforming_node/sub_node/settings\.local\.template\.json$",
+        pattern: r"Edit\(/\{\{ WORKSPACE_PATH \}\}/(configs|envs|campaigns|hints/\.drafts|docs/(plan|devlog|testlog|simlog|benchmark)|output/\*\*/(configs|envs|build_patches))",
+        why: "Claude 서브 쓰기 루트 손 행 — @SUB_WRITE_ROOTS@ 자리에 write_roots.tsv 가 렌더한다(R1)",
+    },
+    Shape {
+        id: "P-R3-codex-profile-presence-stop",
+        path_re: r"^\.claude/skills/upstream-version-watch/scripts/sync_to_sub\.sh$",
+        pattern: r"\bdeliver_c22\b|C22_SUB_CONFIG_REPLACEMENT",
+        why: "프로필 존재만으로 멈추고 2파일 별도 경로로만 배달하던 교착 — 설치본/렌더본 내용 대조 + HITL ②(R3·R4)",
+    },
+    Shape {
+        id: "P-R5-c22-model-literal",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/c22_permissions\.rs$",
+        pattern: r#"\bconst MODEL\s*:\s*&str\s*=\s*"gpt-"#,
+        why: "C22 Codex 모델 손 고정 — 모델은 provider 러너 표(declared_model)가 단일 소유한다(R5)",
+    },
+    Shape {
+        id: "P-R5-codex-cli-version-literal",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_remote\.rs$",
+        pattern: r"==\s*'codex-cli\s",
+        why: "Codex CLI 버전 손 고정 — 형식만 확인하고 관측 버전은 rollout cli_version 이 기록한다(R5)",
+    },
+    Shape {
+        id: "P-R5-canary-model-mirror",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/bootstrap_canary\.rs$",
+        pattern: r#""codex_cli"\s*=>\s*&\[\("openai""#,
+        why: "카나리의 provider 기본 모델 사본 — provider 어댑터의 BACKEND_DEFAULT_MODEL 을 읽는다(R5)",
     },
 ];
 
@@ -901,7 +940,7 @@ pub fn self_test(repo: &str) -> i32 {
         );
         // plan_26120817 stage 5: every shape the plan removed comes back as a violation where it was removed, and its
         // legitimate homes (ledgers, rendered output, negative tests, history, comments) stay quiet.
-        let planted: [(&str, &str, &str); 24] = [
+        let planted: [(&str, &str, &str); 30] = [
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const EXEMPT_VERSION: &str = \"0.32.0\";\n", "H-D3-exempt-version"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/requirements_rules.rs", "pub const KNOWN_INCOMPAT: [(&str, &str); 1] = [(\"fastapi\", \"<0.137.0\")];\n", "H-D3-known-incompat"),
             (".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml", "      VLLM_VERSION: ${VLLM_VERSION:-0.18.0}\n", "H-D1-vllm-version-default"),
@@ -926,6 +965,12 @@ pub fn self_test(repo: &str) -> i32 {
             (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_config.rs", "pub const DEFAULT_NAS_HOST_ROOT: &str = \"/mnt/models\";\n", "H-D12-nas-root-default"),
             (".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs", "        .unwrap_or(\"/mnt/models\")\n", "H-D12-nas-root-default"),
             (".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs", "    let floor = integer(10240);\n", "H-D12-smoke-floor-literal"),
+            (".claude/skills/terraforming_node/rust/src/c22_permissions.rs", "const SUB_ROOTS: &[&str] = &[\"configs\"];\n", "P-R1-codex-sub-roots-hand-list"),
+            (".claude/skills/terraforming_node/sub_node/settings.local.template.json", "      \"MODE:a2a-agent Edit(/{{ WORKSPACE_PATH }}/hints/.drafts/**)\",\n", "P-R1-claude-sub-edit-hand-rows"),
+            (".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh", "    deliver_c22\n", "P-R3-codex-profile-presence-stop"),
+            (".claude/skills/terraforming_node/rust/src/c22_permissions.rs", "pub const MODEL: &str = \"gpt-6.2-sol\";\n", "P-R5-c22-model-literal"),
+            (".claude/skills/terraforming_node/rust/src/provider_codex_cli/c22_remote.rs", "[[ $(\"$codex\" --version) == 'codex-cli 0.172.0' ]] || block codex_version\n", "P-R5-codex-cli-version-literal"),
+            (".claude/skills/terraforming_node/rust/src/bootstrap_canary.rs", "        \"codex_cli\" => &[(\"openai\", \"gpt-6.1-sol\")],\n", "P-R5-canary-model-mirror"),
         ];
         let mut planted_ok = true;
         for (rel, text, id) in planted {
@@ -937,7 +982,7 @@ pub fn self_test(repo: &str) -> i32 {
             }
         }
         check(
-            "T16 plan_26120817 제거 형태가 제거된 자리로 돌아오면 잡는다(24 사례 · 형태마다 정확히 그 id)",
+            "T16 plan_26120817·plan_26120822_41_18 제거 형태가 제거된 자리로 돌아오면 잡는다(30 사례 · 형태마다 정확히 그 id)",
             planted_ok,
             String::new(),
         );

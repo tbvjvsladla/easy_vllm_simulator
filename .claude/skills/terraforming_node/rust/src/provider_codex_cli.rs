@@ -36,7 +36,15 @@ pub const BACKEND_DEFAULT_MODEL: &[(&str, &str)] = &[("openai", "gpt-6.1-sol")];
 pub const RUNNER_ALIASES: &[(&str, (&str, &str))] = &[
     ("codex-gpt-6.1-sol", ("openai", "gpt-6.1-sol")),
     ("codex-gpt-6.1-terra", ("openai", "gpt-6.1-terra")),
+    ("codex-gpt-6.2-sol", ("openai", "gpt-6.2-sol")),
 ];
+
+/// A model this adapter declares: a backend default or a runner alias target. The one table every Codex model
+/// check reads (C22 B profiles, the canary) — there is no second list.
+pub fn declared_model(model: &str) -> bool {
+    BACKEND_DEFAULT_MODEL.iter().any(|(_, m)| *m == model)
+        || RUNNER_ALIASES.iter().any(|(_, (_, m))| *m == model)
+}
 
 /// `SUPPORTS`.
 pub fn supports() -> Value {

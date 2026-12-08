@@ -216,20 +216,11 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
     Ok((field("value"), field("source")))
 }
 
-/// The provider adapter's `BACKEND_DEFAULT_MODEL` (first entry = default backend).
-// NOTE: mirrors providers/claude_code.py and providers/codex_cli.py; to be read from the Rust providers' owner when
-// agent_control exposes it (single authority).
+/// The provider adapter's `BACKEND_DEFAULT_MODEL` (first entry = default backend), read from its owner.
 fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
     match provider {
-        "codex_cli" => &[("openai", "gpt-6.1-sol")],
-        _ => &[
-            ("anthropic", "sonnet"),
-            ("kimi", "k3[1m]"),
-            ("minimax", "MiniMax-M3"),
-            ("meta", "muse-spark-1.3"),
-            ("openai", "gpt-5.6-sol"),
-            ("claude-sub", "sonnet"),
-        ],
+        crate::provider_codex_cli::PROVIDER_NAME => crate::provider_codex_cli::BACKEND_DEFAULT_MODEL,
+        _ => crate::provider_claude_code::BACKEND_DEFAULT_MODEL,
     }
 }
 

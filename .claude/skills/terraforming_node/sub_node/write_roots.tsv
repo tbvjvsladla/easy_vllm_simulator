@@ -1,0 +1,26 @@
+# Sub workspace write roots. This file is the only place they are listed.
+# Both renderers read it: Claude `Edit(...)` allow rules in .claude/settings.local.json,
+# and the Codex sub profile in .codex/config.toml.
+# Columns: path<TAB>kind<TAB>modes
+#   path  is relative to the sub workspace. {T} becomes the checked-out topology.
+#   kind  is dir or file. A Codex filesystem entry must be a directory: the SSH executor
+#         rejects a write root that exists and is not a directory, and the Codex permissions
+#         page documents subtree access only. File rows therefore render for Claude only.
+#   modes is * or a sub_mode from node_role_contract (a2a-agent, ray-worker).
+configs	dir	*
+envs	dir	*
+campaigns	dir	*
+docs/plan	dir	*
+docs/devlog	dir	*
+docs/testlog	dir	*
+docs/simlog	dir	*
+docs/benchmark	dir	*
+output/{T}/configs	dir	*
+output/{T}/envs	dir	*
+output/{T}/build_patches	dir	a2a-agent
+output/{T}/build_patches_src	dir	a2a-agent
+hints/.drafts	dir	a2a-agent
+output/{T}/Dockerfile	file	a2a-agent
+output/{T}/Dockerfile.source-build	file	a2a-agent
+output/{T}/docker-compose.yaml	file	a2a-agent
+output/{T}/requirements.txt	file	a2a-agent

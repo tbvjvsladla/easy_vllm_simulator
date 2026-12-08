@@ -186,7 +186,7 @@
         "c22-b-main",
         "c22-b-sub"
       ],
-      "description": "Explicit Codex permission selection. The c22 B profiles require matching role provisioning and gpt-6.2-sol with high reasoning effort."
+      "description": "Explicit Codex permission selection. The c22 B profiles require matching role provisioning and a Codex model from the provider runner table with high reasoning effort."
     },
     "permission_policy_sha256": {
       "type": "string",
@@ -199,7 +199,7 @@
     "c22_live_evidence": {
       "type": "boolean",
       "const": true,
-      "description": "Opt in to trusted live capture for a fresh v2 Codex CLI probe on the checked sub/ssh target using c22-b-sub, gpt-6.2-sol and high reasoning effort."
+      "description": "Opt in to trusted live capture for a fresh v2 Codex CLI probe on the checked sub/ssh target using c22-b-sub, a Codex model from the provider runner table and high reasoning effort."
     },
     "resume_binding": {
       "type": "object",

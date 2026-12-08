@@ -266,11 +266,12 @@ wall timeout은 사용자 취소로 단정하지 않는다. 제어된 워커 회
 관측 이력이고 Codex·Claude 어느 경로에서도 자동 재개의 한도가 아니다. 운영 서브 위임은 권한 인자를
 **생략**한다. relay 가 워커 평면 설치값(`sub_node/codex.config.template.toml` `default_permissions`)에서
 파생하고 원장 attempt 에 `permission_source: provisioned` 를 남긴다(plan_26110216). 일반 `--permission-profile`은
-설치값과 일치해야 한다. 승인된 C22 서브 배달은 역할·정책 검증을 거쳐 명시한 `--permission-profile c22-b-sub`를 받는다.
+설치값과 일치해야 한다. C22 서브 위임은 역할·정책 검증을 거쳐 명시한 `--permission-profile c22-b-sub`를 받는다.
 읽기 전용 카나리는 종전대로 `--sandbox-mode read-only`를 명시한다.
 main/sub의 기본 권한은 같은 built-in `:danger-full-access`다. 프로젝트 named 프로필은 승인된 C22 예외로 한정한다(h66·h75).
-메인 `.codex/config.toml`은 `c22-b-main`을 정의하고, 승인된 C22 서브 배달에는 `render_sub_env.sh --c22-b`가
-`c22-b-sub`를 렌더한다. 설정이 신뢰되지 않았거나 managed 정책이 거부하면 기존 request로 보고한다.
+메인 `.codex/config.toml`은 `c22-b-main`을 정의한다. A2A 서브의 렌더에는 항상 `c22-b-sub`가 붙고
+(쓰기 루트 정본 `sub_node/write_roots.tsv`), 일반 오버레이가 배달한다. 설치본 드리프트 처리는
+[하네스 실행환경](../install/harness_environment.md) §Codex 를 따른다. 설정이 신뢰되지 않았거나 managed 정책이 거부하면 기존 request로 보고한다.
 기존 세션의 권한 결속이 다르면 아티팩트로 새 세션에 인계한다.
 
 메인 자신이 상위 오케스트레이터가 호출한 워커여도 같은 규칙이다. 정상 실행 예산 소진 뒤에는

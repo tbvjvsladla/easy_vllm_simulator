@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 
 pub const MAIN: &str = "c22-b-main";
 pub const SUB: &str = "c22-b-sub";
-pub const MODEL: &str = "gpt-6.2-sol";
+/// The C22 B profiles run a Codex model the provider adapter declares (its runner alias table is the one owner).
+pub fn model_declared(model: &str) -> bool {
+    crate::provider_codex_cli::declared_model(model)
+}
 pub const EFFORT: &str = "high";
 pub const MAX_LAST_MESSAGE_BYTES: usize = 1024 * 1024;
 
@@ -59,16 +62,6 @@ const MAIN_ROOTS: &[&str] = &[
     ".git",
 ];
 const MAIN_READ_ONLY: &[&str] = &[".git/config", ".git/config.worktree", ".git/hooks"];
-const SUB_ROOTS: &[&str] = &[
-    "configs",
-    "envs",
-    "campaigns",
-    "docs/plan",
-    "docs/devlog",
-    "docs/testlog",
-    "docs/simlog",
-    "docs/benchmark",
-];
 
 pub fn selected(name: &str) -> bool {
     matches!(name, MAIN | SUB)
@@ -169,31 +162,27 @@ pub fn main_profile(workspace: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn sub_roots(topology: &str) -> Result<Vec<&'static str>, String> {
-    let mut roots = SUB_ROOTS.to_vec();
-    match topology {
-        "single" => roots.extend([
-            "output/single/configs",
-            "output/single/envs",
-            "output/single/build_patches",
-            "output/single/build_patches_src",
-            "hints/.drafts",
-        ]),
-        "multi" => roots.extend(["output/multi/configs", "output/multi/envs"]),
-        _ => return Err("c22 B sub requires the provisioned topology".into()),
-    }
-    Ok(roots)
+fn sub_roots(topology: &str) -> Result<Vec<String>, String> {
+    // The Codex sub profile exists only for the A2A sub role (sub_policy checks it below).
+    crate::sub_write_roots::codex_dirs(topology, "a2a-agent")
 }
 
 pub fn sub_profile(workspace: &Path, topology: &str) -> Result<String, String> {
-    profile(workspace, SUB, &sub_roots(topology)?, &[])
+    let roots = sub_roots(topology)?;
+    let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+    profile(workspace, SUB, &roots, &[])
+}
+
+/// The installed sub `.codex/config.toml` bytes: what render_tree writes and what the SSH executor compares.
+pub fn sub_config(workspace: &Path, topology: &str) -> Result<String, String> {
+    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace, topology)?)
 }
 
 pub struct SubPolicy {
     pub topology: &'static str,
     pub sha256: String,
     pub config: String,
-    pub roots: Vec<&'static str>,
+    pub roots: Vec<String>,
 }
 
 /// Build the exact role render from the declared target. The SSH watchdog checks installed bytes.
@@ -245,7 +234,7 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
         );
     }
     let workspace = map_str(&sub, "work_dir");
-    let config = SUB_TEMPLATE.to_owned() + &sub_profile(Path::new(&workspace), topology)?;
+    let config = sub_config(Path::new(&workspace), topology)?;
     Ok(SubPolicy {
         topology,
         sha256: sha256_hex(config.as_bytes()),
@@ -303,10 +292,10 @@ pub fn validate(request: &Value, repo: &Path, name: &str) -> Result<Option<SubPo
     }
     if get_text(request, "provider").as_deref() != Some("codex_cli")
         || get(request, "sandbox_mode").is_some()
-        || get_text(request, "model").as_deref() != Some(MODEL)
+        || !get_text(request, "model").is_some_and(|m| model_declared(&m))
         || get_text(request, "reasoning_effort").as_deref() != Some(EFFORT)
     {
-        return Err(format!("c22 B requires explicit Codex {MODEL} with {EFFORT} reasoning and the named profile alone"));
+        return Err(format!("c22 B requires an explicit Codex model from the provider runner table with {EFFORT} reasoning and the named profile alone"));
     }
     let workspace =
         PathBuf::from(get_text(target, "work_dir").ok_or("c22 B requires a workspace")?);

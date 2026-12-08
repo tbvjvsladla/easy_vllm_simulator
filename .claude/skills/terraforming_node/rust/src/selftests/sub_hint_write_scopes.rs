@@ -351,15 +351,32 @@ pub fn run() -> i32 {
         );
         match (single, multi_out) {
             (Ok(single), Ok(multi_out)) => {
-                let cfg = toml::loads(&read(
-                    &Path::new(&single.out_dir).join(".codex/config.toml"),
-                ))
-                .map_err(|e| format!("{e:?}"))
-                .and_then(|t| flat(&t));
+                let raw = read(&Path::new(&single.out_dir).join(".codex/config.toml"));
+                let cfg = toml::loads(&raw)
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|t| flat(&t));
+                // Defaults stay built-in full access. The A2A sub also carries the named sub
+                // profile from write_roots.tsv (plan_26120822_41_18 R2); scope paths never enter it.
+                let defaults = cfg.as_ref().map(|c| {
+                    c.iter()
+                        .filter(|(k, _)| k != "permissions")
+                        .cloned()
+                        .collect::<Vec<_>>()
+                });
                 c.ck(
-                    "rendered .codex/config.toml = built-in full access",
-                    cfg.as_ref() == Ok(&builtin()),
+                    "rendered .codex/config.toml defaults = built-in full access",
+                    defaults.as_ref() == Ok(&builtin()),
                     || format!("{cfg:?}"),
+                );
+                let ws = ph.get("WORKSPACE_PATH").cloned().unwrap_or_default();
+                let expected = crate::c22_permissions::sub_config(Path::new(&ws), "single");
+                c.ck(
+                    "rendered .codex/config.toml = declared sub profile · no hint scope path",
+                    expected.as_deref() == Ok(raw.as_str())
+                        && ![st("hint_clone_dir"), st("git_dir")]
+                            .iter()
+                            .any(|p| raw.contains(p.as_str())),
+                    || raw.clone(),
                 );
                 c.ck(
                     "render_tree returns the declared scope verdict and its write paths",
