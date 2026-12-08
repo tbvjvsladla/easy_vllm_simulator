@@ -366,7 +366,7 @@ printf '%s\n' "$FAKE_PROJECTION"
             topology: "single",
             sha256: "a".repeat(64),
             config: config.into(),
-            roots: vec!["docs/testlog"],
+            roots: vec!["docs/testlog".into()],
         };
         let mut request = dict(vec![
             (

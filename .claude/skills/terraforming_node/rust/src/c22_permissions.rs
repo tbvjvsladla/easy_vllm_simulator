@@ -59,16 +59,6 @@ const MAIN_ROOTS: &[&str] = &[
     ".git",
 ];
 const MAIN_READ_ONLY: &[&str] = &[".git/config", ".git/config.worktree", ".git/hooks"];
-const SUB_ROOTS: &[&str] = &[
-    "configs",
-    "envs",
-    "campaigns",
-    "docs/plan",
-    "docs/devlog",
-    "docs/testlog",
-    "docs/simlog",
-    "docs/benchmark",
-];
 
 pub fn selected(name: &str) -> bool {
     matches!(name, MAIN | SUB)
@@ -169,31 +159,27 @@ pub fn main_profile(workspace: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn sub_roots(topology: &str) -> Result<Vec<&'static str>, String> {
-    let mut roots = SUB_ROOTS.to_vec();
-    match topology {
-        "single" => roots.extend([
-            "output/single/configs",
-            "output/single/envs",
-            "output/single/build_patches",
-            "output/single/build_patches_src",
-            "hints/.drafts",
-        ]),
-        "multi" => roots.extend(["output/multi/configs", "output/multi/envs"]),
-        _ => return Err("c22 B sub requires the provisioned topology".into()),
-    }
-    Ok(roots)
+fn sub_roots(topology: &str) -> Result<Vec<String>, String> {
+    // The Codex sub profile exists only for the A2A sub role (sub_policy checks it below).
+    crate::sub_write_roots::codex_dirs(topology, "a2a-agent")
 }
 
 pub fn sub_profile(workspace: &Path, topology: &str) -> Result<String, String> {
-    profile(workspace, SUB, &sub_roots(topology)?, &[])
+    let roots = sub_roots(topology)?;
+    let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+    profile(workspace, SUB, &roots, &[])
+}
+
+/// The installed sub `.codex/config.toml` bytes: what render_tree writes and what the SSH executor compares.
+pub fn sub_config(workspace: &Path, topology: &str) -> Result<String, String> {
+    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace, topology)?)
 }
 
 pub struct SubPolicy {
     pub topology: &'static str,
     pub sha256: String,
     pub config: String,
-    pub roots: Vec<&'static str>,
+    pub roots: Vec<String>,
 }
 
 /// Build the exact role render from the declared target. The SSH watchdog checks installed bytes.
@@ -245,7 +231,7 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
         );
     }
     let workspace = map_str(&sub, "work_dir");
-    let config = SUB_TEMPLATE.to_owned() + &sub_profile(Path::new(&workspace), topology)?;
+    let config = sub_config(Path::new(&workspace), topology)?;
     Ok(SubPolicy {
         topology,
         sha256: sha256_hex(config.as_bytes()),

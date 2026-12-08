@@ -400,7 +400,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
     }
 
     // (4c) permission plane per identity
-    let kit = "output/**/Dockerfile";
+    // Allow renders per topology from write_roots.tsv; the ray-worker deny stays a template glob.
+    let deny_kit = "output/**/Dockerfile";
     for (topo, want_allow, label) in [
         ("single", true, "a2a-agent=자율저작 allow"),
         ("multi", false, "ray-worker=배달분 보호 deny"),
@@ -414,9 +415,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let al = strs_at(&st, &["permissions", "allow"]);
         let dn = strs_at(&st, &["permissions", "deny"]);
         let ws = g(&p, "WORKSPACE_PATH");
-        let kit_rule = format!("Edit(/{ws}/{kit})");
-        let in_allow = al.contains(&kit_rule);
-        let in_deny = dn.contains(&kit_rule);
+        let in_allow = al.contains(&format!("Edit(/{ws}/output/{topo}/Dockerfile)"));
+        let in_deny = dn.contains(&format!("Edit(/{ws}/{deny_kit})"));
         let both: Vec<&String> = al.iter().chain(dn.iter()).collect();
         let no_write = !both.iter().any(|x| x.starts_with("Write("));
         let no_marker = !both.iter().any(|x| x.starts_with("MODE:"));
@@ -430,12 +430,22 @@ fn body(ctx: &Ctx) -> Res<bool> {
             String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
         let codex = toml::loads(&codex_text)
             .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
+        // R2: the A2A sub always carries its Codex profile; the ray-worker sub carries none.
+        let profile_ok = if want_allow {
+            // Byte-equal to the policy the SSH executor compares (c22_permissions::sub_policy).
+            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo)
+                .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
+            codex_text == expected && codex.get("permissions").is_some()
+        } else {
+            codex.get("permissions").is_none()
+        };
         let codex_ok = codex.get("default_permissions")
             == Some(&toml::Toml::Str(":danger-full-access".into()))
             && codex.get("approval_policy") == Some(&toml::Toml::Str("never".into()))
-            && !["permissions", "sandbox_mode", "sandbox_workspace_write"]
+            && ["sandbox_mode", "sandbox_workspace_write"]
                 .iter()
-                .any(|k| codex.get(k).is_some());
+                .all(|k| codex.get(k).is_none())
+            && profile_ok;
         let c = (in_allow == want_allow)
             && (in_deny != want_allow)
             && no_marker
