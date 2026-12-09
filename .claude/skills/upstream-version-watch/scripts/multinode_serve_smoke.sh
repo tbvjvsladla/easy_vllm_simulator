@@ -1126,6 +1126,28 @@ if [ "$BUDGET" = "1" ]; then
         echo "[mn]   sub: declare-budget 실패 — $out"; return 1; }
     fi
     printf '%s\n' "$out" | sed "s/^/[mn]   $where: /"
+    # ★ 2026-12-10(S7 cc-multi-2 라이브): 적층 선언은 honored → honored 라 **상태 전이가 없고** 워치독은 전이에서만
+    #   이벤트를 찍는다(refresh_decl). 그래서 새 budget_honored 를 기다리면 40s 뒤 declare_not_honored 로 막혔다
+    #   (t2_granite_up.log). 워치독은 매 폴링 선언 파일을 다시 읽어 상한을 갱신하므로(evaluate_decl), 적층의 수락
+    #   증거는 ⓐ 워치독의 마지막 예산 이벤트가 budget_honored 이고 그 label 이 이 선언이 얹힌 label(stacked_on)이며
+    #   ⓑ declare-budget 이 같은 규칙(blackbox_eta 기본값)으로 거부 경고를 내지 않은 것이다. 둘 중 하나라도 아니면 차단.
+    if [ -n "${others// /}" ]; then
+      local on_label last
+      on_label=$(printf '%s\n' "$out" | sed -n 's/.*기존 선언 label=\([^(]*\)(floor.*/\1/p' | head -1)
+      if [ "$where" = "sub" ]; then
+        last=$(timeout 15 $SSH -n "$SUB_HOST" "tail -200 '$ev' 2>/dev/null | grep -F '\"kind\":\"budget_' | tail -1" 2>/dev/null || true)
+      else
+        last=$(tail -200 "$ev" 2>/dev/null | grep -F '"kind":"budget_' | tail -1 || true)
+      fi
+      if [ -n "$on_label" ] && printf '%s' "$last" | grep -qF '"kind":"budget_honored"' \
+         && printf '%s' "$last" | grep -qF "\"label\":\"$on_label\"" \
+         && ! printf '%s\n' "$out" | grep -qF '워치독이 이 선언을 거부'; then
+        echo "[mn]   $where: budget_honored ✓(적층 · 전이 없음) 워치독 상태 honored(label=$on_label) 위에 새 선언 — $last"
+        return 0
+      fi
+      echo "[mn]   $where: 적층 선언 수락 미확인 — stacked_on='${on_label}' · 워치독 마지막 예산 이벤트: ${last:-없음}"
+      return 1
+    fi
     if hon=$(wait_budget_event "$ev" "$([ "$where" = sub ] && echo sub || echo main)" "$t0" budget_honored); then
       echo "[mn]   $where: budget_honored ✓ $hon"
       return 0
