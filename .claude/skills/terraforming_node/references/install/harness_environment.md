@@ -64,6 +64,19 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
    permissions 카나리의 Codex 호출은 `--permission-profile`(설치값과 같은 값)과 명시 model·wall-time 예산을
    사용한다. 운영 relay 위임은 권한 인자를 생략하고 설치값 파생에 맡긴다(아래 §호출자 평면). 읽기 전용 discovery는 기존 `--sandbox-mode read-only`를 명시적으로 선택할 수 있지만,
    그 성공으로 운영 권한을 입증하지 않는다. CLI 옵션 정본은 각 스크립트 `--help`다.
+   예산은 provider 의 계약을 따른다. Claude 는 turn 예산을 선언하고(`--max-turns` 없으면 거부 · 등급표 없음),
+   Codex 는 wall-time provider 라 `--max-turns` 를 주지 않는다(주면 거부).
+   ```bash
+   bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --topology <t> --phase permissions --target sub \
+       --provider claude_code --model <m> --max-turns <N> --timeout-seconds <S> --budget-source "<근거>" --invoke
+   bash .claude/skills/terraforming_node/scripts/bootstrap_canary.sh --topology <t> --phase permissions --target sub \
+       --provider codex_cli --model <m> --permission-profile :danger-full-access --timeout-seconds <S> --budget-source "<근거>" --invoke
+   ```
+   **Codex 호출자 검증은 사람이 Codex 메인 세션에서 실행한다**(2026-12-09 · plan_26120913 R3). 메인 Claude 세션의 auto mode
+   분류기는 `--permission-profile :danger-full-access` 를 명시한 카나리를 거부한다(relay 는 설치값 파생이라 통과한다).
+   그 거부는 정상 차단이며 메인 Claude 는 우회하지 않는다 — 대신 실행할 명령을 지시문으로 내고, 사람이 같은 저장소의
+   Codex 메인 세션에 붙여넣어 실행한다. codex 출발 relay 조합도 같다. 판정은 대화 보고가 아니라 저장소에 남은
+   relay 원장(`campaigns/<ACTIVE>/relay/<context_id>.json`·`.reports/`)과 카나리 출력 파일로 메인이 한다.
 5. permissions helper는 요청한 native 하네스 안에서 실행한다. 실제 도구 receipt·nonce·대상·schema·
    scratch/local git·Docker 조회·도서관 질의·역할별 기능을 확인한다. canonical/build 파일은 truncate나
    write 없이 OS write-open 후 닫아 보존을 확인한다. Codex 기대값은 main/sub 모두 allowed이며,
