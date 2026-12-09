@@ -112,9 +112,93 @@
       "type": "string",
       "minLength": 1,
       "description": "파생 시각(주입). 서브 지시서 선발급 여부를 사람이 되짚는 자리."
+    },
+    "concurrent_cells": {
+      "type": "object",
+      "description": "다중 모델 동시 기동 셀 선언(2026-12-09 · plan_26120919 §4). 키 = 배정된 셀 id, 값 = 그 셀이 한 노드에 함께 띄우는 모델들과 모델별 VRAM 분할·노드 예산. 없는 셀은 단일 모델 셀이다(기존 셀 그대로 유효). attempt·dispatch 는 셀 단위, 지문·영수증 키·실패 귀속은 모델 단위다(campaign_init --identity). 분할 합이 노드 예산을 넘으면 검증기가 막는다(vram_infeasible — 분할 재선언은 사람).",
+      "additionalProperties": {
+        "$ref": "#/definitions/concurrent_cell"
+      }
     }
   },
   "definitions": {
+    "concurrent_cell": {
+      "type": "object",
+      "required": [
+        "node_budget_mib",
+        "node_budget_source",
+        "models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node_budget_mib": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "이 셀이 쓰는 노드 VRAM 예산(MiB) — 모델 분할 합의 상한."
+        },
+        "node_budget_source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "예산의 출처(예: manifest 총량 − mem_floor 산식). 출처 없는 예산은 선언이 아니다."
+        },
+        "host_overhead_mib_per_model": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "모델당 호스트측 미산입 메모리(MiB) 선언값(산식 입력 · 선택)."
+        },
+        "host_overhead_source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/concurrent_model"
+          }
+        }
+      }
+    },
+    "concurrent_model": {
+      "type": "object",
+      "required": [
+        "model",
+        "vram_split_mib",
+        "split_source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "모델(서빙 트리플렛 이름). 셀 안에서 유일하다 — 귀속 단위다."
+        },
+        "vram_split_mib": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "이 모델 몫의 VRAM(MiB) — 가중치 + KV + 호스트측 몫."
+        },
+        "split_source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "분할의 출처(plan 산식 · 실측 교체)."
+        },
+        "weights_mib": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weights_source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "weights_mib 의 출처(formula:config 추정 · measured:<로그>)."
+        },
+        "kv_declared_mib": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "KV 시작 선언값(explorer 가 모델별로 수렴시키는 시작점)."
+        }
+      }
+    },
     "node": {
       "type": "object",
       "required": [

@@ -551,3 +551,5 @@ runtime-support	status	stop_reason	unknown_unresolved	정지: unknown 실패를 
 runtime-support	status	stop_reason	harness_deficit	정지: 하네스 결함(모델 아님) — 의존 하류만 막는다 · 해제 = 사람	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
 runtime-support	status	report_status	accepted	리포트 (attempt, dispatch) 가 현재와 같아 판정·재사용에 들어감	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
 runtime-support	status	report_status	stale_report	리포트 (attempt, dispatch) 가 현재와 달라 append 기록만 — 판정·재사용 제외	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
+adversarial-benchmark	verdict	result	PASS	셀 입력 영수증의 결과: 통과(같은 노드·같은 키 재사용 근거 · identity.jsonl)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-
+adversarial-benchmark	verdict	result	FAIL	셀 입력 영수증의 결과: 실패(같은 키 재실행 거절 근거 · failure_class 필수)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-

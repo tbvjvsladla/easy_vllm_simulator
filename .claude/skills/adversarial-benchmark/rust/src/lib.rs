@@ -29,6 +29,7 @@ mod broad_search_cell_args_selftest;
 mod broad_search_precheck_selftest;
 pub mod broad_search_selftest_cli;
 pub mod campaign_args;
+pub mod campaign_identity;
 pub mod campaign_init_help;
 pub mod campaign_main;
 pub mod campaign_read;

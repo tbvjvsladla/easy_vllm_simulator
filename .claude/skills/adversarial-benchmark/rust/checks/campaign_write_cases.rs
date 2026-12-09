@@ -49,7 +49,7 @@ fn active(root: &Path) {
 
 #[test]
 fn option_table_matches_the_owner_parser_size() {
-    assert_eq!(OPTIONS.len(), 109);
+    assert_eq!(OPTIONS.len(), 124);
     let mut names: Vec<&str> = OPTIONS.iter().map(|(n, _)| *n).collect();
     let sorted = {
         let mut s = names.clone();
@@ -58,7 +58,7 @@ fn option_table_matches_the_owner_parser_size() {
     };
     assert_eq!(names, sorted, "the table stays sorted");
     names.dedup();
-    assert_eq!(names.len(), 109);
+    assert_eq!(names.len(), 124);
 }
 
 #[test]
@@ -976,4 +976,191 @@ fn a_cell_id_outside_the_compose_name_rule_is_refused_at_declaration() {
     assert!(err.contains("docker compose 프로젝트명 규칙"), "{err}");
     let (status, out, err) = assign(&root, "sub", "qwen35-4b-v035");
     assert_eq!(status, Some(0), "{out}{err}");
+}
+
+// ── plan_26120919 S0: cell identity (attempt · dispatch), input receipts, stale reports, migration ─────────────────────
+
+fn git(root: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A scratch checkout with one committed harness file, the served triplet, and the active campaign.
+fn identity_root(name: &str) -> PathBuf {
+    let root = scratch(name);
+    active(&root);
+    put(&root, "h/a.rs", "fn main() {}\n");
+    put(&root, "configs/e.env", "A=1\n");
+    put(&root, "configs/s.yaml", "port: 8000\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "h/a.rs"]);
+    git(&root, &["commit", "-q", "-m", "h"]);
+    put(
+        &root,
+        "in.json",
+        "{\"model\": \"m\", \"knobs\": {\"quantization\": \"fp8\", \"max_num_seqs\": 4, \"kv_cache_memory_bytes\": 10100, \"decode_tps\": 41.2},\n \"served_files\": {\"env\": \"configs/e.env\", \"yaml\": \"configs/s.yaml\", \"runtime_patch\": null},\n \"image_digest\": \"sha256:img\", \"harness_paths\": [\"h/a.rs\"], \"bytes_per_block\": 1000, \"bytes_per_block_source\": \"measured:engine.log\"}",
+    );
+    root
+}
+
+fn show(root: &Path) -> agent_runtime_support::serde_json::Value {
+    let (status, out, err) = call(root, &["--identity", "c1"]);
+    assert_eq!(status, Some(0), "{err}");
+    agent_runtime_support::serde_json::from_str(out.trim()).unwrap()
+}
+
+#[test]
+fn identity_issues_dispatch_per_handoff_and_attempt_per_input() {
+    let root = identity_root("ident");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, out, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U2"]);
+    assert_eq!(status, Some(0), "{err}");
+    let receipt: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(receipt["reusable"], true, "{receipt}");
+    assert_eq!((receipt["attempt"].as_u64(), receipt["dispatch"].as_u64()), (Some(1), Some(1)));
+    let key = receipt["receipt_key"].as_str().unwrap().to_string();
+    // The node of the cell comes from the declaration (c1 is the main's).
+    let ledger = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    assert!(ledger.contains("\"node\":\"main\""), "{ledger}");
+    assert!(!ledger.contains("decode_tps"), "measured values never enter the receipt");
+    // A rotation is a hand-off, not a new input.
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "rotation", "--utc", "U3"]);
+    let id = show(&root);
+    assert_eq!((id["attempt"].as_u64(), id["dispatch"].as_u64()), (Some(1), Some(2)));
+    // A same-input FAIL is refused on rerun; the failure class does not enter the key.
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "result", "--receipt-key", &key, "--result", "FAIL", "--failure-class", "vram_oom", "--source", "sim.log", "--utc", "U4"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U5"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("같은 입력 FAIL 재실행 거절"), "{err}");
+    // Declaring the missing input + invalidating the old receipt lifts it; the new input is a new attempt.
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "invalidate", "--receipt-key", &key, "--declared-input", "VLLM_X=1", "--reason", "env 누락", "--utc", "U6"]);
+    assert_eq!(status, Some(0), "{err}");
+    let text = std::fs::read_to_string(root.join("in.json")).unwrap();
+    put(&root, "in2.json", &text.replacen("\"model\": \"m\",", "\"model\": \"m\", \"declared_inputs\": {\"VLLM_X\": \"1\"},", 1));
+    let (status, out, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in2.json", "--utc", "U7"]);
+    assert_eq!(status, Some(0), "{err}");
+    let second: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_ne!(second["receipt_key"], receipt["receipt_key"]);
+    assert_eq!(second["attempt"].as_u64(), Some(2));
+    // An uncommitted harness path makes the receipt not reusable.
+    put(&root, "h/a.rs", "fn main() { changed() }\n");
+    let (_, out, _) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in2.json", "--utc", "U8"]);
+    let dirty: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(dirty["reusable"], false);
+    assert_eq!(dirty["null_axes"][0], "harness_oid.h/a.rs");
+}
+
+#[test]
+fn identity_reports_from_another_dispatch_are_stale_and_kept() {
+    let root = identity_root("stale");
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "rotation", "--utc", "U2"]);
+    let (status, out, _) = call(&root, &["--identity", "c1", "--identity-op", "report", "--attempt", "0", "--dispatch", "1", "--path", "docs/testlog/x.md", "--utc", "U3"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("report_status=stale_report report=(0,1) current=(0,2)"), "{out}");
+    let (_, out, _) = call(&root, &["--identity", "c1", "--identity-op", "report", "--attempt", "0", "--dispatch", "2", "--path", "docs/testlog/y.md", "--utc", "U4"]);
+    assert!(out.contains("report_status=accepted"), "{out}");
+    let id = show(&root);
+    assert_eq!(id["stale_reports"].as_array().unwrap().len(), 1);
+    assert_eq!(id["accepted_reports"][0]["path"], "docs/testlog/y.md");
+}
+
+#[test]
+fn identity_checkpoint_resume_is_a_person_and_a_new_attempt() {
+    let root = identity_root("ckpt");
+    call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U1"]);
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "reject-axis", "--model", "m", "--axis", "kv_blocks", "--direction", "up", "--reason", "host kill 재발", "--utc", "U2"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "checkpoint", "--stop-reason", "cap_exhausted", "--source", "x", "--utc", "U3"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("정지 사유 어휘 밖"), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--approved-by", "user", "--utc", "U3"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("열린 체크포인트가 없다"), "{err}");
+    put(&root, "best.json", "{\"kv_cache_memory_bytes\": 9000}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "checkpoint", "--stop-reason", "axes_exhausted", "--source", "simlog/x", "--best-so-far", "best.json", "--utc", "U4"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, _) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--utc", "U5"]);
+    assert_eq!(status, Some(1), "resume needs the person's approval");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--approved-by", "user", "--model", "m", "--axis", "kv_blocks", "--direction", "up", "--utc", "U6"]);
+    assert_eq!(status, Some(0), "{err}");
+    let id = show(&root);
+    assert_eq!((id["attempt"].as_u64(), id["dispatch"].as_u64()), (Some(2), Some(1)));
+    assert_eq!(id["rejected_axes"].as_array().unwrap().len(), 0, "the released axis is gone");
+    assert_eq!(id["checkpoint"], agent_runtime_support::serde_json::Value::Null);
+}
+
+#[test]
+fn identity_refuses_unassigned_cells_and_suspended_campaigns() {
+    let root = identity_root("guard-id");
+    let (status, _, err) = call(&root, &["--identity", "zz", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("배정(assignments)에 없다"), "{err}");
+    put(&root, "campaigns/camp-a/journey.jsonl", "{\"kind\": \"campaign_suspended\", \"utc\": \"U\"}\n");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("--identity"), "{err}");
+    let (status, _, _) = call(&root, &["--identity", "c1"]);
+    assert_eq!(status, Some(0), "reading stays allowed");
+}
+
+#[test]
+fn migrate_appends_only_and_keeps_the_resume_brief() {
+    let root = identity_root("migrate");
+    put(
+        &root,
+        "campaigns/camp-a/journey.jsonl",
+        "{\"kind\": \"campaign_opened\", \"lifecycle_v\": 1, \"utc\": \"U0\"}\n{\"cell_id\": \"c1\", \"next_intent\": \"go\", \"utc\": \"U1\"}\n",
+    );
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    let before = std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap();
+    let ledger_before = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    let (status, out, _) = call(&root, &["--migrate", "--utc", "U2"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("DRY-RUN"), "{out}");
+    assert_eq!(std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap(), before, "dry-run writes nothing");
+    let (status, out, err) = call(&root, &["--migrate", "--utc", "U2", "--apply"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.contains("셀 2 개"), "{out}");
+    let after = std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap();
+    assert!(after.starts_with(&before), "the journey before is a prefix of the journey after");
+    assert_eq!(after.lines().count(), before.lines().count() + 1);
+    assert!(after.lines().last().unwrap().contains("\"kind\": \"identity_migrated\""));
+    let ledger_after = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    assert!(ledger_after.starts_with(&ledger_before));
+    assert_eq!(show(&root)["dispatch"].as_u64(), Some(2), "migration is a hand-off");
+    assert!(root.join("campaigns/camp-a/cells/s1/identity.jsonl").is_file(), "the sub's cell number is issued by the main");
+    let (status, out, _) = call(&root, &["--migrate", "--utc", "U3", "--apply"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("이미 identity 이관됨"), "{out}");
+    assert_eq!(std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap(), after, "idempotent");
+    let (status, out, err) = call(&root, &["--resume-brief"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.starts_with("상태: ACTIVE=camp-a"), "{out}");
+    let (status, out, _) = call(&root, &["--lifecycle", "camp-a"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("\"state\": \"active\""), "the migration line is not a lifecycle event: {out}");
+}
+
+#[test]
+fn the_shipped_template_validates_with_and_without_concurrent_cells() {
+    // The real tracked template: its concurrent_cells slot is an empty object (single-model cells stay valid).
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let template: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(repo.join("campaigns/_template/campaign.yaml")).unwrap()).unwrap();
+    assert_eq!(template["concurrent_cells"], agent_runtime_support::serde_json::json!({}));
+    assert!(sweep_stop::campaign_identity::concurrent_cell_reasons(&template).is_empty());
+    let schema: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(repo.join("campaigns/_template/campaign.schema.json")).unwrap()).unwrap();
+    assert_eq!(schema["properties"]["concurrent_cells"]["additionalProperties"]["$ref"], "#/definitions/concurrent_cell");
+    assert!(schema["definitions"]["concurrent_model"]["required"].as_array().unwrap().iter().any(|r| r == "split_source"));
 }

@@ -21,6 +21,7 @@ producer 는 0 이었다. 이제 바이트를 쓰는 문은 하나이고, 그 �
 | `grounding/<utc>.json` | 캠페인 착수·셀 축 변경 | 동 `--ground` | 서빙·트라이얼 진입 백스톱이 이 파일을 요구한다(`policy:LIBRARY_GROUNDING_FAIL_CLOSED`) |
 | `docs/logs/<node>/campaign_brief.json` | phase 전이·publish 마다 | 동 `--write-brief` | 서브 실행 스크립트 종료부 · **메인이 서브 진행을 읽는 유일한 자리** |
 | 회수 편입(서브 phase·셀·증거) | 문서 회수 직후 | 동 `--import-sub` | `fetch_sub_docs.sh` 종료부(사후 손저작 대체) |
+| `cells/<cell>/identity.jsonl`(attempt·dispatch·입력 영수증·리포트 수락·`rejected_axes`·체크포인트) | 인계·영수증·결과·리포트 수신·정지·재개 때 | 동 `--identity <cell> --identity-op <op>`(`show` 는 읽기) · 이관 `--migrate --utc [--apply]` | relay·explorer·bench·upstream 실행부(배선은 plan_26120919 A~D 갈래). 수치는 원장 fold 파생이며 두 번째 자리에 적지 않는다 · dispatch 는 인계마다 · attempt 는 영수증 키가 바뀔 때·사람 승인 재개 때만 · 같은 입력 FAIL 재실행은 거절(해제 = 빠진 입력 선언 + `invalidate` 또는 사람 승인 `resume`) · (attempt, dispatch) 가 다른 리포트는 `stale_report` 로 남고 판정·재사용에서 빠진다 |
 
 `--slice-update`는 메인의 승인된 layer-1 개정 이력도 t0와 기존 이력의 접두 일치를 검사한 뒤 그대로 이어 붙인다. 이력이 충돌하거나 후퇴하면 거부하고, 배정이 같으면 배정 이력을 바꾸지 않는다. 적용 뒤 서브의 개정 번호와 값을 직접 확인한다. 기존 relay 문맥에서 layer-1 값이 바뀌면 새 값을 반영한 전체 `--task-file`을 명시해 이어간다.
 

@@ -980,6 +980,12 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         }
     }
     problems.extend(hint_target_field_reasons(|key| doc.get(key)));
+    // plan_26120919 S0: a concurrent cell's split stays inside its node budget, its models are unique and sourced.
+    if let Ok(value) =
+        agent_runtime_support::serde_json::from_str::<agent_runtime_support::serde_json::Value>(&raw)
+    {
+        problems.extend(crate::campaign_identity::concurrent_cell_reasons(&value));
+    }
     let cells_dir = campaign_path
         .parent()
         .map(|p| p.join("cells"))
@@ -1211,6 +1217,20 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
             && field_is_blank(doc.get("void_reason_source"))
         {
             problems.push(format!("{parent}: void 인데 void_reason_source 가 비었다"));
+        }
+    }
+    // plan_26120919 S0: each cell identity ledger folds (numbers follow their predecessors, words are in the vocabulary).
+    for ledger in json_children(&camp_dir.join("cells"), true, crate::campaign_identity::LEDGER_NAME) {
+        let cell = ledger.parent().map(name_of).unwrap_or_default();
+        let text = std::fs::read_to_string(&ledger).unwrap_or_default();
+        let events: Result<Vec<agent_runtime_support::serde_json::Value>, _> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(agent_runtime_support::serde_json::from_str)
+            .collect();
+        match events.map_err(|e| e.to_string()).and_then(|e| crate::campaign_identity::fold(&e)) {
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{cell}/{}: 접기 실패 — {e}", crate::campaign_identity::LEDGER_NAME)),
         }
     }
     problems.extend(instance_predicates(ctx, camp_dir));

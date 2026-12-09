@@ -32,7 +32,7 @@ pub enum K {
 /// Every option string of the original parser in `add_argument` order (the order argparse lists ambiguous matches in).
 pub type Table = [(&'static str, K, &'static [&'static str])];
 
-pub const ACTIONS: [(&str, K, &[&str]); 111] = [
+pub const ACTIONS: [(&str, K, &[&str]); 126] = [
     ("-h", K::Help, &[]),
     ("--help", K::Help, &[]),
     ("--active", K::Flag, &[]),
@@ -148,6 +148,35 @@ pub const ACTIONS: [(&str, K, &[&str]); 111] = [
     ("--source", K::Value, &[]),
     ("--utc", K::Value, &[]),
     ("--resume-brief", K::Flag, &[]),
+    ("--identity", K::Value, &[]),
+    (
+        "--identity-op",
+        K::Value,
+        &[
+            "show",
+            "dispatch",
+            "receipt",
+            "result",
+            "report",
+            "reject-axis",
+            "checkpoint",
+            "resume",
+            "invalidate",
+        ],
+    ),
+    ("--dispatch-kind", K::Value, &["initial", "rotation", "approval"]),
+    ("--receipt-inputs", K::Value, &[]),
+    ("--receipt-key", K::Value, &[]),
+    ("--result", K::Value, &["PASS", "FAIL"]),
+    ("--failure-class", K::Value, &[]),
+    ("--attempt", K::Value, &[]),
+    ("--dispatch", K::Value, &[]),
+    ("--axis", K::Value, &[]),
+    ("--direction", K::Value, &["up", "down"]),
+    ("--stop-reason", K::Value, &[]),
+    ("--best-so-far", K::Value, &[]),
+    ("--declared-input", K::Value, &[]),
+    ("--migrate", K::Flag, &[]),
 ];
 
 pub const PROG: &str = "campaign_init.sh";

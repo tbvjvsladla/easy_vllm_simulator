@@ -71,6 +71,13 @@
   ],
   "hint_targets": [],
 
+  "_concurrent_cells_howto": [
+    "다중 모델 동시 기동 셀(선택 · 2026-12-09 · plan_26120919 §4). 비워 두면 모든 셀이 단일 모델 셀이다.",
+    "모양: {\"<배정된 셀 id>\": {\"node_budget_mib\": N, \"node_budget_source\": \"<산식·출처>\", \"models\": [{\"model\": \"<트리플렛 이름>\", \"vram_split_mib\": N, \"split_source\": \"<출처>\"}, …]}}. 분할 합 ≤ 노드 예산을 검증기가 본다(넘으면 vram_infeasible — 분할 재선언은 사람).",
+    "attempt·dispatch 는 셀 단위, 지문·입력 영수증 키·실패 귀속은 모델 단위다. 영수증 키에는 분할 선언과 공존 모델의 knob 지문·클램프 바이트가 든다 — 쓰는 문은 campaign_init.sh --identity <셀> --identity-op receipt 하나다."
+  ],
+  "concurrent_cells": {},
+
   "topology_sections": {
     "single": {},
     "multi": {}

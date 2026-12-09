@@ -43,12 +43,13 @@ const LIFECYCLE_KINDS: [&str; 10] = [
     "sub_control_accepted",
     "campaign_assignments_revised",
 ];
-const PROGRESS_OPS: [&str; 5] = [
+const PROGRESS_OPS: [&str; 6] = [
     "phase_set",
     "cell_set",
     "cell_materialize",
     "reentry_decide",
     "assign_set",
+    "identity",
 ];
 
 // ── outcome and refusal ─────────────────────────────────────────────────────────────────────
@@ -62,6 +63,7 @@ pub enum Outcome {
 }
 
 /// An owner refusal (`PurgeGateRefusal`, `WriterRefusal`, `TransitionRefusal`): printed as `[campaign_init] FAIL <text>`.
+#[derive(Debug)]
 pub enum Stop {
     Refuse(String),
     Fallback,
@@ -102,7 +104,7 @@ enum Kind {
 }
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
-pub const OPTIONS: [(&str, &str); 109] = [
+pub const OPTIONS: [(&str, &str); 124] = [
     ("--abandon", "value"),
     ("--accept-drift", "flag"),
     ("--active", "flag"),
@@ -115,9 +117,12 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--assign-reason", "value"),
     ("--assign-set", "value"),
     ("--assigned-cells", "value"),
+    ("--attempt", "value"),
     ("--authored-by", "value"),
+    ("--axis", "value"),
     ("--axis-citation", "value"),
     ("--backfill-from-docs", "flag"),
+    ("--best-so-far", "value"),
     ("--campaign-id", "value"),
     ("--cell", "value"),
     ("--cell-materialize", "value"),
@@ -128,8 +133,12 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--control", "value"),
     ("--correct-reference", "flag"),
     ("--decision", "value"),
+    ("--declared-input", "value"),
     ("--derive", "value"),
     ("--derived-from", "value"),
+    ("--direction", "value"),
+    ("--dispatch", "value"),
+    ("--dispatch-kind", "value"),
     ("--dispose", "append"),
     ("--echo-rev", "value"),
     ("--emit-slice", "value"),
@@ -141,11 +150,14 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--evidence-prune-stubs", "flag"),
     ("--evidence-relocate", "flag"),
     ("--evidence-untag", "flag"),
+    ("--failure-class", "value"),
     ("--freeze-evidence", "flag"),
     ("--from-slice", "value"),
     ("--ground", "flag"),
     ("--grounding-check", "flag"),
     ("--hint-approve", "flag"),
+    ("--identity", "value"),
+    ("--identity-op", "value"),
     ("--image-digest", "value"),
     ("--image-tag", "value"),
     ("--import-sub", "value"),
@@ -156,6 +168,7 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--lockset-precheck", "flag"),
     ("--measurement-decode-tps", "value"),
     ("--measurement-source", "value"),
+    ("--migrate", "flag"),
     ("--model", "value"),
     ("--next-intent", "value"),
     ("--no-warm-start", "flag"),
@@ -172,10 +185,13 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--purge-previous", "append"),
     ("--query-decision", "value"),
     ("--reason", "value"),
+    ("--receipt-inputs", "value"),
+    ("--receipt-key", "value"),
     ("--reentry-decide", "value"),
     ("--release", "append"),
     ("--relocate-reason", "value"),
     ("--residue-scan", "flag"),
+    ("--result", "value"),
     ("--resume-brief", "flag"),
     ("--resume-campaign", "value"),
     ("--revise", "flag"),
@@ -190,6 +206,7 @@ pub const OPTIONS: [(&str, &str); 109] = [
     ("--source", "value"),
     ("--started-utc", "value"),
     ("--state", "value"),
+    ("--stop-reason", "value"),
     ("--sub-echo", "value"),
     ("--sub-unconverged-accept", "value"),
     ("--summary-testlog", "value"),
@@ -344,7 +361,7 @@ impl Args {
         self.values.contains_key(name) || self.paths.contains_key(name)
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.values
             .get(name)
             .and_then(|v| v.last())
@@ -1355,6 +1372,31 @@ fn guard_writer_ops(ctx: &Ctx, base: &Path, ops: &[(&str, bool)]) -> R<()> {
         ));
     }
     Ok(())
+}
+
+/// The writer target for the identity module (`campaign_identity`): the instance, or `None` for `_bootstrap`.
+pub(crate) fn writer_target_pub(ctx: &Ctx, camp_id: Option<&str>) -> R<Option<(PathBuf, String)>> {
+    writer_target(ctx, camp_id)
+}
+
+/// The lifecycle guard of an identity write: refused on an unknown campaign, and (a progress write) on a suspended one.
+pub(crate) fn guard_identity_write(ctx: &Ctx, base: &Path, progress: bool) -> R<()> {
+    guard_writer_ops(ctx, base, &[("identity", progress)])
+}
+
+pub(crate) fn node_of_cell_pub(base: &Path, cell: &str) -> Option<String> {
+    node_of_cell(base, cell)
+}
+
+/// The `kind` of a journey line, if it has one.
+pub(crate) fn record_kind(entry: &Record) -> Option<String> {
+    CampaignField::Open(entry).get("kind").and_then(CampaignField::text).map(|k| k.into_owned())
+}
+
+/// A `serde_json` value as a campaign record (journey lines are written through the one journey writer).
+pub(crate) fn record_from_value(value: &Value) -> R<Record> {
+    let text = agent_runtime_support::serde_json::to_string(value).map_err(|e| Stop::Refuse(e.to_string()))?;
+    read_record(&text).map_err(|e| Stop::Refuse(format!("{e:?}")))
 }
 
 // ── --assigned-cells ─────────────────────────────────────────────────────────────────────────
@@ -9164,7 +9206,7 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
             campaign_id: get("--campaign-id"),
         };
     }
-    let ops: [(&str, Step); 22] = [
+    let ops: [(&str, Step); 24] = [
         ("--resume-brief", op_resume_brief),
         ("--warm-start-library", |ctx, _, io| {
             op_warm_start_library(ctx, io)
@@ -9183,6 +9225,8 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
         ("--sub-echo", op_sub_echo),
         ("--sub-unconverged-accept", op_sub_unconverged_accept),
         ("--slice-update", op_slice_update),
+        ("--identity", crate::campaign_identity::op_identity),
+        ("--migrate", crate::campaign_identity::op_migrate),
         ("", op_writer_group),
         ("--residue-scan", op_residue_scan),
         ("--verify-purge-gate", op_verify_purge_gate),

@@ -31,6 +31,8 @@
 | `campaigns/_template/**` | 뼈대(스키마·선언·셀·phase·릴레이·스윕 틀) | 추적 | 영구 |
 | `campaigns/<camp-id>/campaign.yaml` | 캠페인 선언(matrix·순서·예산·통제변인·hint 대상) | 비추적 | 캠페인 1회 |
 | `campaigns/<camp-id>/cells/<cell>/` | 셀 입력(`config.yaml`·`lockset.json`)과 상태 | 비추적 | 동상 |
+| `campaigns/<camp-id>/cells/<cell>/identity.jsonl` | 셀 식별 원장(attempt·dispatch·입력 영수증·리포트·`rejected_axes`·체크포인트 · append-only · writer `campaign_init --identity`) | 비추적 | 동상 |
+| `campaigns/<camp-id>/block_sizes.jsonl` | (모델, image_digest)별 KV `bytes_per_block` 첫 실측 동결 + provenance(append-only · 영수증 키의 KV 블록 양자화 입력) | 비추적 | 동상 |
 | `campaigns/<camp-id>/phases/<node>/` | phase 상태+proof | 비추적 | 동상 |
 | `campaigns/<camp-id>/relay/` | A2A 릴레이 원장(옛 `tasks/`) | 비추적 | 동상 |
 | `campaigns/<camp-id>/sweeps/` | 스윕 상태·정지판정 | 비추적 | 동상 |
