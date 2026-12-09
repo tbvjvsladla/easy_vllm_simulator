@@ -4134,12 +4134,23 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         } else {
             String::new()
         };
-        l.push(format!(
-            "- [{}] {} → {}{axis}",
-            shown(d.field("utc")),
-            shown(d.field("cell_id")),
+        // Cell events carry cell_id + next_intent; lifecycle events (assignments, concurrent cells, identity
+        // migration, suspend/resume) carry a kind and sometimes a cell list or reason — show what the event has.
+        let subject = if truthy(d.field("cell_id")) {
+            shown(d.field("cell_id"))
+        } else if truthy(d.field("cells")) {
+            short(d.field("cells"), 80)
+        } else {
+            "(campaign)".to_string()
+        };
+        let what = if truthy(d.field("next_intent")) {
             short(d.field("next_intent"), 160)
-        ));
+        } else {
+            let kind = short(d.field("kind"), 60);
+            let reason = short(d.field("reason"), 100);
+            if reason.is_empty() { kind } else { format!("{kind}: {reason}") }
+        };
+        l.push(format!("- [{}] {subject} → {what}{axis}", shown(d.field("utc"))));
     }
     if jour.is_empty() {
         l.push(

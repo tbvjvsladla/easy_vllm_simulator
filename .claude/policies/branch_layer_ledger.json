@@ -73855,6 +73855,47 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612092033-single-to-multi-a2a-revision-s7-1",
+      "utc": "2026-12-09T20:33:50Z",
+      "departure": "multi-node",
+      "departure_commit": "0d2c304b3dd289c3b52a1f017d4263cf12bcab1b",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26120919_A2A_캠페인_내용신호_개정_동시기동셀 실행 승인 · allowed_action execute_plan_stages_S0_to_S8 · §3 S7 하네스 결함 교정의 multi 반영 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121001_A2A개정_멀티_공통층_sync · 2026-12-09T10:56:55Z)",
+      "approved_utc": "2026-12-09T10:56:55Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 ff910e786b6b(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/resume-brief-lifecycle-journey) — The resume brief shows lifecycle journey events by their kind, cells and reason [single-node@b965ed4f]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/multinode-build.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-slave-compose-project) — slave compose project name forwarded per cell [single-node@0d2c304b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/slave_forward.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-slave-compose-project) — compose_project group for COMPOSE_PROJECT_NAME [single-node@0d2c304b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/slave_forward/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-slave-compose-project) — tripwire row and tag-2 project check [single-node@0d2c304b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-slave-compose-project) — SLAVE_IMGVARS carries compose_project [single-node@0d2c304b]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
