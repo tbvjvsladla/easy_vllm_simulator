@@ -58,7 +58,7 @@ pub const ALLOW_FORMS: [&str; 3] = ["exit-dynamic", "exit-exclude", "value-exclu
 pub const VALUE_FORM_PREFIX: &str = "value:";
 
 /// The keys whose string values are verdict/status values (closed list, codes.md 「잡는 키」).
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 22] = [
     "verdict",
     "status",
     "state",
@@ -79,6 +79,8 @@ pub const KEYS: [&str; 20] = [
     "cell_grade",
     "benchmark_mode",
     "grade",
+    "stop_reason",
+    "report_status",
 ];
 
 #[derive(Clone, Debug)]

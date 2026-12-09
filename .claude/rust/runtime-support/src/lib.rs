@@ -1,6 +1,8 @@
 //! `agent-runtime-support`: shared text, number, JSON and YAML operations as plain typed data and functions.
 //! Nothing here knows a skill, a node, a topology or a serving rule,
 //! starts a process, opens a network connection or reads a credential; the YAML reader takes the bytes its caller read.
+//! `fingerprint` holds the one shared principle of "what decides the next attempt" (digest, partial digest, KV block
+//! quantization, stop-reason and report-status spellings); each owner declares only its own field list.
 //!
 //! Owner packages use these shared module paths directly, so their callers share the same nominal types.
 
@@ -11,6 +13,7 @@ pub use serde_json;
 pub mod compose_name;
 pub mod decimal;
 pub mod encoding;
+pub mod fingerprint;
 pub mod json;
 pub mod repr_text;
 pub mod schema;

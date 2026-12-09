@@ -540,3 +540,14 @@ upstream-version-watch	status	status	active	요구사항 천장 원장 항목: �
 upstream-version-watch	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:23	-
 policies	status	status	active	요구사항 천장 원장 항목(.claude/policies/requirements_ceiling_ledger.json): 판정 대상	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-
 policies	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-
+# ── 지문 원칙 정지 사유·리포트 식별 (plan_26120919 S0 · 공통 enum agent_runtime_support::fingerprint)
+runtime-support	status	stop_reason	vram_infeasible	정지: 산식이 선언 VRAM 안에 셀이 들지 않음을 증명(분할 재선언 = 사람)	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	fingerprint_recurrence	정지: 완전 동일 지문 재출현(진동) — 재개 가능 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	axes_exhausted	정지: 탐색 축·방향 전부 기각(rejected_axes) — 재개 가능 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	host_kill_recurrence	정지: 축 조정 뒤 같은 종류 host kill 재발(부분 지문 일치)	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	bench_stall	정지: bench 연속 2라운드 재현대역 초과 이득 없음 — best-so-far 와 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	upstream_same_failure	정지: 승인 1회 안에서 같은 업스트림 실패 지문 반복 → Model-C	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	unknown_unresolved	정지: unknown 실패를 참조 복구로도 조정 축 있는 클래스로 바꾸지 못함	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	harness_deficit	정지: 하네스 결함(모델 아님) — 의존 하류만 막는다 · 해제 = 사람	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	report_status	accepted	리포트 (attempt, dispatch) 가 현재와 같아 판정·재사용에 들어감	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
+runtime-support	status	report_status	stale_report	리포트 (attempt, dispatch) 가 현재와 달라 append 기록만 — 판정·재사용 제외	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
