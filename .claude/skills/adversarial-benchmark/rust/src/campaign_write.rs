@@ -102,7 +102,7 @@ enum Kind {
 }
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
-pub const OPTIONS: [(&str, &str); 108] = [
+pub const OPTIONS: [(&str, &str); 109] = [
     ("--abandon", "value"),
     ("--accept-drift", "flag"),
     ("--active", "flag"),
@@ -131,6 +131,7 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--derive", "value"),
     ("--derived-from", "value"),
     ("--dispose", "append"),
+    ("--echo-rev", "value"),
     ("--emit-slice", "value"),
     ("--ended-utc", "value"),
     ("--escalation-add", "flag"),
@@ -4462,17 +4463,20 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                     pending.repr()
                 ));
             }
-            Some(_) => {
-                // `--rev` is not an option of the owner parser: the rev is always None
-                let want = f
-                    .reslice_pending
-                    .iter()
-                    .find(|(n, _)| n == node)
-                    .map(|(_, v)| shown(Some(v)))
-                    .unwrap_or_default();
-                return transition_refuse(format!(
-                    "reslice echo 의 rev None 가 최신 재배정 rev {want} 보다 낡았다"
-                ));
+            Some((_, pending)) => {
+                // The echo carries the assignment rev the sub applied (report campaign_control_echo.rev, passed as
+                // `--echo-rev`). It converges only when it is at least the latest revision aimed at that sub.
+                let want = int_of(Some(pending)).unwrap_or(0);
+                let have = args
+                    .get("--echo-rev")
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                if !have.is_some_and(|have| have >= want) {
+                    return transition_refuse(format!(
+                        "reslice echo 의 rev {} 가 최신 재배정 rev {} 보다 낡았다",
+                        have.map_or_else(|| "None".to_string(), |n| n.to_string()),
+                        shown(Some(pending))
+                    ));
+                }
             }
         }
     } else if !f.sub_nodes.iter().filter_map(text_of).any(|n| n == node) {
@@ -4487,7 +4491,15 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             &lifecycle_event(
                 "sub_control_echo",
                 utc,
-                vec![("node", py(node)), ("control", py(control))],
+                {
+                    let mut extra = vec![("node", py(node)), ("control", py(control))];
+                    if control == "reslice" {
+                        if let Some(rev) = args.get("--echo-rev").and_then(|s| s.trim().parse::<i64>().ok()) {
+                            extra.push(("rev", integer(rev)));
+                        }
+                    }
+                    extra
+                },
             ),
         )?;
     }

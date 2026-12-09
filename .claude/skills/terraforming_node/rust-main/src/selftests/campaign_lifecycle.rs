@@ -1776,17 +1776,17 @@ fn g_assign(c: &mut Checks) {
         rc != 0,
         String::new,
     );
-    Fx::append(
-        &base,
-        &Fx::event(
-            "sub_control_echo",
-            &[
-                ("node", s("sub1")),
-                ("control", s("reslice")),
-                ("rev", pending.clone()),
-            ],
-        ),
-    );
+    let want_rev = pending.as_i64().unwrap_or(0);
+    let stale = (want_rev - 1).to_string();
+    let (rc, _) = fx.run(&[
+        "--sub-echo", "AS", "--node", "sub1", "--control", "reslice", "--echo-rev", &stale, "--utc", UTC, "--apply",
+    ]);
+    c.ck("★negative control: a reslice echo with an older rev is refused", rc != 0, String::new);
+    let have = want_rev.to_string();
+    let (rc, out) = fx.run(&[
+        "--sub-echo", "AS", "--node", "sub1", "--control", "reslice", "--echo-rev", &have, "--utc", UTC, "--apply",
+    ]);
+    c.ck("reslice echo through the CLI with --echo-rev (the relay's call) is accepted", rc == 0, || out.clone());
     c.ck(
         "reslice echo (rev matches) → reslice unconverged cleared",
         !pv::truthy(g(&fx.fold("AS"), "reslice_pending")) && !fx.line().contains("AS@"),

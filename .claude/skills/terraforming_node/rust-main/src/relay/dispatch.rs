@@ -1807,7 +1807,7 @@ pub fn run_attempt_once(
                 "--apply".into(),
             ];
             if control == "reslice" {
-                args.push("--rev".into());
+                args.push("--echo-rev".into());
                 args.push(py_str(g(&echo, "rev")));
             }
             let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();

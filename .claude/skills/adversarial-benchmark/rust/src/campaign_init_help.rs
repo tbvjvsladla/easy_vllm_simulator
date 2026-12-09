@@ -27,7 +27,7 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--summary-testlog PATH] [--answer-query CAMP_ID]
                         [--query-decision {keep}] [--sub-echo CAMP_ID]
                         [--control {suspend,resume,close,abandon,reslice}]
-                        [--sub-unconverged-accept CAMP_ID]
+                        [--echo-rev REV] [--sub-unconverged-accept CAMP_ID]
                         [--lifecycle [CAMP_ID]] [--phase-set PHASE]
                         [--node NODE] [--state STATE]
                         [--proof-predicate PROOF_PREDICATE] [--proof-ok]
@@ -170,6 +170,8 @@ options:
   --sub-echo CAMP_ID    서브가 자기 인스턴스에서 보류/재개했다는 echo 기록 · --node --control
                         --utc
   --control {suspend,resume,close,abandon,reslice}
+  --echo-rev REV        reslice echo 가 되받은 서브 배정 rev · 최신 재배정 rev 이상이면
+                        수렴
   --sub-unconverged-accept CAMP_ID
                         종결된 캠페인의 서브 미도달을 사람이 수용(purge 게이트 탈출구) · --node
                         --approved-by --utc
