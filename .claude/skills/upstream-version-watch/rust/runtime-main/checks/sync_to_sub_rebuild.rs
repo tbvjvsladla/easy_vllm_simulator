@@ -174,3 +174,26 @@ fn the_rebuild_runs_after_the_transaction_and_its_failure_exits_14() {
     let dry = source.find("if [ \"$MODE\" = \"dryrun\" ]; then").expect("dry-run block");
     assert!(source[dry..].find("plan_sub_rebuild \"$t\" 1").is_some(), "the dry-run previews the rebuild");
 }
+
+/// Bash runs top to bottom: a function used by the dry-run preview must be defined above that call. The first version
+/// defined these after the preview loop, and every live dry-run printed `plan_sub_rebuild: command not found`
+/// (camp-26120915 · the extracted-function tests above could not see it).
+#[test]
+fn every_rebuild_function_is_defined_above_its_first_call() {
+    let source = script_source();
+    let lines: Vec<&str> = source.lines().collect();
+    for name in ["overlay_changed_crates", "sub_rebuild_scripts", "plan_sub_rebuild", "run_sub_rebuild"] {
+        let def = lines
+            .iter()
+            .position(|l| l.starts_with(&format!("{name}()")))
+            .unwrap_or_else(|| panic!("{name} is not defined"));
+        let first_call = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| *i != def && l.contains(name) && !l.trim_start().starts_with('#'))
+            .map(|(i, _)| i)
+            .find(|i| *i > 0)
+            .unwrap();
+        assert!(def < first_call, "{name} defined at line {} but used at line {}", def + 1, first_call + 1);
+    }
+}

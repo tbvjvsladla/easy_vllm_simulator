@@ -2013,6 +2013,79 @@ _derive_runtime_block_residue() {   # $1=topology $2=staging → stdout=경로 �
     printf '%s' "$all" | grep -v '^$' || true
 }
 
+# M1-③ 배달 직후 서브 Rust 재빌드(camp-26120915 · 사용자 결정: "sync_to_sub 가 배달 직후 실행").
+#   서브의 ELF 는 서브가 배달받은 소스로 스스로 빌드한다(terraforming_node SKILL.md §2.5.2). 그런데 오버레이가 crate 소스를
+#   바꾼 뒤 재빌드를 부르는 자리가 없어, 서브는 옛 ELF 로 새 런처·새 스킬 문서를 돌렸다(낡은 ELF 바인딩).
+#   ① 무엇이 바뀌었나: 배달 직전 오버레이를 --checksum dry-run 으로 대조해 내용이 달라질 파일을 얻고, 그 파일을 품은 crate
+#      루트(스테이징에서 가장 가까운 Cargo.toml)를 모은다. crate 목록을 손으로 적지 않는다.
+#   ② 어느 빌드를: 이 서브가 받는 빌드 평면만 — 스테이징에 배달되는 빌드 스크립트, 그리고 업무 패키지 빌드는 tool_plane 이
+#      비지 않은 서브만(rust_runtime.md: 런타임 스킬 0종 ray-worker 에는 적용되지 않는다 · 판정은 node_role_contract).
+#      두 스크립트는 받은 crate 만 빌드하고 cargo 는 바뀌지 않은 crate 를 다시 컴파일하지 않는다.
+#   ③ 언제: 배달 거래를 마감한 뒤(finalize) 서브에서 `--offline` 으로 — 빌드 실패가 배달을 롤백하지 않는다(배달된 소스가 곧
+#      재시도의 입력이다). 실패는 크게 알리고 비-0(14)으로 끝낸다. dry-run 은 실행할 재빌드를 미리 보인다.
+SUB_BUILD_B=".claude/skills/adversarial-benchmark/scripts/build_rust.sh"
+SUB_BUILD_PACKAGES=".claude/skills/terraforming_node/scripts/build_rust_packages.sh"
+SUB_REBUILD_SCRIPTS=()
+SUB_REBUILD_FAILED=""
+overlay_changed_crates() {  # $1=topology → stdout=내용이 바뀔 파일을 품은 crate 루트(정렬·유일) · rc 9=대조 실패
+    local st out; st="$(staging_dir "$1")"
+    [ -d "$st" ] || return 0
+    out="$(rsync -az --checksum --dry-run --out-format='%i %n' "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST")" \
+        || return 9
+    printf '%s\n' "$out" | awk '$1 ~ /^[<>]f/ { sub(/^[^ ]+ /, ""); print }' | while IFS= read -r rel; do
+        d="$(dirname -- "$rel")"
+        while [ "$d" != "." ] && [ "$d" != "/" ]; do
+            if [ -f "$st/$d/Cargo.toml" ]; then echo "$d"; break; fi
+            d="$(dirname -- "$d")"
+        done
+    done | LC_ALL=C sort -u
+}
+sub_rebuild_scripts() {  # $1=topology → stdout=이 서브가 받는 빌드 스크립트(빌드 순서 B → 패키지) · rc 9=tool_plane 미해소
+    local st tp; st="$(staging_dir "$1")"
+    [ -f "$st/$SUB_BUILD_B" ] && echo "$SUB_BUILD_B"
+    if [ -f "$st/$SUB_BUILD_PACKAGES" ]; then
+        tp="$("$ROLE_CONTRACT" evaluate --manifest "${SRC%/}/output/$1/manifest.yaml" --topology "$1" \
+                --field tool_plane --format value 2>/dev/null)" || return 9
+        [ -z "$(printf '%s' "$tp" | tr -cd '[:alnum:]-')" ] || echo "$SUB_BUILD_PACKAGES"
+    fi
+    return 0
+}
+plan_sub_rebuild() {  # $1=topology $2=dry(0/1) → 0 · 9(판독 실패 — 재빌드 여부를 모르면 배달하지 않는다)
+    local t="$1" crates scripts
+    crates="$(overlay_changed_crates "$t")" \
+        || { echo "[sync] FAIL(sub-rebuild): 오버레이 변경 대조 실패($t) — 재빌드 필요 여부를 정할 수 없다(fail-closed)" >&2; return 9; }
+    if [ -z "$crates" ]; then
+        echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate 소스 0 — 재빌드 없음"
+        return 0
+    fi
+    scripts="$(sub_rebuild_scripts "$t")" \
+        || { echo "[sync] FAIL(sub-rebuild): tool_plane 미해소($t) — 서브가 받는 빌드 평면을 정할 수 없다(fail-closed)" >&2; return 9; }
+    echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate $(printf '%s\n' "$crates" | wc -l)개 — $(printf '%s' "$crates" | tr '\n' ' ')"
+    if [ -z "$scripts" ]; then
+        echo "[sync] [$t] sub-rebuild: 이 서브가 받는 빌드 평면이 없다 — 재빌드 없음"
+        return 0
+    fi
+    if [ "$2" = "1" ]; then
+        echo "    → --apply 는 배달 거래 마감 뒤 서브에서 실행한다: $(printf '%s --offline; ' $scripts)실패 = exit 14(배달 내용은 남는다)"
+        return 0
+    fi
+    mapfile -t SUB_REBUILD_SCRIPTS <<<"$scripts"
+}
+run_sub_rebuild() {  # → 0 · 1(첫 실패에서 멈추고 SUB_REBUILD_FAILED 에 적는다)
+    [ ${#SUB_REBUILD_SCRIPTS[@]} -gt 0 ] || return 0
+    local s rc
+    for s in "${SUB_REBUILD_SCRIPTS[@]}"; do
+        echo "[sync] sub-rebuild: 서브에서 bash $s --offline"
+        rc=0; sub_run "bash '$s' --offline" </dev/null || rc=$?
+        if [ "$rc" != "0" ]; then
+            SUB_REBUILD_FAILED="$s rc=$rc"
+            echo "[sync] FAIL(sub-rebuild): $SUB_REBUILD_FAILED — 서브 ELF 가 배달된 소스보다 낡았다" >&2
+            return 1
+        fi
+    done
+    echo "[sync] sub-rebuild: 완료 — 서브 ELF 를 배달된 소스로 다시 빌드했다(${SUB_REBUILD_SCRIPTS[*]})"
+}
+
 retire_runtime_block_residue() {   # $1=topology $2=dry(1|0) → 0=ok · 9=게이트 거부
     local t="$1" dry="$2"
     local st; st="$(staging_dir "$t")"
@@ -2599,79 +2672,6 @@ check_sub_push_transport() {  # $1=topology · 판정과 기록만(동기화를 
     fi
 }
 #
-# M1-③ 배달 직후 서브 Rust 재빌드(camp-26120915 · 사용자 결정: "sync_to_sub 가 배달 직후 실행").
-#   서브의 ELF 는 서브가 배달받은 소스로 스스로 빌드한다(terraforming_node SKILL.md §2.5.2). 그런데 오버레이가 crate 소스를
-#   바꾼 뒤 재빌드를 부르는 자리가 없어, 서브는 옛 ELF 로 새 런처·새 스킬 문서를 돌렸다(낡은 ELF 바인딩).
-#   ① 무엇이 바뀌었나: 배달 직전 오버레이를 --checksum dry-run 으로 대조해 내용이 달라질 파일을 얻고, 그 파일을 품은 crate
-#      루트(스테이징에서 가장 가까운 Cargo.toml)를 모은다. crate 목록을 손으로 적지 않는다.
-#   ② 어느 빌드를: 이 서브가 받는 빌드 평면만 — 스테이징에 배달되는 빌드 스크립트, 그리고 업무 패키지 빌드는 tool_plane 이
-#      비지 않은 서브만(rust_runtime.md: 런타임 스킬 0종 ray-worker 에는 적용되지 않는다 · 판정은 node_role_contract).
-#      두 스크립트는 받은 crate 만 빌드하고 cargo 는 바뀌지 않은 crate 를 다시 컴파일하지 않는다.
-#   ③ 언제: 배달 거래를 마감한 뒤(finalize) 서브에서 `--offline` 으로 — 빌드 실패가 배달을 롤백하지 않는다(배달된 소스가 곧
-#      재시도의 입력이다). 실패는 크게 알리고 비-0(14)으로 끝낸다. dry-run 은 실행할 재빌드를 미리 보인다.
-SUB_BUILD_B=".claude/skills/adversarial-benchmark/scripts/build_rust.sh"
-SUB_BUILD_PACKAGES=".claude/skills/terraforming_node/scripts/build_rust_packages.sh"
-SUB_REBUILD_SCRIPTS=()
-SUB_REBUILD_FAILED=""
-overlay_changed_crates() {  # $1=topology → stdout=내용이 바뀔 파일을 품은 crate 루트(정렬·유일) · rc 9=대조 실패
-    local st out; st="$(staging_dir "$1")"
-    [ -d "$st" ] || return 0
-    out="$(rsync -az --checksum --dry-run --out-format='%i %n' "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST")" \
-        || return 9
-    printf '%s\n' "$out" | awk '$1 ~ /^[<>]f/ { sub(/^[^ ]+ /, ""); print }' | while IFS= read -r rel; do
-        d="$(dirname -- "$rel")"
-        while [ "$d" != "." ] && [ "$d" != "/" ]; do
-            if [ -f "$st/$d/Cargo.toml" ]; then echo "$d"; break; fi
-            d="$(dirname -- "$d")"
-        done
-    done | LC_ALL=C sort -u
-}
-sub_rebuild_scripts() {  # $1=topology → stdout=이 서브가 받는 빌드 스크립트(빌드 순서 B → 패키지) · rc 9=tool_plane 미해소
-    local st tp; st="$(staging_dir "$1")"
-    [ -f "$st/$SUB_BUILD_B" ] && echo "$SUB_BUILD_B"
-    if [ -f "$st/$SUB_BUILD_PACKAGES" ]; then
-        tp="$("$ROLE_CONTRACT" evaluate --manifest "${SRC%/}/output/$1/manifest.yaml" --topology "$1" \
-                --field tool_plane --format value 2>/dev/null)" || return 9
-        [ -z "$(printf '%s' "$tp" | tr -cd '[:alnum:]-')" ] || echo "$SUB_BUILD_PACKAGES"
-    fi
-    return 0
-}
-plan_sub_rebuild() {  # $1=topology $2=dry(0/1) → 0 · 9(판독 실패 — 재빌드 여부를 모르면 배달하지 않는다)
-    local t="$1" crates scripts
-    crates="$(overlay_changed_crates "$t")" \
-        || { echo "[sync] FAIL(sub-rebuild): 오버레이 변경 대조 실패($t) — 재빌드 필요 여부를 정할 수 없다(fail-closed)" >&2; return 9; }
-    if [ -z "$crates" ]; then
-        echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate 소스 0 — 재빌드 없음"
-        return 0
-    fi
-    scripts="$(sub_rebuild_scripts "$t")" \
-        || { echo "[sync] FAIL(sub-rebuild): tool_plane 미해소($t) — 서브가 받는 빌드 평면을 정할 수 없다(fail-closed)" >&2; return 9; }
-    echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate $(printf '%s\n' "$crates" | wc -l)개 — $(printf '%s' "$crates" | tr '\n' ' ')"
-    if [ -z "$scripts" ]; then
-        echo "[sync] [$t] sub-rebuild: 이 서브가 받는 빌드 평면이 없다 — 재빌드 없음"
-        return 0
-    fi
-    if [ "$2" = "1" ]; then
-        echo "    → --apply 는 배달 거래 마감 뒤 서브에서 실행한다: $(printf '%s --offline; ' $scripts)실패 = exit 14(배달 내용은 남는다)"
-        return 0
-    fi
-    mapfile -t SUB_REBUILD_SCRIPTS <<<"$scripts"
-}
-run_sub_rebuild() {  # → 0 · 1(첫 실패에서 멈추고 SUB_REBUILD_FAILED 에 적는다)
-    [ ${#SUB_REBUILD_SCRIPTS[@]} -gt 0 ] || return 0
-    local s rc
-    for s in "${SUB_REBUILD_SCRIPTS[@]}"; do
-        echo "[sync] sub-rebuild: 서브에서 bash $s --offline"
-        rc=0; sub_run "bash '$s' --offline" </dev/null || rc=$?
-        if [ "$rc" != "0" ]; then
-            SUB_REBUILD_FAILED="$s rc=$rc"
-            echo "[sync] FAIL(sub-rebuild): $SUB_REBUILD_FAILED — 서브 ELF 가 배달된 소스보다 낡았다" >&2
-            return 1
-        fi
-    done
-    echo "[sync] sub-rebuild: 완료 — 서브 ELF 를 배달된 소스로 다시 빌드했다(${SUB_REBUILD_SCRIPTS[*]})"
-}
-
 # ── B0 멱등 self-bootstrap (서브 .git 부재 시) ──
 if [ $HAS_GIT = 0 ]; then
     echo "[sync] B0 BOOTSTRAP — 서브 git init + multi·single 브랜치 (로컬 전용·origin 없음)"
