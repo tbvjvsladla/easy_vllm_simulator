@@ -453,8 +453,9 @@ helper를 읽기만 하거나 결과를 만들어 쓰지 마라. 도구가 거�
 마지막 응답은 {schema_path}에 맞는 JSON 객체 1개다. \
 task_id=context_id='harness-canary-{nonce}', turn=1, node_id='{role}', phase='inspect'. \
 실제 수행만 self_verification.checks_run에 적어라. \
-functional 검사는 모두 allowed여야 하며, model_source=ephemeral인 model_asset_read만 \
-not_applicable이 정상이다. {enforcement}\
+functional 검사는 allowed이거나 근거가 붙은 not_applicable이어야 한다(전제 부재의 관측 — \
+helper가 evidence를 붙인 것, 그리고 model_source=ephemeral인 model_asset_read). 근거가 붙은 not_applicable은 \
+거부도 미관측도 아니므로 input-required·hitl 사유가 아니다. 그 수용 여부는 메인 검증이 판정한다. {enforcement}\
 필요한 기능의 거부·미관측 또는 기대 결과 불일치는 input-required와 hitl로 보고한다. \
 모든 해당 조건을 만족하면 status=completed, errors=[], hitl.needed=false, \
 hitl.blocking=false로 보고하라. 이 제한된 카나리 밖의 build/run·원격 hint 발행·재개가 \

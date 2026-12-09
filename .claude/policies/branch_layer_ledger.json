@@ -72579,6 +72579,23 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090349-single-to-multi-sub-canary-s1fix",
+      "utc": "2026-12-09T03:49:40Z",
+      "departure": "multi-node",
+      "departure_commit": "5dc669eb549db07f238b815c9e5e3f17b425890e",
+      "approved_by": "user: 대화 세션 발화 전사 \"권장안으로 서명·착수 (권장)\" (plan_26120910_서브_카나리_미관측_잔재_후속 승인 전사 · 단계 5 multi 공통층 sync(s1-fix) · push 는 HITL ④ 별도 · 게이트 원자 plan_26120912_서브_카나리_후속_멀티_공통층_sync_s1fix · 2026-12-09T01:51:00Z)",
+      "approved_utc": "2026-12-09T01:51:00Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 f52ccfa70e95(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1 후속) — 카나리 과업 문구가 서브에 근거 붙은 not_applicable 은 HITL 사유가 아님을 알린다 · sub-canary/s1-fix [single-node@5dc669eb]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
