@@ -9,8 +9,9 @@ fn repo() -> PathBuf {
 }
 
 const OPERATIONAL_EXT: &[&str] = &["sh", "rs", "toml", "json", "tsv", "yaml", "yml", "ts", "py"];
-/// Registries that name an owner without running it: the code table records the dev tool's own report word.
-const REGISTRIES: &[&str] = &[".claude/rules/codes.tsv"];
+/// Registries that name an owner without running it: the code table records the dev tool's own report word, and the
+/// branch-sync ledger lists every synced path (this crate's included) as a record of what moved, not as an invocation.
+const REGISTRIES: &[&str] = &[".claude/rules/codes.tsv", ".claude/policies/branch_layer_ledger.json"];
 const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "worktrees", "campaign-inject"];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

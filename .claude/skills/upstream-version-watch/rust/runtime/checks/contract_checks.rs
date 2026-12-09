@@ -1997,16 +1997,17 @@ fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged(
     assert!(up.contains("COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU=\"$SERVE_TIME_GMU\" SERVE_TIME_GMU_SOURCE=\"$SERVE_TIME_GMU_SOURCE\")"));
     assert!(!up.contains("gpu-memory-utilization 0.9"), "no literal gmu in the launcher");
 
-    // the rendered compose carries the template's shim byte for byte
+    // The shim's source is the tracked single compose template the renderer reads (common layer, present on both
+    // checkouts; `output/single/` is a single-only render). The renderer replaces only `{{ KEY }}` placeholders, so a
+    // block without one reaches every rendered single compose byte for byte.
     let tpl = read(".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml");
-    let rendered = read("output/single/docker-compose.yaml");
     let block = |t: &str| t[at(t, "configs:\n  serve_time_gmu:")..].to_string();
-    assert_eq!(block(&tpl), block(&rendered), "re-render the single compose");
-    assert!(rendered.contains("      BASH_ENV:\n    configs:\n      - source: serve_time_gmu\n        target: /serve_time_gmu.sh\n"));
+    assert!(!block(&tpl).contains("{{"), "the shim block carries no render placeholder");
+    assert!(tpl.contains("      BASH_ENV:\n    configs:\n      - source: serve_time_gmu\n        target: /serve_time_gmu.sh\n"));
 
     // the shim as the container shell sees it (compose interpolation applied by hand), with a stand-in `vllm`
     let shim_of = |gmu: &str| -> String {
-        block(&rendered)
+        block(&tpl)
             .lines()
             .skip(3)
             .map(|l| l.strip_prefix("      ").unwrap_or(l))
