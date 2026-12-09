@@ -31,6 +31,8 @@ pub const STALL_ROUNDS: usize = 2;
 /// (live 2026-12-09: median TPOT 76.4467 → 76.4463 ms read as 13.08 → 13.09 tok/s, a "gain" of 0.0765 %).
 pub const BAND_RULE: &str =
     "gain_pct > max(candidate.repro_band_pct, incumbent.repro_band_pct, 100·value_resolution/incumbent.value)";
+/// The relative margin on one reporting quantum (float subtraction error is ~1e-15 relative; a second quantum is +100 %).
+pub const QUANTUM_MARGIN: f64 = 1e-6;
 /// The metric whose reporting resolution the judge knows without a declaration (the repeat axis band metric).
 pub const RESOLVED_METRIC: &str = crate::repeat_axis::BAND_METRIC;
 /// The blackbox event kind a thermal-watchdog kill is recorded as (lane B emits `thermal_kill{soc_c,model,...}`).
@@ -178,7 +180,9 @@ pub fn judge_stall(input: &Value) -> Result<Value, String> {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         (a, b) => a.or(b),
                     };
-                    let floor = resolution.map(|r| r * 100.0 / incumbent.value);
+                    // One quantum computed by subtraction can land a hair above or below `r` (13.09 − 13.08 < 0.01, but
+                    // 0.31 − 0.30 > 0.01): the floor carries a relative margin far above that error and far below a second quantum.
+                    let floor = resolution.map(|r| r * (1.0 + QUANTUM_MARGIN) * 100.0 / incumbent.value);
                     let threshold = band.max(incumbent.band).max(floor.unwrap_or(0.0));
                     let updated = gain > threshold;
                     let row = json!({"id": id, "eligible": true, "updated": updated,
@@ -533,6 +537,9 @@ mod tests {
             .unwrap();
         assert_eq!(out["rounds"][1]["improved"], false, "{}", out["rounds"][1]);
         assert_eq!(out["verdict"], "bench_stall");
+        // a one-quantum step whose float difference exceeds the quantum (0.31 − 0.30 > 0.01) is still one step
+        let out = judge_stall(&input("weak", vec![vec![full("a", 0.30, 0.0)], vec![full("b", 0.31, 0.0)]])).unwrap();
+        assert_eq!(out["rounds"][1]["improved"], false, "{}", out["rounds"][1]);
         // two quanta clear the floor
         let out = judge_stall(&input("weak", vec![vec![full("a", 13.08, 0.0)], vec![full("b", 13.10, 0.0)]])).unwrap();
         assert_eq!(out["rounds"][1]["improved"], true);
