@@ -701,8 +701,10 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
         Some(dv(vec![
             ("cuda", sv("130")),
             ("manylinux", sv("manylinux_2_35")),
+            ("asset_name", sv("vllm-0.18.0+cu130-cp38-abi3-manylinux_2_35_aarch64.whl")),
         ])),
     );
+    wheel_label_self_test(&skill_root.join("templates").join("Dockerfile.template"), &man, &res_whl)?;
     let cases = [
         (
             "Dockerfile.source-build.template",
@@ -990,4 +992,51 @@ pub(crate) fn self_test(scripts: &Path) -> i32 {
             1
         }
     }
+}
+
+/// The wheel URL's local label comes from the resolved asset name: `+cuNNN` when the asset carries one, empty for an
+/// upstream default variant (v0.35.0 ships `vllm-0.35.0-cp38-abi3-…` with no cu label), and an unreadable name fails.
+fn wheel_label_self_test(tpath: &Path, man: &V, res_cu: &V) -> R {
+    let out = render(tpath, man, res_cu, false).map_err(raised)?;
+    req(
+        out.contains("ARG VLLM_WHEEL_LOCAL=+cu130\n"),
+        "wheel label: +cu130 자산이 VLLM_WHEEL_LOCAL=+cu130 으로 렌더되지 않았다".to_string(),
+    )?;
+    let res_default = res_of(
+        "0.35.0",
+        "2.14.0",
+        "26.09-py3",
+        "13.4.1.012",
+        "wheel",
+        None,
+        Some(dv(vec![
+            ("manylinux", sv("manylinux_2_28")),
+            ("asset_name", sv("vllm-0.35.0-cp38-abi3-manylinux_2_28_aarch64.whl")),
+        ])),
+    );
+    let out = render(tpath, man, &res_default, false).map_err(raised)?;
+    req(
+        out.contains("ARG VLLM_WHEEL_LOCAL=\n") && !out.contains("+cu${"),
+        "wheel label: 기본 변종 자산이 빈 VLLM_WHEEL_LOCAL 로 렌더되지 않았다".to_string(),
+    )?;
+    let ctx = crate::render_template::build_context(man, &res_default, false).map_err(raised)?;
+    req(
+        ctx.iter().any(|(k, v)| *k == "IMAGE_TAG" && v == "0.35.0-cu134-aarch64-wheel"),
+        "wheel label: 기본 변종의 IMAGE_TAG cu 가 NGC cuda(134)에서 오지 않았다".to_string(),
+    )?;
+    let res_bad = res_of(
+        "0.35.0",
+        "2.14.0",
+        "26.09-py3",
+        "13.4.1.012",
+        "wheel",
+        None,
+        Some(dv(vec![("asset_name", sv("vllm-0.34.0-cp38-abi3-manylinux_2_28_aarch64.whl"))])),
+    );
+    req(
+        render(tpath, man, &res_bad, false).is_err(),
+        "wheel label: 버전이 다른 자산 이름이 거부되지 않았다".to_string(),
+    )?;
+    eprintln!("[render] wheel label self-test OK — +cu130 · 기본 변종(빈 라벨 · IMAGE_TAG cu=NGC) · 엇갈린 자산 거부");
+    Ok(())
 }
