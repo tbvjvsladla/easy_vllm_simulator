@@ -12,7 +12,7 @@
   Docker 스모크는 아래 [Docker 빌드와 스모크](#docker-빌드와-스모크)의 진입점을 사용한다.
   모델 경로는 `configs/<config_name>.yaml`의 `model:`(/app/models/<벤더>/<모델>)에 있고, docker-compose가 NAS를 /app/models로 마운트.
 - NGC 태그 프로빙은 고정 시작점이 없다 — `--start`/`--candidates` 를 주지 않으면 레지스트리(`nvcr.io` tags/list)의 `YY.MM-py3` 태그를 최신순으로 최대 `--months` 개 탐색한다(목록 판독 불가 = exit 5).
-- 실패 재조정의 횟수 상한 키는 없다 — 정지는 같은 실패 지문 재출현(`upstream_same_failure`)이다(`references/failure-recovery.md` §1).
+- 재조정 루프에는 횟수 상한이 없다. 같은 승인 안에서 같은 실패 지문이 다시 나오면 멈춘다(`scripts/upstream_same_failure.sh` · `failure-recovery.md` §1).
 
 **하드 제약**: `configs/<config_name>.yaml`의 모델이 NAS 경로에 없으면 **다운로드하지 말고 중단·보고**.
 

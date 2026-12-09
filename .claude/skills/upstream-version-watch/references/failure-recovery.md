@@ -6,10 +6,12 @@
 
 ## 1. requirements-fixable (exit 0)
 
-**Loop-Until-Done** — (조정 → 재빌드 → 스모크)를 스모크 통과까지 반복한다.
-정지는 횟수 cap 이 아니라 **내용 신호**다(2026-12-09 · plan_26120919): 사람 '업데이트' 승인 1회 안에서 **같은 실패 지문**
-(reason + 핵심 로그 서명)이 다시 나오면 `upstream_same_failure` 로 멈추고 **Model-C(HITL)** 로 간다(무한루프 금지 · 같은 시도의 반복이
-아니면 진척이다). HITL ③ 은 사람이다.
+**Loop-Until-Done** — 사람의 "업데이트" 승인 1회 안에서 (조정 → 재빌드 → 스모크)를 스모크 통과까지 자율 반복한다.
+멈춤은 횟수가 아니라 **같은 실패의 재출현**이다(plan_26120919 · 횟수 상한 ✗). 실패마다
+`scripts/upstream_same_failure.sh --classify <classify_failure 출력> --log <로그> --ledger <승인별 jsonl> --approval <승인 id> --utc <UTC> --record`
+로 지문을 원장에 남긴다. 지문 = 분류 reason + 핵심 로그 서명(매치 시그니처의 줄, 미매칭이면 예외 머리 줄을 시각·주소·pid·경로
+디렉터리만 결정론으로 걷어낸 것). 같은 승인 안에서 같은 지문이 다시 나오면 `stop_reason: upstream_same_failure` →
+**Model-C(HITL)**. 새 지문이면 다음 조정으로 간다. 스모크 결과 확인(HITL ③)은 루프와 무관하게 사람이다.
 
 전형: 누락 build 의존(`ModuleNotFoundError: setuptools_rust`), 상한 미적용 패키지(천장 원장 대상),
 cu-마이너 forward-compat 신호. 재발 방지가 가능하면 근거·적용 vLLM 범위와 함께 `.claude/policies/requirements_ceiling_ledger.json` 에 천장을 추가해 **예방 이전**한다(regen 이 대상 버전마다 duplicate/withdrawn/applied 로 재판정).

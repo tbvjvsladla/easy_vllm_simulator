@@ -57,7 +57,7 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 
 | 신호 | owner/경로 | gate·출구 |
 |---|---|---|
-| requirements-fixable | upstream failure recovery | 조정→재빌드→S3, `reconciliation_cap` 소진 시 Model-C |
+| requirements-fixable | upstream failure recovery | 사람 업데이트 승인 1회 안에서 조정→재빌드→S3 자율 반복, 같은 실패 지문(reason + 핵심 로그 서명) 재출현 = `upstream_same_failure` → Model-C(`upstream_same_failure.sh` · 횟수 상한 ✗) |
 | source-build-class | upstream `references/source-build.md` | ABI 증거→HITL→동결→clean build→S3 |
 | NGC base mismatch | `resolve_ngc_tag.sh` + source-build owner | 후보 헤더/로그 증거→HITL→해소값 override→S3 |
 | stock-구조적-불가 | upstream arch variant owner | 아래 사다리·증거·승인 후 S3 |

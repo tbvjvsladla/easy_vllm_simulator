@@ -311,3 +311,14 @@ path = "src/bin/native_wheelhouse.rs"
 name = "wheelhouse_checks"
 path = "checks/wheelhouse_checks.rs"
 
+# The same-failure comparator of the reconciliation loop (plan_26120919 D): classifier reason + normalized core log signature
+# through the common fingerprint principle; a repeat inside one approval is upstream_same_failure → Model-C.
+[[bin]]
+name = "upstream_same_failure"
+path = "src/bin/upstream_same_failure.rs"
+
+# Unit + replay checks of the comparator over recorded vLLM logs (checks/data/same_failure/).
+[[test]]
+name = "same_failure_checks"
+path = "checks/same_failure_checks.rs"
+

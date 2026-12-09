@@ -1,0 +1,23 @@
+[package]
+name = "campaign-inject"
+version = "0.1.0"
+edition = "2021"
+description = "Dev-only fault injection for the live (b)/(c) stages of plan_26120919: appends provenance=injected lines (a repeated failure fingerprint, a stale report replay, a harness deficit). No launcher; no operational path calls it."
+publish = false
+# `tests/` is a scratch name in this repository; integration checks live in `checks/`.
+autotests = false
+
+[lib]
+name = "campaign_inject"
+path = "src/lib.rs"
+
+[[bin]]
+name = "campaign_inject"
+path = "src/main.rs"
+
+[[test]]
+name = "isolation_checks"
+path = "checks/isolation_checks.rs"
+
+[dependencies]
+agent-runtime-support = { path = "../runtime-support" }

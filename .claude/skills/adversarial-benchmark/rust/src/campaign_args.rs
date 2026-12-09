@@ -32,7 +32,7 @@ pub enum K {
 /// Every option string of the original parser in `add_argument` order (the order argparse lists ambiguous matches in).
 pub type Table = [(&'static str, K, &'static [&'static str])];
 
-pub const ACTIONS: [(&str, K, &[&str]); 126] = [
+pub const ACTIONS: [(&str, K, &[&str]); 127] = [
     ("-h", K::Help, &[]),
     ("--help", K::Help, &[]),
     ("--active", K::Flag, &[]),
@@ -162,6 +162,8 @@ pub const ACTIONS: [(&str, K, &[&str]); 126] = [
             "checkpoint",
             "resume",
             "invalidate",
+            "heartbeat",
+            "blocked",
         ],
     ),
     ("--dispatch-kind", K::Value, &["initial", "rotation", "approval"]),
@@ -176,6 +178,7 @@ pub const ACTIONS: [(&str, K, &[&str]); 126] = [
     ("--stop-reason", K::Value, &[]),
     ("--best-so-far", K::Value, &[]),
     ("--declared-input", K::Value, &[]),
+    ("--digest", K::Value, &[]),
     ("--migrate", K::Flag, &[]),
 ];
 

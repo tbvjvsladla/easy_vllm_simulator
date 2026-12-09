@@ -985,6 +985,8 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         agent_runtime_support::serde_json::from_str::<agent_runtime_support::serde_json::Value>(&raw)
     {
         problems.extend(crate::campaign_identity::concurrent_cell_reasons(&value));
+        // plan_26120919 D6: the blocking edges name assigned cells and form no cycle.
+        problems.extend(crate::campaign_cell_flow::dependency_reasons(&value));
     }
     let cells_dir = campaign_path
         .parent()

@@ -44,7 +44,7 @@ pub const MIGRATION_JOURNEY_KIND: &str = "identity_migrated";
 pub const DISPATCH_KINDS: [&str; 5] = ["initial", "rotation", "approval", "resume", "migration"];
 /// Kinds a caller may ask `--identity-op dispatch` for; `resume` and `migration` have their own operations.
 pub const CALLER_DISPATCH_KINDS: [&str; 3] = ["initial", "rotation", "approval"];
-pub const IDENTITY_OPS: [&str; 9] = [
+pub const IDENTITY_OPS: [&str; 11] = [
     "show",
     "dispatch",
     "receipt",
@@ -54,6 +54,8 @@ pub const IDENTITY_OPS: [&str; 9] = [
     "checkpoint",
     "resume",
     "invalidate",
+    "heartbeat",
+    "blocked",
 ];
 
 /// The render knob tuple of a receipt key, in order: the explorer's own fingerprint declaration
@@ -91,7 +93,7 @@ fn read_jsonl(path: &Path) -> R<Vec<Value>> {
     Ok(out)
 }
 
-fn append_jsonl(path: &Path, entry: &Value) -> R<()> {
+pub(crate) fn append_jsonl(path: &Path, entry: &Value) -> R<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Stop::Refuse(e.to_string()))?;
     }
@@ -238,6 +240,8 @@ pub fn fold(events: &[Value]) -> Result<Identity, String> {
                 other => return Err(format!("{index}:report 의 report_status {other:?} 가 어휘 밖이다")),
             },
             "axis_rejected" => id.rejected_axes.push(event.clone()),
+            // An observation line (campaign_cell_flow): it moves no counter and opens or closes nothing.
+            "heartbeat" => {}
             "checkpoint" => id.checkpoint = Some(event.clone()),
             "resume" => {
                 let a = number("attempt")?;
@@ -723,7 +727,7 @@ pub fn op_identity(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse(format!("--identity-op {op:?} 는 {IDENTITY_OPS:?} 밖이다"));
     }
     let Some((base, camp)) = crate::campaign_write::writer_target_pub(ctx, args.get("--campaign-id"))? else {
-        if op == "show" {
+        if op == "show" || op == "blocked" {
             return refuse("활성 캠페인이 없다(_bootstrap) — 셀 식별자는 캠페인 안에만 있다");
         }
         io.warn("[campaign_init] no-op — ACTIVE=_bootstrap (캠페인 밖에서는 상태를 쓰지 않는다)");
@@ -734,8 +738,14 @@ pub fn op_identity(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if !assigned_cells(&fields, None).iter().any(|c| *c == cell) {
         return refuse(format!("셀 {cell:?} 은 {camp} 의 배정(assignments)에 없다"));
     }
+    if op == "blocked" {
+        return crate::campaign_cell_flow::op_blocked(&base, &decl, &cell, io);
+    }
     if op != "show" {
         crate::campaign_write::guard_identity_write(ctx, &base, true)?;
+    }
+    if op == "heartbeat" {
+        return crate::campaign_cell_flow::op_heartbeat(ctx, &base, &decl, &cell, args, io, &append_jsonl);
     }
     let (_, id) = folded(&base, &cell)?;
     let path = ledger_path(&base, &cell);
@@ -753,6 +763,8 @@ pub fn op_identity(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                     "--dispatch-kind {kind:?} 는 {CALLER_DISPATCH_KINDS:?} 밖이다(resume·migration 은 자기 연산이 올린다)"
                 ));
             }
+            // A hand-off to a cell on the downstream path of an open harness deficit is refused (plan_26120919 D6).
+            crate::campaign_cell_flow::refuse_if_blocked(&base, &decl, &cell)?;
             let utc = utc()?;
             let entry = json!({"event": "dispatch", "identity_v": IDENTITY_V, "cell_id": cell, "dispatch_kind": kind,
                 "attempt": id.attempt, "dispatch": id.dispatch + 1, "utc": utc, "writer": "campaign_init"});

@@ -7,6 +7,7 @@
 
 pub mod cli;
 pub mod core;
+pub mod cell_flow;
 pub mod dispatch;
 pub mod pv;
 pub mod selftest;

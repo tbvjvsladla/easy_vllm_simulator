@@ -67,13 +67,14 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--hint-approve] [--cells A,B] [--approved-by TEXT]
                         [--source declaration-popup|publish-popup] [--utc UTC]
                         [--resume-brief] [--identity CELL]
-                        [--identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate}]
+                        [--identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}]
                         [--dispatch-kind {initial,rotation,approval}]
                         [--receipt-inputs PATH] [--receipt-key KEY]
                         [--result {PASS,FAIL}] [--failure-class CLASS]
                         [--attempt N] [--dispatch N] [--axis AXIS]
                         [--direction {up,down}] [--stop-reason REASON]
                         [--best-so-far PATH] [--declared-input K=V]
+                        [--digest D]
                         [--migrate]
 
 campaign_init.sh — 캠페인 인스턴스의 개설·경로 파생·purge 게이트 (fail-closed).
@@ -292,7 +293,7 @@ writer (campaigns/<id>/ 에 바이트를 쓰는 유일한 자리):
 identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer · plan_26120919 S0):
   --identity CELL       셀 식별 원장 cells/<CELL>/identity.jsonl 연산(append-only · 수치는
                         전부 fold 파생) · --identity-op 와 함께
-  --identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate}
+  --identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}
                         show(기본) · dispatch(--dispatch-kind · 인계마다 +1) ·
                         receipt(--receipt-inputs · 키가 바뀔 때만 attempt +1 · 같은 입력
                         FAIL 은 거절) · result(--receipt-key --result --source ·
@@ -301,7 +302,10 @@ identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer 
                         --direction --reason) · checkpoint(--stop-reason --source
                         [--best-so-far]) · resume(--approved-by · 새 attempt) ·
                         invalidate(--receipt-key --declared-input --reason) · 쓰기는
-                        --utc 필수
+                        --utc 필수 · heartbeat(--digest --utc · 주기 = 관측 trial 중앙값
+                        또는 선언 ready_max_seconds · 연속 2회 무변화 = hang_suspected 알림,
+                        정지·판정 키 ✗) · blocked(읽기 · cell_dependencies 하류의 열린
+                        harness_deficit 체크포인트 · dispatch 는 막힌 셀을 거절)
   --dispatch-kind {initial,rotation,approval}
                         dispatch 의 인계 종류(resume·migration 은 자기 연산이 올린다)
   --receipt-inputs PATH
@@ -319,6 +323,7 @@ identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer 
   --stop-reason REASON  checkpoint 의 정지 사유(.claude/rules/codes.tsv stop_reason)
   --best-so-far PATH    checkpoint 의 best-so-far JSON(저장소 상대 · 출처는 --source)
   --declared-input K=V  invalidate 에서 선언하는 빠진 입력
+  --digest D            heartbeat 의 진행 다이제스트(relay --supervise-step 이 셀별로 낸다)
   --migrate             활성 캠페인의 배정 셀마다 identity 를 이관한다(dispatch +1 ·
                         journey 에 identity_migrated 한 줄 · 기존 줄 불변 · --utc ·
                         --apply 없으면 DRY-RUN)

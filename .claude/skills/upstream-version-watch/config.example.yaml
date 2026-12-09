@@ -25,6 +25,5 @@ smoke:
 # NGC 태그는 고정 시작점 없이 레지스트리 목록 최신부터 탐색한다(resolve_ngc_tag.sh 에 --start/--candidates 를 주지 않으면
 # nvcr.io tags/list 를 최신순으로 최대 --months 개 프로빙 · 목록 판독 불가 = exit 5 fail-closed).
 
-# Loop-Until-Done 의 정지는 횟수 cap 이 아니다(2026-12-09 · plan_26120919 — 옛 재조정 캡 키 은퇴).
-# 사람 '업데이트' 승인 1회 안에서 requirements-fixable 실패(조정→재빌드→스모크)를 반복하다가 **같은 실패 지문**
-# (reason + 핵심 로그 서명)이 다시 나오면 정지 사유 `upstream_same_failure` 로 Model-C HITL("소스빌드 필요? Y/N")로 분기한다.
+# Loop-Until-Done 재조정: requirements-fixable 실패(조정→재빌드→스모크)에는 횟수 상한이 없다(plan_26120919).
+# 사람 "업데이트" 승인 1회 안에서 같은 실패 지문이 다시 나오면 Model-C HITL 로 분기한다(scripts/upstream_same_failure.sh).

@@ -1446,6 +1446,7 @@ pub fn self_test() -> Res<i32> {
             ("runner", obj(vec![("name", s(name))])),
             ("end_reason", s("runner_unavailable")),
             ("runner_evidence", obj(vec![("rotate", V::Bool(rotate))])),
+            ("runner_exit", obj(vec![("observed", s("waitpid")), ("code", pv::i(5))])),
         ])
     };
     let dr = atts(vec![
@@ -1558,6 +1559,13 @@ pub fn self_test() -> Res<i32> {
     chk.c(
         pv::is(g(&capd, "action"), "rotate_runner"),
         "★음성대조: 회전은 **비용이 아니다** — 상한 2에 회전 2회가 닿아도 팝업이 아니다",
+    );
+    let mut unseen = ru(1, "kimi-claude", true, "stub");
+    pv::pop(&mut unseen, "runner_exit");
+    let blind = supervise_decide(&atts(vec![unseen]), &V::Null, &lad, None);
+    chk.c(
+        pv::is(g(&blind, "action"), "popup") && py_str(g(&blind, "reason")).contains("unknown"),
+        "★음성대조(plan_26120919 D2): 직전 러너의 종료가 관측되지 않으면(waitpid·pid/start ticks 없음) 회전하지 않고 사람에게 간다",
     );
     let ru_out =
         "[runner_unavailable] {\"rotate\": true, \"signal\": \"api_error\", \"detail\": \"x\"}";

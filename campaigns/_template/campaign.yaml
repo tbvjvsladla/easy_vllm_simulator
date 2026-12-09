@@ -78,6 +78,12 @@
   ],
   "concurrent_cells": {},
 
+  "_cell_dependencies_howto": [
+    "셀 의존 간선(선택 · 2026-12-09 · plan_26120919 §2). 모양: [{\"upstream\": \"<셀>\", \"downstream\": \"<그 산출을 쓰는 셀>\"}, …].",
+    "하네스 결함(harness_deficit 체크포인트)은 결함 셀과 간선을 따라 닿는 하류 셀만 막는다. 간선 밖 셀은 계속 돈다. 해제는 사람 승인 재개(campaign_init.sh --identity <결함 셀> --identity-op resume --approved-by …) 하나다. 선언하지 않은 간선은 추론하지 않는다."
+  ],
+  "cell_dependencies": [],
+
   "topology_sections": {
     "single": {},
     "multi": {}

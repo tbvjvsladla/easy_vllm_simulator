@@ -119,6 +119,28 @@
       "additionalProperties": {
         "$ref": "#/definitions/concurrent_cell"
       }
+    },
+    "cell_dependencies": {
+      "type": "array",
+      "description": "셀 의존 간선(2026-12-09 · plan_26120919 §2 unknown). 하류 셀은 상류 셀의 산출을 쓴다. 상류 셀에 harness_deficit 체크포인트가 열리면 간선을 따라 닿는 하류 셀만 막히고(campaign_init --identity-op dispatch 거절) 간선 밖 셀은 계속 돈다. 해제 = 그 체크포인트의 사람 승인 재개(--identity-op resume --approved-by). 선언하지 않은 간선은 추론하지 않는다(없으면 결함 셀 자신만 멈춘다). 셀은 배정에 있어야 하고 자기 간선·중복·순환은 검증기가 막는다.",
+      "items": {
+        "type": "object",
+        "required": [
+          "upstream",
+          "downstream"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "upstream": {
+            "type": "string",
+            "minLength": 1
+          },
+          "downstream": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     }
   },
   "definitions": {

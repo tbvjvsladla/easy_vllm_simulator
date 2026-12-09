@@ -573,3 +573,4 @@ terraforming_node	status	attribution	unresolved	워치독 트립 귀속 불가(�
 terraforming_node	status	attribution	not_applied	워치독 트립 귀속 미적용(ETA hard_floor 최후 절대 바닥) — 전부 사살	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:50	-
 terraforming_node	status	kill_reason	memory_kill	워치독 사살 사유: 메모리(ETA 워치독 watchdog_kill_ack)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs	-
 terraforming_node	status	kill_reason	thermal_kill	워치독 사살 사유: 열·전력 벽(thermal_kill 이벤트 · lite exit 7 서버 실패와 구분)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs	-
+campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-

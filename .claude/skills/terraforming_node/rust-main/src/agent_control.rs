@@ -786,6 +786,23 @@ fn c22_dispatch_reserved(
             == outcome_path.strip_prefix(&repo).ok()
 }
 
+/// Whether a request file sits in the relay's own request directory (`<relay_root>/<ctx>.requests/`).
+fn relay_request_file(request_path: &Path) -> bool {
+    let repo = repo_root();
+    let Some(root) = repo.to_str().and_then(|r| crate::relay::core::relay_root(r).ok()) else {
+        return false;
+    };
+    let resolved = request_path.canonicalize().unwrap_or_else(|_| request_path.to_path_buf());
+    let root = Path::new(&root).canonicalize().unwrap_or_else(|_| PathBuf::from(&root));
+    resolved.parent().is_some_and(|parent| {
+        parent.parent() == Some(root.as_path())
+            && parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".requests"))
+    })
+}
+
 fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     let request_path = p.text(1).unwrap_or("");
     let result_file = p.text(2).filter(|x| !x.is_empty());
@@ -823,6 +840,24 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     {
         violations.push(
             "$.dispatch_id: c22 B sub requires the active relay request and outcome reservation"
+                .into(),
+        );
+    }
+    // H generalized (plan_26120919 D3): a relay request (a file in `<relay_root>/<ctx>.requests/`) runs for any provider only
+    // while its in-flight reservation holds its sha256 — a replayed or edited request file is refused, never run blind.
+    if violations.is_empty()
+        && relay_request_file(Path::new(request_path))
+        && !dispatch_id.zip(result_file).is_some_and(|(id, path)| {
+            c22_dispatch_reserved(
+                Path::new(request_path),
+                Path::new(path),
+                id,
+                request_text.as_bytes(),
+            )
+        })
+    {
+        violations.push(
+            "$.dispatch_id: a relay request runs only under its active in-flight reservation (request sha256 · any provider)"
                 .into(),
         );
     }
