@@ -134,7 +134,7 @@ exec	exit	closing_sequence.sh	3	전제 실패(출발 브랜치가 운영 브랜�
 exec	exit	closing_sequence.sh	5	집행 실패(원장·증거·동기화·push · push_branches 5 를 5 로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/closing_sequence.sh:154	-
 exec	exit	single_serve_up.sh	2	단계 실패를 2 로 냄 — 1(K15) · budget_preflight 의 4 밖 비0 도 2 로 접는다(K16)	clash-pending	c24-clash-followup	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:262	evs-rust-261122:h30
 exec	exit	single_serve_up.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:51	-
-exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄) · 모델 몫 분할 불성립(share declare 거부 · vram_infeasible · 로드 전) · 동시 셀 serve-time gmu 기동 게이트 불성립(share derive-gmu 거부 · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
+exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄) · 모델 몫 분할 불성립(share declare 거부 · vram_infeasible · 로드 전) · 동시 셀 serve-time gmu 기동 게이트 불성립(share derive-gmu 거부 · 로드 전) · 셀 입력 영수증 거절(같은 입력 FAIL · campaign_init receipt · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
 exec	exit	single_serve_up.sh	5	health 타임아웃(정리됨)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:497	-
 exec	exit	native_single_serve	0	명령 성공	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
 exec	exit	native_single_serve	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
@@ -149,7 +149,7 @@ exec	exit	single_serve_down.sh	2	일부 단계 실패(부분 회수)의 옛 코�
 exec	exit	single_serve_down.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh:34	-
 exec	exit	multinode_serve_smoke.sh	2	이미지 빌드·스모크 실패의 옛 코드 — 1(K15). 정본 워치독 파일 부재는 127(E1)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	evs-rust-261122:h32
 exec	exit	multinode_serve_smoke.sh	3	NAS·설정 실패(check_smoke_model 7 을 3 으로 바꿔 냄, K16)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:101	-
-exec	exit	multinode_serve_smoke.sh	4	예산 선언 실패(진입 차단)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:882	-
+exec	exit	multinode_serve_smoke.sh	4	예산 선언 실패(진입 차단) · 셀 입력 영수증 거절(같은 입력 FAIL · campaign_init receipt · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:882	-
 exec	exit	multinode_comms_smoke.sh	2	빌드·통신 검사 실패의 옛 코드 — 1(K15)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	evs-rust-261122:h30
 exec	exit	multinode_comms_smoke.sh	3	설정·해소 실패	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh:35	-
 exec	exit	container_inventory.sh	2	Docker 조회 실패의 옛 코드 — 1(K21)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/container_inventory.sh	evs-rust-261122:h30

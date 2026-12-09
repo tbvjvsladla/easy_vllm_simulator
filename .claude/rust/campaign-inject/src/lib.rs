@@ -2,7 +2,7 @@
 //!
 //! Every line this crate writes carries `provenance: injected` and `writer: campaign_inject`, so a reader can always tell an
 //! injected event from a measured or recorded one (결정론 규율: 모의는 금지가 아니라 실측인 척이 금지다). It has no launcher and
-//! no operational source names it (`checks/isolation_checks.rs` proves that). Three injections:
+//! no operational source names it (`checks/isolation_checks.rs` proves that). The injections:
 //!
 //! - `replay-line` — copy one line of an upstream same-failure ledger (the same fingerprint again: an oscillation `A,B,A`
 //!   or a plain repeat), so the next real judgement of the comparator meets a repeat.
@@ -12,8 +12,11 @@
 //!   cell and its declared downstream cells).
 //! - `lite-server-failed` — a copy of a real lite raw turned into a lite ② `server_failed` verdict, for the cell-state writer
 //!   (`campaign_init --cell-set --lite-raw`) to record the served input as refused. The explorer reads only that record across
-//!   runs (its trial ledger is a write-only vault), so this is how an oscillation reaches a live `simulate`: the next
-//!   convergence on the same served input is the same failure fingerprint (`fingerprint_recurrence`).
+//!   runs besides its cell trial ledger: the next convergence on the same served input is the same failure fingerprint
+//!   (`fingerprint_recurrence`).
+//! - `copy-trial-line` — an earlier trial line (its knobs and result class) onto a cell trial ledger
+//!   (`campaigns/<id>/cells/<cell>/trial_ledger.jsonl`), which a bound `simulate` reads at start: the same decision
+//!   fingerprint comes back before the first load and the run stops with `fingerprint_recurrence` (plan §5 진동).
 
 use agent_runtime_support::fingerprint::{canonical, StopReason};
 use agent_runtime_support::serde_json::{self, json, Value};
@@ -57,6 +60,28 @@ pub fn replay_line(ledger: &Path, index: usize, utc: &str) -> Result<Value, Stri
     let src = lines.get(index).ok_or(format!("{} 에 {index}번 줄이 없다", ledger.display()))?;
     let line = mark(src.clone(), utc, &format!("{}#{index}", ledger.display()));
     append(ledger, &line)?;
+    Ok(line)
+}
+
+/// Copy line `index` (0-based) of an explorer trial ledger (a run vault `trial_ledger.jsonl` or another cell's) onto a cell
+/// trial ledger, marked injected: the earlier fingerprint again, so the next real `simulate` of that cell meets it before its
+/// first load. `run_id` names the run the line came from (default: the source ledger's directory name), so a reader can find
+/// the line's predecessor in the same run; the knobs and the result class are copied as they are (the reader recomputes the
+/// decision fingerprint from them when the line carries none).
+pub fn copy_trial_line(from: &Path, index: usize, to: &Path, run_id: Option<&str>, utc: &str) -> Result<Value, String> {
+    let lines = read_lines(from)?;
+    let src = lines.get(index).ok_or(format!("{} 에 {index}번 줄이 없다", from.display()))?;
+    if !src.get("knobs").is_some_and(Value::is_object) || src.get("trial").and_then(Value::as_i64).is_none() {
+        return Err(format!("{}#{index} 는 트라이얼 줄(knobs·trial)이 아니다", from.display()));
+    }
+    let mut line = mark(src.clone(), utc, &format!("{}#{index}", from.display()));
+    if line.get("run_id").is_none() {
+        let dir = from.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        line["run_id"] = json!(run_id.map(str::to_string).or(dir));
+    } else if let Some(r) = run_id {
+        line["run_id"] = json!(r);
+    }
+    append(to, &line)?;
     Ok(line)
 }
 
@@ -138,6 +163,21 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert_eq!(all[0]["provenance"], "measured", "the source line is unchanged");
         assert!(replay_line(&l, 9, "u").is_err());
+    }
+
+    #[test]
+    fn a_copied_trial_line_keeps_its_knobs_and_class_and_names_its_run() {
+        let d = dir("copy");
+        let from = d.join("run-a").join("trial_ledger.jsonl");
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        std::fs::write(&from, "{\"trial\":1,\"knobs\":{\"kv_blocks\":null},\"failure_class\":\"vram_oom\"}\n{\"x\":1}\n").unwrap();
+        let to = d.join("cell_trial_ledger.jsonl");
+        let line = copy_trial_line(&from, 0, &to, None, "U").unwrap();
+        assert_eq!(line["provenance"], PROVENANCE);
+        assert_eq!(line["run_id"], "run-a");
+        assert_eq!(line["failure_class"], "vram_oom");
+        assert_eq!(read_lines(&to).unwrap().len(), 1);
+        assert!(copy_trial_line(&from, 1, &to, None, "U").is_err(), "only a trial line");
     }
 
     #[test]

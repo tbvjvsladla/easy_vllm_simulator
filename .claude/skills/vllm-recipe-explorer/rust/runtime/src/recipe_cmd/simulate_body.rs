@@ -21,6 +21,7 @@ use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{self, json, Map, Number, Value};
 use std::collections::BTreeMap;
 
+pub mod cell_campaign;
 pub mod gmu_units;
 
 const BATCH_DERIVED: [&str; 2] = ["declared-requirement", "kv-fit-measured"];
@@ -1286,15 +1287,87 @@ pub fn cmd_simulate_engine(
         Ok(())
     };
 
+    // plan_26120919 §2·§5: a real run bound to a campaign cell judges recurrence against the cell's earlier runs, keeps the
+    // cell's frozen KV block size and refuted axes, and asks the receipt gate before every load (`cell_campaign`).
+    let real_run = !a.dry_run && a.mock_profile.is_none() && engine.is_none();
+    let cell = if real_run {
+        cell_campaign::Cell::of(root, &a.candidate, cfg["serving"]["config_name"].as_str().unwrap_or_default())
+    } else {
+        None
+    };
+    let cell_image = match &cell {
+        Some(_) => a.image.as_ref().and_then(|i| i.to_str()).and_then(cell_campaign::image_digest),
+        None => None,
+    };
+    if let Some(c) = &cell {
+        let lines = c.read_ledger().map_err(|why| {
+            die(5, &format!("셀 트라이얼 원장을 읽을 수 없다 — {why} (이전 결정을 모르면 재출현을 판정할 수 없다 · 없음으로 접지 않는다)"))
+        })?;
+        let (prior, skipped) = es::prior_decisions(&lines);
+        let injected = lines.iter().filter(|l| l["provenance"].as_str() == Some("injected")).count();
+        streams.eprint(&format!(
+            "[recipe] 캠페인 셀 {}/{} 결속(모델 {}) — 셀 트라이얼 원장 {}줄(주입 {}) → 이전 결정 지문 {}개 · 같은 결정 재출현은 fingerprint_recurrence",
+            c.campaign, c.cell, c.model, lines.len(), injected, prior.len()
+        ));
+        for why in &skipped {
+            streams.eprint(&format!("[recipe] ⚠ 셀 트라이얼 원장 {why} — 재계산 불가 줄은 지문에 넣지 않는다(추측 ✗)"));
+        }
+        search.preload_decisions(prior);
+        let rejected = c.rejected_axes().map_err(|why| die(5, &format!("셀 식별 원장의 기각 축을 읽을 수 없다 — {why}")))?;
+        for r in &rejected {
+            search.preload_rejected(
+                r["axis"].as_str().unwrap_or_default(),
+                r["direction"].as_str().unwrap_or_default(),
+                r["reason"].as_str().unwrap_or_default(),
+                r["partial_fingerprint"].as_str().unwrap_or_default(),
+            );
+        }
+        if !rejected.is_empty() {
+            streams.eprint(&format!("[recipe] 셀 식별 원장의 기각 축 {}개를 이어받는다(해제 = 사람 승인 재개)", rejected.len()));
+        }
+        match cell_image.as_deref().and_then(|d| c.frozen_basis(d)) {
+            Some(b) => {
+                streams.eprint(&format!("[recipe] KV 블록 크기 동결값 이어받음 {} B ({}) — 재실측 클램프도 같은 블록 격자로 판정", b.bytes_per_block, b.provenance));
+                basis = Some(b);
+            }
+            None => streams.eprint(&format!(
+                "[recipe] ⓘ (모델 {}, image {}) 의 동결 블록 크기 없음 — 이 run 의 첫 값으로 동결하고 영수증이 캠페인 원장에 남긴다",
+                c.model,
+                cell_image.as_deref().unwrap_or("미상")
+            )),
+        }
+    }
+
     let mut trial_number: i64 = 0;
     loop {
         trial_number += 1;
-        if let (Some(b), ModelJson::Native(Value::Object(next))) = (&basis, &candidate) {
-            if trial_number > 1 {
-                if let Err(stop) = search.before_next(&es::with_blocks(&knob_map(next), b)) {
+        let mut decision_now: Option<String> = None;
+        if let ModelJson::Native(Value::Object(next)) = &candidate {
+            let judged = if trial_number > 1 {
+                basis.as_ref().map(|b| search.before_next(&es::with_blocks(&knob_map(next), b)))
+            } else {
+                Some(search.first_decision(&cell_campaign::decision_knobs(&knob_map(next), basis.as_ref())))
+            };
+            match judged {
+                Some(Ok(decision)) => decision_now = Some(decision),
+                Some(Err(stop)) => {
                     streams.eprint(&format!("[recipe] ── 정지 {} — {}", stop.reason.as_str(), stop.note));
                     stopped = Some(stop);
                     break;
+                }
+                None => {}
+            }
+        }
+        // The receipt gate: before any load of a cell-bound trial (the same input already FAILed = stop before the load).
+        let mut receipt_key: Option<String> = None;
+        if let (Some(c), ModelJson::Native(Value::Object(next))) = (&cell, &candidate) {
+            match c.receipt(&knob_map(next), basis.as_ref(), cell_image.as_deref(), run_dir, trial_number, &now_iso()) {
+                Ok(key) => {
+                    streams.eprint(&format!("[recipe] 입력 영수증 trial {trial_number} → {key}"));
+                    receipt_key = Some(key);
+                }
+                Err(why) => {
+                    return Err(die(1, &format!("입력 영수증 거절(셀 {} · trial {trial_number}) — 로드 전에 멈춘다: {why}", c.cell)).into());
                 }
             }
         }
@@ -1477,6 +1550,7 @@ pub fn cmd_simulate_engine(
         }
         let basis_now = basis.clone().expect("frozen above");
         let ran = es::with_blocks(&knob_map(cand), &basis_now);
+        let rejected_before = search.rejected.len();
         let kill_recurred = search.after_trial(es::TrialMark {
             trial: trial_number,
             knobs: ran.clone(),
@@ -1504,6 +1578,29 @@ pub fn cmd_simulate_engine(
         });
         if let Err(why) = ledger_append(run_dir, &entry) {
             streams.eprint(&format!("[recipe] ⚠ 트라이얼 원장 기록 실패 — {why}"));
+        }
+        if let Some(c) = &cell {
+            let utc = now_iso();
+            let mut line = entry.clone();
+            line["run_id"] = json!(run_id);
+            line["decision_fingerprint"] = json!(decision_now);
+            line["receipt_key"] = json!(receipt_key);
+            line["block_basis"] = basis_now.report();
+            line["image_digest"] = json!(cell_image);
+            line["provenance"] = json!("measured");
+            line["utc"] = json!(utc);
+            if let Err(why) = c.append_ledger(&line) {
+                streams.eprint(&format!("[recipe] ⚠ 셀 트라이얼 원장 기록 실패 — {why} (다음 run 의 재출현 판정이 이 trial 을 못 본다)"));
+            }
+            if let Some(key) = &receipt_key {
+                let source = format!("vllm-recipe-explorer simulate {}/trial{trial_number:02}_vllm.log", run_dir.strip_prefix(root).unwrap_or(run_dir).display());
+                let (ok, said) = c.result(key, verdict.class.as_str(), &source, &utc);
+                streams.eprint(&format!("[recipe] {} 셀 결과 기록({}) · {said}", if ok { "" } else { "⚠" }, verdict.class.as_str()));
+            }
+            for r in search.rejected[rejected_before..].to_vec() {
+                let (ok, said) = c.reject_axis(&r, &utc);
+                streams.eprint(&format!("[recipe] {} 셀 식별 원장 rejected_axes += {}/{} · {said}", if ok { "" } else { "⚠" }, r.axis, r.direction));
+            }
         }
         if let Some(stop) = kill_recurred {
             streams.eprint(&format!("[recipe] ── 정지 {} — {}", stop.reason.as_str(), stop.note));
@@ -2277,7 +2374,21 @@ fn converged_path(
     }
     recipe_fields.insert("target_gpu".into(), cfg["target_gpu"].clone());
 
-    let out_root = root.join("output").join(topology_of(root));
+    // A campaign cell's converged recipe is the cell's own product: it goes to the cell's own place
+    // (`campaigns/<id>/cells/<cell>/{configs,envs}/`), never onto the operational triplet in `output/<topology>/`. The
+    // operational triplet is what `single_serve_up.sh`/compose serve; overwriting it is a person's promotion (explicit copy
+    // or `--force` outside the cell), not a side effect of a search. Inside the cell a later convergence replaces an earlier
+    // one (the run vault in docs/simlog keeps every run), so the overwrite guard does not apply there.
+    let cell_dir = campaign_cell_of(root, &a.candidate).and_then(|_| {
+        std::fs::canonicalize(&a.candidate).ok().and_then(|p| p.parent().map(Path::to_path_buf))
+    });
+    let (out_root, force) = match &cell_dir {
+        Some(dir) => {
+            streams.eprint(&Message::new().lit("[recipe] ⓘ 캠페인 셀 수렴 — 3종 세트를 셀 자리에 쓴다(운영 트리플렛 output/<topology>/ 불변 · 승격은 사람): ").path(dir).done());
+            (dir.clone(), true)
+        }
+        None => (root.join("output").join(topology_of(root)), a.force),
+    };
     let multi = manifest_topology(root)? == "multi";
     if multi {
         for note in apply_multi_knobs(&mut recipe_fields, tp)? {
@@ -2309,7 +2420,7 @@ fn converged_path(
         },
         &env,
         &out_root,
-        a.force,
+        force,
         &mut warnings,
     );
     streams.stderr.push_str(&warnings);

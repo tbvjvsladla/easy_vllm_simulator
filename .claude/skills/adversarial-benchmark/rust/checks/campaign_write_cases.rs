@@ -49,7 +49,7 @@ fn active(root: &Path) {
 
 #[test]
 fn option_table_matches_the_owner_parser_size() {
-    assert_eq!(OPTIONS.len(), 130);
+    assert_eq!(OPTIONS.len(), 132);
     let mut names: Vec<&str> = OPTIONS.iter().map(|(n, _)| *n).collect();
     let sorted = {
         let mut s = names.clone();
@@ -58,7 +58,7 @@ fn option_table_matches_the_owner_parser_size() {
     };
     assert_eq!(names, sorted, "the table stays sorted");
     names.dedup();
-    assert_eq!(names.len(), 130);
+    assert_eq!(names.len(), 132);
 }
 
 #[test]

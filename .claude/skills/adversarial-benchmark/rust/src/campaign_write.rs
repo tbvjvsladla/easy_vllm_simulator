@@ -106,7 +106,7 @@ enum Kind {
 }
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
-pub const OPTIONS: [(&str, &str); 130] = [
+pub const OPTIONS: [(&str, &str); 132] = [
     ("--abandon", "value"),
     ("--accept-drift", "flag"),
     ("--active", "flag"),
@@ -193,8 +193,10 @@ pub const OPTIONS: [(&str, &str); 130] = [
     ("--purge-previous", "append"),
     ("--query-decision", "value"),
     ("--reason", "value"),
+    ("--receipt-harness", "append"),
     ("--receipt-inputs", "value"),
     ("--receipt-key", "value"),
+    ("--receipt-serve", "value"),
     ("--reentry-decide", "value"),
     ("--release", "append"),
     ("--relocate-reason", "value"),
@@ -376,7 +378,7 @@ impl Args {
             .map(String::as_str)
     }
 
-    fn all(&self, name: &str) -> &[String] {
+    pub(crate) fn all(&self, name: &str) -> &[String] {
         self.values.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 

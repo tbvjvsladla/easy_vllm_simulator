@@ -69,7 +69,8 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--resume-brief] [--identity CELL]
                         [--identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}]
                         [--dispatch-kind {initial,rotation,approval}]
-                        [--receipt-inputs PATH] [--receipt-key KEY]
+                        [--receipt-inputs PATH] [--receipt-serve YAML]
+                        [--receipt-harness PATH] [--receipt-key KEY]
                         [--result {PASS,FAIL}] [--failure-class CLASS]
                         [--attempt N] [--dispatch N] [--axis AXIS]
                         [--direction {up,down}] [--stop-reason REASON]
@@ -299,7 +300,7 @@ identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer 
                         전부 fold 파생) · --identity-op 와 함께
   --identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}
                         show(기본) · dispatch(--dispatch-kind · 인계마다 +1) ·
-                        receipt(--receipt-inputs · 키가 바뀔 때만 attempt +1 · 같은 입력
+                        receipt(--receipt-inputs|--receipt-serve · 키가 바뀔 때만 attempt +1 · 같은 입력
                         FAIL 은 거절) · result(--receipt-key --result --source ·
                         FAIL 은 --failure-class) · report(--attempt --dispatch --path ·
                         현재와 다르면 stale_report) · reject-axis(--model --axis
@@ -315,6 +316,11 @@ identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer 
   --receipt-inputs PATH
                         영수증 입력 JSON(model·node·knobs·served_files·image_digest·
                         harness_paths·declared_inputs·bytes_per_block[_source])
+  --receipt-serve YAML  영수증 입력을 serve 트리플렛(<out>/configs/<name>.yaml ·
+                        envs/.env.<name> · configs/<name>_patch.py)에서 읽는다(런처 경로 ·
+                        --receipt-inputs 와 배타 · 트리플렛 클램프는 정확 바이트 declared_inputs)
+  --receipt-harness PATH
+                        --receipt-serve 의 결과 영향 하네스 경로(반복 · git oid 가 키에 든다)
   --receipt-key KEY     result·invalidate 의 대상 영수증 키
   --result {PASS,FAIL}  result 의 결과
   --failure-class CLASS

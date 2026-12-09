@@ -34,6 +34,8 @@
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
 #        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
 #        [--concurrent-cell <cell>]   # 동시 셀 모델: gmu 를 셀 몫에서 파생해 serve-time 으로 얹는다(3c · Docker 전용)
+#        [--campaign-cell <cell>]     # 캠페인 셀 안의 기동: 입력 영수증(campaign_init --identity-op receipt)을 로드 전에
+#                                     #   건다 — 같은 입력이 이미 FAIL 했으면 exit 4 로 멈춘다(plan_26120919 §5 · Docker 전용)
 #   bash single_serve_up.sh <config_name> --build-method native --prepared-venv <prep/venv> --overhead-mib <n>
 #        [--replace-native-run <old-id> --resource-request-id <approved-request>]
 #   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
@@ -62,6 +64,7 @@ OVERHEAD_MIB=""
 SERVE_OPTION=""
 PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
 CONCURRENT_CELL=""
+CAMPAIGN_CELL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-method)
@@ -97,6 +100,9 @@ while [ $# -gt 0 ]; do
     --concurrent-cell)
       [[ -z "$CONCURRENT_CELL" && -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: --concurrent-cell requires one cell id" >&2; exit 2; }
       CONCURRENT_CELL="$2"; shift 2 ;;
+    --campaign-cell)
+      [[ -z "$CAMPAIGN_CELL" && -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: --campaign-cell requires one cell id" >&2; exit 2; }
+      CAMPAIGN_CELL="$2"; shift 2 ;;
     *) echo "$TAG FAIL: 알 수 없는 인자: $1" >&2; exit 3 ;;
   esac
   SERVE_OPTION=1
@@ -187,8 +193,8 @@ case "$METHOD" in
       prepare_venv "$@"
       exit $?
     fi
-    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL$CONCURRENT_CELL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
-      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal (--concurrent-cell is Docker only)" >&2
+    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL$CONCURRENT_CELL$CAMPAIGN_CELL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
+      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal (--concurrent-cell/--campaign-cell are Docker only)" >&2
       exit 2
     fi
     exec bash "$SDIR/native_single_serve.sh" up "$REPO" "$CONFIG" "$PREPARED_VENV" "$EXPLICIT_NODE_ID" \
@@ -290,6 +296,24 @@ elif [ -f "$_CI" ]; then
   fi
 else
   echo "$TAG ⚠ campaigns writer 부재($_CI) — 그라운딩 백스톱이 돌지 않았다(침묵 누락 ✗)." >&2
+fi
+
+# ── 입력 영수증 게이트 (plan_26120919 §2 입력 영수증 · §5 "같은 영수증 키로 serve 요청 → 거절") ─────────────────
+#   셀 문맥(--campaign-cell, 또는 동시 셀 --concurrent-cell)이 있을 때만 건다. 키 파생은 campaign_init 한 자리가
+#   소유한다(--receipt-serve 가 이 트리플렛 yaml·env·패치·이미지 digest·이 런처의 git oid·노드에서 같은 튜플을 만든다) —
+#   여기서는 묻기만 한다. 같은 입력이 이미 FAIL 했으면 거절이 곧 판정이며, 그라운딩 백스톱처럼 **아무 상태도 만들기 전**
+#   이라 되돌릴 것이 없다. 해제는 빠진 입력 선언 + invalidate 또는 사람 승인 재개다(campaign_init 이 사유에 적는다).
+#   캠페인 밖(ACTIVE=_bootstrap)이면 writer 가 no-op 이라 평시 서빙은 그대로다.
+RECEIPT_CELL="${CAMPAIGN_CELL:-$CONCURRENT_CELL}"
+if [ -n "$RECEIPT_CELL" ] && [ "$DRY" != 1 ]; then
+  _receipt_out="$(bash "$_CI" --identity "$RECEIPT_CELL" --identity-op receipt --receipt-serve "$CFGYAML" \
+    --receipt-harness .claude/skills/upstream-version-watch/scripts/single_serve_up.sh --utc "$(NOW_ISO)" 2>&1)"
+  _receipt_rc=$?
+  printf '%s\n' "$_receipt_out" | sed "s/^/$TAG 영수증: /"
+  if [ "$_receipt_rc" != 0 ]; then
+    echo "$TAG STOP: 입력 영수증 거절(셀 $RECEIPT_CELL · rc=$_receipt_rc) — 로드 전에 멈춘다(남긴 상태 0)." >&2
+    exit 4
+  fi
 fi
 
 # ── 실패 시 엔진 로그 보존 (2026-10-01 · plan_26100113 F8) ──────────────────────────────────

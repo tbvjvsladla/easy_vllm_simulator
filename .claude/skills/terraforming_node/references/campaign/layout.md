@@ -32,6 +32,9 @@
 | `campaigns/<camp-id>/campaign.yaml` | 캠페인 선언(matrix·순서·예산·통제변인·hint 대상) | 비추적 | 캠페인 1회 |
 | `campaigns/<camp-id>/cells/<cell>/` | 셀 입력(`config.yaml`·`lockset.json`)과 상태 | 비추적 | 동상 |
 | `campaigns/<camp-id>/cells/<cell>/identity.jsonl` | 셀 식별 원장(attempt·dispatch·입력 영수증·리포트·`rejected_axes`·체크포인트 · append-only · writer `campaign_init --identity`) | 비추적 | 동상 |
+| `campaigns/<camp-id>/cells/<cell>/trial_ledger.jsonl` | 셀 트라이얼 원장(셀에 결속된 실측 `simulate` 의 trial 마다 결정 지문·knob(블록)·결과 클래스·영수증 키 · 다음 run 이 시작 때 읽어 이전 결정의 재출현을 `fingerprint_recurrence` 로 판정 · 주입 줄 `provenance: injected` 포함 · append-only · writer explorer `simulate`) | 비추적 | 동상 |
+| `campaigns/<camp-id>/cells/<cell>/{configs,envs}/` | 셀 수렴 3종 세트(explorer 가 셀 lockset 으로 수렴하면 운영 트리플렛 `output/<topology>/` 대신 셀 자리에 쓴다 · 운영 승격은 사람) | 비추적 | 동상 |
+| `campaigns/<camp-id>/block_sizes.jsonl` | (모델, image_digest) 별 KV 블록 크기 동결 원장(첫 실측 우선 · 영수증이 제안할 때 append · writer `campaign_init --identity-op receipt`) | 비추적 | 동상 |
 | `campaigns/<camp-id>/block_sizes.jsonl` | (모델, image_digest)별 KV `bytes_per_block` 첫 실측 동결 + provenance(append-only · 영수증 키의 KV 블록 양자화 입력) | 비추적 | 동상 |
 | `campaigns/<camp-id>/phases/<node>/` | phase 상태+proof | 비추적 | 동상 |
 | `campaigns/<camp-id>/relay/` | A2A 릴레이 원장(옛 `tasks/`) | 비추적 | 동상 |

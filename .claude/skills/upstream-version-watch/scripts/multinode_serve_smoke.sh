@@ -35,13 +35,13 @@
 set -uo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]"
+  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget] [--campaign-cell CELL]"
   echo "Native serving: native_multinode_serve.sh up --help"
   exit 0
 fi
 
 CONFIG="${1:?사용: multinode_serve_smoke.sh <config_name> [--build] [--keep-up] [--down] [--no-watchdog] [--no-budget]}"; shift || true
-BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0
+BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0; CAMPAIGN_CELL=""
 case "$CONFIG" in
   --build-method|--build-method=*)
     echo "[mn] FAIL: put CONFIG first, followed by --build-method docker for Docker." >&2
@@ -66,6 +66,9 @@ while [ $# -gt 0 ]; do
     --down) DOWN=1 ;;
     --no-watchdog) WATCHDOG=0 ;;
     --no-budget) BUDGET=0 ;;
+    --campaign-cell)
+      [[ -z "${CAMPAIGN_CELL:-}" && -n "${2:-}" && "$2" != --* ]] || { echo "[mn] FAIL: --campaign-cell requires one cell id" >&2; exit 2; }
+      CAMPAIGN_CELL="$2"; shift ;;
   esac
   shift
 done
@@ -268,6 +271,22 @@ echo "[mn] config=$CONFIG master=$MC port=$PORT model=$MODEL sub=$SUB_HOST sub_w
 #   ⚠ --down 도 같은 이유로 건너뛴다. 오히려 더 강한 사례다: 내리려는 시점에는 그 서빙이 메모리를
 #     쥐고 있으므로 RAM 게이트가 **거의 항상** 거부한다 — 즉 "내리기 위해 먼저 내려야 하는" 교착이
 #     된다. 게이트가 겨눌 주체는 로드이지 회수가 아니다(workflow.md 막힘 3분류: 정상 차단 아님).
+# ── 입력 영수증 게이트 (plan_26120919 §2 입력 영수증 · §5 "같은 영수증 키로 serve 요청 → 거절") ─────────────────
+#   --campaign-cell 이 있을 때만, 로드(NAS·RAM 게이트·예산 선언·컨테이너) 전에 묻는다. 키 파생은 campaign_init 한 자리
+#   (--receipt-serve) 가 소유한다. 같은 입력이 이미 FAIL 했으면 exit 4(진입 차단 · 남긴 상태 0). 캠페인 밖이면 writer no-op.
+if [ -n "$CAMPAIGN_CELL" ] && [ "$BUILD_ONLY" != "1" ] && [ "$DOWN" != "1" ]; then
+  _receipt_out="$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --identity "$CAMPAIGN_CELL" --identity-op receipt \
+    --receipt-serve "output/multi/configs/${CONFIG}.yaml" \
+    --receipt-harness .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh \
+    --utc "$(date -u +%FT%TZ)" 2>&1)"
+  _receipt_rc=$?
+  printf '%s\n' "$_receipt_out" | sed 's/^/[mn] 영수증: /'
+  if [ "$_receipt_rc" != 0 ]; then
+    echo "[mn] STOP: 입력 영수증 거절(셀 $CAMPAIGN_CELL · rc=$_receipt_rc) — 로드 전에 멈춘다." >&2
+    exit 4
+  fi
+fi
+
 if [ "$BUILD_ONLY" != "1" ] && [ "$DOWN" != "1" ]; then
 NAS_OUT=$("$SDIR/check_smoke_model.sh" "$CONFIG" --repo "$REPO" --topology multi --emit-gate-params 2>&1); NAS_RC=$?
 printf '%s\n' "$NAS_OUT"

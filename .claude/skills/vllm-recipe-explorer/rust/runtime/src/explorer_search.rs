@@ -413,13 +413,59 @@ pub struct Stopped {
     pub evidence: Value,
 }
 
-/// The search over one run: decisions seen, refuted axes, the last trial.
+/// The search over one run: decisions seen, refuted axes, the last trial. Inside a campaign cell the decisions of the cell's
+/// earlier attempts ([`prior_decisions`] over the cell trial ledger, injected lines included) and the refuted axes still in
+/// force on the cell identity ledger are preloaded, so a recurrence across runs is judged exactly like one inside a run.
 #[derive(Debug, Default)]
 pub struct Search {
     decisions: Vec<String>,
+    /// Decision fingerprints of the cell's earlier runs (the cell trial ledger), kept apart for the stop's evidence.
+    prior: Vec<String>,
     pub rejected: Vec<Rejected>,
     last: Option<TrialMark>,
     pub fingerprints: Vec<Value>,
+}
+
+/// The decision fingerprint of a trial: the knob map it is about to run (clamp in blocks) plus the class of the result that
+/// produced it (`None` for the first trial of a run). Measured floats never enter (the common principle drops them).
+pub fn decision_fingerprint(knobs: &Map<String, Value>, previous_class: Option<&str>) -> String {
+    digest(knobs, previous_class, &[])
+}
+
+/// The decision fingerprints recorded on a cell trial ledger (`campaigns/<id>/cells/<cell>/trial_ledger.jsonl`), every line
+/// counted whatever its provenance (`measured`, or `injected` by the dev crate). A line carries its `decision_fingerprint`; a
+/// line without one (a copied run-vault line) is recomputed from its `knobs` (clamp already in blocks) and the class of the
+/// line before it in the same `run_id` (`None` for trial 1). A line whose predecessor is not on the ledger cannot be
+/// recomputed and is reported, not guessed.
+pub fn prior_decisions(lines: &[Value]) -> (Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(fp) = line.get("decision_fingerprint").and_then(Value::as_str) {
+            out.push(fp.to_string());
+            continue;
+        }
+        let (Some(knobs), Some(trial)) = (line.get("knobs").and_then(Value::as_object), line.get("trial").and_then(Value::as_i64))
+        else {
+            skipped.push(format!("line {i}: knobs·trial 없음"));
+            continue;
+        };
+        let previous = if trial <= 1 {
+            Some(None)
+        } else {
+            lines
+                .iter()
+                .find(|l| {
+                    l.get("run_id") == line.get("run_id") && l.get("trial").and_then(Value::as_i64) == Some(trial - 1)
+                })
+                .map(|l| l.get("failure_class").and_then(Value::as_str))
+        };
+        match previous {
+            Some(class) => out.push(decision_fingerprint(knobs, class)),
+            None => skipped.push(format!("line {i}: trial {trial} 의 직전 trial 이 같은 run_id 로 원장에 없다")),
+        }
+    }
+    (out, skipped)
 }
 
 fn digest(knobs: &Map<String, Value>, class: Option<&str>, left_out: &[&str]) -> String {
@@ -475,6 +521,57 @@ impl Search {
         stop
     }
 
+    /// Preload the decision fingerprints of the cell's earlier runs.
+    pub fn preload_decisions(&mut self, prior: impl IntoIterator<Item = String>) {
+        for fp in prior {
+            if !self.prior.contains(&fp) {
+                self.prior.push(fp);
+            }
+        }
+    }
+
+    /// Preload a refuted axis/direction still in force on the cell identity ledger (a person's resume releases it there).
+    pub fn preload_rejected(&mut self, axis: &str, direction: &str, failure_class: &str, partial_fingerprint: &str) {
+        let direction: &'static str = match direction {
+            "up" => "up",
+            "down" => "down",
+            _ => return,
+        };
+        if !self.is_rejected(axis, direction) {
+            self.rejected.push(Rejected {
+                axis: axis.to_string(),
+                direction,
+                trial: 0,
+                failure_class: failure_class.to_string(),
+                partial_fingerprint: partial_fingerprint.to_string(),
+            });
+        }
+    }
+
+    fn recurrence(&self, decision: &str, trial: Option<i64>) -> Option<Stopped> {
+        let (seen_here, seen_before) = (self.decisions.iter().any(|d| d == decision), self.prior.iter().any(|d| d == decision));
+        (seen_here || seen_before).then(|| Stopped {
+            reason: StopReason::FingerprintRecurrence,
+            note: if seen_here {
+                format!("완전 동일 지문 재출현({decision})")
+            } else {
+                format!("완전 동일 지문 재출현({decision}) — 이 셀의 이전 시도(셀 트라이얼 원장)가 같은 입력·같은 직전 결과 클래스로 이미 내린 결정이다")
+            },
+            evidence: json!({"fingerprint": decision, "trial": trial, "seen": if seen_here { "this_run" } else { "cell_trial_ledger" }}),
+        })
+    }
+
+    /// Before the first trial of a run: its decision fingerprint (knobs + no previous class), refused when the cell already took
+    /// the same decision (a rerun of the same input is not progress · plan_26120919 §2 explorer 정지 (ii)).
+    pub fn first_decision(&mut self, next: &Map<String, Value>) -> Result<String, Stopped> {
+        let decision = digest(next, None, &[]);
+        if let Some(stop) = self.recurrence(&decision, None) {
+            return Err(stop);
+        }
+        self.decisions.push(decision.clone());
+        Ok(decision)
+    }
+
     pub fn is_rejected(&self, axis: &str, direction: &str) -> bool {
         self.rejected.iter().any(|r| r.axis == axis && r.direction == direction)
     }
@@ -516,12 +613,8 @@ impl Search {
             });
         }
         let decision = digest(next, Some(&prev.class), &[]);
-        if self.decisions.contains(&decision) {
-            return Err(Stopped {
-                reason: StopReason::FingerprintRecurrence,
-                note: format!("완전 동일 지문 재출현({decision})"),
-                evidence: json!({"fingerprint": decision, "trial": prev.trial}),
-            });
+        if let Some(stop) = self.recurrence(&decision, Some(prev.trial)) {
+            return Err(stop);
         }
         self.decisions.push(decision.clone());
         Ok(decision)
@@ -721,5 +814,51 @@ mod tests {
         assert_eq!(c["stop_reason"], "unknown_unresolved");
         assert_eq!(c["resumable"], true);
         assert_eq!(c["trial_fingerprints"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recurrence_on_the_cell_trial_ledger_stops_the_first_trial_and_a_changed_axis_range_advances() {
+        // A copied run-vault line (no decision fingerprint, provenance=injected) is recomputed from its knobs.
+        let t1 = knobs(None, None);
+        let injected = json!({"trial": 1, "run_id": "r0", "knobs": t1, "failure_class": "vram_oom", "provenance": "injected"});
+        let t2 = knobs(Some(10_400), None);
+        let second = json!({"trial": 2, "run_id": "r0", "knobs": t2, "failure_class": "none"});
+        let orphan = json!({"trial": 5, "run_id": "rX", "knobs": t2, "failure_class": "none"});
+        let (prior, skipped) = prior_decisions(&[injected, second, orphan]);
+        assert_eq!(prior[0], decision_fingerprint(&t1, None));
+        assert_eq!(prior[1], decision_fingerprint(&t2, Some("vram_oom")), "inputs + the previous result class");
+        assert_eq!(skipped.len(), 1, "a line whose predecessor is absent is reported, not guessed");
+
+        let mut s = Search::default();
+        s.preload_decisions(prior.clone());
+        let stop = s.first_decision(&knobs(None, None)).unwrap_err();
+        assert_eq!(stop.reason, StopReason::FingerprintRecurrence);
+        assert_eq!(stop.evidence["seen"], "cell_trial_ledger");
+
+        // After a person's resume the axis range changed (a declared batch): a new decision, the run advances.
+        let mut s = Search::default();
+        s.preload_decisions(prior.clone());
+        assert!(s.first_decision(&knobs(None, Some(4))).is_ok());
+        // A re-measured clamp 157 blocks away from the earlier convergence is another decision (blocks, not jitter-free bytes).
+        s.after_trial(mark(1, knobs(None, Some(4)), "vram_oom", true));
+        assert!(s.before_next(&knobs(Some(10_400 + 157_000), Some(4))).is_ok());
+        // ... but reaching exactly the earlier decision (same blocks, same previous class) is the recurrence.
+        let mut s = Search::default();
+        s.preload_decisions(prior);
+        s.first_decision(&knobs(None, Some(4))).unwrap();
+        s.after_trial(mark(1, knobs(None, None), "vram_oom", true));
+        let stop = s.before_next(&knobs(Some(10_999), None)).unwrap_err();
+        assert_eq!(stop.reason, StopReason::FingerprintRecurrence, "10_999 B is block 10, the earlier clamp's block");
+    }
+
+    #[test]
+    fn a_refuted_axis_on_the_identity_ledger_holds_across_runs() {
+        let mut s = Search::default();
+        s.preload_rejected("kv_blocks", "up", "vram_oom", "fpp1:x");
+        s.preload_rejected("kv_blocks", "sideways", "vram_oom", "fpp1:x");
+        assert_eq!(s.rejected.len(), 1);
+        s.after_trial(mark(1, knobs(Some(10_000), None), "vram_oom", false));
+        let stop = s.before_next(&knobs(Some(20_000), None)).unwrap_err();
+        assert_eq!(stop.reason, StopReason::AxesExhausted);
     }
 }

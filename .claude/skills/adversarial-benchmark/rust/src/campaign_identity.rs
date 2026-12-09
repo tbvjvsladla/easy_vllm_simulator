@@ -483,6 +483,10 @@ pub trait ReceiptEnv {
     fn file_digest(&self, rel: &str) -> Option<String>;
     /// The committed object id of a path at HEAD; `None` when absent from HEAD or changed in the work tree.
     fn committed_oid(&self, rel: &str) -> Option<String>;
+    /// The text of a file relative to the checkout (the serve triplet the launcher is about to load); `None` when absent.
+    fn read_text(&self, rel: &str) -> Option<String>;
+    /// The local image id of a tag (`docker image inspect`); `None` when the image is not present.
+    fn image_digest(&self, tag: &str) -> Option<String>;
 }
 
 /// The checkout as [`ReceiptEnv`].
@@ -511,6 +515,121 @@ impl ReceiptEnv for CheckoutEnv<'_> {
         let dirty = git(&["status", "--porcelain", "--untracked-files=all", "--", rel])?;
         (!oid.is_empty() && dirty.is_empty()).then_some(oid)
     }
+
+    fn read_text(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(rel)).ok()
+    }
+
+    fn image_digest(&self, tag: &str) -> Option<String> {
+        let out = std::process::Command::new("docker")
+            .args(["image", "inspect", "--format", "{{.Id}}", tag])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        id.starts_with("sha256:").then_some(id)
+    }
+}
+
+// ── serve triplet → receipt inputs (the launchers' path · plan_26120919 §5 "serve 요청 → 거절") ─────────────────────
+
+/// The serve yaml keys that are knobs of the receipt tuple ([`RECEIPT_KNOBS`]), by tuple field. The yaml is what vLLM reads, so
+/// the launcher's receipt reads the same file; the explorer's own trials hand their knob map in directly (`--receipt-inputs`).
+pub const SERVE_YAML_KNOBS: [(&str, &str); 10] = [
+    ("quantization", "quantization"),
+    ("max-model-len", "max_model_len"),
+    ("max-num-seqs", "max_num_seqs"),
+    ("kv-cache-dtype", "kv_cache_dtype"),
+    ("gpu-memory-utilization", "gpu_memory_utilization"),
+    ("tensor-parallel-size", "tensor_parallel_size"),
+    ("attention-backend", "attention_backend"),
+    ("tool-call-parser", "tool_call_parser"),
+    ("reasoning-parser", "reasoning_parser"),
+    ("moe-backend", "moe_backend"),
+];
+
+/// One top-level `key: value` scalar of a serve yaml / one `KEY=VALUE` env line, typed the way YAML reads a plain scalar.
+fn scalar(text: &str) -> Value {
+    let t = text.trim();
+    let t = t.split(" #").next().unwrap_or(t).trim();
+    let unq = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')));
+    if let Some(u) = unq {
+        return json!(u);
+    }
+    match t {
+        "" | "~" | "null" => Value::Null,
+        "true" => json!(true),
+        "false" => json!(false),
+        _ => t
+            .parse::<i64>()
+            .map(Value::from)
+            .ok()
+            .or_else(|| t.parse::<f64>().ok().and_then(|f| serde_json::Number::from_f64(f).map(Value::Number)))
+            .unwrap_or_else(|| json!(t)),
+    }
+}
+
+fn top_level(text: &str, sep: char) -> Vec<(String, Value)> {
+    text.lines()
+        .filter(|l| !l.starts_with([' ', '\t', '#']) && !l.trim().is_empty())
+        .filter_map(|l| l.split_once(sep))
+        .map(|(k, v)| (k.trim().to_string(), scalar(v)))
+        .collect()
+}
+
+/// The receipt inputs of the serve triplet `yaml_rel` (`<out>/configs/<name>.yaml`; its env is `<out>/envs/.env.<name>`, its
+/// runtime patch `<out>/configs/<name>_patch.py` when present). The model is `<name>`. The KV clamp of a served triplet is a
+/// fixed input, not a search decision: it enters as exact bytes under `declared_inputs` (the yaml digest pins it too), so the
+/// key never depends on whether a block size was frozen yet. Knob quantization in blocks is the explorer's (its clamps jitter
+/// by re-measurement); the launcher serves one file.
+pub fn serve_inputs(env: &dyn ReceiptEnv, yaml_rel: &str, harness: &[String]) -> R<Value> {
+    let path = Path::new(yaml_rel);
+    let (Some(name), Some(configs)) = (
+        path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".yaml")),
+        path.parent(),
+    ) else {
+        return refuse(format!("--receipt-serve {yaml_rel:?} 는 <out>/configs/<name>.yaml 이 아니다"));
+    };
+    if configs.file_name().and_then(|n| n.to_str()) != Some("configs") {
+        return refuse(format!("--receipt-serve {yaml_rel:?} 는 configs/ 아래의 serve yaml 이 아니다"));
+    }
+    let Some(yaml) = env.read_text(yaml_rel) else {
+        return refuse(format!("--receipt-serve {yaml_rel}: 읽을 수 없다"));
+    };
+    let out = configs.parent().unwrap_or(Path::new(""));
+    let env_rel = out.join("envs").join(format!(".env.{name}")).to_string_lossy().into_owned();
+    let patch_rel = configs.join(format!("{name}_patch.py")).to_string_lossy().into_owned();
+    let yaml_pairs = top_level(&yaml, ':');
+    let get = |k: &str| yaml_pairs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let mut knobs = Map::new();
+    for (key, field) in SERVE_YAML_KNOBS {
+        knobs.insert(field.to_string(), get(key).unwrap_or(Value::Null));
+    }
+    let env_pairs = env.read_text(&env_rel).map(|t| top_level(&t, '=')).unwrap_or_default();
+    let env_get = |k: &str| env_pairs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    // `.env.<model>` carries `VARIANT=<id>` only for a variant image (absent = stock · workflow.md §변종 좌표의 거처).
+    knobs.insert("variant".into(), env_get("VARIANT").unwrap_or(Value::Null));
+    let image_digest = env_get("IMAGE_TAG")
+        .and_then(|t| t.as_str().map(str::to_string))
+        .and_then(|t| env.image_digest(&t))
+        .map_or(Value::Null, Value::String);
+    let mut declared = Map::new();
+    if let Some(clamp) = get("kv-cache-memory-bytes").filter(|v| !v.is_null()) {
+        declared.insert("kv_cache_memory_bytes".into(), json!(clamp.to_string().trim_matches('"')));
+    }
+    let patch = if env.file_digest(&patch_rel).is_some() { json!(patch_rel) } else { Value::Null };
+    Ok(json!({
+        "model": name,
+        "knobs": knobs,
+        "served_files": {"env": env_rel, "yaml": yaml_rel, "runtime_patch": patch},
+        "image_digest": image_digest,
+        "harness_paths": harness,
+        "declared_inputs": declared,
+        "inputs_source": format!("serve:{yaml_rel}"),
+    }))
 }
 
 fn knob_values(inputs: &Value) -> Map<String, Value> {
@@ -700,7 +819,13 @@ pub fn derive_receipt(
         null_axes,
         axes,
         knobs_digest,
-        kv_cache_memory_bytes: clamp,
+        // A served triplet declares its clamp as exact bytes ([`serve_inputs`]): the record still says what was loaded.
+        kv_cache_memory_bytes: clamp.or_else(|| {
+            inputs
+                .get("declared_inputs")
+                .and_then(|d| d.get("kv_cache_memory_bytes"))
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|t| t.parse().ok())))
+        }),
         froze,
     })
 }
@@ -1011,11 +1136,22 @@ fn op_receipt(
     io: &mut Sinks<'_>,
     path: &Path,
 ) -> R<i32> {
-    let inputs_path = need(args, "--receipt-inputs", "--identity-op receipt")?;
-    let text = std::fs::read_to_string(ctx.root.join(&inputs_path))
-        .map_err(|e| Stop::Refuse(format!("--receipt-inputs {inputs_path}: {e}")))?;
-    let mut inputs: Value = serde_json::from_str(&text)
-        .map_err(|e| Stop::Refuse(format!("--receipt-inputs {inputs_path} 는 JSON 이 아니다: {e}")))?;
+    let checkout = CheckoutEnv { root: &ctx.root };
+    let serve = args.get("--receipt-serve").filter(|v| !v.is_empty());
+    let mut inputs: Value = match (serve, args.get("--receipt-inputs").filter(|v| !v.is_empty())) {
+        (Some(_), Some(_)) => return refuse("--receipt-serve 와 --receipt-inputs 는 함께 쓰지 않는다(입력은 한 자리에서 온다)"),
+        (Some(yaml), None) => {
+            let harness: Vec<String> = args.all("--receipt-harness").to_vec();
+            serve_inputs(&checkout, yaml, &harness)?
+        }
+        (None, Some(inputs_path)) => {
+            let text = std::fs::read_to_string(ctx.root.join(inputs_path))
+                .map_err(|e| Stop::Refuse(format!("--receipt-inputs {inputs_path}: {e}")))?;
+            serde_json::from_str(&text)
+                .map_err(|e| Stop::Refuse(format!("--receipt-inputs {inputs_path} 는 JSON 이 아니다: {e}")))?
+        }
+        (None, None) => return refuse("--identity-op receipt 에는 --receipt-inputs 또는 --receipt-serve 가 필수다"),
+    };
     if inputs.get("node").is_none() {
         // The node of the cell is the declaration's (a sub cell's identity is issued by the main).
         if let Some(node) = crate::campaign_write::node_of_cell_pub(base, cell) {
@@ -1024,7 +1160,7 @@ fn op_receipt(
     }
     let utc = need(args, "--utc", "--identity-op receipt")?;
     let blocks = read_block_sizes(base)?;
-    let receipt = derive_receipt(&CheckoutEnv { root: &ctx.root }, decl, cell, id, &blocks, &inputs)?;
+    let receipt = derive_receipt(&checkout, decl, cell, id, &blocks, &inputs)?;
     match judge_receipt(id, &receipt) {
         ReceiptJudgement::SameInputFail { failed } => refuse(format!(
             "같은 입력 FAIL 재실행 거절 — 영수증 {} 가 이미 FAIL({}) 했다. 해제 = 빠진 입력 선언 + --identity-op invalidate, 또는 사람 승인 재개(--identity-op resume --approved-by)",
@@ -1125,6 +1261,7 @@ mod tests {
     struct FakeEnv {
         files: Vec<(&'static str, &'static str)>,
         oids: Vec<(&'static str, &'static str)>,
+        texts: Vec<(&'static str, &'static str)>,
     }
 
     impl ReceiptEnv for FakeEnv {
@@ -1134,12 +1271,19 @@ mod tests {
         fn committed_oid(&self, rel: &str) -> Option<String> {
             self.oids.iter().find(|(p, _)| *p == rel).map(|(_, d)| d.to_string())
         }
+        fn read_text(&self, rel: &str) -> Option<String> {
+            self.texts.iter().find(|(p, _)| *p == rel).map(|(_, t)| t.to_string())
+        }
+        fn image_digest(&self, tag: &str) -> Option<String> {
+            (tag == "img:1").then(|| "sha256:img".to_string())
+        }
     }
 
     fn env() -> FakeEnv {
         FakeEnv {
             files: vec![("e.env", "sha256:e"), ("s.yaml", "sha256:y")],
             oids: vec![("h/a.rs", "oid-a")],
+            texts: vec![],
         }
     }
 
@@ -1242,6 +1386,54 @@ mod tests {
         assert_eq!(id_res.current(), (2, 2));
         assert!(id_res.checkpoint.is_none());
         assert!(matches!(judge_receipt(&id_res, &r), ReceiptJudgement::Record { attempt: 2, .. }));
+    }
+
+    fn serve_env() -> FakeEnv {
+        FakeEnv {
+            files: vec![("o/envs/.env.m1", "sha256:e"), ("o/configs/m1.yaml", "sha256:y")],
+            oids: vec![("h/up.sh", "oid-up")],
+            texts: vec![
+                (
+                    "o/configs/m1.yaml",
+                    "# comment\nmodel: /app/models/x\ngpu-memory-utilization: 0.9\nmax-model-len: 131072\nkv-cache-memory-bytes: 3475753600\nquantization: mxfp4\nattention-backend: TRITON_ATTN # note\n  nested: 1\n",
+                ),
+                ("o/envs/.env.m1", "IMAGE_TAG=img:1\nVARIANT=v-fork\n"),
+            ],
+        }
+    }
+
+    #[test]
+    fn the_serve_triplet_is_read_into_the_same_receipt_tuple_and_a_same_input_fail_refuses_the_launch() {
+        let env = serve_env();
+        let inputs = serve_inputs(&env, "o/configs/m1.yaml", &["h/up.sh".to_string()]).unwrap();
+        assert_eq!(inputs["model"], "m1");
+        assert_eq!(inputs["knobs"]["max_model_len"], 131072);
+        assert_eq!(inputs["knobs"]["gpu_memory_utilization"], 0.9);
+        assert_eq!(inputs["knobs"]["attention_backend"], "TRITON_ATTN");
+        assert_eq!(inputs["knobs"]["variant"], "v-fork");
+        assert!(inputs["knobs"]["tool_call_parser"].is_null() && inputs["knobs"].get("nested").is_none());
+        assert_eq!(inputs["declared_inputs"]["kv_cache_memory_bytes"], "3475753600");
+        assert_eq!(inputs["image_digest"], "sha256:img");
+        assert!(inputs["served_files"]["runtime_patch"].is_null(), "no patch file = declared none");
+        let mut i = inputs.clone();
+        i["node"] = json!("main");
+        let id0 = Identity::default();
+        let r = derive_receipt(&env, &decl(), "c1", &id0, &[], &i).unwrap();
+        assert!(r.reusable, "{:?}", r.null_axes);
+        assert_eq!(r.kv_cache_memory_bytes, Some(3475753600), "the record still names the loaded clamp");
+        let again = derive_receipt(&env, &decl(), "c1", &id0, &[], &i).unwrap();
+        assert_eq!(r.key, again.key, "the same files give the same key");
+        let mut events = Vec::new();
+        record(&mut events, &id0, &r);
+        events.push(json!({"event": "result", "receipt_key": r.key, "result": "FAIL", "failure_class": "cuda_unsupported_ptx_toolchain"}));
+        let id = fold(&events).unwrap();
+        assert!(matches!(judge_receipt(&id, &again), ReceiptJudgement::SameInputFail { .. }));
+        // An absent image (not pulled) is a null axis: the launch is not provably the same input and is never refused.
+        let mut gone = serve_env();
+        gone.texts[1] = ("o/envs/.env.m1", "IMAGE_TAG=img:2\n");
+        let r = derive_receipt(&gone, &decl(), "c1", &id0, &[], &serve_inputs(&gone, "o/configs/m1.yaml", &[]).unwrap()).unwrap();
+        assert!(!r.reusable && r.null_axes.contains(&"image_digest".to_string()), "{:?}", r.null_axes);
+        assert!(serve_inputs(&env, "o/m1.yaml", &[]).is_err(), "only a configs/ serve yaml");
     }
 
     #[test]
