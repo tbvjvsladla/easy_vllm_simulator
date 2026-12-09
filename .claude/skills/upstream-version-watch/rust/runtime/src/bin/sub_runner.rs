@@ -158,7 +158,19 @@ fn cmd_scan(a: &[String]) -> i32 {
         if rust_checks_path(rel) || RETIREMENT_DECLARING_OWNERS.contains(&rel) { continue; }
         let data = fs::read(p).unwrap_or_default();
         let text = String::from_utf8_lossy(&data).into_owned();
+        // A Rust literal declared `RepoInput::main_only(..)` names the main's file and is never read on a sub (plan_26120905
+        // X1): it is a declaration, not a consumer. The same token scanner the render's delivery gate uses decides it.
+        let main_only_lines: Vec<usize> = if rel.ends_with(".rs") {
+            role_contract::repo_input::scan(&text)
+                .into_iter()
+                .filter(|l| l.site == role_contract::repo_input::Site::MainOnly && l.text.contains(a[0].as_str()))
+                .map(|l| l.line)
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (ln, line) in py_splitlines(&text).iter().enumerate() {
+            if main_only_lines.contains(&(ln + 1)) { continue; }
             let cs: Vec<char> = line.chars().collect();
             let mut i = 0;
             while !stale.is_empty() && i + stale.len() <= cs.len() {

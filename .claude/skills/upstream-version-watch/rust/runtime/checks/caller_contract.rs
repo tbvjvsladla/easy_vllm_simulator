@@ -842,15 +842,28 @@ fn sub_runner_delivered_subcommands() {
     write(&work.join("docs/other.md"), "scripts/old_tool.sh.bak xscripts/old_tool.sh\n");
     write(&work.join(".claude/rust/policy-gate/checks/t.rs"), "// scripts/old_tool.sh\n");
     std::fs::create_dir_all(work.join("docs/dir")).unwrap();
-    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\ndocs/absent.md\ndocs/dir\n";
+    // a Rust literal declared `RepoInput::main_only` is the main's file, never read on a sub: not a consumer (plan_26120905 X1);
+    // a plain literal in the same source still is
+    write(
+        &work.join("src/lib.rs"),
+        "const A: RepoInput = RepoInput::main_only(\n    \".claude/skills/main-only-owner/scripts/old_tool.sh\",\n);\nconst B: &str = \"x/scripts/old_tool.sh\";\n",
+    );
+    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\nsrc/lib.rs\ndocs/absent.md\ndocs/dir\n";
     let out = sr(&["retirement-scan", stale], Some(list));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let so = text(&out.stdout);
     let mut lines = so.lines();
-    assert_eq!(lines.next(), Some("5"), "{so:?}");
+    assert_eq!(lines.next(), Some("6"), "{so:?}");
     let mut hits: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     hits.sort();
-    assert_eq!(hits, ["docs/a.md:2:see scripts/old_tool.sh here", "docs/crlf.md:2:run scripts/old_tool.sh"]);
+    assert_eq!(
+        hits,
+        [
+            "docs/a.md:2:see scripts/old_tool.sh here",
+            "docs/crlf.md:2:run scripts/old_tool.sh",
+            "src/lib.rs:4:const B: &str = \"x/scripts/old_tool.sh\";",
+        ]
+    );
     let out = sr(&["retirement-scan", stale], Some("\n"));
     assert_eq!(out.status.code(), Some(1), "an empty surface list is a derivation failure");
     std::os::unix::fs::symlink(work.join("docs/a.md"), work.join("docs/link.md")).unwrap();
