@@ -769,6 +769,19 @@ pub fn main(argv: &[String]) -> Res<i32> {
             &repo_root,
         ))
     };
-    let _lock = state_lock(&format!("{abs}/output/.relay-dispatch"), false)?;
+    let lock_path = format!("{abs}/output/.relay-dispatch");
+    // plan_26120919 D5 (2026-12-09 live): a read-only supervise step (no --apply) must run while a dispatch owns the
+    // workspace — that is exactly when a hung runner needs a heartbeat. It then observes in-flight contexts only (no
+    // decision record, no ledger save, no dispatch); with --apply, or when nobody holds the lock, the step owns it as before.
+    let supervise_read_only = argv.iter().any(|x| x == "--supervise-step" || x.starts_with("--supervise-step="))
+        && !argv.iter().any(|x| x == "--apply");
+    let _lock = match state_lock(&lock_path, false) {
+        Ok(l) => Some(l),
+        Err(_) if supervise_read_only => {
+            OBSERVE_ONLY_INFLIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+        Err(e) => return Err(e),
+    };
     real_main(argv)
 }

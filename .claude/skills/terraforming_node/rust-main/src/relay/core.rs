@@ -237,6 +237,15 @@ pub fn load_ledger(path: &str) -> Res<StoredJson> {
 
 use libc::{flock, LOCK_EX, LOCK_NB, LOCK_UN};
 
+/// Set when a read-only `--supervise-step` runs while another relay process owns the workspace dispatch lock: in-flight
+/// contexts are then observed (heartbeat) but never decided, saved or dispatched — their owner holds the ledger in memory.
+pub static OBSERVE_ONLY_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a supervise step must leave this ledger to its live owner and only observe it.
+pub fn observe_only(doc: &V, workspace_owned_elsewhere: bool) -> bool {
+    workspace_owned_elsewhere && truthy(g(doc, "inflight"))
+}
+
 /// `state_lock(path)`: an exclusive `flock` on `<path>.lock` held while the returned guard lives.
 pub struct StateLock(std::fs::File);
 impl Drop for StateLock {

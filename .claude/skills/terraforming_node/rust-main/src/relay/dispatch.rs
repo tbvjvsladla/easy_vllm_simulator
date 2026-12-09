@@ -481,6 +481,32 @@ fn check_hook_supervise_decide() -> Option<V> {
     SUPERVISE_DECIDE_HOOK.with(|h| h.borrow().clone())
 }
 
+/// One heartbeat of a cell context (plan_26120919 D5). An alert is a line to the human; it writes no stop or verdict key
+/// and does not change the step's decision.
+fn emit_heartbeat(repo_root: &str, doc: &V, brief: &V, camp: &str, utc: &str) {
+    let root = repo_root.to_string();
+    let call = move |args: &[String]| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        campaign_init(&refs, &root, None)
+    };
+    match super::cell_flow::heartbeat(doc, brief, camp, utc, &call) {
+        Some(Ok(line)) => {
+            for l in crate::py::splitlines(&line) {
+                let l = l.strip_prefix("[campaign_init] ").unwrap_or(&l).to_string();
+                say(&format!("[relay] 감독 · heartbeat · {l}"));
+            }
+            if line.contains(super::cell_flow::HANG_ALERT) {
+                say(&format!(
+                    "  → ⚠ {}: 같은 진행 다이제스트가 연속 두 번 관측됐다 — 사람에게 알린다(정지·판정 아님 · 결정은 위 감독 판정 그대로)",
+                    super::cell_flow::HANG_ALERT
+                ));
+            }
+        }
+        Some(Err(why)) => say(&format!("[relay] 감독 · heartbeat 기록 실패 — {why}")),
+        None => {}
+    }
+}
+
 pub fn supervise_step(a0: &Args) -> Res<i32> {
     let camp = a0.supervise_step.clone().unwrap_or_default();
     let ledgers = campaign_ledgers(&a0.repo_root, &camp);
@@ -507,6 +533,17 @@ pub fn supervise_step(a0: &Args) -> Res<i32> {
             }
         }
         let node = g(&doc, "campaign_node").clone();
+        if observe_only(&doc, OBSERVE_ONLY_INFLIGHT.load(std::sync::atomic::Ordering::SeqCst)) {
+            // The live dispatch owns this ledger: heartbeat only (the alert is the human's line, never a stop).
+            say(&format!(
+                "[relay] 감독 · {} — 진행 중 dispatch 가 원장을 소유한다(관측만 · 판정 기록·저장·재발급 ✗)",
+                py_str(g(&doc, "context_id"))
+            ));
+            if lifecycle_state(&a.repo_root, &camp) == "active" {
+                emit_heartbeat(&a.repo_root, &doc, &read_brief(&a.repo_root, &node), &camp, &utc);
+            }
+            continue;
+        }
         ensure_recovery_pending(&a.repo_root, &doc)?;
         let brief = read_brief(&a.repo_root, &node);
         let dp = doc_plane_progress(&a.repo_root, &doc);
@@ -543,27 +580,7 @@ pub fn supervise_step(a0: &Args) -> Res<i32> {
         // plan_26120919 D5: a heartbeat per active cell. An alert is a line to the human; it writes no stop or verdict key
         // and does not change this step's decision.
         if life == "active" {
-            let root = a.repo_root.clone();
-            let call = move |args: &[String]| {
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                campaign_init(&refs, &root, None)
-            };
-            match super::cell_flow::heartbeat(&doc, &brief, &camp, &utc, &call) {
-                Some(Ok(line)) => {
-                    for l in crate::py::splitlines(&line) {
-                        let l = l.strip_prefix("[campaign_init] ").unwrap_or(&l).to_string();
-                        say(&format!("[relay] 감독 · heartbeat · {l}"));
-                    }
-                    if line.contains(super::cell_flow::HANG_ALERT) {
-                        say(&format!(
-                            "  → ⚠ {}: 같은 진행 다이제스트가 연속 두 번 관측됐다 — 사람에게 알린다(정지·판정 아님 · 결정은 위 감독 판정 그대로)",
-                            super::cell_flow::HANG_ALERT
-                        ));
-                    }
-                }
-                Some(Err(why)) => say(&format!("[relay] 감독 · heartbeat 기록 실패 — {why}")),
-                None => {}
-            }
+            emit_heartbeat(&a.repo_root, &doc, &brief, &camp, &utc);
         }
         let action = py_str(g(&decision, "action"));
         say(&format!(
@@ -2969,6 +2986,15 @@ fn sleep_s(v: &V) {
 mod tests {
     use super::*;
     use crate::pyhelp::shlex_split;
+
+    #[test]
+    fn a_read_only_supervise_step_only_observes_a_ledger_whose_dispatch_is_live() {
+        let inflight = obj(vec![("inflight", obj(vec![("attempt", pv::i(1))]))]);
+        let idle = obj(vec![("inflight", V::Null)]);
+        assert!(observe_only(&inflight, true));
+        assert!(!observe_only(&inflight, false), "owning the workspace = the normal supervise path");
+        assert!(!observe_only(&idle, true), "no open reservation = nothing to leave to an owner");
+    }
 
     #[test]
     fn runner_process_side_save_leaves_the_in_memory_ledger_saveable() {
