@@ -455,6 +455,48 @@ fn concurrency_pattern() -> Vec<Item> {
     ])
 }
 
+// vLLM 0.35.0 gpu_worker summary: "Actual usage is 9.16 GiB for consumed memory (weights + non-torch), 0.74 GiB for peak
+// activation, and 0.46 GiB for CUDAGraph memory." The three amounts are the engine's own measurement of what is not KV.
+fn consumed_pattern() -> Vec<Item> {
+    join(vec![
+        phrase("actual usage is"),
+        vec![spaces()],
+        number(),
+        gib(),
+        vec![spaces()],
+        phrase("for consumed memory"),
+    ])
+}
+
+fn usage_activation_pattern() -> Vec<Item> {
+    join(vec![number(), gib(), vec![spaces()], phrase("for peak activation")])
+}
+
+fn usage_graph_pattern() -> Vec<Item> {
+    join(vec![number(), gib(), vec![spaces()], phrase("for cudagraph memory")])
+}
+
+// vLLM 0.35.0 "Backends selected for <arch>" table, the attention row: "  attention |    36 | FLASHINFER   | …".
+fn backend_table_pattern() -> Vec<Item> {
+    join(vec![
+        text("attention"),
+        vec![
+            spaces(),
+            once(Atom::Literal('|')),
+            spaces(),
+            repeated(Atom::Digit, 1, MANY, false),
+            spaces(),
+            once(Atom::Literal('|')),
+            spaces(),
+            once(Atom::CaptureStart),
+            repeated(Atom::Any, 1, MANY, true),
+            once(Atom::CaptureEnd),
+            spaces(),
+            once(Atom::Literal('|')),
+        ],
+    ])
+}
+
 fn backend_pattern() -> Vec<Item> {
     join(vec![
         text("using"),
@@ -560,14 +602,33 @@ fn measurements(points: &[u32]) -> Res<Fields> {
         None => None,
     };
     let concurrency = search_float(&concurrency_pattern(), points)?;
-    let backend = search(&backend_pattern(), points).map(backend_text);
-    let overhead = match (total_pool, weights, kv_gib) {
+    let backend = search(&backend_table_pattern(), points)
+        .or_else(|| search(&backend_pattern(), points))
+        .map(backend_text);
+    // 0.35.0 states the non-KV usage itself (weights + non-torch, peak activation, CUDA graph). When it does, the overhead is that
+    // statement minus the weights, not the pool residual (a clamped trial's residual includes the pool it deliberately left unused).
+    let consumed = search_float(&consumed_pattern(), points)?;
+    let usage_activation = search_float(&usage_activation_pattern(), points)?;
+    let usage_graph = search_float(&usage_graph_pattern(), points)?;
+    let non_torch = non_torch.or(match (consumed, weights) {
+        (Some(consumed), Some(weights)) if consumed >= weights => Some(consumed - weights),
+        _ => None,
+    });
+    let activation = activation.or(usage_activation);
+    let cuda_graph = cuda_graph.or(usage_graph);
+    let stated = match (consumed, weights, usage_activation, usage_graph) {
+        (Some(consumed), Some(weights), Some(act), Some(graph)) if consumed >= weights => {
+            Some(consumed - weights + act + graph)
+        }
+        _ => None,
+    };
+    let overhead = stated.or(match (total_pool, weights, kv_gib) {
         (Some(total), Some(weights), Some(kv)) => {
             let rest = total - weights - kv;
             (rest >= 0.0).then_some(rest)
         }
         _ => None,
-    };
+    });
     let float = |value: Option<f64>| value.map(Measurement::Float);
     Ok([
         ("weights_gib", float(weights)),
@@ -776,5 +837,39 @@ mod engine_statement_tests {
             assert_eq!(mamba_block_limit(other), None);
             assert_eq!(attention_block_size(other), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod v035_usage_tests {
+    use super::*;
+
+    // vLLM 0.35.0 lines from docs/simlog/2026120914_1_qwen3-4b-e2e-v035/trial01_vllm.log (Qwen3-4B, GB10).
+    const V035: &str = "(EngineCore pid=321) INFO 12-09 05:17:00 [utils.py:415]   layer     | count | backend                  | modules\n\
+(EngineCore pid=321) INFO 12-09 05:17:00 [utils.py:415]   attention |    36 | FLASHINFER               | model.layers.[0-35].self_attn.attn\n\
+(EngineCore pid=321) INFO 12-09 05:17:00 [model_runner.py:461] Model loading took 7.56 GiB memory and 16.204013 seconds\n\
+(EngineCore pid=321) INFO 12-09 05:17:53 [gpu_worker.py:866] Available KV cache memory: 92.85 GiB\n\
+(EngineCore pid=321) INFO 12-09 05:18:39 [gpu_worker.py:1237] Free memory on device (112.14/121.69 GiB) on startup. Desired GPU memory utilization is (0.8444, 102.75 GiB). Actual usage is 9.16 GiB for consumed memory (weights + non-torch), 0.74 GiB for peak activation, and 0.46 GiB for CUDAGraph memory. Current kv cache memory in use is 92.85 GiB.\n";
+
+    fn close(value: &Value, expected: f64) -> bool {
+        value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-9)
+    }
+
+    #[test]
+    fn the_v035_usage_statement_gives_the_overhead_and_the_table_gives_the_backend() {
+        let p = parse_log(V035).unwrap();
+        assert_eq!(p["attention_backend_used"], Value::String("FLASHINFER".into()));
+        assert!(close(&p["weights_gib"], 7.56));
+        assert!(close(&p["non_torch_gib"], 9.16 - 7.56));
+        assert!(close(&p["torch_activation_peak_gib"], 0.74));
+        assert!(close(&p["cuda_graph_gib"], 0.46));
+        assert!(close(&p["non_kv_overhead_gib"], 9.16 - 7.56 + 0.74 + 0.46));
+    }
+
+    #[test]
+    fn older_lines_keep_their_readings() {
+        let p = parse_log("Using FLASH_ATTN backend\n").unwrap();
+        assert_eq!(p["attention_backend_used"], Value::String("FLASH_ATTN".into()));
+        assert_eq!(p["non_kv_overhead_gib"], Value::Null);
     }
 }
