@@ -57,13 +57,13 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 
 | 신호 | owner/경로 | gate·출구 |
 |---|---|---|
-| requirements-fixable | upstream failure recovery | 조정→재빌드→S3, `reconciliation_cap` 소진 시 Model-C |
+| requirements-fixable | upstream failure recovery | 사람 업데이트 승인 1회 안에서 조정→재빌드→S3 자율 반복, 같은 실패 지문(reason + 핵심 로그 서명) 재출현 = `upstream_same_failure` → Model-C(`upstream_same_failure.sh` · 횟수 상한 ✗) |
 | source-build-class | upstream `references/source-build.md` | ABI 증거→HITL→동결→clean build→S3 |
 | NGC base mismatch | `resolve_ngc_tag.sh` + source-build owner | 후보 헤더/로그 증거→HITL→해소값 override→S3 |
 | stock-구조적-불가 | upstream arch variant owner | 아래 사다리·증거·승인 후 S3 |
 | 토폴로지 전용 실패(분산 런타임 등) | 특화헌법 §실패 라우팅이 owner 를 정한다 | 증거 보존→Model-C |
-| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · exit 6) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함, 재빌드 ✗ · loop cap 차감 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict` |
-| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · exit 7) | upstream(재빌드)·explorer(서빙전략) 재발동, **제안까지 기계, 실행은 사람** | 실사용 불가, 셀 기록 사유 `lite_server_failed` · 캠페인 셀의 cap 차감과 재발동 제안 기록 절차는 adversarial-benchmark `references/lite-and-publication.md` §1 · cap 값의 소유는 explorer 뿐이다 |
+| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · exit 6) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함, 재빌드 ✗ · 실패 입력 기록·재발동 제안 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict` |
+| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · exit 7) | upstream(재빌드)·explorer(서빙전략) 재발동, **제안까지 기계, 실행은 사람** | 실사용 불가, 셀 기록 사유 `lite_server_failed` · 캠페인 셀의 실패 입력·같은 실패 지문(정지 `fingerprint_recurrence`)·재발동 제안 기록 절차는 adversarial-benchmark `references/lite-and-publication.md` §1 |
 | **러너 평면 실패**(백엔드 한도·인증·미도달·바이너리 부재) | `terraforming_node` SKILL.md §2.7.11 | 회전 ≠ 예산 사건 · 판정은 `terminal_reason` 구조 신호 · 한 바퀴 소진 = 차단성 HITL |
 | unknown | 사람 | `{proposed_class,evidence}`만 제시; 승인 전 무행동 |
 | recipe 중 구조적 불가 발견 | recipe §5.5→upstream §3.6 | 공식 bump / 포크 SHA pin / 음성정직; cap 뒤 Model-C |

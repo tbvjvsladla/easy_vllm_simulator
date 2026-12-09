@@ -81,9 +81,10 @@ pub const NODE_SCAN_STATUSES: [&str; 5] = [
 pub const UNIDENTIFIED_NODE: &str = "(미정)";
 
 /// `LITE_VOID_REASONS`: the lite verdicts that explain a failed measurement, and the void reason each becomes.
-pub const LITE_VOID_REASONS: [(&str, &str); 2] = [
+pub const LITE_VOID_REASONS: [(&str, &str); 3] = [
     ("measurement_path_failed", "lite_measurement_path_failed"),
     ("server_failed", "lite_server_failed"),
+    ("thermal_kill", "lite_thermal_kill"),
 ];
 
 /// What the program writes to stderr while it works (`sys.stderr.write` of the original), in order.
@@ -1405,8 +1406,10 @@ pub fn classify(
             let source = lite_value.required("lite_verdict_source")?.clone();
             let explanation = if is_text(lite_verdict, "server_failed") {
                 String::from("서버가 응답했지만 실패했다(실사용 불가 · 재발동 제안 대상)")
+            } else if is_text(lite_verdict, "thermal_kill") {
+                String::from("블랙박스 열벽 워치독이 측정 중 이 모델을 사살했다(하네스 PASS · 서빙 FAIL · 재발동 제안 대상 아님)")
             } else {
-                String::from("요청이 서버에 닿지 못했다(하네스 결함 · cap 차감 ✗)")
+                String::from("요청이 서버에 닿지 못했다(하네스 결함 · 재발동 제안 ✗)")
             };
             return Ok(cell_result(
                 text_value(OUTCOME_MEASUREMENT_VOID),

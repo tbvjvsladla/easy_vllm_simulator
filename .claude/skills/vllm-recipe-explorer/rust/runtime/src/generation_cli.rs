@@ -261,6 +261,9 @@ pub fn generator_main(
         // The original command line has no `--vllm-ref` (its help and argument errors are kept); a stock image tag still fills
         // the multi build coordinates (plan_26111708 B L10).
         vllm_ref: None,
+        // This command line has no explorer config, so no tiktoken host directory: a harmony triplet generated here carries none
+        // (recipe.sh generate / simulate are the paths that check and write it).
+        tiktoken_host_path: None,
     };
     let mut warnings = String::new();
     let outcome = recipe_set::generate_triplet(

@@ -181,8 +181,11 @@ wiki-desk가 도구 평면에 있는 서브는 배달된 wiki-desk 소스와 Q �
 ## 서브와 다른 PC 배포
 
 새 PC는 해당 노드에서 명시 install → check → B build_rust.sh → Q/T/P/U build_rust_packages.sh
-순서로 준비한다. 등록 sub도 기존 공식 overlay/A2A 경로로 배달된 소스에 이 두 build를 직접 수행하고
-결과를 반환한다. 이미 검증된 byte동일 B 결과는 과업의 영향 판정에 따라 재사용한다. 각 helper의
+순서로 준비한다. 등록 sub의 첫 준비는 공식 overlay/A2A 경로로 배달된 소스에 이 두 build를 직접 수행하고
+결과를 반환한다. 그 뒤 오버레이가 Rust crate 소스를 바꾸면 메인 `sync_to_sub.sh --apply`가 배달 거래를 마감한 직후
+서브에서 그 서브가 받는 빌드(스테이징에 배달되는 `build_rust.sh`, tool_plane이 비지 않으면 `build_rust_packages.sh`)를
+`--offline`으로 실행한다. 바뀐 crate는 배달 직전 checksum 대조에서 파생하며, 빌드 실패는 배달을 되돌리지 않고 exit 14로
+알린다(dry-run이 실행할 빌드를 미리 보인다). 이미 검증된 byte동일 B 결과는 과업의 영향 판정에 따라 재사용한다. 각 helper의
 첫 공개 의존성 fetch는 별도 실제 실행으로 기록하고, 캐시 준비 뒤에는 `--offline`을 쓴다.
 컴파일 ELF·cache·toolchain·인증·사용자 shell 설정을 소스 배달에 복사하지 않는다.
 

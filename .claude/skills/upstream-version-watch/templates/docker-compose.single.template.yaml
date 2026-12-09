@@ -53,6 +53,32 @@ services:
     environment:
       TIKTOKEN_ENCODINGS_BASE: /encodings
       TIKTOKEN_RS_CACHE_DIR: /encodings
+      # serve-time gmu 오버라이드(plan_26120919 S5) — 값 없는 키 = compose 를 부른 셸에서 읽고, 없으면 컨테이너에
+      #   **넣지 않는다**. single_serve_up.sh --concurrent-cell 만 BASH_ENV=/serve_time_gmu.sh 로 부른다(그 밖의 경로는
+      #   unset 으로 부른다 → 단일 서빙은 이전과 같은 명령·같은 env).
+      BASH_ENV:
+    configs:
+      - source: serve_time_gmu
+        target: /serve_time_gmu.sh
     env_file:
       - envs/.env.${CONFIG_FILE:-default}
     command: ["bash", "/app/configs/${CONFIG_FILE:-default}.sh"]
+
+# serve-time gpu-memory-utilization (plan_26120919 S5 · 동시 셀 전용). kv-cache-memory-bytes 가 있으면 vLLM 0.35 에서
+#   gmu 는 기동 게이트(free ≥ ceil(total×gmu) · v1/worker/utils.py request_memory)에만 쓰인다. 트리플렛 yaml(Band3 ·
+#   explorer 소유)은 고치지 않고, 셀 몫에서 파생한 값(`blackbox_session.sh share derive-gmu`)을 CLI 로 yaml 위에 얹는다
+#   (vLLM 은 --config 값 뒤에 CLI 인자를 둔다 → CLI 가 이긴다). 이 파일은 BASH_ENV 가 가리킬 때만 읽힌다.
+#   값은 compose 보간이 채운다(SERVE_TIME_GMU · SERVE_TIME_GMU_SOURCE) — `$$` 는 컨테이너 셸 몫이다.
+configs:
+  serve_time_gmu:
+    content: |
+      # serve-time gmu override · gmu_source=${SERVE_TIME_GMU_SOURCE:-}
+      vllm() {
+        if [ "$${1:-}" = serve ] && [ -n "${SERVE_TIME_GMU:-}" ]; then
+          shift
+          echo "[serve-time] gpu-memory-utilization=${SERVE_TIME_GMU:-} gmu_source=${SERVE_TIME_GMU_SOURCE:-} (트리플렛 yaml 값 위에 CLI 로 얹는다)" >&2
+          command vllm serve "$$@" --gpu-memory-utilization "${SERVE_TIME_GMU:-}"
+        else
+          command vllm "$$@"
+        fi
+      }

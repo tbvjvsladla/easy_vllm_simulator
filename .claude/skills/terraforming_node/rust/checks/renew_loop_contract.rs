@@ -296,6 +296,7 @@ fn a_superseded_declaration_ends_the_loop_with_exit_zero() {
         ttl_s: 600,
         interval_s: 60,
         once: false,
+        share_label: None,
     };
     let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes, Alive::Yes]);
     let dir = node_dir(&s);
@@ -390,6 +391,7 @@ fn an_undecidable_probe_keeps_renewing_and_a_gone_one_stops() {
         ttl_s: 600,
         interval_s: 120,
         once: false,
+        share_label: None,
     };
     let mut env = Scripted::new(vec![
         Alive::Unknown("docker down".into()),
@@ -419,6 +421,7 @@ fn a_failed_renewal_ends_the_loop_with_exit_five() {
         ttl_s: 600,
         interval_s: 60,
         once: false,
+        share_label: None,
     };
     let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes]);
     assert_eq!(
@@ -635,4 +638,100 @@ fn a_zombie_leader_is_alive_while_a_group_member_is() {
     );
     stat(p, 5002, "worker", "R", 5000, 902);
     assert_eq!(renew_loop::pgid_running(p, "5000", "900"), Ok(()));
+}
+
+// ── the per-model share (plan_26120919 B2) ───────────────────────────────────────────────────────────────────────────
+
+fn write_share(s: &Scratch, label: &str, expires: i64) {
+    let share = terraforming_runtime::serve_shares::Share {
+        label: label.into(),
+        container: format!("c-{label}"),
+        weights_mib: 8192,
+        weights_source: "formula:config".into(),
+        kv_mib: 12288,
+        host_side_mib: terraforming_runtime::serve_shares::HOST_SIDE_MIB,
+        host_side_source: terraforming_runtime::serve_shares::HOST_SIDE_SOURCE.into(),
+        port: Some(8001),
+        mem_total_mib: 124_608,
+        mem_floor_mib: 10_240,
+        mem_floor_source: "declared:manifest/test".into(),
+        expires_epoch: expires,
+    };
+    let dir = node_dir(s).join("serve_shares");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{label}.env")), share.render(NOW)).unwrap();
+}
+
+fn share_expires(s: &Scratch, label: &str) -> i64 {
+    let text = std::fs::read_to_string(node_dir(s).join(format!("serve_shares/{label}.env"))).unwrap();
+    terraforming_runtime::serve_shares::Share::parse(&text)
+        .unwrap()
+        .expires_epoch
+}
+
+#[test]
+fn a_share_loop_renews_the_shared_declaration_whatever_model_stacked_it() {
+    let s = scratch();
+    declare(&s, "model-a", NOW_EPOCH + 1000);
+    write_share(&s, "model-a", NOW_EPOCH + 1000);
+    let cfg = Cfg {
+        node_dir: nd(&s),
+        target: Target::Container("c-model-a".into()),
+        ttl_s: 600,
+        interval_s: 60,
+        once: false,
+        share_label: Some("model-a".into()),
+    };
+    // a co-resident model stacks its declaration after the first turn: the loop of model-a keeps renewing it (B3)
+    let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes, Alive::Yes]);
+    let dir = node_dir(&s);
+    env.on_sleep = Some(Box::new(move || {
+        let path = dir.join("serve_budget.env");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("label=model-a", "label=model-b");
+        std::fs::write(path, text).unwrap();
+    }));
+    assert_eq!(renew_loop::run(&cfg, &mut env), 0);
+    assert_eq!(env.sleeps, vec![60, 60, 60]);
+    assert_eq!(renewals(&s), 3, "the shared node declaration is renewed every turn");
+    assert_eq!(expires(&s), NOW_EPOCH + 600);
+    assert_eq!(share_expires(&s, "model-a"), NOW_EPOCH + 600, "the share was pushed to now + ttl");
+}
+
+#[test]
+fn an_expired_share_ends_the_loop_with_exit_five_and_is_not_revived() {
+    let s = scratch();
+    declare(&s, "model-a", NOW_EPOCH + 1000);
+    write_share(&s, "model-a", NOW_EPOCH - 1);
+    let cfg = Cfg {
+        node_dir: nd(&s),
+        target: Target::Container("c-model-a".into()),
+        ttl_s: 600,
+        interval_s: 60,
+        once: false,
+        share_label: Some("model-a".into()),
+    };
+    let mut env = Scripted::new(vec![Alive::Yes]);
+    assert_eq!(renew_loop::run(&cfg, &mut env), 5);
+    assert_eq!(share_expires(&s, "model-a"), NOW_EPOCH - 1, "an expired share stays expired");
+    // a missing share is refused the same way
+    let t = scratch();
+    declare(&t, "model-a", NOW_EPOCH + 1000);
+    let cfg = Cfg { node_dir: nd(&t), ..cfg };
+    assert_eq!(renew_loop::run(&cfg, &mut Scripted::new(vec![Alive::Yes])), 5);
+}
+
+#[test]
+fn the_launcher_passes_the_share_label() {
+    let s = scratch();
+    declare(&s, "model-a", NOW_EPOCH + 1000);
+    write_share(&s, "model-a", NOW_EPOCH + 1000);
+    docker_stub(&s.0.join("bin"), "", 0, None);
+    let o = run(
+        &s.0.join("bin"),
+        &["--node-dir", &nd(&s), "--container", "c-model-a", "--ttl-s", "600", "--once", "--now", NOW, "--share-label", "model-a"],
+    );
+    assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
+    assert_eq!(share_expires(&s, "model-a"), NOW_EPOCH + 600);
 }

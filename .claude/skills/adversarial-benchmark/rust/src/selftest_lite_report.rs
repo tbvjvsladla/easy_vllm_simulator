@@ -71,7 +71,8 @@ const GATE_LAUNCHER_STUB: &str = ".claude/skills/terraforming_node/scripts/manif
 const GATE_LAUNCHER_TEXT: &str = "#!/bin/bash\n# selftest-lite-report-shim — 테라포밍 Flag 게이트 stub(이 시험의 대상이 아니다 · 실 게이트는 benchmark_info_only_gate 가 지킨다).\n[ \"${MANIFEST_CONTRACT_VALIDATE_ONLY:-}\" = 1 ] && exit 0\nexit 0\n";
 
 /// Scripts copied as text (read as UTF-8, written back) in the original's order.
-const COPIED_SCRIPTS: [&str; 15] = [
+const COPIED_SCRIPTS: [&str; 16] = [
+    "bench_signals.sh",
     "bench_shell.sh",
     "bench_serve.sh",
     "render_report.sh",
@@ -92,8 +93,9 @@ const COPIED_SCRIPTS: [&str; 15] = [
 /// Release binaries copied byte for byte (with their permission bits): the two repeat-axis binaries first, then the
 /// rest, as the original's order. `classify_cell` / `classify_cell_api` need their private sibling helper
 /// `node_identity_resolve` in the same directory (the native node-identity lookup), so it is copied with them.
-const COPIED_BINARIES: [&str; 11] = [
+const COPIED_BINARIES: [&str; 12] = [
     "bench_shell",
+    "bench_signals",
     "repeat_axis",
     "repeat_axis_api",
     "lite_metrics",
@@ -113,12 +115,14 @@ const DOCKER_SHIM: &str = r##"#!/usr/bin/env bash
 #   bench 호출의 --num-prompts 를 기억했다가 결과 파일을 그 요청 수로 돌려준다(cold 1 · warm N).
 #   SHIM_BENCH_MODE: ok(기본) · refused(D1 — 연결 거부 · 결과 파일 없음) · http500(서버가 실패로 응답)
 #   SHIM_CLIENT_HEALTH: 클라이언트 평면(컨테이너 안) health 응답(기본 200 · refused 는 unreachable)
+#   SHIM_THERMAL_KILL: 경로면 warm 측정 중 그 파일에 블랙박스 thermal_kill(model = 컨테이너) 한 줄을 남긴다(열벽 사살 모의)
+#   요청 수 기억은 컨테이너별이다(동시 다중 엔드포인트가 서로의 기억을 덮지 않게).
 case "$1" in
   ps) echo "cafe0001" ;;
   exec)
-    shift; shift
+    shift; ctr="$1"; shift
     if [ "$1" = "cat" ]; then
-      n="$(cat "$SHIM_DIR/last_n" 2>/dev/null || echo 1)"
+      n="$(cat "$SHIM_DIR/last_n_$ctr" 2>/dev/null || echo 1)"
       case "${SHIM_BENCH_MODE:-ok}" in
         http500|refused) printf '{"completed": 0, "failed": %s, "total_output_tokens": 0, "median_tpot_ms": null}' "$n" ;;
         *) printf '{"completed": %s, "failed": 0, "total_output_tokens": %s, "median_tpot_ms": 25.0, "median_ttft_ms": 118.0, "output_throughput": 39.0, "spec_decode_acceptance_length": 1.75}' "$n" "$((n*128))" ;;
@@ -126,7 +130,10 @@ case "$1" in
       exit 0
     fi
     if [ "$1" = "python3" ]; then echo "${SHIM_CLIENT_HEALTH:-200}"; exit 0; fi
-    n="$(printf '%s' "$*" | sed -n 's/.*--num-prompts \([0-9]*\).*/\1/p')"; echo "${n:-1}" > "$SHIM_DIR/last_n"
+    n="$(printf '%s' "$*" | sed -n 's/.*--num-prompts \([0-9]*\).*/\1/p')"; echo "${n:-1}" > "$SHIM_DIR/last_n_$ctr"
+    if [ -n "${SHIM_THERMAL_KILL:-}" ] && [ "${n:-1}" -gt 1 ]; then
+      printf '{"ts":"%s","kind":"thermal_kill","source":"thermal_watchdog","mode":"armed","soc_c":99,"model":"%s"}\n' "$(date -u +%FT%TZ)" "$ctr" >> "$SHIM_THERMAL_KILL"
+    fi
     if [ "${SHIM_BENCH_MODE:-ok}" = "refused" ]; then
       # 실물 모양(2026-09-29 라이브 음성 · vllm 0.18.0): 연결 거부에도 rc 0 + 결과 파일(completed 0 · failed N)
       echo "UserWarning: All requests failed. This is likely due to a misconfiguration on the benchmark arguments." >&2
@@ -235,6 +242,8 @@ INFO Model weights take 12.5 GiB\n",
             OsString::from("SHIM_DIR"),
             sandbox.shim_dir.clone().into_os_string(),
         ));
+        // The shims are not a measurement: every raw says so (`provenance: mock` · deterministic discipline).
+        sandbox.environment.push((OsString::from("LITE_BENCH_PROVENANCE"), OsString::from("mock")));
         sandbox.environment.push((
             OsString::from("PYTHONDONTWRITEBYTECODE"),
             OsString::from("1"),

@@ -9,20 +9,20 @@
 # 배선/수렴 검증(docker 없이): mock-profile 의 vllm_profile+functional 로 결정론 테스트.
 #   수렴 각인은 run_summary.json 에만 남는다(캠페인 밖 lockset 은 --lockset-out 없이는 덮어쓰지 않는다).
 bash scripts/recipe.sh simulate --config config.yaml --candidate lockset.json \
-  --dry-run --mock-profile mock.json --run-id 2026062122_1_qwen_sim --cap 3
+  --dry-run --mock-profile mock.json --run-id 2026062122_1_qwen_sim
 
 # 실서빙(컨테이너 띄움): NAS 모델 존재 전제. 각인한 lockset 을 남길 자리를 --lockset-out 으로 준다.
 #   --image 는 필수다(기본값 없음 · 미지정이면 exit 2 — plan_26111708 B L1): 셀 env 의 IMAGE_TAG 또는 로컬 보유 이미지.
 bash scripts/recipe.sh simulate --config config.yaml --candidate lockset.json --lockset-out lockset.json \
-  --image <IMAGE_TAG> --topic qwen36-27b --cap 3
+  --image <IMAGE_TAG> --topic qwen36-27b
 
 # 캠페인 셀: 자리를 파생하고(campaign_init.sh --derive config|lockset --cell <id>) 셀 lockset 을 --candidate 로 주면
 #   --lockset-out 을 생략해도 수렴 각인(provenance=explorer-phase2 · *_source · trial_provenance)이 그 파일에 쓰인다.
 bash scripts/recipe.sh simulate --config "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive config --cell <id>)" \
-  --candidate "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive lockset --cell <id>)" --image <IMAGE_TAG> --topic <id> --cap 3
+  --candidate "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive lockset --cell <id>)" --image <IMAGE_TAG> --topic <id>
 ```
 
-루프(cap 기본 3 = reconciliation_cap, workflow S3 와 동일):
+루프(횟수 상한 없음 · 정지는 내용 신호뿐 — 2026-12-09 `plan_26120919` 레인 A):
 
 ```text
 run_trial(candidate)            # docker run -d → /health 200 폴링 → functional_smoke → logs → parse_vllm_log → teardown
@@ -33,16 +33,24 @@ run_trial(candidate)            # docker run -d → /health 200 폴링 → funct
                        그 외 → 수렴. gen_recipe_set 3종 세트 + lockset 각인(--lockset-out · 캠페인 셀 lockset 이면 기본) + simlog write_summary + feedback(converged=True, 실측)
                        → 최종 serve-up 후 §2 마무리(lite 벤치 자동 핸드오프 · opt-out 경고 1줄 · 용처 팝업/유지·down)
       vram_oom       → 조정: kv_cache_memory_bytes = min(required, max_safe)  [실측 weights/overhead 기반]
+      mamba_rejection→ 조정: batch 하향(엔진 실측 Mamba 블록 수까지 · 블록 < 1 이면 vram_infeasible)
       functional     → 조정: 실패한 soft 변수를 *_candidates 다음 후보로 폴백
-      vram_infeasible→ HITL 즉시 중단(KV로 못 푸는 구조적 초과)
-      unknown        → HITL 즉시 중단(알려진 시그니처 미매칭)
-  → 반복 (cap 소진 시 HITL)
+      vram_infeasible→ 정지(산술 증거 required/max_safe 동반 — 증거 없으면 harness_deficit)
+      unknown        → 아래 참조-그라운디드 해결 ① 전체 로그 재판독을 기계가 먼저 수행(proposed_class 가 조정 축이면 이어 감)
+                       → 미해소면 정지 unknown_unresolved(②–⑤ 는 사람·에이전트 몫으로 고지)
+  → 다음 후보 전 진행측도 검사(remaining_bound_proof · 트라이얼마다 원장 기록 — 상한이 아니라 진행 증명):
+      kv_blocks 는 위로만(상계 = 측정 전 선언 예산 · 측정 뒤 max_safe · 최소 보폭 1블록) · max_num_seqs 는 아래로만(바닥 1 · 보폭 1)
+      비단조 이동 = 진동 → fingerprint_recurrence · 조정 없음/같은 결정 지문 재등장 → fingerprint_recurrence
+      부분 지문 일치(같은 축·방향으로 이미 실패) → 그 축+방향을 rejected_axes 로 기각하고 탐색 계속 · 진행 축 모두 기각 → axes_exhausted
+      같은 종류 host kill 이 조정 뒤 재발 → host_kill_recurrence
+  → 정지마다 재개 가능 체크포인트(docs/simlog/<run_id>/checkpoint.json + 캠페인 셀이면 campaign_init --identity-op checkpoint)
 ```
 
-- **cap 의 lite ② 차감(2026-09-29 · `plan_26092923_58_27`)**: `--candidate` 가 캠페인 셀 lockset 이면 같은 셀 `cell.status.json` 의
-  `reconciliation.charges[]`(lite ② `server_failed` 1건 = 1 · writer `campaign_init --cell-set --lite-raw`) 수만큼 cap 을 줄인다 —
-  서빙은 됐지만 실사용 불가였던 재발동은 새 3회가 아니라 **남은 횟수**로 돈다. 잔여 ≤ 0 이면 트라이얼 없이 Model-C(exit 3).
-  재발동 결정 기록(`--reentry-decide`)이 없으면 경고만 한다(승인 게이트는 대화 평면 · 차단 ✗). 셀 상태 판독 실패는 exit 5(차감 0 으로 접지 않는다).
+- **lite ② 같은 실패 지문(2026-12-09 · `plan_26120919` 레인 A · 종전 cap 차감 은퇴)**: `--candidate` 가 캠페인 셀 lockset 이면 같은 셀
+  `cell.status.json` 의 `lite_server_failed.events[].knobs`(writer `campaign_init --cell-set --lite-raw` 가 lite 가 잰 셀 lockset 에서 적는다)를
+  읽는다. 수렴 후보가 그 실패 입력과 같은 served input(블록 환산 · 셀 선언 gmu·TP 제외)이면 각인하지 않고 정지
+  `fingerprint_recurrence`(exit 3) — 서빙은 됐지만 실사용 불가였던 입력으로 다시 수렴하지 않는다. 다른 입력이면 그대로 수렴한다.
+  횟수 차감은 없다. 셀 상태 판독 실패는 exit 5.
 
 - **준비 판정 = `:PORT/health` HTTP 200**. 로그의 "startup complete" grep 금지(거짓양성 — workflow S3 와 동일).
 - **참조-그라운디드 해결 (`functional`·`unknown` 복구 — 자기추론 금지)**: `functional` 폴백 소진 또는 `unknown` 에 도달하면
@@ -56,7 +64,8 @@ run_trial(candidate)            # docker run -d → /health 200 폴링 → funct
   (egress-restricted 서브 = ⑤ 생략 + 증상 상향 · egress-online+위임 서브 = ⑤ 자율 수행). ①–⑤ 로도 미해소면 그제서야 Model-C HITL.
 - **수렴 시**: `configs/<name>.yaml`(VRAM 분해 주석 + `max-num-seqs`·`kv-cache-memory-bytes`·`kv-cache-dtype`),
   `configs/<name>.sh`(tool/reasoning 파서 플래그 · attention backend 는 yaml `attention-backend:` = 엔진 플래그 — vLLM v0.13.0 도입 · v0.15.0 부터 `VLLM_ATTENTION_BACKEND` env 미판독), `envs/.env.<name>` 생성.
-- **미수렴(cap 소진/infeasible/unknown)** → **Model-C HITL** 보고: 증거 simlog 경로 제시, 비0 종료(3).
+- **미수렴(정지 신호: axes_exhausted · fingerprint_recurrence · vram_infeasible · host_kill_recurrence · unknown_unresolved · harness_deficit)** →
+  **Model-C HITL** 보고: 요약 `stop_reason`·`stop_evidence`·`rejected_axes`·`checkpoint`·`trial_ledger` 와 증거 simlog 경로 제시, 비0 종료(3).
 - **증거 발행**: `docs/simlog/<run_id>/` 에 `trialNN_vllm.log`·`_profile.json`·`_candidate.yaml`·`_smoke.json`,
   `correction_history.jsonl`, `run_summary.json`. 빌드/검증 판정은 `docs/testlog/` 에 별도 기록(`.claude/rules/docs.md`).
 - **feedback_log**: invocation 당 1행, Phase 2 필드(`batch, kv_cache_memory_bytes, attention_backend, tool_call_parser,
@@ -76,7 +85,7 @@ Phase 2 수렴(`none`) + 최종 serve-up 성공 후, **최종 서빙유지 판�
   사용자가 "커뮤니티에서 이 정도 나온다는데 검증해줘" 류 HITL 을 주면 그때 **full 벤치**로 승격.
   (2026-09-29 · `plan_26092923`) lite 는 이제 **성립 판정**을 낸다 — exit 6(① 측정 경로 불성립 · 하네스) / 7(② 서버 응답 실패 ·
   실사용 불가). 이 핸드오프(α)에서는 판정을 **기록·보고만** 한다: 서빙 성공 판정을 뒤집거나 재빌드·서빙전략 재수행을 자동으로
-  시작하지 않는다(헌법 트리거 절). ② 는 사람에게 "실사용 불가 · 재발동 제안" 으로 올리고(stdout 제안 문구 · 캠페인 셀이면 cap 차감·제안은 셀 상태 writer 몫), ① 은 하네스 결함으로 올린다.
+  시작하지 않는다(헌법 트리거 절). ② 는 사람에게 "실사용 불가 · 재발동 제안" 으로 올리고(stdout 제안 문구 · 캠페인 셀이면 실패 입력·제안 기록은 셀 상태 writer 몫), ① 은 하네스 결함으로 올린다.
 - **② opt-out 노드 서빙 경고 재확인**: 경고의 **발화 시점 정본은 terraforming §2.6 ③**(각 serve *기동 직전*). 이 마무리
   단계에서는 리스크를 **재고지**한다 — manifest `host_safety.installed` 를 읽어 **통합메모리 노드 ∧ `installed:false`** 면
   **에이전트 채팅 1줄**. **discrete 노드·installed:true 는 무경고 · serve 스크립트/로그 배너 코드변경 ✗**.

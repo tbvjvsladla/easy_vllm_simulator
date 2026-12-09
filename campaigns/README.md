@@ -205,6 +205,17 @@ campaigns/
 └─ <camp-id>/           ← 비추적(휘발). 캠페인 1회의 인스턴스
 ```
 
+## 셀 식별자·입력 영수증·동시 기동 셀 (2026-12-09 · plan_26120919 S0)
+
+- 셀마다 `cells/<cell>/identity.jsonl` 하나가 attempt·dispatch·입력 영수증·리포트 수락·`rejected_axes`·체크포인트의 권위다
+  (append-only · 쓰는 문은 `campaign_init.sh --identity <cell> --identity-op <op>` 하나 · 수치는 fold 파생). dispatch 는 인계마다,
+  attempt 는 영수증 키가 바뀔 때와 사람 승인 재개 때만 오른다. 서브 셀의 번호도 메인이 발급한다.
+- 영수증 키 = knob 튜플(KV 클램프는 동결된 `bytes_per_block` 의 블록 수) + 서빙 .env·yaml·런타임 패치 digest + image digest +
+  하네스 경로 git oid + 노드 (+ 동시 셀이면 분할 선언과 공존 모델의 knob 지문·클램프 바이트). 실패 클래스는 키에 없다. 빈 축·미커밋
+  축이 하나라도 있으면 `reusable=false` 다. 같은 입력의 FAIL 은 재실행을 거절한다.
+- 동시 기동 셀은 선언의 `concurrent_cells` 에 모델별 분할과 노드 예산을 적는다(없으면 단일 모델 셀). 기존 캠페인은
+  `--migrate --utc <T> --apply` 로 이관한다(셀마다 dispatch +1 · journey 에 `identity_migrated` 한 줄 · 기존 줄 불변).
+
 ## 수명 — 새 캠페인이 직전 것을 지운다
 
 인스턴스는 **다음 캠페인이 시작될 때** 통째로 지워진다. 그 삭제는 아래가 모두 참일 때만 열린다.

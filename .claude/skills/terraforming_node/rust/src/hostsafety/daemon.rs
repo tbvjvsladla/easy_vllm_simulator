@@ -170,53 +170,60 @@ pub fn whole_part(v: &str) -> Option<i64> {
     v.split('.').next().unwrap_or("").trim().parse::<i64>().ok()
 }
 
-/// The running containers a watchdog may kill: with `@vllm` the ones [`super::target::bb_target_match`] accepts, otherwise
-/// the ones whose name contains `filter`. A failing `docker ps` is "no target" (the caller reports that as a trip without
-/// a match).
-pub fn targets(docker: &str, filter: &str) -> Vec<String> {
-    if filter == super::target::DEFAULT_FILTER {
-        let out = Command::new(docker)
-            .args([
-                "ps",
-                "--filter",
-                "status=running",
-                "--format",
-                "{{.ID}}|{{.Image}}|{{.Names}}",
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let Ok(o) = out else { return Vec::new() };
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .filter_map(|l| {
-                let mut it = l.splitn(3, '|');
-                let id = it.next().unwrap_or("");
-                let image = it.next().unwrap_or("");
-                let names = it.next().unwrap_or("");
-                (!id.is_empty() && super::target::bb_target_match(image, names))
-                    .then(|| id.to_string())
-            })
-            .collect()
-    } else {
-        let out = Command::new(docker)
-            .args([
-                "ps",
-                "--filter",
-                &format!("name={filter}"),
-                "--filter",
-                "status=running",
-                "-q",
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let Ok(o) = out else { return Vec::new() };
-        String::from_utf8_lossy(&o.stdout)
-            .split_whitespace()
-            .map(str::to_string)
-            .collect()
+/// One running kill target: the short id `docker kill` and the events use, the full id (its cgroup), the image and the
+/// names (comma-separated, as `docker ps` prints them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub id: String,
+    pub full_id: String,
+    pub image: String,
+    pub names: String,
+}
+
+/// The running containers a watchdog may kill, with what the per-model attribution needs (plan_26120919 B1): with
+/// `@vllm` the ones [`super::target::bb_target_match`] accepts, otherwise the ones whose name contains `filter`. A failing
+/// `docker ps` is "no target" (the caller reports that as a trip without a match).
+pub fn targets(docker: &str, filter: &str) -> Vec<Target> {
+    let mut args: Vec<String> = vec!["ps".into(), "--no-trunc".into()];
+    if filter != super::target::DEFAULT_FILTER {
+        args.push("--filter".into());
+        args.push(format!("name={filter}"));
     }
+    args.extend([
+        "--filter".into(),
+        "status=running".into(),
+        "--format".into(),
+        "{{.ID}}|{{.Image}}|{{.Names}}".into(),
+    ]);
+    let out = Command::new(docker)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(o) = out else { return Vec::new() };
+    parse_target_rows(&String::from_utf8_lossy(&o.stdout), filter)
+}
+
+/// The rows of `docker ps --no-trunc --format '{{.ID}}|{{.Image}}|{{.Names}}'` that are targets under `filter` (a
+/// name filter was already applied by `docker ps`; `@vllm` applies the predicate here).
+pub fn parse_target_rows(text: &str, filter: &str) -> Vec<Target> {
+    text.lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, '|');
+            let full = it.next().unwrap_or("").trim();
+            let image = it.next().unwrap_or("");
+            let names = it.next().unwrap_or("");
+            let keep = !full.is_empty()
+                && (filter != super::target::DEFAULT_FILTER
+                    || super::target::bb_target_match(image, names));
+            keep.then(|| Target {
+                id: full.chars().take(12).collect(),
+                full_id: full.to_string(),
+                image: image.to_string(),
+                names: names.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// `docker kill <ids>`: (exit code, its output). The only call a watchdog makes to kill a container; -1 when `docker`

@@ -536,6 +536,95 @@
           }
         }
       }
+    },
+    "task_digest_echo": {
+      "type": "string",
+      "minLength": 1,
+      "description": "메인 지시서 끝의 [relay dispatch binding] 이 적은 task_digest 를 그대로 되받아 적는다(2026-12-09 · plan_26120919 D3). 다른 지시서의 값이거나 비면 메인은 이 리포트를 stale_report 로 제외한다."
+    },
+    "cell_identity": {
+      "type": "object",
+      "description": "셀 context 의 인계 식별자(campaign_init 이 발급한 attempt·dispatch)를 그대로 되받아 적는다(plan_26120919 D2). 현재 dispatch 와 다르면 stale_report 로 제외된다.",
+      "required": [
+        "attempt",
+        "dispatch"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "type": "string"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dispatch": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "write_receipt": {
+      "type": "object",
+      "description": "이 턴에 쓴 경로와 실행 생존 증명의 자기 증명(plan_26120919 D4). 메인은 서브 git 관측 장치로 얻은 diff·HEAD 와 대조하고, 어긋남은 리포트 파일의 write_receipt_events 사건이 된다(판정이 아니다). 필드 부재 = write_receipt_missing 사건.",
+      "required": [
+        "paths_written",
+        "liveness"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "paths_written": {
+          "type": "array",
+          "description": "작업공간 상대 경로(커밋했든 안 했든 이 턴에 바뀐 파일 전부).",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "liveness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pid",
+            "start_ticks"
+          ],
+          "properties": {
+            "pid": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "start_ticks": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "/proc/<pid>/stat 22번째 값(starttime)."
+            },
+            "head_before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "head_after": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "attempt": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "dispatch": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        }
+      }
     }
   }
 }

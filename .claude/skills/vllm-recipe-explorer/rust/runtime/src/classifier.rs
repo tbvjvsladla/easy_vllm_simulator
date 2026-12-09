@@ -383,6 +383,9 @@ pub(crate) enum FailureClass {
     VramOom,
     VramInfeasible,
     Functional,
+    /// The engine refused `max_num_seqs` above its Mamba cache blocks (vLLM `config/compilation.py:1503-1524`): a measured
+    /// batch limit with an adjustable axis (batch down), not an unknown failure (plan_26120919 lane A).
+    MambaRejection,
     Unknown,
 }
 
@@ -393,6 +396,7 @@ impl FailureClass {
             Self::VramOom => "vram_oom",
             Self::VramInfeasible => "vram_infeasible",
             Self::Functional => "functional",
+            Self::MambaRejection => "mamba_rejection",
             Self::Unknown => "unknown",
         }
     }
@@ -424,6 +428,8 @@ pub(crate) struct Classification<V> {
     pub adjustment: Option<Adjustment>,
     pub note: String,
     pub kv_fit_check: Option<KvFitCheck<V>>,
+    /// The external-termination shape (KV taken, no exception, no OOM signature): a host watcher killed the container.
+    pub host_kill: bool,
 }
 
 impl<V> Classification<V> {
@@ -433,6 +439,7 @@ impl<V> Classification<V> {
             adjustment,
             note,
             kv_fit_check: None,
+            host_kill: false,
         }
     }
 }
@@ -547,6 +554,7 @@ pub(crate) fn classify_model_decision(
                     tokens: Record::from(check.tokens),
                     reason: check.reason,
                 }),
+                host_kill: decision.host_kill,
             })
         }
     }
@@ -621,6 +629,17 @@ fn classify_trial<V: TrialValue>(
         } else {
             Cow::Borrowed("")
         };
+        if let Some((seqs, blocks)) = crate::vllm_log::mamba_block_limit(&excerpt) {
+            let note = Message::new()
+                .lit(&format!("엔진 거부: max_num_seqs ({seqs}) > Mamba 캐시 블록 ({blocks}) — 디코드 시퀀스마다 Mamba 블록 1개(vLLM config/compilation.py:1503-1524) → batch 하향 후 재시도."))
+                .text(&wait_note)
+                .done();
+            return Ok(Classification::new(
+                FailureClass::MambaRejection,
+                Some(Adjustment::Batch),
+                note,
+            ));
+        }
         for signature in OOM_SIGNATURES {
             if excerpt.contains(signature) {
                 let note = Message::new()
@@ -681,11 +700,13 @@ fn classify_trial<V: TrialValue>(
                 .lit(" CUDA OOM 은 예외를 남기므로 이 조합은 CUDA OOM 이 아니다. kv_cache_memory_bytes 축소 후 재시도.")
                 .text(&wait_note)
                 .done();
-            return Ok(Classification::new(
+            let mut killed = Classification::new(
                 FailureClass::VramOom,
                 Some(Adjustment::KvCacheMemoryBytes),
                 note,
-            ));
+            );
+            killed.host_kill = true;
+            return Ok(killed);
         }
         let log_path = trial.member("log_path")?;
         let mut why = String::new();

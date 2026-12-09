@@ -98,6 +98,10 @@ name = "classify_cell_api"
 path = "src/bin/classify_cell_api.rs"
 
 [[bin]]
+name = "bench_signals"
+path = "src/bin/bench_signals.rs"
+
+[[bin]]
 name = "node_identity_resolve"
 path = "src/bin/node_identity_resolve.rs"
 

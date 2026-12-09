@@ -298,7 +298,7 @@ pub fn require_dispatch_recovery(a: &Args, doc: &StoredJson, resume_declared: &s
         return Err(Exit::msg("[relay] STOP: unanswered blocking HITL request; record the human answer before dispatch"));
     }
     let last = last_attempt(doc).filter(|x| truthy(x));
-    let recovery = last.and_then(codex_recovery_requirement);
+    let recovery = last.and_then(recovery_requirement);
     let manual = a.continue_
         && a.apply
         && a.resume
@@ -312,7 +312,7 @@ pub fn require_dispatch_recovery(a: &Args, doc: &StoredJson, resume_declared: &s
                 && pv::st(g(e, "answer")).is_some_and(|t| !t.trim().is_empty())
         });
         if !answered || !manual {
-            return Err(Exit::msg("[relay] STOP: unresolved Codex failure requires its human recovery answer and explicit --continue --apply --resume <session_id|new>; automatic replay is forbidden"));
+            return Err(Exit::msg("[relay] STOP: unresolved control outcome (any provider) requires its human recovery answer and explicit --continue --apply --resume <session_id|new>; automatic replay is forbidden"));
         }
     }
     let reasons =
@@ -331,7 +331,7 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<
     if !is(g(&last, "status"), "completed")
         || !is(g(&last, "control_status"), "completed")
         || !truthy(g(&last, "sub_reported"))
-        || codex_recovery_requirement(&last).is_some()
+        || recovery_requirement(&last).is_some()
     {
         return Ok(false);
     }
@@ -481,6 +481,32 @@ fn check_hook_supervise_decide() -> Option<V> {
     SUPERVISE_DECIDE_HOOK.with(|h| h.borrow().clone())
 }
 
+/// One heartbeat of a cell context (plan_26120919 D5). An alert is a line to the human; it writes no stop or verdict key
+/// and does not change the step's decision.
+fn emit_heartbeat(repo_root: &str, doc: &V, brief: &V, camp: &str, utc: &str) {
+    let root = repo_root.to_string();
+    let call = move |args: &[String]| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        campaign_init(&refs, &root, None)
+    };
+    match super::cell_flow::heartbeat(doc, brief, camp, utc, &call) {
+        Some(Ok(line)) => {
+            for l in crate::py::splitlines(&line) {
+                let l = l.strip_prefix("[campaign_init] ").unwrap_or(&l).to_string();
+                say(&format!("[relay] 감독 · heartbeat · {l}"));
+            }
+            if line.contains(super::cell_flow::HANG_ALERT) {
+                say(&format!(
+                    "  → ⚠ {}: 같은 진행 다이제스트가 연속 두 번 관측됐다 — 사람에게 알린다(정지·판정 아님 · 결정은 위 감독 판정 그대로)",
+                    super::cell_flow::HANG_ALERT
+                ));
+            }
+        }
+        Some(Err(why)) => say(&format!("[relay] 감독 · heartbeat 기록 실패 — {why}")),
+        None => {}
+    }
+}
+
 pub fn supervise_step(a0: &Args) -> Res<i32> {
     let camp = a0.supervise_step.clone().unwrap_or_default();
     let ledgers = campaign_ledgers(&a0.repo_root, &camp);
@@ -507,6 +533,17 @@ pub fn supervise_step(a0: &Args) -> Res<i32> {
             }
         }
         let node = g(&doc, "campaign_node").clone();
+        if observe_only(&doc, OBSERVE_ONLY_INFLIGHT.load(std::sync::atomic::Ordering::SeqCst)) {
+            // The live dispatch owns this ledger: heartbeat only (the alert is the human's line, never a stop).
+            say(&format!(
+                "[relay] 감독 · {} — 진행 중 dispatch 가 원장을 소유한다(관측만 · 판정 기록·저장·재발급 ✗)",
+                py_str(g(&doc, "context_id"))
+            ));
+            if lifecycle_state(&a.repo_root, &camp) == "active" {
+                emit_heartbeat(&a.repo_root, &doc, &read_brief(&a.repo_root, &node), &camp, &utc);
+            }
+            continue;
+        }
         ensure_recovery_pending(&a.repo_root, &doc)?;
         let brief = read_brief(&a.repo_root, &node);
         let dp = doc_plane_progress(&a.repo_root, &doc);
@@ -540,6 +577,11 @@ pub fn supervise_step(a0: &Args) -> Res<i32> {
         }
         record_supervisor_step(&mut doc, &decision, &utc, &brief);
         save_ledger(&path, &mut doc)?;
+        // plan_26120919 D5: a heartbeat per active cell. An alert is a line to the human; it writes no stop or verdict key
+        // and does not change this step's decision.
+        if life == "active" {
+            emit_heartbeat(&a.repo_root, &doc, &brief, &camp, &utc);
+        }
         let action = py_str(g(&decision, "action"));
         say(&format!(
             "[relay] 감독 · {} (node={} kind={} cell={})\n  → {action}: {}",
@@ -872,7 +914,7 @@ pub fn supervise_resume(
             .find(|b| eq(g(b, "burst_id"), g(&deferred, "burst_id")))
             .cloned();
         let prev = previous.clone().unwrap_or_else(pv::empty);
-        let rec = codex_recovery_requirement(&last).unwrap_or(V::Null);
+        let rec = recovery_requirement(&last).unwrap_or(V::Null);
         let answered = pend.iter().any(|e| {
             eq(g(e, "recovery_required"), &rec)
                 && eq(g(e, "answer"), g(&prev, "authorization"))
@@ -981,6 +1023,49 @@ pub fn ssh_run(target: &V, cmd: &str, timeout_seconds: i64) -> (i32, String, Str
         strip(&String::from_utf8_lossy(&o.stdout)),
         strip(&String::from_utf8_lossy(&o.stderr)),
     )
+}
+
+/// The bounded wall time of one sub-git observation read (an evaluation measurement, not a verdict input).
+const OBSERVE_SECONDS: i64 = 30;
+
+/// The sub workspace's `git HEAD` through the sub git observation device (plane B: the main observes the sub git; it does not
+/// scan the sub's files). `None` when the target is not a remote sub or the read fails (the comparison then says so).
+pub fn observe_sub_head(req: &V) -> Option<String> {
+    let t = g(req, "target");
+    if !truthy(g(t, "host")) || !truthy(g(t, "work_dir")) {
+        return None;
+    }
+    let cmd = format!("git -C {} rev-parse HEAD", shell_quote(&py_str(g(t, "work_dir"))));
+    let (rc, out, _) = ssh_run(t, &cmd, OBSERVE_SECONDS);
+    (rc == 0 && !out.trim().is_empty()).then(|| out.trim().to_string())
+}
+
+/// After the run: head, changed paths since `before` (commits) and the dirty/untracked paths, as one observation record.
+pub fn observe_sub_changes(req: &V, before: &str) -> V {
+    let t = g(req, "target");
+    let wd = shell_quote(&py_str(g(t, "work_dir")));
+    let sep = "@@relay-observe@@";
+    let cmd = format!(
+        "git -C {wd} rev-parse HEAD && echo {sep} && git -C {wd} diff --name-only {} HEAD && echo {sep} && git -C {wd} status --porcelain --untracked-files=all",
+        shell_quote(before)
+    );
+    let (rc, out, err) = ssh_run(t, &cmd, OBSERVE_SECONDS);
+    let parts: Vec<&str> = out.split(sep).collect();
+    if rc != 0 || parts.len() != 3 {
+        return obj(vec![
+            ("available", V::Bool(false)),
+            ("source", s("sub git observation (ssh)")),
+            ("error", s(&head(&format!("rc={rc} {err}"), 300))),
+        ]);
+    }
+    let changed = super::cell_flow::parse_changed(parts[1], parts[2]);
+    obj(vec![
+        ("available", V::Bool(true)),
+        ("source", s("sub git observation (ssh git rev-parse/diff/status)")),
+        ("head_before", s(before)),
+        ("head_after", s(parts[0].trim())),
+        ("changed", pv::strs(&changed)),
+    ])
 }
 
 pub type BranchRunner<'a> = &'a dyn Fn(&V, &str) -> (i32, String, String);
@@ -1294,6 +1379,63 @@ pub fn commit_dispatch_outcome(
     extra.push(("report_path", s(&relpath(&path, &a.repo_root))));
     extra.push(("outcome_path", g(&reservation, "outcome_path").clone()));
     extra.push(("request_digest", g(&reservation, "request_digest").clone()));
+    for key in [
+        super::cell_flow::BINDING_KEY,
+        super::cell_flow::RUNNER_PROCESS_KEY,
+        super::cell_flow::RUNNER_EXIT_KEY,
+        "write_observation",
+    ] {
+        if has(&reservation, key) {
+            extra.push((key, g(&reservation, key).clone()));
+        }
+    }
+    // plan_26120919 D2/D4: whether the report belongs to this hand-off, and what its write receipt says against the main's
+    // own observation. Only a reached sub returns a report to judge.
+    if has(&reservation, super::cell_flow::BINDING_KEY) && truthy(&report) {
+        let binding = g(&reservation, super::cell_flow::BINDING_KEY).clone();
+        let mut judged = super::cell_flow::judge_report(&binding, &report);
+        let root = a.repo_root.clone();
+        let call = move |args: &[String]| {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            campaign_init(&refs, &root, None)
+        };
+        let camp = a.campaign_id.clone().or_else(|| pv::st(g(doc, "campaign_id")));
+        super::cell_flow::record_report(
+            &binding,
+            &report,
+            &mut judged,
+            &relpath(&path, &a.repo_root),
+            ended,
+            camp.as_deref(),
+            &call,
+        );
+        extra.push((super::cell_flow::ACCEPTANCE_KEY, judged));
+        let obs_v = g(&reservation, "write_observation");
+        let observed = pv::is_true(g(obs_v, "available")).then(|| super::cell_flow::Observed {
+            head_before: pv::st(g(obs_v, "head_before")),
+            head_after: pv::st(g(obs_v, "head_after")),
+            changed: items(g(obs_v, "changed")).iter().map(py_str).collect(),
+            source: py_str(g(obs_v, "source")),
+        });
+        let topology = py_str(g(doc, "topology"));
+        let roots = crate::sub_write_roots::roots(&topology, role_contract::sub_mode_by_topology(&topology))
+            .unwrap_or_default();
+        let events = super::cell_flow::compare_write_receipt(
+            g(&report, "write_receipt"),
+            observed.as_ref(),
+            &roots,
+            &binding,
+        );
+        // The events sit next to the sub's report in the same report file (the report itself stays the sub's own words).
+        set(&mut report_file, super::cell_flow::WRITE_EVENTS_KEY, pv::list(events.clone()));
+        set(
+            &mut report_file,
+            super::cell_flow::ACCEPTANCE_KEY,
+            extra.last().map(|(_, v)| v.clone()).unwrap_or(V::Null),
+        );
+        atomic_stored_json(&path, &report_file)?;
+        extra.push((super::cell_flow::WRITE_EVENTS_KEY, pv::list(events)));
+    }
     if has(&reservation, "task_instruction") {
         extra.push((
             "task_instruction",
@@ -1404,6 +1546,16 @@ fn append_c22_live_probe(request: &mut V) -> Res<()> {
     set(request, "intent", s("probe"));
     set(request, "c22_live_evidence", V::Bool(true));
     Ok(())
+}
+
+/// Record the spawned runner process in the durable reservation of `snapshot` and save it. Returns the revision now on
+/// disk, which the caller's in-memory ledger must adopt before its own next save.
+fn save_runner_process(lp: &str, snapshot: &mut StoredJson, rec: &V) -> Res<V> {
+    if let Some(inf) = pv::get_mut(snapshot, "inflight") {
+        set(inf, super::cell_flow::RUNNER_PROCESS_KEY, rec.clone());
+    }
+    save_ledger(lp, snapshot)?;
+    Ok(g(snapshot, "revision").clone())
 }
 
 pub fn run_attempt_once(
@@ -1590,6 +1742,33 @@ pub fn run_attempt_once(
         py_str(g(&req, "reasoning_effort")),
         py_str(g(&req, "reasoning_effort_source"))
     ));
+    // plan_26120919 D2/D3: the hand-off binding — task digest for every provider, the cell identity from campaign_init for
+    // a cell context — and the main's own sub-git observation point before the run (write receipt comparison).
+    let mut binding = {
+        let root = a.repo_root.clone();
+        let call = move |args: &[String]| {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            campaign_init(&refs, &root, None)
+        };
+        super::cell_flow::bind_dispatch(
+            doc,
+            runner,
+            &py_str(g(&req, "task")),
+            a.campaign_id.as_deref(),
+            &utcnow(),
+            &call,
+        )
+        .map_err(|e| Exit::msg(format!("[relay] STOP: {e}")))?
+    };
+    if a.c22_live_evidence {
+        set(&mut binding, "observation", s("c22-live-evidence: sub git observation skipped"));
+    } else if let Some(head) = observe_sub_head(&req) {
+        set(&mut binding, "observed_head_before", s(&head));
+    }
+    {
+        let t = py_str(g(&req, "task")) + &super::cell_flow::binding_block(&binding);
+        set(&mut req, "task", s(&t));
+    }
     let ctx = a.context_id.clone().unwrap_or_default();
     let rroot = relay_root(&a.repo_root)?;
     let qdir = join(&rroot, &format!("{ctx}.requests"));
@@ -1634,6 +1813,7 @@ pub fn run_attempt_once(
         ("resume_declared", s(&effective_resume)),
         ("started_utc", s(&started)),
         ("owner_pid", pv::i(std::process::id() as i64)),
+        (super::cell_flow::BINDING_KEY, binding.clone()),
     ]);
     match &a.reasoning_effort {
         Some(e) => set(doc, "reasoning_effort", s(e)),
@@ -1683,8 +1863,49 @@ pub fn run_attempt_once(
         "--dispatch-id".into(),
         dispatch_id.clone(),
     ];
-    let out =
-        run(&argv, None, None, false).map_err(|e| tb(&crate::pathfmt::os_error(&e, "bash")))?;
+    // The runner process is recorded (pid + /proc start ticks) in the durable reservation before the wait, so a later
+    // supervisor can tell a running runner from a gone one; the wait itself is the observed exit (rotation guard).
+    let spawned: std::rc::Rc<std::cell::RefCell<Option<V>>> = Default::default();
+    // The side save bumps the ledger revision on disk; the in-memory ledger must adopt that revision or its own later
+    // save is refused as stale (2026-12-09 live: the first sub cell dispatch ended in "stale ledger revision").
+    let saved_revision: std::rc::Rc<std::cell::RefCell<Option<V>>> = Default::default();
+    let on_spawn = {
+        let spawned = spawned.clone();
+        let saved_revision = saved_revision.clone();
+        let mut durable = doc.clone();
+        let lp = lp.to_string();
+        Box::new(move |pid: u32| {
+            let rec = super::cell_flow::runner_process(pid, super::cell_flow::proc_start_ticks(pid));
+            match save_runner_process(&lp, &mut durable, &rec) {
+                Ok(rev) => *saved_revision.borrow_mut() = Some(rev),
+                Err(_) => warn(
+                    "[relay] ⚠ runner process record was not saved — the rotation guard will treat this exit as unknown",
+                ),
+            }
+            *spawned.borrow_mut() = Some(rec);
+        })
+    };
+    let out = run_observed(&argv, None, on_spawn)
+        .map_err(|e| tb(&crate::pathfmt::os_error(&e, "bash")))?;
+    if let Some(rev) = saved_revision.borrow().clone() {
+        set(doc, "revision", rev);
+    }
+    if let Some(inf) = pv::get_mut(doc, "inflight") {
+        if let Some(rec) = spawned.borrow().clone() {
+            set(inf, super::cell_flow::RUNNER_PROCESS_KEY, rec);
+        }
+        set(
+            inf,
+            super::cell_flow::RUNNER_EXIT_KEY,
+            obj(vec![("observed", s("waitpid")), ("code", pv::i(out.code as i64))]),
+        );
+        if has(g(inf, super::cell_flow::BINDING_KEY), "observed_head_before") {
+            let req_target = obj(vec![("target", g(inf, "target").clone())]);
+            let before = py_str(g(g(inf, super::cell_flow::BINDING_KEY), "observed_head_before"));
+            let observed = observe_sub_changes(&req_target, &before);
+            set(inf, "write_observation", observed);
+        }
+    }
     let ended = utcnow();
     {
         use std::io::Write;
@@ -1807,7 +2028,7 @@ pub fn run_attempt_once(
                 "--apply".into(),
             ];
             if control == "reslice" {
-                args.push("--rev".into());
+                args.push("--echo-rev".into());
                 args.push(py_str(g(&echo, "rev")));
             }
             let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
@@ -1876,6 +2097,22 @@ pub fn run_attempt_once(
             "[relay] 호출 예산 소진. 다음 실행 예산을 선언하고 checkpoint부터 이어라; 관측과 남은 과업에 따라 필요하면 조정한다. context={ctx}"
         ));
         return Ok(3);
+    }
+    let acceptance = g(&att, super::cell_flow::ACCEPTANCE_KEY);
+    for e in items(g(&att, super::cell_flow::WRITE_EVENTS_KEY)) {
+        say(&format!(
+            "[relay] ⚠ 쓰기 영수증 사건: {} {} (판정 아님 — 리포트 파일 write_receipt_events)",
+            py_str(g(e, "event")),
+            pv::dumps_u(g(e, "detail"))
+        ));
+    }
+    if is(g(acceptance, "status"), super::cell_flow::STALE) {
+        say(&format!(
+            "[relay] ⚠ stale_report — 이 리포트는 이 인계(task_digest·cell attempt/dispatch)의 것이 아니다: {}. 완료·재사용에서 제외한다(원문 보존: {}).",
+            items(g(acceptance, "reasons")).iter().map(py_str).collect::<Vec<_>>().join(", "),
+            py_str(g(&att, "report_path"))
+        ));
+        return Ok(4);
     }
     if pv::is_none(&report) {
         let raw = g(&result, "output");
@@ -2102,7 +2339,7 @@ pub fn capacity_handoff_reentry(
         || !is(g(last, "status"), "input-required")
         || !is(g(last, "end_reason"), "sub_input_required")
         || !truthy(g(last, "sub_reported"))
-        || codex_recovery_requirement(last).is_some()
+        || recovery_requirement(last).is_some()
         || !truthy(session)
         || !is(session, resume_declared)
         || !a.resume.as_deref().is_some_and(|r| is(session, r))
@@ -2407,7 +2644,7 @@ pub fn capacity_retry_ready(
             return Some(false);
         }
         let pending = pending_for(&a.repo_root, g(doc, "context_id")).ok()?;
-        let recovery = codex_recovery_requirement(&last)?;
+        let recovery = recovery_requirement(&last)?;
         if pending.iter().any(|e| {
             entry_blocking(e) && ne(g(e, "recovery_required"), &recovery) && !truthy(g(e, "answer"))
         }) {
@@ -2422,7 +2659,7 @@ pub fn capacity_answer(repo_root: &str, context_id: &str, last: &V, policy: &V) 
     let path = join(&relay_root(repo_root)?, PENDING_HITL);
     let _l = state_lock(&path, true)?;
     let mut doc = load_json_or_raise(&path)?;
-    let rec = codex_recovery_requirement(last).unwrap_or(V::Null);
+    let rec = recovery_requirement(last).unwrap_or(V::Null);
     let idx: Vec<usize> = items(g(&doc, "pending"))
         .iter()
         .enumerate()
@@ -2562,7 +2799,7 @@ pub fn run_attempt(
                 ));
             }
             let pending = pending_for(&a.repo_root, &pv::opt_s(a.context_id.as_deref()))?;
-            let rec = codex_recovery_requirement(last).unwrap_or(V::Null);
+            let rec = recovery_requirement(last).unwrap_or(V::Null);
             if pending
                 .iter()
                 .any(|e| eq(g(e, "recovery_required"), &rec) && !truthy(g(e, "answer")))
@@ -2628,7 +2865,7 @@ pub fn run_attempt(
                 );
                 if capacity_retry_ready(a, doc, bud, &runner, Some(&probe), false) {
                     let pending = pending_for(&a.repo_root, &pv::opt_s(a.context_id.as_deref()))?;
-                    let rec = codex_recovery_requirement(&last).unwrap_or(V::Null);
+                    let rec = recovery_requirement(&last).unwrap_or(V::Null);
                     if pending
                         .iter()
                         .any(|e| eq(g(e, "recovery_required"), &rec) && !truthy(g(e, "answer")))
@@ -2673,6 +2910,11 @@ pub fn run_attempt(
                 "[relay] ⚠ 회전하지 않는다 — {} 의 실패는 러너를 바꿔도 같다. 사람이 봐야 한다.",
                 py_str(g(&runner, "name"))
             ));
+            return Ok(rc);
+        }
+        // plan_26120919 D2: rotate only after the previous runner's exit is observed and no reservation is open.
+        if let Err(why) = super::cell_flow::rotation_guard(doc, &super::cell_flow::proc_start_ticks) {
+            say(&format!("[relay] ⚠ 회전하지 않는다 — {why}. 사람이 러너 프로세스 상태를 확인한다."));
             return Ok(rc);
         }
         if step + 1 < ladder.len() {
@@ -2744,6 +2986,33 @@ fn sleep_s(v: &V) {
 mod tests {
     use super::*;
     use crate::pyhelp::shlex_split;
+
+    #[test]
+    fn a_read_only_supervise_step_only_observes_a_ledger_whose_dispatch_is_live() {
+        let inflight = obj(vec![("inflight", obj(vec![("attempt", pv::i(1))]))]);
+        let idle = obj(vec![("inflight", V::Null)]);
+        assert!(observe_only(&inflight, true));
+        assert!(!observe_only(&inflight, false), "owning the workspace = the normal supervise path");
+        assert!(!observe_only(&idle, true), "no open reservation = nothing to leave to an owner");
+    }
+
+    #[test]
+    fn runner_process_side_save_leaves_the_in_memory_ledger_saveable() {
+        let dir = std::env::temp_dir().join(format!("relay-rev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lp = dir.join("ctx.json").to_string_lossy().into_owned();
+        let mut doc = load_ledger(&lp).unwrap();
+        set(&mut doc, "inflight", obj(vec![("attempt", pv::i(1))]));
+        save_ledger(&lp, &mut doc).unwrap();
+        let mut snapshot = doc.clone();
+        let rec = obj(vec![("pid", pv::i(4242))]);
+        let rev = save_runner_process(&lp, &mut snapshot, &rec).unwrap();
+        // ★ the defect: without adopting the side save's revision the caller's save is refused as stale.
+        assert!(save_ledger(&lp, &mut doc.clone()).is_err());
+        set(&mut doc, "revision", rev);
+        save_ledger(&lp, &mut doc).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn c22_live_task_supplies_only_the_exact_positive_command() {

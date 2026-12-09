@@ -21,8 +21,9 @@
 #        (측정 산출물 raw/warm/cold/엔진 로그는 그대로 남는다).
 #
 # ★ lite 판정 = full 의 진입 게이트(2026-09-29 · plan_26092923 · 인터뷰 interview_20260929_132122) — lite ⊂ full.
-#   측정 뒤 `lite_metrics.py --judge` 가 raw 에 `lite_verdict`(PASS | measurement_path_failed | server_failed)를 적고,
-#   이 스크립트의 종료코드는 **그 값에서 파생**한다(0 / 6 / 7). 단일 권위는 raw 이고 호출부(sweep_bench·인증서 발행기)는
+#   측정 뒤 `lite_metrics --judge` 가 raw 에 `lite_verdict`(PASS | measurement_path_failed | server_failed)를 적고
+#   (server_failed 는 `bench_signals server-death` 가 블랙박스 thermal_kill 대조로 thermal_kill 로 세분할 수 있다),
+#   이 스크립트의 종료코드는 **그 값에서 파생**한다(0 / 6 / 7 / 9). 단일 권위는 raw 이고 호출부(sweep_bench·인증서 발행기)는
 #   raw 부재·어휘 밖 값·모르는 종료코드를 불통과로 읽는다. 종전에는 측정 0건도 rc 0 이었다(D1 · 2026-09-29 실측).
 #   행동은 진입 경로가 정한다 — α 서빙 직후 자동 핸드오프는 판정을 **기록·보고만** 한다(인증서 ✗ · 재빌드 ✗ · 헌법 트리거 절).
 #   β lite-only 캠페인 셀은 `--publish-report` 로 리포트를, 판정이 PASS 일 때만 lite 등급 인증서를 낸다. γ 강등 셀은 sweep 경로다.
@@ -31,17 +32,22 @@
 #        Native measurement requires --native-run-id ID. Optional attachment paths must match the run.
 #        [--client-vllm PATH] [--engine-log PATH] [--burst-n N] [--out-dir DIR] [--no-sub-probe] [--publish-report]
 #        [--campaign-cell CELL]
+#        다중 엔드포인트: lite_bench.sh <cell> --host-endpoint CFG_A=URL --host-endpoint CFG_B=URL [--simultaneous]
+#          [--engine-log CFG=PATH] [--native-run-id CFG=ID] [--native-process-id CFG=ID] (아래 다중 엔드포인트 절)
 #   --campaign-cell: 캠페인 셀의 bench phase 를 이 실행이 직접 적는다(측정 진입 = running · 종료 = done/failed · EXIT trap).
 #     명시로만 켠다 — broad_search 는 자기 트랜잭션에서 적고 sweep_bench 의 lite 레그는 넘기지 않는다(이중 기록 ✗).
 #     2026-10-17(plan_26101722 K5): 끝난 lite 를 phase=running 으로 보고 강제 전환이 버렸다(plan_26101719 E1 관측).
 #   --out-dir 미지정 시 raw 자리: α·sweep 레그 = output/<t>/benchlog · β(--publish-report) = output/<t>/benchlog/lite_publish/<config>_<UTC>/
 # 종료: 0=lite 통과(요청 시 리포트·lite 인증서 발행 포함) · 2=인자/파일 부재(Native 연결 입력 오류 포함) · 3=serve 미가동 · 4=정체성/Flag 게이트
 #       5=리포트·인증서 발행 실패(측정·판정은 남음) · 6=lite 불통과 ① 측정 경로 불성립(하네스) · 7=lite 불통과 ② 서버 응답 실패
+#       8=Native 자원 결정 대기 · 9=lite 불통과 ② 중 블랙박스 열벽 사살(thermal_kill · 하네스 PASS · 서빙 FAIL)
 set -euo pipefail
 
 CONFIG="${1:?config_name 필요}"; shift || true
 TOPO=""; SERVE_PLANE_REQUEST=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST_N=3; OUTDIR=""; SUB_PROBE=1; BACKEND="openai-chat"; PUBLISH_REPORT=0; CAMPAIGN_CELL=""
 NATIVE_RUN_ID=""; NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
+# 다중 엔드포인트(plan_26120919 lane C): `--host-endpoint CONFIG=URL` 반복 = 모델당 엔드포인트 하나. 단일 `--host-endpoint URL` 은 종전 그대로.
+MULTI_ENDPOINTS=(); SIMULTANEOUS=0; MULTI_KEYED=()
 # ★ 2026-09-01 신설 — run_bench.sh·sweep_bench.sh 와 같은 backend 노브(기본값 동일, 후방호환).
 #   왜: harmony 계열(gpt-oss)은 chat 엔드포인트에서 `--ignore-eos` 가 무력해 생성이 조기 종료되고
 #   median_tpot 이 크게 부풀려진다. 실측: 같은 서빙에서 lite(chat) 16.43 t/s vs full(completions)
@@ -56,15 +62,21 @@ while [ $# -gt 0 ]; do case "$1" in
     esac ;;
   --native-run-id|--native-campaign-id|--native-process-id)
     [ -n "${2:-}" ] || { echo "[lite_bench] $1 requires a value" >&2; exit 2; }
+    if [ "$1" != --native-campaign-id ] && [[ "$2" =~ ^[A-Za-z0-9._-]+= ]]; then MULTI_KEYED+=("$1" "$2"); shift 2; continue; fi
     case "$1" in
       --native-run-id) NATIVE_RUN_ID="$2";;
       --native-campaign-id) NATIVE_CAMPAIGN_ID="$2";;
       --native-process-id) NATIVE_PROCESS_ID="$2";;
     esac
     shift 2;;
-  --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
+  --host-endpoint)
+    if [[ "${2:-}" =~ ^[A-Za-z0-9._-]+=https?:// ]]; then MULTI_ENDPOINTS+=("$2"); else HOST_ENDPOINT="$2"; fi
+    shift 2;;
+  --simultaneous) SIMULTANEOUS=1; shift;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
-  --engine-log) NATIVE_ELOG="$2"; shift 2;;
+  --engine-log)
+    if [[ "${2:-}" =~ ^[A-Za-z0-9._-]+= ]] && [ ! -e "${2:-}" ]; then MULTI_KEYED+=("$1" "$2"); else NATIVE_ELOG="$2"; fi
+    shift 2;;
   --backend) BACKEND="$2"; shift 2;;
   --burst-n) BURST_N="$2"; shift 2;;
   --out-dir) OUTDIR="$2"; shift 2;;
@@ -73,6 +85,9 @@ while [ $# -gt 0 ]; do case "$1" in
   --campaign-cell) CAMPAIGN_CELL="$2"; shift 2;;
   *) echo "[lite_bench] 알 수 없는 인자: $1" >&2; exit 2;;
 esac; done
+# 측정 출처(결정론 규율 — 출처 표시): 실측이 기본이고, 시험 평면의 shim 은 `LITE_BENCH_PROVENANCE=mock` 으로 스스로 밝힌다(실측인 척 ✗).
+LITE_PROVENANCE="${LITE_BENCH_PROVENANCE:-measured}"
+case "$LITE_PROVENANCE" in measured|mock|dry-run) ;; *) echo "[lite_bench] LITE_BENCH_PROVENANCE=$LITE_PROVENANCE — measured|mock|dry-run" >&2; exit 2 ;; esac
 case "$BACKEND" in
   openai-chat) LITE_ENDPOINT=/v1/chat/completions ;;
   openai)      LITE_ENDPOINT=/v1/completions ;;
@@ -91,6 +106,79 @@ if [ -z "$TOPO" ]; then
     echo "[lite_bench] 토폴로지를 정하지 못했다(위 사유) — info-only(fail-closed). --topology single|multi 로 명시할 수 있다." >&2
     exit 4
   fi
+fi
+if [ "${#MULTI_ENDPOINTS[@]}" -eq 0 ] && { [ "$SIMULTANEOUS" = 1 ] || [ "${#MULTI_KEYED[@]}" -gt 0 ]; }; then
+  echo "[lite_bench] --simultaneous·CONFIG=값 형식 인자는 다중 엔드포인트(--host-endpoint CONFIG=URL 둘 이상)에서만 받는다" >&2; exit 2
+fi
+# ── 다중 엔드포인트 lite(plan_26120919 lane C · 동시 기동 셀) ─────────────────────────────────────────────────────
+#   `--host-endpoint CONFIG=URL` 를 둘 이상 주면 <config_name> 은 **셀 이름**이고 멤버마다 이 스크립트를 단일 모드로 다시 부른다.
+#   부하는 엔드포인트마다 단일 lite 와 같다(동시성 1 · in 512 / out 128 · ignore-eos). 기본은 순차(모델별 lite = 2단),
+#   `--simultaneous` 는 모든 엔드포인트를 동시에 건다(동시 lite = 3단). 멤버별 raw 가 판정의 단일 권위이고, 집계(최악 판정 ·
+#   gen tok/s 합)는 결정론 `bench_signals.sh lite-aggregate` 가 낸다. 종료 = 집계 판정의 lite 종료(0·6·7·9).
+#   Native 멤버별 입력은 `--engine-log CONFIG=PATH`·`--native-run-id CONFIG=ID`·`--native-process-id CONFIG=ID` 로 준다.
+#   리포트 발행·캠페인 phase 기록은 멤버 단위로 열지 않는다(이름 밀림·이중 기록 ✗) — 셀 기록은 campaign_init identity 가 한다.
+if [ "${#MULTI_ENDPOINTS[@]}" -gt 0 ]; then
+  if [ "${#MULTI_ENDPOINTS[@]}" -lt 2 ] || [ -n "$HOST_ENDPOINT" ]; then
+    echo "[lite_bench] 다중 엔드포인트는 --host-endpoint CONFIG=URL 둘 이상이다(단일 URL 과 섞지 않는다)" >&2; exit 2
+  fi
+  if [ "$PUBLISH_REPORT" = 1 ] || [ -n "$CAMPAIGN_CELL" ]; then
+    echo "[lite_bench] 다중 엔드포인트에서는 --publish-report·--campaign-cell 을 받지 않는다(멤버별 이름 밀림·이중 기록)" >&2; exit 2
+  fi
+  [ -n "$OUTDIR" ] || OUTDIR="$REPO/output/$TOPO/benchlog/lite_multi/${CONFIG}_$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$OUTDIR"
+  _MODE=sequential; [ "$SIMULTANEOUS" = 1 ] && _MODE=simultaneous
+  _keyed() {  # $1=flag $2=config → 그 멤버의 값(없으면 빈 값)
+    local i
+    for ((i = 0; i < ${#MULTI_KEYED[@]}; i += 2)); do
+      if [ "${MULTI_KEYED[i]}" = "$1" ] && [ "${MULTI_KEYED[i+1]%%=*}" = "$2" ]; then printf '%s' "${MULTI_KEYED[i+1]#*=}"; return; fi
+    done
+  }
+  _MCFGS=(); _MPIDS=(); _MRCS=()
+  for _spec in "${MULTI_ENDPOINTS[@]}"; do
+    _mcfg="${_spec%%=*}"
+    for _seen in "${_MCFGS[@]+"${_MCFGS[@]}"}"; do
+      [ "$_seen" != "$_mcfg" ] || { echo "[lite_bench] 멤버 '$_mcfg' 가 두 번 선언됐다" >&2; exit 2; }
+    done
+    _MCFGS+=("$_mcfg")
+  done
+  _member_args() {  # $1=config $2=url → 전역 _MARGS
+    #   URL 은 Native 멤버에게만 넘긴다(docker 평면은 엔드포인트를 그 셀 env 의 SERVING_PORT 에서 파생하고 --host-endpoint 를 거부한다).
+    _MARGS=("$1" --topology "$TOPO" --backend "$BACKEND" --burst-n "$BURST_N" --out-dir "$OUTDIR/$1")
+    if [ "$SERVE_PLANE_REQUEST" = native ] || [ -n "$(_keyed --native-run-id "$1")" ]; then _MARGS+=(--host-endpoint "$2"); fi
+    [ -z "$SERVE_PLANE_REQUEST" ] || _MARGS+=(--serve-plane "$SERVE_PLANE_REQUEST")
+    [ "$SUB_PROBE" = 1 ] || _MARGS+=(--no-sub-probe)
+    [ -z "$CLIENT_VLLM" ] || _MARGS+=(--client-vllm "$CLIENT_VLLM")
+    [ -z "$NATIVE_CAMPAIGN_ID" ] || _MARGS+=(--native-campaign-id "$NATIVE_CAMPAIGN_ID")
+    local _f _v
+    for _f in --engine-log --native-run-id --native-process-id; do
+      _v="$(_keyed "$_f" "$1")"; [ -z "$_v" ] || _MARGS+=("$_f" "$_v")
+    done
+  }
+  echo "[lite_bench] 다중 엔드포인트 ${#MULTI_ENDPOINTS[@]}개 · $_MODE · 엔드포인트당 동시성 1 → $OUTDIR"
+  for _spec in "${MULTI_ENDPOINTS[@]}"; do
+    _mcfg="${_spec%%=*}"; _member_args "$_mcfg" "${_spec#*=}"; mkdir -p "$OUTDIR/$_mcfg"
+    if [ "$_MODE" = simultaneous ]; then
+      bash "$SDIR/lite_bench.sh" "${_MARGS[@]}" >"$OUTDIR/$_mcfg/lite_bench.log" 2>&1 &
+      _MPIDS+=("$!")
+    else
+      _rc=0; bash "$SDIR/lite_bench.sh" "${_MARGS[@]}" >"$OUTDIR/$_mcfg/lite_bench.log" 2>&1 || _rc=$?
+      _MRCS+=("$_rc")
+    fi
+  done
+  if [ "$_MODE" = simultaneous ]; then
+    for _pid in "${_MPIDS[@]}"; do _rc=0; wait "$_pid" || _rc=$?; _MRCS+=("$_rc"); done
+  fi
+  _AGG_ARGS=(lite-aggregate --cell "$CONFIG" --mode "$_MODE" --out "$OUTDIR/lite_aggregate_${CONFIG}.json")
+  for _i in "${!_MCFGS[@]}"; do
+    _mcfg="${_MCFGS[_i]}"
+    echo "[lite_bench]   멤버 $_mcfg rc=${_MRCS[_i]} · 로그 $OUTDIR/$_mcfg/lite_bench.log"
+    tail -2 "$OUTDIR/$_mcfg/lite_bench.log" | sed 's/^/[lite_bench]     /'
+    _AGG_ARGS+=(--member "$_mcfg=$OUTDIR/$_mcfg/lite_raw_${_mcfg}.json:${_MRCS[_i]}")
+  done
+  _AGG_RC=0; _AGG_VERDICT="$(bash "$SDIR/bench_signals.sh" "${_AGG_ARGS[@]}")" || _AGG_RC=$?
+  case "$_AGG_RC" in 0|6|7|9) ;; *) echo "[lite_bench] 집계기 실패(rc $_AGG_RC) — 불통과로 읽는다" >&2; _AGG_RC=6 ;; esac
+  echo "[lite_bench] DONE  AGG=$OUTDIR/lite_aggregate_${CONFIG}.json  lite_verdict=${_AGG_VERDICT:-부재} (exit $_AGG_RC)"
+  case "$_AGG_RC" in 0) exit 0 ;; 7) exit 7 ;; 9) exit 9 ;; *) exit 6 ;; esac
 fi
 source "$SDIR/bench_serve.sh"
 bench_select_serve_plane || exit 2
@@ -239,7 +327,7 @@ _campaign_exit() {
   local rc=$?
   if [ "$rc" = 0 ]; then _campaign_phase done 0; else
     _campaign_phase failed "$rc"
-    # ② 서버 응답 실패는 셀 상태 writer 가 raw 를 읽어 cap 차감·재발동 제안을 적는다(멱등 · 키 = raw measured_utc).
+    # ② 서버 응답 실패는 셀 상태 writer 가 raw 를 읽어 실패 입력·재발동 제안을 적는다(멱등 · 키 = raw measured_utc).
     if [ "$rc" = 7 ] && [ -s "$RAW" ]; then
       bash "$_CI" --cell-set "$CAMPAIGN_CELL" --outcome measurement_void --lite-raw "$RAW" \
         --utc "$(date -u +%FT%TZ)" >&2 \
@@ -263,6 +351,9 @@ COLD_RC=0; _bench "$COLD" 1 0 >>"$BLOG" 2>&1 || COLD_RC=$?
 bench_verify_native_attachment || exit 3
 WARM_RC=0; _bench "$WARM" "$BURST_N" 1 >>"$BLOG" 2>&1 || WARM_RC=$?
 [ "$WARM_RC" = 0 ] || { echo "[lite_bench] warm bench 실패(rc $WARM_RC) — 출력 끝:" >&2; tail -5 "$BLOG" >&2; rm -f "$WARM"; }
+# 측정 창의 끝(열벽 사살 대조의 기록 시각 — 판정에 현재 시각을 쓰지 않는다 · bench_signals server-death).
+#   측정시각(MEASURED_UTC · 리포트 이름의 시간 토큰)과 다른 사실이라 서식 인자를 달리 적는다(같은 모양 · 시험 시계가 측정시각 요청만 센다).
+MEASURED_END_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ "$SERVE_PLANE" = "docker" ]; then
   docker logs "$CTR" 2>&1 | tail -800 > "$ELOG" || true
   docker logs "$CTR" 2>&1 | head -n "$ELOG_HEAD_N" > "$ELOG_HEAD" || true   # head 가 일찍 닫아 SIGPIPE — 실패로 읽지 않는다
@@ -330,6 +421,12 @@ fi
 # 명명 입력(config_name·config_yaml·env_file·manifest)은 경량 리포트가 모델·GPU·버전 축을 **파생**하는 자리다
 #   (sweep_bench 조립부와 같은 규칙 · render_report.lite_identity). 값을 여기서 미리 해석하지 않고 경로만 남긴다.
 BERR_TAIL="$(tail -c 4000 "$BLOG" 2>/dev/null | bash "$SDIR/bench_shell.sh" json-escape-stdin)"
+# 사살 대조 정체(블랙박스 thermal_kill 의 model 과 맞춰 본다): 컨테이너 이름(docker) · 셀 config · served model 이름.
+KILL_IDS=""
+for _kid in "$CTR" "$CONFIG" "$MODEL_NAME"; do
+  [ -n "$_kid" ] || continue
+  KILL_IDS="$KILL_IDS${KILL_IDS:+,}$(printf '%s' "$_kid" | bash "$SDIR/bench_shell.sh" json-escape-stdin)"
+done
 NATIVE_PROVENANCE=""
 if [ "$SERVE_PLANE" = native ]; then
   bench_verify_native_attachment || exit 3
@@ -338,8 +435,8 @@ if [ "$SERVE_PLANE" = native ]; then
   NATIVE_PROVENANCE="\"native_boot_id\":\"$NATIVE_BOOT_ID\",\"native_process_id\":\"$NATIVE_PROCESS_ID\",\"native_run_id\":\"$NATIVE_RUN_ID\",\"native_campaign_id\":\"$NATIVE_CAMPAIGN_ID\","
 fi
 cat > "$RAW" <<JSON
-{"topology":"$TOPO","serve_plane":"$SERVE_PLANE","host_endpoint":"$BASE_URL","burst_n":$BURST_N,$NATIVE_PROVENANCE
- "config_name":"$CONFIG","measured_utc":"$MEASURED_UTC","backend":"$BACKEND","endpoint":"$LITE_ENDPOINT",
+{"provenance":"$LITE_PROVENANCE","topology":"$TOPO","serve_plane":"$SERVE_PLANE","host_endpoint":"$BASE_URL","burst_n":$BURST_N,$NATIVE_PROVENANCE
+ "config_name":"$CONFIG","measured_utc":"$MEASURED_UTC","measured_end_utc":"$MEASURED_END_UTC","kill_identities":[$KILL_IDS],"backend":"$BACKEND","endpoint":"$LITE_ENDPOINT",
  "config_yaml":"$CFGYAML","env_file":"$EF","manifest":"$REPO/output/$TOPO/manifest.yaml",
  "bench_warm_json":"$WARM","bench_cold_json":"$COLD","engine_log":"$ELOG","engine_log_head":"$ELOG_HEAD","engine_log_head_lines":$ELOG_HEAD_N,
  "bench_cold_rc":$COLD_RC,"bench_warm_rc":$WARM_RC,"bench_client_log":"$BLOG","bench_stderr_tail":$BERR_TAIL,
@@ -353,9 +450,26 @@ bash "$LM" --raw-json "$RAW" --judge || { echo "[lite_bench] 판정기 실패 �
 echo ""
 # 종료코드는 raw 의 판정에서 **파생**한다(두 자리가 갈라질 수 없다 — 같은 값을 읽는다).
 LITE_VERDICT="$(bash "$SDIR/bench_shell.sh" lite-verdict "$RAW" 2>/dev/null || true)"
+# ② server_failed 의 사인 판독(plan_26120919 lane C): 측정 창 안에 블랙박스 thermal_kill 이 이 모델을 사살했으면 서버 응답 실패가
+#   아니라 열벽 사살이다(하네스 PASS · 서빙 FAIL · exit 9). events 원천이 없으면 raw 에 server_death.cause=unresolved 로 적고 7 을 유지한다.
+if [ "$LITE_VERDICT" = server_failed ]; then
+  _EVDIR=""
+  for _bb_c in "$REPO/.claude/runtime/node_blackbox" "$REPO/.claude/skills/terraforming_node/scripts/node_blackbox"; do
+    if [ -f "$_bb_c/node_identity.sh" ]; then
+      _NID="$(bash "$_bb_c/node_identity.sh" --resolve --repo "$REPO" 2>/dev/null || true)"
+      [ -z "$_NID" ] || _EVDIR="$REPO/docs/logs/$_NID/events"
+      break
+    fi
+  done
+  _SD_ARGS=(server-death --raw "$RAW"); [ -z "$_EVDIR" ] || _SD_ARGS+=(--events-dir "$_EVDIR")
+  bash "$SDIR/bench_signals.sh" "${_SD_ARGS[@]}" >/dev/null || true   # 종료는 판정의 lite 종료 — 아래에서 raw 를 다시 읽는다
+  LITE_VERDICT="$(bash "$SDIR/bench_shell.sh" lite-verdict "$RAW" 2>/dev/null || true)"
+  echo "[lite_bench] ② 사인 판독: lite_verdict=$LITE_VERDICT (events=${_EVDIR:-원천 부재 → unresolved})"
+fi
 case "$LITE_VERDICT" in
   PASS) LITE_RC=0 ;;
   server_failed) LITE_RC=7 ;;
+  thermal_kill) LITE_RC=9 ;;   # 열벽 사살(하네스 PASS · 서빙 FAIL) — 재발동 제안 대상이 아니다
   *) LITE_RC=6 ;;   # measurement_path_failed · 판독 불가 — 부재를 통과로 접지 않는다
 esac
 if [ "$PUBLISH_REPORT" = "1" ]; then
@@ -382,9 +496,12 @@ else
 fi
 if [ "$LITE_RC" = 7 ]; then
   # ② 는 **제안까지**다 — 재발동(explorer 서빙전략 · upstream 재빌드)은 사람 승인 게이트를 거친다(헌법 트리거 절).
-  #   캠페인 셀의 cap 차감·제안 기록은 셀 상태 writer 가 이 raw 를 읽어 한다(broad_search cell 이 자동 · 그 밖은 아래 명령).
+  #   캠페인 셀의 실패 입력·제안 기록은 셀 상태 writer 가 이 raw 를 읽어 한다(broad_search cell 이 자동 · 그 밖은 아래 명령).
   echo "[lite_bench] ② 실사용 불가(server_failed) — 재발동 제안: vllm-recipe-explorer(서빙전략) / upstream-version-watch(재빌드) · 사람 승인 필요"
-  echo "[lite_bench]   캠페인 셀이면: campaign_init.sh --cell-set <cell> --outcome measurement_void --lite-raw $RAW --utc <T> (cap 차감 1 · 재발동 제안 기록)"
+  echo "[lite_bench]   캠페인 셀이면: campaign_init.sh --cell-set <cell> --outcome measurement_void --lite-raw $RAW --utc <T> (실패 입력 기록 · 같은 실패 지문이면 정지 · 아니면 재발동 제안)"
+fi
+if [ "$LITE_RC" = 9 ]; then
+  echo "[lite_bench] 열벽 사살(thermal_kill) — 서버 응답 실패(7)가 아니다: 하네스 PASS · 서빙 FAIL(음성정직). 저부하 재시도는 새 attempt(사람 승인) · 근거 raw#server_death"
 fi
 echo "[lite_bench] DONE  RAW=$RAW  lite_verdict=$LITE_VERDICT (exit $LITE_RC)"
 exit "$LITE_RC"

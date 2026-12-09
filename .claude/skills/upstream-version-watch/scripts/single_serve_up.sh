@@ -23,7 +23,7 @@
 #   1) 통로·전제        — compose · envfile · 루트 .env · config yaml
 #      (그라운딩 백스톱 — 캠페인 안에서만 · 어떤 상태도 만들기 전 · 2026-10-01 이동)
 #   2) 모델 + RAM 게이트 — check_smoke_model(로드-전 게이트) · BUDGET_PARAMS 파생
-#   3) 예산 선언        — declare-budget (**로드 개시 전**)
+#   3) 예산 선언        — declare-budget (**로드 개시 전**) + 모델 몫 share declare(워치독 귀속 · plan_26120919 B2)
 #   4) 블랙박스 세션    — serve_start 이벤트
 #   5) compose up       — 두 env-file(루트 .env 는 마운트 변수 · config env 는 서빙 변수)
 #   6) 예산 갱신 루프   — TTL 만료로 선언이 사라지는 것을 막는다
@@ -33,6 +33,9 @@
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
 #        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
+#        [--concurrent-cell <cell>]   # 동시 셀 모델: gmu 를 셀 몫에서 파생해 serve-time 으로 얹는다(3c · Docker 전용)
+#        [--campaign-cell <cell>]     # 캠페인 셀 안의 기동: 입력 영수증(campaign_init --identity-op receipt)을 로드 전에
+#                                     #   건다 — 같은 입력이 이미 FAIL 했으면 exit 4 로 멈춘다(plan_26120919 §5 · Docker 전용)
 #   bash single_serve_up.sh <config_name> --build-method native --prepared-venv <prep/venv> --overhead-mib <n>
 #        [--replace-native-run <old-id> --resource-request-id <approved-request>]
 #   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
@@ -60,6 +63,8 @@ EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
 SERVE_OPTION=""
 PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
+CONCURRENT_CELL=""
+CAMPAIGN_CELL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-method)
@@ -92,6 +97,12 @@ while [ $# -gt 0 ]; do
     --overhead-mib)     OVERHEAD_MIB="${2:-}"; shift 2 ;;
     --no-renew-loop)    RENEW=0; shift ;;
     --label)            LABEL="${2:-}"; shift 2 ;;
+    --concurrent-cell)
+      [[ -z "$CONCURRENT_CELL" && -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: --concurrent-cell requires one cell id" >&2; exit 2; }
+      CONCURRENT_CELL="$2"; shift 2 ;;
+    --campaign-cell)
+      [[ -z "$CAMPAIGN_CELL" && -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: --campaign-cell requires one cell id" >&2; exit 2; }
+      CAMPAIGN_CELL="$2"; shift 2 ;;
     *) echo "$TAG FAIL: 알 수 없는 인자: $1" >&2; exit 3 ;;
   esac
   SERVE_OPTION=1
@@ -182,8 +193,8 @@ case "$METHOD" in
       prepare_venv "$@"
       exit $?
     fi
-    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
-      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal" >&2
+    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL$CONCURRENT_CELL$CAMPAIGN_CELL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
+      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal (--concurrent-cell/--campaign-cell are Docker only)" >&2
       exit 2
     fi
     exec bash "$SDIR/native_single_serve.sh" up "$REPO" "$CONFIG" "$PREPARED_VENV" "$EXPLICIT_NODE_ID" \
@@ -217,23 +228,13 @@ ENVFILES=(--env-file "$EF_ROOT" --env-file "$EF")
 #   침묵 분기다: 권위(manifest)와 파생물이 갈라졌는데 묻는 사람이 없었다.
 #   `staleness_gate.py` 는 HW·네트워크·attestation 만 본다 — 이 축은 그 바깥이다.
 #   ★ 로드 **전에** 판정한다. 6분 뒤에 아는 것과 6초 만에 아는 것의 차이가 이 검사의 전부다.
-mval(){ sed -n "s/^[[:space:]]*$1:[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" \
-          output/single/manifest.yaml 2>/dev/null | head -1 | sed 's/[[:space:]]*$//'; }
-eval_root(){ grep -E "^$1=" "$EF_ROOT" | head -1 | cut -d= -f2-; }
+#   판정은 .env 를 만드는 렌더러가 한다(파생 규칙 — 빈 값=부재·폴백 — 의 단일 소유). 이 스크립트가 manifest 를 다시
+#   읽으면 그 규칙과 갈린다(2026-12-09 camp-26120915 서브: `quant_model_path: ''` 를 두 글자로 읽어 정상 .env 를 막았다).
 _drift=0
-for pair in "NAS_MODEL_PATH:nas_model_path" "QUANT_MODEL_PATH:quant_model_path" \
-            "TIKTOKEN_HOST_PATH:tiktoken_host_path"; do
-  _k="${pair%%:*}"; _mk="${pair##*:}"
-  _have="$(eval_root "$_k")"; _want="$(mval "$_mk")"
-  [ -n "$_want" ] || continue           # manifest 에 없는 키는 대조 대상이 아니다(부재 ≠ 불일치)
-  if [ "$_have" != "$_want" ]; then
-    echo "$TAG 1/7 통로·전제      : FAIL — $EF_ROOT 가 manifest 와 갈렸다($_k)" >&2
-    echo "$TAG     .env=$_have" >&2
-    echo "$TAG     manifest=$_want" >&2
-    _drift=1
-  fi
-done
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --materialize-env --check \
+  --topology single --manifest output/single/manifest.yaml >&2 || _drift=1
 if [ "$_drift" = "1" ]; then
+  echo "$TAG 1/7 통로·전제      : FAIL — $EF_ROOT 가 manifest 파생값과 갈렸다(위 env drift)" >&2
   echo "$TAG     재생성: bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh \\" >&2
   echo "$TAG               --materialize-env --topology single --manifest output/single/manifest.yaml" >&2
   exit 3
@@ -295,6 +296,24 @@ elif [ -f "$_CI" ]; then
   fi
 else
   echo "$TAG ⚠ campaigns writer 부재($_CI) — 그라운딩 백스톱이 돌지 않았다(침묵 누락 ✗)." >&2
+fi
+
+# ── 입력 영수증 게이트 (plan_26120919 §2 입력 영수증 · §5 "같은 영수증 키로 serve 요청 → 거절") ─────────────────
+#   셀 문맥(--campaign-cell, 또는 동시 셀 --concurrent-cell)이 있을 때만 건다. 키 파생은 campaign_init 한 자리가
+#   소유한다(--receipt-serve 가 이 트리플렛 yaml·env·패치·이미지 digest·이 런처의 git oid·노드에서 같은 튜플을 만든다) —
+#   여기서는 묻기만 한다. 같은 입력이 이미 FAIL 했으면 거절이 곧 판정이며, 그라운딩 백스톱처럼 **아무 상태도 만들기 전**
+#   이라 되돌릴 것이 없다. 해제는 빠진 입력 선언 + invalidate 또는 사람 승인 재개다(campaign_init 이 사유에 적는다).
+#   캠페인 밖(ACTIVE=_bootstrap)이면 writer 가 no-op 이라 평시 서빙은 그대로다.
+RECEIPT_CELL="${CAMPAIGN_CELL:-$CONCURRENT_CELL}"
+if [ -n "$RECEIPT_CELL" ] && [ "$DRY" != 1 ]; then
+  _receipt_out="$(bash "$_CI" --identity "$RECEIPT_CELL" --identity-op receipt --receipt-serve "$CFGYAML" \
+    --receipt-harness .claude/skills/upstream-version-watch/scripts/single_serve_up.sh --utc "$(NOW_ISO)" 2>&1)"
+  _receipt_rc=$?
+  printf '%s\n' "$_receipt_out" | sed "s/^/$TAG 영수증: /"
+  if [ "$_receipt_rc" != 0 ]; then
+    echo "$TAG STOP: 입력 영수증 거절(셀 $RECEIPT_CELL · rc=$_receipt_rc) — 로드 전에 멈춘다(남긴 상태 0)." >&2
+    exit 4
+  fi
 fi
 
 # ── 실패 시 엔진 로그 보존 (2026-10-01 · plan_26100113 F8) ──────────────────────────────────
@@ -402,6 +421,91 @@ else
   exit 2
 fi
 
+# ── 3b/7 모델 몫 선언 (plan_26120919 B2 · 로드 개시 **전**) ─────────────────────────────
+#   노드 선언(serve_budget.env)은 노드 하나에 바닥 하나다 — 한 노드에 모델이 여럿이면 워치독은 트립을 어느
+#   모델에 귀속할지 모르고 전부 사살한다(attribution=unresolved). 모델마다 몫(weights + kv + host_side)을
+#   선언해야 원인 모델만 내린다. label = config 이름(셀 선언 `share declare-cell` 과 같은 이름 — 귀속 단위).
+#   ★ 동시 셀이 이미 이 label 의 몫을 선언했고(측정 weights 가 들었을 수 있다) KV 가 이 기동의 렌더값과 같으면
+#     그 선언을 **그대로 쓴다** — 다시 쓰면 셀의 결정론 분할을 공식 추정으로 덮는다. KV 가 다르면 다시 선언한다.
+#   ★ host_side 는 단일 소유자(serve_shares::HOST_SIDE_MIB · 출처 포함)에게 묻는다 — 숫자를 여기 다시 적지 않는다.
+#   ★ 분할이 서지 않으면(Σ 몫 + mem_floor > MemTotal) 로드는 0초도 시작하지 않는다(exit 4 · vram_infeasible).
+SHARE_LABEL="$CONFIG"
+MANIFEST_SINGLE="output/single/manifest.yaml"
+if [ "$DRY" = "1" ]; then
+  echo "$TAG 3b/7 모델 몫 선언   : (dry-run) bash $SESSION_SH share declare --node-dir $NODE_DIR --label $SHARE_LABEL --container $CNAME --weights-mib $WEIGHTS_MIB --kv-mib $KV_MIB --host-side-mib <share defaults> --manifest $MANIFEST_SINGLE --port $PORT"
+else
+  _cur_share="$(bash "$SESSION_SH" share status --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --now "$(NOW_ISO)" 2>/dev/null)"
+  _cur_kv="$(printf '%s' "$_cur_share" | sed -n 's/.*"kv_mib": *\([0-9][0-9]*\).*/\1/p' | head -1)"
+  _cur_ct_ok=0
+  printf '%s' "$_cur_share" | grep -qF "\"container\": \"$CNAME\"" && _cur_ct_ok=1
+  if [ -n "$_cur_kv" ] && [ "$_cur_kv" = "$KV_MIB" ] && [ "$_cur_ct_ok" = 1 ]; then
+    echo "$TAG 3b/7 모델 몫 선언   : DONE — 셀 선언된 몫 유지(label=$SHARE_LABEL · kv=${KV_MIB}MiB 일치 · container=$CNAME)"
+  else
+    HOST_SIDE_MIB="$(bash "$SESSION_SH" share defaults --field host_side_mib 2>/dev/null || echo)"
+    HOST_SIDE_SRC="$(bash "$SESSION_SH" share defaults --field host_side_source 2>/dev/null || echo)"
+    case "$HOST_SIDE_MIB" in ''|*[!0-9]*)
+      echo "$TAG 3b/7 모델 몫 선언   : FAIL — host_side 선언값을 blackbox_session 에서 읽지 못했다(숫자를 여기 다시 적지 않는다)." >&2
+      rollback; exit 2;;
+    esac
+    if out="$(bash "$SESSION_SH" share declare --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --container "$CNAME" \
+                --weights-mib "$WEIGHTS_MIB" --weights-source "formula:check_smoke_model.ckpt_mib/tp" \
+                --kv-mib "$KV_MIB" --host-side-mib "$HOST_SIDE_MIB" --host-side-source "$HOST_SIDE_SRC" \
+                --mem-total-mib "$MEM_TOTAL_MIB" --manifest "$MANIFEST_SINGLE" --ttl-s "$TTL_S" \
+                --port "$PORT" --now "$(NOW_ISO)" 2>&1)"; then
+      printf '%s\n' "$out" | sed "s/^/$TAG     /"
+      echo "$TAG 3b/7 모델 몫 선언   : DONE"
+    else
+      printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2
+      echo "$TAG 3b/7 모델 몫 선언   : STOP — 몫 분할 불성립(vram_infeasible) 또는 선언 거부. 로드는 **0초도 시작하지 않았다**." >&2
+      echo "$TAG     공존 몫: bash $SESSION_SH share status --node-dir $NODE_DIR --now <ISO> · 분할 재선언은 사람." >&2
+      rollback; exit 4
+    fi
+  fi
+fi
+
+# ── 3c/7 serve-time gmu (plan_26120919 S5 · --concurrent-cell 일 때만 · 로드 개시 **전**) ─────────────────
+#   kv-cache-memory-bytes 가 있으면 vLLM 0.35 의 gpu-memory-utilization 은 **기동 게이트에만** 쓰인다
+#   (v1/worker/utils.py request_memory: free < ceil(total×gmu) 이면 ValueError · 런타임 상한 아님). 트리플렛의 셀 고정
+#   0.90 은 다른 모델이 상주한 노드에서 "노드의 90% 가 비어 있어야 한다"를 요구해 둘째 모델을 기동에서 죽였다
+#   (2026-12-09 cc-single-3 gpt-oss: free 95.09 < 109.52 GiB). 셀 모델의 gmu 는 셀 몫(weights + kv + host_side)에서
+#   파생하고(`share derive-gmu` 단일 소유 · gmu_source=derived:concurrent_cell/<cell>), 지금 free 로 같은 게이트를
+#   먼저 계산해 넘지 못하면 로드를 0초도 시작하지 않는다(exit 4). 트리플렛 yaml(Band3)은 고치지 않는다 — 값은 5/7 에서
+#   compose 의 serve-time 오버라이드(BASH_ENV=/serve_time_gmu.sh)로 CLI 에 얹힌다.
+#   free 는 호스트 MemAvailable(통합메모리 GB10 의 cudaMemGetInfo free 와 같은 풀)이며 출처를 함께 적는다.
+#   ★ --concurrent-cell 이 없으면 이 단계는 SKIPPED 이고 5/7 은 오버라이드 변수를 **지운 채** compose 를 부른다 —
+#     단일 서빙은 이전과 같은 명령·같은 env 다.
+COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)
+if [ -z "$CONCURRENT_CELL" ]; then
+  echo "$TAG 3c/7 serve-time gmu : SKIPPED — 동시 셀 아님(트리플렛 yaml 값 그대로)"
+else
+  _active="$(head -1 campaigns/ACTIVE 2>/dev/null | tr -d '[:space:]')"
+  CAMPAIGN_YAML="campaigns/${_active}/campaign.yaml"
+  if [ -z "$_active" ] || [ "$_active" = "_bootstrap" ] || [ ! -f "$CAMPAIGN_YAML" ]; then
+    echo "$TAG 3c/7 serve-time gmu : FAIL — 활성 캠페인 선언이 없다(campaigns/ACTIVE='${_active}') — 동시 셀은 campaign.yaml#concurrent_cells 에서만 읽는다." >&2
+    rollback; exit 3
+  fi
+  FREE_MIB="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)"
+  GMU_ARGS=(share derive-gmu --campaign "$CAMPAIGN_YAML" --cell "$CONCURRENT_CELL" --label "$CONFIG"
+            --configs-dir output/single/configs --envs-dir output/single/envs
+            --mem-total-mib "$MEM_TOTAL_MIB" --free-mib "$FREE_MIB" --free-source "measured:proc_meminfo/MemAvailable")
+  [ "$DRY" = "1" ] || GMU_ARGS+=(--node-dir "$NODE_DIR" --now "$(NOW_ISO)")
+  if out="$(bash "$SESSION_SH" "${GMU_ARGS[@]}" 2>&1)"; then
+    printf '%s\n' "$out" | sed "s/^/$TAG     /"
+    SERVE_TIME_GMU="$(printf '%s\n' "$out" | sed -n 's/^SERVE_TIME_GMU=\([0-9.]*\)$/\1/p' | head -1)"
+    SERVE_TIME_GMU_SOURCE="$(printf '%s\n' "$out" | sed -n 's/^SERVE_TIME_GMU_SOURCE=\(derived:[^ ]*\)$/\1/p' | head -1)"
+    if [ -z "$SERVE_TIME_GMU" ] || [ -z "$SERVE_TIME_GMU_SOURCE" ]; then
+      echo "$TAG 3c/7 serve-time gmu : FAIL — 파생 출력을 판독하지 못했다(값 없이 0.90 으로 올리지 않는다)." >&2
+      rollback; exit 2
+    fi
+    COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU="$SERVE_TIME_GMU" SERVE_TIME_GMU_SOURCE="$SERVE_TIME_GMU_SOURCE")
+    echo "$TAG 3c/7 serve-time gmu : DONE (gpu-memory-utilization=$SERVE_TIME_GMU · gmu_source=$SERVE_TIME_GMU_SOURCE)"
+  else
+    printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2
+    echo "$TAG 3c/7 serve-time gmu : STOP — 셀 몫이 지금 free 로 vLLM 기동 게이트를 넘지 못한다(또는 셀 입력 부재). 로드는 **0초도 시작하지 않았다**." >&2
+    rollback; exit 4
+  fi
+fi
+
 # ── 4/7 블랙박스 세션 ───────────────────────────────────────────────────────────────
 MODEL_PATH="$(awk -F': *' '/^model:/{print $2; exit}' "$CFGYAML" | tr -d '[:space:]')"
 # `--session-id` 는 blackbox_session 이 **요구**한다(선택 아님 — 2026-09-04 첫 실행에서 드러났다).
@@ -430,8 +534,8 @@ _SERVE_T0="$(NOW_ISO)"
 
 # ── 5/7 compose up ──────────────────────────────────────────────────────────────────
 if [ "$DRY" = "1" ]; then
-  echo "$TAG 5/7 compose up      : (dry-run) docker compose -f $COMPOSE ${ENVFILES[*]} --profile serve up -d"
-elif out="$(docker compose -f "$COMPOSE" "${ENVFILES[@]}" --profile serve up -d 2>&1)"; then
+  echo "$TAG 5/7 compose up      : (dry-run) ${COMPOSE_ENV[*]} docker compose -f $COMPOSE ${ENVFILES[*]} --profile serve up -d"
+elif out="$("${COMPOSE_ENV[@]}" docker compose -f "$COMPOSE" "${ENVFILES[@]}" --profile serve up -d 2>&1)"; then
   echo "$TAG 5/7 compose up      : DONE"
 else
   printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2
@@ -443,9 +547,10 @@ fi
 if [ "$RENEW" != "1" ]; then
   echo "$TAG 6/7 갱신 루프       : SKIPPED — --no-renew-loop 로 명시 요청됨(TTL ${TTL_S}s 뒤 선언이 만료된다)"
 elif [ "$DRY" = "1" ]; then
-  echo "$TAG 6/7 갱신 루프       : (dry-run) bash $RENEW_SH --node-dir $NODE_DIR --container $CNAME --ttl-s $TTL_S"
+  echo "$TAG 6/7 갱신 루프       : (dry-run) bash $RENEW_SH --node-dir $NODE_DIR --container $CNAME --ttl-s $TTL_S --share-label $SHARE_LABEL"
 else
-  setsid nohup bash "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" \
+  # --share-label: 모델 몫도 같은 TTL 로 민다(몫이 만료되면 워치독 귀속이 unresolved 로 떨어진다).
+  setsid nohup bash "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" --share-label "$SHARE_LABEL" \
     >> "$NODE_DIR/budget_renew.log" 2>&1 < /dev/null &
   echo "$TAG 6/7 갱신 루프       : DONE (pid=$! · log=$NODE_DIR/budget_renew.log)"
 fi

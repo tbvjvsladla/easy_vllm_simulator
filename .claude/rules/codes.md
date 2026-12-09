@@ -72,7 +72,7 @@
 
 - 잡는 키(닫힌 목록): `verdict status state result outcome lite_verdict inference_verdict cell_outcome budget_outcome
   end_reason control_status sweep_status lite_raw_status authorization_state ingest_status declared_state rubric_authority
-  cell_grade benchmark_mode grade`. 목록을 늘리면 그 키의 값 행을 같은 커밋에 넣는다.
+  cell_grade benchmark_mode grade stop_reason report_status`. 목록을 늘리면 그 키의 값 행을 같은 커밋에 넣는다.
 - 값은 공백이 없는 한 토큰이다. 공백이 든 값(산문), `{`·`}`·`$`·`%`·`<`·`>`가 든 값(틀), `-`·`/`로 시작하는 값(플래그·경로)은 보지 않는다.
 - 한 필드(scope+field) 안에 대소문자만 다른 `fixed` 값이 둘 이상이면 실패한다. `clash-pending` 행은 gate 가 허용하는
   옛 철자라 이 규칙에서 뺀다. 그래서 옛 철자를 `clash-pending`으로 두고 정본 철자를 `fixed`로 먼저 넣어 둘 수 있다.

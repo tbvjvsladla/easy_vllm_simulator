@@ -49,7 +49,7 @@ fn active(root: &Path) {
 
 #[test]
 fn option_table_matches_the_owner_parser_size() {
-    assert_eq!(OPTIONS.len(), 108);
+    assert_eq!(OPTIONS.len(), 132);
     let mut names: Vec<&str> = OPTIONS.iter().map(|(n, _)| *n).collect();
     let sorted = {
         let mut s = names.clone();
@@ -58,7 +58,7 @@ fn option_table_matches_the_owner_parser_size() {
     };
     assert_eq!(names, sorted, "the table stays sorted");
     names.dedup();
-    assert_eq!(names.len(), 108);
+    assert_eq!(names.len(), 132);
 }
 
 #[test]
@@ -948,4 +948,342 @@ fn schema_reads_assignment_revisions_so_the_per_cell_checks_run_after_an_assign_
         let problems = validate(&root, false);
         assert!(problems.iter().any(|p| p.contains(code)), "{code}: {problems:?}");
     }
+}
+
+/// camp-26120915: the declaration accepted cell ids the explorer then refused as compose project names (a cell id IS its
+/// serving config name). The validator and `--assign-set` ask the same predicate the explorer asks.
+#[test]
+fn a_cell_id_outside_the_compose_name_rule_is_refused_at_declaration() {
+    let root = declared("compose-name");
+    put(
+        &root,
+        "campaigns/camp-a/campaign.yaml",
+        &WELL_FORMED
+            .replace("\"multi\"", "\"single\"")
+            .replace("nemo35-super-vl-tp2", "granite-4.2-8b-v035")
+            .replace("\"cell\": \"s1\"", "\"cell\": \"qwen3.5-4b-v035\""),
+    );
+    let problems = validate(&root, false);
+    for id in ["granite-4.2-8b-v035", "qwen3.5-4b-v035"] {
+        assert!(
+            problems.iter().any(|p| p.contains(&format!("셀 id '{id}' 가 docker compose 프로젝트명 규칙"))),
+            "{id}: {problems:?}"
+        );
+    }
+    put(&root, "campaigns/camp-a/campaign.yaml", &WELL_FORMED.replace("\"multi\"", "\"single\""));
+    let (status, out, err) = assign(&root, "sub", "qwen3.5-4b-v035");
+    assert_ne!(status, Some(0), "{out}{err}");
+    assert!(err.contains("docker compose 프로젝트명 규칙"), "{err}");
+    let (status, out, err) = assign(&root, "sub", "qwen35-4b-v035");
+    assert_eq!(status, Some(0), "{out}{err}");
+}
+
+// ── plan_26120919 S0: cell identity (attempt · dispatch), input receipts, stale reports, migration ─────────────────────
+
+fn git(root: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A scratch checkout with one committed harness file, the served triplet, and the active campaign.
+fn identity_root(name: &str) -> PathBuf {
+    let root = scratch(name);
+    active(&root);
+    put(&root, "h/a.rs", "fn main() {}\n");
+    put(&root, "configs/e.env", "A=1\n");
+    put(&root, "configs/s.yaml", "port: 8000\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "h/a.rs"]);
+    git(&root, &["commit", "-q", "-m", "h"]);
+    put(
+        &root,
+        "in.json",
+        "{\"model\": \"m\", \"knobs\": {\"quantization\": \"fp8\", \"max_num_seqs\": 4, \"kv_cache_memory_bytes\": 10100, \"decode_tps\": 41.2},\n \"served_files\": {\"env\": \"configs/e.env\", \"yaml\": \"configs/s.yaml\", \"runtime_patch\": null},\n \"image_digest\": \"sha256:img\", \"harness_paths\": [\"h/a.rs\"], \"bytes_per_block\": 1000, \"bytes_per_block_source\": \"measured:engine.log\"}",
+    );
+    root
+}
+
+fn show(root: &Path) -> agent_runtime_support::serde_json::Value {
+    let (status, out, err) = call(root, &["--identity", "c1"]);
+    assert_eq!(status, Some(0), "{err}");
+    agent_runtime_support::serde_json::from_str(out.trim()).unwrap()
+}
+
+#[test]
+fn identity_issues_dispatch_per_handoff_and_attempt_per_input() {
+    let root = identity_root("ident");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, out, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U2"]);
+    assert_eq!(status, Some(0), "{err}");
+    let receipt: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(receipt["reusable"], true, "{receipt}");
+    assert_eq!((receipt["attempt"].as_u64(), receipt["dispatch"].as_u64()), (Some(1), Some(1)));
+    let key = receipt["receipt_key"].as_str().unwrap().to_string();
+    // The node of the cell comes from the declaration (c1 is the main's).
+    let ledger = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    assert!(ledger.contains("\"node\":\"main\""), "{ledger}");
+    assert!(!ledger.contains("decode_tps"), "measured values never enter the receipt");
+    // A rotation is a hand-off, not a new input.
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "rotation", "--utc", "U3"]);
+    let id = show(&root);
+    assert_eq!((id["attempt"].as_u64(), id["dispatch"].as_u64()), (Some(1), Some(2)));
+    // A same-input FAIL is refused on rerun; the failure class does not enter the key.
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "result", "--receipt-key", &key, "--result", "FAIL", "--failure-class", "vram_oom", "--source", "sim.log", "--utc", "U4"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U5"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("같은 입력 FAIL 재실행 거절"), "{err}");
+    // Declaring the missing input + invalidating the old receipt lifts it; the new input is a new attempt.
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "invalidate", "--receipt-key", &key, "--declared-input", "VLLM_X=1", "--reason", "env 누락", "--utc", "U6"]);
+    assert_eq!(status, Some(0), "{err}");
+    let text = std::fs::read_to_string(root.join("in.json")).unwrap();
+    put(&root, "in2.json", &text.replacen("\"model\": \"m\",", "\"model\": \"m\", \"declared_inputs\": {\"VLLM_X\": \"1\"},", 1));
+    let (status, out, err) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in2.json", "--utc", "U7"]);
+    assert_eq!(status, Some(0), "{err}");
+    let second: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_ne!(second["receipt_key"], receipt["receipt_key"]);
+    assert_eq!(second["attempt"].as_u64(), Some(2));
+    // An uncommitted harness path makes the receipt not reusable.
+    put(&root, "h/a.rs", "fn main() { changed() }\n");
+    let (_, out, _) = call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in2.json", "--utc", "U8"]);
+    let dirty: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(dirty["reusable"], false);
+    assert_eq!(dirty["null_axes"][0], "harness_oid.h/a.rs");
+}
+
+#[test]
+fn identity_reports_from_another_dispatch_are_stale_and_kept() {
+    let root = identity_root("stale");
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "rotation", "--utc", "U2"]);
+    let (status, out, _) = call(&root, &["--identity", "c1", "--identity-op", "report", "--attempt", "0", "--dispatch", "1", "--path", "docs/testlog/x.md", "--utc", "U3"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("report_status=stale_report report=(0,1) current=(0,2)"), "{out}");
+    let (_, out, _) = call(&root, &["--identity", "c1", "--identity-op", "report", "--attempt", "0", "--dispatch", "2", "--path", "docs/testlog/y.md", "--utc", "U4"]);
+    assert!(out.contains("report_status=accepted"), "{out}");
+    let id = show(&root);
+    assert_eq!(id["stale_reports"].as_array().unwrap().len(), 1);
+    assert_eq!(id["accepted_reports"][0]["path"], "docs/testlog/y.md");
+}
+
+#[test]
+fn identity_checkpoint_resume_is_a_person_and_a_new_attempt() {
+    let root = identity_root("ckpt");
+    call(&root, &["--identity", "c1", "--identity-op", "receipt", "--receipt-inputs", "in.json", "--utc", "U1"]);
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "reject-axis", "--model", "m", "--axis", "kv_blocks", "--direction", "up", "--reason", "host kill 재발", "--utc", "U2"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "checkpoint", "--stop-reason", "cap_exhausted", "--source", "x", "--utc", "U3"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("정지 사유 어휘 밖"), "{err}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--approved-by", "user", "--utc", "U3"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("열린 체크포인트가 없다"), "{err}");
+    put(&root, "best.json", "{\"kv_cache_memory_bytes\": 9000}");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "checkpoint", "--stop-reason", "axes_exhausted", "--source", "simlog/x", "--best-so-far", "best.json", "--utc", "U4"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, _) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--utc", "U5"]);
+    assert_eq!(status, Some(1), "resume needs the person's approval");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "resume", "--approved-by", "user", "--model", "m", "--axis", "kv_blocks", "--direction", "up", "--utc", "U6"]);
+    assert_eq!(status, Some(0), "{err}");
+    let id = show(&root);
+    assert_eq!((id["attempt"].as_u64(), id["dispatch"].as_u64()), (Some(2), Some(1)));
+    assert_eq!(id["rejected_axes"].as_array().unwrap().len(), 0, "the released axis is gone");
+    assert_eq!(id["checkpoint"], agent_runtime_support::serde_json::Value::Null);
+}
+
+#[test]
+fn identity_refuses_unassigned_cells_and_suspended_campaigns() {
+    let root = identity_root("guard-id");
+    let (status, _, err) = call(&root, &["--identity", "zz", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("배정(assignments)에 없다"), "{err}");
+    put(&root, "campaigns/camp-a/journey.jsonl", "{\"kind\": \"campaign_suspended\", \"utc\": \"U\"}\n");
+    let (status, _, err) = call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("--identity"), "{err}");
+    let (status, _, _) = call(&root, &["--identity", "c1"]);
+    assert_eq!(status, Some(0), "reading stays allowed");
+}
+
+#[test]
+fn migrate_appends_only_and_keeps_the_resume_brief() {
+    let root = identity_root("migrate");
+    put(
+        &root,
+        "campaigns/camp-a/journey.jsonl",
+        "{\"kind\": \"campaign_opened\", \"lifecycle_v\": 1, \"utc\": \"U0\"}\n{\"cell_id\": \"c1\", \"next_intent\": \"go\", \"utc\": \"U1\"}\n",
+    );
+    call(&root, &["--identity", "c1", "--identity-op", "dispatch", "--dispatch-kind", "initial", "--utc", "U1"]);
+    let before = std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap();
+    let ledger_before = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    let (status, out, _) = call(&root, &["--migrate", "--utc", "U2"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("DRY-RUN"), "{out}");
+    assert_eq!(std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap(), before, "dry-run writes nothing");
+    let (status, out, err) = call(&root, &["--migrate", "--utc", "U2", "--apply"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.contains("셀 2 개"), "{out}");
+    let after = std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap();
+    assert!(after.starts_with(&before), "the journey before is a prefix of the journey after");
+    assert_eq!(after.lines().count(), before.lines().count() + 1);
+    assert!(after.lines().last().unwrap().contains("\"kind\": \"identity_migrated\""));
+    let ledger_after = std::fs::read_to_string(root.join("campaigns/camp-a/cells/c1/identity.jsonl")).unwrap();
+    assert!(ledger_after.starts_with(&ledger_before));
+    assert_eq!(show(&root)["dispatch"].as_u64(), Some(2), "migration is a hand-off");
+    assert!(root.join("campaigns/camp-a/cells/s1/identity.jsonl").is_file(), "the sub's cell number is issued by the main");
+    let (status, out, _) = call(&root, &["--migrate", "--utc", "U3", "--apply"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("이미 identity 이관됨"), "{out}");
+    assert_eq!(std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).unwrap(), after, "idempotent");
+    let (status, out, err) = call(&root, &["--resume-brief"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.starts_with("상태: ACTIVE=camp-a"), "{out}");
+    let (status, out, _) = call(&root, &["--lifecycle", "camp-a"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("\"state\": \"active\""), "the migration line is not a lifecycle event: {out}");
+}
+
+#[test]
+fn the_shipped_template_validates_with_and_without_concurrent_cells() {
+    // The real tracked template: its concurrent_cells slot is an empty object (single-model cells stay valid).
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let template: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(repo.join("campaigns/_template/campaign.yaml")).unwrap()).unwrap();
+    assert_eq!(template["concurrent_cells"], agent_runtime_support::serde_json::json!({}));
+    assert!(sweep_stop::campaign_identity::concurrent_cell_reasons(&template).is_empty());
+    let schema: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(repo.join("campaigns/_template/campaign.schema.json")).unwrap()).unwrap();
+    assert_eq!(schema["properties"]["concurrent_cells"]["additionalProperties"]["$ref"], "#/definitions/concurrent_cell");
+    let required = schema["definitions"]["concurrent_model"]["required"].as_array().unwrap();
+    for key in ["model", "weights_mib", "weights_source", "kv_declared_mib"] {
+        assert!(required.iter().any(|r| r == key), "{key}");
+    }
+    // the split is derived, never declared: no hand-written duplicate key in the shape
+    let props = schema["definitions"]["concurrent_model"]["properties"].as_object().unwrap();
+    assert!(!props.contains_key("vram_split_mib") && !props.contains_key("split_source"));
+}
+
+// ── plan_26120919 §4 S5: `--concurrent-set` (the one writer of campaign.yaml#concurrent_cells) ─────────────────────────
+
+/// A single-topology scratch checkout with three triplets (yaml with a KV clamp + env) the concurrent cell names.
+fn concurrent_fixture(name: &str) -> PathBuf {
+    let root = declared(name);
+    put(&root, "campaigns/camp-a/campaign.yaml", &WELL_FORMED.replace("\"multi\"", "\"single\""));
+    for (m, kv) in [("qwen", 12u64 << 30), ("granite", 14u64 << 30), ("gptoss", 20u64 << 30)] {
+        put(&root, &format!("output/single/configs/{m}.yaml"), &format!("model: /m/{m}\nkv-cache-memory-bytes: {kv}\n"));
+        put(&root, &format!("output/single/envs/.env.{m}"), &format!("CONTAINER_NAME={m}-serving\n"));
+    }
+    root
+}
+
+/// The plan §4 cell: weights 8+16+13 GiB, KV 12+14+16 GiB, host side from the one declaration (6144 × 3).
+const CC_DECL: &str = r#"{"node_budget_mib": 114368, "node_budget_source": "formula:manifest_mem_total_124608-mem_floor_10240",
+ "models": [{"model": "qwen", "weights_mib": 8192, "weights_source": "formula:config", "kv_declared_mib": 12288},
+            {"model": "granite", "weights_mib": 16384, "weights_source": "formula:config", "kv_declared_mib": 14336},
+            {"model": "gptoss", "weights_mib": 13312, "weights_source": "formula:config", "kv_declared_mib": 16384}]}"#;
+
+fn concurrent(root: &Path, decl: &str, extra: &[&str]) -> (Option<i32>, String, String) {
+    let path = root.join("cc_decl.json");
+    std::fs::write(&path, decl).unwrap();
+    let p = path.to_string_lossy().into_owned();
+    let mut argv = vec![
+        "--concurrent-set", "cc-3", "--concurrent-decl", p.as_str(), "--concurrent-reason", "r",
+        "--concurrent-evidence", "docs/plan/p.md", "--concurrent-approved-by", "a", "--utc", "U",
+    ];
+    argv.extend_from_slice(extra);
+    call(root, &argv)
+}
+
+fn campaign_bytes(root: &Path) -> (String, Option<String>) {
+    (
+        std::fs::read_to_string(root.join("campaigns/camp-a/campaign.yaml")).unwrap(),
+        std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).ok(),
+    )
+}
+
+#[test]
+fn concurrent_set_dry_runs_then_assigns_and_declares_in_one_change() {
+    let root = concurrent_fixture("cc-accept");
+    let before = campaign_bytes(&root);
+    let (status, out, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "main"]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    // Σ = (8192+12288+6144) + (16384+14336+6144) + (13312+16384+6144) = 99328 ≤ 114368
+    assert!(out.contains("DRY-RUN concurrent-set camp-a:cc-3@main"), "{out}");
+    assert!(out.contains("Σ split 99328 MiB ≤ node_budget 114368 MiB") && out.contains("여유 15040 MiB"), "{out}");
+    // the rendered clamp of gptoss (20 GiB) is over its declared 16 GiB: reported, not refused
+    assert!(out.contains("gptoss") && out.contains("split_exceeded"), "{out}");
+    assert_eq!(campaign_bytes(&root), before, "a dry-run writes nothing");
+    assert!(!root.join("campaigns/camp-a/.concurrent_trial.campaign.yaml").exists());
+    let (status, out, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(out.contains("APPLIED"), "{out}");
+    let doc: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&campaign_bytes(&root).0).unwrap();
+    assert!(doc["assignments"]["main"].as_array().unwrap().iter().any(|i| i["cell"] == "cc-3"));
+    let entry = &doc["concurrent_cells"]["cc-3"];
+    assert_eq!(entry["source"], "campaign_init --concurrent-set");
+    assert!(entry["models"][0].get("vram_split_mib").is_none(), "the split is derived, not written");
+    assert!(sweep_stop::campaign_identity::concurrent_cell_reasons(&doc).is_empty());
+    let journey = campaign_bytes(&root).1.unwrap();
+    assert!(journey.contains("campaign_assignments_revised") && journey.contains("campaign_concurrent_cell_declared"), "{journey}");
+    assert!(journey.contains("\"total_mib\": 99328"), "{journey}");
+    // the strict validator binds the concurrent cell by its models' triplets (no triplet named cc-3)
+    let strict = validate(&root, true);
+    assert!(!strict.iter().any(|p| p.contains("'cc-3'") && (p.contains("결속할 config") || p.contains("트리플렛이 없다"))), "{strict:?}");
+    // the lifecycle stays readable (the new journey kind is known)
+    let (status, out, _) = call(&root, &["--lifecycle", "camp-a"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("\"state\": \"active\"") || !out.contains("unknown"), "{out}");
+    // re-declaring an already assigned pending cell needs no node and is marked as such
+    let (status, out, err) = concurrent(&root, CC_DECL, &[]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(out.contains("(재선언)"), "{out}");
+}
+
+#[test]
+fn concurrent_set_over_budget_is_refused_and_writes_nothing() {
+    let root = concurrent_fixture("cc-over");
+    let before = campaign_bytes(&root);
+    let over = CC_DECL.replace("114368", "90000");
+    let (status, out, err) = concurrent(&root, &over, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1), "{out}{err}");
+    assert!(err.contains("Σ split 99328 MiB > node_budget 90000 MiB"), "{err}");
+    assert!(err.contains("vram_infeasible") && err.contains("아무것도 쓰지 않았다"), "{err}");
+    assert_eq!(campaign_bytes(&root), before, "a refusal writes nothing (no assignment, no journey line)");
+    assert!(!root.join("campaigns/camp-a/.concurrent_trial.campaign.yaml").exists());
+}
+
+#[test]
+fn concurrent_set_refuses_an_unassigned_cell_a_missing_triplet_and_a_hand_split() {
+    let root = concurrent_fixture("cc-refuse");
+    let before = campaign_bytes(&root);
+    let (status, _, err) = concurrent(&root, CC_DECL, &["--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("배정(assignments)에 없다") && err.contains("--concurrent-node"), "{err}");
+    let (status, _, err) = concurrent(&root, &CC_DECL.replace("\"gptoss\"", "\"absent\""), &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("기존 트리플렛") && err.contains("output/single/configs/absent.yaml"), "{err}");
+    let hand = CC_DECL.replace("\"kv_declared_mib\": 12288", "\"kv_declared_mib\": 12288, \"vram_split_mib\": 26624");
+    let (status, _, err) = concurrent(&root, &hand, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("models[].vram_split_mib"), "{err}");
+    let unsourced = CC_DECL.replacen("formula:config", "config 추정", 1);
+    let (status, _, err) = concurrent(&root, &unsourced, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("weights_source 가 출처 토큰이 아니다"), "{err}");
+    let (status, _, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "nobody", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("nodes[] 에 'nobody' 가 없다"), "{err}");
+    let (status, _, err) = call(&root, &["--concurrent-set", "cc-3", "--concurrent-decl", "/dev/null", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("--concurrent-reason 는 필수다"), "{err}");
+    assert_eq!(campaign_bytes(&root), before, "no refusal wrote anything");
 }

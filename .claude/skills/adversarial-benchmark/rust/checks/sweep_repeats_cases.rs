@@ -31,7 +31,7 @@ use std::process::{Command, Output};
 const PROGRAM: &str = env!("CARGO_BIN_EXE_selftest_sweep_repeats");
 /// The file name of the program (as a copy is named).
 const PROGRAM_NAME: &str = "selftest_sweep_repeats";
-const CHECK_COUNT: usize = 81;
+const CHECK_COUNT: usize = 82;
 
 const RELEASE: &str = ".claude/skills/adversarial-benchmark/rust/target/release";
 const READER: &str = hintlib::core::REL_RENDER_BENCH_SECTION;

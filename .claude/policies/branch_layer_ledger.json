@@ -73023,6 +73023,815 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612091634-single-to-multi-a2a-revision",
+      "utc": "2026-12-09T16:34:46Z",
+      "departure": "multi-node",
+      "departure_commit": "1414ee71bdf0b6aaa663683a4b34886a51d0fd1d",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26120919_A2A_캠페인_내용신호_개정_동시기동셀 실행 승인 · allowed_action execute_plan_stages_S0_to_S8 · §3 S6 multi 공통층 sync · push 는 HITL ④ 별도 · 게이트 원자 plan_26121001_A2A개정_멀티_공통층_sync · 2026-12-09T10:56:55Z)",
+      "approved_utc": "2026-12-09T10:56:55Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 92a0955ef518(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rules/codes.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-fingerprint) — One common fingerprint principle decides what counts as the same next attempt [single-node@aa57d8ec]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rules/workflow.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/campaign-inject/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/campaign-inject/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/campaign-inject/checks/isolation_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/campaign-inject/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/campaign-inject/src/main.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/src/code_table.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-fingerprint) — One common fingerprint principle decides what counts as the same next attempt [single-node@aa57d8ec]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-writer) — A concurrent cell is declared only through campaign_init --concurrent-set, in one shape the validator and share declare-cell both read, with its split derived from weights, declare [single-node@b2d96477]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/serve_share.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-writer) — A concurrent cell is declared only through campaign_init --concurrent-set, in one shape the validator and share declare-cell both read, with its split derived from weights, declare [single-node@b2d96477]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/README.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-fingerprint) — One common fingerprint principle decides what counts as the same next attempt [single-node@aa57d8ec]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/compose_name.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-cellid) — A campaign cell id obeys the compose project-name rule the explorer enforces [single-node@353a21c6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/fingerprint.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-fingerprint) — One common fingerprint principle decides what counts as the same next attempt [single-node@aa57d8ec]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-fingerprint) — One common fingerprint principle decides what counts as the same next attempt [single-node@aa57d8ec]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/config.example.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/references/lite-and-publication.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/references/rubric-and-lenses.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/bench_verifier_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/conformance_api_transport.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/conformance_cli_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-reslice) — A reslice echo converges: the relay passes the sub's rev as --echo-rev [single-node@2df77a24]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/conformance/normal_stdout.txt",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/roofline_verdict/api_extra.jsonl",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/sweep_repeats_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bench_signals.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-stall-quantum-margin) — A one-quantum decode_tps step stays below the stall judge's resolution floor whichever way float subtraction rounds it, so 0.31 after 0.30 is not a gain any more than 13.09 after 1 [single-node@b35a16c0]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_args.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_cell_flow.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_init_help.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_validator.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-writer) — A concurrent cell is declared only through campaign_init --concurrent-set, in one shape the validator and share declare-cell both read, with its split derived from weights, declare [single-node@b2d96477]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/classify_cell.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/conformance_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/guidellm.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-stall-resolution) — The bench stall judge no longer counts one rounding step of decode_tps as a gain, because a band computed from values rounded to two places can read 0 % while the runs still differ [single-node@776691b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/lite_metrics.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/selftest_lite_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/selftest_lite_report.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/selftest_sweep_repeats.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/verdict.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/bench_signals.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/lite_bench.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/scripts/sweep_bench.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/c-bench-signals) — Bench stops on a content stall, lite separates a thermal kill from exit 7, and lite measures several endpoints [single-node@71a9ed18]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/blackbox/host_safety.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/campaign/layout.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/campaign/writers.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/rust_runtime.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/sub_agent_env.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/orchestration/a2a_relay.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/agent_control.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cell_flow.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d5-heartbeat-observe) — A read-only supervise step now runs while a dispatch owns the workspace and gives that in-flight cell a heartbeat, so a hung runner can raise hang_suspected [single-node@2e3daa11]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d5-heartbeat-observe) — A read-only supervise step now runs while a dispatch owns the workspace and gives that in-flight cell a heartbeat, so a hung runner can raise hang_suspected [single-node@2e3daa11]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d5-heartbeat-observe) — A read-only supervise step now runs while a dispatch owns the workspace and gives that in-flight cell a heartbeat, so a hung runner can raise hang_suspected [single-node@2e3daa11]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-reslice) — A reslice echo converges: the relay passes the sub's rev as --echo-rev [single-node@2df77a24]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/harness_switch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/renew_loop_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_session.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_thermal.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/verify.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/vram_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b-host-safety) — A watchdog trip kills only the model it is attributed to, per-model shares split the node budget, and a thermal kill names its reason [single-node@4424a91b]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/renew_loop.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/serve_shares.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-gmu) — A model of a declared concurrent cell starts with a gpu-memory-utilization derived from its share and checked against the free memory at launch, as a serve-time override that leave [single-node@24868afe]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/task-report.schema.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/config.example.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/failure_patterns.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/closing-sequence.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/failure-recovery.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/multinode-build.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/resolve-and-render.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-sub-rebuild) — An overlay that changes a Rust crate source rebuilds the sub's ELFs right after delivery [single-node@bc7d6ccf]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/checks/sync_to_sub_rebuild.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-rebuild-order) — The sub-rebuild functions are defined before the dry-run preview calls them [single-node@037077b2]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-gmu) — A model of a declared concurrent cell starts with a gpu-memory-utilization derived from its share and checked against the free memory at launch, as a serve-time override that leave [single-node@24868afe]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/data/same_failure/recorded_qwen35_4b_mamba_trial02.vllm.txt",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/data/same_failure/recorded_qwen35_4b_trial01.vllm.txt",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/same_failure_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/upstream_same_failure.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_dockerfile.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-envcheck) — The serve gate asks the renderer whether .env matches the manifest [single-node@a0436881]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/same_failure.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/single_serve_down.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/single_serve_up.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-rebuild-order) — The sub-rebuild functions are defined before the dry-run preview calls them [single-node@037077b2]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/upstream_same_failure.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/d-cell-flow) — Same-failure stop, relay cell identity, provider-neutral recovery, write receipts, heartbeat, harness-deficit blocking and a dev-only injector [single-node@095182b6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-gmu) — A model of a declared concurrent cell starts with a gpu-memory-utilization derived from its share and checked against the free memory at launch, as a serve-time override that leave [single-node@24868afe]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/kv-clamp.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/serving-closeout.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/classifier_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/gmu_roles_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/recipe_cmd_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/checks/run_trial_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-tiktoken) — A harmony recipe declares its tiktoken encodings, and the env carries them to compose [single-node@b8b338b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/classifier.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/explorer_search.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/generation_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-tiktoken) — A harmony recipe declares its tiktoken encodings, and the env carries them to compose [single-node@b8b338b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/gmu_roles_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body/cell_campaign.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/receipt-gate-cell-recurrence) — Inside a campaign cell the serve launchers and the explorer ask the receipt gate before any load, the explorer judges a recurrence against the cell's earlier trials and frozen bloc [single-node@1414ee71]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_set.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-tiktoken) — A harmony recipe declares its tiktoken encodings, and the env carries them to compose [single-node@b8b338b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/seam-tiktoken) — A harmony recipe declares its tiktoken encodings, and the env carries them to compose [single-node@b8b338b1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/run_trial_session.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/b3-coresident-scope) — Taking one model down keeps the node declaration while other shares live, a second cluster stacks instead of clearing, and teardown reaps only the sidecars bound to its own contain [single-node@0c6dca4e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/simulate_math.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/a-explorer-search) — The trial loop ends only on content stop signals under a progress measure, with no count cap [single-node@bc472314]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/vllm_log.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(live-campaign/b-gptoss) — A repacked model whose loaded weights exceed consumed memory still gets a non-KV overhead [single-node@b1dd6c53]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "campaigns/README.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s0-identity) — campaign_init alone issues cell attempt/dispatch, input receipts and report acceptance [single-node@a838b55d]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "campaigns/_template/campaign.schema.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-writer) — A concurrent cell is declared only through campaign_init --concurrent-set, in one shape the validator and share declare-cell both read, with its split derived from weights, declare [single-node@b2d96477]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "campaigns/_template/campaign.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s5-concurrent-writer) — A concurrent cell is declared only through campaign_init --concurrent-set, in one shape the validator and share declare-cell both read, with its split derived from weights, declare [single-node@b2d96477]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

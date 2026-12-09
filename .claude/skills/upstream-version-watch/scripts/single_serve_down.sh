@@ -130,22 +130,25 @@ fi
 
 # ── 2/5 상주 사이드카 회수 (협역 워치독 · 예산갱신 루프) ──────────────────────────────
 #   판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/<script>(끝 앵커), 또는 Rust 런처가 `exec -a`
-#   로 argv[1]=…/<script> 인 프로세스(예산갱신 루프 · budget_renew_loop.sh). 부분문자열 매칭
-#   (`pkill -f`)은 이름을 언급만 한 명령까지 잡아 자기 부모셸을 죽인 선례가 있다(exit144).
-reap_by_argv(){   # $1=스크립트 basename(정규식 앵커용) $2=라벨
-  local script="$1" label="$2" n=0 p
-  while read -r p; do
-    [ -n "$p" ] || continue
+#   로 argv[1]=…/<script> 인 프로세스. 부분문자열 매칭(`pkill -f`)은 이름을 언급만 한 명령까지 잡아 자기 부모셸을
+#   죽인 선례가 있다(exit144). ★ 2026-12-09(plan_26120919 B3): 선택은 **이 서빙의 컨테이너에 묶인 것만** 한다 —
+#   협역 워치독은 필터 인자 = 컨테이너 이름, 갱신 루프는 `--container <이름>`. 동시 셀(한 노드 N 모델)에서 한 모델을
+#   내릴 때 공존 모델의 워치독·갱신 루프를 죽이면 그 모델은 무보호가 되고 선언·몫이 TTL 뒤 만료된다.
+#   선택 규칙의 단일 소유 = `blackbox_session share select-procs`(Rust · 노드 전역 선택 형태가 없다).
+reap_by_argv(){   # $1=스크립트 파일 이름 $2=라벨 $3=--container|--token $4=값
+  local script="$1" label="$2" n=0 p pids
+  if ! pids="$(ps -eo pid= -o args= | bash "$SESSION_SH" share select-procs --script "$script" "$3" "$4" --self "$$")"; then
+    echo "$TAG   ⚠ $label 선택 실패(share select-procs) — 아무것도 회수하지 않았다(공존 모델 보호 · 수동 확인)" >&2
+    echo 0; return 0
+  fi
+  for p in $pids; do
     if [ "$DRY" = "1" ]; then echo "$TAG   (dry-run) kill $p ($label)"; n=$((n+1)); continue; fi
     kill "$p" 2>/dev/null && { echo "$TAG   회수 $label pid=$p"; n=$((n+1)); }
-  done < <(ps -eo pid= -o args= | awk -v self="$$" -v s="$script" \
-             '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ ("(^|/)" s "$")) || $2 ~ ("(^|/)" s "$")) {print $1}')
+  done
   echo "$n"
 }
-# ⚠ awk **문자열 리터럴**로 넘어가므로 백슬래시를 한 겹 더 쓴다("\\." → awk 문자열 `\.` → 정규식 `\.`).
-#   한 겹만 쓰면 awk 가 "escape sequence `\.' treated as plain `.'" 경고를 내고 점이 임의문자가 된다.
-WD_N="$(reap_by_argv 'mem_watchdog\\.sh' '협역 워치독' | tail -1)"
-RN_N="$(reap_by_argv 'budget_renew_loop\\.sh' '예산갱신 루프' | tail -1)"
+WD_N="$(reap_by_argv mem_watchdog.sh '협역 워치독' --token "$CNAME" | tail -1)"
+RN_N="$(reap_by_argv budget_renew_loop.sh '예산갱신 루프' --container "$CNAME" | tail -1)"
 echo "$TAG 2/5 사이드카 회수  : DONE (워치독 ${WD_N}건 · 갱신루프 ${RN_N}건)"
 
 # ── 3/5 페이지캐시 드랍 — **건너뛰면 사유를 말한다**(R-0 의 침묵 skip 이 이 단계였다) ────
@@ -172,15 +175,16 @@ else
   fi
 fi
 
-# ── 4/5 예산 선언 회수 ──────────────────────────────────────────────────────────────
-#   무조건 회수한다(멱등). 이 실행이 선언한 바가 없어도 — 내리려는 그 서빙의 선언은 다른 실행이
-#   남긴 것이고, 그것을 남기는 것이 정확히 이 진입점이 고치는 결함이다.
+# ── 4/5 모델 몫·예산 선언 회수 (plan_26120919 B2·B3) ───────────────────────────────────
+#   무조건 회수한다(멱등). `share release` 가 이 모델(label = config)의 몫을 내리고, **노드 선언은 공존 몫이
+#   하나도 남지 않을 때만** 내린다 — 한 모델을 내린다고 아직 서빙 중인 모델의 보호를 걷지 않는다(남으면
+#   `budget_clear_deferred` 로 기록 · 남은 모델의 갱신 루프가 선언을 유지한다). 몫 없는 옛 선언은 종전처럼 회수된다.
 if [ "$DRY" = "1" ]; then
-  echo "$TAG 4/5 예산선언 회수  : (dry-run) bash blackbox_session.sh --node-dir $NODE_DIR clear-budget --now <ISO>"
-elif out="$(bash "$SESSION_SH" --node-dir "$NODE_DIR" clear-budget --now "$(NOW_ISO)" 2>&1)"; then
-  echo "$TAG 4/5 예산선언 회수  : DONE — $(printf '%s' "$out" | tr '\n' ' ')"
+  echo "$TAG 4/5 몫·선언 회수   : (dry-run) bash blackbox_session.sh share release --node-dir $NODE_DIR --label $CONFIG --now <ISO>"
+elif out="$(bash "$SESSION_SH" share release --node-dir "$NODE_DIR" --label "$CONFIG" --now "$(NOW_ISO)" 2>&1)"; then
+  echo "$TAG 4/5 몫·선언 회수   : DONE — $(printf '%s' "$out" | tr '\n' ' ')"
 else
-  echo "$TAG 4/5 예산선언 회수  : FAIL — $out" >&2; FAILED=1
+  echo "$TAG 4/5 몫·선언 회수   : FAIL — $out" >&2; FAILED=1
 fi
 
 # ── 5/5 블랙박스 세션 stop ──────────────────────────────────────────────────────────
@@ -197,6 +201,9 @@ else
       echo "$TAG 5/5 세션 stop      : SKIPPED — 열린 세션 없음($NODE_DIR/sessions)"
     elif [ "$N_OPEN" = "1" ]; then
       SESSION_ID="$(printf '%s' "$OPEN_IDS" | head -1)"
+    elif [ "$(printf '%s\n' "$OPEN_IDS" | grep -c "^serve-${CONFIG}-")" = "1" ]; then
+      # 동시 셀(B3): 열린 세션이 여럿이어도 이 config 의 기동(single_serve_up 의 `serve-<config>-<UTC>`)이 정확히 하나면 그것이다.
+      SESSION_ID="$(printf '%s\n' "$OPEN_IDS" | grep "^serve-${CONFIG}-")"
     else
       echo "$TAG 5/5 세션 stop      : FAIL — 열린 세션이 ${N_OPEN}개다. 조용히 하나를 고르지 않는다." >&2
       printf '%s\n' "$OPEN_IDS" | sed "s|^|$TAG     후보: |" >&2

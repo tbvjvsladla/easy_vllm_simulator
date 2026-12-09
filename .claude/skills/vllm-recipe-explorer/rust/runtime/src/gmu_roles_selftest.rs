@@ -840,69 +840,60 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
         || format!("rc={} {}", o.rc, tail(&o.stderr, 300)),
     );
 
-    // E15-E17 — lite ② cap charges: the cap shrinks by the charges of the cell state; exhausted, the run stops before a trial.
-    let cell_status = |cell: &str, n: usize, status: Option<&str>| -> PathBuf {
+    // E15-E17 — lite ② same-failure fingerprint (plan_26120919 lane A · no count deduction): a converged candidate equal to an
+    // input lite ② already refused on this cell stops as fingerprint_recurrence; a different input converges as before.
+    let cell_status = |cell: &str, events: &[Value]| -> PathBuf {
         let d = fx.root.join("campaigns/camp-fx/cells").join(cell);
         std::fs::create_dir_all(&d).expect("a cell directory");
-        let charges: Vec<String> = (0..n)
-            .map(|i| format!(r#"{{"key": "2026-01-01T0{i}:00:00Z"}}"#))
-            .collect();
-        let body = format!(
-            r#"{{"reconciliation": {{"charges": [{}], "spent": {n}}}, "reentry": {{"status": {}}}}}"#,
-            charges.join(", "),
-            status.map_or("null".to_string(), js)
-        );
-        std::fs::write(d.join("cell.status.json"), body).expect("write the cell state");
+        let body = agent_runtime_support::serde_json::json!({"lite_server_failed": {"events": events}});
+        std::fs::write(d.join("cell.status.json"), body.to_string()).expect("write the cell state");
         d.join("lockset.json")
     };
+    let reference = fx.run_case("e15ref", &[decl(16, L_TYP)], &[], "near", true, None, true);
+    let converged: Map<String, Value> = operation_record::render_line(&reference.lockset)
+        .ok()
+        .and_then(|text| agent_runtime_support::serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let failed_knobs = crate::explorer_search::lockset_knobs(&converged);
     let o = fx.run_case(
         "e15",
         &[decl(16, L_TYP)],
         &[],
         "near",
         true,
-        Some(cell_status("e15", 1, Some("approved"))),
+        Some(cell_status("e15", &[agent_runtime_support::serde_json::json!({"key": "2026-01-01T00:00:00Z", "knobs": failed_knobs})])),
         false,
     );
     r.ck(
-        "E15 셀 상태 lite ② 차감 1 → cap 3 − 1 = 2 (출처 cell.status) · 결정 기록(approved)이면 경고 없음 · 수렴은 그대로",
-        o.rc == 0
-            && o.stderr.contains("cap 3 − 1 = 2")
-            && o.stderr.contains("reconciliation.charges")
-            && !o.stderr.contains("재발동 결정 기록이 없다"),
-        || format!("rc={} {}", o.rc, tail(&o.stderr, 400)),
+        "E15 수렴 후보 = 이 셀 lite ② 실패 입력 → 같은 실패 지문 fingerprint_recurrence · rc 3 · lockset 미각인 · 요약 stop_reason",
+        reference.rc == 0
+            && o.rc == 3
+            && o.stderr.contains("lite ② 실사용 불가 입력 1건")
+            && o.stderr.contains("stop_reason=fingerprint_recurrence")
+            && !has(&o.lockset, "provenance")
+            && o.summary.as_ref().is_some_and(|s| eq_text(&at(s, "stop_reason"), "fingerprint_recurrence")),
+        || format!("ref rc={} rc={} {}", reference.rc, o.rc, tail(&o.stderr, 600)),
     );
+    let mut other = failed_knobs.clone();
+    other.insert("max_num_seqs".into(), Value::from(999));
     let o = fx.run_case(
         "e16",
         &[decl(16, L_TYP)],
         &[],
         "near",
         true,
-        Some(cell_status("e16", 3, Some("proposed"))),
+        Some(cell_status("e16", &[agent_runtime_support::serde_json::json!({"key": "2026-01-01T00:00:00Z", "knobs": other})])),
         false,
     );
     r.ck(
-        "E16 차감 3(= cap) → 트라이얼 없이 Model-C(rc 3) · 결정 기록 없음 경고 · lockset 각인 0 · run 요약 0",
-        o.rc == 3
-            && o.stderr.contains("reconciliation_cap 소진")
-            && o.stderr.contains("재발동 결정 기록이 없다")
-            && !o.stderr.contains("trial 1/")
-            && !has(&o.lockset, "provenance")
-            && o.summary.is_none(),
+        "E16 음성대조: lite ② 실패 입력이 다르면(batch 999) 수렴 그대로(rc 0 · 각인) · 안내 줄만",
+        o.rc == 0 && o.stderr.contains("lite ② 실사용 불가 입력 1건") && has(&o.lockset, "provenance"),
         || format!("rc={} {}", o.rc, tail(&o.stderr, 400)),
     );
-    let o = fx.run_case(
-        "e17",
-        &[decl(16, L_TYP)],
-        &[],
-        "near",
-        true,
-        Some(cell_status("e17", 0, None)),
-        false,
-    );
+    let o = fx.run_case("e17", &[decl(16, L_TYP)], &[], "near", true, Some(cell_status("e17", &[])), false);
     r.ck(
-        "E17 음성대조: 차감 0 이면 cap 안내 줄 없음(캠페인 셀이어도 종전 그대로)",
-        o.rc == 0 && !o.stderr.contains("lite ② 차감"),
+        "E17 음성대조: lite ② 실패 입력 없음 → 안내 줄 없음 · 수렴(횟수 차감·cap 없음)",
+        o.rc == 0 && !o.stderr.contains("lite ② 실사용 불가"),
         || format!("rc={} {}", o.rc, tail(&o.stderr, 300)),
     );
     r
@@ -929,6 +920,10 @@ struct Engine {
     /// plan_26111708 B L2: one max-length request needs this many GiB; a clamp minus `null_block_gib` below it is refused.
     one_request_gib: Option<f64>,
     null_block_gib: f64,
+    /// plan_26120919 lane A: these trials fail with an exception no signature knows (an unknown failure) ...
+    unknown_trials: Vec<i64>,
+    /// ... and the whole trial log carries this extra line (the reference recovery reads the log, not the excerpt).
+    unknown_log_extra: Option<&'static str>,
 }
 
 impl Default for Engine {
@@ -946,6 +941,8 @@ impl Default for Engine {
             mamba_blocks: None,
             one_request_gib: None,
             null_block_gib: 0.0,
+            unknown_trials: Vec::new(),
+            unknown_log_extra: None,
         }
     }
 }
@@ -1010,11 +1007,15 @@ impl crate::recipe_cmd::TrialEngine for FakeEngine {
                 refusal = Some(format!("ValueError: To serve at least one request with the model's max seq len ({}), ({:.2} GiB KV cache is needed, which is larger than the available KV cache memory ({:.2} GiB). Based on the available memory, the estimated maximum model length is 4096. Try increasing `gpu_memory_utilization` or decreasing `max_model_len` when initializing the engine.", max_len as i64, need, available));
             }
         }
+        if refusal.is_none() && e.unknown_trials.contains(&trial_number) {
+            refusal = Some("RuntimeError: Engine core initialization failed. See root cause above.".to_string());
+        }
+        let extra = e.unknown_log_extra.filter(|_| e.unknown_trials.contains(&trial_number)).unwrap_or("");
         let log_path = refusal.as_ref().map(|text| {
             let path = self
                 .log_dir
                 .join(format!("fake_trial{trial_number:02}_vllm.log"));
-            let _ = std::fs::write(&path, format!("(EngineCore) ERROR [core.py:1510] {text}\n"));
+            let _ = std::fs::write(&path, format!("{extra}(EngineCore) ERROR [core.py:1510] {text}\n"));
             path
         });
         let load_ok = !e.oom_trials.contains(&trial_number) && refusal.is_none();
@@ -1081,6 +1082,9 @@ struct EngineOut {
     stderr: String,
     lockset: Record,
     summary: Option<Record>,
+    /// plan_26120919 lane A: the run's trial ledger lines and its checkpoint (a stop) from the simlog run directory.
+    ledger: Vec<Value>,
+    checkpoint: Option<Value>,
 }
 
 fn decl_opt(req: Option<i64>, typ: Option<i64>) -> (&'static str, String) {
@@ -1105,7 +1109,6 @@ impl Fixture {
         lockset: &[(&str, String)],
         engine: Engine,
         manifest: &str,
-        cap: i64,
     ) -> EngineOut {
         let case = self.tmp.join("fcases").join(name);
         std::fs::create_dir_all(&case).expect("a case directory");
@@ -1155,8 +1158,6 @@ impl Fixture {
             lk.as_os_str().to_owned(),
             "--run-id".into(),
             run_id.as_str().into(),
-            "--cap".into(),
-            cap.to_string().into(),
         ];
         let mut fake = FakeEngine {
             eng: engine,
@@ -1180,6 +1181,14 @@ impl Fixture {
                     .join(&run_id)
                     .join("run_summary.json"),
             ),
+            ledger: std::fs::read_to_string(self.root.join("docs/simlog").join(&run_id).join("trial_ledger.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| agent_runtime_support::serde_json::from_str(l).ok())
+                .collect(),
+            checkpoint: std::fs::read_to_string(self.root.join("docs/simlog").join(&run_id).join("checkpoint.json"))
+                .ok()
+                .and_then(|t| agent_runtime_support::serde_json::from_str(&t).ok()),
         }
     }
 }
@@ -1247,7 +1256,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         oom1.clone(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let raw_fit = calls.get(1).map(|c| c.tokens / L_TYP);
@@ -1287,7 +1295,7 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
     );
 
     // F2 — first trial OOM and no requirement → batch undecided · the provisional clamp is final (one request) · 2 trials
-    let o = fx.engine_case("oomnoreq", &[decl_opt(None, None)], &[], oom1, MANIFEST, 3);
+    let o = fx.engine_case("oomnoreq", &[decl_opt(None, None)], &[], oom1, MANIFEST);
     let (lk, calls) = (&o.lockset, &o.calls);
     r.ck(
         "F2 OOM-first ∧ 요구 없음 → batch 미정 · 2트라이얼 수렴 · 클램프 = 1건(max_model_len) 기준",
@@ -1309,7 +1317,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         Engine::default(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let (kv1, tok1) = unclamped(10.0, 2.0, 1.0);
@@ -1333,7 +1340,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[("kv_cache_memory_bytes", forty.to_string())],
         Engine::default(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let hand_tokens = forty.div_euclid(131072 * 16) * 16;
@@ -1364,7 +1370,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         tp2,
         MANIFEST_MULTI2,
-        3,
     );
     let (lk, der) = (&o.lockset, der_of(&o));
     let (kv_t, tok_t) = unclamped(40.0, 4.0, 2.0);
@@ -1393,7 +1398,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         unobs,
         MANIFEST,
-        3,
     );
     let (lk, der) = (&o.lockset, der_of(&o));
     r.ck(
@@ -1421,7 +1425,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         mismatch.clone(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     let low = calls.get(1).map(|c| c.tokens / L_TYP);
@@ -1441,28 +1444,113 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         || format!("{} {}", calls_text(calls), tail(&operation_record::render_line(&der).unwrap_or_default(), 300)),
     );
 
-    // F8 — the same with --cap 2: lowered in the last slot → HITL (rc 3) summary says why · batch_derivation carried
+    // F8 — plan_26120919 lane A: no count cap. The same per-token mismatch run ends on its own signal (converged), and its trial
+    // ledger carries a remaining_bound_proof per trial: phase 2 lowers the batch by whole steps toward the floor 1.
     let o = fx.engine_case(
-        "mismatch_cap2",
+        "mismatch_ledger",
         &[decl_opt(Some(64), Some(L_TYP))],
         &[],
         mismatch,
         MANIFEST,
-        2,
+    );
+    let steps = |v: &Value, axis: &str| v["remaining_bound_proof"][axis]["remaining_steps"].as_i64();
+    r.ck(
+        "F8 cap 없음: 위상 2 하향까지 스스로 수렴(rc 0 · 3칸) · 트라이얼 원장 3줄 · 줄마다 remaining_bound_proof(progress_proof) · batch 잔여 보폭 감소 · KV 상계 = 실측 max_safe",
+        o.rc == 0
+            && o.calls.len() == 3
+            && o.ledger.len() == 3
+            && o.ledger.iter().all(|l| l["remaining_bound_proof"]["kind"] == "progress_proof" && l["fingerprint"].as_str().is_some_and(|f| f.starts_with("fp1:")))
+            && steps(&o.ledger[2], "max_num_seqs").zip(steps(&o.ledger[1], "max_num_seqs")).is_some_and(|(late, early)| late < early)
+            && o.ledger[2]["remaining_bound_proof"]["kv_blocks"]["bound_source"] == "max_safe(measured)",
+        || format!("rc={} calls={} ledger={:?}", o.rc, calls_text(&o.calls), o.ledger),
+    );
+
+    // F8b — the same host kill after a move (first-trial kill = budget probe, then the clamped trial killed again)
+    let killed12 = Engine {
+        oom_trials: vec![1, 2],
+        ..Engine::default()
+    };
+    let o = fx.engine_case("killrecur", &[decl_opt(None, None)], &[], killed12, MANIFEST);
+    let s = o.summary.clone().unwrap_or(Record::Null);
+    r.ck(
+        "F8b 첫 사살 = 예산 탐침 · 클램프 조정 뒤 같은 종류 host kill 재발 → host_kill_recurrence · 2칸 · 재개 가능 체크포인트",
+        o.rc == 3
+            && o.calls.len() == 2
+            && eq_text(&at(&s, "stop_reason"), "host_kill_recurrence")
+            && o.checkpoint.as_ref().is_some_and(|c| c["stop_reason"] == "host_kill_recurrence" && c["resumable"] == true)
+            && !has(&o.lockset, "provenance"),
+        || format!("rc={} calls={} stop={:?} {}", o.rc, calls_text(&o.calls), text(&at(&s, "stop_reason")), tail(&o.stderr, 500)),
+    );
+
+    // F8c — a kill of the first clamp (after an unclamped pass) re-sizes from that trial's measurement: the clamp moves up (the
+    // progress measure holds), no count cap is needed, and the run converges on its own signal
+    let killed2 = Engine {
+        oom_trials: vec![2],
+        ..Engine::default()
+    };
+    let o = fx.engine_case("killed2", &[decl_opt(None, None)], &[], killed2, MANIFEST);
+    r.ck(
+        "F8c 클램프 사살 → 재산정 클램프 상향(KV 상향 단조) · 3칸 수렴(rc 0) · 원장 3줄",
+        o.rc == 0
+            && o.calls.len() == 3
+            && o.calls[2].clamp.zip(o.calls[1].clamp).is_some_and(|(late, early)| late > early)
+            && o.ledger.len() == 3,
+        || format!("rc={} calls={} {}", o.rc, calls_text(&o.calls), tail(&o.stderr, 500)),
+    );
+    // F8c 음성 — a hand clamp (40 GiB) killed: the formula re-size would lower a set clamp → oscillation → fingerprint_recurrence
+    let killed1 = Engine {
+        oom_trials: vec![1],
+        ..Engine::default()
+    };
+    let o = fx.engine_case(
+        "handkill",
+        &[decl_opt(None, None)],
+        &[("kv_cache_memory_bytes", forty.to_string())],
+        killed1,
+        MANIFEST,
     );
     let s = o.summary.clone().unwrap_or(Record::Null);
-    let adj = items(&at(&at(&s, "batch_derivation"), "phase2_adjustments"))
-        .first()
-        .cloned()
-        .unwrap_or(Record::Null);
     r.ck(
-        "F8 cap 2 소진 → rc 3 · note 에 'cap(2) 소진 — 위상 2' · 요약 batch_derivation.phase2_adjustments · lockset 미각인",
+        "F8c 음성: 설정된 클램프의 하향 재산정 = 진행측도 위반(진동) → fingerprint_recurrence · 1칸 · 증거에 kv_blocks 진동 · 체크포인트 트라이얼 지문 1",
         o.rc == 3
-            && contains(&at(&s, "note"), "cap(2) 소진")
-            && contains(&at(&s, "note"), "위상 2")
-            && int(&at(&adj, "batch_before")) == Some(64)
-            && !has(&o.lockset, "provenance"),
-        || format!("rc={} class={:?} note={:?}", o.rc, text(&at(&s, "failure_class")), text(&at(&s, "note"))),
+            && o.calls.len() == 1
+            && eq_text(&at(&s, "stop_reason"), "fingerprint_recurrence")
+            && o.checkpoint.as_ref().is_some_and(|c| {
+                c["evidence"]["oscillation"]["axis"] == "kv_blocks"
+                    && c["trial_fingerprints"].as_array().is_some_and(|f| f.len() == 1)
+            }),
+        || format!("rc={} calls={} stop={:?} {}", o.rc, calls_text(&o.calls), text(&at(&s, "stop_reason")), tail(&o.stderr, 500)),
+    );
+
+    // F8d — an unknown failure the reference recovery (① the whole log) cannot place → unknown_unresolved, ②–⑤ named
+    let unknown = Engine {
+        unknown_trials: vec![1],
+        ..Engine::default()
+    };
+    let o = fx.engine_case("unknown", &[decl_opt(None, None)], &[], unknown, MANIFEST);
+    let s = o.summary.clone().unwrap_or(Record::Null);
+    r.ck(
+        "F8d 미지 실패 · 참조 복구 ① 미해소 → unknown_unresolved · 1칸 · 남은 단계 ②–⑤ 고지",
+        o.rc == 3
+            && o.calls.len() == 1
+            && eq_text(&at(&s, "stop_reason"), "unknown_unresolved")
+            && contains(&at(&s, "note"), "②"),
+        || format!("rc={} stop={:?} note={:?}", o.rc, text(&at(&s, "stop_reason")), text(&at(&s, "note"))),
+    );
+
+    // F8e — the same unknown excerpt, but the whole log shows a CUDA OOM → proposed_class vram_oom (an adjustable axis) → retried
+    let recovered = Engine {
+        unknown_trials: vec![1],
+        unknown_log_extra: Some("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n"),
+        ..Engine::default()
+    };
+    let o = fx.engine_case("unknown_recovered", &[decl_opt(None, None)], &[], recovered, MANIFEST);
+    r.ck(
+        "F8e 미지 발췌 + 전체 로그 OOM → 참조 복구 proposed_class=vram_oom(조정 축 kv_blocks) → 클램프 재시도 수렴(rc 0 · 2칸)",
+        o.rc == 0
+            && o.calls.len() == 2
+            && o.ledger.first().is_some_and(|l| l["unknown_recovery"]["proposed_class"] == "vram_oom" && l["failure_class"] == "vram_oom"),
+        || format!("rc={} calls={} ledger0={:?} {}", o.rc, calls_text(&o.calls), o.ledger.first(), tail(&o.stderr, 500)),
     );
 
     // F9 — per-token match (the real boundary): requirement 64 ≤ converted KV-fit → no phase-2 lowering · 2 trials
@@ -1472,7 +1560,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         Engine::default(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     r.ck(
@@ -1507,7 +1594,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         short,
         MANIFEST,
-        3,
     );
     let (lk, calls) = (&o.lockset, &o.calls);
     let raised = calls.get(2).and_then(|c| c.clamp);
@@ -1536,7 +1622,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         huge,
         MANIFEST,
-        3,
     );
     let s = o.summary.clone().unwrap_or(Record::Null);
     r.ck(
@@ -1572,7 +1657,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         mamba.clone(),
         MANIFEST,
-        3,
     );
     let calls = &o.calls;
     r.ck(
@@ -1591,7 +1675,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         Engine::default(),
         MANIFEST,
-        3,
     );
     r.ck(
         "F12 음성대조: 비하이브리드는 첫 트라이얼 batch 없음(종전 그대로)",
@@ -1607,7 +1690,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[],
         mamba.clone(),
         MANIFEST,
-        3,
     );
     let (lk, der, calls) = (&o.lockset, der_of(&o), &o.calls);
     r.ck(
@@ -1632,7 +1714,6 @@ pub fn engine_layer(tmp: &Path, repo: &Path) -> Report {
         &[("batch", "128".to_string())],
         mamba,
         MANIFEST,
-        3,
     );
     let s = o.summary.clone().unwrap_or(Record::Null);
     r.ck(

@@ -25,6 +25,7 @@ pub mod scan_node_fixture;
 pub mod scan_node_manifest;
 pub mod scan_node_probe;
 pub mod scan_node_selftest;
+pub mod serve_share;
 pub mod self_test;
 pub mod source_identity;
 pub mod sub_assembly;
@@ -68,7 +69,7 @@ pub const EVALUATE_FIELDS: [&str; 7] = [
     SUB_WORKSPACE_SHARED,
 ];
 
-fn sub_mode_by_topology(topology: &str) -> &'static str {
+pub fn sub_mode_by_topology(topology: &str) -> &'static str {
     match topology {
         "single" => "a2a-agent",
         _ => "ray-worker",

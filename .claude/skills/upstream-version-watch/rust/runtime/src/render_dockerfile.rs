@@ -701,6 +701,49 @@ pub(crate) fn materialize_configs(
 }
 
 fn materialize_env(repo: &Path, topology: &str, manifest: &V) -> Result<PathBuf, Raised> {
+    let (body, quant_fallback) = env_body(repo, topology, manifest)?;
+    if let Some(nas) = quant_fallback {
+        gate_cli::write_err(&format!(
+            "[render] WARN: manifest.quant_model_path 부재 — QUANT_MODEL_PATH 를 nas_model_path({nas}) 로 폴백한다.\n[render]   양자화 모델(/app/quant_models/...)을 쓰면 이 노드에서 경로가 해소되지 않는다. manifest 를 채울 것.\n"
+        ));
+    }
+    let dst_dir = repo.join("output").join(topology);
+    std::fs::create_dir_all(&dst_dir).map_err(|e| os_error("makedirs", &e, &dst_dir))?;
+    let dst = dst_dir.join(".env");
+    std::fs::write(&dst, body).map_err(|e| os_error("open", &e, &dst))?;
+    Ok(dst)
+}
+
+/// The `KEY=VALUE` lines compose reads from `output/<topology>/.env` (comments dropped), in file order.
+fn env_assignments(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && l.contains('='))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `--materialize-env --check`: is the existing `.env` what this manifest derives? The derivation (fallbacks, empty-is-absent)
+/// has one owner, this renderer; a serve gate that re-parses the manifest itself disagrees with it on values like `''`.
+fn check_env(repo: &Path, topology: &str, manifest: &V) -> Result<i32, Raised> {
+    let (body, _) = env_body(repo, topology, manifest)?;
+    let dst = repo.join("output").join(topology).join(".env");
+    let have = std::fs::read_to_string(&dst).unwrap_or_default();
+    let (want, have) = (env_assignments(&body), env_assignments(&have));
+    if want == have {
+        return Ok(0);
+    }
+    for line in want.iter().filter(|l| !have.contains(l)) {
+        gate_cli::write_err(&format!("[render] env drift: manifest derives {line}\n"));
+    }
+    for line in have.iter().filter(|l| !want.contains(l)) {
+        gate_cli::write_err(&format!("[render] env drift: {} has {line}\n", dst.display()));
+    }
+    Ok(1)
+}
+
+/// The `.env` body this manifest derives, and the nas path when QUANT_MODEL_PATH fell back to it.
+fn env_body(repo: &Path, topology: &str, manifest: &V) -> Result<(String, Option<String>), Raised> {
     let nas = py_strip(&get_str(manifest, "nas_model_path", "")).to_string();
     if nas.is_empty() {
         return value_error(format!(
@@ -727,14 +770,6 @@ fn materialize_env(repo: &Path, topology: &str, manifest: &V) -> Result<PathBuf,
     } else {
         (declared.clone(), "manifest.quant_model_path")
     };
-    if declared.is_empty() {
-        gate_cli::write_err(&format!(
-            "[render] WARN: manifest.quant_model_path 부재 — QUANT_MODEL_PATH 를 nas_model_path({nas}) 로 폴백한다.\n[render]   양자화 모델(/app/quant_models/...)을 쓰면 이 노드에서 경로가 해소되지 않는다. manifest 를 채울 것.\n"
-        ));
-    }
-    let dst_dir = repo.join("output").join(topology);
-    std::fs::create_dir_all(&dst_dir).map_err(|e| os_error("makedirs", &e, &dst_dir))?;
-    let dst = dst_dir.join(".env");
     let ple_mmap = or_str("ple_mmap_host_path");
     let mut body = format!(
         "# 프로젝트-레벨 env (compose 변수치환) — render_dockerfile.sh --materialize-env 가 manifest 에서 생성.\n\
@@ -750,8 +785,7 @@ TIKTOKEN_HOST_PATH={tiktoken}\n"
             "# PLE_MMAP_HOST_PATH 출처(결정론 규율 — 값 옆에 출처): manifest.ple_mmap_host_path\nPLE_MMAP_HOST_PATH={ple_mmap}\n"
         ));
     }
-    std::fs::write(&dst, body).map_err(|e| os_error("open", &e, &dst))?;
-    Ok(dst)
+    Ok((body, declared.is_empty().then_some(nas)))
 }
 
 // ── command line ───────────────────────────────────────────────────────────────────────────────────
@@ -782,6 +816,7 @@ pub fn spec() -> Spec {
                 Kind::Flag,
             ),
             opt(&["--materialize-env"], "materialize_env", Kind::Flag),
+            opt(&["--check"], "check", Kind::Flag),
             opt(
                 &["--topology"],
                 "topology",
@@ -905,6 +940,9 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
                 return Ok(2);
             };
             let manifest = load_manifest(&manifest_path)?;
+            if gate_cli::flag(&values, "check") {
+                return check_env(&repo(), topology, &manifest);
+            }
             let env_path = materialize_env(&repo(), topology, &manifest)?;
             gate_cli::write_err(&format!(
                 "[render] materialize env → {}\n",
@@ -925,5 +963,38 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     match result {
         Ok(status) => status,
         Err(raised) => report(raised),
+    }
+}
+
+#[cfg(test)]
+mod env_check_tests {
+    use super::*;
+
+    fn manifest(dir: &Path, extra: &str) -> V {
+        let path = dir.join("manifest.yaml");
+        std::fs::write(&path, format!("topology: single\nnas_model_path: /nas/models\n{extra}")).unwrap();
+        load_manifest(&path).ok().expect("manifest")
+    }
+
+    #[test]
+    fn quoted_empty_paths_are_absent_and_the_check_agrees_with_the_written_env() {
+        // camp-26120915 sub manifest: `quant_model_path: ''` and `tiktoken_host_path: ''` mean absent, so the written .env
+        // carries the fallbacks; the serve gate's own re-parse read `''` as two characters and refused this very .env.
+        let dir = std::env::temp_dir().join(format!("render-env-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = manifest(&dir, "quant_model_path: ''\ntiktoken_host_path: ''\n");
+        assert!(materialize_env(&dir, "single", &m).is_ok());
+        let text = std::fs::read_to_string(dir.join("output/single/.env")).unwrap();
+        assert!(text.contains("QUANT_MODEL_PATH=/nas/models\n"));
+        assert_eq!(check_env(&dir, "single", &m).ok(), Some(0));
+        let moved = manifest(&dir, "quant_model_path: ''\ntiktoken_host_path: /elsewhere\n");
+        assert_eq!(check_env(&dir, "single", &moved).ok(), Some(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_assignments_are_compared() {
+        assert_eq!(env_assignments("# c\nA=1\n\nB=2  \n"), vec!["A=1".to_string(), "B=2".to_string()]);
     }
 }

@@ -13,7 +13,6 @@ const CANDIDATE: &str = r#"{"model_path_container":"/app/models/x","served_model
 const EXPECTED: &str = r#"docker run -d --name cn --runtime nvidia --ipc host --ulimit memlock=-1 --oom-score-adj 800 -p 8903:8903 -v /mnt/m:/app/models:ro -e MAX_JOBS=4 -e A=1 -e B=2 -e Z=1 img vllm serve /app/models/x --served-model-name m --max-model-len 4096 --max-num-seqs 8 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.9 --attention-backend FLASHINFER --enforce-eager --kv-cache-memory-bytes 1073741824 --kv-cache-dtype fp8 --enable-auto-tool-choice --tool-call-parser hermes --host 0.0.0.0 --port 8903"#;
 
 fn docker_cmd(candidate: &Map<String, Value>, image: &OsStr) -> Vec<OsString> {
-    let mut warnings = Vec::new();
     build_docker_cmd(
         candidate,
         &DockerOptions {
@@ -26,7 +25,6 @@ fn docker_cmd(candidate: &Map<String, Value>, image: &OsStr) -> Vec<OsString> {
             max_jobs: Some(4),
             nas_container_root: None,
         },
-        &mut warnings,
     )
     .expect("docker command")
 }
@@ -76,4 +74,41 @@ fn mock_result_never_claims_measured() {
         PROVENANCE_MEASURED
     )
     .is_err());
+}
+
+/// camp-26120915: a harmony candidate (gpt-oss parsers) with no tiktoken host directory is refused before the container starts —
+/// a trial that fetched the encodings at run time passed a smoke the compose serve plane then failed with 500.
+#[test]
+fn a_harmony_candidate_without_tiktoken_encodings_is_refused() {
+    let harmony: Map<String, Value> = serde_json::from_str(
+        r#"{"model_path_container":"/app/models/x","served_model_name":"m","reasoning_parser":"openai_gptoss","tool_call_parser":"openai","model_capabilities":{"tool_call":true,"reasoning":true}}"#,
+    )
+    .unwrap();
+    let options = |path: Option<&'static OsStr>| DockerOptions {
+        image: OsStr::new("img"),
+        container_name: OsStr::new("cn"),
+        port: 8903,
+        nas_mount: OsStr::new("/mnt/m"),
+        tiktoken_host_path: path,
+        jit_cache_root: None,
+        max_jobs: Some(4),
+        nas_container_root: None,
+    };
+    let missing = build_docker_cmd(&harmony, &options(None)).unwrap_err();
+    assert!(missing.line().contains("config.tiktoken_host_path 가 없다"), "{}", missing.line());
+    let empty_dir = std::env::temp_dir().join(format!("tiktoken-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let empty: &'static OsStr = Box::leak(empty_dir.clone().into_os_string().into_boxed_os_str());
+    let absent_file = build_docker_cmd(&harmony, &options(Some(empty))).unwrap_err();
+    assert!(absent_file.line().contains("o200k_base.tiktoken 가 없다"), "{}", absent_file.line());
+    std::fs::write(empty_dir.join("o200k_base.tiktoken"), b"x").unwrap();
+    let cmd = build_docker_cmd(&harmony, &options(Some(empty))).expect("declared encodings mount");
+    assert!(cmd.iter().any(|a| a == "TIKTOKEN_ENCODINGS_BASE=/encodings"));
+    // a reasoning model outside the harmony path needs no encodings (the old capability test flagged it)
+    let qwen: Map<String, Value> = serde_json::from_str(
+        r#"{"model_path_container":"/app/models/x","served_model_name":"m","reasoning_parser":"qwen3","model_capabilities":{"reasoning":true}}"#,
+    )
+    .unwrap();
+    build_docker_cmd(&qwen, &options(None)).expect("no tiktoken requirement");
+    let _ = std::fs::remove_dir_all(&empty_dir);
 }

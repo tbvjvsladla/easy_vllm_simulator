@@ -121,4 +121,26 @@
 
   - 서브 materialization: 블랙박스 = `.claude/runtime/node_blackbox/` · 협역 워치독 = `.claude/runtime/host_safety/mem_watchdog.sh`(둘 다 `render_sub_env.sh` 가 배달).
   - **`--keep-up` 상주 서빙 중에는 협역 워치독이 `PPID=1` 로 떠 있는 것이 정상이다**. 스모크 스크립트가 워치독만 남기고 종료하는 설계다. **`docker ps` 로 그 필터에 매칭되는 실행 중 컨테이너가 있으면 좀비가 아니다.** 정리는 `--down`(정식 teardown 5단계) 또는 `reap_stale_watchdogs` 가 하며, **손으로 `kill` 하면 살아 있는 서빙의 보호층이 사라진다.**
+  - **한 노드에 모델 N개면 트립은 원인 모델만 죽인다**(plan_26120919 B1·B2·B3). 모델마다 `blackbox_session.sh share declare`
+    로 몫(`share_mib = weights + kv + host_side`, 각 값의 출처 접두 필수)을 `<node_dir>/serve_shares/<label>.env` 에 선언하고,
+    선언은 `Σ share + manifest host_safety.mem_floor_mib ≤ MemTotal` 이 깨지면 거부된다. ETA 워치독은 몫을 넘은 모델만,
+    열 워치독은 부하 중(`vllm:num_requests_running>0`) 최대 몫 모델만 죽인다. 귀속 불가(몫 미선언·만료·판독 불가·동률 등)면
+    **전부 사살 + `attribution=unresolved` 와 사유 기록**(fail-loud), ETA `hard_floor` 는 귀속하지 않는다(`not_applied`).
+    열 사살은 `thermal_kill{soc_c, model, threshold_source, kill_reason=thermal_kill}` 로 남아 lite exit 7(서버 실패)과 사유로 갈린다.
+    규칙 정본은 `rust/src/hostsafety/attribution.rs` 모듈 문서다. 단일 모델 노드는 종전과 같다(`single_target`).
+    **호출자 배선(B2)**: Docker 기동 경로가 로드 전에 몫을 선언하고 teardown 이 같은 label 로 회수한다 —
+    `single_serve_up.sh` 3b(label = config · 셀이 먼저 선언했고 KV·컨테이너가 같으면 유지)·`single_serve_down.sh` 4b,
+    explorer `run_trial_session`(노드 선언 직후 · 거부 = 로드 전 STOP · teardown 뒤 회수),
+    `multinode_serve_smoke.sh`(노드마다 MASTER/SLAVE 컨테이너로 carve-out · 서브 바닥은 메인 manifest 값을 출처와 함께 전달).
+    host_side 는 단일 선언 `serve_shares::HOST_SIDE_MIB`(출처 `HOST_SIDE_SOURCE`)를 `share defaults` 로 묻는다.
+    동시 셀은 `share declare-cell --campaign <campaign.yaml> --cell <id>` 가 한 번에 선언한다(all-or-nothing · `Σ ≤ node_budget_mib`
+    와 위 부등식 · 깨지면 `share_cell_rejected class=vram_infeasible`, 분할 재선언은 사람) · 회수는 `share clear-cell`.
+    갱신 루프는 `--share-label` 로 몫 만료도 민다(노드 선언이 공존 모델에 대체돼도 몫 갱신은 계속).
+    **공존 범위(B3)**: 노드 선언은 노드에 하나이고 상주 모델 전부가 공유한다 — teardown 은 `share release` 로 자기 몫을
+    내리고, 노드 선언은 **마지막 몫이 나갈 때만** 내린다(남으면 `budget_clear_deferred`). 몫이 걸린 갱신 루프는 노드 선언을
+    label 기대 없이 갱신하므로 적층한 모델이 먼저 내려가도 선언이 만료되지 않는다. 멀티 `declare_one` 은 공존 몫이 살아
+    있으면(`share coresident`) 선행 clear-budget 없이 적층한다. 협역 워치독·갱신 루프 회수는 `share select-procs`
+    (argv 위치 + 컨테이너 결속 · 노드 전역 형태 없음)로 그 컨테이너에 묶인 것만 고른다. 노드 전역 상주 유닛(systemd memwatch ·
+    블랙박스 워치독)은 teardown 이 건드리지 않는다.
+    **Native 경로**(pgid 표적)는 귀속 표적이 컨테이너뿐이라 아직 몫을 선언하지 않는다(귀속 = 종전 동작).
   - 근거 = `plan_26071019`(계층 방어) · `plan_26073109`(블랙박스 승격) · `testlog_26073113`(kdump 반증).

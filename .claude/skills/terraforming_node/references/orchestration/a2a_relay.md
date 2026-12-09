@@ -127,6 +127,28 @@
   (팝업)다. `parse_report` 는 잘린 JSON(거부 상세는 도구 입력을 240자에서 자른다)이 뒤의 리포트를 가리지 않게
   `{` 마다 디코딩을 시도한다. 라이브에서 completed 리포트가 "JSON 없음" 으로 집계된 원인이었다.
 
+#### 인계 결속·리포트 수락·쓰기 영수증·회전 가드·heartbeat (2026-12-09 · plan_26120919 D)
+
+- **인계 결속**: 모든 인계는 지시서 끝 `[relay dispatch binding]` 에 `task_digest`(지시서 본문 sha256)를 싣는다. 셀 context
+  (`--context-kind cell --cell`)는 `campaign_init --identity <cell> --identity-op dispatch --dispatch-kind {initial,rotation,approval}`
+  이 발급한 `(attempt, dispatch)` 도 싣는다. relay 는 자기 호출 횟수로 식별자를 만들지 않는다(그 횟수는 관측일 뿐이다).
+  writer 거절(배정 밖·하네스 결함 하류·보류 캠페인)은 인계 STOP 이다.
+- **리포트 수락**: 서브는 `task_digest_echo`·`cell_identity` 를 되돌린다. 없거나 다르면 원장 attempt `report_acceptance.status =
+  stale_report`(셀이면 `--identity-op report` 가 기록)이고 relay 는 4(리포트 없음과 같은 처분), 감독은 팝업이다.
+- **쓰기 영수증**: 서브의 `write_receipt{paths_written, liveness}` 를 메인이 서브 git 관측 장치(ssh `git rev-parse`·`diff --name-only`·
+  `status --porcelain` — 파일 스캔이 아니다)와 `sub_node/write_roots.tsv` 경계로 대조한다. 차이는 리포트 파일
+  `write_receipt_events` 의 사건이고 판정이 아니다.
+- **회전 가드**: 러너 회전은 직전 러너(agent CLI 를 띄운 프로세스)의 종료가 관측됐을 때만 한다 — 같은 relay 의 waitpid, 또는 원장
+  `runner_process{pid, start_ticks}` 의 pid 가 /proc 에 같은 start ticks 로 없을 때. 열린 in-flight 예약·종료 불명은 사람에게 간다.
+  회전 attempt 는 정체·예산 계수에 들지 않는다. 컨테이너는 러너 프로세스가 아니다.
+- **답 ≠ 권한(공급자 무관)**: 중단 신호·미완수 권한 거부는 어느 공급자든 `recovery_required` 이고(분류되지 않은 제어 실패 catch-all 만
+  Codex 계약), 관련 relay 요청 파일은 in-flight 예약의 sha256 일치 때만 실행된다(재생·편집된 요청 ✗). 모든 `pending_hitl.json`
+  항목은 `authority_notice` 를 든다. 원장 attempt `denial_record{denied, reported_count, count_source}` 는 Codex 처럼 개수를 보고하지
+  않는 공급자를 0 이 아니라 `null`·`unreported` 로 적는다.
+- **heartbeat**: `--supervise-step` 은 활성 캠페인의 셀 context 마다 진행 다이제스트(식별자 카운터·리포트·체크포인트·브리프 내용·
+  relay attempt — 시각 제외)를 `campaign_init --identity-op heartbeat` 로 넘긴다. 주기·연속 무변화·`hang_suspected` 알림은 writer 가
+  정하고, 알림은 감독 판정을 바꾸지 않는다.
+
 #### 답과 명시적 수동 재개를 통한 Codex 중단·실패 복구
 
 `approval_policy="never"`와 닫힌 stdin으로 실행하는 서브는 추가 권한을 대화형으로 승인받지 않는다.

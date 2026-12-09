@@ -112,13 +112,14 @@ fn fixture_checks(rec: &mut Recorder, fixture: &Record) {
 
 fn core_checks(rec: &mut Recorder) {
     rec.check(
-        "verdict vocabulary and exit codes: PASS 0, measurement_path_failed 6, server_failed 7",
-        LITE_VERDICT_NAMES == ["PASS", "measurement_path_failed", "server_failed"]
+        "verdict vocabulary and exit codes: PASS 0, measurement_path_failed 6, server_failed 7, thermal_kill 9",
+        LITE_VERDICT_NAMES == ["PASS", "measurement_path_failed", "server_failed", "thermal_kill"]
             && LITE_EXIT_CODES
                 == [
                     ("PASS", 0),
                     ("measurement_path_failed", 6),
                     ("server_failed", 7),
+                    ("thermal_kill", 9),
                 ],
     );
     rec.check(

@@ -464,7 +464,10 @@ fn watch(cfg: &Cfg) -> i32 {
                 continue;
             }
         } else if avail < cfg.thresh_mib {
-            let ids = daemon::targets(&cfg.docker, &cfg.filter);
+            let ids: Vec<String> = daemon::targets(&cfg.docker, &cfg.filter)
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
             if ids.is_empty() {
                 println!(
                     "{P} TRIP-nomatch MemAvailable={avail}MiB < {}MiB (filter='{}' 매칭 0) {}",

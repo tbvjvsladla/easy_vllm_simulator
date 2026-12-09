@@ -807,6 +807,34 @@ pub(crate) fn config_binding_problem(
             ))
         }
     };
+    // plan_26120919 §4 (S5): a concurrent cell is bound by its models' triplets, not by a triplet named after the cell.
+    let concurrent_models: Option<Vec<String>> = doc
+        .get("concurrent_cells")
+        .and_then(|m| m.get(cell))
+        .and_then(|e| e.get("models"))
+        .map(|ms| {
+            ms.items()
+                .filter_map(|m| m.get("model").and_then(CampaignField::text).map(|t| t.into_owned()))
+                .collect()
+        });
+    if let Some(models) = concurrent_models {
+        let missing: Vec<String> = models
+            .iter()
+            .filter_map(|m| match cell_serving_config(ctx, doc, node, m) {
+                Ok((_, path)) if path.is_file() => None,
+                Ok((_, path)) => Some(ctx.rel(&path)),
+                Err(reason) => Some(reason),
+            })
+            .collect();
+        if missing.is_empty() || !absent_is_problem {
+            return None;
+        }
+        return Some(format!(
+            "동시 셀 {} 의 모델 트리플렛이 없다: {} — 동시 셀의 결속은 models[] 의 기존 트리플렛이다",
+            py_repr(cell),
+            missing.join(", ")
+        ));
+    }
     let expected = ctx.rel(&serving);
     if cfg.is_file() {
         let loaded = std::fs::read(cfg)
@@ -980,6 +1008,14 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         }
     }
     problems.extend(hint_target_field_reasons(|key| doc.get(key)));
+    // plan_26120919 S0: a concurrent cell's split stays inside its node budget, its models are unique and sourced.
+    if let Ok(value) =
+        agent_runtime_support::serde_json::from_str::<agent_runtime_support::serde_json::Value>(&raw)
+    {
+        problems.extend(crate::campaign_identity::concurrent_cell_reasons(&value));
+        // plan_26120919 D6: the blocking edges name assigned cells and form no cycle.
+        problems.extend(crate::campaign_cell_flow::dependency_reasons(&value));
+    }
     let cells_dir = campaign_path
         .parent()
         .map(|p| p.join("cells"))
@@ -1020,6 +1056,17 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                 problems.push(format!(
                     "assignments 에 틀 디렉터리 {} 가 들어 있다 — 틀은 실행 대상이 아니다",
                     py_repr(&cell)
+                ));
+                continue;
+            }
+            // A cell id IS its serving config name, which becomes a compose project name: the explorer refuses a name the
+            // compose rule refuses, so the declaration refuses it first (camp-26120915: `granite-4.2-8b-v035` passed here
+            // and stopped the explorer after the trials). One predicate for both: `agent_runtime_support::compose_name`.
+            if !cell.contains(FILL) && !agent_runtime_support::compose_name::compose_name_ok(&cell) {
+                problems.push(format!(
+                    "셀 id {} 가 docker compose 프로젝트명 규칙({}) 밖이다 — 셀 id = 서빙 config 이름이고 explorer 가 그 이름을 거부한다(점·대문자·공백 불가). 점을 뺀 이름으로 선언한다(예: granite-4.2-8b → granite-42-8b)",
+                    py_repr(&cell),
+                    agent_runtime_support::compose_name::COMPOSE_NAME_RULE
                 ));
                 continue;
             }
@@ -1200,6 +1247,20 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
             && field_is_blank(doc.get("void_reason_source"))
         {
             problems.push(format!("{parent}: void 인데 void_reason_source 가 비었다"));
+        }
+    }
+    // plan_26120919 S0: each cell identity ledger folds (numbers follow their predecessors, words are in the vocabulary).
+    for ledger in json_children(&camp_dir.join("cells"), true, crate::campaign_identity::LEDGER_NAME) {
+        let cell = ledger.parent().map(name_of).unwrap_or_default();
+        let text = std::fs::read_to_string(&ledger).unwrap_or_default();
+        let events: Result<Vec<agent_runtime_support::serde_json::Value>, _> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(agent_runtime_support::serde_json::from_str)
+            .collect();
+        match events.map_err(|e| e.to_string()).and_then(|e| crate::campaign_identity::fold(&e)) {
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{cell}/{}: 접기 실패 — {e}", crate::campaign_identity::LEDGER_NAME)),
         }
     }
     problems.extend(instance_predicates(ctx, camp_dir));

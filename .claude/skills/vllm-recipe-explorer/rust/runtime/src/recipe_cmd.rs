@@ -701,19 +701,7 @@ fn cmd_estimate(
     Ok(())
 }
 
-const COMPOSE_NAME_RULE: &str = "[a-z0-9][a-z0-9_-]*";
-
-/// `_COMPOSE_NAME_RE.match(name or "")`: `^[a-z0-9][a-z0-9_-]*$` (a trailing newline does not match `$` here: Python's `$` would
-/// accept one; the names that reach here come from YAML scalars, so the exact Python `$` quirk is kept).
-fn compose_name_ok(name: &str) -> bool {
-    let name = name.strip_suffix('\n').unwrap_or(name);
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
+use agent_runtime_support::compose_name::{compose_name_ok, COMPOSE_NAME_RULE};
 
 fn generate_spec() -> Spec {
     let opt = |flags: &'static [&'static str],
@@ -1228,7 +1216,6 @@ fn simulate_spec() -> Spec {
             opt(&["--mock-profile"], "mock_profile", Kind::Text, Some("dry-run 시 사용할 vllm_profile+functional JSON 경로"), false),
             opt(&["--run-id"], "run_id", Kind::Utf8, Some("simlog run_id(미지정 시 <YYYYMMDDHH>_1_<topic> 자동)"), false),
             opt(&["--topic"], "topic", Kind::Utf8, Some("run_id 자동생성 시 주제(미지정 시 model_id)"), false),
-            opt(&["--cap"], "cap", Kind::Int, Some("reconciliation_cap(기본 3)"), false),
             opt(&["--image"], "image", Kind::Utf8, Some("run_trial docker 이미지(실서빙 트라이얼이면 필수 · 기본값 없음)"), false),
             opt(&["--timeout"], "timeout", Kind::Int, Some("/health 폴링 타임아웃(초)"), false),
             opt(&["--overhead-mib"], "overhead_mib", Kind::Int, Some("예산 선언 overhead(MiB). 미지정 시 config.budget_overhead_mib → run_trial 기본값 순. 실측값이 있으면 넘긴다"), false),
@@ -1334,6 +1321,23 @@ fn cmd_generate(
         json_mapping(serving).map_err(raised)?;
     }
     let (name, port, served) = validate_serving(serving)?;
+    // A harmony recipe (gpt-oss parsers) needs its tiktoken host directory in the env, or compose mounts its empty default and
+    // every chat answers 500 while /health is 200 (camp-26120915). Refused here, before a triplet exists.
+    let parser = |key: &str| -> Step<Option<String>> {
+        Ok(recipe.get(key).map_err(raised)?.text().and_then(|t| t.as_str().map(str::to_owned)))
+    };
+    let harmony = recipe_set::harmony_needs_tiktoken(
+        parser("reasoning_parser")?.as_deref(),
+        parser("tool_call_parser")?.as_deref(),
+    );
+    let tiktoken_host_path = cfg
+        .get("tiktoken_host_path")
+        .and_then(JsonValue::as_str)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned);
+    if let Some(problem) = recipe_set::tiktoken_host_path_problem(harmony, tiktoken_host_path.as_deref()) {
+        return Err(die(1, &problem));
+    }
 
     let model_path = model_path(&cfg)?;
     let (man, _) = read_manifest(root)?;
@@ -1417,6 +1421,7 @@ fn cmd_generate(
         vllm_version: None,
         build_dockerfile: None,
         vllm_ref: None,
+        tiktoken_host_path: tiktoken_host_path.as_ref(),
     };
     let mut warnings = String::new();
     let outcome = recipe_set::generate_triplet(
@@ -1716,7 +1721,6 @@ fn simulate_values(
                 mock_profile: path("mock_profile"),
                 run_id: text("run_id").filter(|t| !t.is_empty()),
                 topic: text("topic").filter(|t| !t.is_empty()),
-                cap: int("cap").unwrap_or(3),
                 image: match values.get("image") {
                     Some(Value::Utf8(image)) if !image.is_empty() => Some(image.into()),
                     _ => None,

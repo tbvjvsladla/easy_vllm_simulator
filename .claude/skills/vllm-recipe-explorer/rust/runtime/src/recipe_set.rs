@@ -911,6 +911,40 @@ pub(crate) struct Environment<'a> {
     pub vllm_version: Option<&'a String>,
     pub build_dockerfile: Option<&'a String>,
     pub vllm_ref: Option<&'a String>,
+    /// The host directory of the tiktoken encodings (`TIKTOKEN_HOST_PATH`, mounted at `/encodings`); `None` writes no line.
+    pub tiktoken_host_path: Option<&'a String>,
+}
+
+/// The encoding file vLLM's gpt-oss harmony path reads from `TIKTOKEN_ENCODINGS_BASE`.
+pub const HARMONY_ENCODING_FILE: &str = "o200k_base.tiktoken";
+
+/// Whether a recipe serves through vLLM's gpt-oss harmony path: its parsers say so (`--reasoning-parser openai_gptoss`,
+/// `--tool-call-parser openai`). That path reads the tiktoken encodings from `TIKTOKEN_ENCODINGS_BASE`; both compose
+/// templates point it at `/encodings`, mounted from `TIKTOKEN_HOST_PATH`. The image does not bundle the encodings and a
+/// runtime fetch is forbidden (references/kv-clamp.md §4), so such a recipe needs the host directory declared.
+pub fn harmony_needs_tiktoken(reasoning_parser: Option<&str>, tool_call_parser: Option<&str>) -> bool {
+    reasoning_parser == Some("openai_gptoss") || tool_call_parser == Some("openai")
+}
+
+/// What is wrong with the tiktoken host directory of a recipe (`None` = nothing). A harmony recipe without
+/// `config.tiktoken_host_path`, or with one that does not hold [`HARMONY_ENCODING_FILE`], is refused before a trial or a
+/// triplet exists: camp-26120915 served gpt-oss-20b with /health 200 while every chat answered 500 "invalid tiktoken vocab
+/// file", because the env carried no host path and compose mounted its empty default.
+pub fn tiktoken_host_path_problem(harmony: bool, host_path: Option<&str>) -> Option<String> {
+    if !harmony {
+        return None;
+    }
+    let Some(path) = host_path.filter(|p| !p.is_empty()) else {
+        return Some(format!(
+            "gpt-oss harmony 경로(reasoning_parser=openai_gptoss · tool_call_parser=openai)는 tiktoken 인코딩을 /encodings 에서 읽는데 config.tiktoken_host_path 가 없다 — 이미지에 번들되지 않고 런타임 fetch 는 금지다(references/kv-clamp.md §4). {HARMONY_ENCODING_FILE} 가 든 호스트 디렉터리를 config.tiktoken_host_path 로 선언하라"
+        ));
+    };
+    let file = std::path::Path::new(path).join(HARMONY_ENCODING_FILE);
+    (!file.is_file()).then(|| {
+        format!(
+            "config.tiktoken_host_path={path} 에 {HARMONY_ENCODING_FILE} 가 없다 — gpt-oss harmony 경로는 그 파일을 /encodings 에서 읽는다(references/kv-clamp.md §4)"
+        )
+    })
 }
 
 /// `_build_env(name, served_model_name, port, image=None, topology="single", vllm_version=None, build_dockerfile=None)`: the
@@ -934,6 +968,7 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut String) -> Res<String>
             vllm_version: optional_text(settings.vllm_version).as_ref(),
             build_dockerfile: optional_text(settings.build_dockerfile).as_ref(),
             vllm_ref: optional_text(settings.vllm_ref).as_ref(),
+            tiktoken_host_path: None,
         },
         stderr,
     ))
@@ -949,6 +984,7 @@ fn render_env(settings: &Environment<'_>, stderr: &mut String) -> String {
         vllm_version,
         build_dockerfile,
         vllm_ref,
+        tiktoken_host_path,
     } = *settings;
     let mut lines: Vec<String> = Vec::new();
     let separator: String = format!("# {}", "═".repeat(69));
@@ -1015,6 +1051,10 @@ fn render_env(settings: &Environment<'_>, stderr: &mut String) -> String {
             .done(),
     );
     lines.push(Message::new().lit("CONFIG_FILE=").text(name).done());
+    if let Some(path) = tiktoken_host_path {
+        lines.push(line("# gpt-oss harmony 경로의 tiktoken 인코딩 호스트 디렉터리(compose 가 /encodings 로 마운트 · config.tiktoken_host_path)"));
+        lines.push(Message::new().lit("TIKTOKEN_HOST_PATH=").text(path).done());
+    }
     lines.push(line(""));
     lines.push(line(
         "# ─────────────── 3) 컨테이너 이미지 (필수) ───────────────────────────",
@@ -1411,6 +1451,41 @@ mod tests {
         ] {
             assert_eq!(stock_build_coordinates(tag), None, "{tag}");
         }
+    }
+
+    #[test]
+    fn a_harmony_recipe_carries_its_tiktoken_host_directory_into_the_env() {
+        let (name, served, port) = ("cell".to_owned(), "served".to_owned(), "18080".to_owned());
+        let dir = std::env::temp_dir().join(format!("tiktoken-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap().to_owned();
+        let env = |tiktoken_host_path| {
+            render_env(
+                &Environment {
+                    name: &name,
+                    served_model_name: &served,
+                    host_port: &port,
+                    multi: false,
+                    image: None,
+                    vllm_version: None,
+                    build_dockerfile: None,
+                    vllm_ref: None,
+                    tiktoken_host_path,
+                },
+                &mut String::new(),
+            )
+        };
+        assert!(env(Some(&path)).contains(&format!("\nTIKTOKEN_HOST_PATH={path}\n")));
+        assert!(!env(None).contains("TIKTOKEN_HOST_PATH"));
+        // the gate: harmony parsers need the directory and its o200k file; other parsers need nothing
+        assert!(harmony_needs_tiktoken(Some("openai_gptoss"), None) && harmony_needs_tiktoken(None, Some("openai")));
+        assert!(!harmony_needs_tiktoken(Some("qwen3"), Some("hermes")));
+        assert!(tiktoken_host_path_problem(false, None).is_none());
+        assert!(tiktoken_host_path_problem(true, None).unwrap().contains("config.tiktoken_host_path 가 없다"));
+        assert!(tiktoken_host_path_problem(true, Some(&path)).unwrap().contains("o200k_base.tiktoken 가 없다"));
+        std::fs::write(dir.join(HARMONY_ENCODING_FILE), b"x").unwrap();
+        assert!(tiktoken_host_path_problem(true, Some(&path)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

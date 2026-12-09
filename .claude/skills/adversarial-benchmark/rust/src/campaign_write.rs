@@ -31,7 +31,7 @@ const CELL_OUTCOMES: [&str; 7] = [
     "not_measured",
 ];
 const CELL_OUTCOMES_PENDING: [&str; 2] = ["pending", "not_measured"];
-const LIFECYCLE_KINDS: [&str; 10] = [
+const LIFECYCLE_KINDS: [&str; 11] = [
     "campaign_opened",
     "campaign_suspended",
     "campaign_resume_pending",
@@ -42,13 +42,16 @@ const LIFECYCLE_KINDS: [&str; 10] = [
     "sub_control_echo",
     "sub_control_accepted",
     "campaign_assignments_revised",
+    "campaign_concurrent_cell_declared",
 ];
-const PROGRESS_OPS: [&str; 5] = [
+const PROGRESS_OPS: [&str; 7] = [
     "phase_set",
     "cell_set",
     "cell_materialize",
     "reentry_decide",
     "assign_set",
+    "identity",
+    "concurrent_set",
 ];
 
 // ── outcome and refusal ─────────────────────────────────────────────────────────────────────
@@ -62,6 +65,7 @@ pub enum Outcome {
 }
 
 /// An owner refusal (`PurgeGateRefusal`, `WriterRefusal`, `TransitionRefusal`): printed as `[campaign_init] FAIL <text>`.
+#[derive(Debug)]
 pub enum Stop {
     Refuse(String),
     Fallback,
@@ -102,7 +106,7 @@ enum Kind {
 }
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
-pub const OPTIONS: [(&str, &str); 108] = [
+pub const OPTIONS: [(&str, &str); 132] = [
     ("--abandon", "value"),
     ("--accept-drift", "flag"),
     ("--active", "flag"),
@@ -115,22 +119,36 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--assign-reason", "value"),
     ("--assign-set", "value"),
     ("--assigned-cells", "value"),
+    ("--attempt", "value"),
     ("--authored-by", "value"),
+    ("--axis", "value"),
     ("--axis-citation", "value"),
     ("--backfill-from-docs", "flag"),
+    ("--best-so-far", "value"),
     ("--campaign-id", "value"),
     ("--cell", "value"),
     ("--cell-materialize", "value"),
     ("--cell-set", "value"),
     ("--cells", "value"),
     ("--close", "value"),
+    ("--concurrent-approved-by", "value"),
+    ("--concurrent-decl", "value"),
+    ("--concurrent-evidence", "value"),
+    ("--concurrent-node", "value"),
+    ("--concurrent-reason", "value"),
+    ("--concurrent-set", "value"),
     ("--context", "value"),
     ("--control", "value"),
     ("--correct-reference", "flag"),
     ("--decision", "value"),
+    ("--declared-input", "value"),
     ("--derive", "value"),
     ("--derived-from", "value"),
+    ("--direction", "value"),
+    ("--dispatch", "value"),
+    ("--dispatch-kind", "value"),
     ("--dispose", "append"),
+    ("--echo-rev", "value"),
     ("--emit-slice", "value"),
     ("--ended-utc", "value"),
     ("--escalation-add", "flag"),
@@ -140,11 +158,14 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--evidence-prune-stubs", "flag"),
     ("--evidence-relocate", "flag"),
     ("--evidence-untag", "flag"),
+    ("--failure-class", "value"),
     ("--freeze-evidence", "flag"),
     ("--from-slice", "value"),
     ("--ground", "flag"),
     ("--grounding-check", "flag"),
     ("--hint-approve", "flag"),
+    ("--identity", "value"),
+    ("--identity-op", "value"),
     ("--image-digest", "value"),
     ("--image-tag", "value"),
     ("--import-sub", "value"),
@@ -155,6 +176,7 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--lockset-precheck", "flag"),
     ("--measurement-decode-tps", "value"),
     ("--measurement-source", "value"),
+    ("--migrate", "flag"),
     ("--model", "value"),
     ("--next-intent", "value"),
     ("--no-warm-start", "flag"),
@@ -171,10 +193,15 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--purge-previous", "append"),
     ("--query-decision", "value"),
     ("--reason", "value"),
+    ("--receipt-harness", "append"),
+    ("--receipt-inputs", "value"),
+    ("--receipt-key", "value"),
+    ("--receipt-serve", "value"),
     ("--reentry-decide", "value"),
     ("--release", "append"),
     ("--relocate-reason", "value"),
     ("--residue-scan", "flag"),
+    ("--result", "value"),
     ("--resume-brief", "flag"),
     ("--resume-campaign", "value"),
     ("--revise", "flag"),
@@ -189,6 +216,7 @@ pub const OPTIONS: [(&str, &str); 108] = [
     ("--source", "value"),
     ("--started-utc", "value"),
     ("--state", "value"),
+    ("--stop-reason", "value"),
     ("--sub-echo", "value"),
     ("--sub-unconverged-accept", "value"),
     ("--summary-testlog", "value"),
@@ -343,14 +371,14 @@ impl Args {
         self.values.contains_key(name) || self.paths.contains_key(name)
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.values
             .get(name)
             .and_then(|v| v.last())
             .map(String::as_str)
     }
 
-    fn all(&self, name: &str) -> &[String] {
+    pub(crate) fn all(&self, name: &str) -> &[String] {
         self.values.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
@@ -1101,6 +1129,8 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                 }
                 continue;
             }
+            // A concurrent-cell declaration changes the declaration, not the lifecycle state.
+            "campaign_concurrent_cell_declared" => continue,
             "campaign_assignments_revised" => {
                 if truthy("sub_target") && truthy("node") {
                     let node = node.unwrap_or_default().into_owned();
@@ -1354,6 +1384,31 @@ fn guard_writer_ops(ctx: &Ctx, base: &Path, ops: &[(&str, bool)]) -> R<()> {
         ));
     }
     Ok(())
+}
+
+/// The writer target for the identity module (`campaign_identity`): the instance, or `None` for `_bootstrap`.
+pub(crate) fn writer_target_pub(ctx: &Ctx, camp_id: Option<&str>) -> R<Option<(PathBuf, String)>> {
+    writer_target(ctx, camp_id)
+}
+
+/// The lifecycle guard of an identity write: refused on an unknown campaign, and (a progress write) on a suspended one.
+pub(crate) fn guard_identity_write(ctx: &Ctx, base: &Path, progress: bool) -> R<()> {
+    guard_writer_ops(ctx, base, &[("identity", progress)])
+}
+
+pub(crate) fn node_of_cell_pub(base: &Path, cell: &str) -> Option<String> {
+    node_of_cell(base, cell)
+}
+
+/// The `kind` of a journey line, if it has one.
+pub(crate) fn record_kind(entry: &Record) -> Option<String> {
+    CampaignField::Open(entry).get("kind").and_then(CampaignField::text).map(|k| k.into_owned())
+}
+
+/// A `serde_json` value as a campaign record (journey lines are written through the one journey writer).
+pub(crate) fn record_from_value(value: &Value) -> R<Record> {
+    let text = agent_runtime_support::serde_json::to_string(value).map_err(|e| Stop::Refuse(e.to_string()))?;
+    read_record(&text).map_err(|e| Stop::Refuse(format!("{e:?}")))
 }
 
 // ── --assigned-cells ─────────────────────────────────────────────────────────────────────────
@@ -1817,7 +1872,13 @@ pub fn write_cell(
         .filter(|path| !path.as_os_str().is_empty());
     if let Some(raw) = lite_raw {
         let mut record = open_record(Record::Object(doc));
-        lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
+        lite_verdict = apply_lite_gate(
+            ctx,
+            &mut record,
+            raw,
+            args.get("--utc"),
+            &base.join("cells").join(cell).join("lockset.json"),
+        )?;
         doc = record
             .into_open()
             .into_fields()
@@ -2552,12 +2613,17 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &Path) -> R<(Option<String>, CampaignRecor
     ))
 }
 
-/// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, with the charge and the re-entry proposal of a `server_failed`.
+/// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, and for a `server_failed` the cell's `lite_server_failed` record
+/// and the re-entry proposal (plan_26120919 lane A — no count deduction). Each failure event carries the served input it
+/// refused (the cell lockset's knobs, the explorer's declaration) and its exact digest. The same served input failing again is
+/// the same-failure-fingerprint signal: no new re-entry proposal (re-entry with the same input cannot differ) — the brief shows
+/// a person the stop. A different input opens a proposal as before; the explorer refuses to converge on a refused input.
 fn apply_lite_gate(
     ctx: &Ctx,
     doc: &mut CampaignRecord,
     raw: &Path,
     utc: Option<&str>,
+    cell_lockset: &Path,
 ) -> R<Option<String>> {
     let (verdict, measured, source) = read_lite_raw(ctx, raw)?;
     let mut gate = CampaignRecord::object();
@@ -2570,12 +2636,12 @@ fn apply_lite_gate(
     }
     let previous = doc
         .value()
-        .get("reconciliation")
-        .and_then(|record| record.get("charges"))
+        .get("lite_server_failed")
+        .and_then(|record| record.get("events"))
         .unwrap_or(CampaignField::NULL);
-    let mut charges: Vec<_> = previous
+    let mut events: Vec<_> = previous
         .items()
-        .filter(|charge| charge.is_object())
+        .filter(|event| event.is_object())
         .map(CampaignField::to_record)
         .collect();
     let key = if measured.value().truthy() {
@@ -2583,42 +2649,73 @@ fn apply_lite_gate(
     } else {
         CampaignRecord::Native(Value::from(source.as_str()))
     };
-    let fresh = !charges.iter().any(|charge| {
-        charge
+    // The served input: the cell lockset the lite measured (its knobs by the explorer's fingerprint declaration).
+    let lockset: Option<Map<String, Value>> = std::fs::read_to_string(cell_lockset)
+        .ok()
+        .and_then(|text| agent_runtime_support::serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.as_object().cloned());
+    let knobs = lockset.as_ref().map(recipe_runtime::explorer_search::lockset_knobs);
+    let digest = knobs.as_ref().map(recipe_runtime::explorer_search::served_input_digest);
+    let fresh = !events.iter().any(|event| {
+        event
             .value()
             .get("key")
             .is_some_and(|previous| previous.same_declaration_value(key.value()))
     });
+    // Same failure fingerprint: this served input already failed lite ② on this cell (an earlier event, another key).
+    let same = digest.as_ref().is_some_and(|d| {
+        events.iter().any(|event| {
+            event
+                .value()
+                .get("served_input_digest")
+                .and_then(CampaignField::text)
+                .is_some_and(|previous| previous.as_ref() == d.as_str())
+                && !event
+                    .value()
+                    .get("key")
+                    .is_some_and(|previous| previous.same_declaration_value(key.value()))
+        })
+    });
     if fresh {
-        let mut charge = CampaignRecord::object();
-        charge.set_record("key", key.clone());
-        charge.set("utc", json!(utc));
-        charge.set(
-            "reason",
-            Value::from("lite_verdict=server_failed(실사용 불가)"),
+        let mut event = CampaignRecord::object();
+        event.set_record("key", key.clone());
+        event.set("utc", json!(utc));
+        event.set("reason", Value::from("lite_verdict=server_failed(실사용 불가)"));
+        event.set("source", Value::from(source.as_str()));
+        event.set("knobs", knobs.clone().map_or(Value::Null, Value::Object));
+        event.set(
+            "knobs_source",
+            Value::from(match &knobs {
+                Some(_) => format!("{} (vllm-recipe-explorer EXPLORER_KNOBS)", ctx.rel(cell_lockset)),
+                None => format!("{} 부재·판독 불가 — 같은 입력 대조 불가", ctx.rel(cell_lockset)),
+            }),
         );
-        charge.set("source", Value::from(source.as_str()));
-        charges.push(charge);
+        event.set("served_input_digest", json!(digest));
+        events.push(event);
     }
-    let mut reconciliation = CampaignRecord::object();
-    let spent = charges.len();
-    reconciliation.set_record("charges", CampaignRecord::array(charges));
-    reconciliation.set("spent", Value::from(spent));
-    // plan_26111708 B L8: the cap owner is the explorer's `recipe.sh simulate --cap` (the retired recipe.py is gone).
-    reconciliation.set(
-        "cap_owner",
-        Value::from("vllm-recipe-explorer recipe.sh simulate --cap — 잔여 = cap − spent(cap 값은 여기에 적지 않는다)"),
+    let mut failed = CampaignRecord::object();
+    let count = events.len();
+    failed.set_record("events", CampaignRecord::array(events));
+    failed.set("count", Value::from(count));
+    failed.set("same_failure_fingerprint", Value::Bool(same));
+    failed.set(
+        "stop_reason",
+        if same { Value::from("fingerprint_recurrence") } else { Value::Null },
     );
-    doc.set_record("reconciliation", reconciliation);
+    failed.set(
+        "signal",
+        Value::from("같은 served input 의 server_failed 재발 = 같은 실패 지문 → 재발동 제안 ✗ · 사람(횟수 차감·cap 없음 · plan_26120919)"),
+    );
+    doc.set_record("lite_server_failed", failed);
     let prior = doc
         .value()
         .get("reentry")
         .is_some_and(CampaignField::is_object);
-    if fresh || !prior {
+    if !same && (fresh || !prior) {
         let mut proposal = CampaignRecord::object();
         proposal.set("status", Value::from("proposed"));
         proposal.set("reason", Value::from("lite_verdict=server_failed"));
-        proposal.set_record("charge_key", key);
+        proposal.set_record("event_key", key);
         proposal.set("proposed_utc", json!(utc));
         proposal.set("routes", json!(REENTRY_ROUTES.map(|(_, route)| route)));
         proposal.set("decision", Value::Null);
@@ -3904,22 +4001,27 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         if truthy(st.field("void_reason")) {
             extra.push(format!("void: {}", short(st.field("void_reason"), 110)));
         }
-        let rc = get_dict(&st, "reconciliation").cloned().unwrap_or_default();
+        let lf = get_dict(&st, "lite_server_failed").cloned().unwrap_or_default();
         let re = get_dict(&st, "reentry").cloned().unwrap_or_default();
-        if truthy(rc.field("spent")) {
+        if truthy(lf.field("count")) {
             let status = match re.field("status") {
                 Some(v) if v.is_truthy() => shown(Some(v)),
                 _ => "기록 없음".to_string(),
             };
+            let same = if truthy(lf.field("same_failure_fingerprint")) {
+                " · 같은 실패 지문 재발 → 정지(fingerprint_recurrence · 사람)"
+            } else {
+                ""
+            };
             extra.push(format!(
-                "lite ② · cap 차감 {} · 재발동 {status}",
-                shown(rc.field("spent"))
+                "lite ② · 실패 입력 {}건{same} · 재발동 {status}",
+                shown(lf.field("count"))
             ));
         }
         if get_text(&re, "status").as_deref() == Some("proposed") {
             reentry_pending.push((
                 cell.clone(),
-                rc.field("spent").cloned(),
+                lf.field("count").cloned(),
                 re.field("proposed_utc").cloned(),
             ));
         }
@@ -3961,7 +4063,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
                 _ => "시각 미상".to_string(),
             };
             l.push(format!(
-                "- `{cell}` — cap 차감 누계 {} · 제안 {when_text} · 경로: {} · 결정은 `--reentry-decide` 로 기록(자동 실행 ✗)",
+                "- `{cell}` — lite ② 실패 입력 {}건 · 제안 {when_text} · 경로: {} · 결정은 `--reentry-decide` 로 기록(자동 실행 ✗)",
                 shown(spent.as_ref()),
                 routes.join(" / ")
             ));
@@ -4462,17 +4564,20 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                     pending.repr()
                 ));
             }
-            Some(_) => {
-                // `--rev` is not an option of the owner parser: the rev is always None
-                let want = f
-                    .reslice_pending
-                    .iter()
-                    .find(|(n, _)| n == node)
-                    .map(|(_, v)| shown(Some(v)))
-                    .unwrap_or_default();
-                return transition_refuse(format!(
-                    "reslice echo 의 rev None 가 최신 재배정 rev {want} 보다 낡았다"
-                ));
+            Some((_, pending)) => {
+                // The echo carries the assignment rev the sub applied (report campaign_control_echo.rev, passed as
+                // `--echo-rev`). It converges only when it is at least the latest revision aimed at that sub.
+                let want = int_of(Some(pending)).unwrap_or(0);
+                let have = args
+                    .get("--echo-rev")
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                if !have.is_some_and(|have| have >= want) {
+                    return transition_refuse(format!(
+                        "reslice echo 의 rev {} 가 최신 재배정 rev {} 보다 낡았다",
+                        have.map_or_else(|| "None".to_string(), |n| n.to_string()),
+                        shown(Some(pending))
+                    ));
+                }
             }
         }
     } else if !f.sub_nodes.iter().filter_map(text_of).any(|n| n == node) {
@@ -4487,7 +4592,15 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             &lifecycle_event(
                 "sub_control_echo",
                 utc,
-                vec![("node", py(node)), ("control", py(control))],
+                {
+                    let mut extra = vec![("node", py(node)), ("control", py(control))];
+                    if control == "reslice" {
+                        if let Some(rev) = args.get("--echo-rev").and_then(|s| s.trim().parse::<i64>().ok()) {
+                            extra.push(("rev", integer(rev)));
+                        }
+                    }
+                    extra
+                },
             ),
         )?;
     }
@@ -6153,6 +6266,371 @@ fn op_assign_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             "[campaign_init] 서브 재배정은 A2A 제어명령으로 전한다: relay.sh --campaign-control reslice --campaign-id {camp} --node {node} … (echo 가 오기 전까지 '재배정 미수렴')"
         ));
     }
+    wrote_line(io, &camp, &[ctx.rel(&path)]);
+    Ok(0)
+}
+
+// ── --concurrent-set ─────────────────────────────────────────────────────────────────────────
+
+/// The keys a `--concurrent-decl` document may carry (the writer adds `declared_utc`·`reason`·`evidence`·`approved_by`·`source`).
+const CONCURRENT_DECL_KEYS: [&str; 5] = [
+    "node_budget_mib",
+    "node_budget_source",
+    "host_overhead_mib_per_model",
+    "host_overhead_source",
+    "models",
+];
+const CONCURRENT_MODEL_KEYS: [&str; 4] = ["model", "weights_mib", "weights_source", "kv_declared_mib"];
+
+/// The rendered KV clamp of a triplet yaml in MiB (rounded up), the bytes `share declare-cell` charges; `None` = absent.
+fn triplet_kv_mib(path: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc = agent_runtime_support::yaml::from_str(&text).ok()?;
+    let bytes = match doc.get("kv-cache-memory-bytes")? {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(t) => t.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    (bytes > 0).then(|| bytes.div_ceil(1 << 20))
+}
+
+/// `--concurrent-set CELL`: declares `concurrent_cells.<CELL>` (the one writer · plan_26120919 §4 · S5).
+///
+/// Dry-run unless `--apply`. Pending cells only. The cell is assigned already, or `--concurrent-node NODE` assigns it in the
+/// same transaction (through the `--assign-set` writer: an assignment revision and its journey line). Its serving binding is
+/// its models' triplets (`output/<topology>/configs/<model>.yaml` + `envs/.env.<model>`), not a triplet named after the cell.
+/// The whole change (assignment + declaration) is validated in one trial before anything is written; a refusal writes
+/// nothing. The arithmetic (derived split per model, Σ vs budget, and the serve-time share the rendered clamps give) is
+/// printed in both modes.
+fn op_concurrent_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
+    let cell = args.get("--concurrent-set").unwrap_or_default().to_string();
+    let apply = args.has("--apply");
+    let mode = if apply { "APPLIED" } else { "DRY-RUN" };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "concurrent_set")? else {
+        return Ok(0);
+    };
+    if cell.is_empty() || RESERVED_CELL_NAMES_W.contains(&cell.as_str()) || cell.contains(FILL) {
+        return refuse(format!("셀 이름으로 쓸 수 없다: {}", py_repr(&cell)));
+    }
+    let need = |name: &str| -> R<String> {
+        match args.get(name).filter(|v| !v.trim().is_empty()) {
+            Some(v) => Ok(v.to_string()),
+            None => refuse(format!(
+                "{name} 는 필수다 — 사유·근거·승인자·시각 없는 동시 셀 선언은 드리프트다"
+            )),
+        }
+    };
+    let reason = need("--concurrent-reason")?;
+    let evidence = need("--concurrent-evidence")?;
+    let approved_by = need("--concurrent-approved-by")?;
+    let utc = need("--utc")?;
+    let Some(source) = args.get("--concurrent-decl").filter(|v| !v.is_empty()) else {
+        return refuse("--concurrent-set 은 --concurrent-decl PATH|- 가 필요하다(선언 JSON)");
+    };
+    need_validator(ctx)?;
+    let text = if source == "-" {
+        let mut t = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+            .map_err(|e| Stop::Refuse(format!("--concurrent-decl - 판독 실패: {e}")))?;
+        t
+    } else {
+        std::fs::read_to_string(source)
+            .map_err(|e| Stop::Refuse(format!("--concurrent-decl {} 판독 실패: {e}", py_repr(source))))?
+    };
+    let decl_in: Value = agent_runtime_support::serde_json::from_str(&text)
+        .map_err(|e| Stop::Refuse(format!("--concurrent-decl 은 JSON 객체다: {e}")))?;
+    let Some(decl_obj) = decl_in.as_object() else {
+        return refuse("--concurrent-decl 은 JSON 객체다");
+    };
+    let stray: Vec<String> = decl_obj
+        .keys()
+        .filter(|k| !CONCURRENT_DECL_KEYS.contains(&k.as_str()))
+        .cloned()
+        .chain(
+            decl_obj
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .flat_map(|m| m.keys())
+                .filter(|k| !CONCURRENT_MODEL_KEYS.contains(&k.as_str()))
+                .map(|k| format!("models[].{k}")),
+        )
+        .collect();
+    if !stray.is_empty() {
+        return refuse(format!(
+            "--concurrent-decl 에 모르는 키 {} — 셀 {:?} · 모델 {:?} 만 쓴다(분할은 파생이라 vram_split_mib 를 적지 않는다)",
+            py_list_repr(&stray),
+            CONCURRENT_DECL_KEYS,
+            CONCURRENT_MODEL_KEYS
+        ));
+    }
+    if let Some(lock) = cell_lock_reason(&base, &cell) {
+        return refuse(format!(
+            "pending 이 아닌 셀의 동시 선언은 바꿀 수 없다(증거 연결 보존): {cell}({lock}) — 분할 재선언은 새 셀로"
+        ));
+    }
+    let path = base.join("campaign.yaml");
+    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    let Ok(current) = agent_runtime_support::serde_json::from_str::<Value>(&raw) else {
+        return refuse("campaign.yaml 이 없거나 파손");
+    };
+    let mut record = read_declaration_record(&base);
+    let doc = record.value();
+    // Where the cell runs: its assignment, or `--concurrent-node` (added to that node's list in this transaction).
+    let owner: Option<String> = doc
+        .get("assignments")
+        .into_iter()
+        .flat_map(CampaignField::members)
+        .map(|(id, _)| id)
+        .find(|id| assigned_cells_in(doc.get("assignments"), Some(id)).contains(&cell))
+        .map(|id| id.to_string());
+    let want = args.get("--concurrent-node").filter(|n| !n.is_empty());
+    let (node, assign_items) = match (owner, want) {
+        (Some(o), Some(w)) if o != w => {
+            return refuse(format!(
+                "셀 {} 은 노드 {} 에 배정돼 있다 — --concurrent-node {} 와 다르다(이동은 --assign-set 으로 먼저)",
+                py_repr(&cell),
+                py_repr(&o),
+                py_repr(w)
+            ))
+        }
+        (Some(o), _) => (o, None),
+        (None, None) => {
+            return refuse(format!(
+                "셀 {} 이 배정(assignments)에 없다 — --concurrent-node NODE 로 이 연산에서 함께 배정하거나 --assign-set 으로 먼저 배정한다",
+                py_repr(&cell)
+            ))
+        }
+        (None, Some(w)) => {
+            let mut items: Vec<CampaignRecord> = doc
+                .get("assignments")
+                .into_iter()
+                .flat_map(CampaignField::members)
+                .find(|(id, _)| *id == w)
+                .into_iter()
+                .flat_map(|(_, items)| items.items())
+                .filter(|item| item.is_object())
+                .map(CampaignField::to_record)
+                .collect();
+            items.push(CampaignRecord::Native(json!({"cell": cell})));
+            (w.to_string(), Some(items))
+        }
+    };
+    let node_known = doc
+        .get("nodes")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .any(|n| n.get("node_id").is_some_and(|id| id.text_is(&node)));
+    if !node_known {
+        return refuse(format!("nodes[] 에 {} 가 없다", py_repr(&node)));
+    }
+    // The serving binding: every model is an existing triplet on that node's topology (checked where observable).
+    let model_names: Vec<String> = decl_obj
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("model").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let observable = lockset_observable(doc, Some(&node));
+    let mut configs: Vec<(String, PathBuf)> = Vec::new();
+    if observable {
+        let mut missing = Vec::new();
+        for m in &model_names {
+            let (_, yaml) = cell_serving_config(ctx, doc, &node, m).map_err(Stop::Refuse)?;
+            let env = yaml
+                .parent()
+                .and_then(Path::parent)
+                .map(|t| t.join("envs").join(format!(".env.{m}")))
+                .unwrap_or_default();
+            for p in [&yaml, &env] {
+                if !p.is_file() {
+                    missing.push(ctx.rel(p));
+                }
+            }
+            configs.push((m.clone(), yaml));
+        }
+        if !missing.is_empty() {
+            return refuse(format!(
+                "동시 셀 {} 의 모델은 기존 트리플렛이어야 한다 — 없다: {}",
+                py_repr(&cell),
+                missing.join(", ")
+            ));
+        }
+    }
+    // The entry as written: the input's keys in the declared order, then who wrote it and why.
+    let mut entry = Map::new();
+    for k in CONCURRENT_DECL_KEYS {
+        if let Some(v) = decl_obj.get(k) {
+            entry.insert(k.to_string(), v.clone());
+        }
+    }
+    entry.insert("declared_utc".into(), json!(utc));
+    entry.insert("reason".into(), json!(reason));
+    entry.insert("evidence".into(), json!(evidence));
+    entry.insert("approved_by".into(), json!(approved_by));
+    entry.insert("source".into(), json!("campaign_init --concurrent-set"));
+    let replaced = current
+        .get("concurrent_cells")
+        .and_then(|m| m.get(&cell))
+        .is_some();
+    let mut cells_map = current
+        .get("concurrent_cells")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    cells_map.insert(cell.clone(), Value::Object(entry));
+    let cells_value = Value::Object(cells_map);
+    // One trial for the whole change: assignment (if any) + declaration.
+    let mut trial = record.clone();
+    if let Some(items) = &assign_items {
+        let mut assigns = CampaignRecord::object();
+        for (id, value) in doc.get("assignments").into_iter().flat_map(CampaignField::members) {
+            assigns.set_record(&id, value.to_record());
+        }
+        assigns.set_record(&node, CampaignRecord::array(items.clone()));
+        trial.set_record("assignments", assigns);
+    }
+    trial.set_record("concurrent_cells", CampaignRecord::Native(cells_value.clone()));
+    let mut trial_value = current.clone();
+    if let Some(obj) = trial_value.as_object_mut() {
+        if assign_items.is_some() {
+            let mut a = obj.get("assignments").cloned().unwrap_or(json!({}));
+            let list = a
+                .as_object_mut()
+                .map(|m| m.entry(node.clone()).or_insert(json!([])));
+            if let Some(Value::Array(l)) = list {
+                l.push(json!({"cell": cell}));
+            }
+            obj.insert("assignments".into(), a);
+        }
+        obj.insert("concurrent_cells".into(), cells_value.clone());
+    }
+    // The arithmetic, printed in both modes (and before a refusal).
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(cc) = crate::campaign_identity::concurrent_cell(&trial_value, &cell) {
+        for m in &cc.models {
+            lines.push(format!(
+                "  {} split {} = weights {}({}) + kv_declared {} + host_side {}({})",
+                m.model,
+                cc.split_mib(m),
+                m.weights_mib,
+                m.weights_source,
+                m.kv_declared_mib,
+                cc.host_side_mib,
+                cc.host_side_source
+            ));
+            if let Some((_, yaml)) = configs.iter().find(|(name, _)| *name == m.model) {
+                match triplet_kv_mib(yaml) {
+                    Some(kv) => {
+                        let share = m.weights_mib + kv + cc.host_side_mib;
+                        let flag = if share > cc.split_mib(m) {
+                            " ⚠ > 선언 분할(서빙 시 share declare-cell 이 split_exceeded 로 기록 — 클램프 또는 선언을 맞춘다)"
+                        } else {
+                            ""
+                        };
+                        lines.push(format!(
+                            "    서빙 시 몫(렌더된 클램프 {}) = {} + {kv} + {} = {share}{flag}",
+                            ctx.rel(yaml),
+                            m.weights_mib,
+                            cc.host_side_mib
+                        ));
+                    }
+                    None => lines.push(format!(
+                        "    서빙 시 몫: {} 에 kv-cache-memory-bytes 가 없다 — share declare-cell 이 cell_input_missing 으로 거절한다",
+                        ctx.rel(yaml)
+                    )),
+                }
+            }
+        }
+        let total = cc.total_mib();
+        let verdict = if total <= cc.node_budget_mib { "≤" } else { ">" };
+        lines.push(format!(
+            "  Σ split {total} MiB {verdict} node_budget {} MiB({}) · 여유 {} MiB",
+            cc.node_budget_mib,
+            cc.node_budget_source,
+            cc.node_budget_mib as i64 - total as i64
+        ));
+    }
+    let tmp = base.join(".concurrent_trial.campaign.yaml");
+    write_declaration_record(&tmp, &trial)?;
+    let verdict = (|| -> Result<Vec<String>, crate::campaign_validator::Failure> {
+        let before = crate::campaign_validator::validate_campaign(ctx, &path, false)?;
+        let after = crate::campaign_validator::validate_campaign(ctx, &tmp, false)?;
+        Ok(after
+            .into_iter()
+            .map(|x| x.replace(".concurrent_trial.campaign.yaml", "campaign.yaml"))
+            .filter(|w| !before.contains(w))
+            .collect())
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    let why = match verdict {
+        Ok(why) => why,
+        Err(crate::campaign_validator::Failure::Contract(m)) => return refuse(m),
+        Err(crate::campaign_validator::Failure::Owner) => return Err(Stop::Fallback),
+    };
+    let head = format!(
+        "concurrent-set {camp}:{cell}@{node} models {}{}{}",
+        py_list_repr(&model_names),
+        if assign_items.is_some() { " (+배정)" } else { "" },
+        if replaced { " (재선언)" } else { "" }
+    );
+    if !why.is_empty() {
+        for l in std::iter::once(head.clone()).chain(lines.iter().cloned()) {
+            io.warn(&format!("[campaign_init] {l}"));
+        }
+        return refuse(format!(
+            "동시 셀 선언 뒤 선언이 계약을 깬다(아무것도 쓰지 않았다):\n{}",
+            why.iter()
+                .map(|w| format!("  - {w}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    let mut messages = vec![head];
+    messages.extend(lines);
+    if !apply {
+        print_messages(io, mode, &messages);
+        return Ok(0);
+    }
+    let mut assign_rev = Value::Null;
+    if let Some(items) = assign_items {
+        let (_, rev, _) = assign_set(
+            ctx,
+            &base,
+            &node,
+            items,
+            [Some(&reason), Some(&evidence), Some(&approved_by), Some(&utc)],
+            "campaign_init --concurrent-set",
+        )?;
+        assign_rev = json!(rev.value().get("rev").map(|r| r.display()));
+        record = read_declaration_record(&base);
+    }
+    record.set_record("concurrent_cells", CampaignRecord::Native(cells_value));
+    write_declaration_record(&path, &record)?;
+    let cc = crate::campaign_identity::concurrent_cell(&trial_value, &cell);
+    append_journey(
+        &base,
+        &lifecycle_event(
+            "campaign_concurrent_cell_declared",
+            &utc,
+            vec![
+                ("cell_id", py(&cell)),
+                ("node", py(&node)),
+                ("models", str_list(model_names)),
+                ("total_mib", integer(cc.as_ref().map_or(0, |c| c.total_mib() as i64))),
+                ("node_budget_mib", integer(cc.as_ref().map_or(0, |c| c.node_budget_mib as i64))),
+                ("replaced", Record::Bool(replaced)),
+                ("assignment_rev", Record::from(assign_rev)),
+                ("reason", py(&reason)),
+                ("evidence", py(&evidence)),
+                ("approved_by", py(&approved_by)),
+            ],
+        ),
+    )?;
+    print_messages(io, mode, &messages);
     wrote_line(io, &camp, &[ctx.rel(&path)]);
     Ok(0)
 }
@@ -9152,7 +9630,7 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
             campaign_id: get("--campaign-id"),
         };
     }
-    let ops: [(&str, Step); 22] = [
+    let ops: [(&str, Step); 25] = [
         ("--resume-brief", op_resume_brief),
         ("--warm-start-library", |ctx, _, io| {
             op_warm_start_library(ctx, io)
@@ -9171,6 +9649,9 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
         ("--sub-echo", op_sub_echo),
         ("--sub-unconverged-accept", op_sub_unconverged_accept),
         ("--slice-update", op_slice_update),
+        ("--concurrent-set", op_concurrent_set),
+        ("--identity", crate::campaign_identity::op_identity),
+        ("--migrate", crate::campaign_identity::op_migrate),
         ("", op_writer_group),
         ("--residue-scan", op_residue_scan),
         ("--verify-purge-gate", op_verify_purge_gate),

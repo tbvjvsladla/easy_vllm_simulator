@@ -336,7 +336,7 @@ pub fn main(
         return Ok(1);
     }
     checks.print(
-        "[selftest_sweep_repeats] PASS — N1~N8 · P1~P3 · R1 · G(lite 게이트 5) · F1~F8 · V1 · A1~A4 · B1~B8 · O1~O6 · M1~M2 · C1~C4 · R★(실패주입·음성대조 포함)",
+        "[selftest_sweep_repeats] PASS — N1~N8 · P1~P3 · R1 · G(lite 게이트 6) · F1~F8 · V1 · A1~A4 · B1~B8 · O1~O6 · M1~M2 · C1~C4 · R★(실패주입·음성대조 포함)",
     )?;
     Ok(0)
 }
@@ -909,11 +909,12 @@ impl Program<'_, '_> {
 
     /// G: a lite result that does not pass keeps the run out of GuideLLM (lite ⊂ full).
     fn lite_gate(&mut self) -> Outcome {
-        let cases: [(&str, &str, i64, i64); 6] = [
+        let cases: [(&str, &str, i64, i64); 7] = [
             ("mpf", "measurement_path_failed", 6, 6),
             ("srv", "server_failed", 7, 7),
+            ("thk", "thermal_kill", 9, 9),
             ("abs", "absent", 0, 6),
-            ("unk", "PASS", 9, 6),
+            ("unk", "PASS", 11, 6),
             ("voc", "ok", 0, 6),
             ("old", "pass", 0, 6),
         ];

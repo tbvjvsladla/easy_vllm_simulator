@@ -436,7 +436,7 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         let last = last_index.map(|index| attempts(&doc)[index].clone());
         if let Some(l) = &last {
             if is(g(l, "status"), "completed")
-                && codex_recovery_requirement(l).is_none()
+                && recovery_requirement(l).is_none()
                 && a.handoff_issue.is_none()
                 && !a.historical.as_ref().is_some_and(StoredJson::truthy)
             {
@@ -477,7 +477,7 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         if !blocked.is_empty() {
             let ids: Vec<String> = blocked.iter().map(|e| py_str(g(e, "request_id"))).collect();
             return Err(Exit::msg(format!(
-                "[relay] STOP: 답이 필요한 **차단성** 요청이 있다 — {}\n  → {}/{PENDING_HITL} 의 해당 항목 `answer` 에 실제 사용자 답을 기록하라.\n  → 답의 존재는 승인이 아니다. 사용자의 재개 의사를 확인한 경우에만 --continue 하라.\n  → Codex 미해결 실패의 명시적 수동 복구 조건은 그대로 적용된다.",
+                "[relay] STOP: 답이 필요한 **차단성** 요청이 있다 — {}\n  → {}/{PENDING_HITL} 의 해당 항목 `answer` 에 실제 사용자 답을 기록하라.\n  → 답의 존재는 승인이 아니다. 사용자의 재개 의사를 확인한 경우에만 --continue 하라.\n  → 미해결 제어 결과(공급자 무관)의 명시적 수동 복구 조건은 그대로 적용된다.",
                 ids.join(", "),
                 relay_root(&a.repo_root)?
             )));
@@ -769,6 +769,19 @@ pub fn main(argv: &[String]) -> Res<i32> {
             &repo_root,
         ))
     };
-    let _lock = state_lock(&format!("{abs}/output/.relay-dispatch"), false)?;
+    let lock_path = format!("{abs}/output/.relay-dispatch");
+    // plan_26120919 D5 (2026-12-09 live): a read-only supervise step (no --apply) must run while a dispatch owns the
+    // workspace — that is exactly when a hung runner needs a heartbeat. It then observes in-flight contexts only (no
+    // decision record, no ledger save, no dispatch); with --apply, or when nobody holds the lock, the step owns it as before.
+    let supervise_read_only = argv.iter().any(|x| x == "--supervise-step" || x.starts_with("--supervise-step="))
+        && !argv.iter().any(|x| x == "--apply");
+    let _lock = match state_lock(&lock_path, false) {
+        Ok(l) => Some(l),
+        Err(_) if supervise_read_only => {
+            OBSERVE_ONLY_INFLIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        }
+        Err(e) => return Err(e),
+    };
     real_main(argv)
 }

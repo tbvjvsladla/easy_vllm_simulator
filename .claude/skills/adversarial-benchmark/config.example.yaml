@@ -20,7 +20,8 @@ serving:
 #                                     미지정 시 기본값의 단일 소유자 = rust/src/verdict.rs `TOLERANCE`(값을 여기 다시 적지 않는다).
 # realistic_fraction:                 # (선택) MBU 보정(batch=1 MoE 통상 0.25~0.4). expected_achievable = fraction × R_token.
 #                                     미지정 시 기본값의 단일 소유자 = rust/src/roofline.rs `REALISTIC_FRACTION`.
-reconciliation_cap: 3                 # 루브릭 못 충족 시 재탐색 루프 상한(소진→escalation/음성정직)
+# ※ 재탐색 루프의 횟수 상한 키는 없다(2026-12-09 · plan_26120919 · 횟수 cap 은퇴). 루프는 내용 신호로 멈춘다 —
+#   `scripts/bench_signals.sh stall` 의 bench 정체 판정(best-so-far 가 재현대역 초과 이득으로만 갱신 · 연속 무갱신 라운드 = bench_stall).
 
 # === 모델 (루프라인 입력) — 보통 serving config 에서 자동 해소 ===
 # model_path: /app/models/DeepSeek/DeepSeek-V4/DeepSeek-V4-Flash   # configs/<config>.yaml 의 model: 과 동일(미지정 시 거기서 읽음)

@@ -15,7 +15,9 @@
 //! verdict reported · K3 server answered with failures (exit 7, no certificate) · K4 β pass + `--publish-report`: a
 //! report and a lite-grade certificate with the same stem · K5 the publisher refuses a missing, out-of-vocabulary or
 //! non-pass verdict (exit 3) · K6 the exit status is derived from the raw verdict · K7 native serving requires
-//! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase.
+//! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase · K3b the cause of a ② (a blackbox
+//! thermal kill in the window = exit 9; an absent event source = `unresolved`) · K10 multi-endpoint lite (sequential and
+//! simultaneous; per-member raws, the aggregate, the argument contract).
 use crate::error::ErrorKind;
 
 use crate::bench_verify_support::{
@@ -126,7 +128,7 @@ pub fn main(repo_root: Option<&Path>, console: &mut dyn Console) -> Result<i32, 
         return Ok(1);
     }
     checks.print(
-        "[selftest_lite_gate] PASS — K1~K9(D1 연결거부 · ② · α 관측 · β lite 인증서 · 발행기 음성대조 · 종료코드 파생 · native 엔진 로그 · β/α raw 분리 · 캠페인 셀 phase)",
+        "[selftest_lite_gate] PASS — K1~K10(D1 연결거부 · ② · ② 사인(열벽 사살 9 · 원천 부재 unresolved) · α 관측 · β lite 인증서 · 발행기 음성대조 · 종료코드 파생 · native 엔진 로그 · β/α raw 분리 · 캠페인 셀 phase · 다중 엔드포인트)",
     )?;
     Ok(0)
 }
@@ -248,6 +250,132 @@ fn run_cases(
                 names_value(&sandbox.certs()),
             ]))
         },
+    )?;
+    clean_docs(sandbox);
+
+    // ── K3b ② 의 사인 판독 — 열벽 사살 vs 원천 부재 (plan_26120919 lane C) ────────────────────
+    //   the K3 raw: no node identity owner in the sandbox → no event source → server_failed stays, cause unresolved.
+    let raw = or_empty(raw_of(sandbox));
+    let death = or_empty(get(&raw, "server_death")?);
+    checks.check(
+        "K3b★ events 원천 부재 → server_failed·7 유지 · server_death.cause=unresolved · provenance=unresolved(추측 ✗)",
+        get_text(&raw, "lite_verdict", "server_failed")?
+            && get_text(&death, "cause", "unresolved")?
+            && get_text(&death, "provenance", "unresolved")?,
+        || death.repr(),
+    )?;
+    // the node identity owner slot (the source plane the lite launcher looks at · role_contract names it)
+    let identity = role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(sandbox.root()).join("node_identity.sh");
+    write_str(&identity, "#!/bin/bash\n# selftest stub — 노드 정체 소유자 자리(이 시험의 대상이 아니다)\necho main\n")?;
+    chmod(&identity, 0o755)?;
+    let events = sandbox.root().join("docs/logs/main/events/thermal.jsonl");
+    write_str(
+        &events,
+        "{\"ts\":\"2000-01-01T00:00:00Z\",\"kind\":\"thermal_kill\",\"mode\":\"armed\",\"soc_c\":99,\"model\":\"other-ctr\"}\n",
+    )?;
+    sandbox.set_env("SHIM_BENCH_MODE", "http500");
+    let run = sandbox.lite(&[])?;
+    let raw = or_empty(raw_of(sandbox));
+    let death = or_empty(get(&raw, "server_death")?);
+    checks.check(
+        "K3b 창 밖·다른 모델의 사살만 있으면 → server_failed·exit 7 · cause=no_thermal_kill_event",
+        run.status == 7
+            && get_text(&raw, "lite_verdict", "server_failed")?
+            && get_text(&death, "cause", "no_thermal_kill_event")?,
+        || -> Result<String, Raised> { Ok(tuple_text(vec![int(run.status), death.clone()])) },
+    )?;
+    sandbox.set_env("SHIM_THERMAL_KILL", &path_str(&events));
+    let run = sandbox.lite(&[])?;
+    sandbox.set_env("SHIM_THERMAL_KILL", "");
+    let raw = or_empty(raw_of(sandbox));
+    let death = or_empty(get(&raw, "server_death")?);
+    checks.check(
+        "K3b★ 측정 창 안 thermal_kill(model=이 컨테이너) → exit 9 · lite_verdict=thermal_kill · cause=thermal_kill(blackbox_event)",
+        run.status == 9
+            && get_text(&raw, "lite_verdict", "thermal_kill")?
+            && get_int(&raw, "lite_exit", 9)?
+            && get_text(&death, "cause", "thermal_kill")?
+            && get_text(&death, "provenance", "blackbox_event")?
+            && get_text(&death, "matched_identity", "fx-ctr")?
+            && read_lite_verdict_record(crate::campaign_record::CampaignField::Open(&raw)).is_some(),
+        || -> Result<String, Raised> {
+            Ok(tuple_text(vec![int(run.status), get(&raw, "lite_verdict")?, death.clone(), st(&crate::verify_fixture::tail(&run.stderr, 400))]))
+        },
+    )?;
+    let _ = std::fs::remove_file(&identity);
+    let _ = std::fs::remove_dir_all(sandbox.root().join("docs/logs"));
+
+    // ── K10 다중 엔드포인트(동시 기동 셀 · plan_26120919 §4) ─────────────────────────────────
+    const CFG_B: &str = "fx-lite-b";
+    write_str(
+        &sandbox.root().join(format!("output/single/configs/{CFG_B}.yaml")),
+        "model: /models/fx-org/FX-Lite-B-3B\nmax-model-len: 4096\n",
+    )?;
+    write_str(
+        &sandbox.root().join(format!("output/single/envs/.env.{CFG_B}")),
+        &format!("SERVING_PORT=18081\nSERVING_MODEL_NAME={CFG_B}\nCONTAINER_NAME=fx-ctr-b\nIMAGE_TAG=easy-vllm:9.8.7-cu130-wheel\n"),
+    )?;
+    let multi = |sandbox: &Sandbox, out: &str, extra: &[&str]| -> Result<crate::verify_fixture::TextRun, Raised> {
+        let mut argv = vec![
+            OsString::from("bash"),
+            sandbox.script("lite_bench.sh"),
+            OsString::from("cc-k10"),
+            OsString::from("--topology"),
+            OsString::from("single"),
+            OsString::from("--backend"),
+            OsString::from("openai"),
+            OsString::from("--out-dir"),
+            sandbox.root().join(out).into_os_string(),
+            OsString::from("--host-endpoint"),
+            OsString::from(format!("{CFG}=http://127.0.0.1:18080")),
+            OsString::from("--host-endpoint"),
+            OsString::from(format!("{CFG_B}=http://127.0.0.1:18081")),
+        ];
+        argv.extend(extra.iter().map(OsString::from));
+        sandbox.run(argv)
+    };
+    sandbox.set_env("SHIM_BENCH_MODE", "ok");
+    sandbox.set_env("SHIM_CLIENT_HEALTH", "200");
+    for (mode, extra) in [("sequential", &[][..]), ("simultaneous", &["--simultaneous"][..])] {
+        let out = format!("output/single/benchlog/k10_{mode}");
+        let run = multi(sandbox, &out, extra)?;
+        let agg = or_empty(load_json(&sandbox.root().join(&out).join("lite_aggregate_cc-k10.json")).unwrap_or(Record::Null));
+        let members = crate::verify_fixture::items_or_empty(get(&agg, "members")?)?;
+        let mut members_ok = members.len() == 2;
+        for member in &members {
+            members_ok &= get_text(member, "lite_verdict", "PASS")? && get_text(member, "provenance", "mock")?;
+        }
+        let raw_a = or_empty(load_json(&sandbox.root().join(&out).join(CFG).join(format!("lite_raw_{CFG}.json"))).unwrap_or(Record::Null));
+        let raw_b = or_empty(load_json(&sandbox.root().join(&out).join(CFG_B).join(format!("lite_raw_{CFG_B}.json"))).unwrap_or(Record::Null));
+        checks.check(
+            &format!("K10★ 다중 엔드포인트 {mode} → exit 0 · 멤버 raw 2(엔드포인트마다 동시성 1 lite) · 집계 PASS · provenance=mock"),
+            run.status == 0
+                && get_text(&agg, "lite_verdict", "PASS")?
+                && get_text(&agg, "mode", mode)?
+                && members_ok
+                && get_text(&raw_a, "lite_verdict", "PASS")?
+                && get_text(&raw_b, "lite_verdict", "PASS")?
+                && get_text(&raw_b, "config_name", CFG_B)?,
+            || -> Result<String, Raised> { Ok(tuple_text(vec![int(run.status), agg.clone(), st(&crate::verify_fixture::tail(&run.stdout, 600))])) },
+        )?;
+    }
+    sandbox.set_env("SHIM_BENCH_MODE", "http500");
+    let out = "output/single/benchlog/k10_fail";
+    let run = multi(sandbox, out, &["--simultaneous"])?;
+    let agg = or_empty(load_json(&sandbox.root().join(out).join("lite_aggregate_cc-k10.json")).unwrap_or(Record::Null));
+    checks.check(
+        "K10 멤버가 서버 실패면 집계 = server_failed · exit 7(최악 판정)",
+        run.status == 7 && get_text(&agg, "lite_verdict", "server_failed")?,
+        || -> Result<String, Raised> { Ok(tuple_text(vec![int(run.status), agg.clone()])) },
+    )?;
+    sandbox.set_env("SHIM_BENCH_MODE", "ok");
+    let one = sandbox.lite(&["--host-endpoint", &format!("{CFG}=http://127.0.0.1:18080")])?;
+    let lone_flag = sandbox.lite(&["--simultaneous"])?;
+    let with_report = multi(sandbox, "output/single/benchlog/k10_refused", &["--publish-report"])?;
+    checks.check(
+        "K10 인자 계약: CONFIG=URL 하나뿐 · 단일 모드의 --simultaneous · 다중 모드의 --publish-report → exit 2",
+        one.status == 2 && lone_flag.status == 2 && with_report.status == 2,
+        || tuple_text(vec![int(one.status), int(lone_flag.status), int(with_report.status)]),
     )?;
     clean_docs(sandbox);
 
@@ -613,17 +741,17 @@ fn run_cases(
     let cell_status = campaign.join("cells").join("k9").join("cell.status.json");
     let cell_state = state_of(&cell_status)?;
     let charges = or_default(
-        get(&or_empty(get(&cell_state, "reconciliation")?), "charges")?,
+        get(&or_empty(get(&cell_state, "lite_server_failed")?), "events")?,
         Record::Array(vec![]),
     );
     let cond = run.status == 7 && get_text(&state, "state", "failed")? && py_len(&charges)? == 1;
     checks.check(
-        "K9★ --campaign-cell + ② → exit 7 그대로 · bench phase failed · 셀 상태 writer 가 cap 차감 1",
+        "K9★ --campaign-cell + ② → exit 7 그대로 · bench phase failed · 셀 상태 writer 가 실패 입력 1건(lite_server_failed.events)",
         cond,
         || -> Result<String, Raised> { Ok(tuple_text(vec![
                 int(run.status),
                 get(&state, "state")?,
-                get(&cell_state, "reconciliation")?,
+                get(&cell_state, "lite_server_failed")?,
                 st(&crate::verify_fixture::tail(&run.stderr, 500)),
             ])) },
     )?;

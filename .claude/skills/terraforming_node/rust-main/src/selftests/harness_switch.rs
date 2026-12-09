@@ -1029,6 +1029,16 @@ fn supervision(c: &mut Checks) {
         &V::Null,
         &meta(&fx.claude),
     );
+    // The dispatch path records the observed runner exit (waitpid) on the attempt; the rotation guard needs it.
+    if let Some(V::Array(l)) = pv::get_mut(&mut doc, "attempts") {
+        if let Some(last) = l.last_mut() {
+            pv::set(
+                last,
+                "runner_exit",
+                pv::obj(vec![("observed", pv::s("waitpid")), ("code", pv::i(5))]),
+            );
+        }
+    }
     let ladder = vec![fx.claude.clone(), fx.codex.clone()];
     c.ck(
         "rotate=false → popup",
@@ -1126,7 +1136,7 @@ fn supervision(c: &mut Checks) {
         "capacity signal · not completed · recovery required",
         py_str(g(g(&result, "failure_evidence"), "signal")) == "provider_capacity"
             && py_str(g(&result, "status")) != "completed"
-            && rc::codex_recovery_requirement(&att).is_some(),
+            && rc::recovery_requirement(&att).is_some(),
         || dumps(&result),
     );
     let agent = pv::obj(vec![

@@ -580,7 +580,15 @@ fn budget_skip(root: &Path, node_dir: Option<&Path>, reason: &str, label: &str) 
     }
 }
 
-/// The declaration step of `run_trial()` (after the narrow watchdog starts, before the load): `Ok(Some(node_dir))` when a
+/// A standing node declaration: where, from what inputs, for how long.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declared {
+    pub node_dir: PathBuf,
+    pub inputs: BudgetInputs,
+    pub ttl_s: i64,
+}
+
+/// The declaration step of `run_trial()` (after the narrow watchdog starts, before the load): `Ok(Some(declared))` when a
 /// declaration stands and must be cleared after teardown.
 fn budget_declare_step(
     root: &Path,
@@ -588,7 +596,7 @@ fn budget_declare_step(
     candidate: ModelObject<'_>,
     label: &str,
     timeout: f64,
-) -> Result<Option<PathBuf>, SessionError> {
+) -> Result<Option<Declared>, SessionError> {
     if opts.no_budget {
         budget_skip(root, None, "no_budget_flag", label);
         return Ok(None);
@@ -670,28 +678,145 @@ fn budget_declare_step(
         budget_skip(root, Some(&node_dir), "declare_failed", label);
         return Ok(None);
     }
-    Ok(Some(node_dir))
+    Ok(Some(Declared {
+        node_dir,
+        inputs,
+        ttl_s,
+    }))
 }
 
-/// `_budget_clear(node_dir)`: a declaration outlives the container, then goes (a stale one would arm the next load).
-fn budget_clear(root: &Path, node_dir: &Path) {
-    let (ok, out) = budget_session(
-        root,
-        node_dir,
-        &["clear-budget".into(), "--now".into(), now_iso()],
-    );
-    err(&format!(
-        "[trial] 예산 회수: {}\n",
-        if out.is_empty() {
-            if ok {
-                "ok"
-            } else {
-                "실패"
-            }
-        } else {
-            &out
+/// The share label of a trial: the budget label reduced to the share charset (`[A-Za-z0-9._-]`, ≤ 64).
+pub fn share_label(budget_label: &str) -> String {
+    budget_label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
+        .take(64)
+        .collect()
+}
+
+/// The `share declare` argument vector of a trial (plan_26120919 B2): the model's share on this node — weights from the
+/// checkpoint formula, KV = the candidate's clamp, host side and its source from the single owner (`share defaults`).
+#[allow(clippy::too_many_arguments)]
+pub fn share_declare_args(
+    label: &str,
+    container: &str,
+    port: i64,
+    inputs: &BudgetInputs,
+    host_side: (&str, &str),
+    manifest: &Path,
+    ttl_s: i64,
+    now: &str,
+) -> Vec<OsString> {
+    let mut a: Vec<OsString> = [
+        "share",
+        "declare",
+        "--label",
+        label,
+        "--container",
+        container,
+        "--weights-mib",
+        &inputs.weights_mib.to_string(),
+        "--weights-source",
+        "formula:checkpoint_bytes/tp",
+        "--kv-mib",
+        &inputs.kv_mib.to_string(),
+        "--host-side-mib",
+        host_side.0,
+        "--host-side-source",
+        host_side.1,
+        "--mem-total-mib",
+        &inputs.mem_total_mib.to_string(),
+        "--ttl-s",
+        &ttl_s.to_string(),
+        "--port",
+        &port.to_string(),
+        "--now",
+        now,
+        "--manifest",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    a.push(manifest.as_os_str().to_owned());
+    a
+}
+
+fn share_default(root: &Path, field: &str) -> Option<String> {
+    let mut cmd = Command::new("bash");
+    cmd.arg(blackbox_session_path(root))
+        .args(["share", "defaults", "--field", field]);
+    let (code, out, _) = bounded(&mut cmd, BUDGET_CALL_SECONDS).ok()?;
+    let text = String::from_utf8_lossy(&out).trim().to_string();
+    (code == Some(0) && !text.is_empty()).then_some(text)
+}
+
+/// The share step (right after the node declaration, before the load). `Ok(Some(label))` = a share stands and is cleared
+/// after teardown; `Ok(None)` = no share (no declaration, or no manifest to read the node floor from — recorded loudly:
+/// a trip then stays unresolved and kills every serving, the safe direction). A refused share (the split does not hold
+/// with the co-resident models: `vram_infeasible`) stops the trial before the load.
+fn share_declare_step(
+    root: &Path,
+    opts: &SessionOpts,
+    declared: Option<&Declared>,
+    label: &str,
+    container: &str,
+    port: i64,
+) -> Result<Option<String>, SessionError> {
+    let Some(d) = declared else {
+        return Ok(None);
+    };
+    let Some(manifest) = opts.manifest.as_deref() else {
+        err("[trial] ⚠ 모델 몫 선언 생략: --manifest 가 없어 노드 바닥을 읽을 수 없다 — 트립 귀속은 unresolved(전부 사살)로 남는다.\n");
+        return Ok(None);
+    };
+    let (Some(hs), Some(hs_src)) = (
+        share_default(root, "host_side_mib"),
+        share_default(root, "host_side_source"),
+    ) else {
+        return Err(SessionError::Stop {
+            status: 1,
+            text: "[trial] FAIL: host_side 선언값을 blackbox_session(share defaults)에서 읽지 못했다 — 숫자를 여기 다시 적지 않는다\n".into(),
+        });
+    };
+    let label = share_label(label);
+    let args = share_declare_args(&label, container, port, &d.inputs, (&hs, &hs_src), manifest, d.ttl_s, &now_iso());
+    let mut cmd = Command::new("bash");
+    cmd.arg(blackbox_session_path(root)).args(&args[..2]).arg("--node-dir").arg(&d.node_dir).args(&args[2..]);
+    let (ok, out) = match bounded(&mut cmd, BUDGET_CALL_SECONDS) {
+        Ok((code, mut o, e)) => {
+            o.extend_from_slice(&e);
+            (code == Some(0), String::from_utf8_lossy(&o).trim().to_string())
         }
-    ));
+        Err(reason) => (false, reason),
+    };
+    err(&format!("[trial] 모델 몫 선언: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
+    if !ok {
+        return Err(SessionError::Stop {
+            status: 1,
+            text: format!("[trial] STOP: 모델 몫이 서지 않았다(vram_infeasible 또는 선언 거부) — 로드는 시작하지 않았다(분할 재선언은 사람): {out}\n"),
+        });
+    }
+    Ok(Some(label))
+}
+
+/// `share release` after teardown (plan_26120919 B3, idempotent): the trial's share goes, and the node declaration goes
+/// only when no co-resident model's share remains — a trial must not unprotect the models still serving on the node.
+fn share_release(root: &Path, node_dir: &Path, label: &str) {
+    let mut cmd = Command::new("bash");
+    cmd.arg(blackbox_session_path(root)).args(["share", "release", "--node-dir"]).arg(node_dir).args([
+        "--label",
+        label,
+        "--now",
+        &now_iso(),
+    ]);
+    let (ok, out) = match bounded(&mut cmd, BUDGET_CALL_SECONDS) {
+        Ok((code, mut o, e)) => {
+            o.extend_from_slice(&e);
+            (code == Some(0), String::from_utf8_lossy(&o).trim().to_string())
+        }
+        Err(reason) => (false, reason),
+    };
+    err(&format!("[trial] 몫·예산 회수: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
 }
 
 /// `run_trial(...)` for the real docker path. `candidate` is the loaded candidate; the result is the measured record.
@@ -834,7 +959,6 @@ pub(crate) fn run_session_with_candidate(
     }
 
     let fields = candidate.value().mapping("get")?;
-    let mut warnings = Vec::new();
     let docker_cmd = docker_cmd_for(
         fields,
         &DockerOptions {
@@ -847,11 +971,7 @@ pub(crate) fn run_session_with_candidate(
             max_jobs: Some(opts.max_jobs.unwrap_or(4)),
             nas_container_root: opts.nas_container_root.as_deref(),
         },
-        &mut warnings,
     )?;
-    for warning in warnings {
-        err(&warning);
-    }
     audit_fields(fields, &docker_cmd)?;
     let command = docker_cmd;
 
@@ -879,6 +999,17 @@ pub(crate) fn run_session_with_candidate(
             return Err(stop);
         }
     };
+    // The model's share (plan_26120919 B2) — after the node declaration, before the load; cleared after teardown.
+    let share = match share_declare_step(&root, opts, budget.as_ref(), &budget_label, container, port) {
+        Ok(s) => s,
+        Err(stop) => {
+            stop_memwatch(watchdog);
+            if let Some(d) = &budget {
+                share_release(&root, &d.node_dir, &share_label(&budget_label));
+            }
+            return Err(stop);
+        }
+    };
     let outcome = session_body(
         candidate.value(),
         &command,
@@ -890,13 +1021,15 @@ pub(crate) fn run_session_with_candidate(
         &log_path,
     );
 
-    // Always: container teardown, watchdog stop (PID based), page-cache drop, then the budget clear (after teardown: the
+    // Always: container teardown, watchdog stop (PID based), page-cache drop, then the share release (node declaration with the last share) (after teardown: the
     // declaration covers the load, so it outlives the container).
     docker_teardown(container);
     stop_memwatch(watchdog);
     drop_caches_best_effort();
-    if let Some(node_dir) = &budget {
-        budget_clear(&root, node_dir);
+    if let Some(d) = &budget {
+        // the share (when one stands) and the node declaration — the latter only with the node's last share (B3)
+        let label = share.clone().unwrap_or_else(|| share_label(&budget_label));
+        share_release(&root, &d.node_dir, &label);
     }
 
     let body = outcome?;
@@ -1139,6 +1272,80 @@ mod tests {
         std::fs::write(plane.join(BLACKBOX_SESSION), "echo 7200\n").unwrap();
         assert_eq!(budget_ttl_floor_s(&dir).ok(), Some(7200));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_share_label_and_arguments_are_derived() {
+        assert_eq!(share_label("trial03-Qwen/Qwen3 4B"), "trial03-Qwen_Qwen3_4B");
+        assert_eq!(share_label(&"x".repeat(80)).len(), 64);
+        let inputs = BudgetInputs { mem_total_mib: 124_608, weights_mib: 8192, kv_mib: 12_288, overhead_mib: 1 };
+        let a: Vec<String> = share_declare_args("l", "c", 8001, &inputs, ("6144", "measured:t"), Path::new("/m.yaml"), 600, "T")
+            .into_iter()
+            .map(|o| o.into_string().unwrap())
+            .collect();
+        assert_eq!(&a[..2], ["share", "declare"]);
+        let at = |k: &str| a[a.iter().position(|x| x == k).unwrap() + 1].clone();
+        assert_eq!(
+            (at("--weights-mib"), at("--kv-mib"), at("--host-side-mib"), at("--host-side-source"), at("--manifest")),
+            ("8192".into(), "12288".into(), "6144".into(), "measured:t".into(), "/m.yaml".into())
+        );
+        assert!(at("--weights-source").starts_with("formula:"));
+    }
+
+    #[test]
+    fn the_share_step_declares_through_the_launcher_and_a_refusal_stops_before_the_load() {
+        let dir = std::env::temp_dir().join(format!("rts-share-{}", std::process::id()));
+        let plane = role_contract::repo_input::NODE_BLACKBOX_SOURCE.at(&dir);
+        std::fs::create_dir_all(&plane).unwrap();
+        let log = dir.join("argv.log");
+        // stand-in launcher: records argv; `share defaults` answers; `share declare` answers by $REFUSE
+        std::fs::write(
+            plane.join(BLACKBOX_SESSION),
+            format!(
+                "echo \"$*\" >> {log}\ncase \" $* \" in *' --field host_side_mib '*) echo 6144;; *' --field host_side_source '*) echo measured:t;; *' share declare '*) [ -f {refuse} ] && {{ echo split refused >&2; exit 1; }};; esac\nexit 0\n",
+                log = log.display(),
+                refuse = dir.join("refuse").display()
+            ),
+        )
+        .unwrap();
+        let declared = Declared {
+            node_dir: PathBuf::from("/n"),
+            inputs: BudgetInputs { mem_total_mib: 124_608, weights_mib: 8192, kv_mib: 12_288, overhead_mib: 1 },
+            ttl_s: 600,
+        };
+        let opts = SessionOpts { manifest: Some(PathBuf::from("/m.yaml")), ..SessionOpts::default() };
+        // no node declaration → no share; no manifest → no share (loud)
+        assert_eq!(share_declare_step(&dir, &opts, None, "trial01-m", "c", 8001).ok(), Some(None));
+        assert_eq!(share_declare_step(&dir, &SessionOpts::default(), Some(&declared), "trial01-m", "c", 8001).ok(), Some(None));
+        let got = share_declare_step(&dir, &opts, Some(&declared), "trial01-m", "vllm_trial01", 8001).ok().flatten();
+        assert_eq!(got.as_deref(), Some("trial01-m"));
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let decl = calls.lines().find(|l| l.starts_with("share declare --node-dir /n ")).expect(&calls);
+        assert!(decl.contains("--label trial01-m --container vllm_trial01"), "{decl}");
+        assert!(decl.contains("--host-side-mib 6144 --host-side-source measured:t"), "{decl}");
+        share_release(&dir, Path::new("/n"), "trial01-m");
+        assert!(std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("share release --node-dir /n --label trial01-m --now ")));
+        std::fs::write(dir.join("refuse"), "").unwrap();
+        assert!(matches!(
+            share_declare_step(&dir, &opts, Some(&declared), "trial01-m", "c", 8001),
+            Err(SessionError::Stop { status: 1, ref text }) if text.contains("vram_infeasible")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_session_declares_the_share_before_the_load_and_clears_it_after_teardown() {
+        // The order is the contract: node declaration → share → load (session_body) → teardown → share release (B3: the
+        // node declaration goes only with the last share — no unconditional clear-budget after the load).
+        let src = include_str!("run_trial_session.rs");
+        let body = &src[src.find("fn run_session_with_candidate(").unwrap()..];
+        let body = &body[..body.find("\nstruct Body").unwrap()];
+        let pos = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("{needle} missing"));
+        assert!(pos("budget_declare_step(") < pos("share_declare_step("));
+        assert!(pos("share_declare_step(") < pos("let outcome = session_body("));
+        let teardown = pos("let outcome = session_body(") + body[pos("let outcome = session_body(")..].find("docker_teardown(container)").unwrap();
+        assert!(teardown < body.rfind("share_release(&root").unwrap());
+        assert!(!body.contains("budget_clear(&root"), "no unconditional clear-budget in the session");
     }
 }
 

@@ -5,6 +5,7 @@
 //! node-id resolver behind `scripts/node_blackbox/node_identity.sh`.
 //!
 //! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
+pub mod attribution;
 pub mod clock;
 pub mod common;
 pub mod daemon;

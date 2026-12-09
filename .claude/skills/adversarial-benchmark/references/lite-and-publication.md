@@ -18,11 +18,28 @@
   메인 5지표 N/A 없음(임계값 없음). 불통과 ① `measurement_path_failed`(측정 뒤 호스트 평면 health 200 인데 **클라이언트가 도는 평면**
   에서 미도달 = D1 · 요청 성공인데 지표 N/A · 결과 파일 없이 클라이언트 실패) → exit 6 · 하네스 수리. ② `server_failed`(호스트 평면도
   미응답 = 측정 중 서버 사망 · 결과 파일이 실패 요청·빈 출력 · `Initial test run failed` 가 연결 오류 없이 난 경우) → exit 7 · upstream·
-  explorer 재발동 **제안**(2026-09-29 `plan_26092923_58_27` 배선: 셀 기록 사유 `lite_server_failed` · 캠페인 셀 cap 차감 1 · `reentry: proposed` · explorer cap = `--cap` − 차감 · 실행은 사람 승인). 종료코드는 raw 판정에서 **파생**한다(단일 권위). native 평면은 서버 로그를 `--engine-log` 로 선언한다
+  explorer 재발동 **제안**(2026-09-29 `plan_26092923_58_27` 배선 · 2026-12-09 `plan_26120919` 재정의: 셀 기록 사유 `lite_server_failed` · 캠페인 셀 실패 입력 기록 · 같은 실패 지문이 아니면 `reentry: proposed` · 실행은 사람 승인). 종료코드는 raw 판정에서 **파생**한다(단일 권위). native 평면은 서버 로그를 `--engine-log` 로 선언한다
   (**필수** — 없으면 `lite_bench`·`sweep_bench` 모두 exit 2 · 2026-09-29 전에는 조용히 ① 이었고 native full 스윕이 GuideLLM 에 못 들어갔다). β(`--publish-report`)의 raw 는 `--out-dir` 미지정 시 `benchlog/lite_publish/<config>_<UTC>/` 에 따로 둔다(α 가 덮지 않는다). 행동은 진입 경로가 정한다 — **α 자동 핸드오프 = 기록·보고만**(리포트·인증서 ✗ · 재빌드 ✗) ·
   **β lite-only 셀** `--publish-report` = 리포트(판정과 무관) + PASS 일 때만 **lite 등급 인증서**(`publish_benchmark_record.sh --lite-raw-json`) ·
   **γ 강등 셀** = sweep 경로가 index.lite 의 판정 PASS 에서 lite 등급 인증서. lite 등급 인증서는 hint 발행 자격의 근거이고(completion_gate
   `HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE`) 성능 완료의 근거가 아니다(`CERTIFICATE_GRADE_NOT_FULL`).
+- **② 의 사인 판독 — 열벽 사살 ≠ 서버 응답 실패(2026-12-09 · `plan_26120919` lane C)**: judge 가 `server_failed` 를 내면 `lite_bench` 가
+  `bench_signals.sh server-death --raw <raw> --events-dir docs/logs/<node_id>/events`(node_id = `node_identity.sh --resolve` · 경로 규약
+  `terraforming_node` `references/blackbox/logs_plane.md`)로 블랙박스 이벤트를 대조한다. 측정 창(raw `measured_utc`~`measured_end_utc` —
+  기록 시각이며 판정에 현재 시각을 쓰지 않는다) 안의 `thermal_kill{soc_c,model,…}`(dry-run 제외) 의 `model` 이 raw `kill_identities`
+  (컨테이너 이름·config·served model 이름) 중 하나면 `lite_verdict=thermal_kill` · exit **9** · raw `server_death{cause: thermal_kill,
+  provenance: blackbox_event, event}` 다. 열벽 사살은 **하네스 PASS · 서빙 FAIL**(음성정직)이고 재발동 제안 대상이 아니며 셀 사유는
+  `lite_thermal_kill`(classify_cell), 저부하 재시도는 새 attempt(사람 승인)다. 창 안 사살이 없으면 `cause: no_thermal_kill_event`
+  (7 유지), events 원천이 없거나(노드 정체 미해소 · 파일 0) 창 안 `thermal_kill` 에 `model` 이 없으면 `cause: unresolved` ·
+  `provenance: unresolved` 로 7 을 유지한다(**추측 ✗**). sweep_bench 도 9 를 그대로 전달한다(GuideLLM 미진입).
+- **다중 엔드포인트(동시 기동 셀 · 2026-12-09 · `plan_26120919` §4)**: `lite_bench.sh <셀> --host-endpoint CFG_A=URL --host-endpoint CFG_B=URL …`
+  (모델당 하나 · 둘 이상) 이면 멤버마다 단일 lite 를 `<out-dir>/<CFG>/` 에 돌린다. 부하는 엔드포인트마다 단일 lite 와 같다(동시성 1 ·
+  in 512 / out 128 · ignore-eos). 기본 순차(모델별 lite) · `--simultaneous` = 전 엔드포인트 동시(동시 lite). 멤버 raw 가 판정의
+  단일 권위이고 `bench_signals.sh lite-aggregate` 가 `lite_aggregate_<셀>.json`(멤버별 판정·gen tok/s·provenance + 최악 판정 ·
+  합산 gen tok/s 와 그 출처 — 순차 합은 동시 처리량이 아니라고 적는다)을 낸다. 종료 = 집계 판정의 lite 종료(우선순위
+  measurement_path_failed 6 > server_failed 7 > thermal_kill 9 > PASS 0 · raw 부재 = 6). Native 멤버 입력은 `--engine-log CFG=PATH`·
+  `--native-run-id CFG=ID`·`--native-process-id CFG=ID`. 이 모드는 `--publish-report`·`--campaign-cell` 을 받지 않는다(멤버별 이름 밀림·이중
+  기록) — 동시 셀의 기록은 `campaign_init --identity` 가 한다. 단일 `--host-endpoint URL` 은 종전 그대로다.
 - **엔진 로그 머리·꼬리 캡처 · 수락 길이(2026-10-06 · hint factcheck F1/F2/F5)**: `lite_engine_<config>.log` 는 꼬리(`tail -800`)라
   기동 배너·NCCL env 되읊음이 창 밖일 수 있다 → 같은 자리에 머리 600줄 `lite_engine_head_<config>.log` 를 함께 남기고 raw 에
   `engine_log_head`·`engine_log_head_lines` 로 적는다(그 전 측정분에는 없다 — 소비자는 부재를 "배너 미관측" 으로 정직 표기). warm 레그의
@@ -47,10 +64,12 @@
 - **down 시나리오**: "테스트만 하고 down" 케이스도 serve → **lite 수행** → 결과 표시 → down(라이브 엔드포인트가 있는 동안 측정).
   용처 매뉴얼은 생략(recipe-explorer 소관).
 - **lite ② 캠페인 셀 기록(workflow.md §실패 라우팅에서 이동)**: 셀 기록 사유 `lite_server_failed`는 classify_cell 이 이번 셀 lite raw 에서 읽는다.
-  캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `reconciliation.charges[]` 1건(멱등 · 키 = raw measured_utc)과
-  `reentry: proposed` 를 적고 `--resume-brief` 가 "재발동 대기"로 올린다. explorer 는 같은 셀에서 cap = `--cap` − 차감 수로 돌며
-  소진되면 트라이얼 없이 Model-C 로 간다. 사람 결정은 `--reentry-decide` 로 기록하고 진행을 막지 않는다. cap 값의 소유는 explorer 뿐이고
-  셀 상태는 몇 번 썼나만 든다. α 서빙 직후 자동 핸드오프는 기록·보고만 한다(2026-09-29 `plan_26092923_58_27`).
+  캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `lite_server_failed.events[]` 1건(멱등 · 키 = raw measured_utc)에 lite 가 잰
+  served input(셀 lockset 의 knobs · explorer 지문 선언 `EXPLORER_KNOBS` · `served_input_digest`)을 적는다. 같은 served input 이 다시 ② 로
+  실패하면 **같은 실패 지문**(`same_failure_fingerprint: true` · `stop_reason: fingerprint_recurrence`)이라 재발동 제안을 새로 열지 않고
+  `--resume-brief` 가 정지로 올린다. 다른 입력이면 `reentry: proposed` 를 적고 "재발동 대기"로 올린다. explorer 는 그 셀의 실패 입력과 같은
+  후보로는 수렴하지 않는다(정지 `fingerprint_recurrence`). 횟수 차감·cap 은 없다(2026-12-09 `plan_26120919` 레인 A). 사람 결정은
+  `--reentry-decide` 로 기록하고 진행을 막지 않는다. α 서빙 직후 자동 핸드오프는 기록·보고만 한다.
 - **경량 리포트 발행(`--publish-report` · 2026-09-14 · `plan_26091407` §4.5 · 사용자 결정 Q4·Q10)**: lite 만 잰 셀도 hint 를
   낸다. 그 hint(`hint_map_only`)가 바인딩할 문서를 `lite_bench.sh <config> … --publish-report` 의 종결부가
   `render_report.sh --lite-only --lite-raw-json <raw>` 로 발행한다 — `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`

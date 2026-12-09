@@ -219,7 +219,6 @@ fn documented_subcommands_and_long_options() {
                 "--mock-profile",
                 "--run-id",
                 "--topic",
-                "--cap",
                 "--image",
             ],
         ),

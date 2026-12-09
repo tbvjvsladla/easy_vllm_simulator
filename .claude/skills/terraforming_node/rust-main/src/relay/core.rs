@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 pub const PENDING_HITL: &str = "pending_hitl.json";
 pub const RUNNER_UNAVAILABLE: &str = "RUNNER_UNAVAILABLE";
+/// The notice every surfaced HITL entry carries (plan_26120919 D3): an answer is a recorded human decision, not an authority.
+pub const ANSWER_NOT_AUTHORITY: &str = "answer != authority: recording an answer grants no tool permission and does not by itself authorize a replay; only an explicit --continue --apply --resume <session_id|new> after the human decision resumes";
 pub const DEFAULT_CAPABILITIES: [&str; 5] = ["read", "execute", "edit", "write", "search"];
 pub const DEFAULT_LADDER: [&str; 1] = ["sonnet"];
 pub const CONTEXT_KINDS: [&str; 2] = ["build", "cell"];
@@ -235,6 +237,15 @@ pub fn load_ledger(path: &str) -> Res<StoredJson> {
 
 use libc::{flock, LOCK_EX, LOCK_NB, LOCK_UN};
 
+/// Set when a read-only `--supervise-step` runs while another relay process owns the workspace dispatch lock: in-flight
+/// contexts are then observed (heartbeat) but never decided, saved or dispatched — their owner holds the ledger in memory.
+pub static OBSERVE_ONLY_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a supervise step must leave this ledger to its live owner and only observe it.
+pub fn observe_only(doc: &V, workspace_owned_elsewhere: bool) -> bool {
+    workspace_owned_elsewhere && truthy(g(doc, "inflight"))
+}
+
 /// `state_lock(path)`: an exclusive `flock` on `<path>.lock` held while the returned guard lives.
 pub struct StateLock(std::fs::File);
 impl Drop for StateLock {
@@ -341,6 +352,12 @@ pub fn reached_sub(att: &V) -> bool {
     truthy(g(att, "session_id")) || truthy(g(att, "status")) || truthy(g(att, "budget_outcome"))
 }
 
+/// A runner rotation (the runner never started the task): it changes who runs, so the stall and budget counters skip it
+/// (plan_26120919 D2 · 회전 ≠ 예산 사건). A container is not a runner process and never appears here.
+pub fn rotation_event(att: &V) -> bool {
+    is(g(att, "end_reason"), "runner_unavailable") && !pv::is_true(g(att, "execution_started"))
+}
+
 pub fn attempts(doc: &V) -> &[V] {
     items(g(doc, "attempts"))
 }
@@ -389,15 +406,20 @@ pub fn provider_of(runner: &V) -> String {
     }
 }
 
-pub fn codex_recovery_requirement(att: &V) -> Option<V> {
-    let provider = if truthy(g(att, "provider")) {
+/// The human recovery an attempt's outcome requires before anything replays it (plan_26120919 D3 · H generalized).
+///
+/// An interrupted process and a permission denial of an unfinished run are provider-neutral: whoever ran it, the effects in the
+/// unknown window are not known, so no provider replays blindly. The catch-all `control_failure` (an unclassified non-completed
+/// control outcome) stays the Codex control contract's own reading — the other providers' unclassified outcomes keep their
+/// existing routes (budget, no report, runner rotation).
+pub fn recovery_requirement(att: &V) -> Option<V> {
+    let provider_v = if truthy(g(att, "provider")) {
         g(att, "provider")
     } else {
         g(g(att, "runner"), "provider")
     };
-    if !is(provider, "codex_cli") {
-        return None;
-    }
+    let codex = is(provider_v, "codex_cli");
+    let provider = if truthy(provider_v) { provider_v.clone() } else { s("unknown") };
     let codes = g(att, "reason_codes");
     let evidence = g(att, "failure_evidence");
     let raw = g(att, "raw_exit_code");
@@ -435,8 +457,10 @@ pub fn codex_recovery_requirement(att: &V) -> Option<V> {
             && !pv::is_true(g(att, "execution_started")))
     {
         return None;
-    } else {
+    } else if codex {
         "control_failure"
+    } else {
+        return None;
     };
     let signal = if truthy(g(evidence, "signal")) {
         g(evidence, "signal").clone()
@@ -445,7 +469,7 @@ pub fn codex_recovery_requirement(att: &V) -> Option<V> {
     };
     Some(obj(vec![
         ("kind", s(kind)),
-        ("provider", s("codex_cli")),
+        ("provider", provider),
         ("attempt", g(att, "attempt").clone()),
         ("dispatch_id", g(att, "dispatch_id").clone()),
         ("signal", signal),
@@ -456,7 +480,7 @@ pub fn codex_recovery_requirement(att: &V) -> Option<V> {
 pub fn end_reason(att: &V) -> &'static str {
     let codes = g(att, "reason_codes");
     let (control, sub) = (g(att, "control_status"), g(att, "status"));
-    let recovery = codex_recovery_requirement(att);
+    let recovery = recovery_requirement(att);
     if let Some(r) = &recovery {
         if is(g(r, "kind"), "process_interrupted") {
             return "process_interrupted";
@@ -529,7 +553,7 @@ pub fn require_resume(declared: Option<&str>, last: &V) -> Res<String> {
 pub fn budget_floor(doc: &V) -> i64 {
     attempts(doc)
         .iter()
-        .filter(|a| truthy(g(a, "max_turns_allocated")) && reached_sub(a))
+        .filter(|a| truthy(g(a, "max_turns_allocated")) && reached_sub(a) && !rotation_event(a))
         .map(|a| pv::int(g(a, "max_turns_allocated")).unwrap_or(0))
         .max()
         .unwrap_or(0)
@@ -700,7 +724,7 @@ pub fn continuation_budget_preview(
 }
 
 pub fn stalled_attempts(doc: &V) -> i64 {
-    let atts: Vec<&V> = attempts(doc).iter().filter(|a| reached_sub(a)).collect();
+    let atts: Vec<&V> = attempts(doc).iter().filter(|a| reached_sub(a) && !rotation_event(a)).collect();
     let mut n = 0;
     let mut phase: Option<V> = None;
     for att in atts.iter().rev() {
@@ -800,6 +824,23 @@ pub struct Out {
     pub stderr: String,
 }
 
+thread_local! {
+    /// Called with the child pid right after a [`run`] spawn (before the wait): the runner-process observation of a dispatch.
+    static SPAWNED: RefCell<Option<Box<dyn FnMut(u32)>>> = const { RefCell::new(None) };
+}
+
+/// [`run`] with `on_spawn(pid)` called after the spawn and before the wait (the caller records the runner process).
+pub fn run_observed(
+    argv: &[String],
+    cwd: Option<&str>,
+    on_spawn: Box<dyn FnMut(u32)>,
+) -> std::io::Result<Out> {
+    SPAWNED.with(|hook| *hook.borrow_mut() = Some(on_spawn));
+    let out = run(argv, cwd, None, false);
+    SPAWNED.with(|hook| *hook.borrow_mut() = None);
+    out
+}
+
 /// `subprocess.run(argv, capture_output=True, text=True, cwd=..., input=...)`; `Err` = the program could not start.
 pub fn run(
     argv: &[String],
@@ -824,6 +865,11 @@ pub fn run(
         Stdio::inherit()
     });
     let mut child = cmd.spawn()?;
+    SPAWNED.with(|hook| {
+        if let Some(f) = hook.borrow_mut().as_mut() {
+            f(child.id());
+        }
+    });
     if let Some(t) = input {
         let mut si = child.stdin.take().unwrap();
         let data = t.as_bytes().to_vec();
@@ -1659,6 +1705,30 @@ pub fn denial_block(result: &V) -> V {
     }
 }
 
+/// The denial record of an attempt for every provider (plan_26120919 D3): whether the control plane saw a denial, and how many
+/// denied calls the provider itself reported. A provider that reports no count (Codex events carry a denial, not a list)
+/// leaves `reported_count` null with `count_source: unreported` — an unreported count is never written as 0.
+pub fn denial_record(result: &V, provider: &V) -> V {
+    let denied = pv::contains_str(g(result, "reason_codes"), "PERMISSION_DENIED");
+    let block = denial_block(result);
+    let listed = pv::st(&block).map(|b| b.lines().filter(|l| l.starts_with("  - ")).count() as i64);
+    let (count, source) = if is(provider, "codex_cli") {
+        (V::Null, "unreported")
+    } else if let Some(n) = listed.filter(|n| *n > 0) {
+        (pv::i(n), "provider_reported")
+    } else if !denied {
+        (pv::i(0), "provider_reported")
+    } else {
+        (V::Null, "unreported")
+    };
+    obj(vec![
+        ("denied", V::Bool(denied)),
+        ("reported_count", count),
+        ("count_source", s(source)),
+        ("provider", if truthy(provider) { provider.clone() } else { V::Null }),
+    ])
+}
+
 #[derive(Clone)]
 pub struct AttemptMeta {
     pub resume_declared: V,
@@ -1794,6 +1864,7 @@ pub fn record_attempt(
         ("control_status", g(result, "status").clone()),
         ("reason_codes", or_list(g(result, "reason_codes"))),
         ("permission_denials", denial_block(result)),
+        ("denial_record", denial_record(result, g(&m.runner, "provider"))),
         ("status", g(&report, "status").clone()),
         ("phase", g(&report, "phase").clone()),
         ("context_id_reported", g(&report, "context_id").clone()),
@@ -1833,7 +1904,7 @@ pub fn record_attempt(
     ]);
     let er = end_reason(&att);
     set(&mut att, "end_reason", s(er));
-    if let Some(r) = codex_recovery_requirement(&att) {
+    if let Some(r) = recovery_requirement(&att) {
         set(&mut att, "recovery_required", r);
     }
     set(doc, "context_id", s(context_id));
@@ -1947,9 +2018,10 @@ fn surface_requests_unlocked(
             V::Null
         };
         let mut prompt = format!(
-            "Codex execution remains unresolved ({}; signal={}). Inspect the preserved outcome and effects. Record the human recovery decision in answer, then explicitly use --continue --apply --resume <session_id|new>. A signal does not identify who stopped the process, and this answer grants no additional tool permissions.",
+            "Execution remains unresolved ({}; signal={}; provider={}). Inspect the preserved outcome and effects. Record the human recovery decision in answer, then explicitly use --continue --apply --resume <session_id|new>. A signal does not identify who stopped the process, and this answer grants no additional tool permissions.",
             py_str(g(recovery, "kind")),
-            py_str(g(recovery, "signal"))
+            py_str(g(recovery, "signal")),
+            py_str(g(recovery, "provider"))
         );
         if truthy(g(&hitl, "needed")) {
             prompt += &format!("\nSub request: {}", py_str(g(&hitl, "prompt")));
@@ -2021,6 +2093,13 @@ fn surface_requests_unlocked(
         kept.push(e.clone());
         entry = Some(e);
     }
+    // H generalized (plan_26120919 D3): every surfaced request — recovery, crash, sub HITL, any provider — carries the same
+    // notice that an answer records a human decision and is not an authority (no permission, no replay by itself).
+    for e in kept.iter_mut() {
+        if !has(e, "authority_notice") {
+            set(e, "authority_notice", s(ANSWER_NOT_AUTHORITY));
+        }
+    }
     set(&mut doc, "pending", V::Array(sort_pending(kept)));
     atomic_json(&path, &doc)?;
     Ok(entry.map(|_| path))
@@ -2042,7 +2121,7 @@ pub fn pending_for(repo_root: &str, context_id: &V) -> Res<Vec<V>> {
 }
 
 pub fn dispatch_crash(att: &V, report: &V) -> V {
-    let recovery = codex_recovery_requirement(att);
+    let recovery = recovery_requirement(att);
     if recovery.is_none()
         && truthy(report)
         && (is(g(att, "control_status"), "completed")
@@ -2071,7 +2150,7 @@ pub fn last_attempt(doc: &V) -> Option<&V> {
 pub fn ensure_recovery_pending(repo_root: &str, doc: &V) -> Res<Vec<V>> {
     let mut pending = pending_for(repo_root, g(doc, "context_id"))?;
     let last = last_attempt(doc).filter(|a| truthy(a));
-    let recovery = last.and_then(codex_recovery_requirement);
+    let recovery = last.and_then(recovery_requirement);
     if let (Some(recovery), Some(last)) = (recovery, last) {
         if !pending
             .iter()
@@ -2604,9 +2683,9 @@ pub fn continuation_stop_reasons(
     }
     let mut reasons = vec![];
     if let Some(latest) = last_attempt(doc) {
-        if truthy(latest) && codex_recovery_requirement(latest).is_some() && !allow_control_recovery
+        if truthy(latest) && recovery_requirement(latest).is_some() && !allow_control_recovery
         {
-            reasons.push("unresolved Codex control outcome requires a human answer and explicit manual resume".into());
+            reasons.push("unresolved control outcome (any provider) requires a human answer and explicit manual resume".into());
         }
     }
     let Some(index) = attempts(doc).iter().rposition(reached_sub) else {
@@ -2766,7 +2845,7 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
         );
     }
     let lastatt = atts.last().unwrap();
-    if let Some(recovery) = codex_recovery_requirement(lastatt) {
+    if let Some(recovery) = recovery_requirement(lastatt) {
         let deferred = g(doc, "capacity_deferred");
         if is(g(&recovery, "signal"), "provider_capacity")
             && eq(g(deferred, "dispatch_id"), g(lastatt, "dispatch_id"))
@@ -2779,9 +2858,25 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
         return decision(
             "popup",
             &format!(
-                "unresolved Codex outcome ({}; {}); human answer and explicit manual resume required; progress does not authorize replay",
+                "unresolved control outcome ({}; {}); human answer and explicit manual resume required; progress does not authorize replay",
                 py_str(g(&recovery, "kind")),
                 py_str(g(&recovery, "signal"))
+            ),
+        );
+    }
+    if is(
+        g(g(lastatt, super::cell_flow::ACCEPTANCE_KEY), "status"),
+        super::cell_flow::STALE,
+    ) {
+        return decision(
+            "popup",
+            &format!(
+                "stale_report — 직전 리포트는 이 인계의 것이 아니다({}) — 완료로 세지 않는다. 사람이 원인을 보고 재인계를 정한다",
+                items(g(g(lastatt, super::cell_flow::ACCEPTANCE_KEY), "reasons"))
+                    .iter()
+                    .map(py_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         );
     }
@@ -2802,6 +2897,10 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
         };
         let burned = consecutive_runner_unavailable(doc);
         if burned < rungs {
+            // Rotation only after the previous runner's exit is observed and no reservation is open (plan_26120919 D2).
+            if let Err(why) = super::cell_flow::rotation_guard(doc, &super::cell_flow::proc_start_ticks) {
+                return decision("popup", &format!("{why} — 사람이 러너 프로세스 상태를 확인한다"));
+            }
             return decision(
                 "rotate_runner",
                 &format!("러너 평면 실패({burned}/{rungs}칸 소모) — 다음 칸으로 회전한다. 예산도 범위도 바꾸지 않는다(바뀌는 것은 실행자 하나)"),

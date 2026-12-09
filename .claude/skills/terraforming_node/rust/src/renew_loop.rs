@@ -12,6 +12,13 @@
 //! * A container whose state cannot be read (`docker ps` fails) is NOT absent: the loop keeps renewing, because an
 //!   expired declaration is the larger danger.
 //!
+//! * `--share-label L` (plan_26120919 B2): the model's per-node share (`serve_shares/<L>.env`) is renewed in the same
+//!   turn and with the same TTL — the watchdog attribution ignores an expired share, so a renewed node declaration with
+//!   a lapsed share would leave every trip unresolved. A refused share renewal is loud (exit 5, never revived). With a
+//!   share the node declaration is renewed **without a label expectation** (plan_26120919 B3): it is one per node and
+//!   shared by every resident model (`share release` removes it only with the last share), so whichever model stacked
+//!   it last, every live model's loop keeps it alive — taking the stacking model down does not let it lapse.
+//!
 //! Exit: 0 = target gone / `--once` renewed / declaration superseded · 2 = usage error · 5 = renewal failed.
 //! The wall clock is read once per renewal through `hostsafety::clock` (the record time of the renewal); `--now`
 //! injects that instant instead, so a check never reads the clock.
@@ -39,6 +46,8 @@ pub struct Cfg {
     pub ttl_s: i64,
     pub interval_s: i64,
     pub once: bool,
+    /// The per-model share renewed with the declaration (`None` = node declaration only).
+    pub share_label: Option<String>,
 }
 
 /// The answer of a liveness probe. `Unknown` is a read failure, never "gone".
@@ -66,6 +75,7 @@ fn cli() -> Command {
         .arg(Arg::new("starttime").long("starttime").value_name("S").help("그룹 리더의 /proc/<pgid>/stat starttime(22번 필드). 바뀌면 PID 재사용으로 보고 끝난다"))
         .arg(Arg::new("ttl_s").long("ttl-s").value_name("SEC").help("매 갱신이 미는 만료(미지정 시 blackbox_session 의 기본값 · 상한도 그쪽이 강제)"))
         .arg(Arg::new("interval_s").long("interval-s").value_name("SEC").help("갱신 주기(기본 ttl/4 · 최소 60 · 최대 ttl/2). 만료된 선언은 갱신되지 않는다(fail-closed)"))
+        .arg(Arg::new("share_label").long("share-label").value_name("LABEL").help("이 서빙의 모델 몫(serve_shares/<LABEL>.env)도 같은 TTL 로 갱신한다 — 몫이 만료되면 워치독 귀속이 unresolved 가 된다"))
         .arg(Arg::new("once").long("once").action(ArgAction::SetTrue).help("한 번만 갱신하고 종료(배선 점검용)"))
         .arg(Arg::new("now").long("now").value_name("ISO").help("갱신 기록 시각 주입(YYYY-MM-DDTHH:MM:SSZ) — 주어지면 시계를 읽지 않는다"))
         .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue).help("표적 정체 판독·주기 산술 자체검사(부수효과 없음)"))
@@ -171,6 +181,7 @@ pub fn main(argv: &[String]) -> i32 {
         ttl_s,
         interval_s,
         once: m.get_flag("once"),
+        share_label: g("share_label").filter(|l| !l.is_empty()),
     };
     let mut env = RealEnv {
         proc_root: PathBuf::from("/proc"),
@@ -224,18 +235,59 @@ fn renew_once(cfg: &Cfg, label: Option<&str>, now: &str) -> Renewed {
     Renewed::Done
 }
 
-/// One renewal; `Some(code)` = the loop ends with that exit code.
-fn renew_or_end(cfg: &Cfg, label: Option<&str>, env: &mut dyn Env) -> Option<i32> {
-    let now = env.now();
-    match renew_once(cfg, label, &now) {
-        Renewed::Done => None,
-        Renewed::Superseded => {
-            println!("{TAG} 종료 — 선언이 다른 모델로 대체됐다(기대 label={}). 적층 선언의 갱신은 적층한 서빙의 루프가 맡는다.", label.unwrap_or(""));
-            println!("{TAG} ⚠ 이 서빙만 남으면 그 몫으로 다시 declare-budget 해야 한다 — 이 루프는 갱신만 멈춘다.");
-            Some(0)
-        }
-        Renewed::Failed => Some(EXIT_RENEW_FAILED),
+/// The share renewal of one turn: `false` = refused (loud).
+fn renew_share(cfg: &Cfg, now: &str) -> bool {
+    let Some(label) = cfg.share_label.as_deref() else {
+        return true;
+    };
+    let argv: Vec<String> = [
+        "renew",
+        "--node-dir",
+        &cfg.node_dir,
+        "--label",
+        label,
+        "--ttl-s",
+        &cfg.ttl_s.to_string(),
+        "--now",
+        now,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if crate::serve_shares::main(&argv) == 0 {
+        return true;
     }
+    eprintln!("{TAG} FAIL: 모델 몫(label={label}) 갱신 거부 — 삼키지 않는다(만료 몫은 되살리지 않는다).");
+    false
+}
+
+/// One renewal; `Some(code)` = the loop ends with that exit code. `budget_live` turns false once the node declaration is
+/// superseded: from then on only the share is renewed (and the loop ends at once when there is no share to keep).
+fn renew_or_end(cfg: &Cfg, label: Option<&str>, budget_live: &mut bool, env: &mut dyn Env) -> Option<i32> {
+    let now = env.now();
+    // A share-bound loop renews the shared node declaration whatever its label (B3); only a share-less loop keeps the
+    // supersede contract.
+    let label = if cfg.share_label.is_some() { None } else { label };
+    if *budget_live {
+        match renew_once(cfg, label, &now) {
+            Renewed::Done => {}
+            Renewed::Superseded => {
+                println!("{TAG} 선언이 다른 모델로 대체됐다(기대 label={}). 적층 선언의 갱신은 적층한 서빙의 루프가 맡는다.", label.unwrap_or(""));
+                println!("{TAG} ⚠ 이 서빙만 남으면 그 몫으로 다시 declare-budget 해야 한다 — 이 루프는 노드 선언 갱신을 멈춘다.");
+                *budget_live = false;
+                if cfg.share_label.is_none() {
+                    println!("{TAG} 종료 — 갱신할 모델 몫이 없다.");
+                    return Some(0);
+                }
+                println!("{TAG} 모델 몫(label={})은 계속 갱신한다.", cfg.share_label.as_deref().unwrap_or(""));
+            }
+            Renewed::Failed => return Some(EXIT_RENEW_FAILED),
+        }
+    }
+    if !renew_share(cfg, &now) {
+        return Some(EXIT_RENEW_FAILED);
+    }
+    None
 }
 
 /// The label of the declaration at this moment: the loop starts after its own serving's declaration, so it is its own.
@@ -262,8 +314,9 @@ pub fn run(cfg: &Cfg, env: &mut dyn Env) -> i32 {
             cfg.node_dir, cfg.ttl_s, cfg.interval_s
         ),
     }
+    let mut budget_live = true;
     if cfg.once {
-        if let Some(code) = renew_or_end(cfg, label.as_deref(), env) {
+        if let Some(code) = renew_or_end(cfg, label.as_deref(), &mut budget_live, env) {
             return code;
         }
         println!("{TAG} --once 완료.");
@@ -286,7 +339,7 @@ pub fn run(cfg: &Cfg, env: &mut dyn Env) -> i32 {
             Alive::Unknown(_) => println!("{TAG} ⚠ 컨테이너 생사 판정 불가 — 갱신을 계속한다(선언 만료가 더 위험하다). 부재로 접지 않는다."),
             Alive::Yes => {}
         }
-        if let Some(code) = renew_or_end(cfg, label.as_deref(), env) {
+        if let Some(code) = renew_or_end(cfg, label.as_deref(), &mut budget_live, env) {
             return code;
         }
         env.sleep(cfg.interval_s);

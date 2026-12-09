@@ -1,7 +1,7 @@
 # A3 — 실패 시그니처 분류 레지스트리 (결정론적 1차 분류기)
 #
 # class:
-#   requirements-fixable : 범위 내. Loop-Until-Done(조정→재빌드→스모크)로 해결. (cap=config.reconciliation_cap)
+#   requirements-fixable : 범위 내. Loop-Until-Done(조정→재빌드→스모크)로 해결. (멈춤 = 같은 실패 지문 재출현 · scripts/upstream_same_failure.sh)
 #   source-build-class   : 범위 밖(Phase 2). propose Y/N 로 에스컬레이트(소스빌드 '필요' 감지까지가 스킬 책임).
 #
 # 매칭 안 됨 → unknown → Model-C(LLM이 {proposed_class, evidence} 제시 → 사람 승인 후 행동).

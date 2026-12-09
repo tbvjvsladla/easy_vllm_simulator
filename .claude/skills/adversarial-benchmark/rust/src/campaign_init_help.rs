@@ -1,4 +1,4 @@
-//! Generated data - do not edit by hand.
+//! Captured data, extended by hand for the native-only groups (identity · concurrent) that the owner program never had.
 //!
 //! What `campaign_init.py -h` (and the no-argument run, which prints the same help and exits with 2) prints at 80 columns,
 //! captured from the owner program by running it with `COLUMNS=80`. The layout depends on the terminal width: other widths
@@ -27,7 +27,7 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--summary-testlog PATH] [--answer-query CAMP_ID]
                         [--query-decision {keep}] [--sub-echo CAMP_ID]
                         [--control {suspend,resume,close,abandon,reslice}]
-                        [--sub-unconverged-accept CAMP_ID]
+                        [--echo-rev REV] [--sub-unconverged-accept CAMP_ID]
                         [--lifecycle [CAMP_ID]] [--phase-set PHASE]
                         [--node NODE] [--state STATE]
                         [--proof-predicate PROOF_PREDICATE] [--proof-ok]
@@ -66,7 +66,21 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--revise-approved-by REVISE_APPROVED_BY]
                         [--hint-approve] [--cells A,B] [--approved-by TEXT]
                         [--source declaration-popup|publish-popup] [--utc UTC]
-                        [--resume-brief]
+                        [--resume-brief] [--identity CELL]
+                        [--identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}]
+                        [--dispatch-kind {initial,rotation,approval}]
+                        [--receipt-inputs PATH] [--receipt-serve YAML]
+                        [--receipt-harness PATH] [--receipt-key KEY]
+                        [--result {PASS,FAIL}] [--failure-class CLASS]
+                        [--attempt N] [--dispatch N] [--axis AXIS]
+                        [--direction {up,down}] [--stop-reason REASON]
+                        [--best-so-far PATH] [--declared-input K=V]
+                        [--digest D]
+                        [--migrate] [--concurrent-set CELL]
+                        [--concurrent-decl PATH|-] [--concurrent-node NODE]
+                        [--concurrent-reason REASON]
+                        [--concurrent-evidence EVIDENCE]
+                        [--concurrent-approved-by TEXT]
 
 campaign_init.sh — 캠페인 인스턴스의 개설·경로 파생·purge 게이트 (fail-closed).
 
@@ -170,6 +184,8 @@ options:
   --sub-echo CAMP_ID    서브가 자기 인스턴스에서 보류/재개했다는 echo 기록 · --node --control
                         --utc
   --control {suspend,resume,close,abandon,reslice}
+  --echo-rev REV        reslice echo 가 되받은 서브 배정 rev · 최신 재배정 rev 이상이면
+                        수렴
   --sub-unconverged-accept CAMP_ID
                         종결된 캠페인의 서브 미도달을 사람이 수용(purge 게이트 탈출구) · --node
                         --approved-by --utc
@@ -217,8 +233,8 @@ writer (campaigns/<id>/ 에 바이트를 쓰는 유일한 자리):
   --authored-by NODE    --phase-set: 이 진행표를 적은 주체(서브 자기저작 vs 메인 사후 재저작 판별)
   --void-reason VOID_REASON
   --void-reason-source VOID_REASON_SOURCE
-  --lite-raw PATH       --cell-set: 이번 셀의 lite raw — lite 판정을 셀 상태에 싣고 ② 면 cap
-                        차감 1(멱등)·재발동 제안을 적는다
+  --lite-raw PATH       --cell-set: 이번 셀의 lite raw — lite 판정을 셀 상태에 싣고 ② 면 실패
+                        입력(lite_server_failed.events)·같은 실패 지문·재발동 제안을 적는다(횟수 차감 ✗)
   --reentry-decide CELL
                         재발동 제안에 대한 사람 결정 기록 · --decision --approved-by --utc
                         필수(approve 는 --route 도)
@@ -278,4 +294,69 @@ writer (campaigns/<id>/ 에 바이트를 쓰는 유일한 자리):
                         팝업이 O6 기본 경로)
   --utc UTC             시각은 주입만 받는다(벽시계 금지)
   --resume-brief        인스턴스만 읽고 재개 요약을 낸다(README 읽기 순서 0번)
+
+identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer · plan_26120919 S0):
+  --identity CELL       셀 식별 원장 cells/<CELL>/identity.jsonl 연산(append-only · 수치는
+                        전부 fold 파생) · --identity-op 와 함께
+  --identity-op {show,dispatch,receipt,result,report,reject-axis,checkpoint,resume,invalidate,heartbeat,blocked}
+                        show(기본) · dispatch(--dispatch-kind · 인계마다 +1) ·
+                        receipt(--receipt-inputs|--receipt-serve · 키가 바뀔 때만 attempt +1 · 같은 입력
+                        FAIL 은 거절) · result(--receipt-key --result --source ·
+                        FAIL 은 --failure-class) · report(--attempt --dispatch --path ·
+                        현재와 다르면 stale_report) · reject-axis(--model --axis
+                        --direction --reason) · checkpoint(--stop-reason --source
+                        [--best-so-far]) · resume(--approved-by · 새 attempt) ·
+                        invalidate(--receipt-key --declared-input --reason) · 쓰기는
+                        --utc 필수 · heartbeat(--digest --utc · 주기 = 관측 trial 중앙값
+                        또는 선언 ready_max_seconds · 연속 2회 무변화 = hang_suspected 알림,
+                        정지·판정 키 ✗) · blocked(읽기 · cell_dependencies 하류의 열린
+                        harness_deficit 체크포인트 · dispatch 는 막힌 셀을 거절)
+  --dispatch-kind {initial,rotation,approval}
+                        dispatch 의 인계 종류(resume·migration 은 자기 연산이 올린다)
+  --receipt-inputs PATH
+                        영수증 입력 JSON(model·node·knobs·served_files·image_digest·
+                        harness_paths·declared_inputs·bytes_per_block[_source])
+  --receipt-serve YAML  영수증 입력을 serve 트리플렛(<out>/configs/<name>.yaml ·
+                        envs/.env.<name> · configs/<name>_patch.py)에서 읽는다(런처 경로 ·
+                        --receipt-inputs 와 배타 · 트리플렛 클램프는 정확 바이트 declared_inputs)
+  --receipt-harness PATH
+                        --receipt-serve 의 결과 영향 하네스 경로(반복 · git oid 가 키에 든다)
+  --receipt-key KEY     result·invalidate 의 대상 영수증 키
+  --result {PASS,FAIL}  result 의 결과
+  --failure-class CLASS
+                        FAIL 의 실패 클래스(키에는 들지 않고 지문에만 든다)
+  --attempt N           report 가 든 attempt
+  --dispatch N          report 가 든 dispatch
+  --axis AXIS           reject-axis 의 knob 축 · resume 에서 해제할 축
+  --direction {up,down}
+                        축의 방향
+  --stop-reason REASON  checkpoint 의 정지 사유(.claude/rules/codes.tsv stop_reason)
+  --best-so-far PATH    checkpoint 의 best-so-far JSON(저장소 상대 · 출처는 --source)
+  --declared-input K=V  invalidate 에서 선언하는 빠진 입력
+  --digest D            heartbeat 의 진행 다이제스트(relay --supervise-step 이 셀별로 낸다)
+  --migrate             활성 캠페인의 배정 셀마다 identity 를 이관한다(dispatch +1 ·
+                        journey 에 identity_migrated 한 줄 · 기존 줄 불변 · --utc ·
+                        --apply 없으면 DRY-RUN)
+
+concurrent (동시 기동 셀 선언 · campaign_init 이 campaign.yaml#concurrent_cells 의 유일한 writer · plan_26120919 §4):
+  --concurrent-set CELL
+                        concurrent_cells.<CELL> 선언(pending 셀만 · --apply 없으면 DRY-RUN
+                        · 거절이면 아무것도 쓰지 않는다 · journey 에
+                        campaign_concurrent_cell_declared 한 줄) · 분할은 파생:
+                        weights_mib + kv_declared_mib + 호스트측(셀 선언 또는 share
+                        defaults) · Σ ≤ node_budget_mib(넘으면 vram_infeasible) · 산식은
+                        두 모드 모두 출력 · 모델은 기존 트리플렛(configs/<model>.yaml +
+                        envs/.env.<model>) · --concurrent-decl --concurrent-reason
+                        --concurrent-evidence --concurrent-approved-by --utc 필수
+  --concurrent-decl PATH|-
+                        선언 JSON {node_budget_mib, node_budget_source,
+                        [host_overhead_mib_per_model, host_overhead_source], models:
+                        [{model, weights_mib, weights_source, kv_declared_mib}]} ·
+                        *_source 는 measured:|declared:|derived:|formula: 접두
+  --concurrent-node NODE
+                        셀이 아직 배정에 없으면 이 노드 배정에 함께 넣는다(--assign-set 과 같은
+                        writer · 배정 개정 + journey 한 줄 · 한 시험 검증으로 함께 판정)
+  --concurrent-reason REASON
+  --concurrent-evidence EVIDENCE
+  --concurrent-approved-by TEXT
 "####;

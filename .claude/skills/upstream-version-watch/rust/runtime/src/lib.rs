@@ -111,3 +111,4 @@ pub mod wheelhouse_selftest;
 pub mod wheelhouse_source;
 pub mod wheelhouse_util;
 pub mod wheelhouse_verify;
+pub mod same_failure;

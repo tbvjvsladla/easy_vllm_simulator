@@ -32,7 +32,7 @@ pub enum K {
 /// Every option string of the original parser in `add_argument` order (the order argparse lists ambiguous matches in).
 pub type Table = [(&'static str, K, &'static [&'static str])];
 
-pub const ACTIONS: [(&str, K, &[&str]); 110] = [
+pub const ACTIONS: [(&str, K, &[&str]); 135] = [
     ("-h", K::Help, &[]),
     ("--help", K::Help, &[]),
     ("--active", K::Flag, &[]),
@@ -78,6 +78,7 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--answer-query", K::Value, &[]),
     ("--query-decision", K::Value, &["keep"]),
     ("--sub-echo", K::Value, &[]),
+    ("--echo-rev", K::Value, &[]),
     (
         "--control",
         K::Value,
@@ -147,6 +148,46 @@ pub const ACTIONS: [(&str, K, &[&str]); 110] = [
     ("--source", K::Value, &[]),
     ("--utc", K::Value, &[]),
     ("--resume-brief", K::Flag, &[]),
+    ("--identity", K::Value, &[]),
+    (
+        "--identity-op",
+        K::Value,
+        &[
+            "show",
+            "dispatch",
+            "receipt",
+            "result",
+            "report",
+            "reject-axis",
+            "checkpoint",
+            "resume",
+            "invalidate",
+            "heartbeat",
+            "blocked",
+        ],
+    ),
+    ("--dispatch-kind", K::Value, &["initial", "rotation", "approval"]),
+    ("--receipt-inputs", K::Value, &[]),
+    ("--receipt-serve", K::Value, &[]),
+    ("--receipt-harness", K::Append, &[]),
+    ("--receipt-key", K::Value, &[]),
+    ("--result", K::Value, &["PASS", "FAIL"]),
+    ("--failure-class", K::Value, &[]),
+    ("--attempt", K::Value, &[]),
+    ("--dispatch", K::Value, &[]),
+    ("--axis", K::Value, &[]),
+    ("--direction", K::Value, &["up", "down"]),
+    ("--stop-reason", K::Value, &[]),
+    ("--best-so-far", K::Value, &[]),
+    ("--declared-input", K::Value, &[]),
+    ("--digest", K::Value, &[]),
+    ("--migrate", K::Flag, &[]),
+    ("--concurrent-set", K::Value, &[]),
+    ("--concurrent-decl", K::Value, &[]),
+    ("--concurrent-node", K::Value, &[]),
+    ("--concurrent-reason", K::Value, &[]),
+    ("--concurrent-evidence", K::Value, &[]),
+    ("--concurrent-approved-by", K::Value, &[]),
 ];
 
 pub const PROG: &str = "campaign_init.sh";

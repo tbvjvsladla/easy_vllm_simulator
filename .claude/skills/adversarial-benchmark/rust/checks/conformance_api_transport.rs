@@ -268,7 +268,7 @@ fn a_reported_system_exit_is_an_exception_envelope_not_a_process_exit() {
     let record = "{\"id\":\"python-consumer\",\"encoding\":\"json-values-v1\",\"kind\":\"exception\",\"type\":\"SystemExit\",\"message\":\"0\"}";
     std::fs::write(
         scripts.join("lite_metrics_api.sh"),
-        format!("#!/bin/bash\nif [ \"$1\" = constants ]; then\nprintf '%s\\n' '{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}'\nelse\ncat >/dev/null\nprintf '%s\\n' '{record}'\nfi\n"),
+        format!("#!/bin/bash\nif [ \"$1\" = constants ]; then\nprintf '%s\\n' '{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\",\"thermal_kill\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7,\"thermal_kill\":9}}}}'\nelse\ncat >/dev/null\nprintf '%s\\n' '{record}'\nfi\n"),
     )
     .expect("double");
     let mut command = Command::new(API);

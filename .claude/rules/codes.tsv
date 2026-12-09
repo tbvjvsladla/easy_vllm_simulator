@@ -117,6 +117,7 @@ exec	exit	sync_to_sub.sh	9	렌더·전송·롤백 트랜잭션 내부 실패(sub
 exec	exit	sync_to_sub.sh	11	C22 파일 복구에 검토 필요·백업 보존	retired	-	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:2314	evs-rust-261122:h69
 exec	exit	sync_to_sub.sh	12	배달 토폴로지 가드 거부(인가 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:65	-
 exec	exit	sync_to_sub.sh	13	서브 hint push 전송 차단(거래 마감 뒤) — 서브 장착 도구의 비0(3·4)을 모두 13 으로 바꾼다(K31)	clash-pending	x1-sync-common	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:2390;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	evs-rust-261122:h30
+exec	exit	sync_to_sub.sh	14	서브 Rust 재빌드 실패(배달이 crate 소스를 바꾼 뒤 · 거래 마감 뒤 — 배달된 내용은 남는다)	fixed	-	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:2838	-
 exec	exit	sync_to_sub.sh	75	C22 배달의 A2A 작업공간 잠금 획득 불가	retired	-	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:2284	evs-rust-261122:h69
 exec	exit	sync_to_sub.sh	98	서브 sub_runner retirement-scan 의 비0 을 내부 98 로 바꾼 뒤 2 로 냄(K13)	clash-pending	x1-sync-common	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:1114;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	evs-rust-261122:h30
 exec	exit	sync_to_sub.sh	130	INT·TERM 둘 다 130 — TERM 은 143(K12)	clash-pending	c24-clash-followup	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:1279	evs-rust-261122:h30
@@ -133,7 +134,7 @@ exec	exit	closing_sequence.sh	3	전제 실패(출발 브랜치가 운영 브랜�
 exec	exit	closing_sequence.sh	5	집행 실패(원장·증거·동기화·push · push_branches 5 를 5 로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/closing_sequence.sh:154	-
 exec	exit	single_serve_up.sh	2	단계 실패를 2 로 냄 — 1(K15) · budget_preflight 의 4 밖 비0 도 2 로 접는다(K16)	clash-pending	c24-clash-followup	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:262	evs-rust-261122:h30
 exec	exit	single_serve_up.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:51	-
-exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
+exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄) · 모델 몫 분할 불성립(share declare 거부 · vram_infeasible · 로드 전) · 동시 셀 serve-time gmu 기동 게이트 불성립(share derive-gmu 거부 · 로드 전) · 셀 입력 영수증 거절(같은 입력 FAIL · campaign_init receipt · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
 exec	exit	single_serve_up.sh	5	health 타임아웃(정리됨)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:497	-
 exec	exit	native_single_serve	0	명령 성공	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
 exec	exit	native_single_serve	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
@@ -148,7 +149,7 @@ exec	exit	single_serve_down.sh	2	일부 단계 실패(부분 회수)의 옛 코�
 exec	exit	single_serve_down.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh:34	-
 exec	exit	multinode_serve_smoke.sh	2	이미지 빌드·스모크 실패의 옛 코드 — 1(K15). 정본 워치독 파일 부재는 127(E1)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	evs-rust-261122:h32
 exec	exit	multinode_serve_smoke.sh	3	NAS·설정 실패(check_smoke_model 7 을 3 으로 바꿔 냄, K16)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:101	-
-exec	exit	multinode_serve_smoke.sh	4	예산 선언 실패(진입 차단)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:882	-
+exec	exit	multinode_serve_smoke.sh	4	예산 선언 실패(진입 차단) · 셀 입력 영수증 거절(같은 입력 FAIL · campaign_init receipt · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:882	-
 exec	exit	multinode_comms_smoke.sh	2	빌드·통신 검사 실패의 옛 코드 — 1(K15)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	evs-rust-261122:h30
 exec	exit	multinode_comms_smoke.sh	3	설정·해소 실패	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh:35	-
 exec	exit	container_inventory.sh	2	Docker 조회 실패의 옛 코드 — 1(K21)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/container_inventory.sh	evs-rust-261122:h30
@@ -179,7 +180,7 @@ exec	exit	upstream_layout_api	3	evaluate-events 실행 실패(계약 시험 다�
 library	exit	upstream-jsonl-api	3	evaluate-events 이벤트 교환 실패(응답 확인 누락·오류 또는 이벤트·결과 전송 실패)	fixed	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime/src/jsonl_program.rs:161-165	evs-rust-261122:h69
 # ── vllm-recipe-explorer
 exec	exit	recipe_cleanup_api	3	evaluate-events 실행 실패(계약 시험 다리 bin)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_cleanup_api.rs:122	-
-exec	exit	recipe	3	Model-C HITL(cap 소진·미수렴)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs:807	-
+exec	exit	recipe	3	Model-C HITL(미수렴 · 내용 정지 신호 stop_reason · 재개 가능 체크포인트 · 횟수 cap 없음)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs:2104	-
 exec	exit	recipe	4	Flag 미발행	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:258	-
 predicate	exit	escalation_predicate	0	참 — predicate_1 성립(E4: 판정값을 종료 코드로 내는 술어 행)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 predicate	exit	escalation_predicate	1	거짓 — predicate_1 불성립. 그 밖의 비0 은 거절(E4)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
@@ -539,3 +540,37 @@ upstream-version-watch	status	status	active	요구사항 천장 원장 항목: �
 upstream-version-watch	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/ceiling_ledger.rs:23	-
 policies	status	status	active	요구사항 천장 원장 항목(.claude/policies/requirements_ceiling_ledger.json): 판정 대상	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-
 policies	status	status	retired	요구사항 천장 원장 항목: 은퇴(판정 제외 · 근거 참조 동안 보존)	fixed	-	.claude/policies/requirements_ceiling_ledger.json:11	-
+# ── 지문 원칙 정지 사유·리포트 식별 (plan_26120919 S0 · 공통 enum agent_runtime_support::fingerprint)
+runtime-support	status	stop_reason	vram_infeasible	정지: 산식이 선언 VRAM 안에 셀이 들지 않음을 증명(분할 재선언 = 사람)	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	fingerprint_recurrence	정지: 완전 동일 지문 재출현(진동) — 재개 가능 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	axes_exhausted	정지: 탐색 축·방향 전부 기각(rejected_axes) — 재개 가능 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	host_kill_recurrence	정지: 축 조정 뒤 같은 종류 host kill 재발(부분 지문 일치)	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	bench_stall	정지: bench 연속 2라운드 재현대역 초과 이득 없음 — best-so-far 와 체크포인트	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	upstream_same_failure	정지: 승인 1회 안에서 같은 업스트림 실패 지문 반복 → Model-C	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	unknown_unresolved	정지: unknown 실패를 참조 복구로도 조정 축 있는 클래스로 바꾸지 못함	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	stop_reason	harness_deficit	정지: 하네스 결함(모델 아님) — 의존 하류만 막는다 · 해제 = 사람	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:364	-
+runtime-support	status	report_status	accepted	리포트 (attempt, dispatch) 가 현재와 같아 판정·재사용에 들어감	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
+runtime-support	status	report_status	stale_report	리포트 (attempt, dispatch) 가 현재와 달라 append 기록만 — 판정·재사용 제외	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
+adversarial-benchmark	verdict	result	PASS	셀 입력 영수증의 결과: 통과(같은 노드·같은 키 재사용 근거 · identity.jsonl)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-
+adversarial-benchmark	verdict	result	FAIL	셀 입력 영수증의 결과: 실패(같은 키 재실행 거절 근거 · failure_class 필수)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-
+# ── bench 내용 신호 · lite 열벽 사살 분리 · 다중 엔드포인트 (plan_26120919 lane C)
+exec	exit	lite_bench.sh	9	lite 불통과 ② 중 블랙박스 열벽 사살(thermal_kill · 하네스 PASS · 서빙 FAIL — 재발동 제안 대상 아님)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	-
+exec	exit	sweep_bench.sh	9	lite_bench 9 를 그대로 전달(열벽 사살 · GuideLLM 미진입)	fixed	-	.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh	-
+exec	exit	bench_signals	0	stall 판정 완료(.verdict 를 읽는다) · server-death·lite-aggregate 의 PASS	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	1	stall: bench_stall 체크포인트 기록(campaign_init) 실패 — 판정은 stdout 에 남음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	2	사용법·입력 오류(JSON 아님·authority/direction/metric 미선언·멤버 2개 미만)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	6	server-death·lite-aggregate 결과 판정의 lite 종료: measurement_path_failed(집계는 raw 부재 포함)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+exec	exit	bench_signals	7	server-death·lite-aggregate 결과 판정의 lite 종료: server_failed	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+exec	exit	bench_signals	9	server-death·lite-aggregate 결과 판정의 lite 종료: thermal_kill	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	lite_verdict	thermal_kill	lite 불통과 ② 중 측정 창 안 블랙박스 thermal_kill 이 이 모델을 사살(종료 9 · server_failed 를 bench_signals.server_death 가 세분)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	continue	bench 정체 판정: 정체 아님 — 재탐색을 이어 간다	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	bench_stall	bench 정체 판정: 연속 무갱신 라운드 — 재개 가능 체크포인트 · best-so-far · 음성정직	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	not_applicable	bench 정체 판정: explore 권한(loop-until-done 해제)이라 적용하지 않음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+# ── 상태값: terraforming_node 워치독 사살 귀속·사유 (plan_26120919 B1·B3)
+terraforming_node	status	attribution	single_target	워치독 트립 귀속: 표적이 하나뿐(규칙이 고를 것이 없다)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:47	-
+terraforming_node	status	attribution	resolved	워치독 트립 귀속: 규칙이 원인 모델을 골랐다(그 모델만 사살)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:48	-
+terraforming_node	status	attribution	unresolved	워치독 트립 귀속 불가(몫 미선언·만료·판독 불가·초과 모델 없음·부하 모델 없음·동률) — 전부 사살하고 사유를 기록(fail-loud)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:49	-
+terraforming_node	status	attribution	not_applied	워치독 트립 귀속 미적용(ETA hard_floor 최후 절대 바닥) — 전부 사살	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:50	-
+terraforming_node	status	kill_reason	memory_kill	워치독 사살 사유: 메모리(ETA 워치독 watchdog_kill_ack)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs	-
+terraforming_node	status	kill_reason	thermal_kill	워치독 사살 사유: 열·전력 벽(thermal_kill 이벤트 · lite exit 7 서버 실패와 구분)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs	-
+campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-

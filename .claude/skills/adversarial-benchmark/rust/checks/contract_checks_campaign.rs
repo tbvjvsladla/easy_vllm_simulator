@@ -1440,7 +1440,7 @@ fn inject(path: &Path, anchor: &str, insert: &str) {
 ///   --relocate-reason --utc` move the pointer; fetch_sub_docs.sh `--campaign-id --import-sub <mirror> --utc` reads the
 ///   mirror's brief;
 /// - the relay's `--sub-echo <camp> --node --control --utc --apply` prints the `[campaign_init] APPLIED ` line it strips
-///   and records the echo (the `--rev` shape of a reslice echo is not fixed: see the cell record);
+///   and records the echo (a reslice echo also carries `--echo-rev <rev>`, the assignment rev the sub applied);
 /// - `--suspend <camp>` is a value option: a missing `--release` is a refusal, not the usage error `--suspend-current
 ///   <camp>` would be.
 #[test]

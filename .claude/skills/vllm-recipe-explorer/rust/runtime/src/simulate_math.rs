@@ -206,6 +206,8 @@ pub struct Clamp {
     pub note: String,
     /// The deployed KV ceiling `max_safe` when it was computed (weights and overhead measured) — the next raise checks it.
     pub max_safe: Option<i64>,
+    /// The KV the declared context needs (bytes) when it was computed — with `max_safe`, the arithmetic of a `vram_infeasible`.
+    pub required: Option<i64>,
 }
 
 /// `_resolve_clamp_kv`: `kv = min(required, max_safe)`. `formula_required(tokens)` is `required_kv_bytes(parsed, tokens, 1,
@@ -221,7 +223,7 @@ pub fn resolve_clamp_kv(
     formula_required: &dyn Fn(i64) -> i64,
 ) -> Clamp {
     let (Some(w), Some(o)) = (p.weights_gib, p.non_kv_overhead_gib) else {
-        return Clamp { kv: None, fail: None, note: "weights/overhead 실측 부재.".to_string(), max_safe: None };
+        return Clamp { kv: None, fail: None, note: "weights/overhead 실측 부재.".to_string(), max_safe: None, required: None };
     };
     let (mut wb, mut ob) = (w * GIB, o * GIB);
     if tp_divisor > 1 {
@@ -261,6 +263,7 @@ pub fn resolve_clamp_kv(
             fail: Some(("vram_infeasible", "weights+overhead(실측) 만으로 천장 초과 → KV 조정 불가(HITL).".to_string())),
             note: String::new(),
             max_safe: Some(max_safe),
+            required: Some(required),
         };
     }
     if required > max_safe {
@@ -275,6 +278,7 @@ pub fn resolve_clamp_kv(
             )),
             note: String::new(),
             max_safe: Some(max_safe),
+            required: Some(required),
         };
     }
     let kv = required.min(max_safe);
@@ -283,6 +287,7 @@ pub fn resolve_clamp_kv(
         fail: None,
         note: format!("kv=min(required={}, max_safe={})={}. ({})", required, max_safe, kv, basis),
         max_safe: Some(max_safe),
+        required: Some(required),
     }
 }
 
@@ -349,13 +354,15 @@ pub fn raise_to_one_request(
             )),
             note: String::new(),
             max_safe: Some(ceiling),
+            required: Some(next),
         },
-        Some(ceiling) => Clamp { kv: Some(next), fail: None, note: format!("{} ≤ max_safe {}.", measured, ceiling), max_safe: Some(ceiling) },
+        Some(ceiling) => Clamp { kv: Some(next), fail: None, note: format!("{} ≤ max_safe {}.", measured, ceiling), max_safe: Some(ceiling), required: Some(next) },
         None => Clamp {
             kv: Some(next),
             fail: None,
             note: format!("{} (배포 천장 max_safe 미측정 — 다음 트라이얼의 예산 게이트가 판정한다).", measured),
             max_safe: None,
+            required: Some(next),
         },
     }
 }
@@ -450,5 +457,47 @@ mod tests {
         let p = Profile { kv_cache_tokens: Some(777), ..Default::default() };
         assert_eq!(kv_fit_tokens(&p, 1.0, 0.9, 1, Some(5)).0, Some(777));
         assert_eq!(kv_fit_tokens(&Profile::default(), 1.0, 0.9, 1, None).0, None);
+    }
+}
+
+/// weights + non-KV overhead carried across a simulate run: `(weights_gib, overhead_gib, trial_number)` of the last trial
+/// that measured both. A trial that lacks the overhead (a clamped trial on vLLM 0.35.0 skips memory profiling) takes them
+/// from that trial; neither depends on the KV clamp. Returns the trial the numbers came from when they were carried.
+pub fn carry_measured(profile: &mut Profile, basis: &mut Option<(f64, f64, i64)>, trial: i64) -> Option<i64> {
+    match (profile.weights_gib, profile.non_kv_overhead_gib, *basis) {
+        (Some(w), Some(o), _) => {
+            *basis = Some((w, o, trial));
+            None
+        }
+        (_, None, Some((w, o, from))) => {
+            profile.weights_gib = profile.weights_gib.or(Some(w));
+            profile.non_kv_overhead_gib = Some(o);
+            Some(from)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    #[test]
+    fn a_clamped_trial_without_profiling_takes_the_runs_earlier_measurement() {
+        // camp-26120915 qwen35-4b on 0.35.0: trial01 unclamped 8.54 + 4.04 GiB · trial03 clamped, overhead null.
+        let mut basis = None;
+        let mut t1 = Profile { weights_gib: Some(8.54), non_kv_overhead_gib: Some(4.04), ..Default::default() };
+        assert_eq!(carry_measured(&mut t1, &mut basis, 1), None);
+        let mut t3 = Profile { weights_gib: Some(8.54), non_kv_overhead_gib: None, ..Default::default() };
+        assert_eq!(carry_measured(&mut t3, &mut basis, 3), Some(1));
+        assert_eq!((t3.weights_gib, t3.non_kv_overhead_gib), (Some(8.54), Some(4.04)));
+    }
+
+    #[test]
+    fn nothing_is_invented_before_any_trial_measured() {
+        let mut basis = None;
+        let mut t = Profile::default();
+        assert_eq!(carry_measured(&mut t, &mut basis, 1), None);
+        assert_eq!(t.non_kv_overhead_gib, None);
     }
 }
