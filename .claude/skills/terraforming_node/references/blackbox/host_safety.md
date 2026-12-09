@@ -136,5 +136,11 @@
     동시 셀은 `share declare-cell --campaign <campaign.yaml> --cell <id>` 가 한 번에 선언한다(all-or-nothing · `Σ ≤ node_budget_mib`
     와 위 부등식 · 깨지면 `share_cell_rejected class=vram_infeasible`, 분할 재선언은 사람) · 회수는 `share clear-cell`.
     갱신 루프는 `--share-label` 로 몫 만료도 민다(노드 선언이 공존 모델에 대체돼도 몫 갱신은 계속).
+    **공존 범위(B3)**: 노드 선언은 노드에 하나이고 상주 모델 전부가 공유한다 — teardown 은 `share release` 로 자기 몫을
+    내리고, 노드 선언은 **마지막 몫이 나갈 때만** 내린다(남으면 `budget_clear_deferred`). 몫이 걸린 갱신 루프는 노드 선언을
+    label 기대 없이 갱신하므로 적층한 모델이 먼저 내려가도 선언이 만료되지 않는다. 멀티 `declare_one` 은 공존 몫이 살아
+    있으면(`share coresident`) 선행 clear-budget 없이 적층한다. 협역 워치독·갱신 루프 회수는 `share select-procs`
+    (argv 위치 + 컨테이너 결속 · 노드 전역 형태 없음)로 그 컨테이너에 묶인 것만 고른다. 노드 전역 상주 유닛(systemd memwatch ·
+    블랙박스 워치독)은 teardown 이 건드리지 않는다.
     **Native 경로**(pgid 표적)는 귀속 표적이 컨테이너뿐이라 아직 몫을 선언하지 않는다(귀속 = 종전 동작).
   - 근거 = `plan_26071019`(계층 방어) · `plan_26073109`(블랙박스 승격) · `testlog_26073113`(kdump 반증).

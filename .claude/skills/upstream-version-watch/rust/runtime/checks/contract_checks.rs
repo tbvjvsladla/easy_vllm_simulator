@@ -1941,11 +1941,16 @@ fn docker_serve_paths_declare_the_share_before_up_and_clear_it_on_teardown() {
     assert!(!up.contains("--host-side-mib 6144"), "host_side comes from its one owner, not a literal");
     assert!(up.contains("--ttl-s \"$TTL_S\" --share-label \"$SHARE_LABEL\""), "the renew loop renews the share");
 
+    // B3: teardown releases its own share; the node declaration goes only with the node's last share (share release),
+    // and only the sidecars bound to this container are reaped.
     let down = read("single_serve_down.sh");
-    let clear_budget = at(&down, "clear-budget --now \"$(NOW_ISO)\" 2>&1)\"; then");
-    let clear_share = at(&down, "share clear --node-dir \"$NODE_DIR\" --label \"$CONFIG\"");
-    assert!(at(&down, "1/5 컨테이너 down") < clear_share && clear_budget < clear_share);
-    assert!(down.contains("'예산갱신 루프' \"$CNAME\""), "only this serving's renew loop is reaped");
+    let release = at(&down, "share release --node-dir \"$NODE_DIR\" --label \"$CONFIG\"");
+    assert!(at(&down, "1/5 컨테이너 down") < release);
+    assert!(!down.contains("clear-budget --now \"$(NOW_ISO)\""), "no unconditional node clear");
+    assert!(down.contains("reap_by_argv mem_watchdog.sh '협역 워치독' --token \"$CNAME\""));
+    assert!(down.contains("reap_by_argv budget_renew_loop.sh '예산갱신 루프' --container \"$CNAME\""));
+    assert!(down.contains("share select-procs --script"), "selection is the Rust owner's");
+    assert!(!down.contains("awk -v self"), "no node-wide awk selection remains");
 
     let mn = read("multinode_serve_smoke.sh");
     let honored = at(&mn, "BUDGET_DECLARED=1\n  # ── 모델 몫 선언");
@@ -1957,7 +1962,16 @@ fn docker_serve_paths_declare_the_share_before_up_and_clear_it_on_teardown() {
     assert!(mn.contains("--mem-floor-source declared:main-manifest/host_safety.mem_floor_mib"), "the sub floor carries its source");
     let teardown = &mn[at(&mn, "teardown_serve(){")..];
     let teardown = &teardown[..teardown.find("\n}\n").unwrap()];
-    assert!(teardown.contains("share clear --node-dir \"$(budget_node_dir_main)\" --label \"$CONFIG\""));
-    assert!(teardown.contains("share clear --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG"));
+    assert!(teardown.contains("share release --node-dir \"$(budget_node_dir_main)\" --label \"$CONFIG\""));
+    assert!(teardown.contains("share release --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG"));
+    assert!(!teardown.contains("clear-budget"), "the multi teardown never clears the node unconditionally");
+    // a second Ray cluster stacks: the pre-declare clear is skipped while another cluster's shares are live
+    let decl = &mn[at(&mn, "declare_one(){")..];
+    let decl = &decl[..decl.find("\n  }\n").unwrap()];
+    assert!(decl.find("share coresident").unwrap() < decl.find("--node-dir \"$nd\" clear-budget").unwrap());
+    assert!(decl.contains("[ -n \"${others// /}\" ] || bash \"$py\" --node-dir \"$nd\" clear-budget"));
+    // sidecar reaping is bound to the cell's containers
+    assert!(mn.contains("_reap_bound \"$1\" mem_watchdog.sh --token") && mn.contains("_reap_bound \"$1\" budget_renew_loop.sh --container"));
+    assert!(!mn.contains("awk -v self=\"$$\" \\\n      '$1 != self && (($2 ~ /(^|\\/)bash$/ && $3 ~ /mem_watchdog"));
     assert_eq!(mn.matches("echo \"--share-label $CONFIG\"").count(), 2, "both renew loops renew the share");
 }

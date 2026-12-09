@@ -14,9 +14,10 @@
 //!
 //! * `--share-label L` (plan_26120919 B2): the model's per-node share (`serve_shares/<L>.env`) is renewed in the same
 //!   turn and with the same TTL — the watchdog attribution ignores an expired share, so a renewed node declaration with
-//!   a lapsed share would leave every trip unresolved. A refused share renewal is loud (exit 5, never revived). When the
-//!   node declaration is superseded by a co-resident model, the loop keeps renewing **only the share** (the share is
-//!   per model; the stacked node declaration is renewed by the loop of the model that stacked it).
+//!   a lapsed share would leave every trip unresolved. A refused share renewal is loud (exit 5, never revived). With a
+//!   share the node declaration is renewed **without a label expectation** (plan_26120919 B3): it is one per node and
+//!   shared by every resident model (`share release` removes it only with the last share), so whichever model stacked
+//!   it last, every live model's loop keeps it alive — taking the stacking model down does not let it lapse.
 //!
 //! Exit: 0 = target gone / `--once` renewed / declaration superseded · 2 = usage error · 5 = renewal failed.
 //! The wall clock is read once per renewal through `hostsafety::clock` (the record time of the renewal); `--now`
@@ -264,6 +265,9 @@ fn renew_share(cfg: &Cfg, now: &str) -> bool {
 /// superseded: from then on only the share is renewed (and the loop ends at once when there is no share to keep).
 fn renew_or_end(cfg: &Cfg, label: Option<&str>, budget_live: &mut bool, env: &mut dyn Env) -> Option<i32> {
     let now = env.now();
+    // A share-bound loop renews the shared node declaration whatever its label (B3); only a share-less loop keeps the
+    // supersede contract.
+    let label = if cfg.share_label.is_some() { None } else { label };
     if *budget_live {
         match renew_once(cfg, label, &now) {
             Renewed::Done => {}

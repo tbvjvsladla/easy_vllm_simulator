@@ -670,7 +670,7 @@ fn share_expires(s: &Scratch, label: &str) -> i64 {
 }
 
 #[test]
-fn the_share_is_renewed_with_the_declaration_and_outlives_a_superseded_one() {
+fn a_share_loop_renews_the_shared_declaration_whatever_model_stacked_it() {
     let s = scratch();
     declare(&s, "model-a", NOW_EPOCH + 1000);
     write_share(&s, "model-a", NOW_EPOCH + 1000);
@@ -682,7 +682,7 @@ fn the_share_is_renewed_with_the_declaration_and_outlives_a_superseded_one() {
         once: false,
         share_label: Some("model-a".into()),
     };
-    // turn 1 renews both; the sleep stacks another model's declaration; turns 2 and 3 renew only the share; then gone
+    // a co-resident model stacks its declaration after the first turn: the loop of model-a keeps renewing it (B3)
     let mut env = Scripted::new(vec![Alive::Yes, Alive::Yes, Alive::Yes]);
     let dir = node_dir(&s);
     env.on_sleep = Some(Box::new(move || {
@@ -693,8 +693,9 @@ fn the_share_is_renewed_with_the_declaration_and_outlives_a_superseded_one() {
         std::fs::write(path, text).unwrap();
     }));
     assert_eq!(renew_loop::run(&cfg, &mut env), 0);
-    assert_eq!(env.sleeps, vec![60, 60, 60], "the loop kept renewing the share after the supersede");
-    assert_eq!(renewals(&s), 1, "the superseded node declaration is not renewed");
+    assert_eq!(env.sleeps, vec![60, 60, 60]);
+    assert_eq!(renewals(&s), 3, "the shared node declaration is renewed every turn");
+    assert_eq!(expires(&s), NOW_EPOCH + 600);
     assert_eq!(share_expires(&s, "model-a"), NOW_EPOCH + 600, "the share was pushed to now + ttl");
 }
 

@@ -1195,3 +1195,72 @@ fn blackbox_session_share_launcher_surface() {
     assert_eq!(bs(&["share", "clear", "--node-dir", n, "--label", "m", "--now", now]).status.code(), Some(0));
     assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]).status.code(), Some(3));
 }
+
+/// plan_26120919 B3 — two models on one node, through the launcher the teardowns call: declare A, declare B, take A down
+/// (its renew loop is the one `share select-procs --container A` picks from the live `ps`; `share release A`) → B's share,
+/// the node declaration and B's loop survive; take B down → the node declaration goes with the last share.
+#[test]
+fn two_coresident_models_one_down_keeps_the_other_protected() {
+    let s = scratch("coresident");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: test\n").unwrap();
+    let m = manifest.to_str().unwrap();
+    let bs = |args: &[&str]| launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", args, &tools);
+    let now = "2026-12-09T00:00:00Z";
+    // the node declaration (written as the watchdog reads it — declare-budget itself is covered above)
+    std::fs::write(node.join("serve_budget.env"), "floor_mib=50000\nexpires_epoch=2000000000\nlabel=serve-b\n").unwrap();
+    for model in ["a", "b"] {
+        let c = format!("{model}-serving");
+        let out = bs(&[
+            "share", "declare", "--node-dir", n, "--label", model, "--container", &c, "--weights-mib", "8192",
+            "--weights-source", "formula:config", "--kv-mib", "8192", "--host-side-mib", "6144", "--host-side-source",
+            "measured:t", "--mem-total-mib", "124608", "--manifest", m, "--ttl-s", "600", "--now", now,
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    }
+    // a second serving on the node sees the first: it stacks instead of clearing
+    let co = bs(&["share", "coresident", "--node-dir", n, "--label", "b", "--now", now]);
+    assert_eq!((co.status.code(), text(&co.stdout)), (Some(0), "a\n".to_string()));
+    // two live stand-in renew loops (argv[0] = …/budget_renew_loop.sh, as the launcher's exec -a makes it)
+    let loop_of = |container: &str| {
+        Command::new(on_path("bash"))
+            .args(["-c", &format!("exec -a {}/budget_renew_loop.sh {} -c 'sleep 30; :' x renew-loop --container {container}", s.0.display(), on_path("bash").display())])
+            .spawn()
+            .unwrap()
+    };
+    let (mut la, mut lb) = (loop_of("a-serving"), loop_of("b-serving"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ps = Command::new(on_path("ps")).args(["-eo", "pid=", "-o", "args="]).output().unwrap();
+    let mut sel = Command::new(on_path("bash"))
+        .arg(launcher_path("node_blackbox/blackbox_session.sh"))
+        .args(["share", "select-procs", "--script", "budget_renew_loop.sh", "--container", "a-serving"])
+        .env("TERRAFORMING_BIN_DIR", bin_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(sel.stdin.as_mut().unwrap(), &ps.stdout).unwrap();
+    let picked = text(&sel.wait_with_output().unwrap().stdout);
+    let (pa, pb) = (la.id().to_string(), lb.id().to_string());
+    let _ = (la.kill(), lb.kill(), la.wait(), lb.wait());
+    assert_eq!(picked.lines().collect::<Vec<_>>(), vec![pa.as_str()], "only A's loop is selected (B's {pb} survives)");
+    // down A
+    assert_eq!(bs(&["share", "release", "--node-dir", n, "--label", "a", "--now", now]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "b"]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "a"]).status.code(), Some(3));
+    assert!(node.join("serve_budget.env").exists(), "B is still protected by the node declaration");
+    // down B
+    assert_eq!(bs(&["share", "release", "--node-dir", n, "--label", "b", "--now", now]).status.code(), Some(0));
+    assert!(!node.join("serve_budget.env").exists(), "the last share takes the node declaration with it");
+    let kinds: Vec<String> = node_events(&node)
+        .iter()
+        .filter_map(|e| match field(e, "kind") { Value::String(k) => Some(k.clone()), _ => None })
+        .filter(|k| k.starts_with("budget_clear") || k.starts_with("share_"))
+        .collect();
+    assert_eq!(kinds, ["share_declare", "share_declare", "share_clear", "budget_clear_deferred", "share_clear", "budget_clear"]);
+}

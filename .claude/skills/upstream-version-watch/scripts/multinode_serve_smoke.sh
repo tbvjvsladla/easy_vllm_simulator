@@ -602,31 +602,41 @@ fi
 #     부분문자열 매칭(`pkill -f`·`pgrep -fc`·`case *…*`)은 **이름을 언급만 한 명령까지** 잡아
 #     자기 부모셸을 죽이거나(exit 144, devlog_26062718) 자기 진단 명령을 좀비로 센다
 #     (testlog_26080207 §7). 2026-08-02 이 트랩을 또 밟았다 — 위치 대조가 유일한 정답이다.
-reap_stale_watchdogs() {   # $1 = "master" | "slave"
+# ★ 2026-12-09(plan_26120919 B3): 회수는 **이 셀의 컨테이너에 묶인 것만** 고른다 — 협역 워치독은 필터 인자 = 그 노드의
+#   컨테이너 이름(master=$MC · slave=$SLVC), 갱신 루프는 `--container <이름>`. 같은 노드 쌍에 Ray 클러스터 둘이 공존하면
+#   종전의 노드 전역 회수가 다른 클러스터의 워치독·갱신 루프까지 죽여 그 서빙을 무보호로 만들고 선언·몫을 만료시켰다.
+#   선택 규칙(argv 위치 대조 + 컨테이너 결속)의 단일 소유 = `blackbox_session share select-procs`(Rust · 노드 전역 형태 없음).
+SUB_SESSION_SH="$SUB_WORK_DIR/.claude/runtime/node_blackbox/blackbox_session.sh"  # Rust 런처(서브 · render_sub_env 배달 · 서브 빌드 ELF) — 서브에 Python ✗
+MAIN_SESSION_SH="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox/blackbox_session.sh"  # Rust 런처(메인)
+_reap_bound() {   # $1=master|slave $2=스크립트 파일 이름 $3=--token|--container $4=라벨
+  local pids ct
   if [ "$1" = "master" ]; then
-    ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /mem_watchdog\.sh$/) || $2 ~ /(^|\/)mem_watchdog\.sh$/) {print $1}' \
-      | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 잔존 워치독 회수(master pid=$p)"; done
+    ct="$MC"
+    if ! pids="$(ps -eo pid= -o args= | bash "$MAIN_SESSION_SH" share select-procs --script "$2" "$3" "$ct" --self "$$")"; then
+      echo "[mn] ⚠ $4 선택 실패(master · share select-procs) — 회수하지 않았다(공존 셀 보호 · 수동 확인)" >&2; return 0
+    fi
+    for p in $pids; do kill "$p" 2>/dev/null && echo "[mn] $4 회수(master pid=$p · $ct)"; done
   else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /mem_watchdog\.sh\$/) || \$2 ~ /(^|\/)mem_watchdog\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
-      | while read -r p; do [ -n "$p" ] && echo "[mn] 잔존 워치독 회수(slave pid=$p)"; done
+    ct="${SLVC:-vllm-slave-serve-container}"
+    timeout 20 $SSH -n "$SUB_HOST" "pids=\$(ps -eo pid= -o args= | bash $SUB_SESSION_SH share select-procs --script $2 $3 $ct) || { echo select-failed; exit 0; }; for p in \$pids; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
+      | while read -r p; do
+          case "$p" in
+            select-failed) echo "[mn] ⚠ $4 선택 실패(slave · share select-procs) — 회수하지 않았다(서브 ELF 재빌드 필요할 수 있다)" >&2 ;;
+            '') ;;
+            *) echo "[mn] $4 회수(slave pid=$p · $ct)" ;;
+          esac
+        done
   fi
+}
+reap_stale_watchdogs() {   # $1 = "master" | "slave"
+  _reap_bound "$1" mem_watchdog.sh --token "잔존 워치독"
 }
 
 # ── 예산 갱신 루프 회수 (2026-08-22 신설 · W-7) ──────────────────────────────────────
-#   워치독과 **같은 부류의 상주 사이드카**이므로 같은 규율을 쓴다: 판정은 argv **위치**로만
-#   (부분문자열 매칭 금지 — 자기 부모셸 사망 exit144 선례). 루프는 컨테이너가 사라지면 스스로
+#   워치독과 **같은 부류의 상주 사이드카**이므로 같은 규율을 쓴다. 루프는 컨테이너가 사라지면 스스로
 #   끝나지만, teardown 이 컨테이너를 내린 **직후**에는 아직 다음 tick 전이라 살아 있을 수 있다.
-#   남겨 두면 이미 회수된 선언을 되살리려다 fail-loud 로 죽으며 로그를 오염시킨다.
 reap_renew_loops() {   # $1 = "master" | "slave"
-  if [ "$1" = "master" ]; then
-    ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /budget_renew_loop\.sh$/) || $2 ~ /(^|\/)budget_renew_loop\.sh$/) {print $1}' \
-      | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 예산갱신 루프 회수(master pid=$p)"; done
-  else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /budget_renew_loop\\.sh\$/) || \$2 ~ /(^|\/)budget_renew_loop\\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
-      | while read -r p; do [ -n "$p" ] && echo "[mn] 예산갱신 루프 회수(slave pid=$p)"; done
-  fi
+  _reap_bound "$1" budget_renew_loop.sh --container "예산갱신 루프"
 }
 
 WD_MAIN_PID=""; WD_SUB_PID=""
@@ -730,8 +740,6 @@ BUDGET_DECLARED=0
 SHARE_DECLARED=0   # 모델 몫(plan_26120919 B2) — teardown 이 같은 label(=CONFIG)로 회수한다
 budget_node_dir_main(){ printf '%s/docs/logs/%s' "$REPO" "$MAIN_NODE_ID"; }
 budget_node_dir_sub(){  printf '%s/docs/logs/%s' "$SUB_WORK_DIR" "$SUB_NODE_ID"; }
-SUB_SESSION_SH="$SUB_WORK_DIR/.claude/runtime/node_blackbox/blackbox_session.sh"  # Rust 런처(서브 · render_sub_env 배달 · 서브 빌드 ELF) — 서브에 Python ✗
-MAIN_SESSION_SH="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox/blackbox_session.sh"  # Rust 런처(메인)
 MAIN_RENEW_SH="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox/budget_renew_loop.sh"
 SUB_RENEW_SH="$SUB_WORK_DIR/.claude/runtime/node_blackbox/budget_renew_loop.sh"
 MAIN_REGEN_SH="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox/regen_envelope.sh"  # Rust 런처(메인)
@@ -761,7 +769,7 @@ teardown_serve(){
     [ -n "$WD_SUB_PID" ] && reap_stale_watchdogs slave
   fi
   # 예산 갱신 루프(W-7)도 같은 자리에서 회수한다 — 선언을 곧 지울 것이므로 갱신자가 남으면
-  # 지워진 선언을 되살리려다 fail-loud 로 죽는다(회수 순서: 루프 정지 → clear-budget).
+  # 지워진 선언을 되살리려다 fail-loud 로 죽는다(회수 순서: 루프 정지 → share release).
   reap_renew_loops master
   reap_renew_loops slave
   local cache_main_rc=0 cache_sub_rc=0
@@ -778,15 +786,12 @@ teardown_serve(){
   # 예산 회수(C3-4). 서빙을 내렸으면 선언도 내린다 — 남겨 두면 다음 로드가 **남의 바닥**으로 무장한다.
   #   standalone 은 이 실행이 선언한 바가 없으므로 `BUDGET_DECLARED` 가 0 이다. 그래도 **무조건** 회수한다 —
   #   내리려는 그 서빙의 선언은 다른 실행이 남긴 것이고, 그것을 남기는 것이 정확히 이 함수가 고치는 결함이다.
-  #   clear-budget 은 멱등이라 선언이 없으면 그렇게 보고하고 끝난다.
-  if [ "$mode" = "standalone" ] || [ "$BUDGET_DECLARED" = "1" ]; then
-    bash "$MAIN_SESSION_SH" --node-dir "$(budget_node_dir_main)" clear-budget --now "$(NOW_ISO)" 2>&1 | sed 's/^/[mn] 예산회수(main): /'
-    [ -n "$SUB_NODE_ID" ] && timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID clear-budget --now $(NOW_ISO)'" 2>&1 | sed 's/^/[mn] 예산회수(sub): /'
-  fi
-  # 모델 몫 회수(plan_26120919 B2) — 이 모델(label=CONFIG)의 몫만 내린다. 공존 Ray 클러스터의 몫은 그대로다. 멱등.
-  if [ "$mode" = "standalone" ] || [ "$SHARE_DECLARED" = "1" ]; then
-    bash "$MAIN_SESSION_SH" share clear --node-dir "$(budget_node_dir_main)" --label "$CONFIG" --now "$(NOW_ISO)" 2>&1 | sed 's/^/[mn] 몫회수(main): /'
-    [ -n "$SUB_NODE_ID" ] && timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH share clear --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG --now $(NOW_ISO)'" 2>&1 | sed 's/^/[mn] 몫회수(sub): /'
+  #   share release 는 멱등이라 선언이 없으면 그렇게 보고하고 끝난다.
+  #   ★ 2026-12-09(plan_26120919 B2·B3): `share release` 가 이 모델(label=CONFIG)의 몫을 내리고, 노드 선언은 **공존
+  #     몫이 하나도 남지 않을 때만** 내린다 — 같은 노드 쌍의 다른 Ray 클러스터가 서빙 중이면 그 보호를 걷지 않는다.
+  if [ "$mode" = "standalone" ] || [ "$BUDGET_DECLARED" = "1" ] || [ "$SHARE_DECLARED" = "1" ]; then
+    bash "$MAIN_SESSION_SH" share release --node-dir "$(budget_node_dir_main)" --label "$CONFIG" --now "$(NOW_ISO)" 2>&1 | sed 's/^/[mn] 몫·예산회수(main): /'
+    [ -n "$SUB_NODE_ID" ] && timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH share release --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG --now $(NOW_ISO)'" 2>&1 | sed 's/^/[mn] 몫·예산회수(sub): /'
   fi
   if [ "${STRICT_DROP_CACHES:-0}" = "1" ] && { [ "$cache_main_rc" != "0" ] || [ "$cache_sub_rc" != "0" ]; }; then
     echo "[mn] FAIL: cache-clear success was not observed on both nodes" >&2
@@ -1038,9 +1043,21 @@ if [ "$BUDGET" = "1" ]; then
     ev="$nd/events/watchdog.jsonl"
     local clear_t0
     clear_t0=$(date +%s)
+    # ★ 2026-12-09(plan_26120919 B3): 이 노드에 다른 모델(다른 Ray 클러스터)의 몫이 살아 있으면 선행 clear-budget 을
+    #   **하지 않는다** — 그 선언은 공존 서빙의 보호다. 새 선언은 그 위에 적층되고(declare-budget 공존 적층), 이 모델의
+    #   몫은 아래 share declare 가 Σ 몫 + mem_floor ≤ MemTotal 로 판정한다. 남은 몫이 없을 때만 옛(stale) 선언을 치운다.
+    local others
     if [ "$where" = "main" ]; then
-      [ -f "$nd/serve_budget.env" ] && had_decl=1 || had_decl=0
-      bash "$py" --node-dir "$nd" clear-budget --now "$(NOW_ISO)" >/dev/null 2>&1
+      others="$(bash "$py" share coresident --node-dir "$nd" --label "$CONFIG" --now "$(NOW_ISO)" 2>/dev/null | tr '\n' ' ')"
+    else
+      others="$(timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $py share coresident --node-dir $nd --label $CONFIG --now $(NOW_ISO)'" 2>/dev/null | tr '\n' ' ')"
+    fi
+    if [ -n "${others// /}" ]; then
+      echo "[mn]   $where: 공존 몫 [ ${others}] 살아 있음 → 선행 clear-budget 생략 · 적층 선언(B3)"
+    fi
+    if [ "$where" = "main" ]; then
+      [ -n "${others// /}" ] && had_decl=0 || { [ -f "$nd/serve_budget.env" ] && had_decl=1 || had_decl=0; }
+      [ -n "${others// /}" ] || bash "$py" --node-dir "$nd" clear-budget --now "$(NOW_ISO)" >/dev/null 2>&1
       if [ "$had_decl" = 1 ]; then
         wait_budget_event "$ev" main "$clear_t0" budget_none >/dev/null || {
           echo "[mn]   main: clear-budget 상태 전이 미관측"; return 1; }
@@ -1052,9 +1069,13 @@ if [ "$BUDGET" = "1" ]; then
               --label "$BUDGET_LABEL" --now "$(NOW_ISO)" 2>&1) || {
         echo "[mn]   main: declare-budget 실패 — $out"; return 1; }
     else
-      had_decl=$(timeout 15 $SSH -n "$SUB_HOST" "test -f '$nd/serve_budget.env' && echo 1 || echo 0" 2>/dev/null || echo 0)
-      timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $py --node-dir $nd clear-budget --now $(NOW_ISO)'" >/dev/null 2>&1 || {
-        echo "[mn]   sub: clear-budget 실패"; return 1; }
+      if [ -n "${others// /}" ]; then
+        had_decl=0
+      else
+        had_decl=$(timeout 15 $SSH -n "$SUB_HOST" "test -f '$nd/serve_budget.env' && echo 1 || echo 0" 2>/dev/null || echo 0)
+        timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $py --node-dir $nd clear-budget --now $(NOW_ISO)'" >/dev/null 2>&1 || {
+          echo "[mn]   sub: clear-budget 실패"; return 1; }
+      fi
       if [ "$had_decl" = 1 ]; then
         wait_budget_event "$ev" sub "$clear_t0" budget_none >/dev/null || {
           echo "[mn]   sub: clear-budget 상태 전이 미관측"; return 1; }

@@ -272,7 +272,7 @@ pub fn read_live(node_dir: &str, now: i64) -> (Vec<Share>, Vec<String>) {
 
 // ── the command line (`blackbox_session.sh share …`) ─────────────────────────────────────────────────────────────
 
-const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share declare-cell --node-dir D --campaign C.yaml --cell ID --configs-dir D --envs-dir D --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--container-key K] [--port-key K]\n       blackbox_session.sh share renew --node-dir D --label L --ttl-s N --now ISO\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share clear-cell --node-dir D --campaign C.yaml --cell ID --now ISO\n       blackbox_session.sh share status --node-dir D --now ISO [--label L]\n       blackbox_session.sh share defaults --field host_side_mib|host_side_source";
+const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share declare-cell --node-dir D --campaign C.yaml --cell ID --configs-dir D --envs-dir D --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--container-key K] [--port-key K]\n       blackbox_session.sh share renew --node-dir D --label L --ttl-s N --now ISO\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share clear-cell --node-dir D --campaign C.yaml --cell ID --now ISO\n       blackbox_session.sh share status --node-dir D --now ISO [--label L]\n       blackbox_session.sh share defaults --field host_side_mib|host_side_source\n       blackbox_session.sh share release --node-dir D --label L --now ISO\n       blackbox_session.sh share coresident --node-dir D --label L --now ISO\n       blackbox_session.sh share select-procs --script S (--container C | --token T) [--self PID]  < ps -eo pid= -o args=";
 
 fn opts(args: &[String]) -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -1046,7 +1046,128 @@ fn cmd_clear_cell(o: &Opts) -> R<i32> {
     Ok(0)
 }
 
-/// `blackbox_session.sh share <declare|declare-cell|renew|clear|clear-cell|status|defaults> …`.
+// ── co-resident scope (plan_26120919 B3): the node declaration is shared, the sidecars are per model ───────────────
+
+/// The other live shares of a node (labels ≠ `label`), sorted.
+pub fn coresident(node_dir: &str, label: &str, now: i64) -> Vec<String> {
+    let mut v: Vec<String> = read_live(node_dir, now)
+        .0
+        .into_iter()
+        .map(|s| s.label)
+        .filter(|l| l != label)
+        .collect();
+    v.sort();
+    v
+}
+
+/// `share coresident --node-dir D --label L --now ISO`: exit 0 and the labels when another model's share is live on the
+/// node (a second serving must then stack its node declaration, not clear it first), exit 3 when none.
+fn cmd_coresident(o: &Opts) -> R<i32> {
+    o.only(&["node-dir", "label", "now"])?;
+    let node_dir = o.req("node-dir")?;
+    let now = bs::parse_now(o.get("now"))?;
+    let others = coresident(&node_dir, &o.req("label")?, bs::epoch(&now)?);
+    for l in &others {
+        println!("{l}");
+    }
+    Ok(if others.is_empty() { 3 } else { 0 })
+}
+
+/// `share release --node-dir D --label L --now ISO`: one model leaves the node. Its share goes; the node declaration
+/// (`serve_budget.env`, one per node and shared by every resident model) goes **only when no other live share remains**
+/// — taking one model down must not unprotect the ones still serving. A kept declaration is recorded
+/// (`budget_clear_deferred` with the remaining labels); the remaining models' renew loops keep it alive.
+fn cmd_release(o: &Opts) -> R<i32> {
+    o.only(&["node-dir", "label", "now"])?;
+    let node_dir = o.req("node-dir")?;
+    let now = bs::parse_now(o.get("now"))?;
+    let label = o.req("label")?;
+    cmd_clear(&Opts(vec![
+        ("node-dir".into(), node_dir.clone()),
+        ("label".into(), label.clone()),
+        ("now".into(), now.clone()),
+    ]))?;
+    let others = coresident(&node_dir, &label, bs::epoch(&now)?);
+    if !others.is_empty() {
+        record(
+            &node_dir,
+            &json!({"kind": "budget_clear_deferred", "ts": now, "source": "blackbox_session", "label": label,
+                    "remaining": others}),
+        );
+        println!("노드 선언 유지: 공존 몫 {others:?} 이 남아 있다 — 마지막 몫이 나갈 때 회수한다.");
+        return Ok(0);
+    }
+    bs::cmd_clear_budget(&bs::A {
+        node_dir,
+        now: Some(now),
+        ..bs::A::default()
+    })
+}
+
+/// Selects resident sidecar processes from `ps -eo pid= -o args=` text by argv **position** only (never a substring of
+/// the whole line — a command that merely names the script must not match): `bash <…/script> …` or a process whose
+/// argv[0] is `<…/script>` (the launchers' `exec -a`). `container` narrows to `--container <C>` in the argv (renew
+/// loops); `token` narrows to an argument equal to `<T>` (the narrow watchdog's filter). `self_pid` is never selected.
+pub fn select_procs(
+    ps: &str,
+    script: &str,
+    container: Option<&str>,
+    token: Option<&str>,
+    self_pid: Option<&str>,
+) -> Vec<String> {
+    let named = |p: &str| p == script || p.ends_with(&format!("/{script}"));
+    ps.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (pid, a0) = (*f.first()?, *f.get(1)?);
+            if Some(pid) == self_pid {
+                return None;
+            }
+            let rest = if (a0 == "bash" || a0.ends_with("/bash")) && f.get(2).is_some_and(|a| named(a)) {
+                &f[3..]
+            } else if named(a0) {
+                &f[2..]
+            } else {
+                return None;
+            };
+            if let Some(c) = container {
+                if !rest.windows(2).any(|w| w[0] == "--container" && w[1] == c) {
+                    return None;
+                }
+            }
+            if let Some(t) = token {
+                if !rest.contains(&t) {
+                    return None;
+                }
+            }
+            Some(pid.to_string())
+        })
+        .collect()
+}
+
+/// `share select-procs --script S [--container C] [--token T] [--self PID]` — stdin = `ps -eo pid= -o args=`, stdout =
+/// the selected pids, one per line. Teardown kills only what is bound to its own container.
+fn cmd_select_procs(o: &Opts) -> R<i32> {
+    o.only(&["script", "container", "token", "self"])?;
+    let script = o.req("script")?;
+    if script.contains('/') {
+        return Err(Fail::Exit(format!("--script 는 파일 이름이다: {script}")));
+    }
+    if o.get("container").is_none() && o.get("token").is_none() {
+        return Err(Fail::Exit(
+            "--container 또는 --token 이 필요하다 — 노드 전체를 고르는 선택은 하지 않는다(공존 모델의 사이드카 보존)".into(),
+        ));
+    }
+    let mut ps = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut ps)
+        .map_err(|e| Fail::Exit(format!("stdin 판독 실패: {e}")))?;
+    for p in select_procs(&ps, &script, o.get("container"), o.get("token"), o.get("self")) {
+        println!("{p}");
+    }
+    Ok(0)
+}
+
+/// `blackbox_session.sh share <declare|declare-cell|renew|clear|clear-cell|status|defaults|release|coresident|select-procs> …`.
 pub fn main(argv: &[String]) -> i32 {
     let Some(op) = argv.first() else {
         eprintln!("{USAGE}");
@@ -1071,6 +1192,9 @@ pub fn main(argv: &[String]) -> i32 {
         "declare-cell" => cmd_declare_cell(&o),
         "clear-cell" => cmd_clear_cell(&o),
         "defaults" => cmd_defaults(&o),
+        "release" => cmd_release(&o),
+        "coresident" => cmd_coresident(&o),
+        "select-procs" => cmd_select_procs(&o),
         other => {
             eprintln!("알 수 없는 share 명령: {other}\n{USAGE}");
             return 2;
@@ -1443,5 +1567,65 @@ mod tests {
         assert_eq!(main(&["defaults", "--field", "host_side_mib"].map(String::from)), 0);
         assert_eq!(main(&["defaults", "--field", "nope"].map(String::from)), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_models_one_down_keeps_the_node_declaration_and_the_last_down_clears_it() {
+        // B3 sequence: declare A, declare B, down A → B's share and the node declaration survive; down B → node cleared.
+        let dir = std::env::temp_dir().join(format!("serve_shares_release_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        let budget = dir.join("serve_budget.env");
+        std::fs::write(&budget, "floor_mib=50000\nexpires_epoch=2000000000\nlabel=serve-b\n").unwrap();
+        let m = dir.join("manifest.yaml");
+        std::fs::write(&m, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: test\n").unwrap();
+        let m = m.to_string_lossy().into_owned();
+        let declare = |label: &str| {
+            let c = format!("c-{label}");
+            main(&["declare", "--node-dir", &d, "--label", label, "--container", &c, "--weights-mib", "8192",
+                   "--weights-source", "formula:x", "--kv-mib", "8192", "--host-side-mib", "6144",
+                   "--host-side-source", HOST_SIDE_SOURCE, "--mem-total-mib", "124608", "--manifest", &m,
+                   "--ttl-s", "600", "--now", "2026-12-09T00:00:00Z"].map(String::from))
+        };
+        let now = "2026-12-09T00:00:01Z";
+        let now_e = 1_796_774_401;
+        assert_eq!((declare("a"), declare("b")), (0, 0));
+        // a second serving on this node sees the first as co-resident (it must stack, not clear)
+        assert_eq!(coresident(&d, "b", now_e), vec!["a".to_string()]);
+        assert_eq!(main(&["coresident", "--node-dir", &d, "--label", "b", "--now", now].map(String::from)), 0);
+        // down A
+        assert_eq!(main(&["release", "--node-dir", &d, "--label", "a", "--now", now].map(String::from)), 0);
+        let live: Vec<String> = read_live(&d, now_e).0.into_iter().map(|s| s.label).collect();
+        assert_eq!(live, vec!["b".to_string()]);
+        assert!(budget.exists(), "the node declaration survives while B serves");
+        assert_eq!(main(&["coresident", "--node-dir", &d, "--label", "b", "--now", now].map(String::from)), 3);
+        // down B: the last share takes the node declaration with it
+        assert_eq!(main(&["release", "--node-dir", &d, "--label", "b", "--now", now].map(String::from)), 0);
+        assert!(read_live(&d, now_e).0.is_empty());
+        assert!(!budget.exists(), "the last release clears the node declaration");
+        let events = std::fs::read_to_string(dir.join("events/2026-12.jsonl")).unwrap();
+        assert_eq!(events.matches("\"budget_clear_deferred\"").count(), 1, "{events}");
+        assert_eq!(events.matches("\"budget_clear\"").count(), 1, "{events}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn select_procs_takes_only_the_sidecars_of_one_container() {
+        let ps = "\
+ 101 bash /r/node_blackbox/budget_renew_loop.sh --node-dir /n --container a-serving --ttl-s 600 --share-label a
+ 102 /r/node_blackbox/budget_renew_loop.sh renew-loop --node-dir /n --container b-serving --ttl-s 600
+ 103 /r/host_safety/mem_watchdog.sh a-serving 10240 2
+ 104 /r/host_safety/mem_watchdog.sh b-serving 10240 2
+ 105 bash -c echo budget_renew_loop.sh --container a-serving
+ 106 grep budget_renew_loop.sh
+ 107 /r/node_blackbox/budget_renew_loop.sh renew-loop --container a-serving-2
+";
+        assert_eq!(select_procs(ps, "budget_renew_loop.sh", Some("a-serving"), None, None), vec!["101"]);
+        assert_eq!(select_procs(ps, "budget_renew_loop.sh", Some("b-serving"), None, None), vec!["102"]);
+        assert_eq!(select_procs(ps, "mem_watchdog.sh", None, Some("a-serving"), None), vec!["103"]);
+        assert_eq!(select_procs(ps, "mem_watchdog.sh", None, Some("b-serving"), Some("104")), Vec::<String>::new());
+        // the command line has no node-wide form
+        assert_eq!(main(&["select-procs", "--script", "mem_watchdog.sh"].map(String::from)), 1);
     }
 }

@@ -799,10 +799,11 @@ fn share_declare_step(
     Ok(Some(label))
 }
 
-/// `share clear` of a trial's share (after teardown, idempotent).
-fn share_clear(root: &Path, node_dir: &Path, label: &str) {
+/// `share release` after teardown (plan_26120919 B3, idempotent): the trial's share goes, and the node declaration goes
+/// only when no co-resident model's share remains — a trial must not unprotect the models still serving on the node.
+fn share_release(root: &Path, node_dir: &Path, label: &str) {
     let mut cmd = Command::new("bash");
-    cmd.arg(blackbox_session_path(root)).args(["share", "clear", "--node-dir"]).arg(node_dir).args([
+    cmd.arg(blackbox_session_path(root)).args(["share", "release", "--node-dir"]).arg(node_dir).args([
         "--label",
         label,
         "--now",
@@ -815,28 +816,7 @@ fn share_clear(root: &Path, node_dir: &Path, label: &str) {
         }
         Err(reason) => (false, reason),
     };
-    err(&format!("[trial] 모델 몫 회수: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
-}
-
-/// `_budget_clear(node_dir)`: a declaration outlives the container, then goes (a stale one would arm the next load).
-fn budget_clear(root: &Path, node_dir: &Path) {
-    let (ok, out) = budget_session(
-        root,
-        node_dir,
-        &["clear-budget".into(), "--now".into(), now_iso()],
-    );
-    err(&format!(
-        "[trial] 예산 회수: {}\n",
-        if out.is_empty() {
-            if ok {
-                "ok"
-            } else {
-                "실패"
-            }
-        } else {
-            &out
-        }
-    ));
+    err(&format!("[trial] 몫·예산 회수: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
 }
 
 /// `run_trial(...)` for the real docker path. `candidate` is the loaded candidate; the result is the measured record.
@@ -1025,7 +1005,7 @@ pub(crate) fn run_session_with_candidate(
         Err(stop) => {
             stop_memwatch(watchdog);
             if let Some(d) = &budget {
-                budget_clear(&root, &d.node_dir);
+                share_release(&root, &d.node_dir, &share_label(&budget_label));
             }
             return Err(stop);
         }
@@ -1041,16 +1021,15 @@ pub(crate) fn run_session_with_candidate(
         &log_path,
     );
 
-    // Always: container teardown, watchdog stop (PID based), page-cache drop, then the budget clear (after teardown: the
+    // Always: container teardown, watchdog stop (PID based), page-cache drop, then the share release (node declaration with the last share) (after teardown: the
     // declaration covers the load, so it outlives the container).
     docker_teardown(container);
     stop_memwatch(watchdog);
     drop_caches_best_effort();
     if let Some(d) = &budget {
-        if let Some(label) = &share {
-            share_clear(&root, &d.node_dir, label);
-        }
-        budget_clear(&root, &d.node_dir);
+        // the share (when one stands) and the node declaration — the latter only with the node's last share (B3)
+        let label = share.clone().unwrap_or_else(|| share_label(&budget_label));
+        share_release(&root, &d.node_dir, &label);
     }
 
     let body = outcome?;
@@ -1344,8 +1323,8 @@ mod tests {
         let decl = calls.lines().find(|l| l.starts_with("share declare --node-dir /n ")).expect(&calls);
         assert!(decl.contains("--label trial01-m --container vllm_trial01"), "{decl}");
         assert!(decl.contains("--host-side-mib 6144 --host-side-source measured:t"), "{decl}");
-        share_clear(&dir, Path::new("/n"), "trial01-m");
-        assert!(std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("share clear --node-dir /n --label trial01-m --now ")));
+        share_release(&dir, Path::new("/n"), "trial01-m");
+        assert!(std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("share release --node-dir /n --label trial01-m --now ")));
         std::fs::write(dir.join("refuse"), "").unwrap();
         assert!(matches!(
             share_declare_step(&dir, &opts, Some(&declared), "trial01-m", "c", 8001),
@@ -1356,7 +1335,8 @@ mod tests {
 
     #[test]
     fn the_session_declares_the_share_before_the_load_and_clears_it_after_teardown() {
-        // The order is the contract: node declaration → share → load (session_body) → teardown → share clear → budget clear.
+        // The order is the contract: node declaration → share → load (session_body) → teardown → share release (B3: the
+        // node declaration goes only with the last share — no unconditional clear-budget after the load).
         let src = include_str!("run_trial_session.rs");
         let body = &src[src.find("fn run_session_with_candidate(").unwrap()..];
         let body = &body[..body.find("\nstruct Body").unwrap()];
@@ -1364,8 +1344,8 @@ mod tests {
         assert!(pos("budget_declare_step(") < pos("share_declare_step("));
         assert!(pos("share_declare_step(") < pos("let outcome = session_body("));
         let teardown = pos("let outcome = session_body(") + body[pos("let outcome = session_body(")..].find("docker_teardown(container)").unwrap();
-        assert!(teardown < pos("share_clear(&root"));
-        assert!(pos("share_clear(&root") < body.rfind("budget_clear(&root").unwrap());
+        assert!(teardown < body.rfind("share_release(&root").unwrap());
+        assert!(!body.contains("budget_clear(&root"), "no unconditional clear-budget in the session");
     }
 }
 
