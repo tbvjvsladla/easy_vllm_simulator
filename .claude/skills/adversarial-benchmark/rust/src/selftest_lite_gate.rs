@@ -613,17 +613,17 @@ fn run_cases(
     let cell_status = campaign.join("cells").join("k9").join("cell.status.json");
     let cell_state = state_of(&cell_status)?;
     let charges = or_default(
-        get(&or_empty(get(&cell_state, "reconciliation")?), "charges")?,
+        get(&or_empty(get(&cell_state, "lite_server_failed")?), "events")?,
         Record::Array(vec![]),
     );
     let cond = run.status == 7 && get_text(&state, "state", "failed")? && py_len(&charges)? == 1;
     checks.check(
-        "K9★ --campaign-cell + ② → exit 7 그대로 · bench phase failed · 셀 상태 writer 가 cap 차감 1",
+        "K9★ --campaign-cell + ② → exit 7 그대로 · bench phase failed · 셀 상태 writer 가 실패 입력 1건(lite_server_failed.events)",
         cond,
         || -> Result<String, Raised> { Ok(tuple_text(vec![
                 int(run.status),
                 get(&state, "state")?,
-                get(&cell_state, "reconciliation")?,
+                get(&cell_state, "lite_server_failed")?,
                 st(&crate::verify_fixture::tail(&run.stderr, 500)),
             ])) },
     )?;

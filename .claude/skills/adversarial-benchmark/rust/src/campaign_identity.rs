@@ -25,7 +25,7 @@ use crate::campaign_write::{
     append_journey, assigned_cells, read_declaration, read_journey, Args, Ctx, Sinks, Stop,
 };
 use agent_runtime_support::fingerprint::{
-    self, digest_fields, frozen_block_size, BlockSize, Exclusion, ReportStatus, Spec, StopReason,
+    self, digest_fields, frozen_block_size, BlockSize, ReportStatus, Spec, StopReason,
 };
 use agent_runtime_support::serde_json::{self, json, Map, Value};
 use std::io::Write;
@@ -56,30 +56,11 @@ pub const IDENTITY_OPS: [&str; 9] = [
     "invalidate",
 ];
 
-/// The render knob tuple of a receipt key, in order. The explorer's own fingerprint declaration (lane A) uses the same
-/// fields through the same [`Spec::tuple`]; `kv_blocks` is the clamp after [`fingerprint::kv_blocks`].
-pub const RECEIPT_KNOBS: Spec = Spec {
-    owner: "campaign_init receipt",
-    fields: &[
-        "quantization",
-        "max_model_len",
-        "max_num_seqs",
-        "kv_blocks",
-        "kv_cache_dtype",
-        "gpu_memory_utilization",
-        "tensor_parallel_size",
-        "attention_backend",
-        "moe_backend",
-        "serve_env",
-        "variant",
-    ],
-    excluded: &[
-        ("kv_cache_memory_bytes", Exclusion::MeasuredFloat),
-        ("decode_tps", Exclusion::MeasuredFloat),
-        ("observed_usage_bytes", Exclusion::MeasuredFloat),
-        ("trial", Exclusion::MonotonicCounter),
-    ],
-};
+/// The render knob tuple of a receipt key, in order: the explorer's own fingerprint declaration
+/// ([`recipe_runtime::explorer_search::EXPLORER_KNOBS`], plan_26120919 lane A), read through the same [`Spec::tuple`] so a
+/// receipt key and an explorer fingerprint can never disagree on what a knob is. `kv_blocks` is the clamp after
+/// [`fingerprint::kv_blocks`].
+pub const RECEIPT_KNOBS: Spec = recipe_runtime::explorer_search::EXPLORER_KNOBS;
 
 // ── ledger I/O ──────────────────────────────────────────────────────────────────────────────
 

@@ -1406,7 +1406,7 @@ pub fn classify(
             let explanation = if is_text(lite_verdict, "server_failed") {
                 String::from("서버가 응답했지만 실패했다(실사용 불가 · 재발동 제안 대상)")
             } else {
-                String::from("요청이 서버에 닿지 못했다(하네스 결함 · cap 차감 ✗)")
+                String::from("요청이 서버에 닿지 못했다(하네스 결함 · 재발동 제안 ✗)")
             };
             return Ok(cell_result(
                 text_value(OUTCOME_MEASUREMENT_VOID),

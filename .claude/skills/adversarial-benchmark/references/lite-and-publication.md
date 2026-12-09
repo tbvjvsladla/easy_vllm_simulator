@@ -18,7 +18,7 @@
   메인 5지표 N/A 없음(임계값 없음). 불통과 ① `measurement_path_failed`(측정 뒤 호스트 평면 health 200 인데 **클라이언트가 도는 평면**
   에서 미도달 = D1 · 요청 성공인데 지표 N/A · 결과 파일 없이 클라이언트 실패) → exit 6 · 하네스 수리. ② `server_failed`(호스트 평면도
   미응답 = 측정 중 서버 사망 · 결과 파일이 실패 요청·빈 출력 · `Initial test run failed` 가 연결 오류 없이 난 경우) → exit 7 · upstream·
-  explorer 재발동 **제안**(2026-09-29 `plan_26092923_58_27` 배선: 셀 기록 사유 `lite_server_failed` · 캠페인 셀 cap 차감 1 · `reentry: proposed` · explorer cap = `--cap` − 차감 · 실행은 사람 승인). 종료코드는 raw 판정에서 **파생**한다(단일 권위). native 평면은 서버 로그를 `--engine-log` 로 선언한다
+  explorer 재발동 **제안**(2026-09-29 `plan_26092923_58_27` 배선 · 2026-12-09 `plan_26120919` 재정의: 셀 기록 사유 `lite_server_failed` · 캠페인 셀 실패 입력 기록 · 같은 실패 지문이 아니면 `reentry: proposed` · 실행은 사람 승인). 종료코드는 raw 판정에서 **파생**한다(단일 권위). native 평면은 서버 로그를 `--engine-log` 로 선언한다
   (**필수** — 없으면 `lite_bench`·`sweep_bench` 모두 exit 2 · 2026-09-29 전에는 조용히 ① 이었고 native full 스윕이 GuideLLM 에 못 들어갔다). β(`--publish-report`)의 raw 는 `--out-dir` 미지정 시 `benchlog/lite_publish/<config>_<UTC>/` 에 따로 둔다(α 가 덮지 않는다). 행동은 진입 경로가 정한다 — **α 자동 핸드오프 = 기록·보고만**(리포트·인증서 ✗ · 재빌드 ✗) ·
   **β lite-only 셀** `--publish-report` = 리포트(판정과 무관) + PASS 일 때만 **lite 등급 인증서**(`publish_benchmark_record.sh --lite-raw-json`) ·
   **γ 강등 셀** = sweep 경로가 index.lite 의 판정 PASS 에서 lite 등급 인증서. lite 등급 인증서는 hint 발행 자격의 근거이고(completion_gate
@@ -47,10 +47,12 @@
 - **down 시나리오**: "테스트만 하고 down" 케이스도 serve → **lite 수행** → 결과 표시 → down(라이브 엔드포인트가 있는 동안 측정).
   용처 매뉴얼은 생략(recipe-explorer 소관).
 - **lite ② 캠페인 셀 기록(workflow.md §실패 라우팅에서 이동)**: 셀 기록 사유 `lite_server_failed`는 classify_cell 이 이번 셀 lite raw 에서 읽는다.
-  캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `reconciliation.charges[]` 1건(멱등 · 키 = raw measured_utc)과
-  `reentry: proposed` 를 적고 `--resume-brief` 가 "재발동 대기"로 올린다. explorer 는 같은 셀에서 cap = `--cap` − 차감 수로 돌며
-  소진되면 트라이얼 없이 Model-C 로 간다. 사람 결정은 `--reentry-decide` 로 기록하고 진행을 막지 않는다. cap 값의 소유는 explorer 뿐이고
-  셀 상태는 몇 번 썼나만 든다. α 서빙 직후 자동 핸드오프는 기록·보고만 한다(2026-09-29 `plan_26092923_58_27`).
+  캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `lite_server_failed.events[]` 1건(멱등 · 키 = raw measured_utc)에 lite 가 잰
+  served input(셀 lockset 의 knobs · explorer 지문 선언 `EXPLORER_KNOBS` · `served_input_digest`)을 적는다. 같은 served input 이 다시 ② 로
+  실패하면 **같은 실패 지문**(`same_failure_fingerprint: true` · `stop_reason: fingerprint_recurrence`)이라 재발동 제안을 새로 열지 않고
+  `--resume-brief` 가 정지로 올린다. 다른 입력이면 `reentry: proposed` 를 적고 "재발동 대기"로 올린다. explorer 는 그 셀의 실패 입력과 같은
+  후보로는 수렴하지 않는다(정지 `fingerprint_recurrence`). 횟수 차감·cap 은 없다(2026-12-09 `plan_26120919` 레인 A). 사람 결정은
+  `--reentry-decide` 로 기록하고 진행을 막지 않는다. α 서빙 직후 자동 핸드오프는 기록·보고만 한다.
 - **경량 리포트 발행(`--publish-report` · 2026-09-14 · `plan_26091407` §4.5 · 사용자 결정 Q4·Q10)**: lite 만 잰 셀도 hint 를
   낸다. 그 hint(`hint_map_only`)가 바인딩할 문서를 `lite_bench.sh <config> … --publish-report` 의 종결부가
   `render_report.sh --lite-only --lite-raw-json <raw>` 로 발행한다 — `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`

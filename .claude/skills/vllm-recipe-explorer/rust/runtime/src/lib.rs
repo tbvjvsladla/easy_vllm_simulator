@@ -27,6 +27,7 @@ pub mod escalation_cli;
 pub mod escalation_fixture;
 pub mod error;
 pub mod estimate_vram;
+pub mod explorer_search;
 pub mod feedback;
 pub mod functional_api;
 pub mod functional_cli;

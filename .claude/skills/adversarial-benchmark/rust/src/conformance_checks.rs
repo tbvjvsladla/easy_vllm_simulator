@@ -211,18 +211,19 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         "",
     );
     report.check(
-        "E② campaign_init writer 가 ② 에서 cap 차감(charges)·재발동 제안을 적고 결정 기록 문을 갖는다(cap 값은 적지 않는다)",
+        "E② campaign_init writer 가 ② 에서 실패 입력(lite_server_failed.events)·같은 실패 지문·재발동 제안을 적고 결정 기록 문을 갖는다(횟수 차감 ✗)",
         campaign_init.contains("read_lite_verdict")
-            && campaign_init.contains("reconciliation.set_record(\"charges\", CampaignRecord::array(charges))")
+            && campaign_init.contains("failed.set_record(\"events\", CampaignRecord::array(events))")
+            && campaign_init.contains("failed.set(\"same_failure_fingerprint\", Value::Bool(same))")
             && campaign_init.contains("proposal.set(\"status\", Value::from(\"proposed\"))")
             && campaign_init.contains("--reentry-decide"),
         "",
     );
     report.check(
-        "E② explorer 가 셀 상태 차감만큼 cap 을 줄이고 소진이면 트라이얼 없이 Model-C",
-        recipe.contains("reconciliation")
-            && recipe.contains("cap = cap_declared - lite_spent")
-            && recipe.contains("reconciliation_cap 소진"),
+        "E② explorer 가 셀 상태의 lite ② 실패 입력을 읽고 같은 입력 수렴이면 fingerprint_recurrence 로 정지한다(cap ✗)",
+        recipe.contains("lite_server_failed")
+            && recipe.contains("same_served_input")
+            && recipe.contains("StopReason::FingerprintRecurrence"),
         "",
     );
     report.check(

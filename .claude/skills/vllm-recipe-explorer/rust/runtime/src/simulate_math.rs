@@ -206,6 +206,8 @@ pub struct Clamp {
     pub note: String,
     /// The deployed KV ceiling `max_safe` when it was computed (weights and overhead measured) — the next raise checks it.
     pub max_safe: Option<i64>,
+    /// The KV the declared context needs (bytes) when it was computed — with `max_safe`, the arithmetic of a `vram_infeasible`.
+    pub required: Option<i64>,
 }
 
 /// `_resolve_clamp_kv`: `kv = min(required, max_safe)`. `formula_required(tokens)` is `required_kv_bytes(parsed, tokens, 1,
@@ -221,7 +223,7 @@ pub fn resolve_clamp_kv(
     formula_required: &dyn Fn(i64) -> i64,
 ) -> Clamp {
     let (Some(w), Some(o)) = (p.weights_gib, p.non_kv_overhead_gib) else {
-        return Clamp { kv: None, fail: None, note: "weights/overhead 실측 부재.".to_string(), max_safe: None };
+        return Clamp { kv: None, fail: None, note: "weights/overhead 실측 부재.".to_string(), max_safe: None, required: None };
     };
     let (mut wb, mut ob) = (w * GIB, o * GIB);
     if tp_divisor > 1 {
@@ -261,6 +263,7 @@ pub fn resolve_clamp_kv(
             fail: Some(("vram_infeasible", "weights+overhead(실측) 만으로 천장 초과 → KV 조정 불가(HITL).".to_string())),
             note: String::new(),
             max_safe: Some(max_safe),
+            required: Some(required),
         };
     }
     if required > max_safe {
@@ -275,6 +278,7 @@ pub fn resolve_clamp_kv(
             )),
             note: String::new(),
             max_safe: Some(max_safe),
+            required: Some(required),
         };
     }
     let kv = required.min(max_safe);
@@ -283,6 +287,7 @@ pub fn resolve_clamp_kv(
         fail: None,
         note: format!("kv=min(required={}, max_safe={})={}. ({})", required, max_safe, kv, basis),
         max_safe: Some(max_safe),
+        required: Some(required),
     }
 }
 
@@ -349,13 +354,15 @@ pub fn raise_to_one_request(
             )),
             note: String::new(),
             max_safe: Some(ceiling),
+            required: Some(next),
         },
-        Some(ceiling) => Clamp { kv: Some(next), fail: None, note: format!("{} ≤ max_safe {}.", measured, ceiling), max_safe: Some(ceiling) },
+        Some(ceiling) => Clamp { kv: Some(next), fail: None, note: format!("{} ≤ max_safe {}.", measured, ceiling), max_safe: Some(ceiling), required: Some(next) },
         None => Clamp {
             kv: Some(next),
             fail: None,
             note: format!("{} (배포 천장 max_safe 미측정 — 다음 트라이얼의 예산 게이트가 판정한다).", measured),
             max_safe: None,
+            required: Some(next),
         },
     }
 }

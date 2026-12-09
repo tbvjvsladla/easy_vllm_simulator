@@ -140,8 +140,9 @@ backend** 를 이전 전제로 헤더에 명시.
     산출 batch 로 required 를 재계산해 클램프를 다시 잡은 뒤 재검증한다(잠정 클램프의 작은 토큰으로 요구를 깎지 않는다). batch 를
     산출하지 않았으면(요구 없음) 잠정 클램프가 곧 최종 기준이라 그대로 수렴한다. 입력 lockset 의 **사람 클램프**는 배포값이므로
     그 엔진 토큰을 환산 없이 쓴다(`kv_source=hand`).
-  - **cap**: 측정 → 클램프 검증 → 위상 2 재검증까지 기본 3칸이 든다. 첫 트라이얼 OOM·위상 2 하향이 겹치면 한 칸이 더 든다 —
-    마지막 칸에서 batch 를 낮추면 HITL 요약 note 가 `cap(N) 소진 — 위상 2 …` 로 사유를 말한다(`--cap` 을 늘려 다시 돈다).
+  - **횟수 상한 없음**(2026-12-09 · `plan_26120919` 레인 A): 측정 → 클램프 검증 → 위상 2 재검증은 보통 3칸이고 첫 트라이얼 OOM·위상 2
+    하향이 겹치면 더 든다. 루프는 칸 수가 아니라 진행측도(kv_blocks 위로만 · batch 아래로만 · 트라이얼마다 `remaining_bound_proof`)와
+    내용 정지 신호로 끝난다(`references/serving-closeout.md` §루프).
   수렴하면 `recipe.sh simulate` 가 `provenance=explorer-phase2`·`batch_source`·`gmu_source`·`kv_source`·
   `trial_provenance`(measured|mock|dry-run)를 **기계 각인**하고, 서빙 yaml 에 `max-num-seqs` = 산출 batch 를 emit 한다. 각인이
   닿는 자리: `--lockset-out <경로>` · 미지정이면 `--candidate` 가 캠페인 셀 lockset(`campaigns/<id>/cells/<cell>/lockset.json`)일 때

@@ -1216,7 +1216,6 @@ fn simulate_spec() -> Spec {
             opt(&["--mock-profile"], "mock_profile", Kind::Text, Some("dry-run 시 사용할 vllm_profile+functional JSON 경로"), false),
             opt(&["--run-id"], "run_id", Kind::Utf8, Some("simlog run_id(미지정 시 <YYYYMMDDHH>_1_<topic> 자동)"), false),
             opt(&["--topic"], "topic", Kind::Utf8, Some("run_id 자동생성 시 주제(미지정 시 model_id)"), false),
-            opt(&["--cap"], "cap", Kind::Int, Some("reconciliation_cap(기본 3)"), false),
             opt(&["--image"], "image", Kind::Utf8, Some("run_trial docker 이미지(실서빙 트라이얼이면 필수 · 기본값 없음)"), false),
             opt(&["--timeout"], "timeout", Kind::Int, Some("/health 폴링 타임아웃(초)"), false),
             opt(&["--overhead-mib"], "overhead_mib", Kind::Int, Some("예산 선언 overhead(MiB). 미지정 시 config.budget_overhead_mib → run_trial 기본값 순. 실측값이 있으면 넘긴다"), false),
@@ -1722,7 +1721,6 @@ fn simulate_values(
                 mock_profile: path("mock_profile"),
                 run_id: text("run_id").filter(|t| !t.is_empty()),
                 topic: text("topic").filter(|t| !t.is_empty()),
-                cap: int("cap").unwrap_or(3),
                 image: match values.get("image") {
                     Some(Value::Utf8(image)) if !image.is_empty() => Some(image.into()),
                     _ => None,

@@ -239,7 +239,7 @@ _campaign_exit() {
   local rc=$?
   if [ "$rc" = 0 ]; then _campaign_phase done 0; else
     _campaign_phase failed "$rc"
-    # ② 서버 응답 실패는 셀 상태 writer 가 raw 를 읽어 cap 차감·재발동 제안을 적는다(멱등 · 키 = raw measured_utc).
+    # ② 서버 응답 실패는 셀 상태 writer 가 raw 를 읽어 실패 입력·재발동 제안을 적는다(멱등 · 키 = raw measured_utc).
     if [ "$rc" = 7 ] && [ -s "$RAW" ]; then
       bash "$_CI" --cell-set "$CAMPAIGN_CELL" --outcome measurement_void --lite-raw "$RAW" \
         --utc "$(date -u +%FT%TZ)" >&2 \
@@ -382,9 +382,9 @@ else
 fi
 if [ "$LITE_RC" = 7 ]; then
   # ② 는 **제안까지**다 — 재발동(explorer 서빙전략 · upstream 재빌드)은 사람 승인 게이트를 거친다(헌법 트리거 절).
-  #   캠페인 셀의 cap 차감·제안 기록은 셀 상태 writer 가 이 raw 를 읽어 한다(broad_search cell 이 자동 · 그 밖은 아래 명령).
+  #   캠페인 셀의 실패 입력·제안 기록은 셀 상태 writer 가 이 raw 를 읽어 한다(broad_search cell 이 자동 · 그 밖은 아래 명령).
   echo "[lite_bench] ② 실사용 불가(server_failed) — 재발동 제안: vllm-recipe-explorer(서빙전략) / upstream-version-watch(재빌드) · 사람 승인 필요"
-  echo "[lite_bench]   캠페인 셀이면: campaign_init.sh --cell-set <cell> --outcome measurement_void --lite-raw $RAW --utc <T> (cap 차감 1 · 재발동 제안 기록)"
+  echo "[lite_bench]   캠페인 셀이면: campaign_init.sh --cell-set <cell> --outcome measurement_void --lite-raw $RAW --utc <T> (실패 입력 기록 · 같은 실패 지문이면 정지 · 아니면 재발동 제안)"
 fi
 echo "[lite_bench] DONE  RAW=$RAW  lite_verdict=$LITE_VERDICT (exit $LITE_RC)"
 exit "$LITE_RC"

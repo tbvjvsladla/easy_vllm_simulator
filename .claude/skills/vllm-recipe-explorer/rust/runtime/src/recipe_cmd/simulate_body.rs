@@ -6,10 +6,12 @@ use super::*;
 use crate::classifier::{self, Adjustment, Classification, FailureClass};
 use crate::error::{Error, ErrorKind};
 use crate::estimate_vram::required_kv_bytes_for_model;
+use crate::explorer_search as es;
+use agent_runtime_support::fingerprint::StopReason;
 use crate::memory::{self, Provider};
 use crate::memory_system::System;
 use crate::model_dyn::{json_float, json_int, json_to_float};
-use crate::model_files::{load_lockset_json, read_model_json, ModelJson, ModelObject, ModelString};
+use crate::model_files::{load_lockset_json, read_model_json, ModelJson, ModelObject};
 use crate::operation_record::{self, integer, object, string, Layout, Members, ObjectFields};
 use crate::run_trial::{mock_trial_record, PROVENANCE_DRY_RUN, PROVENANCE_MOCK};
 use crate::run_trial_session::{run_session_with_candidate, SessionError, SessionOpts};
@@ -539,58 +541,128 @@ fn is_campaign_cell_lockset(root: &Path, path: &Path) -> bool {
         && parts[4] == "lockset.json"
 }
 
-fn lite_charges(root: &Path, cand_path: &Path) -> Step<(i64, Option<String>, Option<String>)> {
+/// The served inputs lite ② already refused on this cell (`cell.status.json` `lite_server_failed.events[].knobs`, the writer
+/// `campaign_init --cell-set --lite-raw`): a converged candidate equal to one of them is the same failure fingerprint, not a
+/// convergence (plan_26120919 lane A — no count deduction). Outside a campaign cell: none.
+fn lite_failed_inputs(root: &Path, cand_path: &Path) -> Step<(Vec<Map<String, Value>>, Option<String>)> {
     if !is_cell_lockset(root, cand_path) {
-        return Ok((0, None, None));
+        return Ok((Vec::new(), None));
     }
     let candidate = crate::model_files::checked_path(cand_path).map_err(raised)?;
     let real = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
     let state = real.with_file_name("cell.status.json");
     let rel = state.strip_prefix(root).unwrap_or(&state);
     let rel = crate::model_files::os_display(rel.as_os_str());
-    let st_path = &state;
-    if !is_file(st_path) {
-        return Ok((
-            0,
-            None,
-            Some(format!("{} 부재(셀 상태 미기록 — 차감 0)", rel)),
-        ));
+    if !is_file(&state) {
+        return Ok((Vec::new(), Some(format!("{} 부재(셀 상태 미기록 — lite ② 실패 입력 없음)", rel))));
     }
-    let status = read_model_json(st_path).map_err(|f| {
+    let unreadable = |why: String| {
         die_py(
             5,
             Message::new()
                 .lit(&format!("셀 상태 {} 를 읽을 수 없다(", rel))
-                .text(&f.message())
-                .lit(") — lite ② 차감을 모르면 cap 을 정할 수 없다(차감 0 으로 접지 않는다)")
+                .lit(&why)
+                .lit(") — lite ② 실패 입력을 모르면 수렴을 판정할 수 없다(없음으로 접지 않는다)")
                 .done(),
         )
-    })?;
-    let charge_events = status
-        .value()
-        .get("reconciliation")
-        .and_then(|value| value.get("charges"))
-        .ok();
-    let spent = charge_events
-        .and_then(ModelValue::array)
-        .map_or(0, |items| {
-            items.filter(|item| item.object().is_some()).count() as i64
-        });
-    let reentry = status
-        .value()
-        .get("reentry")
-        .and_then(|value| value.get("status"))
-        .ok()
-        .and_then(ModelValue::text)
-        .and_then(|text| match text {
-            ModelString::Native(text) => Some(text.to_owned()),
-            ModelString::Wire(text) => text.as_str().map(str::to_owned),
-        });
-    Ok((
-        spent,
-        reentry,
-        Some(format!("{} reconciliation.charges", rel)),
-    ))
+    };
+    let text = std::fs::read_to_string(&state).map_err(|e| unreadable(e.to_string()))?;
+    let status: Value = serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?;
+    let failed = status
+        .get("lite_server_failed")
+        .and_then(|r| r.get("events"))
+        .and_then(Value::as_array)
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(|e| e.get("knobs").and_then(Value::as_object).cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((failed, Some(format!("{} lite_server_failed.events", rel))))
+}
+
+/// The cell id of a campaign cell lockset (`campaigns/<id>/cells/<cell>/lockset.json`).
+fn campaign_cell_of(root: &Path, path: &Path) -> Option<String> {
+    if !is_campaign_cell_lockset(root, path) {
+        return None;
+    }
+    std::fs::canonicalize(path)
+        .ok()?
+        .parent()?
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+}
+
+/// A stop's resumable checkpoint: `<run_dir>/checkpoint.json` always, and inside a campaign the cell identity ledger through its
+/// one writer (`campaign_init --identity CELL --identity-op checkpoint`). A ledger write that fails is said aloud (stderr and
+/// the checkpoint file), never swallowed; the exit status stays the stop's.
+#[allow(clippy::too_many_arguments)]
+fn write_checkpoint(
+    streams: &mut Streams,
+    root: &Path,
+    cand_path: &Path,
+    run_dir: &Path,
+    run_id: &str,
+    model_id: &str,
+    stop: &es::Stopped,
+    search: &es::Search,
+    cand: &Map<String, Value>,
+) -> PathBuf {
+    let path = run_dir.join("checkpoint.json");
+    let mut record = es::checkpoint_record(stop, search, run_id, cand);
+    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned();
+    if let Some(cell) = campaign_cell_of(root, cand_path) {
+        let launcher = root.join(".claude/skills/terraforming_node/scripts/campaign_init.sh");
+        // the checkpoint body is on disk before the ledger points at it
+        let _ = std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap_or_default());
+        let out = std::process::Command::new("bash")
+            .arg(&launcher)
+            .args(["--identity", &cell, "--identity-op", "checkpoint", "--stop-reason", stop.reason.as_str()])
+            .args(["--model", model_id, "--source"])
+            .arg(format!("vllm-recipe-explorer simulate {}", rel(run_dir)))
+            .arg("--best-so-far")
+            .arg(rel(&path))
+            .args(["--utc", &now_iso()])
+            .current_dir(root)
+            .output();
+        let (ok, detail) = match out {
+            Ok(o) => (
+                o.status.success(),
+                format!(
+                    "rc={} {} {}",
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+            ),
+            Err(e) => (false, format!("{}: {e}", launcher.display())),
+        };
+        if ok {
+            streams.eprint(&format!("[recipe] 캠페인 셀 {cell} 체크포인트 기록({}) · {detail}", stop.reason.as_str()));
+        } else {
+            streams.eprint(&format!(
+                "[recipe] ⚠ 캠페인 셀 {cell} 체크포인트 원장 기록 실패 — {detail} (체크포인트 본문은 {} 에 있다)",
+                rel(&path)
+            ));
+        }
+        record["campaign_checkpoint"] = json!({"cell": cell, "ok": ok, "detail": detail});
+    }
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&record).unwrap_or_default());
+    path
+}
+
+/// One line of the run's trial ledger (`<run_dir>/trial_ledger.jsonl`, append-only raw vault). A failed write is returned to
+/// the caller, which says it aloud.
+fn ledger_append(run_dir: &Path, record: &Value) -> Result<(), String> {
+    use std::io::Write as _;
+    let path = run_dir.join("trial_ledger.jsonl");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| writeln!(f, "{}", serde_json::to_string(record).unwrap_or_default()))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn is_cell_lockset(root: &Path, p: &Path) -> bool {
@@ -728,7 +800,6 @@ pub struct Args {
     pub mock_profile: Option<PathBuf>,
     pub run_id: Option<String>,
     pub topic: Option<String>,
-    pub cap: i64,
     /// `--image`; `None` only on the docker-free paths (the real trial requires it · plan_26111708 B L1).
     pub image: Option<std::ffi::OsString>,
     pub timeout: i64,
@@ -1085,26 +1156,13 @@ pub fn cmd_simulate_engine(
         }),
     };
 
-    let cap_declared = a.cap;
-    let (lite_spent, reentry_status, spent_src) = lite_charges(root, &a.candidate)?;
-    let cap = cap_declared - lite_spent;
-    if lite_spent != 0 {
+    let (lite_failed, lite_src) = lite_failed_inputs(root, &a.candidate)?;
+    if !lite_failed.is_empty() {
         streams.eprint(&format!(
-            "[recipe] ⓘ lite ② 차감 {}건({}) → cap {} − {} = {}",
-            lite_spent,
-            spent_src.clone().unwrap_or_default(),
-            cap_declared,
-            lite_spent,
-            cap
+            "[recipe] ⓘ lite ② 실사용 불가 입력 {}건({}) — 같은 입력으로 수렴하면 같은 실패 지문(fingerprint_recurrence)으로 멈춘다(횟수 차감 ✗)",
+            lite_failed.len(),
+            lite_src.clone().unwrap_or_default()
         ));
-        if reentry_status.as_deref() != Some("approved") {
-            streams.eprint(&format!("[recipe] ⚠ 재발동 결정 기록이 없다(reentry.status={}) — 사람 승인을 받았으면 `campaign_init.sh --reentry-decide <cell> --decision approve --route explorer --approved-by … --utc …` 로 남겨라", reentry_status.as_deref().map_or("None".to_string(), |s| format!("'{}'", s))));
-        }
-    }
-    if cap <= 0 {
-        streams.eprint(&format!("[recipe] ── Model-C (HITL) — reconciliation_cap 소진(선언 {} · lite ② 차감 {}) · 트라이얼 없이 멈춘다 ──", cap_declared, lite_spent));
-        streams.eprint(&format!("[recipe]   이 셀은 서빙은 됐으나 lite ② 실사용 불가가 cap 만큼 반복됐다 — 서빙전략 재탐색이 아니라 사람 판단(upstream 재빌드 · 음성정직 · 셀 폐기)이 다음이다. 출처: {}", spent_src.unwrap_or_default()));
-        return Ok(3);
     }
 
     let mut history: Vec<Value> = Vec::new();
@@ -1190,6 +1248,37 @@ pub fn cmd_simulate_engine(
         };
     let failure =
         |class, adjustment, note: &str| Classification::new(class, adjustment, note.to_string());
+    // plan_26120919 lane A: the loop ends only on a content signal (no count cap). The search holds the fingerprints, the
+    // refuted axes and the progress check; `basis` is the KV block size frozen at its first value in this run.
+    let mut search = es::Search::default();
+    let mut basis: Option<es::BlockBasis> = None;
+    let mut stopped: Option<es::Stopped> = None;
+    let mut infeasible: Option<Value> = None;
+    let declared_bound = es::KvBound {
+        bytes: (budget * deploy_gmu * GIB) as i64,
+        source: format!("declared_budget(budget {budget:.2} GiB × deploy_gmu {deploy_gmu:.3})"),
+    };
+    let knob_map = |c: &Map<String, Value>| -> Map<String, Value> {
+        let mut k = es::lockset_knobs(c);
+        if k.get("tensor_parallel_size").is_none_or(Value::is_null) {
+            k.insert("tensor_parallel_size".into(), Value::from(tp));
+        }
+        k
+    };
+    let stop_with = |reason: StopReason, note: &str, evidence: Value| es::Stopped { reason, note: note.to_string(), evidence };
+    // A clamp the formula refused, as arithmetic: measured weights + overhead + the KV the declared context needs > the ceiling.
+    let proof_of = |res: &sm::Clamp, profile: &Profile, trial: i64| -> Option<Value> {
+        es::infeasibility_proof(
+            res.required,
+            res.max_safe,
+            profile.weights_gib,
+            profile.non_kv_overhead_gib,
+            budget,
+            deploy_gmu,
+            tp_divisor,
+            &format!("measured weights/overhead · trial{trial:02} · {}", res.fail.as_ref().map_or("", |f| f.1.as_str())),
+        )
+    };
     let append_record = |record: Map<String, Value>, history: &mut Vec<Value>| -> R<()> {
         let record = Value::Object(record);
         sl(log.append_correction(&record))?;
@@ -1197,13 +1286,24 @@ pub fn cmd_simulate_engine(
         Ok(())
     };
 
-    for trial_number in 1..=cap {
+    let mut trial_number: i64 = 0;
+    loop {
+        trial_number += 1;
+        if let (Some(b), ModelJson::Native(Value::Object(next))) = (&basis, &candidate) {
+            if trial_number > 1 {
+                if let Err(stop) = search.before_next(&es::with_blocks(&knob_map(next), b)) {
+                    streams.eprint(&format!("[recipe] ── 정지 {} — {}", stop.reason.as_str(), stop.note));
+                    stopped = Some(stop);
+                    break;
+                }
+            }
+        }
         let fields = candidate.value().object().expect("candidate lockset");
         streams.eprint(
             &Message::new()
                 .lit(&format!(
-                    "[recipe] trial {}/{} — candidate id=",
-                    trial_number, cap
+                    "[recipe] trial {} — candidate id=",
+                    trial_number
                 ))
                 .field(fields.field("id"))
                 .lit(" max_len=")
@@ -1326,18 +1426,92 @@ pub fn cmd_simulate_engine(
         if let Some(block) = crate::vllm_log::attention_block_size(&log_text) {
             block_tokens = Some(block);
         }
+        if basis.is_none() {
+            basis = profile
+                .kv_cache_gib
+                .zip(profile.kv_cache_tokens)
+                .and_then(|(g, t)| es::BlockBasis::measured(g, t, block_tokens, trial_number))
+                .or_else(|| {
+                    required_kv_bytes_for_model(&parsed, 1, kv_dtype_bytes)
+                        .ok()
+                        .and_then(|b| i64::try_from(b).ok())
+                        .and_then(|b| es::BlockBasis::formula(b, block_tokens))
+                });
+            match &basis {
+                Some(b) => streams.eprint(&format!("[recipe] KV 블록 크기 동결 {} B ({}) — 지문의 kv_blocks = ⌊클램프 ÷ 이 값⌋", b.bytes_per_block, b.provenance)),
+                None => {
+                    stopped = Some(stop_with(StopReason::HarnessDeficit, "KV 블록 크기를 실측·산식 어느 쪽으로도 정하지 못했다 — 지문을 만들 수 없다", json!({"trial": trial_number})));
+                    break;
+                }
+            }
+        }
 
         let typical_arg = if batch_decided {
             Value::from(kv_fit_length(&plan, cand))
         } else {
             Value::Null
         };
-        let verdict = raise(classifier::classify_model_decision(
+        let mut verdict = raise(classifier::classify_model_decision(
             &trial,
             budget,
             gate_margin,
             &typical_arg,
         ))?;
+        // serving-closeout ① before an unknown stops: the whole trial log, not the excerpt (plan_26120919 lane A).
+        let mut recovery: Option<es::Recovery> = None;
+        if verdict.class == FailureClass::Unknown {
+            if let Some(r) = es::recover_unknown(&log_text) {
+                let (class, adjust) = if r.proposed_class == "mamba_rejection" {
+                    (FailureClass::MambaRejection, Adjustment::Batch)
+                } else {
+                    (FailureClass::VramOom, Adjustment::KvCacheMemoryBytes)
+                };
+                verdict.note = format!(
+                    "{} · 참조 복구 {}: {} → proposed_class={} (조정 축 {})",
+                    verdict.note, r.step, r.evidence, r.proposed_class, r.axis
+                );
+                verdict.class = class;
+                verdict.adjustment = Some(adjust);
+                recovery = Some(r);
+            }
+        }
+        let basis_now = basis.clone().expect("frozen above");
+        let ran = es::with_blocks(&knob_map(cand), &basis_now);
+        let kill_recurred = search.after_trial(es::TrialMark {
+            trial: trial_number,
+            knobs: ran.clone(),
+            class: verdict.class.as_str().to_string(),
+            host_kill: es::host_kill_kind(verdict.host_kill),
+        });
+        let kv_bound = last_max_safe.map_or_else(
+            || declared_bound.clone(),
+            |bytes| es::KvBound {
+                bytes,
+                source: "max_safe(measured)".to_string(),
+            },
+        );
+        let entry = json!({
+            "trial": trial_number,
+            "fingerprint": search.fingerprints.last().map_or(Value::Null, |f| f["fingerprint"].clone()),
+            "failure_class": verdict.class.as_str(),
+            "host_kill": es::host_kill_kind(verdict.host_kill),
+            "knobs": ran,
+            "remaining_bound_proof": es::remaining_bound_proof(&ran, &kv_bound, &basis_now),
+            "rejected_axes": search.rejected_report(),
+            "unknown_recovery": recovery.as_ref().map(es::Recovery::report),
+            "stop_reason": kill_recurred.as_ref().map(|s| s.reason.as_str()),
+            "trial_provenance": trial.value().object().expect("trial record").field("provenance").to_record().repr(),
+        });
+        if let Err(why) = ledger_append(run_dir, &entry) {
+            streams.eprint(&format!("[recipe] ⚠ 트라이얼 원장 기록 실패 — {why}"));
+        }
+        if let Some(stop) = kill_recurred {
+            streams.eprint(&format!("[recipe] ── 정지 {} — {}", stop.reason.as_str(), stop.note));
+            final_class = Some(verdict);
+            final_trial = Some(trial);
+            stopped = Some(stop);
+            break;
+        }
         final_trial = Some(trial);
         let verdict = final_class.insert(verdict);
         let class = verdict.class;
@@ -1373,9 +1547,19 @@ pub fn cmd_simulate_engine(
                         format!("손레버 batch={} > 엔진 실측 Mamba 캐시 블록 {} — 손레버는 덮어쓰지 않는다: lockset batch 를 {} 이하로 고쳐 다시 돈다(HITL · plan_26111708 B L3).", json_display(native_field(cand, "batch")), blocks, blocks)
                     };
                     let class = if blocks < 1 {
+                        infeasible = Some(json!({
+                            "inequality": "Mamba 캐시 블록(엔진 실측) < 요청 1건이 쓰는 블록 1",
+                            "mamba_cache_blocks": blocks, "needed_blocks": 1, "holds": true,
+                            "provenance": format!("measured:trial{trial_number:02} 엔진 로그"),
+                        }));
                         FailureClass::VramInfeasible
                     } else {
-                        FailureClass::Functional
+                        stopped = Some(stop_with(
+                            StopReason::AxesExhausted,
+                            &why,
+                            json!({"axis": "max_num_seqs", "direction": "down", "hand_lever": true, "mamba_cache_blocks": blocks}),
+                        ));
+                        class
                     };
                     rec.insert("after_note".into(), Value::from(why.as_str()));
                     final_class = Some(failure(class, Some(Adjustment::Batch), &why));
@@ -1397,10 +1581,6 @@ pub fn cmd_simulate_engine(
                     der.insert("mamba_cache_cap".into(), Value::from(limit));
                 }
                 append_record(rec, &mut history)?;
-                if trial_number == cap {
-                    let note = format!("cap 소진 — 엔진이 Mamba 캐시 블록 {} 로 batch 를 거부했고 batch={} 재검증 트라이얼을 돌 칸이 없다. --cap 을 늘려 다시 돈다(클램프 후 블록 수가 줄면 한 번 더 실측된다).", blocks, new_batch);
-                    final_class = Some(failure(class, Some(Adjustment::Batch), &note));
-                }
                 continue;
             }
         }
@@ -1471,8 +1651,15 @@ pub fn cmd_simulate_engine(
                     rec.insert("before".into(), Value::Object(before));
                     if res.fail.is_some() || res.kv.is_none() {
                         let fc = match &res.fail {
-                            Some((_, note)) => failure(FailureClass::VramInfeasible, None, note),
-                            None => failure(FailureClass::Unknown, None, "잠정 클램프 트라이얼 통과했으나 weights/overhead 실측 부재 → 클램프 재산정 불가(HITL)."),
+                            Some((_, note)) => {
+                                infeasible = proof_of(&res, &profile, trial_number);
+                                failure(FailureClass::VramInfeasible, None, note)
+                            }
+                            None => {
+                                let note = "잠정 클램프 트라이얼 통과했으나 weights/overhead 실측 부재 → 클램프 재산정 불가(HITL).";
+                                stopped = Some(stop_with(StopReason::HarnessDeficit, note, json!({"trial": trial_number, "missing": ["weights_gib", "non_kv_overhead_gib"]})));
+                                failure(FailureClass::Unknown, None, note)
+                            }
                         };
                         rec.insert("after_note".into(), Value::String(fc.note.to_owned()));
                         final_class = Some(fc);
@@ -1600,12 +1787,6 @@ pub fn cmd_simulate_engine(
                     trial_number, kvf, json_display(&batch_before), prev_reason,
                 )));
                 append_record(rec, &mut history)?;
-                if trial_number == cap {
-                    verdict.note = format!(
-                        "cap({}) 소진 — 위상 2 가 batch 를 {}→{} 로 낮췄으나 재검증 트라이얼을 돌 칸이 없다(트라이얼 자체는 통과). --cap 을 늘려 다시 돈다 — 산식 경로는 측정·클램프 검증·위상 2 재검증까지 최소 3칸이 든다. 원 분류: {}",
-                        cap, json_display(&batch_before), new_batch, verdict.note,
-                    );
-                }
                 continue;
             }
             if native_field(cand, "kv_cache_memory_bytes").is_null() {
@@ -1625,6 +1806,7 @@ pub fn cmd_simulate_engine(
                 rec.insert("before".into(), Value::Object(b));
                 if let Some((_, n)) = &res.fail {
                     rec.insert("after_note".into(), Value::from(n.as_str()));
+                    infeasible = proof_of(&res, &profile, trial_number);
                     final_class = Some(failure(FailureClass::VramInfeasible, None, n));
                     append_record(rec, &mut history)?;
                     break;
@@ -1632,6 +1814,7 @@ pub fn cmd_simulate_engine(
                 let Some(kv) = res.kv else {
                     let note = "측정 트라이얼 통과했으나 weights/overhead 실측 부재 → 클램프 산정 불가(HITL).";
                     rec.insert("after_note".into(), Value::from(note));
+                    stopped = Some(stop_with(StopReason::HarnessDeficit, note, json!({"trial": trial_number, "missing": ["weights_gib", "non_kv_overhead_gib"]})));
                     final_class = Some(failure(FailureClass::Unknown, None, note));
                     append_record(rec, &mut history)?;
                     break;
@@ -1650,7 +1833,20 @@ pub fn cmd_simulate_engine(
             break;
         }
 
-        if matches!(class, FailureClass::VramInfeasible | FailureClass::Unknown) {
+        if class == FailureClass::VramInfeasible {
+            infeasible = es::resident_proof(
+                profile.weights_gib,
+                profile.non_kv_overhead_gib,
+                budget,
+                gate_margin,
+                &format!("measured:trial{trial_number:02} vllm_profile"),
+            );
+            break;
+        }
+        if class == FailureClass::Unknown {
+            // serving-closeout ① found no class with an adjustable axis (above): the agent's ②–⑤ come before a resume.
+            let note = format!("{} — 참조 복구 ① 미해소 · 남은 단계: {}", verdict.note, es::RECOVERY_REMAINING);
+            stopped = Some(stop_with(StopReason::UnknownUnresolved, &note, json!({"trial": trial_number, "recovery_step_done": "① trial log"})));
             break;
         }
 
@@ -1701,6 +1897,7 @@ pub fn cmd_simulate_engine(
                 };
                 if let Some((_, n)) = &res.fail {
                     rec.insert("after_note".into(), Value::from(n.as_str()));
+                    infeasible = proof_of(&res, &profile, trial_number);
                     final_class = Some(failure(FailureClass::VramInfeasible, None, n));
                     append_record(rec, &mut history)?;
                     break;
@@ -1712,6 +1909,7 @@ pub fn cmd_simulate_engine(
                         if cur.is_null() {
                             let note =
                                 "OOM 인데 vllm_profile 실측 부재 + 기존 KV 미설정 → Model-C(HITL).";
+                            stopped = Some(stop_with(StopReason::UnknownUnresolved, note, json!({"trial": trial_number, "missing": ["vllm_profile"], "kv_cache_memory_bytes": null})));
                             rec.insert("after_note".into(), Value::from(note));
                             final_class = Some(failure(FailureClass::Unknown, None, note));
                             append_record(rec, &mut history)?;
@@ -1747,6 +1945,7 @@ pub fn cmd_simulate_engine(
                 let t = target.as_str();
                 let Some(nxt) = next_soft_value(cand, t).cloned() else {
                     let note = format!("{} 폴백 후보 소진 → Model-C(HITL).", t);
+                    stopped = Some(stop_with(StopReason::AxesExhausted, &note, json!({"axis": t, "direction": "down", "fallback_list": "exhausted", "trial": trial_number})));
                     rec.insert("after_note".into(), Value::from(note.as_str()));
                     final_class = Some(failure(FailureClass::Functional, Some(target), &note));
                     append_record(rec, &mut history)?;
@@ -1760,6 +1959,7 @@ pub fn cmd_simulate_engine(
                 rec.insert("after_note".into(), Value::from(after_note));
             }
             _ => {
+                stopped = Some(stop_with(StopReason::UnknownUnresolved, "조정 대상 미정 → Model-C(HITL).", json!({"trial": trial_number, "failure_class": fclass})));
                 final_class = Some(failure(class, None, "조정 대상 미정 → Model-C(HITL)."));
                 append_record(rec, &mut history)?;
                 break;
@@ -1832,6 +2032,20 @@ pub fn cmd_simulate_engine(
     let trial = final_trial
         .as_ref()
         .and_then(|trial| trial.value().object());
+    // A converged candidate that lite ② already refused on this cell is the same failure fingerprint (plan_26120919 lane A).
+    if converged {
+        if let Some(b) = &basis {
+            let mine = es::lockset_knobs(&cand);
+            if let Some(i) = lite_failed.iter().position(|failed| es::same_served_input(&mine, failed, b)) {
+                converged = false;
+                stopped = Some(stop_with(
+                    StopReason::FingerprintRecurrence,
+                    "수렴 후보가 이 셀에서 lite ② 실사용 불가(server_failed)로 이미 실패한 입력과 같다 — 같은 실패 지문이므로 수렴으로 각인하지 않는다",
+                    json!({"lite_server_failed_event": i, "source": lite_src, "knobs": mine, "block_basis": b.report()}),
+                ));
+            }
+        }
+    }
     if converged {
         converged_path(
             streams,
@@ -1857,6 +2071,22 @@ pub fn cmd_simulate_engine(
         )?;
         return Ok(0);
     }
+    // Every stop is an evidenced, resumable checkpoint. A branch that broke without naming its stop is named here from its
+    // class: a vram_infeasible only with its arithmetic, otherwise the harness owes the proof.
+    let stop = stopped.unwrap_or_else(|| {
+        let class = final_class.as_ref().map_or(FailureClass::Unknown, |v| v.class);
+        let note = final_class.as_ref().map_or(String::new(), |v| v.note.clone());
+        match (class, infeasible.take()) {
+            (FailureClass::VramInfeasible, Some(proof)) => es::Stopped { reason: StopReason::VramInfeasible, note, evidence: json!({"proof": proof}) },
+            (FailureClass::VramInfeasible, None) => es::Stopped {
+                reason: StopReason::HarnessDeficit,
+                note: format!("vram_infeasible 판정에 산식 증명이 없다(측정 수치 부재) — 증명 없이 불가를 말하지 않는다 · {note}"),
+                evidence: json!({"failure_class": "vram_infeasible", "proof": null}),
+            },
+            _ => es::Stopped { reason: StopReason::UnknownUnresolved, note, evidence: json!({"failure_class": class.as_str()}) },
+        }
+    });
+    let checkpoint = write_checkpoint(streams, root, &a.candidate, log.path(), &run_id, &parsed.model_id, &stop, &search, &cand);
     hitl(
         streams,
         &log,
@@ -1865,7 +2095,9 @@ pub fn cmd_simulate_engine(
         trial,
         final_class.as_ref(),
         &history,
-        cap,
+        &stop,
+        &search,
+        &checkpoint,
         &roles,
         &ctx,
     );
@@ -2292,15 +2524,22 @@ fn hitl(
     trial: Option<ModelObject<'_>>,
     fc: Option<&Classification<agent_runtime_support::json::wire::Record>>,
     history: &[Value],
-    cap: i64,
+    stop: &es::Stopped,
+    search: &es::Search,
+    checkpoint: &Path,
     roles: &Roles,
     ctx: &Ctx,
 ) {
     let run_dir = log.path();
     let class = fc.map_or(FailureClass::Unknown, |verdict| verdict.class);
     let fclass = class.as_str();
-    let empty_note = String::new();
-    let note = fc.map_or(&empty_note, |verdict| &verdict.note);
+    let class_note = fc.map_or(String::new(), |verdict| verdict.note.clone());
+    let joined = if class_note.is_empty() || class_note == stop.note {
+        stop.note.clone()
+    } else {
+        format!("{class_note} · 정지({}): {}", stop.reason.as_str(), stop.note)
+    };
+    let note = &joined;
     let log_path = trial.map_or(ModelValue::NULL, |trial| trial.field("log_path"));
     let prov = trial.map_or(ModelValue::NULL, |trial| trial.field("provenance"));
     let summary = || -> R<()> {
@@ -2316,6 +2555,12 @@ fn hitl(
             "provenance": null,
             "measured": prov.text().is_some_and(|text| text.as_str().eq(&Some("measured"))),
             "gmu_roles": null,
+            "stop_reason": stop.reason.as_str(),
+            "stop_evidence": stop.evidence,
+            "rejected_axes": search.rejected_report(),
+            "resumable": true,
+            "checkpoint": checkpoint.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "trial_ledger": "trial_ledger.jsonl",
         })) else {
             unreachable!()
         };
@@ -2332,8 +2577,9 @@ fn hitl(
         sl(log.write_summary(&Record::Object(sum)))
     };
     let _ = summary();
-    streams.eprint(&String::from(
-        "[recipe] ── Model-C (HITL) — 자동 수렴 실패 ──",
+    streams.eprint(&format!(
+        "[recipe] ── Model-C (HITL) — 근거 있는 정지 stop_reason={} (재개 가능 체크포인트 · 재개 = 사람 승인) ──",
+        stop.reason.as_str()
     ));
     streams.eprint(
         &Message::new()
@@ -2341,18 +2587,13 @@ fn hitl(
             .text(note)
             .done(),
     );
-    if class == FailureClass::VramInfeasible {
-        streams.eprint(&String::from("[recipe] 구조적 VRAM 초과 — 예산 상향 / max_model_len·batch 하향 / KV quant(fp8) / weight quant 검토 필요."));
-    } else if class == FailureClass::Unknown {
-        streams.eprint(&String::from(
-            "[recipe] 알려진 시그니처 미매칭 — 로그를 사람이 분류해야 함.",
-        ));
-    } else {
-        streams.eprint(&format!(
-            "[recipe] cap({}) 소진 또는 폴백 소진 — 추가 조정은 사람이 판단.",
-            cap
-        ));
+    match stop.reason {
+        StopReason::VramInfeasible => streams.eprint(&String::from("[recipe] 산식 증명 vram_infeasible — 예산 상향 / max_model_len·batch 하향 / KV quant(fp8) / weight quant 는 사람의 새 셀이다.")),
+        StopReason::UnknownUnresolved => streams.eprint(&format!("[recipe] 알려진 시그니처 미매칭 · 참조 복구 ① 미해소 — {}", es::RECOVERY_REMAINING)),
+        StopReason::HarnessDeficit => streams.eprint(&String::from("[recipe] 하네스 결함(측정·증명 부재) — 모델 음성이 아니다. 하네스를 고친 뒤 재개한다.")),
+        _ => streams.eprint(&format!("[recipe] 탐색 정지(rejected_axes {}건) — 축 범위 변경·기각 해제는 사람 승인 재개(새 attempt).", search.rejected.len())),
     }
+    streams.eprint(&Message::new().lit("[recipe]   체크포인트: ").path(checkpoint).done());
     streams.eprint(
         &Message::new()
             .lit("[recipe] 증거 simlog 경로: ")

@@ -15,8 +15,8 @@ PASS E② native 분류기 소유 소스 존재: argv.rs
 PASS E② sweep_bench 가 native 서버 로그를 lite 레그에 넘긴다(없으면 native lite 는 늘 ①)
 PASS E② classify_cell 이 이번 셀 lite raw 를 소유자 규칙으로 읽어 사유(lite_server_failed·lite_measurement_path_failed)로 옮긴다
 PASS E② broad_search 가 lite raw 를 분류기·셀 기록·writer 에 넘긴다
-PASS E② campaign_init writer 가 ② 에서 cap 차감(charges)·재발동 제안을 적고 결정 기록 문을 갖는다(cap 값은 적지 않는다)
-PASS E② explorer 가 셀 상태 차감만큼 cap 을 줄이고 소진이면 트라이얼 없이 Model-C
+PASS E② campaign_init writer 가 ② 에서 실패 입력(lite_server_failed.events)·같은 실패 지문·재발동 제안을 적고 결정 기록 문을 갖는다(횟수 차감 ✗)
+PASS E② explorer 가 셀 상태의 lite ② 실패 입력을 읽고 같은 입력 수렴이면 fingerprint_recurrence 로 정지한다(cap ✗)
 PASS E② lite_bench 는 Native 연결에서 엔진 로그를 확인하고 β raw 를 lite_publish/ 에 따로 둔다
 PASS E 판정 어휘·종료코드 = PASS 0 · measurement_path_failed 6 · server_failed 7
 PASS E 판정 읽기 규칙: 부재·어휘 밖 = None(호출부는 불통과로 읽는다)

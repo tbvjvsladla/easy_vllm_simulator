@@ -1860,7 +1860,13 @@ pub fn write_cell(
         .filter(|path| !path.as_os_str().is_empty());
     if let Some(raw) = lite_raw {
         let mut record = open_record(Record::Object(doc));
-        lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
+        lite_verdict = apply_lite_gate(
+            ctx,
+            &mut record,
+            raw,
+            args.get("--utc"),
+            &base.join("cells").join(cell).join("lockset.json"),
+        )?;
         doc = record
             .into_open()
             .into_fields()
@@ -2595,12 +2601,17 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &Path) -> R<(Option<String>, CampaignRecor
     ))
 }
 
-/// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, with the charge and the re-entry proposal of a `server_failed`.
+/// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, and for a `server_failed` the cell's `lite_server_failed` record
+/// and the re-entry proposal (plan_26120919 lane A — no count deduction). Each failure event carries the served input it
+/// refused (the cell lockset's knobs, the explorer's declaration) and its exact digest. The same served input failing again is
+/// the same-failure-fingerprint signal: no new re-entry proposal (re-entry with the same input cannot differ) — the brief shows
+/// a person the stop. A different input opens a proposal as before; the explorer refuses to converge on a refused input.
 fn apply_lite_gate(
     ctx: &Ctx,
     doc: &mut CampaignRecord,
     raw: &Path,
     utc: Option<&str>,
+    cell_lockset: &Path,
 ) -> R<Option<String>> {
     let (verdict, measured, source) = read_lite_raw(ctx, raw)?;
     let mut gate = CampaignRecord::object();
@@ -2613,12 +2624,12 @@ fn apply_lite_gate(
     }
     let previous = doc
         .value()
-        .get("reconciliation")
-        .and_then(|record| record.get("charges"))
+        .get("lite_server_failed")
+        .and_then(|record| record.get("events"))
         .unwrap_or(CampaignField::NULL);
-    let mut charges: Vec<_> = previous
+    let mut events: Vec<_> = previous
         .items()
-        .filter(|charge| charge.is_object())
+        .filter(|event| event.is_object())
         .map(CampaignField::to_record)
         .collect();
     let key = if measured.value().truthy() {
@@ -2626,42 +2637,73 @@ fn apply_lite_gate(
     } else {
         CampaignRecord::Native(Value::from(source.as_str()))
     };
-    let fresh = !charges.iter().any(|charge| {
-        charge
+    // The served input: the cell lockset the lite measured (its knobs by the explorer's fingerprint declaration).
+    let lockset: Option<Map<String, Value>> = std::fs::read_to_string(cell_lockset)
+        .ok()
+        .and_then(|text| agent_runtime_support::serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.as_object().cloned());
+    let knobs = lockset.as_ref().map(recipe_runtime::explorer_search::lockset_knobs);
+    let digest = knobs.as_ref().map(recipe_runtime::explorer_search::served_input_digest);
+    let fresh = !events.iter().any(|event| {
+        event
             .value()
             .get("key")
             .is_some_and(|previous| previous.same_declaration_value(key.value()))
     });
+    // Same failure fingerprint: this served input already failed lite ② on this cell (an earlier event, another key).
+    let same = digest.as_ref().is_some_and(|d| {
+        events.iter().any(|event| {
+            event
+                .value()
+                .get("served_input_digest")
+                .and_then(CampaignField::text)
+                .is_some_and(|previous| previous.as_ref() == d.as_str())
+                && !event
+                    .value()
+                    .get("key")
+                    .is_some_and(|previous| previous.same_declaration_value(key.value()))
+        })
+    });
     if fresh {
-        let mut charge = CampaignRecord::object();
-        charge.set_record("key", key.clone());
-        charge.set("utc", json!(utc));
-        charge.set(
-            "reason",
-            Value::from("lite_verdict=server_failed(실사용 불가)"),
+        let mut event = CampaignRecord::object();
+        event.set_record("key", key.clone());
+        event.set("utc", json!(utc));
+        event.set("reason", Value::from("lite_verdict=server_failed(실사용 불가)"));
+        event.set("source", Value::from(source.as_str()));
+        event.set("knobs", knobs.clone().map_or(Value::Null, Value::Object));
+        event.set(
+            "knobs_source",
+            Value::from(match &knobs {
+                Some(_) => format!("{} (vllm-recipe-explorer EXPLORER_KNOBS)", ctx.rel(cell_lockset)),
+                None => format!("{} 부재·판독 불가 — 같은 입력 대조 불가", ctx.rel(cell_lockset)),
+            }),
         );
-        charge.set("source", Value::from(source.as_str()));
-        charges.push(charge);
+        event.set("served_input_digest", json!(digest));
+        events.push(event);
     }
-    let mut reconciliation = CampaignRecord::object();
-    let spent = charges.len();
-    reconciliation.set_record("charges", CampaignRecord::array(charges));
-    reconciliation.set("spent", Value::from(spent));
-    // plan_26111708 B L8: the cap owner is the explorer's `recipe.sh simulate --cap` (the retired recipe.py is gone).
-    reconciliation.set(
-        "cap_owner",
-        Value::from("vllm-recipe-explorer recipe.sh simulate --cap — 잔여 = cap − spent(cap 값은 여기에 적지 않는다)"),
+    let mut failed = CampaignRecord::object();
+    let count = events.len();
+    failed.set_record("events", CampaignRecord::array(events));
+    failed.set("count", Value::from(count));
+    failed.set("same_failure_fingerprint", Value::Bool(same));
+    failed.set(
+        "stop_reason",
+        if same { Value::from("fingerprint_recurrence") } else { Value::Null },
     );
-    doc.set_record("reconciliation", reconciliation);
+    failed.set(
+        "signal",
+        Value::from("같은 served input 의 server_failed 재발 = 같은 실패 지문 → 재발동 제안 ✗ · 사람(횟수 차감·cap 없음 · plan_26120919)"),
+    );
+    doc.set_record("lite_server_failed", failed);
     let prior = doc
         .value()
         .get("reentry")
         .is_some_and(CampaignField::is_object);
-    if fresh || !prior {
+    if !same && (fresh || !prior) {
         let mut proposal = CampaignRecord::object();
         proposal.set("status", Value::from("proposed"));
         proposal.set("reason", Value::from("lite_verdict=server_failed"));
-        proposal.set_record("charge_key", key);
+        proposal.set_record("event_key", key);
         proposal.set("proposed_utc", json!(utc));
         proposal.set("routes", json!(REENTRY_ROUTES.map(|(_, route)| route)));
         proposal.set("decision", Value::Null);
@@ -3947,22 +3989,27 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         if truthy(st.field("void_reason")) {
             extra.push(format!("void: {}", short(st.field("void_reason"), 110)));
         }
-        let rc = get_dict(&st, "reconciliation").cloned().unwrap_or_default();
+        let lf = get_dict(&st, "lite_server_failed").cloned().unwrap_or_default();
         let re = get_dict(&st, "reentry").cloned().unwrap_or_default();
-        if truthy(rc.field("spent")) {
+        if truthy(lf.field("count")) {
             let status = match re.field("status") {
                 Some(v) if v.is_truthy() => shown(Some(v)),
                 _ => "기록 없음".to_string(),
             };
+            let same = if truthy(lf.field("same_failure_fingerprint")) {
+                " · 같은 실패 지문 재발 → 정지(fingerprint_recurrence · 사람)"
+            } else {
+                ""
+            };
             extra.push(format!(
-                "lite ② · cap 차감 {} · 재발동 {status}",
-                shown(rc.field("spent"))
+                "lite ② · 실패 입력 {}건{same} · 재발동 {status}",
+                shown(lf.field("count"))
             ));
         }
         if get_text(&re, "status").as_deref() == Some("proposed") {
             reentry_pending.push((
                 cell.clone(),
-                rc.field("spent").cloned(),
+                lf.field("count").cloned(),
                 re.field("proposed_utc").cloned(),
             ));
         }
@@ -4004,7 +4051,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
                 _ => "시각 미상".to_string(),
             };
             l.push(format!(
-                "- `{cell}` — cap 차감 누계 {} · 제안 {when_text} · 경로: {} · 결정은 `--reentry-decide` 로 기록(자동 실행 ✗)",
+                "- `{cell}` — lite ② 실패 입력 {}건 · 제안 {when_text} · 경로: {} · 결정은 `--reentry-decide` 로 기록(자동 실행 ✗)",
                 shown(spent.as_ref()),
                 routes.join(" / ")
             ));

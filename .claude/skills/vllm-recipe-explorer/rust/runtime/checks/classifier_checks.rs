@@ -562,3 +562,18 @@ mod product_cases {
         );
     }
 }
+
+/// plan_26120919 lane A: the engine's Mamba-block refusal is its own class (not an OOM, not unknown), with batch-down as the
+/// adjustable axis; the same excerpt without the Mamba line stays unknown.
+#[test]
+fn a_mamba_block_refusal_is_its_own_class_with_the_batch_as_its_axis() {
+    use agent_runtime_support::serde_json::json;
+    let refusal = "ValueError: max_num_seqs (256) exceeds available Mamba cache blocks (83). Each decode sequence requires one Mamba cache block, so CUDA graph capture cannot proceed.";
+    let trial = |excerpt: &str| json!({"load_ok": false, "error_excerpt": excerpt, "profile": null, "functional": null});
+    let got = recipe_runtime::classifier::classify(&trial(refusal), 96.0, 0.9, &json!(null)).expect("classify");
+    assert_eq!(got["failure_class"], "mamba_rejection", "{got:?}");
+    assert_eq!(got["adjust_target"], "batch", "{got:?}");
+    let other =
+        recipe_runtime::classifier::classify(&trial("RuntimeError: something else"), 96.0, 0.9, &json!(null)).expect("classify");
+    assert_eq!(other["failure_class"], "unknown", "{other:?}");
+}

@@ -180,7 +180,7 @@ exec	exit	upstream_layout_api	3	evaluate-events 실행 실패(계약 시험 다�
 library	exit	upstream-jsonl-api	3	evaluate-events 이벤트 교환 실패(응답 확인 누락·오류 또는 이벤트·결과 전송 실패)	fixed	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime/src/jsonl_program.rs:161-165	evs-rust-261122:h69
 # ── vllm-recipe-explorer
 exec	exit	recipe_cleanup_api	3	evaluate-events 실행 실패(계약 시험 다리 bin)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/recipe_cleanup_api.rs:122	-
-exec	exit	recipe	3	Model-C HITL(cap 소진·미수렴)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs:807	-
+exec	exit	recipe	3	Model-C HITL(미수렴 · 내용 정지 신호 stop_reason · 재개 가능 체크포인트 · 횟수 cap 없음)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd/simulate_body.rs:2104	-
 exec	exit	recipe	4	Flag 미발행	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:258	-
 predicate	exit	escalation_predicate	0	참 — predicate_1 성립(E4: 판정값을 종료 코드로 내는 술어 행)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 predicate	exit	escalation_predicate	1	거짓 — predicate_1 불성립. 그 밖의 비0 은 거절(E4)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
