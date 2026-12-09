@@ -552,6 +552,8 @@ fn axis_a(files: &[ClassifiedFile]) -> (Axis, Vec<String>) {
         .collect();
     let note = if !unknown.is_empty() {
         "열거 밖 경로가 있어 빌드입력 무영향을 주장할 수 없다(계획 E6)."
+    } else if !delta.is_empty() {
+        "상류 delta 중 우리 빌드입력 평면에 드는 파일이 있다(delta 목록 참조)."
     } else {
         "상류 delta 중 우리 빌드입력 평면에 드는 파일 없음."
     };

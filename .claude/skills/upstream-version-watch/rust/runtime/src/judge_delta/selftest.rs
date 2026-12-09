@@ -212,6 +212,11 @@ pub fn run_selftest() -> i32 {
         "",
     );
     check(
+        "csrc 변경 → note 가 '없음' 을 말하지 않는다",
+        !gs(&axis_a(&files_of(&["csrc/x.cu"])).0.report(), "note").contains("없음"),
+        "",
+    );
+    check(
         "UNKNOWN_PLANE → UNDETERMINED",
         gs(
             &axis_a(&files_of(&["newplane/thing.toml"])).0.report(),
