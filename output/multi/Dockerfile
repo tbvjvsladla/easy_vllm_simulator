@@ -1,13 +1,14 @@
 # syntax=docker/dockerfile:1
 # 스켈레톤 — render_dockerfile.py(G2)가 manifest+버전해소값으로 채움
 
-# Phase 1 안정 앵커: vLLM 0.32.0 / NGC 26.07-py3 (torch 핀 prefix 매칭) — prebuilt 동작 검증 구간.
-FROM nvcr.io/nvidia/pytorch:26.07-py3
+# Phase 1 안정 앵커: vLLM 0.35.0 / NGC 26.09-py3 (torch 핀 prefix 매칭) — prebuilt 동작 검증 구간.
+FROM nvcr.io/nvidia/pytorch:26.09-py3
 
-# 아래 3개 ARG는 resolve_wheel.py 가 GitHub Release 자산에서 자동 도출한 값으로 채운다.
-# 버전마다 살짝 바뀌는 휘발성 디테일(cuXXX·manylinux)을 ARG로 격리 — 사람은 vLLM 버전만 지정.
-ARG VLLM_VERSION=0.32.0
-ARG CUDA_VERSION=129
+# 아래 3개 ARG는 resolve_wheel 이 GitHub Release 자산에서 자동 도출한 값으로 채운다.
+# 버전마다 바뀌는 휘발성 디테일(로컬 라벨 +cuXXX 유무·manylinux)을 ARG로 격리 — 사람은 vLLM 버전만 지정.
+# VLLM_WHEEL_LOCAL = 자산 이름의 로컬 버전 라벨(예: "+cu130"). 상류 기본 변종(파일명에 cuXXX 없음)이면 빈 값이다.
+ARG VLLM_VERSION=0.35.0
+ARG VLLM_WHEEL_LOCAL=
 ARG VLLM_MANYLINUX=manylinux_2_28
 
 RUN cp /etc/pip/constraint.txt /etc/pip/constraint.txt.bak \
@@ -16,7 +17,7 @@ RUN cp /etc/pip/constraint.txt /etc/pip/constraint.txt.bak \
 # CPU_ARCH 는 render-time 리터럴 baking 금지 → build-time $(uname -m) (헌법: manifest 스캔값과 로컬빌드 일치)
 RUN CPU_ARCH=$(uname -m) \
     && pip install --no-deps \
-      "https://github.com/vllm-project/vllm/releases/download/v${VLLM_VERSION}/vllm-${VLLM_VERSION}+cu${CUDA_VERSION}-cp38-abi3-${VLLM_MANYLINUX}_${CPU_ARCH}.whl"
+      "https://github.com/vllm-project/vllm/releases/download/v${VLLM_VERSION}/vllm-${VLLM_VERSION}${VLLM_WHEEL_LOCAL}-cp38-abi3-${VLLM_MANYLINUX}_${CPU_ARCH}.whl"
 
 # 조건부 패치: NGC torch(2.11 alpha)의 register_opaque_type 가 hoist 인자를 안 받을 때만
 # LayerName opaque-type 최적화를 끈다(Phase 2 구간 호환). torch 2.10대(이 앵커)에선 opaque_object 자체가
@@ -70,11 +71,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 netcat-openbsd iputils-ping dnsutils \
     && rm -rf /var/lib/apt/lists/*
-ARG RAY_VERSION=2.48.0
-RUN pip install ray==${RAY_VERSION}
+# ray: 대상 vLLM requirements 가 ray 를 선언하면 그 선언, 없으면 .claude/policies/source_build_ledger.json 의 ray 항목(렌더 파생 · 손 핀 ✗).
+ARG RAY_REQUIREMENT=ray==2.48.0
+RUN pip install "${RAY_REQUIREMENT}"
 
 # ═════════════════════════════════════════════════════════════════════════════
-# [빌드 원장] /opt/easy-vllm/build_ledger.json — 이미지 자기서술(render_dockerfile.py 단일 소유 주입)
+# [빌드 원장] /opt/easy-vllm/build_ledger.json — 이미지 자기서술(render_dockerfile.sh 단일 소유 주입)
 #   build-arg 목록 = 이 템플릿의 `^ARG` 줄에서 렌더 시 파생 · 분류 = 상태 줄 > 로그 토큰 > 종료코드.
 #   **마지막 RUN** 이어야 한다 — 이 레이어만 바뀌면 `_C` 컴파일 캐시가 보존된다.
 #   `import vllm._C` 금지(빌드 시 libcuda 없음) · 베이스 사실은 파일에서 읽는다(ARG 가 ENV 를 가린다).
@@ -84,7 +86,7 @@ import hashlib, json, os, platform, re, subprocess
 from importlib import metadata
 ROOT = os.environ.get("EASY_VLLM_LEDGER_ROOT") or "/opt/easy-vllm"
 D = os.path.join(ROOT, "ledger.d")
-ARGS = ["VLLM_VERSION", "CUDA_VERSION", "VLLM_MANYLINUX", "RAY_VERSION"]
+ARGS = ["VLLM_VERSION", "VLLM_WHEEL_LOCAL", "VLLM_MANYLINUX", "RAY_REQUIREMENT"]
 DOCKERFILE = "Dockerfile"
 PATCH_DIRS = {"pre": "/tmp/build_patches_src", "post": "/tmp/build_patches"}
 SLOTS = (("pre", "build_patch_pre"), ("post", "build_patch_post"))
