@@ -1859,7 +1859,7 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
     for (topology, want) in [("single", true), ("multi", false)] {
         let mut data = rf(rse::parse_manifest(&mpath.display().to_string()))?;
         data.set("topology", rse::MVal::Str(topology.into()));
-        let (ph, missing) = rf(rse::build_placeholders(&ctx, &data, None, None))?;
+        let (ph, missing) = rf(rse::build_placeholders(&ctx, &data, None))?;
         req(
             missing.is_empty(),
             format!(
@@ -1873,7 +1873,6 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
             &ph,
             &out.display().to_string(),
             true,
-            None,
             None,
             None,
         ))?;

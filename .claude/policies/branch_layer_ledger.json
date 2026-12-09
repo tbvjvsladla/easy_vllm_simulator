@@ -72712,6 +72712,317 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090636-single-to-multi-followup-f1f3f4",
+      "utc": "2026-12-09T06:36:09Z",
+      "departure": "multi-node",
+      "departure_commit": "92a0955ef518e4006b0985ead4c019b681d6493b",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120914_15_00_양토폴로지_라이브캠페인_후속선행 승인 전사 · 단계 A 후속 F1·F3·F4 의 multi 공통층 sync · push 는 HITL ④ 별도 · 게이트 원자 plan_26120915_29_30_후속_F1F3F4_멀티_공통층_sync · 2026-12-09T05:52:08Z)",
+      "approved_utc": "2026-12-09T05:52:08Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 e4fd59a80143(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/policies/base_skill_edges.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-distribution/src/checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_hint.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-selftest/src/antipattern.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_allowlist.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/checks/sub_assembly_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — multi 서브 manifest 자기조립 확인은 메인의 동질성 판정(multi:homogeneity-hard)에 대조 [single-node@362d0d65]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/identity.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — multi 서브 manifest 자기조립 확인은 메인의 동질성 판정(multi:homogeneity-hard)에 대조 [single-node@362d0d65]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node_manifest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/sub_assembly.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — multi 서브 manifest 자기조립 확인은 메인의 동질성 판정(multi:homogeneity-hard)에 대조 [single-node@362d0d65]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/repr_text.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F4) — repr 출력 가능 판정을 툴체인 escape_debug 대신 고정 UCD 16.0.0 표로 [single-node@595624af]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/repr_text/exact.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F4) — repr 출력 가능 판정을 툴체인 escape_debug 대신 고정 UCD 16.0.0 표로 [single-node@595624af]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/repr_text/printable.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F4) — repr 출력 가능 판정을 툴체인 escape_debug 대신 고정 UCD 16.0.0 표로 [single-node@595624af]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F1) — parse_vllm_log 가 vLLM 0.35.0 사용량 문장·백엔드 표를 읽음 · clap_lex 잠금 1.1.1 복원(오프라인 빌드) [single-node@bf1f7131]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/PORTING.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/scan_node/p1_golden.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/scan_node/p23_cli_golden.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/scan_node/residual_prefix_stderr.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/gpu-model-absent/expect.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/scan_node_p1_original_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/scan_node_p2_api_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/scan_node_review_fix_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/sweep_meta_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/help_layouts_scan_node.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/scan_node_selfcheck.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/campaign/phases.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/onboarding.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/rust_runtime.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/sub_agent_env.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/orchestration/grounding_exchange.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/sub_assembly_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/render_sub_env.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/render_sub_env.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/sub_hint_write_scopes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/CLAUDE.template.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F1) — parse_vllm_log 가 vLLM 0.35.0 사용량 문장·백엔드 표를 읽음 · clap_lex 잠금 1.1.1 복원(오프라인 빌드) [single-node@bf1f7131]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/rust/runtime/src/vllm_log.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F1) — parse_vllm_log 가 vLLM 0.35.0 사용량 문장·백엔드 표를 읽음 · clap_lex 잠금 1.1.1 복원(오프라인 빌드) [single-node@bf1f7131]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "manifest.template.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120914_15_00 단계 A F3) — 모든 토폴로지가 서브 manifest 를 자기조립 · 메인 발급 경로(--emit-sub-manifest·--sub-manifest·sync_to_sub 렌더 입력) 일괄 은퇴 [single-node@92a0955e]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

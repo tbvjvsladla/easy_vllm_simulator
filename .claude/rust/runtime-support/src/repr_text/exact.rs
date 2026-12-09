@@ -54,36 +54,13 @@ pub fn repr_code_points(points: impl Iterator<Item = u32> + Clone, capacity: usi
             p if p < 0x20 || p == 0x7F => out.push_str(&format!("\\x{p:02x}")),
             p if p < 0x7F => out.push(char::from(p as u8)),
             p => match char::from_u32(p) {
-                Some(character) if is_printable(character) => out.push(character),
+                Some(character) if super::printable::is_printable(character) => out.push(character),
                 _ => out.push_str(&escape_non_printable(p)),
             },
         }
     }
     out.push(quote);
     out
-}
-
-fn is_printable(character: char) -> bool {
-    // Keep Unicode 15's printable script fillers and variation selectors in filenames (S5 repr-classification.log).
-    if matches!(
-        character,
-        '\u{34f}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180d}'
-            | '\u{180f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{ffa0}'
-            | '\u{e0100}'..='\u{e01ef}'
-    ) {
-        return true;
-    }
-    // A preceding character lets Rust display a combining mark in context.
-    let mut bytes = [b'a'; 5];
-    let end = 1 + character.encode_utf8(&mut bytes[1..]).len();
-    let text = std::str::from_utf8(&bytes[..end]).expect("encoded scalar");
-    text.escape_debug().nth(1) == Some(character)
 }
 
 fn escape_non_printable(point: u32) -> String {

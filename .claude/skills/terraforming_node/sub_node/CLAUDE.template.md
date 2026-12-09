@@ -7,7 +7,7 @@
 > 정본: 메인 `.claude/skills/terraforming_node/sub_node/CLAUDE.template.md`. (이 블록은 렌더 시 제거됨.)
 > placeholder ← manifest: SUB_HOST←nodes[sub].host · SUB_HOSTNAME←(없으면 host) · MASTER_HOST←nodes[main].host ·
 > SSH_USER←nodes[].ssh_user · INTERCONNECT/INTERCONNECT_IFACE/INTERCONNECT_MTU/GID_INDEX/HCA_DEVICES/PLATFORM_PRESET←interconnect ·
-> RAY_PORT←6379(기본) · CPU_ARCH←cpu_arch · GPU_MODEL←gpu_model(서브 manifest 없는 부트스트랩 렌더에서는 둘 다 "자기 manifest 참조") · WORKSPACE_PATH←nodes[sub].work_dir · NAS_MOUNT←nas_model_path · TOPOLOGY←topology ·
+> RAY_PORT←6379(기본) · CPU_ARCH←cpu_arch · GPU_MODEL←gpu_model(single 은 둘 다 "자기 manifest 참조" · multi 는 동질성 확인된 메인 값) · WORKSPACE_PATH←nodes[sub].work_dir · NAS_MOUNT←nas_model_path · TOPOLOGY←topology ·
 > **SUB_MODE←node_role_contract(sub_mode)**.
 > **MODE 블록(2026-09-03 · S2)**: `<!-- MODE:ray-worker -->…<!-- /MODE:ray-worker -->` / `<!-- MODE:a2a-agent -->…<!-- /MODE:a2a-agent -->`
 > 는 렌더러가 `SUB_MODE` 와 일치하는 쪽만 남기고 나머지를 **바이트째 제거**한다(헌법 불변식 A, 한 스킴으로

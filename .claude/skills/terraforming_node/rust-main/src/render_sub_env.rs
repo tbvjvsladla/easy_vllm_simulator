@@ -22,7 +22,6 @@ mod selftest;
 pub mod textre;
 pub mod toml;
 
-use crate::pyhelp::{repr, truthy, type_name};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::bb::{Exact, JsonRef, OpenJson, TextRef};
 use crate::raise::Raised;
@@ -30,7 +29,6 @@ use crate::sysexit::Exit;
 use agent_runtime_support::json::{self, wire};
 use agent_runtime_support::serde_json::{Map, Value};
 pub use role_contract::repo_input::BLACKBOX_FILES;
-use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -773,24 +771,22 @@ fn or(a: String, b: &str) -> String {
     }
 }
 
-/// What a hardware placeholder says in the bootstrap render (no sub manifest yet): where the value will be.
+/// What a hardware placeholder says in a single render: where the value is (the sub's own self-assembled manifest).
 pub const SELF_MANIFEST_POINTER: &str = "자기 manifest 참조";
 
-/// `build_placeholders(data, sub_manifest)` → (placeholders, missing_required).
+/// `build_placeholders(data, tracked)` → (placeholders, missing_required).
+///
+/// Every sub assembles its own manifest after install (`scan_node --assemble-sub-manifest`); the main never delivers one.
+/// single: the main's hardware facts are never written into the sub's identity (the sub reads them from its own manifest).
+/// multi: the main's hardware facts are the sub's too — the main confirms a multi sub only on its own hard homogeneity judgement of
+/// that sub (`role_contract::sub_assembly::verify_report`), so the identity carries the main manifest's values.
 pub fn build_placeholders(
     ctx: &Ctx,
     data: &Man,
-    sub_manifest: Option<&Man>,
     tracked: Option<&[String]>,
 ) -> Res<(Ph, Vec<String>)> {
-    // single without a sub manifest = the bootstrap render: the sub assembles its own manifest after install, so the main's hardware
-    // facts are never written into the sub's identity (the sub reads them from its own manifest).
-    let bootstrap =
-        data.s("topology") == "single" && !sub_manifest.is_some_and(|m| !m.0.is_empty());
-    let hw = match sub_manifest {
-        Some(m) if !m.0.is_empty() => m,
-        _ => data,
-    };
+    let bootstrap = data.s("topology") == "single";
+    let hw = data;
     let ic = data.section("interconnect");
     let sub = data.node("sub");
     let main = data.node("main");
@@ -1670,23 +1666,13 @@ fn load_json(path: &str) -> Res<OpenJson> {
     crate::agent_card::load_card(path).map_err(Fail::Raise)
 }
 
-fn load_failure(e: role_contract::load::LoadFailure) -> Fail {
-    use role_contract::load::LoadFailure as L;
-    Fail::Raise(match e {
-        L::Os { error, filename } => Raised::os(&error, &filename.to_string_lossy()),
-        L::Yaml(y) => Raised::yaml(&y),
-        L::EmbeddedNull => Raised::new("ValueError", "embedded null byte"),
-    })
-}
-
-/// `render_tree(ph, out_dir, copy_runtime_block, tracked_list, sub_manifest_path, hint_write_scopes)`.
+/// `render_tree(ph, out_dir, copy_runtime_block, tracked_list, hint_write_scopes)`.
 pub fn render_tree(
     ctx: &Ctx,
     ph: &Ph,
     out_dir: &str,
     copy_runtime_block: bool,
     tracked: Option<&[String]>,
-    sub_manifest_path: Option<&str>,
     hint_write_scopes: Option<&HintScopeDeclaration>,
 ) -> Res<RenderOut> {
     let scopes = validate_hint_write_scopes(ph, hint_write_scopes)?;
@@ -1801,58 +1787,6 @@ pub fn render_tree(
             "[render] FAIL: Agent Card capability contract violation — {}",
             violations.join("; ")
         )));
-    }
-
-    // 1.6) sub manifest → output/<topology>/manifest.yaml
-    if let Some(smp) = sub_manifest_path {
-        // `_load_manifest(path)`: the common YAML reader over the file, `or {}` when the document is empty
-        let sub_man = role_contract::load::load_yaml_at(Path::new(smp))
-            .map(manifest_or_empty)
-            .map_err(load_failure)?;
-        let Some(fields) = sub_man.as_object() else {
-            return Err(Fail::Raise(Raised::new(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'get'", type_name(&sub_man)),
-            )));
-        };
-        let self_role = fields.get("self_role").unwrap_or(&Value::Null);
-        if self_role.as_str() != Some("sub") {
-            return Err(sys(format!(
-                "[render] FAIL: 서브 manifest 의 self_role 이 'sub' 가 아니다({}) — {smp}",
-                repr(self_role)
-            )));
-        }
-        let fallback_topo = Value::String(ph.get("TOPOLOGY").cloned().unwrap_or_default());
-        let topo = fields
-            .get("topology")
-            .filter(|value| truthy(value))
-            .unwrap_or(&fallback_topo);
-        let res = evaluate_manifest_value(&sub_man, topo).map_err(|e| {
-            Fail::Raise(match e {
-                GateFailure::Raised(r) => Raised::new(r.class, &r.message),
-                GateFailure::Unsupported { boundary, detail } => {
-                    Raised::new("RuntimeError", &format!("unsupported {boundary}: {detail}"))
-                }
-            })
-        })?;
-        if !res.flag() {
-            let reason = res.reason_text();
-            return Err(sys(format!("[render] FAIL: 서브 manifest 가 테라포밍 계약을 통과하지 못한다 — {reason} ({smp})")));
-        }
-        let Some(topo_text) = topo.as_str() else {
-            return Err(Fail::Raise(Raised::new(
-                "TypeError",
-                &format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    type_name(topo)
-                ),
-            )));
-        };
-        let dest_rel = pj(&pj("output", topo_text), "manifest.yaml");
-        let dest = pj(out_dir, &dest_rel);
-        makedirs(&dirname(&dest))?;
-        copyfile(smp, &dest)?;
-        produced.push(format!("{dest_rel} (서브 manifest · 서브 자기조립 · Flag issued_by=sub · 메인 확인 confirmed_by=main)"));
     }
 
     // 2) static contracts (comms · schema)
@@ -2181,7 +2115,6 @@ pub static SPEC: Spec = Spec {
         store(&["--out"]),
         flag(&["--no-runtime-block"]),
         store(&["--tracked-list"]),
-        store(&["--sub-manifest"]),
         store(&["--hint-write-scopes"]),
         flag(&["--self-test"]),
         flag(&["--c22-b"]),
@@ -2205,7 +2138,7 @@ pub fn run_with(ctx: &Ctx, argv: &[String]) -> i32 {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,
     };
-    if a.flag(8) {
+    if a.flag(7) {
         return selftest::self_test(ctx);
     }
     match run(ctx, &a) {
@@ -2215,8 +2148,8 @@ pub fn run_with(ctx: &Ctx, argv: &[String]) -> i32 {
 }
 
 fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
-    if a.flag(10) {
-        if a.flag(9) {
+    if a.flag(9) {
+        if a.flag(8) {
             return Err(sys(
                 "[render] choose either --c22-b or --c22-b-main-profile",
             ));
@@ -2250,22 +2183,10 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         eprintln!("[render] FAIL: manifest 없음 — {manifest} (terraforming_node 스캔/인터뷰로 먼저 채우세요)");
         return Ok(3);
     }
-    let mut sub_manifest = Some(
-        a.text(6)
-            .map(String::from)
-            .unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_manifest.yaml"))),
-    );
-    if !isfile(sub_manifest.as_deref().unwrap()) {
-        sub_manifest = None;
-    }
     let mut data = parse_manifest(&manifest)?;
     if data.get("topology").is_none() {
         data.set("topology", MVal::Str(topology.clone()));
     }
-    let sub_parsed = match &sub_manifest {
-        Some(p) => Some(parse_manifest(p)?),
-        None => None,
-    };
     let tracked: Option<Vec<String>> = match a.text(5) {
         Some(p) => {
             let blob = read_text(p)?;
@@ -2283,7 +2204,7 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         }
         None => None,
     };
-    let (ph, missing) = build_placeholders(ctx, &data, sub_parsed.as_ref(), tracked.as_deref())?;
+    let (ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
     if !missing.is_empty() {
         eprintln!(
             "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",
@@ -2300,9 +2221,9 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         }
         return Ok(2);
     }
-    let scopes = load_hint_write_scopes(a.text(7))?;
+    let scopes = load_hint_write_scopes(a.text(6))?;
     // The A2A sub profile is part of every render (render_tree). --c22-b only asserts the role.
-    if a.flag(9) && ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
+    if a.flag(8) && ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
         return Err(sys("[render] c22 B requires the A2A sub role"));
     }
     let res = render_tree(
@@ -2311,28 +2232,26 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         &out_dir,
         !a.flag(4),
         tracked.as_deref(),
-        sub_manifest.as_deref(),
         scopes.as_ref(),
     )?;
     let mut produced = res.produced.clone();
-    if sub_manifest.is_none() && topology == "single" {
-        let rel = pj(
-            &pj("output", &topology),
-            crate::sub_supervision::VALUES_FILE,
-        );
-        let text = crate::sub_supervision::values_file_text(&manifest, &topology).map_err(|m| {
-            Raised::new(
-                "RuntimeError",
-                &format!("[render] FAIL: 메인 값 파일 — {m}"),
-            )
-        })?;
-        let dest = pj(&res.out_dir, &rel);
-        makedirs(&dirname(&dest))?;
-        write_text(&dest, &text)?;
-        produced.push(format!(
-            "{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"
-        ));
-    }
+    // Every topology: the sub assembles its own manifest from these main facts (`scan_node --assemble-sub-manifest`).
+    let rel = pj(
+        &pj("output", &topology),
+        crate::sub_supervision::VALUES_FILE,
+    );
+    let text = crate::sub_supervision::values_file_text(&manifest, &topology).map_err(|m| {
+        Raised::new(
+            "RuntimeError",
+            &format!("[render] FAIL: 메인 값 파일 — {m}"),
+        )
+    })?;
+    let dest = pj(&res.out_dir, &rel);
+    makedirs(&dirname(&dest))?;
+    write_text(&dest, &text)?;
+    produced.push(format!(
+        "{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"
+    ));
     println!("[render] OK → {}", res.out_dir);
     println!(
         "[render] external hint write scopes: {} (native access unverified)",

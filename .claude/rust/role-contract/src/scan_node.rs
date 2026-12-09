@@ -536,6 +536,10 @@ pub(crate) fn platform_preset(gpu_model: Option<&str>) -> (&'static str, String)
     (PLATFORM_PRESET_DEFAULT, "default:no-gpu-model-match".into())
 }
 
+/// The rule the main's multi peer scan records when main and sub are the same hardware (the hard five-fact comparison);
+/// the main's confirmation of a multi sub manifest requires it (`sub_assembly::verify_report`).
+pub const MULTI_HOMOGENEITY_RULE: &str = "multi:homogeneity-hard";
+
 /// `assert_homogeneity(local, peer)`: the five-fact main/sub comparison (three exact, two by version) as `{verified, blocks, warns, detail}`.
 pub fn assert_homogeneity(local: &FixtureValue, peer: &FixtureValue) -> Res<FixtureValue> {
     if !peer.is_truthy() {
@@ -720,7 +724,7 @@ impl HardwareVerdict<'_> {
             R::literal(if self.single {
                 "single:peer-observed(gpus>=1)"
             } else {
-                "multi:homogeneity-hard"
+                MULTI_HOMOGENEITY_RULE
             }),
         ));
         fields

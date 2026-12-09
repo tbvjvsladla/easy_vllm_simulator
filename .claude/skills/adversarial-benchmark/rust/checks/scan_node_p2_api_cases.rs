@@ -533,7 +533,7 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
     if aarch64 {
         assert_eq!(
             covered.len(),
-            if is_root { 12 } else { 13 },
+            if is_root { 11 } else { 12 },
             "covered rows: {covered:?}"
         );
     }
@@ -665,58 +665,30 @@ fn an_unobserved_sub_blocks_the_gate_with_the_originals_text_and_the_probes_diag
     );
 }
 
+/// plan_26120914 F3: the main-issued sub manifest is retired (the sub assembles its own: `scan_node --assemble-sub-manifest`).
+/// `--emit-sub-manifest` is no option any more: the parser refuses it as an unrecognized argument and nothing is written.
 #[test]
-fn the_sub_manifest_guards_run_in_the_originals_order_and_its_yaml_tail_is_a_named_boundary() {
+fn the_retired_emit_sub_manifest_option_is_refused_by_the_parser() {
     let scratch = Scratch::new("cli-sub-manifest");
     let path = own_commands(&scratch, &OWN_GPU);
     let out = scratch.root.join("out/sub.yaml");
     let out_text = out.to_string_lossy().into_owned();
-    // without --peer-ssh: the first guard
     let (code, stdout, stderr) = scanner(
         &scratch,
         &path,
-        &["--topology", "single", "--emit-sub-manifest", &out_text],
+        &[
+            "--topology",
+            "single",
+            "--peer-ssh",
+            "user@203.0.113.11",
+            "--emit-sub-manifest",
+            &out_text,
+        ],
     );
     assert_eq!((code, stdout.as_str()), (2, ""));
-    assert_eq!(stderr, "[scan] FAIL: --emit-sub-manifest 는 명시 topology와 --peer-ssh가 함께 있어야 한다(서브 실측이 전제).\n");
-    // observed sub but no model source: the model_source guard
-    let (code, _, stderr) = scanner(
-        &scratch,
-        &path,
-        &[
-            "--topology",
-            "single",
-            "--peer-ssh",
-            "user@203.0.113.11",
-            "--emit-sub-manifest",
-            &out_text,
-        ],
-    );
-    assert_eq!(code, 2);
     assert!(
-        stderr.starts_with("[scan] FAIL: 서브 manifest 에 model_source 가 필요하다"),
+        stderr.contains("unrecognized arguments: --emit-sub-manifest"),
         "{stderr}"
     );
-    // all guards passed: the PyYAML/contract tail is not modelled - named, status 3, nothing written
-    let (code, stdout, stderr) = scanner(
-        &scratch,
-        &path,
-        &[
-            "--topology",
-            "single",
-            "--peer-ssh",
-            "user@203.0.113.11",
-            "--model-source",
-            "managed",
-            "--emit-sub-manifest",
-            &out_text,
-        ],
-    );
-    assert_eq!((code, stdout.as_str()), (3, ""));
-    assert!(
-        stderr.contains("--emit-sub-manifest writes the sub manifest with PyYAML")
-            && stderr.contains("nothing was written"),
-        "{stderr}"
-    );
-    assert!(!out.exists(), "the boundary writes nothing");
+    assert!(!out.exists(), "nothing is written");
 }

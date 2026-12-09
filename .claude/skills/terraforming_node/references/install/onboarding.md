@@ -65,7 +65,7 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
   - `--peer-ip` 만: 게이트는 통과하지만 **서브 HW 동질성 검증이 통째로 생략**돼 `hw_verified`와 메인 발급 서브 manifest readiness가 성립하지 않는다(서브 info-only).
   - `--peer-ssh` 만: `nodes[]` 자체가 만들어지지 않고 도달성 미검증으로 **γ blocked(exit 2)**.
   - 2026-09-03 이전에는 이 조합이 저장소 어디에도 적혀 있지 않았다(B1), 두 실패 모두 조용했다.
-- **선행조건과 `--emit-sub-manifest` 경계**: 스캔(`--emit-manifest` 포함)과 `staleness_gate.sh` 는 노드에서 빌드한 Rust ELF 를 기동한다(`scan_node` = B · `staleness_gate` = terraforming_node/rust), 메인에서 `rust_bootstrap.sh install`·`check` 와 정상 빌드(`build_rust.sh` · `build_rust_packages.sh`)가 끝나 있어야 한다(HW Flag 와 무관 · 없으면 런처가 상태 2 와 빌드 안내로 눈에 띄게 멈춘다). `--emit-sub-manifest` 는 지금 **미이식 경계**다: `scan_node.sh` 는 위 두 플래그 조합·gate·`model_source` 가드를 지난 뒤에도 서브 manifest 를 쓰지 않고 상태 3 의 이름 붙은 오류로 멈춘다(YAML 기록과 Flag 계약이 이 단계에서 모델링되지 않았다 · `references/install/rust_runtime.md`).
+- **선행조건**: 스캔(`--emit-manifest` 포함)과 `staleness_gate.sh` 는 노드에서 빌드한 Rust ELF 를 기동한다(`scan_node` = B · `staleness_gate` = terraforming_node/rust), 메인에서 `rust_bootstrap.sh install`·`check` 와 정상 빌드(`build_rust.sh` · `build_rust_packages.sh`)가 끝나 있어야 한다(HW Flag 와 무관 · 없으면 런처가 상태 2 와 빌드 안내로 눈에 띄게 멈춘다).
 - 단일: `bash scripts/scan_node.sh --topology single [--compose output/single/docker-compose.yaml]`
 - 탐지: cpu_arch(uname) · cuda(nvcc) · gpus(nvidia-smi) · interconnect(**/sys/class/infiniband + show_gids**, ibstat 비의존) · docker-compose NCCL 교차검증.
 - 폴백: 탐지 도구 부재/빈 결과 → graceful(인터뷰 폴백 또는 α). hard-crash 금지.
@@ -107,7 +107,7 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
 기존 테라포밍 인터뷰에서 Docker 지원 여부와 설치 빌드 방식 선택을 확인한다. 이미 확인된 프로비저닝 사실을
 `--docker-capable true|false`로 넘기고, 사용자가 방식을 지정하면 `--build-method docker|native`를 넘긴다.
 메인은 기존 `scan_node.sh --topology T --emit-manifest`에 인자를 추가해 사람이 반영할 YAML 블록을 얻는다.
-싱글 서브는 같은 인자를 `scan_node.sh --assemble-sub-manifest <main-values.yaml>` 뒤에 붙여 자기 manifest를 조립한다.
+서브는 같은 인자를 `scan_node.sh --assemble-sub-manifest <main-values.yaml>` 뒤에 붙여 자기 manifest를 조립한다(토폴로지 공통).
 싱글 서브는 자기 설치값을 사용한다. 멀티 런의 방식은 메인 checkout의 manifest에서 해소한다.
 
 설치 선택은 `output/<topology>/manifest.yaml`의 `build_method`에 기록한다. 확인한 Docker 지원 여부는

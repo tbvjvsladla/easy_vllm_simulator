@@ -542,7 +542,7 @@ pub fn resolve_with_page_size(repo: &[u8], profile: Profile, page_size: usize) -
     );
     push_line(
         &mut stderr,
-        &["[node-identity]   해소: 서브면 메인이 scan_node.sh --emit-sub-manifest → render_sub_env.sh 로 서브 manifest 재배달 · 메인이면 manifest 를".as_bytes()],
+        &["[node-identity]   해소: 서브면 서브가 scan_node.sh --assemble-sub-manifest 로 자기 manifest 를 조립 · 메인이면 manifest 를".as_bytes()],
     );
     push_line(
         &mut stderr,

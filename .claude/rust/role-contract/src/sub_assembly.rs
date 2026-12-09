@@ -7,7 +7,7 @@
 //! confirmation record travels back by relay and the sub writes it into its own manifest ([`apply_confirmation`]); the main never
 //! writes a sub file. The comparison is by value; no file digest is involved (policy:GIT_SINGLE_AUTHORITY).
 
-use crate::scan_node::{raise, Res};
+use crate::scan_node::{raise, Res, MULTI_HOMOGENEITY_RULE};
 use crate::scan_node_manifest::{assemble_from_values, Clock};
 use crate::truthy;
 use agent_runtime_support::repr_text::exact::float_repr;
@@ -112,6 +112,8 @@ fn shown(value: &Value) -> String {
 }
 
 /// The main's supervision: the sub's reported assembly against the main's own manifest and its own measurement of the sub.
+/// For a multi main manifest the peer facts must be the main's scan envelope whose homogeneity judgement is [`MULTI_HOMOGENEITY_RULE`]
+/// with `verified: true`.
 /// `Ok` = the confirmation record (`confirmed_by`, `confirmed_at`, the compared values); `Err` = every mismatching field, named.
 pub fn verify_report(
     summary: &Value,
@@ -148,6 +150,21 @@ pub fn verify_report(
                 "{key}: 서브 보고={} · 메인 대조값={}",
                 shown(reported),
                 shown(expected)
+            ));
+        }
+    }
+    // multi: TP spans both nodes, so the sub must be the main's hardware. The main's own scan of the sub (`scan_node --topology
+    // multi --peer-ssh`) records that judgement; a bare peer measurement does not carry it.
+    if as_text(main_topology).as_deref() == Some("multi") {
+        let homogeneity = field(peer_facts, "homogeneity");
+        let rule = as_text(field(homogeneity, "verified_rule"));
+        if field(homogeneity, "verified").as_bool() != Some(true)
+            || rule.as_deref() != Some(MULTI_HOMOGENEITY_RULE)
+        {
+            bad.push(format!(
+                "homogeneity: multi 는 메인 실측 envelope 의 동질성 판정({MULTI_HOMOGENEITY_RULE} · verified=true)이 필요하다 — 대조값 rule={} · verified={}",
+                rule.unwrap_or_else(|| "없음".into()),
+                shown(field(homogeneity, "verified"))
             ));
         }
     }

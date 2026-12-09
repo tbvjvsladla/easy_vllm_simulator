@@ -1013,7 +1013,7 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
                          && has("filesystem bytes are excluded in favor of index authority")
                          && has("ls-files -z -- .claude CLAUDE.md AGENTS.md .agents .codex .gitignore campaigns hints output/multi output/single")
                          && has("render_input=\"manifest.yaml\"")
-                         && has("render_input=\"sub_manifest.yaml\"")
+                         && !has("sub_manifest.yaml")
                          && !has("a2a_signing/main_ed25519.pem")
                          && has("install -m 0600 \"$src_input\" \"$dst_input\"")
                          && !has("\"${CANONICAL_SRC}output/$topology/\"")))]),

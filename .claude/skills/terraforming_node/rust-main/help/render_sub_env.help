@@ -1,7 +1,6 @@
 usage: render_sub_env.sh [-h] [--topology {single,multi}]
                          [--manifest MANIFEST] [--out OUT]
                          [--no-runtime-block] [--tracked-list TRACKED_LIST]
-                         [--sub-manifest SUB_MANIFEST]
                          [--hint-write-scopes HINT_WRITE_SCOPES] [--self-test]
                          [--c22-b | --c22-b-main-profile]
 
@@ -18,10 +17,6 @@ options:
   --tracked-list TRACKED_LIST
                         git-tracked 경로 목록 파일(NUL 또는 개행 구분). git 이 없는 트랜잭션 트리에서
                         런타임블럭을 복제할 때 호출부가 주입한다(S10 — 추측 폴백 금지).
-  --sub-manifest SUB_MANIFEST
-                        서브 manifest(terraforming 실측 · scan_node.sh --emit-sub-
-                        manifest 산출). 기본 output/<topology>/sub_manifest.yaml.
-                        single 은 필수(서브도 manifest 를 갖는다 · §7.3), multi 는 선택.
   --hint-write-scopes HINT_WRITE_SCOPES
                         single 서브가 관측한 hint clone/git/common-dir와 기존 유효 승인 출처를
                         결속한 JSON. 원격 경로를 추정하거나 새 승인을 생성하지 않는다. 미지정은 외부 발행 권한

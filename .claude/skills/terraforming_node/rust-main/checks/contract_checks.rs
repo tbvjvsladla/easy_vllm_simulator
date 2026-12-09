@@ -271,7 +271,6 @@ fn documented_subcommands_and_long_options() {
                 "--manifest",
                 "--out",
                 "--tracked-list",
-                "--sub-manifest",
                 "--hint-write-scopes",
                 "--self-test",
             ],
@@ -661,19 +660,13 @@ fn render_main_manifest(topology: &str) -> String {
     format!("topology: {topology}\ncpu_arch: \"aarch64\"\ncuda_version: \"132\"\ngpus_per_node: 1\ngpu_model: \"TEST-GPU\"\nnas_model_path: /srv/test-models\nmodel_source: nas\ninterconnect:\n  type: RoCE v2\n  hca_devices: [testhca0, testhca1]\n  gid_index: 3\n  socket_iface: testif0\n  mtu: 9000\n  bandwidth_gbps: 200\n  platform_preset: test-preset\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n  - role: sub\n    host: sub.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n")
 }
 
-/// evs-rust-261122 b0a-sub-manifest-fix: the single bootstrap render. Without a sub manifest the render succeeds, delivers the main values
-/// file (`output/single/sub_main_values.yaml`: the main facts the sub cannot measure, no secret) but never the main manifest, and writes
-/// no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
+/// evs-rust-261122 b0a-sub-manifest-fix (plan_26120914 F3: every topology): the render delivers the main values file
+/// (`output/<t>/sub_main_values.yaml`: the main facts the sub cannot measure, no secret) but never a manifest — the sub assembles its own.
+/// single: no main hardware fact is written into the sub's identity (the placeholders point at the sub's own manifest).
+/// multi: the identity carries the main manifest's hardware (the main confirms a multi sub only when it is homogeneous).
 #[test]
-fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
+fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_manifest() {
     let t = rules_topology();
-    if t != "single"
-        || skill()
-            .join("../../../output/single/sub_manifest.yaml")
-            .exists()
-    {
-        return;
-    }
     let s = scratch("bootstrap");
     let main = s.0.join("manifest.yaml");
     write(&main, &render_main_manifest(&t));
@@ -692,26 +685,35 @@ fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware
         ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();
+    let values =
+        std::fs::read_to_string(o.join("output").join(&t).join("sub_main_values.yaml")).unwrap();
     assert!(
         values.contains("nas_model_path: /srv/test-models"),
         "{values}"
     );
     assert!(values.contains("role: sub"), "{values}");
+    assert!(values.contains(&format!("topology: {t}")), "{values}");
     assert!(
         !values.contains("gpu_model"),
         "main hardware facts are not in the values file: {values}"
     );
     assert!(
-        !o.join("output/single/manifest.yaml").exists(),
-        "the main manifest is not delivered, and no sub manifest exists yet"
+        !o.join("output").join(&t).join("manifest.yaml").exists(),
+        "no manifest is delivered: the sub assembles its own"
     );
     let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
-    assert!(
-        !identity.contains("TEST-GPU"),
-        "the main's GPU model is not written into the sub identity"
-    );
-    assert!(identity.contains("자기 manifest 참조"));
+    if t == "single" {
+        assert!(
+            !identity.contains("TEST-GPU"),
+            "the main's GPU model is not written into the sub identity"
+        );
+        assert!(identity.contains("자기 manifest 참조"));
+    } else {
+        assert!(
+            identity.contains("TEST-GPU"),
+            "multi: the homogeneous main's GPU model is the sub's"
+        );
+    }
 }
 
 /// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 1 and named;
@@ -842,76 +844,6 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
         run(&[]).status.code(),
         Some(2),
         "the confirmation time is required"
-    );
-}
-
-/// The sub's manifest reaches the sub through render_sub_env (consumers.md 「영속 데이터」 manifest 줄 모양): `--topology T
-/// --manifest M --sub-manifest S --out O --no-runtime-block` (the overlay only) refuses a sub manifest whose `self_role`
-/// is not `sub` and writes S unchanged to `O/output/T/manifest.yaml`. Its top-level `self_role: sub` line is what
-/// node_identity.sh:66 greps (`^self_role:`) and role-contract `identity.rs` reads the same way: `node_identity.sh
-/// --resolve --repo O` prints `sub` — without the line its `- role: main` item (:92) would make the sub `main`. The tree
-/// is this repository (the launcher finds it; T is its rules' topology); the manifests and O are in a scratch directory.
-#[test]
-fn render_sub_env_delivers_the_sub_manifest_self_role_line() {
-    let s = scratch("submanifest");
-    let t = rules_topology();
-    let main = s.0.join("manifest.yaml");
-    write(&main, &render_main_manifest(&t));
-    let sub_text = format!("self_role: sub\ntopology: {t}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n");
-    let render = |sub: &Path, out: &Path| {
-        launch(
-            &s.0,
-            "render_sub_env.sh",
-            &[
-                "--topology",
-                &t,
-                "--manifest",
-                main.to_str().unwrap(),
-                "--sub-manifest",
-                sub.to_str().unwrap(),
-                "--out",
-                out.to_str().unwrap(),
-                "--no-runtime-block",
-            ],
-        )
-    };
-    let delivered = |out: &Path| out.join("output").join(&t).join("manifest.yaml");
-    let bad = s.0.join("sub-main.yaml");
-    write(&bad, &sub_text.replace("self_role: sub", "self_role: main"));
-    let out_bad = s.0.join("out-bad");
-    let out = render(&bad, &out_bad);
-    assert!(
-        !matches!(out.status.code(), Some(0) | Some(5)),
-        "{:?}: {}",
-        out.status,
-        text(&out.stderr)
-    );
-    assert!(
-        !delivered(&out_bad).exists(),
-        "a refused sub manifest is not delivered"
-    );
-    let sub = s.0.join("sub_manifest.yaml");
-    write(&sub, &sub_text);
-    let o = s.0.join("out");
-    let out = render(&sub, &o);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let copy = std::fs::read_to_string(delivered(&o)).unwrap();
-    assert_eq!(copy, sub_text, "the sub manifest is delivered as written");
-    assert_eq!(
-        copy.lines().find(|l| l.starts_with("self_role:")),
-        Some("self_role: sub")
-    );
-    let resolved = Command::new("bash")
-        .arg(skill().join("scripts/node_blackbox/node_identity.sh"))
-        .args(["--resolve", "--repo", o.to_str().unwrap()])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(
-        (resolved.status.code(), text(&resolved.stdout).trim()),
-        (Some(0), "sub"),
-        "{}",
-        text(&resolved.stderr)
     );
 }
 

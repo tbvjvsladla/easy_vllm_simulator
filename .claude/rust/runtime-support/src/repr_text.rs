@@ -3,6 +3,7 @@
 //! Use [`exact`] when the caller's diagnostic contract requires Python's Unicode table and numeric spelling.
 
 pub mod exact;
+mod printable;
 
 /// `repr(s)` of a `str`.
 pub fn repr_str(s: &str) -> String {
@@ -28,10 +29,7 @@ pub fn repr_str(s: &str) -> String {
             }
             c if (c as u32) < 0x7f => out.push(c),
             c => {
-                let printable = !(c.is_control()
-                    || c.is_whitespace()
-                    || c.escape_debug().to_string().starts_with("\\u{"));
-                if printable {
+                if printable::is_printable(c) {
                     out.push(c);
                 } else if (c as u32) <= 0xff {
                     out.push_str(&format!("\\x{:02x}", c as u32));

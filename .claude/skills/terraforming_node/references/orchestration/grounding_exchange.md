@@ -83,7 +83,7 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 2. **서브 전용 키**는 서브에서 만든다. 개인키는 서브를 떠나지 않는다.
 3. **메인 호스트 키**를 서브 전용 known_hosts에 넣는다. TOFU(첫 접속 신뢰)를 쓰지 않는다.
 4. 메인 authorized_keys에 강제명령 줄을 넣는다. 마커로 멱등 교체한다. **메인 authorized_keys 변경은 매번 HITL이다**(`--approved-by` 없으면 차단).
-5. 메인 manifest `library.access_points.<node>` 를 쓴다. 서브 쪽 ssh 블록은 메인이 쓰지 않는다 — 메인 값 파일(`render_sub_env.sh --topology <t>` 가 `sub_main_values.yaml` 로 싣는다)을 오버레이로 배달하면 서브가 `scan_node --assemble-sub-manifest` 로 자기 manifest 를 조립할 때 아래 ssh 블록을 파생한다(role-contract `scan_node_manifest.rs`). 그 뒤 메인 대조(`--verify-sub-assembly`)·서브 확인(`--confirm-sub-manifest`)은 `references/install/sub_agent_env.md` §서브 에이전트 활성화 흐름을 따른다. (옛 `sub_manifest.yaml` 이 남아 있으면 도구가 그 블록도 갱신하지만, 그 파일은 퇴역 후보인 `--emit-sub-manifest` 경계의 산출물이다.) 처음 연결하는 서브의 wiki-desk 소스 배달과 노드 로컬 빌드는 1단계 사전검사 전에 마친다.
+5. 메인 manifest `library.access_points.<node>` 를 쓴다. 서브 쪽 ssh 블록은 메인이 쓰지 않는다 — 메인 값 파일(`render_sub_env.sh --topology <t>` 가 `sub_main_values.yaml` 로 싣는다)을 오버레이로 배달하면 서브가 `scan_node --assemble-sub-manifest` 로 자기 manifest 를 조립할 때 아래 ssh 블록을 파생한다(role-contract `scan_node_manifest.rs`). 그 뒤 메인 대조(`--verify-sub-assembly`)·서브 확인(`--confirm-sub-manifest`)은 `references/install/sub_agent_env.md` §서브 에이전트 활성화 흐름을 따른다. 처음 연결하는 서브의 wiki-desk 소스 배달과 노드 로컬 빌드는 1단계 사전검사 전에 마친다.
 
 - 회수(`--revoke`)는 노드를 해제하거나 재설치할 때만 한다. 주기적인 키 회전은 없다(D11).
 - 이것은 노드 제어 불변식 1(무단 스캔 금지)과 충돌하지 않는다. 서브가 메인에 *쓰는* 것은 자기 문서(반입)와 자기 카드뿐이고, 상향 회수는 여전히 문서 기반이다. 메인이 서브를 읽는 통로는 이 절과 무관하다.
@@ -94,7 +94,8 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선다. 순서가 판정을 바꾸므로 아래 순서를 지킨다.
 
 1. **메인 스캔**: `scan_node.sh --topology <t> --peer-ssh <user>@<sub 관리 hostname> --sub-work-dir <dir> --model-source <m> --emit-manifest`(서브 manifest 는 메인이 내지 않는다 — 서브가 4 에서 자기 조립한다).
-   - multi 는 `--peer-ip <sub RoCE IP>` 와 **성능 실측**(`--bandwidth-gbps <합산> --per-port-gbps <포트당>` · onboarding §1.4 `ib_write_bw`)도 필수다. 없으면 `pending-perf` 로 서브 manifest 발행이 거부된다(정상 차단 · 옛 실측값을 다시 넣지 않는다).
+   - multi 는 `--peer-ip <sub RoCE IP>` 와 **성능 실측**(`--bandwidth-gbps <합산> --per-port-gbps <포트당>` · onboarding §1.4 `ib_write_bw`)도 필수다. 없으면 `pending-perf` 로 gate 가 막혀 manifest 블록이 나오지 않는다(정상 차단 · 옛 실측값을 다시 넣지 않는다).
+   - 이 스캔의 JSON 봉투가 4 의 메인 대조(`--verify-sub-assembly --peer-facts`) 입력이다. multi 는 봉투의 `homogeneity` 가 동질성 하드 판정(`multi:homogeneity-hard` · `verified: true`)이어야 확인된다.
    - `--peer-ssh` 의 host 부분이 서브 `nodes[].hostname`(서브 CLAUDE.md `SUB_HOSTNAME`)이 된다. IP 를 넘기면 hostname 자리에 IP 가 들어간다.
 2. **메인 manifest 병합(HITL)**: emit 블록이 **가진 키만**(중첩 키 포함) 바꾸고 나머지는 보존한다.
    - 최상위: `library`·`host_safety`·`propagation_authorization`·`network`·모델 경로 등은 emit 블록에 없다. 통째로 덮으면 접근자가 사라진다.

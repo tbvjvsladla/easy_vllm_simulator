@@ -1,4 +1,4 @@
-//! The native P1 self-check replays the 107 embedded saved rows against the role-contract functions.
+//! The native P1 self-check replays the 103 embedded saved rows against the role-contract functions.
 //! File and clock inputs come from the frozen fixtures, including the recorded hour for clock rows.
 //! The fixture format also records return identity and exception constructors.
 
@@ -322,14 +322,6 @@ fn replay(operation: &str, args: &FixtureFields, clock: &dyn Clock) -> Res<Fixtu
             ])
         }),
         "emission_blockers" => scan::emission_blockers(arg("result")),
-        "build_sub_manifest" => manifest::build_sub_manifest(
-            arg("result"),
-            arg("peer_hw"),
-            arg("main_manifest"),
-            arg("scanned_at"),
-            arg("egress_peer"),
-            clock,
-        ),
         "emit_manifest_block" => {
             manifest::emit_manifest_block(arg("result"), clock).map(FixtureValue::Text)
         }
@@ -540,7 +532,7 @@ pub fn report() -> (Vec<String>, bool) {
         return (lines, false);
     }
     let outcome = run_all();
-    let expected = (107, 105, 2, 6);
+    let expected = (103, 101, 2, 6);
     let shape = (
         outcome.executed,
         outcome.returned,

@@ -463,7 +463,6 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         return Err(Stop::Blocked("--host-of 는 다른 실노드여야 한다".into()));
     }
     let (main, sub) = nodes(&man, host_of.as_deref().unwrap_or(&a.node))?;
-    let sub_man_path = man_path.parent().unwrap().join("sub_manifest.yaml");
     if a.plan {
         let facts = preflight(&sub, repo, ssh)?;
         let blocked = facts
@@ -474,11 +473,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             "서브 전용 키 생성(없으면) · 공개키 회수".to_string(),
             "메인 호스트 키 → 서브 known_hosts".into(),
             format!("메인 authorized_keys 강제명령 줄({MARKER}{})", a.node),
-            format!(
-                "manifest library 블록: {} · {}",
-                rel(repo, &man_path),
-                rel(repo, &sub_man_path)
-            ),
+            format!("manifest library 블록: {}", rel(repo, &man_path)),
         ];
         let out = json!({"mode":"plan", "node_id":a.node, "preflight":facts, "will":will});
         println!("{}", json::pretty(&out));
@@ -629,20 +624,12 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         println!("{}", json::pretty(&out));
         return Ok(0);
     }
-    if sub_man_path.is_file() {
-        let blk = sub_library_block(&main, &a.node, &ap)?;
-        write_text(
-            &sub_man_path,
-            &replace_top_block(&read_text(&sub_man_path)?, "library", Some(&blk)),
-        )?;
-    }
     let out = json!({
         "mode": "apply",
         "node_id": a.node,
         "approved_by": approved,
         "preflight": facts,
         "authorized_keys_marker": format!("{MARKER}{}", a.node),
-        "sub_manifest_updated": sub_man_path.is_file(),
         "next": "render_sub_env.sh --topology <t>(메인 값 파일에 access_points 를 싣는다) → sync_to_sub.sh --overlay-only → 서브 scan_node --assemble-sub-manifest(library ssh 블록 파생) → render_sub_env --verify-sub-assembly → 서브 --confirm-sub-manifest (sub_agent_env.md §서브 manifest 자기조립)",
     });
     println!("{}", json::pretty(&out));

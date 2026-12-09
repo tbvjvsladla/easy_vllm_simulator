@@ -1,6 +1,6 @@
 //! What the main and the sub read from `render_sub_env` once the sub assembles its own manifest (evs-rust-261122 b0a):
-//! the bootstrap render's values file, the main's supervision command `--verify-sub-assembly`, and the sub manifest that
-//! is delivered only when it is sub-issued and main-confirmed. Observed behaviour only: exit codes, the stdout record,
+//! the bootstrap render's values file, the main's supervision command `--verify-sub-assembly`, and the manifest the sub
+//! writes itself (the render never delivers one). Observed behaviour only: exit codes, the stdout record,
 //! the files the render writes. No external command is needed; the renderer and `node_identity.sh` run from this build.
 //!
 //! The renders run through `render_sub_env::run_with` on a fixture tree this file builds in scratch (the files the render
@@ -242,15 +242,13 @@ fn fixture(tag: &str, topology: &str) -> Fixture {
 }
 
 impl Fixture {
-    /// `render_sub_env --topology T --manifest M --sub-manifest S --out O --no-runtime-block --tracked-list <fixture list>`.
-    fn render(&self, topology: &str, main: &Path, sub: &Path, out: &Path) -> i32 {
+    /// `render_sub_env --topology T --manifest M --out O --no-runtime-block --tracked-list <fixture list>`.
+    fn render(&self, topology: &str, main: &Path, out: &Path) -> i32 {
         let argv: Vec<String> = [
             "--topology",
             topology,
             "--manifest",
             main.to_str().unwrap(),
-            "--sub-manifest",
-            sub.to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
             "--no-runtime-block",
@@ -269,11 +267,6 @@ fn render_main_manifest(topology: &str) -> String {
     format!("topology: {topology}\ncpu_arch: \"aarch64\"\ncuda_version: \"132\"\ngpus_per_node: 1\ngpu_model: \"TEST-GPU\"\nnas_model_path: /srv/test-models\nmodel_source: nas\ninterconnect:\n  type: RoCE v2\n  hca_devices: [testhca0, testhca1]\n  gid_index: 3\n  socket_iface: testif0\n  mtu: 9000\n  bandwidth_gbps: 200\n  platform_preset: test-preset\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n  - role: sub\n    host: sub.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n")
 }
 
-/// A sub manifest as the sub assembles it and the main confirms it, for `topology`.
-fn sub_manifest(topology: &str) -> String {
-    format!("self_role: sub\ntopology: {topology}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n")
-}
-
 /// The topology other than `t`.
 fn other_topology(t: &str) -> &'static str {
     match t {
@@ -283,25 +276,22 @@ fn other_topology(t: &str) -> &'static str {
     }
 }
 
-/// The render without a sub manifest, for a tree whose rules declare `single` and for one whose rules declare `multi`.
-/// Both topologies: the main manifest is not delivered, and `--topology` of the other topology is refused (exit 5, the
-/// TOPOLOGY_RULES_MISMATCH stop, nothing written).
-/// single: the bootstrap render delivers the main values file (`output/single/sub_main_values.yaml`: the main facts the sub cannot
-/// measure, no secret) and writes no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
-/// multi: there is no bootstrap, so no values file, and the identity carries the main manifest's hardware.
+/// The render, for a tree whose rules declare `single` and for one whose rules declare `multi` (plan_26120914 F3: one flow).
+/// Both topologies: no manifest is delivered (the sub assembles its own), the main values file is
+/// (`output/<topology>/sub_main_values.yaml`: the main facts the sub cannot measure, no secret), and `--topology` of the other
+/// topology is refused (exit 5, the TOPOLOGY_RULES_MISMATCH stop, nothing written).
+/// single: no main hardware fact is written into the sub's identity (the placeholders point at the sub's own manifest).
+/// multi: the identity carries the main manifest's hardware (the main confirms a multi sub only when it is homogeneous).
 #[test]
-fn render_without_a_sub_manifest_follows_the_trees_topology() {
+fn render_follows_the_trees_topology_and_delivers_the_values_file() {
     for t in ["single", "multi"] {
         let f = fixture("bootstrap", t);
         let main = f.s.0.join("manifest.yaml");
         write(&main, &render_main_manifest(t));
-        // an explicit sub manifest path that does not exist is "no sub manifest": the render does not look at
-        // `output/<topology>/sub_manifest.yaml` of the tree
-        let absent_sub = f.s.0.join("no-sub-manifest.yaml");
         let wrong = other_topology(t);
         let refused_out = f.s.0.join("out-refused");
         assert_eq!(
-            f.render(wrong, &main, &absent_sub, &refused_out),
+            f.render(wrong, &main, &refused_out),
             5,
             "--topology {wrong} on a {t} tree"
         );
@@ -310,10 +300,10 @@ fn render_without_a_sub_manifest_follows_the_trees_topology() {
             "{t}: a refused render writes nothing"
         );
         let o = f.s.0.join("out");
-        assert_eq!(f.render(t, &main, &absent_sub, &o), 0, "{t}");
+        assert_eq!(f.render(t, &main, &o), 0, "{t}");
         assert!(
             !o.join("output").join(t).join("manifest.yaml").exists(),
-            "{t}: the main manifest is not delivered, and no sub manifest exists yet"
+            "{t}: no manifest is delivered"
         );
         let delivered_rules =
             std::fs::read_to_string(o.join(".claude/rules/strategy.topology.md")).unwrap();
@@ -321,31 +311,32 @@ fn render_without_a_sub_manifest_follows_the_trees_topology() {
             delivered_rules.contains(&format!("**topology: {t}**")),
             "{t}: the tree's own rules are delivered: {delivered_rules}"
         );
-        let values = o.join("output").join(t).join("sub_main_values.yaml");
+        let values =
+            std::fs::read_to_string(o.join("output").join(t).join("sub_main_values.yaml")).unwrap();
+        assert!(
+            values.contains("nas_model_path: /srv/test-models"),
+            "{t}: {values}"
+        );
+        assert!(values.contains("role: sub"), "{t}: {values}");
+        assert!(values.contains(&format!("topology: {t}")), "{t}: {values}");
+        assert!(
+            values.contains("socket_iface: testif0"),
+            "{t}: the interconnect travels in the values file: {values}"
+        );
+        assert!(
+            !values.contains("gpu_model"),
+            "{t}: main hardware facts are not in the values file: {values}"
+        );
         let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
         if t == "single" {
-            let values = std::fs::read_to_string(&values).unwrap();
-            assert!(
-                values.contains("nas_model_path: /srv/test-models"),
-                "{values}"
-            );
-            assert!(values.contains("role: sub"), "{values}");
-            assert!(
-                !values.contains("gpu_model"),
-                "main hardware facts are not in the values file: {values}"
-            );
             assert!(
                 !identity.contains("TEST-GPU"),
                 "the main's GPU model is not written into the sub identity"
             );
         } else {
             assert!(
-                !values.exists(),
-                "only the single bootstrap render delivers a values file"
-            );
-            assert!(
                 identity.contains("TEST-GPU"),
-                "without a bootstrap the sub identity carries the main manifest's GPU model"
+                "multi: the homogeneous main's GPU model is the sub's"
             );
         }
     }
@@ -545,47 +536,40 @@ fn an_alias_chain_manifest_fails_the_values_file_like_malformed_yaml() {
     assert_eq!(chained, malformed);
 }
 
-/// The sub's manifest reaches the sub through render_sub_env: `--topology T --manifest M --sub-manifest S --out O
-/// --no-runtime-block` refuses a sub manifest whose `self_role` is not `sub`, or that the main did not issue-confirm the
-/// sub way (`issued_by: main`), and writes S unchanged to `O/output/T/manifest.yaml` otherwise. Its top-level `self_role: sub`
-/// line is what `node_identity.sh --resolve --repo O` reads: it prints `sub`. Both topologies, each on a tree declaring it.
+/// The manifest the sub writes for itself (`scan_node --assemble-sub-manifest` → the YAML writer) carries the top-level
+/// `self_role: sub` line `node_identity.sh --resolve` reads: it prints `sub` (without the line the `- role: main` item would make
+/// the sub `main`). Both topologies, from the values file the render delivers for each.
 #[test]
-fn render_sub_env_delivers_only_a_sub_issued_sub_manifest() {
+fn the_self_assembled_manifest_resolves_as_sub() {
+    struct Hour;
+    impl role_contract::scan_node_manifest::Clock for Hour {
+        fn local_hour(&self) -> String {
+            "2026120915".to_owned()
+        }
+    }
     for t in ["single", "multi"] {
-        let f = fixture("submanifest", t);
+        let f = fixture("selfrole", t);
         let main = f.s.0.join("manifest.yaml");
         write(&main, &render_main_manifest(t));
-        let sub_text = sub_manifest(t);
-        let delivered = |out: &Path| out.join("output").join(t).join("manifest.yaml");
-        for (name, body) in [
-            (
-                "sub-main",
-                sub_text.replace("self_role: sub", "self_role: main"),
-            ),
-            (
-                "main-issued",
-                sub_text.replace("issued_by: sub", "issued_by: main"),
-            ),
-        ] {
-            let bad = f.s.0.join(format!("{name}.yaml"));
-            write(&bad, &body);
-            let out_bad = f.s.0.join(format!("out-{name}"));
-            let code = f.render(t, &main, &bad, &out_bad);
-            assert!(!matches!(code, 0 | 5), "{t} {name}: exit {code}");
-            assert!(
-                !delivered(&out_bad).exists(),
-                "{t} {name}: a refused sub manifest is not delivered"
-            );
-        }
-        let sub = f.s.0.join("sub_manifest.yaml");
-        write(&sub, &sub_text);
         let o = f.s.0.join("out");
-        assert_eq!(f.render(t, &main, &sub, &o), 0, "{t}");
+        assert_eq!(f.render(t, &main, &o), 0, "{t}");
+        let values_path = o.join("output").join(t).join("sub_main_values.yaml");
+        let values = role_contract::load::load_yaml_at(&values_path).expect("values file");
+        let hw = json!({"cpu_arch": "aarch64", "gpu_model": "TEST-GPU", "gpus_per_node": 1, "cuda": "13.2", "driver": "580.0.1"});
+        let manifest = role_contract::sub_assembly::assemble_sub_manifest(&values, &hw, &Hour)
+            .expect("assembly");
+        let body = agent_runtime_support::yaml::to_block_text(&manifest);
         assert_eq!(
-            std::fs::read_to_string(delivered(&o)).unwrap(),
-            sub_text,
-            "{t}: the sub manifest is delivered as written"
+            body.lines().find(|l| l.starts_with("self_role:")),
+            Some("self_role: sub"),
+            "{t}: {body}"
         );
+        assert_eq!(
+            body.lines().find(|l| l.starts_with("topology:")),
+            Some(format!("topology: {t}").as_str()),
+            "{t}"
+        );
+        write(&o.join("output").join(t).join("manifest.yaml"), &body);
         let resolved = Command::new("bash")
             .arg(skill().join("scripts/node_blackbox/node_identity.sh"))
             .args(["--resolve", "--repo", o.to_str().unwrap()])
@@ -593,8 +577,8 @@ fn render_sub_env_delivers_only_a_sub_issued_sub_manifest() {
             .output()
             .unwrap();
         assert_eq!(
-            (resolved.status.code(), text(&resolved.stdout).trim()),
-            (Some(0), "sub"),
+            (resolved.status.code(), text(&resolved.stdout).trim().to_string()),
+            (Some(0), "sub".to_string()),
             "{t}: {}",
             text(&resolved.stderr)
         );
@@ -617,4 +601,47 @@ fn render_sub_env_help_shows_the_verify_entry() {
         .unwrap_or_else(|| panic!("{usage}"));
     assert!(usage.starts_with("usage: render_sub_env.sh --verify-sub-assembly "), "{usage}");
     assert!(text(&help.stdout).contains(usage), "{}", text(&help.stdout));
+}
+
+/// multi through the same supervision command: the main's own scan envelope of the sub must carry its hard homogeneity judgement
+/// (`multi:homogeneity-hard`, `verified: true`); a bare peer measurement is a mismatch named `homogeneity` (exit 1, no record).
+#[test]
+fn verify_sub_assembly_needs_the_homogeneity_judgement_for_multi() {
+    let s = scratch("verify-multi");
+    let main = s.0.join("manifest.yaml");
+    write(
+        &main,
+        &render_main_manifest("multi").replace(
+            "    host: sub.invalid\n",
+            "    host: sub.invalid\n    hw_verified: true\n",
+        ),
+    );
+    let report = s.0.join("report.json");
+    write(&report, "{\"attempt\":1,\"control\":{},\"raw_output\":\"\",\"report\":{\"task_id\":\"t1\",\"context_id\":\"c1\",\"turn\":1,\"phase\":\"inspect\",\"status\":\"completed\",\"node_id\":\"sub\",\"self_verification\":{\"checks_run\":[\"identity\"]},\"assembly_summary\":{\"self_role\":\"sub\",\"topology\":\"multi\",\"gpus_per_node\":1,\"gpu_model\":\"TEST-GPU\",\"driver_version\":\"580.0.1\",\"cuda_version\":\"132\",\"terraforming\":{\"complete\":true,\"branch_verified\":true,\"issued_by\":\"sub\"}}}}");
+    let peer_hw = "\"peer\":{\"gpu_model\":\"TEST-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}";
+    let run = |peer_body: &str| {
+        let peer = s.0.join("peer.json");
+        write(&peer, peer_body);
+        launch(
+            &s.0,
+            "render_sub_env.sh",
+            &[
+                "--verify-sub-assembly",
+                report.to_str().unwrap(),
+                "--manifest",
+                main.to_str().unwrap(),
+                "--peer-facts",
+                peer.to_str().unwrap(),
+                "--confirmed-at",
+                "2026-12-09T15:00:00Z",
+            ],
+        )
+    };
+    let ok = run(&format!("{{\"homogeneity\":{{\"verified\":true,\"verified_rule\":\"multi:homogeneity-hard\",{peer_hw}}}}}"));
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    assert!(text(&ok.stdout).contains("\"topology\": \"multi\""), "{}", text(&ok.stdout));
+    let bare = run(&format!("{{\"homogeneity\":{{{peer_hw}}}}}"));
+    assert_eq!(bare.status.code(), Some(1), "{}", text(&bare.stderr));
+    assert!(text(&bare.stderr).contains("homogeneity"), "{}", text(&bare.stderr));
+    assert_eq!(text(&bare.stdout), "", "no confirmation record");
 }

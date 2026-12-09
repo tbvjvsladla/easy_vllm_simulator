@@ -1,7 +1,9 @@
-//! The 107 P1 rows of `scan_node.py` against the saved raw of the accepted Original run: every row's arguments (as the original
+//! The 103 P1 rows of `scan_node.py` against the saved raw of the accepted Original run: every row's arguments (as the original
 //! actually received them), the value or exception it actually produced, and the local hour of each clock row's own recorded bracket.
 //! The golden (`data/scan_node/p1_golden.json`) is derived from that saved raw by a pure format conversion. Both the test and
 //! `--p1-self-check` call the native functions with the saved fixtures and the recorded hour for each clock row.
+//!
+//! The four `build_sub_manifest` rows (S50W01..04, the main-issued sub manifest) left with that retired path (plan_26120914 F3).
 //!
 //! The golden records return identity by fixture path. Six `cross_validate` rows return the original `ic["hca_devices"]` list.
 //! The two rows with a NaN argument return no alias.
@@ -33,10 +35,10 @@ fn rows_run_as_the_original_actually_answered() {
         outcome.problems.len(),
         outcome.problems.join("\n")
     );
-    assert_eq!(outcome.executed, 107);
-    assert_eq!(outcome.returned, 105);
+    assert_eq!(outcome.executed, 103);
+    assert_eq!(outcome.returned, 101);
     assert_eq!(outcome.raised, 2);
-    assert_eq!(outcome.by_plane.get("pure"), Some(&88));
+    assert_eq!(outcome.by_plane.get("pure"), Some(&84));
     assert_eq!(outcome.by_plane.get("clock"), Some(&4));
     assert_eq!(outcome.by_plane.get("file-fixture"), Some(&15));
     // the six rows whose raw graph returns the caller's own `ic["hca_devices"]`; no other row returns a caller object
@@ -47,10 +49,10 @@ fn rows_run_as_the_original_actually_answered() {
 fn golden_is_the_whole_closed_set_with_identity_classified() {
     let golden = wire_record(GOLDEN);
     let rows = golden.get("rows").and_then(Record::items).expect("rows");
-    assert_eq!(rows.len(), 107);
+    assert_eq!(rows.len(), 103);
     let ids: std::collections::BTreeSet<String> =
         rows.iter().map(|row| wire_string(row.get("id"))).collect();
-    assert_eq!(ids.len(), 107, "row ids are unique");
+    assert_eq!(ids.len(), 103, "row ids are unique");
     let has_entries = |row: &Record, key| {
         row.get("identity").expect("identity").get(key).expect("identity field")
             .items().is_some_and(|entries| !entries.is_empty())
@@ -88,7 +90,7 @@ fn harness_reports_a_changed_expectation() {
         outcome.problems
     );
     assert_eq!(
-        outcome.executed, 107,
+        outcome.executed, 103,
         "the mutated golden still runs every row"
     );
 }
