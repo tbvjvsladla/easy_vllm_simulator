@@ -8,7 +8,6 @@
 //! `../rust-main`, which depends on this one and is never delivered to a sub (plan_26120905 X3). This crate must not
 //! depend on that one.
 
-pub mod agent_card;
 pub mod agent_guard;
 pub mod argp;
 pub mod bb;

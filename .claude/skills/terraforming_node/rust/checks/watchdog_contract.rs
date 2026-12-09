@@ -1481,10 +1481,16 @@ fn thermal_daemon_dry_run_trips_on_the_hard_ceiling() {
 
 // ── the launchers ───────────────────────────────────────────────────────────
 
+/// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
+/// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
+fn launcher_path(launcher: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    role_contract::repo_input::placed(&repo, &format!(".claude/skills/terraforming_node/scripts/{launcher}"))
+        .unwrap_or_else(|| panic!("{launcher}: not in this checkout"))
+}
+
 fn launcher(rel: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../scripts")
-        .join(rel)
+    launcher_path(rel)
 }
 
 fn bin_dir() -> PathBuf {
@@ -1555,7 +1561,7 @@ fn the_launcher_keeps_its_name_as_argv_zero_so_teardown_finds_it() {
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
     assert!(
-        argv[0].ends_with("/scripts/host_safety/mem_watchdog.sh"),
+        argv[0].ends_with("/host_safety/mem_watchdog.sh"),
         "{argv:?}"
     );
     assert_eq!(&argv[1..], ["x", "999999999", "1"], "{argv:?}");

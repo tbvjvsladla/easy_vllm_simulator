@@ -33,8 +33,16 @@ fn manifest(repo: &Scratch, topology: &str, body: &str) {
     std::fs::write(dir.join("manifest.yaml"), body).unwrap();
 }
 
+/// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
+/// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
+fn launcher_path(launcher: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    role_contract::repo_input::placed(&repo, &format!(".claude/skills/terraforming_node/scripts/{launcher}"))
+        .unwrap_or_else(|| panic!("{launcher}: not in this checkout"))
+}
+
 fn launcher() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/node_blackbox/node_identity.sh")
+    launcher_path("node_blackbox/node_identity.sh")
 }
 
 /// `node_identity.sh --resolve --repo <repo> <extra…>`, through the launcher and the executable built with this test.

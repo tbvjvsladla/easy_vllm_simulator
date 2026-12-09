@@ -51,9 +51,14 @@ fn self_test_reports_success_without_skipped_checks() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("[SKIP]"),
-        "a check was skipped"
-    );
+    // the one check the self-test may skip is K-mirror, and only where the main-only fetch script is not in the checkout (a sub);
+    // a skip where the script is present means the scripts directory is not the deployed one
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let skips: Vec<&str> = stdout.lines().filter(|l| l.contains("[SKIP]")).collect();
+    if scripts_dir().join("../../upstream-version-watch/scripts/fetch_sub_docs.sh").is_file() {
+        assert!(skips.is_empty(), "a check was skipped: {skips:?}");
+    } else {
+        assert!(skips.len() == 1 && skips[0].contains("[SKIP] K-mirror"), "only K-mirror may be skipped here: {skips:?}");
+    }
     assert!(String::from_utf8_lossy(&output.stdout).contains("[classify_cell --self-test] OK"));
 }

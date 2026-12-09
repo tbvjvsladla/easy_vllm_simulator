@@ -492,7 +492,7 @@ fi
 #   어디에도 없으면 판정하지 못한 것이다(COMMON_LAYER_UNJUDGED · Python 폴백 ✗).
 _LEDGER_REL=".claude/skills/upstream-version-watch/scripts/layer_ledger.sh"
 _LEDGER_SRC_REL=".claude/skills/upstream-version-watch/rust/runtime-main/src/layer_ledger.rs"
-_LEDGER_RT_REL=".claude/skills/upstream-version-watch/rust/runtime"
+_LEDGER_RT_REL=".claude/skills/upstream-version-watch/rust/runtime-main"   # layer_ledger 의 크레이트(plan_26120905 X3) — layer_ledger.sh 가 읽는 변수도 그 크레이트의 것
 _LEDGER="$REPO_ROOT/$_LEDGER_REL"
 if git cat-file -e "$SRC_BRANCH:$_LEDGER_SRC_REL" 2>/dev/null && git cat-file -e "$SRC_BRANCH:$_LEDGER_REL" 2>/dev/null; then
     _LEDGER_STALE=()
@@ -508,11 +508,11 @@ if git cat-file -e "$SRC_BRANCH:$_LEDGER_SRC_REL" 2>/dev/null && git cat-file -e
         exit 3
     fi
     _LEDGER_ENV=()
-    if [ "${EASY_VLLM_UPSTREAM_RUNTIME_ROOT+set}" != set ] && [ ! -x "$REPO_ROOT/$_LEDGER_RT_REL/target/release/layer_ledger" ]; then
+    if [ "${EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT+set}" != set ] && [ ! -x "$REPO_ROOT/$_LEDGER_RT_REL/target/release/layer_ledger" ]; then
         _LL_COMMON="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
         _LL_MAIN_RT="$(dirname -- "${_LL_COMMON:-/nonexistent/.git}")/$_LEDGER_RT_REL"
         if [ -n "$_LL_COMMON" ] && [ -x "$_LL_MAIN_RT/target/release/layer_ledger" ]; then
-            _LEDGER_ENV=("EASY_VLLM_UPSTREAM_RUNTIME_ROOT=$_LL_MAIN_RT")
+            _LEDGER_ENV=("EASY_VLLM_UPSTREAM_RUNTIME_MAIN_ROOT=$_LL_MAIN_RT")
         fi
     fi
     _DIV_RC=0

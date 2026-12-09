@@ -164,6 +164,10 @@ fn private_tree(scratch: &Scratch) -> PathBuf {
     ] {
         copy_tree(&source.join(relative), &target.join(relative));
     }
+    // the blackbox (node_identity.sh among it) at the placement this checkout holds it: under terraforming_node on the main,
+    // the installed runtime copy on a sub (role_contract::repo_input · plan_26120905 X5)
+    let blackbox = role_contract::repo_input::node_blackbox_dir(&source).expect("no blackbox placement in this checkout");
+    copy_tree(&blackbox, &target.join(blackbox.strip_prefix(&source).expect("blackbox inside the checkout")));
     for relative in [
         ".claude/skills/adversarial-benchmark/bench_tool_pin.json",
         ".claude/skills/adversarial-benchmark/rust/src/classify_cell.rs",

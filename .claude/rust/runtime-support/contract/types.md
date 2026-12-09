@@ -124,7 +124,7 @@ Recipe CLI JSON 예외(`evs-rust-261122:h87`, `evs-rust-261122:h88`, `evs-rust-2
      - 거부 때 종료 2이고 기록을 다시 쓰지 않는다. `append-raw` 등 기록을 읽는 서브커맨드 모두가 이 길을 탄다.
    - 캠페인 상태 검증: `campaigns/_template/campaign.schema.json` 최상위 `additionalProperties: false`(`:19`)와 `node`·`matrix`·`hint_target`·`hint_approval`·`assignment`·`assignment_revision`(모두 false).
      검증기는 그 스키마를 읽고(`campaign_validator.rs:727`), 뼈대 스키마의 `hint_target`이 `additionalProperties: false`인지 스스로 확인한다(`:976-977`). 닫힌 자리의 모르는 키는 검증기가 거부한다.
-   - 서브 리포트 `.claude/skills/terraforming_node/sub_node/task-report.schema.json`: 최상위(`:7`)와 객체 여럿이 `additionalProperties: false`다. 메인 `relay`(`relay/core.rs:53` `task_report_schema`)와 `bootstrap_canary.rs:503`이 대조한다.
+   - 서브 리포트 스키마(메인 정본 `.claude/skills/terraforming_node/sub_node/task-report.schema.json` · 서브에는 렌더가 `.claude/schemas/task-report.schema.json` 으로 설치한다 — 서브가 대조할 자리는 후자다): 최상위(`:7`)와 객체 여럿이 `additionalProperties: false`다. 메인 `relay`(`relay/core.rs:53` `task_report_schema`)와 `bootstrap_canary.rs:503`이 대조한다.
 3. **빈칸 셋:**
    - (a) **통째 교체 writer.** 보존 단위는 writer가 고치지 않는 자리다. writer가 새로 만들어 통째로 바꾸는 객체 안의 모르는 키는 base도 버린다. 그 동작은 그대로 옮기고, 버리는 범위를 넓히지 않는다.
      - campaign_init `--assign-set NODE`: `campaign_write.rs:4424` `assign_set`이 `assignments`를 새 사전으로 바꾸고 `assignment_revisions`에 개정 행을 잇는다(`:4599-4600`). 다른 최상위 키는 읽은 그대로다.

@@ -6,11 +6,12 @@
 //! them as `crate::<module>`.
 
 pub use terraforming_runtime::{
-    agent_card, agent_guard, argp, bb, blackbox_collect, blackbox_eta, blackbox_events, blackbox_session,
+    agent_guard, argp, bb, blackbox_collect, blackbox_eta, blackbox_events, blackbox_session,
     blackbox_thermal, check_sub_hint_equip, gz, harness_permission_probe, hostsafety, logs_lifecycle, owner, pathfmt,
     proc, py, pyhelp, pyre, pytime, raise, regen_envelope, renew_loop, seed_journal, stress, sysexit,
 };
 
+pub mod agent_card;
 pub mod agent_control;
 pub mod audit_ssh;
 pub mod bootstrap_canary;

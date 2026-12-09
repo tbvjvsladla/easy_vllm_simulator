@@ -16,6 +16,14 @@ fn skill() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
 }
 
+/// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
+/// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
+fn launcher_path(launcher: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    role_contract::repo_input::placed(&repo, &format!(".claude/skills/terraforming_node/scripts/{launcher}"))
+        .unwrap_or_else(|| panic!("{launcher}: not in this checkout"))
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -86,7 +94,7 @@ fn launch_on_path(cwd: &Path, launcher: &str, args: &[&str], tools: &Path) -> Ou
 
 fn launch_command(cwd: &Path, launcher: &str, args: &[&str], tools: Option<&Path>) -> Output {
     let mut c = Command::new(on_path("bash"));
-    c.arg(skill().join("scripts").join(launcher))
+    c.arg(launcher_path(launcher))
         .args(args)
         .env("TERRAFORMING_BIN_DIR", bin_dir())
         .env_remove("TERRAFORMING_OWNER_PATH")
@@ -1106,8 +1114,7 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
 
 /// The launchers (relative to `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`. The shells, hooks and the
 /// policy-distribution loop start the bins only through these.
-const LAUNCHERS: [&str; 13] = [
-    "agent_card_contract.sh",
+const LAUNCHERS: [&str; 12] = [
     "check_sub_hint_equip.sh",
     "harness_permission_probe.sh",
     "node_blackbox/adversarial_stress.sh",
@@ -1130,7 +1137,7 @@ fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
     let empty = s.0.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     for launcher in LAUNCHERS {
-        let path = skill().join("scripts").join(launcher);
+        let path = launcher_path(launcher);
         assert!(path.is_file(), "{launcher}");
         let out = Command::new("bash")
             .arg(&path)

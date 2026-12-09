@@ -45,6 +45,14 @@ fn skill() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
 }
 
+/// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
+/// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
+fn launcher_path(launcher: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    role_contract::repo_input::placed(&repo, &format!(".claude/skills/terraforming_node/scripts/{launcher}"))
+        .unwrap_or_else(|| panic!("{launcher}: not in this checkout"))
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -75,8 +83,7 @@ fn write(path: &Path, body: &str) {
 }
 
 /// The launchers (relative to the skill's `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`.
-const LAUNCHERS: [&str; 13] = [
-    "agent_card_contract.sh",
+const LAUNCHERS: [&str; 12] = [
     "check_sub_hint_equip.sh",
     "harness_permission_probe.sh",
     "node_blackbox/adversarial_stress.sh",
@@ -106,7 +113,7 @@ fn stem(launcher: &str) -> &str {
 /// `bash <scripts/launcher> <args>` with `TERRAFORMING_BIN_DIR` = `dir`, stdin closed.
 fn launch_with(dir: &Path, cwd: &Path, launcher: &str, args: &[&str]) -> Output {
     Command::new("bash")
-        .arg(skill().join("scripts").join(launcher))
+        .arg(launcher_path(launcher))
         .args(args)
         .env("TERRAFORMING_BIN_DIR", dir)
         .env_remove("TERRAFORMING_OWNER_PATH")
@@ -139,7 +146,7 @@ fn launchers_bin_dir_override_and_owner_path() {
     std::fs::create_dir_all(&empty).unwrap();
     std::fs::create_dir_all(&probe).unwrap();
     for launcher in LAUNCHERS {
-        let path = skill().join("scripts").join(launcher);
+        let path = launcher_path(launcher);
         assert!(path.is_file(), "{launcher}");
         let out = launch_with(&empty, &s.0, launcher, &["--help"]);
         assert_eq!(out.status.code(), Some(127), "{launcher}: no executable");
@@ -177,9 +184,7 @@ fn launchers_bin_dir_override_and_owner_path() {
 #[test]
 fn documented_subcommands_and_long_options() {
     let s = scratch("argv");
-    let table: [(&str, &[&str], &[&str]); 17] = [
-        ("agent_card_contract.sh", &[], &["validate", "--self-test"]),
-        ("agent_card_contract.sh", &["validate"], &["--card"]),
+    let table: [(&str, &[&str], &[&str]); 15] = [
         (
             "check_sub_hint_equip.sh",
             &[],
@@ -1270,7 +1275,7 @@ fn non_utf8_choice_arguments_are_usage_errors() {
             let mut all: Vec<OsString> = args.iter().map(OsString::from).collect();
             all.extend([OsString::from(option), value.to_os_string()]);
             Command::new("bash")
-                .arg(skill().join("scripts").join(launcher))
+                .arg(launcher_path(launcher))
                 .args(&all)
                 .env("TERRAFORMING_BIN_DIR", bin_dir())
                 .env_remove("TERRAFORMING_OWNER_PATH")

@@ -21,10 +21,6 @@ libc = "=0.2.191"
 clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 
 [[bin]]
-name = "agent_card_contract"
-path = "src/bin/agent_card_contract.rs"
-
-[[bin]]
 name = "logs_lifecycle"
 path = "src/bin/logs_lifecycle.rs"
 
