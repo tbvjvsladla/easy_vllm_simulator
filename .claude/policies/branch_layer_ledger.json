@@ -72613,6 +72613,41 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090424-single-to-multi-residual-r2r3",
+      "utc": "2026-12-09T04:24:21Z",
+      "departure": "multi-node",
+      "departure_commit": "1f45758e37b052f62ec5e8de4fc557a0b7779888",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120913_잔여_후속_정리_라이브E2E_선행 승인 전사 · single-node → multi-node 공통층 sync(R2·R3) · push 는 HITL ④ 별도 · 게이트 원자 plan_26120913_18_02_잔여_후속_멀티_공통층_sync · 2026-12-09T04:05:00Z)",
+      "approved_utc": "2026-12-09T04:05:00Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 ae3ea0ec6927(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/policy-distribution/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120913 R2) — sync_to_sub 노드 로컬 필터(check-ignore)가 core.quotePath=false 로 따옴표 없는 경로를 비교해 비ASCII cargo target/ 파일이 서브 잔재로 뜨지 않는다 · 계약 시험 · residual/r2 [single-node@96b22012]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120913 R3) — codex 출발 검증은 사람 실행 단계(harness_environment 카나리 절) · 권한 카나리 예시에 예산 인자 · 음성 스모크 출력 조용히(build_rust_packages) · residual/r3 [single-node@1f45758e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/build_rust_packages.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120913 R3) — codex 출발 검증은 사람 실행 단계(harness_environment 카나리 절) · 권한 카나리 예시에 예산 인자 · 음성 스모크 출력 조용히(build_rust_packages) · residual/r3 [single-node@1f45758e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120913 R2) — sync_to_sub 노드 로컬 필터(check-ignore)가 core.quotePath=false 로 따옴표 없는 경로를 비교해 비ASCII cargo target/ 파일이 서브 잔재로 뜨지 않는다 · 계약 시험 · residual/r2 [single-node@96b22012]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

@@ -119,11 +119,13 @@ fi
 if [ -f "$u/Cargo.toml" ]; then
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/node_role_contract" --help
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/validate_runtime_patch" -h
+  # Negative smoke: no arguments must be a usage error (exit 2). Its usage text is the expected output, so it is held and
+  # shown only when the exit status is wrong (plan_26120913: the printed usage read as a failure in sub build logs).
   set +e
-  env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/validate_runtime_patch"
+  smoke_out=$(env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/validate_runtime_patch" 2>&1)
   status=$?
   set -e
-  [ "$status" -eq 2 ] || { echo "validate_runtime_patch missing-args smoke: expected2, actual$status" >&2; exit 1; }
+  [ "$status" -eq 2 ] || { printf '%s\n' "$smoke_out" >&2; echo "validate_runtime_patch missing-args smoke: expected2, actual$status" >&2; exit 1; }
 fi
 if [ -f "$r/Cargo.toml" ]; then
   # terraforming_node ports: deterministic self-tests (no network, no Python; temporary files only under TMPDIR).

@@ -1922,7 +1922,10 @@ drop_node_local_paths() {   # stdin=경로 목록 · $1(선택)=정본 스테이
     #   "적용했다" 로 넘어갔을 자리다. REPO_ROOT 는 스크립트 위치에서 파생돼 스왑되지 않는다.
     # check-ignore 는 **추적물을 무시로 보고하지 않는다** — 그래서 진성 잔재(추적물)는 남고
     # 선언적 비추적만 걸러진다. 정확히 원하는 판별이다.
-    local_only="$(printf '%s\n' "$all" | git -C "$REPO_ROOT" check-ignore --stdin 2>/dev/null | LC_ALL=C sort)" || rc=$?
+    # ★ core.quotePath=false(2026-12-09 · plan_26120913 R2): 기본값이면 check-ignore 가 비ASCII 경로를 `"…\303\251…"` 로
+    #   따옴표·8진 이스케이프해 내보내고, 아래 comm 이 원문 경로와 맞추지 못해 **비추적 target/ 임시 파일이 잔재로 보고됐다**
+    #   (서브 `target/tmp/…/cafés/…`·`…/é.topology.md` 4건 실측). target/ 제외는 이미 .gitignore 파생으로 성립해 있었고 깨진 것은 대조였다.
+    local_only="$(printf '%s\n' "$all" | git -C "$REPO_ROOT" -c core.quotePath=false check-ignore --stdin 2>/dev/null | LC_ALL=C sort)" || rc=$?
     # rc=1 = "무시 대상 0건"(정상) · rc>1 = 판독 실패. 후자를 침묵으로 삼키면 필터가 조용히 죽는다.
     if [ "$rc" -gt 1 ]; then
         echo "  ⚠ 노드-로컬 판정 불가(git check-ignore rc=$rc · REPO_ROOT=$REPO_ROOT) — 필터 없이 전량 보고한다" >&2

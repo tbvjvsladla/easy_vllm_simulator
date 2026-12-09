@@ -478,3 +478,46 @@ fn retired_tree_tombstones_are_braked() {
         assert_eq!(check(&s).at("ok"), &Json::Bool(false), "with {to:?}");
     }
 }
+
+/// The sub residue reports drop node-local state through `drop_node_local_paths` (main `.gitignore` = node-local). A non-ASCII
+/// path under a crate's ignored `target/` must be dropped like an ASCII one (plan_26120913 R2: `check-ignore` quoted
+/// `…/cafés/…` and the comparison kept it as residue); a stray file outside `target/` is still reported. The functions run
+/// as written in this checkout's `sync_to_sub.sh`.
+#[test]
+fn node_local_filter_drops_non_ascii_target_paths() {
+    let source = std::fs::read_to_string(
+        root().join(".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh"),
+    )
+    .unwrap();
+    let take = |start: &str| -> String {
+        let i = source.find(start).unwrap_or_else(|| panic!("{start}"));
+        let rest = &source[i..];
+        let end = rest.find("\n}\n").expect("function end") + 3;
+        rest[..end].to_string()
+    };
+    let decl = source
+        .lines()
+        .find(|l| l.starts_with("NEVER_NODE_LOCAL_PATHS=("))
+        .expect("NEVER_NODE_LOCAL_PATHS")
+        .to_string();
+    let s = scratch("node-local");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&s.0).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", text(&o.stderr));
+    };
+    git(&["init", "-q"]);
+    std::fs::write(s.0.join(".gitignore"), "target/\n").unwrap();
+    let script = format!(
+        "{decl}\n{}{}REPO_ROOT='{}'\nprintf '%s\\n' \
+         'k/target/tmp/caf\u{e9}s/m1.yaml' 'k/target/tmp/\u{e9}.topology.md' 'k/target/tmp/plain.md' 'k/stray/caf\u{e9}.rs' 'k/stray.rs' \
+         | drop_node_local_paths\n",
+        take("never_node_local_for() {"),
+        take("drop_node_local_paths() {"),
+        s.0.display()
+    );
+    let o = Command::new("bash").arg("-c").arg(&script).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let mut kept: Vec<String> = text(&o.stdout).lines().map(String::from).collect();
+    kept.sort();
+    assert_eq!(kept, vec!["k/stray.rs".to_string(), "k/stray/caf\u{e9}.rs".to_string()]);
+}
