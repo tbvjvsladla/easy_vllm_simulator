@@ -444,3 +444,34 @@ mod json {
         }
     }
 }
+
+/// A retired-tree tombstone (`OVERLAY_RETIRED_TREES`, plan_26120910 F6) is a relative `/`-terminated directory and its
+/// deletion keeps the exact-count brake and the not-canonical assertion: this checkout's `sync_to_sub.sh` passes
+/// `sub_retired_trees_braked`; without the brake, or with a file-shaped entry, it does not.
+#[test]
+fn retired_tree_tombstones_are_braked() {
+    let sync = ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh";
+    let check = |s: &Scratch| -> Json {
+        let doc = report(&verify(s, &[]));
+        let checks = doc.at("checks").arr().expect("checks is an array").to_vec();
+        let found = checks
+            .into_iter()
+            .find(|c| c.at("name").str() == Some("sub_retired_trees_braked"));
+        found.unwrap_or_else(|| panic!("the check is part of the report: {doc:?}"))
+    };
+    let s = checkout("retired-trees");
+    let dst = s.0.join(sync);
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    let source = std::fs::read_to_string(root().join(sync)).unwrap();
+    std::fs::write(&dst, &source).unwrap();
+    assert_eq!(check(&s).at("ok"), &Json::Bool(true));
+    for (from, to) in [
+        ("        assert_retired_tree_not_canonical \"$tree\" \"$t\" || return 9\n", ""),
+        ("if [ \"$TOMBSTONE_TREE_ALLOW\" != \"$n\" ]", "if false"),
+        ("    .claude/rust/parity/\n)", "    .claude/rust/parity\n)"),
+    ] {
+        assert!(source.contains(from), "{from}");
+        std::fs::write(&dst, source.replace(from, to)).unwrap();
+        assert_eq!(check(&s).at("ok"), &Json::Bool(false), "with {to:?}");
+    }
+}

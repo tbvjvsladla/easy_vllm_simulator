@@ -891,6 +891,23 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
     let sub_actual = shell_array(sub_text, "OVERLAY_STALE_PATHS");
     let sub_relocations = shell_array(sub_text, "OVERLAY_RELOCATION_STALE_PATHS");
     let sub_retirements = shell_array(sub_text, "OVERLAY_RETIREMENT_STALE_PATHS");
+    // Retired-tree tombstones (plan_26120910 F6): each entry is a relative directory (`/`-terminated, no `..`) apart
+    // from the exact tombstones, and its deletion passes the exact-count brake and the run-time not-canonical assertion.
+    let retired_trees = shell_array(sub_text, "OVERLAY_RETIRED_TREES");
+    let apply_trees_body = re(r"(?ms)^apply_retired_trees\(\).*?^}\n")
+        .find(sub_text)
+        .ok()
+        .flatten()
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default();
+    let retired_trees_ok = retired_trees.is_empty() || retired_trees.iter().all(|t| {
+        t.ends_with('/')
+            && !t.starts_with('/')
+            && !t.split('/').any(|part| part == "..")
+            && !sub_actual.contains(t)
+    }) && ["[ \"$TOMBSTONE_TREE_ALLOW\" != \"$n\" ]", "assert_retired_tree_not_canonical", "rm -rf --"]
+        .iter()
+        .all(|t| apply_trees_body.contains(t));
     let additive_body = re(r"(?ms)^deliver_overlay\(\).*?^}\n")
         .find(sub_text)
         .ok()
@@ -977,6 +994,8 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
                   ("ok", b(sub_relocations == set(&SUB_RELOCATION_TOMBSTONES) && sub_retirements == set(&SUB_RETIREMENT_TOMBSTONES)
                          && disjoint && union == set(&SUB_TOMBSTONES))),
                   ("actual", dict(vec![("relocations", sorted(&sub_relocations)), ("retirements", sorted(&sub_retirements))]))]),
+        dict(vec![("name", s("sub_retired_trees_braked")), ("ok", b(retired_trees_ok)),
+                  ("actual", sorted(&retired_trees))]),
         dict(vec![("name", s("sub_additive_overlay_has_no_apply_delete")),
                   ("ok", b(!additive_body.is_empty() && !additive_body.contains("rm -f")))]),
         order_check("sub_bootstrap_replacement_before_tombstone", sub_text, "deliver_build multi 0", b0_attest, order),
