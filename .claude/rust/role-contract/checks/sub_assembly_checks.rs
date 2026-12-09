@@ -168,3 +168,68 @@ fn no_gpu_observed_gives_no_readiness_even_when_confirmed_by_hand() {
         "missing hardware field (EXIT_MISSING_FIELD), not the unconfirmed state (4)"
     );
 }
+
+// ── multi: the same self-assembly flow; the main's confirmation additionally needs its own homogeneity judgement of the sub ──
+
+fn multi_values() -> Value {
+    j(&VALUES.replace("\"topology\":\"single\"", "\"topology\":\"multi\""))
+}
+
+const MULTI_PEER: &str = r#"{"homogeneity":{"verified":true,"verified_rule":"multi:homogeneity-hard",
+ "peer":{"cpu_arch":"aarch64","gpu_model":"NVIDIA TEST","gpus_per_node":1,"cuda":"13.2","driver":"580.0.1"}}}"#;
+
+fn multi_flag(manifest: &Value) -> bool {
+    evaluate_manifest_value(manifest, &Value::from("multi"))
+        .expect("evaluation")
+        .flag()
+}
+
+#[test]
+fn a_multi_sub_assembles_its_own_manifest_and_carries_the_main_multi_facts() {
+    let manifest = assemble_sub_manifest(&multi_values(), &j(HW), &Hour).expect("assembly");
+    let terra = field(&manifest, "terraforming");
+    assert_eq!(field(&manifest, "topology"), Value::from("multi"));
+    assert_eq!(field(&manifest, "self_role"), Value::from("sub"));
+    assert_eq!(field(&terra, "issued_by"), Value::from("sub"));
+    assert_eq!(field(&terra, "confirmed_by"), Value::Null);
+    assert_eq!(
+        field(&field(&manifest, "interconnect"), "type"),
+        Value::from("generic-ethernet"),
+        "the interconnect is the main's fact the values file carries"
+    );
+    assert_eq!(field(&manifest, "nodes").as_array().map(Vec::len), Some(2));
+    let verdict = evaluate_manifest_value(&manifest, &Value::from("multi")).expect("evaluation");
+    assert_eq!(verdict.exit_code(), 4, "unconfirmed is not readiness");
+}
+
+#[test]
+fn the_main_confirms_a_multi_report_only_with_its_own_homogeneity_judgement() {
+    let manifest = assemble_sub_manifest(&multi_values(), &j(HW), &Hour).expect("assembly");
+    let summary = assembly_summary(&manifest);
+    let record = verify_report(&summary, &multi_values(), &j(MULTI_PEER), "2026-12-09T15:00:00Z")
+        .expect("confirmed");
+    let confirmed = apply_confirmation(&manifest, &record).expect("applied");
+    assert!(multi_flag(&confirmed));
+
+    let bare = verify_report(&summary, &multi_values(), &j(PEER), "2026-12-09T15:00:00Z")
+        .expect_err("a bare peer measurement carries no homogeneity judgement");
+    assert!(bare.iter().any(|line| line.starts_with("homogeneity")), "{bare:?}");
+    assert_eq!(bare.len(), 1, "only the homogeneity is missing: {bare:?}");
+
+    let blocked = j(&MULTI_PEER.replace("\"verified\":true", "\"verified\":false"));
+    let bad = verify_report(&summary, &multi_values(), &blocked, "2026-12-09T15:00:00Z")
+        .expect_err("homogeneity blocked");
+    assert!(bad.iter().any(|line| line.starts_with("homogeneity")), "{bad:?}");
+
+    let single_rule = j(&MULTI_PEER.replace("multi:homogeneity-hard", "single:peer-observed(gpus>=1)"));
+    assert!(
+        verify_report(&summary, &multi_values(), &single_rule, "2026-12-09T15:00:00Z").is_err(),
+        "a single scan's rule does not prove multi homogeneity"
+    );
+}
+
+#[test]
+fn a_single_confirmation_does_not_need_a_homogeneity_judgement() {
+    let summary = assembly_summary(&assembled());
+    assert!(verify_report(&summary, &j(VALUES), &j(PEER), "2026-11-22T13:40:00Z").is_ok());
+}
