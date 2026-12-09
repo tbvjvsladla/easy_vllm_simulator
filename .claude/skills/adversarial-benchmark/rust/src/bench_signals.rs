@@ -26,7 +26,13 @@ use agent_runtime_support::serde_json::{json, Map, Value};
 pub const STALL_ROUNDS: usize = 2;
 /// How a candidate's gain is compared with noise: the wider of the two measured bands (incumbent and candidate),
 /// so a gain must clear the noise of both measurements.
-pub const BAND_RULE: &str = "gain_pct > max(candidate.repro_band_pct, incumbent.repro_band_pct)";
+/// The band never reads finer than the value's reporting resolution: `decode_tps` is rounded to two places, so three
+/// runs can share one rounded value (band 0 %) and the next round can move by one rounding step with no real change
+/// (live 2026-12-09: median TPOT 76.4467 → 76.4463 ms read as 13.08 → 13.09 tok/s, a "gain" of 0.0765 %).
+pub const BAND_RULE: &str =
+    "gain_pct > max(candidate.repro_band_pct, incumbent.repro_band_pct, 100·value_resolution/incumbent.value)";
+/// The metric whose reporting resolution the judge knows without a declaration (the repeat axis band metric).
+pub const RESOLVED_METRIC: &str = crate::repeat_axis::BAND_METRIC;
 /// The blackbox event kind a thermal-watchdog kill is recorded as (lane B emits `thermal_kill{soc_c,model,...}`).
 pub const THERMAL_KILL_EVENT: &str = "thermal_kill";
 /// `server_death.cause` values.
@@ -77,6 +83,7 @@ impl Direction {
 }
 
 struct Best {
+    resolution: Option<f64>,
     id: Value,
     round: Value,
     value: f64,
@@ -107,7 +114,7 @@ fn ineligible(candidate: &Map<String, Value>) -> Option<String> {
 
 /// The stall judge over the declared rounds. Input:
 /// `{"authority":"explicit|weak|explore","metric":NAME,"direction":"higher|lower","rounds":[{"round":ID,
-/// "candidates":[{"id":ID,"value":X,"repeats_completed":N,"repro_band_pct":B,"bench_mode":"full|lite","source":S}]}]}`.
+/// "candidates":[{"id":ID,"value":X,"repeats_completed":N,"repro_band_pct":B,"bench_mode":"full|lite","source":S,"value_resolution":R?}]}]}` (R = absolute reporting quantum; `decode_tps` knows its own).
 /// Refuses (Err) only when the input does not hold; every judgement is `Ok`.
 pub fn judge_stall(input: &Value) -> Result<Value, String> {
     let doc = input.as_object().ok_or_else(|| refuse("입력이 JSON 객체가 아니다"))?;
@@ -119,6 +126,11 @@ pub fn judge_stall(input: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .filter(|m| !m.is_empty())
         .ok_or_else(|| refuse("metric 이 없다(무엇의 이득인지 선언해야 한다)"))?;
+    // The reporting resolution: a candidate's own `value_resolution` (absolute, > 0) wins; the band metric's is known.
+    let known_resolution = (metric == RESOLVED_METRIC).then_some(crate::guidellm::DECODE_TPS_RESOLUTION);
+    let resolution_of = |c: &Map<String, Value>| -> Option<f64> {
+        finite(c.get("value_resolution")).filter(|r| *r > 0.0).or(known_resolution)
+    };
     let direction_text = doc.get("direction").and_then(Value::as_str).unwrap_or("");
     let direction = Direction::parse(direction_text)
         .ok_or_else(|| refuse(format!("direction={direction_text:?} — higher|lower 를 선언해야 한다")))?;
@@ -155,19 +167,25 @@ pub fn judge_stall(input: &Value) -> Result<Value, String> {
             let source = cmap.get("source").cloned().unwrap_or(Value::Null);
             let entry = match &best {
                 None => {
-                    best = Some(Best { id: id.clone(), round: round_id.clone(), value, band, source });
+                    best = Some(Best { resolution: resolution_of(cmap), id: id.clone(), round: round_id.clone(), value, band, source });
                     improved = true;
                     json!({"id": id, "eligible": true, "updated": true, "gain_pct": Value::Null,
                            "gain_source": "first eligible full measurement establishes best-so-far"})
                 }
                 Some(incumbent) => {
                     let gain = direction.gain_pct(value, incumbent.value);
-                    let threshold = band.max(incumbent.band);
+                    let resolution = match (resolution_of(cmap), incumbent.resolution) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    let floor = resolution.map(|r| r * 100.0 / incumbent.value);
+                    let threshold = band.max(incumbent.band).max(floor.unwrap_or(0.0));
                     let updated = gain > threshold;
                     let row = json!({"id": id, "eligible": true, "updated": updated,
-                                     "gain_pct": gain, "threshold_pct": threshold, "gain_source": BAND_RULE});
+                                     "gain_pct": gain, "threshold_pct": threshold, "resolution_floor_pct": floor,
+                                     "value_resolution": resolution, "gain_source": BAND_RULE});
                     if updated {
-                        best = Some(Best { id, round: round_id.clone(), value, band, source });
+                        best = Some(Best { resolution: resolution_of(cmap), id, round: round_id.clone(), value, band, source });
                         improved = true;
                     }
                     row
@@ -506,6 +524,27 @@ mod tests {
         let out = judge_stall(&input("explicit", vec![vec![full("a", 100.0, 5.0)], vec![full("b", 103.0, 1.0)]])).unwrap();
         assert_eq!(out["rounds"][1]["candidates"][0]["threshold_pct"], 5.0);
         assert_eq!(out["rounds"][1]["improved"], false);
+    }
+
+    #[test]
+    fn one_rounding_step_with_zero_bands_is_not_a_gain() {
+        // live 2026-12-09: three runs rounded to one value (band 0) then a one-quantum move 13.08 → 13.09.
+        let out = judge_stall(&input("weak", vec![vec![full("a", 13.08, 0.0)], vec![full("b", 13.09, 0.0764)], vec![full("c", 13.08, 0.0)]]))
+            .unwrap();
+        assert_eq!(out["rounds"][1]["improved"], false, "{}", out["rounds"][1]);
+        assert_eq!(out["verdict"], "bench_stall");
+        // two quanta clear the floor
+        let out = judge_stall(&input("weak", vec![vec![full("a", 13.08, 0.0)], vec![full("b", 13.10, 0.0)]])).unwrap();
+        assert_eq!(out["rounds"][1]["improved"], true);
+        // another metric has no known resolution unless the candidate declares one
+        let mut i = input("weak", vec![vec![full("a", 13.08, 0.0)], vec![full("b", 13.09, 0.0)]]);
+        i["metric"] = json!("other");
+        assert_eq!(judge_stall(&i).unwrap()["rounds"][1]["improved"], true);
+        let mut declared = full("b", 13.09, 0.0);
+        declared["value_resolution"] = json!(0.01);
+        let mut i = input("weak", vec![vec![full("a", 13.08, 0.0)], vec![declared]]);
+        i["metric"] = json!("other");
+        assert_eq!(judge_stall(&i).unwrap()["rounds"][1]["improved"], false);
     }
 
     #[test]

@@ -179,6 +179,11 @@ fn count(metrics: JsonField<'_>, key: &str) -> Option<BigInt> {
 }
 
 /// `_inv`: `round(1000.0 / ms, 2)` for a positive time per token.
+/// The reporting quantum of [`inverse_rate`] (it rounds to two places): two `decode_tps` values that differ by less than
+/// this cannot be told apart, and a run-to-run band computed from them can read 0 % without the runs being identical.
+/// The bench stall judge reads it as the floor of a meaningful gain (plan_26120919 lane C · live (bench) 2026-12-09).
+pub const DECODE_TPS_RESOLUTION: f64 = 0.01;
+
 fn inverse_rate(milliseconds: Option<f64>) -> Option<f64> {
     match milliseconds {
         Some(value) if value > 0.0 => Some(round_to_two_places(1000.0 / value)),
