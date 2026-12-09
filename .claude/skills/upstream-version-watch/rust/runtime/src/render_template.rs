@@ -452,6 +452,26 @@ fn compact_cuda(cuda: &str) -> String {
     }
 }
 
+/// The local version label of the resolved wheel asset (`vllm-<v>[+cuNNN]-cp38-…`): `"+cuNNN"`, or `""` for an
+/// upstream default variant. Read from `resolved.wheel.asset_name` — the name resolve_wheel found on the release —
+/// never assembled from a CUDA guess. Source-build does not install a wheel, so it gets `""` without a check.
+fn wheel_local(resolved: &V, vllm: &str, source: bool) -> Result<String, Raised> {
+    if source {
+        return Ok(String::new());
+    }
+    let asset = str_or(chain(resolved, &["wheel", "asset_name"])?, "");
+    let prefix = format!("vllm-{vllm}");
+    let label = asset
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.split_once("-cp").map(|(label, _)| label.to_string()));
+    match label {
+        Some(label) if label.is_empty() || label.starts_with('+') => Ok(label),
+        _ => value_error(format!(
+            "[render] FAIL: wheel 트랙인데 resolved.wheel.asset_name({asset:?})에서 vllm-{vllm}[+label]-cp… 를 읽을 수 없다 — resolve_wheel.sh 의 asset_name 을 넣어라"
+        )),
+    }
+}
+
 type ContextResult = Result<Vec<(&'static str, String)>, Raised>;
 
 /// `build_context`: the ordered placeholder map.
@@ -524,7 +544,18 @@ fn build_context_with(
             });
         }
     } else {
-        cuda = wheel_cuda.clone();
+        // The image tag names the CUDA the vLLM binary runs on: the wheel's own label when the asset carries one
+        // (+cuNNN), otherwise the base image's (an upstream default variant has no cu label of its own).
+        cuda = if wheel_cuda.is_empty() {
+            compact_cuda(&str_or(chain(resolved, &["ngc_base", "cuda_version"])?, ""))
+        } else {
+            wheel_cuda.clone()
+        };
+        if cuda.is_empty() {
+            return value_error(
+                "[render] FAIL: wheel 트랙인데 resolved.wheel.cuda 도 resolved.ngc_base.cuda_version 도 없다 — IMAGE_TAG 의 cu 를 정할 수 없다(기본값 없음)".into(),
+            );
+        }
         dockerfile = "Dockerfile";
     }
     let image_tag = format!("{vllm}-cu{cuda}-{arch}-{track}");
@@ -546,6 +577,7 @@ fn build_context_with(
             patch_guard_with(&validated, ledger, &ngc_tag, &vllm, resolved, allow_unvalidated),
         ),
         ("CUDA_VERSION", wheel_cuda),
+        ("VLLM_WHEEL_LOCAL", wheel_local(resolved, &vllm, source)?),
         ("VLLM_MANYLINUX", wheel_manylinux),
     ])
 }
@@ -766,13 +798,6 @@ fn render(
     );
     ctx.push(("BUILD_LEDGER_STANZA", stanza));
     let out = substitute(&text, &ctx)?;
-    if text.contains("vllm-${VLLM_VERSION}+cu${CUDA_VERSION}")
-        && ctx
-            .iter()
-            .any(|(k, v)| *k == "CUDA_VERSION" && v.is_empty())
-    {
-        return value_error("wheel 트랙인데 resolved.wheel.cuda 부재 → wheel URL 불완전".into());
-    }
     Ok(out)
 }
 

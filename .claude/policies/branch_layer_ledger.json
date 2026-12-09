@@ -72648,6 +72648,47 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090534-single-to-multi-v035-e2e",
+      "utc": "2026-12-09T05:34:26Z",
+      "departure": "multi-node",
+      "departure_commit": "f5a4680eb11d4e4154b1404814dcffd7561d3e8f",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수\" (plan_26120817_런타임_하드코딩_폴백_교정 승인 전사 · 단계 7 공통층 sync · HITL ③ \"확인 — S4 진행 (권장)\" 재확인 · push 는 HITL ④ 별도 · 게이트 원자 plan_26120914_v035_하네스교정_멀티_공통층_sync · 2026-12-08T08:36:38Z)",
+      "approved_utc": "2026-12-08T08:36:38Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 1f45758e37b0(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/judge_delta.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 라이브 E2E · HITL ①.5) — 델타 판정기 PLANE_RULES 에 vLLM 0.35.0 신설 recipes/** 를 DOCS 평면으로 등재(사이트용 모델 레시피 · wheel 비탑재) · selftest [single-node@6acfd1a9]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/judge_delta/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 라이브 E2E · HITL ①.5) — 델타 판정기 PLANE_RULES 에 vLLM 0.35.0 신설 recipes/** 를 DOCS 평면으로 등재(사이트용 모델 레시피 · wheel 비탑재) · selftest [single-node@6acfd1a9]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 라이브 E2E) — wheel URL 로컬 라벨 VLLM_WHEEL_LOCAL 을 resolved.wheel.asset_name 에서 파생(+cuNNN 또는 빈 값 · 상류 기본 변종 수용) · IMAGE_TAG cu 는 wheel 라벨 없으면 NGC CUDA · render selftest [single-node@f5a4680e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_template.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 라이브 E2E) — wheel URL 로컬 라벨 VLLM_WHEEL_LOCAL 을 resolved.wheel.asset_name 에서 파생(+cuNNN 또는 빈 값 · 상류 기본 변종 수용) · IMAGE_TAG cu 는 wheel 라벨 없으면 NGC CUDA · render selftest [single-node@f5a4680e]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/templates/Dockerfile.template",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 라이브 E2E) — wheel URL 로컬 라벨 VLLM_WHEEL_LOCAL 을 resolved.wheel.asset_name 에서 파생(+cuNNN 또는 빈 값 · 상류 기본 변종 수용) · IMAGE_TAG cu 는 wheel 라벨 없으면 NGC CUDA · render selftest [single-node@f5a4680e]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

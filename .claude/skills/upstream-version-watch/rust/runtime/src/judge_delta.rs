@@ -61,6 +61,9 @@ const PLANE_RULES: &[(&str, &str)] = &[
     ("LICENSE", "DOCS"),
     ("DCO", "DOCS"),
     ("*.md", "DOCS"),
+    // v0.35.0: per-model deployment recipes for the recipes.vllm.ai site (recipes/README.md). Not in setup.py or
+    // MANIFEST.in, so not packaged into the wheel; pyproject names it only in the typos exclude list.
+    ("recipes/**", "DOCS"),
     ("benchmarks/**", "TOOLING"),
     ("examples/**", "TOOLING"),
     ("scripts/**", "TOOLING"),
