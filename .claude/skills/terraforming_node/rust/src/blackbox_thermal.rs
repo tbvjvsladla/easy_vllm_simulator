@@ -40,6 +40,12 @@ fn defaults() -> &'static [(&'static str, i64)] {
     &DEFAULTS
 }
 
+/// The built-in value of one parameter: the single source of every default threshold (plan_26120919 B4 — callers
+/// that need a fallback derive it from here instead of writing the number again).
+pub fn default_int(k: &str) -> Option<i64> {
+    defaults().iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
+}
+
 pub fn is_default_key(k: &str) -> bool {
     defaults().iter().any(|(n, _)| *n == k)
 }
@@ -60,7 +66,7 @@ pub const PARAM_PROVENANCE: [(&str, &str); 10] = [
 
 pub const CALIBRATED_GPU_MODELS: [&str; 1] = ["NVIDIA GB10"];
 
-fn provenance(k: &str) -> Option<&'static str> {
+pub fn provenance(k: &str) -> Option<&'static str> {
     PARAM_PROVENANCE.iter().find(|(n, _)| *n == k).map(|x| x.1)
 }
 

@@ -577,12 +577,22 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 .join("blackbox_thermal.sh")
                 .display()
                 .to_string();
-            let dw: i64 = get(&kv, "BB_TP_GPU_PWR_DW", "800").parse().unwrap_or(800);
+            // A key the file does not set falls back to the canonical built-in value (blackbox_thermal::DEFAULTS, the
+            // single source — plan_26120919 B4); no threshold number is written here.
+            let builtin = |k: &str| {
+                crate::blackbox_thermal::default_int(k)
+                    .expect("a key of blackbox_thermal::DEFAULTS")
+            };
+            let fallback = |env_key: &str, k: &str| get(&kv, env_key, &builtin(k).to_string());
+            let dw_default = builtin("gpu_pwr_w") * 10;
+            let dw: i64 = get(&kv, "BB_TP_GPU_PWR_DW", &dw_default.to_string())
+                .parse()
+                .unwrap_or(dw_default);
             let sets = [
                 format!("gpu_pwr_w={}", dw / 10),
-                format!("gpu_sustain_s={}", get(&kv, "BB_TP_GPU_SUSTAIN_S", "60")),
-                format!("soc_warn_c={}", get(&kv, "BB_TP_SOC_WARN_C", "90")),
-                format!("soc_hard_c={}", get(&kv, "BB_TP_SOC_HARD_C", "95")),
+                format!("gpu_sustain_s={}", fallback("BB_TP_GPU_SUSTAIN_S", "gpu_sustain_s")),
+                format!("soc_warn_c={}", fallback("BB_TP_SOC_WARN_C", "soc_warn_c")),
+                format!("soc_hard_c={}", fallback("BB_TP_SOC_HARD_C", "soc_hard_c")),
             ];
             let o = host.run(&[
                 "bash",

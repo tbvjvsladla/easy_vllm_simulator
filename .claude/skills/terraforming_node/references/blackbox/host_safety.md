@@ -121,4 +121,12 @@
 
   - 서브 materialization: 블랙박스 = `.claude/runtime/node_blackbox/` · 협역 워치독 = `.claude/runtime/host_safety/mem_watchdog.sh`(둘 다 `render_sub_env.sh` 가 배달).
   - **`--keep-up` 상주 서빙 중에는 협역 워치독이 `PPID=1` 로 떠 있는 것이 정상이다**. 스모크 스크립트가 워치독만 남기고 종료하는 설계다. **`docker ps` 로 그 필터에 매칭되는 실행 중 컨테이너가 있으면 좀비가 아니다.** 정리는 `--down`(정식 teardown 5단계) 또는 `reap_stale_watchdogs` 가 하며, **손으로 `kill` 하면 살아 있는 서빙의 보호층이 사라진다.**
+  - **한 노드에 모델 N개면 트립은 원인 모델만 죽인다**(plan_26120919 B1·B2·B3). 모델마다 `blackbox_session.sh share declare`
+    로 몫(`share_mib = weights + kv + host_side`, 각 값의 출처 접두 필수)을 `<node_dir>/serve_shares/<label>.env` 에 선언하고,
+    선언은 `Σ share + manifest host_safety.mem_floor_mib ≤ MemTotal` 이 깨지면 거부된다. ETA 워치독은 몫을 넘은 모델만,
+    열 워치독은 부하 중(`vllm:num_requests_running>0`) 최대 몫 모델만 죽인다. 귀속 불가(몫 미선언·만료·판독 불가·동률 등)면
+    **전부 사살 + `attribution=unresolved` 와 사유 기록**(fail-loud), ETA `hard_floor` 는 귀속하지 않는다(`not_applied`).
+    열 사살은 `thermal_kill{soc_c, model, threshold_source, kill_reason=thermal_kill}` 로 남아 lite exit 7(서버 실패)과 사유로 갈린다.
+    규칙 정본은 `rust/src/hostsafety/attribution.rs` 모듈 문서다. 단일 모델 노드는 종전과 같다(`single_target`).
+    호출자 배선(`single_serve_up.sh`·explorer trial·multinode)은 아직 없다 — 몫 선언이 없으면 귀속은 `unresolved` 로 종전 동작이다.
   - 근거 = `plan_26071019`(계층 방어) · `plan_26073109`(블랙박스 승격) · `testlog_26073113`(kdump 반증).

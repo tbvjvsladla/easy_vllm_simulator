@@ -566,3 +566,10 @@ adversarial-benchmark	verdict	lite_verdict	thermal_kill	lite 불통과 ② 중 �
 adversarial-benchmark	verdict	verdict	continue	bench 정체 판정: 정체 아님 — 재탐색을 이어 간다	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
 adversarial-benchmark	verdict	verdict	bench_stall	bench 정체 판정: 연속 무갱신 라운드 — 재개 가능 체크포인트 · best-so-far · 음성정직	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
 adversarial-benchmark	verdict	verdict	not_applicable	bench 정체 판정: explore 권한(loop-until-done 해제)이라 적용하지 않음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+# ── 상태값: terraforming_node 워치독 사살 귀속·사유 (plan_26120919 B1·B3)
+terraforming_node	status	attribution	single_target	워치독 트립 귀속: 표적이 하나뿐(규칙이 고를 것이 없다)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:47	-
+terraforming_node	status	attribution	resolved	워치독 트립 귀속: 규칙이 원인 모델을 골랐다(그 모델만 사살)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:48	-
+terraforming_node	status	attribution	unresolved	워치독 트립 귀속 불가(몫 미선언·만료·판독 불가·초과 모델 없음·부하 모델 없음·동률) — 전부 사살하고 사유를 기록(fail-loud)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:49	-
+terraforming_node	status	attribution	not_applied	워치독 트립 귀속 미적용(ETA hard_floor 최후 절대 바닥) — 전부 사살	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:50	-
+terraforming_node	status	kill_reason	memory_kill	워치독 사살 사유: 메모리(ETA 워치독 watchdog_kill_ack)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs	-
+terraforming_node	status	kill_reason	thermal_kill	워치독 사살 사유: 열·전력 벽(thermal_kill 이벤트 · lite exit 7 서버 실패와 구분)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs	-

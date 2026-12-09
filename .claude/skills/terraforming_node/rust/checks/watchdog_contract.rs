@@ -16,6 +16,7 @@ use terraforming_runtime::blackbox_eta;
 use terraforming_runtime::hostsafety::eta_watchdog::{self as eta, Params, NO_CEILING};
 use terraforming_runtime::hostsafety::mem_watchdog as mw;
 use terraforming_runtime::hostsafety::thermal_watchdog as tw;
+use terraforming_runtime::hostsafety::attribution::{self as att, Attribution, Decision};
 use terraforming_runtime::hostsafety::{daemon, drop_caches, target};
 
 struct Scratch(PathBuf);
@@ -105,6 +106,7 @@ fn new_executables_make_no_forbidden_call() {
         "target.rs",
         "watchdog_cli.rs",
         "vram_watchdog.rs",
+        "attribution.rs",
     ] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();
         for forbidden in [
@@ -137,8 +139,8 @@ fn new_executables_make_no_forbidden_call() {
         .collect();
     assert_eq!(
         starts.len(),
-        5,
-        "daemon.rs starts docker in four places (list, list by name, kill, top) and nvidia-smi in one (the VRAM watchdog's query): {starts:?}"
+        4,
+        "daemon.rs starts docker in three places (list — by predicate or by name, kill, top) and nvidia-smi in one (the VRAM watchdog's query and the attribution's device usage): {starts:?}"
     );
     assert!(
         starts
@@ -464,6 +466,27 @@ fn declaration_states() {
 
 // ── what a trip does ────────────────────────────────────────────────────────
 
+/// A decision over plain ids (one id = single target, none = no match).
+fn dec(ids: &[&str]) -> Decision {
+    let targets: Vec<daemon::Target> = ids
+        .iter()
+        .map(|i| daemon::Target {
+            id: i.to_string(),
+            full_id: i.to_string(),
+            image: "easy-vllm:test".into(),
+            names: format!("vllm-{i}"),
+        })
+        .collect();
+    Decision::all(
+        &targets,
+        Attribution::SingleTarget,
+        att::MEMORY_RULE_ID,
+        "test".into(),
+        Vec::new(),
+        &[],
+    )
+}
+
 fn eta_watch(dir: &Path, dry: bool) -> eta::Watch {
     eta::Watch {
         cfg: eta::Cfg {
@@ -497,7 +520,7 @@ fn eta_dry_run_kills_nothing_and_says_so() {
         20000,
         "abs_band",
         3,
-        &["cafe1234".to_string()],
+        &dec(&["cafe1234"]),
         &mut |ids| {
             calls.push(ids.to_vec());
             (0, String::new())
@@ -529,7 +552,7 @@ fn eta_armed_kills_and_records_the_outcome_that_happened() {
             20000,
             "abs_band",
             3,
-            &["cafe1234".to_string()],
+            &dec(&["cafe1234"]),
             &mut |ids| {
                 calls.push(ids.to_vec());
                 (0, "cafe1234\n".into())
@@ -551,7 +574,7 @@ fn eta_armed_kills_and_records_the_outcome_that_happened() {
             20000,
             "abs_band",
             3,
-            &["cafe1234".to_string()],
+            &dec(&["cafe1234"]),
             &mut |_| (1, "cannot kill\n".into())
         ),
         0
@@ -565,7 +588,7 @@ fn eta_armed_kills_and_records_the_outcome_that_happened() {
     std::fs::remove_file(s.0.join("events.jsonl")).unwrap();
     let mut called = false;
     assert_eq!(
-        w.fire(9000, 20000, "abs_band", 3, &[], &mut |_| {
+        w.fire(9000, 20000, "abs_band", 3, &dec(&[]), &mut |_| {
             called = true;
             (0, String::new())
         }),
@@ -732,7 +755,7 @@ fn thermal_signal_readers() {
 #[test]
 fn thermal_fire_paths() {
     let s = scratch();
-    let ids = ["cafe1234".to_string()];
+    let ids = ["cafe1234"];
     let w = thermal_watch(&s.0, true);
     let mut calls = 0;
     assert_eq!(
@@ -740,7 +763,8 @@ fn thermal_fire_paths() {
             "gpu_pwr_sustained",
             "gpu=90W",
             "\"gpu_bucket\":60",
-            &ids,
+            -1,
+            &dec(&ids),
             &mut |_| {
                 calls += 1;
                 (0, String::new())
@@ -763,7 +787,8 @@ fn thermal_fire_paths() {
             "gpu_pwr_sustained",
             "gpu=90W",
             "\"gpu_bucket\":60",
-            &ids,
+            -1,
+            &dec(&ids),
             &mut |_| (1, "cannot kill\n".into())
         ),
         0
@@ -779,7 +804,8 @@ fn thermal_fire_paths() {
             "gpu_pwr_sustained",
             "gpu=90W",
             "\"gpu_bucket\":60",
-            &[],
+            -1,
+            &dec(&[]),
             &mut |_| (0, String::new())
         ),
         2
@@ -968,7 +994,7 @@ fn fake_docker(dir: &Path, kill_rc: i32) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&bin).unwrap();
     let log = dir.join("docker_calls");
     let body = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n  ps) case \"$*\" in\n    *--format*) printf 'aaa|easy-vllm:1|serve\\nbbb|ghcr.io/vllm-project/guidellm:latest|guidellm-bench\\nccc|ubuntu:24.04|helper\\n' ;;\n    *) echo cafe1234 ;;\n  esac ;;\n  kill) exit {kill_rc} ;;\nesac\nexit 0\n",
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n  ps) case \"$*\" in\n    *name=*) printf 'cafe1234|easy-vllm:1|x-serve\\n' ;;\n    *--format*) printf 'aaa|easy-vllm:1|serve\\nbbb|ghcr.io/vllm-project/guidellm:latest|guidellm-bench\\nccc|ubuntu:24.04|helper\\n' ;;\n    *) echo cafe1234 ;;\n  esac ;;\n  kill) exit {kill_rc} ;;\nesac\nexit 0\n",
         log.display()
     );
     exec_gate::write_exec(&bin.join("docker"), &body);
@@ -1783,4 +1809,273 @@ fn vram_watchdog_refuses_to_arm_without_its_manifest_inputs() {
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
+}
+
+// ── per-model attribution replay (plan_26120919 B1·B3 · provenance=injected) ─────────────────────────────────────
+
+fn share(label: &str, container: &str, share_mib: i64, port: u16) -> terraforming_runtime::serve_shares::Share {
+    terraforming_runtime::serve_shares::Share {
+        label: label.into(),
+        container: container.into(),
+        weights_mib: share_mib - 6144,
+        weights_source: "formula:config".into(),
+        kv_mib: 0,
+        host_side_mib: 6144,
+        host_side_source: "measured:testlog_26110118".into(),
+        port: Some(port),
+        mem_total_mib: 124_608,
+        mem_floor_mib: 10_240,
+        mem_floor_source: "declared:manifest/test".into(),
+        expires_epoch: 2_000_000_000,
+    }
+}
+
+fn node_with_shares(dir: &Path, shares: &[terraforming_runtime::serve_shares::Share]) {
+    let sd = dir.join(terraforming_runtime::serve_shares::SHARES_DIR);
+    std::fs::create_dir_all(&sd).unwrap();
+    for s in shares {
+        std::fs::write(
+            sd.join(format!("{}.env", s.label)),
+            s.render("2026-12-09T00:00:00Z"),
+        )
+        .unwrap();
+    }
+}
+
+fn rows3() -> Vec<daemon::Target> {
+    daemon::parse_target_rows(
+        &[
+            format!("{}|easy-vllm:0.35.0|vllm-qwen", "a".repeat(64)),
+            format!("{}|easy-vllm:0.35.0|vllm-granite", "b".repeat(64)),
+            format!("{}|easy-vllm:0.35.0|vllm-gptoss", "c".repeat(64)),
+            format!(
+                "{}|ghcr.io/vllm-project/guidellm:latest|guidellm-bench",
+                "d".repeat(64)
+            ),
+        ]
+        .join("\n"),
+        "@vllm",
+    )
+}
+
+/// The injected usage of a replay: (first char of the short id → MiB).
+fn injected_usage(
+    m: &[(char, i64)],
+) -> impl FnMut(&daemon::Target) -> Result<att::Reading<i64>, String> + '_ {
+    move |t| {
+        m.iter()
+            .find(|(c, _)| t.id.starts_with(*c))
+            .map(|(_, v)| att::Reading {
+                value: *v,
+                source: "injected".into(),
+            })
+            .ok_or_else(|| "injected: none".to_string())
+    }
+}
+
+#[test]
+fn target_rows_keep_the_predicate_and_short_ids() {
+    let rows = rows3();
+    assert_eq!(rows.len(), 3, "the measurement tool is not a target");
+    assert_eq!(rows[0].id, "a".repeat(12));
+    assert_eq!(rows[0].full_id, "a".repeat(64));
+}
+
+#[test]
+fn eta_replay_kills_only_the_attributed_model() {
+    let s = scratch();
+    node_with_shares(
+        &s.0,
+        &[
+            share("qwen", "vllm-qwen", 26_624, 8001),
+            share("granite", "vllm-granite", 36_864, 8002),
+            share("gptoss", "vllm-gptoss", 36_864, 8003),
+        ],
+    );
+    let mut w = eta_watch(&s.0, false);
+    w.cfg.decl_path = s.0.join("serve_budget.env").to_string_lossy().into_owned();
+    let rows = rows3();
+    let now = 1_900_000_000;
+    let usage = [('a', 20_000), ('b', 40_000), ('c', 30_000)];
+    let d = w.decide("eta", &rows, now, &mut injected_usage(&usage));
+    assert_eq!(d.attribution, Attribution::Resolved);
+    assert_eq!(d.kill, vec!["b".repeat(12)]);
+    let mut calls = Vec::new();
+    assert_eq!(
+        w.fire(9000, 20000, "eta", 3, &d, &mut |ids| {
+            calls.push(ids.to_vec());
+            (0, String::new())
+        }),
+        0
+    );
+    assert_eq!(calls, vec![vec!["b".repeat(12)]], "only the culprit is killed");
+    let ev = events(&s.0);
+    assert!(
+        ev.contains("\"attribution\":\"resolved\"") && ev.contains("\"models\":[\"granite\"]"),
+        "{ev}"
+    );
+    assert!(
+        ev.contains("\"source\":\"injected\""),
+        "replay rows carry provenance=injected: {ev}"
+    );
+    assert!(ev.contains("\"kill_reason\":\"memory_kill\""), "{ev}");
+    for line in ev.lines() {
+        agent_runtime_support::serde_json::from_str::<agent_runtime_support::serde_json::Value>(line)
+            .unwrap_or_else(|e| panic!("{e}: {line}"));
+    }
+
+    // the share of one model expired → unresolved → all three, loudly
+    std::fs::remove_file(s.0.join("events.jsonl")).unwrap();
+    let mut old = share("gptoss", "vllm-gptoss", 36_864, 8003);
+    old.expires_epoch = now - 1;
+    node_with_shares(&s.0, &[old]);
+    let d = w.decide("eta", &rows, now, &mut injected_usage(&usage));
+    assert_eq!((d.attribution, d.kill.len()), (Attribution::Unresolved, 3));
+    assert!(d.reason.contains("gptoss.env: expired"), "{}", d.reason);
+    w.fire(9000, 20000, "eta", 3, &d, &mut |_| (0, String::new()));
+    let ev = events(&s.0);
+    assert!(
+        ev.contains("\"attribution\":\"unresolved\"") && ev.contains("expired"),
+        "{ev}"
+    );
+
+    // the hard floor does not attribute
+    let d = w.decide("hard_floor", &rows, now, &mut |_| {
+        panic!("the hard floor reads no usage")
+    });
+    assert_eq!((d.attribution, d.kill.len()), (Attribution::NotApplied, 3));
+}
+
+#[test]
+fn thermal_replay_records_a_thermal_kill_with_its_threshold_source() {
+    let s = scratch();
+    node_with_shares(
+        &s.0,
+        &[
+            share("qwen", "vllm-qwen", 26_624, 8001),
+            share("granite", "vllm-granite", 36_864, 8002),
+            share("gptoss", "vllm-gptoss", 40_960, 8003),
+        ],
+    );
+    let mut w = thermal_watch(&s.0, false);
+    w.cfg.node_dir = s.0.to_string_lossy().into_owned();
+    let rows = rows3();
+    // gptoss has the largest share but is idle: granite (loaded, larger than qwen) is the one
+    let mut load =
+        |sh: &terraforming_runtime::serve_shares::Share| -> Result<att::Reading<i64>, String> {
+            let v = match sh.label.as_str() {
+                "qwen" => 1,
+                "granite" => 3,
+                _ => 0,
+            };
+            Ok(att::Reading {
+                value: v,
+                source: "injected".into(),
+            })
+        };
+    let d = w.decide(&rows, 1_900_000_000, &mut load);
+    assert_eq!(
+        (d.attribution, d.kill.clone()),
+        (Attribution::Resolved, vec!["b".repeat(12)])
+    );
+    let mut calls = Vec::new();
+    w.fire(
+        "soc_hard_ceiling",
+        "soc=99C",
+        "\"soc_temp_c\":99",
+        99,
+        &d,
+        &mut |ids| {
+            calls.push(ids.to_vec());
+            (0, String::new())
+        },
+    );
+    assert_eq!(calls, vec![vec!["b".repeat(12)]]);
+    let ev = events(&s.0);
+    let kill: agent_runtime_support::serde_json::Value = agent_runtime_support::serde_json::from_str(
+        ev.lines()
+            .find(|l| l.contains("\"kind\":\"thermal_kill\""))
+            .expect("a thermal_kill event"),
+    )
+    .unwrap();
+    assert_eq!(kill["kill_reason"], "thermal_kill");
+    assert_eq!(kill["soc_c"], 99);
+    assert_eq!(kill["model"], "granite");
+    assert_eq!(kill["threshold_key"], "soc_hard_c");
+    assert_eq!(kill["threshold"], blackbox_thermal_default("soc_hard_c"));
+    assert!(
+        kill["threshold_source"]
+            .as_str()
+            .unwrap()
+            .starts_with("builtin:calibrated:2026-09-09"),
+        "{kill}"
+    );
+    assert!(
+        ev.contains("\"kind\":\"thermal_kill_ack\""),
+        "the acknowledgement classify_cell reads stays"
+    );
+    // a threshold the parameter file set names the file
+    let mut w2 = thermal_watch(&s.0, false);
+    w2.loaded = tw::load_params(&[("BB_TP_SOC_HARD_C".into(), "98".into())]);
+    w2.loaded.source = "/etc/easy-vllm/thermal_params.env".into();
+    assert_eq!(
+        w2.loaded.threshold_source("soc_hard_ceiling"),
+        "params_file:/etc/easy-vllm/thermal_params.env#BB_TP_SOC_HARD_C"
+    );
+    // a failed kill writes no thermal_kill
+    std::fs::remove_file(s.0.join("events.jsonl")).unwrap();
+    w.fire(
+        "soc_hard_ceiling",
+        "soc=99C",
+        "\"soc_temp_c\":99",
+        99,
+        &d,
+        &mut |_| (1, "no\n".into()),
+    );
+    assert!(!events(&s.0).contains("\"kind\":\"thermal_kill\""));
+}
+
+fn blackbox_thermal_default(k: &str) -> i64 {
+    terraforming_runtime::blackbox_thermal::default_int(k).unwrap()
+}
+
+/// plan_26120919 B4: the hard SoC threshold has one built-in value (blackbox_thermal::DEFAULTS). No source file under
+/// src/ writes another default for it (the caller contracts' `--set soc_hard_c=95` overrides live under checks/).
+#[test]
+fn soc_hard_threshold_has_one_source() {
+    assert_eq!(blackbox_thermal_default("soc_hard_c"), 99, "calibrated 2026-09-09");
+    let mut files = Vec::new();
+    let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    let mut defs = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            let l = line.replace(' ', "");
+            let numeric_after = |pat: &str| {
+                l.match_indices(pat).any(|(at, _)| {
+                    l[at + pat.len()..]
+                        .trim_start_matches('"')
+                        .starts_with(|c: char| c.is_ascii_digit())
+                })
+            };
+            if numeric_after("(\"soc_hard_c\",")
+                || numeric_after("\"BB_TP_SOC_HARD_C\",")
+                || numeric_after("soc_hard_c=\"")
+            {
+                defs.push(format!("{}:{}", f.display(), i + 1));
+            }
+        }
+    }
+    assert_eq!(defs.len(), 1, "exactly the DEFAULTS row: {defs:?}");
+    assert!(defs[0].contains("blackbox_thermal.rs"), "{defs:?}");
 }

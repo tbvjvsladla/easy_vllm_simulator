@@ -32,5 +32,6 @@ pub mod raise;
 pub mod regen_envelope;
 pub mod renew_loop;
 pub mod seed_journal;
+pub mod serve_shares;
 pub mod stress;
 pub mod sysexit;

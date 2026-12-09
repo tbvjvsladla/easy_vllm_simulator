@@ -9,6 +9,12 @@
 //! The judgement itself is [`crate::blackbox_thermal::step`] (the same function the rule's replay uses); this module
 //! reads the signals, keeps the state, records the events and kills. `--dry-run` (or `BB_TP_DRY_RUN=1`) judges and records
 //! but kills nothing. Targets: [`super::target::bb_target_match`]. Stop with `kill <pid>`.
+//!
+//! A trip kills the model it is attributed to (plan_26120919 B1, [`super::attribution`] thermal rule over the shares in
+//! `<node_dir>/serve_shares/`); when the rule cannot decide every target is killed with `attribution=unresolved`. A kill
+//! that happened is recorded as `thermal_kill{soc_c, model, threshold_source, kill_reason=thermal_kill}` (plan_26120919
+//! B3), so a reader of the events tells a thermal kill from a server failure (lite exit 7) by its reason, not by timing.
+use super::attribution::{self as att, Attribution, Decision};
 use super::{clock, daemon, target};
 use crate::blackbox_thermal::{self as bt, Pv, State, ABSENT, P as Params};
 use std::path::Path;
@@ -45,6 +51,34 @@ pub struct Loaded {
     pub p: Params,
     pub gpu_axis: bool,
     pub uncalibrated: String,
+    /// The parameters the file set (the others are the built-in [`bt::DEFAULTS`]).
+    pub overridden: Vec<String>,
+    /// Where the file values came from (`defaults(내장)` when there was no file).
+    pub source: String,
+}
+
+/// The parameter a trip rule compares against (`None` for a rule that is not a trip).
+pub fn threshold_key(rule: &str) -> Option<&'static str> {
+    match rule {
+        "soc_hard_ceiling" => Some("soc_hard_c"),
+        "soc_temp_sustained" => Some("soc_warn_c"),
+        "gpu_pwr_sustained" => Some("gpu_pwr_w"),
+        _ => None,
+    }
+}
+
+impl Loaded {
+    /// The provenance of the threshold `rule` tripped on: the parameter file that set it, or the built-in value with
+    /// its recorded provenance (`blackbox_thermal::PARAM_PROVENANCE`).
+    pub fn threshold_source(&self, rule: &str) -> String {
+        match threshold_key(rule) {
+            None => "none".into(),
+            Some(k) if self.overridden.iter().any(|o| o == k) => {
+                format!("params_file:{}#BB_TP_{}", self.source, k.to_uppercase())
+            }
+            Some(k) => format!("builtin:{}", bt::provenance(k).unwrap_or("unrecorded")),
+        }
+    }
 }
 
 pub fn load_params(settings: &[(String, String)]) -> Loaded {
@@ -61,6 +95,8 @@ pub fn load_params(settings: &[(String, String)]) -> Loaded {
         .map(|(k, n)| (k.as_str(), Pv::I(*n)))
         .collect();
     Loaded {
+        overridden: overrides.iter().map(|(k, _)| k.clone()).collect(),
+        source: "defaults(내장)".into(),
         p: bt::effective(&pairs),
         gpu_axis: daemon::setting(settings, "BB_TP_GPU_AXIS").is_none_or(|v| v.trim() != "0"),
         uncalibrated: daemon::setting(settings, "BB_TP_UNCALIBRATED")
@@ -176,16 +212,42 @@ impl Watch {
         bt::step(&mut self.state, gpu_pwr_dw, soc_c, &self.loaded.p, frozen)
     }
 
+    /// The attribution of a trip over `targets` (plan_26120919 B1): the thermal rule over the live shares of the node.
+    pub fn decide(
+        &self,
+        targets: &[daemon::Target],
+        now: i64,
+        load: &mut dyn FnMut(&crate::serve_shares::Share) -> Result<att::Reading<i64>, String>,
+    ) -> Decision {
+        let (shares, problems) = crate::serve_shares::read_live(&self.cfg.node_dir, now);
+        att::attribute_thermal(targets, &shares, &problems, load)
+    }
+
     /// What a trip does. Returns 0 killed · 1 dry-run · 2 no target matched.
     pub fn fire(
         &self,
         rule: &str,
         human: &str,
         ev: &str,
-        ids: &[String],
+        soc_c: i64,
+        decision: &Decision,
         kill: &mut dyn FnMut(&[String]) -> (i32, String),
     ) -> i32 {
+        let ids = &decision.kill;
         let list = ids.join(" ");
+        let frag = decision.fragment();
+        if !ids.is_empty()
+            && decision.attribution != Attribution::Resolved
+            && decision.attribution != Attribution::SingleTarget
+        {
+            println!(
+                "{P} ATTRIBUTION-{} rule={} — 전부 사살: {} {}",
+                decision.attribution.as_str().to_uppercase(),
+                decision.rule_id,
+                decision.reason,
+                daemon::ts()
+            );
+        }
         if self.cfg.dry_run {
             let shown = if list.is_empty() {
                 "<매칭 0>".to_string()
@@ -196,7 +258,7 @@ impl Watch {
                 "{P} TRIP-DRYRUN rule={rule} {human} → 실무장이었으면 docker kill {shown} {}",
                 daemon::ts()
             );
-            self.event("thermal_trip_dryrun", &format!("\"rule\":\"{rule}\",{ev},\"would_kill_targets\":\"{list}\",\"action\":\"none\""));
+            self.event("thermal_trip_dryrun", &format!("\"rule\":\"{rule}\",{ev},\"would_kill_targets\":\"{list}\",\"action\":\"none\"{frag}"));
             return 1;
         }
         if ids.is_empty() {
@@ -214,7 +276,7 @@ impl Watch {
         );
         self.event(
             "thermal_trip",
-            &format!("\"rule\":\"{rule}\",{ev},\"targets\":\"{list}\",\"action\":\"docker_kill\""),
+            &format!("\"rule\":\"{rule}\",{ev},\"targets\":\"{list}\",\"action\":\"docker_kill\"{frag}"),
         );
         let (rc, out) = kill(ids);
         for l in out.trim_end_matches('\n').split('\n') {
@@ -222,6 +284,20 @@ impl Watch {
         }
         if rc == 0 {
             self.event("thermal_kill_ack", &format!("\"targets\":\"{list}\""));
+            let model = match decision.models.as_slice() {
+                [one] => format!("\"{}\"", daemon::json_escape(one)),
+                _ => "null".to_string(),
+            };
+            let key = threshold_key(rule).unwrap_or("none");
+            self.event(
+                "thermal_kill",
+                &format!(
+                    "\"kill_reason\":\"thermal_kill\",\"rule\":\"{rule}\",\"soc_c\":{},\"model\":{model},\"threshold_key\":\"{key}\",\"threshold\":{},\"threshold_source\":\"{}\",\"targets\":\"{list}\"{frag}",
+                    if soc_c == ABSENT { "null".to_string() } else { soc_c.to_string() },
+                    threshold_key(rule).map_or("null".to_string(), |k| self.loaded.p.i(k).to_string()),
+                    daemon::json_escape(&self.loaded.threshold_source(rule))
+                ),
+            );
         } else {
             println!(
                 "{P} KILL-FAILED rc={rc} targets={list} — 열 방어가 성립하지 않았다 {}",
@@ -229,7 +305,7 @@ impl Watch {
             );
             self.event(
                 "thermal_kill_failed",
-                &format!("\"targets\":\"{list}\",\"rc\":{rc}"),
+                &format!("\"targets\":\"{list}\",\"rc\":{rc}{frag}"),
             );
         }
         0
@@ -319,9 +395,10 @@ fn run_loop(w: &mut Watch) -> i32 {
                 w.state.soc_bucket,
                 w.state.soc_hard_streak
             );
-            let ids = daemon::targets(&w.cfg.docker, &w.cfg.filter);
+            let rows = daemon::targets(&w.cfg.docker, &w.cfg.filter);
             let docker = w.cfg.docker.clone();
-            let code = w.fire(v.rule, &human, &ev, &ids, &mut |t| {
+            let decision = w.decide(&rows, now, &mut att::measure_load);
+            let code = w.fire(v.rule, &human, &ev, soc_c, &decision, &mut |t| {
                 daemon::docker_kill(&docker, t)
             });
             if code == 2 {
@@ -461,7 +538,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
         Some(s) => (s, cfg.params_path.clone()),
         None => (Vec::new(), "defaults(내장)".to_string()),
     };
-    let loaded = load_params(&settings);
+    let mut loaded = load_params(&settings);
+    loaded.source = params_src.clone();
     let mut cfg = cfg;
     if cfg.interval_s == 0 {
         cfg.interval_s = loaded.p.i("poll_interval_s").max(1) as u64;
@@ -509,7 +587,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
     w.event(
         "thermal_watchdog_start",
         &format!(
-            "\"filter\":\"{}\",\"gpu_pwr_dw\":{},\"gpu_sustain_s\":{},\"soc_warn_c\":{},\"soc_sustain_s\":{},\"soc_hard_c\":{},\"soc_axis\":\"{}\",\"uncalibrated\":\"{}\"",
+            "\"filter\":\"{}\",\"gpu_pwr_dw\":{},\"gpu_sustain_s\":{},\"soc_warn_c\":{},\"soc_sustain_s\":{},\"soc_hard_c\":{},\"soc_axis\":\"{}\",\"uncalibrated\":\"{}\",\"attribution_rule\":\"{}\",\"attribution_rule_text\":\"{}\"",
             daemon::json_escape(&w.cfg.filter),
             w.loaded.p.i("gpu_pwr_w") * 10,
             w.loaded.p.i("gpu_sustain_s"),
@@ -517,7 +595,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
             w.loaded.p.i("soc_sustain_s"),
             w.loaded.p.i("soc_hard_c"),
             if soc.is_none() { "off" } else { "on" },
-            daemon::json_escape(&w.loaded.uncalibrated)
+            daemon::json_escape(&w.loaded.uncalibrated),
+            att::THERMAL_RULE_ID,
+            daemon::json_escape(att::THERMAL_RULE)
         ),
     );
     run_loop(&mut w)

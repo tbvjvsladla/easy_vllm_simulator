@@ -21,8 +21,13 @@
 //! * `--dry-run` (or `BB_DRY_RUN=1`) judges and records what an armed instance would have killed, and kills nothing;
 //!   every event carries its `mode`.
 //! * Targets are selected by [`super::target::bb_target_match`]; stop with `kill <pid>` (TERM), never by process name.
+//! * A trip kills the model it is attributed to, not every target (plan_26120919 B1): [`super::attribution`] applies the
+//!   memory rule over the per-model shares (`<node_dir>/serve_shares/`). When it cannot decide, every target is killed
+//!   and the event says `attribution=unresolved` with the reason; the `hard_floor` rule does not attribute
+//!   (`not_applied`). The kill acknowledgement carries `kill_reason=memory_kill`.
 //!
 //! The log lines (`[bb-watchdog] TRIP …`) keep their text: `blackbox_events` parses them.
+use super::attribution::{self as att, Attribution, Decision};
 use super::{clock, daemon, target};
 use std::path::Path;
 
@@ -298,6 +303,30 @@ impl Watch {
         self.decl_state = v.state.to_string();
     }
 
+    /// The attribution of a trip by `rule` over `targets` (plan_26120919 B1). `hard_floor` is not attributed; the others
+    /// apply the memory rule to the live shares of the node directory the declaration lives in.
+    pub fn decide(
+        &self,
+        rule: &str,
+        targets: &[daemon::Target],
+        now: i64,
+        usage: &mut dyn FnMut(&daemon::Target) -> Result<att::Reading<i64>, String>,
+    ) -> Decision {
+        let node_dir = att::node_dir_of_decl(&self.cfg.decl_path);
+        let (shares, problems) = crate::serve_shares::read_live(&node_dir, now);
+        if rule == "hard_floor" && targets.len() > 1 {
+            return Decision::all(
+                targets,
+                Attribution::NotApplied,
+                att::MEMORY_RULE_ID,
+                "hard_floor — 마지막 절대 바닥: 귀속 없이 전부".into(),
+                Vec::new(),
+                &shares,
+            );
+        }
+        att::attribute_memory(targets, &shares, &problems, usage)
+    }
+
     /// What a trip does. Returns 0 killed · 1 dry-run (nothing killed) · 2 no target matched.
     pub fn fire(
         &self,
@@ -305,10 +334,21 @@ impl Watch {
         rate: i64,
         rule: &str,
         streak: i64,
-        ids: &[String],
+        decision: &Decision,
         kill: &mut dyn FnMut(&[String]) -> (i32, String),
     ) -> i32 {
+        let ids = &decision.kill;
         let list = ids.join(" ");
+        let frag = decision.fragment();
+        if !ids.is_empty() && decision.attribution != Attribution::Resolved && decision.attribution != Attribution::SingleTarget {
+            println!(
+                "{P} ATTRIBUTION-{} rule={} — 전부 사살: {} {}",
+                decision.attribution.as_str().to_uppercase(),
+                decision.rule_id,
+                decision.reason,
+                daemon::ts()
+            );
+        }
         if self.cfg.dry_run {
             let shown = if list.is_empty() {
                 "<매칭 0>".to_string()
@@ -318,7 +358,7 @@ impl Watch {
             println!("{P} TRIP-DRYRUN mem={mem}MiB rate={rate}MiB/s rule={rule} streak={streak} → 실무장이었으면 docker kill {shown} {}", daemon::ts());
             self.event(
                 "watchdog_trip_dryrun",
-                &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"streak\":{streak},\"rule\":\"{rule}\",\"would_kill_targets\":\"{list}\",\"action\":\"none\""),
+                &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"streak\":{streak},\"rule\":\"{rule}\",\"would_kill_targets\":\"{list}\",\"action\":\"none\"{frag}"),
             );
             return 1;
         }
@@ -333,7 +373,7 @@ impl Watch {
         println!("{P} TRIP mem={mem}MiB rate={rate}MiB/s rule={rule} streak={streak} → docker kill {list} {}", daemon::ts());
         self.event(
             "watchdog_trip",
-            &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"streak\":{streak},\"rule\":\"{rule}\",\"targets\":\"{list}\",\"action\":\"docker_kill\""),
+            &format!("\"mem_avail_mib\":{mem},\"rate_mib_s\":{rate},\"streak\":{streak},\"rule\":\"{rule}\",\"targets\":\"{list}\",\"action\":\"docker_kill\"{frag}"),
         );
         // The verdict of the side effect decides which event is written: a kill that failed must not be recorded as done.
         let (rc, out) = kill(ids);
@@ -341,7 +381,10 @@ impl Watch {
             println!("{P} {l}");
         }
         if rc == 0 {
-            self.event("watchdog_kill_ack", &format!("\"targets\":\"{list}\""));
+            self.event(
+                "watchdog_kill_ack",
+                &format!("\"targets\":\"{list}\",\"kill_reason\":\"memory_kill\"{frag}"),
+            );
         } else {
             println!(
                 "{P} KILL-FAILED rc={rc} targets={list} — 방어가 성립하지 않았다 {}",
@@ -349,7 +392,7 @@ impl Watch {
             );
             self.event(
                 "watchdog_kill_failed",
-                &format!("\"targets\":\"{list}\",\"rc\":{rc}"),
+                &format!("\"targets\":\"{list}\",\"rc\":{rc}{frag}"),
             );
         }
         0
@@ -461,9 +504,17 @@ fn run_loop(w: &mut Watch) -> i32 {
                 );
             }
             if streak >= w.params.debounce_n {
-                let ids = daemon::targets(&w.cfg.docker, &w.cfg.filter);
+                let rows = daemon::targets(&w.cfg.docker, &w.cfg.filter);
                 let docker = w.cfg.docker.clone();
-                match w.fire(mem, rate, rule, streak, &ids, &mut |t| {
+                // Measured only when the rule consults it (not for one target or the hard floor).
+                let mut measured = None;
+                let decision = w.decide(rule, &rows, clock::epoch_secs() as i64, &mut |t| {
+                    measured
+                        .get_or_insert_with(|| att::measure_usage(&docker, &rows))
+                        .remove(&t.id)
+                        .unwrap_or_else(|| Err("판독 안 됨".into()))
+                });
+                match w.fire(mem, rate, rule, streak, &decision, &mut |t| {
                     daemon::docker_kill(&docker, t)
                 }) {
                     0 => {
@@ -653,7 +704,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
     w.event(
         "watchdog_start",
         &format!(
-            "\"filter\":\"{}\",\"runway_ms\":{},\"debounce\":{},\"hard_floor_mib\":{},\"max_rate_mib_s\":{},\"abs_band_mib\":{},\"decl_path\":\"{}\",\"decl_margin_mib\":{}",
+            "\"filter\":\"{}\",\"runway_ms\":{},\"debounce\":{},\"hard_floor_mib\":{},\"max_rate_mib_s\":{},\"abs_band_mib\":{},\"decl_path\":\"{}\",\"decl_margin_mib\":{},\"attribution_rule\":\"{}\",\"attribution_rule_text\":\"{}\"",
             daemon::json_escape(&w.cfg.filter),
             w.params.runway_ms,
             w.params.debounce_n,
@@ -663,7 +714,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .abs_band_mib
                 .map_or_else(|| "null".to_string(), |band| band.to_string()),
             daemon::json_escape(&w.cfg.decl_path),
-            w.params.decl_margin_mib.unwrap_or(0)
+            w.params.decl_margin_mib.unwrap_or(0),
+            att::MEMORY_RULE_ID,
+            daemon::json_escape(att::MEMORY_RULE)
         ),
     );
     let rc = run_loop(&mut w);

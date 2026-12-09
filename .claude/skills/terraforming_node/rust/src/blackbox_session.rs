@@ -58,7 +58,7 @@ fn exit(m: String) -> Fail {
 }
 
 /// `_parse_now(value)`: ISO-Z only, otherwise SystemExit.
-fn parse_now(value: Option<&str>) -> R<String> {
+pub(crate) fn parse_now(value: Option<&str>) -> R<String> {
     let re = Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$");
     match value {
         Some(v) if re.match_(v).is_some() => Ok(v.to_string()),
@@ -73,13 +73,13 @@ fn parse_now(value: Option<&str>) -> R<String> {
 }
 
 /// `_epoch(iso)`.
-fn epoch(iso: &str) -> R<i64> {
+pub(crate) fn epoch(iso: &str) -> R<i64> {
     crate::pytime::strptime_checked(iso, "%Y-%m-%dT%H:%M:%SZ")
         .map(|d| d.epoch())
         .map_err(|m| Fail::Raise(Raised::new("ValueError", &m)))
 }
 
-fn safe_id(s: &str) -> bool {
+pub(crate) fn safe_id(s: &str) -> bool {
     Regex::new(r"^[A-Za-z0-9._-]+$").match_(s).is_some()
 }
 
@@ -98,7 +98,7 @@ fn session_path(node_dir: &str, session_id: Option<&str>) -> R<String> {
 }
 
 /// `_append_event(node_dir, rec)`: `events/<YYYY-MM>.jsonl`, one sorted-key JSON object per line.
-fn append_event(node_dir: &str, rec: &Value) -> Result<String, Raised> {
+pub(crate) fn append_event(node_dir: &str, rec: &Value) -> Result<String, Raised> {
     append_event_line(
         node_dir,
         rec["ts"].as_str().unwrap_or(""),
@@ -373,7 +373,7 @@ fn budget_path(node_dir: &str) -> String {
 }
 
 /// Lock the directory inode because the budget inode changes on every atomic replace.
-fn lock_budget_dir(node_dir: &str, create: bool) -> Result<Option<File>, Raised> {
+pub(crate) fn lock_budget_dir(node_dir: &str, create: bool) -> Result<Option<File>, Raised> {
     let dir = if node_dir.is_empty() { "." } else { node_dir };
     let open = || {
         File::options()
@@ -2283,10 +2283,14 @@ fn run(p: &Parsed) -> R<i32> {
 }
 
 pub fn main(argv: &[String]) -> i32 {
-    // `renew-loop` has its own command line (the one of `budget_renew_loop.sh`, `--node-dir` included) and is the only
-    // sub-command not routed through `SPEC`.
+    // `renew-loop` has its own command line (the one of `budget_renew_loop.sh`, `--node-dir` included) and is not routed
+    // through `SPEC`.
     if argv.first().map(String::as_str) == Some("renew-loop") {
         return crate::renew_loop::main(&argv[1..]);
+    }
+    // `share` (plan_26120919 B2) — the per-model shares of the node — has its own command line as well.
+    if argv.first().map(String::as_str) == Some("share") {
+        return crate::serve_shares::main(&argv[1..]);
     }
     match argp::parse(&SPEC, argv) {
         Outcome::Exit(c) => c,

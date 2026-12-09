@@ -419,7 +419,10 @@ fn serving(cfg: &Cfg) -> Result<(BTreeSet<u32>, Vec<String>), String> {
             Vec::new(),
         )),
         mw::Kind::Container => {
-            let ids = daemon::targets(&cfg.docker, &cfg.filter);
+            let ids: Vec<String> = daemon::targets(&cfg.docker, &cfg.filter)
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
             let mut pids = BTreeSet::new();
             for id in &ids {
                 pids.extend(daemon::container_pids(&cfg.docker, id)?);
