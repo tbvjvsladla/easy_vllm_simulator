@@ -260,7 +260,7 @@ pub fn read_live(node_dir: &str, now: i64) -> (Vec<Share>, Vec<String>) {
 
 // ── the command line (`blackbox_session.sh share …`) ─────────────────────────────────────────────────────────────
 
-const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share declare-cell --node-dir D --campaign C.yaml --cell ID --configs-dir D --envs-dir D --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--container-key K] [--port-key K]\n       blackbox_session.sh share renew --node-dir D --label L --ttl-s N --now ISO\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share clear-cell --node-dir D --campaign C.yaml --cell ID --now ISO\n       blackbox_session.sh share status --node-dir D --now ISO [--label L]\n       blackbox_session.sh share defaults --field host_side_mib|host_side_source\n       blackbox_session.sh share release --node-dir D --label L --now ISO\n       blackbox_session.sh share coresident --node-dir D --label L --now ISO\n       blackbox_session.sh share select-procs --script S (--container C | --token T) [--self PID]  < ps -eo pid= -o args=";
+const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share declare-cell --node-dir D --campaign C.yaml --cell ID --configs-dir D --envs-dir D --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--container-key K] [--port-key K]\n       blackbox_session.sh share renew --node-dir D --label L --ttl-s N --now ISO\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share clear-cell --node-dir D --campaign C.yaml --cell ID --now ISO\n       blackbox_session.sh share derive-gmu --campaign C.yaml --cell ID --label L --configs-dir D --envs-dir D --mem-total-mib N --free-mib N --free-source S [--node-dir D --now ISO]\n       blackbox_session.sh share status --node-dir D --now ISO [--label L]\n       blackbox_session.sh share defaults --field host_side_mib|host_side_source\n       blackbox_session.sh share release --node-dir D --label L --now ISO\n       blackbox_session.sh share coresident --node-dir D --label L --now ISO\n       blackbox_session.sh share select-procs --script S (--container C | --token T) [--self PID]  < ps -eo pid= -o args=";
 
 fn opts(args: &[String]) -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -1008,6 +1008,196 @@ fn cmd_declare_cell(o: &Opts) -> R<i32> {
     Ok(0)
 }
 
+// ── serve-time gpu-memory-utilization of a concurrent cell (plan_26120919 S5) ──────────────────────────────────────
+//
+// With `kv-cache-memory-bytes` set, vLLM 0.35 reads `gpu_memory_utilization` only at startup: `request_memory`
+// (v1/worker/utils.py:792-857, called from gpu_worker.py:609) refuses when `free < ceil(total × gmu)`, and
+// `determine_available_memory` returns the clamp without profiling ("does not respect the gpu_memory_utilization config",
+// gpu_worker.py:759-784); the extensible KV cache that would read it at runtime is off when the clamp is set
+// (config/vllm.py:3438). The triplet's cell-locked 0.90 therefore asks for 90 % of the node as *free* memory even when
+// another model of the cell is resident. For a model of a declared concurrent cell the gmu is derived from its share,
+// so the startup gate asks exactly "does my share fit in what is free now". The triplet yaml is not edited (Band3 · owner
+// vllm-recipe-explorer): the value goes on the serve command as a serve-time override.
+
+/// The provenance token of a derived serve-time gmu.
+pub fn gmu_source(cell: &str) -> String {
+    format!("derived:concurrent_cell/{cell}")
+}
+
+/// A gmu in hundredths as vLLM reads it (`0.19`).
+pub fn gmu_text(centi: i64) -> String {
+    format!("{}.{:02}", centi / 100, centi % 100)
+}
+
+/// One model's derived serve-time gmu and the startup gate arithmetic it was checked with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmuDerivation {
+    pub share_mib: i64,
+    /// `ceil(share_mib × 100 / mem_total_mib)` — the gmu in hundredths, rounded up so the gate never asks for less
+    /// than the share.
+    pub gmu_centi: i64,
+    /// `ceil(mem_total_mib × gmu)` — what vLLM's startup gate will require as free memory.
+    pub requested_mib: i64,
+    pub mem_total_mib: i64,
+    pub free_mib: i64,
+}
+
+/// Derives the serve-time gmu of a share and checks vLLM's startup gate against the free memory measured at launch.
+/// Refused (nothing derived): no share/total, a gmu over 1.0, a gmu above the triplet's (the override only lowers),
+/// or `requested_mib > free_mib` (the load would fail at startup; it does not start).
+pub fn derive_gmu(
+    share_mib: i64,
+    mem_total_mib: i64,
+    free_mib: i64,
+    triplet_gmu: Option<f64>,
+) -> Result<GmuDerivation, CellRefusal> {
+    if share_mib <= 0 || mem_total_mib <= 0 {
+        return Err(missing(format!(
+            "share {share_mib} MiB · total {mem_total_mib} MiB — 양수가 아니면 gmu 를 정하지 않는다"
+        )));
+    }
+    let gmu_centi = (share_mib.saturating_mul(100) + mem_total_mib - 1) / mem_total_mib;
+    if gmu_centi > 100 {
+        return Err(infeasible(format!(
+            "gmu = ceil({share_mib}×100/{mem_total_mib})/100 = {} > 1.00 — 몫이 노드 총량보다 크다",
+            gmu_text(gmu_centi)
+        )));
+    }
+    if let Some(t) = triplet_gmu {
+        if (gmu_centi as f64) > t * 100.0 + 1e-9 {
+            return Err(infeasible(format!(
+                "파생 gmu {} > 트리플렛 gmu {t} — serve-time 오버라이드는 낮추기만 한다(트리플렛 재확정은 explorer)",
+                gmu_text(gmu_centi)
+            )));
+        }
+    }
+    let requested_mib = (mem_total_mib.saturating_mul(gmu_centi) + 99) / 100;
+    if requested_mib > free_mib {
+        return Err(infeasible(format!(
+            "기동 게이트 불성립: requested ceil({mem_total_mib}×{}) = {requested_mib} MiB > free {free_mib} MiB (부족 {} MiB) — 로드를 시작하지 않는다",
+            gmu_text(gmu_centi),
+            requested_mib - free_mib
+        )));
+    }
+    Ok(GmuDerivation {
+        share_mib,
+        gmu_centi,
+        requested_mib,
+        mem_total_mib,
+        free_mib,
+    })
+}
+
+/// The triplet yaml's `gpu-memory-utilization` (number or numeric string). Absent = `None`.
+fn yaml_gmu(doc: &Value) -> Option<f64> {
+    match doc.get("gpu-memory-utilization")? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// `share derive-gmu`: the serve-time gmu of one model of `concurrent_cells.<cell>`, printed as
+/// `SERVE_TIME_GMU=` / `SERVE_TIME_GMU_SOURCE=` lines (with the arithmetic), recorded as `share_gmu_derived`
+/// (`share_gmu_rejected` on refusal, exit 1) when `--node-dir` is given.
+fn cmd_derive_gmu(o: &Opts) -> R<i32> {
+    o.only(&[
+        "campaign",
+        "cell",
+        "label",
+        "configs-dir",
+        "envs-dir",
+        "mem-total-mib",
+        "free-mib",
+        "free-source",
+        "node-dir",
+        "now",
+        "container-key",
+        "port-key",
+    ])?;
+    let cell = o.req("cell")?;
+    let label = o.req("label")?;
+    let mem_total_mib = o.int("mem-total-mib")?;
+    let free_mib = o.int("free-mib")?;
+    let free_source = o.req("free-source")?;
+    if !source_ok(&free_source) {
+        return Err(Fail::Exit(format!(
+            "--free-source 출처 접두({SOURCE_PREFIXES:?})가 없다: {free_source}"
+        )));
+    }
+    let node_dir = o.get("node-dir").map(str::to_string);
+    let now = match &node_dir {
+        Some(_) => Some(bs::parse_now(o.get("now"))?),
+        None => None,
+    };
+    let source = gmu_source(&cell);
+    let refuse = |r: CellRefusal| -> Fail {
+        if let (Some(d), Some(n)) = (&node_dir, &now) {
+            record(
+                d,
+                &json!({"kind": "share_gmu_rejected", "ts": n, "source": "blackbox_session", "cell": cell,
+                        "label": label, "class": r.class, "reason": r.reason, "gmu_source": source}),
+            );
+        }
+        Fail::Exit(format!("share_gmu_rejected class={} cell={cell} label={label}: {}", r.class, r.reason))
+    };
+    let campaign = read_doc(&o.req("campaign")?).map_err(&refuse)?;
+    let (_, cell_host, models) = read_cell_decl(&campaign, &cell).map_err(&refuse)?;
+    let (host_side_mib, host_side_source) =
+        cell_host.unwrap_or_else(|| (HOST_SIDE_MIB, HOST_SIDE_SOURCE.to_string()));
+    let configs_dir = o.req("configs-dir")?;
+    let inputs = cell_inputs(
+        &models,
+        &cell,
+        host_side_mib,
+        &configs_dir,
+        &o.req("envs-dir")?,
+        o.get("container-key").unwrap_or("CONTAINER_NAME"),
+        o.get("port-key").unwrap_or("SERVING_PORT"),
+    )
+    .map_err(&refuse)?;
+    let input = inputs
+        .iter()
+        .find(|i| i.model == label)
+        .ok_or_else(|| refuse(missing(format!("{label} 는 concurrent_cells.{cell} 의 모델이 아니다"))))?;
+    let share = role_contract::serve_share::share_mib(input.weights_mib, input.kv_mib, host_side_mib);
+    let triplet =
+        yaml_gmu(&read_doc(&bb::join(&configs_dir, &format!("{label}.yaml"))).map_err(&refuse)?);
+    let d = derive_gmu(share, mem_total_mib, free_mib, triplet).map_err(&refuse)?;
+    let gmu = gmu_text(d.gmu_centi);
+    if let (Some(dir), Some(n)) = (&node_dir, &now) {
+        record(
+            dir,
+            &json!({"kind": "share_gmu_derived", "ts": n, "source": "blackbox_session", "cell": cell, "label": label,
+                    "gmu": gmu, "gmu_source": source, "triplet_gmu": triplet, "share_mib": d.share_mib,
+                    "weights_mib": input.weights_mib, "weights_source": input.weights_source, "kv_mib": input.kv_mib,
+                    "host_side_mib": host_side_mib, "host_side_source": host_side_source,
+                    "declared_split_mib": input.vram_split_mib, "requested_mib": d.requested_mib,
+                    "mem_total_mib": d.mem_total_mib, "free_mib": d.free_mib, "free_source": free_source,
+                    "formula": "gmu=ceil(share_mib*100/mem_total_mib)/100; ceil(mem_total_mib*gmu)<=free_mib"}),
+        );
+    }
+    println!("SERVE_TIME_GMU={gmu}");
+    println!("SERVE_TIME_GMU_SOURCE={source}");
+    println!(
+        "  {label}: share {} = weights {}({}) + kv {} + host_side {}({}) · gmu = ceil({}×100/{})/100 = {gmu} (트리플렛 {}) · 기동 게이트 ceil({}×{gmu}) = {} MiB ≤ free {} MiB({free_source}) · 여유 {} MiB",
+        d.share_mib,
+        input.weights_mib,
+        input.weights_source,
+        input.kv_mib,
+        host_side_mib,
+        host_side_source,
+        d.share_mib,
+        d.mem_total_mib,
+        triplet.map_or_else(|| "미선언".to_string(), |t| t.to_string()),
+        d.mem_total_mib,
+        d.requested_mib,
+        d.free_mib,
+        d.free_mib - d.requested_mib
+    );
+    Ok(0)
+}
+
 /// `share clear-cell`: clears every model share of `concurrent_cells.<cell>` (idempotent per label).
 fn cmd_clear_cell(o: &Opts) -> R<i32> {
     o.only(&["node-dir", "campaign", "cell", "now"])?;
@@ -1176,6 +1366,7 @@ pub fn main(argv: &[String]) -> i32 {
         "renew" => cmd_renew(&o),
         "declare-cell" => cmd_declare_cell(&o),
         "clear-cell" => cmd_clear_cell(&o),
+        "derive-gmu" => cmd_derive_gmu(&o),
         "defaults" => cmd_defaults(&o),
         "release" => cmd_release(&o),
         "coresident" => cmd_coresident(&o),
@@ -1551,6 +1742,93 @@ mod tests {
         assert!(read_live(&d, now_e).0.is_empty());
         assert_eq!(main(&["defaults", "--field", "host_side_mib"].map(String::from)), 0);
         assert_eq!(main(&["defaults", "--field", "nope"].map(String::from)), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn derive_gmu_rounds_the_share_up_and_refuses_what_the_startup_gate_would_refuse() {
+        // cc-single-3 gpt-oss-20b-v035: weights 13312 + kv ceil(3475753600 B) 3315 + host_side 6144 = 22771 MiB
+        let d = derive_gmu(22_771, 124_608, 97_372, Some(0.9)).unwrap();
+        assert_eq!((d.gmu_centi, d.requested_mib), (19, 23_676));
+        assert_eq!(gmu_text(d.gmu_centi), "0.19");
+        assert!(d.requested_mib >= d.share_mib, "rounded up: the gate never asks for less than the share");
+        // granite-42-8b-v035: 16384 + 21374 + 6144 = 43902 MiB → 0.36
+        assert_eq!(derive_gmu(43_902, 124_608, 97_372, Some(0.9)).unwrap().gmu_centi, 36);
+        assert_eq!(gmu_text(5), "0.05");
+        assert_eq!(gmu_text(100), "1.00");
+        // the startup gate: requested ceil(124608×0.19) = 23676 > free 23675 → refused with the arithmetic
+        let r = derive_gmu(22_771, 124_608, 23_675, Some(0.9)).unwrap_err();
+        assert_eq!(r.class, CELL_REFUSAL_CLASS);
+        assert!(r.reason.contains("23676 MiB > free 23675 MiB") && r.reason.contains("부족 1 MiB"), "{}", r.reason);
+        assert!(derive_gmu(22_771, 124_608, 23_676, Some(0.9)).is_ok(), "equal is enough (vLLM refuses free < requested)");
+        // only lowers: a share above the triplet's gmu is refused
+        assert_eq!(derive_gmu(120_000, 124_608, 124_608, Some(0.9)).unwrap_err().class, CELL_REFUSAL_CLASS);
+        assert!(derive_gmu(120_000, 124_608, 124_608, None).is_ok());
+        // over the node, nothing to derive from
+        assert_eq!(derive_gmu(130_000, 124_608, 200_000, None).unwrap_err().class, CELL_REFUSAL_CLASS);
+        assert_eq!(derive_gmu(0, 124_608, 1, None).unwrap_err().class, CELL_INPUT_CLASS);
+        assert_eq!(derive_gmu(1, 0, 1, None).unwrap_err().class, CELL_INPUT_CLASS);
+        assert_eq!(gmu_source("cc-single-3"), "derived:concurrent_cell/cc-single-3");
+        assert!(source_ok(&gmu_source("cc-single-3")));
+    }
+
+    #[test]
+    fn derive_gmu_reads_the_cell_and_the_triplet_and_records_the_derivation() {
+        let dir = std::env::temp_dir().join(format!("serve_shares_gmu_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (cfg, envs) = (dir.join("configs"), dir.join("envs"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&envs).unwrap();
+        for (m, kv, port) in [("qwen", 5_025_000_000u64, 8902), ("gptoss", 3_475_753_600u64, 8903)] {
+            std::fs::write(
+                cfg.join(format!("{m}.yaml")),
+                format!("model: /m/{m}\ngpu-memory-utilization: 0.9\nkv-cache-memory-bytes: {kv}\n"),
+            )
+            .unwrap();
+            std::fs::write(envs.join(format!(".env.{m}")), format!("CONTAINER_NAME={m}-serving\nSERVING_PORT={port}\n")).unwrap();
+        }
+        let campaign = dir.join("campaign.yaml");
+        std::fs::write(
+            &campaign,
+            "{\"concurrent_cells\": {\"cc\": {\"node_budget_mib\": 114368, \"models\": [\
+             {\"model\": \"qwen\", \"weights_mib\": 8192, \"weights_source\": \"formula:config\", \"kv_declared_mib\": 4793},\
+             {\"model\": \"gptoss\", \"weights_mib\": 13312, \"weights_source\": \"formula:config\", \"kv_declared_mib\": 3315}]}}}",
+        )
+        .unwrap();
+        let (d, c) = (dir.to_string_lossy().into_owned(), campaign.to_string_lossy().into_owned());
+        let (cs, es) = (cfg.to_string_lossy().into_owned(), envs.to_string_lossy().into_owned());
+        let derive = |label: &str, free: &str| -> i32 {
+            main(&[
+                "derive-gmu", "--campaign", &c, "--cell", "cc", "--label", label, "--configs-dir", &cs, "--envs-dir", &es,
+                "--mem-total-mib", "124608", "--free-mib", free, "--free-source", "measured:proc_meminfo/MemAvailable",
+                "--node-dir", &d, "--now", "2026-12-09T00:00:00Z",
+            ]
+            .map(String::from))
+        };
+        assert_eq!(derive("gptoss", "97372"), 0);
+        let events = std::fs::read_to_string(dir.join("events/2026-12.jsonl")).unwrap();
+        assert!(events.contains("\"share_gmu_derived\"") && events.contains("\"gmu\": \"0.19\""), "{events}");
+        assert!(events.contains("\"gmu_source\": \"derived:concurrent_cell/cc\""), "{events}");
+        // refused at the gate: recorded, exit 1
+        assert_eq!(derive("gptoss", "20000"), 1);
+        assert!(std::fs::read_to_string(dir.join("events/2026-12.jsonl")).unwrap().contains("\"share_gmu_rejected\""));
+        // a model outside the cell is not derived
+        assert_eq!(derive("granite", "97372"), 1);
+        // a free value without provenance is refused before anything is read
+        assert_eq!(
+            main(&["derive-gmu", "--campaign", &c, "--cell", "cc", "--label", "qwen", "--configs-dir", &cs,
+                   "--envs-dir", &es, "--mem-total-mib", "124608", "--free-mib", "97372", "--free-source", "MemAvailable"]
+                .map(String::from)),
+            1
+        );
+        // without --node-dir nothing is recorded and the lines are still printed
+        assert_eq!(
+            main(&["derive-gmu", "--campaign", &c, "--cell", "cc", "--label", "qwen", "--configs-dir", &cs,
+                   "--envs-dir", &es, "--mem-total-mib", "124608", "--free-mib", "97372", "--free-source",
+                   "measured:proc_meminfo/MemAvailable"]
+                .map(String::from)),
+            0
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -33,6 +33,7 @@
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
 #        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
+#        [--concurrent-cell <cell>]   # 동시 셀 모델: gmu 를 셀 몫에서 파생해 serve-time 으로 얹는다(3c · Docker 전용)
 #   bash single_serve_up.sh <config_name> --build-method native --prepared-venv <prep/venv> --overhead-mib <n>
 #        [--replace-native-run <old-id> --resource-request-id <approved-request>]
 #   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
@@ -60,6 +61,7 @@ EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
 SERVE_OPTION=""
 PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
+CONCURRENT_CELL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-method)
@@ -92,6 +94,9 @@ while [ $# -gt 0 ]; do
     --overhead-mib)     OVERHEAD_MIB="${2:-}"; shift 2 ;;
     --no-renew-loop)    RENEW=0; shift ;;
     --label)            LABEL="${2:-}"; shift 2 ;;
+    --concurrent-cell)
+      [[ -z "$CONCURRENT_CELL" && -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: --concurrent-cell requires one cell id" >&2; exit 2; }
+      CONCURRENT_CELL="$2"; shift 2 ;;
     *) echo "$TAG FAIL: 알 수 없는 인자: $1" >&2; exit 3 ;;
   esac
   SERVE_OPTION=1
@@ -182,8 +187,8 @@ case "$METHOD" in
       prepare_venv "$@"
       exit $?
     fi
-    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
-      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal" >&2
+    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL$CONCURRENT_CELL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
+      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal (--concurrent-cell is Docker only)" >&2
       exit 2
     fi
     exec bash "$SDIR/native_single_serve.sh" up "$REPO" "$CONFIG" "$PREPARED_VENV" "$EXPLICIT_NODE_ID" \
@@ -434,6 +439,49 @@ else
   fi
 fi
 
+# ── 3c/7 serve-time gmu (plan_26120919 S5 · --concurrent-cell 일 때만 · 로드 개시 **전**) ─────────────────
+#   kv-cache-memory-bytes 가 있으면 vLLM 0.35 의 gpu-memory-utilization 은 **기동 게이트에만** 쓰인다
+#   (v1/worker/utils.py request_memory: free < ceil(total×gmu) 이면 ValueError · 런타임 상한 아님). 트리플렛의 셀 고정
+#   0.90 은 다른 모델이 상주한 노드에서 "노드의 90% 가 비어 있어야 한다"를 요구해 둘째 모델을 기동에서 죽였다
+#   (2026-12-09 cc-single-3 gpt-oss: free 95.09 < 109.52 GiB). 셀 모델의 gmu 는 셀 몫(weights + kv + host_side)에서
+#   파생하고(`share derive-gmu` 단일 소유 · gmu_source=derived:concurrent_cell/<cell>), 지금 free 로 같은 게이트를
+#   먼저 계산해 넘지 못하면 로드를 0초도 시작하지 않는다(exit 4). 트리플렛 yaml(Band3)은 고치지 않는다 — 값은 5/7 에서
+#   compose 의 serve-time 오버라이드(BASH_ENV=/serve_time_gmu.sh)로 CLI 에 얹힌다.
+#   free 는 호스트 MemAvailable(통합메모리 GB10 의 cudaMemGetInfo free 와 같은 풀)이며 출처를 함께 적는다.
+#   ★ --concurrent-cell 이 없으면 이 단계는 SKIPPED 이고 5/7 은 오버라이드 변수를 **지운 채** compose 를 부른다 —
+#     단일 서빙은 이전과 같은 명령·같은 env 다.
+COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)
+if [ -z "$CONCURRENT_CELL" ]; then
+  echo "$TAG 3c/7 serve-time gmu : SKIPPED — 동시 셀 아님(트리플렛 yaml 값 그대로)"
+else
+  _active="$(head -1 campaigns/ACTIVE 2>/dev/null | tr -d '[:space:]')"
+  CAMPAIGN_YAML="campaigns/${_active}/campaign.yaml"
+  if [ -z "$_active" ] || [ "$_active" = "_bootstrap" ] || [ ! -f "$CAMPAIGN_YAML" ]; then
+    echo "$TAG 3c/7 serve-time gmu : FAIL — 활성 캠페인 선언이 없다(campaigns/ACTIVE='${_active}') — 동시 셀은 campaign.yaml#concurrent_cells 에서만 읽는다." >&2
+    rollback; exit 3
+  fi
+  FREE_MIB="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)"
+  GMU_ARGS=(share derive-gmu --campaign "$CAMPAIGN_YAML" --cell "$CONCURRENT_CELL" --label "$CONFIG"
+            --configs-dir output/single/configs --envs-dir output/single/envs
+            --mem-total-mib "$MEM_TOTAL_MIB" --free-mib "$FREE_MIB" --free-source "measured:proc_meminfo/MemAvailable")
+  [ "$DRY" = "1" ] || GMU_ARGS+=(--node-dir "$NODE_DIR" --now "$(NOW_ISO)")
+  if out="$(bash "$SESSION_SH" "${GMU_ARGS[@]}" 2>&1)"; then
+    printf '%s\n' "$out" | sed "s/^/$TAG     /"
+    SERVE_TIME_GMU="$(printf '%s\n' "$out" | sed -n 's/^SERVE_TIME_GMU=\([0-9.]*\)$/\1/p' | head -1)"
+    SERVE_TIME_GMU_SOURCE="$(printf '%s\n' "$out" | sed -n 's/^SERVE_TIME_GMU_SOURCE=\(derived:[^ ]*\)$/\1/p' | head -1)"
+    if [ -z "$SERVE_TIME_GMU" ] || [ -z "$SERVE_TIME_GMU_SOURCE" ]; then
+      echo "$TAG 3c/7 serve-time gmu : FAIL — 파생 출력을 판독하지 못했다(값 없이 0.90 으로 올리지 않는다)." >&2
+      rollback; exit 2
+    fi
+    COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU="$SERVE_TIME_GMU" SERVE_TIME_GMU_SOURCE="$SERVE_TIME_GMU_SOURCE")
+    echo "$TAG 3c/7 serve-time gmu : DONE (gpu-memory-utilization=$SERVE_TIME_GMU · gmu_source=$SERVE_TIME_GMU_SOURCE)"
+  else
+    printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2
+    echo "$TAG 3c/7 serve-time gmu : STOP — 셀 몫이 지금 free 로 vLLM 기동 게이트를 넘지 못한다(또는 셀 입력 부재). 로드는 **0초도 시작하지 않았다**." >&2
+    rollback; exit 4
+  fi
+fi
+
 # ── 4/7 블랙박스 세션 ───────────────────────────────────────────────────────────────
 MODEL_PATH="$(awk -F': *' '/^model:/{print $2; exit}' "$CFGYAML" | tr -d '[:space:]')"
 # `--session-id` 는 blackbox_session 이 **요구**한다(선택 아님 — 2026-09-04 첫 실행에서 드러났다).
@@ -462,8 +510,8 @@ _SERVE_T0="$(NOW_ISO)"
 
 # ── 5/7 compose up ──────────────────────────────────────────────────────────────────
 if [ "$DRY" = "1" ]; then
-  echo "$TAG 5/7 compose up      : (dry-run) docker compose -f $COMPOSE ${ENVFILES[*]} --profile serve up -d"
-elif out="$(docker compose -f "$COMPOSE" "${ENVFILES[@]}" --profile serve up -d 2>&1)"; then
+  echo "$TAG 5/7 compose up      : (dry-run) ${COMPOSE_ENV[*]} docker compose -f $COMPOSE ${ENVFILES[*]} --profile serve up -d"
+elif out="$("${COMPOSE_ENV[@]}" docker compose -f "$COMPOSE" "${ENVFILES[@]}" --profile serve up -d 2>&1)"; then
   echo "$TAG 5/7 compose up      : DONE"
 else
   printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2

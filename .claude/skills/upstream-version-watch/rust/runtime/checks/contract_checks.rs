@@ -1975,3 +1975,70 @@ fn docker_serve_paths_declare_the_share_before_up_and_clear_it_on_teardown() {
     assert!(!mn.contains("awk -v self=\"$$\" \\\n      '$1 != self && (($2 ~ /(^|\\/)bash$/ && $3 ~ /mem_watchdog"));
     assert_eq!(mn.matches("echo \"--share-label $CONFIG\"").count(), 2, "both renew loops renew the share");
 }
+
+/// plan_26120919 S5 — the serve-time gmu of a concurrent cell. single_serve_up derives it (`share derive-gmu`, owner
+/// `terraforming_node serve_shares`, arithmetic checked there) after the share declaration and before `compose up`, and
+/// a refusal stops before the load (exit 4). Without `--concurrent-cell` the step is SKIPPED and compose is called with
+/// the override variables removed, so a single serving gets the command and env it got before (`BASH_ENV:` without a
+/// value is not put into the container when the caller's env has none). The compose shim (`configs.serve_time_gmu`)
+/// appends `--gpu-memory-utilization` to `vllm serve` only when a value was interpolated; the triplet yaml is untouched.
+#[test]
+fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged() {
+    let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
+    let at = |text: &str, needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} missing"));
+    let up = read(&scripts("single_serve_up.sh"));
+    let share = at(&up, "share declare --node-dir \"$NODE_DIR\" --label \"$SHARE_LABEL\"");
+    let derive = at(&up, "GMU_ARGS=(share derive-gmu --campaign \"$CAMPAIGN_YAML\" --cell \"$CONCURRENT_CELL\" --label \"$CONFIG\"");
+    let compose_up = at(&up, "elif out=\"$(\"${COMPOSE_ENV[@]}\" docker compose -f \"$COMPOSE\"");
+    assert!(share < derive && derive < compose_up, "share declare → derive-gmu → compose up");
+    assert!(up[derive..compose_up].contains("rollback; exit 4"), "a refused gmu stops before the load");
+    assert!(up.contains("COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)\nif [ -z \"$CONCURRENT_CELL\" ]; then"));
+    assert!(up.contains("3c/7 serve-time gmu : SKIPPED"));
+    assert!(up.contains("COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU=\"$SERVE_TIME_GMU\" SERVE_TIME_GMU_SOURCE=\"$SERVE_TIME_GMU_SOURCE\")"));
+    assert!(!up.contains("gpu-memory-utilization 0.9"), "no literal gmu in the launcher");
+
+    // the rendered compose carries the template's shim byte for byte
+    let tpl = read(".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml");
+    let rendered = read("output/single/docker-compose.yaml");
+    let block = |t: &str| t[at(t, "configs:\n  serve_time_gmu:")..].to_string();
+    assert_eq!(block(&tpl), block(&rendered), "re-render the single compose");
+    assert!(rendered.contains("      BASH_ENV:\n    configs:\n      - source: serve_time_gmu\n        target: /serve_time_gmu.sh\n"));
+
+    // the shim as the container shell sees it (compose interpolation applied by hand), with a stand-in `vllm`
+    let shim_of = |gmu: &str| -> String {
+        block(&rendered)
+            .lines()
+            .skip(3)
+            .map(|l| l.strip_prefix("      ").unwrap_or(l))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("${SERVE_TIME_GMU_SOURCE:-}", "derived:concurrent_cell/cc")
+            .replace("${SERVE_TIME_GMU:-}", gmu)
+            .replace("$$", "$")
+    };
+    let s = std::env::temp_dir().join(format!("serve_time_gmu_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&s);
+    std::fs::create_dir_all(s.join("bin")).unwrap();
+    let fake = s.join("bin/vllm");
+    std::fs::write(&fake, "#!/bin/bash\necho \"ARGV $*\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(s.join("run.sh"), "vllm serve --config \"/app/configs/m.yaml\" \\\n    --served-model-name \"m\"\nvllm --version\n").unwrap();
+    let run = |bash_env: Option<String>| -> String {
+        let mut c = std::process::Command::new("bash");
+        c.arg(s.join("run.sh")).env("PATH", format!("{}:/usr/bin:/bin", s.join("bin").display())).env_remove("BASH_ENV");
+        if let Some(p) = bash_env {
+            c.env("BASH_ENV", p);
+        }
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    let plain = run(None);
+    assert_eq!(plain, "ARGV serve --config /app/configs/m.yaml --served-model-name m\nARGV --version\n");
+    std::fs::write(s.join("on.sh"), shim_of("0.19")).unwrap();
+    assert_eq!(
+        run(Some(s.join("on.sh").display().to_string())),
+        "ARGV serve --config /app/configs/m.yaml --served-model-name m --gpu-memory-utilization 0.19\nARGV --version\n"
+    );
+    std::fs::write(s.join("off.sh"), shim_of("")).unwrap();
+    assert_eq!(run(Some(s.join("off.sh").display().to_string())), plain, "no value interpolated → unchanged");
+    std::fs::remove_dir_all(&s).unwrap();
+}
