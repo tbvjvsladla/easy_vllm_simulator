@@ -73832,6 +73832,29 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612091648-single-to-multi-a2a-revision-s6-2",
+      "utc": "2026-12-09T16:48:18Z",
+      "departure": "multi-node",
+      "departure_commit": "ff910e786b6bb4e2356cadf96a86de9348a968b8",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26120919_A2A_캠페인_내용신호_개정_동시기동셀 실행 승인 · allowed_action execute_plan_stages_S0_to_S8 · §3 S6 multi 공통층 sync · push 는 HITL ④ 별도 · 게이트 원자 plan_26121001_A2A개정_멀티_공통층_sync · 2026-12-09T10:56:55Z)",
+      "approved_utc": "2026-12-09T10:56:55Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 1414ee71bdf0(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/campaign-inject/checks/isolation_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s6-topology-neutral-tests) — The injection isolation check treats the branch-sync ledger as a registry that only names paths, and the serve-time gmu check reads its shim from the tracked single compose template [single-node@ff910e78]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s6-topology-neutral-tests) — The injection isolation check treats the branch-sync ledger as a registry that only names paths, and the serve-time gmu check reads its shim from the tracked single compose template [single-node@ff910e78]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
