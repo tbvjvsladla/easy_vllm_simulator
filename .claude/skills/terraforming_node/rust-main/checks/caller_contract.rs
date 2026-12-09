@@ -189,7 +189,8 @@ fn library_access_revoke_rewrites_the_block_and_the_marked_line() {
 
 /// The launchers (relative to `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`. The shells, hooks and the
 /// policy-distribution loop start the bins only through these.
-const LAUNCHERS: [&str; 13] = [
+const LAUNCHERS: [&str; 14] = [
+    "agent_card_contract.sh",
     "agent_control.sh",
     "audit_session_ssh.sh",
     "bootstrap_canary.sh",

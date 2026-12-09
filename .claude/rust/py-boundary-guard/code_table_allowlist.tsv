@@ -101,7 +101,7 @@ path	form	count	reason
 .claude/skills/hint-publisher/rust/src/bin/render_bench_section.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/agent_control.rs	exit-dynamic	3	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/adversarial_stress.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/terraforming_node/rust/src/bin/agent_card_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust-main/src/bin/agent_card_contract.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/bin/agent_control.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/agent_guard.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/bin/audit_session_ssh.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30

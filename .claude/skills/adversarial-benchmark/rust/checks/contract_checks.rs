@@ -629,19 +629,18 @@ fn launcher_exported_environment() {
 
 /// The lines of a self-test report that carry its PASS marker: the word `PASS` with no ASCII letter, digit or `_` on
 /// either side (`  [PASS] K1 …`, `  PASS N1 …`, `[parse_bench self-test] PASS T1 …`, `full ⊇ lite conformance: 43/43
-/// PASS`).
+/// PASS`). A `[SKIP]` line counts too: a check the self-test names but cannot run in this checkout (its input is main-only
+/// and absent on a sub) is reported, not dropped.
 fn pass_lines(stdout: &str) -> usize {
     let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    stdout
-        .lines()
-        .filter(|line| {
-            let b = line.as_bytes();
-            line.match_indices("PASS").any(|(at, _)| {
-                let end = at + 4;
-                (at == 0 || !part(b[at - 1])) && (end == b.len() || !part(b[end]))
-            })
+    let marked = |line: &str, word: &str| {
+        let b = line.as_bytes();
+        line.match_indices(word).any(|(at, _)| {
+            let end = at + word.len();
+            (at == 0 || !part(b[at - 1])) && (end == b.len() || !part(b[end]))
         })
-        .count()
+    };
+    stdout.lines().filter(|line| marked(line, "PASS") || line.contains("[SKIP]")).count()
 }
 
 /// The number of checks a self-test's summary line names as ranges `<X>1~<X><n>` (`T1~T23` = 23, `C1~C10 + S1~S10`

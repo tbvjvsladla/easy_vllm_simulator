@@ -2389,7 +2389,7 @@ fn scan_node_manifest_block_line_shape() {
     let target = s.0.join("target-checkout");
     write(&target.join("output/single/manifest.yaml"), block);
     let mut cmd = Command::new("bash");
-    cmd.arg(root().join(TS).join("node_blackbox/node_identity.sh"))
+    cmd.arg(role_contract::repo_input::node_blackbox_file(&root(), "node_identity.sh").expect("node_identity.sh at this checkout's blackbox placement"))
         .arg("--resolve")
         .arg("--repo")
         .arg(&target)
@@ -2402,7 +2402,7 @@ fn scan_node_manifest_block_line_shape() {
     cmd.arg("--repo")
         .arg(&target)
         .arg("--source-owner")
-        .arg(root().join(TS).join("node_blackbox/node_identity.sh"))
+        .arg(role_contract::repo_input::node_blackbox_file(&root(), "node_identity.sh").expect("node_identity.sh at this checkout's blackbox placement"))
         .current_dir(&s.0);
     let out = clean(cmd).output().unwrap();
     assert_rc(&out, 0, "node_identity_resolve");

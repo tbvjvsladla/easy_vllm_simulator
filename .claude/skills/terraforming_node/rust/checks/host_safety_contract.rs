@@ -1038,6 +1038,16 @@ fn the_level_is_accepted_in_three_spellings_and_invalid_arguments_exit_2() {
     assert_eq!(f.calls(), Vec::<String>::new());
 }
 
+
+
+/// A launcher (relative to the skill's `scripts/`) where this checkout holds it: the blackbox and host-safety launchers sit
+/// under their source on the main and under the sub install placement on a sub (`role_contract::repo_input::placed`).
+fn launcher_path(launcher: &str) -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    role_contract::repo_input::placed(&repo, &format!(".claude/skills/terraforming_node/scripts/{launcher}"))
+        .unwrap_or_else(|| panic!("{launcher}: not in this checkout"))
+}
+
 #[test]
 fn install_and_verify_validate_now_before_host_work() {
     let f = fx("now");
@@ -1047,9 +1057,7 @@ fn install_and_verify_validate_now_before_host_work() {
     let before = f.tree();
     let bin = Path::new(env!("CARGO_BIN_EXE_bb_host")).parent().unwrap();
     for (launcher, expected_code) in [(NB, 0), (VB, 1)] {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../scripts")
-            .join(launcher);
+        let source = launcher_path(launcher);
         let wrapper = f.repo.join("scripts").join(launcher);
         std::fs::copy(source, &wrapper).unwrap();
         let run = |now: &str| {

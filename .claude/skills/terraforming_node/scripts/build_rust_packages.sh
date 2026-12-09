@@ -127,7 +127,7 @@ if [ -f "$u/Cargo.toml" ]; then
 fi
 if [ -f "$r/Cargo.toml" ]; then
   # terraforming_node ports: deterministic self-tests (no network, no Python; temporary files only under TMPDIR).
-  for prog in audit_session_ssh agent_card_contract library_access logs_lifecycle adversarial_stress seed_from_journal; do
+  for prog in logs_lifecycle adversarial_stress seed_from_journal; do
     env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" "$r/target/release/$prog" --self-test >/dev/null || {
       echo "$prog --self-test smoke failed" >&2; exit 1; }
   done
@@ -137,6 +137,13 @@ if [ -f "$r/Cargo.toml" ]; then
   for sub in mem thermal; do
     env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 "$r/target/release/blackbox_watchdog" "$sub" --self-test >/dev/null || {
       echo "blackbox_watchdog $sub --self-test smoke failed" >&2; exit 1; }
+  done
+fi
+if [ -f "$rm_/Cargo.toml" ]; then
+  # main-only terraforming_node programs (rust-main · plan_26120905 X3): their self-tests run where the crate is built (the main)
+  for prog in agent_card_contract audit_session_ssh library_access; do
+    env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" "$rm_/target/release/$prog" --self-test >/dev/null || {
+      echo "$prog --self-test smoke failed" >&2; exit 1; }
   done
 fi
 echo '[build_rust_packages] PASS: delivered normal Q/T/P/U build and applicable native startup smokes'

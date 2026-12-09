@@ -80,7 +80,8 @@ fn write(path: &Path, body: &str) {
 }
 
 /// The launchers (relative to the skill's `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`.
-const LAUNCHERS: [&str; 13] = [
+const LAUNCHERS: [&str; 14] = [
+    "agent_card_contract.sh",
     "agent_control.sh",
     "audit_session_ssh.sh",
     "bootstrap_canary.sh",
@@ -185,7 +186,9 @@ fn launchers_bin_dir_override_and_owner_path() {
 #[test]
 fn documented_subcommands_and_long_options() {
     let s = scratch("argv");
-    let table: [(&str, &[&str], &[&str]); 9] = [
+    let table: [(&str, &[&str], &[&str]); 11] = [
+        ("agent_card_contract.sh", &[], &["validate", "--self-test"]),
+        ("agent_card_contract.sh", &["validate"], &["--card"]),
         (
             "agent_control.sh",
             &[],

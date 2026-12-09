@@ -45,3 +45,7 @@ path = "checks/turn_budget_original_cases.rs"
 [[test]]
 name = "launcher_contract"
 path = "checks/launcher_contract.rs"
+
+[[test]]
+name = "turn_budget_schema_cap"
+path = "checks/turn_budget_schema_cap.rs"

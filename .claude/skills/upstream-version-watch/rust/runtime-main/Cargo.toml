@@ -49,3 +49,7 @@ path = "src/bin/native_multinode_serve.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+[[test]]
+name = "fetch_sub_docs_guard"
+path = "checks/fetch_sub_docs_guard.rs"

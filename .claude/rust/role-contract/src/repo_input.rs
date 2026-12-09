@@ -65,15 +65,33 @@ impl RepoInput {
 pub const NODE_BLACKBOX_SOURCE: RepoInput = RepoInput::main_only(".claude/skills/terraforming_node/scripts/node_blackbox/");
 /// Where the sub render installs the blackbox (untracked).
 pub const NODE_BLACKBOX_SUB: &str = ".claude/runtime/node_blackbox";
-/// Where a source path lands on a sub: a path under the blackbox source maps to the sub install placement, every other
+/// The host-safety launchers: tracked under their owner on the main, installed by the sub render under
+/// [`HOST_SAFETY_SUB`] (the same runtime plane as the blackbox).
+pub const HOST_SAFETY_SOURCE: RepoInput = RepoInput::main_only(".claude/skills/terraforming_node/scripts/host_safety/");
+/// Where the sub render installs the host-safety launchers (untracked).
+pub const HOST_SAFETY_SUB: &str = ".claude/runtime/host_safety";
+/// The host-safety files the render installs and their modes.
+pub const HOST_SAFETY_FILES: [(&str, u32); 2] = [("mem_watchdog.sh", 0o755), ("install_host_safety.sh", 0o755)];
+/// Every relocation a sub render makes: (source directory on the main, install directory on a sub).
+pub const RELOCATIONS: [(&str, &str); 2] =
+    [(NODE_BLACKBOX_SOURCE.rel, NODE_BLACKBOX_SUB), (HOST_SAFETY_SOURCE.rel, HOST_SAFETY_SUB)];
+/// Where a source path lands on a sub: a path under a relocated source maps to its sub install placement, every other
 /// path keeps its place. The one mapping the render installs by and the checks of relocated paths resolve through (X5).
 pub fn sub_placement(rel: &str) -> std::borrow::Cow<'_, str> {
-    let source = NODE_BLACKBOX_SOURCE.rel.trim_end_matches('/');
-    match rel.strip_prefix(source) {
-        Some("") => std::borrow::Cow::Borrowed(NODE_BLACKBOX_SUB),
-        Some(rest) if rest.starts_with('/') => std::borrow::Cow::Owned(format!("{NODE_BLACKBOX_SUB}{rest}")),
-        _ => std::borrow::Cow::Borrowed(rel),
+    for (source, sub) in RELOCATIONS {
+        let source = source.trim_end_matches('/');
+        match rel.strip_prefix(source) {
+            Some("") => return std::borrow::Cow::Borrowed(sub),
+            Some(rest) if rest.starts_with('/') => return std::borrow::Cow::Owned(format!("{sub}{rest}")),
+            _ => {}
+        }
     }
+    std::borrow::Cow::Borrowed(rel)
+}
+/// A source path (repository-relative) where this checkout holds it: the source placement on the main, the sub install
+/// placement on a sub (`None` when neither is a file — the path is not part of this checkout).
+pub fn placed(root: &Path, rel: &str) -> Option<PathBuf> {
+    [root.join(rel), root.join(sub_placement(rel).as_ref())].into_iter().find(|p| p.is_file())
 }
 /// The blackbox files the render installs and their modes.
 pub const BLACKBOX_FILES: [(&str, u32); 17] = [
@@ -375,11 +393,31 @@ mod placement_tests {
     use super::*;
 
     #[test]
-    fn sub_placement_maps_only_the_blackbox_source() {
+    fn sub_placement_maps_only_the_relocated_sources() {
         let src = NODE_BLACKBOX_SOURCE.rel.trim_end_matches('/');
         assert_eq!(sub_placement(src), NODE_BLACKBOX_SUB);
         assert_eq!(sub_placement(&format!("{src}/node_identity.sh")), format!("{NODE_BLACKBOX_SUB}/node_identity.sh"));
         assert_eq!(sub_placement(&format!("{src}x/a.sh")), format!("{src}x/a.sh"));
         assert_eq!(sub_placement("x/elsewhere.md"), "x/elsewhere.md");
+        let hs = HOST_SAFETY_SOURCE.rel.trim_end_matches('/');
+        assert_eq!(sub_placement(&format!("{hs}/mem_watchdog.sh")), format!("{HOST_SAFETY_SUB}/mem_watchdog.sh"));
+        assert_eq!(sub_placement(".claude/skills/terraforming_node/scripts/scan_node.sh"), ".claude/skills/terraforming_node/scripts/scan_node.sh");
+    }
+
+    #[test]
+    fn placed_finds_the_source_or_the_sub_install() {
+        let root = std::env::temp_dir().join(format!("placed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let rel = format!("{}mem_watchdog.sh", HOST_SAFETY_SOURCE.rel);
+        assert_eq!(placed(&root, &rel), None);
+        let sub = root.join(HOST_SAFETY_SUB).join("mem_watchdog.sh");
+        std::fs::create_dir_all(sub.parent().unwrap()).unwrap();
+        std::fs::write(&sub, "").unwrap();
+        assert_eq!(placed(&root, &rel), Some(sub));
+        let src = root.join(&rel);
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, "").unwrap();
+        assert_eq!(placed(&root, &rel), Some(src));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

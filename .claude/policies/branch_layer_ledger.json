@@ -72209,6 +72209,287 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090047-single-to-multi-sub-closure-s7-fix2",
+      "utc": "2026-12-09T00:47:19Z",
+      "departure": "multi-node",
+      "departure_commit": "201d47a1306a716505f713a1fc86af3ed655adb1",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120905_서브_배달_클로저_파생_잔재은퇴 승인 전사 · 단계 7 후속 = multi-node 공통층 재동기화(s7-fix 2차) · push 는 HITL ④ 별도 · 게이트 원자 plan_26120909_46_44_서브_배달_클로저_멀티_공통층_sync_s7후속2 · 2026-12-08T21:53:24Z)",
+      "approved_utc": "2026-12-08T21:53:24Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 0109d8fed622(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-audit/Cargo.lock",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — hint-publisher 의 role-contract 의존을 policy-audit 잠금 파일에 기록 · sub-closure/s7-fix [single-node@13f17036]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_allowlist.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_exec_map.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/repo_input.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/turn_budget.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/consumers.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/contract/types.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust-main/checks/turn_budget_schema_cap.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/campaign_read_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/classify_cell_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/sweep_repeats_cases.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/rust/src/evidence/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/agent_card_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/node_identity_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/renew_loop_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_card_contract.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_card_contract.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_card_contract.validate.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/agent_card_contract.validate.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/agent_card.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/agent_card_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/agent_card_contract.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/build_rust_packages.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/checks/fetch_sub_docs_guard.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_branches.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — 서브 형상 체크아웃에서 배달 크레이트 시험 전부 통과(agent_card_contract 의 rust-main 이전 · 시험 재배치 · 정본 ELF 바인딩) · sub-closure/s7-fix [single-node@201d47a1]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

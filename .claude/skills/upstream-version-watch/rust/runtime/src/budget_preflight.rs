@@ -830,55 +830,69 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let read = |p: &Path| std::fs::read_to_string(p).ok();
     let mn = scripts.join("multinode_serve_smoke.sh");
     let sg = scripts.join("single_serve_up.sh");
-    match read(&mn) {
-        Some(body) => {
-            ck(
-                "★R1 멀티: 선판정이 워치독 arming 과 분리돼 있다(결합하면 --no-watchdog 이 가드를 끈다)",
-                body.contains("if [ \"$BUDGET\" = \"1\" ]; then")
-                    && !body.contains("if [ \"$BUDGET\" = \"1\" ] && [ \"$WATCHDOG\" = \"1\" ]; then"),
-                "",
-            );
-            ck(
-                "★R1 멀티: 선판정 호출부가 실재한다",
-                body.contains("budget_preflight.sh\" --json"),
-                "",
-            );
-            ck(
-                "★R1 멀티: 선언 생략 경로가 원장에 남는다(탈출구가 조용하면 구멍이다)",
-                body.contains("--reason=--no-watchdog"),
-                "",
-            );
-        }
-        None => gate_cli::write_out("  [SKIP] R1 멀티 배선 앵커 — multinode_serve_smoke.sh 부재\n"),
-    }
-    match read(&sg) {
-        Some(body) => ck(
-            "★R1 싱글: 선판정 호출부가 실재한다(종전에는 선판정이 아예 없었다 — 노드 비대칭)",
-            body.contains("budget_preflight.sh"),
-            "",
-        ),
-        None => gate_cli::write_out("  [SKIP] R1 싱글 배선 앵커 — single_serve_up.sh 부재\n"),
-    }
     let rb = normpath(&scripts.join("../../adversarial-benchmark/scripts/run_bench.sh"));
-    match read(&rb) {
-        Some(body) => {
-            ck(
-                "★R3 벤치 진입 게이트의 호출부가 실재한다(종전 배선 0건)",
-                body.contains("--floor-mib") && body.contains("budget_preflight.sh"),
-                "",
-            );
-            ck(
-                "★R3 벤치 도중 선언 만료를 막는다(만료되면 워치독이 옛 규칙으로 돌아간다)",
-                body.contains("renew-budget"),
-                "",
-            );
-            ck(
-                "★R3 벤치 몫을 serve overhead 에 더하지 않는다(위상 오배정 금지)",
-                !body.contains("--overhead-mib"),
-                "",
-            );
+    // A caller this checkout does not hold (a topology or plane that does not ship it) prints one [SKIP] line per check it
+    // would have run, so the self-test always enumerates the same checks: a consumer counts PASS + SKIP against its base.
+    type Probe<'a> = (&'a str, Box<dyn Fn(&str) -> bool + 'a>);
+    let anchor_groups: Vec<(&Path, &str, Vec<Probe>)> = vec![
+        (
+            &mn,
+            "multinode_serve_smoke.sh",
+            vec![
+                (
+                    "★R1 멀티: 선판정이 워치독 arming 과 분리돼 있다(결합하면 --no-watchdog 이 가드를 끈다)",
+                    Box::new(|body: &str| {
+                        body.contains("if [ \"$BUDGET\" = \"1\" ]; then")
+                            && !body.contains("if [ \"$BUDGET\" = \"1\" ] && [ \"$WATCHDOG\" = \"1\" ]; then")
+                    }),
+                ),
+                ("★R1 멀티: 선판정 호출부가 실재한다", Box::new(|body: &str| body.contains("budget_preflight.sh\" --json"))),
+                (
+                    "★R1 멀티: 선언 생략 경로가 원장에 남는다(탈출구가 조용하면 구멍이다)",
+                    Box::new(|body: &str| body.contains("--reason=--no-watchdog")),
+                ),
+            ],
+        ),
+        (
+            &sg,
+            "single_serve_up.sh",
+            vec![(
+                "★R1 싱글: 선판정 호출부가 실재한다(종전에는 선판정이 아예 없었다 — 노드 비대칭)",
+                Box::new(|body: &str| body.contains("budget_preflight.sh")),
+            )],
+        ),
+        (
+            &rb,
+            "run_bench.sh",
+            vec![
+                (
+                    "★R3 벤치 진입 게이트의 호출부가 실재한다(종전 배선 0건)",
+                    Box::new(|body: &str| body.contains("--floor-mib") && body.contains("budget_preflight.sh")),
+                ),
+                (
+                    "★R3 벤치 도중 선언 만료를 막는다(만료되면 워치독이 옛 규칙으로 돌아간다)",
+                    Box::new(|body: &str| body.contains("renew-budget")),
+                ),
+                (
+                    "★R3 벤치 몫을 serve overhead 에 더하지 않는다(위상 오배정 금지)",
+                    Box::new(|body: &str| !body.contains("--overhead-mib")),
+                ),
+            ],
+        ),
+    ];
+    for (path, caller, probes) in anchor_groups {
+        match read(path) {
+            Some(body) => {
+                for (name, probe) in probes {
+                    ck(name, probe(&body), "");
+                }
+            }
+            None => {
+                for (name, _) in probes {
+                    gate_cli::write_out(&format!("  [SKIP] {name} — {caller} 부재\n"));
+                }
+            }
         }
-        None => gate_cli::write_out("  [SKIP] R3 배선 앵커 — run_bench.sh 부재\n"),
     }
     ck(
         "★서브 이식성: 노드 도구를 정본·런타임 두 자리에서 찾는다(한 자리만 들면 서브에서 죽는다)",
@@ -1165,17 +1179,21 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
         ),
     ];
     for (label, path, tokens) in wiring {
+        let anchor = format!("★기재 배선 앵커({label}): 선판정 호출부가 서빙 yaml 경로를 --declared-gmu-yaml 로 넘기고 기재 줄을 찍는다");
+        let negative = format!("★기재 음성대조({label}): 셸에 추출 규칙 사본이 없다(gpu-memory-utilization 을 grep 해 넘기지 않는다)");
         let Some(body) = read(path) else {
-            gate_cli::write_out(&format!("  [SKIP] 기재 배선 앵커({label}) — 호출부 부재\n"));
+            for name in [&anchor, &negative] {
+                gate_cli::write_out(&format!("  [SKIP] {name} — 호출부 부재\n"));
+            }
             continue;
         };
         ck(
-            &format!("★기재 배선 앵커({label}): 선판정 호출부가 서빙 yaml 경로를 --declared-gmu-yaml 로 넘기고 기재 줄을 찍는다"),
+            &anchor,
             tokens.iter().all(|t| body.contains(t)) && (body.contains("declared_gmu_row") || body.contains("--render")),
             "",
         );
         ck(
-            &format!("★기재 음성대조({label}): 셸에 추출 규칙 사본이 없다(gpu-memory-utilization 을 grep 해 넘기지 않는다)"),
+            &negative,
             !body.contains("_yaml_declared_gmu") && !body.contains("gpu[-_]memory[-_]utilization"),
             "",
         );

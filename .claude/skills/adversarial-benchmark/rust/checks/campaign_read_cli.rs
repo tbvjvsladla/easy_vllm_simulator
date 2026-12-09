@@ -879,68 +879,6 @@ fn skills_dir() -> PathBuf {
 }
 
 #[test]
-fn fetch_sub_docs_validates_the_runtime_before_any_remote_access() {
-    let script = skills_dir().join("upstream-version-watch/scripts/fetch_sub_docs.sh");
-    let base = scratch("fetch-guard");
-    let src = base.join("src");
-    let scripts = src.join(".claude/skills/terraforming_node/scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::copy(launcher(), scripts.join("campaign_init.sh")).unwrap();
-    let bin_dir = base.join("bin");
-    fs::create_dir_all(&bin_dir).unwrap();
-    for tool in ["ssh", "rsync"] {
-        let stub = bin_dir.join(tool);
-        fs::write(
-            &stub,
-            format!(
-                "#!/bin/sh\necho {tool} >> \"{}\"\n",
-                base.join("remote-calls").display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let run_fetch = |bin: Option<&Path>| {
-        let mut env = vec![
-            (
-                "PATH".to_string(),
-                format!("{}:/usr/bin:/bin", bin_dir.display()),
-            ),
-            ("SRC".into(), format!("{}/", src.display())),
-            ("STUB_OUT".into(), base.join("stub").display().to_string()),
-        ];
-        if let Some(b) = bin {
-            env.push(("CAMPAIGN_READ_BIN".into(), b.display().to_string()));
-        }
-        spawn("bash", &[script.display().to_string()], &env, &base, b"")
-    };
-    let ran = run_fetch(None);
-    assert_eq!(ran.status, Some(127));
-    let err = String::from_utf8_lossy(&ran.stderr);
-    assert!(
-        err.contains("[campaign_init] ERROR Rust 실행파일이 없다/실행 불가")
-            && err.contains("[fetch] ERROR 캠페인 읽기 런타임"),
-        "{err}"
-    );
-    assert!(
-        !base.join("remote-calls").exists(),
-        "no remote access after a failed availability check"
-    );
-    // a present runtime: the guard passes silently and runs no business (the script then continues on its own terms)
-    let good = recorder(&base);
-    let ran = run_fetch(Some(&good));
-    assert!(
-        !String::from_utf8_lossy(&ran.stderr).contains("캠페인 읽기 런타임"),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
-    assert!(
-        !base.join("stub.argv").exists(),
-        "validate-only started no actor"
-    );
-}
-
-#[test]
 fn broad_search_validates_the_runtime_once_before_its_first_campaign_read_and_side_effect() {
     let text =
         fs::read_to_string(skills_dir().join("adversarial-benchmark/scripts/broad_search.sh"))

@@ -90,7 +90,7 @@ exec	exit	library_access	3	차단(EXIT_BLOCKED)	fixed	-	.claude/skills/terraform
 exec	exit	check_sub_hint_equip	3	미준비·push 전송 차단(서브에서 돌고 메인이 rc 로 판정)	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:34;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	-
 exec	exit	check_sub_hint_equip	4	장착 실패	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:35	-
 exec	exit	staleness_gate	4	preflight 필요	fixed	-	.claude/skills/terraforming_node/rust-main/src/staleness_gate.rs:14	-
-exec	exit	agent_card_contract	5	카드 계약 위반	fixed	-	.claude/skills/terraforming_node/rust/src/agent_card.rs:16	-
+exec	exit	agent_card_contract	5	카드 계약 위반	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_card.rs:16	-
 exec	exit	agent_control	4	provider 실행 실패(EXIT_EXECUTION_FAILED, K06)	fixed	c21-clash-cleanup	.claude/skills/terraforming_node/rust-main/src/agent_control.rs;.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs	evs-rust-261122:h30
 exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_control.rs	-
 exec	exit	agent_control	124	provider 타임아웃(EXIT_TIMEOUT, GNU timeout 관례, K26)	fixed	c4-terraforming	.claude/skills/terraforming_node/rust-main/src/agent_control.rs;.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs	evs-rust-261122:h30

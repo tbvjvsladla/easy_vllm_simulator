@@ -2724,11 +2724,17 @@ fn _selftest_round2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, ident: &J) -> HR
     //   (multinode_serve_smoke.sh passes /proc/meminfo MemTotal) · plan_26111615 D4: the retired `.py` help text is not read.
     let skills = core::skill_dir().parent().unwrap().to_path_buf();
     let bs_src = rd(&skills.join("terraforming_node/rust/src/blackbox_session.rs"))?;
-    let runner_src = rd(&skills.join("upstream-version-watch/scripts/multinode_serve_smoke.sh"))?;
-    c.ck("★FC-15 budget_declare 의 mem_total_mib = 러너 측정 표지(선언값 아님) · floor·weights 는 그대로 · budget_blocked(자유 detail)는 종전 · 계약 원문(declare-budget --mem-total-mib help = /proc/meminfo MemTotal) 교차대조",
+    c.ck("★FC-15 budget_declare 의 mem_total_mib = 러너 측정 표지(선언값 아님) · floor·weights 는 그대로 · budget_blocked(자유 detail)는 종전 · 계약 원문(declare-budget --mem-total-mib required int) 교차대조",
         fd.contains(&format!("mem_total_mib=124608({_MEM_TOTAL_NOTE})")) && fd.contains("floor_mib=12368 ·") && fd.contains("weights_mib=73104")
-        && fb == "mem_total_mib=124608" && bs_src.contains("store(&[\"--mem-total-mib\"]).int().required()")
-        && runner_src.contains("--mem-total-mib \"$(awk '/MemTotal:/{print int($2/1024)}' /proc/meminfo)\""));
+        && fb == "mem_total_mib=124608" && bs_src.contains("store(&[\"--mem-total-mib\"]).int().required()"));
+    // the runner is a main-only input (a1 REL_SMOKE_MULTI): a sub checkout does not hold it, every other checkout must
+    let checkout = skills.parent().and_then(Path::parent).unwrap_or(&skills).to_path_buf();
+    let runner = checkout.join(crate::artifacts::REL_SMOKE_MULTI);
+    if runner.is_file() || !role_contract::checkout::checkout_is_sub(&checkout) {
+        let runner_src = rd(&runner)?;
+        c.ck("★FC-15 러너 = /proc/meminfo MemTotal 측정값을 --mem-total-mib 로 넘긴다(메인 전용 러너 교차대조)",
+            runner_src.contains("--mem-total-mib \"$(awk '/MemTotal:/{print int($2/1024)}' /proc/meminfo)\""));
+    }
     c.ck("★F4 라벨 없는 워치독 budget_rejected(창 닫힘 직전) = 열린 창에 귀속 · 행 라벨 None · 출처 watchdog.jsonl",
         tl.iter().any(|r| eqs(&r["kind"], "budget_rejected") && eqs(&r["utc"], "2026-01-02T03:10:00Z") && r["label"].is_null()
             && has(&r["detail"], "라벨 없음 → smoke-c1-a 선언 창 귀속") && has(&r["source"], "watchdog.jsonl")));
