@@ -941,7 +941,7 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
 
     // "no fabricated HW": the deliverable assembly (`build_context`) raises KeyError on a missing manifest HW fact.
     let resolved = tmp3.path().join("resolved.json");
-    write(&resolved, "{\"vllm_version\": \"0.25.1\", \"torch\": {\"pin\": \"2.9.0\"}, \"ngc_base\": {\"tag\": \"26.05-py3\", \"cuda_version\": \"13.2\"}, \"build_track\": {\"decision\": \"wheel\"}, \"wheel\": {\"cuda\": \"132\", \"manylinux\": \"2_31\"}}")?;
+    write(&resolved, "{\"vllm_version\": \"0.25.1\", \"torch\": {\"pin\": \"2.9.0\"}, \"ngc_base\": {\"tag\": \"26.05-py3\", \"cuda_version\": \"13.2\"}, \"build_track\": {\"decision\": \"wheel\"}, \"wheel\": {\"cuda\": \"132\", \"manylinux\": \"2_31\", \"asset_name\": \"vllm-0.25.1+cu132-cp38-abi3-2_31_aarch64.whl\"}}")?;
     let template = tmp3.path().join("probe.template");
     write(&template, "ARCH={{CPU_ARCH}}\n")?;
     let (r, tp) = (ps(&resolved), ps(&template));
