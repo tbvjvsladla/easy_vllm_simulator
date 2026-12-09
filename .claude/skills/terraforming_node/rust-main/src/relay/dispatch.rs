@@ -1531,6 +1531,16 @@ fn append_c22_live_probe(request: &mut V) -> Res<()> {
     Ok(())
 }
 
+/// Record the spawned runner process in the durable reservation of `snapshot` and save it. Returns the revision now on
+/// disk, which the caller's in-memory ledger must adopt before its own next save.
+fn save_runner_process(lp: &str, snapshot: &mut StoredJson, rec: &V) -> Res<V> {
+    if let Some(inf) = pv::get_mut(snapshot, "inflight") {
+        set(inf, super::cell_flow::RUNNER_PROCESS_KEY, rec.clone());
+    }
+    save_ledger(lp, snapshot)?;
+    Ok(g(snapshot, "revision").clone())
+}
+
 pub fn run_attempt_once(
     a: &mut Args,
     doc: &mut StoredJson,
@@ -1839,23 +1849,30 @@ pub fn run_attempt_once(
     // The runner process is recorded (pid + /proc start ticks) in the durable reservation before the wait, so a later
     // supervisor can tell a running runner from a gone one; the wait itself is the observed exit (rotation guard).
     let spawned: std::rc::Rc<std::cell::RefCell<Option<V>>> = Default::default();
+    // The side save bumps the ledger revision on disk; the in-memory ledger must adopt that revision or its own later
+    // save is refused as stale (2026-12-09 live: the first sub cell dispatch ended in "stale ledger revision").
+    let saved_revision: std::rc::Rc<std::cell::RefCell<Option<V>>> = Default::default();
     let on_spawn = {
         let spawned = spawned.clone();
+        let saved_revision = saved_revision.clone();
         let mut durable = doc.clone();
         let lp = lp.to_string();
         Box::new(move |pid: u32| {
             let rec = super::cell_flow::runner_process(pid, super::cell_flow::proc_start_ticks(pid));
-            if let Some(inf) = pv::get_mut(&mut durable, "inflight") {
-                set(inf, super::cell_flow::RUNNER_PROCESS_KEY, rec.clone());
-            }
-            if save_ledger(&lp, &mut durable).is_err() {
-                warn("[relay] ⚠ runner process record was not saved — the rotation guard will treat this exit as unknown");
+            match save_runner_process(&lp, &mut durable, &rec) {
+                Ok(rev) => *saved_revision.borrow_mut() = Some(rev),
+                Err(_) => warn(
+                    "[relay] ⚠ runner process record was not saved — the rotation guard will treat this exit as unknown",
+                ),
             }
             *spawned.borrow_mut() = Some(rec);
         })
     };
     let out = run_observed(&argv, None, on_spawn)
         .map_err(|e| tb(&crate::pathfmt::os_error(&e, "bash")))?;
+    if let Some(rev) = saved_revision.borrow().clone() {
+        set(doc, "revision", rev);
+    }
     if let Some(inf) = pv::get_mut(doc, "inflight") {
         if let Some(rec) = spawned.borrow().clone() {
             set(inf, super::cell_flow::RUNNER_PROCESS_KEY, rec);
@@ -2952,6 +2969,24 @@ fn sleep_s(v: &V) {
 mod tests {
     use super::*;
     use crate::pyhelp::shlex_split;
+
+    #[test]
+    fn runner_process_side_save_leaves_the_in_memory_ledger_saveable() {
+        let dir = std::env::temp_dir().join(format!("relay-rev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lp = dir.join("ctx.json").to_string_lossy().into_owned();
+        let mut doc = load_ledger(&lp).unwrap();
+        set(&mut doc, "inflight", obj(vec![("attempt", pv::i(1))]));
+        save_ledger(&lp, &mut doc).unwrap();
+        let mut snapshot = doc.clone();
+        let rec = obj(vec![("pid", pv::i(4242))]);
+        let rev = save_runner_process(&lp, &mut snapshot, &rec).unwrap();
+        // ★ the defect: without adopting the side save's revision the caller's save is refused as stale.
+        assert!(save_ledger(&lp, &mut doc.clone()).is_err());
+        set(&mut doc, "revision", rev);
+        save_ledger(&lp, &mut doc).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn c22_live_task_supplies_only_the_exact_positive_command() {
