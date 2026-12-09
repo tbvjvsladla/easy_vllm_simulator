@@ -72689,6 +72689,29 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090541-single-to-multi-v035-e2e-fixture",
+      "utc": "2026-12-09T05:41:52Z",
+      "departure": "multi-node",
+      "departure_commit": "e4fd59a80143713d07f04892006470684b9c2e4a",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수\" (plan_26120817_런타임_하드코딩_폴백_교정 승인 전사 · 단계 7 공통층 sync · HITL ③ \"확인 — S4 진행 (권장)\" 재확인 · push 는 HITL ④ 별도 · 게이트 원자 plan_26120914_v035_하네스교정_멀티_공통층_sync · 2026-12-08T08:36:38Z)",
+      "approved_utc": "2026-12-08T08:36:38Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 f5a4680eb11d(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_tf.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 후속) — f5a4680e 가 resolved.wheel.asset_name 을 요구하므로 wheel 트랙 production-claim 픽스처 2건(support.rs 0.18.0 · claims_tf.rs 0.25.1)에 asset_name 추가 · verify_distribution production_claim_predicates 회복 [single-node@e4fd59a8]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/support.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120817 단계 6 후속) — f5a4680e 가 resolved.wheel.asset_name 을 요구하므로 wheel 트랙 production-claim 픽스처 2건(support.rs 0.18.0 · claims_tf.rs 0.25.1)에 asset_name 추가 · verify_distribution production_claim_predicates 회복 [single-node@e4fd59a8]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

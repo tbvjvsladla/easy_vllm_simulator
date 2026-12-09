@@ -550,7 +550,7 @@ pub fn rendered(kind: &str) -> R<String> {
     // track otherwise — plus the `requirements` record regen writes (no ray declared, so the ledger's ray entry is rendered).
     let resolved = tmp.path().join("resolved.json");
     let fixture = if kind == "dockerfile" {
-        r#"{"vllm_version": "0.18.0", "torch": {"pin": "2.10.0"}, "ngc_base": {"tag": "26.01-py3", "cuda_version": "13.1.1.006"}, "build_track": {"decision": "wheel"}, "source_build": {"torch_cuda_arch": "12.1a"}, "wheel": {"cuda": "130", "manylinux": "manylinux_2_35"}, "requirements": {"declared_ray": null}}"#
+        r#"{"vllm_version": "0.18.0", "torch": {"pin": "2.10.0"}, "ngc_base": {"tag": "26.01-py3", "cuda_version": "13.1.1.006"}, "build_track": {"decision": "wheel"}, "source_build": {"torch_cuda_arch": "12.1a"}, "wheel": {"cuda": "130", "manylinux": "manylinux_2_35", "asset_name": "vllm-0.18.0+cu130-cp38-abi3-manylinux_2_35_aarch64.whl"}, "requirements": {"declared_ray": null}}"#
     } else {
         r#"{"vllm_version": "0.26.0", "torch": {"pin": "2.11.0"}, "ngc_base": {"tag": "26.05-py3", "cuda_version": "13.2.1.009"}, "build_track": {"decision": "source-build"}, "source_build": {"torch_cuda_arch": "12.1a"}, "wheel": {"cuda": "129", "manylinux": "manylinux_2_28"}, "requirements": {"declared_ray": null}}"#
     };
