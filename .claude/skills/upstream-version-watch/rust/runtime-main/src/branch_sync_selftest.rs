@@ -29,7 +29,7 @@ const CAMPAIGN_INIT: &str = ".claude/skills/terraforming_node/scripts/campaign_i
 /// and its Rust source (the guard's anchor; a compiled binary cannot be mutated in place).
 const RENDER: &str = ".claude/skills/terraforming_node/scripts/render_sub_env.sh";
 const RENDER_RS: &str = ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs";
-const TERRAFORMING_BIN_REL: &str = ".claude/skills/terraforming_node/rust/target/release";
+const TERRAFORMING_BIN_REL: &str = ".claude/skills/terraforming_node/rust-main/target/release";
 /// The gate launcher sync_branches.sh calls, and its node-built ELF (crate .claude/rust/policy-gate).
 const GATE_SH: &str = ".claude/policies/runtime/completion_gate.sh";
 const GATE_ELF_REL: &str = ".claude/rust/policy-gate/target/release/completion_gate";
@@ -1155,9 +1155,9 @@ pub fn run(argv0: Option<String>, args: &[String]) -> i32 {
             return 1;
         }
     }
-    let ledger_elf = real.join(RUNTIME_REL).join("target/release/layer_ledger");
+    let ledger_elf = real.join(RUNTIME_MAIN_REL).join("target/release/layer_ledger");
     if !ledger_elf.is_file() {
-        eprintln!("[selftest_branch_sync] FAIL: 판정기 ELF 부재: {} — upstream runtime 을 release 빌드한다(Python 폴백 ✗)", ledger_elf.display());
+        eprintln!("[selftest_branch_sync] FAIL: 판정기 ELF 부재: {} — upstream runtime-main 을 release 빌드한다(Python 폴백 ✗)", ledger_elf.display());
         return 1;
     }
     type Test = fn(&Path) -> R<()>;

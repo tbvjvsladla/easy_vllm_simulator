@@ -72174,6 +72174,41 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090018-single-to-multi-sub-closure-s7-fix",
+      "utc": "2026-12-09T00:18:37Z",
+      "departure": "multi-node",
+      "departure_commit": "0109d8fed62243f1b4620f9213d3c1728f03fdb3",
+      "approved_by": "user: 대화 세션 발화 전사 \"서명하고 착수 (권장)\" (plan_26120905_서브_배달_클로저_파생_잔재은퇴 승인 전사 · 단계 7 후속 = multi-node 공통층 재동기화(s7-fix) · push 는 HITL ④ 별도 · 게이트 원자 plan_26120909_서브_배달_클로저_멀티_공통층_sync_s7후속 · 2026-12-08T21:53:24Z)",
+      "approved_utc": "2026-12-08T21:53:24Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 ee80dfd9687f(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime-main/src/branch_sync_selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — terraforming rust-main·upstream runtime-main 정본 ELF 바인딩(분리 전 낡은 ELF 침묵 실행 제거) · sub-closure/s7-fix [single-node@0109d8fe]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — retirement scan 이 RepoInput::main_only 선언 줄을 선언으로 읽음 · sub-closure/s7-fix [single-node@e356d5cc]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — retirement scan 이 RepoInput::main_only 선언 줄을 선언으로 읽음 · sub-closure/s7-fix [single-node@e356d5cc]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120905 단계 7 후속) — terraforming rust-main·upstream runtime-main 정본 ELF 바인딩(분리 전 낡은 ELF 침묵 실행 제거) · sub-closure/s7-fix [single-node@0109d8fe]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

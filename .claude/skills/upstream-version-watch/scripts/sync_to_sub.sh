@@ -1433,9 +1433,11 @@ prepare_transactional_source() {
     if [ "${EASY_VLLM_UPSTREAM_RUNTIME_ROOT+set}" != set ]; then
         export EASY_VLLM_UPSTREAM_RUNTIME_ROOT="${CANONICAL_SRC%/}/.claude/skills/upstream-version-watch/rust/runtime"
     fi
-    #   terraforming_node 런처(render_sub_env.sh 등)도 같은 규칙: 정본 트리의 terraforming_node/rust ELF 를 실행 경계에 바인딩한다.
+    #   terraforming_node 런처도 같은 규칙: 이 스크립트가 사본에서 부르는 런처(render_sub_env.sh)의 크레이트 = rust-main(main 평면)
+    #   의 정본 ELF 를 바인딩한다. check_sub_hint_equip.sh 는 서브에서 돌므로 이 바인딩과 무관하다. 크레이트 분할(plan_26120905 X3)
+    #   뒤에도 rust/ 를 가리키던 바인딩은 rust/target 에 남은 분할 전 render ELF 를 조용히 실행했다(main 평면 크레이트 배달 · 2026-12-09).
     if [ "${TERRAFORMING_BIN_DIR+set}" != set ]; then
-        export TERRAFORMING_BIN_DIR="${CANONICAL_SRC%/}/.claude/skills/terraforming_node/rust/target/release"
+        export TERRAFORMING_BIN_DIR="${CANONICAL_SRC%/}/.claude/skills/terraforming_node/rust-main/target/release"
     fi
     RENDER="$SRC.claude/skills/terraforming_node/scripts/render_sub_env.sh"
     ROLE_CONTRACT="$SRC.claude/skills/terraforming_node/scripts/node_role_contract.sh"
