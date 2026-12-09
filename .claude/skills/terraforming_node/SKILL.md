@@ -216,7 +216,7 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 
 - 배달 크레이트가 읽는 저장소 입력은 손 목록이 아니라 **소스에서 파생**한다(plan_26120905 X2). 읽는 자리가 `RepoInput::runtime`(배달) 또는 `RepoInput::main_only`(메인 단독)로 선언하고, 렌더가 배달 크레이트를 토큰 스캔해 선언·`include_str!` 대상을 배달 집합에 넣는다. 선언 없이 서브 트리에 없는 추적 경로 리터럴을 쓰면 렌더가 침묵 누락으로 fail-closed 한다(허용목록 ✗ · 메인 전용 코드는 `plane = "main"` 크레이트로 옮긴다).
 - `scan_node.sh`의 설치 방식 입력과 읽기 전용 방식 해소 명령은 [onboarding](references/install/onboarding.md#설치-빌드-방식)을 따른다.
-- 서브 배달에는 `.py` 가 없다. 하네스 프로그램은 `.sh` 런처 + 그것을 빌드하는 Rust 크레이트 **소스**(경로 의존 폐포 포함 · `target/` 제외)로만 가고, 서브가 배달된 `build_rust_packages.sh`·adversarial-benchmark `build_rust.sh` 로 자기 아키텍처용 ELF 를 빌드한다. 런타임블럭 복제는 추적 `.py` 를 건너뛴다.
+- 서브 배달에는 `.py` 가 없다. 하네스 프로그램은 `.sh` 런처 + 그것을 빌드하는 Rust 크레이트 **소스**(경로 의존 폐포 포함 · `target/` 제외)로만 가고, 서브가 배달된 `build_rust_packages.sh`·adversarial-benchmark `build_rust.sh` 로 자기 아키텍처용 ELF 를 빌드한다. 배달이 crate 소스를 바꾸면 그 빌드는 메인 `sync_to_sub.sh --apply` 가 거래 마감 직후 서브에서 `--offline` 으로 부른다(실패 exit 14 · 배달은 남는다 · `references/install/rust_runtime.md` §서브와 다른 PC 배포). 런타임블럭 복제는 추적 `.py` 를 건너뛴다.
 
 ## 5. 금지
 

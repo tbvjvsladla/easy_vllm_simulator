@@ -175,7 +175,9 @@ single 서브(sub_mode `a2a-agent`)는 **자기가 잰 셀을 스스로 hint 태
 terraforming 실행체를 나르지 않으므로(소스만 · `target/` ✗) 옛 실행체는 `--push-transport`·`--narrow-env-mode` 를 모르고 push 주소도
 고정하지 않는다. 그래서 재빌드가 먼저다.
 
-1. 서브 재빌드, `bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh`(배달된 소스의 locked release 빌드).
+1. 서브 재빌드. 배달이 crate 소스를 바꿨으면 `sync_to_sub.sh --apply` 가 거래 마감 직후 이미 돌렸고(`[sync] sub-rebuild: 완료` ·
+   그 뒤 push 전송을 새 실행체로 다시 판정한다), 그 줄이 없거나 실패(exit 14)면 서브가
+   `bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh --offline`(배달된 소스의 locked release 빌드)을 직접 돌린다.
 2. S1 재장착, `bash .claude/skills/terraforming_node/scripts/check_sub_hint_equip.sh --clone --remote-url <자격 없는 https URL>`(멱등 · 이미
    장착된 클론은 push 주소만 고정 · `{"equip": "clone", "result": "already"}`).
 3. `.env` 교정, `check_sub_hint_equip.sh --narrow-env-mode --sub-workspace-shared <메인 판정>`. 메인 판정은 메인이 로컬에서 낸

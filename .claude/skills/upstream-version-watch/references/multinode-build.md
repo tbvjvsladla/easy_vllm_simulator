@@ -73,6 +73,8 @@
   `[sync] push-transport(<t>)`(서브 hint 클론 push 전송 · ray-worker 는 `not_applicable`)를 적는다. push 전송 차단은
   배달 거래를 마감한 뒤 **exit 13** 으로 끝난다 — 배달된 내용은 남고, 이것은 실패가 아니라 정상 차단이다(서브 재빌드 뒤 재장착 ·
   terraforming_node §2.5.1). 우회하지 않는다.
+  배달이 Rust crate 소스를 바꿨으면 거래 마감 뒤 서브에서 그 서브가 받는 빌드를 `--offline` 으로 돌리고(`[sync] sub-rebuild` · 바뀐 crate 는
+  배달 직전 checksum 대조에서 파생), 실패하면 **exit 14** 로 끝난다 — 배달된 내용은 남는다. dry-run 이 실행할 빌드를 미리 보인다.
 - `scripts/multinode_serve_smoke.sh` — 스모크 합격 기준은 **생성 실재**다(2026-08-22 · W-10): `content` 비었고 `reasoning` 만 있으면
   PASS 하지 않고 파서를 우회한 `/v1/completions` 로 확증한다. 통과 로그는 언제나 증거원을 밝힌다
   (`evidence=chat.content` \| `v1.completions`). 완화 탈출구 `SMOKE_ALLOW_REASONING_ONLY=1` 은 쓰면 로그에 크게 남는다.

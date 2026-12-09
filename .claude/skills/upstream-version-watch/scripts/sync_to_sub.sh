@@ -8,7 +8,7 @@
 # 흐름:
 #   B0 멱등 self-bootstrap — 서브 .git 부재 시: git init + base(.gitignore) 커밋 + multi·single 브랜치 생성,
 #                            그리고 multi 브랜치 초기 전체 배달(+커밋). single=base(dormant). **첫 init=HITL(--apply)**.
-#   B1 per-branch 증분(--branch) — 원격 0 확증(M1-①) → dirty 체크(fail-closed) → checkout → render → rsync(빌드+오버레이) → 체크섬 → env-mode 관측·push 전송 판정(#2b·M1-②) → [sync] 커밋. push 전송 차단은 거래 마감 뒤 exit 13.
+#   B1 per-branch 증분(--branch) — 원격 0 확증(M1-①) → dirty 체크(fail-closed) → checkout → render → rsync(빌드+오버레이) → 체크섬 → env-mode 관측·push 전송 판정(#2b·M1-②) → [sync] 커밋 → (거래 마감 뒤) 배달이 Rust crate 소스를 바꿨으면 서브 재빌드(M1-③). push 전송 차단은 exit 13 · 재빌드 실패는 exit 14.
 #        겹침 = main-canonical(sub-yields). 서브 [improve] history 는 git 에 잔존.
 #   single 확장 게이트(D12 Gap B) — 판정은 `node_role_contract.py … --field delivery_plane`(단일 소유자)가 한다.
 #        single 의 sub_mode=a2a-agent → **dormant(빌드킷 배달 skip)** · multi 의 sub 만 ray-worker → active.
@@ -2451,6 +2451,7 @@ if [ "$MODE" = "dryrun" ]; then
                 preview_source_port_payload "$t"
             fi
             echo "    오버레이 미리보기(가산 — 삭제 없음):"; deliver_overlay "$t" 1 | sed 's/^/      /' | preview_lines || true
+            plan_sub_rebuild "$t" 1 || echo "  [$t] ⚠ 위 FAIL(sub-rebuild) — --apply 는 같은 사유로 배달 전에 중단한다."
             # 토폴로지-aware 은퇴 미리보기(2026-09-11) — 무엇을 지울지는 apply 전에 **전량** 보인다.
             retire_runtime_block_residue "$t" 1 || true
         done
@@ -2574,7 +2575,7 @@ observe_sub_env_mode() {  # $1=topology · 관측과 기록만
 #   sub_mode 를 정하지 못하면 차단이다(fail-closed). 막을 타겟은 PUSH_TRANSPORT_BLOCKED 에 모으고, 비-0 종료는 이 스크립트
 #   끝에서 거래를 마감한 뒤 PUSH_TRANSPORT_EXIT 로 낸다(h91) — 배달된 내용은 남는다. 도구의 stdout 은 싣지 않는다(rc 로만 판정).
 PUSH_TRANSPORT_EXIT=13
-PUSH_TRANSPORT_GUIDE="정상 차단 — 서브 재빌드(build_rust_packages.sh) 뒤 재장착(§2.5.1)"
+PUSH_TRANSPORT_GUIDE="정상 차단 — 서브 ELF 가 배달 소스보다 낡았으면 재빌드(이 배달이 Rust 소스를 바꿨다면 거래 마감 뒤 sub-rebuild 가 이미 돌린다) 뒤 재장착(§2.5.1)"
 PUSH_TRANSPORT_BLOCKED=()
 check_sub_push_transport() {  # $1=topology · 판정과 기록만(동기화를 끝내는 것은 스크립트 끝)
     local t="$1" mode="" rc=0
@@ -2596,6 +2597,79 @@ check_sub_push_transport() {  # $1=topology · 판정과 기록만(동기화를 
         echo "[sync] push-transport($t): blocked (rc=$rc) — $PUSH_TRANSPORT_GUIDE"
         PUSH_TRANSPORT_BLOCKED+=("$t")
     fi
+}
+#
+# M1-③ 배달 직후 서브 Rust 재빌드(camp-26120915 · 사용자 결정: "sync_to_sub 가 배달 직후 실행").
+#   서브의 ELF 는 서브가 배달받은 소스로 스스로 빌드한다(terraforming_node SKILL.md §2.5.2). 그런데 오버레이가 crate 소스를
+#   바꾼 뒤 재빌드를 부르는 자리가 없어, 서브는 옛 ELF 로 새 런처·새 스킬 문서를 돌렸다(낡은 ELF 바인딩).
+#   ① 무엇이 바뀌었나: 배달 직전 오버레이를 --checksum dry-run 으로 대조해 내용이 달라질 파일을 얻고, 그 파일을 품은 crate
+#      루트(스테이징에서 가장 가까운 Cargo.toml)를 모은다. crate 목록을 손으로 적지 않는다.
+#   ② 어느 빌드를: 이 서브가 받는 빌드 평면만 — 스테이징에 배달되는 빌드 스크립트, 그리고 업무 패키지 빌드는 tool_plane 이
+#      비지 않은 서브만(rust_runtime.md: 런타임 스킬 0종 ray-worker 에는 적용되지 않는다 · 판정은 node_role_contract).
+#      두 스크립트는 받은 crate 만 빌드하고 cargo 는 바뀌지 않은 crate 를 다시 컴파일하지 않는다.
+#   ③ 언제: 배달 거래를 마감한 뒤(finalize) 서브에서 `--offline` 으로 — 빌드 실패가 배달을 롤백하지 않는다(배달된 소스가 곧
+#      재시도의 입력이다). 실패는 크게 알리고 비-0(14)으로 끝낸다. dry-run 은 실행할 재빌드를 미리 보인다.
+SUB_BUILD_B=".claude/skills/adversarial-benchmark/scripts/build_rust.sh"
+SUB_BUILD_PACKAGES=".claude/skills/terraforming_node/scripts/build_rust_packages.sh"
+SUB_REBUILD_SCRIPTS=()
+SUB_REBUILD_FAILED=""
+overlay_changed_crates() {  # $1=topology → stdout=내용이 바뀔 파일을 품은 crate 루트(정렬·유일) · rc 9=대조 실패
+    local st out; st="$(staging_dir "$1")"
+    [ -d "$st" ] || return 0
+    out="$(rsync -az --checksum --dry-run --out-format='%i %n' "${OVERLAY_EXCLUDES[@]}" -e "$SSH_RSH" "$st/" "$SUB_HOST:$DEST")" \
+        || return 9
+    printf '%s\n' "$out" | awk '$1 ~ /^[<>]f/ { sub(/^[^ ]+ /, ""); print }' | while IFS= read -r rel; do
+        d="$(dirname -- "$rel")"
+        while [ "$d" != "." ] && [ "$d" != "/" ]; do
+            if [ -f "$st/$d/Cargo.toml" ]; then echo "$d"; break; fi
+            d="$(dirname -- "$d")"
+        done
+    done | LC_ALL=C sort -u
+}
+sub_rebuild_scripts() {  # $1=topology → stdout=이 서브가 받는 빌드 스크립트(빌드 순서 B → 패키지) · rc 9=tool_plane 미해소
+    local st tp; st="$(staging_dir "$1")"
+    [ -f "$st/$SUB_BUILD_B" ] && echo "$SUB_BUILD_B"
+    if [ -f "$st/$SUB_BUILD_PACKAGES" ]; then
+        tp="$("$ROLE_CONTRACT" evaluate --manifest "${SRC%/}/output/$1/manifest.yaml" --topology "$1" \
+                --field tool_plane --format value 2>/dev/null)" || return 9
+        [ -z "$(printf '%s' "$tp" | tr -cd '[:alnum:]-')" ] || echo "$SUB_BUILD_PACKAGES"
+    fi
+    return 0
+}
+plan_sub_rebuild() {  # $1=topology $2=dry(0/1) → 0 · 9(판독 실패 — 재빌드 여부를 모르면 배달하지 않는다)
+    local t="$1" crates scripts
+    crates="$(overlay_changed_crates "$t")" \
+        || { echo "[sync] FAIL(sub-rebuild): 오버레이 변경 대조 실패($t) — 재빌드 필요 여부를 정할 수 없다(fail-closed)" >&2; return 9; }
+    if [ -z "$crates" ]; then
+        echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate 소스 0 — 재빌드 없음"
+        return 0
+    fi
+    scripts="$(sub_rebuild_scripts "$t")" \
+        || { echo "[sync] FAIL(sub-rebuild): tool_plane 미해소($t) — 서브가 받는 빌드 평면을 정할 수 없다(fail-closed)" >&2; return 9; }
+    echo "[sync] [$t] sub-rebuild: 이 배달이 바꾸는 Rust crate $(printf '%s\n' "$crates" | wc -l)개 — $(printf '%s' "$crates" | tr '\n' ' ')"
+    if [ -z "$scripts" ]; then
+        echo "[sync] [$t] sub-rebuild: 이 서브가 받는 빌드 평면이 없다 — 재빌드 없음"
+        return 0
+    fi
+    if [ "$2" = "1" ]; then
+        echo "    → --apply 는 배달 거래 마감 뒤 서브에서 실행한다: $(printf '%s --offline; ' $scripts)실패 = exit 14(배달 내용은 남는다)"
+        return 0
+    fi
+    mapfile -t SUB_REBUILD_SCRIPTS <<<"$scripts"
+}
+run_sub_rebuild() {  # → 0 · 1(첫 실패에서 멈추고 SUB_REBUILD_FAILED 에 적는다)
+    [ ${#SUB_REBUILD_SCRIPTS[@]} -gt 0 ] || return 0
+    local s rc
+    for s in "${SUB_REBUILD_SCRIPTS[@]}"; do
+        echo "[sync] sub-rebuild: 서브에서 bash $s --offline"
+        rc=0; sub_run "bash '$s' --offline" </dev/null || rc=$?
+        if [ "$rc" != "0" ]; then
+            SUB_REBUILD_FAILED="$s rc=$rc"
+            echo "[sync] FAIL(sub-rebuild): $SUB_REBUILD_FAILED — 서브 ELF 가 배달된 소스보다 낡았다" >&2
+            return 1
+        fi
+    done
+    echo "[sync] sub-rebuild: 완료 — 서브 ELF 를 배달된 소스로 다시 빌드했다(${SUB_REBUILD_SCRIPTS[*]})"
 }
 
 # ── B0 멱등 self-bootstrap (서브 .git 부재 시) ──
@@ -2705,6 +2779,8 @@ for t in "${TARGETS[@]}"; do
         # 파생 payload 는 rsync 뒤에 온다 — 판정 권위인 PROVENANCE.json 이 먼저 서브에 있어야 한다.
         deliver_source_port_payload "$t" || { echo "[sync] FAIL: source-port payload 배달 실패($t)"; exit 2; }
     fi
+    # 배달 직전에 대조한다 — 배달 뒤에는 차이가 사라져 무엇이 바뀌었는지 알 수 없다(M1-③).
+    plan_sub_rebuild "$t" 0 || { echo "[sync] FAIL: sub-rebuild 계획 판독 실패($t) — 배달 전 중단"; exit 9; }
     deliver_overlay "$t" 0
     echo "[sync] 체크섬 검증($t)..."; verify_checksums "$t" "$SKIP_BUILDKIT" || { echo "[sync] FAIL: 체크섬 불일치($t)"; exit 2; }
     # (3b) 배달 뒤 관측·판정 — 둘 다 여기서 끝내지 않는다(#2b · M1-② · 종료는 거래 마감 뒤).
@@ -2745,8 +2821,19 @@ sub_run "git checkout -q $REST_BRANCH" >/dev/null 2>&1 \
     || { echo "[sync] FAIL: 최종 $REST_BRANCH branch 복귀 실패" >&2; exit 8; }
 finalize_remote_transactions
 echo "[sync] 완료. (현재 서브 브랜치: $(sub_branch_current))"
+# M1-③ 재빌드는 거래 마감 뒤에 돈다 — 실패해도 배달은 남고(재시도 입력), 아래에서 크게 알린다. 재빌드가 성공하면 낡은 ELF 로
+#   내린 push 전송 차단(옛 실행체의 usage rc 2)은 새 ELF 로 한 번 다시 판정한다 — 판정만 하고 장착은 하지 않는다.
+if run_sub_rebuild && [ ${#SUB_REBUILD_SCRIPTS[@]} -gt 0 ] && [ ${#PUSH_TRANSPORT_BLOCKED[@]} -gt 0 ]; then
+    _blocked=("${PUSH_TRANSPORT_BLOCKED[@]}"); PUSH_TRANSPORT_BLOCKED=()
+    for t in "${_blocked[@]}"; do check_sub_push_transport "$t"; done
+fi
 # M1-② 의 비-0 종료는 여기서만 낸다 — 배달 거래를 마감한 뒤라 배달된 내용(재장착에 필요한 새 소스 포함)은 남는다(h91).
 if [ ${#PUSH_TRANSPORT_BLOCKED[@]} -gt 0 ]; then
     echo "[sync] STOP(PUSH_TRANSPORT_BLOCKED): ${PUSH_TRANSPORT_BLOCKED[*]} — $PUSH_TRANSPORT_GUIDE · 배달된 내용은 남았다(거래 마감 뒤 종료)." >&2
-    exit "$PUSH_TRANSPORT_EXIT"
+    [ -z "$SUB_REBUILD_FAILED" ] || echo "[sync]   (sub-rebuild 도 실패했다 — 아래 STOP)" >&2
+    [ -n "$SUB_REBUILD_FAILED" ] || exit "$PUSH_TRANSPORT_EXIT"
+fi
+if [ -n "$SUB_REBUILD_FAILED" ]; then
+    echo "[sync] STOP(SUB_REBUILD_FAILED): $SUB_REBUILD_FAILED — 서브에서 같은 스크립트를 --offline 으로 다시 돌려 원인을 고친다 · 배달된 내용은 남았다(거래 마감 뒤 종료)." >&2
+    exit 14
 fi
