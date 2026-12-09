@@ -10,6 +10,10 @@
 //!   return; the relay must record it `stale_report` and exclude it.
 //! - `harness-deficit` — an open `harness_deficit` checkpoint on a cell's identity ledger (the blocking edge then holds the
 //!   cell and its declared downstream cells).
+//! - `lite-server-failed` — a copy of a real lite raw turned into a lite ② `server_failed` verdict, for the cell-state writer
+//!   (`campaign_init --cell-set --lite-raw`) to record the served input as refused. The explorer reads only that record across
+//!   runs (its trial ledger is a write-only vault), so this is how an oscillation reaches a live `simulate`: the next
+//!   convergence on the same served input is the same failure fingerprint (`fingerprint_recurrence`).
 
 use agent_runtime_support::fingerprint::{canonical, StopReason};
 use agent_runtime_support::serde_json::{self, json, Value};
@@ -83,6 +87,22 @@ pub fn provenance_sidecar(source: &Path, utc: &str) -> Value {
         "kind": "stale-report"})
 }
 
+/// A real lite raw (`lite_raw_<config>.json`) re-marked as a lite ② `server_failed` verdict. `measured_utc` becomes the
+/// injection time so the writer sees a new event (its key), and the original measurement time stays under `injected_from`.
+pub fn lite_server_failed(raw: &Path, utc: &str) -> Result<Value, String> {
+    let text = std::fs::read_to_string(raw).map_err(|e| format!("{}: {e}", raw.display()))?;
+    let src: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", raw.display()))?;
+    if !src.is_object() {
+        return Err(format!("{} 는 lite raw 객체가 아니다", raw.display()));
+    }
+    let original = src.get("measured_utc").cloned().unwrap_or(Value::Null);
+    let mut v = mark(src, utc, &raw.display().to_string());
+    v["lite_verdict"] = json!("server_failed");
+    v["measured_utc"] = json!(utc);
+    v["injected_original_measured_utc"] = original;
+    Ok(v)
+}
+
 /// An open harness-deficit checkpoint on a cell identity ledger.
 pub fn harness_deficit(identity_ledger: &Path, cell: &str, source: &str, utc: &str) -> Result<Value, String> {
     let line = mark(
@@ -129,6 +149,25 @@ mod tests {
         assert_eq!(r["cell_identity"]["dispatch"], 1);
         std::fs::write(&l, "{\"event\":\"dispatch\",\"cell_id\":\"c1\",\"attempt\":0,\"dispatch\":1}\n").unwrap();
         assert!(stale_report(&l, "d").is_err(), "one dispatch has no previous one");
+    }
+
+    #[test]
+    fn a_lite_server_failed_raw_is_a_new_event_marked_injected() {
+        let d = dir("lite");
+        let raw = d.join("lite_raw_m.json");
+        // a passing lite raw (the verdict word comes from the owner's enum, not a literal here)
+        let pass = agent_runtime_support::serde_json::to_string(&json!({"measured_utc": "2026-12-09T07:00:00Z", "config_name": "m"}))
+            .unwrap()
+            .replacen('{', &format!("{{\"lite_verdict\":{:?},", "PASS"), 1);
+        std::fs::write(&raw, pass).unwrap();
+        let v = lite_server_failed(&raw, "2026-12-09T14:00:00Z").unwrap();
+        assert_eq!(v["lite_verdict"], "server_failed");
+        assert_eq!(v["measured_utc"], "2026-12-09T14:00:00Z");
+        assert_eq!(v["injected_original_measured_utc"], "2026-12-09T07:00:00Z");
+        assert_eq!(v["provenance"], PROVENANCE);
+        assert_eq!(v["config_name"], "m");
+        std::fs::write(&raw, "[1]").unwrap();
+        assert!(lite_server_failed(&raw, "u").is_err());
     }
 
     #[test]

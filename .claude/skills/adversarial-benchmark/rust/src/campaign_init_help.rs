@@ -232,8 +232,8 @@ writer (campaigns/<id>/ 에 바이트를 쓰는 유일한 자리):
   --authored-by NODE    --phase-set: 이 진행표를 적은 주체(서브 자기저작 vs 메인 사후 재저작 판별)
   --void-reason VOID_REASON
   --void-reason-source VOID_REASON_SOURCE
-  --lite-raw PATH       --cell-set: 이번 셀의 lite raw — lite 판정을 셀 상태에 싣고 ② 면 cap
-                        차감 1(멱등)·재발동 제안을 적는다
+  --lite-raw PATH       --cell-set: 이번 셀의 lite raw — lite 판정을 셀 상태에 싣고 ② 면 실패
+                        입력(lite_server_failed.events)·같은 실패 지문·재발동 제안을 적는다(횟수 차감 ✗)
   --reentry-decide CELL
                         재발동 제안에 대한 사람 결정 기록 · --decision --approved-by --utc
                         필수(approve 는 --route 도)
