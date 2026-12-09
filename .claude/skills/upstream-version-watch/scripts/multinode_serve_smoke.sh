@@ -28,6 +28,10 @@
 #   --no-budget   : 서빙 예산 **선언 생략**(무보호 진입 — plan_26081415 C3 탈출구).
 #                   선언 없이 로드하면 ETA 워치독이 현행 규칙 그대로 돌아 대형 로드를 사살할 수 있다.
 #                   생략 사실은 로그와 `budget_skipped` 이벤트로 **반드시** 남는다(침묵 금지).
+#   --concurrent-cell CELL : 동시 셀(campaign.yaml#concurrent_cells.<CELL>)의 한 모델로 띄운다(plan_26120919 S7). 모델 몫 선언 뒤·master
+#                   기동 전에 gmu 를 셀 몫에서 파생해(`share derive-gmu` 단일 소유) 양 노드의 지금 free 로 vLLM 기동 게이트를 먼저
+#                   계산하고, 넘으면 compose 의 serve-time 오버라이드(BASH_ENV=/serve_time_gmu.sh)로 CLI 에 얹는다. 없으면
+#                   오버라이드 변수를 지운 채 compose 를 부른다(단일 클러스터 서빙은 이전과 같은 명령·env).
 # STRICT_DROP_CACHES=1: teardown에서 양 노드 cache helper 출력/rc를 보존하고 실패 시 비0.
 # SAVE_SERVE_LOGS=1: 성공·실패에 관계없이 현재 양 노드 엔진 로그를 종료 전에 보존한다.
 # 종료코드: 0=통과/회수 완료, 2=Docker 요청 거부/미준비/스모크 실패, 3=NAS/설정 실패(7=RAM 게이트 거부 포함 시 3으로 수렴),
@@ -35,13 +39,13 @@
 set -uo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget] [--campaign-cell CELL]"
+  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget] [--campaign-cell CELL] [--concurrent-cell CELL]"
   echo "Native serving: native_multinode_serve.sh up --help"
   exit 0
 fi
 
 CONFIG="${1:?사용: multinode_serve_smoke.sh <config_name> [--build] [--keep-up] [--down] [--no-watchdog] [--no-budget]}"; shift || true
-BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0; CAMPAIGN_CELL=""
+BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0; CAMPAIGN_CELL=""; CONCURRENT_CELL=""
 case "$CONFIG" in
   --build-method|--build-method=*)
     echo "[mn] FAIL: put CONFIG first, followed by --build-method docker for Docker." >&2
@@ -69,6 +73,9 @@ while [ $# -gt 0 ]; do
     --campaign-cell)
       [[ -z "${CAMPAIGN_CELL:-}" && -n "${2:-}" && "$2" != --* ]] || { echo "[mn] FAIL: --campaign-cell requires one cell id" >&2; exit 2; }
       CAMPAIGN_CELL="$2"; shift ;;
+    --concurrent-cell)
+      [[ -z "${CONCURRENT_CELL:-}" && -n "${2:-}" && "$2" != --* ]] || { echo "[mn] FAIL: --concurrent-cell requires one cell id" >&2; exit 2; }
+      CONCURRENT_CELL="$2"; shift ;;
   esac
   shift
 done
@@ -89,6 +96,12 @@ if [ "$DOWN" = "1" ]; then
   [ "$BUILD_ONLY" = "1" ] && { echo "[mn] FAIL: --down 과 --build-only 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   [ "$BUILD" = "1" ]      && { echo "[mn] FAIL: --down 과 --build 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   WATCHDOG=0; BUDGET=0     # 내리는 경로에서는 새 워치독·새 선언을 만들지 않는다(회수만 한다).
+fi
+# master compose 의 serve-time gmu 오버라이드 env(아래 --concurrent-cell 파생에서만 값을 얹는다 · 기본 = 지운 채 부른다)
+MASTER_COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)
+if [ -n "$CONCURRENT_CELL" ] && { [ "$DOWN" = "1" ] || [ "$BUILD_ONLY" = "1" ] || [ "$BUDGET" != "1" ]; }; then
+  echo "[mn] FAIL: --concurrent-cell 은 기동 경로 전용이고 모델 몫 선언(예산)을 전제한다 — --down·--build-only·--no-budget 과 함께 쓸 수 없다." >&2
+  exit 3
 fi
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -759,7 +772,14 @@ disarm_armed_watchdogs(){
 BUDGET_LABEL="smoke-${CONFIG}"
 BUDGET_DECLARED=0
 SHARE_DECLARED=0   # 모델 몫(plan_26120919 B2) — teardown 이 같은 label(=CONFIG)로 회수한다
-budget_node_dir_main(){ printf '%s/docs/logs/%s' "$REPO" "$MAIN_NODE_ID"; }
+# 메인 노드의 블랙박스 데이터 평면(docs/logs/<node>)은 노드에 하나이고, 호스트 서비스(easy-vllm-blackbox-watchdog ·
+#   BB_EVENTS)가 설치된 **주 작업트리**에 묶인다. multi 는 주 작업트리를 single 로 둔 채 git worktree 에서 돌 수 있어서
+#   (plan_26120919 S7), `$REPO/docs/logs` 를 쓰면 워크트리 안에 두 번째 평면이 생기고 호스트 워치독은 그 선언을 못 본다
+#   (2026-12-10 실측: main budget_honored 미검출 40s · declare_not_honored). 주 작업트리 = git common dir 의 부모다 —
+#   주 작업트리에서 돌면 `$REPO` 와 같다(동작 불변). 판독 실패면 추정하지 않고 멈춘다.
+MAIN_DATA_ROOT="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && MAIN_DATA_ROOT="$(dirname "$MAIN_DATA_ROOT")"
+[ -n "$MAIN_DATA_ROOT" ] && [ -d "$MAIN_DATA_ROOT" ] || { echo "[mn] FAIL: 주 작업트리(git common dir)를 판독하지 못했다 — 메인 데이터 평면 자리를 추정하지 않는다." >&2; exit 3; }
+budget_node_dir_main(){ printf '%s/docs/logs/%s' "$MAIN_DATA_ROOT" "$MAIN_NODE_ID"; }
 budget_node_dir_sub(){  printf '%s/docs/logs/%s' "$SUB_WORK_DIR" "$SUB_NODE_ID"; }
 MAIN_RENEW_SH="$REPO/.claude/skills/terraforming_node/scripts/node_blackbox/budget_renew_loop.sh"
 SUB_RENEW_SH="$SUB_WORK_DIR/.claude/runtime/node_blackbox/budget_renew_loop.sh"
@@ -1183,6 +1203,54 @@ if [ "$BUDGET" = "1" ]; then
     teardown_serve smoke; exit 4
   fi
   SHARE_DECLARED=1
+  # ── serve-time gmu (plan_26120919 S7 · --concurrent-cell 일 때만 · master 기동 **전**) ─────────────────────────
+  #   single_serve_up 3c/7 과 같은 규칙이다: kv-cache-memory-bytes 가 있으면 vLLM 0.35 의 gmu 는 기동 게이트
+  #   (v1/worker/utils.py request_memory: free < ceil(total×gmu) 이면 ValueError)에만 쓰인다. Ray TP=2 에서는 그 게이트를
+  #   **양 노드의 워커가 각자** 자기 노드 free 로 본다 — master CLI 의 gmu 가 엔진 설정으로 slave 워커에 간다. 그래서
+  #   파생(`share derive-gmu` 단일 소유)은 메인 free 로 한 번(기록), 서브 free 로 한 번(게이트 확인만) 하고 둘 다 서야
+  #   얹는다. 셀 입력은 메인의 campaigns/ACTIVE 선언·output/multi 트리플렛(서브에는 셀 선언이 없다 — 멀티 셀은 메인
+  #   소유)이고, 서브 쪽은 서브의 MemTotal·MemAvailable 만 ssh 로 읽는다. 넘지 못하면 로드는 0초도 시작하지 않는다(exit 4).
+  if [ -z "$CONCURRENT_CELL" ]; then
+    echo "[mn] serve-time gmu: SKIPPED — 동시 셀 아님(트리플렛 yaml 값 그대로)"
+  else
+    _active="$(head -1 campaigns/ACTIVE 2>/dev/null | tr -d '[:space:]')"
+    CAMPAIGN_YAML="campaigns/${_active}/campaign.yaml"
+    if [ -z "$_active" ] || [ "$_active" = "_bootstrap" ] || [ ! -f "$CAMPAIGN_YAML" ]; then
+      echo "[mn] STOP(serve-time gmu): 활성 캠페인 선언이 없다(campaigns/ACTIVE='${_active}') — 동시 셀은 campaign.yaml#concurrent_cells 에서만 읽는다." >&2
+      teardown_serve smoke; exit 4
+    fi
+    _GMU_COMMON=(share derive-gmu --campaign "$CAMPAIGN_YAML" --cell "$CONCURRENT_CELL" --label "$CONFIG"
+                 --configs-dir output/multi/configs --envs-dir output/multi/envs
+                 --container-key MASTER_CONTAINER_NAME)
+    _FREE_MAIN="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)"
+    _FREE_SUB="$(timeout 15 $SSH -n "$SUB_HOST" "awk '/^MemAvailable:/{print int(\$2/1024)}' /proc/meminfo" 2>/dev/null || true)"
+    case "${_FREE_SUB}:${_MEMTOT_SUB:-}" in *[!0-9:]*|:*|*:)
+      echo "[mn] STOP(serve-time gmu): 서브 MemAvailable('$_FREE_SUB')·MemTotal('${_MEMTOT_SUB:-}') 판독 실패 — 서브 기동 게이트를 계산하지 못한 채 올리지 않는다." >&2
+      teardown_serve smoke; exit 4;;
+    esac
+    _GMU_OK=1
+    _gout_main="$(bash "$MAIN_SESSION_SH" "${_GMU_COMMON[@]}" --mem-total-mib "$_MEMTOT_MAIN" --free-mib "$_FREE_MAIN" \
+                   --free-source measured:proc_meminfo/MemAvailable --node-dir "$(budget_node_dir_main)" --now "$(NOW_ISO)" 2>&1)" || _GMU_OK=0
+    printf '%s\n' "$_gout_main" | sed 's/^/[mn]   gmu(main): /'
+    if [ "$_GMU_OK" = 1 ]; then
+      _gout_sub="$(bash "$MAIN_SESSION_SH" "${_GMU_COMMON[@]}" --mem-total-mib "$_MEMTOT_SUB" --free-mib "$_FREE_SUB" \
+                    --free-source measured:ssh_sub_proc_meminfo/MemAvailable 2>&1)" || _GMU_OK=0
+      printf '%s\n' "$_gout_sub" | sed 's/^/[mn]   gmu(sub · 게이트 확인): /'
+    fi
+    SERVE_TIME_GMU="$(printf '%s\n' "$_gout_main" | sed -n 's/^SERVE_TIME_GMU=\([0-9.]*\)$/\1/p' | head -1)"
+    SERVE_TIME_GMU_SOURCE="$(printf '%s\n' "$_gout_main" | sed -n 's/^SERVE_TIME_GMU_SOURCE=\(derived:[^ ]*\)$/\1/p' | head -1)"
+    _GMU_SUB="$(printf '%s\n' "${_gout_sub:-}" | sed -n 's/^SERVE_TIME_GMU=\([0-9.]*\)$/\1/p' | head -1)"
+    if [ "$_GMU_OK" != 1 ]; then
+      echo "[mn] STOP(serve-time gmu): 셀 몫이 지금 free 로 vLLM 기동 게이트를 넘지 못한다(또는 셀 입력 부재) — 로드는 **0초도 시작하지 않았다**." >&2
+      teardown_serve smoke; exit 4
+    fi
+    if [ -z "$SERVE_TIME_GMU" ] || [ -z "$SERVE_TIME_GMU_SOURCE" ] || [ "$_GMU_SUB" != "$SERVE_TIME_GMU" ]; then
+      echo "[mn] STOP(serve-time gmu): 파생 출력을 판독하지 못했거나 두 노드의 파생 gmu 가 다르다(main='$SERVE_TIME_GMU' sub='$_GMU_SUB') — 한 엔진 설정은 gmu 하나다. 값 없이 트리플렛 gmu 로 올리지 않는다." >&2
+      teardown_serve smoke; exit 4
+    fi
+    MASTER_COMPOSE_ENV+=(BASH_ENV=/serve_time_gmu.sh SERVE_TIME_GMU="$SERVE_TIME_GMU" SERVE_TIME_GMU_SOURCE="$SERVE_TIME_GMU_SOURCE")
+    echo "[mn] serve-time gmu: DONE (gpu-memory-utilization=$SERVE_TIME_GMU · gmu_source=$SERVE_TIME_GMU_SOURCE · 양 노드 기동 게이트 통과)"
+  fi
   echo "[mn] 예산 선언 완료 — 이제 로드를 개시한다(순서: declare→honored→share→up)."
   fi
 else
@@ -1197,7 +1265,7 @@ fi
 # ── Ray 클러스터 기동 (master 먼저=head, slave 합류) ──
 _SERVE_T0="$(date -u +%FT%TZ)"   # serve 진행표 착수 시각(P4 가 읽는 first_started_utc 의 원천)
 echo "[mn] master 기동(Ray head + serve)..."
-env $MOUNTVARS docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master up -d >/dev/null 2>&1
+"${MASTER_COMPOSE_ENV[@]}" $MOUNTVARS docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master up -d >/dev/null 2>&1
 echo "[mn] slave 기동(Ray worker, SSH)..."
 # ★ 2026-09-30(plan_26093000 · 멀티 라이브 발견): 이 줄은 서브 `compose up` 의 출력과 종료코드를 `/dev/null` 로 버렸다 —
 #   서브 컨테이너가 **생성조차 되지 않아도**(No such container) master 가 5분을 "Waiting for slave" 로 채운 뒤 `did not join`
