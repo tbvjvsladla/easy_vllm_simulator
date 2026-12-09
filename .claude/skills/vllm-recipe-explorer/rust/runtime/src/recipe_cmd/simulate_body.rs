@@ -1120,6 +1120,11 @@ pub fn cmd_simulate_engine(
     // plan_26111708 B L2 · L3: what the engine logs measured — the hybrid attention block size (the one-request clamp floor),
     // the last computed deployed KV ceiling (the ceiling a raise is checked against) and the Mamba cache blocks it allows.
     let mut block_tokens: Option<i64> = None;
+    // weights + non-KV overhead from the last trial that measured both. A clamped trial on vLLM 0.35.0 skips memory profiling
+    // (no usage statement, so overhead is null); neither quantity depends on the KV clamp, so a later clamp is re-sized from
+    // the run's own earlier measurement instead of stopping at Model-C (camp-26120915 qwen35-4b: trial01 8.54 + 4.04 GiB,
+    // trial03 clamped and passing, re-size refused for want of the numbers trial01 already had).
+    let mut measured_basis: Option<(f64, f64, i64)> = None;
     let mut last_max_safe: Option<i64> = None;
     let mut mamba_cap: Option<i64> = None;
     // the clamp the engine's own one-request shortfall raised to (a later formula clamp never goes back under it)
@@ -1310,7 +1315,13 @@ pub fn cmd_simulate_engine(
                 profile_field("kv_cache_tokens").to_record(),
             ),
         ]));
-        let profile = profile_of(profile);
+        let mut profile = profile_of(profile);
+        if let Some(from) = sm::carry_measured(&mut profile, &mut measured_basis, trial_number) {
+            let (w, o) = (profile.weights_gib.unwrap_or(0.0), profile.non_kv_overhead_gib.unwrap_or(0.0));
+            streams.eprint(&format!(
+                "[recipe] trial {trial_number} 은 weights/overhead 실측이 없다(클램프 트라이얼은 0.35.0 이 프로파일을 건너뛴다) → trial {from} 실측(weights {w:.2} · overhead {o:.2} GiB) 승계 · 출처 measured(trial{from:02})"
+            ));
+        }
 
         if let Some(block) = crate::vllm_log::attention_block_size(&log_text) {
             block_tokens = Some(block);
