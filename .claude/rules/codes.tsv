@@ -134,7 +134,7 @@ exec	exit	closing_sequence.sh	3	전제 실패(출발 브랜치가 운영 브랜�
 exec	exit	closing_sequence.sh	5	집행 실패(원장·증거·동기화·push · push_branches 5 를 5 로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/closing_sequence.sh:154	-
 exec	exit	single_serve_up.sh	2	단계 실패를 2 로 냄 — 1(K15) · budget_preflight 의 4 밖 비0 도 2 로 접는다(K16)	clash-pending	c24-clash-followup	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:262	evs-rust-261122:h30
 exec	exit	single_serve_up.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:51	-
-exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
+exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄) · 모델 몫 분할 불성립(share declare 거부 · vram_infeasible · 로드 전)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:294	-
 exec	exit	single_serve_up.sh	5	health 타임아웃(정리됨)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:497	-
 exec	exit	native_single_serve	0	명령 성공	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
 exec	exit	native_single_serve	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69

@@ -727,6 +727,7 @@ disarm_armed_watchdogs(){
 #     검산(2026-08-14): ckpt 159,155 ÷ tp 2 = 79,577 MiB — R0 이 손으로 넣었던 79,578 과 일치한다.
 BUDGET_LABEL="smoke-${CONFIG}"
 BUDGET_DECLARED=0
+SHARE_DECLARED=0   # 모델 몫(plan_26120919 B2) — teardown 이 같은 label(=CONFIG)로 회수한다
 budget_node_dir_main(){ printf '%s/docs/logs/%s' "$REPO" "$MAIN_NODE_ID"; }
 budget_node_dir_sub(){  printf '%s/docs/logs/%s' "$SUB_WORK_DIR" "$SUB_NODE_ID"; }
 SUB_SESSION_SH="$SUB_WORK_DIR/.claude/runtime/node_blackbox/blackbox_session.sh"  # Rust 런처(서브 · render_sub_env 배달 · 서브 빌드 ELF) — 서브에 Python ✗
@@ -781,6 +782,11 @@ teardown_serve(){
   if [ "$mode" = "standalone" ] || [ "$BUDGET_DECLARED" = "1" ]; then
     bash "$MAIN_SESSION_SH" --node-dir "$(budget_node_dir_main)" clear-budget --now "$(NOW_ISO)" 2>&1 | sed 's/^/[mn] 예산회수(main): /'
     [ -n "$SUB_NODE_ID" ] && timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID clear-budget --now $(NOW_ISO)'" 2>&1 | sed 's/^/[mn] 예산회수(sub): /'
+  fi
+  # 모델 몫 회수(plan_26120919 B2) — 이 모델(label=CONFIG)의 몫만 내린다. 공존 Ray 클러스터의 몫은 그대로다. 멱등.
+  if [ "$mode" = "standalone" ] || [ "$SHARE_DECLARED" = "1" ]; then
+    bash "$MAIN_SESSION_SH" share clear --node-dir "$(budget_node_dir_main)" --label "$CONFIG" --now "$(NOW_ISO)" 2>&1 | sed 's/^/[mn] 몫회수(main): /'
+    [ -n "$SUB_NODE_ID" ] && timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH share clear --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG --now $(NOW_ISO)'" 2>&1 | sed 's/^/[mn] 몫회수(sub): /'
   fi
   if [ "${STRICT_DROP_CACHES:-0}" = "1" ] && { [ "$cache_main_rc" != "0" ] || [ "$cache_sub_rc" != "0" ]; }; then
     echo "[mn] FAIL: cache-clear success was not observed on both nodes" >&2
@@ -1104,7 +1110,38 @@ if [ "$BUDGET" = "1" ]; then
     exit 4
   fi
   BUDGET_DECLARED=1
-  echo "[mn] 예산 선언 완료 — 이제 로드를 개시한다(순서: declare→honored→up)."
+  # ── 모델 몫 선언(노드별 carve-out · plan_26120919 B2) ─────────────────────────────────────────────
+  #   Ray 클러스터 2개가 같은 노드 쌍에 공존하면 노드마다 모델이 둘이다. 노드 선언(serve_budget.env)은 바닥 하나라
+  #   트립을 어느 모델에 귀속할지 모르고 전부 사살한다(attribution=unresolved). 그래서 노드마다 이 모델의 몫
+  #   (weights ÷ tp + kv + host_side)을 이 노드의 컨테이너 이름(main=MASTER · sub=SLAVE)으로 선언한다.
+  #   label = config 이름(셀 선언 `share declare-cell` 과 같은 귀속 단위). host_side 는 단일 소유자(share defaults)에게
+  #   묻는다. 서브는 자기 manifest 가 없을 수 있다 — 멀티는 lockstep 이라 메인 manifest 의 바닥을 출처와 함께 넘긴다
+  #   (`--mem-floor-mib/--mem-floor-source`). 분할이 서지 않으면 로드는 0초도 시작하지 않는다(exit 4 · vram_infeasible).
+  SHARE_LABEL="$CONFIG"
+  _HS_MIB="$(bash "$MAIN_SESSION_SH" share defaults --field host_side_mib 2>/dev/null || echo)"
+  _HS_SRC="$(bash "$MAIN_SESSION_SH" share defaults --field host_side_source 2>/dev/null || echo)"
+  _FLOOR_MIB="$(_mf_host_safety mem_floor_mib || true)"
+  case "${_HS_MIB}:${_FLOOR_MIB}" in *[!0-9:]*|:*|*:)
+    echo "[mn] STOP(모델 몫): host_side(share defaults='$_HS_MIB') 또는 메인 manifest host_safety.mem_floor_mib('$_FLOOR_MIB') 를 읽지 못했다 — 숫자를 여기 다시 적지 않는다." >&2
+    teardown_serve smoke; exit 4;;
+  esac
+  _SHARE_COMMON="--label $SHARE_LABEL --weights-mib $WEIGHTS_MIB --weights-source formula:check_smoke_model.resident_ckpt_mib/tp --kv-mib $KV_MIB --host-side-mib $_HS_MIB --host-side-source $_HS_SRC --ttl-s $BUDGET_TTL_S"
+  echo "[mn] 모델 몫 선언(양노드 · label=$SHARE_LABEL · weights=${WEIGHTS_MIB} kv=${KV_MIB} host_side=${_HS_MIB}MiB)..."
+  _SH_OK=1
+  out=$(bash "$MAIN_SESSION_SH" share declare --node-dir "$(budget_node_dir_main)" $_SHARE_COMMON \
+          --container "$MC" --port "$PORT" --mem-total-mib "$_MEMTOT_MAIN" --manifest "$MANIFEST_MF" --now "$(NOW_ISO)" 2>&1) || _SH_OK=0
+  printf '%s\n' "$out" | sed 's/^/[mn]   main: /'
+  if [ "$_SH_OK" = 1 ]; then
+    _MEMTOT_SUB=$(timeout 15 $SSH -n "$SUB_HOST" "awk '/MemTotal:/{print int(\$2/1024)}' /proc/meminfo" 2>/dev/null || true)
+    out=$(timeout 30 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD bash $SUB_SESSION_SH share declare --node-dir $(budget_node_dir_sub) $_SHARE_COMMON --container ${SLVC:-vllm-slave-serve-container} --mem-total-mib ${_MEMTOT_SUB:-0} --mem-floor-mib $_FLOOR_MIB --mem-floor-source declared:main-manifest/host_safety.mem_floor_mib --now $(NOW_ISO)'" 2>&1) || _SH_OK=0
+    printf '%s\n' "$out" | sed 's/^/[mn]   sub: /'
+  fi
+  if [ "$_SH_OK" != 1 ]; then
+    echo "[mn] STOP(모델 몫): 몫 분할이 서지 않았다(vram_infeasible) 또는 선언 거부 — 로드는 **0초도 시작하지 않았다**. 분할 재선언은 사람." >&2
+    teardown_serve smoke; exit 4
+  fi
+  SHARE_DECLARED=1
+  echo "[mn] 예산 선언 완료 — 이제 로드를 개시한다(순서: declare→honored→share→up)."
   fi
 else
   # 탈출구가 조용하면 탈출구가 아니라 구멍이다. 양노드에 기록을 남긴다.
@@ -1323,7 +1360,7 @@ elif [ -n "$WD_MAIN_PID" ] || [ "$BUDGET_DECLARED" = "1" ]; then
     if [ -f "$MAIN_RENEW_SH" ]; then
       reap_renew_loops master
       setsid nohup bash "$MAIN_RENEW_SH" --node-dir "$(budget_node_dir_main)" \
-             --container "$MC" --ttl-s "$BUDGET_TTL_S" \
+             --container "$MC" --ttl-s "$BUDGET_TTL_S" $([ "$SHARE_DECLARED" = 1 ] && echo "--share-label $CONFIG") \
              </dev/null >/tmp/mn_budget_renew_master.log 2>&1 & RENEW_MAIN_PID=$!
       echo "[mn]   갱신 루프(master) pid=$RENEW_MAIN_PID container=$MC (/tmp/mn_budget_renew_master.log)"
     else
@@ -1333,7 +1370,7 @@ elif [ -n "$WD_MAIN_PID" ] || [ "$BUDGET_DECLARED" = "1" ]; then
     if [ -n "$SUB_NODE_ID" ] && $SSH "$SUB_HOST" "bash -lc '[ -f $SUB_RENEW_SH ]'" 2>/dev/null; then
       reap_renew_loops slave
       # 원격 detach 는 워치독과 같은 처방(setsid + exit 0 + timeout 백스톱) — 같은 hang 함정이다.
-      RENEW_SUB_PID=$(timeout 20 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD setsid nohup bash $SUB_RENEW_SH --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --container ${SLVC:-vllm-slave-serve-container} --ttl-s $BUDGET_TTL_S </dev/null >/tmp/mn_budget_renew_slave.log 2>&1 & echo \$!; exit 0'" 2>/dev/null || true)
+      RENEW_SUB_PID=$(timeout 20 $SSH -n "$SUB_HOST" "bash -lc '$SUB_CD setsid nohup bash $SUB_RENEW_SH --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --container ${SLVC:-vllm-slave-serve-container} --ttl-s $BUDGET_TTL_S $([ "$SHARE_DECLARED" = 1 ] && echo "--share-label $CONFIG") </dev/null >/tmp/mn_budget_renew_slave.log 2>&1 & echo \$!; exit 0'" 2>/dev/null || true)
       echo "[mn]   갱신 루프(slave) pid=${RENEW_SUB_PID:-?} (원격 /tmp/mn_budget_renew_slave.log)"
     else
       echo "[mn]   ⚠ 서브에 budget_renew_loop.sh 부재 — slave 갱신 루프 생략(render_sub_env/sync_to_sub 재배달 필요)."

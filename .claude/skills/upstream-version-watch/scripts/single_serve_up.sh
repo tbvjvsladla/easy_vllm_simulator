@@ -23,7 +23,7 @@
 #   1) 통로·전제        — compose · envfile · 루트 .env · config yaml
 #      (그라운딩 백스톱 — 캠페인 안에서만 · 어떤 상태도 만들기 전 · 2026-10-01 이동)
 #   2) 모델 + RAM 게이트 — check_smoke_model(로드-전 게이트) · BUDGET_PARAMS 파생
-#   3) 예산 선언        — declare-budget (**로드 개시 전**)
+#   3) 예산 선언        — declare-budget (**로드 개시 전**) + 모델 몫 share declare(워치독 귀속 · plan_26120919 B2)
 #   4) 블랙박스 세션    — serve_start 이벤트
 #   5) compose up       — 두 env-file(루트 .env 는 마운트 변수 · config env 는 서빙 변수)
 #   6) 예산 갱신 루프   — TTL 만료로 선언이 사라지는 것을 막는다
@@ -392,6 +392,48 @@ else
   exit 2
 fi
 
+# ── 3b/7 모델 몫 선언 (plan_26120919 B2 · 로드 개시 **전**) ─────────────────────────────
+#   노드 선언(serve_budget.env)은 노드 하나에 바닥 하나다 — 한 노드에 모델이 여럿이면 워치독은 트립을 어느
+#   모델에 귀속할지 모르고 전부 사살한다(attribution=unresolved). 모델마다 몫(weights + kv + host_side)을
+#   선언해야 원인 모델만 내린다. label = config 이름(셀 선언 `share declare-cell` 과 같은 이름 — 귀속 단위).
+#   ★ 동시 셀이 이미 이 label 의 몫을 선언했고(측정 weights 가 들었을 수 있다) KV 가 이 기동의 렌더값과 같으면
+#     그 선언을 **그대로 쓴다** — 다시 쓰면 셀의 결정론 분할을 공식 추정으로 덮는다. KV 가 다르면 다시 선언한다.
+#   ★ host_side 는 단일 소유자(serve_shares::HOST_SIDE_MIB · 출처 포함)에게 묻는다 — 숫자를 여기 다시 적지 않는다.
+#   ★ 분할이 서지 않으면(Σ 몫 + mem_floor > MemTotal) 로드는 0초도 시작하지 않는다(exit 4 · vram_infeasible).
+SHARE_LABEL="$CONFIG"
+MANIFEST_SINGLE="output/single/manifest.yaml"
+if [ "$DRY" = "1" ]; then
+  echo "$TAG 3b/7 모델 몫 선언   : (dry-run) bash $SESSION_SH share declare --node-dir $NODE_DIR --label $SHARE_LABEL --container $CNAME --weights-mib $WEIGHTS_MIB --kv-mib $KV_MIB --host-side-mib <share defaults> --manifest $MANIFEST_SINGLE --port $PORT"
+else
+  _cur_share="$(bash "$SESSION_SH" share status --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --now "$(NOW_ISO)" 2>/dev/null)"
+  _cur_kv="$(printf '%s' "$_cur_share" | sed -n 's/.*"kv_mib": *\([0-9][0-9]*\).*/\1/p' | head -1)"
+  _cur_ct_ok=0
+  printf '%s' "$_cur_share" | grep -qF "\"container\": \"$CNAME\"" && _cur_ct_ok=1
+  if [ -n "$_cur_kv" ] && [ "$_cur_kv" = "$KV_MIB" ] && [ "$_cur_ct_ok" = 1 ]; then
+    echo "$TAG 3b/7 모델 몫 선언   : DONE — 셀 선언된 몫 유지(label=$SHARE_LABEL · kv=${KV_MIB}MiB 일치 · container=$CNAME)"
+  else
+    HOST_SIDE_MIB="$(bash "$SESSION_SH" share defaults --field host_side_mib 2>/dev/null || echo)"
+    HOST_SIDE_SRC="$(bash "$SESSION_SH" share defaults --field host_side_source 2>/dev/null || echo)"
+    case "$HOST_SIDE_MIB" in ''|*[!0-9]*)
+      echo "$TAG 3b/7 모델 몫 선언   : FAIL — host_side 선언값을 blackbox_session 에서 읽지 못했다(숫자를 여기 다시 적지 않는다)." >&2
+      rollback; exit 2;;
+    esac
+    if out="$(bash "$SESSION_SH" share declare --node-dir "$NODE_DIR" --label "$SHARE_LABEL" --container "$CNAME" \
+                --weights-mib "$WEIGHTS_MIB" --weights-source "formula:check_smoke_model.ckpt_mib/tp" \
+                --kv-mib "$KV_MIB" --host-side-mib "$HOST_SIDE_MIB" --host-side-source "$HOST_SIDE_SRC" \
+                --mem-total-mib "$MEM_TOTAL_MIB" --manifest "$MANIFEST_SINGLE" --ttl-s "$TTL_S" \
+                --port "$PORT" --now "$(NOW_ISO)" 2>&1)"; then
+      printf '%s\n' "$out" | sed "s/^/$TAG     /"
+      echo "$TAG 3b/7 모델 몫 선언   : DONE"
+    else
+      printf '%s\n' "$out" | sed "s/^/$TAG     /" >&2
+      echo "$TAG 3b/7 모델 몫 선언   : STOP — 몫 분할 불성립(vram_infeasible) 또는 선언 거부. 로드는 **0초도 시작하지 않았다**." >&2
+      echo "$TAG     공존 몫: bash $SESSION_SH share status --node-dir $NODE_DIR --now <ISO> · 분할 재선언은 사람." >&2
+      rollback; exit 4
+    fi
+  fi
+fi
+
 # ── 4/7 블랙박스 세션 ───────────────────────────────────────────────────────────────
 MODEL_PATH="$(awk -F': *' '/^model:/{print $2; exit}' "$CFGYAML" | tr -d '[:space:]')"
 # `--session-id` 는 blackbox_session 이 **요구**한다(선택 아님 — 2026-09-04 첫 실행에서 드러났다).
@@ -433,9 +475,10 @@ fi
 if [ "$RENEW" != "1" ]; then
   echo "$TAG 6/7 갱신 루프       : SKIPPED — --no-renew-loop 로 명시 요청됨(TTL ${TTL_S}s 뒤 선언이 만료된다)"
 elif [ "$DRY" = "1" ]; then
-  echo "$TAG 6/7 갱신 루프       : (dry-run) bash $RENEW_SH --node-dir $NODE_DIR --container $CNAME --ttl-s $TTL_S"
+  echo "$TAG 6/7 갱신 루프       : (dry-run) bash $RENEW_SH --node-dir $NODE_DIR --container $CNAME --ttl-s $TTL_S --share-label $SHARE_LABEL"
 else
-  setsid nohup bash "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" \
+  # --share-label: 모델 몫도 같은 TTL 로 민다(몫이 만료되면 워치독 귀속이 unresolved 로 떨어진다).
+  setsid nohup bash "$RENEW_SH" --node-dir "$NODE_DIR" --container "$CNAME" --ttl-s "$TTL_S" --share-label "$SHARE_LABEL" \
     >> "$NODE_DIR/budget_renew.log" 2>&1 < /dev/null &
   echo "$TAG 6/7 갱신 루프       : DONE (pid=$! · log=$NODE_DIR/budget_renew.log)"
 fi

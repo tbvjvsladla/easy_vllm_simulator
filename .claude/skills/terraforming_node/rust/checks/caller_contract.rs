@@ -1158,3 +1158,40 @@ fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
     }
 }
 
+
+/// single_serve_up.sh·multinode_serve_smoke.sh·run_trial_session.rs (plan_26120919 B2) read `share defaults --field
+/// host_side_mib` as digits and `--field host_side_source` as one provenance token, and single_serve_up.sh reads
+/// `share status --label L` with sed for `"kv_mib": N` and `"container": "C"` (exit 3 = no live share of that label). A
+/// declaration through the launcher with `--manifest` is then visible to that status read, and `share clear` removes it.
+#[test]
+fn blackbox_session_share_launcher_surface() {
+    let s = scratch("share");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
+    let manifest = s.0.join("manifest.yaml");
+    std::fs::write(&manifest, "host_safety:\n  mem_floor_mib: 10240\n  mem_floor_source: test\n").unwrap();
+    let bs = |args: &[&str]| launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", args, &tools);
+    let mib = bs(&["share", "defaults", "--field", "host_side_mib"]);
+    let mib = text(&mib.stdout).trim().to_string();
+    assert!(!mib.is_empty() && mib.bytes().all(|b| b.is_ascii_digit()), "{mib:?}");
+    let src = text(&bs(&["share", "defaults", "--field", "host_side_source"]).stdout).trim().to_string();
+    assert!(src.starts_with("measured:") && !src.contains(' '), "{src:?}");
+    let now = "2026-12-09T00:00:00Z";
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]).status.code(), Some(3));
+    let out = bs(&[
+        "share", "declare", "--node-dir", n, "--label", "m", "--container", "m-serving", "--weights-mib", "8192",
+        "--weights-source", "formula:config", "--kv-mib", "12288", "--host-side-mib", &mib, "--host-side-source", &src,
+        "--mem-total-mib", "124608", "--manifest", manifest.to_str().unwrap(), "--ttl-s", "600", "--port", "8001",
+        "--now", now,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    let st = bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]);
+    assert_eq!(st.status.code(), Some(0));
+    let body = text(&st.stdout);
+    assert!(body.contains("\"kv_mib\": 12288") && body.contains("\"container\": \"m-serving\""), "{body}");
+    assert_eq!(bs(&["share", "clear", "--node-dir", n, "--label", "m", "--now", now]).status.code(), Some(0));
+    assert_eq!(bs(&["share", "status", "--node-dir", n, "--now", now, "--label", "m"]).status.code(), Some(3));
+}

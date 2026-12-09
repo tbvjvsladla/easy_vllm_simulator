@@ -11,8 +11,12 @@
 //!
 //! * `weights_mib` comes with its source (`formula:` before the first measurement, `measured:` after it).
 //! * `host_side_mib` is what the KV clamp does not count (the ≈6 GiB host side observed with the two OCR models resident,
-//!   2026-11-01). It is never a constant here: the caller passes the value **and** its source; a value without a source
-//!   prefix (`measured:` · `declared:` · `derived:` · `formula:`) is refused.
+//!   2026-11-01). It is declared once, with its source, in [`HOST_SIDE_MIB`]/[`HOST_SIDE_SOURCE`]; launchers ask
+//!   `share defaults` for it and pass the value **and** its source; a value without a source prefix (`measured:` ·
+//!   `declared:` · `derived:` · `formula:`) is refused.
+//! * A concurrent cell (`campaign.yaml#concurrent_cells.<cell>`) is declared at once by `share declare-cell`
+//!   ([`plan_cell`]): all its shares or none; a cell that does not fit is refused with class `vram_infeasible`.
+//! * The renew loop (`renew-loop --share-label L`) pushes the share's expiry with the node declaration's ([`renew`]).
 //! * `mem_floor_mib` is read from the manifest (`host_safety.mem_floor_mib` + `mem_floor_source`, the one owner
 //!   `role_contract::host_safety_floor`); `mem_total_mib` is the node's measured MemTotal the caller passes (the same input
 //!   `declare-budget` takes).
@@ -268,7 +272,7 @@ pub fn read_live(node_dir: &str, now: i64) -> (Vec<Share>, Vec<String>) {
 
 // ── the command line (`blackbox_session.sh share …`) ─────────────────────────────────────────────────────────────
 
-const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N --manifest M --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share status --node-dir D --now ISO";
+const USAGE: &str = "usage: blackbox_session.sh share declare --node-dir D --label L --container C --weights-mib N --weights-source S --kv-mib N --host-side-mib N --host-side-source S --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--port P]\n       blackbox_session.sh share declare-cell --node-dir D --campaign C.yaml --cell ID --configs-dir D --envs-dir D --mem-total-mib N (--manifest M | --mem-floor-mib N --mem-floor-source S) --ttl-s N --now ISO [--container-key K] [--port-key K]\n       blackbox_session.sh share renew --node-dir D --label L --ttl-s N --now ISO\n       blackbox_session.sh share clear --node-dir D --label L --now ISO\n       blackbox_session.sh share clear-cell --node-dir D --campaign C.yaml --cell ID --now ISO\n       blackbox_session.sh share status --node-dir D --now ISO [--label L]\n       blackbox_session.sh share defaults --field host_side_mib|host_side_source";
 
 fn opts(args: &[String]) -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -335,6 +339,50 @@ fn read_manifest_floor(path: &str) -> R<(i64, String)> {
     Ok((mib, src))
 }
 
+/// The manifest source is free text; a share file keeps only its token form (spaces etc. become '_').
+fn manifest_source_token(src: &str) -> String {
+    format!(
+        "declared:manifest/{}",
+        src.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || "._:/+-".contains(c) {
+                c
+            } else {
+                '_'
+            })
+            .take(100)
+            .collect::<String>()
+    )
+}
+
+/// The node floor of a declaration: `--manifest M` (its `host_safety.mem_floor_mib`, the one owner) or — for a node that
+/// has no manifest of its own, the multi Sub, whose floor the main manifest declares (lockstep topology) —
+/// `--mem-floor-mib N --mem-floor-source S` with a provenance prefix. Exactly one of the two forms; the source is never
+/// dropped. Returns (MiB, token-form source).
+fn node_floor(o: &Opts) -> R<(i64, String)> {
+    match (o.get("manifest"), o.get("mem-floor-mib"), o.get("mem-floor-source")) {
+        (Some(m), None, None) => {
+            let (mib, src) = read_manifest_floor(m)
+                .map_err(|f| match f {
+                    Fail::Exit(e) => Fail::Exit(format!("manifest host_safety.mem_floor_mib: {e}")),
+                    other => other,
+                })?;
+            Ok((mib, manifest_source_token(&src)))
+        }
+        (None, Some(_), Some(src)) => {
+            let mib = o.int("mem-floor-mib")?;
+            if !source_ok(src) {
+                return Err(Fail::Exit(format!(
+                    "--mem-floor-source 에 출처 접두({SOURCE_PREFIXES:?})가 없다: {src}"
+                )));
+            }
+            Ok((mib, src.to_string()))
+        }
+        _ => Err(Fail::Exit(format!(
+            "노드 바닥은 --manifest 하나 또는 --mem-floor-mib + --mem-floor-source 쌍 하나로만 준다\n{USAGE}"
+        ))),
+    }
+}
+
 /// `share declare`: validates, checks the split against the other live shares under the node directory's lock, writes.
 fn cmd_declare(o: &Opts) -> R<i32> {
     o.only(&[
@@ -348,6 +396,8 @@ fn cmd_declare(o: &Opts) -> R<i32> {
         "host-side-source",
         "mem-total-mib",
         "manifest",
+        "mem-floor-mib",
+        "mem-floor-source",
         "ttl-s",
         "now",
         "port",
@@ -388,11 +438,10 @@ fn cmd_declare(o: &Opts) -> R<i32> {
                 .ok_or_else(|| rejected(format!("--port 는 1..65535 여야 한다: {v}")))?,
         ),
     };
-    let (mem_floor_mib, mem_floor_source) =
-        read_manifest_floor(&o.req("manifest")?).map_err(|f| match f {
-            Fail::Exit(m) => rejected(format!("manifest host_safety.mem_floor_mib: {m}")),
-            other => other,
-        })?;
+    let (mem_floor_mib, mem_floor_source) = node_floor(o).map_err(|f| match f {
+        Fail::Exit(m) => rejected(m),
+        other => other,
+    })?;
     let share = Share {
         label: label.clone(),
         container,
@@ -417,20 +466,6 @@ fn cmd_declare(o: &Opts) -> R<i32> {
             )));
         }
     }
-    // The manifest source is free text; the file keeps only its token form (spaces etc. become '_').
-    let mut share = share;
-    share.mem_floor_source = format!(
-        "declared:manifest/{}",
-        mem_floor_source
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || "._:/+-".contains(c) {
-                c
-            } else {
-                '_'
-            })
-            .take(100)
-            .collect::<String>()
-    );
     let _lock = bs::lock_budget_dir(&node_dir, true)?;
     let (live, problems) = read_live(&node_dir, now_e);
     let mut all: Vec<Share> = live.into_iter().filter(|s| s.label != label).collect();
@@ -506,10 +541,14 @@ fn cmd_clear(o: &Opts) -> R<i32> {
 }
 
 fn cmd_status(o: &Opts) -> R<i32> {
-    o.only(&["node-dir", "now"])?;
+    o.only(&["node-dir", "now", "label"])?;
     let node_dir = o.req("node-dir")?;
     let now = bs::parse_now(o.get("now"))?;
-    let (live, problems) = read_live(&node_dir, bs::epoch(&now)?);
+    let (mut live, problems) = read_live(&node_dir, bs::epoch(&now)?);
+    // `--label L`: only that share (exit 3 when it is not live) — a launcher asks whether a cell already declared it.
+    if let Some(l) = o.get("label") {
+        live.retain(|s| s.label == l);
+    }
     let rows: Vec<Value> = live
         .iter()
         .map(|s| json!({"label": s.label, "container": s.container, "share_mib": s.share_mib(),
@@ -537,7 +576,477 @@ fn cmd_status(o: &Opts) -> R<i32> {
     Ok(if live.is_empty() { 3 } else { 0 })
 }
 
-/// `blackbox_session.sh share <declare|clear|status> …`.
+// ── the host-side declaration, renewal and the concurrent cell ──────────────────────────────────────────────────
+
+/// The host-side memory one served model takes outside the KV clamp (CUDA context, allocator pools, the Python heap of
+/// the container). Declared **once, here**, with its source: measured 2026-11-01 with the two OCR models resident on
+/// the single node (DeepSeek-OCR-2 · PepperOCR-VL, GB10 · plan_26110119, judgment testlog_26110119): the clamp counted
+/// the GPU share only and ≈6 GiB per container stayed outside it; plan_26120919 §4 adopts it per model. Launchers ask
+/// `share defaults` for it instead of re-typing the number; a campaign cell may declare its own value
+/// (`concurrent_cells.<cell>.host_overhead_mib_per_model` + `host_overhead_source`), which then wins for that cell.
+pub const HOST_SIDE_MIB: i64 = 6144;
+/// The source of [`HOST_SIDE_MIB`] (a provenance token, [`source_ok`]).
+pub const HOST_SIDE_SOURCE: &str = "measured:testlog_26110119/ocr2_dual_resident_host_side";
+
+/// The class a refused cell declaration carries (the explorer's stop reason of a split that cannot hold).
+pub const CELL_REFUSAL_CLASS: &str = "vram_infeasible";
+/// The class of a cell whose inputs could not be read (nothing is computed from a guess).
+pub const CELL_INPUT_CLASS: &str = "cell_input_missing";
+
+fn cmd_defaults(o: &Opts) -> R<i32> {
+    o.only(&["field"])?;
+    match o.req("field")?.as_str() {
+        "host_side_mib" => println!("{HOST_SIDE_MIB}"),
+        "host_side_source" => println!("{HOST_SIDE_SOURCE}"),
+        other => {
+            eprintln!("알 수 없는 --field {other} (host_side_mib|host_side_source)\n{USAGE}");
+            return Ok(2);
+        }
+    }
+    Ok(0)
+}
+
+/// Pushes the expiry of a live share to `now + ttl_s` (the renew loop's turn). A missing or expired share is never
+/// revived — the declaration that let the model in has lapsed, and only a new `declare` re-checks the split.
+pub fn renew(node_dir: &str, label: &str, now: &str, ttl_s: i64) -> Result<Share, String> {
+    if !label_ok(label) {
+        return Err(format!("label 문자셋 밖: {label}"));
+    }
+    if ttl_s <= 0 || ttl_s > MAX_TTL_S {
+        return Err(format!("ttl 은 1..={MAX_TTL_S} 여야 한다: {ttl_s}"));
+    }
+    let now_e = bs::epoch(now).map_err(|f| match f {
+        Fail::Exit(m) => m,
+        _ => format!("--now 판독 불가: {now}"),
+    })?;
+    let _lock = bs::lock_budget_dir(node_dir, false).map_err(|r| r.0)?;
+    let path = share_path(node_dir, label);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut s = Share::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    if s.expires_epoch <= now_e {
+        return Err(format!(
+            "{path}: 이미 만료됐다(expires_epoch={}) — 만료된 몫은 되살리지 않는다(새 declare 가 분할을 다시 판정한다)",
+            s.expires_epoch
+        ));
+    }
+    s.expires_epoch = now_e + ttl_s;
+    bb::write_atomic(&path, &s.render(now)).map_err(|r| r.0)?;
+    Ok(s)
+}
+
+fn cmd_renew(o: &Opts) -> R<i32> {
+    o.only(&["node-dir", "label", "ttl-s", "now"])?;
+    let node_dir = o.req("node-dir")?;
+    let now = bs::parse_now(o.get("now"))?;
+    let label = o.req("label")?;
+    let ttl = o.int("ttl-s")?;
+    match renew(&node_dir, &label, &now, ttl) {
+        Ok(s) => {
+            record(
+                &node_dir,
+                &json!({"kind": "share_renew", "ts": now, "source": "blackbox_session", "label": label,
+                        "expires_epoch": s.expires_epoch}),
+            );
+            println!("몫 갱신: {label} expires_epoch={}", s.expires_epoch);
+            Ok(0)
+        }
+        Err(why) => {
+            record(
+                &node_dir,
+                &json!({"kind": "share_renew_rejected", "ts": now, "source": "blackbox_session", "label": label,
+                        "reason": why}),
+            );
+            Err(Fail::Exit(why))
+        }
+    }
+}
+
+/// One model of a concurrent cell with the facts its share is computed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellInput {
+    /// The triplet name — the share label and the attribution unit.
+    pub model: String,
+    pub container: String,
+    pub port: Option<u16>,
+    pub weights_mib: i64,
+    pub weights_source: String,
+    /// The rendered `--kv-cache-memory-bytes` of the triplet, in MiB (rounded up).
+    pub kv_mib: i64,
+    /// The campaign's declared split for the model (recorded against the computed share; not a second budget).
+    pub vram_split_mib: Option<i64>,
+}
+
+/// The node facts a cell is checked against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellNode {
+    pub node_budget_mib: i64,
+    pub mem_total_mib: i64,
+    pub mem_floor_mib: i64,
+    pub mem_floor_source: String,
+    pub host_side_mib: i64,
+    pub host_side_source: String,
+    pub expires_epoch: i64,
+}
+
+/// A refused cell: the class and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellRefusal {
+    pub class: &'static str,
+    pub reason: String,
+}
+
+fn infeasible(reason: String) -> CellRefusal {
+    CellRefusal {
+        class: CELL_REFUSAL_CLASS,
+        reason,
+    }
+}
+
+fn missing(reason: String) -> CellRefusal {
+    CellRefusal {
+        class: CELL_INPUT_CLASS,
+        reason,
+    }
+}
+
+/// The deterministic split of a concurrent cell: every model's share is `weights + kv + host_side`, and the cell holds
+/// only when `Σ cell shares ≤ node_budget_mib` and, with the other live shares of the node (`others`, labels of this cell
+/// excluded — a re-declaration replaces), `Σ shares + mem_floor ≤ mem_total` ([`split`]). All or nothing: one model that
+/// does not fit refuses the whole cell ([`CELL_REFUSAL_CLASS`]); the split is re-declared by a person.
+pub fn plan_cell(
+    inputs: &[CellInput],
+    node: &CellNode,
+    others: &[Share],
+) -> Result<(Vec<Share>, Split), CellRefusal> {
+    if inputs.is_empty() {
+        return Err(missing("셀에 모델이 없다".into()));
+    }
+    if !source_ok(&node.host_side_source) {
+        return Err(missing(format!(
+            "host_side 출처 접두({SOURCE_PREFIXES:?})가 없다: {}",
+            node.host_side_source
+        )));
+    }
+    let mut shares: Vec<Share> = Vec::new();
+    for i in inputs {
+        if !label_ok(&i.model) {
+            return Err(missing(format!("모델 이름이 label 문자셋 밖이다: {}", i.model)));
+        }
+        if !value_ok(&i.container) {
+            return Err(missing(format!("{}: 컨테이너 이름 문자셋 밖: {}", i.model, i.container)));
+        }
+        if !source_ok(&i.weights_source) {
+            return Err(missing(format!(
+                "{}: weights_source 출처 접두({SOURCE_PREFIXES:?})가 없다: {}",
+                i.model, i.weights_source
+            )));
+        }
+        if shares.iter().any(|s| s.label == i.model) {
+            return Err(missing(format!("모델 {} 가 셀에 두 번 있다", i.model)));
+        }
+        if let Some(s) = shares
+            .iter()
+            .chain(others.iter().filter(|o| !inputs.iter().any(|x| x.model == o.label)))
+            .find(|s| s.container == i.container)
+        {
+            return Err(missing(format!(
+                "컨테이너 {} 를 {} 와 {} 가 함께 쓴다 — 귀속이 모호하다",
+                i.container, s.label, i.model
+            )));
+        }
+        shares.push(Share {
+            label: i.model.clone(),
+            container: i.container.clone(),
+            weights_mib: i.weights_mib,
+            weights_source: i.weights_source.clone(),
+            kv_mib: i.kv_mib,
+            host_side_mib: node.host_side_mib,
+            host_side_source: node.host_side_source.clone(),
+            port: i.port,
+            mem_total_mib: node.mem_total_mib,
+            mem_floor_mib: node.mem_floor_mib,
+            mem_floor_source: node.mem_floor_source.clone(),
+            expires_epoch: node.expires_epoch,
+        });
+    }
+    let cell_sum: i64 = shares.iter().map(Share::share_mib).sum();
+    if cell_sum > node.node_budget_mib {
+        return Err(infeasible(format!(
+            "셀 몫 합 {cell_sum} MiB > 선언 노드 예산 {} MiB (over by {} MiB)",
+            node.node_budget_mib,
+            cell_sum - node.node_budget_mib
+        )));
+    }
+    let mut all: Vec<Share> = others
+        .iter()
+        .filter(|o| !inputs.iter().any(|x| x.model == o.label))
+        .cloned()
+        .collect();
+    all.extend(shares.iter().cloned());
+    let sp = split(&all).map_err(infeasible)?;
+    Ok((shares, sp))
+}
+
+/// `KEY=VALUE` of an env file: the first line of the key (quotes stripped). Absent = `None`.
+fn env_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let v = l.strip_prefix(key)?.strip_prefix('=')?.trim();
+        let v = v.trim_matches(|c| c == '"' || c == '\'');
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+
+/// The rendered KV clamp of a triplet yaml (`kv-cache-memory-bytes`, integer or digit string) in MiB, rounded up.
+fn yaml_kv_mib(doc: &Value) -> Option<i64> {
+    let v = doc.get("kv-cache-memory-bytes")?;
+    let bytes = match v {
+        Value::Number(n) => n.as_i64()?,
+        Value::String(s) => s.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    (bytes > 0).then(|| (bytes + (1 << 20) - 1) >> 20)
+}
+
+/// What one concurrent cell of a campaign declaration names: (budget, cell host side, models with weights and split).
+fn read_cell_decl(
+    campaign: &Value,
+    cell: &str,
+) -> Result<(i64, Option<(i64, String)>, Vec<(String, Option<i64>, Option<String>, Option<i64>)>), CellRefusal> {
+    let entry = campaign
+        .get("concurrent_cells")
+        .and_then(|m| m.get(cell))
+        .ok_or_else(|| missing(format!("concurrent_cells.{cell} 가 선언에 없다")))?;
+    let budget = entry
+        .get("node_budget_mib")
+        .and_then(Value::as_i64)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| missing(format!("concurrent_cells.{cell}.node_budget_mib 가 양의 정수가 아니다")))?;
+    let host = match (
+        entry.get("host_overhead_mib_per_model").and_then(Value::as_i64),
+        entry.get("host_overhead_source").and_then(Value::as_str),
+    ) {
+        (None, None) => None,
+        (Some(n), Some(src)) if n >= 0 => Some((n, src.to_string())),
+        _ => {
+            return Err(missing(format!(
+                "concurrent_cells.{cell}: host_overhead_mib_per_model 와 host_overhead_source 는 함께만 선언한다"
+            )))
+        }
+    };
+    let models = entry
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing(format!("concurrent_cells.{cell}.models[] 가 없다")))?
+        .iter()
+        .map(|m| {
+            (
+                m.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
+                m.get("weights_mib").and_then(Value::as_i64),
+                m.get("weights_source").and_then(Value::as_str).map(str::to_string),
+                m.get("vram_split_mib").and_then(Value::as_i64),
+            )
+        })
+        .collect();
+    Ok((budget, host, models))
+}
+
+fn read_doc(path: &str) -> Result<Value, CellRefusal> {
+    let bytes = std::fs::read(path).map_err(|e| missing(format!("{path} 판독 실패: {e}")))?;
+    agent_runtime_support::yaml::from_slice(&bytes)
+        .map_err(|e| missing(format!("{path} 판독 실패: {e:?}")))
+}
+
+/// Reads the cell's inputs from the files the serving itself uses: weights from the campaign declaration (each with its
+/// source — `formula:` before the first measurement, `measured:` after), the KV from the rendered triplet yaml (the bytes
+/// the engine is clamped to), the container and port from the triplet env.
+fn cell_inputs(
+    models: &[(String, Option<i64>, Option<String>, Option<i64>)],
+    cell: &str,
+    configs_dir: &str,
+    envs_dir: &str,
+    container_key: &str,
+    port_key: &str,
+) -> Result<Vec<CellInput>, CellRefusal> {
+    let mut out = Vec::new();
+    for (model, w, wsrc, split_mib) in models {
+        let (Some(weights_mib), Some(weights_source)) = (w, wsrc) else {
+            return Err(missing(format!(
+                "concurrent_cells.{cell} 모델 {model}: weights_mib + weights_source 선언이 없다 — 출처 없는 가중치로 분할하지 않는다"
+            )));
+        };
+        let yaml = bb::join(configs_dir, &format!("{model}.yaml"));
+        let kv_mib = yaml_kv_mib(&read_doc(&yaml)?).ok_or_else(|| {
+            missing(format!(
+                "{yaml}: kv-cache-memory-bytes 가 없다 — KV 절대클램프 없는 모델은 몫을 정할 수 없다(policy:KV_ABSOLUTE_CLAMP_PORTABILITY)"
+            ))
+        })?;
+        let env = bb::join(envs_dir, &format!(".env.{model}"));
+        let text =
+            std::fs::read_to_string(&env).map_err(|e| missing(format!("{env} 판독 실패: {e}")))?;
+        let container = env_value(&text, container_key)
+            .ok_or_else(|| missing(format!("{env}: {container_key} 가 없다")))?;
+        let port = match env_value(&text, port_key) {
+            None => None,
+            Some(p) => Some(
+                p.parse::<u16>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or_else(|| missing(format!("{env}: {port_key} 가 1..65535 가 아니다: {p}")))?,
+            ),
+        };
+        out.push(CellInput {
+            model: model.clone(),
+            container,
+            port,
+            weights_mib: *weights_mib,
+            weights_source: weights_source.clone(),
+            kv_mib,
+            vram_split_mib: *split_mib,
+        });
+    }
+    Ok(out)
+}
+
+/// `share declare-cell`: declares every model of `concurrent_cells.<cell>` at once under the node lock — all shares are
+/// written, or none (`share_cell_rejected` with its class).
+fn cmd_declare_cell(o: &Opts) -> R<i32> {
+    o.only(&[
+        "node-dir",
+        "campaign",
+        "cell",
+        "configs-dir",
+        "envs-dir",
+        "mem-total-mib",
+        "manifest",
+        "mem-floor-mib",
+        "mem-floor-source",
+        "ttl-s",
+        "now",
+        "container-key",
+        "port-key",
+    ])?;
+    let node_dir = o.req("node-dir")?;
+    let now = bs::parse_now(o.get("now"))?;
+    let now_e = bs::epoch(&now)?;
+    let cell = o.req("cell")?;
+    let ttl = o.int("ttl-s")?;
+    if ttl <= 0 || ttl > MAX_TTL_S {
+        return Err(Fail::Exit(format!("--ttl-s 는 1..={MAX_TTL_S} 여야 한다: {ttl}")));
+    }
+    let mem_total_mib = o.int("mem-total-mib")?;
+    let refuse = |r: CellRefusal| -> Fail {
+        record(
+            &node_dir,
+            &json!({"kind": "share_cell_rejected", "ts": now, "source": "blackbox_session", "cell": cell,
+                    "class": r.class, "reason": r.reason, "formula": SPLIT_FORMULA}),
+        );
+        Fail::Exit(format!("share_cell_rejected class={} cell={cell}: {}", r.class, r.reason))
+    };
+    let (mem_floor_mib, mem_floor_source) = node_floor(o).map_err(|f| match f {
+        Fail::Exit(m) => refuse(missing(m)),
+        other => other,
+    })?;
+    let campaign = read_doc(&o.req("campaign")?).map_err(&refuse)?;
+    let (budget, cell_host, models) = read_cell_decl(&campaign, &cell).map_err(&refuse)?;
+    let (host_side_mib, host_side_source) =
+        cell_host.unwrap_or_else(|| (HOST_SIDE_MIB, HOST_SIDE_SOURCE.to_string()));
+    let inputs = cell_inputs(
+        &models,
+        &cell,
+        &o.req("configs-dir")?,
+        &o.req("envs-dir")?,
+        o.get("container-key").unwrap_or("CONTAINER_NAME"),
+        o.get("port-key").unwrap_or("SERVING_PORT"),
+    )
+    .map_err(&refuse)?;
+    let node = CellNode {
+        node_budget_mib: budget,
+        mem_total_mib,
+        mem_floor_mib,
+        mem_floor_source,
+        host_side_mib,
+        host_side_source,
+        expires_epoch: now_e + ttl,
+    };
+    let _lock = bs::lock_budget_dir(&node_dir, true)?;
+    let (live, problems) = read_live(&node_dir, now_e);
+    let (shares, sp) = plan_cell(&inputs, &node, &live).map_err(&refuse)?;
+    std::fs::create_dir_all(shares_dir(&node_dir))
+        .map_err(|e| Fail::Raise(Raised::os(&e, &shares_dir(&node_dir))))?;
+    for s in &shares {
+        bb::write_atomic(&share_path(&node_dir, &s.label), &s.render(&now))?;
+    }
+    let rows: Vec<Value> = shares
+        .iter()
+        .zip(&inputs)
+        .map(|(s, i)| json!({"label": s.label, "container": s.container, "share_mib": s.share_mib(),
+                             "weights_mib": s.weights_mib, "weights_source": s.weights_source, "kv_mib": s.kv_mib,
+                             "host_side_mib": s.host_side_mib, "declared_split_mib": i.vram_split_mib,
+                             "split_exceeded": i.vram_split_mib.is_some_and(|d| s.share_mib() > d)}))
+        .collect();
+    record(
+        &node_dir,
+        &json!({"kind": "share_cell_declare", "ts": now, "source": "blackbox_session", "cell": cell,
+                "node_budget_mib": budget, "host_side_source": node.host_side_source, "models": rows,
+                "mem_total_mib": sp.mem_total_mib, "mem_floor_mib": sp.mem_floor_mib,
+                "mem_floor_source": node.mem_floor_source, "sum_share_mib": sp.sum_share_mib,
+                "headroom_mib": sp.headroom_mib, "ignored_share_files": problems,
+                "expires_epoch": node.expires_epoch, "formula": SPLIT_FORMULA}),
+    );
+    println!(
+        "셀 몫 선언: {cell} · 모델 {} · Σ {} + floor {} ≤ total {} (여유 {} MiB) · 셀 예산 {budget}",
+        shares.len(),
+        sp.sum_share_mib,
+        sp.mem_floor_mib,
+        sp.mem_total_mib,
+        sp.headroom_mib
+    );
+    for (s, i) in shares.iter().zip(&inputs) {
+        println!(
+            "  {} [{}] share {} = weights {}({}) + kv {} + host_side {}({})",
+            s.label,
+            s.container,
+            s.share_mib(),
+            s.weights_mib,
+            s.weights_source,
+            s.kv_mib,
+            s.host_side_mib,
+            s.host_side_source
+        );
+        if let Some(d) = i.vram_split_mib.filter(|d| s.share_mib() > *d) {
+            println!("  ⚠ {}: 계산 몫 {} > 선언 분할 {d} MiB — 분할 선언을 갱신하라(분할 판정은 위 산식이다)", s.label, s.share_mib());
+        }
+    }
+    for p in problems {
+        println!("  ⚠ 무시한 몫 파일: {p}");
+    }
+    Ok(0)
+}
+
+/// `share clear-cell`: clears every model share of `concurrent_cells.<cell>` (idempotent per label).
+fn cmd_clear_cell(o: &Opts) -> R<i32> {
+    o.only(&["node-dir", "campaign", "cell", "now"])?;
+    let node_dir = o.req("node-dir")?;
+    let now = bs::parse_now(o.get("now"))?;
+    let cell = o.req("cell")?;
+    let campaign = read_doc(&o.req("campaign")?).map_err(|r| Fail::Exit(r.reason))?;
+    let (_, _, models) = read_cell_decl(&campaign, &cell).map_err(|r| Fail::Exit(r.reason))?;
+    for (model, ..) in models {
+        let argv = vec![
+            "--node-dir".to_string(),
+            node_dir.clone(),
+            "--label".into(),
+            model,
+            "--now".into(),
+            now.clone(),
+        ];
+        let inner = Opts(opts(&argv).map_err(Fail::Exit)?);
+        cmd_clear(&inner)?;
+    }
+    Ok(0)
+}
+
+/// `blackbox_session.sh share <declare|declare-cell|renew|clear|clear-cell|status|defaults> …`.
 pub fn main(argv: &[String]) -> i32 {
     let Some(op) = argv.first() else {
         eprintln!("{USAGE}");
@@ -558,6 +1067,10 @@ pub fn main(argv: &[String]) -> i32 {
         "declare" => cmd_declare(&o),
         "clear" => cmd_clear(&o),
         "status" => cmd_status(&o),
+        "renew" => cmd_renew(&o),
+        "declare-cell" => cmd_declare_cell(&o),
+        "clear-cell" => cmd_clear_cell(&o),
+        "defaults" => cmd_defaults(&o),
         other => {
             eprintln!("알 수 없는 share 명령: {other}\n{USAGE}");
             return 2;
@@ -767,6 +1280,168 @@ mod tests {
         assert_eq!(read_live(&d, 1_796_774_400).0.len(), 1);
         assert_eq!(read_live(&d, 1_796_774_400 + 600).0.len(), 0, "expired");
         assert_eq!(main(&["bogus".to_string()]), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    fn cell_node(budget: i64) -> CellNode {
+        CellNode {
+            node_budget_mib: budget,
+            mem_total_mib: 124_608,
+            mem_floor_mib: 10_240,
+            mem_floor_source: "declared:manifest/x".into(),
+            host_side_mib: HOST_SIDE_MIB,
+            host_side_source: HOST_SIDE_SOURCE.into(),
+            expires_epoch: 2_000_000_000,
+        }
+    }
+
+    fn input(model: &str, w: i64, kv: i64) -> CellInput {
+        CellInput {
+            model: model.into(),
+            container: format!("c-{model}"),
+            port: Some(8000),
+            weights_mib: w,
+            weights_source: "formula:config".into(),
+            kv_mib: kv,
+            vram_split_mib: None,
+        }
+    }
+
+    #[test]
+    fn the_host_side_declaration_is_sourced() {
+        assert!(source_ok(HOST_SIDE_SOURCE));
+        assert!(HOST_SIDE_SOURCE.starts_with("measured:"));
+    }
+
+    #[test]
+    fn plan_cell_is_the_plan_formula_and_refuses_all_or_nothing() {
+        // plan_26120919 §4 cc-single-3: Σ(weights + KV + host side) + floor ≤ total, budget = total − floor = 114368.
+        let gib = 1024;
+        let cell = [
+            input("qwen3-4b-e2e-v035", 8 * gib, 12 * gib),
+            input("granite-42-8b-v035", 16 * gib, 14 * gib),
+            input("gpt-oss-20b-v035", 13 * gib, 16 * gib),
+        ];
+        let (shares, sp) = plan_cell(&cell, &cell_node(114_368), &[]).unwrap();
+        assert_eq!(shares.len(), 3);
+        assert_eq!(sp.sum_share_mib, 79 * gib + 3 * HOST_SIDE_MIB);
+        assert_eq!(sp.headroom_mib, 124_608 - 10_240 - 97 * gib);
+        assert!(shares.iter().all(|s| s.host_side_source == HOST_SIDE_SOURCE));
+        // exactly at the node limit holds; one MiB more refuses the whole cell as vram_infeasible
+        let room = sp.headroom_mib;
+        let mut fit = cell.to_vec();
+        fit.push(input("filler", room - HOST_SIDE_MIB, 0));
+        assert_eq!(plan_cell(&fit, &cell_node(114_368), &[]).unwrap().1.headroom_mib, 0);
+        fit.last_mut().unwrap().weights_mib += 1;
+        let r = plan_cell(&fit, &cell_node(1 << 40), &[]).unwrap_err();
+        assert_eq!(r.class, CELL_REFUSAL_CLASS);
+        assert!(r.reason.contains("over by 1 MiB"), "{}", r.reason);
+        // the declared cell budget binds as well
+        let r = plan_cell(&cell, &cell_node(97 * gib - 1), &[]).unwrap_err();
+        assert_eq!(r.class, CELL_REFUSAL_CLASS);
+        assert!(r.reason.contains("over by 1 MiB"), "{}", r.reason);
+        // other live shares of the node count; a share of the same label is replaced, not added
+        let other = share("other", "c-other", room, 0, 0);
+        assert_eq!(plan_cell(&cell, &cell_node(1 << 40), &[other.clone()]).unwrap().1.headroom_mib, 0);
+        let mut bigger = other.clone();
+        bigger.weights_mib += 1;
+        assert_eq!(plan_cell(&cell, &cell_node(1 << 40), &[bigger]).unwrap_err().class, CELL_REFUSAL_CLASS);
+        let stale = share("granite-42-8b-v035", "c-granite-42-8b-v035", 50_000, 0, 0);
+        assert!(plan_cell(&cell, &cell_node(1 << 40), &[stale]).is_ok());
+    }
+
+    #[test]
+    fn plan_cell_refuses_unsourced_or_ambiguous_inputs() {
+        let mut a = input("a", 1, 1);
+        a.weights_source = "8192".into();
+        assert_eq!(plan_cell(&[a], &cell_node(1 << 30), &[]).unwrap_err().class, CELL_INPUT_CLASS);
+        let mut b = input("b", 1, 1);
+        b.container = "c-a".into();
+        assert_eq!(plan_cell(&[input("a", 1, 1), b], &cell_node(1 << 30), &[]).unwrap_err().class, CELL_INPUT_CLASS);
+        let taken = share("x", "c-a", 1, 1, 1);
+        assert_eq!(plan_cell(&[input("a", 1, 1)], &cell_node(1 << 30), &[taken]).unwrap_err().class, CELL_INPUT_CLASS);
+        let mut n = cell_node(1 << 30);
+        n.host_side_source = "6144".into();
+        assert_eq!(plan_cell(&[input("a", 1, 1)], &n, &[]).unwrap_err().class, CELL_INPUT_CLASS);
+        assert_eq!(plan_cell(&[], &cell_node(1), &[]).unwrap_err().class, CELL_INPUT_CLASS);
+    }
+
+    #[test]
+    fn declare_cell_reads_the_campaign_the_yaml_and_the_env_and_writes_all_or_none() {
+        let dir = std::env::temp_dir().join(format!("serve_shares_cell_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (cfg, envs) = (dir.join("configs"), dir.join("envs"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&envs).unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        for (m, kv, port) in [("qwen", 12u64 << 30, 8001), ("granite", (14u64 << 30) + 1, 8002)] {
+            std::fs::write(cfg.join(format!("{m}.yaml")), format!("model: /m/{m}\nkv-cache-memory-bytes: {kv}\n")).unwrap();
+            std::fs::write(envs.join(format!(".env.{m}")), format!("CONTAINER_NAME={m}-serving\nSERVING_PORT={port}\nMASTER_CONTAINER_NAME={m}-master\n")).unwrap();
+        }
+        let campaign = dir.join("campaign.yaml");
+        let write_campaign = |budget: i64, w_granite: i64| {
+            std::fs::write(
+                &campaign,
+                format!(
+                    "{{\"concurrent_cells\": {{\"cc\": {{\"node_budget_mib\": {budget}, \"node_budget_source\": \"plan\", \"models\": [\
+                     {{\"model\": \"qwen\", \"vram_split_mib\": 30000, \"split_source\": \"plan\", \"weights_mib\": 8192, \"weights_source\": \"formula:config\"}},\
+                     {{\"model\": \"granite\", \"vram_split_mib\": 30000, \"split_source\": \"plan\", \"weights_mib\": {w_granite}, \"weights_source\": \"measured:log\"}}]}}}}}}"
+                ),
+            )
+            .unwrap();
+        };
+        let c = campaign.to_string_lossy().into_owned();
+        let (cs, es) = (cfg.to_string_lossy().into_owned(), envs.to_string_lossy().into_owned());
+        let declare = |extra: &[&str]| -> i32 {
+            let mut argv: Vec<String> = [
+                "declare-cell", "--node-dir", &d, "--campaign", &c, "--cell", "cc", "--configs-dir", &cs,
+                "--envs-dir", &es, "--mem-total-mib", "124608", "--mem-floor-mib", "10240",
+                "--mem-floor-source", "declared:main-manifest/host_safety", "--ttl-s", "600", "--now",
+                "2026-12-09T00:00:00Z",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            argv.extend(extra.iter().map(|s| s.to_string()));
+            main(&argv)
+        };
+        let now_e = 1_796_774_400;
+        // fits: kv is the yaml's bytes rounded up to MiB, the container comes from the env key
+        write_campaign(114_368, 16_384);
+        assert_eq!(declare(&[]), 0);
+        let (live, _) = read_live(&d, now_e);
+        assert_eq!(live.len(), 2);
+        let g = live.iter().find(|s| s.label == "granite").unwrap();
+        assert_eq!((g.kv_mib, g.container.as_str(), g.port), (14 * 1024 + 1, "granite-serving", Some(8002)));
+        assert_eq!(g.weights_source, "measured:log");
+        assert_eq!(g.host_side_mib, HOST_SIDE_MIB);
+        assert_eq!(g.mem_floor_source, "declared:main-manifest/host_safety");
+        // per-node carve-out: another container key (the multi master)
+        assert_eq!(declare(&["--container-key", "MASTER_CONTAINER_NAME"]), 0);
+        assert_eq!(read_live(&d, now_e).0[0].container, "granite-master");
+        // over the node: the whole cell is refused, the earlier shares stay as they were, the refusal is recorded
+        write_campaign(1 << 30, 124_608);
+        assert_eq!(declare(&[]), 1);
+        assert_eq!(read_live(&d, now_e).0.iter().find(|s| s.label == "granite").unwrap().weights_mib, 16_384);
+        let events = std::fs::read_to_string(dir.join("events/2026-12.jsonl")).unwrap();
+        assert!(events.contains("\"share_cell_rejected\"") && events.contains("\"vram_infeasible\""), "{events}");
+        // a model without a sourced weight is not guessed
+        std::fs::write(&campaign, "{\"concurrent_cells\": {\"cc\": {\"node_budget_mib\": 9, \"models\": [{\"model\": \"qwen\"}]}}}").unwrap();
+        assert_eq!(declare(&[]), 1);
+        assert!(std::fs::read_to_string(dir.join("events/2026-12.jsonl")).unwrap().contains("cell_input_missing"));
+        // both floor forms at once are refused
+        assert_eq!(declare(&["--manifest", "/nonexistent"]), 1);
+        // status --label, renew, clear-cell
+        let status = |l: &str| main(&["status", "--node-dir", &d, "--now", "2026-12-09T00:00:01Z", "--label", l].map(String::from));
+        assert_eq!(status("qwen"), 0);
+        assert_eq!(status("absent"), 3);
+        assert_eq!(main(&["renew", "--node-dir", &d, "--label", "qwen", "--ttl-s", "900", "--now", "2026-12-09T00:00:05Z"].map(String::from)), 0);
+        assert_eq!(read_live(&d, now_e).0.iter().find(|s| s.label == "qwen").unwrap().expires_epoch, now_e + 905);
+        assert_eq!(main(&["renew", "--node-dir", &d, "--label", "qwen", "--ttl-s", "900", "--now", "2026-12-10T00:00:00Z"].map(String::from)), 1, "expired: not revived");
+        write_campaign(114_368, 16_384);
+        assert_eq!(main(&["clear-cell", "--node-dir", &d, "--campaign", &c, "--cell", "cc", "--now", "2026-12-09T00:00:09Z"].map(String::from)), 0);
+        assert!(read_live(&d, now_e).0.is_empty());
+        assert_eq!(main(&["defaults", "--field", "host_side_mib"].map(String::from)), 0);
+        assert_eq!(main(&["defaults", "--field", "nope"].map(String::from)), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

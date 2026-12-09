@@ -128,5 +128,13 @@
     **전부 사살 + `attribution=unresolved` 와 사유 기록**(fail-loud), ETA `hard_floor` 는 귀속하지 않는다(`not_applied`).
     열 사살은 `thermal_kill{soc_c, model, threshold_source, kill_reason=thermal_kill}` 로 남아 lite exit 7(서버 실패)과 사유로 갈린다.
     규칙 정본은 `rust/src/hostsafety/attribution.rs` 모듈 문서다. 단일 모델 노드는 종전과 같다(`single_target`).
-    호출자 배선(`single_serve_up.sh`·explorer trial·multinode)은 아직 없다 — 몫 선언이 없으면 귀속은 `unresolved` 로 종전 동작이다.
+    **호출자 배선(B2)**: Docker 기동 경로가 로드 전에 몫을 선언하고 teardown 이 같은 label 로 회수한다 —
+    `single_serve_up.sh` 3b(label = config · 셀이 먼저 선언했고 KV·컨테이너가 같으면 유지)·`single_serve_down.sh` 4b,
+    explorer `run_trial_session`(노드 선언 직후 · 거부 = 로드 전 STOP · teardown 뒤 회수),
+    `multinode_serve_smoke.sh`(노드마다 MASTER/SLAVE 컨테이너로 carve-out · 서브 바닥은 메인 manifest 값을 출처와 함께 전달).
+    host_side 는 단일 선언 `serve_shares::HOST_SIDE_MIB`(출처 `HOST_SIDE_SOURCE`)를 `share defaults` 로 묻는다.
+    동시 셀은 `share declare-cell --campaign <campaign.yaml> --cell <id>` 가 한 번에 선언한다(all-or-nothing · `Σ ≤ node_budget_mib`
+    와 위 부등식 · 깨지면 `share_cell_rejected class=vram_infeasible`, 분할 재선언은 사람) · 회수는 `share clear-cell`.
+    갱신 루프는 `--share-label` 로 몫 만료도 민다(노드 선언이 공존 모델에 대체돼도 몫 갱신은 계속).
+    **Native 경로**(pgid 표적)는 귀속 표적이 컨테이너뿐이라 아직 몫을 선언하지 않는다(귀속 = 종전 동작).
   - 근거 = `plan_26071019`(계층 방어) · `plan_26073109`(블랙박스 승격) · `testlog_26073113`(kdump 반증).

@@ -1920,3 +1920,44 @@ mod json {
         }
     }
 }
+
+/// plan_26120919 B2 — the per-model share wiring of the Docker serve paths, fixed by position in the launchers: a share
+/// is declared after the node declaration and **before** the container starts (`compose up`), the renew loop carries
+/// `--share-label`, and teardown clears the share of its own label (single_serve_down 4b · the multinode teardown) and
+/// reaps only its own renew loop. A launcher change that moves the declaration after the load, or drops the clear,
+/// fails here. The arithmetic itself is the owner's (`terraforming_node serve_shares`), checked there.
+#[test]
+fn docker_serve_paths_declare_the_share_before_up_and_clear_it_on_teardown() {
+    let read = |n: &str| std::fs::read_to_string(root().join(scripts(n))).unwrap();
+    let at = |text: &str, needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} missing"));
+
+    let up = read("single_serve_up.sh");
+    let declare_budget = at(&up, "elif out=\"$(bash \"$SESSION_SH\" \"${DECL_ARGS[@]}\"");
+    let share = at(&up, "share declare --node-dir \"$NODE_DIR\" --label \"$SHARE_LABEL\"");
+    let compose_up = at(&up, "--profile serve up -d 2>&1)");
+    assert!(declare_budget < share && share < compose_up, "single_serve_up: declare-budget → share declare → compose up");
+    assert!(up[share..compose_up].contains("rollback; exit 4"), "a refused share stops before the load");
+    assert!(up.contains("share defaults --field host_side_mib") && up.contains("share defaults --field host_side_source"));
+    assert!(!up.contains("--host-side-mib 6144"), "host_side comes from its one owner, not a literal");
+    assert!(up.contains("--ttl-s \"$TTL_S\" --share-label \"$SHARE_LABEL\""), "the renew loop renews the share");
+
+    let down = read("single_serve_down.sh");
+    let clear_budget = at(&down, "clear-budget --now \"$(NOW_ISO)\" 2>&1)\"; then");
+    let clear_share = at(&down, "share clear --node-dir \"$NODE_DIR\" --label \"$CONFIG\"");
+    assert!(at(&down, "1/5 컨테이너 down") < clear_share && clear_budget < clear_share);
+    assert!(down.contains("'예산갱신 루프' \"$CNAME\""), "only this serving's renew loop is reaped");
+
+    let mn = read("multinode_serve_smoke.sh");
+    let honored = at(&mn, "BUDGET_DECLARED=1\n  # ── 모델 몫 선언");
+    let main_share = at(&mn, "share declare --node-dir \"$(budget_node_dir_main)\"");
+    let sub_share = at(&mn, "share declare --node-dir $(budget_node_dir_sub)");
+    let master_up = at(&mn, "--profile master up -d");
+    assert!(honored < main_share && main_share < sub_share && sub_share < master_up, "both nodes declare before Ray starts");
+    assert!(mn[sub_share..master_up].contains("teardown_serve smoke; exit 4"));
+    assert!(mn.contains("--mem-floor-source declared:main-manifest/host_safety.mem_floor_mib"), "the sub floor carries its source");
+    let teardown = &mn[at(&mn, "teardown_serve(){")..];
+    let teardown = &teardown[..teardown.find("\n}\n").unwrap()];
+    assert!(teardown.contains("share clear --node-dir \"$(budget_node_dir_main)\" --label \"$CONFIG\""));
+    assert!(teardown.contains("share clear --node-dir $SUB_WORK_DIR/docs/logs/$SUB_NODE_ID --label $CONFIG"));
+    assert_eq!(mn.matches("echo \"--share-label $CONFIG\"").count(), 2, "both renew loops renew the share");
+}
