@@ -175,9 +175,15 @@ pub fn needs_tiktoken(candidate: &Map<String, Value>) -> Res<bool> {
     tiktoken_for(ModelObject::Native(candidate))
 }
 
+/// The harmony criterion of the recipe owner ([`crate::recipe_set::harmony_needs_tiktoken`]) on this candidate's parsers: the
+/// trial and the generated triplet decide the tiktoken requirement the same way (the old "tool_call or reasoning capability"
+/// test flagged every reasoning model and never stopped one).
 fn tiktoken_for(candidate: ModelObject<'_>) -> Res<bool> {
-    let caps = capabilities(candidate);
-    Ok(capability(caps, "tool_call")? || capability(caps, "reasoning")?)
+    let text = |key: &str| field(candidate, key).text().and_then(|t| t.as_str().map(str::to_owned));
+    Ok(crate::recipe_set::harmony_needs_tiktoken(
+        text("reasoning_parser").as_deref(),
+        text("tool_call_parser").as_deref(),
+    ))
 }
 
 /// The arguments of `_build_docker_cmd` after the candidate.
@@ -200,14 +206,10 @@ fn joined(parts: &[&str]) -> String {
     out
 }
 
-/// `_build_docker_cmd(...)`. The stderr warning of the original (a tiktoken requirement without a host path) is appended to
-/// `warnings`; creating the JIT cache directories is the one file-system effect, as in the original.
-pub fn build_docker_cmd(
-    candidate: &Map<String, Value>,
-    options: &DockerOptions,
-    warnings: &mut Vec<String>,
-) -> Res<Vec<OsString>> {
-    docker_cmd_for(ModelObject::Native(candidate), options, warnings)
+/// `_build_docker_cmd(...)`. A harmony candidate without a usable tiktoken host directory is an error (the original only warned);
+/// creating the JIT cache directories is the one file-system effect, as in the original.
+pub fn build_docker_cmd(candidate: &Map<String, Value>, options: &DockerOptions) -> Res<Vec<OsString>> {
+    docker_cmd_for(ModelObject::Native(candidate), options)
 }
 
 fn joined_os(parts: &[&OsStr]) -> OsString {
@@ -218,11 +220,7 @@ fn joined_os(parts: &[&OsStr]) -> OsString {
     out
 }
 
-pub(crate) fn docker_cmd_for(
-    candidate: ModelObject<'_>,
-    options: &DockerOptions,
-    warnings: &mut Vec<String>,
-) -> Res<Vec<OsString>> {
+pub(crate) fn docker_cmd_for(candidate: ModelObject<'_>, options: &DockerOptions) -> Res<Vec<OsString>> {
     let mut cmd: Vec<OsString> = ["docker", "run", "-d", "--name"]
         .iter()
         .map(OsString::from)
@@ -257,26 +255,27 @@ pub(crate) fn docker_cmd_for(
         OsStr::new(":ro"),
     ]));
 
-    match options.tiktoken_host_path.filter(|p| !p.is_empty()) {
-        Some(path) => {
-            cmd.push(OsString::from("-v"));
-            cmd.push(joined_os(&[
-                path,
-                OsStr::new(&format!(":{CONTAINER_ENCODINGS}:ro")),
-            ]));
-            for env in [
-                format!("TIKTOKEN_ENCODINGS_BASE={}", CONTAINER_ENCODINGS),
-                format!("TIKTOKEN_RS_CACHE_DIR={}", CONTAINER_ENCODINGS),
-                "TIKTOKEN_ENABLED=1".to_string(),
-            ] {
-                cmd.push(OsString::from("-e"));
-                cmd.push(OsString::from(&env));
-            }
-        }
-        None => {
-            if tiktoken_for(candidate)? {
-                warnings.push("[run_trial] WARN: candidate가 tiktoken(harmony/o200k)을 요구하나 tiktoken_host_path 미설정 — 폐쇄망 스모크 실패 가능(config.tiktoken_host_path 설정 권장).\n".to_owned());
-            }
+    // A harmony candidate without a usable host directory is refused before the container starts: a trial that fetched the
+    // encodings at run time would pass a functional smoke the compose serve plane then fails (camp-26120915).
+    if let Some(problem) = crate::recipe_set::tiktoken_host_path_problem(
+        tiktoken_for(candidate)?,
+        options.tiktoken_host_path.and_then(OsStr::to_str),
+    ) {
+        return Err(Error::new(ErrorKind::Value, format!("[run_trial] {problem}")));
+    }
+    if let Some(path) = options.tiktoken_host_path.filter(|p| !p.is_empty()) {
+        cmd.push(OsString::from("-v"));
+        cmd.push(joined_os(&[
+            path,
+            OsStr::new(&format!(":{CONTAINER_ENCODINGS}:ro")),
+        ]));
+        for env in [
+            format!("TIKTOKEN_ENCODINGS_BASE={}", CONTAINER_ENCODINGS),
+            format!("TIKTOKEN_RS_CACHE_DIR={}", CONTAINER_ENCODINGS),
+            "TIKTOKEN_ENABLED=1".to_string(),
+        ] {
+            cmd.push(OsString::from("-e"));
+            cmd.push(OsString::from(&env));
         }
     }
 

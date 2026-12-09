@@ -834,7 +834,6 @@ pub(crate) fn run_session_with_candidate(
     }
 
     let fields = candidate.value().mapping("get")?;
-    let mut warnings = Vec::new();
     let docker_cmd = docker_cmd_for(
         fields,
         &DockerOptions {
@@ -847,11 +846,7 @@ pub(crate) fn run_session_with_candidate(
             max_jobs: Some(opts.max_jobs.unwrap_or(4)),
             nas_container_root: opts.nas_container_root.as_deref(),
         },
-        &mut warnings,
     )?;
-    for warning in warnings {
-        err(&warning);
-    }
     audit_fields(fields, &docker_cmd)?;
     let command = docker_cmd;
 

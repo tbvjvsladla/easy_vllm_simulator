@@ -167,6 +167,10 @@ gpt-oss류의 harmony/tiktoken o200k 인코딩은 이미지에 번들되지 않�
 (compose 호스트경로 변수 `TIKTOKEN_HOST_PATH`)한 뒤, **정본 env `TIKTOKEN_ENCODINGS_BASE=/encodings` ·
 `TIKTOKEN_RS_CACHE_DIR=/encodings`**(+`TIKTOKEN_ENABLED`)를 둘 다 마운트 경로로 가리킨다. 구식 `TIKTOKEN_ENCODINGS_PATH` 는 폐기 —
 정본 동기화 대상 3곳(`docker-compose.template.yaml` · `config.example.yaml` · `run_trial.sh`)을 맞춘다.
+- 집행(2026-12-09 · camp-26120915): harmony 경로(`reasoning_parser=openai_gptoss` · `tool_call_parser=openai`)인 레시피는 explorer config
+  `tiktoken_host_path`(`o200k_base.tiktoken` 이 든 디렉터리)가 없으면 `generate`·`simulate`·trial 이 시작 전에 거부하고, 있으면
+  생성 env 에 `TIKTOKEN_HOST_PATH` 로 싣는다. 없을 때 trial 은 런타임 fetch 로 스모크를 통과했지만 compose 서빙은 빈 기본 마운트로
+  채팅마다 500 이었다(/health 200). 판정 기준은 `recipe_set::harmony_needs_tiktoken` 하나다.
 
 ## 5. MoE 백엔드 on sm_121a(GB10/Blackwell) 따름정리
 

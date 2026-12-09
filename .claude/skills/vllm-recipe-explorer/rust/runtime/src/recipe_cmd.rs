@@ -1322,6 +1322,23 @@ fn cmd_generate(
         json_mapping(serving).map_err(raised)?;
     }
     let (name, port, served) = validate_serving(serving)?;
+    // A harmony recipe (gpt-oss parsers) needs its tiktoken host directory in the env, or compose mounts its empty default and
+    // every chat answers 500 while /health is 200 (camp-26120915). Refused here, before a triplet exists.
+    let parser = |key: &str| -> Step<Option<String>> {
+        Ok(recipe.get(key).map_err(raised)?.text().and_then(|t| t.as_str().map(str::to_owned)))
+    };
+    let harmony = recipe_set::harmony_needs_tiktoken(
+        parser("reasoning_parser")?.as_deref(),
+        parser("tool_call_parser")?.as_deref(),
+    );
+    let tiktoken_host_path = cfg
+        .get("tiktoken_host_path")
+        .and_then(JsonValue::as_str)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned);
+    if let Some(problem) = recipe_set::tiktoken_host_path_problem(harmony, tiktoken_host_path.as_deref()) {
+        return Err(die(1, &problem));
+    }
 
     let model_path = model_path(&cfg)?;
     let (man, _) = read_manifest(root)?;
@@ -1405,6 +1422,7 @@ fn cmd_generate(
         vllm_version: None,
         build_dockerfile: None,
         vllm_ref: None,
+        tiktoken_host_path: tiktoken_host_path.as_ref(),
     };
     let mut warnings = String::new();
     let outcome = recipe_set::generate_triplet(

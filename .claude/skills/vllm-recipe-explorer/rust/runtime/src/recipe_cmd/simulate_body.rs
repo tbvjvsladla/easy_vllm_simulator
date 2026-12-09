@@ -965,6 +965,22 @@ pub fn cmd_simulate_engine(
             candidate.set_field(key, Value::String(text.clone()));
         }
     }
+    // A harmony candidate (gpt-oss parsers) needs its tiktoken host directory before any trial runs: the trial would refuse it
+    // anyway, and the converged env must carry it to the compose serve plane (camp-26120915).
+    {
+        let fields = candidate.value().object().expect("candidate lockset");
+        let parser = |key: &str| {
+            fields.get(key).and_then(|value| value.text()).and_then(|text| text.as_str().map(str::to_owned))
+        };
+        let harmony = recipe_set::harmony_needs_tiktoken(
+            parser("reasoning_parser").as_deref(),
+            parser("tool_call_parser").as_deref(),
+        );
+        let host_path = cfg["tiktoken_host_path"].as_str();
+        if let Some(problem) = recipe_set::tiktoken_host_path_problem(harmony, host_path) {
+            return Err(Stop::Die(die(1, &problem)));
+        }
+    }
     let serving = &cfg["serving"];
     let served = &serving["served_model_name"];
     if json_truthy(served)
@@ -1982,6 +1998,8 @@ fn converged_path(
         .map_or(measured("total_pool_gib"), ModelJson::value);
 
     let (name, port, served) = validate_serving(&cfg["serving"])?;
+    // The trial plane mounted these encodings; the env carries the same directory to the compose serve plane.
+    let tiktoken_host_path = cfg["tiktoken_host_path"].as_str().filter(|path| !path.is_empty()).map(str::to_owned);
     let port = port.to_string();
 
     let (trial_gmu, trial_gmu_source) = trial_gmu(trial, cand);
@@ -2037,6 +2055,7 @@ fn converged_path(
         vllm_version: None,
         build_dockerfile: None,
         vllm_ref: None,
+        tiktoken_host_path: tiktoken_host_path.as_ref(),
     };
     let mut warnings = String::new();
     let outcome = recipe_set::generate_triplet(
