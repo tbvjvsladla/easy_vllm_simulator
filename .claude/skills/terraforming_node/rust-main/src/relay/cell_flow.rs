@@ -129,7 +129,16 @@ pub fn binding_block(binding: &V) -> String {
             py_str(g(ci, "dispatch"))
         );
     }
-    out += " · `write_receipt`: {\"paths_written\": [작업공간 상대 경로], \"liveness\": {\"pid\": 실행 프로세스 pid, \"start_ticks\": /proc/<pid>/stat 22번째 값, \"head_before\": 시작 시 git HEAD, \"head_after\": 끝낼 때 git HEAD, \"attempt\": 위 값, \"dispatch\": 위 값}}. 다른 dispatch 의 값을 돌려주면 그 리포트는 stale_report 로 제외된다.";
+    // A non-cell context (build · lifecycle control · canary) has no dispatch number to point at. "위 값" there made the
+    // sub fill in its context id, which the report schema refuses (liveness.dispatch is integer|null) — S7 2026-12-10.
+    let (attempt, dispatch) = if truthy(ci) {
+        ("위 cell_identity 의 attempt 정수", "위 cell_identity 의 dispatch 정수")
+    } else {
+        ("위임 헤더의 attempt 정수", "null(셀 context 가 아니라 dispatch 번호가 없다)")
+    };
+    out += &format!(
+        " · `write_receipt`: {{\"paths_written\": [작업공간 상대 경로], \"liveness\": {{\"pid\": 실행 프로세스 pid, \"start_ticks\": /proc/<pid>/stat 22번째 값, \"head_before\": 시작 시 git HEAD, \"head_after\": 끝낼 때 git HEAD, \"attempt\": {attempt}, \"dispatch\": {dispatch}}}}}. 다른 dispatch 의 값을 돌려주면 그 리포트는 stale_report 로 제외된다."
+    );
     out
 }
 
@@ -475,6 +484,9 @@ mod tests {
         let b = bind_dispatch(&build, &V::Null, "t", None, "u", &never).unwrap();
         assert!(!truthy(g(&b, "cell_identity")));
         assert_eq!(g(&b, "task_digest"), &s(&pv::sha256_hex(b"t")));
+        // No dispatch number exists outside a cell: the block asks for null, never for a value "above" that is not there.
+        let block = binding_block(&b);
+        assert!(block.contains("\"dispatch\": null") && !block.contains("위 값"), "{block}");
     }
 
     #[test]
