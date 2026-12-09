@@ -167,6 +167,9 @@ single 서브(sub_mode `a2a-agent`)는 **자기가 잰 셀을 스스로 hint 태
      `hint_clone_declared`·`fetch_scheme`·`push_scheme`·`pushurl_pinned` 뿐이다(URL·경로·토큰 ✗). **종료 0** = fetch·push https ∧ 고정,
      또는 `HINT_CLONE_DIR` 미선언(not_applicable · 장착 전 서브). **종료 3** = 차단(ssh·scp형 push · https 아닌 push · 미고정 · 선언·클론
      판독 실패). 종료 2 는 사용 오류뿐이다(이 모드를 모르는 옛 실행체도 2 를 낸다). 메인은 0 만 통과로 본다.
+   - 권한 카나리도 같은 구분을 쓴다. `HINT_CLONE_DIR` 미선언이면 `hint_clone_*` 는 `not_applicable`(장착 전 서브)이고, 선언됐는데
+     쓸 수 없는 클론은 미관측(미통과)이다. 받아들이는 짝의 정본은 `harness_permission_probe.rs` `accepted_not_applicable`
+     ([harness_environment.md](harness_environment.md) 카나리 5).
 
 **재장착(배달 뒤 · plan_26112012 §4-3 · 승인 ③ = A2A 위임 · 실행자 = 서브 에이전트)**, 메인이 relay 지시로 다음 순서를 준다. 배달은
 terraforming 실행체를 나르지 않으므로(소스만 · `target/` ✗) 옛 실행체는 `--push-transport`·`--narrow-env-mode` 를 모르고 push 주소도

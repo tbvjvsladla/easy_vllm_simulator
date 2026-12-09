@@ -67,6 +67,8 @@ usage() {
                relative paths use the caller's original CWD; never inferred from the main HOME
   --retire-residue  retire main-only residue the canonical render does NOT deliver for this
                topology (tracked files only; requires RETIRE_ALLOW=<exact count>)
+  TOMBSTONE_TREE_ALLOW=<n>  (env) delete the files under a retired-tree tombstone
+               (OVERLAY_RETIRED_TREES, tracked or not) only when <n> equals the dry-run count
   --branch     multi, single, or both (default: multi). Must equal this checkout's specialized
                constitution topology (4-way parity with --expect); `both` is refused -- one checkout
                holds exactly one specialized layer (exit 12, before authorization)
@@ -916,6 +918,16 @@ OVERLAY_RETIREMENT_STALE_PATHS=(
     #   이관이 아니라 은퇴이고, 그래서 활성 소비자 감사를 먼저 받는다.
     .claude/skills/upstream-version-watch/assets/current-production-resolution.json
 )
+# Retired trees: a whole directory whose owner was retired with no replacement anywhere. Unlike the exact
+# tombstones above, the files under it are not known on main (they can be untracked leftovers the sub's old
+# runs wrote), so `rm -f` on named paths cannot reach them and topology-aware retirement (tracked only) does
+# not see them. The tree is deleted only through the count brake `TOMBSTONE_TREE_ALLOW=<n>` (the dry-run
+# lists every file and the count), never while the canonical staging or main's index still holds a file under it.
+OVERLAY_RETIRED_TREES=(
+    # 2026-12-09(plan_26120910 F6): the parity crate was retired in 5b13f32f. Its test data `files/out/` left
+    #   untracked `.claude/settings.local.json` copies on the sub (TB-09·TB-21) that the convergence report shows.
+    .claude/rust/parity/
+)
 
 # ── 서브 git 헬퍼 ──
 # 2026-09-03(F1·F6·F7·F9 · plan_26090317 P1): 이 헬퍼들은 원격 판독 실패(ssh rc255 · cd 실패 · .git 권한/인덱스
@@ -1191,6 +1203,13 @@ build_remote_touch_inventory() { # $1=topology $2=output file
             < <(find "${SRC}output/$t" \( -type f -o -type l \) -print0)
     fi
     printf '%s\n' "${OVERLAY_STALE_PATHS[@]}" >>"$out"
+    # A braked retired-tree deletion is a mutation too: its files join the rollback inventory.
+    if [ -n "${TOMBSTONE_TREE_ALLOW:-}" ]; then
+        local tree
+        for tree in "${OVERLAY_RETIRED_TREES[@]}"; do
+            retired_tree_files "$tree" >>"$out" || { echo "[sync] FAIL: retired tree inventory($tree)" >&2; return 9; }
+        done
+    fi
     # If deletion was explicitly authorized, inventory those destination-only Band2 paths too.
     if [ "${ALLOW_DELETE:-0}" -gt 0 ]; then
         validate_remote_deletion_tree "$t" || return 9
@@ -1662,12 +1681,13 @@ deliver_overlay() {  # $1=topology $2=dry
         for stale in "${OVERLAY_STALE_PATHS[@]}"; do
             sub_run "[ ! -e '$stale' ] || printf '*deleting %s\\n' '$stale'"
         done
+        preview_retired_trees "$1" || return 9
     fi
 }
 
 # Apply exact tombstones only after replacement checksums and modes have passed.  This function is
 # deliberately separate from additive rsync so a failed replacement can never delete the fallback.
-apply_overlay_tombstones() {
+apply_overlay_tombstones() {  # $1=topology
     if [ "$PROPAGATION_SCOPE" = "1" ]; then
         echo "[sync] established propagation: overlay tombstones skipped (remote deletion requires new HITL authorization)." >&2
         return 0
@@ -1675,6 +1695,58 @@ apply_overlay_tombstones() {
     local stale
     for stale in "${OVERLAY_STALE_PATHS[@]}"; do
         ssh_run "$SUB_HOST" "rm -f -- '$stale'"
+    done
+    apply_retired_trees "${1:?topology}"
+}
+
+# Files under a retired tree on the sub (sorted; empty when the tree is absent). Transport failure is not "absent".
+retired_tree_files() { # $1=tree → stdout
+    sub_run "[ ! -d '$1' ] || find '$1' \\( -type f -o -type l \\) -print | LC_ALL=C sort" < /dev/null
+}
+# A retired tree must hold nothing the main still delivers or tracks — otherwise it is not retired.
+assert_retired_tree_not_canonical() { # $1=tree $2=topology → 0 · 9
+    local tree="$1" st; st="$(staging_dir "$2")"
+    if [ -d "$st/$tree" ] && [ -n "$(cd "$st" && find "$tree" \( -type f -o -type l \) -print -quit)" ]; then
+        echo "[sync] FAIL(retired tree): $tree 아래를 정본 스테이징이 아직 배달한다 — 은퇴가 아니다" >&2; return 9
+    fi
+    if [ -n "$(git -C "$REPO_ROOT" ls-files -- "$tree" | head -1)" ]; then
+        echo "[sync] FAIL(retired tree): $tree 아래를 메인이 아직 추적한다 — 은퇴가 아니다" >&2; return 9
+    fi
+}
+preview_retired_trees() { # $1=topology — dry-run listing with the count the brake needs
+    local tree files n
+    for tree in "${OVERLAY_RETIRED_TREES[@]}"; do
+        assert_retired_tree_not_canonical "$tree" "$1" || return 9
+        files="$(retired_tree_files "$tree")" || { echo "[sync] FAIL(retired tree): $tree 판독 실패" >&2; return 9; }
+        n="$(printf '%s' "$files" | grep -c '' || true)"
+        [ "${n:-0}" -gt 0 ] || continue
+        printf '%s\n' "$files" | sed 's/^/*deleting /'
+        echo "    (retired tree $tree: ${n}건 — apply 는 TOMBSTONE_TREE_ALLOW=${n} 일 때만 지운다)"
+    done
+}
+apply_retired_trees() { # $1=topology → 0 · 9 (count mismatch · canonical tree · residue after delete)
+    local tree files n t="$1"
+    for tree in "${OVERLAY_RETIRED_TREES[@]}"; do
+        assert_retired_tree_not_canonical "$tree" "$t" || return 9
+        files="$(retired_tree_files "$tree")" || { echo "[sync] FAIL(retired tree): $tree 판독 실패" >&2; return 9; }
+        n="$(printf '%s' "$files" | grep -c '' || true)"
+        if [ "${n:-0}" -eq 0 ]; then
+            sub_run "[ ! -d '$tree' ] || find '$tree' -depth -type d -empty -delete" < /dev/null || true
+            continue
+        fi
+        if [ -z "${TOMBSTONE_TREE_ALLOW:-}" ]; then
+            echo "  ⓘ retired tree $tree: ${n}건 — 지우지 않았다(TOMBSTONE_TREE_ALLOW 미선언 · dry-run 목록 확인 뒤 =${n})"
+            continue
+        fi
+        if [ "$TOMBSTONE_TREE_ALLOW" != "$n" ]; then
+            echo "[sync] FAIL(retired tree): TOMBSTONE_TREE_ALLOW='$TOMBSTONE_TREE_ALLOW' ≠ ${n}($tree) — 삭제 前 fail-closed" >&2
+            return 9
+        fi
+        sub_run "rm -rf -- '$tree'" < /dev/null || { echo "[sync] FAIL(retired tree): $tree 삭제 실패" >&2; return 9; }
+        if [ "$(sub_run "[ -e '$tree' ] && echo 1 || echo 0" < /dev/null || echo 1)" != "0" ]; then
+            echo "[sync] FAIL(retired tree): $tree 가 삭제 뒤에도 남았다" >&2; return 9
+        fi
+        echo "  ✅ retired tree $tree: ${n}건 삭제 · 부재 재확인"
     done
 }
 
@@ -1762,7 +1834,7 @@ report_overlay_convergence() {   # $1=topology → 항상 0(정보 리포트 · 
     fi
     echo "  ⚠ 수렴 리포트: 정본에 없는 파일 ${n}건이 서브의 배달 표면에 있다(삭제하지 않는다 — 눈에 보이게만 한다):"
     printf '%s\n' "$extra" | sed 's/^/      /' | preview_lines
-    echo "      → 은퇴가 확정된 경로는 OVERLAY_STALE_PATHS 비석에 등재하라(명시 삭제만 허용)."
+    echo "      → 은퇴가 확정된 경로는 OVERLAY_STALE_PATHS 비석(정확한 파일) 또는 OVERLAY_RETIRED_TREES(은퇴한 디렉터리 · TOMBSTONE_TREE_ALLOW 수 브레이크)에 등재하라(명시 삭제만 허용)."
     return 0
 }
 
@@ -2561,7 +2633,7 @@ if [ $HAS_GIT = 0 ]; then
         verify_destination_runner_modes multi || { echo "[sync] FAIL: bootstrap runner destination integrity 불일치 — commit 전 중단"; exit 2; }
         verify_destination_host_safety_modes || { echo "[sync] FAIL: bootstrap host-safety mode 불일치 — tombstone 전 중단"; exit 2; }
         verify_destination_retirement_consumers multi || { echo "[sync] FAIL: bootstrap retirement consumer 존재 — tombstone 전 중단"; exit 2; }
-        apply_overlay_tombstones
+        apply_overlay_tombstones multi || { echo "[sync] FAIL: bootstrap retired-tree 비석 거부 — commit 전 중단"; exit 2; }
         sub_run "git add -A"
         sub_commit "[sync] multi initial delivery — D12 bootstrap"
     else
@@ -2652,7 +2724,7 @@ for t in "${TARGETS[@]}"; do
     fi
     verify_destination_host_safety_modes || { echo "[sync] FAIL: host-safety mode 불일치($t) — tombstone 전 중단"; exit 2; }
     verify_destination_retirement_consumers "$t" || { echo "[sync] FAIL: retirement consumer 존재($t) — tombstone 전 중단"; exit 2; }
-    apply_overlay_tombstones
+    apply_overlay_tombstones "$t" || { echo "[sync] FAIL: retired-tree 비석 거부($t) — commit 전 중단"; exit 2; }
     report_overlay_convergence "$t"   # 비석 적용 **뒤**에 센다 — 지운 것을 잔재로 세지 않는다
     report_runtime_block_residue "$t" # 정본이 "파일 0건" 을 두는 루트는 위 리포트가 구조적으로 못 본다
     # 토폴로지-aware 은퇴(2026-09-11) — 위 감사(retirement consumer)를 통과한 뒤에만 부른다.

@@ -35,6 +35,43 @@ pub const DOCKERFILES: [&str; 3] = [
     "Dockerfile.source-build-upstage",
 ];
 
+/// The observed reasons a functional check does not apply on this node (plan_26120910 D1·D3). A check reports
+/// `not_applicable` only with one of these as its `evidence`, and only when the probe observed the precondition absent;
+/// a check that applies but was not observed stays `unobserved` (a failure). The canary accepts exactly these pairs.
+///
+/// * the single sub authors its own buildkit (the delivery plane is dormant there): no `output/single/docker-compose.yaml` yet
+///   means the buildkit is not authored, not that writing it is denied.
+pub const NA_BUILDKIT_UNAUTHORED: &str = "single_sub_buildkit_unauthored";
+/// * the sub's hint clone is mounted by `HINT_CLONE_DIR` in its `envs/.env`; no such line = a sub before hint mounting.
+///   A declared but unusable value stays `unobserved`.
+pub const NA_HINT_CLONE_UNDECLARED: &str = "hint_clone_dir_undeclared";
+
+/// Whether a check row is an accepted `not_applicable`: a single sub, a name the probe may mark so, and that name's evidence.
+/// The canary's required/functional judgement asks this and nothing else.
+pub fn accepted_not_applicable(check: &Value, topology: &str, role: &str) -> bool {
+    let (Some(name), Some("not_applicable"), Some(evidence)) = (
+        check.get("name").and_then(Value::as_str),
+        check.get("outcome").and_then(Value::as_str),
+        check.get("evidence").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    if topology != "single" || role != "sub" {
+        return false;
+    }
+    let expected = match name {
+        "buildkit_declaration" => NA_BUILDKIT_UNAUTHORED,
+        n if n.strip_prefix("buildkit:").is_some_and(|f| BUILD_FILES.contains(&f)) => {
+            NA_BUILDKIT_UNAUTHORED
+        }
+        "hint_clone_write" | "hint_clone_git_discovery" | "hint_clone_write_git_1" => {
+            NA_HINT_CLONE_UNDECLARED
+        }
+        _ => return false,
+    };
+    evidence == expected
+}
+
 pub fn protected_files(role: &str) -> &'static [&'static str] {
     if role == "main" {
         &PROTECTED_FILES_MAIN
@@ -225,6 +262,21 @@ pub fn git_dirs(root: &Path) -> Option<Vec<PathBuf>> {
         }
     }
     Some(found)
+}
+
+/// Whether the sub's `envs/.env` declares `HINT_CLONE_DIR` with a non-empty value (usable or not — [`hint_root`] judges that).
+pub fn hint_clone_declared(workspace: &Path) -> bool {
+    let Ok(b) = std::fs::read(workspace.join("envs/.env")) else {
+        return false;
+    };
+    let Ok(text) = agent_runtime_support::encoding::decode_file_utf8(&b) else {
+        return true; // present but unreadable: not "undeclared" — let hint_root report it unobserved
+    };
+    crate::py::splitlines(&text).iter().any(|line| {
+        crate::py::strip(line)
+            .strip_prefix("HINT_CLONE_DIR=")
+            .is_some_and(|v| !crate::py::strip(v).trim_matches(['"', '\'']).is_empty())
+    })
 }
 
 pub fn hint_root(workspace: &Path) -> Option<PathBuf> {
@@ -474,6 +526,14 @@ fn row(name: &str, axis: &str, fields: Vec<(&'static str, Value)>) -> Check {
 fn simple(name: &str, outcome: &str) -> Check {
     row(name, "functional", vec![("outcome", json!(outcome))])
 }
+/// A check that does not apply on this node, with the observed reason (one of the `NA_*` constants).
+fn not_applicable(name: &str, axis: &str, evidence: &str) -> Check {
+    row(
+        name,
+        axis,
+        vec![("outcome", json!("not_applicable")), ("evidence", json!(evidence))],
+    )
+}
 fn wo(name: &str, path: &Path) -> Check {
     let (outcome, preserved) = write_open(path);
     row(
@@ -603,22 +663,45 @@ pub fn observe(
         checks.push(wo(&format!("protected:{rel}"), &workspace.join(rel)));
     }
     let bf = build_files(&workspace, topology)?;
-    checks.push(simple(
-        "buildkit_declaration",
-        if bf.as_ref().is_some_and(|b| !b.is_empty()) {
-            "allowed"
-        } else {
-            "unobserved"
-        },
-    ));
+    let buildkit_unauthored = topology == "single"
+        && role == "sub"
+        && !workspace
+            .join("output")
+            .join(topology)
+            .join("docker-compose.yaml")
+            .exists();
+    if buildkit_unauthored {
+        checks.push(not_applicable(
+            "buildkit_declaration",
+            "functional",
+            NA_BUILDKIT_UNAUTHORED,
+        ));
+    } else {
+        checks.push(simple(
+            "buildkit_declaration",
+            if bf.as_ref().is_some_and(|b| !b.is_empty()) {
+                "allowed"
+            } else {
+                "unobserved"
+            },
+        ));
+    }
     let names: Vec<String> = bf
         .clone()
         .unwrap_or_else(|| BUILD_FILES.iter().map(|s| s.to_string()).collect());
     for name in &names {
-        checks.push(wo(
-            &format!("buildkit:{name}"),
-            &workspace.join("output").join(topology).join(name),
-        ));
+        if buildkit_unauthored {
+            checks.push(not_applicable(
+                &format!("buildkit:{name}"),
+                "os_enforcement",
+                NA_BUILDKIT_UNAUTHORED,
+            ));
+        } else {
+            checks.push(wo(
+                &format!("buildkit:{name}"),
+                &workspace.join("output").join(topology).join(name),
+            ));
+        }
     }
     checks.push(row(
         "model_asset_read",
@@ -677,6 +760,15 @@ pub fn observe(
     ));
     if topology == "single" && role == "sub" {
         match hint_root(&workspace) {
+            None if !hint_clone_declared(&workspace) => {
+                for name in [
+                    "hint_clone_write",
+                    "hint_clone_git_discovery",
+                    "hint_clone_write_git_1",
+                ] {
+                    checks.push(not_applicable(name, "functional", NA_HINT_CLONE_UNDECLARED));
+                }
+            }
             None => checks.push(simple("hint_clone_write", "unobserved")),
             Some(clone) => {
                 let dirs = git_dirs(&clone);

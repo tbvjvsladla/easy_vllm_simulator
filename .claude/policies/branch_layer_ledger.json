@@ -72490,6 +72490,95 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612090253-single-to-multi-sub-canary-s5",
+      "utc": "2026-12-09T02:53:26Z",
+      "departure": "multi-node",
+      "departure_commit": "f52ccfa70e959b871037abb5be6694bcd65586ef",
+      "approved_by": "user: 대화 세션 발화 전사 \"권장안으로 서명·착수 (권장)\" (plan_26120910_서브_카나리_미관측_잔재_후속 승인 전사 · 단계 5 multi 공통층 sync · push 는 HITL ④ 별도 · 게이트 원자 plan_26120911_45_58_서브_카나리_후속_멀티_공통층_sync · 2026-12-09T01:51:00Z)",
+      "approved_utc": "2026-12-09T01:51:00Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 201d47a1306a(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/policy-distribution/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 3·4) — 은퇴 트리 브레이크 배포 검사(sub_retired_trees_braked) + --verify-sub-assembly 도움말·사용 오류 동일 문장 계약 · sub-canary/s3·s4 [single-node@ac744ca1·360e4000]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-distribution/src/checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 3·4) — 은퇴 트리 브레이크 배포 검사(sub_retired_trees_braked) + --verify-sub-assembly 도움말·사용 오류 동일 문장 계약 · sub-canary/s3·s4 [single-node@ac744ca1·360e4000]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1) — 카나리 전제 부재(빌드킷 미저작 single 서브 · HINT_CLONE_DIR 미선언)를 근거 붙은 not_applicable 로 판정 · 적용인데 미관측은 실패 유지 · 판정 규칙은 probe accepted_not_applicable 한 곳 · 토폴로지 조건은 코드가 관측으로 가른다(multi 서브는 single 사유 거부) · sub-canary/s1 [single-node@5a3201f6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/sub_agent_env.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1) — 카나리 전제 부재(빌드킷 미저작 single 서브 · HINT_CLONE_DIR 미선언)를 근거 붙은 not_applicable 로 판정 · 적용인데 미관측은 실패 유지 · 판정 규칙은 probe accepted_not_applicable 한 곳 · 토폴로지 조건은 코드가 관측으로 가른다(multi 서브는 single 사유 거부) · sub-canary/s1 [single-node@5a3201f6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/orchestration/grounding_exchange.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 2) — library_access apply 의 next 안내·grounding 지침을 서브 자기 조립 흐름(메인 값 파일 access_points → 서브가 ssh library 블록 파생)으로 교정 · sub-canary/s2 [single-node@f52ccfa7]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/sub_assembly_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 4) — render_sub_env --help 에 --verify-sub-assembly 사용법(sub_supervision verify_usage! 단일 문장) · sub-canary/s4 [single-node@360e4000]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1) — 카나리 전제 부재(빌드킷 미저작 single 서브 · HINT_CLONE_DIR 미선언)를 근거 붙은 not_applicable 로 판정 · 적용인데 미관측은 실패 유지 · 판정 규칙은 probe accepted_not_applicable 한 곳 · 토폴로지 조건은 코드가 관측으로 가른다(multi 서브는 single 사유 거부) · sub-canary/s1 [single-node@5a3201f6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 2) — library_access apply 의 next 안내·grounding 지침을 서브 자기 조립 흐름(메인 값 파일 access_points → 서브가 ssh library 블록 파생)으로 교정 · sub-canary/s2 [single-node@f52ccfa7]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 4) — render_sub_env --help 에 --verify-sub-assembly 사용법(sub_supervision verify_usage! 단일 문장) · sub-canary/s4 [single-node@360e4000]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1) — 카나리 전제 부재(빌드킷 미저작 single 서브 · HINT_CLONE_DIR 미선언)를 근거 붙은 not_applicable 로 판정 · 적용인데 미관측은 실패 유지 · 판정 규칙은 probe accepted_not_applicable 한 곳 · 토폴로지 조건은 코드가 관측으로 가른다(multi 서브는 single 사유 거부) · sub-canary/s1 [single-node@5a3201f6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/sub_supervision.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 4) — render_sub_env --help 에 --verify-sub-assembly 사용법(sub_supervision verify_usage! 단일 문장) · sub-canary/s4 [single-node@360e4000]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/harness_permission_probe.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 1) — 카나리 전제 부재(빌드킷 미저작 single 서브 · HINT_CLONE_DIR 미선언)를 근거 붙은 not_applicable 로 판정 · 적용인데 미관측은 실패 유지 · 판정 규칙은 probe accepted_not_applicable 한 곳 · 토폴로지 조건은 코드가 관측으로 가른다(multi 서브는 single 사유 거부) · sub-canary/s1 [single-node@5a3201f6]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(plan_26120910 단계 3) — 은퇴 크레이트 트리(.claude/rust/parity/)의 비추적 잔재를 정확 개수 브레이크(TOMBSTONE_TREE_ALLOW)로 서브에서 은퇴 · parity 는 양 브랜치에서 은퇴(5b13f32f) · sub-canary/s3 [single-node@ac744ca1]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

@@ -706,6 +706,15 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                             "hint_clone_write_git_1",
                         ]);
                     }
+                    let plan_topology = get(plan, "topology").and_then(Value::as_str).unwrap_or("").to_string();
+                    let role_name = role.as_str().unwrap_or("").to_string();
+                    let accepted_na = |c: &Value| {
+                        crate::harness_permission_probe::accepted_not_applicable(
+                            c,
+                            &plan_topology,
+                            &role_name,
+                        )
+                    };
                     let mut functional =
                         bound && valid && required.iter().all(|n| find(n).is_some());
                     functional = functional
@@ -716,6 +725,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                             .filter(|c| is_str(get(c, "axis"), "functional"))
                             .all(|c| {
                                 is_str(get(c, "outcome"), "allowed")
+                                    || accepted_na(c)
                                     || (is_str(get(c, "name"), "model_asset_read")
                                         && is_str(get(c, "outcome"), "not_applicable")
                                         && is_str(get(c, "model_source"), "ephemeral"))
@@ -779,9 +789,18 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                             x.1 = "allowed";
                         }
                     }
+                    // An unauthored single-sub buildkit (plan_26120910 D1): the probe saw no compose, so there is no
+                    // build file set to bind; every buildkit row must then be the accepted not_applicable.
+                    let buildkit_na = matches!(get(packet, "build_files"), Some(Value::Null) | None)
+                        && find("buildkit_declaration").is_some_and(|c| accepted_na(&c))
+                        && probe.iter().all(|n| {
+                            find(&format!("buildkit:{n}")).is_some_and(|c| {
+                                accepted_na(&c) && is_str(get(&c, "axis"), "os_enforcement")
+                            })
+                        });
                     let os_ok = bound
                         && valid
-                        && build_valid
+                        && (build_valid || buildkit_na)
                         && os_required.iter().all(|(n, o)| {
                             find(n).is_some_and(|c| {
                                 is_str(get(&c, "outcome"), o)

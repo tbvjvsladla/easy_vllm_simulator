@@ -493,6 +493,104 @@ pub fn run() -> i32 {
         );
     }
 
+    c.group("single sub: not_applicable only with the observed reason (plan_26120910 D1·D3)");
+    {
+        let fx = Fx::new();
+        let req = fx.request("single", "sub", "codex_cli");
+        let base = fx.packet(&req);
+        c.ck(
+            "applicable and allowed → completed",
+            fx.status(&req, &fx.result(&req, Some(&base))) == "completed",
+            String::new,
+        );
+        let na = |name: &str, axis: &str, evidence: &str| {
+            pv::obj(vec![
+                ("name", s(name)),
+                ("axis", s(axis)),
+                ("outcome", s("not_applicable")),
+                ("evidence", s(evidence)),
+            ])
+        };
+        // the probe's shape when output/single/docker-compose.yaml is absent and envs/.env has no HINT_CLONE_DIR
+        let unauthored = |hint_evidence: &str, build_evidence: &str| {
+            let mut p = without(&base, |n| {
+                n == "buildkit_declaration" || n.starts_with("buildkit:") || n.starts_with("hint_clone")
+            });
+            let mut list = items(g(&p, "checks")).to_vec();
+            list.push(na("buildkit_declaration", "functional", build_evidence));
+            for f in BUILD_FILES {
+                list.push(na(&format!("buildkit:{f}"), "os_enforcement", build_evidence));
+            }
+            for n in ["hint_clone_write", "hint_clone_git_discovery", "hint_clone_write_git_1"] {
+                list.push(na(n, "functional", hint_evidence));
+            }
+            set(&mut p, "checks", V::Array(list));
+            set(&mut p, "build_files", V::Null);
+            p
+        };
+        let ok = unauthored(probe::NA_HINT_CLONE_UNDECLARED, probe::NA_BUILDKIT_UNAUTHORED);
+        c.ck(
+            "not_applicable with the observed evidence → completed",
+            fx.status(&req, &fx.result(&req, Some(&ok))) == "completed",
+            || dumps(&fx.check(&req, &fx.result(&req, Some(&ok)))),
+        );
+        let swapped = unauthored(probe::NA_BUILDKIT_UNAUTHORED, probe::NA_HINT_CLONE_UNDECLARED);
+        c.ck(
+            "not_applicable with another check's evidence → input-required",
+            fx.status(&req, &fx.result(&req, Some(&swapped))) == "input-required",
+            String::new,
+        );
+        let mut bare = ok.clone();
+        let list: Vec<V> = items(g(&bare, "checks"))
+            .iter()
+            .map(|c| {
+                let mut c = c.clone();
+                if py_str(g(&c, "name")) == "hint_clone_write" {
+                    if let V::Object(m) = &mut c {
+                        m.remove("evidence");
+                    }
+                }
+                c
+            })
+            .collect();
+        set(&mut bare, "checks", V::Array(list));
+        c.ck(
+            "not_applicable without evidence → input-required",
+            fx.status(&req, &fx.result(&req, Some(&bare))) == "input-required",
+            String::new,
+        );
+        let unobserved = edit_check(&base, "hint_clone_write", &j(r#"{"outcome": "unobserved"}"#));
+        c.ck(
+            "applicable but unobserved → input-required",
+            fx.status(&req, &fx.result(&req, Some(&unobserved))) == "input-required",
+            String::new,
+        );
+        let undeclared_build = edit_check(
+            &base,
+            "buildkit_declaration",
+            &j(r#"{"outcome": "unobserved"}"#),
+        );
+        c.ck(
+            "buildkit applicable (compose present) but unobserved → input-required",
+            fx.status(&req, &fx.result(&req, Some(&undeclared_build))) == "input-required",
+            String::new,
+        );
+        let multi = fx.request("multi", "sub", "codex_cli");
+        let multi_na = edit_check(
+            &fx.packet(&multi),
+            "buildkit_declaration",
+            &j(&format!(
+                r#"{{"outcome": "not_applicable", "evidence": "{}"}}"#,
+                probe::NA_BUILDKIT_UNAUTHORED
+            )),
+        );
+        c.ck(
+            "multi sub cannot claim the single-sub reason → input-required",
+            fx.status(&multi, &fx.result(&multi, Some(&multi_na))) == "input-required",
+            String::new,
+        );
+    }
+
     c.group("binding rejects a wrong nonce, workspace and report identity");
     let (fx, req) = fresh();
     for field in ["nonce", "workspace", "topology", "role", "provenance"] {
@@ -971,6 +1069,23 @@ pub fn run() -> i32 {
         c.ck(
             "parent clone → None · no command run",
             got.is_none() && !log.exists(),
+            String::new,
+        );
+        c.ck(
+            "a declared but unusable HINT_CLONE_DIR is not 'undeclared'",
+            probe::hint_clone_declared(&ws),
+            String::new,
+        );
+        let bare = fx.root().join("bare");
+        c.ck(
+            "no envs/.env → undeclared",
+            !probe::hint_clone_declared(&bare),
+            String::new,
+        );
+        super::write(&bare.join("envs/.env"), "OTHER=1\nHINT_CLONE_DIR=\n");
+        c.ck(
+            "empty HINT_CLONE_DIR → undeclared",
+            !probe::hint_clone_declared(&bare),
             String::new,
         );
     }

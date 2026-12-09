@@ -68,6 +68,9 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
    scratch/local git·Docker 조회·도서관 질의·역할별 기능을 확인한다. canonical/build 파일은 truncate나
    write 없이 OS write-open 후 닫아 보존을 확인한다. Codex 기대값은 main/sub 모두 allowed이며,
    이는 역할 소유나 OS 격리의 증거가 아니다. Claude의 OS 관측으로 native Edit/Write deny를 증명하지 않는다.
+   전제가 관측상 부재한 업무(single 서브의 미저작 빌드킷 · `HINT_CLONE_DIR` 미선언 hint 클론)는 `not_applicable`+`evidence`로
+   보고되며, 카나리가 받아들이는 이름·사유의 짝은 `harness_permission_probe.rs` 의 `accepted_not_applicable` 하나가 정한다.
+   전제가 있는데 관측하지 못한 것은 여전히 미통과다.
 6. native 성공·task-report·업무 기능·관측 한계를 testlog에 기록한다. 실제 배포 후 카나리 미통과는 done이
    아니다. 설치 성공을 serving·Full benchmark·실제 hint 발행 완료로 세거나 별도 ready flag를 만들지 않는다.
 

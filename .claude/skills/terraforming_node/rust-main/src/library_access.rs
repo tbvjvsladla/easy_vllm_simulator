@@ -643,7 +643,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         "preflight": facts,
         "authorized_keys_marker": format!("{MARKER}{}", a.node),
         "sub_manifest_updated": sub_man_path.is_file(),
-        "next": "render_sub_env.sh --sub-manifest + sync_to_sub.sh --provision 로 서브 manifest·wiki-desk 를 배달한다",
+        "next": "render_sub_env.sh --topology <t>(메인 값 파일에 access_points 를 싣는다) → sync_to_sub.sh --overlay-only → 서브 scan_node --assemble-sub-manifest(library ssh 블록 파생) → render_sub_env --verify-sub-assembly → 서브 --confirm-sub-manifest (sub_agent_env.md §서브 manifest 자기조립)",
     });
     println!("{}", json::pretty(&out));
     Ok(0)
