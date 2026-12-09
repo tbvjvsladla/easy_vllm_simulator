@@ -43,7 +43,7 @@ library:
       identity_file: "<서브 HOME>/.ssh/wiki_desk_ed25519"
       known_hosts: "<서브 HOME>/.ssh/wiki_desk_known_hosts"
 
-# 서브 발급본 output/<t>/sub_manifest.yaml → 서브 output/<t>/manifest.yaml
+# 서브 output/<t>/manifest.yaml — 서브가 자기 조립 때 메인 값 파일의 access_points 에서 파생한다
 library:
   transport: ssh
   host: "<메인 host>"
@@ -83,7 +83,7 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 2. **서브 전용 키**는 서브에서 만든다. 개인키는 서브를 떠나지 않는다.
 3. **메인 호스트 키**를 서브 전용 known_hosts에 넣는다. TOFU(첫 접속 신뢰)를 쓰지 않는다.
 4. 메인 authorized_keys에 강제명령 줄을 넣는다. 마커로 멱등 교체한다. **메인 authorized_keys 변경은 매번 HITL이다**(`--approved-by` 없으면 차단).
-5. manifest `library` 블록을 메인과 `sub_manifest.yaml` 양쪽에 쓴다. `render_sub_env.sh --sub-manifest` → `sync_to_sub.sh --provision`으로 갱신된 접근자 설정을 배달한다. 처음 연결하는 서브의 wiki-desk 소스 배달과 노드 로컬 빌드는 1단계 사전검사 전에 마친다.
+5. 메인 manifest `library.access_points.<node>` 를 쓴다. 서브 쪽 ssh 블록은 메인이 쓰지 않는다 — 메인 값 파일(`render_sub_env.sh --topology <t>` 가 `sub_main_values.yaml` 로 싣는다)을 오버레이로 배달하면 서브가 `scan_node --assemble-sub-manifest` 로 자기 manifest 를 조립할 때 아래 ssh 블록을 파생한다(role-contract `scan_node_manifest.rs`). 그 뒤 메인 대조(`--verify-sub-assembly`)·서브 확인(`--confirm-sub-manifest`)은 `references/install/sub_agent_env.md` §서브 에이전트 활성화 흐름을 따른다. (옛 `sub_manifest.yaml` 이 남아 있으면 도구가 그 블록도 갱신하지만, 그 파일은 퇴역 후보인 `--emit-sub-manifest` 경계의 산출물이다.) 처음 연결하는 서브의 wiki-desk 소스 배달과 노드 로컬 빌드는 1단계 사전검사 전에 마친다.
 
 - 회수(`--revoke`)는 노드를 해제하거나 재설치할 때만 한다. 주기적인 키 회전은 없다(D11).
 - 이것은 노드 제어 불변식 1(무단 스캔 금지)과 충돌하지 않는다. 서브가 메인에 *쓰는* 것은 자기 문서(반입)와 자기 카드뿐이고, 상향 회수는 여전히 문서 기반이다. 메인이 서브를 읽는 통로는 이 절과 무관하다.
@@ -93,15 +93,15 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 
 HW 재스캔·서브 재설치·주소 변경 뒤에는 접근자도 다시 선다. 순서가 판정을 바꾸므로 아래 순서를 지킨다.
 
-1. **메인 스캔**: `scan_node.sh --topology <t> --peer-ssh <user>@<sub 관리 hostname> --sub-work-dir <dir> --model-source <m> --emit-manifest --emit-sub-manifest output/<t>/sub_manifest.yaml`.
+1. **메인 스캔**: `scan_node.sh --topology <t> --peer-ssh <user>@<sub 관리 hostname> --sub-work-dir <dir> --model-source <m> --emit-manifest`(서브 manifest 는 메인이 내지 않는다 — 서브가 4 에서 자기 조립한다).
    - multi 는 `--peer-ip <sub RoCE IP>` 와 **성능 실측**(`--bandwidth-gbps <합산> --per-port-gbps <포트당>` · onboarding §1.4 `ib_write_bw`)도 필수다. 없으면 `pending-perf` 로 서브 manifest 발행이 거부된다(정상 차단 · 옛 실측값을 다시 넣지 않는다).
    - `--peer-ssh` 의 host 부분이 서브 `nodes[].hostname`(서브 CLAUDE.md `SUB_HOSTNAME`)이 된다. IP 를 넘기면 hostname 자리에 IP 가 들어간다.
 2. **메인 manifest 병합(HITL)**: emit 블록이 **가진 키만**(중첩 키 포함) 바꾸고 나머지는 보존한다.
    - 최상위: `library`·`host_safety`·`propagation_authorization`·`network`·모델 경로 등은 emit 블록에 없다. 통째로 덮으면 접근자가 사라진다.
    - 중첩: 사람이 덧붙인 하위 키도 보존한다(실측: multi `interconnect.nccl_transport: rdma` 는 emit 에 없다. 최상위 키째 바꾸면 NCCL 전송이 socket 으로 돌아간다).
    - single 의 메인 `nodes[].host` 는 스캔 값(`platform.node()` = hostname)이다. 손으로 IP 를 적어 두었다면 여기서 바뀐다. multi 는 인터커넥트 iface IP 가 나온다.
-3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다. 1 의 서브 발급본은 병합 *전* nodes 로 library 블록을 파생했으므로(옛 host), 이 단계가 병합된 nodes 에서 서브 블록·known_hosts host 줄을 다시 쓴다. 실노드 키는 재사용한다(D11, 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
-4. **배달**: `render_sub_env.sh --topology <t> --sub-manifest output/<t>/sub_manifest.yaml` → `sync_to_sub.sh --branch <t> --apply`(인가 work-manifest).
+3. **접근점 재발급**: `library_access.sh --topology <t> --node sub --apply --approved-by "<전사>"`. **반드시 2 뒤에** 돌린다. known_hosts host 줄은 병합된 메인 nodes 에서 쓰므로 병합 전에 돌리면 옛 host 가 남는다. 실노드 키는 재사용한다(D11, 회전 없음 · 두 토폴로지가 같은 키를 쓴다).
+4. **배달·자기 조립**: `render_sub_env.sh --topology <t>` → `sync_to_sub.sh --overlay-only --branch <t> --apply`(인가 work-manifest) → 서브 자기 조립·메인 대조·서브 확인(`references/install/sub_agent_env.md` §서브 에이전트 활성화 흐름).
 5. **확인(서브 A2A)**. wiki-desk `status`를 확인한다. 원격 `read` 출력을 메인으로 받아 메인 로컬 `read` 출력과 `cmp`로 대조한다. `sync --apply` 뒤에 질의가 적중하는지 확인한다.
 
 회수 창(1~3 사이 접근점이 없는 동안)에 서브의 `status`·`query` 는 `{"error":"library-unreachable"}` + exit 4, `sync` 는 `not-yet-ingested` + exit 4 로 표시된다. 발행은 막히지 않고, 재발급 뒤 다음 입고가 따라잡는다.
