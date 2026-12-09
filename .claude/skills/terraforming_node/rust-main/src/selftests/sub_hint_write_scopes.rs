@@ -54,7 +54,7 @@ fn placeholders(ctx: &Ctx, topology: &str) -> Ph {
     let mut data = parse_manifest_text(FIXTURE_MANIFEST)
         .unwrap_or_else(|e| panic!("fixture manifest: {}", e.text()));
     map_set(&mut data.0, "topology", MVal::Str(topology.into()));
-    let (ph, missing) = build_placeholders(ctx, &data, None, None)
+    let (ph, missing) = build_placeholders(ctx, &data, None)
         .unwrap_or_else(|e| panic!("placeholders: {}", e.text()));
     assert!(missing.is_empty(), "fixture incomplete: {missing:?}");
     ph
@@ -317,7 +317,6 @@ pub fn run() -> i32 {
             &td.path().display().to_string(),
             false,
             None,
-            None,
             Some(&empty),
         );
         c.ck(
@@ -337,7 +336,6 @@ pub fn run() -> i32 {
             &td.path().join("single").display().to_string(),
             false,
             None,
-            None,
             Some(&declaration),
         );
         let multi_out = render_tree(
@@ -345,7 +343,6 @@ pub fn run() -> i32 {
             &multi,
             &td.path().join("multi").display().to_string(),
             false,
-            None,
             None,
             None,
         );

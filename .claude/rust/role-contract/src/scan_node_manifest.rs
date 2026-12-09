@@ -1,10 +1,10 @@
-//! P1 manifest assembly of `scan_node.py`: `build_sub_manifest` (the sub node's manifest from facts the main node measured) and
+//! P1 manifest assembly of `scan_node.py`: the sub node's self-assembled manifest (`sub_assembly`) and
 //! `emit_manifest_block` (the YAML block of a verified scan). Both read the local clock hour only through [`Clock`], and only when the
 //! original reads it (`scanned_at or datetime.now()...`; `emit_manifest_block` always).
 
 use crate::scan_node::{
-    as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
-    platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res,
+    as_str, dict_get, dict_get_or, equals_text, is_none, or,
+    platform_preset, raise, scalar_text, shown, subscript, yaml_text, Failure, Res,
     ScanTopology,
 };
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
@@ -45,105 +45,7 @@ fn cuda_digits(text: &Text<'_>) -> Option<String> {
     })
 }
 
-/// `dict(value)` of a value the original copies: a dict is copied, a sequence of pairs is paired up, anything else raises as CPython does.
-fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
-    match value.resolved() {
-        FixtureValue::Object(map) => Ok(FixtureValue::Object(map.clone())),
-        FixtureValue::Null
-        | FixtureValue::Bool(_)
-        | FixtureValue::Integer(_)
-        | FixtureValue::Float(_) => Err(raise(
-            "TypeError",
-            &format!("'{}' object is not iterable", value.type_name()),
-        )),
-        FixtureValue::List(items) | FixtureValue::Tuple(items) => {
-            let mut out = FixtureFields::default();
-            for (index, item) in items.iter().enumerate() {
-                let pair = match item.resolved() {
-                    FixtureValue::List(inner) | FixtureValue::Tuple(inner) => inner.clone(),
-                    FixtureValue::Text(own) if own.code_points().count() == 2 => own
-                        .code_points()
-                        .map(|point| FixtureValue::Text(Text::from_code_points(vec![point])))
-                        .collect(),
-                    FixtureValue::Object(_) | FixtureValue::Text(_) | FixtureValue::Bytes(_) => item.elements()?,
-                    _ => {
-                        return Err(raise(
-                            "TypeError",
-                            &format!(
-                                "cannot convert dictionary update sequence element #{index} to a sequence"
-                            ),
-                        ))
-                    }
-                };
-                let [key, member] = pair.as_slice() else {
-                    return Err(raise(
-                        "ValueError",
-                        &format!(
-                            "dictionary update sequence element #{index} has length {}; 2 is required",
-                            pair.len()
-                        ),
-                    ));
-                };
-                let FixtureValue::Text(key) = key.resolved() else {
-                    return Err(Failure::Unsupported(
-                        "dict() of a pair with a non-string key is not modelled".into(),
-                    ));
-                };
-                out.insert(key.clone(), member.clone());
-            }
-            Ok(FixtureValue::Object(out))
-        }
-        FixtureValue::Text(own) => {
-            if own.is_empty() {
-                Ok(FixtureValue::Object(FixtureFields::default()))
-            } else {
-                Err(raise(
-                    "ValueError",
-                    "dictionary update sequence element #0 has length 1; 2 is required",
-                ))
-            }
-        }
-        other => Err(Failure::Unsupported(format!(
-            "dict() of a {} is not modelled",
-            other.type_name()
-        ))),
-    }
-}
-
-/// The items `for n in value` yields.
-fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
-    value.elements()
-}
-
-/// `.get(key)` where `key` is any value: strings look up, an unhashable key is a `TypeError`, any other key finds nothing in a string-keyed dict.
-fn dict_get_any(map: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
-    match key.resolved() {
-        FixtureValue::Text(own) => match own.as_str() {
-            Some(name) => dict_get(map, name),
-            None => match map.resolved() {
-                FixtureValue::Object(dict) => Ok(dict
-                    .iter()
-                    .find(|(candidate, _)| candidate == own)
-                    .map(|(_, value)| value.clone())
-                    .unwrap_or(FixtureValue::Null)),
-                _ => Err(attribute_error(map, "get")),
-            },
-        },
-        FixtureValue::List(_) | FixtureValue::Object(_) => {
-            dict_get(map, "")?;
-            Err(raise(
-                "TypeError",
-                &format!("unhashable type: '{}'", key.type_name()),
-            ))
-        }
-        _ => {
-            dict_get(map, "")?;
-            Ok(FixtureValue::Null)
-        }
-    }
-}
-
-/// Operations where captured fixture inputs and the native values file differ.
+/// The value operations the assembly uses (over the values file and the probe JSON).
 trait AssemblyValue: Clone {
     fn null() -> Self;
     fn text(value: &str) -> Self;
@@ -172,48 +74,6 @@ trait AssemblyValue: Clone {
 
     fn empty_list() -> Res<Self> {
         Ok(Self::list(Vec::new()))
-    }
-}
-
-impl AssemblyValue for FixtureValue {
-    fn null() -> Self {
-        Self::Null
-    }
-    fn text(value: &str) -> Self {
-        text(value)
-    }
-    fn object(fields: Vec<(&str, Self)>) -> Self {
-        dict_of(fields)
-    }
-    fn list(items: Vec<Self>) -> Self {
-        Self::List(items)
-    }
-    fn yes() -> Self {
-        Self::Bool(true)
-    }
-    fn truthy(&self) -> bool {
-        self.is_truthy()
-    }
-    fn string_is(&self, value: &str) -> bool {
-        equals_text(self, value)
-    }
-    fn display(&self) -> Text<'_> {
-        match self.resolved() {
-            FixtureValue::Text(text) => text.clone(),
-            other => Text::from(other.repr()),
-        }
-    }
-    fn member(&self, key: &str) -> Res<Self> {
-        dict_get(self, key)
-    }
-    fn lookup(&self, key: &Self) -> Res<Self> {
-        dict_get_any(self, key)
-    }
-    fn items(&self) -> Res<Vec<Self>> {
-        items_of(self)
-    }
-    fn copy_dict(&self) -> Res<Self> {
-        dict_copy(self)
     }
 }
 
@@ -503,46 +363,6 @@ pub(crate) fn assemble_sub_values(
     })
 }
 
-/// Assemble the frozen scanner fixture's lossless values.
-pub fn build_sub_manifest(
-    result: &FixtureValue,
-    peer_hw: &FixtureValue,
-    main_manifest: &FixtureValue,
-    scanned_at: &FixtureValue,
-    egress_peer: &FixtureValue,
-    clock: &dyn Clock,
-) -> Res<FixtureValue> {
-    build_sub_manifest_as(
-        "main",
-        result,
-        peer_hw,
-        main_manifest,
-        scanned_at,
-        egress_peer,
-        clock,
-    )
-}
-
-pub(crate) fn build_sub_manifest_as(
-    issuer: &str,
-    result: &FixtureValue,
-    peer_hw: &FixtureValue,
-    main_manifest: &FixtureValue,
-    scanned_at: &FixtureValue,
-    egress_peer: &FixtureValue,
-    clock: &dyn Clock,
-) -> Res<FixtureValue> {
-    assemble(
-        issuer,
-        result,
-        peer_hw,
-        main_manifest,
-        scanned_at.clone(),
-        egress_peer,
-        || FixtureValue::Text(Text::from(clock.local_hour())),
-    )
-}
-
 /// Fields of a node in the scanner's manifest output.
 pub struct ScannedNode {
     pub role: &'static str,
@@ -824,7 +644,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
         || Ok(FixtureValue::List(vec![])),
     )?;
     let mut nodes = Vec::new();
-    for node in items_of(&nodes_value)? {
+    for node in nodes_value.elements()? {
         let role = subscript(&node, "role")?;
         let host = shown(&subscript(&node, "host")?);
         let node_id = yaml_member(&node, "node_id")?;

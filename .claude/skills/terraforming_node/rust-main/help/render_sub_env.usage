@@ -1,6 +1,5 @@
 usage: render_sub_env.sh [-h] [--topology {single,multi}]
                          [--manifest MANIFEST] [--out OUT]
                          [--no-runtime-block] [--tracked-list TRACKED_LIST]
-                         [--sub-manifest SUB_MANIFEST]
                          [--hint-write-scopes HINT_WRITE_SCOPES] [--self-test]
                          [--c22-b | --c22-b-main-profile]

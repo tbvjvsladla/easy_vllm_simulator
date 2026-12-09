@@ -758,13 +758,14 @@ fn l8_hint_arch_remedy_names_the_campaign_init_launcher() {
 /// scope (golden-pinned; plan_26111708 A4 defers it), so only these command forms are listed.
 #[test]
 fn l8_no_remedy_in_this_crate_names_a_retired_python_command() {
-    const RETIRED: [&str; 7] = [
+    const RETIRED: [&str; 8] = [
         "relay.py --campaign-control",
         "campaign_init.py --ground",
         "campaign_init.py --resume-campaign",
         "campaign_init.py --hint-approve",
         "resolve_guidellm.py --record",
         "scan_node.py --emit-sub-manifest",
+        "scan_node.sh --emit-sub-manifest",
         "recipe.py --cap",
     ];
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

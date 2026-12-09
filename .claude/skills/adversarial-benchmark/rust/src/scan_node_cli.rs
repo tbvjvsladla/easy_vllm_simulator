@@ -2,15 +2,12 @@
 //! the P2 probes (`role_contract::scan_node_probe`), with the original's argparse interface ([`SCAN_NODE`]: usage, help and error text
 //! byte-for-byte, the logical program name `scan_node.py`) and the original's order of effects: the argument parse, the
 //! `--emit-manifest` interview gate, the interconnect scan, the local scan envelope, the node entries, the peer check, the
-//! three-way assertion inputs, the egress axis, the gate, the sub-host homogeneity, the sub-manifest and manifest emission, the JSON
+//! three-way assertion inputs, the egress axis, the gate, the sub-host homogeneity, the manifest emission, the JSON
 //! envelope and the emission block.
 //!
 //! **Boundaries (visible, never retried in Python).**
 //! * `--self-test` is the original's own regression harness (it needs the original source): it is refused here with status 3 and a
 //!   named message; `scan_node.py` runs it through the exact original owner (route `CompatOriginalCli`).
-//! * The tail of `--emit-sub-manifest` after its three guards needs PyYAML (`yaml.safe_load`/`safe_dump` of the main and the sub
-//!   manifest) and `manifest_contract.evaluate_contract`: not modelled; it ends with status 3 and a named message after the same
-//!   guards the original applies first.
 //! * An uncaught Python exception ends with the traceback marker and the final `Class: message` line only (frames are not
 //!   reproduced); a shape the port does not carry (`Failure::Unsupported`) ends with status 3 and its reason.
 //!
@@ -108,10 +105,9 @@ pub mod args {
     pub const CHECK_EGRESS: usize = 13;
     pub const SUB_WORK_DIR: usize = 14;
     pub const MODEL_SOURCE: usize = 15;
-    pub const EMIT_SUB_MANIFEST: usize = 16;
-    pub const SELF_TEST: usize = 17;
-    pub const BUILD_METHOD: usize = 18;
-    pub const DOCKER_CAPABLE: usize = 19;
+    pub const SELF_TEST: usize = 16;
+    pub const BUILD_METHOD: usize = 17;
+    pub const DOCKER_CAPABLE: usize = 18;
 }
 
 const fn action(
@@ -159,7 +155,6 @@ pub const SCAN_NODE: Spec = Spec::with_layouts(
             Conversion::Text,
             &["managed", "ephemeral", "custom"],
         ),
-        action("--emit-sub-manifest", Kind::Value, Conversion::Path, &[]),
         action("--self-test", Kind::Flag, Conversion::Text, &[]),
         action(METHOD_FLAG, Kind::Value, Conversion::Text, &[]),
         action(CAPABILITY_FLAG, Kind::Value, Conversion::Text, &[]),
@@ -182,7 +177,6 @@ pub const SCAN_NODE: Spec = Spec::with_layouts(
         ("--check-egress", args::CHECK_EGRESS),
         ("--sub-work-dir", args::SUB_WORK_DIR),
         ("--model-source", args::MODEL_SOURCE),
-        ("--emit-sub-manifest", args::EMIT_SUB_MANIFEST),
         ("--self-test", args::SELF_TEST),
         (METHOD_FLAG, args::BUILD_METHOD),
         (CAPABILITY_FLAG, args::DOCKER_CAPABLE),
@@ -533,7 +527,6 @@ struct Parsed {
     check_egress: bool,
     sub_work_dir: Option<PathBuf>,
     model_source: Option<String>,
-    emit_sub_manifest: Option<PathBuf>,
     build_method: Option<BuildMethod>,
     docker_capable: Option<bool>,
 }
@@ -555,11 +548,6 @@ impl Parsed {
     }
     fn sub_work_dir_set(&self) -> Option<&Path> {
         self.sub_work_dir
-            .as_deref()
-            .filter(|value| !value.as_os_str().is_empty())
-    }
-    fn emit_sub_manifest_set(&self) -> Option<&Path> {
-        self.emit_sub_manifest
             .as_deref()
             .filter(|value| !value.as_os_str().is_empty())
     }
@@ -595,7 +583,6 @@ impl Parsed {
             check_egress: matches.flag(args::CHECK_EGRESS),
             sub_work_dir: path_arg(args::SUB_WORK_DIR),
             model_source: matches.value(args::MODEL_SOURCE).map(str::to_owned),
-            emit_sub_manifest: path_arg(args::EMIT_SUB_MANIFEST),
             build_method,
             docker_capable,
         })
@@ -1015,52 +1002,6 @@ fn scan_flow(
             exit_code = 2;
         }
         homogeneity = Some(envelope);
-    }
-
-    // ── sub manifest (needs PyYAML + the contract: the tail is a visible boundary) ──
-    if let Some(path) = a.emit_sub_manifest_set() {
-        if !(a.topology.equals("single") || a.topology.equals("multi"))
-            || a.peer_ssh_set().is_none()
-        {
-            say(stderr, "[scan] FAIL: --emit-sub-manifest 는 명시 topology와 --peer-ssh가 함께 있어야 한다(서브 실측이 전제).\n");
-            return Ok(2);
-        }
-        let gate_status = report_member(gate.value(), "status");
-        let observed = homogeneity
-            .as_ref()
-            .map_or(ReportField::NULL, ScanReport::value);
-        let verified = report_member(observed, "verified");
-        if !gate_status.text_is("ok") || !verified.truthy() {
-            let blocks = report_member(observed, "blocks");
-            let reasons = if blocks.truthy() {
-                blocks
-            } else {
-                report_member(gate.value(), "reasons")
-            };
-            let reasons: Vec<_> = reasons.items().map(ReportField::display).collect();
-            stderr.borrow_mut().push_str(&format!(
-                "[scan] FAIL: 서브 manifest 발행 금지 — gate={} · 서브 관측={} ({})\n",
-                gate_status.display(),
-                verified.display(),
-                reasons.join("; ")
-            ));
-            return Ok(2);
-        }
-        let model_source = report_member(result.value(), "model_source");
-        let known = matches!(
-            model_source.text().as_deref(),
-            Some("managed" | "ephemeral" | "custom")
-        );
-        if !known {
-            say(stderr, "[scan] FAIL: 서브 manifest 에 model_source 가 필요하다 — --model-source <managed|ephemeral|custom>(인터뷰 확정값).\n");
-            return Ok(2);
-        }
-        let _ = path;
-        say(
-            stderr,
-            "[scan_node] ERROR --emit-sub-manifest writes the sub manifest with PyYAML and the Flag contract of manifest_contract, which this phase does not model (the original's guards above all passed); nothing was written\n",
-        );
-        return Ok(EXIT_BOUNDARY);
     }
 
     let nodes = manifest_nodes(result.value());

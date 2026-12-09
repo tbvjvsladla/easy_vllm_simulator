@@ -23,7 +23,7 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 35] = [
+pub const REMOVED_SHAPES: [Shape; 40] = [
     Shape {
         id: "G-A1-sonnet-gate",
         path_re: r"^\.claude/skills/terraforming_node/rust-main/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
@@ -275,6 +275,38 @@ pub const REMOVED_SHAPES: [Shape; 35] = [
         path_re: r"^\.claude/skills/terraforming_node/rust-main/src/render_sub_env(/[a-z_]+)?\.rs$",
         pattern: r"\b(HINT_ENGINE_DEPENDENCIES|SUB_RUST_BUILD_INPUTS|SUB_B_CHECK_INPUTS|sub_b_evidence_deps|SUB_BENCH_FOUNDATION_RUNTIME|HINT_ENGINE_TOLERATED_ABSENT|NATIVE_RUNTIME_DELIVERY|native_runtime_delivery)\b",
         why: "서브 배달 손 목록 — 배달 집합은 배달 크레이트의 RepoInput 선언·include 에서 파생한다(X2)",
+    },
+    // ── plan_26120914 F3: the main-issued sub manifest is retired in every topology; the sub assembles its own
+    //    (`scan_node --assemble-sub-manifest` → `render_sub_env --verify-sub-assembly` → `--confirm-sub-manifest`).
+    Shape {
+        id: "F3-scan-node-emit-sub-manifest",
+        path_re: r"^\.claude/skills/adversarial-benchmark/rust/src/(scan_node_[a-z_]+|help_layouts_scan_node)\.rs$",
+        pattern: r#""--emit-sub-manifest"|\[--emit-sub-manifest PATH\]|\bemit_sub_manifest\b|\bEMIT_SUB_MANIFEST\b"#,
+        why: "메인 대리 발급 서브 manifest 옵션 — 서브가 --assemble-sub-manifest 로 자기 manifest 를 조립한다(F3)",
+    },
+    Shape {
+        id: "F3-main-issued-sub-manifest-builder",
+        path_re: r"^\.claude/rust/role-contract/src/.*\.rs$",
+        pattern: r"\bbuild_sub_manifest(_as)?\b",
+        why: "발급자 main 의 서브 manifest 조립 함수 — 조립은 sub_assembly::assemble_sub_manifest(발급자 sub) 하나다(F3)",
+    },
+    Shape {
+        id: "F3-render-sub-manifest-input",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/render_sub_env(/[a-z_]+)?\.rs$",
+        pattern: r#""--sub-manifest"|\bsub_manifest_path\b|sub_manifest\.yaml"#,
+        why: "렌더가 서브 manifest 를 받아 배달하던 입력 — 렌더는 메인 값 파일만 싣고 서브 manifest 는 배달하지 않는다(F3)",
+    },
+    Shape {
+        id: "F3-sync-sub-manifest-render-input",
+        path_re: r"^\.claude/skills/upstream-version-watch/scripts/sync_to_sub\.sh$",
+        pattern: r"sub_manifest\.yaml",
+        why: "트랜잭션 소스의 서브 manifest 렌더 입력 — 서브 manifest 는 서브가 자기 노드에서 조립한다(F3)",
+    },
+    Shape {
+        id: "F3-library-access-sub-manifest",
+        path_re: r"^\.claude/skills/terraforming_node/rust-main/src/library_access\.rs$",
+        pattern: r"sub_manifest_updated|sub_manifest\.yaml",
+        why: "메인이 서브 발급본의 library 블록을 고쳐 쓰던 분기 — 서브 블록은 서브 조립이 access_points 에서 파생한다(F3)",
     },
 ];
 

@@ -516,15 +516,13 @@ SOURCE_PORT_BUNDLE_SHA=""                          # materialize 단계에서 �
 #     처방은 전파 경로 신설이 아니라 **공유 스토리지 + manifest 포인터**다(사용자 결정 — NAS 배치).
 #       자산 정본 = `manifest.tiktoken_host_path` 가 가리키는 공유 경로. 그러면 전파가 불필요해지므로
 #       이 제외 목록은 그대로 옳다. 되돌아감 방지는 `manifest_contract.py` 의 노드-로컬 경고가 맡는다.
-BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_manifest.yaml sub_main_values.yaml)
+BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_main_values.yaml)
 #   Legacy build_patches_src remains excluded dynamically; only verified script-modules
 #   enter Band2. files/ never enters this direct-file plane.
 #   build_patches is admitted by snapshot_post_build_patches; absent/empty slots stay
 #   protected by effective_band2_exclusions so this change cannot delete old payloads.
 #   a2a_signing=retired local private material. It remains excluded defensively so an
 #   abandoned key directory can never reach a sub; it is not a render input or runtime dependency.
-#   sub_manifest.yaml=서브 manifest 의 **발급 원본**(서브 사본은 오버레이가 output/<t>/manifest.yaml 로 나른다).
-#   여기 등재는 배달 제외 + 삭제 보호 + 밴드 분류를 동시에 준다.
 #   sub_main_values.yaml=서브가 자기 manifest 를 조립할 때 읽는 **메인 값 파일**(2026-11-22 · evs-rust-261122 b0a-sub-manifest-fix).
 #   render_sub_env 가 스테이징(sub_provision)에 만들고 오버레이 배달이 output/<t>/ 로 나른다. 여기 등재 = 서브에 도착한 사본의
 #   삭제 보호 + 밴드 분류(직접 rsync 대상은 아님). 메인 manifest.yaml 은 여전히 배달하지 않는다.
@@ -1361,7 +1359,7 @@ prepare_transactional_source() {
     # Git index bytes/modes are the accepted control/build-plane authority. Mutable or untracked
     # output files enter only through explicit scoped exceptions below: post build inputs,
     # provenance-bound runtime patches and untracked render
-    # inputs manifest.yaml and issued sub_manifest.yaml. Both are copied mode 0600 and excluded
+    # input manifest.yaml. It is copied mode 0600 and excluded
     # from remote delivery by _band2_filters (BAND2_EXCLUDED_TOP). Retired signing material is
     # deliberately neither copied nor used as a render input.
     # ⚠ 드리프트는 **파일 이름과 함께** 말한다(2026-09-04 실측). 이전 문구는 `[sync] info:` 한 줄로
@@ -1393,7 +1391,7 @@ prepare_transactional_source() {
         | git -C "$CANONICAL_SRC" checkout-index -z --stdin --prefix="$TRANSACTIONAL_SRC/"
     # ★ plan_26091607 (H2·H3): filesystem-exception 루프의 침묵 스킵(`|| continue`)을 fail-loud 로 뒤집고,
     #   cross-worktree 해소(`resolve_render_input`)를 도입한다. required 항목은 어느 워크트리에도
-    #   없으면 fail-closed (rc=4); optional 항목은 없으면 그대로 진행.
+    #   없으면 fail-closed (rc=4).
     local topology render_input src_input dst_input
     for topology in "${TARGETS[@]}"; do
         render_input="manifest.yaml"
@@ -1405,15 +1403,6 @@ prepare_transactional_source() {
         fi
         mkdir -p "$(dirname "$dst_input")" || return 9
         install -m 0600 "$src_input" "$dst_input" || return 9
-        render_input="sub_manifest.yaml"
-        src_input="${CANONICAL_SRC}output/$topology/$render_input"
-        dst_input="$TRANSACTIONAL_SRC/output/$topology/$render_input"
-        if [ -f "$src_input" ]; then
-            mkdir -p "$(dirname "$dst_input")" || return 9
-            install -m 0600 "$src_input" "$dst_input" || return 9
-        else
-            echo "[sync] info: optional render input absent: output/$topology/$render_input" >&2
-        fi
     done
     for topology in "${TARGETS[@]}"; do
         snapshot_post_build_patches "$topology" || return 9

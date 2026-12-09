@@ -131,7 +131,7 @@ fn an_empty_option_value_behaves_like_the_option_that_was_not_given_python_truth
 ) {
     let scratch = Scratch::new("d1");
     let peer = "user@203.0.113.11";
-    let cases: [(&str, Vec<&str>, Vec<&str>); 6] = [
+    let cases: [(&str, Vec<&str>, Vec<&str>); 5] = [
         (
             "single peer_ssh empty",
             vec!["--topology", "single", "--peer-ssh", ""],
@@ -163,11 +163,6 @@ fn an_empty_option_value_behaves_like_the_option_that_was_not_given_python_truth
                 "",
             ],
             vec!["--topology", "single", "--peer-ssh", peer],
-        ),
-        (
-            "single emit_sub_manifest empty",
-            vec!["--topology", "single", "--emit-sub-manifest", ""],
-            vec!["--topology", "single"],
         ),
     ];
     for (n, (label, empty, absent)) in cases.iter().enumerate() {

@@ -635,11 +635,14 @@ fn scan_node_self_tests_and_options() {
         "--check-egress",
         "--sub-work-dir",
         "--model-source",
-        "--emit-sub-manifest",
         "--self-test",
     ] {
         assert!(names_option(&help, opt), "scan_node option {opt}");
     }
+    assert!(
+        !names_option(&help, "--emit-sub-manifest"),
+        "the retired main-issued sub manifest option is gone (plan_26120914 F3)"
+    );
 }
 
 /// A throwaway git repository on `branch` with one tracked `*.topology.md` layer file declaring `layer`.
@@ -2289,9 +2292,8 @@ fn campaign_template_validator_refuses_unknown_keys_in_closed_places() {
 /// and this crate's `node_identity_resolve` (the port of the same chain, given classify_cell's `--repo --source-owner`)
 /// both resolve it to `main`. The scan runs in
 /// a scratch git checkout on branch `single-node` with stand-ins for `nvidia-smi` and `nvcc` first on PATH (no GPU and
-/// no network are used; the rest of the host facts are read as they are and not pinned). `--emit-sub-manifest`
-/// writes nothing in the base (`scan_node_cli.rs` boundary exit), so the sub's `self_role:` line is the writer
-/// render_sub_env's (terraforming checks), not pinned here.
+/// no network are used; the rest of the host facts are read as they are and not pinned). The sub writes its own
+/// manifest (`--assemble-sub-manifest`, its `self_role:` line pinned by the terraforming checks), not pinned here.
 #[test]
 fn scan_node_manifest_block_line_shape() {
     let s = scratch("scan-manifest");

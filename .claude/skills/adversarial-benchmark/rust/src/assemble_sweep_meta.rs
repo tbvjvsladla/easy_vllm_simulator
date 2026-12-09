@@ -1258,7 +1258,7 @@ fn assemble_inner(
         stderr.push_str(&cat!(
             "[sweep_bench] FAIL: manifest(",
             var_os(env, "MANIFEST").map_or_else(|| "?".into(), |path| crate::cli::path_display(Path::new(&path))),
-            ") 에 gpu_model 이 없다 — 인증서 강한 키 gpu 를 NA 로 발행하지 않는다. terraforming_node 스캔(서브면 scan_node.sh --emit-sub-manifest)으로 채워라.\n"
+            ") 에 gpu_model 이 없다 — 인증서 강한 키 gpu 를 NA 로 발행하지 않는다. terraforming_node 스캔(서브면 서브가 scan_node.sh --assemble-sub-manifest 로 자기 manifest 를 조립)으로 채워라.\n"
         ));
         return Err(Stop::Status(2));
     };

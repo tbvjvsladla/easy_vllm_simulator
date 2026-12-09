@@ -1486,6 +1486,12 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust-main/src/library_access",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire F3-library-access-sub-manifest(plan_26120914 F3)의 path_re 정규식(\\. 앞에서 끊겨 읽힘); 실제 운영 호출이 아니다"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "terraforming_node/rust-main/src/c22_permissions.rs",
       "phase": "verification_plane",
       "reason": "제거 tripwire self-test T16·T17(plan_26120822_41_18 단계 4)의 양성/음성 픽스처 경로; 실제 운영 호출이 아니다"

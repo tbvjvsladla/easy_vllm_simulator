@@ -157,7 +157,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let tmp = mkdtemp("render_sub_env_selftest_");
     let mpath = pj(&tmp, "manifest.yaml");
     write_text(&mpath, FIXTURE_MANIFEST)?;
-    let phs = |m: &Man| build_placeholders(ctx, m, None, None);
+    let phs = |m: &Man| build_placeholders(ctx, m, None);
 
     // (1)
     let data = parse_manifest(&mpath)?;
@@ -223,7 +223,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     // (4)
     let out = pj(&tmp, "sub_provision");
     let r4: Res<()> = (|| {
-        render_tree(ctx, &ph, &out, false, None, None, None)?;
+        render_tree(ctx, &ph, &out, false, None, None)?;
         let mut base_expect: Vec<String> = [
             "CLAUDE.md",
             "AGENTS.md",
@@ -341,7 +341,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let out5 = pj(&tmp, "sub_provision_single");
     let a2a_marks = ["A2A 원격 에이전트", "AgentCard"];
     let r5: Res<()> = (|| {
-        render_tree(ctx, &ph5, &out5, false, None, None, None)?;
+        render_tree(ctx, &ph5, &out5, false, None, None)?;
         let claude_single = read_text(&pj(&out5, "CLAUDE.md"))?;
         let ray_marks = [
             "slave(Ray worker)",
@@ -378,7 +378,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         data5m.set("topology", MVal::Str("multi".into()));
         let (ph5m, _) = phs(&data5m)?;
         let out5m = pj(&tmp, "sub_provision_multi_persona");
-        render_tree(ctx, &ph5m, &out5m, false, None, None, None)?;
+        render_tree(ctx, &ph5m, &out5m, false, None, None)?;
         let claude_multi = read_text(&pj(&out5m, "CLAUDE.md"))?;
         let c5b = claude_multi.contains("slave(Ray worker)")
             && !a2a_marks.iter().any(|m| claude_multi.contains(m))
@@ -410,7 +410,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         d.set("topology", MVal::Str(topo.into()));
         let (p, _) = phs(&d)?;
         let o = pj(&tmp, &format!("perm_{topo}"));
-        render_tree(ctx, &p, &o, false, None, None, None)?;
+        render_tree(ctx, &p, &o, false, None, None)?;
         let st = load_json(&pj(&o, ".claude/settings.local.json"))?;
         let al = strs_at(&st, &["permissions", "allow"]);
         let dn = strs_at(&st, &["permissions", "deny"]);
@@ -499,7 +499,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         d.set("topology", MVal::Str(topo.into()));
         let (p, _) = phs(&d)?;
         let o = pj(&tmp, &format!("tp_{topo}"));
-        render_tree(ctx, &p, &o, true, None, None, None)?;
+        render_tree(ctx, &p, &o, true, None, None)?;
         let skills_dir = pj(&o, ".claude/skills");
         let got: Vec<String> = glob_names(&skills_dir, Some("SKILL.md"));
         // the delivered crates' repository inputs, derived from their sources (plan_26120905 X1·X2)
@@ -813,7 +813,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     d.set("topology", MVal::Str("single".into()));
     let (p, _) = phs(&d)?;
     let o = pj(&tmp, "upstream_split");
-    render_tree(ctx, &p, &o, true, None, None, None)?;
+    render_tree(ctx, &p, &o, true, None, None)?;
     let uw = pj(&o, ".claude/skills/upstream-version-watch");
     let leaked: Vec<&str> = UPSTREAM_EXCLUDES
         .iter()
@@ -889,8 +889,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let d1 = parse_manifest(&mpath)?;
     let (ph1, _) = phs(&d1)?;
     let (o1, o2) = (pj(&tmp, "det_a"), pj(&tmp, "det_b"));
-    render_tree(ctx, &ph1, &o1, true, None, None, None)?;
-    render_tree(ctx, &ph1, &o2, true, None, None, None)?;
+    render_tree(ctx, &ph1, &o1, true, None, None)?;
+    render_tree(ctx, &ph1, &o2, true, None, None)?;
     let files = |root: &str| {
         let mut paths: Vec<_> = all_files(root)
             .into_iter()
@@ -975,7 +975,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     }
     let (ph6, _) = phs(&data6)?;
     let out6 = pj(&tmp, "sub_provision_identity");
-    render_tree(ctx, &ph6, &out6, false, None, None, None)?;
+    render_tree(ctx, &ph6, &out6, false, None, None)?;
     let key_gone = !exists(&pj(&out6, ".claude/a2a_delegation.json"));
     let card_ok = exists(&pj(&out6, "Agent_Card.json"));
     let c6 = key_gone && card_ok;
@@ -991,7 +991,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let data7 = parse_manifest(&mpath)?;
     let (ph7m, _) = phs(&data7)?;
     let out7m = pj(&tmp, "sub_provision_axis_multi");
-    render_tree(ctx, &ph7m, &out7m, false, None, None, None)?;
+    render_tree(ctx, &ph7m, &out7m, false, None, None)?;
     let role_params = |path: &str| -> Res<OpenJson> {
         let card = load_json(path)?;
         let hits: Vec<_> = card
@@ -1022,7 +1022,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     data7s.set("topology", MVal::Str("single".into()));
     let (ph7s, _) = phs(&data7s)?;
     let out7s = pj(&tmp, "sub_provision_axis_single");
-    render_tree(ctx, &ph7s, &out7s, false, None, None, None)?;
+    render_tree(ctx, &ph7s, &out7s, false, None, None)?;
     let card_s = role_params(&pj(&out7s, "Agent_Card.json"))?;
     let axis_keys = ["rank", "rank_source", "sub_mode", "sub_mode_source"];
     let has_key = |v: &OpenJson, k: &str| v.as_ref().get(k).is_some();
@@ -1058,56 +1058,30 @@ fn body(ctx: &Ctx) -> Res<bool> {
     );
     ok &= c7;
 
-    // (7b) Agent_Card metadata + sub manifest delivery
+    // (7b) Agent_Card metadata · no manifest is delivered (the sub assembles its own) · single HW placeholders point at it
     let card_full = load_json(&pj(&out7s, "Agent_Card.json"))?;
     let mut v7b = crate::agent_card::validate_card(card_full.as_ref())?;
     v7b.extend(crate::agent_card::require_skills(card_full.as_ref())?);
     let std_ok = v7b.is_empty()
         && !has_key(&card_full, "node_identity")
         && !has_key(&card_full, "topology_contract");
-    let sub_man_path = pj(&tmp, "sub_manifest.yaml");
-    let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
-    write_text(&sub_man_path, sub_text)?;
-    let sub_parsed = parse_manifest(&sub_man_path)?;
-    let (ph7b, _) = build_placeholders(ctx, &data7s, Some(&sub_parsed), None)?;
-    let out7b = pj(&tmp, "sub_provision_metadata");
-    render_tree(ctx, &ph7b, &out7b, false, None, Some(&sub_man_path), None)?;
-    let rendered_card = load_json(&pj(&out7b, "Agent_Card.json"))?;
-    let unsigned_ok = !rendered_card
+    let unsigned_ok = !card_full
         .as_ref()
         .get("signatures")
         .is_some_and(JsonRef::truthy);
-    let trust_absent = !exists(&pj(&out7b, ".claude/a2a"));
-    let sub_copied = isfile(&pj(&out7b, "output/single/manifest.yaml"));
-    let hw_from_sub = g(&ph7b, "GPU_MODEL") == "SUB-GPU";
-    let bad_sub = pj(&tmp, "sub_manifest_bad.yaml");
-    write_text(
-        &bad_sub,
-        &read_text(&sub_man_path)?.replace("self_role: sub", "self_role: main"),
-    )?;
-    let bad_caught = match render_tree(
-        ctx,
-        &ph7b,
-        &pj(&tmp, "sub_provision_badsub"),
-        false,
-        None,
-        Some(&bad_sub),
-        None,
-    ) {
-        Ok(_) => false,
-        Err(f @ Fail::Sys(_)) => f.text().contains("self_role"),
-        Err(f) => return Err(f),
-    };
-    let c7b = std_ok && unsigned_ok && trust_absent && sub_copied && hw_from_sub && bad_caught;
+    let trust_absent = !exists(&pj(&out7s, ".claude/a2a"));
+    let no_manifest = !exists(&pj(&out7s, "output/single/manifest.yaml"));
+    let hw_pointer = g(&ph7s, "GPU_MODEL") == SELF_MANIFEST_POINTER
+        && g(&ph7s, "CPU_ARCH") == SELF_MANIFEST_POINTER;
+    let c7b = std_ok && unsigned_ok && trust_absent && no_manifest && hw_pointer;
     println!(
-        "  [{}] Agent_Card metadata: 표준={} unsigned={} trust-store-부재={} 서브manifest={} HW출처={} self_role≠sub거부={}",
+        "  [{}] Agent_Card metadata: 표준={} unsigned={} trust-store-부재={} manifest미배달={} HW=자기manifest={}",
         pf(c7b),
         tf(std_ok),
         tf(unsigned_ok),
         tf(trust_absent),
-        tf(sub_copied),
-        tf(hw_from_sub),
-        tf(bad_caught)
+        tf(no_manifest),
+        tf(hw_pointer)
     );
     ok &= c7b;
 
