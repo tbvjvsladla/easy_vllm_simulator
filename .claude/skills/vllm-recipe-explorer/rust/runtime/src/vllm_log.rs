@@ -616,10 +616,11 @@ fn measurements(points: &[u32]) -> Res<Fields> {
     });
     let activation = activation.or(usage_activation);
     let cuda_graph = cuda_graph.or(usage_graph);
+    // The load-time weight figure can exceed the post-load consumed amount (gpt-oss MXFP4 on 0.35.0: 13.8 GiB loaded, 12.11 GiB
+    // consumed, because the repack frees its staging copy). Downstream adds this overhead to the loaded weights, so the
+    // consumed-minus-weights term is floored at 0: weights + overhead then still covers the stated non-KV total.
     let stated = match (consumed, weights, usage_activation, usage_graph) {
-        (Some(consumed), Some(weights), Some(act), Some(graph)) if consumed >= weights => {
-            Some(consumed - weights + act + graph)
-        }
+        (Some(consumed), Some(weights), Some(act), Some(graph)) => Some((consumed - weights).max(0.0) + act + graph),
         _ => None,
     };
     let overhead = stated.or(match (total_pool, weights, kv_gib) {
@@ -871,5 +872,15 @@ mod v035_usage_tests {
         let p = parse_log("Using FLASH_ATTN backend\n").unwrap();
         assert_eq!(p["attention_backend_used"], Value::String("FLASH_ATTN".into()));
         assert_eq!(p["non_kv_overhead_gib"], Value::Null);
+    }
+
+    #[test]
+    fn a_repacked_model_whose_loaded_weights_exceed_consumed_still_gets_an_overhead() {
+        // gpt-oss-20b MXFP4 on 0.35.0 (camp-26120915 trial01): loaded 13.8 GiB, consumed 12.11 GiB after the repack.
+        let log = "(EngineCore pid=321) INFO 12-09 06:35:10 [model_runner.py:461] Model loading took 13.8 GiB memory and 20.1 seconds\n\
+(EngineCore pid=321) INFO 12-09 06:36:00 [gpu_worker.py:1237] Free memory on device (109.06/121.69 GiB) on startup. Desired GPU memory utilization is (0.8335, 101.43 GiB). Actual usage is 12.11 GiB for consumed memory (weights + non-torch), 0.93 GiB for peak activation, and 0.69 GiB for CUDAGraph memory. Current kv cache memory in use is 88.39 GiB.\n";
+        let p = parse_log(log).unwrap();
+        assert_eq!(p["non_torch_gib"], Value::Null);
+        assert!(close(&p["non_kv_overhead_gib"], 0.93 + 0.69));
     }
 }
