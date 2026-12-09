@@ -1023,6 +1023,17 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                 ));
                 continue;
             }
+            // A cell id IS its serving config name, which becomes a compose project name: the explorer refuses a name the
+            // compose rule refuses, so the declaration refuses it first (camp-26120915: `granite-4.2-8b-v035` passed here
+            // and stopped the explorer after the trials). One predicate for both: `agent_runtime_support::compose_name`.
+            if !cell.contains(FILL) && !agent_runtime_support::compose_name::compose_name_ok(&cell) {
+                problems.push(format!(
+                    "셀 id {} 가 docker compose 프로젝트명 규칙({}) 밖이다 — 셀 id = 서빙 config 이름이고 explorer 가 그 이름을 거부한다(점·대문자·공백 불가). 점을 뺀 이름으로 선언한다(예: granite-4.2-8b → granite-42-8b)",
+                    py_repr(&cell),
+                    agent_runtime_support::compose_name::COMPOSE_NAME_RULE
+                ));
+                continue;
+            }
             if let Some((_, prev)) = owner.iter().find(|(c, _)| c == cell.as_ref()) {
                 problems.push(format!(
                     "셀 {} 이 노드 {} 와 {} 에 이중 배정됐다 — 셀의 수행 노드는 하나다(증거 태그가 갈린다)",

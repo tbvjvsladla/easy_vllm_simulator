@@ -8,6 +8,7 @@
 /// A consumer that names `serde_json` itself must turn on the same feature, or the lock and the feature union diverge.
 pub use serde_json;
 
+pub mod compose_name;
 pub mod decimal;
 pub mod encoding;
 pub mod json;

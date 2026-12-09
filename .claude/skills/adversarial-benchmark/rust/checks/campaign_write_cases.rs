@@ -949,3 +949,31 @@ fn schema_reads_assignment_revisions_so_the_per_cell_checks_run_after_an_assign_
         assert!(problems.iter().any(|p| p.contains(code)), "{code}: {problems:?}");
     }
 }
+
+/// camp-26120915: the declaration accepted cell ids the explorer then refused as compose project names (a cell id IS its
+/// serving config name). The validator and `--assign-set` ask the same predicate the explorer asks.
+#[test]
+fn a_cell_id_outside_the_compose_name_rule_is_refused_at_declaration() {
+    let root = declared("compose-name");
+    put(
+        &root,
+        "campaigns/camp-a/campaign.yaml",
+        &WELL_FORMED
+            .replace("\"multi\"", "\"single\"")
+            .replace("nemo35-super-vl-tp2", "granite-4.2-8b-v035")
+            .replace("\"cell\": \"s1\"", "\"cell\": \"qwen3.5-4b-v035\""),
+    );
+    let problems = validate(&root, false);
+    for id in ["granite-4.2-8b-v035", "qwen3.5-4b-v035"] {
+        assert!(
+            problems.iter().any(|p| p.contains(&format!("셀 id '{id}' 가 docker compose 프로젝트명 규칙"))),
+            "{id}: {problems:?}"
+        );
+    }
+    put(&root, "campaigns/camp-a/campaign.yaml", &WELL_FORMED.replace("\"multi\"", "\"single\""));
+    let (status, out, err) = assign(&root, "sub", "qwen3.5-4b-v035");
+    assert_ne!(status, Some(0), "{out}{err}");
+    assert!(err.contains("docker compose 프로젝트명 규칙"), "{err}");
+    let (status, out, err) = assign(&root, "sub", "qwen35-4b-v035");
+    assert_eq!(status, Some(0), "{out}{err}");
+}

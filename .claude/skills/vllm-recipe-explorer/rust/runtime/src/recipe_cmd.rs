@@ -701,19 +701,7 @@ fn cmd_estimate(
     Ok(())
 }
 
-const COMPOSE_NAME_RULE: &str = "[a-z0-9][a-z0-9_-]*";
-
-/// `_COMPOSE_NAME_RE.match(name or "")`: `^[a-z0-9][a-z0-9_-]*$` (a trailing newline does not match `$` here: Python's `$` would
-/// accept one; the names that reach here come from YAML scalars, so the exact Python `$` quirk is kept).
-fn compose_name_ok(name: &str) -> bool {
-    let name = name.strip_suffix('\n').unwrap_or(name);
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
+use agent_runtime_support::compose_name::{compose_name_ok, COMPOSE_NAME_RULE};
 
 fn generate_spec() -> Spec {
     let opt = |flags: &'static [&'static str],
