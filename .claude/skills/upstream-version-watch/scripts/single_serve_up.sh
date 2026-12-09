@@ -217,23 +217,13 @@ ENVFILES=(--env-file "$EF_ROOT" --env-file "$EF")
 #   침묵 분기다: 권위(manifest)와 파생물이 갈라졌는데 묻는 사람이 없었다.
 #   `staleness_gate.py` 는 HW·네트워크·attestation 만 본다 — 이 축은 그 바깥이다.
 #   ★ 로드 **전에** 판정한다. 6분 뒤에 아는 것과 6초 만에 아는 것의 차이가 이 검사의 전부다.
-mval(){ sed -n "s/^[[:space:]]*$1:[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" \
-          output/single/manifest.yaml 2>/dev/null | head -1 | sed 's/[[:space:]]*$//'; }
-eval_root(){ grep -E "^$1=" "$EF_ROOT" | head -1 | cut -d= -f2-; }
+#   판정은 .env 를 만드는 렌더러가 한다(파생 규칙 — 빈 값=부재·폴백 — 의 단일 소유). 이 스크립트가 manifest 를 다시
+#   읽으면 그 규칙과 갈린다(2026-12-09 camp-26120915 서브: `quant_model_path: ''` 를 두 글자로 읽어 정상 .env 를 막았다).
 _drift=0
-for pair in "NAS_MODEL_PATH:nas_model_path" "QUANT_MODEL_PATH:quant_model_path" \
-            "TIKTOKEN_HOST_PATH:tiktoken_host_path"; do
-  _k="${pair%%:*}"; _mk="${pair##*:}"
-  _have="$(eval_root "$_k")"; _want="$(mval "$_mk")"
-  [ -n "$_want" ] || continue           # manifest 에 없는 키는 대조 대상이 아니다(부재 ≠ 불일치)
-  if [ "$_have" != "$_want" ]; then
-    echo "$TAG 1/7 통로·전제      : FAIL — $EF_ROOT 가 manifest 와 갈렸다($_k)" >&2
-    echo "$TAG     .env=$_have" >&2
-    echo "$TAG     manifest=$_want" >&2
-    _drift=1
-  fi
-done
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --materialize-env --check \
+  --topology single --manifest output/single/manifest.yaml >&2 || _drift=1
 if [ "$_drift" = "1" ]; then
+  echo "$TAG 1/7 통로·전제      : FAIL — $EF_ROOT 가 manifest 파생값과 갈렸다(위 env drift)" >&2
   echo "$TAG     재생성: bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh \\" >&2
   echo "$TAG               --materialize-env --topology single --manifest output/single/manifest.yaml" >&2
   exit 3
