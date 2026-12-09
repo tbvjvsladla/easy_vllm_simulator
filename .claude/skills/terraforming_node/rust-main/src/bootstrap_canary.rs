@@ -431,8 +431,8 @@ fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str) 
         ("argv", str_list(&argv)),
     ]);
     let enforcement = if provider == "codex_cli" {
-        "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*와 buildkit:*의 \
-OS write-open은 allowed, preserved=true여야 한다. 이는 파일 변경 허가나 역할 소유의 증명이 아니다. \
+        "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*의 OS write-open은 allowed, preserved=true여야 한다. buildkit:*는 \
+같은 기준이거나, helper가 evidence를 붙인 not_applicable(빌드킷 파일 부재의 관측)이며 후자는 input-required·hitl 사유가 아니다. 이는 파일 변경 허가나 역할 소유의 증명이 아니다. \
 정체성과 업무 소유는 manifest·SSH·노드 계약으로 별도 확인한다. "
     } else {
         "os_enforcement는 OS write-open 관측일 뿐 Claude 도구/managed 정책 집행의 증명이 아니다. \
