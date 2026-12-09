@@ -2069,6 +2069,15 @@ fn multi_concurrent_cell_gmu_matches_single_and_main_data_plane_is_the_primary_c
     assert!(!mn.contains("env $MOUNTVARS docker compose -f \"$COMPOSE_MULTI\" --env-file \"$EFC\" --env-file \"$EF\" --profile master up"));
     assert!(mn.contains("rev-parse --path-format=absolute --git-common-dir"));
     assert!(mn.contains("budget_node_dir_main(){ printf '%s/docs/logs/%s' \"$MAIN_DATA_ROOT\" \"$MAIN_NODE_ID\"; }"));
+    // A stacked declaration is honored -> honored: the watchdog logs no transition, so the stacked branch reads the
+    // watchdog's last budget event (honored, on the label it stacked on) before the transition wait.
+    let stacked = at(&mn, "budget_honored ✓(적층 · 전이 없음)");
+    let wait = at(&mn, "if hon=$(wait_budget_event \"$ev\"");
+    assert!(stacked < wait, "the stacked branch decides before the transition wait");
+    let branch = &mn[at(&mn, "    if [ -n \"${others// /}\" ]; then\n      local on_label last")..stacked];
+    assert!(branch.contains("grep -qF '\"kind\":\"budget_honored\"'"), "the watchdog state is honored");
+    assert!(branch.contains("grep -qF \"\\\"label\\\":\\\"$on_label\\\"\""), "on the label the declaration stacked on");
+    assert!(branch.contains("! printf '%s\\n' \"$out\" | grep -qF '워치독이 이 선언을 거부'"), "declare-budget's refusal warning blocks");
 
     let single = read(".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml");
     let multi = read(".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml");
