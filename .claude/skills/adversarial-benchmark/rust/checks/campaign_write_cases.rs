@@ -49,7 +49,7 @@ fn active(root: &Path) {
 
 #[test]
 fn option_table_matches_the_owner_parser_size() {
-    assert_eq!(OPTIONS.len(), 124);
+    assert_eq!(OPTIONS.len(), 130);
     let mut names: Vec<&str> = OPTIONS.iter().map(|(n, _)| *n).collect();
     let sorted = {
         let mut s = names.clone();
@@ -58,7 +58,7 @@ fn option_table_matches_the_owner_parser_size() {
     };
     assert_eq!(names, sorted, "the table stays sorted");
     names.dedup();
-    assert_eq!(names.len(), 124);
+    assert_eq!(names.len(), 130);
 }
 
 #[test]
@@ -1162,5 +1162,128 @@ fn the_shipped_template_validates_with_and_without_concurrent_cells() {
     let schema: agent_runtime_support::serde_json::Value =
         agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(repo.join("campaigns/_template/campaign.schema.json")).unwrap()).unwrap();
     assert_eq!(schema["properties"]["concurrent_cells"]["additionalProperties"]["$ref"], "#/definitions/concurrent_cell");
-    assert!(schema["definitions"]["concurrent_model"]["required"].as_array().unwrap().iter().any(|r| r == "split_source"));
+    let required = schema["definitions"]["concurrent_model"]["required"].as_array().unwrap();
+    for key in ["model", "weights_mib", "weights_source", "kv_declared_mib"] {
+        assert!(required.iter().any(|r| r == key), "{key}");
+    }
+    // the split is derived, never declared: no hand-written duplicate key in the shape
+    let props = schema["definitions"]["concurrent_model"]["properties"].as_object().unwrap();
+    assert!(!props.contains_key("vram_split_mib") && !props.contains_key("split_source"));
+}
+
+// ── plan_26120919 §4 S5: `--concurrent-set` (the one writer of campaign.yaml#concurrent_cells) ─────────────────────────
+
+/// A single-topology scratch checkout with three triplets (yaml with a KV clamp + env) the concurrent cell names.
+fn concurrent_fixture(name: &str) -> PathBuf {
+    let root = declared(name);
+    put(&root, "campaigns/camp-a/campaign.yaml", &WELL_FORMED.replace("\"multi\"", "\"single\""));
+    for (m, kv) in [("qwen", 12u64 << 30), ("granite", 14u64 << 30), ("gptoss", 20u64 << 30)] {
+        put(&root, &format!("output/single/configs/{m}.yaml"), &format!("model: /m/{m}\nkv-cache-memory-bytes: {kv}\n"));
+        put(&root, &format!("output/single/envs/.env.{m}"), &format!("CONTAINER_NAME={m}-serving\n"));
+    }
+    root
+}
+
+/// The plan §4 cell: weights 8+16+13 GiB, KV 12+14+16 GiB, host side from the one declaration (6144 × 3).
+const CC_DECL: &str = r#"{"node_budget_mib": 114368, "node_budget_source": "formula:manifest_mem_total_124608-mem_floor_10240",
+ "models": [{"model": "qwen", "weights_mib": 8192, "weights_source": "formula:config", "kv_declared_mib": 12288},
+            {"model": "granite", "weights_mib": 16384, "weights_source": "formula:config", "kv_declared_mib": 14336},
+            {"model": "gptoss", "weights_mib": 13312, "weights_source": "formula:config", "kv_declared_mib": 16384}]}"#;
+
+fn concurrent(root: &Path, decl: &str, extra: &[&str]) -> (Option<i32>, String, String) {
+    let path = root.join("cc_decl.json");
+    std::fs::write(&path, decl).unwrap();
+    let p = path.to_string_lossy().into_owned();
+    let mut argv = vec![
+        "--concurrent-set", "cc-3", "--concurrent-decl", p.as_str(), "--concurrent-reason", "r",
+        "--concurrent-evidence", "docs/plan/p.md", "--concurrent-approved-by", "a", "--utc", "U",
+    ];
+    argv.extend_from_slice(extra);
+    call(root, &argv)
+}
+
+fn campaign_bytes(root: &Path) -> (String, Option<String>) {
+    (
+        std::fs::read_to_string(root.join("campaigns/camp-a/campaign.yaml")).unwrap(),
+        std::fs::read_to_string(root.join("campaigns/camp-a/journey.jsonl")).ok(),
+    )
+}
+
+#[test]
+fn concurrent_set_dry_runs_then_assigns_and_declares_in_one_change() {
+    let root = concurrent_fixture("cc-accept");
+    let before = campaign_bytes(&root);
+    let (status, out, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "main"]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    // Σ = (8192+12288+6144) + (16384+14336+6144) + (13312+16384+6144) = 99328 ≤ 114368
+    assert!(out.contains("DRY-RUN concurrent-set camp-a:cc-3@main"), "{out}");
+    assert!(out.contains("Σ split 99328 MiB ≤ node_budget 114368 MiB") && out.contains("여유 15040 MiB"), "{out}");
+    // the rendered clamp of gptoss (20 GiB) is over its declared 16 GiB: reported, not refused
+    assert!(out.contains("gptoss") && out.contains("split_exceeded"), "{out}");
+    assert_eq!(campaign_bytes(&root), before, "a dry-run writes nothing");
+    assert!(!root.join("campaigns/camp-a/.concurrent_trial.campaign.yaml").exists());
+    let (status, out, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(out.contains("APPLIED"), "{out}");
+    let doc: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_str(&campaign_bytes(&root).0).unwrap();
+    assert!(doc["assignments"]["main"].as_array().unwrap().iter().any(|i| i["cell"] == "cc-3"));
+    let entry = &doc["concurrent_cells"]["cc-3"];
+    assert_eq!(entry["source"], "campaign_init --concurrent-set");
+    assert!(entry["models"][0].get("vram_split_mib").is_none(), "the split is derived, not written");
+    assert!(sweep_stop::campaign_identity::concurrent_cell_reasons(&doc).is_empty());
+    let journey = campaign_bytes(&root).1.unwrap();
+    assert!(journey.contains("campaign_assignments_revised") && journey.contains("campaign_concurrent_cell_declared"), "{journey}");
+    assert!(journey.contains("\"total_mib\": 99328"), "{journey}");
+    // the strict validator binds the concurrent cell by its models' triplets (no triplet named cc-3)
+    let strict = validate(&root, true);
+    assert!(!strict.iter().any(|p| p.contains("'cc-3'") && (p.contains("결속할 config") || p.contains("트리플렛이 없다"))), "{strict:?}");
+    // the lifecycle stays readable (the new journey kind is known)
+    let (status, out, _) = call(&root, &["--lifecycle", "camp-a"]);
+    assert_eq!(status, Some(0));
+    assert!(out.contains("\"state\": \"active\"") || !out.contains("unknown"), "{out}");
+    // re-declaring an already assigned pending cell needs no node and is marked as such
+    let (status, out, err) = concurrent(&root, CC_DECL, &[]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(out.contains("(재선언)"), "{out}");
+}
+
+#[test]
+fn concurrent_set_over_budget_is_refused_and_writes_nothing() {
+    let root = concurrent_fixture("cc-over");
+    let before = campaign_bytes(&root);
+    let over = CC_DECL.replace("114368", "90000");
+    let (status, out, err) = concurrent(&root, &over, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1), "{out}{err}");
+    assert!(err.contains("Σ split 99328 MiB > node_budget 90000 MiB"), "{err}");
+    assert!(err.contains("vram_infeasible") && err.contains("아무것도 쓰지 않았다"), "{err}");
+    assert_eq!(campaign_bytes(&root), before, "a refusal writes nothing (no assignment, no journey line)");
+    assert!(!root.join("campaigns/camp-a/.concurrent_trial.campaign.yaml").exists());
+}
+
+#[test]
+fn concurrent_set_refuses_an_unassigned_cell_a_missing_triplet_and_a_hand_split() {
+    let root = concurrent_fixture("cc-refuse");
+    let before = campaign_bytes(&root);
+    let (status, _, err) = concurrent(&root, CC_DECL, &["--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("배정(assignments)에 없다") && err.contains("--concurrent-node"), "{err}");
+    let (status, _, err) = concurrent(&root, &CC_DECL.replace("\"gptoss\"", "\"absent\""), &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("기존 트리플렛") && err.contains("output/single/configs/absent.yaml"), "{err}");
+    let hand = CC_DECL.replace("\"kv_declared_mib\": 12288", "\"kv_declared_mib\": 12288, \"vram_split_mib\": 26624");
+    let (status, _, err) = concurrent(&root, &hand, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("models[].vram_split_mib"), "{err}");
+    let unsourced = CC_DECL.replacen("formula:config", "config 추정", 1);
+    let (status, _, err) = concurrent(&root, &unsourced, &["--concurrent-node", "main", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("weights_source 가 출처 토큰이 아니다"), "{err}");
+    let (status, _, err) = concurrent(&root, CC_DECL, &["--concurrent-node", "nobody", "--apply"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("nodes[] 에 'nobody' 가 없다"), "{err}");
+    let (status, _, err) = call(&root, &["--concurrent-set", "cc-3", "--concurrent-decl", "/dev/null", "--utc", "U"]);
+    assert_eq!(status, Some(1));
+    assert!(err.contains("--concurrent-reason 는 필수다"), "{err}");
+    assert_eq!(campaign_bytes(&root), before, "no refusal wrote anything");
 }

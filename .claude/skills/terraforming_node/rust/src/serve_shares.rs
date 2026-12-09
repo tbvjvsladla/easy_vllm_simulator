@@ -34,8 +34,10 @@ use agent_runtime_support::serde_json::{json, Value};
 
 /// The directory under the node directory that holds one file per label.
 pub const SHARES_DIR: &str = "serve_shares";
-/// The accepted provenance prefixes of a `*_source` value (§결정론 규율 — 출처 표시).
-pub const SOURCE_PREFIXES: [&str; 4] = ["measured:", "declared:", "derived:", "formula:"];
+/// The provenance grammar and the host side are declared once in `role_contract::serve_share` (the campaign validator
+/// and `campaign_init --concurrent-set` read the same items); re-exported here under their historical names.
+pub use role_contract::serve_share::{source_ok, HOST_SIDE_MIB, HOST_SIDE_SOURCE, SOURCE_PREFIXES};
+use role_contract::serve_share::value_ok;
 /// The formula every split is checked against, recorded verbatim in the events.
 pub const SPLIT_FORMULA: &str =
     "sum(weights_mib+kv_mib+host_side_mib)+mem_floor_mib<=mem_total_mib";
@@ -169,20 +171,6 @@ impl Share {
     }
 }
 
-fn value_ok(v: &str) -> bool {
-    (1..=128).contains(&v.len())
-        && v.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
-        })
-}
-
-/// A `*_source` value: one of [`SOURCE_PREFIXES`] followed by a non-empty reference.
-pub fn source_ok(v: &str) -> bool {
-    value_ok(v)
-        && SOURCE_PREFIXES
-            .iter()
-            .any(|p| v.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
-}
 
 /// The checked split of one node.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,15 +566,7 @@ fn cmd_status(o: &Opts) -> R<i32> {
 
 // ── the host-side declaration, renewal and the concurrent cell ──────────────────────────────────────────────────
 
-/// The host-side memory one served model takes outside the KV clamp (CUDA context, allocator pools, the Python heap of
-/// the container). Declared **once, here**, with its source: measured 2026-11-01 with the two OCR models resident on
-/// the single node (DeepSeek-OCR-2 · PepperOCR-VL, GB10 · plan_26110119, judgment testlog_26110119): the clamp counted
-/// the GPU share only and ≈6 GiB per container stayed outside it; plan_26120919 §4 adopts it per model. Launchers ask
-/// `share defaults` for it instead of re-typing the number; a campaign cell may declare its own value
-/// (`concurrent_cells.<cell>.host_overhead_mib_per_model` + `host_overhead_source`), which then wins for that cell.
-pub const HOST_SIDE_MIB: i64 = 6144;
-/// The source of [`HOST_SIDE_MIB`] (a provenance token, [`source_ok`]).
-pub const HOST_SIDE_SOURCE: &str = "measured:testlog_26110119/ocr2_dual_resident_host_side";
+// HOST_SIDE_MIB / HOST_SIDE_SOURCE: declared once in `role_contract::serve_share` (re-exported at the top of this file).
 
 /// The class a refused cell declaration carries (the explorer's stop reason of a split that cannot hold).
 pub const CELL_REFUSAL_CLASS: &str = "vram_infeasible";
@@ -672,7 +652,8 @@ pub struct CellInput {
     pub weights_source: String,
     /// The rendered `--kv-cache-memory-bytes` of the triplet, in MiB (rounded up).
     pub kv_mib: i64,
-    /// The campaign's declared split for the model (recorded against the computed share; not a second budget).
+    /// The campaign's planned split for the model, derived `weights_mib + kv_declared_mib + host_side_mib` from the
+    /// declaration (recorded against the computed share; not a second budget and never hand-written).
     pub vram_split_mib: Option<i64>,
 }
 
@@ -807,7 +788,8 @@ fn yaml_kv_mib(doc: &Value) -> Option<i64> {
     (bytes > 0).then(|| (bytes + (1 << 20) - 1) >> 20)
 }
 
-/// What one concurrent cell of a campaign declaration names: (budget, cell host side, models with weights and split).
+/// What one concurrent cell of a campaign declaration names: (budget, cell host side, models with weights and declared KV).
+/// The planned split of a model is derived (`weights_mib + kv_declared_mib + host_side_mib`), never read as a number.
 fn read_cell_decl(
     campaign: &Value,
     cell: &str,
@@ -843,7 +825,7 @@ fn read_cell_decl(
                 m.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
                 m.get("weights_mib").and_then(Value::as_i64),
                 m.get("weights_source").and_then(Value::as_str).map(str::to_string),
-                m.get("vram_split_mib").and_then(Value::as_i64),
+                m.get("kv_declared_mib").and_then(Value::as_i64),
             )
         })
         .collect();
@@ -862,13 +844,14 @@ fn read_doc(path: &str) -> Result<Value, CellRefusal> {
 fn cell_inputs(
     models: &[(String, Option<i64>, Option<String>, Option<i64>)],
     cell: &str,
+    host_side_mib: i64,
     configs_dir: &str,
     envs_dir: &str,
     container_key: &str,
     port_key: &str,
 ) -> Result<Vec<CellInput>, CellRefusal> {
     let mut out = Vec::new();
-    for (model, w, wsrc, split_mib) in models {
+    for (model, w, wsrc, kv_declared) in models {
         let (Some(weights_mib), Some(weights_source)) = (w, wsrc) else {
             return Err(missing(format!(
                 "concurrent_cells.{cell} 모델 {model}: weights_mib + weights_source 선언이 없다 — 출처 없는 가중치로 분할하지 않는다"
@@ -901,7 +884,8 @@ fn cell_inputs(
             weights_mib: *weights_mib,
             weights_source: weights_source.clone(),
             kv_mib,
-            vram_split_mib: *split_mib,
+            vram_split_mib: kv_declared
+                .map(|kv| role_contract::serve_share::share_mib(*weights_mib, kv, host_side_mib)),
         });
     }
     Ok(out)
@@ -953,6 +937,7 @@ fn cmd_declare_cell(o: &Opts) -> R<i32> {
     let inputs = cell_inputs(
         &models,
         &cell,
+        host_side_mib,
         &o.req("configs-dir")?,
         &o.req("envs-dir")?,
         o.get("container-key").unwrap_or("CONTAINER_NAME"),
@@ -1507,8 +1492,8 @@ mod tests {
                 &campaign,
                 format!(
                     "{{\"concurrent_cells\": {{\"cc\": {{\"node_budget_mib\": {budget}, \"node_budget_source\": \"plan\", \"models\": [\
-                     {{\"model\": \"qwen\", \"vram_split_mib\": 30000, \"split_source\": \"plan\", \"weights_mib\": 8192, \"weights_source\": \"formula:config\"}},\
-                     {{\"model\": \"granite\", \"vram_split_mib\": 30000, \"split_source\": \"plan\", \"weights_mib\": {w_granite}, \"weights_source\": \"measured:log\"}}]}}}}}}"
+                     {{\"model\": \"qwen\", \"kv_declared_mib\": 12288, \"weights_mib\": 8192, \"weights_source\": \"formula:config\"}},\
+                     {{\"model\": \"granite\", \"kv_declared_mib\": 14336, \"weights_mib\": {w_granite}, \"weights_source\": \"measured:log\"}}]}}}}}}"
                 ),
             )
             .unwrap();

@@ -25,6 +25,7 @@ pub mod scan_node_fixture;
 pub mod scan_node_manifest;
 pub mod scan_node_probe;
 pub mod scan_node_selftest;
+pub mod serve_share;
 pub mod self_test;
 pub mod source_identity;
 pub mod sub_assembly;

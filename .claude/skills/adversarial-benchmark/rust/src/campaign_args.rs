@@ -32,7 +32,7 @@ pub enum K {
 /// Every option string of the original parser in `add_argument` order (the order argparse lists ambiguous matches in).
 pub type Table = [(&'static str, K, &'static [&'static str])];
 
-pub const ACTIONS: [(&str, K, &[&str]); 127] = [
+pub const ACTIONS: [(&str, K, &[&str]); 133] = [
     ("-h", K::Help, &[]),
     ("--help", K::Help, &[]),
     ("--active", K::Flag, &[]),
@@ -180,6 +180,12 @@ pub const ACTIONS: [(&str, K, &[&str]); 127] = [
     ("--declared-input", K::Value, &[]),
     ("--digest", K::Value, &[]),
     ("--migrate", K::Flag, &[]),
+    ("--concurrent-set", K::Value, &[]),
+    ("--concurrent-decl", K::Value, &[]),
+    ("--concurrent-node", K::Value, &[]),
+    ("--concurrent-reason", K::Value, &[]),
+    ("--concurrent-evidence", K::Value, &[]),
+    ("--concurrent-approved-by", K::Value, &[]),
 ];
 
 pub const PROG: &str = "campaign_init.sh";

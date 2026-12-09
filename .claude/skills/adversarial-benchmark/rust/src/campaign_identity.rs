@@ -293,18 +293,50 @@ fn folded(base: &Path, cell: &str) -> R<(Vec<Value>, Identity)> {
 
 // ── concurrent cell declaration ─────────────────────────────────────────────────────────────
 
-/// One model of a concurrent cell.
+/// One model of a concurrent cell. Its planned split is derived ([`ConcurrentCell::split_mib`]), never declared as a number.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellModel {
     pub model: String,
-    pub vram_split_mib: u64,
+    pub weights_mib: u64,
+    pub weights_source: String,
+    /// The KV the explorer starts the model at (MiB); the rendered triplet clamp is what `share declare-cell` charges.
+    pub kv_declared_mib: u64,
 }
 
 /// A concurrent cell's declaration (`campaign.yaml#concurrent_cells.<cell>`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConcurrentCell {
     pub node_budget_mib: u64,
+    pub node_budget_source: String,
+    /// The cell's own host side (`host_overhead_mib_per_model` + source), else `role_contract::serve_share::HOST_SIDE_MIB`.
+    pub host_side_mib: u64,
+    pub host_side_source: String,
     pub models: Vec<CellModel>,
+}
+
+impl ConcurrentCell {
+    /// One model's planned share: `weights_mib + kv_declared_mib + host_side_mib` (the `serve_shares` formula).
+    pub fn split_mib(&self, m: &CellModel) -> u64 {
+        m.weights_mib
+            .saturating_add(m.kv_declared_mib)
+            .saturating_add(self.host_side_mib)
+    }
+
+    /// `Σ split_mib` over the cell's models.
+    pub fn total_mib(&self) -> u64 {
+        self.models.iter().fold(0u64, |t, m| t.saturating_add(self.split_mib(m)))
+    }
+}
+
+/// The cell's host side: its own declared pair, else the one declaration in `role_contract::serve_share`.
+fn host_side_of(entry: &Value) -> (u64, String) {
+    match (u(entry, "host_overhead_mib_per_model"), s(entry, "host_overhead_source")) {
+        (Some(n), Some(src)) => (n, src),
+        _ => (
+            role_contract::serve_share::HOST_SIDE_MIB.max(0) as u64,
+            role_contract::serve_share::HOST_SIDE_SOURCE.to_string(),
+        ),
+    }
 }
 
 /// Read `concurrent_cells.<cell>` from a declaration (`None` = a single-model cell).
@@ -316,11 +348,17 @@ pub fn concurrent_cell(decl: &Value, cell: &str) -> Option<ConcurrentCell> {
         .iter()
         .map(|m| CellModel {
             model: s(m, "model").unwrap_or_default(),
-            vram_split_mib: u(m, "vram_split_mib").unwrap_or(0),
+            weights_mib: u(m, "weights_mib").unwrap_or(0),
+            weights_source: s(m, "weights_source").unwrap_or_default(),
+            kv_declared_mib: u(m, "kv_declared_mib").unwrap_or(0),
         })
         .collect();
+    let (host_side_mib, host_side_source) = host_side_of(entry);
     Some(ConcurrentCell {
         node_budget_mib: u(entry, "node_budget_mib").unwrap_or(0),
+        node_budget_source: s(entry, "node_budget_source").unwrap_or_default(),
+        host_side_mib,
+        host_side_source,
         models,
     })
 }
@@ -341,7 +379,13 @@ pub fn assigned_in_value(decl: &Value) -> Vec<String> {
 }
 
 /// The declaration checks of `concurrent_cells` (validator · writer share them).
+///
+/// One shape serves the validator, `campaign_init --concurrent-set` and `share declare-cell`: per model
+/// `{model, weights_mib, weights_source, kv_declared_mib}`; the split is derived
+/// `weights_mib + kv_declared_mib + host_side_mib` (host side = the cell's `host_overhead_mib_per_model` +
+/// `host_overhead_source` pair, else `role_contract::serve_share::HOST_SIDE_MIB`), and `Σ split ≤ node_budget_mib`.
 pub fn concurrent_cell_reasons(decl: &Value) -> Vec<String> {
+    use role_contract::serve_share::{source_ok, SOURCE_PREFIXES};
     let mut out = Vec::new();
     let Some(map) = decl.get("concurrent_cells") else {
         return out;
@@ -362,6 +406,13 @@ pub fn concurrent_cell_reasons(decl: &Value) -> Vec<String> {
         if s(entry, "node_budget_source").is_none_or(|t| t.trim().is_empty()) {
             out.push(format!("concurrent_cells.{cell}.node_budget_source 가 비었다 — 출처 없는 예산은 선언이 아니다"));
         }
+        match (entry.get("host_overhead_mib_per_model"), entry.get("host_overhead_source")) {
+            (None, None) => {}
+            (Some(n), Some(src)) if n.as_u64().is_some() && src.as_str().is_some_and(source_ok) => {}
+            _ => out.push(format!(
+                "concurrent_cells.{cell}: host_overhead_mib_per_model(정수 ≥ 0) 와 host_overhead_source({SOURCE_PREFIXES:?} 접두) 는 함께만 선언한다"
+            )),
+        }
         let Some(models) = entry.get("models").and_then(Value::as_array) else {
             out.push(format!("concurrent_cells.{cell}.models[] 가 없다"));
             continue;
@@ -370,7 +421,6 @@ pub fn concurrent_cell_reasons(decl: &Value) -> Vec<String> {
             out.push(format!("concurrent_cells.{cell}.models[] 가 비었다"));
         }
         let mut seen: Vec<String> = Vec::new();
-        let mut total: u64 = 0;
         for (i, m) in models.iter().enumerate() {
             let name = s(m, "model").unwrap_or_default();
             if name.trim().is_empty() {
@@ -380,15 +430,26 @@ pub fn concurrent_cell_reasons(decl: &Value) -> Vec<String> {
             } else {
                 seen.push(name);
             }
-            match u(m, "vram_split_mib") {
-                Some(n) if n > 0 => total = total.saturating_add(n),
-                _ => out.push(format!("concurrent_cells.{cell}.models[{i}].vram_split_mib 가 양의 정수가 아니다")),
+            for key in ["weights_mib", "kv_declared_mib"] {
+                if !u(m, key).is_some_and(|n| n > 0) {
+                    out.push(format!("concurrent_cells.{cell}.models[{i}].{key} 가 양의 정수가 아니다"));
+                }
             }
-            if s(m, "split_source").is_none_or(|t| t.trim().is_empty()) {
-                out.push(format!("concurrent_cells.{cell}.models[{i}].split_source 가 비었다 — 분할은 출처와 함께만 선언한다"));
+            if !s(m, "weights_source").is_some_and(|t| source_ok(&t)) {
+                out.push(format!(
+                    "concurrent_cells.{cell}.models[{i}].weights_source 가 출처 토큰이 아니다({SOURCE_PREFIXES:?} 접두 · 첫 실측 전 formula:, 뒤 measured:)"
+                ));
+            }
+            for retired in ["vram_split_mib", "split_source"] {
+                if m.get(retired).is_some() {
+                    out.push(format!(
+                        "concurrent_cells.{cell}.models[{i}].{retired} 은 은퇴한 키다 — 분할은 weights_mib + kv_declared_mib + host_side 로 파생한다(손으로 적지 않는다)"
+                    ));
+                }
             }
         }
-        if let Some(b) = budget.filter(|b| *b > 0) {
+        if let (Some(b), Some(cc)) = (budget.filter(|b| *b > 0), concurrent_cell(decl, cell)) {
+            let total = cc.total_mib();
             if total > b {
                 out.push(format!(
                     "concurrent_cells.{cell}: 모델 분할 합 {total} MiB 가 노드 예산 {b} MiB 를 넘는다(vram_infeasible — 분할 재선언은 사람)"
@@ -611,7 +672,9 @@ pub fn derive_receipt(
             "split".to_string(),
             json!({
                 "node_budget_mib": cc.node_budget_mib,
-                "models": cc.models.iter().map(|m| json!({"model": m.model, "vram_split_mib": m.vram_split_mib})).collect::<Vec<_>>(),
+                "host_side_mib": cc.host_side_mib,
+                "models": cc.models.iter().map(|m| json!({"model": m.model, "weights_mib": m.weights_mib,
+                    "kv_declared_mib": m.kv_declared_mib, "vram_split_mib": cc.split_mib(m)})).collect::<Vec<_>>(),
             }),
         ));
         let mut co = Vec::new();
@@ -1231,8 +1294,9 @@ mod tests {
     fn concurrent_decl() -> Value {
         json!({"assignments": {"main": [{"cell": "cc"}]},
             "concurrent_cells": {"cc": {"node_budget_mib": 100, "node_budget_source": "manifest",
-                "models": [{"model": "a", "vram_split_mib": 40, "split_source": "plan"},
-                           {"model": "b", "vram_split_mib": 50, "split_source": "plan"}]}}})
+                "host_overhead_mib_per_model": 10, "host_overhead_source": "declared:test",
+                "models": [{"model": "a", "weights_mib": 10, "weights_source": "formula:config", "kv_declared_mib": 20},
+                           {"model": "b", "weights_mib": 20, "weights_source": "measured:log", "kv_declared_mib": 20}]}}})
     }
 
     #[test]
@@ -1264,11 +1328,25 @@ mod tests {
     #[test]
     fn a_split_over_the_node_budget_is_refused() {
         let mut d = concurrent_decl();
-        d["concurrent_cells"]["cc"]["models"][1]["vram_split_mib"] = json!(70);
-        d["concurrent_cells"]["cc"]["models"][0]["split_source"] = json!("");
+        d["concurrent_cells"]["cc"]["models"][1]["kv_declared_mib"] = json!(40);
+        d["concurrent_cells"]["cc"]["models"][0]["weights_source"] = json!("plan");
         let reasons = concurrent_cell_reasons(&d);
+        // (10+20+10) + (20+40+10) = 110 > 100: the split is derived, not declared.
         assert!(reasons.iter().any(|r| r.contains("110 MiB") && r.contains("vram_infeasible")), "{reasons:?}");
-        assert!(reasons.iter().any(|r| r.contains("split_source")));
+        assert!(reasons.iter().any(|r| r.contains("weights_source")));
+        let mut retired = concurrent_decl();
+        retired["concurrent_cells"]["cc"]["models"][0]["vram_split_mib"] = json!(40);
+        assert!(concurrent_cell_reasons(&retired).iter().any(|r| r.contains("은퇴")));
+        let mut half = concurrent_decl();
+        half["concurrent_cells"]["cc"].as_object_mut().unwrap().remove("host_overhead_source");
+        assert!(concurrent_cell_reasons(&half).iter().any(|r| r.contains("함께만")));
+        let mut default_host = concurrent_decl();
+        let e = default_host["concurrent_cells"]["cc"].as_object_mut().unwrap();
+        e.remove("host_overhead_source");
+        e.remove("host_overhead_mib_per_model");
+        let cc = concurrent_cell(&default_host, "cc").unwrap();
+        assert_eq!(cc.host_side_mib as i64, role_contract::serve_share::HOST_SIDE_MIB);
+        assert_eq!(cc.total_mib(), 70 + 2 * cc.host_side_mib);
         let mut unassigned = concurrent_decl();
         unassigned["assignments"] = json!({"main": [{"cell": "other"}]});
         assert!(concurrent_cell_reasons(&unassigned).iter().any(|r| r.contains("배정")));

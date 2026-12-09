@@ -115,7 +115,7 @@
     },
     "concurrent_cells": {
       "type": "object",
-      "description": "다중 모델 동시 기동 셀 선언(2026-12-09 · plan_26120919 §4). 키 = 배정된 셀 id, 값 = 그 셀이 한 노드에 함께 띄우는 모델들과 모델별 VRAM 분할·노드 예산. 없는 셀은 단일 모델 셀이다(기존 셀 그대로 유효). attempt·dispatch 는 셀 단위, 지문·영수증 키·실패 귀속은 모델 단위다(campaign_init --identity). 분할 합이 노드 예산을 넘으면 검증기가 막는다(vram_infeasible — 분할 재선언은 사람).",
+      "description": "다중 모델 동시 기동 셀 선언(2026-12-09 · plan_26120919 §4). 키 = 배정된 셀 id, 값 = 그 셀이 한 노드에 함께 띄우는 모델들과 모델별 가중치·KV 선언·노드 예산(분할은 파생). 없는 셀은 단일 모델 셀이다(기존 셀 그대로 유효). attempt·dispatch 는 셀 단위, 지문·영수증 키·실패 귀속은 모델 단위다(campaign_init --identity). Σ(weights_mib + kv_declared_mib + 호스트측) 이 노드 예산을 넘으면 검증기가 막는다(vram_infeasible — 분할 재선언은 사람). 쓰는 문은 campaign_init --concurrent-set 하나다.",
       "additionalProperties": {
         "$ref": "#/definitions/concurrent_cell"
       }
@@ -166,11 +166,12 @@
         "host_overhead_mib_per_model": {
           "type": "integer",
           "minimum": 0,
-          "description": "모델당 호스트측 미산입 메모리(MiB) 선언값(산식 입력 · 선택)."
+          "description": "모델당 호스트측 미산입 메모리(MiB) 선언값(선택 · host_overhead_source 와 함께만). 없으면 role_contract::serve_share::HOST_SIDE_MIB(share defaults)."
         },
         "host_overhead_source": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^(measured|declared|derived|formula):[A-Za-z0-9._:/+-]+$",
+          "maxLength": 128
         },
         "models": {
           "type": "array",
@@ -178,6 +179,28 @@
           "items": {
             "$ref": "#/definitions/concurrent_model"
           }
+        },
+        "declared_utc": {
+          "type": "string",
+          "minLength": 1,
+          "description": "선언 시각(campaign_init --concurrent-set --utc · 주입)."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "approved_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "쓴 문(campaign_init --concurrent-set). 손편집 ✗."
         }
       }
     },
@@ -185,8 +208,9 @@
       "type": "object",
       "required": [
         "model",
-        "vram_split_mib",
-        "split_source"
+        "weights_mib",
+        "weights_source",
+        "kv_declared_mib"
       ],
       "additionalProperties": false,
       "properties": {
@@ -195,29 +219,21 @@
           "minLength": 1,
           "description": "모델(서빙 트리플렛 이름). 셀 안에서 유일하다 — 귀속 단위다."
         },
-        "vram_split_mib": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "이 모델 몫의 VRAM(MiB) — 가중치 + KV + 호스트측 몫."
-        },
-        "split_source": {
-          "type": "string",
-          "minLength": 1,
-          "description": "분할의 출처(plan 산식 · 실측 교체)."
-        },
         "weights_mib": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 1,
+          "description": "가중치 몫(MiB). 첫 실측 전 config 추정, 실측 뒤 교체."
         },
         "weights_source": {
           "type": "string",
-          "minLength": 1,
-          "description": "weights_mib 의 출처(formula:config 추정 · measured:<로그>)."
+          "pattern": "^(measured|declared|derived|formula):[A-Za-z0-9._:/+-]+$",
+          "maxLength": 128,
+          "description": "weights_mib 의 출처 토큰(formula:<산식> 첫 실측 전 · measured:<로그> 실측 뒤). share declare-cell 이 몫 파일에 그대로 적는다."
         },
         "kv_declared_mib": {
           "type": "integer",
-          "minimum": 0,
-          "description": "KV 시작 선언값(explorer 가 모델별로 수렴시키는 시작점)."
+          "minimum": 1,
+          "description": "KV 시작 선언값(MiB · explorer 가 모델별로 수렴시키는 시작점). 분할 = weights_mib + kv_declared_mib + 호스트측(파생 · 손으로 적지 않는다). 서빙 시 몫은 렌더된 트리플렛 클램프로 다시 계산되고 선언 분할을 넘으면 split_exceeded 로 기록된다."
         }
       }
     },

@@ -807,6 +807,34 @@ pub(crate) fn config_binding_problem(
             ))
         }
     };
+    // plan_26120919 §4 (S5): a concurrent cell is bound by its models' triplets, not by a triplet named after the cell.
+    let concurrent_models: Option<Vec<String>> = doc
+        .get("concurrent_cells")
+        .and_then(|m| m.get(cell))
+        .and_then(|e| e.get("models"))
+        .map(|ms| {
+            ms.items()
+                .filter_map(|m| m.get("model").and_then(CampaignField::text).map(|t| t.into_owned()))
+                .collect()
+        });
+    if let Some(models) = concurrent_models {
+        let missing: Vec<String> = models
+            .iter()
+            .filter_map(|m| match cell_serving_config(ctx, doc, node, m) {
+                Ok((_, path)) if path.is_file() => None,
+                Ok((_, path)) => Some(ctx.rel(&path)),
+                Err(reason) => Some(reason),
+            })
+            .collect();
+        if missing.is_empty() || !absent_is_problem {
+            return None;
+        }
+        return Some(format!(
+            "동시 셀 {} 의 모델 트리플렛이 없다: {} — 동시 셀의 결속은 models[] 의 기존 트리플렛이다",
+            py_repr(cell),
+            missing.join(", ")
+        ));
+    }
     let expected = ctx.rel(&serving);
     if cfg.is_file() {
         let loaded = std::fs::read(cfg)

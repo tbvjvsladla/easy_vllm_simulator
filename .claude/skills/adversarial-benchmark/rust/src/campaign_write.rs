@@ -31,7 +31,7 @@ const CELL_OUTCOMES: [&str; 7] = [
     "not_measured",
 ];
 const CELL_OUTCOMES_PENDING: [&str; 2] = ["pending", "not_measured"];
-const LIFECYCLE_KINDS: [&str; 10] = [
+const LIFECYCLE_KINDS: [&str; 11] = [
     "campaign_opened",
     "campaign_suspended",
     "campaign_resume_pending",
@@ -42,14 +42,16 @@ const LIFECYCLE_KINDS: [&str; 10] = [
     "sub_control_echo",
     "sub_control_accepted",
     "campaign_assignments_revised",
+    "campaign_concurrent_cell_declared",
 ];
-const PROGRESS_OPS: [&str; 6] = [
+const PROGRESS_OPS: [&str; 7] = [
     "phase_set",
     "cell_set",
     "cell_materialize",
     "reentry_decide",
     "assign_set",
     "identity",
+    "concurrent_set",
 ];
 
 // ── outcome and refusal ─────────────────────────────────────────────────────────────────────
@@ -104,7 +106,7 @@ enum Kind {
 }
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
-pub const OPTIONS: [(&str, &str); 124] = [
+pub const OPTIONS: [(&str, &str); 130] = [
     ("--abandon", "value"),
     ("--accept-drift", "flag"),
     ("--active", "flag"),
@@ -129,6 +131,12 @@ pub const OPTIONS: [(&str, &str); 124] = [
     ("--cell-set", "value"),
     ("--cells", "value"),
     ("--close", "value"),
+    ("--concurrent-approved-by", "value"),
+    ("--concurrent-decl", "value"),
+    ("--concurrent-evidence", "value"),
+    ("--concurrent-node", "value"),
+    ("--concurrent-reason", "value"),
+    ("--concurrent-set", "value"),
     ("--context", "value"),
     ("--control", "value"),
     ("--correct-reference", "flag"),
@@ -1119,6 +1127,8 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                 }
                 continue;
             }
+            // A concurrent-cell declaration changes the declaration, not the lifecycle state.
+            "campaign_concurrent_cell_declared" => continue,
             "campaign_assignments_revised" => {
                 if truthy("sub_target") && truthy("node") {
                     let node = node.unwrap_or_default().into_owned();
@@ -6258,6 +6268,371 @@ fn op_assign_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     Ok(0)
 }
 
+// ── --concurrent-set ─────────────────────────────────────────────────────────────────────────
+
+/// The keys a `--concurrent-decl` document may carry (the writer adds `declared_utc`·`reason`·`evidence`·`approved_by`·`source`).
+const CONCURRENT_DECL_KEYS: [&str; 5] = [
+    "node_budget_mib",
+    "node_budget_source",
+    "host_overhead_mib_per_model",
+    "host_overhead_source",
+    "models",
+];
+const CONCURRENT_MODEL_KEYS: [&str; 4] = ["model", "weights_mib", "weights_source", "kv_declared_mib"];
+
+/// The rendered KV clamp of a triplet yaml in MiB (rounded up), the bytes `share declare-cell` charges; `None` = absent.
+fn triplet_kv_mib(path: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc = agent_runtime_support::yaml::from_str(&text).ok()?;
+    let bytes = match doc.get("kv-cache-memory-bytes")? {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(t) => t.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    (bytes > 0).then(|| bytes.div_ceil(1 << 20))
+}
+
+/// `--concurrent-set CELL`: declares `concurrent_cells.<CELL>` (the one writer · plan_26120919 §4 · S5).
+///
+/// Dry-run unless `--apply`. Pending cells only. The cell is assigned already, or `--concurrent-node NODE` assigns it in the
+/// same transaction (through the `--assign-set` writer: an assignment revision and its journey line). Its serving binding is
+/// its models' triplets (`output/<topology>/configs/<model>.yaml` + `envs/.env.<model>`), not a triplet named after the cell.
+/// The whole change (assignment + declaration) is validated in one trial before anything is written; a refusal writes
+/// nothing. The arithmetic (derived split per model, Σ vs budget, and the serve-time share the rendered clamps give) is
+/// printed in both modes.
+fn op_concurrent_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
+    let cell = args.get("--concurrent-set").unwrap_or_default().to_string();
+    let apply = args.has("--apply");
+    let mode = if apply { "APPLIED" } else { "DRY-RUN" };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "concurrent_set")? else {
+        return Ok(0);
+    };
+    if cell.is_empty() || RESERVED_CELL_NAMES_W.contains(&cell.as_str()) || cell.contains(FILL) {
+        return refuse(format!("셀 이름으로 쓸 수 없다: {}", py_repr(&cell)));
+    }
+    let need = |name: &str| -> R<String> {
+        match args.get(name).filter(|v| !v.trim().is_empty()) {
+            Some(v) => Ok(v.to_string()),
+            None => refuse(format!(
+                "{name} 는 필수다 — 사유·근거·승인자·시각 없는 동시 셀 선언은 드리프트다"
+            )),
+        }
+    };
+    let reason = need("--concurrent-reason")?;
+    let evidence = need("--concurrent-evidence")?;
+    let approved_by = need("--concurrent-approved-by")?;
+    let utc = need("--utc")?;
+    let Some(source) = args.get("--concurrent-decl").filter(|v| !v.is_empty()) else {
+        return refuse("--concurrent-set 은 --concurrent-decl PATH|- 가 필요하다(선언 JSON)");
+    };
+    need_validator(ctx)?;
+    let text = if source == "-" {
+        let mut t = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+            .map_err(|e| Stop::Refuse(format!("--concurrent-decl - 판독 실패: {e}")))?;
+        t
+    } else {
+        std::fs::read_to_string(source)
+            .map_err(|e| Stop::Refuse(format!("--concurrent-decl {} 판독 실패: {e}", py_repr(source))))?
+    };
+    let decl_in: Value = agent_runtime_support::serde_json::from_str(&text)
+        .map_err(|e| Stop::Refuse(format!("--concurrent-decl 은 JSON 객체다: {e}")))?;
+    let Some(decl_obj) = decl_in.as_object() else {
+        return refuse("--concurrent-decl 은 JSON 객체다");
+    };
+    let stray: Vec<String> = decl_obj
+        .keys()
+        .filter(|k| !CONCURRENT_DECL_KEYS.contains(&k.as_str()))
+        .cloned()
+        .chain(
+            decl_obj
+                .get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .flat_map(|m| m.keys())
+                .filter(|k| !CONCURRENT_MODEL_KEYS.contains(&k.as_str()))
+                .map(|k| format!("models[].{k}")),
+        )
+        .collect();
+    if !stray.is_empty() {
+        return refuse(format!(
+            "--concurrent-decl 에 모르는 키 {} — 셀 {:?} · 모델 {:?} 만 쓴다(분할은 파생이라 vram_split_mib 를 적지 않는다)",
+            py_list_repr(&stray),
+            CONCURRENT_DECL_KEYS,
+            CONCURRENT_MODEL_KEYS
+        ));
+    }
+    if let Some(lock) = cell_lock_reason(&base, &cell) {
+        return refuse(format!(
+            "pending 이 아닌 셀의 동시 선언은 바꿀 수 없다(증거 연결 보존): {cell}({lock}) — 분할 재선언은 새 셀로"
+        ));
+    }
+    let path = base.join("campaign.yaml");
+    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    let Ok(current) = agent_runtime_support::serde_json::from_str::<Value>(&raw) else {
+        return refuse("campaign.yaml 이 없거나 파손");
+    };
+    let mut record = read_declaration_record(&base);
+    let doc = record.value();
+    // Where the cell runs: its assignment, or `--concurrent-node` (added to that node's list in this transaction).
+    let owner: Option<String> = doc
+        .get("assignments")
+        .into_iter()
+        .flat_map(CampaignField::members)
+        .map(|(id, _)| id)
+        .find(|id| assigned_cells_in(doc.get("assignments"), Some(id)).contains(&cell))
+        .map(|id| id.to_string());
+    let want = args.get("--concurrent-node").filter(|n| !n.is_empty());
+    let (node, assign_items) = match (owner, want) {
+        (Some(o), Some(w)) if o != w => {
+            return refuse(format!(
+                "셀 {} 은 노드 {} 에 배정돼 있다 — --concurrent-node {} 와 다르다(이동은 --assign-set 으로 먼저)",
+                py_repr(&cell),
+                py_repr(&o),
+                py_repr(w)
+            ))
+        }
+        (Some(o), _) => (o, None),
+        (None, None) => {
+            return refuse(format!(
+                "셀 {} 이 배정(assignments)에 없다 — --concurrent-node NODE 로 이 연산에서 함께 배정하거나 --assign-set 으로 먼저 배정한다",
+                py_repr(&cell)
+            ))
+        }
+        (None, Some(w)) => {
+            let mut items: Vec<CampaignRecord> = doc
+                .get("assignments")
+                .into_iter()
+                .flat_map(CampaignField::members)
+                .find(|(id, _)| *id == w)
+                .into_iter()
+                .flat_map(|(_, items)| items.items())
+                .filter(|item| item.is_object())
+                .map(CampaignField::to_record)
+                .collect();
+            items.push(CampaignRecord::Native(json!({"cell": cell})));
+            (w.to_string(), Some(items))
+        }
+    };
+    let node_known = doc
+        .get("nodes")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .any(|n| n.get("node_id").is_some_and(|id| id.text_is(&node)));
+    if !node_known {
+        return refuse(format!("nodes[] 에 {} 가 없다", py_repr(&node)));
+    }
+    // The serving binding: every model is an existing triplet on that node's topology (checked where observable).
+    let model_names: Vec<String> = decl_obj
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("model").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let observable = lockset_observable(doc, Some(&node));
+    let mut configs: Vec<(String, PathBuf)> = Vec::new();
+    if observable {
+        let mut missing = Vec::new();
+        for m in &model_names {
+            let (_, yaml) = cell_serving_config(ctx, doc, &node, m).map_err(Stop::Refuse)?;
+            let env = yaml
+                .parent()
+                .and_then(Path::parent)
+                .map(|t| t.join("envs").join(format!(".env.{m}")))
+                .unwrap_or_default();
+            for p in [&yaml, &env] {
+                if !p.is_file() {
+                    missing.push(ctx.rel(p));
+                }
+            }
+            configs.push((m.clone(), yaml));
+        }
+        if !missing.is_empty() {
+            return refuse(format!(
+                "동시 셀 {} 의 모델은 기존 트리플렛이어야 한다 — 없다: {}",
+                py_repr(&cell),
+                missing.join(", ")
+            ));
+        }
+    }
+    // The entry as written: the input's keys in the declared order, then who wrote it and why.
+    let mut entry = Map::new();
+    for k in CONCURRENT_DECL_KEYS {
+        if let Some(v) = decl_obj.get(k) {
+            entry.insert(k.to_string(), v.clone());
+        }
+    }
+    entry.insert("declared_utc".into(), json!(utc));
+    entry.insert("reason".into(), json!(reason));
+    entry.insert("evidence".into(), json!(evidence));
+    entry.insert("approved_by".into(), json!(approved_by));
+    entry.insert("source".into(), json!("campaign_init --concurrent-set"));
+    let replaced = current
+        .get("concurrent_cells")
+        .and_then(|m| m.get(&cell))
+        .is_some();
+    let mut cells_map = current
+        .get("concurrent_cells")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    cells_map.insert(cell.clone(), Value::Object(entry));
+    let cells_value = Value::Object(cells_map);
+    // One trial for the whole change: assignment (if any) + declaration.
+    let mut trial = record.clone();
+    if let Some(items) = &assign_items {
+        let mut assigns = CampaignRecord::object();
+        for (id, value) in doc.get("assignments").into_iter().flat_map(CampaignField::members) {
+            assigns.set_record(&id, value.to_record());
+        }
+        assigns.set_record(&node, CampaignRecord::array(items.clone()));
+        trial.set_record("assignments", assigns);
+    }
+    trial.set_record("concurrent_cells", CampaignRecord::Native(cells_value.clone()));
+    let mut trial_value = current.clone();
+    if let Some(obj) = trial_value.as_object_mut() {
+        if assign_items.is_some() {
+            let mut a = obj.get("assignments").cloned().unwrap_or(json!({}));
+            let list = a
+                .as_object_mut()
+                .map(|m| m.entry(node.clone()).or_insert(json!([])));
+            if let Some(Value::Array(l)) = list {
+                l.push(json!({"cell": cell}));
+            }
+            obj.insert("assignments".into(), a);
+        }
+        obj.insert("concurrent_cells".into(), cells_value.clone());
+    }
+    // The arithmetic, printed in both modes (and before a refusal).
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(cc) = crate::campaign_identity::concurrent_cell(&trial_value, &cell) {
+        for m in &cc.models {
+            lines.push(format!(
+                "  {} split {} = weights {}({}) + kv_declared {} + host_side {}({})",
+                m.model,
+                cc.split_mib(m),
+                m.weights_mib,
+                m.weights_source,
+                m.kv_declared_mib,
+                cc.host_side_mib,
+                cc.host_side_source
+            ));
+            if let Some((_, yaml)) = configs.iter().find(|(name, _)| *name == m.model) {
+                match triplet_kv_mib(yaml) {
+                    Some(kv) => {
+                        let share = m.weights_mib + kv + cc.host_side_mib;
+                        let flag = if share > cc.split_mib(m) {
+                            " ⚠ > 선언 분할(서빙 시 share declare-cell 이 split_exceeded 로 기록 — 클램프 또는 선언을 맞춘다)"
+                        } else {
+                            ""
+                        };
+                        lines.push(format!(
+                            "    서빙 시 몫(렌더된 클램프 {}) = {} + {kv} + {} = {share}{flag}",
+                            ctx.rel(yaml),
+                            m.weights_mib,
+                            cc.host_side_mib
+                        ));
+                    }
+                    None => lines.push(format!(
+                        "    서빙 시 몫: {} 에 kv-cache-memory-bytes 가 없다 — share declare-cell 이 cell_input_missing 으로 거절한다",
+                        ctx.rel(yaml)
+                    )),
+                }
+            }
+        }
+        let total = cc.total_mib();
+        let verdict = if total <= cc.node_budget_mib { "≤" } else { ">" };
+        lines.push(format!(
+            "  Σ split {total} MiB {verdict} node_budget {} MiB({}) · 여유 {} MiB",
+            cc.node_budget_mib,
+            cc.node_budget_source,
+            cc.node_budget_mib as i64 - total as i64
+        ));
+    }
+    let tmp = base.join(".concurrent_trial.campaign.yaml");
+    write_declaration_record(&tmp, &trial)?;
+    let verdict = (|| -> Result<Vec<String>, crate::campaign_validator::Failure> {
+        let before = crate::campaign_validator::validate_campaign(ctx, &path, false)?;
+        let after = crate::campaign_validator::validate_campaign(ctx, &tmp, false)?;
+        Ok(after
+            .into_iter()
+            .map(|x| x.replace(".concurrent_trial.campaign.yaml", "campaign.yaml"))
+            .filter(|w| !before.contains(w))
+            .collect())
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    let why = match verdict {
+        Ok(why) => why,
+        Err(crate::campaign_validator::Failure::Contract(m)) => return refuse(m),
+        Err(crate::campaign_validator::Failure::Owner) => return Err(Stop::Fallback),
+    };
+    let head = format!(
+        "concurrent-set {camp}:{cell}@{node} models {}{}{}",
+        py_list_repr(&model_names),
+        if assign_items.is_some() { " (+배정)" } else { "" },
+        if replaced { " (재선언)" } else { "" }
+    );
+    if !why.is_empty() {
+        for l in std::iter::once(head.clone()).chain(lines.iter().cloned()) {
+            io.warn(&format!("[campaign_init] {l}"));
+        }
+        return refuse(format!(
+            "동시 셀 선언 뒤 선언이 계약을 깬다(아무것도 쓰지 않았다):\n{}",
+            why.iter()
+                .map(|w| format!("  - {w}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    let mut messages = vec![head];
+    messages.extend(lines);
+    if !apply {
+        print_messages(io, mode, &messages);
+        return Ok(0);
+    }
+    let mut assign_rev = Value::Null;
+    if let Some(items) = assign_items {
+        let (_, rev, _) = assign_set(
+            ctx,
+            &base,
+            &node,
+            items,
+            [Some(&reason), Some(&evidence), Some(&approved_by), Some(&utc)],
+            "campaign_init --concurrent-set",
+        )?;
+        assign_rev = json!(rev.value().get("rev").map(|r| r.display()));
+        record = read_declaration_record(&base);
+    }
+    record.set_record("concurrent_cells", CampaignRecord::Native(cells_value));
+    write_declaration_record(&path, &record)?;
+    let cc = crate::campaign_identity::concurrent_cell(&trial_value, &cell);
+    append_journey(
+        &base,
+        &lifecycle_event(
+            "campaign_concurrent_cell_declared",
+            &utc,
+            vec![
+                ("cell_id", py(&cell)),
+                ("node", py(&node)),
+                ("models", str_list(model_names)),
+                ("total_mib", integer(cc.as_ref().map_or(0, |c| c.total_mib() as i64))),
+                ("node_budget_mib", integer(cc.as_ref().map_or(0, |c| c.node_budget_mib as i64))),
+                ("replaced", Record::Bool(replaced)),
+                ("assignment_rev", Record::from(assign_rev)),
+                ("reason", py(&reason)),
+                ("evidence", py(&evidence)),
+                ("approved_by", py(&approved_by)),
+            ],
+        ),
+    )?;
+    print_messages(io, mode, &messages);
+    wrote_line(io, &camp, &[ctx.rel(&path)]);
+    Ok(0)
+}
+
 // ── --slice-update ───────────────────────────────────────────────────────────────────────────
 
 /// Python `==` on JSON values: dicts compare without order, `1 == 1.0`.
@@ -9253,7 +9628,7 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
             campaign_id: get("--campaign-id"),
         };
     }
-    let ops: [(&str, Step); 24] = [
+    let ops: [(&str, Step); 25] = [
         ("--resume-brief", op_resume_brief),
         ("--warm-start-library", |ctx, _, io| {
             op_warm_start_library(ctx, io)
@@ -9272,6 +9647,7 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
         ("--sub-echo", op_sub_echo),
         ("--sub-unconverged-accept", op_sub_unconverged_accept),
         ("--slice-update", op_slice_update),
+        ("--concurrent-set", op_concurrent_set),
         ("--identity", crate::campaign_identity::op_identity),
         ("--migrate", crate::campaign_identity::op_migrate),
         ("", op_writer_group),

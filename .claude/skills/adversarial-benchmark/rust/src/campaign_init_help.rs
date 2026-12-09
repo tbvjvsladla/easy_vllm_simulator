@@ -1,4 +1,4 @@
-//! Generated data - do not edit by hand.
+//! Captured data, extended by hand for the native-only groups (identity · concurrent) that the owner program never had.
 //!
 //! What `campaign_init.py -h` (and the no-argument run, which prints the same help and exits with 2) prints at 80 columns,
 //! captured from the owner program by running it with `COLUMNS=80`. The layout depends on the terminal width: other widths
@@ -75,7 +75,11 @@ pub const HELP: &str = r####"usage: campaign_init.sh [-h] [--active] [--derive D
                         [--direction {up,down}] [--stop-reason REASON]
                         [--best-so-far PATH] [--declared-input K=V]
                         [--digest D]
-                        [--migrate]
+                        [--migrate] [--concurrent-set CELL]
+                        [--concurrent-decl PATH|-] [--concurrent-node NODE]
+                        [--concurrent-reason REASON]
+                        [--concurrent-evidence EVIDENCE]
+                        [--concurrent-approved-by TEXT]
 
 campaign_init.sh — 캠페인 인스턴스의 개설·경로 파생·purge 게이트 (fail-closed).
 
@@ -327,4 +331,26 @@ identity (셀 식별자·입력 영수증 · campaign_init 이 유일한 writer 
   --migrate             활성 캠페인의 배정 셀마다 identity 를 이관한다(dispatch +1 ·
                         journey 에 identity_migrated 한 줄 · 기존 줄 불변 · --utc ·
                         --apply 없으면 DRY-RUN)
+
+concurrent (동시 기동 셀 선언 · campaign_init 이 campaign.yaml#concurrent_cells 의 유일한 writer · plan_26120919 §4):
+  --concurrent-set CELL
+                        concurrent_cells.<CELL> 선언(pending 셀만 · --apply 없으면 DRY-RUN
+                        · 거절이면 아무것도 쓰지 않는다 · journey 에
+                        campaign_concurrent_cell_declared 한 줄) · 분할은 파생:
+                        weights_mib + kv_declared_mib + 호스트측(셀 선언 또는 share
+                        defaults) · Σ ≤ node_budget_mib(넘으면 vram_infeasible) · 산식은
+                        두 모드 모두 출력 · 모델은 기존 트리플렛(configs/<model>.yaml +
+                        envs/.env.<model>) · --concurrent-decl --concurrent-reason
+                        --concurrent-evidence --concurrent-approved-by --utc 필수
+  --concurrent-decl PATH|-
+                        선언 JSON {node_budget_mib, node_budget_source,
+                        [host_overhead_mib_per_model, host_overhead_source], models:
+                        [{model, weights_mib, weights_source, kv_declared_mib}]} ·
+                        *_source 는 measured:|declared:|derived:|formula: 접두
+  --concurrent-node NODE
+                        셀이 아직 배정에 없으면 이 노드 배정에 함께 넣는다(--assign-set 과 같은
+                        writer · 배정 개정 + journey 한 줄 · 한 시험 검증으로 함께 판정)
+  --concurrent-reason REASON
+  --concurrent-evidence EVIDENCE
+  --concurrent-approved-by TEXT
 "####;
