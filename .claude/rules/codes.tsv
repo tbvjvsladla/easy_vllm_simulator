@@ -553,3 +553,16 @@ runtime-support	status	report_status	accepted	리포트 (attempt, dispatch) 가 
 runtime-support	status	report_status	stale_report	리포트 (attempt, dispatch) 가 현재와 달라 append 기록만 — 판정·재사용 제외	fixed	-	.claude/rust/runtime-support/src/fingerprint.rs:395	-
 adversarial-benchmark	verdict	result	PASS	셀 입력 영수증의 결과: 통과(같은 노드·같은 키 재사용 근거 · identity.jsonl)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-
 adversarial-benchmark	verdict	result	FAIL	셀 입력 영수증의 결과: 실패(같은 키 재실행 거절 근거 · failure_class 필수)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_identity.rs:786	-
+# ── bench 내용 신호 · lite 열벽 사살 분리 · 다중 엔드포인트 (plan_26120919 lane C)
+exec	exit	lite_bench.sh	9	lite 불통과 ② 중 블랙박스 열벽 사살(thermal_kill · 하네스 PASS · 서빙 FAIL — 재발동 제안 대상 아님)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	-
+exec	exit	sweep_bench.sh	9	lite_bench 9 를 그대로 전달(열벽 사살 · GuideLLM 미진입)	fixed	-	.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh	-
+exec	exit	bench_signals	0	stall 판정 완료(.verdict 를 읽는다) · server-death·lite-aggregate 의 PASS	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	1	stall: bench_stall 체크포인트 기록(campaign_init) 실패 — 판정은 stdout 에 남음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	2	사용법·입력 오류(JSON 아님·authority/direction/metric 미선언·멤버 2개 미만)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bin/bench_signals.rs	-
+exec	exit	bench_signals	6	server-death·lite-aggregate 결과 판정의 lite 종료: measurement_path_failed(집계는 raw 부재 포함)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+exec	exit	bench_signals	7	server-death·lite-aggregate 결과 판정의 lite 종료: server_failed	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+exec	exit	bench_signals	9	server-death·lite-aggregate 결과 판정의 lite 종료: thermal_kill	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	lite_verdict	thermal_kill	lite 불통과 ② 중 측정 창 안 블랙박스 thermal_kill 이 이 모델을 사살(종료 9 · server_failed 를 bench_signals.server_death 가 세분)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	continue	bench 정체 판정: 정체 아님 — 재탐색을 이어 간다	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	bench_stall	bench 정체 판정: 연속 무갱신 라운드 — 재개 가능 체크포인트 · best-so-far · 음성정직	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-
+adversarial-benchmark	verdict	verdict	not_applicable	bench 정체 판정: explore 권한(loop-until-done 해제)이라 적용하지 않음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_signals.rs	-

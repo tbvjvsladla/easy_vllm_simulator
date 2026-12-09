@@ -358,7 +358,7 @@ fn install_metrics_double(scripts: &Path, class: &str, message: &str) {
         "{{\"id\":\"python-consumer\",\"encoding\":\"json-values-v1\",\"kind\":\"exception\",\"type\":\"{class}\",\"message\":\"{message}\"}}"
     );
     let script = format!(
-        "#!/bin/bash\nif [ \"$1\" = constants ]; then\ncat <<'JSON'\n{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}\nJSON\nelse\ncat >/dev/null\ncat <<'JSON'\n{record}\nJSON\nfi\n"
+        "#!/bin/bash\nif [ \"$1\" = constants ]; then\ncat <<'JSON'\n{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\",\"thermal_kill\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7,\"thermal_kill\":9}}}}\nJSON\nelse\ncat >/dev/null\ncat <<'JSON'\n{record}\nJSON\nfi\n"
     );
     std::fs::write(scripts.join("lite_metrics_api.sh"), script).expect("write double");
 }

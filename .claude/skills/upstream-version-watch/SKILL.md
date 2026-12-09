@@ -21,7 +21,7 @@ description: >-
 
 - **Goal** — 대상 vLLM 버전을 결정론으로 해소해 컨테이너 레이어(NGC 베이스·wheel·deps·빌드트랙) bump 를 제안하고, 승인된 핀으로 렌더·빌드·스모크까지 몰고 간다.
 - **When to invoke** — 사람의 "업데이트/bump" 지시 · `vllm-recipe-explorer` §5.5 escalation 수신 · arch-wall 로 변종 트랙 결정이 필요할 때. 자동 폴링·cron ✗.
-- **Inputs** — 대상 버전(사람 지시 · 없으면 `resolve_target_version.sh` 가 GitHub releases 의 PEP 440 최종 릴리즈 최댓값을 해소 · 불가 = fail-closed HITL) · `config.yaml`(스모크 config_name·`reconciliation_cap`) · 추적 원장 `.claude/policies/requirements_ceiling_ledger.json`(천장)·`source_build_ledger.json`(검증 키·ray·컴파일 job 메모리) · `output/<topology>/manifest.yaml`(HW 사실·model_source) · 실패 시 빌드/serve 로그.
+- **Inputs** — 대상 버전(사람 지시 · 없으면 `resolve_target_version.sh` 가 GitHub releases 의 PEP 440 최종 릴리즈 최댓값을 해소 · 불가 = fail-closed HITL) · `config.yaml`(스모크 config_name) · 추적 원장 `.claude/policies/requirements_ceiling_ledger.json`(천장)·`source_build_ledger.json`(검증 키·ray·컴파일 job 메모리) · `output/<topology>/manifest.yaml`(HW 사실·model_source) · 실패 시 빌드/serve 로그.
 - **Outputs** — `resolved.json`(torch핀·NGC태그·wheel·build_track·변종·**`upstream_delta` 델타 attestation**) · `output/<t>/{Dockerfile*,docker-compose.yaml,requirements.txt,.env}` · bump 제안표 + risk-memo · 스모크 판정 · **이미지 안 빌드 원장 `/opt/easy-vllm/build_ledger.json`**(`references/source-build.md` §4.1) · **멀티 스모크의 `output/multi/benchlog/{attestation,serve_proof}_<cell>.json`**(`references/multinode-build.md` 6).
 - **Mandatory procedural spine** — 아래 §Mandatory procedural spine 의 8단계(순서 고정).
 - **State transitions** — Flag(전제) → 스모크 PASS 로 이미지의 `runtime-ready` 근거를 만든다. `evidence-complete`/`promotion-ready` 판정은 `.claude/policies/runtime/completion_gate.sh` 소유(이 문서가 자체 판정 ✗).
@@ -71,7 +71,7 @@ description: >-
 - **(i) 공식 bump** — 모델이 더 새 *공식* vLLM release 에서 지원 → **표준 bump 경로**(`workflow.md` S1–S3, HITL 게이트). 가장 단순한 출구.
 - **(ii) 커스텀/포크핀** — 모델카드가 포크·미머지 PR 지목 → **source-repo 오버라이드**(fork **SHA 핀** `VLLM_REPO`/`VLLM_REF` build-arg) + `…-source-<변종>` superset 변종 트랙(`resolved.json` `source_build_variants`). 거버넌스 = 아치-enablement 변종 트랙 따름정리(클러스터-와이드 이미지·**기존모델 회귀 재스모크**·단일 변종-트랙·무증거 오버라이드 금지). 절차 정본 = `workflow.md` S3 arch-wall 분기 · 사다리 상세 = `references/source-build.md` §5.
 - **(iii) 음성정직** — 공식·포크 모두 부재, transformers-only → *"현재 vLLM으로 서빙 불가"* 보고(없는 길 날조 ✗). **단 이 선언은 `.claude/skills/wiki-desk/reference/references.md` §5 최소범위 레시피 수행 + testlog "탐색 증거"(검색어·URL·일자) 기록 후에만 허용** — 가장 강한 부정 결론엔 가장 강한 증거.
-- **최종 중재 = 스모크**(린트·이슈글 ≠ 서빙됨). **순환 차단** — rebuild 후도 미구동이면 `reconciliation_cap` 한정 재진입 → 소진 시 Model-C(무한 bump ✗). 완료 후 rebuild 이미지로 `vllm-recipe-explorer` 재진입.
+- **최종 중재 = 스모크**(린트·이슈글 ≠ 서빙됨). **순환 차단** — rebuild 후도 미구동이면 사람 '업데이트' 승인 1회 안에서 재진입하되, **같은 실패 지문**(reason + 핵심 로그 서명)이 다시 나오면 `upstream_same_failure` 로 멈추고 Model-C 로 간다(횟수 cap 없음 · 2026-12-09 plan_26120919 · 무한 bump ✗). 완료 후 rebuild 이미지로 `vllm-recipe-explorer` 재진입.
 
 ## hint 태그 발동 (bump closer) — **소유는 `hint-publisher`**
 

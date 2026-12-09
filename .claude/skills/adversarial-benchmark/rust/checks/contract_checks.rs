@@ -2481,7 +2481,7 @@ fn verdict_rule_spec_row_and_verdict_json() {
 // ───────────────────────────────────────────── lite_bench.sh: judge, report, certificate
 
 /// lite_bench.sh: `lite_metrics --raw-json R --judge` records `lite_verdict` and `lite_exit` in R (exit 0); the codes are
-/// the routing ones (pass 0, measurement_path_failed 6, server_failed 7) and `bench_shell lite-verdict` reads the word.
+/// the routing ones (pass 0, measurement_path_failed 6, server_failed 7, thermal_kill 9) and `bench_shell lite-verdict` reads the word.
 #[test]
 fn lite_metrics_judge_records_the_verdict() {
     let s = scratch("lite-judge");
@@ -2525,9 +2525,10 @@ fn lite_metrics_judge_records_the_verdict() {
     );
     assert_eq!(
         api.at("LITE_VERDICTS").strs(),
-        ["PASS", "measurement_path_failed", "server_failed"]
+        ["PASS", "measurement_path_failed", "server_failed", "thermal_kill"]
     );
     let exits = api.at("LITE_EXIT");
+    assert_eq!(exits.at("thermal_kill"), &Json::Num("9".into()));
     assert_eq!(exits.at("PASS"), &Json::Num("0".into()));
     assert_eq!(exits.at("measurement_path_failed"), &Json::Num("6".into()));
     assert_eq!(exits.at("server_failed"), &Json::Num("7".into()));

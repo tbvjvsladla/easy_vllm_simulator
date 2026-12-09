@@ -1379,7 +1379,7 @@ fn evaluate_verdict<V: VerdictValue>(
             ));
         }
         if !loop_until_done {
-            notes.push(V::string("explore: loop-until-done 해제 상태 — 이 REFUTE 는 재탐색 강제가 아니라 **벽 지도 데이터**다(다음 항목으로 진행 가능). reconciliation_cap 규율은 불변."));
+            notes.push(V::string("explore: loop-until-done 해제 상태 — 이 REFUTE 는 재탐색 강제가 아니라 **벽 지도 데이터**다(다음 항목으로 진행 가능). bench 정체 판정(bench_stall)도 적용하지 않는다."));
         }
     }
 

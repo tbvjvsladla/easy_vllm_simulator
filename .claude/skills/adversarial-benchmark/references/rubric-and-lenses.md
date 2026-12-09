@@ -112,7 +112,7 @@ rubric{primary,source,floor,ratio_M_over_primary,R_fp,R_token,expected,reference
   아예 두지 않는 것*이 미설정이고, **광범위 탐색은 `--authority explore`**(CLI 트리거)다. `authority`
   는 config 키가 아니다 — 트리거는 사용자 HITL 이며, 파일에 적히면 "사용자가 당겼다"는 증거가 약해진다.
   `tolerance` 는 `0 ≤ tol < 1`(tol=1 이면 floor=0 이라 같은 결함의 두 번째 입구가 된다).
-- `realistic_fraction`(MBU 보정 · 기본값 = `rust/src/roofline.rs` `REALISTIC_FRACTION` — batch=1 MoE) · `reconciliation_cap`(기본 3).
+- `realistic_fraction`(MBU 보정 · 기본값 = `rust/src/roofline.rs` `REALISTIC_FRACTION` — batch=1 MoE). 재탐색 루프의 횟수 상한 키는 없다 — 정지는 bench 정체 판정(`bench_signals.sh stall` · `bench_stall`)이다(2026-12-09 · plan_26120919).
 - bench: `concurrency`(단일스트림=1) · `input_len` · `output_len` · `num_prompts` · `warmups`(콜드 JIT 폐기) ·
   `spec_supported`(모델이 MTP 지원) · `bench.lite_burst_n`(lite warm burst 크기).
 
@@ -147,7 +147,8 @@ rubric{primary,source,floor,ratio_M_over_primary,R_fp,R_token,expected,reference
   보존 규칙은 **전 authority 불변**이다(칸 비교의 성립 조건).
 - **실질은 오케스트레이션 해제다**: REFUTE 여도 다음 항목으로 진행한다(loop-until-done 해제). 이는 판정
   규칙이 아니라 오케스트레이션 계약이므로 산출물이 `rubric.loop_until_done: false` 로 스스로 밝힌다.
-  ⚠ 해제 대상은 *재탐색 강제*이지 `reconciliation_cap` 이 아니다 — SKILL.md §3 의 cap→Model-C 규율은 **불변**이다.
+  해제의 귀결로 bench 정체 판정(`bench_stall` · SKILL.md §3)도 explore 에는 적용하지 않는다 — 멈출 재탐색 강제가 없다
+  (`bench_signals.sh stall` 은 explore 입력에 `verdict: not_applicable` 을 낸다).
 - ★ **hint 발행 자격(승격 기준)이 바뀐다 — `explore` 에서는 성능 판정이 게이트가 아니다**(2026-08-22
   사용자 결정 · `plan_26082219` U1 해소):
 

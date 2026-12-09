@@ -31,12 +31,15 @@ use std::path::PathBuf;
 /// `GIB = 1024.0 ** 3`.
 pub const GIB: f64 = 1_073_741_824.0;
 /// `LITE_VERDICTS`, in the original's order.
-pub const LITE_VERDICT_NAMES: [&str; 3] = ["PASS", "measurement_path_failed", "server_failed"];
+/// `thermal_kill` is never produced by [`judge_lite`]: `bench_signals.server_death` refines a `server_failed` whose server a
+/// blackbox thermal kill took down inside the measurement window (plan_26120919 lane C · exit 9, not 7).
+pub const LITE_VERDICT_NAMES: [&str; 4] = ["PASS", "measurement_path_failed", "server_failed", "thermal_kill"];
 /// `LITE_EXIT`.
-pub const LITE_EXIT_CODES: [(&str, i64); 3] = [
+pub const LITE_EXIT_CODES: [(&str, i64); 4] = [
     ("PASS", 0),
     ("measurement_path_failed", 6),
     ("server_failed", 7),
+    ("thermal_kill", 9),
 ];
 /// `_INITIAL_TEST_FAILED`.
 pub const INITIAL_TEST_FAILED: &str = "Initial test run failed";
@@ -1198,7 +1201,7 @@ fn build_input(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
 
 // ── verdict ───────────────────────────────────────────────────────────────────────────
 
-/// The three outcomes of a lite run.
+/// The outcomes of a lite run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiteVerdict {
     Pass,
@@ -1206,6 +1209,9 @@ pub enum LiteVerdict {
     MeasurementPathFailed,
     /// The server answered with failures or died while measured.
     ServerFailed,
+    /// The server died while measured because the node blackbox thermal watchdog killed it (host-safety outcome:
+    /// harness PASS, serving FAIL). Refined from `ServerFailed` by `bench_signals.server_death` only.
+    ThermalKill,
 }
 
 impl LiteVerdict {
@@ -1214,6 +1220,7 @@ impl LiteVerdict {
             LiteVerdict::Pass => "PASS",
             LiteVerdict::MeasurementPathFailed => "measurement_path_failed",
             LiteVerdict::ServerFailed => "server_failed",
+            LiteVerdict::ThermalKill => "thermal_kill",
         }
     }
 
@@ -1222,6 +1229,7 @@ impl LiteVerdict {
             LiteVerdict::Pass => 0,
             LiteVerdict::MeasurementPathFailed => 6,
             LiteVerdict::ServerFailed => 7,
+            LiteVerdict::ThermalKill => 9,
         }
     }
 }
@@ -1541,6 +1549,7 @@ pub(crate) fn read_lite_verdict_record(raw: CampaignField<'_>) -> Option<LiteVer
         LiteVerdict::Pass,
         LiteVerdict::MeasurementPathFailed,
         LiteVerdict::ServerFailed,
+        LiteVerdict::ThermalKill,
     ]
     .into_iter()
     .find(|verdict| value.text_is(verdict.label()))

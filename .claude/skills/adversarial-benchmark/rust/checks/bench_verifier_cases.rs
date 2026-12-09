@@ -292,7 +292,7 @@ fn the_deployed_tree_passes_every_check_and_leaves_no_fixture() {
         "the producer's output is replayed"
     );
     let gate = run(LITE_GATE, Some(&root), &scratch, &[], &[]);
-    assert_clean_pass(&gate, 25, "[selftest_lite_gate] PASS", &scratch);
+    assert_clean_pass(&gate, 32, "[selftest_lite_gate] PASS", &scratch);
     assert_eq!(gate.stderr, "");
     let meta = run(SWEEP_META, Some(&root), &scratch, &[], &[]);
     assert_eq!(meta.status, Some(0), "{}", meta.stderr);
@@ -710,7 +710,7 @@ fn the_lite_verifiers_need_no_owner_py_and_start_no_interpreter() {
     let report = run(LITE_REPORT, Some(&tree), &scratch, &[("PATH", search.as_os_str())], &[]);
     assert_clean_pass(&report, 28, "[selftest_lite_report] PASS", &scratch);
     let gate = run(LITE_GATE, Some(&tree), &scratch, &[("PATH", search.as_os_str())], &[]);
-    assert_clean_pass(&gate, 25, "[selftest_lite_gate] PASS", &scratch);
+    assert_clean_pass(&gate, 32, "[selftest_lite_gate] PASS", &scratch);
     assert!(
         !marker.exists(),
         "an interpreter was started: {}",

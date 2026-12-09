@@ -436,7 +436,7 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     let lite = LiteMetrics::beside_adapter(context);
     let bindings = lite.load(context.modules())?;
 
-    let expected_vocabulary = ["PASS", "measurement_path_failed", "server_failed"];
+    let expected_vocabulary = ["PASS", "measurement_path_failed", "server_failed", "thermal_kill"];
     let vocabulary_matches = bindings.verdicts.len() == expected_vocabulary.len()
         && bindings
             .verdicts
@@ -447,9 +447,10 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         ("PASS", record_int(0)),
         ("measurement_path_failed", record_int(6)),
         ("server_failed", record_int(7)),
+        ("thermal_kill", record_int(9)),
     ]);
     report.check(
-        "E 판정 어휘·종료코드 = PASS 0 · measurement_path_failed 6 · server_failed 7",
+        "E 판정 어휘·종료코드 = PASS 0 · measurement_path_failed 6 · server_failed 7 · thermal_kill 9",
         vocabulary_matches && record_eq(&bindings.exit, &expected_exit),
         "",
     );

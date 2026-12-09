@@ -86,6 +86,7 @@ mod help_layouts_resolve_topology;
 mod help_layouts_roofline;
 mod help_layouts_scan_node;
 mod help_layouts_verdict_rule;
+pub mod bench_signals;
 pub mod json_bytes;
 pub mod json_stream;
 pub mod jsonl;

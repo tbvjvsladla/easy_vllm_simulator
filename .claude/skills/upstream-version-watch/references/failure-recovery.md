@@ -7,7 +7,9 @@
 ## 1. requirements-fixable (exit 0)
 
 **Loop-Until-Done** — (조정 → 재빌드 → 스모크)를 스모크 통과까지 반복한다.
-단 `config.yaml` 의 `reconciliation_cap`(기본 3) 한정. **캡 소진 시 무한루프 금지 → Model-C(HITL)**.
+정지는 횟수 cap 이 아니라 **내용 신호**다(2026-12-09 · plan_26120919): 사람 '업데이트' 승인 1회 안에서 **같은 실패 지문**
+(reason + 핵심 로그 서명)이 다시 나오면 `upstream_same_failure` 로 멈추고 **Model-C(HITL)** 로 간다(무한루프 금지 · 같은 시도의 반복이
+아니면 진척이다). HITL ③ 은 사람이다.
 
 전형: 누락 build 의존(`ModuleNotFoundError: setuptools_rust`), 상한 미적용 패키지(천장 원장 대상),
 cu-마이너 forward-compat 신호. 재발 방지가 가능하면 근거·적용 vLLM 범위와 함께 `.claude/policies/requirements_ceiling_ledger.json` 에 천장을 추가해 **예방 이전**한다(regen 이 대상 버전마다 duplicate/withdrawn/applied 로 재판정).

@@ -23,6 +23,23 @@
   **β lite-only 셀** `--publish-report` = 리포트(판정과 무관) + PASS 일 때만 **lite 등급 인증서**(`publish_benchmark_record.sh --lite-raw-json`) ·
   **γ 강등 셀** = sweep 경로가 index.lite 의 판정 PASS 에서 lite 등급 인증서. lite 등급 인증서는 hint 발행 자격의 근거이고(completion_gate
   `HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE`) 성능 완료의 근거가 아니다(`CERTIFICATE_GRADE_NOT_FULL`).
+- **② 의 사인 판독 — 열벽 사살 ≠ 서버 응답 실패(2026-12-09 · `plan_26120919` lane C)**: judge 가 `server_failed` 를 내면 `lite_bench` 가
+  `bench_signals.sh server-death --raw <raw> --events-dir docs/logs/<node_id>/events`(node_id = `node_identity.sh --resolve` · 경로 규약
+  `terraforming_node` `references/blackbox/logs_plane.md`)로 블랙박스 이벤트를 대조한다. 측정 창(raw `measured_utc`~`measured_end_utc` —
+  기록 시각이며 판정에 현재 시각을 쓰지 않는다) 안의 `thermal_kill{soc_c,model,…}`(dry-run 제외) 의 `model` 이 raw `kill_identities`
+  (컨테이너 이름·config·served model 이름) 중 하나면 `lite_verdict=thermal_kill` · exit **9** · raw `server_death{cause: thermal_kill,
+  provenance: blackbox_event, event}` 다. 열벽 사살은 **하네스 PASS · 서빙 FAIL**(음성정직)이고 재발동 제안 대상이 아니며 셀 사유는
+  `lite_thermal_kill`(classify_cell), 저부하 재시도는 새 attempt(사람 승인)다. 창 안 사살이 없으면 `cause: no_thermal_kill_event`
+  (7 유지), events 원천이 없거나(노드 정체 미해소 · 파일 0) 창 안 `thermal_kill` 에 `model` 이 없으면 `cause: unresolved` ·
+  `provenance: unresolved` 로 7 을 유지한다(**추측 ✗**). sweep_bench 도 9 를 그대로 전달한다(GuideLLM 미진입).
+- **다중 엔드포인트(동시 기동 셀 · 2026-12-09 · `plan_26120919` §4)**: `lite_bench.sh <셀> --host-endpoint CFG_A=URL --host-endpoint CFG_B=URL …`
+  (모델당 하나 · 둘 이상) 이면 멤버마다 단일 lite 를 `<out-dir>/<CFG>/` 에 돌린다. 부하는 엔드포인트마다 단일 lite 와 같다(동시성 1 ·
+  in 512 / out 128 · ignore-eos). 기본 순차(모델별 lite) · `--simultaneous` = 전 엔드포인트 동시(동시 lite). 멤버 raw 가 판정의
+  단일 권위이고 `bench_signals.sh lite-aggregate` 가 `lite_aggregate_<셀>.json`(멤버별 판정·gen tok/s·provenance + 최악 판정 ·
+  합산 gen tok/s 와 그 출처 — 순차 합은 동시 처리량이 아니라고 적는다)을 낸다. 종료 = 집계 판정의 lite 종료(우선순위
+  measurement_path_failed 6 > server_failed 7 > thermal_kill 9 > PASS 0 · raw 부재 = 6). Native 멤버 입력은 `--engine-log CFG=PATH`·
+  `--native-run-id CFG=ID`·`--native-process-id CFG=ID`. 이 모드는 `--publish-report`·`--campaign-cell` 을 받지 않는다(멤버별 이름 밀림·이중
+  기록) — 동시 셀의 기록은 `campaign_init --identity` 가 한다. 단일 `--host-endpoint URL` 은 종전 그대로다.
 - **엔진 로그 머리·꼬리 캡처 · 수락 길이(2026-10-06 · hint factcheck F1/F2/F5)**: `lite_engine_<config>.log` 는 꼬리(`tail -800`)라
   기동 배너·NCCL env 되읊음이 창 밖일 수 있다 → 같은 자리에 머리 600줄 `lite_engine_head_<config>.log` 를 함께 남기고 raw 에
   `engine_log_head`·`engine_log_head_lines` 로 적는다(그 전 측정분에는 없다 — 소비자는 부재를 "배너 미관측" 으로 정직 표기). warm 레그의
