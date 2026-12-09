@@ -2043,3 +2043,39 @@ fn concurrent_cell_gmu_is_a_serve_time_override_and_single_serving_is_unchanged(
     assert_eq!(run(Some(s.join("off.sh").display().to_string())), plain, "no value interpolated → unchanged");
     std::fs::remove_dir_all(&s).unwrap();
 }
+
+/// plan_26120919 S7 — the multi smoke carries the same serve-time gmu as single: with `--concurrent-cell` it derives the
+/// gmu (`share derive-gmu`) after the model share declaration and before the master `compose up`, from the main free
+/// (recorded) and again from the sub free (gate check only), and stops before the load on a refusal or when the two
+/// derivations differ. Without it the master compose runs with the override variables removed. The multi template's
+/// master service gets the same shim block as the single template, byte for byte. The main node's blackbox data plane
+/// is the primary checkout's (git common dir), so a run from a git worktree declares where the host watchdog reads.
+#[test]
+fn multi_concurrent_cell_gmu_matches_single_and_main_data_plane_is_the_primary_checkout() {
+    let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
+    let at = |text: &str, needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle:?} missing"));
+    let mn = read(&scripts("multinode_serve_smoke.sh"));
+    assert!(mn.contains("MASTER_COMPOSE_ENV=(env -u BASH_ENV -u SERVE_TIME_GMU -u SERVE_TIME_GMU_SOURCE)\nif [ -n \"$CONCURRENT_CELL\" ]"));
+    let share = at(&mn, "  SHARE_DECLARED=1\n");
+    let derive = at(&mn, "_GMU_COMMON=(share derive-gmu --campaign \"$CAMPAIGN_YAML\" --cell \"$CONCURRENT_CELL\" --label \"$CONFIG\"");
+    let up = at(&mn, "\"${MASTER_COMPOSE_ENV[@]}\" $MOUNTVARS docker compose -f \"$COMPOSE_MULTI\" --env-file \"$EFC\" --env-file \"$EF\" --profile master up -d");
+    assert!(share < derive && derive < up, "share declare → derive-gmu → master up");
+    let block = &mn[derive..up];
+    assert!(block.contains("--free-source measured:proc_meminfo/MemAvailable --node-dir"), "main derivation is recorded");
+    assert!(block.contains("--free-source measured:ssh_sub_proc_meminfo/MemAvailable"), "sub gate is checked");
+    assert!(block.contains("[ \"$_GMU_SUB\" != \"$SERVE_TIME_GMU\" ]"), "one engine config, one gmu");
+    assert_eq!(block.matches("teardown_serve smoke; exit 4").count(), 3, "every refusal after the derivation starts stops before the load");
+    assert!(mn.contains("serve-time gmu: SKIPPED"));
+    assert!(!mn.contains("env $MOUNTVARS docker compose -f \"$COMPOSE_MULTI\" --env-file \"$EFC\" --env-file \"$EF\" --profile master up"));
+    assert!(mn.contains("rev-parse --path-format=absolute --git-common-dir"));
+    assert!(mn.contains("budget_node_dir_main(){ printf '%s/docs/logs/%s' \"$MAIN_DATA_ROOT\" \"$MAIN_NODE_ID\"; }"));
+
+    let single = read(".claude/skills/upstream-version-watch/templates/docker-compose.single.template.yaml");
+    let multi = read(".claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml");
+    let shim = |t: &str| t[at(t, "configs:\n  serve_time_gmu:")..].to_string();
+    assert_eq!(shim(&multi), shim(&single), "the multi shim is the single shim");
+    let master = &multi[at(&multi, "  vllm-master-serve:")..at(&multi, "  vllm-slave-serve:")];
+    assert!(master.contains("      BASH_ENV:\n    configs:\n      - source: serve_time_gmu\n        target: /serve_time_gmu.sh\n"));
+    let slave = &multi[at(&multi, "  vllm-slave-serve:")..];
+    assert!(!slave[..at(slave, "\n# serve-time gpu-memory-utilization")].contains("BASH_ENV"), "the slave runs no vllm serve");
+}
