@@ -2168,7 +2168,12 @@ pub fn render_tree(
 pub static SPEC: Spec = Spec {
     prog: "render_sub_env.sh",
     usage: include_str!("../help/render_sub_env.usage"),
-    help: include_str!("../help/render_sub_env.help"),
+    help: concat!(
+        include_str!("../help/render_sub_env.help"),
+        "\nA separate entry (main-side supervision of a sub's self-assembly):\n  ",
+        crate::sub_supervision::verify_usage!(),
+        "\n"
+    ),
     args: &[
         HELP,
         store(&["--topology"]).choices(&["single", "multi"]),

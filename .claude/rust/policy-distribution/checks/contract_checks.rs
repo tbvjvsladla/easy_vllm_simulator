@@ -466,7 +466,10 @@ fn retired_tree_tombstones_are_braked() {
     std::fs::write(&dst, &source).unwrap();
     assert_eq!(check(&s).at("ok"), &Json::Bool(true));
     for (from, to) in [
-        ("        assert_retired_tree_not_canonical \"$tree\" \"$t\" || return 9\n", ""),
+        (
+            "        assert_retired_tree_not_canonical \"$tree\" \"$t\" || return 9\n",
+            "",
+        ),
         ("if [ \"$TOMBSTONE_TREE_ALLOW\" != \"$n\" ]", "if false"),
         ("    .claude/rust/parity/\n)", "    .claude/rust/parity\n)"),
     ] {

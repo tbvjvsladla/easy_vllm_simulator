@@ -67,7 +67,15 @@ fn read_json(path: &str) -> Result<Value, String> {
     serde_json::from_str(&raw).map_err(|_| format!("{path} 가 JSON 이 아니다"))
 }
 
-const USAGE: &str = "usage: render_sub_env.sh --verify-sub-assembly <relay attempt file as stored: campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json (its `report` follows task-report.schema.json with a top-level assembly_summary)> --manifest <main manifest.yaml> --peer-facts <scan_node peer envelope.json> --confirmed-at <UTC text> [--out <record.json>]";
+/// The one text of this entry's usage: `USAGE` here and the tail of `render_sub_env --help` both expand it.
+macro_rules! verify_usage {
+    () => {
+        "usage: render_sub_env.sh --verify-sub-assembly <relay attempt file as stored: campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json (its `report` follows task-report.schema.json with a top-level assembly_summary)> --manifest <main manifest.yaml> --peer-facts <scan_node peer envelope.json> --confirmed-at <UTC text> [--out <record.json>]"
+    };
+}
+pub(crate) use verify_usage;
+
+const USAGE: &str = verify_usage!();
 
 /// `render_sub_env --verify-sub-assembly ...` (`argv` starts with the flag). Exit 0 = confirmed · 2 = usage · 3 = mismatch.
 pub fn verify_main(argv: &[String]) -> i32 {

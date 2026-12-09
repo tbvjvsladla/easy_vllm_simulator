@@ -900,12 +900,17 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
         .flatten()
         .map(|m| m.as_str().to_string())
         .unwrap_or_default();
-    let retired_trees_ok = retired_trees.is_empty() || retired_trees.iter().all(|t| {
-        t.ends_with('/')
-            && !t.starts_with('/')
-            && !t.split('/').any(|part| part == "..")
-            && !sub_actual.contains(t)
-    }) && ["[ \"$TOMBSTONE_TREE_ALLOW\" != \"$n\" ]", "assert_retired_tree_not_canonical", "rm -rf --"]
+    let retired_trees_ok = retired_trees.is_empty()
+        || retired_trees.iter().all(|t| {
+            t.ends_with('/')
+                && !t.starts_with('/')
+                && !t.split('/').any(|part| part == "..")
+                && !sub_actual.contains(t)
+        }) && [
+            "[ \"$TOMBSTONE_TREE_ALLOW\" != \"$n\" ]",
+            "assert_retired_tree_not_canonical",
+            "rm -rf --",
+        ]
         .iter()
         .all(|t| apply_trees_body.contains(t));
     let additive_body = re(r"(?ms)^deliver_overlay\(\).*?^}\n")

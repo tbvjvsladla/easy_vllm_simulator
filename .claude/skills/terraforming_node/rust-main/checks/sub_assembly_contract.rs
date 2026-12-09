@@ -600,3 +600,21 @@ fn render_sub_env_delivers_only_a_sub_issued_sub_manifest() {
         );
     }
 }
+
+/// `render_sub_env.sh --help` shows the `--verify-sub-assembly` entry with the same usage text that entry prints when
+/// it is called without its arguments (plan_26120910 step 4 · one text, two readers).
+#[test]
+fn render_sub_env_help_shows_the_verify_entry() {
+    let s = scratch("help");
+    let help = launch(&s.0, "render_sub_env.sh", &["--help"]);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
+    let bare = launch(&s.0, "render_sub_env.sh", &["--verify-sub-assembly"]);
+    assert_eq!(bare.status.code(), Some(2), "{}", text(&bare.stderr));
+    let usage = text(&bare.stderr);
+    let usage = usage
+        .trim()
+        .strip_prefix("[verify-sub-assembly] ")
+        .unwrap_or_else(|| panic!("{usage}"));
+    assert!(usage.starts_with("usage: render_sub_env.sh --verify-sub-assembly "), "{usage}");
+    assert!(text(&help.stdout).contains(usage), "{}", text(&help.stdout));
+}
