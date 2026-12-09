@@ -23,7 +23,8 @@
    `output/multi/docker-compose.yaml` 의 `${VAR}` 참조에서 그룹을 가른다:
    `image_identity`(image·dockerfile·build.args 참조 − BUILD_JOBS) · `build_tuning`(BUILD_JOBS) · `mount`(volumes · 프로젝트 `.env` 우선) ·
    `cluster`(slave container_name + Band2 렌더러 `render_dockerfile.env_tier` 가 소유한 slave env 키 — 셀이 덮어쓸 때만) ·
-   `serve_env`(PLE mmap 등 나머지 slave env). `CONFIG_FILE` 은 어느 그룹에도 없다.
+   `serve_env`(PLE mmap 등 나머지 slave env) · `compose_project`(compose 예약 변수 `COMPOSE_PROJECT_NAME` — 참조 없이 읽히므로 닫힌 목록 ·
+   같은 노드에 클러스터 둘을 띄울 때 slave 를 셀별 프로젝트로 가른다 · 2026-12-10). `CONFIG_FILE` 은 어느 그룹에도 없다.
    의미: 첫 일치 · **빈 값은 키째 생략**(부재 = stock) · 인용 없는 원격 prefix 에 안전하지 않은 값은 **fail-closed**.
    왜: 손목록이 build-arg 와 따로 자라며 다섯 번 침묵 누락됐다(BUILD_DOCKERFILE 07-24 · VLLM_PRETEND_VERSION 08-02 ·
    SM12X_PORT·RAY_PORT 08-14 · SRC_DEPS_AUTHORITY 08-15 · VLLM_VERSION 09-05 · PLE 09-09 — 날짜 박힌 이력은 `slave_forward.WHY`).

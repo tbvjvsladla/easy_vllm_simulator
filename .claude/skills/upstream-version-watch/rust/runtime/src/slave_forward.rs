@@ -11,7 +11,10 @@ use std::path::Path;
 
 mod selftest;
 
-pub const GROUPS: [&str; 5] = ["image_identity", "build_tuning", "cluster", "mount", "serve_env"];
+pub const GROUPS: [&str; 6] = ["image_identity", "build_tuning", "cluster", "compose_project", "mount", "serve_env"];
+/// Compose-reserved variables the slave compose reads from its environment without any `${…}` reference in the file, so the
+/// reference scan cannot see them. A closed list (tripwire): adding one changes which slave containers a cell owns.
+const COMPOSE_RESERVED: [&str; 1] = ["COMPOSE_PROJECT_NAME"];
 pub const NON_IDENTITY_BUILD_ARGS: [&str; 1] = ["BUILD_JOBS"];
 const NEVER_FORWARD: [&str; 1] = ["CONFIG_FILE"];
 const SLAVE_SERVICE: &str = "vllm-slave-serve";
@@ -28,6 +31,7 @@ const WHY: &[(&str, &str)] = &[
     ("SRC_DEPS_AUTHORITY", "2026-08-15(R3 포크 핀): 클론 소스트리 의존 권위 게이트 — 빠지면 마스터만 flashinfer 0.6.17·slave 0.6.16.post3(이 목록의 네 번째 전파 구멍)."),
     ("VLLM_VERSION", "2026-09-05: wheel 트랙 설치 버전 — 빠지면 slave 가 Dockerfile ARG 기본값(0.18.0)으로 빌드돼 같은 IMAGE_TAG 가 노드마다 다른 엔진이 된다(다섯 번째 · compose build-arg 복원과 함께 생긴 구멍)."),
     ("BUILD_JOBS", "2026-08-15: 이미지 정체성은 아니지만 양 노드에 같아야 한다 — slave 만 기본 16 으로 컴파일하면 거기서 OOM(하드다운 #2 가 서브였다)."),
+    ("COMPOSE_PROJECT_NAME", "2026-12-10(plan_26120919 S7 cc-multi-2): slave 는 --env-file EFC 만 받아 프로젝트 이름이 compose 디렉터리 기본값(multi)으로 굳는다 — 같은 노드에 Ray 클러스터 둘을 띄우면 두 셀의 slave 가 한 프로젝트·한 서비스(vllm-slave-serve)가 되어 두 번째 up 이 첫 slave 를 재생성하고 한 셀의 down 이 다른 셀의 slave 를 내린다. 마스터는 셀 env 로 이미 셀별 프로젝트였다."),
     ("RAY_PORT", "2026-08-14(침묵 누락 3번째): 셀이 head 포트를 바꾸면 slave 는 기본 6379 로 join 을 시도해 nc -z 5분 대기 후 실패한다(클러스터 랑데부 주소의 절반). 과거 멀티 런은 전부 6379(=compose 기본값)라 우연히 일치했다(docs/simlog 26070213·26072500) — 콤보별 포트 분리(plan_26081310 §X2)의 첫 런에서 깨어나는 잠복 결함."),
     ("SLAVE_CONTAINER_NAME", "2026-08-14: 폴백 이름이면 slave 협역 워치독 필터가 매칭 0 — 서브에서만 계층 2층이 조용히 사라진다(devlog_26080212 ⑥ 부류 · 하드다운 #2 는 서브였다). 2026-08-02 에 이미 '엉뚱한 이름으로 떠 있었고 아무도 몰랐다' 로 한 번 드러났다(그때는 마스터측만 교정)."),
     ("MASTER_HOST_IP", "Band2(.env.cluster) 키 — 셀이 덮어쓰면 마스터만 새 값을 본다(head 주소 불일치)."),
@@ -447,6 +451,9 @@ pub fn candidates(compose_path: &str, cluster_env: Option<&str>) -> Result<Group
     for key in &refs.other {
         put("serve_env", key);
     }
+    for key in COMPOSE_RESERVED {
+        put("compose_project", key);
+    }
     Ok(out)
 }
 
@@ -456,6 +463,7 @@ fn ref_place(group: &str) -> String {
         "build_tuning" => "x-gpu-common.build.args".into(),
         "mount" => "volumes".into(),
         "cluster" => format!("services.{SLAVE_SERVICE}.container_name|environment(Band2 키)"),
+        "compose_project" => "compose 예약 변수(프로젝트 이름 · 참조 없이 읽힌다)".into(),
         _ => format!("services.{SLAVE_SERVICE}.environment"),
     }
 }
@@ -465,7 +473,7 @@ pub fn derive(cell_env: &str, project_env: &str, compose_path: &str, cluster_env
     let cell = read_env_first(Some(cell_env));
     let project = read_env_first(Some(project_env));
     let mut rows = Vec::new();
-    for want in ["image_identity", "build_tuning", "mount", "cluster", "serve_env"] {
+    for want in ["image_identity", "build_tuning", "mount", "cluster", "compose_project", "serve_env"] {
         let (group, keys) = groups.iter().find(|(g, _)| *g == want).unwrap();
         for key in keys {
             let (value, source) = if *group == "mount" {

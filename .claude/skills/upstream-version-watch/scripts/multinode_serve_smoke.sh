@@ -181,7 +181,9 @@ SFA=(--cell-env "$EF" --project-env "$PENV_FILE" --compose "$COMPOSE_MULTI" --cl
 IMG=$(val IMAGE_TAG); BDF=$(val BUILD_DOCKERFILE)
 # 이미지 정체성 + 클러스터 랑데부(RAY_PORT·SLAVE_CONTAINER_NAME 등 Band2 키의 셀 덮어쓰기)를 한 prefix 로 — 옛
 #   `SLAVE_IMGVARS="$SLAVE_IMGVARS $SLAVE_CLUSTERVARS"` 합성과 같은 구성이다(build·up·down 세 호출부가 쓴다).
-SLAVE_IMGVARS="$("$SF" prefix --group image_identity,cluster "${SFA[@]}")" || { echo "[mn] FAIL: slave_forward(image_identity,cluster) 파생 실패 — 위 사유를 고쳐라"; exit 3; }
+#   compose_project(2026-12-10 · plan_26120919 S7): 셀 env 의 COMPOSE_PROJECT_NAME 을 slave 에도 실어 같은 노드의 두 클러스터 slave 가
+#   한 compose 프로젝트로 묶이지 않게 한다(마스터는 --env-file "$EF" 로 이미 셀별 프로젝트다).
+SLAVE_IMGVARS="$("$SF" prefix --group image_identity,cluster,compose_project "${SFA[@]}")" || { echo "[mn] FAIL: slave_forward(image_identity,cluster,compose_project) 파생 실패 — 위 사유를 고쳐라"; exit 3; }
 SLAVE_BUILDVARS="$("$SF" prefix --group build_tuning "${SFA[@]}")" || { echo "[mn] FAIL: slave_forward(build_tuning) 파생 실패"; exit 3; }
 MOUNTVARS="$("$SF" prefix --group mount "${SFA[@]}")" || { echo "[mn] FAIL: slave_forward(mount) 파생 실패"; exit 3; }
 PLEVARS="$("$SF" prefix --group serve_env "${SFA[@]}")" || { echo "[mn] FAIL: slave_forward(serve_env) 파생 실패"; exit 3; }

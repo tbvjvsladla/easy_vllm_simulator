@@ -89,6 +89,7 @@ fn tripwire() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("image_identity", vec!["IMAGE_TAG", "BUILD_DOCKERFILE", "VLLM_VERSION", "VLLM_REPO", "VLLM_REF", "VLLM_PRETEND_VERSION", "SM12X_PORT", "SRC_DEPS_AUTHORITY"]),
         ("build_tuning", vec!["BUILD_JOBS"]),
         ("cluster", vec!["SLAVE_CONTAINER_NAME", "SLAVE_HOST_IP", "MASTER_HOST_IP", "RAY_PORT"]),
+        ("compose_project", vec!["COMPOSE_PROJECT_NAME"]),
         ("mount", vec!["NAS_MODEL_PATH", "QUANT_MODEL_PATH", "TIKTOKEN_HOST_PATH", "PLE_MMAP_HOST_PATH"]),
         ("serve_env", vec!["RUNTIME_PATCH_STEM", "VLLM_PLE_MMAP", "VLLM_PLE_MMAP_DIR"]),
     ])
@@ -206,6 +207,7 @@ fn selftest() -> Vec<String> {
         }
         Err(e) => ck(&format!("옛 셸 대조군 실행({})", e.message), false),
     }
+    ck("★태그2 compose_project = 셀 프로젝트 이름(같은 노드 두 클러스터의 slave 분리)", pfx(&fw, &["compose_project"]) == "COMPOSE_PROJECT_NAME=vllm_nv4-bf-262k-mmp_project");
     ck(
         "태그2 image_identity 정확값",
         pfx(&fw, &["image_identity"]) == "IMAGE_TAG=easy-vllm:0.29.0rc6-cu133-aarch64-source BUILD_DOCKERFILE=Dockerfile.source-build VLLM_REF=v0.29.0rc6",
