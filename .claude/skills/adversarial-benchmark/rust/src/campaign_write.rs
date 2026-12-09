@@ -8061,11 +8061,33 @@ fn pin_drift(pins: &Record) -> Vec<String> {
         let (tag, digest) = (shown(img.field("tag")), shown(img.field("digest")));
         match image_digest(&tag) {
             None => drift.push(format!("이미지 {tag}: 현재 digest 를 확인할 수 없다(로컬 부재 또는 docker 불가) — 보류 당시 {digest}")),
-            Some(now) if now != digest => drift.push(format!("이미지 {tag}: 보류 당시 {digest} → 현재 {now}")),
+            Some(now) if !same_image_id(&now, &digest) => drift.push(format!("이미지 {tag}: 보류 당시 {digest} → 현재 {now}")),
             Some(_) => {}
         }
     }
     drift
+}
+
+/// Whether two spellings name the same image id. `docker image inspect {{.Id}}` answers `sha256:<hex>`, while a cell's
+/// recorded digest may carry the bare hex (S7 2026-12-10: the sub's resume gate refused an unchanged image because one
+/// side had the `sha256:` prefix and the other did not). The algorithm prefix is notation, not identity.
+fn same_image_id(a: &str, b: &str) -> bool {
+    let bare = |s: &str| s.trim().strip_prefix("sha256:").unwrap_or(s.trim()).to_ascii_lowercase();
+    bare(a) == bare(b)
+}
+
+#[cfg(test)]
+mod image_id_tests {
+    use super::same_image_id;
+
+    #[test]
+    fn the_sha256_prefix_is_notation_and_a_different_hex_is_drift() {
+        assert!(same_image_id("sha256:f6da75", "f6da75"));
+        assert!(same_image_id("f6da75", "sha256:f6da75"));
+        assert!(same_image_id("sha256:f6da75", "sha256:f6da75"));
+        assert!(!same_image_id("sha256:f6da75", "f6da76"));
+        assert!(!same_image_id("sha256:f6da75", ""));
+    }
 }
 
 fn release_resources(

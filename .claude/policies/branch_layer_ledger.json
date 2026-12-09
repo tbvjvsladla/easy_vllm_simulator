@@ -73896,6 +73896,29 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612092057-single-to-multi-a2a-revision-s7-2",
+      "utc": "2026-12-09T20:57:16Z",
+      "departure": "multi-node",
+      "departure_commit": "02b7e04831affc52703eb26da770bc5803bd9fca",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26120919_A2A_캠페인_내용신호_개정_동시기동셀 실행 승인 · allowed_action execute_plan_stages_S0_to_S8 · §3 S7 하네스 결함 교정의 multi 반영 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121001_A2A개정_멀티_공통층_sync · 2026-12-09T10:56:55Z)",
+      "approved_utc": "2026-12-09T10:56:55Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 0d2c304b3dd2(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-resume-gate-image-id) — resume gate compares image ids without the sha256: prefix [single-node@02b7e048]",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cell_flow.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(a2a-revision/s7-binding-noncell-dispatch) — non-cell hand-off asks for a null dispatch [single-node@7fa6fa72]",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
