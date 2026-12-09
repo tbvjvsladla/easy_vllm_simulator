@@ -172,6 +172,13 @@ pub fn run_selftest() -> i32 {
             "",
         );
     }
+    for path in ["recipes/models/Qwen/Qwen3-32B.yaml", "recipes/manifest.yaml"] {
+        check(
+            &format!("site deployment recipes → DOCS: {path}"),
+            classify_plane(path).0 == "DOCS",
+            "",
+        );
+    }
     check(
         "unknown agent plane remains unknown",
         classify_plane(".agents/runtime/loader.py").0 == UNKNOWN_PLANE,
