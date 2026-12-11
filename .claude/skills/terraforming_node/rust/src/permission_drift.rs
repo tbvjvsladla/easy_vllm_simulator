@@ -17,11 +17,16 @@
 //! The managed settings are detected only (`detect_only: true`); they never change the exit code.
 
 use agent_runtime_support::serde_json::{json, Value};
+use role_contract::repo_input::RepoInput;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 pub const FLAG: &str = "--permission-drift";
 const MANAGED_ACTIVE: &str = "/etc/claude-code/managed-settings.json";
+/// The active permission files a human installs from the staging (never placed by the render or the overlay).
+const ACTIVE_SETTINGS: RepoInput = RepoInput::node_installed(".claude/settings.local.json");
+const ACTIVE_CODEX_CONFIG: RepoInput = RepoInput::node_installed(".codex/config.toml");
+const ACTIVE_CODEX_RULES: RepoInput = RepoInput::node_installed(".codex/rules/sub.rules");
 
 fn set_of(v: &Value, key: &str) -> BTreeSet<String> {
     v["permissions"][key]
@@ -81,7 +86,7 @@ pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
     let staging = format!(".claude/permission_staging/{topology}");
     let mut rows = Vec::new();
     let claude_pairs = [
-        (".claude/settings.local.json".to_string(), workspace.join(".claude/settings.local.json"), format!("{staging}/settings.local.json"), false),
+        (ACTIVE_SETTINGS.rel.to_string(), ACTIVE_SETTINGS.at(workspace), format!("{staging}/settings.local.json"), false),
         (managed_active.display().to_string(), managed_active.to_path_buf(), format!("{staging}/managed-settings.json"), true),
     ];
     for (shown, active, staged_rel, detect_only) in claude_pairs {
@@ -100,9 +105,10 @@ pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
         };
         rows.push(row_v);
     }
-    for (active_rel, staged_name) in [(".codex/config.toml", "codex/config.toml"), (".codex/rules/sub.rules", "codex/rules/sub.rules")] {
+    for (active, staged_name) in [(ACTIVE_CODEX_CONFIG, "codex/config.toml"), (ACTIVE_CODEX_RULES, "codex/rules/sub.rules")] {
         let staged_rel = format!("{staging}/{staged_name}");
-        let v = match (read(&workspace.join(active_rel)), read(&workspace.join(&staged_rel))) {
+        let active_rel = active.rel;
+        let v = match (read(&active.at(workspace)), read(&workspace.join(&staged_rel))) {
             (_, None) => "no_staging",
             (None, Some(_)) => "not_installed",
             (Some(a), Some(s)) if a == s => "match",
@@ -191,7 +197,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let st = d.join(".claude/permission_staging/single");
         std::fs::create_dir_all(st.join("codex/rules")).unwrap();
-        std::fs::create_dir_all(d.join(".codex/rules")).unwrap();
+        std::fs::create_dir_all(ACTIVE_CODEX_RULES.at(&d).parent().unwrap()).unwrap();
         let staged = settings(&["Bash(mv:*)"], &["Bash(rm:*)"], &[]);
         std::fs::write(st.join("settings.local.json"), staged.to_string()).unwrap();
         std::fs::write(st.join("managed-settings.json"), staged.to_string()).unwrap();
@@ -203,13 +209,13 @@ mod tests {
         assert!(r["fail_closed_paths"].as_array().unwrap().is_empty());
         assert_eq!(r["install_request_paths"].as_array().unwrap().len(), 3);
         // Wider Claude settings and a differing Codex config fail closed; managed drift is detect-only.
-        std::fs::write(d.join(".claude/settings.local.json"), settings(&["Bash(mv:*)", "Bash(bash:*)"], &["Bash(rm:*)"], &[]).to_string()).unwrap();
-        std::fs::write(d.join(".codex/config.toml"), "a = 2\n").unwrap();
-        std::fs::write(d.join(".codex/rules/sub.rules"), "r\n").unwrap();
+        std::fs::write(ACTIVE_SETTINGS.at(&d), settings(&["Bash(mv:*)", "Bash(bash:*)"], &["Bash(rm:*)"], &[]).to_string()).unwrap();
+        std::fs::write(ACTIVE_CODEX_CONFIG.at(&d), "a = 2\n").unwrap();
+        std::fs::write(ACTIVE_CODEX_RULES.at(&d), "r\n").unwrap();
         std::fs::write(&managed, settings(&["Bash(bash:*)"], &[], &[]).to_string()).unwrap();
         let r = check(&d, "single", &managed);
         let fc: Vec<&str> = r["fail_closed_paths"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert_eq!(fc, vec![".claude/settings.local.json", ".codex/config.toml"]);
+        assert_eq!(fc, vec![ACTIVE_SETTINGS.rel, ACTIVE_CODEX_CONFIG.rel]);
         let managed_row = r["rows"].as_array().unwrap().iter().find(|x| x["detect_only"] == true).unwrap();
         assert_eq!(managed_row["verdict"], "wider");
         // The other topology's staging is not this check's business: an absent staging is no_staging (fail-closed).
