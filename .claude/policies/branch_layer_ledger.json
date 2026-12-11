@@ -74053,6 +74053,29 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612111227-single-to-multi-watchdog-relax-eta-guard",
+      "utc": "2026-12-11T12:27:15Z",
+      "departure": "multi-node",
+      "departure_commit": "c4a2aa5733f23b5d39b1b082fc9d96e7e3605bc7",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121117_노드블랙박스_워치독_임계_완화 · allowed_action execute_watchdog_relaxation · 단계 6 multi 공통층 수렴 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121117_워치독완화_멀티_공통층_sync · 2026-12-11T08:51:48Z)",
+      "approved_utc": "2026-12-11T08:51:48Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 57e51acbffdf(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/verify-band) [single-node@c4a2aa57] ETA 필수 밴드·MemTotal 검증 인자 고정",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/verify.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/verify-band) [single-node@c4a2aa57] blackbox_eta --explain 에 설치된 abs_band·MemTotal 전달",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
