@@ -16,7 +16,9 @@
    `sub_node/settings.local.template.json`, `sub_node/codex.sub.rules`,
    `sub_node/managed-settings.template.json`(permissions 항목만), 쓰기 루트라면 `sub_node/write_roots.tsv`
    (Claude `Edit(...)`·Codex 서브 프로필 공통 선언) 중 해당 정본을 편집한 뒤
-   렌더하고 공식 sync로 배달한다. managed 파일의 호스트 적용은 사람의 설치 절차를 따른다.
+   렌더하고 공식 sync로 배달한다. 서브 권한 파일은 `.claude/permission_staging/<topology>/` 스테이징으로만
+   배달되며 활성 경로 설치는 사람이 한다(§2.5.2 서브 권한면 사람 설치 · plan_26121207). managed 파일의
+   호스트 적용도 사람의 설치 절차를 따른다.
    메인과 서브의 Codex 고정값 `default_permissions = ":danger-full-access"`와
    `approval_policy = "never"`를 유지한다. 사용자 설정과 managed 정책의 권한 경계를 지킨다.
 4. 아래 고정점을 변경 diff와 함께 검토하고 해당 검사를 실행한다. 메인 rules를 사람이 적용한 뒤

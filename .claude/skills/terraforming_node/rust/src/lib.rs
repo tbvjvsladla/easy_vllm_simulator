@@ -19,6 +19,7 @@ pub mod blackbox_thermal;
 pub mod check_sub_hint_equip;
 pub mod gz;
 pub mod harness_permission_probe;
+pub mod permission_drift;
 pub mod hostsafety;
 pub mod logs_lifecycle;
 pub mod owner;

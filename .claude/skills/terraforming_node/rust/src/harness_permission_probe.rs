@@ -853,6 +853,10 @@ pub static SPEC: Spec = Spec {
 };
 
 pub fn main(args: &[String]) -> i32 {
+    // plan_26121207 cell ⑦: the sub's permission drift self-check (read-only) shares this launcher.
+    if args.first().map(String::as_str) == Some(crate::permission_drift::FLAG) {
+        return crate::permission_drift::main(&args[1..]);
+    }
     let a = match argp::parse(&SPEC, args) {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,

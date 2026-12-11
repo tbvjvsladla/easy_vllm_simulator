@@ -417,6 +417,12 @@ terraforming_node	verdict	verdict	PASS	Native 휠하우스 검증 통과	fixed	c
 terraforming_node	verdict	verdict	FAIL	Native 휠하우스 검증 실패	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:112	evs-rust-261122:h69
 terraforming_node	verdict	verdict	pass	호스트 안전 verify 항목 통과 — PASS 와 대소문자만 다르다(h32 미답 묶음 · 정하지 않은 뜻)	clash-pending	c24-clash-followup	.claude/skills/terraforming_node/rust/checks/host_safety_contract.rs:574	evs-rust-261122:h30
 terraforming_node	verdict	verdict	fail	호스트 안전 verify 항목 실패 — FAIL 과 대소문자만 다르다(h32 미답 묶음 · 정하지 않은 뜻)	clash-pending	c24-clash-followup	.claude/skills/terraforming_node/rust/checks/host_safety_contract.rs:574	evs-rust-261122:h30
+terraforming_node	verdict	verdict	match	서브 권한면 drift: 설치본 = 스테이징 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	wider	서브 권한면 drift: 설치본이 스테이징보다 넓다 — 그 경로 fail-closed(exit 1) (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	narrower	서브 권한면 drift: 설치본이 더 좁다 — 경고 + 사람 설치 요청 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	differs	서브 권한면 drift: 방향을 정할 수 없는 바이트 차이(Codex) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	not_installed	서브 권한면 drift: 활성 경로에 설치본 없음 — 카드 역량 unknown · 사람 설치 요청 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	no_staging	서브 권한면 drift: 비교할 스테이징 없음(옛 오버레이) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
 terraforming_node	verdict	result	PASS	Native 휠하우스 검증의 개별 게이트 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:42-46	evs-rust-261122:h69
 terraforming_node	verdict	outcome	allowed	권한 탐침: 허용	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:338	-
 terraforming_node	verdict	outcome	denied	권한 탐침: 권한 거부(W10)	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs:280	-

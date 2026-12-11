@@ -1,0 +1,220 @@
+//! The sub's permission drift self-check (plan_26121207 cell ⑦ · G3 · Q13 · Q14).
+//!
+//! `harness_permission_probe.sh --permission-drift --workspace W --topology T` compares the installed (active)
+//! permission files with the staging the main rendered for the active topology (`W/.claude/permission_staging/T/`).
+//! The human installs the staging; this check only reads.
+//!
+//! Per path:
+//! * `match` — same surface.
+//! * `wider` — the active file allows more than the staging (extra allow, missing deny, extra directory, another
+//!   default mode). Fail-closed for that path: exit 1.
+//! * `narrower` — the active file allows less (missing allow, extra deny, missing directory). A warning and an install
+//!   request, not a failure.
+//! * `differs` — a byte difference whose direction this check cannot order (Codex TOML/rules). Fail-closed.
+//! * `not_installed` — no active file: the card keeps the capabilities unknown; an install request.
+//! * `no_staging` — nothing to compare with (an older overlay): fail-closed, the check cannot vouch for the path.
+//!
+//! The managed settings are detected only (`detect_only: true`); they never change the exit code.
+
+use agent_runtime_support::serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub const FLAG: &str = "--permission-drift";
+const MANAGED_ACTIVE: &str = "/etc/claude-code/managed-settings.json";
+
+fn set_of(v: &Value, key: &str) -> BTreeSet<String> {
+    v["permissions"][key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect()
+}
+
+fn diff(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {
+    a.difference(b).cloned().collect()
+}
+
+/// Compare two Claude settings documents (`active` vs `staged`).
+pub fn compare_claude(active: &Value, staged: &Value) -> Value {
+    let (aa, sa) = (set_of(active, "allow"), set_of(staged, "allow"));
+    let (ad, sd) = (set_of(active, "deny"), set_of(staged, "deny"));
+    let (adir, sdir) = (set_of(active, "additionalDirectories"), set_of(staged, "additionalDirectories"));
+    let extra_allow = diff(&aa, &sa);
+    let missing_deny = diff(&sd, &ad);
+    let extra_dirs = diff(&adir, &sdir);
+    let mode_differs = active["permissions"]["defaultMode"] != staged["permissions"]["defaultMode"];
+    let missing_allow = diff(&sa, &aa);
+    let extra_deny = diff(&ad, &sd);
+    let missing_dirs = diff(&sdir, &adir);
+    let wider = !extra_allow.is_empty() || !missing_deny.is_empty() || !extra_dirs.is_empty() || mode_differs;
+    let narrower = !missing_allow.is_empty() || !extra_deny.is_empty() || !missing_dirs.is_empty();
+    // Wider anywhere wins: a path that is wider and narrower at once still allows something the staging does not.
+    let verdict = if wider { "wider" } else if narrower { "narrower" } else { "match" };
+    json!({
+        "verdict": verdict,
+        "extra_allow": extra_allow,
+        "missing_deny": missing_deny,
+        "extra_directories": extra_dirs,
+        "default_mode_differs": mode_differs,
+        "missing_allow": missing_allow,
+        "extra_deny": extra_deny,
+        "missing_directories": missing_dirs,
+    })
+}
+
+fn read(path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok()
+}
+
+fn json_of(bytes: &[u8]) -> Option<Value> {
+    agent_runtime_support::serde_json::from_slice(bytes).ok()
+}
+
+fn row(path: &str, staged: &str, verdict: &str, detail: Value, detect_only: bool) -> Value {
+    json!({"path": path, "staged": staged, "verdict": verdict, "detail": detail, "detect_only": detect_only})
+}
+
+/// The drift report of `workspace` for the active `topology`, with the managed settings read from `managed_active`.
+pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
+    let staging = format!(".claude/permission_staging/{topology}");
+    let mut rows = Vec::new();
+    let claude_pairs = [
+        (".claude/settings.local.json".to_string(), workspace.join(".claude/settings.local.json"), format!("{staging}/settings.local.json"), false),
+        (managed_active.display().to_string(), managed_active.to_path_buf(), format!("{staging}/managed-settings.json"), true),
+    ];
+    for (shown, active, staged_rel, detect_only) in claude_pairs {
+        let staged = read(&workspace.join(&staged_rel));
+        let row_v = match (read(&active), staged) {
+            (_, None) => row(&shown, &staged_rel, "no_staging", Value::Null, detect_only),
+            (None, Some(_)) => row(&shown, &staged_rel, "not_installed", Value::Null, detect_only),
+            (Some(a), Some(s)) => match (json_of(&a), json_of(&s)) {
+                (Some(av), Some(sv)) => {
+                    let d = compare_claude(&av, &sv);
+                    let v = d["verdict"].as_str().unwrap_or("differs").to_string();
+                    row(&shown, &staged_rel, &v, d, detect_only)
+                }
+                _ => row(&shown, &staged_rel, "differs", json!("JSON 아님"), detect_only),
+            },
+        };
+        rows.push(row_v);
+    }
+    for (active_rel, staged_name) in [(".codex/config.toml", "codex/config.toml"), (".codex/rules/sub.rules", "codex/rules/sub.rules")] {
+        let staged_rel = format!("{staging}/{staged_name}");
+        let v = match (read(&workspace.join(active_rel)), read(&workspace.join(&staged_rel))) {
+            (_, None) => "no_staging",
+            (None, Some(_)) => "not_installed",
+            (Some(a), Some(s)) if a == s => "match",
+            _ => "differs",
+        };
+        rows.push(row(active_rel, &staged_rel, v, Value::Null, false));
+    }
+    let blocking: Vec<Value> = rows
+        .iter()
+        .filter(|r| r["detect_only"] == false && matches!(r["verdict"].as_str(), Some("wider" | "differs" | "no_staging")))
+        .map(|r| r["path"].clone())
+        .collect();
+    let request: Vec<Value> = rows
+        .iter()
+        .filter(|r| r["detect_only"] == false && matches!(r["verdict"].as_str(), Some("narrower" | "not_installed")))
+        .map(|r| r["path"].clone())
+        .collect();
+    json!({
+        "schema_version": 1,
+        "topology": topology,
+        "staging": staging,
+        "rows": rows,
+        "fail_closed_paths": blocking,
+        "install_request_paths": request,
+    })
+}
+
+/// `harness_permission_probe.sh --permission-drift --workspace W --topology T [--managed PATH]`.
+pub fn main(args: &[String]) -> i32 {
+    let mut ws = None;
+    let mut topology = None;
+    let mut managed = MANAGED_ACTIVE.to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match (args[i].as_str(), args.get(i + 1)) {
+            ("--workspace", Some(v)) => ws = Some(v.clone()),
+            ("--topology", Some(v)) => topology = Some(v.clone()),
+            ("--managed", Some(v)) => managed = v.clone(),
+            _ => {
+                eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH]");
+                return 2;
+            }
+        }
+        i += 2;
+    }
+    let (Some(ws), Some(t)) = (ws, topology) else {
+        eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH]");
+        return 2;
+    };
+    if !Path::new(&ws).is_absolute() || !matches!(t.as_str(), "single" | "multi") {
+        eprintln!("[permission-drift] absolute --workspace and --topology single|multi are required");
+        return 2;
+    }
+    let report = check(Path::new(&ws), &t, Path::new(&managed));
+    println!("{}", agent_runtime_support::serde_json::to_string_pretty(&report).unwrap_or_default());
+    if report["fail_closed_paths"].as_array().is_some_and(|a| !a.is_empty()) {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(allow: &[&str], deny: &[&str], dirs: &[&str]) -> Value {
+        json!({"permissions": {"defaultMode": "default", "allow": allow, "deny": deny, "additionalDirectories": dirs}})
+    }
+
+    #[test]
+    fn claude_direction() {
+        let staged = settings(&["Bash(mv:*)"], &["Bash(rm:*)"], &["/srv/c"]);
+        assert_eq!(compare_claude(&staged, &staged)["verdict"], "match");
+        assert_eq!(compare_claude(&settings(&["Bash(mv:*)", "Bash(python3:*)"], &["Bash(rm:*)"], &["/srv/c"]), &staged)["verdict"], "wider");
+        assert_eq!(compare_claude(&settings(&["Bash(mv:*)"], &[], &["/srv/c"]), &staged)["verdict"], "wider");
+        assert_eq!(compare_claude(&settings(&[], &["Bash(rm:*)"], &[]), &staged)["verdict"], "narrower");
+        let mut bypass = staged.clone();
+        bypass["permissions"]["defaultMode"] = json!("bypassPermissions");
+        assert_eq!(compare_claude(&bypass, &staged)["verdict"], "wider");
+    }
+
+    #[test]
+    fn report_paths_and_exit_classes() {
+        let d = std::env::temp_dir().join(format!("perm-drift-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = d.join(".claude/permission_staging/single");
+        std::fs::create_dir_all(st.join("codex/rules")).unwrap();
+        std::fs::create_dir_all(d.join(".codex/rules")).unwrap();
+        let staged = settings(&["Bash(mv:*)"], &["Bash(rm:*)"], &[]);
+        std::fs::write(st.join("settings.local.json"), staged.to_string()).unwrap();
+        std::fs::write(st.join("managed-settings.json"), staged.to_string()).unwrap();
+        std::fs::write(st.join("codex/config.toml"), "a = 1\n").unwrap();
+        std::fs::write(st.join("codex/rules/sub.rules"), "r\n").unwrap();
+        let managed = d.join("managed.json");
+        // Nothing installed: requests, no fail-closed path.
+        let r = check(&d, "single", &managed);
+        assert!(r["fail_closed_paths"].as_array().unwrap().is_empty());
+        assert_eq!(r["install_request_paths"].as_array().unwrap().len(), 3);
+        // Wider Claude settings and a differing Codex config fail closed; managed drift is detect-only.
+        std::fs::write(d.join(".claude/settings.local.json"), settings(&["Bash(mv:*)", "Bash(bash:*)"], &["Bash(rm:*)"], &[]).to_string()).unwrap();
+        std::fs::write(d.join(".codex/config.toml"), "a = 2\n").unwrap();
+        std::fs::write(d.join(".codex/rules/sub.rules"), "r\n").unwrap();
+        std::fs::write(&managed, settings(&["Bash(bash:*)"], &[], &[]).to_string()).unwrap();
+        let r = check(&d, "single", &managed);
+        let fc: Vec<&str> = r["fail_closed_paths"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(fc, vec![".claude/settings.local.json", ".codex/config.toml"]);
+        let managed_row = r["rows"].as_array().unwrap().iter().find(|x| x["detect_only"] == true).unwrap();
+        assert_eq!(managed_row["verdict"], "wider");
+        // The other topology's staging is not this check's business: an absent staging is no_staging (fail-closed).
+        let m = check(&d, "multi", &managed);
+        assert!(m["fail_closed_paths"].as_array().unwrap().len() >= 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -52,9 +52,9 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 | `CLAUDE.md` | 페르소나(Karpathy B1–B4, **노드정체성 bake**, 자율 triplet 저작 + 자기교정) | 렌더(gitignored) |
 | `AGENTS.md` | 같은 역할 헌법·통신·리포트로 연결하는 Codex 진입문서 | 역할별 렌더 |
 | `.agents/skills/*/SKILL.md` | canonical `.claude/skills`를 가리키는 얇은 발견 wrapper | `node_role_contract.tool_plane`이 지목한 스킬만 복제 |
-| `.codex/config.toml` · `.codex/rules/sub.rules` | main/sub 공통 `:danger-full-access` 기본값·직접 argv 차단 보조층 · a2a-agent 는 named `c22-b-sub`(쓰기 루트 = `sub_node/write_roots.tsv`) | 공통 권한 렌더 + 정적 rules 복제 |
+| `.codex/config.toml` · `.codex/rules/sub.rules` | main/sub 공통 `:danger-full-access` 기본값·직접 argv 차단 보조층 · a2a-agent 는 named `c22-b-sub`(쓰기 루트 = `sub_node/write_roots.tsv` ∪ 등록 외부 공간) | 렌더 → `.claude/permission_staging/<t>/codex/` 스테이징만 · 활성 경로 설치는 사람 |
 | `Agent_Card.json` | A2A 능력카드(skills[]·노드정체성) | 렌더(gitignored) |
-| `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗ · `Edit(...)` 쓰기 루트는 `sub_node/write_roots.tsv` 에서 렌더) | 렌더(gitignored) |
+| `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗ · `Edit(...)` 쓰기 루트는 `sub_node/write_roots.tsv` ∪ 등록 외부 공간에서 렌더) | 렌더 → `.claude/permission_staging/<t>/` 스테이징만 · 활성 경로 설치는 사람(§2.5.2 서브 권한면 사람 설치) |
 | `.claude/skills/vllm-recipe-explorer/` | 런타임블럭(git-tracked만) | 복제 |
 | `.claude/skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/rust/src/doc_naming.rs`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(엔진 의존은 hint-publisher 크레이트의 `RepoInput::runtime` 선언에서 파생 · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
 | `.claude/rules/comms.md` | 통신 정적계약 | 복제 |
