@@ -21,8 +21,9 @@ use agent_runtime_support::serde_json::{Map, Value};
 /// own field evidence.
 #[rustfmt::skip]
 const FIELD_VERIFIED: [(&str, &str, u64, &str); 1] = [
-    // GB10 (128 GB unified): the floor the installed watchdog runs with on the GB10 nodes, recorded as field-verified (plan_26120817 D6').
-    ("unified", "GB10", 10240, "field-verified(GB10 unified)"),
+    // GB10 (128 GB unified): the relaxed floor approved after the 2026-12-11 main-node audit found that the old
+    // 10240 MiB floor overlapped the normal ~8 GiB settling point of gmu 0.90 (plan_26121117).
+    ("unified", "GB10", 6144, "field-verified(GB10 unified · main audit 2026-12-11 · plan_26121117)"),
 ];
 
 /// The derived floor of one node.
@@ -271,14 +272,14 @@ mod tests {
             Some(124_000),
             Some(cpus),
         );
-        assert_eq!(floor.mem_floor_mib, Some(10240));
+        assert_eq!(floor.mem_floor_mib, Some(6144));
         assert!(floor.yaml_lines().contains("host_cpu_count: 20"));
         assert!(floor
             .yaml_lines()
             .contains("host_cpu_count_source: \"probe:nproc\""));
         assert_eq!(floor.fields()["host_cpu_count"], 20);
-        assert_eq!(floor.mem_floor_source, "field-verified(GB10 unified)");
-        assert!(floor.yaml_lines().contains("mem_floor_mib: 10240"));
+        assert_eq!(floor.mem_floor_source, "field-verified(GB10 unified · main audit 2026-12-11 · plan_26121117)");
+        assert!(floor.yaml_lines().contains("mem_floor_mib: 6144"));
         assert!(!floor.yaml_lines().contains("installed"));
     }
 

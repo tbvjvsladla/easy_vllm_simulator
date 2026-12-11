@@ -642,12 +642,12 @@ fn thermal_axes() {
     let mut w = thermal_watch(&s.0, false);
     let a = -1;
     assert_eq!(
-        thermal_fires(&mut w, &rep(59, (900, a, false))),
+        thermal_fires(&mut w, &rep(59, (1000, a, false))),
         None,
-        "90 W, 59 polls"
+        "100 W, 59 polls"
     );
     assert_eq!(
-        thermal_fires(&mut w, &rep(60, (900, a, false))),
+        thermal_fires(&mut w, &rep(60, (1000, a, false))),
         Some("gpu_pwr_sustained")
     );
     assert_eq!(
@@ -691,11 +691,11 @@ fn thermal_axes() {
     // a stale tail freezes the power bucket (it neither adds nor drains)
     w.state = Default::default();
     for _ in 0..30 {
-        w.step(900, a, false);
+        w.step(1000, a, false);
     }
     let before = w.state.gpu_bucket;
     for _ in 0..50 {
-        w.step(900, a, true);
+        w.step(1000, a, true);
     }
     assert_eq!(w.state.gpu_bucket, before);
     // a disarmed power axis (an uncalibrated GPU) adds nothing however high the reading

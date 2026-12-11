@@ -490,13 +490,13 @@ pub fn self_test() -> i32 {
     let sustain = w.loaded.p.i("gpu_sustain_s");
     let mut tripped = false;
     for _ in 0..sustain {
-        tripped = w.step(900, ABSENT, false).trip;
+        tripped = w.step(1000, ABSENT, false).trip;
     }
-    chk("90.0W 지속 → 발동(gpu_pwr_sustained)", tripped);
+    chk("100.0W 지속 → 발동(gpu_pwr_sustained)", tripped);
     w.state = State::default();
     chk(
         "스테일 GPU 는 버킷을 더하지 않는다",
-        !(0..600).any(|_| w.step(900, ABSENT, true).trip),
+        !(0..600).any(|_| w.step(1000, ABSENT, true).trip),
     );
     for (label, image, names, want) in target::TARGET_CASES {
         chk(label, target::bb_target_match(image, names) == want);
