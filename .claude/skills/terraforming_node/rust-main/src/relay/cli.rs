@@ -60,6 +60,10 @@ pub struct Args {
     pub c22_live_evidence: bool,
     /// `--classify-lesson ATTEMPT=CLASS`: a human lesson classification for an attempt (plan_26121207 Q7).
     pub classify_lesson: Option<String>,
+    /// `--steps-file PATH`: optional structured steps of a new instruction (plan_26121207 Q5 · cell ⑥).
+    pub steps_file: Option<String>,
+    /// `--emit-held-reissue PATH`: write the re-dispatch text for the last attempt's held steps.
+    pub emit_held_reissue: Option<String>,
     // ── attributes set while running
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
@@ -128,6 +132,8 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         store(&["--allow-command"]).append(),
         flag(&["--c22-live-evidence"]),
         store(&["--classify-lesson"]),
+        store(&["--steps-file"]),
+        store(&["--emit-held-reissue"]),
     ];
     Box::leak(Box::new(Spec {
         prog: "relay.sh",
@@ -200,6 +206,8 @@ fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
         allow_command: p.many(44).to_vec(),
         c22_live_evidence: p.flag(45),
         classify_lesson: t(46),
+        steps_file: t(47),
+        emit_held_reissue: t(48),
         ..Default::default()
     };
     Ok(Ok((a, sp)))
@@ -347,6 +355,17 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
             .map_err(|e| Exit::msg(&format!("[relay] --classify-lesson: {e}")))?;
         save_ledger(&lp, &mut doc)?;
         say(&format!("[relay] 교훈 분류 기록: {ctx} attempt {attempt} = {} (source=human)", class.trim()));
+        return Ok(0);
+    }
+    if let Some(out) = a.emit_held_reissue.clone().filter(|x| !x.is_empty()) {
+        if nonempty(&a.task) || nonempty(&a.task_file) {
+            return Err(Exit::msg("[relay] --emit-held-reissue does not accept task input"));
+        }
+        let text = held_reissue_task(&doc).map_err(|e| Exit::msg(&format!("[relay] --emit-held-reissue: {e}")))?;
+        std::fs::write(&out, &text).map_err(|e| Exit::msg(&format!("[relay] --emit-held-reissue: {out}: {e}")))?;
+        say(&format!(
+            "[relay] 보류 단계 재발급 지시 → {out}\n  사람이 보류된 삭제를 승인(권한 교정 또는 직접 수행)한 뒤에만: relay --context-id {ctx} --continue --task-file {out} --apply"
+        ));
         return Ok(0);
     }
     bind_campaign_context(
@@ -710,6 +729,16 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     if let Some(h) = &a.handoff_issue {
         task = format!("[실제 인계 문제의 정정·설명 요청] {h}\n{task}");
+    }
+    if let Some(sf) = a.steps_file.clone().filter(|x| !x.is_empty()) {
+        if !attempts(&doc).is_empty() {
+            return Err(Exit::msg("[relay] --steps-file 은 새 지시에만 붙는다(이미 attempt 가 있는 context ✗)"));
+        }
+        let raw = read_task_file(&sf)?;
+        let v = pv::loads(&raw).map_err(|_| Exit::msg(&format!("[relay] --steps-file: {sf} 가 JSON 이 아니다")))?;
+        let steps = parse_steps(&v).map_err(|e| Exit::msg(&format!("[relay] --steps-file: {e}")))?;
+        task.push_str(&steps_section(&steps));
+        set(&mut doc, STEPS_KEY, steps);
     }
     a.manifest_path = a
         .manifest

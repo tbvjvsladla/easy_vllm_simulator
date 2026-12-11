@@ -24,6 +24,7 @@ usage: relay.sh [-h] [--topology {single,multi}] [--manifest MANIFEST]
                 [--orphan-sweep] [--reason REASON] [--self-test]
                 [--capture-native-events] [--allow-command PATTERN]
                 [--c22-live-evidence] [--classify-lesson ATTEMPT=CLASS]
+                [--steps-file PATH] [--emit-held-reissue PATH]
 
 메인↔서브 턴제 릴레이
 
@@ -120,3 +121,9 @@ options:
                         permission_surface | sub_judgment). A denied or rm-held
                         cell closes only after its lesson is recorded
                         (plan_26121207). Takes no task input.
+  --steps-file PATH     새 지시의 선택적 구조화 단계 JSON [{step_id, instruction, depends_on?, predicate?{path, expect}}]
+                        (plan_26121207 Q5). 지시문에 단계 선언을 붙이고 원장 steps 에 둔다. 산문 지시 = 단일 단계 task.
+                        서브가 rm 거부로 보류하면 그 단계와 선언 의존 단계만 held_steps 로 올린다(메인이 대조).
+  --emit-held-reissue PATH
+                        마지막 attempt 의 held_steps 만 재발급하는 지시문을 PATH 에 쓴다. 실행은 사람 승인 뒤
+                        --continue --task-file PATH --apply 다(새 발송 경로 ✗).

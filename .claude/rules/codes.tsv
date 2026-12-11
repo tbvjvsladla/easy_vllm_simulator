@@ -593,4 +593,6 @@ terraforming_node	status	lesson_classification	sub_judgment	교훈 분류: 서�
 terraforming_node	status	lesson_classification	unclassified	감독 판정: 거부 신호가 있는데 분류를 파생할 수 없다 — 사람이 --classify-lesson 으로 기록하기 전 셀 보류(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	denial_class_missing	relay 원장 사건: 거부 신호(PERMISSION_DENIED·발송 전 권한면 경고)가 있는데 서브 리포트에 denial_class 가 없다 — 리포트는 버리지 않는다(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	provisioning_missing	relay 원장 사건·복구 종류: 서브에 설치된 권한면이 메인 렌더(스테이징)와 다르거나 없다(c22 installed_config 차단) — 사람이 설치, 러너 회전 ✗(plan_26121207 Q12)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	held_step_unknown	relay 원장 사건: 서브가 보류했다는 step_id 가 지시의 단계 선언(산문이면 task)에 없다 — 리포트는 버리지 않는다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	held_closure_mismatch	relay 원장 사건: 보고된 보류 집합이 rm 보류 단계의 선언 의존 폐포와 다르다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-

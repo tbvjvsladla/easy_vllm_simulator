@@ -95,6 +95,70 @@ fn handoff_args(td: &str, ctx: &str) -> Args {
     }
 }
 
+/// plan_26121207 cell ⑥: structured steps, the main-side closure check and the held-only reissue.
+fn self_test_structured_steps(chk: &mut Chk) -> Res<()> {
+    let steps = parse_steps(&j(r#"[
+        {"step_id": "extract", "instruction": "tar xf kit.tar -C /s"},
+        {"step_id": "move", "instruction": "mv /s/out /s/served", "depends_on": ["extract"], "predicate": {"path": "/s/served", "expect": "present"}},
+        {"step_id": "launch", "instruction": "setsid bash /s/served/run.sh", "depends_on": ["move"]},
+        {"step_id": "clean", "instruction": "rm -rf /s/kit", "predicate": {"path": "/s/kit", "expect": "absent"}},
+        {"step_id": "report", "instruction": "kit 상태 보고", "depends_on": ["clean"]}
+    ]"#));
+    chk.c(
+        steps.as_ref().is_ok_and(|st| steps_section(st).contains("`report` (의존: clean)"))
+            && parse_steps(&j(r#"[{"step_id": "a", "instruction": "x", "depends_on": ["b"]}, {"step_id": "b", "instruction": "y"}]"#)).is_err()
+            && parse_steps(&j(r#"[{"step_id": "task", "instruction": "x"}]"#)).is_err()
+            && parse_steps(&j(r#"[{"step_id": "a", "instruction": "x", "predicate": {"path": "rel", "expect": "absent"}}]"#)).is_err(),
+        "★구조화 단계: 앞선 단계만 의존 · 예약 id task ✗ · 술어는 절대경로+present|absent",
+    );
+    let steps = steps.map_err(Exit::msg)?;
+    chk.c(
+        held_closure(&steps, &["clean".into()]) == vec!["clean".to_string(), "report".to_string()],
+        "★rm 거부 → 그 단계와 선언 의존 단계만 보류(extract·move·launch 는 계속)",
+    );
+    let held = |ids: &[(&str, bool)]| {
+        pv::list(
+            ids.iter()
+                .map(|(id, dep)| {
+                    j(&format!(
+                        r#"{{"step_id": "{id}", "hold_reason": "rm_approval_pending", "depends_on_held": {}, "predicate": {{"path": "/s/kit", "expect": "absent", "observed": "present", "source": "self"}}}}"#,
+                        if *dep { r#"["clean"]"# } else { "[]" }
+                    ))
+                })
+                .collect(),
+        )
+    };
+    let mut doc = obj(vec![("task", s("원 지시")), (STEPS_KEY, steps.clone())]);
+    let ok_att = obj(vec![("attempt", pv::i(1)), ("held_steps", held(&[("clean", false), ("report", true)]))]);
+    let short = obj(vec![("attempt", pv::i(1)), ("held_steps", held(&[("clean", false)]))]);
+    let bogus = obj(vec![("attempt", pv::i(1)), ("held_steps", held(&[("wipe", false)]))]);
+    chk.c(
+        held_incidents(&doc, &ok_att).is_empty()
+            && pv::is(g(&held_incidents(&doc, &short)[0], "event"), HELD_CLOSURE_MISMATCH)
+            && pv::is(g(&held_incidents(&doc, &bogus)[0], "event"), HELD_STEP_UNKNOWN),
+        "★메인 대조: 선언 폐포와 다른 보류·선언 밖 step_id → 원장 사건(리포트는 버리지 않는다)",
+    );
+    set(&mut doc, "attempts", pv::list(vec![ok_att]));
+    let re = held_reissue_task(&doc).unwrap_or_default();
+    chk.c(
+        re.contains("`clean`") && re.contains("`report`") && !re.contains("`extract`") && !re.contains("`launch`")
+            && re.contains("보고 시점 관측 present"),
+        "★승인 뒤 재발급: 원장의 보류 단계(폐포)만 · 보류 시점 술어 포함",
+    );
+    let prose = obj(vec![
+        ("task", s("키트를 풀고 rm -rf /s/kit")),
+        ("attempts", pv::list(vec![obj(vec![("attempt", pv::i(2)), ("held_steps", held(&[("task", false)]))])])),
+    ]);
+    let rp = held_reissue_task(&prose).unwrap_or_default();
+    chk.c(
+        rp.contains("단일 단계 `task`") && rp.contains("키트를 풀고 rm -rf /s/kit")
+            && held_incidents(&prose, &attempts(&prose)[0]).is_empty()
+            && held_reissue_task(&obj(vec![("attempts", pv::list(vec![obj(vec![("attempt", pv::i(1))])]))])).is_err(),
+        "★산문 지시 = 단일 단계 task · 보류가 없으면 재발급할 것이 없다",
+    );
+    Ok(())
+}
+
 /// plan_26121207 cell ④: the pre-send warning and the assignment-eligibility filter read the rendered card.
 fn self_test_permission_surface_gate(chk: &mut Chk) -> Res<()> {
     use crate::permission_surface as ps;
@@ -391,6 +455,7 @@ pub fn self_test() -> Res<i32> {
     let mut chk = Chk { ok: true };
     self_test_handoff_reuse(&mut chk)?;
     self_test_permission_surface_gate(&mut chk)?;
+    self_test_structured_steps(&mut chk)?;
     let bud25 = declare(
         pv::i(25),
         pv::i(1800),

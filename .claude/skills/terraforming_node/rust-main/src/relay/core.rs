@@ -481,6 +481,186 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
     ]))
 }
 
+/// Ledger key: the optional structured steps of the context's instruction (plan_26121207 Q5 · cell ⑥).
+pub const STEPS_KEY: &str = "steps";
+/// The single implicit step of a prose instruction.
+pub const PROSE_STEP: &str = "task";
+/// Ledger incidents: a held step the instruction never declared, and a held set that is not the declared closure.
+pub const HELD_STEP_UNKNOWN: &str = "held_step_unknown";
+pub const HELD_CLOSURE_MISMATCH: &str = "held_closure_mismatch";
+
+/// Validate a structured step list: `[{step_id, instruction, depends_on?: [earlier ids], predicate?: {path, expect}}]`.
+/// Ids are unique and a step depends only on steps declared before it (no cycles by construction).
+pub fn parse_steps(v: &V) -> Result<V, String> {
+    let list = v.as_array().ok_or("steps must be a list")?;
+    if list.is_empty() {
+        return Err("steps must not be empty".into());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for (i, st) in list.iter().enumerate() {
+        let id = st.get("step_id").and_then(V::as_str).unwrap_or("").trim().to_string();
+        let ins = st.get("instruction").and_then(V::as_str).unwrap_or("").trim().to_string();
+        if id.is_empty() || ins.is_empty() || id == PROSE_STEP {
+            return Err(format!("steps[{i}] needs a step_id (not '{PROSE_STEP}') and an instruction"));
+        }
+        if seen.contains(&id) {
+            return Err(format!("steps[{i}].step_id repeats: {id}"));
+        }
+        let mut deps = Vec::new();
+        for d in st.get("depends_on").and_then(V::as_array).into_iter().flatten() {
+            let d = d.as_str().unwrap_or("");
+            if !seen.iter().any(|x| x == d) {
+                return Err(format!("steps[{i}].depends_on names {d:?}, which is not an earlier step"));
+            }
+            deps.push(s(d));
+        }
+        let mut row = obj(vec![("step_id", s(&id)), ("instruction", s(&ins)), ("depends_on", pv::list(deps))]);
+        match st.get("predicate") {
+            None | Some(V::Null) => {}
+            Some(p) => {
+                let path = p.get("path").and_then(V::as_str).unwrap_or("");
+                let expect = p.get("expect").and_then(V::as_str).unwrap_or("");
+                if !path.starts_with('/') || !matches!(expect, "present" | "absent") {
+                    return Err(format!("steps[{i}].predicate needs an absolute path and expect present|absent"));
+                }
+                set(&mut row, "predicate", obj(vec![("path", s(path)), ("expect", s(expect))]));
+            }
+        }
+        seen.push(id);
+        out.push(row);
+    }
+    Ok(pv::list(out))
+}
+
+/// The instruction section that declares the steps to the sub.
+pub fn steps_section(steps: &V) -> String {
+    let mut t = String::from(
+        "\n## 단계 선언 (plan_26121207 Q5)\n삭제 계열 단계가 거부되면 그 단계와 그 단계에 **의존한다고 선언된** 단계만 보류하고(held_steps · step_id 는 아래 id) 나머지는 수행한다. 각 단계의 멱등 술어가 이미 참이면 그 단계를 건너뛴다.\n",
+    );
+    for st in items(steps) {
+        let deps: Vec<String> = items(g(st, "depends_on")).iter().map(py_str).collect();
+        let pred = g(st, "predicate");
+        t.push_str(&format!(
+            "- `{}`{}: {}{}\n",
+            py_str(g(st, "step_id")),
+            if deps.is_empty() { String::new() } else { format!(" (의존: {})", deps.join(", ")) },
+            py_str(g(st, "instruction")),
+            if truthy(pred) {
+                format!(" · 술어: {} 이(가) {}", py_str(g(pred, "path")), py_str(g(pred, "expect")))
+            } else {
+                String::new()
+            }
+        ));
+    }
+    t
+}
+
+/// The held ids plus every declared step that depends on one of them, transitively, in declared order.
+pub fn held_closure(steps: &V, held: &[String]) -> Vec<String> {
+    let mut set_: Vec<String> = held.to_vec();
+    for st in items(steps) {
+        let id = py_str(g(st, "step_id"));
+        if items(g(st, "depends_on")).iter().any(|d| set_.contains(&py_str(d))) && !set_.contains(&id) {
+            set_.push(id);
+        }
+    }
+    items(steps)
+        .iter()
+        .map(|st| py_str(g(st, "step_id")))
+        .filter(|id| set_.contains(id))
+        .collect()
+}
+
+/// Main-side check of a reported hold against the declaration: unknown ids and a held set that is not the closure
+/// of the rm-held steps are incidents (the report is kept).
+pub fn held_incidents(doc: &V, att: &V) -> Vec<V> {
+    let held = items(g(att, "held_steps"));
+    if held.is_empty() {
+        return vec![];
+    }
+    let steps = g(doc, STEPS_KEY);
+    let declared: Vec<String> = if truthy(steps) {
+        items(steps).iter().map(|st| py_str(g(st, "step_id"))).collect()
+    } else {
+        vec![PROSE_STEP.to_string()]
+    };
+    let ids: Vec<String> = held.iter().map(|h| py_str(g(h, "step_id"))).collect();
+    let mut out = Vec::new();
+    let unknown: Vec<&String> = ids.iter().filter(|i| !declared.contains(i)).collect();
+    if !unknown.is_empty() {
+        out.push(obj(vec![
+            ("event", s(HELD_STEP_UNKNOWN)),
+            ("detail", pv::list(unknown.iter().map(|x| s(x)).collect())),
+        ]));
+    } else if truthy(steps) {
+        let rm: Vec<String> = held
+            .iter()
+            .filter(|h| items(g(h, "depends_on_held")).is_empty())
+            .map(|h| py_str(g(h, "step_id")))
+            .collect();
+        let want = held_closure(steps, &rm);
+        let mut got = ids.clone();
+        got.sort();
+        let mut w = want.clone();
+        w.sort();
+        if got != w {
+            out.push(obj(vec![
+                ("event", s(HELD_CLOSURE_MISMATCH)),
+                ("detail", obj(vec![
+                    ("reported", pv::list(ids.iter().map(|x| s(x)).collect())),
+                    ("declared_closure", pv::list(want.iter().map(|x| s(x)).collect())),
+                ])),
+            ]));
+        }
+    }
+    out
+}
+
+/// The re-dispatch text for the held steps of the last attempt (after a human approved the held deletion).
+/// Structured: only the held closure, with predicates. Prose: the original instruction as its one step.
+pub fn held_reissue_task(doc: &V) -> Result<String, String> {
+    let last = attempts(doc).last().ok_or("이 context 에 attempt 가 없다")?;
+    let held = items(g(last, "held_steps"));
+    if held.is_empty() {
+        return Err("마지막 attempt 에 held_steps 가 없다 — 재발급할 보류 단계가 없다".into());
+    }
+    let n = py_str(g(last, "attempt"));
+    let observed: Vec<String> = held
+        .iter()
+        .map(|h| {
+            let p = g(h, "predicate");
+            format!(
+                "- `{}`: {} 가 {} 이어야 한다(보고 시점 관측 {})",
+                py_str(g(h, "step_id")),
+                py_str(g(p, "path")),
+                py_str(g(p, "expect")),
+                py_str(g(p, "observed"))
+            )
+        })
+        .collect();
+    let head = format!(
+        "[보류 단계 재발급 · attempt {n} 의 held_steps · 사람 승인 뒤] 아래 단계만 수행한다. 각 단계 앞에서 술어가 이미 참이면 건너뛰고 리포트에 적는다. 이미 끝난 다른 단계는 다시 하지 않는다.\n보류 시점 술어:\n{}\n",
+        observed.join("\n")
+    );
+    let steps = g(doc, STEPS_KEY);
+    if truthy(steps) {
+        let ids: Vec<String> = held.iter().map(|h| py_str(g(h, "step_id"))).collect();
+        let keep = held_closure(steps, &ids);
+        let selected: Vec<V> = items(steps)
+            .iter()
+            .filter(|st| keep.contains(&py_str(g(st, "step_id"))))
+            .cloned()
+            .collect();
+        return Ok(head + &steps_section(&pv::list(selected)));
+    }
+    let original = py_str(g(doc, "task"));
+    if original.is_empty() {
+        return Err("원 지시가 원장에 없다 — 산문 지시의 재발급 본문을 만들 수 없다".into());
+    }
+    Ok(format!("{head}\n## 원 지시(단일 단계 `{PROSE_STEP}`)\n{original}"))
+}
+
 /// Ledger key: the pre-send warning relay printed for the dispatch about to be recorded (moved onto the attempt).
 pub const PENDING_SURFACE_WARNING: &str = "pending_permission_surface_warning";
 /// Ledger key: the assignment-eligibility exclusions of this context (plan_26121207 Q14 · counted by the resume brief).
@@ -2042,6 +2222,9 @@ pub fn record_attempt(
     if denial_signal(&att) && !truthy(g(&att, "denial_class")) {
         // plan_26121207 Q10-1: a denial the sub did not classify is an incident, not a report rejection.
         let incident = obj(vec![("event", s(DENIAL_CLASS_MISSING)), ("detail", V::Null)]);
+        pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+    }
+    for incident in held_incidents(doc, &att) {
         pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
     }
     if let Some(lesson) = derived_lesson(&att) {
