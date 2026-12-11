@@ -6,7 +6,7 @@
 use super::cli::{real_main, Args};
 use super::core::*;
 use super::dispatch::*;
-use super::pv::{self, g, obj, py_repr, py_str, s, set, truthy, V};
+use super::pv::{self, g, has, items, obj, py_repr, py_str, s, set, truthy, V};
 use crate::sysexit::{Exit, Res};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -828,6 +828,27 @@ pub fn self_test() -> Res<i32> {
             ),
         );
         chk.c(
+            items(g(&ag, "incidents")).iter().any(|e| pv::is(g(e, "event"), DENIAL_CLASS_MISSING))
+                && !has(&ag, "lesson_classification"),
+            "★거부 신호 + 리포트에 denial_class 없음 → 원장 사건 denial_class_missing · 교훈은 파생되지 않는다",
+        );
+        let mut dh = pv::empty();
+        let ah = rec(
+            &mut dh,
+            "ctx-h",
+            &declare(pv::i(40), pv::i(3600), "선언: H", "native_turns")?,
+            r#"{"session_id": "sH", "status": "execution_failed", "num_turns": 3, "reason_codes": ["PERMISSION_DENIED"]}"#,
+            Some(r#"{"status": "completed", "denial_class": "allow_missing", "held_steps": [{"step_id": "task", "hold_reason": "rm_approval_pending", "predicate": {"path": "/s/kit", "expect": "absent", "observed": "present", "source": "self"}}]}"#),
+        );
+        chk.c(
+            !has(&ah, "incidents")
+                && pv::is(g(&ah, "lesson_classification"), "permission_surface")
+                && pv::is(g(&ah, "denial_class"), "allow_missing")
+                && items(g(&ah, "held_steps")).len() == 1
+                && rm_hold(&ah) == RmHold::Blocking,
+            "★서브 자기선언(denial_class·held_steps)을 원장에 싣고 교훈을 결정론으로 파생한다",
+        );
+        chk.c(
             end_reason(&j(
                 r#"{"control_status": "execution_failed", "session_id": null}"#,
             )) == "transport_or_launch_failure"
@@ -1132,6 +1153,82 @@ pub fn self_test() -> Res<i32> {
     chk.c(
         pv::is(g(&cwd, "action"), "next_cell") && py_str(g(&cwd, "reason")).contains("권한 거부"),
         "★감독: completed_with_denials → 다음 셀(차단 ✗) · 사유에 거부 사건을 적는다",
+    );
+    // plan_26121207 Q7·Q10: lesson classification and the rm-approval hold.
+    let denied = |extra: &[(&str, V)]| {
+        let mut kw: Vec<(&str, V)> = vec![
+            ("end_reason", s("completed_with_denials")),
+            ("status", s("completed")),
+            ("reason_codes", pv::list(vec![s("PERMISSION_DENIED")])),
+        ];
+        kw.extend(extra.iter().cloned());
+        let mut a = mk(&kw);
+        if let Some(l) = derived_lesson(&a) {
+            set(&mut a, "lesson_classification", s(l));
+        }
+        a
+    };
+    let held = |cleanup: bool| {
+        pv::list(vec![j(&format!(
+            r#"{{"step_id": "task", "hold_reason": "rm_approval_pending", "cleanup_only": {cleanup}, "predicate": {{"path": "/scratch/kit", "expect": "absent", "observed": "present", "source": "self"}}}}"#
+        ))])
+    };
+    let unclassified = supervise_decide(&atts(vec![denied(&[])]), &V::Null, &[], None);
+    chk.c(
+        pv::is(g(&unclassified, "action"), "popup")
+            && pv::is(g(&unclassified, "lesson"), "unclassified")
+            && py_str(g(&unclassified, "reason")).contains(DENIAL_CLASS_MISSING),
+        "★감독: 거부 신호 + denial_class 없음 → 교훈 미분류 팝업(다음 셀 ✗)",
+    );
+    let unclassified_progress = supervise_decide(
+        &atts(vec![denied(&[("end_reason", s("unclassified")), ("phase", s("serve"))])]),
+        &obj(vec![("last_utc", s("2026-12-12T00:00:00Z"))]),
+        &[],
+        None,
+    );
+    chk.c(
+        pv::is(g(&unclassified_progress, "action"), "popup"),
+        "★감독: 교훈 미분류는 전진이 보여도 자동 재발급하지 않는다",
+    );
+    let mut doc_h = atts(vec![denied(&[])]);
+    chk.c(
+        record_lesson(&mut doc_h, 1, "permission_surface", "2026-12-12T00:00:00Z").is_ok()
+            && sd(&doc_h) == "next_cell"
+            && record_lesson(&mut doc_h, 1, "nonsense", "u").is_err()
+            && record_lesson(&mut doc_h, 9, "sub_judgment", "u").is_err(),
+        "★감독: 사람 분류(--classify-lesson) 기록 뒤에는 닫힌다 · 어휘 밖·없는 attempt 거부",
+    );
+    let blocking = supervise_decide(
+        &atts(vec![denied(&[("denial_class", s("deny_rule_match")), ("held_steps", held(false))])]),
+        &V::Null,
+        &[],
+        None,
+    );
+    chk.c(
+        pv::is(g(&blocking, "action"), "popup")
+            && py_str(g(&blocking, "reason")).contains("rm 승인 대기")
+            && py_str(g(&blocking, "reason")).contains(RM_HITL_LINE)
+            && items(g(&blocking, "rm_approval_pending")).len() == 1,
+        "★감독: rm 보류(기능 의존) → 부분 완료 – rm 승인 대기 · 사용자 HITL(next_cell ✗)",
+    );
+    let cleanup = supervise_decide(
+        &atts(vec![denied(&[("denial_class", s("deny_rule_match")), ("held_steps", held(true))])]),
+        &V::Null,
+        &[],
+        None,
+    );
+    chk.c(
+        pv::is(g(&cleanup, "action"), "next_cell")
+            && items(g(&cleanup, "rm_cleanup_pending")).len() == 1,
+        "★감독: 끝 정리 rm 만 대기 → 비차단 알림 · 다음 셀 · 정리 경로는 원장에 남는다",
+    );
+    let judged = mk(&[("end_reason", s("completed")), ("status", s("completed")), ("held_steps", held(false))]);
+    chk.c(
+        derived_lesson(&judged) == Some("sub_judgment")
+            && derived_lesson(&denied(&[("denial_class", s("allow_missing"))])) == Some("permission_surface")
+            && derived_lesson(&denied(&[("denial_class", s("outside_workdir"))])) == Some("permission_surface")
+            && derived_lesson(&denied(&[("denial_class", s("deny_rule_match"))])) == Some("instruction_authoring"),
+        "★교훈 결정론 분류: deny 일치=지시 저작 · allow 누락/작업 디렉터리 밖=권한면 · 거부 없는 보류=서브 판단",
     );
     let prog = atts(vec![
         mk(&[("end_reason", s("budget_exhausted")), ("phase", s("build"))]),

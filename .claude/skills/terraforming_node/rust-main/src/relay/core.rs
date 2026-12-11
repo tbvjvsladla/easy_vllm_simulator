@@ -477,6 +477,109 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
     ]))
 }
 
+/// Ledger incident: a denial signal with no `denial_class` in the sub's report (plan_26121207 Q10-1).
+pub const DENIAL_CLASS_MISSING: &str = "denial_class_missing";
+/// The three lesson classes a denied or rm-held cell must carry before it closes (plan_26121207 Q7).
+pub const LESSON_CLASSES: [&str; 3] = ["instruction_authoring", "permission_surface", "sub_judgment"];
+
+/// A denial signal: the control plane reported PERMISSION_DENIED, or relay printed the pre-send
+/// permission-surface warning because the instruction carried a denied prefix.
+pub fn denial_signal(att: &V) -> bool {
+    pv::contains_str(g(att, "reason_codes"), "PERMISSION_DENIED")
+        || truthy(g(att, "permission_surface_warning"))
+}
+
+fn rm_held_steps(att: &V) -> Vec<V> {
+    items(g(att, "held_steps"))
+        .iter()
+        .filter(|h| is(g(h, "hold_reason"), "rm_approval_pending"))
+        .cloned()
+        .collect()
+}
+
+/// Whether the cell needs a lesson classification before it may close (a denial or a held rm).
+pub fn needs_lesson(att: &V) -> bool {
+    denial_signal(att) || !rm_held_steps(att).is_empty()
+}
+
+/// The deterministic lesson from the sub's declared fields: a deny-rule match is an instruction-authoring lesson,
+/// a missing allow or a path outside the working directory is a permission-surface lesson, and a hold without any
+/// denial signal is the sub's own judgment. A denial with no declared class has no derivable lesson.
+pub fn derived_lesson(att: &V) -> Option<&'static str> {
+    if denial_signal(att) {
+        return match pv::st(g(att, "denial_class")).as_deref() {
+            Some("deny_rule_match") => Some("instruction_authoring"),
+            Some("allow_missing") | Some("outside_workdir") => Some("permission_surface"),
+            _ => None,
+        };
+    }
+    if rm_held_steps(att).is_empty() {
+        None
+    } else {
+        Some("sub_judgment")
+    }
+}
+
+/// The lesson recorded for one attempt: a human classification (`--classify-lesson`) wins over the derived one.
+pub fn recorded_lesson(doc: &V, att: &V) -> Option<String> {
+    items(g(doc, "lesson_records"))
+        .iter()
+        .rev()
+        .find(|r| pv::eq(g(r, "attempt"), g(att, "attempt")))
+        .and_then(|r| pv::st(g(r, "class")))
+        .or_else(|| pv::st(g(att, "lesson_classification")))
+}
+
+/// Record a human lesson classification for an attempt of this ledger (plan_26121207 Q7 · Q10-1).
+pub fn record_lesson(doc: &mut V, attempt: i64, class: &str, utc: &str) -> Result<(), String> {
+    if !LESSON_CLASSES.contains(&class) {
+        return Err(format!("lesson class must be one of {}, got {class:?}", LESSON_CLASSES.join("|")));
+    }
+    if !attempts(doc).iter().any(|a| pv::int(g(a, "attempt")) == Some(attempt)) {
+        return Err(format!("no attempt {attempt} in this ledger"));
+    }
+    let rec = obj(vec![
+        ("attempt", pv::i(attempt)),
+        ("class", s(class)),
+        ("source", s("human")),
+        ("utc", s(utc)),
+    ]);
+    pv::append(pv::setdefault(doc, "lesson_records", pv::list(vec![])), rec);
+    Ok(())
+}
+
+/// The rm-approval hold of an attempt: blocking (work depends on it) or a trailing cleanup only.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RmHold {
+    None,
+    Blocking,
+    CleanupOnly,
+}
+
+pub fn rm_hold(att: &V) -> RmHold {
+    let held = rm_held_steps(att);
+    if held.is_empty() {
+        RmHold::None
+    } else if held.iter().all(|h| pv::is_true(g(h, "cleanup_only"))) {
+        RmHold::CleanupOnly
+    } else {
+        RmHold::Blocking
+    }
+}
+
+fn held_paths(att: &V) -> V {
+    V::Array(
+        rm_held_steps(att)
+            .iter()
+            .map(|h| g(g(h, "predicate"), "path").clone())
+            .collect(),
+    )
+}
+
+/// The HITL line for an rm the top orchestrator asked for (plan_26121207 Q1·Q4).
+pub const RM_HITL_LINE: &str =
+    "최상위 오케스트레이터가 이것을 요구한다 — 허용했다면 노드에 직접 접속해 권한을 교정하라";
+
 pub fn end_reason(att: &V) -> &'static str {
     let codes = g(att, "reason_codes");
     let (control, sub) = (g(att, "control_status"), g(att, "status"));
@@ -1865,6 +1968,16 @@ pub fn record_attempt(
         ("reason_codes", or_list(g(result, "reason_codes"))),
         ("permission_denials", denial_block(result)),
         ("denial_record", denial_record(result, g(&m.runner, "provider"))),
+        // plan_26121207 G1·Q10: the sub's own declaration of the denial source and the steps it held.
+        ("denial_class", g(&report, "denial_class").clone()),
+        (
+            "held_steps",
+            if report_present {
+                or_list(g(&report, "held_steps"))
+            } else {
+                V::Null
+            },
+        ),
         ("status", g(&report, "status").clone()),
         ("phase", g(&report, "phase").clone()),
         ("context_id_reported", g(&report, "context_id").clone()),
@@ -1904,6 +2017,15 @@ pub fn record_attempt(
     ]);
     let er = end_reason(&att);
     set(&mut att, "end_reason", s(er));
+    if denial_signal(&att) && !truthy(g(&att, "denial_class")) {
+        // plan_26121207 Q10-1: a denial the sub did not classify is an incident, not a report rejection.
+        let incident = obj(vec![("event", s(DENIAL_CLASS_MISSING)), ("detail", V::Null)]);
+        pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+    }
+    if let Some(lesson) = derived_lesson(&att) {
+        set(&mut att, "lesson_classification", s(lesson));
+        set(&mut att, "lesson_source", s("derived"));
+    }
     if let Some(r) = recovery_requirement(&att) {
         set(&mut att, "recovery_required", r);
     }
@@ -2919,6 +3041,46 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
     };
     let reason = py_str(g(&last, "end_reason"));
     let cell = g(doc, "campaign_cell").clone();
+    // plan_26121207 Q7·Q10-1: a denied or rm-held cell closes only after its lesson is classified; a missing
+    // classification is held for a human and never reissued automatically.
+    if needs_lesson(&last) {
+        if recorded_lesson(doc, &last).is_none() {
+            let mut d = decision(
+                "popup",
+                &format!(
+                    "교훈 미분류 — 거부 신호가 있는데 서브가 denial_class 를 적지 않았다({DENIAL_CLASS_MISSING} 사건). 사람이 `--classify-lesson {}={}` 로 분류를 기록하기 전에는 다음 셀로 닫지 않는다 · 자동 재발급 ✗",
+                    py_str(g(&last, "attempt")),
+                    LESSON_CLASSES.join("|")
+                ),
+            );
+            set(&mut d, "lesson", s("unclassified"));
+            return d;
+        }
+        match rm_hold(&last) {
+            RmHold::Blocking => {
+                let mut d = decision(
+                    "popup",
+                    &format!(
+                        "부분 완료 – rm 승인 대기 · {RM_HITL_LINE}. 보류 단계만 원장에 남아 있고 승인 뒤 그것만 재발급한다(held_steps 참조)"
+                    ),
+                );
+                set(&mut d, "rm_approval_pending", held_paths(&last));
+                return d;
+            }
+            RmHold::CleanupOnly => {
+                let mut d = decision(
+                    "next_cell",
+                    &format!(
+                        "기능은 끝났고 끝의 정리 삭제만 승인 대기다(비차단 알림 · {RM_HITL_LINE}) — 정리 경로는 승인될 때까지 원장에 남는다"
+                    ),
+                );
+                set(&mut d, "cell", cell);
+                set(&mut d, "rm_cleanup_pending", held_paths(&last));
+                return d;
+            }
+            RmHold::None => {}
+        }
+    }
     if reason == "completed" {
         let mut d = decision("next_cell", "직전 attempt 가 completed 다 — 이 셀은 끝났다");
         set(&mut d, "cell", cell);

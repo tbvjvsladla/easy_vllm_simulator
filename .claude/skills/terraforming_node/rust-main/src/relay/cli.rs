@@ -58,6 +58,8 @@ pub struct Args {
     /// `--allow-command` (repeated): the request's `allowed_commands`, the only Bash calls the worker may run.
     pub allow_command: Vec<String>,
     pub c22_live_evidence: bool,
+    /// `--classify-lesson ATTEMPT=CLASS`: a human lesson classification for an attempt (plan_26121207 Q7).
+    pub classify_lesson: Option<String>,
     // ── attributes set while running
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
@@ -125,6 +127,7 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         flag(&["--capture-native-events"]),
         store(&["--allow-command"]).append(),
         flag(&["--c22-live-evidence"]),
+        store(&["--classify-lesson"]),
     ];
     Box::leak(Box::new(Spec {
         prog: "relay.sh",
@@ -196,6 +199,7 @@ fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
         capture_native_events: p.flag(43),
         allow_command: p.many(44).to_vec(),
         c22_live_evidence: p.flag(45),
+        classify_lesson: t(46),
         ..Default::default()
     };
     Ok(Ok((a, sp)))
@@ -326,6 +330,24 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     if a.reconcile_inflight {
         return reconcile_inflight(&a, &mut doc, &lp);
+    }
+    if let Some(spec) = a.classify_lesson.clone().filter(|x| !x.is_empty()) {
+        if nonempty(&a.task) || nonempty(&a.task_file) {
+            return Err(Exit::msg("[relay] --classify-lesson does not accept task input"));
+        }
+        let Some((attempt, class)) = spec.split_once('=') else {
+            return Err(Exit::msg("[relay] --classify-lesson takes ATTEMPT=CLASS"));
+        };
+        let attempt: i64 = attempt
+            .trim()
+            .parse()
+            .map_err(|_| Exit::msg("[relay] --classify-lesson ATTEMPT must be an integer"))?;
+        let utc = a.utc.clone().filter(|u| !u.is_empty()).unwrap_or_else(utcnow);
+        record_lesson(&mut doc, attempt, class.trim(), &utc)
+            .map_err(|e| Exit::msg(&format!("[relay] --classify-lesson: {e}")))?;
+        save_ledger(&lp, &mut doc)?;
+        say(&format!("[relay] 교훈 분류 기록: {ctx} attempt {attempt} = {} (source=human)", class.trim()));
+        return Ok(0);
     }
     bind_campaign_context(
         &mut doc,

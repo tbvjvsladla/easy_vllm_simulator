@@ -23,7 +23,7 @@ usage: relay.sh [-h] [--topology {single,multi}] [--manifest MANIFEST]
                 [--campaign-control {suspend,resume,close,abandon,reslice}]
                 [--orphan-sweep] [--reason REASON] [--self-test]
                 [--capture-native-events] [--allow-command PATTERN]
-                [--c22-live-evidence]
+                [--c22-live-evidence] [--classify-lesson ATTEMPT=CLASS]
 
 메인↔서브 턴제 릴레이
 
@@ -114,3 +114,9 @@ options:
                         c22-b-sub, and one Codex runner from the provider table with high effort.
                         Incompatible with --emit-only, continuation, supervision,
                         reconciliation, and capacity retries.
+  --classify-lesson ATTEMPT=CLASS
+                        Record a human lesson classification for one attempt of
+                        --context-id (CLASS = instruction_authoring |
+                        permission_surface | sub_judgment). A denied or rm-held
+                        cell closes only after its lesson is recorded
+                        (plan_26121207). Takes no task input.

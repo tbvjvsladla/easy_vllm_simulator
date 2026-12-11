@@ -402,6 +402,15 @@ schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	exhausted	서브 리포트: 예산 소진 — end_reason budget_exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	aborted	서브 리포트: 중단 — provider 의 external_interruption 과 같은 키의 두 어휘(W12, 생산자 없음)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	unknown	서브 리포트: 값 모름	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	deny_rule_match	서브 거부 출처: deny 규칙 일치 — 지시 계약 위반(plan_26121207 G1)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	allow_missing	서브 거부 출처: allow 미등재 — 능력 부재, 사람 설치 대상(plan_26121207 G1)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	outside_workdir	서브 거부 출처: 작업 디렉터리 밖 경로(plan_26121207 G5)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	hold_reason	rm_approval_pending	보류 단계: 오케스트레이터가 요구한 삭제를 실행하지 않고 사람 승인 대기 — 부분 완료 · rm 승인 대기(plan_26121207 Q4)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	expect	present	보류 술어: 단계 실행 시 대상이 있어야 함	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	expect	absent	보류 술어: 단계 실행 시 대상이 없어야 함(삭제 단계)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	observed	present	보류 술어: 서브 자기관측 — 대상이 남아 있다	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	observed	absent	보류 술어: 서브 자기관측 — 대상이 없다	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	source	self	보류 술어 출처: 서브 자기관측	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
 # ── 판정·상태값: terraforming_node
 terraforming_node	verdict	verdict	PASS	Native 휠하우스 검증 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:38	evs-rust-261122:h69
 terraforming_node	verdict	verdict	FAIL	Native 휠하우스 검증 실패	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:112	evs-rust-261122:h69
@@ -573,4 +582,9 @@ terraforming_node	status	attribution	unresolved	워치독 트립 귀속 불가(�
 terraforming_node	status	attribution	not_applied	워치독 트립 귀속 미적용(ETA hard_floor 최후 절대 바닥) — 전부 사살	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:50	-
 terraforming_node	status	kill_reason	memory_kill	워치독 사살 사유: 메모리(ETA 워치독 watchdog_kill_ack)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs	-
 terraforming_node	status	kill_reason	thermal_kill	워치독 사살 사유: 열·전력 벽(thermal_kill 이벤트 · lite exit 7 서버 실패와 구분)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs	-
+terraforming_node	status	lesson_classification	instruction_authoring	교훈 분류: 지시 저작 — deny 규칙에 걸리는 지시를 보냈다(denial_class deny_rule_match 에서 파생 · plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	permission_surface	교훈 분류: 권한면 — allow 미등재·작업 디렉터리 밖 경로, 사람 설치 대상(plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	sub_judgment	교훈 분류: 서브 판단 — 거부 신호 없이 서브가 스스로 보류했다(plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	unclassified	감독 판정: 거부 신호가 있는데 분류를 파생할 수 없다 — 사람이 --classify-lesson 으로 기록하기 전 셀 보류(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	denial_class_missing	relay 원장 사건: 거부 신호(PERMISSION_DENIED·발송 전 권한면 경고)가 있는데 서브 리포트에 denial_class 가 없다 — 리포트는 버리지 않는다(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-
