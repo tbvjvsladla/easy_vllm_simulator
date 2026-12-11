@@ -1326,6 +1326,10 @@ exec /bin/sleep 20
 fn check_carries_a_previous_proof_and_never_creates_one() {
     let f = fx("record");
     std::fs::create_dir_all(f.node_dir()).unwrap();
+    f.put(
+        "/etc/easy-vllm/eta_params.env",
+        "BB_KILL_LATENCY_S=6.0\nBB_DETECT_MARGIN_S=2.0\nBB_DEBOUNCE_POLLS=3.0\nBB_ABS_BAND_MIB=6144\nBB_MEM_TOTAL_MIB=124608\n",
+    );
     let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
     assert_eq!(
         code(&o),
@@ -1347,6 +1351,14 @@ fn check_carries_a_previous_proof_and_never_creates_one() {
     let r = record(&f);
     assert!(r.contains("\"capture_proven\": {\"proven_utc\": \"2026-07-31T00:00:00Z\", \"pass\": 28, \"fail\": 0, \"pending\": 0},"), "{r}");
     assert!(text(&o.stdout).contains("이월했다"), "{}", both(&o));
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.starts_with("blackbox_eta.sh ")
+            && c.contains("--set abs_band_mib=6144")
+            && c.contains("--mem-total-mib 124608")
+            && c.contains("--explain 10000 100")),
+        "the ETA guard needs the installed required band and MemTotal: {calls:?}"
+    );
 }
 
 #[test]

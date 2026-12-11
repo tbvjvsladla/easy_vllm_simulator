@@ -537,7 +537,11 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 format!("kill_latency_s={}", get(&kv, "BB_KILL_LATENCY_S", "4")),
                 format!("detect_margin_s={}", get(&kv, "BB_DETECT_MARGIN_S", "2")),
                 format!("debounce_polls={}", get(&kv, "BB_DEBOUNCE_POLLS", "3")),
+                // abs_band has no default (plan_26120817 D12): forward the installed value instead of
+                // asking blackbox_eta to judge without it. An absent value stays empty and is refused.
+                format!("abs_band_mib={}", get(&kv, "BB_ABS_BAND_MIB", "")),
             ];
+            let mem_total = get(&kv, "BB_MEM_TOTAL_MIB", "");
             let o = host.run(&[
                 "bash",
                 &eta,
@@ -547,6 +551,10 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
                 &sets[1],
                 "--set",
                 &sets[2],
+                "--set",
+                &sets[3],
+                "--mem-total-mib",
+                &mem_total,
                 "--explain",
                 "10000",
                 "100",
