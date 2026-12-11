@@ -848,6 +848,24 @@ pub fn self_test() -> Res<i32> {
                 && rm_hold(&ah) == RmHold::Blocking,
             "★서브 자기선언(denial_class·held_steps)을 원장에 싣고 교훈을 결정론으로 파생한다",
         );
+        let mut dp = pv::empty();
+        let ap = rec(
+            &mut dp,
+            "ctx-p",
+            &declare(pv::i(40), pv::i(3600), "선언: P", "native_turns")?,
+            r#"{"provider": "codex_cli", "status": "execution_failed", "reason_codes": ["NONZERO_EXIT"], "execution_started": false, "failure_evidence": {"signal": "c22_provisioning_blocked", "rotate": false, "detail": "remote verification failed at installed_config"}}"#,
+            None,
+        );
+        let pdec = supervise_decide(&dp, &V::Null, &[], None);
+        chk.c(
+            pv::is(g(g(&ap, "recovery_required"), "kind"), PROVISIONING_MISSING)
+                && items(g(&ap, "incidents")).iter().any(|e| pv::is(g(e, "event"), PROVISIONING_MISSING)
+                    && py_str(g(e, "detail")).contains("installed_config"))
+                && !rotation_event(&ap)
+                && pv::is(g(&pdec, "action"), "popup")
+                && py_str(g(&pdec, "reason")).contains("permission_staging"),
+            "★c22 설치 권한면 불일치 → provisioning_missing 사건 · 회전 ✗ · 사람 설치 팝업",
+        );
         chk.c(
             end_reason(&j(
                 r#"{"control_status": "execution_failed", "session_id": null}"#,

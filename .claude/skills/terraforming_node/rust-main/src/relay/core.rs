@@ -457,6 +457,10 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
             && !pv::is_true(g(att, "execution_started")))
     {
         return None;
+    } else if codex && is(g(evidence, "signal"), C22_PROVISIONING_SIGNAL) {
+        // plan_26121207 Q12: the installed permission surface is not what the render staged. A human installs it;
+        // no runner rotation fixes it.
+        PROVISIONING_MISSING
     } else if codex {
         "control_failure"
     } else {
@@ -476,6 +480,11 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
         ("explicit_resume_required", V::Bool(true)),
     ]))
 }
+
+/// The codex c22 executor's evidence signal when the sub's installed policy does not verify.
+pub const C22_PROVISIONING_SIGNAL: &str = "c22_provisioning_blocked";
+/// Recovery kind and ledger incident: the sub's installed permission surface is missing or differs from the staging.
+pub const PROVISIONING_MISSING: &str = "provisioning_missing";
 
 /// Ledger incident: a denial signal with no `denial_class` in the sub's report (plan_26121207 Q10-1).
 pub const DENIAL_CLASS_MISSING: &str = "denial_class_missing";
@@ -1886,6 +1895,10 @@ pub fn record_attempt(
                 set(&mut d, k, g(evidence, k).clone());
             }
         }
+        // The c22 block names the failed stage; the human who installs the surface needs it (plan_26121207 Q12).
+        if is(g(evidence, "signal"), C22_PROVISIONING_SIGNAL) && has(evidence, "detail") {
+            set(&mut d, "detail", g(evidence, "detail").clone());
+        }
         d
     } else {
         V::Null
@@ -2027,6 +2040,11 @@ pub fn record_attempt(
         set(&mut att, "lesson_source", s("derived"));
     }
     if let Some(r) = recovery_requirement(&att) {
+        if is(g(&r, "kind"), PROVISIONING_MISSING) {
+            let detail = g(g(&att, "failure_evidence"), "detail").clone();
+            let incident = obj(vec![("event", s(PROVISIONING_MISSING)), ("detail", detail)]);
+            pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+        }
         set(&mut att, "recovery_required", r);
     }
     set(doc, "context_id", s(context_id));
@@ -2975,6 +2993,15 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
             return decision(
                 "resume",
                 "capacity burst deferred; continue with a new bounded burst",
+            );
+        }
+        if is(g(&recovery, "kind"), PROVISIONING_MISSING) {
+            return decision(
+                "popup",
+                &format!(
+                    "권한면 미설치({PROVISIONING_MISSING}; {}) — 서브에 설치된 권한 파일이 메인 렌더와 다르다. 사람이 서브에 직접 접속해 .claude/permission_staging/<topology>/ 를 설치한 뒤 명시적으로 재개한다 · 러너 회전·자동 재발급 ✗",
+                    py_str(g(g(lastatt, "failure_evidence"), "detail"))
+                ),
             );
         }
         return decision(

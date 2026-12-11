@@ -1382,7 +1382,7 @@ fn c22_blocked(request: &Value, detail: &str) -> Value {
             reasons: vec!["NONZERO_EXIT"],
             execution_started: Value::Bool(false),
             evidence: dict(vec![
-                ("signal", s("c22_provisioning_blocked")),
+                ("signal", s(crate::relay::core::C22_PROVISIONING_SIGNAL)),
                 ("rotate", Value::Bool(false)),
                 ("detail", s(detail)),
             ]),
