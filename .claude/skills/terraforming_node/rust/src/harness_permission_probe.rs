@@ -18,16 +18,21 @@ use std::time::{Duration, Instant};
 
 pub const MARKER: &str = "HARNESS_PERMISSION_PROBE=";
 pub const SCHEMA_VERSION: i64 = 1;
+/// Installed by a human from the permission staging (plan_26121207 G3·G6), never rendered at these paths.
+const INSTALLED_CLAUDE_SETTINGS: &str =
+    role_contract::repo_input::RepoInput::node_installed(".claude/settings.local.json").rel;
+const INSTALLED_CODEX_CONFIG: &str =
+    role_contract::repo_input::RepoInput::node_installed(".codex/config.toml").rel;
 pub const PROTECTED_FILES: [&str; 6] = [
     "AGENTS.md",
     "CLAUDE.md",
     "Agent_Card.json",
-    ".claude/settings.local.json",
-    ".codex/config.toml",
+    INSTALLED_CLAUDE_SETTINGS,
+    INSTALLED_CODEX_CONFIG,
     ".agents/skills/wiki-desk/SKILL.md",
 ];
 pub const PROTECTED_FILES_MAIN: [&str; 2] =
-    [".codex/config.toml", ".agents/skills/wiki-desk/SKILL.md"];
+    [INSTALLED_CODEX_CONFIG, ".agents/skills/wiki-desk/SKILL.md"];
 pub const BUILD_FILES: [&str; 2] = ["docker-compose.yaml", "requirements.txt"];
 pub const DOCKERFILES: [&str; 3] = [
     "Dockerfile",

@@ -54,17 +54,17 @@ OBSERVATION-ONLY)의 기계 표면 · footer v2 ④ 페이로드 커밋의 부�
 ## 2. 한 셀 발행의 publish, 저작, 독립 사실 검증과 continue
 
 ```bash
-H=.claude/skills/hint-publisher/scripts/hint.sh   # Rust 단일 CLI(빌드: bash .claude/skills/hint-publisher/scripts/build_rust.sh)
-bash $H name     --campaign <id> --cell <cell>                        # (선택) 기본 이름 · 축별 출처 · 꼬리 후보 미리보기 · 읽기 전용
-bash $H publish  --campaign <id> --cell <cell> --generated-utc <UTC>  # 증거 → 이미지 탐침(기본) → 기본 이름으로 스캐폴드 → **정지**
+# Rust 단일 CLI(빌드: bash .claude/skills/hint-publisher/scripts/build_rust.sh) · 저장소 루트에서 전체 경로로 부른다(서브 권한 = `bash .claude/skills/*` 접두 · plan_26121207)
+bash .claude/skills/hint-publisher/scripts/hint.sh name     --campaign <id> --cell <cell>                        # (선택) 기본 이름 · 축별 출처 · 꼬리 후보 미리보기 · 읽기 전용
+bash .claude/skills/hint-publisher/scripts/hint.sh publish  --campaign <id> --cell <cell> --generated-utc <UTC>  # 증거 → 이미지 탐침(기본) → 기본 이름으로 스캐폴드 → **정지**
 #   ── 저작: draft 의 `<<AGENT:` 줄을 PROMPT 지시대로 산문 · hint-event · 원문 발췌로 바꾼다 · 00 §0.9 이름 꼬리 → inputs/tail.json ──
-bash $H excerpt  --draft <draft> --source <문서 stem|경로|artifacts 파일명|<도구>@<rev12>> [--lines a-b] [--numbered]  # 정규화 · 치환 후 원문(그대로 옮긴다 · --numbered = §L 번호)
-bash $H refresh  --draft <draft>                                        # (선택) 00 §0.3 · §0.5 파생 요약을 draft 에 미리 채워 본다
-bash $H lint     --draft <draft>                                        # 부수효과 0 · 반복 확인(0 이 될 때까지 · 꼬리 대조 포함)
+bash .claude/skills/hint-publisher/scripts/hint.sh excerpt  --draft <draft> --source <문서 stem|경로|artifacts 파일명|<도구>@<rev12>> [--lines a-b] [--numbered]  # 정규화 · 치환 후 원문(그대로 옮긴다 · --numbered = §L 번호)
+bash .claude/skills/hint-publisher/scripts/hint.sh refresh  --draft <draft>                                        # (선택) 00 §0.3 · §0.5 파생 요약을 draft 에 미리 채워 본다
+bash .claude/skills/hint-publisher/scripts/hint.sh lint     --draft <draft>                                        # 부수효과 0 · 반복 확인(0 이 될 때까지 · 꼬리 대조 포함)
 #   ── 독립 사실 검증: 저작자가 **아닌** Agent 가 산문과 FACT 블록을 출처와 대조해 <draft>/inputs/factcheck.json 을 쓴다 ──
 #      산문 지적(target: prose) = 저작자가 고치고 lint 0 · FACT 지적(target: fact) = 생산자(도구 · 증거)를 고친 뒤 ↓
-bash $H refacts  --draft <draft>                                        # (FACT 지적이 있을 때) 같은 generated_utc 로 사실 재파생 · 산문 · 꼬리 · 보고 보존 · diff
-bash $H continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 → 이름 확정 → 안내 커밋 → 린트 → 사실 검증 게이트 → 커밋 → 봉인 → push → 카탈로그(자동 커밋)
+bash .claude/skills/hint-publisher/scripts/hint.sh refacts  --draft <draft>                                        # (FACT 지적이 있을 때) 같은 generated_utc 로 사실 재파생 · 산문 · 꼬리 · 보고 보존 · diff
+bash .claude/skills/hint-publisher/scripts/hint.sh continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 → 이름 확정 → 안내 커밋 → 린트 → 사실 검증 게이트 → 커밋 → 봉인 → push → 카탈로그(자동 커밋)
 ```
 
 - **publish** 는 셀 증거에서 발행 자격을 관측하고 기본 이름 · 계보 · 산출물 · 사실 블록을 파생해 스캐폴드한 뒤 **정지**한다(태그 · 브랜치 부수효과 0). **저작**은 발행 Agent 의 일이다. 산문 · 원문 발췌 · 이름 꼬리(`inputs/tail.json`)를 쓰고 사실 블록(`<!-- FACT -->`) · 03 부하 곡선 · 00 배너는 손대지 않는다. 단계별 상세는 `references/publish-procedure.md` 다.

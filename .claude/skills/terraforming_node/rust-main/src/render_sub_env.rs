@@ -1667,6 +1667,27 @@ fn load_json(path: &str) -> Res<OpenJson> {
 }
 
 /// `render_tree(ph, out_dir, copy_runtime_block, tracked_list, hint_write_scopes)`.
+/// Root of the human-install staging for one topology's permission surfaces (plan_26121207 G3·G9).
+/// The single shared physical sub keeps one staging per topology; the overlay is additive, so the
+/// other topology's staging survives a delivery.
+pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
+pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
+pub const STAGED_MANAGED_SETTINGS: &str = "managed-settings.json";
+pub const STAGED_CODEX_CONFIG: &str = "codex/config.toml";
+pub const STAGED_CODEX_RULES: &str = "codex/rules/sub.rules";
+/// Active permission paths the overlay must never write; a human installs them from the staging.
+pub const ACTIVE_PERMISSION_PATHS: [&str; 3] =
+    [".claude/settings.local.json", ".codex/config.toml", ".codex/rules/sub.rules"];
+
+pub fn permission_staging_dir(topology: &str) -> Res<String> {
+    match topology {
+        "single" | "multi" => Ok(format!("{PERMISSION_STAGING_ROOT}/{topology}")),
+        other => Err(sys(format!(
+            "[render] FAIL: permission staging needs topology single|multi, got {other:?}"
+        ))),
+    }
+}
+
 pub fn render_tree(
     ctx: &Ctx,
     ph: &Ph,
@@ -1748,15 +1769,25 @@ pub fn render_tree(
     // The A2A_IDENTITY_PROOF_FAIL_CLOSED.C4 negative control matches this call.
     #[rustfmt::skip]
     let card_path = render_file("Agent_Card.template.json", "Agent_Card.json", "json", &mut produced)?;
+    // Permission surfaces go to the per-topology install staging, never to the active paths: a human
+    // connected to the sub installs them (plan_26121207 G3·G6·G9). Agents render, diff and judge only.
+    let topology_for_staging = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
+    let staging = permission_staging_dir(topology_for_staging)?;
     render_file(
         "settings.local.template.json",
-        ".claude/settings.local.json",
+        &format!("{staging}/{STAGED_CLAUDE_SETTINGS}"),
+        "json",
+        &mut produced,
+    )?;
+    render_file(
+        "managed-settings.template.json",
+        &format!("{staging}/{STAGED_MANAGED_SETTINGS}"),
         "json",
         &mut produced,
     )?;
     let codex_config = render_file(
         "codex.config.template.toml",
-        ".codex/config.toml",
+        &format!("{staging}/{STAGED_CODEX_CONFIG}"),
         "toml",
         &mut produced,
     )?;
@@ -1773,10 +1804,10 @@ pub fn render_tree(
         toml::loads(&text).map_err(|e| sys(format!("[render] Codex sub profile: {e}")))?;
         write_text(&codex_config, &text)?;
     }
-    let codex_rules = pj(out_dir, ".codex/rules/sub.rules");
+    let codex_rules = pj(out_dir, &format!("{staging}/{STAGED_CODEX_RULES}"));
     makedirs(&dirname(&codex_rules))?;
     copyfile(&pj(&subnode, "codex.sub.rules"), &codex_rules)?;
-    produced.push(".codex/rules/sub.rules".into());
+    produced.push(format!("{staging}/{STAGED_CODEX_RULES}"));
 
     // 1.5) Agent Card structural validation
     let card = crate::agent_card::load_card(&card_path)?;

@@ -224,13 +224,17 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let out = pj(&tmp, "sub_provision");
     let r4: Res<()> = (|| {
         render_tree(ctx, &ph, &out, false, None, None)?;
+        let staged = permission_staging_dir(&g(&ph, "TOPOLOGY"))?;
+        let staged_settings = format!("{staged}/{STAGED_CLAUDE_SETTINGS}");
+        let staged_codex = format!("{staged}/{STAGED_CODEX_CONFIG}");
         let mut base_expect: Vec<String> = [
             "CLAUDE.md",
             "AGENTS.md",
             "Agent_Card.json",
-            ".claude/settings.local.json",
-            ".codex/config.toml",
-            ".codex/rules/sub.rules",
+            staged_settings.as_str(),
+            staged_codex.as_str(),
+            &format!("{staged}/{STAGED_CODEX_RULES}"),
+            &format!("{staged}/{STAGED_MANAGED_SETTINGS}"),
             ".claude/rules/comms.md",
             ".claude/schemas/task-report.schema.json",
             "campaigns/README.md",
@@ -252,7 +256,6 @@ fn body(ctx: &Ctx) -> Res<bool> {
             .filter(|p| !exists(&pj(&out, p)))
             .cloned()
             .collect();
-        let have = missing_art.is_empty();
         let rendered: Vec<String> = glob_names(&pj(&out, "docs"), Some("example.md"));
         let docs_ok = DOC_TYPES.iter().all(|d| rendered.iter().any(|r| r == d));
         if !docs_ok {
@@ -269,19 +272,27 @@ fn body(ctx: &Ctx) -> Res<bool> {
             "CLAUDE.md",
             "AGENTS.md",
             "Agent_Card.json",
-            ".claude/settings.local.json",
-            ".codex/config.toml",
+            staged_settings.as_str(),
+            staged_codex.as_str(),
         ] {
             leftover.extend(unrendered(&read_text(&pj(&out, p))?));
         }
         for p in [
             "Agent_Card.json",
-            ".claude/settings.local.json",
+            staged_settings.as_str(),
             ".claude/schemas/task-report.schema.json",
         ] {
             load_json(&pj(&out, p))?;
         }
-        let st = load_json(&pj(&out, ".claude/settings.local.json"))?;
+        // The overlay delivers this tree as is: an active permission path in it would bypass the human install.
+        missing_art.extend(
+            ACTIVE_PERMISSION_PATHS
+                .iter()
+                .filter(|p| exists(&pj(&out, p)))
+                .map(|p| format!("{p}(활성 경로 배달 금지)")),
+        );
+        let have = missing_art.is_empty();
+        let st = load_json(&pj(&out, &staged_settings))?;
         let allow = strs_at(&st, &["permissions", "allow"]);
         let deny = strs_at(&st, &["permissions", "deny"]);
         let has = |l: &[String], s: &str| l.iter().any(|x| x == s);
@@ -411,7 +422,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let (p, _) = phs(&d)?;
         let o = pj(&tmp, &format!("perm_{topo}"));
         render_tree(ctx, &p, &o, false, None, None)?;
-        let st = load_json(&pj(&o, ".claude/settings.local.json"))?;
+        let staged = permission_staging_dir(topo)?;
+        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
         let al = strs_at(&st, &["permissions", "allow"]);
         let dn = strs_at(&st, &["permissions", "deny"]);
         let ws = g(&p, "WORKSPACE_PATH");
@@ -427,7 +439,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
             .iter()
             .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
         let codex_text =
-            String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
+            String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
+                .into_owned();
         let codex = toml::loads(&codex_text)
             .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
         // R2: the A2A sub always carries its Codex profile; the ray-worker sub carries none.

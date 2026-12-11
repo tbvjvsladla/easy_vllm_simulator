@@ -45,7 +45,7 @@
 ## 2. ① parse (결정론)
 
 ```bash
-bash scripts/parse_model_config.sh <path> [--nas-root <manifest nas_model_path>] [--json] > parsed.json   # 컨테이너 경로(/app/models/...)면 --nas-root 필수(기본값 없음)
+bash .claude/skills/vllm-recipe-explorer/scripts/parse_model_config.sh <path> [--nas-root <manifest nas_model_path>] [--json] > parsed.json   # 컨테이너 경로(/app/models/...)면 --nas-root 필수(기본값 없음)
 ```
 
 - `/app/models/...` 입력은 `nas_host_root` 로 치환해 호스트 NAS 에서 읽는다.
@@ -69,8 +69,8 @@ bash scripts/parse_model_config.sh <path> [--nas-root <manifest nas_model_path>]
 ## 3. ①.5 모델카드 교차검증 (결정론 · serving 착수 전 필수 루틴)
 
 ```bash
-bash scripts/crosscheck_model_card.sh <path> [--hf-repo-id <org/name>] [--json]   # managed(로컬) — MISMATCH 시 비0 종료(게이트)
-bash scripts/crosscheck_model_card.sh --ephemeral-estimate --hf-repo-id <org/name> [--json]   # ephemeral(다운로드 전 사전추정)
+bash .claude/skills/vllm-recipe-explorer/scripts/crosscheck_model_card.sh <path> [--hf-repo-id <org/name>] [--json]   # managed(로컬) — MISMATCH 시 비0 종료(게이트)
+bash .claude/skills/vllm-recipe-explorer/scripts/crosscheck_model_card.sh --ephemeral-estimate --hf-repo-id <org/name> [--json]   # ephemeral(다운로드 전 사전추정)
 ```
 
 - **HF 원본 모델카드(번들 `README.md`) + `inference/requirements.txt` + config.json + safetensors dtype 실측**을 교차대조 →
@@ -106,7 +106,7 @@ bash scripts/crosscheck_model_card.sh --ephemeral-estimate --hf-repo-id <org/nam
 ## 5. ③ rank (결정론 하드게이트 + Judge) → 리포트 → ③.5 HITL
 
 ```bash
-bash scripts/recipe.sh estimate --config config.yaml --auto
+bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh estimate --config config.yaml --auto
 ```
 
 - 각 후보 → `estimate_vram.sh` 로 **`(weight_bytes/tp + KV_cache + overhead) / gpu_memory_utilization`** 추정.
@@ -122,7 +122,7 @@ bash scripts/recipe.sh estimate --config config.yaml --auto
 ## 6. ④ generate (결정론 3종 세트) + 되먹임 로그
 
 ```bash
-bash scripts/recipe.sh generate --config config.yaml --recipe-id r3
+bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config config.yaml --recipe-id r3
 ```
 
 - **출력 통로 = `output/<topology>/{configs,envs}/`**(compose 가 마운트하는 통로와 정합 — 결함#3, `testlog_26062422`).

@@ -348,7 +348,12 @@ pub fn run() -> i32 {
         );
         match (single, multi_out) {
             (Ok(single), Ok(multi_out)) => {
-                let raw = read(&Path::new(&single.out_dir).join(".codex/config.toml"));
+                let raw = read(&Path::new(&single.out_dir).join(format!(
+                    "{}/{}",
+                    crate::render_sub_env::permission_staging_dir("single")
+                        .unwrap_or_default(),
+                    crate::render_sub_env::STAGED_CODEX_CONFIG
+                )));
                 let cfg = toml::loads(&raw)
                     .map_err(|e| format!("{e:?}"))
                     .and_then(|t| flat(&t));

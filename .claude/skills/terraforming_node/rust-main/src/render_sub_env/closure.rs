@@ -143,6 +143,8 @@ pub fn repo_input_closure(repo: &str, crates: &[String], compile_only: &[String]
                         }
                     }
                     Site::MainOnly => {}
+                    // A human installs it on the node from the permission staging: neither delivered nor a repo input.
+                    Site::NodeInstalled => {}
                     Site::Plain => {
                         if runs
                             && is_path_shaped(&lit.text)

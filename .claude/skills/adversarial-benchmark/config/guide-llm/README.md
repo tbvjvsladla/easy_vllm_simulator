@@ -191,15 +191,15 @@ cp .claude/skills/adversarial-benchmark/config/guide-llm/default_preset.yaml out
 ### 4.3 검증과 실행
 
 ```bash
-S=.claude/skills/adversarial-benchmark/scripts
-bash $S/bench_preset.sh validate --preset cnn_preset          # 모양 검사 → OK 여야 한다
-bash $S/sweep_bench.sh <config> --topology <single|multi> --tool guidellm --preset cnn_preset --dry-run   # 명령만 확인
-bash $S/sweep_bench.sh <config> --topology <single|multi> --tool guidellm --preset cnn_preset \
+# 저장소 루트에서 전체 경로로 부른다(서브 권한 = `bash .claude/skills/*` 접두 · plan_26121207)
+bash .claude/skills/adversarial-benchmark/scripts/bench_preset.sh validate --preset cnn_preset          # 모양 검사 → OK 여야 한다
+bash .claude/skills/adversarial-benchmark/scripts/sweep_bench.sh <config> --topology <single|multi> --tool guidellm --preset cnn_preset --dry-run   # 명령만 확인
+bash .claude/skills/adversarial-benchmark/scripts/sweep_bench.sh <config> --topology <single|multi> --tool guidellm --preset cnn_preset \
      --backend <openai|openai-chat> --knob-reason backend=<근거> \
      --bench-budget-mib <N> --knob-reason bench_budget_mib=host_budget
 D=output/<topology>/benchlog/sweep_<config>
-bash $S/judge_bench.sh <config> --authority weak                 # 판정(권한은 사용자 HITL — 목표를 명시받았으면 explicit)
-bash $S/render_report.sh --sweep-index $D/sweep_index.json --verdict-json $D/verdict.json --roofline-json $D/roofline.json
+bash .claude/skills/adversarial-benchmark/scripts/judge_bench.sh <config> --authority weak                 # 판정(권한은 사용자 HITL — 목표를 명시받았으면 explicit)
+bash .claude/skills/adversarial-benchmark/scripts/render_report.sh --sweep-index $D/sweep_index.json --verdict-json $D/verdict.json --roofline-json $D/roofline.json
 ```
 
 - `validate` 가 거부하면 메시지가 어느 knob 의 어느 규칙인지 말한다. 실측에서 원본 sha256 이 다르면 측정을 시작하지 않는다.

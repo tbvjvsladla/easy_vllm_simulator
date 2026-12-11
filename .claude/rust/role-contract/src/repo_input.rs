@@ -19,6 +19,10 @@ pub enum Plane {
     Runtime,
     /// The main's alone: never delivered; the code reading it runs on the main or tolerates nothing on a sub.
     MainOnly,
+    /// Not a repository input on any node: a permission file a human installs on the node from the rendered
+    /// permission staging (plan_26121207 G3·G6). The sub render never places it, and the main's tracked file of the
+    /// same name (if any) is the main's own configuration, not what the sub reads.
+    NodeInstalled,
 }
 
 /// A repository-relative input file (or directory, ending in `/`) of the crate that declares it.
@@ -34,6 +38,9 @@ impl RepoInput {
     }
     pub const fn main_only(rel: &'static str) -> Self {
         RepoInput { rel, plane: Plane::MainOnly }
+    }
+    pub const fn node_installed(rel: &'static str) -> Self {
+        RepoInput { rel, plane: Plane::NodeInstalled }
     }
     /// The input under a repository root.
     pub fn at(&self, root: &Path) -> PathBuf {
@@ -140,6 +147,8 @@ pub enum Site {
     Runtime,
     /// `RepoInput::main_only("…")`.
     MainOnly,
+    /// `RepoInput::node_installed("…")`.
+    NodeInstalled,
     /// `include_str!("…")` / `include_bytes!("…")` (relative to the source file).
     Include,
     /// Any other literal.
@@ -329,6 +338,8 @@ fn site_before(b: &[u8], start: usize) -> Site {
         Site::Runtime
     } else if head.ends_with("RepoInput::main_only(") {
         Site::MainOnly
+    } else if head.ends_with("RepoInput::node_installed(") {
+        Site::NodeInstalled
     } else if head.ends_with("include_str!(") || head.ends_with("include_bytes!(") {
         Site::Include
     } else {
@@ -359,7 +370,7 @@ mod tests {
 
     #[test]
     fn literals_and_their_sites() {
-        let src = "// \"a/b.json\" in a comment\nconst A: RepoInput = RepoInput::runtime(\".claude/x/y.json\");\nconst B: RepoInput = RepoInput::main_only (\n  \".claude/z.json\");\nlet t = include_str!(\"../data/t.txt\");\nlet c = 'x'; fn f<'a>(s: &'a str) {}\nlet r = r#\"raw/\"path\"#; let p = \"plain/p.sh\"; /* \"no/no\" */\n";
+        let src = "// \"a/b.json\" in a comment\nconst A: RepoInput = RepoInput::runtime(\".claude/x/y.json\");\nconst B: RepoInput = RepoInput::main_only (\n  \".claude/z.json\");\nlet t = include_str!(\"../data/t.txt\");\nlet c = 'x'; fn f<'a>(s: &'a str) {}\nlet r = r#\"raw/\"path\"#; let p = \"plain/p.sh\"; /* \"no/no\" */\nconst N: RepoInput = RepoInput::node_installed(\"node/installed.toml\");\n";
         let v = scan(src);
         let got: Vec<(usize, &str, Site)> = v.iter().map(|l| (l.line, l.text.as_str(), l.site)).collect();
         assert_eq!(
@@ -370,6 +381,7 @@ mod tests {
                 (5, "../data/t.txt", Site::Include),
                 (7, "raw/\"path", Site::Plain),
                 (7, "plain/p.sh", Site::Plain),
+                (8, "node/installed.toml", Site::NodeInstalled),
             ]
         );
     }
