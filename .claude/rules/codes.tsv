@@ -476,6 +476,7 @@ terraforming_node	status	status	present	check_sub_hint_equip: 있음	fixed	-	.cl
 terraforming_node	status	status	not_required	check_sub_hint_equip: 필요 없음	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:415	-
 terraforming_node	status	status	present_violation	check_sub_hint_equip: 있으나 위반	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:435	-
 terraforming_node	status	status	violation	check_sub_hint_equip: 위반	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:912	-
+terraforming_node	status	status	not_registered	권한 카나리 native 프로브: 등록 regression-canary scratch 없음 — 프로브 미실행, 새 게이트 ✗(카드 역량 unknown · plan_26121207 Q14)	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs	-
 # ── 판정·상태값: upstream-version-watch
 upstream-version-watch	verdict	verdict	PASS	native self-test·검사 판정 통과	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/self_test.rs:107	-
 upstream-version-watch	verdict	verdict	FAIL	검사 판정 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs:236	-

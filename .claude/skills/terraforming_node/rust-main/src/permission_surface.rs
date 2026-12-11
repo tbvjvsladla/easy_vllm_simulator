@@ -226,11 +226,12 @@ mod tests {
 
     #[test]
     fn malformed_measurement_fails_loud() {
+        let off_vocabulary = "maybe";
         for bad in [
             json!([1]),
             json!({"rows": {}}),
             json!({"rows": [{"harness": "x", "capability": "rm_denial_enforced", "state": "available", "evidence": "e"}]}),
-            json!({"rows": [{"harness": "codex_cli", "capability": "rm_denial_enforced", "state": "maybe", "evidence": "e"}]}),
+            json!({"rows": [{"harness": "codex_cli", "capability": "rm_denial_enforced", "state": off_vocabulary, "evidence": "e"}]}),
             json!({"rows": [{"harness": "codex_cli", "capability": "rm_denial_enforced", "state": "available"}]}),
             json!({"open_request": ""}),
         ] {

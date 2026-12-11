@@ -18,6 +18,7 @@ pub mod bootstrap_canary;
 mod c22_permissions;
 pub mod library_access;
 pub mod provider_claude_code;
+pub mod native_probes;
 pub mod permission_surface;
 pub mod provider_codex_cli;
 pub mod registered_spaces;

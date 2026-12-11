@@ -54,3 +54,10 @@ options:
                         서브 러너 백엔드(생략 = anthropic). 러너를 바꿔 A2A 평면을 검증할 때 쓴다
   --invoke              조립 후 agent_control invoke 까지 실행한다(HITL 승인 뒤에만).
   --self-test
+  --record-surface VERIFIED_JSON
+                        plan_26121207 Q8-1: --verify-result 출력(native_probes 행)에서 판정 가능한 권한면 역량을
+                        output/<topology>/permission_surface_measured.json 에 병합한다(--provider 가 하네스 · 유일한 writer).
+                        다음 렌더가 Agent_Card 권한면 확장을 unknown → available/unavailable 로 바꾼다.
+  --evidence DOCS_PATH  그 카나리를 기록한 testlog(docs/ 아래 실재 파일) — 실측 행의 출처 포인터.
+  --open-request REQUEST_ID
+                        미해결 사람 설치 요청 id(캠페인 브리프의 unknown 역량 줄에 붙는다).
