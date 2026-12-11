@@ -6,6 +6,7 @@
 use super::cli::{real_main, Args};
 use super::core::*;
 use super::dispatch::*;
+use super::stored::StoredJson;
 use super::pv::{self, g, has, items, obj, py_repr, py_str, s, set, truthy, V};
 use crate::sysexit::{Exit, Res};
 use std::cell::RefCell;
@@ -92,6 +93,68 @@ fn handoff_args(td: &str, ctx: &str) -> Args {
         continue_: true,
         ..Default::default()
     }
+}
+
+/// plan_26121207 cell ④: the pre-send warning and the assignment-eligibility filter read the rendered card.
+fn self_test_permission_surface_gate(chk: &mut Chk) -> Res<()> {
+    use crate::permission_surface as ps;
+    let td = TempDir::new();
+    let root = td.0.display().to_string();
+    let lp = format!("{root}/ledger.json");
+    let a = Args {
+        repo_root: root.clone(),
+        context_id: Some("ctx-ps".into()),
+        topology: Some("single".into()),
+        manifest_path: format!("{root}/output/single/manifest.yaml"),
+        ..Default::default()
+    };
+    let kit = "tar xf kit.tar && mv out /srv/c/\nsetsid bash run.sh\nrm -rf /srv/c/kit";
+    let claude = obj(vec![("name", s("sonnet")), ("provider", s("claude_code"))]);
+    // No card rendered: rm and detached launch are unknown → not sent, ledger records it, exit 3.
+    let mut doc: StoredJson = pv::empty().into();
+    let rc = permission_surface_gate(&a, &mut doc, &lp, kit, &claude, "claude_code")?;
+    let ex = items(g(&doc, CAPABILITY_EXCLUSIONS));
+    chk.c(
+        rc == Some(3)
+            && ex.len() == 1
+            && items(g(&ex[0], "excluded")).len() == 2
+            && pv::is(g(&items(g(&ex[0], "excluded"))[0], "source"), ps::NO_CARD)
+            && !has(&doc, PENDING_SURFACE_WARNING),
+        "★적격 필터: 카드 없음 → rm·분리 기동 지시는 발송 ✗ · 원장 capability_exclusions · exit 3(회전 ✗)",
+    );
+    // Card with measured rows: Claude enforces the rm deny and runs detached launches → sent with the warning pending.
+    let measured = agent_runtime_support::serde_json::json!({"rows": [
+        {"harness": "claude_code", "capability": "rm_denial_enforced", "state": "available", "evidence": "docs/testlog/c.md"},
+        {"harness": "claude_code", "capability": "launch_detached", "state": "available", "evidence": "docs/testlog/c.md"},
+        {"harness": "codex_cli", "capability": "rm_denial_enforced", "state": "unavailable", "evidence": "docs/testlog/a17.md"}
+    ]});
+    let params = ps::derive(&measured).map_err(Exit::msg)?;
+    let card = agent_runtime_support::serde_json::json!({"capabilities": {"extensions": [{"uri": ps::EXT_URI, "params": params}]}});
+    std::fs::create_dir_all(format!("{root}/output/single/sub_provision")).unwrap();
+    std::fs::write(format!("{root}/output/single/sub_provision/Agent_Card.json"), card.to_string()).unwrap();
+    let mut doc2: StoredJson = pv::empty().into();
+    let rc2 = permission_surface_gate(&a, &mut doc2, &lp, kit, &claude, "claude_code")?;
+    chk.c(
+        rc2.is_none()
+            && py_str(g(&doc2, PENDING_SURFACE_WARNING)).contains("claude_code.rm_denial_enforced=available (출처: docs/testlog/c.md)")
+            && !has(&doc2, CAPABILITY_EXCLUSIONS),
+        "★발송 전 경고: 카드가 rm 거부 집행을 보이면 발송하되 경고(카드 출처 포함)를 attempt 로 넘긴다",
+    );
+    let codex = obj(vec![("name", s("codex")), ("provider", s("codex_cli"))]);
+    let mut doc3: StoredJson = pv::empty().into();
+    let rc3 = permission_surface_gate(&a, &mut doc3, &format!("{root}/ledger3.json"), "rm -r /srv/c/kit", &codex, "codex_cli")?;
+    chk.c(
+        rc3 == Some(3)
+            && pv::is(g(&items(g(&items(g(&doc3, CAPABILITY_EXCLUSIONS))[0], "excluded"))[0], "state"), "unavailable"),
+        "★적격 필터: Codex rm_denial_enforced=unavailable(A17 실측) → rm 지시는 Codex 에 배정되지 않는다",
+    );
+    let mut doc4: StoredJson = pv::empty().into();
+    chk.c(
+        permission_surface_gate(&a, &mut doc4, &lp, "health 를 확인하고 보고하라", &codex, "codex_cli")?.is_none()
+            && !has(&doc4, PENDING_SURFACE_WARNING),
+        "적격 필터: 역량이 필요 없는 지시는 그대로 간다(노드 전체 차단 ✗)",
+    );
+    Ok(())
 }
 
 fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
@@ -327,6 +390,7 @@ fn write(p: &str, t: &str) {
 pub fn self_test() -> Res<i32> {
     let mut chk = Chk { ok: true };
     self_test_handoff_reuse(&mut chk)?;
+    self_test_permission_surface_gate(&mut chk)?;
     let bud25 = declare(
         pv::i(25),
         pv::i(1800),

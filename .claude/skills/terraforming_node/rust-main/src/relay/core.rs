@@ -481,6 +481,11 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
     ]))
 }
 
+/// Ledger key: the pre-send warning relay printed for the dispatch about to be recorded (moved onto the attempt).
+pub const PENDING_SURFACE_WARNING: &str = "pending_permission_surface_warning";
+/// Ledger key: the assignment-eligibility exclusions of this context (plan_26121207 Q14 · counted by the resume brief).
+pub const CAPABILITY_EXCLUSIONS: &str = "capability_exclusions";
+
 /// The codex c22 executor's evidence signal when the sub's installed policy does not verify.
 pub const C22_PROVISIONING_SIGNAL: &str = "c22_provisioning_blocked";
 /// Recovery kind and ledger incident: the sub's installed permission surface is missing or differs from the staging.
@@ -2028,6 +2033,10 @@ pub fn record_attempt(
             },
         ),
     ]);
+    let warning = pv::pop(doc, PENDING_SURFACE_WARNING);
+    if truthy(&warning) {
+        set(&mut att, "permission_surface_warning", warning);
+    }
     let er = end_reason(&att);
     set(&mut att, "end_reason", s(er));
     if denial_signal(&att) && !truthy(g(&att, "denial_class")) {

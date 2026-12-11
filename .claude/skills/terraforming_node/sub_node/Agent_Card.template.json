@@ -35,6 +35,12 @@
           "tool_plane": {{ TOOL_PLANE_JSON }},
           "tool_plane_source": "{{ TOOL_PLANE_SOURCE }}"
         }
+      },
+      {
+        "uri": "urn:easy-vllm:ext:permission-surface:v1",
+        "description": "실효 권한면(plan_26121207 셀 ④). 렌더가 메인 output/<topology>/permission_surface_measured.json 에서 결정론 파생한다(손편집 ✗) — 실측 행이 없으면 unknown(설치 회수물 없음). 하네스별 역량 상태 available·unavailable·unknown·inactive 와 출처(surface_source declared|measured · source = 증거 포인터)를 싣는다. relay 배정 적격 필터·발송 전 경고와 캠페인 브리프가 이 값을 읽는다.",
+        "required": false,
+        "params": {{ PERMISSION_SURFACE_JSON }}
       }
     ]
   },

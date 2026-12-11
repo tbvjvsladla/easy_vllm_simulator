@@ -845,6 +845,9 @@ pub fn build_placeholders(
     for (k, v) in contract_placeholders(ctx, data, tracked)? {
         ph.insert(k, v);
     }
+    // No measurement read here: every capability is unknown until the render main reads the measurement file.
+    let unmeasured = crate::permission_surface::derive(&Value::Null).map_err(sys)?;
+    ph.insert(PERMISSION_SURFACE_PH.into(), unmeasured.to_string());
     let required = [
         "SUB_HOST",
         "MASTER_HOST",
@@ -1673,6 +1676,8 @@ fn load_json(path: &str) -> Res<OpenJson> {
 pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
 /// Placeholder carrying the sub's registered external spaces (one absolute path per line) into the render.
 pub const REGISTERED_SPACES_PH: &str = "SUB_REGISTERED_SPACES";
+/// Placeholder carrying the card's permission-surface extension params (JSON).
+pub const PERMISSION_SURFACE_PH: &str = "PERMISSION_SURFACE_JSON";
 /// JSON array item of the settings template that the registered directories replace (`additionalDirectories`).
 pub const REGISTERED_DIRS_SENTINEL: &str = "\"@SUB_REGISTERED_DIRS@\"";
 pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
@@ -2256,6 +2261,11 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     };
     let (mut ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
     // plan_26121207 G5: the main-manifest ledger of this sub's registered external spaces.
+    // plan_26121207 cell ④: the card's permission-surface extension, derived from the main's measurement file.
+    let measured = crate::permission_surface::load_measured(&ctx.repo, &topology)
+        .and_then(|m| crate::permission_surface::derive(&m))
+        .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+    ph.insert(PERMISSION_SURFACE_PH.into(), measured.to_string());
     let sub_node_id = map_str(&data.node("sub"), "node_id");
     if !sub_node_id.is_empty() {
         let spaces = crate::registered_spaces::load(&manifest, &sub_node_id)

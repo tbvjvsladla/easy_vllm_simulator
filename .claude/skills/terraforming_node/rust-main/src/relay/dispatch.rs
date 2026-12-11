@@ -1558,6 +1558,76 @@ fn save_runner_process(lp: &str, snapshot: &mut StoredJson, rec: &V) -> Res<V> {
     Ok(g(snapshot, "revision").clone())
 }
 
+/// The rendered card this main delivered to the sub of `topology` (`None` when it was never rendered).
+pub fn rendered_card(repo_root: &str, topology: &str) -> Option<agent_runtime_support::serde_json::Value> {
+    let path = format!("{repo_root}/output/{topology}/sub_provision/Agent_Card.json");
+    agent_runtime_support::serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// plan_26121207 cell ④: read the card's permission surface for this runner's harness. A deny-prefix instruction is sent
+/// with a warning as the first stdout line; an instruction needing a capability the card does not show as available is
+/// not sent to this harness (recorded in the ledger, exit 3). This is not a runner rotation.
+pub fn permission_surface_gate(
+    a: &Args,
+    doc: &mut StoredJson,
+    lp: &str,
+    task: &str,
+    runner: &V,
+    provider: &str,
+) -> Res<Option<i32>> {
+    use crate::permission_surface as ps;
+    let topology = a.topology.clone().unwrap_or_default();
+    let registered: Vec<String> = match crate::render_sub_env::parse_manifest(&a.manifest_path) {
+        Ok(man) => {
+            let node_id = crate::render_sub_env::map_str(&man.node("sub"), "node_id");
+            if node_id.is_empty() {
+                Vec::new()
+            } else {
+                crate::registered_spaces::load(&a.manifest_path, &node_id)
+                    .map_err(|e| Exit::msg(format!("[relay] STOP: {e}")))?
+                    .into_iter()
+                    .map(|s| s.path)
+                    .collect()
+            }
+        }
+        Err(_) => Vec::new(),
+    };
+    let needed = ps::needs(task, &registered);
+    if needed.is_empty() {
+        return Ok(None);
+    }
+    let card = rendered_card(&a.repo_root, &topology);
+    let params = card.as_ref().and_then(ps::card_params);
+    if let Some(w) = ps::warning(params, provider, &needed) {
+        println!("{w}");
+        set(doc, PENDING_SURFACE_WARNING, s(&w));
+    }
+    let excluded = ps::excluded(params, provider, &needed);
+    if excluded.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<V> = excluded
+        .iter()
+        .map(|(c, st, src)| obj(vec![("capability", s(c)), ("state", s(st)), ("source", s(src))]))
+        .collect();
+    let rec = obj(vec![
+        ("harness", s(provider)),
+        ("runner", g(runner, "name").clone()),
+        ("excluded", pv::list(rows)),
+        ("task_digest", s(&pv::sha256_hex(task.as_bytes()))),
+        ("recorded_utc", s(&utcnow())),
+    ]);
+    pv::pop(doc, PENDING_SURFACE_WARNING);
+    pv::append(pv::setdefault(doc, CAPABILITY_EXCLUSIONS, pv::list(vec![])), rec);
+    save_ledger(lp, doc)?;
+    let what: Vec<String> = excluded.iter().map(|(c, st, src)| format!("{c}={st}({src})")).collect();
+    println!(
+        "[relay] 적격 필터 배제: 이 지시는 {provider} 카드가 available 로 보이지 않는 역량을 요구한다 — {} · 발송 ✗ · 러너 회전 ✗ · 사람이 권한면 설치(카드 갱신) 또는 다른 하네스 배정을 정한다",
+        what.join(", ")
+    );
+    Ok(Some(3))
+}
+
 pub fn run_attempt_once(
     a: &mut Args,
     doc: &mut StoredJson,
@@ -1574,6 +1644,9 @@ pub fn run_attempt_once(
         ));
     }
     let provider = provider_of(runner);
+    if let Some(rc) = permission_surface_gate(a, doc, lp, task, runner, &provider)? {
+        return Ok(rc);
+    }
     let dispatch_id = pv::uuid4_hex();
     let mut bud = bud0.clone();
     if provider == "codex_cli" {

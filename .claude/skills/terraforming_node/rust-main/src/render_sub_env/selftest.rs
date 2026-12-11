@@ -1132,6 +1132,16 @@ fn body(ctx: &Ctx) -> Res<bool> {
         tf(hw_pointer)
     );
     ok &= c7b;
+    // (7c) permission-surface extension (plan_26121207 ④): derived, never hand-written; no measurement = all unknown.
+    let card_v: Value = agent_runtime_support::serde_json::from_str(&read_text(&pj(&out7s, "Agent_Card.json"))?)
+        .map_err(|e| Fail::Raise(Raised::new("ValueError", &e.to_string())))?;
+    let ps = crate::permission_surface::card_params(&card_v).cloned();
+    let unmeasured = crate::permission_surface::derive(&Value::Null).map_err(|e| Fail::Raise(Raised::new("ValueError", &e)))?;
+    let c7c = ps.as_ref() == Some(&unmeasured)
+        && crate::permission_surface::unknown_lines(ps.as_ref()).len()
+            == crate::permission_surface::HARNESSES.len() * crate::permission_surface::CAPABILITIES.len();
+    println!("  [{}] Agent_Card 권한면 확장: 결정론 파생 · 실측 없음 → 전 역량 unknown(설치 회수물 없음)", pf(c7c));
+    ok &= c7c;
 
     // (8) contract violation → fail-loud
     let mut data8 = parse_manifest(&mpath)?;
