@@ -61,8 +61,6 @@ usage() {
   --provision  allow missing remote work directory creation with --apply
   --c22-b      alias of --overlay-only that also pins the approved C22 source commit; the A2A sub
                render always carries the Codex sub profile, so no separate delivery path exists
-  --accept-codex-config SHA256  replace an installed sub .codex/config.toml that differs from the
-               render only after HITL ② reviewed the dry-run diff; SHA256 = the installed file's hash
   --hint-write-scopes  explicit observed/approved single-sub hint scope JSON for the renderer;
                relative paths use the caller's original CWD; never inferred from the main HOME
   --retire-residue  retire main-only residue the canonical render does NOT deliver for this
@@ -85,7 +83,6 @@ ORIGINAL_CWD="$(pwd)"
 GATE_MODE=""; HAVE_MODE=0
 MANIFEST_ARG=""; HAVE_MANIFEST=0
 MODE="dryrun"; PROVISION=0; BRANCH="multi"; OVERLAY_ONLY=0; C22_B=0
-ACCEPT_CODEX_CONFIG_SHA=""
 HINT_WRITE_SCOPES=""
 # 토폴로지-aware 은퇴(2026-09-11). **기본 미집행** — 잔재 삭제는 배달의 부수효과가 아니라
 #   사람이 숫자로 승인하는 별도 행위다(D5: 안내문이 분류를 잘못 말하면 가드가 있어도 사고가 난다).
@@ -103,10 +100,6 @@ while [ $# -gt 0 ]; do
         --overlay-only) OVERLAY_ONLY=1; shift ;;
         --provision) PROVISION=1; shift ;;
         --c22-b) C22_B=1; OVERLAY_ONLY=1; shift ;;
-        --accept-codex-config)
-            [ $# -ge 2 ] || { echo "[sync] FAIL: --accept-codex-config requires a SHA-256" >&2; exit 2; }
-            [[ $2 =~ ^[0-9a-f]{64}$ ]] || { echo "[sync] FAIL: --accept-codex-config takes a lowercase SHA-256" >&2; exit 2; }
-            ACCEPT_CODEX_CONFIG_SHA="$2"; shift 2 ;;
         --hint-write-scopes)
             [ $# -ge 2 ] || { echo "[sync] FAIL: --hint-write-scopes requires a path" >&2; exit 2; }
             [ -n "$2" ] || { echo "[sync] FAIL: empty hint scope path" >&2; exit 2; }
@@ -2361,51 +2354,10 @@ verify_destination_host_safety_modes() {
     return $fail
 }
 
-# Compare the installed sub .codex/config.toml with this render (plan_26120822_41_18 R3).
-# Delivery proceeds when the file is absent, byte-equal to the render, or the bare template the
-# overlay installed before the A2A render carried the Codex sub profile. Any other installed bytes
-# could be a sub-side change or an approved profile the render no longer reproduces, so the diff
-# is shown and apply stops until HITL ② accepts that exact installed hash (--accept-codex-config).
-# Pure decision (no I/O) so the check suite can run these exact bytes on fixtures.
-# $1=installed sha ("" = absent) $2=rendered sha $3=bare template sha $4=accepted sha $5=dry(0|1)
-# → absent | same | bare | accepted | review (dry only) | drift
-codex_config_verdict() {
-    if [ -z "$1" ]; then echo absent
-    elif [ "$1" = "$2" ]; then echo same
-    elif [ "$1" = "$3" ]; then echo bare
-    elif [ -n "$4" ] && [ "$1" = "$4" ]; then echo accepted
-    elif [ "$5" = "1" ]; then echo review
-    else echo drift
-    fi
-}
-# end codex_config_verdict
-
-assert_codex_sub_config() {  # $1=topology $2=dry → 0 deliver · 3 unreadable · 5 stop · 9 render
-    local t="$1" dry="$2" st rendered rendered_sha bare_sha installed verdict
-    st="$(staging_dir "$t")"; rendered="$st/.codex/config.toml"
-    [ -f "$rendered" ] || { echo "[sync] STOP(CODEX_SUB_CONFIG_RENDER): render has no .codex/config.toml" >&2; return 9; }
-    rendered_sha="$(sha256sum <"$rendered")"; rendered_sha="${rendered_sha%% *}"
-    bare_sha="$(sha256sum <"${SRC%/}/.claude/skills/terraforming_node/sub_node/codex.config.template.toml")"
-    bare_sha="${bare_sha%% *}"
-    verdict="$(codex_config_verdict "$INSTALLED_CODEX_SHA" "$rendered_sha" "$bare_sha" "$ACCEPT_CODEX_CONFIG_SHA" "$dry")"
-    case "$verdict" in
-        absent) echo "    Codex 설정: 서브에 없음 → 렌더본 신규 설치"; return 0 ;;
-        same) echo "    Codex 설정: 설치본 = 렌더본(바이트 불변)"; return 0 ;;
-    esac
-    installed="$(sub_run 'cat .codex/config.toml')" \
-        || { echo "[sync] STOP(CODEX_SUB_CONFIG_UNREADABLE): the installed sub Codex config could not be read" >&2; return 3; }
-    echo "    Codex 설정 diff(설치본 → 렌더본):"
-    diff -u --label installed --label rendered <(printf '%s\n' "$installed") "$rendered" | sed 's/^/      /' || true
-    case "$verdict" in
-        bare) echo "    Codex 설정: 설치본 = 프로필 없는 기본 템플릿 → 렌더본의 서브 프로필 추가"; return 0 ;;
-        accepted) echo "    Codex 설정: 설치본 SHA-256 $INSTALLED_CODEX_SHA 교체 승인됨(--accept-codex-config · HITL ②)"; return 0 ;;
-        review)
-            echo "    ⚠ Codex 설정: 설치본이 렌더본·기본 템플릿과 다르다 — 위 diff 를 HITL ② 로 검토한 뒤 --apply 에 --accept-codex-config $INSTALLED_CODEX_SHA 를 붙인다(없으면 --apply 거부)."
-            return 0 ;;
-    esac
-    echo "[sync] STOP(CODEX_SUB_CONFIG_DRIFT): installed sub .codex/config.toml (SHA-256 $INSTALLED_CODEX_SHA) differs from the render and the bare template; review the dry-run diff (HITL ②) and pass --accept-codex-config $INSTALLED_CODEX_SHA to replace it" >&2
-    return 5
-}
+# Permission surfaces (Claude settings.local · managed-settings · Codex config.toml · sub.rules) are rendered into
+# .claude/permission_staging/<topology>/ and delivered with the overlay; the overlay never writes their active paths.
+# A human connected to the sub installs them (plan_26121207 G3·G6·G9), so this script neither reads nor replaces
+# an installed permission file — the former HITL ② installed-hash path is retired with it.
 
 
 # Complete source-side preflight.  It is deliberately local/read-only with respect to the
@@ -2413,7 +2365,6 @@ assert_codex_sub_config() {  # $1=topology $2=dry → 0 deliver · 3 unreadable 
 preflight_topology() {  # $1=active topology
     local t="$1"
     render_topology "$t" || return 9
-    assert_codex_sub_config "$t" 0 || return $?
     assert_band2_top_gitignore_parity || return 9
     assert_band_classification "$t" || return 9
     assert_source_runner_modes "$t" || return 9
@@ -2442,21 +2393,6 @@ case "$_hg_rc" in
     *) echo "[sync] STOP(F6): 서브 .git 존재 여부 판독 불가(rc=$_hg_rc) — 모르는 상태에서 B0 를 발동하지 않는다." >&2
        echo "       확인: ssh_run '$SUB_HOST' \"ls -d '$SUB_WORK_DIR/.git'\"" >&2; exit 3 ;;
 esac
-# The overlay rewrites the sub .codex/config.toml. Record what is installed now; assert_codex_sub_config
-# compares it with each render before anything is delivered (plan_26120822_41_18 R3).
-INSTALLED_CODEX_SHA=""
-if [ "$HAS_GIT" = "1" ]; then
-    INSTALLED_CODEX_SHA="$(sub_run 'if [ ! -e .codex/config.toml ] && [ ! -L .codex/config.toml ]; then
-        printf absent
-    elif [ -f .codex/config.toml ] && [ ! -L .codex/config.toml ] && [ -r .codex/config.toml ]; then
-        set -o pipefail; sha256sum < .codex/config.toml | cut -d" " -f1
-    else
-        exit 3
-    fi')" || { echo "[sync] STOP(CODEX_SUB_CONFIG_UNREADABLE): the installed sub Codex config could not be read" >&2; exit 3; }
-    [ "$INSTALLED_CODEX_SHA" = "absent" ] && INSTALLED_CODEX_SHA=""
-    [ -z "$INSTALLED_CODEX_SHA" ] || [[ $INSTALLED_CODEX_SHA =~ ^[0-9a-f]{64}$ ]] \
-        || { echo "[sync] STOP(CODEX_SUB_CONFIG_UNREADABLE): unexpected hash output from the sub" >&2; exit 3; }
-fi
 if [ "$OVERLAY_ONLY" = "1" ] && [ "$HAS_GIT" = "0" ]; then
     echo "[sync] STOP(OVERLAY_ONLY_B0): --overlay-only requires an existing sub git; use the normal bootstrap path for a new sub." >&2
     exit 5
@@ -2507,7 +2443,7 @@ if [ "$MODE" = "dryrun" ]; then
             fi
             echo "  --- [$t] dirty 체크(fail-closed) → checkout → render → band단언 → rsync(빌드+오버레이) → [sync] 커밋 ---"
             render_topology "$t"
-            assert_codex_sub_config "$t" 1 || echo "  [$t] ⚠ Codex 설정 판독·렌더 실패(위 STOP) — --apply 시 배달 거부."
+            echo "  [$t] 권한면: .claude/permission_staging/$t/ 스테이징만 배달 · 활성 경로 설치는 사람(plan_26121207)"
             # 2026-08-13: parity 는 apply 경로(preflight_topology)에만 있었다 — dry-run 이 **HITL 미리보기**인데
             #   사람이 승인 판단을 내리는 화면에서 이 게이트가 보이지 않았다. 검증되지 않은 tripwire 는 없는
             #   것과 같다(같은 날 verify_distribution 의 존재-단언이 3주 부패를 은폐한 것과 동형).

@@ -8,17 +8,17 @@
 ```bash
 # 배선/수렴 검증(docker 없이): mock-profile 의 vllm_profile+functional 로 결정론 테스트.
 #   수렴 각인은 run_summary.json 에만 남는다(캠페인 밖 lockset 은 --lockset-out 없이는 덮어쓰지 않는다).
-bash scripts/recipe.sh simulate --config config.yaml --candidate lockset.json \
+bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh simulate --config config.yaml --candidate lockset.json \
   --dry-run --mock-profile mock.json --run-id 2026062122_1_qwen_sim
 
 # 실서빙(컨테이너 띄움): NAS 모델 존재 전제. 각인한 lockset 을 남길 자리를 --lockset-out 으로 준다.
 #   --image 는 필수다(기본값 없음 · 미지정이면 exit 2 — plan_26111708 B L1): 셀 env 의 IMAGE_TAG 또는 로컬 보유 이미지.
-bash scripts/recipe.sh simulate --config config.yaml --candidate lockset.json --lockset-out lockset.json \
+bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh simulate --config config.yaml --candidate lockset.json --lockset-out lockset.json \
   --image <IMAGE_TAG> --topic qwen36-27b
 
 # 캠페인 셀: 자리를 파생하고(campaign_init.sh --derive config|lockset --cell <id>) 셀 lockset 을 --candidate 로 주면
 #   --lockset-out 을 생략해도 수렴 각인(provenance=explorer-phase2 · *_source · trial_provenance)이 그 파일에 쓰인다.
-bash scripts/recipe.sh simulate --config "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive config --cell <id>)" \
+bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh simulate --config "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive config --cell <id>)" \
   --candidate "$(bash .claude/skills/terraforming_node/scripts/campaign_init.sh --derive lockset --cell <id>)" --image <IMAGE_TAG> --topic <id>
 ```
 

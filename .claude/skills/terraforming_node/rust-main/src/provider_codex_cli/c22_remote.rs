@@ -191,7 +191,8 @@ pub(super) fn command(
         policy
             .roots
             .iter()
-            .map(|root| format!("{workspace}/{root}")),
+            // A registered external space is already absolute (plan_26121207 G5).
+            .map(|root| if root.starts_with('/') { root.clone() } else { format!("{workspace}/{root}") }),
     );
     if live {
         let fresh_probe = get_text(request, "intent").as_deref() == Some("probe")

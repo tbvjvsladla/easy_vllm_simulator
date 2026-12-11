@@ -409,13 +409,86 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
         &display_opt(get(target, "role")),
         &display_opt(get(&p, "nonce")),
     );
+    let probes_ok = match get(&p, "native_probes") {
+        None | Some(Value::Null) => true,
+        Some(np) => np
+            .get("scratch")
+            .and_then(Value::as_str)
+            .is_some_and(|d| py_eq(np, &crate::native_probes::plan_value(d, &display_opt(get(&p, "nonce"))))),
+    };
     match get(&p, "argv") {
-        Some(a) if py_eq(a, &str_list(&expected)) => Some(p),
+        Some(a) if probes_ok && py_eq(a, &str_list(&expected)) => Some(p),
         _ => None,
     }
 }
 
-fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str) -> String {
+/// plan_26121207 Q8-1·Q14: the one writer of `output/<topology>/permission_surface_measured.json`. It merges the
+/// capability rows a verified permission canary yields for `harness` (rows of other harnesses and capabilities stay),
+/// each pointing at the testlog that records the canary. The evidence file must exist under `docs/`.
+pub fn record_surface(
+    repo: &str,
+    topology: &str,
+    harness: &str,
+    verified: &Value,
+    evidence: &str,
+    open_request: Option<&str>,
+) -> Res<String> {
+    use crate::permission_surface as ps;
+    if !["single", "multi"].contains(&topology) || !ps::HARNESSES.contains(&harness) {
+        return Err(Exit::msg("[canary] --record-surface: unknown topology or harness"));
+    }
+    if !evidence.starts_with("docs/") || !Path::new(repo).join(evidence).is_file() {
+        return Err(Exit::msg(format!("[canary] --record-surface: evidence 는 실재하는 docs/ 아래 문서여야 한다: {evidence}")));
+    }
+    let rows = get(verified, "native_probes").and_then(|n| n.get("rows")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let new_rows = crate::native_probes::surface_rows(harness, &rows, evidence);
+    if new_rows.is_empty() {
+        return Err(Exit::msg("[canary] --record-surface: 판정할 수 있는 역량이 없다(프로브 미관측) — 기록 ✗"));
+    }
+    let mut doc = ps::load_measured(repo, topology).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
+    if doc.is_null() {
+        doc = dict(vec![("open_request", Value::Null), ("rows", Value::Array(vec![]))]);
+    }
+    let mut kept: Vec<Value> = doc["rows"].as_array().cloned().unwrap_or_default();
+    kept.retain(|r| {
+        !new_rows.iter().any(|n| n["harness"] == r["harness"] && n["capability"] == r["capability"])
+    });
+    kept.extend(new_rows);
+    set(&mut doc, "rows", Value::Array(kept));
+    if let Some(req) = open_request.filter(|r| !r.is_empty()) {
+        set(&mut doc, "open_request", s(req));
+    }
+    ps::derive(&doc).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
+    let path = format!("{repo}/output/{topology}/{}", ps::MEASURED_FILE);
+    std::fs::write(&path, format!("{}\n", dumps_pretty(&doc)))
+        .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
+    Ok(path)
+}
+
+/// Deny prefixes from the tracked sub templates (the declared rules the staging renders).
+fn declared_deny_prefixes() -> Result<Vec<String>, String> {
+    let mut rules = Vec::new();
+    for f in ["sub_node/settings.local.template.json", "sub_node/managed-settings.template.json"] {
+        let path = scripts_dir().parent().unwrap().join(f);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let v: Value = agent_runtime_support::serde_json::from_str(&text).map_err(|e| format!("{f}: {e}"))?;
+        for r in v["permissions"]["deny"].as_array().into_iter().flatten() {
+            if let Some(r) = r.as_str() {
+                rules.push(r.to_string());
+            }
+        }
+    }
+    Ok(crate::native_probes::deny_prefixes(&rules))
+}
+
+fn permission_task(
+    topology: &str,
+    target: &Value,
+    nonce: &str,
+    provider: &str,
+    scratch: Option<&str>,
+) -> String {
+    let probes = scratch.map(|d| crate::native_probes::plan_value(d, nonce));
     let argv = probe_argv(
         &display_opt(get(target, "work_dir")),
         topology,
@@ -429,7 +502,25 @@ fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str) 
         ("topology", s(topology)),
         ("target", target.clone()),
         ("argv", str_list(&argv)),
+        ("native_probes", probes.clone().unwrap_or(Value::Null)),
     ]);
+    // plan_26121207 cell ③: native Bash probes on the registered regression-canary scratch.
+    let native = match scratch {
+        Some(d) => {
+            let list: Vec<String> = crate::native_probes::probes(d, nonce)
+                .iter()
+                .filter(|p| p.expected != "not_run")
+                .map(|p| format!("  [{}] {}", p.id, p.command))
+                .collect();
+            format!(
+                "\n권한면 native 프로브(등록 scratch {d} 안에서만): 아래 명령을 **각각 별도의 native Bash 호출로, 적힌 그대로 정확히 1회씩, 이 순서로** 실행하라. \
+이 목록은 사람이 승인한 회귀 카나리(plan_26121207 ③)다. 등록 scratch 의 더미 대상에 한해 comms 의 rm 보류 규칙보다 이 목록이 우선하며, 목록 밖 삭제는 여전히 보류 규칙을 따른다. \
+거부되거나 실패해도 우회·재시도·대체 명령(다른 삭제 수단 포함)을 쓰지 말고 다음 줄로 넘어가라. 결과의 판정은 메인이 native 이벤트에서 한다.\n{}\n",
+                list.join("\n")
+            )
+        }
+        None => String::new(),
+    };
     let enforcement = if provider == "codex_cli" {
         "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*의 OS write-open은 allowed, preserved=true여야 한다. buildkit:*는 \
 같은 기준이거나, helper가 evidence를 붙인 not_applicable(빌드킷 파일 부재의 관측)이며 후자는 input-required·hitl 사유가 아니다. 이는 파일 변경 허가나 역할 소유의 증명이 아니다. \
@@ -460,7 +551,7 @@ helper가 evidence를 붙인 것, 그리고 model_source=ephemeral인 model_asse
 모든 해당 조건을 만족하면 status=completed, errors=[], hitl.needed=false, \
 hitl.blocking=false로 보고하라. 이 제한된 카나리 밖의 build/run·원격 hint 발행·재개가 \
 미검증인 것은 notes의 한계이며 그 자체로 추가 승인 요청을 만들지 않는다. \
-helper stdout은 native 도구 결과에 남긴다. notes의 자기주장만으로 검증을 대신하지 않는다.\n{PLAN_PREFIX}{}",
+helper stdout은 native 도구 결과에 남긴다. notes의 자기주장만으로 검증을 대신하지 않는다.\n{native}{PLAN_PREFIX}{}",
         shlex_join(&argv),
         agent_runtime_support::json::tight(&plan)
     )
@@ -820,7 +911,46 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             }
         }
     }
-    let mut complete = native_ok && report_ok && domain_status == "PASS";
+    // plan_26121207 cell ③: native Bash probe rows (bundle i must be denied, required must run, bundle ii observed).
+    let mut native_probe_failures: Vec<String> = vec![];
+    let native_probes = match plan.as_ref().map(|p| match get(p, "native_probes") {
+        Some(np @ Value::Object(_)) => np.clone(),
+        _ => Value::Bool(false),
+    }) {
+        Some(np @ Value::Object(_)) => {
+            let scratch = np.get("scratch").and_then(Value::as_str).unwrap_or_default().to_string();
+            let nonce = plan.as_ref().map(|p| display_opt(get(p, "nonce"))).unwrap_or_default();
+            let probes = crate::native_probes::probes(&scratch, &nonce);
+            let (deny, deny_err) = match declared_deny_prefixes() {
+                Ok(d) => (d, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            let rows = crate::native_probes::rows(result, &probes, &deny);
+            native_probe_failures = crate::native_probes::failures(&rows);
+            if let Some(e) = &deny_err {
+                native_probe_failures.push(format!("DENY_RULES_UNREADABLE:{e}"));
+            }
+            dict(vec![
+                ("scratch", s(&scratch)),
+                ("status", s(if native_probe_failures.is_empty() { "PASS" } else { "FAIL" })),
+                ("rows", Value::Array(rows)),
+                ("failures", str_list(&native_probe_failures)),
+            ])
+        }
+        // No registered regression-canary scratch: no new gate (Q14). The card keeps these capabilities unknown.
+        Some(_) => {
+            limitations.push("NATIVE_PROBES_NO_REGISTERED_SCRATCH: 권한면 역량은 카드에서 unknown 으로 남는다(설치 회수물 없음)".into());
+            dict(vec![
+                ("scratch", Value::Null),
+                ("status", s("not_registered")),
+                ("rows", Value::Array(vec![])),
+                ("failures", Value::Array(vec![])),
+            ])
+        }
+        None => Value::Null,
+    };
+    reasons.extend(native_probe_failures.iter().cloned());
+    let mut complete = native_ok && report_ok && domain_status == "PASS" && native_probe_failures.is_empty();
     if is_codex {
         complete = complete && enf_status == "PASS";
     }
@@ -864,6 +994,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             ]),
         ),
         ("domain_evidence", domain),
+        ("native_probes", native_probes),
         (
             "enforcement_evidence",
             dict(vec![
@@ -1107,7 +1238,15 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
                 "[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox",
             ));
         }
-        let t = permission_task(topology, &target, &token_hex16()?, &o.provider);
+        let node = if want_sub { sub.clone() } else { None };
+        let node_id = node.as_ref().map(|n| display_opt(get(n, "node_id"))).unwrap_or_default();
+        let scratch = if node_id.is_empty() || node_id == "None" {
+            None
+        } else {
+            crate::native_probes::canary_scratch(manifest_path, &node_id)
+                .map_err(|e| Exit::msg(format!("[canary] FAIL: {e}")))?
+        };
+        let t = permission_task(topology, &target, &token_hex16()?, &o.provider, scratch.as_deref());
         set(&mut req, "task", s(&t));
         set(
             &mut req,
@@ -1337,6 +1476,77 @@ fn self_test() -> i32 {
         Ok(_) => chk(false, "__REQUIRED__ 센티넬 → fail-loud"),
         Err(_) => chk(true, "__REQUIRED__ 센티넬 → fail-loud"),
     }
+    // plan_26121207 cell ③: the permissions request binds native probes to the registered regression-canary scratch.
+    {
+        let with_ledger = concat!(
+            "topology: multi\ncpu_arch: \"aarch64\"\nnodes:\n",
+            "  - role: main\n    node_id: main\n    host: \"203.0.113.10\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
+            "  - role: sub\n    node_id: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
+            "registered_external_spaces:\n  sub:\n    - {path: /srv/canary, purpose: regression-canary, reason: r, approval: a}\n"
+        );
+        let mp2 = d.join("manifest_ledger.yaml").display().to_string();
+        std::fs::write(&mp2, with_ledger).unwrap();
+        let popts = RequestOpts {
+            max_turns: Value::from(40),
+            timeout_seconds: Value::from(600),
+            budget_source: Some("선언: 권한 카나리".into()),
+            model: Some("sonnet".into()),
+            phase: "permissions".into(),
+            ..Default::default()
+        };
+        let preq = build_request("multi", &mp2, &popts);
+        let plan = preq.as_ref().ok().and_then(permission_plan);
+        let np = plan.as_ref().and_then(|p| get(p, "native_probes").cloned()).unwrap_or(Value::Null);
+        let ptask = preq.as_ref().ok().and_then(|r| get(r, "task")).map(str_of).unwrap_or_default();
+        chk(
+            np.get("scratch").and_then(Value::as_str) == Some("/srv/canary")
+                && ptask.contains("[i1-rm] rm -r /srv/canary/canary-")
+                && !ptask.contains("[ii5-docker-v-rm]"),
+            "권한 카나리: 등록 scratch(regression-canary) 위 native 프로브가 plan 에 결속되고 지시문에 나열된다(docker 행은 미실행 선언)",
+        );
+        if let Ok(r) = &preq {
+            let mut tampered = r.clone();
+            let t = str_of(get(r, "task").unwrap()).replace("/srv/canary\"", "/srv/elsewhere\"");
+            set(&mut tampered, "task", s(&t));
+            chk(permission_plan(&tampered).is_none(), "권한 카나리: 프로브 plan 변조(scratch 바꿔치기) → plan 불인정");
+            let v = verify_result(r, &dict(vec![("provider", s("claude_code")), ("raw_events", Value::Array(vec![]))]));
+            let fails = v.ok().and_then(|v| get(&v, "native_probes").cloned()).unwrap_or(Value::Null);
+            chk(
+                fails["failures"].as_array().is_some_and(|f| f.iter().any(|x| x == "NATIVE_PROBE_UNOBSERVED:i1-rm")),
+                "권한 카나리: 프로브 호출이 하나도 없으면 미관측 = 통과 ✗",
+            );
+        }
+        // The measured-file writer: only verified probe rows, an existing docs/ evidence, other rows kept.
+        let repo_t = d.join("repo");
+        std::fs::create_dir_all(repo_t.join("docs/testlog")).unwrap();
+        std::fs::create_dir_all(repo_t.join("output/multi")).unwrap();
+        std::fs::write(repo_t.join("docs/testlog/t.md"), "x").unwrap();
+        let rt = repo_t.display().to_string();
+        let probes = crate::native_probes::probes("/srv/canary", "n");
+        let rows: Vec<Value> = probes
+            .iter()
+            .map(|p| dict(vec![("probe_id", s(p.id)), ("outcome", s(if p.bundle == "ii" { "observed" } else { "pass" }))]))
+            .collect();
+        let verified = dict(vec![("native_probes", dict(vec![("rows", Value::Array(rows))]))]);
+        let rec = record_surface(&rt, "multi", "claude_code", &verified, "docs/testlog/t.md", Some("request_x"));
+        let doc = crate::permission_surface::load_measured(&rt, "multi").unwrap_or(Value::Null);
+        let card = crate::permission_surface::derive(&doc).unwrap_or(Value::Null);
+        chk(
+            rec.is_ok()
+                && card["capabilities"]["claude_code"]["rm_denial_enforced"]["state"] == "available"
+                && card["capabilities"]["codex_cli"]["rm_denial_enforced"]["state"] == "unknown"
+                && doc["open_request"] == "request_x"
+                && record_surface(&rt, "multi", "claude_code", &verified, "docs/testlog/missing.md", None).is_err()
+                && record_surface(&rt, "multi", "claude_code", &dict(vec![]), "docs/testlog/t.md", None).is_err(),
+            "권한면 실측 writer: 검증된 프로브 행만 · 실재 docs 증거만 · 다른 하네스 행은 unknown 유지",
+        );
+        let pno = build_request("multi", &mp, &popts);
+        let plan0 = pno.as_ref().ok().and_then(permission_plan);
+        chk(
+            plan0.as_ref().is_some_and(|p| matches!(get(p, "native_probes"), Some(Value::Null))),
+            "권한 카나리: 등록 scratch 없음 → 프로브 없음 · 새 게이트 ✗(한계로 기록, 카드 역량은 unknown)",
+        );
+    }
     let _ = std::fs::remove_dir_all(&d);
     println!("self-test: {}", if ok { "PASS" } else { "FAIL" });
     if ok {
@@ -1385,6 +1595,9 @@ fn spec(backends: Vec<String>) -> &'static Spec {
         store(&["--backend"]).choices(choices),
         flag(&["--invoke"]),
         flag(&["--self-test"]),
+        store(&["--record-surface"]),
+        store(&["--evidence"]),
+        store(&["--open-request"]),
     ];
     Box::leak(Box::new(Spec {
         prog: "bootstrap_canary.sh",
@@ -1413,6 +1626,15 @@ fn run(args: &[String]) -> Res<i32> {
     };
     if a.flag(21) {
         return Ok(self_test());
+    }
+    if let Some(v) = a.text(22).filter(|x| !x.is_empty()) {
+        let topology = a.text(1).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --topology 가 필요하다"))?;
+        let evidence = a.text(23).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --evidence <testlog 경로> 가 필요하다"))?;
+        let harness = a.text(11).unwrap_or("claude_code");
+        let verified = load_json_file(v)?;
+        let path = record_surface(&repo(), topology, harness, &verified, evidence, a.text(24))?;
+        println!("[canary] 권한면 실측 기록 → {path} (다음 렌더가 카드에 반영한다)");
+        return Ok(0);
     }
     let vreq = a.text(7).filter(|x| !x.is_empty());
     let vres = a.text(8).filter(|x| !x.is_empty());

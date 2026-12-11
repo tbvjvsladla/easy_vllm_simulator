@@ -143,6 +143,7 @@ Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/ru
 
 ### 2.7.10 Agent_Card v2 (A2A 1.0.1) · 서브 manifest
 → `references/install/sub_agent_env.md`. 카드는 **unsigned** capability metadata 다.
+서브 권한면(스테이징→사람 설치 · drift 자기검사 · 카드 권한면 확장)은 `references/install/harness_environment.md` §서브 권한면 사람 설치.
 
 ### 2.7.11 러너 사다리 — A2A 위임의 **실행자 축**과 회전
 → `references/orchestration/a2a_relay.md`. 회전은 러너 평면 실패에서만 · 예산 사건 ✗ · 한 바퀴 소진 = 차단성 HITL.

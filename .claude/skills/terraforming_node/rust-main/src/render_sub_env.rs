@@ -845,6 +845,9 @@ pub fn build_placeholders(
     for (k, v) in contract_placeholders(ctx, data, tracked)? {
         ph.insert(k, v);
     }
+    // No measurement read here: every capability is unknown until the render main reads the measurement file.
+    let unmeasured = crate::permission_surface::derive(&Value::Null).map_err(sys)?;
+    ph.insert(PERMISSION_SURFACE_PH.into(), unmeasured.to_string());
     let required = [
         "SUB_HOST",
         "MASTER_HOST",
@@ -1667,6 +1670,33 @@ fn load_json(path: &str) -> Res<OpenJson> {
 }
 
 /// `render_tree(ph, out_dir, copy_runtime_block, tracked_list, hint_write_scopes)`.
+/// Root of the human-install staging for one topology's permission surfaces (plan_26121207 G3·G9).
+/// The single shared physical sub keeps one staging per topology; the overlay is additive, so the
+/// other topology's staging survives a delivery.
+pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
+/// Placeholder carrying the sub's registered external spaces (one absolute path per line) into the render.
+pub const REGISTERED_SPACES_PH: &str = "SUB_REGISTERED_SPACES";
+/// Placeholder carrying the card's permission-surface extension params (JSON).
+pub const PERMISSION_SURFACE_PH: &str = "PERMISSION_SURFACE_JSON";
+/// JSON array item of the settings template that the registered directories replace (`additionalDirectories`).
+pub const REGISTERED_DIRS_SENTINEL: &str = "\"@SUB_REGISTERED_DIRS@\"";
+pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
+pub const STAGED_MANAGED_SETTINGS: &str = "managed-settings.json";
+pub const STAGED_CODEX_CONFIG: &str = "codex/config.toml";
+pub const STAGED_CODEX_RULES: &str = "codex/rules/sub.rules";
+/// Active permission paths the overlay must never write; a human installs them from the staging.
+pub const ACTIVE_PERMISSION_PATHS: [&str; 3] =
+    [".claude/settings.local.json", ".codex/config.toml", ".codex/rules/sub.rules"];
+
+pub fn permission_staging_dir(topology: &str) -> Res<String> {
+    match topology {
+        "single" | "multi" => Ok(format!("{PERMISSION_STAGING_ROOT}/{topology}")),
+        other => Err(sys(format!(
+            "[render] FAIL: permission staging needs topology single|multi, got {other:?}"
+        ))),
+    }
+}
+
 pub fn render_tree(
     ctx: &Ctx,
     ph: &Ph,
@@ -1687,15 +1717,29 @@ pub fn render_tree(
     let mut produced: Vec<String> = vec![];
     let sub_mode = ph.get("SUB_MODE").cloned().unwrap_or_default();
     let subnode = ctx.subnode_dir();
+    let registered = crate::registered_spaces::decode(
+        ph.get(REGISTERED_SPACES_PH).map(String::as_str).unwrap_or_default(),
+    );
 
     let render_file =
         |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
             let mut raw = read_text(&pj(&subnode, tmpl))?;
             if raw.contains(crate::sub_write_roots::CLAUDE_SENTINEL) {
                 let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
-                let items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
+                let mut items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
                     .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+                // The registered external spaces only add rules (plan_26121207 G5).
+                for rule in crate::registered_spaces::claude_allow_items(&registered) {
+                    items.push_str(&format!(",\n      {}", crate::pyhelp::dumps_unicode(&Value::String(rule))));
+                }
                 raw = raw.replace(crate::sub_write_roots::CLAUDE_SENTINEL, &items);
+            }
+            if raw.contains(REGISTERED_DIRS_SENTINEL) {
+                let dirs: Vec<String> = registered
+                    .iter()
+                    .map(|s| crate::pyhelp::dumps_unicode(&Value::String(s.path.clone())))
+                    .collect();
+                raw = raw.replace(REGISTERED_DIRS_SENTINEL, &dirs.join(", "));
             }
             if kind == "md" || kind == "toml" {
                 raw = textre::strip_template_header(&raw);
@@ -1748,15 +1792,25 @@ pub fn render_tree(
     // The A2A_IDENTITY_PROOF_FAIL_CLOSED.C4 negative control matches this call.
     #[rustfmt::skip]
     let card_path = render_file("Agent_Card.template.json", "Agent_Card.json", "json", &mut produced)?;
+    // Permission surfaces go to the per-topology install staging, never to the active paths: a human
+    // connected to the sub installs them (plan_26121207 G3·G6·G9). Agents render, diff and judge only.
+    let topology_for_staging = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
+    let staging = permission_staging_dir(topology_for_staging)?;
     render_file(
         "settings.local.template.json",
-        ".claude/settings.local.json",
+        &format!("{staging}/{STAGED_CLAUDE_SETTINGS}"),
+        "json",
+        &mut produced,
+    )?;
+    render_file(
+        "managed-settings.template.json",
+        &format!("{staging}/{STAGED_MANAGED_SETTINGS}"),
         "json",
         &mut produced,
     )?;
     let codex_config = render_file(
         "codex.config.template.toml",
-        ".codex/config.toml",
+        &format!("{staging}/{STAGED_CODEX_CONFIG}"),
         "toml",
         &mut produced,
     )?;
@@ -1767,16 +1821,17 @@ pub fn render_tree(
             .get("WORKSPACE_PATH")
             .map(String::as_str)
             .unwrap_or_default();
-        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology)
+        let extra: Vec<String> = registered.iter().map(|s| s.path.clone()).collect();
+        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology, &extra)
             .map_err(|e| sys(format!("[render] FAIL: Codex sub profile — {e}")))?;
         let text = read_text(&codex_config)? + &profile;
         toml::loads(&text).map_err(|e| sys(format!("[render] Codex sub profile: {e}")))?;
         write_text(&codex_config, &text)?;
     }
-    let codex_rules = pj(out_dir, ".codex/rules/sub.rules");
+    let codex_rules = pj(out_dir, &format!("{staging}/{STAGED_CODEX_RULES}"));
     makedirs(&dirname(&codex_rules))?;
     copyfile(&pj(&subnode, "codex.sub.rules"), &codex_rules)?;
-    produced.push(".codex/rules/sub.rules".into());
+    produced.push(format!("{staging}/{STAGED_CODEX_RULES}"));
 
     // 1.5) Agent Card structural validation
     let card = crate::agent_card::load_card(&card_path)?;
@@ -2204,7 +2259,19 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         }
         None => None,
     };
-    let (ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
+    let (mut ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
+    // plan_26121207 G5: the main-manifest ledger of this sub's registered external spaces.
+    // plan_26121207 cell ④: the card's permission-surface extension, derived from the main's measurement file.
+    let measured = crate::permission_surface::load_measured(&ctx.repo, &topology)
+        .and_then(|m| crate::permission_surface::derive(&m))
+        .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+    ph.insert(PERMISSION_SURFACE_PH.into(), measured.to_string());
+    let sub_node_id = map_str(&data.node("sub"), "node_id");
+    if !sub_node_id.is_empty() {
+        let spaces = crate::registered_spaces::load(&manifest, &sub_node_id)
+            .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+        ph.insert(REGISTERED_SPACES_PH.into(), crate::registered_spaces::encode(&spaces));
+    }
     if !missing.is_empty() {
         eprintln!(
             "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",

@@ -4224,6 +4224,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             py_list_repr(&kinds)
         }
     ));
+    l.push(capability_exclusion_line(&base));
     l.push(format!(
         "- relay_summary: {}",
         if kinds.iter().any(|k| k == "relay_summary") {
@@ -4474,6 +4475,78 @@ fn last_ref(f: &Fold) -> Record {
         .and_then(dict_of)
         .and_then(|d| d.field("ref").cloned())
         .unwrap_or(Record::Null)
+}
+
+/// plan_26121207 Q14·Q15: the permission surface on the rendered sub card is read here, never re-derived (the render
+/// owns the derivation, `terraforming_node` `permission_surface.rs`). The vocabulary comes from the card itself.
+const PERMISSION_SURFACE_EXT: &str = "urn:easy-vllm:ext:permission-surface:v1";
+
+/// Brief lines for every `unknown` capability on the rendered sub cards, each with the open install request id.
+fn permission_surface_unknown_lines(ctx: &Ctx) -> Vec<String> {
+    let mut out = Vec::new();
+    for topology in ["single", "multi"] {
+        let path = ctx.root.join("output").join(topology).join("sub_provision").join("Agent_Card.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let card: Value = match agent_runtime_support::serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                out.push(format!("권한면 {topology}: 카드가 JSON 이 아니다 — 역량 판정 불가"));
+                continue;
+            }
+        };
+        let params = card["capabilities"]["extensions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|e| e["uri"] == PERMISSION_SURFACE_EXT))
+            .map(|e| &e["params"]);
+        let Some(params) = params else {
+            out.push(format!("권한면 {topology}: 카드에 권한면 확장 없음(재렌더 필요) — 전 역량 unknown"));
+            continue;
+        };
+        let request = params["open_request"].as_str().unwrap_or("요청 미발행");
+        if let Some(harnesses) = params["capabilities"].as_object() {
+            for (h, caps) in harnesses {
+                for (c, v) in caps.as_object().into_iter().flatten() {
+                    if v["state"] == "unknown" {
+                        let src = v["source"].as_str().unwrap_or("-");
+                        out.push(format!("권한면 {topology}: {h}.{c}=unknown ({src}) · 설치 요청 {request}"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `역량별 제외 N건`: the relay assignment-eligibility exclusions recorded in this campaign's relay ledgers (Q15).
+fn capability_exclusion_line(base: &Path) -> String {
+    let mut by_cap: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total = 0usize;
+    if let Ok(dir) = std::fs::read_dir(base.join("relay")) {
+        for entry in dir.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let Ok(doc) = agent_runtime_support::serde_json::from_str::<Value>(&text) else { continue };
+            for rec in doc["capability_exclusions"].as_array().into_iter().flatten() {
+                total += 1;
+                for row in rec["excluded"].as_array().into_iter().flatten() {
+                    if let Some(c) = row["capability"].as_str() {
+                        *by_cap.entry(c.to_string()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    let detail: Vec<String> = by_cap.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    if detail.is_empty() {
+        format!("- 역량별 제외 {total}건")
+    } else {
+        format!("- 역량별 제외 {total}건 ({})", detail.join(" · "))
+    }
 }
 
 fn print_messages(io: &mut Sinks<'_>, mode: &str, messages: &[String]) {
@@ -7880,6 +7953,9 @@ fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         None => format!("{plain}{tail}"),
     };
     io.say(&format!("[campaign_init] {mode} {message}"));
+    for line in permission_surface_unknown_lines(ctx) {
+        io.say(&format!("[campaign_init] {mode} {line}"));
+    }
     Ok(0)
 }
 
@@ -8846,7 +8922,8 @@ fn op_init(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             }
         }
     }
-    let messages = open_campaign(ctx, args, &new_id, plan_ref, dispositions)?;
+    let mut messages = open_campaign(ctx, args, &new_id, plan_ref, dispositions)?;
+    messages.extend(permission_surface_unknown_lines(ctx));
     print_messages(io, mode, &messages);
     Ok(0)
 }
@@ -9755,5 +9832,51 @@ pub fn run(ctx: &Ctx, argv: &[String], io: &mut Sinks<'_>) -> Outcome {
     match run_argv(ctx, argv, io) {
         Next::Done(status) => Outcome::Done(status),
         Next::Active | Next::Derive { .. } => Outcome::Fallback,
+    }
+}
+
+#[cfg(test)]
+mod permission_surface_brief_tests {
+    use super::*;
+
+    fn tmp() -> PathBuf {
+        let p = std::env::temp_dir().join(format!("ps-brief-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn unknown_capabilities_and_exclusion_count_come_from_card_and_ledgers() {
+        let root = tmp();
+        let ctx = Ctx { root: root.clone() };
+        assert!(permission_surface_unknown_lines(&ctx).is_empty(), "no rendered card, nothing to list");
+        let card = json!({"capabilities": {"extensions": [{"uri": PERMISSION_SURFACE_EXT, "params": {
+            "open_request": null,
+            "capabilities": {"codex_cli": {
+                "rm_denial_enforced": {"state": "unknown", "source": "설치 회수물 없음"},
+                "launch_detached": {"state": "available", "source": "docs/testlog/t.md"}
+            }}
+        }}]}});
+        let dir = root.join("output/single/sub_provision");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Agent_Card.json"), card.to_string()).unwrap();
+        assert_eq!(
+            permission_surface_unknown_lines(&ctx),
+            vec!["권한면 single: codex_cli.rm_denial_enforced=unknown (설치 회수물 없음) · 설치 요청 요청 미발행".to_string()]
+        );
+        let base = root.join("campaigns/c1");
+        std::fs::create_dir_all(base.join("relay")).unwrap();
+        assert_eq!(capability_exclusion_line(&base), "- 역량별 제외 0건");
+        let ledger = json!({"capability_exclusions": [
+            {"excluded": [{"capability": "rm_denial_enforced"}, {"capability": "launch_detached"}]},
+            {"excluded": [{"capability": "rm_denial_enforced"}]}
+        ]});
+        std::fs::write(base.join("relay/ctx.json"), ledger.to_string()).unwrap();
+        assert_eq!(
+            capability_exclusion_line(&base),
+            "- 역량별 제외 2건 (launch_detached 1 · rm_denial_enforced 2)"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

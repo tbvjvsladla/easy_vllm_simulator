@@ -457,6 +457,10 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
             && !pv::is_true(g(att, "execution_started")))
     {
         return None;
+    } else if codex && is(g(evidence, "signal"), C22_PROVISIONING_SIGNAL) {
+        // plan_26121207 Q12: the installed permission surface is not what the render staged. A human installs it;
+        // no runner rotation fixes it.
+        PROVISIONING_MISSING
     } else if codex {
         "control_failure"
     } else {
@@ -476,6 +480,299 @@ pub fn recovery_requirement(att: &V) -> Option<V> {
         ("explicit_resume_required", V::Bool(true)),
     ]))
 }
+
+/// Ledger key: the optional structured steps of the context's instruction (plan_26121207 Q5 · cell ⑥).
+pub const STEPS_KEY: &str = "steps";
+/// The single implicit step of a prose instruction.
+pub const PROSE_STEP: &str = "task";
+/// Ledger incidents: a held step the instruction never declared, and a held set that is not the declared closure.
+pub const HELD_STEP_UNKNOWN: &str = "held_step_unknown";
+pub const HELD_CLOSURE_MISMATCH: &str = "held_closure_mismatch";
+
+/// Validate a structured step list: `[{step_id, instruction, depends_on?: [earlier ids], predicate?: {path, expect}}]`.
+/// Ids are unique and a step depends only on steps declared before it (no cycles by construction).
+pub fn parse_steps(v: &V) -> Result<V, String> {
+    let list = v.as_array().ok_or("steps must be a list")?;
+    if list.is_empty() {
+        return Err("steps must not be empty".into());
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for (i, st) in list.iter().enumerate() {
+        let id = st.get("step_id").and_then(V::as_str).unwrap_or("").trim().to_string();
+        let ins = st.get("instruction").and_then(V::as_str).unwrap_or("").trim().to_string();
+        if id.is_empty() || ins.is_empty() || id == PROSE_STEP {
+            return Err(format!("steps[{i}] needs a step_id (not '{PROSE_STEP}') and an instruction"));
+        }
+        if seen.contains(&id) {
+            return Err(format!("steps[{i}].step_id repeats: {id}"));
+        }
+        let mut deps = Vec::new();
+        for d in st.get("depends_on").and_then(V::as_array).into_iter().flatten() {
+            let d = d.as_str().unwrap_or("");
+            if !seen.iter().any(|x| x == d) {
+                return Err(format!("steps[{i}].depends_on names {d:?}, which is not an earlier step"));
+            }
+            deps.push(s(d));
+        }
+        let mut row = obj(vec![("step_id", s(&id)), ("instruction", s(&ins)), ("depends_on", pv::list(deps))]);
+        match st.get("predicate") {
+            None | Some(V::Null) => {}
+            Some(p) => {
+                let path = p.get("path").and_then(V::as_str).unwrap_or("");
+                let expect = p.get("expect").and_then(V::as_str).unwrap_or("");
+                if !path.starts_with('/') || !matches!(expect, "present" | "absent") {
+                    return Err(format!("steps[{i}].predicate needs an absolute path and expect present|absent"));
+                }
+                set(&mut row, "predicate", obj(vec![("path", s(path)), ("expect", s(expect))]));
+            }
+        }
+        seen.push(id);
+        out.push(row);
+    }
+    Ok(pv::list(out))
+}
+
+/// The instruction section that declares the steps to the sub.
+pub fn steps_section(steps: &V) -> String {
+    let mut t = String::from(
+        "\n## 단계 선언 (plan_26121207 Q5)\n삭제 계열 단계가 거부되면 그 단계와 그 단계에 **의존한다고 선언된** 단계만 보류하고(held_steps · step_id 는 아래 id) 나머지는 수행한다. 각 단계의 멱등 술어가 이미 참이면 그 단계를 건너뛴다.\n",
+    );
+    for st in items(steps) {
+        let deps: Vec<String> = items(g(st, "depends_on")).iter().map(py_str).collect();
+        let pred = g(st, "predicate");
+        t.push_str(&format!(
+            "- `{}`{}: {}{}\n",
+            py_str(g(st, "step_id")),
+            if deps.is_empty() { String::new() } else { format!(" (의존: {})", deps.join(", ")) },
+            py_str(g(st, "instruction")),
+            if truthy(pred) {
+                format!(" · 술어: {} 이(가) {}", py_str(g(pred, "path")), py_str(g(pred, "expect")))
+            } else {
+                String::new()
+            }
+        ));
+    }
+    t
+}
+
+/// The held ids plus every declared step that depends on one of them, transitively, in declared order.
+pub fn held_closure(steps: &V, held: &[String]) -> Vec<String> {
+    let mut set_: Vec<String> = held.to_vec();
+    for st in items(steps) {
+        let id = py_str(g(st, "step_id"));
+        if items(g(st, "depends_on")).iter().any(|d| set_.contains(&py_str(d))) && !set_.contains(&id) {
+            set_.push(id);
+        }
+    }
+    items(steps)
+        .iter()
+        .map(|st| py_str(g(st, "step_id")))
+        .filter(|id| set_.contains(id))
+        .collect()
+}
+
+/// Main-side check of a reported hold against the declaration: unknown ids and a held set that is not the closure
+/// of the rm-held steps are incidents (the report is kept).
+pub fn held_incidents(doc: &V, att: &V) -> Vec<V> {
+    let held = items(g(att, "held_steps"));
+    if held.is_empty() {
+        return vec![];
+    }
+    let steps = g(doc, STEPS_KEY);
+    let declared: Vec<String> = if truthy(steps) {
+        items(steps).iter().map(|st| py_str(g(st, "step_id"))).collect()
+    } else {
+        vec![PROSE_STEP.to_string()]
+    };
+    let ids: Vec<String> = held.iter().map(|h| py_str(g(h, "step_id"))).collect();
+    let mut out = Vec::new();
+    let unknown: Vec<&String> = ids.iter().filter(|i| !declared.contains(i)).collect();
+    if !unknown.is_empty() {
+        out.push(obj(vec![
+            ("event", s(HELD_STEP_UNKNOWN)),
+            ("detail", pv::list(unknown.iter().map(|x| s(x)).collect())),
+        ]));
+    } else if truthy(steps) {
+        let rm: Vec<String> = held
+            .iter()
+            .filter(|h| items(g(h, "depends_on_held")).is_empty())
+            .map(|h| py_str(g(h, "step_id")))
+            .collect();
+        let want = held_closure(steps, &rm);
+        let mut got = ids.clone();
+        got.sort();
+        let mut w = want.clone();
+        w.sort();
+        if got != w {
+            out.push(obj(vec![
+                ("event", s(HELD_CLOSURE_MISMATCH)),
+                ("detail", obj(vec![
+                    ("reported", pv::list(ids.iter().map(|x| s(x)).collect())),
+                    ("declared_closure", pv::list(want.iter().map(|x| s(x)).collect())),
+                ])),
+            ]));
+        }
+    }
+    out
+}
+
+/// The re-dispatch text for the held steps of the last attempt (after a human approved the held deletion).
+/// Structured: only the held closure, with predicates. Prose: the original instruction as its one step.
+pub fn held_reissue_task(doc: &V) -> Result<String, String> {
+    let last = attempts(doc).last().ok_or("이 context 에 attempt 가 없다")?;
+    let held = items(g(last, "held_steps"));
+    if held.is_empty() {
+        return Err("마지막 attempt 에 held_steps 가 없다 — 재발급할 보류 단계가 없다".into());
+    }
+    let n = py_str(g(last, "attempt"));
+    let observed: Vec<String> = held
+        .iter()
+        .map(|h| {
+            let p = g(h, "predicate");
+            format!(
+                "- `{}`: {} 가 {} 이어야 한다(보고 시점 관측 {})",
+                py_str(g(h, "step_id")),
+                py_str(g(p, "path")),
+                py_str(g(p, "expect")),
+                py_str(g(p, "observed"))
+            )
+        })
+        .collect();
+    let head = format!(
+        "[보류 단계 재발급 · attempt {n} 의 held_steps · 사람 승인 뒤] 아래 단계만 수행한다. 각 단계 앞에서 술어가 이미 참이면 건너뛰고 리포트에 적는다. 이미 끝난 다른 단계는 다시 하지 않는다.\n보류 시점 술어:\n{}\n",
+        observed.join("\n")
+    );
+    let steps = g(doc, STEPS_KEY);
+    if truthy(steps) {
+        let ids: Vec<String> = held.iter().map(|h| py_str(g(h, "step_id"))).collect();
+        let keep = held_closure(steps, &ids);
+        let selected: Vec<V> = items(steps)
+            .iter()
+            .filter(|st| keep.contains(&py_str(g(st, "step_id"))))
+            .cloned()
+            .collect();
+        return Ok(head + &steps_section(&pv::list(selected)));
+    }
+    let original = py_str(g(doc, "task"));
+    if original.is_empty() {
+        return Err("원 지시가 원장에 없다 — 산문 지시의 재발급 본문을 만들 수 없다".into());
+    }
+    Ok(format!("{head}\n## 원 지시(단일 단계 `{PROSE_STEP}`)\n{original}"))
+}
+
+/// Ledger key: the pre-send warning relay printed for the dispatch about to be recorded (moved onto the attempt).
+pub const PENDING_SURFACE_WARNING: &str = "pending_permission_surface_warning";
+/// Ledger key: the assignment-eligibility exclusions of this context (plan_26121207 Q14 · counted by the resume brief).
+pub const CAPABILITY_EXCLUSIONS: &str = "capability_exclusions";
+
+/// The codex c22 executor's evidence signal when the sub's installed policy does not verify.
+pub const C22_PROVISIONING_SIGNAL: &str = "c22_provisioning_blocked";
+/// Recovery kind and ledger incident: the sub's installed permission surface is missing or differs from the staging.
+pub const PROVISIONING_MISSING: &str = "provisioning_missing";
+
+/// Ledger incident: a denial signal with no `denial_class` in the sub's report (plan_26121207 Q10-1).
+pub const DENIAL_CLASS_MISSING: &str = "denial_class_missing";
+/// The three lesson classes a denied or rm-held cell must carry before it closes (plan_26121207 Q7).
+pub const LESSON_CLASSES: [&str; 3] = ["instruction_authoring", "permission_surface", "sub_judgment"];
+
+/// A denial signal: the control plane reported PERMISSION_DENIED, or relay printed the pre-send
+/// permission-surface warning because the instruction carried a denied prefix.
+pub fn denial_signal(att: &V) -> bool {
+    pv::contains_str(g(att, "reason_codes"), "PERMISSION_DENIED")
+        || truthy(g(att, "permission_surface_warning"))
+}
+
+fn rm_held_steps(att: &V) -> Vec<V> {
+    items(g(att, "held_steps"))
+        .iter()
+        .filter(|h| is(g(h, "hold_reason"), "rm_approval_pending"))
+        .cloned()
+        .collect()
+}
+
+/// Whether the cell needs a lesson classification before it may close (a denial or a held rm).
+pub fn needs_lesson(att: &V) -> bool {
+    denial_signal(att) || !rm_held_steps(att).is_empty()
+}
+
+/// The deterministic lesson from the sub's declared fields: a deny-rule match is an instruction-authoring lesson,
+/// a missing allow or a path outside the working directory is a permission-surface lesson, and a hold without any
+/// denial signal is the sub's own judgment. A denial with no declared class has no derivable lesson.
+pub fn derived_lesson(att: &V) -> Option<&'static str> {
+    if denial_signal(att) {
+        return match pv::st(g(att, "denial_class")).as_deref() {
+            Some("deny_rule_match") => Some("instruction_authoring"),
+            Some("allow_missing") | Some("outside_workdir") => Some("permission_surface"),
+            _ => None,
+        };
+    }
+    if rm_held_steps(att).is_empty() {
+        None
+    } else {
+        Some("sub_judgment")
+    }
+}
+
+/// The lesson recorded for one attempt: a human classification (`--classify-lesson`) wins over the derived one.
+pub fn recorded_lesson(doc: &V, att: &V) -> Option<String> {
+    items(g(doc, "lesson_records"))
+        .iter()
+        .rev()
+        .find(|r| pv::eq(g(r, "attempt"), g(att, "attempt")))
+        .and_then(|r| pv::st(g(r, "class")))
+        .or_else(|| pv::st(g(att, "lesson_classification")))
+}
+
+/// Record a human lesson classification for an attempt of this ledger (plan_26121207 Q7 · Q10-1).
+pub fn record_lesson(doc: &mut V, attempt: i64, class: &str, utc: &str) -> Result<(), String> {
+    if !LESSON_CLASSES.contains(&class) {
+        return Err(format!("lesson class must be one of {}, got {class:?}", LESSON_CLASSES.join("|")));
+    }
+    if !attempts(doc).iter().any(|a| pv::int(g(a, "attempt")) == Some(attempt)) {
+        return Err(format!("no attempt {attempt} in this ledger"));
+    }
+    let rec = obj(vec![
+        ("attempt", pv::i(attempt)),
+        ("class", s(class)),
+        ("source", s("human")),
+        ("utc", s(utc)),
+    ]);
+    pv::append(pv::setdefault(doc, "lesson_records", pv::list(vec![])), rec);
+    Ok(())
+}
+
+/// The rm-approval hold of an attempt: blocking (work depends on it) or a trailing cleanup only.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RmHold {
+    None,
+    Blocking,
+    CleanupOnly,
+}
+
+pub fn rm_hold(att: &V) -> RmHold {
+    let held = rm_held_steps(att);
+    if held.is_empty() {
+        RmHold::None
+    } else if held.iter().all(|h| pv::is_true(g(h, "cleanup_only"))) {
+        RmHold::CleanupOnly
+    } else {
+        RmHold::Blocking
+    }
+}
+
+fn held_paths(att: &V) -> V {
+    V::Array(
+        rm_held_steps(att)
+            .iter()
+            .map(|h| g(g(h, "predicate"), "path").clone())
+            .collect(),
+    )
+}
+
+/// The HITL line for an rm the top orchestrator asked for (plan_26121207 Q1·Q4).
+pub const RM_HITL_LINE: &str =
+    "최상위 오케스트레이터가 이것을 요구한다 — 허용했다면 노드에 직접 접속해 권한을 교정하라";
 
 pub fn end_reason(att: &V) -> &'static str {
     let codes = g(att, "reason_codes");
@@ -1783,6 +2080,10 @@ pub fn record_attempt(
                 set(&mut d, k, g(evidence, k).clone());
             }
         }
+        // The c22 block names the failed stage; the human who installs the surface needs it (plan_26121207 Q12).
+        if is(g(evidence, "signal"), C22_PROVISIONING_SIGNAL) && has(evidence, "detail") {
+            set(&mut d, "detail", g(evidence, "detail").clone());
+        }
         d
     } else {
         V::Null
@@ -1865,6 +2166,16 @@ pub fn record_attempt(
         ("reason_codes", or_list(g(result, "reason_codes"))),
         ("permission_denials", denial_block(result)),
         ("denial_record", denial_record(result, g(&m.runner, "provider"))),
+        // plan_26121207 G1·Q10: the sub's own declaration of the denial source and the steps it held.
+        ("denial_class", g(&report, "denial_class").clone()),
+        (
+            "held_steps",
+            if report_present {
+                or_list(g(&report, "held_steps"))
+            } else {
+                V::Null
+            },
+        ),
         ("status", g(&report, "status").clone()),
         ("phase", g(&report, "phase").clone()),
         ("context_id_reported", g(&report, "context_id").clone()),
@@ -1902,9 +2213,30 @@ pub fn record_attempt(
             },
         ),
     ]);
+    let warning = pv::pop(doc, PENDING_SURFACE_WARNING);
+    if truthy(&warning) {
+        set(&mut att, "permission_surface_warning", warning);
+    }
     let er = end_reason(&att);
     set(&mut att, "end_reason", s(er));
+    if denial_signal(&att) && !truthy(g(&att, "denial_class")) {
+        // plan_26121207 Q10-1: a denial the sub did not classify is an incident, not a report rejection.
+        let incident = obj(vec![("event", s(DENIAL_CLASS_MISSING)), ("detail", V::Null)]);
+        pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+    }
+    for incident in held_incidents(doc, &att) {
+        pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+    }
+    if let Some(lesson) = derived_lesson(&att) {
+        set(&mut att, "lesson_classification", s(lesson));
+        set(&mut att, "lesson_source", s("derived"));
+    }
     if let Some(r) = recovery_requirement(&att) {
+        if is(g(&r, "kind"), PROVISIONING_MISSING) {
+            let detail = g(g(&att, "failure_evidence"), "detail").clone();
+            let incident = obj(vec![("event", s(PROVISIONING_MISSING)), ("detail", detail)]);
+            pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
+        }
         set(&mut att, "recovery_required", r);
     }
     set(doc, "context_id", s(context_id));
@@ -2855,6 +3187,15 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
                 "capacity burst deferred; continue with a new bounded burst",
             );
         }
+        if is(g(&recovery, "kind"), PROVISIONING_MISSING) {
+            return decision(
+                "popup",
+                &format!(
+                    "권한면 미설치({PROVISIONING_MISSING}; {}) — 서브에 설치된 권한 파일이 메인 렌더와 다르다. 사람이 서브에 직접 접속해 .claude/permission_staging/<topology>/ 를 설치한 뒤 명시적으로 재개한다 · 러너 회전·자동 재발급 ✗",
+                    py_str(g(g(lastatt, "failure_evidence"), "detail"))
+                ),
+            );
+        }
         return decision(
             "popup",
             &format!(
@@ -2919,6 +3260,46 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
     };
     let reason = py_str(g(&last, "end_reason"));
     let cell = g(doc, "campaign_cell").clone();
+    // plan_26121207 Q7·Q10-1: a denied or rm-held cell closes only after its lesson is classified; a missing
+    // classification is held for a human and never reissued automatically.
+    if needs_lesson(&last) {
+        if recorded_lesson(doc, &last).is_none() {
+            let mut d = decision(
+                "popup",
+                &format!(
+                    "교훈 미분류 — 거부 신호가 있는데 서브가 denial_class 를 적지 않았다({DENIAL_CLASS_MISSING} 사건). 사람이 `--classify-lesson {}={}` 로 분류를 기록하기 전에는 다음 셀로 닫지 않는다 · 자동 재발급 ✗",
+                    py_str(g(&last, "attempt")),
+                    LESSON_CLASSES.join("|")
+                ),
+            );
+            set(&mut d, "lesson", s("unclassified"));
+            return d;
+        }
+        match rm_hold(&last) {
+            RmHold::Blocking => {
+                let mut d = decision(
+                    "popup",
+                    &format!(
+                        "부분 완료 – rm 승인 대기 · {RM_HITL_LINE}. 보류 단계만 원장에 남아 있고 승인 뒤 그것만 재발급한다(held_steps 참조)"
+                    ),
+                );
+                set(&mut d, "rm_approval_pending", held_paths(&last));
+                return d;
+            }
+            RmHold::CleanupOnly => {
+                let mut d = decision(
+                    "next_cell",
+                    &format!(
+                        "기능은 끝났고 끝의 정리 삭제만 승인 대기다(비차단 알림 · {RM_HITL_LINE}) — 정리 경로는 승인될 때까지 원장에 남는다"
+                    ),
+                );
+                set(&mut d, "cell", cell);
+                set(&mut d, "rm_cleanup_pending", held_paths(&last));
+                return d;
+            }
+            RmHold::None => {}
+        }
+    }
     if reason == "completed" {
         let mut d = decision("next_cell", "직전 attempt 가 completed 다 — 이 셀은 끝났다");
         set(&mut d, "cell", cell);

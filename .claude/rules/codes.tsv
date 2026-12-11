@@ -95,7 +95,7 @@ exec	exit	agent_control	4	provider 실행 실패(EXIT_EXECUTION_FAILED, K06)	fix
 exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust-main/src/agent_control.rs	-
 exec	exit	agent_control	124	provider 타임아웃(EXIT_TIMEOUT, GNU timeout 관례, K26)	fixed	c4-terraforming	.claude/skills/terraforming_node/rust-main/src/agent_control.rs;.claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs	evs-rust-261122:h30
 exec	exit	relay	2	완료되지 않은 서브 과업 결과의 옛 코드 — 1(K18)	retired	c11-a2a-report-defects	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs	evs-rust-261122:h30
-exec	exit	relay	3	정지(재발급 보류·예산 소진·러너 사다리 소진)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:607	-
+exec	exit	relay	3	정지(재발급 보류·예산 소진·러너 사다리 소진·권한면 적격 필터 배제)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:607	-
 exec	exit	relay	4	서브 리포트 JSON 없음	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1299	-
 exec	exit	relay	5	러너 평면 실패(runner_unavailable)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs:1291	-
 exec	exit	rust_bootstrap.sh	3	Rust 미설치(install 안내)	fixed	-	.claude/skills/terraforming_node/scripts/rust_bootstrap.sh:14	-
@@ -237,6 +237,7 @@ adversarial-benchmark	status	state	resume_pending	캠페인 수명: 재개 대�
 adversarial-benchmark	status	state	closed	캠페인 수명: 종결	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:906	-
 adversarial-benchmark	status	state	orphan	캠페인 수명: 고아(부모 없음)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:906	-
 adversarial-benchmark	status	state	unknown	캠페인 수명: 알 수 없음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:906	-
+adversarial-benchmark	status	state	available	렌더된 서브 카드의 권한면 역량 상태를 읽는 판독기(값의 뜻은 terraforming_node state available 행)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs	-
 adversarial-benchmark	status	status	PASS	검증 통과(스윕 메타 등)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/sweep_meta_cases.rs:789	-
 adversarial-benchmark	status	status	FAIL	검증 실패	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/sweep_meta_cases.rs:810	-
 adversarial-benchmark	status	status	ok	연산 정상 종료(판정 아님 · W4)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs:881	-
@@ -402,11 +403,26 @@ schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	exhausted	서브 리포트: 예산 소진 — end_reason budget_exhausted 와 같은 사건(W12, x1 때 정한다)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	aborted	서브 리포트: 중단 — provider 의 external_interruption 과 같은 키의 두 어휘(W12, 생산자 없음)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/sub_node/task-report.schema.json	evs-rust-261122:h32
 schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	budget_outcome	unknown	서브 리포트: 값 모름	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	deny_rule_match	서브 거부 출처: deny 규칙 일치 — 지시 계약 위반(plan_26121207 G1)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	allow_missing	서브 거부 출처: allow 미등재 — 능력 부재, 사람 설치 대상(plan_26121207 G1)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	denial_class	outside_workdir	서브 거부 출처: 작업 디렉터리 밖 경로(plan_26121207 G5)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	hold_reason	rm_approval_pending	보류 단계: 오케스트레이터가 요구한 삭제를 실행하지 않고 사람 승인 대기 — 부분 완료 · rm 승인 대기(plan_26121207 Q4)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	expect	present	보류 술어: 단계 실행 시 대상이 있어야 함	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	expect	absent	보류 술어: 단계 실행 시 대상이 없어야 함(삭제 단계)	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	observed	present	보류 술어: 서브 자기관측 — 대상이 남아 있다	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	observed	absent	보류 술어: 서브 자기관측 — 대상이 없다	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
+schema:.claude/skills/terraforming_node/sub_node/task-report.schema.json	status	source	self	보류 술어 출처: 서브 자기관측	fixed	-	.claude/skills/terraforming_node/sub_node/task-report.schema.json	-
 # ── 판정·상태값: terraforming_node
 terraforming_node	verdict	verdict	PASS	Native 휠하우스 검증 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:38	evs-rust-261122:h69
 terraforming_node	verdict	verdict	FAIL	Native 휠하우스 검증 실패	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:112	evs-rust-261122:h69
 terraforming_node	verdict	verdict	pass	호스트 안전 verify 항목 통과 — PASS 와 대소문자만 다르다(h32 미답 묶음 · 정하지 않은 뜻)	clash-pending	c24-clash-followup	.claude/skills/terraforming_node/rust/checks/host_safety_contract.rs:574	evs-rust-261122:h30
 terraforming_node	verdict	verdict	fail	호스트 안전 verify 항목 실패 — FAIL 과 대소문자만 다르다(h32 미답 묶음 · 정하지 않은 뜻)	clash-pending	c24-clash-followup	.claude/skills/terraforming_node/rust/checks/host_safety_contract.rs:574	evs-rust-261122:h30
+terraforming_node	verdict	verdict	match	서브 권한면 drift: 설치본 = 스테이징 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	wider	서브 권한면 drift: 설치본이 스테이징보다 넓다 — 그 경로 fail-closed(exit 1) (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	narrower	서브 권한면 drift: 설치본이 더 좁다 — 경고 + 사람 설치 요청 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	differs	서브 권한면 drift: 방향을 정할 수 없는 바이트 차이(Codex) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	not_installed	서브 권한면 drift: 활성 경로에 설치본 없음 — 카드 역량 unknown · 사람 설치 요청 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	no_staging	서브 권한면 drift: 비교할 스테이징 없음(옛 오버레이) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
 terraforming_node	verdict	result	PASS	Native 휠하우스 검증의 개별 게이트 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:42-46	evs-rust-261122:h69
 terraforming_node	verdict	outcome	allowed	권한 탐침: 허용	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:338	-
 terraforming_node	verdict	outcome	denied	권한 탐침: 권한 거부(W10)	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs:280	-
@@ -445,6 +461,9 @@ terraforming_node	status	state	closed	캠페인 수명: 종결	fixed	-	.claude/s
 terraforming_node	status	state	orphan	캠페인 수명: 고아	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/campaign_lifecycle.rs:632	-
 terraforming_node	status	state	seed	journal 씨앗 상태	fixed	-	.claude/skills/terraforming_node/rust/src/seed_journal.rs:485	-
 terraforming_node	status	state	unknown	호스트 안전 상태: 알 수 없음	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs:205	-
+terraforming_node	status	state	available	카드 권한면 역량 상태: 실측으로 쓸 수 있다(plan_26121207 ④)	fixed	-	.claude/skills/terraforming_node/rust-main/src/permission_surface.rs	-
+terraforming_node	status	state	unavailable	카드 권한면 역량 상태: 실측으로 쓸 수 없다 — 적격 필터가 그 역량을 요구하는 지시를 이 하네스에 배정하지 않는다	fixed	-	.claude/skills/terraforming_node/rust-main/src/permission_surface.rs	-
+terraforming_node	status	state	inactive	카드 권한면 역량 상태: 그 하네스·토폴로지가 이 노드에서 비활성(실측 행이 선언)	fixed	-	.claude/skills/terraforming_node/rust-main/src/permission_surface.rs	-
 terraforming_node	status	status	completed	A2A·provider 상태: 완료	fixed	-	.claude/skills/terraforming_node/rust-main/checks/agent_control_native_events.rs:149	-
 terraforming_node	status	status	input-required	A2A 상태: 사람 입력 필요(bootstrap_canary status 포함)	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs:1075	-
 terraforming_node	status	status	failed	relay 원장 status 칸: 실패(A2A 규격 낱말 · W2 정본)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/selftest.rs:425	evs-rust-261122:h32
@@ -463,6 +482,7 @@ terraforming_node	status	status	present	check_sub_hint_equip: 있음	fixed	-	.cl
 terraforming_node	status	status	not_required	check_sub_hint_equip: 필요 없음	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:415	-
 terraforming_node	status	status	present_violation	check_sub_hint_equip: 있으나 위반	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:435	-
 terraforming_node	status	status	violation	check_sub_hint_equip: 위반	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:912	-
+terraforming_node	status	status	not_registered	권한 카나리 native 프로브: 등록 regression-canary scratch 없음 — 프로브 미실행, 새 게이트 ✗(카드 역량 unknown · plan_26121207 Q14)	fixed	-	.claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs	-
 # ── 판정·상태값: upstream-version-watch
 upstream-version-watch	verdict	verdict	PASS	native self-test·검사 판정 통과	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/self_test.rs:107	-
 upstream-version-watch	verdict	verdict	FAIL	검사 판정 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/caller_contract.rs:236	-
@@ -573,4 +593,12 @@ terraforming_node	status	attribution	unresolved	워치독 트립 귀속 불가(�
 terraforming_node	status	attribution	not_applied	워치독 트립 귀속 미적용(ETA hard_floor 최후 절대 바닥) — 전부 사살	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/attribution.rs:50	-
 terraforming_node	status	kill_reason	memory_kill	워치독 사살 사유: 메모리(ETA 워치독 watchdog_kill_ack)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs	-
 terraforming_node	status	kill_reason	thermal_kill	워치독 사살 사유: 열·전력 벽(thermal_kill 이벤트 · lite exit 7 서버 실패와 구분)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs	-
+terraforming_node	status	lesson_classification	instruction_authoring	교훈 분류: 지시 저작 — deny 규칙에 걸리는 지시를 보냈다(denial_class deny_rule_match 에서 파생 · plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	permission_surface	교훈 분류: 권한면 — allow 미등재·작업 디렉터리 밖 경로, 사람 설치 대상(plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	sub_judgment	교훈 분류: 서브 판단 — 거부 신호 없이 서브가 스스로 보류했다(plan_26121207 Q7)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	lesson_classification	unclassified	감독 판정: 거부 신호가 있는데 분류를 파생할 수 없다 — 사람이 --classify-lesson 으로 기록하기 전 셀 보류(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	denial_class_missing	relay 원장 사건: 거부 신호(PERMISSION_DENIED·발송 전 권한면 경고)가 있는데 서브 리포트에 denial_class 가 없다 — 리포트는 버리지 않는다(plan_26121207 Q10-1)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	provisioning_missing	relay 원장 사건·복구 종류: 서브에 설치된 권한면이 메인 렌더(스테이징)와 다르거나 없다(c22 installed_config 차단) — 사람이 설치, 러너 회전 ✗(plan_26121207 Q12)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	held_step_unknown	relay 원장 사건: 서브가 보류했다는 step_id 가 지시의 단계 선언(산문이면 task)에 없다 — 리포트는 버리지 않는다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	held_closure_mismatch	relay 원장 사건: 보고된 보류 집합이 rm 보류 단계의 선언 의존 폐포와 다르다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-

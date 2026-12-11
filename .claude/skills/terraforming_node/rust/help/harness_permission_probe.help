@@ -16,3 +16,9 @@ options:
   --topology {single,multi}
   --role {main,sub}
   --nonce NONCE
+
+drift self-check (plan_26121207 ⑦ · 읽기 전용):
+  harness_permission_probe.sh --permission-drift --workspace ABS --topology {single,multi} [--managed PATH]
+                        활성 권한 파일(.claude/settings.local.json · .codex/config.toml · .codex/rules/sub.rules)을
+                        .claude/permission_staging/<topology>/ 와 비교한다. wider·differs·no_staging = 그 경로 fail-closed(exit 1),
+                        narrower·not_installed = 경고 + 사람 설치 요청(exit 0). managed settings 는 감지만 한다.

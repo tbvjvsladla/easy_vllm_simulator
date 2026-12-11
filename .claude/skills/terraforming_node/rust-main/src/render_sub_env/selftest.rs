@@ -224,13 +224,17 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let out = pj(&tmp, "sub_provision");
     let r4: Res<()> = (|| {
         render_tree(ctx, &ph, &out, false, None, None)?;
+        let staged = permission_staging_dir(&g(&ph, "TOPOLOGY"))?;
+        let staged_settings = format!("{staged}/{STAGED_CLAUDE_SETTINGS}");
+        let staged_codex = format!("{staged}/{STAGED_CODEX_CONFIG}");
         let mut base_expect: Vec<String> = [
             "CLAUDE.md",
             "AGENTS.md",
             "Agent_Card.json",
-            ".claude/settings.local.json",
-            ".codex/config.toml",
-            ".codex/rules/sub.rules",
+            staged_settings.as_str(),
+            staged_codex.as_str(),
+            &format!("{staged}/{STAGED_CODEX_RULES}"),
+            &format!("{staged}/{STAGED_MANAGED_SETTINGS}"),
             ".claude/rules/comms.md",
             ".claude/schemas/task-report.schema.json",
             "campaigns/README.md",
@@ -252,7 +256,6 @@ fn body(ctx: &Ctx) -> Res<bool> {
             .filter(|p| !exists(&pj(&out, p)))
             .cloned()
             .collect();
-        let have = missing_art.is_empty();
         let rendered: Vec<String> = glob_names(&pj(&out, "docs"), Some("example.md"));
         let docs_ok = DOC_TYPES.iter().all(|d| rendered.iter().any(|r| r == d));
         if !docs_ok {
@@ -269,19 +272,27 @@ fn body(ctx: &Ctx) -> Res<bool> {
             "CLAUDE.md",
             "AGENTS.md",
             "Agent_Card.json",
-            ".claude/settings.local.json",
-            ".codex/config.toml",
+            staged_settings.as_str(),
+            staged_codex.as_str(),
         ] {
             leftover.extend(unrendered(&read_text(&pj(&out, p))?));
         }
         for p in [
             "Agent_Card.json",
-            ".claude/settings.local.json",
+            staged_settings.as_str(),
             ".claude/schemas/task-report.schema.json",
         ] {
             load_json(&pj(&out, p))?;
         }
-        let st = load_json(&pj(&out, ".claude/settings.local.json"))?;
+        // The overlay delivers this tree as is: an active permission path in it would bypass the human install.
+        missing_art.extend(
+            ACTIVE_PERMISSION_PATHS
+                .iter()
+                .filter(|p| exists(&pj(&out, p)))
+                .map(|p| format!("{p}(활성 경로 배달 금지)")),
+        );
+        let have = missing_art.is_empty();
+        let st = load_json(&pj(&out, &staged_settings))?;
         let allow = strs_at(&st, &["permissions", "allow"]);
         let deny = strs_at(&st, &["permissions", "deny"]);
         let has = |l: &[String], s: &str| l.iter().any(|x| x == s);
@@ -411,7 +422,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let (p, _) = phs(&d)?;
         let o = pj(&tmp, &format!("perm_{topo}"));
         render_tree(ctx, &p, &o, false, None, None)?;
-        let st = load_json(&pj(&o, ".claude/settings.local.json"))?;
+        let staged = permission_staging_dir(topo)?;
+        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
         let al = strs_at(&st, &["permissions", "allow"]);
         let dn = strs_at(&st, &["permissions", "deny"]);
         let ws = g(&p, "WORKSPACE_PATH");
@@ -427,13 +439,14 @@ fn body(ctx: &Ctx) -> Res<bool> {
             .iter()
             .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
         let codex_text =
-            String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
+            String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
+                .into_owned();
         let codex = toml::loads(&codex_text)
             .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
         // R2: the A2A sub always carries its Codex profile; the ray-worker sub carries none.
         let profile_ok = if want_allow {
             // Byte-equal to the policy the SSH executor compares (c22_permissions::sub_policy).
-            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo)
+            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo, &[])
                 .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
             codex_text == expected && codex.get("permissions").is_some()
         } else {
@@ -462,6 +475,41 @@ fn body(ctx: &Ctx) -> Res<bool> {
             tf(no_write),
             tf(codex_ok)
         );
+        ok &= c;
+    }
+    // (4c') registered external spaces (plan_26121207 G5): the ledger adds Claude dirs/rules and Codex roots, nothing else.
+    {
+        let mut d = parse_manifest(&mpath)?;
+        d.set("topology", MVal::Str("single".into()));
+        let (mut p, _) = phs(&d)?;
+        p.insert(REGISTERED_SPACES_PH.into(), "/srv/regression-canary".into());
+        let o = pj(&tmp, "perm_registered");
+        render_tree(ctx, &p, &o, false, None, None)?;
+        let staged = permission_staging_dir("single")?;
+        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
+        let al = strs_at(&st, &["permissions", "allow"]);
+        let dirs = strs_at(&st, &["permissions", "additionalDirectories"]);
+        let codex = String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
+            .into_owned();
+        let ws = g(&p, "WORKSPACE_PATH");
+        let expected = crate::c22_permissions::sub_config(
+            std::path::Path::new(&ws),
+            "single",
+            &["/srv/regression-canary".to_string()],
+        )
+        .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
+        let c = dirs == vec!["/srv/regression-canary".to_string()]
+            && al.contains(&"Edit(//srv/regression-canary/**)".to_string())
+            && al.contains(&"Bash(bash /srv/regression-canary/*)".to_string())
+            && codex == expected
+            && codex.contains("\"/srv/regression-canary\" = \"write\"");
+        // Without a ledger the directory list stays empty (the base set alone).
+        let (p0, _) = phs(&d)?;
+        let o0 = pj(&tmp, "perm_unregistered");
+        render_tree(ctx, &p0, &o0, false, None, None)?;
+        let st0 = load_json(&pj(&o0, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
+        let c = c && strs_at(&st0, &["permissions", "additionalDirectories"]).is_empty();
+        println!("  [{}] 등록 외부 공간 → Claude additionalDirectories·Edit·경로결속 실행 + Codex 쓰기 루트(원장 없으면 빈 목록)", pf(c));
         ok &= c;
     }
     let neg = agent_runtime_support::serde_json::json!({"a": ["MODE:nonesuch X"]});
@@ -1084,6 +1132,16 @@ fn body(ctx: &Ctx) -> Res<bool> {
         tf(hw_pointer)
     );
     ok &= c7b;
+    // (7c) permission-surface extension (plan_26121207 ④): derived, never hand-written; no measurement = all unknown.
+    let card_v: Value = agent_runtime_support::serde_json::from_str(&read_text(&pj(&out7s, "Agent_Card.json"))?)
+        .map_err(|e| Fail::Raise(Raised::new("ValueError", &e.to_string())))?;
+    let ps = crate::permission_surface::card_params(&card_v).cloned();
+    let unmeasured = crate::permission_surface::derive(&Value::Null).map_err(|e| Fail::Raise(Raised::new("ValueError", &e)))?;
+    let c7c = ps.as_ref() == Some(&unmeasured)
+        && crate::permission_surface::unknown_lines(ps.as_ref()).len()
+            == crate::permission_surface::HARNESSES.len() * crate::permission_surface::CAPABILITIES.len();
+    println!("  [{}] Agent_Card 권한면 확장: 결정론 파생 · 실측 없음 → 전 역량 unknown(설치 회수물 없음)", pf(c7c));
+    ok &= c7c;
 
     // (8) contract violation → fail-loud
     let mut data8 = parse_manifest(&mpath)?;

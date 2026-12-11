@@ -54,6 +54,10 @@ host_safety:
 model_source: <managed|ephemeral|custom>   # 자동탐지(NAS에 스모크 모델 존재 여부) 제안 + 사람확인
 nas_model_path: /mnt/models       # managed 모드 관리 NAS 루트(read-only 마운트원 → /app/models). 환경마다 다름. 해소 = config>env>manifest>default.
 custom_model_paths: {}            # custom 모드: {모델디렉토리명: 호스트 절대경로} 매핑 → 그 경로를 볼륨마운트.
+# 서브 등록 외부 공간(plan_26121207 Q2·G5): {node_id: [{path: <절대경로>, purpose: <용도 예 regression-canary>, reason: <사유>, approval: "<사용자 승인 발화 전사 한 줄>"}]}.
+# 사용자 승인 발화 한 줄당 1항목, 더하기만. 최상위 오케스트레이터는 제안만 한다. 등록은 그 자체로 권한을 바꾸지 않는다:
+# 메인이 서브 권한면을 렌더(.claude/permission_staging/<topology>/)하고 사람이 서브에 접속해 설치해야 반영된다.
+registered_external_spaces: {}
 
 # === 노드 외부 egress (terraforming egress 스캔이 검증 — 서브 능력 = manifest 사실 따름정리 · plan_26070809_46_57 §4.1) ===
 network:

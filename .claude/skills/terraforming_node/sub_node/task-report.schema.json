@@ -625,6 +625,38 @@
           }
         }
       }
+    },
+    "denial_class": {
+      "type": "string",
+      "enum": ["deny_rule_match", "allow_missing", "outside_workdir"],
+      "description": "선택(plan_26121207 G1·G5). 이번 턴에 권한 거부가 있었으면 서브가 거부 출처를 자기 판정해 적는다: deny_rule_match=deny 규칙 일치(지시 계약 위반) · allow_missing=allow 미등재(능력 부재 → 사람 설치) · outside_workdir=작업 디렉터리 밖 경로. 거부 신호가 있는데 이 필드가 없으면 relay 가 denial_class_missing 사건을 적고 감독자가 셀을 '교훈 미분류'로 보류한다."
+    },
+    "held_steps": {
+      "type": "array",
+      "description": "선택(plan_26121207 Q5·Q10). 실행하지 않고 보류한 단계. 산문 지시는 의존 선언 없는 단일 단계('task')라 rm 거부 시 과업 전체가 보류된다. 구조화 진입이면 거부된 단계와 그 선언 의존 단계만 적는다. predicate 는 보류의 근거이자 '대상이 남아 있다'의 유일한 증거다(source=self · testlog 는 이 리포트를 가리키기만 한다).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step_id", "hold_reason", "predicate"],
+        "properties": {
+          "step_id": {"type": "string", "minLength": 1, "description": "구조화 진입의 단계 ID · 산문 지시는 'task'."},
+          "hold_reason": {"type": "string", "enum": ["rm_approval_pending"], "description": "rm_approval_pending=오케스트레이터가 요구한 삭제를 실행하지 않고 사람 승인을 기다린다."},
+          "denied_command": {"type": "string", "description": "실행하지 않은 명령 원문(관측 그대로)."},
+          "cleanup_only": {"type": "boolean", "description": "true=기능은 끝났고 끝의 정리 삭제만 남았다(비차단 알림 · 셀은 완료로 진행)."},
+          "depends_on_held": {"type": "array", "items": {"type": "string"}, "description": "이 단계 때문에 함께 보류한 선언 의존 단계 ID."},
+          "predicate": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "expect", "observed", "source"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1, "description": "보류된 삭제의 대상 절대경로."},
+              "expect": {"type": "string", "enum": ["present", "absent"], "description": "이 단계가 실행됐다면 성립했을 상태(삭제 단계면 absent)."},
+              "observed": {"type": "string", "enum": ["present", "absent"], "description": "리포트 직전 서브가 관측한 상태."},
+              "source": {"type": "string", "const": "self", "description": "서브 자기관측(메인은 작업공간 밖 경로를 기계 대조하지 못한다)."}
+            }
+          }
+        }
+      }
     }
   }
 }

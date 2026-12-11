@@ -74076,6 +74076,287 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612112326-single-to-multi-sub-perm-revision-layer1",
+      "utc": "2026-12-11T23:26:56Z",
+      "departure": "multi-node",
+      "departure_commit": "52ed676a48992b8963848c8bf468f4030e118912",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121207_서브_권한면_사람설치_A2A_rm보류_개정 · allowed_action execute_sub_permission_surface_revision_layer1 · 층1 multi 공통층 수렴 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121208_서브권한면_멀티_공통층_sync · 2026-12-11T22:13:22Z)",
+      "approved_utc": "2026-12-11T22:13:22Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 c4a2aa5733f2(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/repo_input.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/config/guide-llm/README.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c4-card-surface) [single-node@6a453aef] The sub card carries a derived permission-surface extension, and relay's eligibility filte",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/hint-publisher/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/permission_charter.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/sub_agent_env.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/checks/contract_checks.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/bootstrap_canary.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/bootstrap_canary.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/relay.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c6-structured-steps) [single-node@fec7248c] An instruction may declare steps with dependencies and idempotent predicates, the main che",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/help/relay.usage",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c6-structured-steps) [single-node@fec7248c] An instruction may declare steps with dependencies and idempotent predicates, the main che",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/c22_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/native_probes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/permission_surface.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c3-native-canary) [single-node@6a13692e] The permission canary probes the harness's own Bash tool on the registered regression-cana",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/provider_codex_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c5-provisioning-missing) [single-node@28c3b669] A codex sub whose installed permission surface differs from the staging becomes the ledger",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/provider_codex_cli/c22_remote.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/registered_spaces.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c6-structured-steps) [single-node@fec7248c] An instruction may declare steps with dependencies and idempotent predicates, the main che",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c6-structured-steps) [single-node@fec7248c] An instruction may declare steps with dependencies and idempotent predicates, the main che",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c4-card-surface) [single-node@6a453aef] The sub card carries a derived permission-surface extension, and relay's eligibility filte",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c6-structured-steps) [single-node@fec7248c] An instruction may declare steps with dependencies and idempotent predicates, the main che",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c4-card-surface) [single-node@6a453aef] The sub card carries a derived permission-surface extension, and relay's eligibility filte",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/closure.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c4-card-surface) [single-node@6a453aef] The sub card carries a derived permission-surface extension, and relay's eligibility filte",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/selftests/sub_hint_write_scopes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/sub_supervision.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/help/harness_permission_probe.help",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/harness_permission_probe.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/permission_drift.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-drift-closure) [single-node@52ed676a] The permission drift check declares the active permission files it reads as node-installed",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/Agent_Card.template.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c4-card-surface) [single-node@6a453aef] The sub card carries a derived permission-surface extension, and relay's eligibility filte",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/comms.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c7-install-drift) [single-node@6cea24c9] The sub install procedure names the human install of the permission staging, and the sub c",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/settings.local.template.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/task-report.schema.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c5-lesson-hold) [single-node@c2cfb34f] Relay records the sub's declared denial source and held rm steps, and the supervisor holds",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/resolve-and-render.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/references/serve-entrypoints.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/parse-and-crosscheck.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/vllm-recipe-explorer/references/serving-closeout.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c1-staging) [single-node@5d9a5bac] Sub permission surfaces render only into a per-topology install staging that a human insta",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": "manifest.template.yaml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(sub-perm-revision/c2-registered-spaces) [single-node@ca5bd63e] A sub's registered external spaces come from one main-manifest ledger keyed by node_id, an",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

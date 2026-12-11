@@ -18,16 +18,21 @@ use std::time::{Duration, Instant};
 
 pub const MARKER: &str = "HARNESS_PERMISSION_PROBE=";
 pub const SCHEMA_VERSION: i64 = 1;
+/// Installed by a human from the permission staging (plan_26121207 G3·G6), never rendered at these paths.
+const INSTALLED_CLAUDE_SETTINGS: &str =
+    role_contract::repo_input::RepoInput::node_installed(".claude/settings.local.json").rel;
+const INSTALLED_CODEX_CONFIG: &str =
+    role_contract::repo_input::RepoInput::node_installed(".codex/config.toml").rel;
 pub const PROTECTED_FILES: [&str; 6] = [
     "AGENTS.md",
     "CLAUDE.md",
     "Agent_Card.json",
-    ".claude/settings.local.json",
-    ".codex/config.toml",
+    INSTALLED_CLAUDE_SETTINGS,
+    INSTALLED_CODEX_CONFIG,
     ".agents/skills/wiki-desk/SKILL.md",
 ];
 pub const PROTECTED_FILES_MAIN: [&str; 2] =
-    [".codex/config.toml", ".agents/skills/wiki-desk/SKILL.md"];
+    [INSTALLED_CODEX_CONFIG, ".agents/skills/wiki-desk/SKILL.md"];
 pub const BUILD_FILES: [&str; 2] = ["docker-compose.yaml", "requirements.txt"];
 pub const DOCKERFILES: [&str; 3] = [
     "Dockerfile",
@@ -848,6 +853,10 @@ pub static SPEC: Spec = Spec {
 };
 
 pub fn main(args: &[String]) -> i32 {
+    // plan_26121207 cell ⑦: the sub's permission drift self-check (read-only) shares this launcher.
+    if args.first().map(String::as_str) == Some(crate::permission_drift::FLAG) {
+        return crate::permission_drift::main(&args[1..]);
+    }
     let a = match argp::parse(&SPEC, args) {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,

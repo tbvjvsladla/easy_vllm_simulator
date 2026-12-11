@@ -51,27 +51,27 @@ build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
 
 ```bash
 # ⓪ 대상 버전: 사람 지시가 있으면 --version, 없으면 PEP 440 최종 릴리즈 최댓값(조회 불가 = exit 3 · HITL)
-V=$(bash scripts/resolve_target_version.sh [--version <사람 지시>] | jq -r .target_vllm_version); ARCH=$(uname -m)   # aarch64 | x86_64
+V=$(bash .claude/skills/upstream-version-watch/scripts/resolve_target_version.sh [--version <사람 지시>] | jq -r .target_vllm_version); ARCH=$(uname -m)   # aarch64 | x86_64
 # ① vLLM → torch 핀
-bash scripts/resolve_torch_pin.sh "$V"
+bash .claude/skills/upstream-version-watch/scripts/resolve_torch_pin.sh "$V"
 # ② torch 핀 → 매칭 NGC 태그 (PYTORCH_BUILD_VERSION 접두어 매칭, 최신 우선)
-bash scripts/resolve_ngc_tag.sh <torch_prefix>   # 레지스트리 최신부터 · --arch 기본 = 호스트(arm64|amd64) · 사람이 정하면 --candidates
+bash .claude/skills/upstream-version-watch/scripts/resolve_ngc_tag.sh <torch_prefix>   # 레지스트리 최신부터 · --arch 기본 = 호스트(arm64|amd64) · 사람이 정하면 --candidates
 # ③ wheel URL (GitHub Release 자산 실재 검증, 404 방지)
-bash scripts/resolve_wheel.sh "$V" --arch "$ARCH" --base-cuda <②의 cuda_version>   # 베이스 CUDA 이하 최고 cuNNN · 없으면 exit 6
+bash .claude/skills/upstream-version-watch/scripts/resolve_wheel.sh "$V" --arch "$ARCH" --base-cuda <②의 cuda_version>   # 베이스 CUDA 이하 최고 cuNNN · 없으면 exit 6
 # ④ requirements 재생성 — 트랙별 권위 소스 + 천장 원장 판정(헤더·resolved.json#requirements 에 기록)
-bash scripts/regen_requirements.sh --from-wheel-url <wheel URL> --resolved resolved.json -o requirements.txt   # wheel 트랙: METADATA Requires-Dist
-bash scripts/regen_requirements.sh --from-source-tag v"$V" --resolved resolved.json -o requirements.txt      # source-build 트랙: 태그의 requirements/cuda.txt(+ -r)
+bash .claude/skills/upstream-version-watch/scripts/regen_requirements.sh --from-wheel-url <wheel URL> --resolved resolved.json -o requirements.txt   # wheel 트랙: METADATA Requires-Dist
+bash .claude/skills/upstream-version-watch/scripts/regen_requirements.sh --from-source-tag v"$V" --resolved resolved.json -o requirements.txt      # source-build 트랙: 태그의 requirements/cuda.txt(+ -r)
 # ④′ 컨테이너 내부 정합(**미검증** — 컨테이너 실행 확인 전): 런처·ELF 는 호스트, 읽을 대상은 컨테이너의 vLLM 설치 메타데이터.
 #    Rust --use-installed 는 선언된 PYTHONPATH(절대 경로)와 CPython 3.12 의 격리 검색 프로필 범위다 — 컨테이너의 dist-info 를 꺼내 선언한다.
 D="$(mktemp -d)"
 docker exec <컨테이너> sh -c 'cd /usr/local/lib/python3.12/dist-packages && tar -cf - vllm-*.dist-info' | tar -xf - -C "$D"
-PYTHONPATH="$D" bash scripts/regen_requirements.sh --use-installed -o requirements.txt
+PYTHONPATH="$D" bash .claude/skills/upstream-version-watch/scripts/regen_requirements.sh --use-installed -o requirements.txt
 # ⑤ no-download NAS 체크 (스모크 전): 모델 부재면 비0+중단·보고. --topology 필수(산출물 통로 output/<topology>/)
-bash scripts/check_smoke_model.sh <config_name> --topology <single|multi> --repo .
+bash .claude/skills/upstream-version-watch/scripts/check_smoke_model.sh <config_name> --topology <single|multi> --repo .
 # ⑥ 실패 분류 (빌드/스모크 실패 시): requirements-fixable(0)/source-build-class(1)/unknown(2)
-docker logs <c> 2>&1 | bash scripts/classify_failure.sh
+docker logs <c> 2>&1 | bash .claude/skills/upstream-version-watch/scripts/classify_failure.sh
 # ⑦ 빌드 트랙 제안 (proposer): torch 접두어 일치 ∧ arch wheel 자산 → wheel, 아니면 source-build(사유 · HITL ①) + SM arch(manifest scan)
-bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --ngc-torch <②의 build_version> --wheel-asset <③의 asset_name|none> --topology <single|multi>   # build_track.decision·source_build.torch_cuda_arch(← manifest compute_capability · --sm-arch 가 우선) → resolved.json
+bash .claude/skills/upstream-version-watch/scripts/resolve_build_track.sh --torch-pin <torch_pin> --ngc-torch <②의 build_version> --wheel-asset <③의 asset_name|none> --topology <single|multi>   # build_track.decision·source_build.torch_cuda_arch(← manifest compute_capability · --sm-arch 가 우선) → resolved.json
 ```
 
 - ①torch 핀: vLLM `pyproject.toml` `[build-system].requires` 에서 추출.
@@ -94,7 +94,7 @@ bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --ngc-torch <②의 
 
 ```bash
 # 로컬 clone 이 1차 권위(없으면 compare API 폴백 · 둘 다 실패면 비-0. 추정 금지)
-bash scripts/judge_version_delta.sh \
+bash .claude/skills/upstream-version-watch/scripts/judge_version_delta.sh \
   --from-ref v<old> --to-ref v<new> \
   --generated-kst <YYMMDDHH> \                       # 벽시계 금지 — 주입만
   --repo-cache <로컬 vLLM clone> \                    # 선택(권장)
@@ -153,13 +153,13 @@ risk-memo에 새로 도입하지 않는다. 불명·미매칭은 **"확인 필�
 
 ```bash
 # ① 컨테이너 정본(트랙별 requirements → Dockerfile + compose). requirements 가 먼저다 — 렌더의 RAY_REQUIREMENT 는 resolved.json#requirements 를 읽는다
-bash scripts/regen_requirements.sh --from-wheel-url <…> --resolved resolved.json -o output/<t>/requirements.txt   # source-build 트랙은 --from-source-tag v<V>
-bash scripts/render_dockerfile.sh --template <Dockerfile[.source-build].template> --manifest … --resolved resolved.json -o output/<t>/Dockerfile[.source-build]
-bash scripts/render_dockerfile.sh --template docker-compose.template.yaml          --manifest … --resolved resolved.json -o output/<t>/docker-compose.yaml
+bash .claude/skills/upstream-version-watch/scripts/regen_requirements.sh --from-wheel-url <…> --resolved resolved.json -o output/<t>/requirements.txt   # source-build 트랙은 --from-source-tag v<V>
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --template <Dockerfile[.source-build].template> --manifest … --resolved resolved.json -o output/<t>/Dockerfile[.source-build]
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --template docker-compose.template.yaml          --manifest … --resolved resolved.json -o output/<t>/docker-compose.yaml
 # ② (multi 전용) 러너 스크립트 통로 materialize
-bash scripts/render_dockerfile.sh --materialize-configs --topology <t>
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --materialize-configs --topology <t>
 # ③ serve-time env 통로 materialize (필수 — 누락 시 compose 가 /mnt/models 기본 마운트 → 모델 못 찾음. testlog_26062422 결함#2)
-bash scripts/render_dockerfile.sh --materialize-env --topology <t>
+bash .claude/skills/upstream-version-watch/scripts/render_dockerfile.sh --materialize-env --topology <t>
 ```
 
 - **렌더 파생값(plan_26120817 D9)**: `TORCH_CUDA_ARCH` ← resolved.source_build.torch_cuda_arch(manifest compute_capability) · `BUILD_JOBS` ← manifest `host_safety`(`host_cpu_count`·`host_ram_mib`−`mem_floor_mib`) ÷ `source_build_ledger.json` `compile_job_mib` · `RAY_REQUIREMENT` ← 대상 requirements 의 ray 선언, 없으면 원장 `ray` 항목 · source-build `IMAGE_TAG` 의 cu ← NGC cuda_version. 어느 것이든 원천이 없으면 렌더가 fail-closed 한다(손 기본값 없음). `--canonical-kind` 는 그 bump 의 `--resolved` 를 요구한다 — `assets/current-production-resolution.json` 은 마지막 검증 실적 기록이지 기본값이 아니다.
