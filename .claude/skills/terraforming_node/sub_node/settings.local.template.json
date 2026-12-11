@@ -3,6 +3,7 @@
   "model": "sonnet",
   "permissions": {
     "defaultMode": "default",
+    "additionalDirectories": ["@SUB_REGISTERED_DIRS@"],
     "allow": [
       "Read(/{{ WORKSPACE_PATH }}/**)",
       "Read({{ NAS_MOUNT }}/**)",

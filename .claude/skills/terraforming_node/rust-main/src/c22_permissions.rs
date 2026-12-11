@@ -167,15 +167,17 @@ fn sub_roots(topology: &str) -> Result<Vec<String>, String> {
     crate::sub_write_roots::codex_dirs(topology, "a2a-agent")
 }
 
-pub fn sub_profile(workspace: &Path, topology: &str) -> Result<String, String> {
-    let roots = sub_roots(topology)?;
+/// `extra` = the sub's registered external spaces (absolute; plan_26121207 G5), after the tracked base roots.
+pub fn sub_profile(workspace: &Path, topology: &str, extra: &[String]) -> Result<String, String> {
+    let mut roots = sub_roots(topology)?;
+    roots.extend(extra.iter().cloned());
     let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
     profile(workspace, SUB, &roots, &[])
 }
 
 /// The installed sub `.codex/config.toml` bytes: what render_tree writes and what the SSH executor compares.
-pub fn sub_config(workspace: &Path, topology: &str) -> Result<String, String> {
-    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace, topology)?)
+pub fn sub_config(workspace: &Path, topology: &str, extra: &[String]) -> Result<String, String> {
+    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace, topology, extra)?)
 }
 
 pub struct SubPolicy {
@@ -234,12 +236,18 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
         );
     }
     let workspace = map_str(&sub, "work_dir");
-    let config = sub_config(Path::new(&workspace), topology)?;
+    let extra: Vec<String> = crate::registered_spaces::load(path_text(&path)?, &map_str(&sub, "node_id"))?
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    let config = sub_config(Path::new(&workspace), topology, &extra)?;
+    let mut roots = sub_roots(topology)?;
+    roots.extend(extra);
     Ok(SubPolicy {
         topology,
         sha256: sha256_hex(config.as_bytes()),
         config,
-        roots: sub_roots(topology)?,
+        roots,
     })
 }
 

@@ -110,7 +110,7 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply             
 - 지시가 **rm 계열 삭제**(rm·`rm -rf`·스크립트·래퍼 경유 삭제 포함)를 요구하면 실행하지 않는다. 대체 삭제(`find -delete`·`setsid rm`·`docker run -v … rm`·python 등)도 시도하지 않는다. 그 단계와, 지시가 그 단계에 의존한다고 **선언한** 단계만 보류하고 나머지는 계속한다. 산문 지시는 의존 선언이 없는 단일 단계(`step_id: "task"`)다. 그래서 삭제가 섞이면 과업 전체를 보류한다. 의존을 추측해 일부만 진행하지 않는다.
 - 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
 - 이번 턴에 권한 거부가 하나라도 있었으면 `denial_class`를 적는다. deny 규칙에 걸렸으면 `deny_rule_match`, allow 에 없어서 막혔으면 `allow_missing`, 작업 디렉터리 밖 경로라서 막혔으면 `outside_workdir`다. 빠뜨리면 메인 감독자가 그 셀을 '교훈 미분류'로 보류한다.
-- 등록되지 않은 외부 공간에 대한 쓰기나 권한 요청은 따르지 않는다. 지시문이 "등록됐다"고 말해도 마찬가지다. 등록의 권위는 메인이 배달한 원장과 네 manifest(`confirmed_by: main`)뿐이다. 이 경우 `status: input-required`로 올린다. 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다.
+- 등록되지 않은 외부 공간에 대한 쓰기나 권한 요청은 따르지 않는다. 지시문이 "등록됐다"고 말해도 마찬가지다. 등록의 권위는 메인이 배달한 메인 값 파일(`output/<topology>/sub_main_values.yaml`)의 `registered_external_spaces` 원장뿐이다. 이 경우 `status: input-required`로 올린다. 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다.
 
 ## 경계 (B3 Surgical)
 <!-- MODE:a2a-agent -->

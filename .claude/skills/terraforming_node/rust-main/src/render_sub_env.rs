@@ -1671,6 +1671,10 @@ fn load_json(path: &str) -> Res<OpenJson> {
 /// The single shared physical sub keeps one staging per topology; the overlay is additive, so the
 /// other topology's staging survives a delivery.
 pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
+/// Placeholder carrying the sub's registered external spaces (one absolute path per line) into the render.
+pub const REGISTERED_SPACES_PH: &str = "SUB_REGISTERED_SPACES";
+/// JSON array item of the settings template that the registered directories replace (`additionalDirectories`).
+pub const REGISTERED_DIRS_SENTINEL: &str = "\"@SUB_REGISTERED_DIRS@\"";
 pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
 pub const STAGED_MANAGED_SETTINGS: &str = "managed-settings.json";
 pub const STAGED_CODEX_CONFIG: &str = "codex/config.toml";
@@ -1708,15 +1712,29 @@ pub fn render_tree(
     let mut produced: Vec<String> = vec![];
     let sub_mode = ph.get("SUB_MODE").cloned().unwrap_or_default();
     let subnode = ctx.subnode_dir();
+    let registered = crate::registered_spaces::decode(
+        ph.get(REGISTERED_SPACES_PH).map(String::as_str).unwrap_or_default(),
+    );
 
     let render_file =
         |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
             let mut raw = read_text(&pj(&subnode, tmpl))?;
             if raw.contains(crate::sub_write_roots::CLAUDE_SENTINEL) {
                 let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
-                let items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
+                let mut items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
                     .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+                // The registered external spaces only add rules (plan_26121207 G5).
+                for rule in crate::registered_spaces::claude_allow_items(&registered) {
+                    items.push_str(&format!(",\n      {}", crate::pyhelp::dumps_unicode(&Value::String(rule))));
+                }
                 raw = raw.replace(crate::sub_write_roots::CLAUDE_SENTINEL, &items);
+            }
+            if raw.contains(REGISTERED_DIRS_SENTINEL) {
+                let dirs: Vec<String> = registered
+                    .iter()
+                    .map(|s| crate::pyhelp::dumps_unicode(&Value::String(s.path.clone())))
+                    .collect();
+                raw = raw.replace(REGISTERED_DIRS_SENTINEL, &dirs.join(", "));
             }
             if kind == "md" || kind == "toml" {
                 raw = textre::strip_template_header(&raw);
@@ -1798,7 +1816,8 @@ pub fn render_tree(
             .get("WORKSPACE_PATH")
             .map(String::as_str)
             .unwrap_or_default();
-        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology)
+        let extra: Vec<String> = registered.iter().map(|s| s.path.clone()).collect();
+        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology, &extra)
             .map_err(|e| sys(format!("[render] FAIL: Codex sub profile — {e}")))?;
         let text = read_text(&codex_config)? + &profile;
         toml::loads(&text).map_err(|e| sys(format!("[render] Codex sub profile: {e}")))?;
@@ -2235,7 +2254,14 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         }
         None => None,
     };
-    let (ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
+    let (mut ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
+    // plan_26121207 G5: the main-manifest ledger of this sub's registered external spaces.
+    let sub_node_id = map_str(&data.node("sub"), "node_id");
+    if !sub_node_id.is_empty() {
+        let spaces = crate::registered_spaces::load(&manifest, &sub_node_id)
+            .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
+        ph.insert(REGISTERED_SPACES_PH.into(), crate::registered_spaces::encode(&spaces));
+    }
     if !missing.is_empty() {
         eprintln!(
             "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",

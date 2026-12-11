@@ -371,7 +371,7 @@ pub fn run() -> i32 {
                     || format!("{cfg:?}"),
                 );
                 let ws = ph.get("WORKSPACE_PATH").cloned().unwrap_or_default();
-                let expected = crate::c22_permissions::sub_config(Path::new(&ws), "single");
+                let expected = crate::c22_permissions::sub_config(Path::new(&ws), "single", &[]);
                 c.ck(
                     "rendered .codex/config.toml = declared sub profile · no hint scope path",
                     expected.as_deref() == Ok(raw.as_str())

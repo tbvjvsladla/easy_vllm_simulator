@@ -19,6 +19,7 @@ mod c22_permissions;
 pub mod library_access;
 pub mod provider_claude_code;
 pub mod provider_codex_cli;
+pub mod registered_spaces;
 pub mod publish_install_request;
 pub mod relay;
 pub mod render_sub_env;

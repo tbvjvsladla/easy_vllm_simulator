@@ -20,11 +20,13 @@ use std::path::Path;
 pub const VERIFY_FLAG: &str = "--verify-sub-assembly";
 /// The values file name inside `output/<topology>/` of the sub.
 pub const VALUES_FILE: &str = "sub_main_values.yaml";
-const VALUE_KEYS: [&str; 10] = [
+const VALUE_KEYS: [&str; 11] = [
     "topology",
     "model_source",
     "nas_model_path",
     "custom_model_paths",
+    // plan_26121207 G5: the registered external spaces ledger, so the sub reads its registration from the main's delivery.
+    "registered_external_spaces",
     "quant_model_path",
     "tiktoken_host_path",
     "origin_url",

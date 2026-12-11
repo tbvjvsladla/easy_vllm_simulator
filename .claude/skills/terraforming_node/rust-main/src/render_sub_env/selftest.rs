@@ -446,7 +446,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         // R2: the A2A sub always carries its Codex profile; the ray-worker sub carries none.
         let profile_ok = if want_allow {
             // Byte-equal to the policy the SSH executor compares (c22_permissions::sub_policy).
-            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo)
+            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo, &[])
                 .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
             codex_text == expected && codex.get("permissions").is_some()
         } else {
@@ -475,6 +475,41 @@ fn body(ctx: &Ctx) -> Res<bool> {
             tf(no_write),
             tf(codex_ok)
         );
+        ok &= c;
+    }
+    // (4c') registered external spaces (plan_26121207 G5): the ledger adds Claude dirs/rules and Codex roots, nothing else.
+    {
+        let mut d = parse_manifest(&mpath)?;
+        d.set("topology", MVal::Str("single".into()));
+        let (mut p, _) = phs(&d)?;
+        p.insert(REGISTERED_SPACES_PH.into(), "/srv/regression-canary".into());
+        let o = pj(&tmp, "perm_registered");
+        render_tree(ctx, &p, &o, false, None, None)?;
+        let staged = permission_staging_dir("single")?;
+        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
+        let al = strs_at(&st, &["permissions", "allow"]);
+        let dirs = strs_at(&st, &["permissions", "additionalDirectories"]);
+        let codex = String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
+            .into_owned();
+        let ws = g(&p, "WORKSPACE_PATH");
+        let expected = crate::c22_permissions::sub_config(
+            std::path::Path::new(&ws),
+            "single",
+            &["/srv/regression-canary".to_string()],
+        )
+        .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
+        let c = dirs == vec!["/srv/regression-canary".to_string()]
+            && al.contains(&"Edit(//srv/regression-canary/**)".to_string())
+            && al.contains(&"Bash(bash /srv/regression-canary/*)".to_string())
+            && codex == expected
+            && codex.contains("\"/srv/regression-canary\" = \"write\"");
+        // Without a ledger the directory list stays empty (the base set alone).
+        let (p0, _) = phs(&d)?;
+        let o0 = pj(&tmp, "perm_unregistered");
+        render_tree(ctx, &p0, &o0, false, None, None)?;
+        let st0 = load_json(&pj(&o0, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
+        let c = c && strs_at(&st0, &["permissions", "additionalDirectories"]).is_empty();
+        println!("  [{}] 등록 외부 공간 → Claude additionalDirectories·Edit·경로결속 실행 + Codex 쓰기 루트(원장 없으면 빈 목록)", pf(c));
         ok &= c;
     }
     let neg = agent_runtime_support::serde_json::json!({"a": ["MODE:nonesuch X"]});
