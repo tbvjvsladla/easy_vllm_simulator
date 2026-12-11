@@ -25,7 +25,7 @@ pub const SOC_PLAUSIBLE_C: (i64, i64) = crate::blackbox_collect::SOC_TEMP_PLAUSI
 
 /// `DEFAULTS` in the original's key order.
 pub const DEFAULTS: [(&str, i64); 9] = [
-    ("gpu_pwr_w", 80),
+    ("gpu_pwr_w", 95),
     ("gpu_sustain_s", 60),
     ("soc_warn_c", 97),
     ("soc_sustain_s", 30),
@@ -52,8 +52,8 @@ pub fn is_default_key(k: &str) -> bool {
 
 /// `PARAM_PROVENANCE`, in the original's key order.
 pub const PARAM_PROVENANCE: [(&str, &str); 10] = [
-    ("gpu_pwr_w", "measured:docs/logs/main/samples 23일 1Hz 전수(2026-07-31~08-23) 그리드 탐색"),
-    ("gpu_sustain_s", "measured:생존22일 최대버킷 13 vs 사건일 309 의 기하평균 부근"),
+    ("gpu_pwr_w", "calibrated:2026-12-11 — 11-30~12-11 생존 샘플에서 정상 풀부하 88~92 W 지속(최대 버킷 179) 관측 · 95 W는 그 위 · 2026-08-23의 88~92 W 사고 서명은 더 이상 못 잡는 대가를 사용자 승인(plan_26121117)"),
+    ("gpu_sustain_s", "retained:2026-12-11 — 95 W 임계의 누설버킷 지속시간은 60 s로 유지(사용자 승인 plan_26121117)"),
     ("bucket_decay", "measured:decay=1 이 분리비 23.8배로 최대(decay=2 는 23.7, 연속스트릭은 21.8)"),
     ("soc_warn_c", "calibrated:2026-09-09 — EC 팬 커브 100%@97°C(포럼 377044 펌웨어 복구 · 3버전 동일) + 이 유닛 8일 682k samples(max 97°C·무사고) · testlog_26090904 후속"),
     ("soc_sustain_s", "calibrated:2026-09-09 — 술어(버킷 지속초)는 유지 · warn 재기준으로 진성 이탈만 걸림 · 장애 시그니처는 급상승(2°C/s)이라 hard 축이 담당"),
@@ -616,15 +616,15 @@ fn self_test() -> i32 {
 
     let p = effective(&[]);
     let mut st = State::default();
-    let mut r = step(&mut st, 900, ABSENT, &p, false);
+    let mut r = step(&mut st, 1000, ABSENT, &p, false);
     for _ in 1..59 {
-        r = step(&mut st, 900, ABSENT, &p, false);
+        r = step(&mut st, 1000, ABSENT, &p, false);
     }
     chk(
         "59 폴 고전력 -> 아직 미발동(경계 아래)",
         !r.trip && r.gpu_bucket == 59,
     );
-    r = step(&mut st, 900, ABSENT, &p, false);
+    r = step(&mut st, 1000, ABSENT, &p, false);
     chk(
         "60 폴 고전력 -> TRIP(rule=gpu_pwr_sustained)",
         r.trip && r.rule == "gpu_pwr_sustained",
@@ -642,16 +642,24 @@ fn self_test() -> i32 {
     }
     chk("버스트 종료 후 버킷 배출", r.gpu_bucket == 0);
     st = State::default();
-    r = step(&mut st, 800, ABSENT, &p, false);
-    chk("80.0W 경계는 고부하(>=)", r.gpu_bucket == 1);
+    r = step(&mut st, 950, ABSENT, &p, false);
+    chk("95.0W 경계는 고부하(>=)", r.gpu_bucket == 1);
     st = State::default();
-    r = step(&mut st, 799, ABSENT, &p, false);
-    chk("79.9W 는 고부하 아님", r.gpu_bucket == 0);
+    r = step(&mut st, 949, ABSENT, &p, false);
+    chk("94.9W 는 고부하 아님", r.gpu_bucket == 0);
+    st = State::default();
+    for _ in 0..600 {
+        r = step(&mut st, 900, ABSENT, &p, false);
+    }
+    chk(
+        "90 W 정상 풀부하 10분 -> 미발동(2026-12-11 완화)",
+        !r.trip && r.gpu_bucket == 0,
+    );
     st = State::default();
     for i in 0..80 {
         r = step(
             &mut st,
-            if i % 8 == 7 { 300 } else { 900 },
+            if i % 8 == 7 { 300 } else { 1000 },
             ABSENT,
             &p,
             false,
@@ -713,11 +721,11 @@ fn self_test() -> i32 {
     );
     st = State::default();
     for _ in 0..30 {
-        step(&mut st, 900, ABSENT, &p, false);
+        step(&mut st, 1000, ABSENT, &p, false);
     }
     let before = st.gpu_bucket;
     for _ in 0..50 {
-        r = step(&mut st, 900, ABSENT, &p, true);
+        r = step(&mut st, 1000, ABSENT, &p, true);
     }
     chk(
         "stale -> GPU 버킷 동결(더하지도 빼지도 않는다)",
@@ -725,7 +733,7 @@ fn self_test() -> i32 {
     );
     st = State::default();
     for _ in 0..30 {
-        step(&mut st, 900, ABSENT, &p, false);
+        step(&mut st, 1000, ABSENT, &p, false);
     }
     for _ in 0..40 {
         let _ = step(&mut st, ABSENT, ABSENT, &p, false);
@@ -750,7 +758,7 @@ fn self_test() -> i32 {
         let txt = std::fs::read_to_string(&env).unwrap_or_default();
         chk(
             "emit: 데시와트 정수 경계",
-            txt.contains("BB_TP_GPU_PWR_DW=800"),
+            txt.contains("BB_TP_GPU_PWR_DW=950"),
         );
         chk(
             "emit: 파생 버킷 상한",
@@ -813,14 +821,14 @@ fn self_test() -> i32 {
         let mut body = hdr12.to_string();
         for i in 0..90 {
             body.push_str(&format!(
-                "{},19251,0,63,90.33,2457,96,,1.0,1,47,0\n",
+                "{},19251,0,63,96.33,2457,96,,1.0,1,47,0\n",
                 1787477017 + i
             ));
         }
         let _ = std::fs::write(&csv, body);
         let r = replay_samples(&csv, &p).ok().flatten();
         chk(
-            "재생: 사건 축약본 -> kill 발생",
+            "재생: 고전력 축약본 -> kill 발생",
             r.as_ref().is_some_and(|r| r.kills >= 1),
         );
         let fk = r.as_ref().and_then(|r| r.first_kill);

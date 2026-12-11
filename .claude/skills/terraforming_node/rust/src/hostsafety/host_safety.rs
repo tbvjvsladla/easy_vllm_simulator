@@ -304,7 +304,7 @@ pub fn run(a: Args) -> i32 {
         .as_ref()
         .map(|d| format!("로컬 .deb({})", d.display()))
         .unwrap_or_else(|| "apt".into());
-    ctx.say(format!("③ earlyoom: {deb_desc} 설치 + '-m 4(≈4.9GiB<워치독10GiB — 워치독 선발화) --prefer vLLM 계열 --avoid 핵심데몬'"));
+    ctx.say(format!("③ earlyoom: {deb_desc} 설치 + '-m 4(≈4% · 노드 워치독 {} MiB 아래의 최후선) --prefer vLLM 계열 --avoid 핵심데몬'", node.mem_floor_mib));
     common::ensure_earlyoom(
         &mut ctx,
         deb.as_deref(),

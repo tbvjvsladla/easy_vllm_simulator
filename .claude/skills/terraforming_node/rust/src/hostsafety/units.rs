@@ -85,7 +85,7 @@ pub fn earlyoom_defaults(blackbox: bool) -> &'static str {
 EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm)'\"
 "
     } else {
-        "# easy-vllm host-safety (plan_26071019 §2.5) — 워치독(10GiB)보다 낮은 최후선(≈4%).
+        "# easy-vllm host-safety (plan_26071019 §2.5) — 노드 메모리 워치독보다 낮은 최후선(≈4%).
 # prefer = vLLM 계열 우선 희생 · avoid = 시스템 핵심 보호.
 EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm-memw)'\"
 "

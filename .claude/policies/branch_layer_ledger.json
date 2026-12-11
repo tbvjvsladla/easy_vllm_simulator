@@ -73994,6 +73994,65 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612111131-single-to-multi-watchdog-relax",
+      "utc": "2026-12-11T11:31:35Z",
+      "departure": "multi-node",
+      "departure_commit": "57e51acbffdf5c5985c39a14531b23d5b450c35a",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121117_노드블랙박스_워치독_임계_완화 · allowed_action execute_watchdog_relaxation · 단계 6 multi 공통층 수렴 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121117_워치독완화_멀티_공통층_sync · 2026-12-11T08:51:48Z)",
+      "approved_utc": "2026-12-11T08:51:48Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 28163206c481(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rust/role-contract/src/host_safety_floor.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] GB10 mem_floor 6144 및 출처",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] 95 W 계약 시험",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_eta.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] 파생 밴드 자체검사",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/blackbox_thermal.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] GPU power 95 W·출처·음성/양성 고정 시험",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] earlyoom 안내의 노드 하한 참조",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] 100 W 지속 자체검사",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] earlyoom 주석의 낡은 10 GiB 제거",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/budget_preflight.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(watchdog-relax/thresholds) [single-node@57e51acb] 파생 밴드 검사·현재/역사 벤치 기대값 분리",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

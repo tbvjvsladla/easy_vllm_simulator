@@ -798,11 +798,17 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
         resident_weights_mib(fp8, tp, None, true) == (fp8 / tp, 0),
         "",
     );
+    let legacy = preflight((3072, 8192, 10240), mem, w_on, kv, oh, 8192, None);
+    ck(
+        "★R3 역채점(당시 밴드 10240): 벤치 8192MiB 는 절대밴드를 침식한다(벤치사망 실측과 부합)",
+        legacy.bench_ok == Some(false) && legacy.bench_floor == Some(7088),
+        &format!("→ bench_floor={:?}", legacy.bench_floor),
+    );
     let r = pf(w_on, 8192);
     ck(
-        "★R3 역채점: fp8+mmp 바닥에서 벤치 8192MiB 는 절대밴드를 침식한다(벤치사망 실측과 부합)",
-        r.bench_ok == Some(false) && r.bench_floor.unwrap_or(i64::MAX) < r.abs_band,
-        &format!("→ bench_floor={:?}", r.bench_floor),
+        "★R3 현재 밴드에서는 같은 벤치 8192MiB 가 허용된다(2026-12-11 완화)",
+        r.bench_ok == Some(true),
+        &format!("→ bench_floor={:?} abs_band={}", r.bench_floor, r.abs_band),
     );
     ck(
         "★R3 그 구성의 벤치 예산 상한을 숫자로 말한다(막기만 하지 않는다)",
@@ -813,6 +819,12 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
         "★R3 상한 이하의 벤치 몫은 통과한다(과잉차단 ✗)",
         pf(w_on, r.bench_budget_max).bench_ok == Some(true),
         "",
+    );
+    let over = pf(w_on, r.bench_budget_max + 1);
+    ck(
+        "★R3 상한+1 의 벤치 몫은 현재 밴드도 침식한다",
+        over.bench_ok == Some(false) && over.bench_floor.unwrap_or(i64::MAX) < over.abs_band,
+        &format!("→ bench_floor={:?}", over.bench_floor),
     );
     ck(
         "★R3 벤치 몫 0 은 '묻지 않았다' 이지 '통과' 가 아니다",
@@ -1201,7 +1213,7 @@ fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let (m, mc, ab) = consts;
     ck(
         "상수를 정본에서 읽는다(거울 ✗)",
-        (m, mc, ab) == (3072, 8192, 10240),
+        m == 3072 && mc == 8192 && u64::try_from(ab).ok() == Some(gb10_floor),
         &format!("→ {:?}", (m, mc, ab)),
     );
     let fails = failures.len();
