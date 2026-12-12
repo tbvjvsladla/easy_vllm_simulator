@@ -427,6 +427,21 @@ fn rel(repo: &Path, p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The library root: the manifest's `library.repo_root` when that holds an initialised library and this checkout
+/// does not; otherwise this checkout.
+pub fn library_root(man: &Value, repo: &Path) -> PathBuf {
+    let own = repo.join("__llm-wiki").join("contract.json").is_file();
+    let named = get(man, "library")
+        .and_then(|l| get(l, "repo_root"))
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.join("__llm-wiki").join("contract.json").is_file());
+    match named {
+        Some(p) if !own => p,
+        _ => repo.to_path_buf(),
+    }
+}
+
 pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
     let man_path = repo.join("output").join(&a.topology).join("manifest.yaml");
     let man = load_yaml(&man_path)?;
@@ -463,6 +478,16 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
         return Err(Stop::Blocked("--host-of 는 다른 실노드여야 한다".into()));
     }
     let (main, sub) = nodes(&man, host_of.as_deref().unwrap_or(&a.node))?;
+    // The library is one (on the Main); a checkout without its own (the multi worktree) reaches the one its manifest
+    // names, and the gateway line, preflight and repo_root follow it (2026-12-12 multi R6: the worktree issued nothing).
+    let lib_root = library_root(&man, repo);
+    let mut main = main;
+    if lib_root != repo {
+        if let Value::Object(m) = &mut main {
+            m.insert("work_dir".into(), json!(lib_root.display().to_string()));
+        }
+    }
+    let repo = lib_root.as_path();
     if a.plan {
         let facts = preflight(&sub, repo, ssh)?;
         let blocked = facts
@@ -642,6 +667,22 @@ fn self_test(repo: &Path) -> i32 {
         println!("{}{}", if c { "  [PASS] " } else { "  [FAIL] " }, what);
         ok = ok && c;
     };
+    {
+        let base = std::env::temp_dir().join(format!("library-root-{}", std::process::id()));
+        let (lib, wt) = (base.join("lib"), base.join("wt"));
+        let made = std::fs::create_dir_all(lib.join("__llm-wiki")).is_ok()
+            && std::fs::write(lib.join("__llm-wiki").join("contract.json"), "{}").is_ok()
+            && std::fs::create_dir_all(&wt).is_ok();
+        let man = json!({"library": {"repo_root": lib.display().to_string()}});
+        let named = library_root(&man, &wt);
+        let own = library_root(&man, &lib);
+        let absent = library_root(&json!({"library": {"repo_root": wt.display().to_string()}}), &wt);
+        let _ = std::fs::remove_dir_all(&base);
+        chk(
+            made && named == lib && own == lib && absent == wt,
+            "★서고 없는 체크아웃(multi 워크트리)은 manifest library.repo_root 의 단일 서고로 발급한다(2026-12-12)",
+        );
+    }
     let pubk = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample host";
     let line = gateway_line(repo, "sub", pubk).unwrap_or_default();
     chk(
