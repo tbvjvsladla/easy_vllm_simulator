@@ -2615,20 +2615,27 @@ fn decode_report<T: std::borrow::Borrow<V>>(
             .position(|&x| x == '{')
             .map(|p| p + from)
     };
-    let mut best = None;
+    // The last object that carries a report key wins; a later object without one (a predicate quoted in the prose
+    // after the fenced report, R8(b) 2026-12-12) does not replace it. With no report-shaped object, the last object.
+    let (mut best, mut last) = (None, None);
     let mut i = find(0);
     while let Some(st) = i {
         match raw_decode(&c, st, &decode) {
             Some((v, end)) => {
                 if pv::is_dict(v.borrow()) {
-                    best = Some(v);
+                    let shaped = v.borrow().get("task_id").is_some() || v.borrow().get("context_id").is_some();
+                    if shaped {
+                        best = Some(v);
+                    } else {
+                        last = Some(v);
+                    }
                 }
                 i = find(end);
             }
             None => i = find(st + 1),
         }
     }
-    best
+    best.or(last)
 }
 
 /// `JSONDecoder().raw_decode(text, i)` for an object at `i`: (value, end) or None.
