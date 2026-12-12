@@ -362,8 +362,14 @@ fn model_root<'a>(
     let value = root
         .get(key)
         .ok_or_else(|| fail("materialized model root is missing"))?;
+    // plan_26121209 F1: the NAS mount of a CUSTOM node is its one registered model-root space.
+    let declared = if key == "NAS_MODEL_PATH" {
+        role_contract::space_ledger::model_mount_root(manifest).map_err(fail)?.0
+    } else {
+        manifest[field_name].as_str().unwrap_or("").to_string()
+    };
     need(
-        Path::new(value).is_absolute() && manifest[field_name].as_str() == Some(value),
+        Path::new(value).is_absolute() && declared == *value,
         "materialized model root is stale against the installed manifest",
     )?;
     Ok((value, key))

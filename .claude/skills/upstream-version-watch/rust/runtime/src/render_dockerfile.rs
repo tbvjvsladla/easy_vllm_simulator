@@ -109,6 +109,19 @@ pub enum V {
 }
 
 impl V {
+    /// Back to JSON, for the shared role-contract readers (the registered spaces ledger).
+    pub(crate) fn to_json(&self) -> Value {
+        match self {
+            V::None => Value::Null,
+            V::Bool(b) => Value::Bool(*b),
+            V::Int(t) => t.parse::<i64>().map(Value::from).unwrap_or_else(|_| Value::String(t.clone())),
+            V::Float(f) => Value::from(*f),
+            V::Str(t) => Value::String(t.clone()),
+            V::List(items) => Value::Array(items.iter().map(V::to_json).collect()),
+            V::Dict(pairs) => Value::Object(pairs.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
+        }
+    }
+
     pub(crate) fn from_json(value: Value) -> V {
         match value {
             Value::Null => V::None,
@@ -744,7 +757,15 @@ fn check_env(repo: &Path, topology: &str, manifest: &V) -> Result<i32, Raised> {
 
 /// The `.env` body this manifest derives, and the nas path when QUANT_MODEL_PATH fell back to it.
 fn env_body(repo: &Path, topology: &str, manifest: &V) -> Result<(String, Option<String>), Raised> {
-    let nas = py_strip(&get_str(manifest, "nas_model_path", "")).to_string();
+    // plan_26121209 F1: in CUSTOM mode the /app/models mount source is the node's one registered model-root space.
+    let (nas, nas_source) = match role_contract::space_ledger::model_mount_root(&manifest.to_json()) {
+        Ok(found) => found,
+        Err(e) => {
+            return value_error(format!(
+                "CUSTOM 모델 루트 미해소 — output/{topology}/.env materialize 불가: {e}. space_ledger.sh --register --purpose model-root 로 노드의 model-root 공간 1개를 등록할 것."
+            ))
+        }
+    };
     if nas.is_empty() {
         return value_error(format!(
             "manifest.nas_model_path 부재 — output/{topology}/.env materialize 불가. serve 가 compose 기본값 /mnt/models 를 마운트해 모델을 못 찾는다. manifest 를 채울 것."
@@ -775,6 +796,7 @@ fn env_body(repo: &Path, topology: &str, manifest: &V) -> Result<(String, Option
         "# 프로젝트-레벨 env (compose 변수치환) — render_dockerfile.sh --materialize-env 가 manifest 에서 생성.\n\
 # docker compose 가 docker-compose.yaml 의 ${{NAS_MODEL_PATH}}·${{QUANT_MODEL_PATH}}·${{TIKTOKEN_HOST_PATH}} 치환에 사용.\n\
 # gitignored(output/* — PII). 손수정 금지 — manifest(nas_model_path·quant_model_path·tiktoken_host_path·ple_mmap_host_path)를 고칠 것.\n\
+# NAS_MODEL_PATH 출처(결정론 규율 — 값 옆에 출처): {nas_source}\n\
 NAS_MODEL_PATH={nas}\n\
 # QUANT_MODEL_PATH 출처(결정론 규율 — 값 옆에 출처): {quant_source}\n\
 QUANT_MODEL_PATH={quant}\n\
@@ -990,6 +1012,21 @@ mod env_check_tests {
         assert_eq!(check_env(&dir, "single", &m).ok(), Some(0));
         let moved = manifest(&dir, "quant_model_path: ''\ntiktoken_host_path: /elsewhere\n");
         assert_eq!(check_env(&dir, "single", &moved).ok(), Some(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_custom_node_mounts_its_one_model_root_space() {
+        // plan_26121209 F1: CUSTOM paths were never mounted (only nas_model_path was read).
+        let dir = std::env::temp_dir().join(format!("render-env-custom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = "model_source: custom\nself_role: main\ncustom_model_paths: {m1: /data/models/m1}\n";
+        let unregistered = manifest(&dir, base);
+        assert!(env_body(&dir, "single", &unregistered).is_err());
+        let m = manifest(&dir, &format!("{base}registered_external_spaces:\n  main:\n    - {{path: /data/models, level: insert, purpose: model-root, source: user, reason: r}}\n"));
+        let (body, _) = env_body(&dir, "single", &m).ok().expect("custom env");
+        assert!(body.contains("NAS_MODEL_PATH=/data/models\n") && body.contains("registered_external_spaces model-root"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -121,10 +121,18 @@ fn change(a: &Args, action: &str) -> Result<Change, String> {
     Ok(match action {
         "--register" => {
             let src = need(a, "--source")?;
+            let purpose = need(a, "--purpose")?.trim().to_string();
+            // plan_26121209 F2: a CUSTOM model root starts at insert (store downloads · each download still goes
+            // through the model acquisition gate); other spaces name their rung.
+            let level = if purpose == ledger::MODEL_ROOT_PURPOSE && !a.opts.contains_key("--level") {
+                Level::Insert
+            } else {
+                level(a)?
+            };
             Change::Register(Space {
                 path,
-                level: level(a)?,
-                purpose: need(a, "--purpose")?.trim().to_string(),
+                level,
+                purpose,
                 source: Source::parse(src).ok_or_else(|| format!("--source must be user|orchestrator, got {src}"))?,
                 reason: need(a, "--reason")?.trim().to_string(),
                 approval,
@@ -261,6 +269,10 @@ mod tests {
         let reg = ["--register", "--node", "sub", "--path", "/data/kit", "--level", "modify", "--purpose", "orchestrator-space", "--source", "orchestrator", "--reason", "bm1"];
         assert_eq!(run(&m, &reg), 0);
         assert_eq!(run(&m, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete"]), EXIT_REFUSED);
+        let root = ["--register", "--node", "main", "--path", "/data/models", "--purpose", "model-root", "--source", "user", "--reason", "custom"];
+        assert_eq!(run(&m, &root), 0);
+        let man = agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap();
+        assert_eq!(ledger::from_manifest(&man, "main").unwrap()[0].level, Level::Insert);
         assert_eq!(run(&m, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete", "--approval", "사용자: 삭제 허용"]), 0);
         assert_eq!(run(&m, &["--register", "--node", "sub", "--path", "/mnt/llm/Model/x", "--level", "read", "--purpose", "p", "--source", "user", "--reason", "r"]), EXIT_REFUSED);
         let text = std::fs::read_to_string(&m).unwrap();
@@ -269,7 +281,8 @@ mod tests {
         let s = ledger::from_manifest(&v, "sub").unwrap();
         assert_eq!((s[0].level, s[0].approval.as_deref()), (Level::Delete, Some("사용자: 삭제 허용")));
         assert_eq!(run(&m, &["--remove", "--node", "sub", "--path", "/data/kit"]), 0);
-        assert!(ledger::all_from_manifest(&agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap()).unwrap().is_empty());
+        let left = ledger::all_from_manifest(&agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap()).unwrap();
+        assert!(!left.contains_key("sub") && left["main"].len() == 1);
         assert_eq!(run(&m, &["--bogus"]), EXIT_USAGE);
         let v = agent_runtime_support::yaml::from_str("self_role: main\nnas_model_path: /mnt/llm/Model\nregistered_external_spaces:\n  main:\n    - {path: /data/bench, level: modify, purpose: orchestrator-space, source: orchestrator, reason: r}\n  sub:\n    - {path: /data/other, level: read, purpose: p, source: user, reason: r}\n").unwrap();
         let st = main_staging(&v).unwrap();

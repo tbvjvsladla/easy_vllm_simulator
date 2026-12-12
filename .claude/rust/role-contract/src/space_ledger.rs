@@ -233,6 +233,12 @@ pub fn custom_root_problems(manifest: &Value, node_id: &str) -> Vec<String> {
     };
     let roots: Vec<&Space> = spaces.iter().filter(|s| s.purpose == MODEL_ROOT_PURPOSE).collect();
     let mut out = Vec::new();
+    if roots.len() != 1 {
+        out.push(format!(
+            "CUSTOM mode needs exactly one {MODEL_ROOT_PURPOSE} space on node {node_id} (it is the one /app/models mount source), found {}",
+            roots.len()
+        ));
+    }
     let map = manifest.get("custom_model_paths").and_then(Value::as_object);
     for (model, path) in map.into_iter().flatten() {
         let p = path.as_str().map(str::trim).unwrap_or("");
@@ -245,6 +251,22 @@ pub fn custom_root_problems(manifest: &Value, node_id: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The host root mounted at `/app/models` and its source (plan_26121209 F1): the node's one `model-root` space in
+/// CUSTOM mode, `nas_model_path` otherwise. Empty when neither is declared (callers fail closed with their own text).
+pub fn model_mount_root(manifest: &Value) -> Result<(String, &'static str), String> {
+    if manifest.get("model_source").and_then(Value::as_str) != Some("custom") {
+        let nas = manifest.get("nas_model_path").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        return Ok((nas, "manifest.nas_model_path"));
+    }
+    let node = self_node_id(manifest);
+    if let Some(p) = custom_root_problems(manifest, &node).into_iter().next() {
+        return Err(p);
+    }
+    let spaces = from_manifest(manifest, &node)?;
+    let root = spaces.into_iter().find(|s| s.purpose == MODEL_ROOT_PURPOSE).map(|s| s.path).unwrap_or_default();
+    Ok((root, "registered_external_spaces model-root"))
 }
 
 // ── the delete gate ───────────────────────────────────────────────────────────────────────────────
@@ -563,11 +585,16 @@ mod tests {
     #[test]
     fn custom_roots_must_be_registered_model_roots() {
         let base = "model_source: custom\nself_role: main\ncustom_model_paths: {m1: /data/models/m1}\n";
-        assert_eq!(custom_root_problems(&man(base), "main").len(), 1);
+        assert_eq!(custom_root_problems(&man(base), "main").len(), 2);
+        assert!(model_mount_root(&man(base)).is_err());
         let ok = format!("{base}registered_external_spaces:\n  main:\n    - {{path: /data/models, level: insert, purpose: model-root, source: user, reason: r}}\n");
         assert!(custom_root_problems(&man(&ok), "main").is_empty());
         assert_eq!(self_node_id(&man(&ok)), "main");
-        let managed = "model_source: managed\ncustom_model_paths: {m1: /x}\n";
+        assert_eq!(model_mount_root(&man(&ok)).unwrap(), ("/data/models".to_string(), "registered_external_spaces model-root"));
+        let two = format!("{ok}    - {{path: /data/more, level: read, purpose: model-root, source: user, reason: r}}\n");
+        assert!(custom_root_problems(&man(&two), "main").iter().any(|p| p.contains("exactly one")));
+        let managed = "model_source: managed\nnas_model_path: /mnt/nas\ncustom_model_paths: {m1: /x}\n";
         assert!(custom_root_problems(&man(managed), "main").is_empty());
+        assert_eq!(model_mount_root(&man(managed)).unwrap().0, "/mnt/nas");
     }
 }
