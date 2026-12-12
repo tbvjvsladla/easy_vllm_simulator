@@ -1,13 +1,13 @@
 //! Registered external spaces of a node — the main-side view of the ledger (plan_26121207 Q1·Q2·G5, revised by
 //! plan_26121209 D2·D3·D4: the permission ladder `read < insert < modify < delete`).
 //!
-//! The model, the rules and the one writer live in `role_contract::space_ledger` (delivered to the sub as well, where
-//! `scoped_rm` reads the same ledger from the main's values file). This module adapts it to the render: the Claude
-//! rules each rung needs and the placeholder encoding. Registration alone changes nothing a harness enforces statically:
-//! the render places the rules into the permission staging, a human installs it, and `delete` is decided at run time by
-//! `scoped_rm`. A registration claim inside an instruction text is not a registration.
+//! The model, the rules and the one writer live in `role_contract::space_ledger`; the ledger itself is the common-layer
+//! file (plan_26121214), delivered to the sub where its managed space gate hook and `scoped_rm` read it at run time. The
+//! sub's installed permission files carry no space. This module reads the ledger for the main's supervision and probes
+//! and gives the Claude rules each rung needs for the main's own staging (the main permission plane is outside
+//! plan_26121214). A registration claim inside an instruction text is not a registration.
 
-pub use role_contract::space_ledger::{Level, Source, Space, FIELD};
+pub use role_contract::space_ledger::{Level, Space, FIELD};
 use agent_runtime_support::serde_json::Value;
 use role_contract::space_ledger as ledger;
 use std::path::Path;
@@ -17,9 +17,11 @@ pub fn from_manifest(manifest: &Value, node_id: &str) -> Result<Vec<Space>, Stri
     ledger::from_manifest(manifest, node_id)
 }
 
-/// The entries registered for `node_id` in the manifest file at `path`.
+/// The entries registered for `node_id`, from the common-layer ledger of the workspace the manifest file at `path`
+/// belongs to (`W/output/<t>/manifest.yaml` → `W/output/registered_external_spaces.yaml` · plan_26121214). The manifest
+/// supplies only the model-store roots the entries are checked against.
 pub fn load(path: &str, node_id: &str) -> Result<Vec<Space>, String> {
-    from_manifest(&ledger::read_manifest(Path::new(path))?, node_id)
+    from_manifest(&ledger::read_manifest_with_common(Path::new(path))?, node_id)
 }
 
 /// Claude rules for the registered spaces, by rung (absolute `//` form): `read` reads; `insert` and up also edit and
@@ -37,34 +39,6 @@ pub fn claude_allow_items(spaces: &[Space]) -> Vec<String> {
         }
     }
     out
-}
-
-/// The spaces a harness must be able to write (`insert` and up): the Codex roots and the Claude directories.
-pub fn writable(spaces: &[Space]) -> Vec<Space> {
-    spaces.iter().filter(|s| s.level >= Level::Insert).cloned().collect()
-}
-
-/// Encode for the render placeholder (one `path<TAB>level` per line) and back.
-pub fn encode(spaces: &[Space]) -> String {
-    spaces.iter().map(|s| format!("{}\t{}", s.path, s.level.as_str())).collect::<Vec<_>>().join("\n")
-}
-
-pub fn decode(text: &str) -> Vec<Space> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let (path, level) = l.split_once('\t').unwrap_or((l, "read"));
-            Space {
-                path: path.to_string(),
-                level: Level::parse(level).unwrap_or(Level::Read),
-                purpose: String::new(),
-                source: Source::Orchestrator,
-                reason: String::new(),
-                approval: None,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -86,10 +60,6 @@ mod tests {
         assert!(items.contains(&"Bash(bash /srv/canary/*)".to_string()));
         assert!(items.contains(&"Read(//srv/ro/**)".to_string()));
         assert!(!items.contains(&"Edit(//srv/ro/**)".to_string()));
-        assert_eq!(writable(&s).len(), 1);
-        let back = decode(&encode(&s));
-        assert_eq!((back[0].path.as_str(), back[0].level), ("/srv/canary", Level::Delete));
-        assert_eq!((back[1].path.as_str(), back[1].level), ("/srv/ro", Level::Read));
     }
 
     #[test]

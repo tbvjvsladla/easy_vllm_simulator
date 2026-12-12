@@ -135,6 +135,31 @@ pub fn run(arguments: &[OsString], io: &mut crate::cli::Streams<'_>, world: &Wor
     }
 }
 
+/// The manifest as the gate must see it: the node's common-layer external spaces ledger in place of any copy the file
+/// carries (plan_26121214 — the ledger is not part of a topology's manifest). A target outside `W/output/<t>/` has no
+/// ledger to read, so the gate sees an empty one.
+fn with_ledger(manifest: &Value, target: &Path) -> Result<Value, String> {
+    let mut out = manifest.clone();
+    match role_contract::space_ledger::workspace_of(target) {
+        Some(ws) => role_contract::space_ledger::overlay_common(&mut out, &ws)?,
+        None => {
+            if let Some(o) = out.as_object_mut() {
+                o.remove(role_contract::space_ledger::FIELD);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The manifest as written: never a ledger copy (its one home is the common file).
+fn without_ledger(manifest: &Value) -> Value {
+    let mut out = manifest.clone();
+    if let Some(o) = out.as_object_mut() {
+        o.remove(role_contract::space_ledger::FIELD);
+    }
+    out
+}
+
 fn gate(manifest: &Value, topology: &str) -> Result<(bool, i32, String), String> {
     let verdict = evaluate_manifest_value(manifest, &Value::from(topology))
         .map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
@@ -249,7 +274,12 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         block.insert("installed".into(), installed);
     }
     manifest["host_safety"] = Value::Object(block);
-    let (flag, code, reason) = match gate(&manifest, &topology_name) {
+    let manifest = without_ledger(&manifest);
+    let seen = match with_ledger(&manifest, &target) {
+        Ok(seen) => seen,
+        Err(message) => return fail(io, EXIT_NOT_VALID, &format!("등록 외부 공간 원장을 읽을 수 없다: {message}")),
+    };
+    let (flag, code, reason) = match gate(&seen, &topology_name) {
         Ok(verdict) => verdict,
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),
     };
@@ -260,7 +290,7 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     // The gate stops at the first missing confirmation, so it cannot see a missing field or a GPU-less manifest behind it. Run it on a
     // copy that carries a stand-in confirmation: that copy must be a ready Flag, or nothing is written over the existing manifest.
     let (stand_in_flag, stand_in_code, stand_in_reason) =
-        match gate(&with_stand_in_confirmation(&manifest), &topology_name) {
+        match gate(&with_stand_in_confirmation(&seen), &topology_name) {
             Ok(verdict) => verdict,
             Err(message) => return fail(io, EXIT_NOT_VALID, &message),
         };
@@ -328,7 +358,12 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
             )
         }
     };
-    match gate(&confirmed, &topology_name) {
+    let confirmed = without_ledger(&confirmed);
+    let seen = match with_ledger(&confirmed, &target) {
+        Ok(seen) => seen,
+        Err(message) => return fail(io, EXIT_NOT_VALID, &format!("등록 외부 공간 원장을 읽을 수 없다: {message}")),
+    };
+    match gate(&seen, &topology_name) {
         Ok((true, _, _)) => {}
         Ok((false, code, reason)) => return fail(io, EXIT_NOT_VALID, &format!("확인 뒤에도 Flag 계약을 통과하지 못한다 — exit {code}: {reason} — 아무것도 쓰지 않았다")),
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),

@@ -162,22 +162,22 @@ pub fn main_profile(workspace: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn sub_roots(topology: &str) -> Result<Vec<String>, String> {
-    // The Codex sub profile exists only for the A2A sub role (sub_policy checks it below).
-    crate::sub_write_roots::codex_dirs(topology, "a2a-agent")
+fn sub_roots() -> Result<Vec<String>, String> {
+    // Topology-neutral (plan_26121214): the installed bytes are the same on both branches, and no registered external
+    // space is a root — the ledger is runtime data, read by `scoped_rm` and supervised by the relay, never installed.
+    crate::sub_write_roots::codex_dirs_neutral()
 }
 
-/// `extra` = the sub's registered external spaces (absolute; plan_26121207 G5), after the tracked base roots.
-pub fn sub_profile(workspace: &Path, topology: &str, extra: &[String]) -> Result<String, String> {
-    let mut roots = sub_roots(topology)?;
-    roots.extend(extra.iter().cloned());
+/// The C22 evidence-only sub profile table.
+pub fn sub_profile(workspace: &Path) -> Result<String, String> {
+    let roots = sub_roots()?;
     let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
     profile(workspace, SUB, &roots, &[])
 }
 
 /// The installed sub `.codex/config.toml` bytes: what render_tree writes and what the SSH executor compares.
-pub fn sub_config(workspace: &Path, topology: &str, extra: &[String]) -> Result<String, String> {
-    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace, topology, extra)?)
+pub fn sub_config(workspace: &Path) -> Result<String, String> {
+    Ok(SUB_TEMPLATE.to_owned() + &sub_profile(workspace)?)
 }
 
 pub struct SubPolicy {
@@ -236,17 +236,8 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
         );
     }
     let workspace = map_str(&sub, "work_dir");
-    // Only the rungs that write (`insert` and up) become Codex write roots (plan_26121209 D4).
-    let extra: Vec<String> = crate::registered_spaces::writable(&crate::registered_spaces::load(
-        path_text(&path)?,
-        &map_str(&sub, "node_id"),
-    )?)
-    .into_iter()
-    .map(|s| s.path)
-    .collect();
-    let config = sub_config(Path::new(&workspace), topology, &extra)?;
-    let mut roots = sub_roots(topology)?;
-    roots.extend(extra);
+    let config = sub_config(Path::new(&workspace))?;
+    let roots = sub_roots()?;
     Ok(SubPolicy {
         topology,
         sha256: sha256_hex(config.as_bytes()),

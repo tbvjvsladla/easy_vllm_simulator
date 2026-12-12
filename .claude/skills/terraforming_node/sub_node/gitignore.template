@@ -68,6 +68,10 @@ envs/.env.*
 # Native A2A worker and main-side relay exclusion files remain node-local.
 output/.a2a-worker.lock
 output/.relay-dispatch.lock
+# 등록 외부 공간 원장 — 공통층 런타임 데이터(plan_26121214). 브랜치 체크아웃이 건드리지 않게 비추적.
+output/registered_external_spaces.yaml
+# 권한면 실측 — 공통층 런타임 데이터(plan_26121214 · writer = bootstrap_canary --record-surface).
+output/permission_surface_measured.json
 output/*/*
 !output/*/.gitkeep
 !output/multi/Dockerfile

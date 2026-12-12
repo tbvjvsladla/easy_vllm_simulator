@@ -23,3 +23,7 @@ prefix_rule(pattern = ["bash", "-c"], decision = "forbidden", justification = "A
 prefix_rule(pattern = ["sh", "-c"], decision = "forbidden", justification = "A nested shell hides rm from the prefix rules: delete through scoped_rm.sh")
 prefix_rule(pattern = ["setsid", "rm"], decision = "forbidden", justification = "Detached rm is still rm: delete through scoped_rm.sh")
 prefix_rule(pattern = ["nohup", "rm"], decision = "forbidden", justification = "Detached rm is still rm: delete through scoped_rm.sh")
+# plan_26121214: representative indirect deletions (the residual list stays documented: find -delete, docker run -v … rm).
+prefix_rule(pattern = ["unlink"], decision = "forbidden", justification = "unlink deletes: delete through scoped_rm.sh (plan_26121214)")
+prefix_rule(pattern = ["xargs", "rm"], decision = "forbidden", justification = "xargs rm is still rm: delete through scoped_rm.sh (plan_26121214)")
+prefix_rule(pattern = ["env", "rm"], decision = "forbidden", justification = "env rm is still rm: delete through scoped_rm.sh (plan_26121214)")

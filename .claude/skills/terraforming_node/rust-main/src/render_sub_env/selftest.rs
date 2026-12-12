@@ -410,110 +410,76 @@ fn body(ctx: &Ctx) -> Res<bool> {
         Err(f) => return Err(f),
     }
 
-    // (4c) permission plane per identity
-    // Allow renders per topology from write_roots.tsv; the ray-worker deny stays a template glob.
-    let deny_kit = "output/**/Dockerfile";
-    for (topo, want_allow, label) in [
-        ("single", true, "a2a-agent=자율저작 allow"),
-        ("multi", false, "ray-worker=배달분 보호 deny"),
-    ] {
-        let mut d = parse_manifest(&mpath)?;
-        d.set("topology", MVal::Str(topo.into()));
-        let (p, _) = phs(&d)?;
-        let o = pj(&tmp, &format!("perm_{topo}"));
-        render_tree(ctx, &p, &o, false, None, None)?;
-        let staged = permission_staging_dir(topo)?;
-        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
-        let al = strs_at(&st, &["permissions", "allow"]);
-        let dn = strs_at(&st, &["permissions", "deny"]);
-        let ws = g(&p, "WORKSPACE_PATH");
-        let in_allow = al.contains(&format!("Edit(/{ws}/output/{topo}/Dockerfile)"));
-        let in_deny = dn.contains(&format!("Edit(/{ws}/{deny_kit})"));
-        let both: Vec<&String> = al.iter().chain(dn.iter()).collect();
-        let no_write = !both.iter().any(|x| x.starts_with("Write("));
-        let no_marker = !both.iter().any(|x| x.starts_with("MODE:"));
-        let mut common = dn.iter().any(|x| x == "Bash(git push:*)")
-            && al.contains(&format!("Read(/{ws}/**)"))
-            && al.contains(&format!("Edit(/{ws}/configs/**)"));
-        common &= [".claude/**", "AGENTS.md", ".agents/**", ".codex/**"]
-            .iter()
-            .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
-        let codex_text =
-            String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
-                .into_owned();
-        let codex = toml::loads(&codex_text)
-            .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
-        // R2: the A2A sub always carries its Codex profile; the ray-worker sub carries none.
-        let profile_ok = if want_allow {
-            // Byte-equal to the policy the SSH executor compares (c22_permissions::sub_policy).
-            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws), topo, &[])
-                .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
-            codex_text == expected && codex.get("permissions").is_some()
-        } else {
-            codex.get("permissions").is_none()
-        };
-        let codex_ok = codex.get("default_permissions")
-            == Some(&toml::Toml::Str(":danger-full-access".into()))
-            && codex.get("approval_policy") == Some(&toml::Toml::Str("never".into()))
-            && ["sandbox_mode", "sandbox_workspace_write"]
-                .iter()
-                .all(|k| codex.get(k).is_none())
-            && profile_ok;
-        let c = (in_allow == want_allow)
-            && (in_deny != want_allow)
-            && no_marker
-            && common
-            && no_write
-            && codex_ok;
-        println!(
-            "  [{}] 권한 평면 {topo}({label}): allow={} deny={} 마커제거={} 공통보존={} Write(path)부재={} Codex역할권한={}",
-            pf(c),
-            tf(in_allow),
-            tf(in_deny),
-            tf(no_marker),
-            tf(common),
-            tf(no_write),
-            tf(codex_ok)
-        );
-        ok &= c;
-    }
-    // (4c') registered external spaces (plan_26121207 G5): the ledger adds Claude dirs/rules and Codex roots, nothing else.
+    // (4c) permission plane (plan_26121214): branch switch is runtime, so the installed permission files are one set of
+    // bytes for both topologies — the union of write_roots.tsv, the build kit split by path (single allow · multi deny),
+    // Web and hints static, the Codex C22 sub profile always present, and no registered external space anywhere.
     {
-        let mut d = parse_manifest(&mpath)?;
-        d.set("topology", MVal::Str("single".into()));
-        let (mut p, _) = phs(&d)?;
-        p.insert(REGISTERED_SPACES_PH.into(), "/srv/regression-canary\tdelete\n/srv/read-only\tread".into());
-        let o = pj(&tmp, "perm_registered");
-        render_tree(ctx, &p, &o, false, None, None)?;
-        let staged = permission_staging_dir("single")?;
-        let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
-        let al = strs_at(&st, &["permissions", "allow"]);
-        let dirs = strs_at(&st, &["permissions", "additionalDirectories"]);
-        let codex = String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
-            .into_owned();
-        let ws = g(&p, "WORKSPACE_PATH");
-        let expected = crate::c22_permissions::sub_config(
-            std::path::Path::new(&ws),
-            "single",
-            &["/srv/regression-canary".to_string()],
-        )
-        .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
-        let c = dirs == vec!["/srv/regression-canary".to_string(), "/srv/read-only".to_string()]
-            && al.contains(&"Read(//srv/read-only/**)".to_string())
-            && !al.contains(&"Edit(//srv/read-only/**)".to_string())
-            && !codex.contains("\"/srv/read-only\"")
-            && al.contains(&"Edit(//srv/regression-canary/**)".to_string())
-            && al.contains(&"Bash(bash /srv/regression-canary/*)".to_string())
-            && codex == expected
-            && codex.contains("\"/srv/regression-canary\" = \"write\"");
-        // Without a ledger the directory list stays empty (the base set alone).
-        let (p0, _) = phs(&d)?;
-        let o0 = pj(&tmp, "perm_unregistered");
-        render_tree(ctx, &p0, &o0, false, None, None)?;
-        let st0 = load_json(&pj(&o0, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
-        let c = c && strs_at(&st0, &["permissions", "additionalDirectories"]).is_empty();
-        println!("  [{}] 등록 외부 공간 → Claude additionalDirectories·Edit·경로결속 실행 + Codex 쓰기 루트(원장 없으면 빈 목록)", pf(c));
-        ok &= c;
+        let mut staged_bytes: Vec<Vec<Vec<u8>>> = Vec::new();
+        let mut each_ok = true;
+        for topo in ["single", "multi"] {
+            let mut d = parse_manifest(&mpath)?;
+            d.set("topology", MVal::Str(topo.into()));
+            let (p, _) = phs(&d)?;
+            let o = pj(&tmp, &format!("perm_{topo}"));
+            render_tree(ctx, &p, &o, false, None, None)?;
+            let staged = permission_staging_dir(topo)?;
+            let files = [STAGED_CLAUDE_SETTINGS, STAGED_CODEX_CONFIG, STAGED_MANAGED_SETTINGS, STAGED_CODEX_RULES];
+            let mut bytes = Vec::new();
+            for f in files {
+                bytes.push(read_bytes(&pj(&o, &format!("{staged}/{f}")))?);
+            }
+            staged_bytes.push(bytes);
+            let st = load_json(&pj(&o, &format!("{staged}/{STAGED_CLAUDE_SETTINGS}")))?;
+            let al = strs_at(&st, &["permissions", "allow"]);
+            let dn = strs_at(&st, &["permissions", "deny"]);
+            let ws = g(&p, "WORKSPACE_PATH");
+            let both: Vec<&String> = al.iter().chain(dn.iter()).collect();
+            let kit = al.contains(&format!("Edit(/{ws}/output/single/Dockerfile)"))
+                && dn.contains(&format!("Edit(/{ws}/output/multi/Dockerfile)"))
+                && !al.iter().any(|x| x.contains("output/multi/Dockerfile"))
+                && al.contains(&format!("Edit(/{ws}/output/multi/configs/**)"))
+                && al.contains(&format!("Edit(/{ws}/output/single/configs/**)"));
+            let statics = ["WebSearch", "WebFetch"].iter().all(|w| al.contains(&w.to_string()))
+                && al.contains(&format!("Edit(/{ws}/hints/.drafts/**)"));
+            let no_write = !both.iter().any(|x| x.starts_with("Write("));
+            let no_marker = !both.iter().any(|x| x.starts_with("MODE:"));
+            let no_space = strs_at(&st, &["permissions", "additionalDirectories"]).is_empty()
+                && !String::from_utf8_lossy(&staged_bytes.last().map(|b| b[0].clone()).unwrap_or_default()).contains("additionalDirectories");
+            let mut common = dn.iter().any(|x| x == "Bash(git push:*)")
+                && al.contains(&format!("Read(/{ws}/**)"))
+                && al.contains(&format!("Edit(/{ws}/configs/**)"));
+            common &= [".claude/**", "AGENTS.md", ".agents/**", ".codex/**"]
+                .iter()
+                .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
+            let codex_text =
+                String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_CODEX_CONFIG}")))?)
+                    .into_owned();
+            let codex = toml::loads(&codex_text)
+                .map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
+            // Byte-equal to the policy the SSH executor compares (c22_permissions::sub_policy).
+            let expected = crate::c22_permissions::sub_config(std::path::Path::new(&ws))
+                .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
+            let codex_ok = codex_text == expected
+                && codex.get("default_permissions") == Some(&toml::Toml::Str(":danger-full-access".into()))
+                && codex.get("approval_policy") == Some(&toml::Toml::Str("never".into()))
+                && ["sandbox_mode", "sandbox_workspace_write"].iter().all(|k| codex.get(k).is_none())
+                && codex.get("permissions").is_some();
+            // The managed space gate hook (plan_26121214) is rendered with the workspace and the ledger is edit-denied.
+            let managed = load_json(&pj(&o, &format!("{staged}/{STAGED_MANAGED_SETTINGS}")))?;
+            let hook_cmd = format!("bash '{ws}/.claude/skills/terraforming_node/scripts/space_gate.sh' --workspace '{ws}'");
+            let managed_text = String::from_utf8_lossy(&read_bytes(&pj(&o, &format!("{staged}/{STAGED_MANAGED_SETTINGS}")))?).into_owned();
+            let gate = managed_text.contains(&agent_runtime_support::serde_json::to_string(&hook_cmd).unwrap_or_default())
+                && strs_at(&managed, &["permissions", "deny"]).contains(&format!("Edit(/{ws}/output/registered_external_spaces.yaml)"));
+            let c = kit && statics && no_marker && no_space && common && no_write && codex_ok && gate;
+            println!(
+                "  [{}] 권한 평면 {topo}: 빌드킷경로분리={} Web·hints정적={} 마커제거={} 공간부재={} 공통보존={} Write(path)부재={} Codex프로필={} space_gate={}",
+                pf(c), tf(kit), tf(statics), tf(no_marker), tf(no_space), tf(common), tf(no_write), tf(codex_ok), tf(gate)
+            );
+            each_ok &= c;
+        }
+        let same = staged_bytes.len() == 2 && staged_bytes[0] == staged_bytes[1];
+        println!("  [{}] 권한 파일 single == multi 바이트 동일(브랜치 전환은 재설치 사건이 아니다 · plan_26121214)", pf(same));
+        ok &= each_ok && same;
     }
     let neg = agent_runtime_support::serde_json::json!({"a": ["MODE:nonesuch X"]});
     match apply_native_mode_prefixes(neg, "a2a-agent") {

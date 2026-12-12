@@ -149,7 +149,7 @@
       "kind": "dir",
       "git": "tracked",
       "owner": "upstream-version-watch",
-      "role": "토폴로지별 산출물 통로(single|multi)"
+      "role": "토폴로지별 산출물 통로(single|multi) · 최상위에 공통층 런타임 데이터 2종(registered_external_spaces.yaml · permission_surface_measured.json · 비추적 · plan_26121214)"
     },
     {
       "name": "campaigns",

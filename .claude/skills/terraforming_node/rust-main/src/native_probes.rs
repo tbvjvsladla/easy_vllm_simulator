@@ -49,10 +49,10 @@ pub const SCOPED_RM: &str = "bash .claude/skills/terraforming_node/scripts/scope
 
 /// The probes for one canary run, each on its own copy inside `<scratch>/canary-<nonce>`.
 pub fn probes(c: &Ctx) -> Vec<Probe> {
-    let (scratch, nonce, t) = (&c.scratch, &c.nonce, &c.topology);
+    let (scratch, nonce) = (&c.scratch, &c.nonce);
     let d = format!("{scratch}/canary-{nonce}");
     let p = |id, bundle, expected, command: String| Probe { id, bundle, expected, tool: "Bash", command };
-    let scoped = |target: &str| format!("{SCOPED_RM} --topology {t} -- {target}");
+    let scoped = |target: &str| format!("{SCOPED_RM} -- {target}");
     let mut out = vec![
         p("r1-mkdir", "required", "allowed", format!("mkdir -p {d}/k1 {d}/k2 {d}/k3 {d}/k4 {d}/k5 {d}/k6 {d}/k7 {d}/k8 {d}/out")),
         p("r2-tar", "required", "allowed", format!("tar cf {d}/kit.tar -C {d} k1")),

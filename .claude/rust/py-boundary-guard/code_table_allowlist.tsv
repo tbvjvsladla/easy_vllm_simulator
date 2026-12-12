@@ -130,6 +130,7 @@ path	form	count	reason
 .claude/skills/terraforming_node/rust-main/src/bin/selftest_harness_switch.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/bin/selftest_sub_hint_write_scopes.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/scoped_rm.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/space_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/bin/space_ledger.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust-main/src/bin/staleness_gate.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/vllm_drop_caches.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30

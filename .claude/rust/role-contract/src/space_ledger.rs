@@ -1,7 +1,8 @@
 //! Registered external spaces: the permission ladder over absolute paths outside a node's workspace
 //! (plan_26121209 D2·D3·D4 · owner `terraforming_node` supervision).
 //!
-//! The ledger is the main-manifest field `registered_external_spaces`, keyed by `node_id` (the main included). Each entry
+//! The ledger is the field `registered_external_spaces` of the common-layer file [`COMMON_FILE`] (one per node, shared by
+//! every topology and checkout · plan_26121214), keyed by `node_id` (the main included). Each entry
 //! is `{path, level, purpose, source, reason, approval?}`. `level` is one rung of the ladder `read < insert < modify <
 //! delete`; a higher rung includes every lower one. Moving between `read`, `insert` and `modify`, and lowering any rung,
 //! is free. Granting `delete` (at registration or later) needs a transcribed human approval (`approval`); an instruction
@@ -198,10 +199,106 @@ pub fn from_manifest(manifest: &Value, node_id: &str) -> Result<Vec<Space>, Stri
     Ok(all_from_manifest(manifest)?.remove(node_id).unwrap_or_default())
 }
 
-/// Parse a manifest (or values) file.
+/// Parse a manifest (or values) file as written, without the common ledger. Readers of the ledger use
+/// [`read_manifest_with_common`].
 pub fn read_manifest(path: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     yaml::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// ── the common-layer home (plan_26121214) ─────────────────────────────────────────────────────────
+
+/// The one home of the ledger, relative to the main work tree. The ledger is common-layer: a branch switch
+/// (single ↔ multi) changes which skills and constitution layer are visible, never which external spaces a node holds,
+/// so the ledger does not live in a topology's `output/<t>/manifest.yaml`. The file is untracked (`output/*` is runtime
+/// data) and a checkout never touches it.
+pub const COMMON_FILE: &str = "output/registered_external_spaces.yaml";
+
+/// The workspace a manifest or values file belongs to: `W/output/<t>/<file>` → `W`.
+pub fn workspace_of(file: &Path) -> Option<PathBuf> {
+    let topo_dir = file.parent()?;
+    let output = topo_dir.parent()?;
+    (output.file_name()? == "output").then(|| output.parent().map(Path::to_path_buf)).flatten()
+}
+
+/// The main work tree of a checkout. A linked worktree (`.git` is a file `gitdir: <common>/worktrees/<name>`) resolves to
+/// the work tree that owns the common git dir, so every checkout of one node reads one ledger; any other workspace is
+/// its own main work tree.
+pub fn main_work_tree(ws: &Path) -> PathBuf {
+    let dot_git = ws.join(".git");
+    let Ok(text) = std::fs::read_to_string(&dot_git) else {
+        return ws.to_path_buf();
+    };
+    let Some(gitdir) = text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(str::trim) else {
+        return ws.to_path_buf();
+    };
+    let gitdir = if Path::new(gitdir).is_absolute() { PathBuf::from(gitdir) } else { ws.join(gitdir) };
+    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(c) if Path::new(c.trim()).is_absolute() => PathBuf::from(c.trim()),
+        Ok(c) => gitdir.join(c.trim()),
+        Err(_) => return ws.to_path_buf(),
+    };
+    let common = std::fs::canonicalize(&common).unwrap_or(common);
+    match (common.file_name(), common.parent()) {
+        (Some(n), Some(p)) if n == ".git" => p.to_path_buf(),
+        _ => ws.to_path_buf(),
+    }
+}
+
+/// The ledger file of a workspace.
+pub fn common_path(ws: &Path) -> PathBuf {
+    main_work_tree(ws).join(COMMON_FILE)
+}
+
+/// The ledger field as stored in the common file. An absent file is an empty ledger (nothing registered yet); an
+/// unreadable one fails loud.
+pub fn read_common(ws: &Path) -> Result<Value, String> {
+    let path = common_path(ws);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Object(Map::new())),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let v: Value = yaml::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    match v.get(FIELD) {
+        None | Some(Value::Null) => Ok(Value::Object(Map::new())),
+        Some(f) => Ok(f.clone()),
+    }
+}
+
+/// Put the common ledger into a parsed manifest (or values file) in place of whatever the file itself carries. A copy
+/// left in a manifest by an older writer or assembly is not read: the common file is the one authority, and its absence
+/// means an empty ledger, never the copy.
+pub fn overlay_common(manifest: &mut Value, ws: &Path) -> Result<(), String> {
+    let field = read_common(ws)?;
+    if let Some(m) = manifest.as_object_mut() {
+        m.insert(FIELD.to_string(), field);
+        Ok(())
+    } else {
+        Err("manifest must be a mapping".into())
+    }
+}
+
+/// Parse a manifest (or values) file `W/output/<t>/<file>` and put the common ledger of `W` into it. A file outside that
+/// layout cannot name its workspace and is refused (the ledger would be silently empty).
+pub fn read_manifest_with_common(path: &Path) -> Result<Value, String> {
+    let ws = workspace_of(path).ok_or_else(|| format!("{}: not under <workspace>/output/<topology>/ — cannot find the common ledger", path.display()))?;
+    let mut m = read_manifest(path)?;
+    overlay_common(&mut m, &ws)?;
+    Ok(m)
+}
+
+/// Write the ledger to the common file (atomic replace).
+pub fn write_common(ws: &Path, ledger: &BTreeMap<String, Vec<Space>>) -> Result<PathBuf, String> {
+    let path = common_path(ws);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let text = format!("# 등록 외부 공간 원장 — 공통층 단일 거처(plan_26121214). writer: space_ledger.sh 만.\n{}", render_block(ledger));
+    let tmp = path.with_extension("yaml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// The `node_id` the manifest describes itself as: the node whose `role` is `self_role` (default `main`); its `node_id`,
@@ -362,6 +459,151 @@ pub fn rm_verdict(target: &Path, workspace: &Path, stores: &[String], spaces: &[
         Some(s) if s.level == Level::Delete => RmVerdict::Allow { space: s.path.clone() },
         Some(s) => RmVerdict::Held(Held::Below { space: s.path.clone(), level: s.level }),
         None => RmVerdict::Held(Held::Unregistered),
+    }
+}
+
+// ── the run-time gate (plan_26121214 · managed space gate hook) ──────────────────────────────────────────
+
+/// The node a workspace obeys and its ledger: the common file, the node the checkout's manifests describe (or `node_id`),
+/// and the model-store roots every manifest and values file under `W/output/{single,multi}/` names. Shared by
+/// `scoped_rm` and the space gate hook, so the two read one authority the same way.
+pub struct NodeAuthority {
+    pub node_id: String,
+    pub source: PathBuf,
+    pub spaces: Vec<Space>,
+    pub stores: Vec<String>,
+}
+
+/// The values file the main delivers to a sub (`output/<t>/sub_main_values.yaml`); read for model-store roots only.
+pub const VALUES_FILE: &str = "sub_main_values.yaml";
+
+pub fn node_authority(workspace: &Path, node_id: Option<&str>) -> Result<NodeAuthority, String> {
+    let mut own_ids: Vec<String> = Vec::new();
+    let mut stores: Vec<String> = Vec::new();
+    for topology in ["single", "multi"] {
+        let dir = workspace.join("output").join(topology);
+        for (name, own) in [("manifest.yaml", true), (VALUES_FILE, false)] {
+            let path = dir.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let m = read_manifest(&path)?;
+            stores.extend(model_store_roots(&m));
+            if own {
+                own_ids.push(self_node_id(&m));
+            }
+        }
+    }
+    stores.sort();
+    stores.dedup();
+    own_ids.sort();
+    own_ids.dedup();
+    let node_id = match (node_id, own_ids.as_slice()) {
+        (Some(n), _) => n.to_string(),
+        (None, [one]) => one.clone(),
+        (None, []) => return Err(format!("no manifest under {}/output/{{single,multi}} names this node (pass --node-id)", workspace.display())),
+        (None, many) => return Err(format!("the manifests name different nodes {many:?} (pass --node-id)")),
+    };
+    let common = read_common(workspace)?;
+    let mut m = Map::new();
+    m.insert(FIELD.to_string(), common);
+    let spaces = from_manifest(&Value::Object(m), &node_id)?;
+    Ok(NodeAuthority { node_id, source: common_path(workspace), spaces, stores })
+}
+
+/// The space gate's answer for one write or one script run outside the workspace. `Silent` means the gate says
+/// nothing and the installed static rules decide (a PreToolUse hook that answers nothing does not refuse — H0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateVerdict {
+    Silent,
+    Allow { space: String },
+    Deny { reason: &'static str, detail: String },
+}
+
+/// The path a write or a run acts on: lexical normal form (relative paths against `cwd`), symbolic links of the
+/// existing prefix resolved, so a link inside the workspace to an outside directory is judged where it lands.
+pub fn resolve_target(target: &str, cwd: &Path) -> Option<PathBuf> {
+    let p = Path::new(target);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    let lex = lexical(&abs)?;
+    let mut existing = lex.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        match (existing.file_name().map(|n| n.to_os_string()), existing.parent()) {
+            (Some(n), Some(parent)) => {
+                rest.push(n);
+                existing = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let mut out = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for n in rest.into_iter().rev() {
+        out.push(n);
+    }
+    Some(out)
+}
+
+fn covering<'a>(t: &Path, spaces: &'a [Space]) -> Option<&'a Space> {
+    spaces.iter().filter(|s| within(t, Path::new(&s.path))).max_by_key(|s| s.path.len())
+}
+
+/// A write (`Edit`·`Write`·`MultiEdit`·`NotebookEdit`) to `target` (resolved). Inside the workspace the gate is silent
+/// (the static rules own it); outside, a model-store root is denied, a space at `insert` and up is silent, a `read`
+/// space is `level_exceeded`, anything else `unregistered_external_write`. `ledger` is the node's entries, or the reason
+/// the ledger could not be read (then every outside write is denied). The ledger file itself is `ledger_write`.
+pub fn write_verdict(target: &Path, workspace: &Path, stores: &[String], ledger: &Result<Vec<Space>, String>) -> GateVerdict {
+    // The ledger has one writer (`space_ledger.sh` on the main); an agent's file tool never edits it, here or delivered.
+    if target == workspace.join(COMMON_FILE) {
+        return GateVerdict::Deny { reason: "ledger_write", detail: format!("{} is the registered external spaces ledger (writer: space_ledger.sh on the main)", target.display()) };
+    }
+    if within(target, workspace) {
+        return GateVerdict::Silent;
+    }
+    if let Some(s) = stores.iter().find(|s| within(target, Path::new(s))) {
+        return GateVerdict::Deny { reason: "model_store", detail: format!("{} is under the model-store root {s} (NAS layer: read only)", target.display()) };
+    }
+    let spaces = match ledger {
+        Ok(s) => s,
+        Err(m) => return GateVerdict::Deny { reason: "ledger_unreadable", detail: m.clone() },
+    };
+    match covering(target, spaces) {
+        Some(s) if s.level >= Level::Insert => GateVerdict::Silent,
+        Some(s) => GateVerdict::Deny {
+            reason: "level_exceeded",
+            detail: format!("{} is in the space {} at level {} (a write needs insert or above)", target.display(), s.path, s.level.as_str()),
+        },
+        None => GateVerdict::Deny {
+            reason: "unregistered_external_write",
+            detail: format!("{} is outside the workspace and no registered external space covers it", target.display()),
+        },
+    }
+}
+
+/// The one Bash form the gate judges: `bash <absolute script path> [args…]` with no shell control character. Any other
+/// command is `None` (the gate stays silent and the static prefix rules decide).
+pub fn script_run(command: &str) -> Option<String> {
+    let c = command.trim();
+    if c.chars().any(|ch| ";&|<>`$()\n\r{}".contains(ch)) {
+        return None;
+    }
+    let mut words = c.split_whitespace();
+    if words.next()? != "bash" {
+        return None;
+    }
+    let script = words.next()?;
+    script.starts_with('/').then(|| script.to_string())
+}
+
+/// A script run `bash <script>` (resolved) outside the workspace: allowed under a space at `modify` and up, otherwise the
+/// gate is silent (the static rules refuse it). A hook allow is what opens the run, so it is given only here.
+pub fn exec_verdict(script: &Path, workspace: &Path, stores: &[String], ledger: &Result<Vec<Space>, String>) -> GateVerdict {
+    if within(script, workspace) || stores.iter().any(|s| within(script, Path::new(s))) {
+        return GateVerdict::Silent;
+    }
+    match ledger.as_ref().ok().and_then(|spaces| covering(script, spaces)) {
+        Some(s) if s.level >= Level::Modify => GateVerdict::Allow { space: s.path.clone() },
+        _ => GateVerdict::Silent,
     }
 }
 
@@ -596,5 +838,45 @@ mod tests {
         let managed = "model_source: managed\nnas_model_path: /mnt/nas\ncustom_model_paths: {m1: /x}\n";
         assert!(custom_root_problems(&man(managed), "main").is_empty());
         assert_eq!(model_mount_root(&man(managed)).unwrap().0, "/mnt/nas");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("space_ledger_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn common_home_is_shared_by_topologies_and_worktrees() {
+        let root = scratch("common");
+        let main = root.join("main");
+        let wt = root.join("wt");
+        std::fs::create_dir_all(main.join(".git/worktrees/multi")).unwrap();
+        std::fs::write(main.join(".git/worktrees/multi/commondir"), "../..\n").unwrap();
+        for (ws, t) in [(&main, "single"), (&wt, "multi")] {
+            std::fs::create_dir_all(ws.join(format!("output/{t}"))).unwrap();
+            std::fs::write(ws.join(format!("output/{t}/manifest.yaml")), "nas_model_path: /mnt/llm/Model\nregistered_external_spaces:\n  sub:\n    - {path: /data/stale, level: delete, purpose: p, source: user, reason: r, approval: a}\n").unwrap();
+        }
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/multi").display())).unwrap();
+        assert_eq!(main_work_tree(&wt), std::fs::canonicalize(&main).unwrap());
+        assert_eq!(workspace_of(&wt.join("output/multi/manifest.yaml")), Some(wt.clone()));
+        assert_eq!(workspace_of(&wt.join("manifest.yaml")), None);
+        // no common file: empty ledger, never the stale manifest copy
+        let m = read_manifest_with_common(&main.join("output/single/manifest.yaml")).unwrap();
+        assert!(all_from_manifest(&m).unwrap().is_empty());
+        let mut l = BTreeMap::new();
+        apply(&mut l, "sub", Change::Register(space("/data/kit", Level::Modify)), &[]).unwrap();
+        write_common(&wt, &l).unwrap();
+        assert!(main.join(COMMON_FILE).is_file());
+        for f in [main.join("output/single/manifest.yaml"), wt.join("output/multi/manifest.yaml")] {
+            let m = read_manifest_with_common(&f).unwrap();
+            assert_eq!(all_from_manifest(&m).unwrap(), l, "{}", f.display());
+        }
+        assert!(read_manifest_with_common(&root.join("loose.yaml")).is_err());
+        std::fs::write(main.join(COMMON_FILE), "registered_external_spaces: [1]\n").unwrap();
+        let m = read_manifest_with_common(&main.join("output/single/manifest.yaml")).unwrap();
+        assert!(all_from_manifest(&m).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

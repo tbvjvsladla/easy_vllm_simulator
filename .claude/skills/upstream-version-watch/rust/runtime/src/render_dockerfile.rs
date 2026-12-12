@@ -758,7 +758,12 @@ fn check_env(repo: &Path, topology: &str, manifest: &V) -> Result<i32, Raised> {
 /// The `.env` body this manifest derives, and the nas path when QUANT_MODEL_PATH fell back to it.
 fn env_body(repo: &Path, topology: &str, manifest: &V) -> Result<(String, Option<String>), Raised> {
     // plan_26121209 F1: in CUSTOM mode the /app/models mount source is the node's one registered model-root space.
-    let (nas, nas_source) = match role_contract::space_ledger::model_mount_root(&manifest.to_json()) {
+    // plan_26121214: the ledger is the common-layer file of the repo, not a manifest field.
+    let mut seen = manifest.to_json();
+    if let Err(e) = role_contract::space_ledger::overlay_common(&mut seen, repo) {
+        return value_error(format!("등록 외부 공간 공통층 원장 판독 불가 — output/{topology}/.env materialize 불가: {e}"));
+    }
+    let (nas, nas_source) = match role_contract::space_ledger::model_mount_root(&seen) {
         Ok(found) => found,
         Err(e) => {
             return value_error(format!(
@@ -1024,7 +1029,12 @@ mod env_check_tests {
         let base = "model_source: custom\nself_role: main\ncustom_model_paths: {m1: /data/models/m1}\n";
         let unregistered = manifest(&dir, base);
         assert!(env_body(&dir, "single", &unregistered).is_err());
-        let m = manifest(&dir, &format!("{base}registered_external_spaces:\n  main:\n    - {{path: /data/models, level: insert, purpose: model-root, source: user, reason: r}}\n"));
+        // A copy inside the manifest is not the ledger (plan_26121214): only the common file registers the root.
+        let stale = manifest(&dir, &format!("{base}registered_external_spaces:\n  main:\n    - {{path: /data/models, level: insert, purpose: model-root, source: user, reason: r}}\n"));
+        assert!(env_body(&dir, "single", &stale).is_err());
+        std::fs::create_dir_all(dir.join("output")).unwrap();
+        std::fs::write(dir.join(role_contract::space_ledger::COMMON_FILE), "registered_external_spaces:\n  main:\n    - {path: /data/models, level: insert, purpose: model-root, source: user, reason: r}\n").unwrap();
+        let m = manifest(&dir, base);
         let (body, _) = env_body(&dir, "single", &m).ok().expect("custom env");
         assert!(body.contains("NAS_MODEL_PATH=/data/models\n") && body.contains("registered_external_spaces model-root"));
         std::fs::remove_dir_all(&dir).unwrap();

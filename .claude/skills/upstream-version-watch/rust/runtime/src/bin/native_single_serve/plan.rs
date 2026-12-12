@@ -424,7 +424,9 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
     let output = repo.join("output/single");
     let manifest_path = output.join("manifest.yaml");
     let source = text_input(&manifest_path)?;
-    let manifest = yaml::from_str(&source).map_err(io::Error::other)?;
+    let mut manifest = yaml::from_str(&source).map_err(io::Error::other)?;
+    // plan_26121214: the registered external spaces (the CUSTOM model-root mount) come from the common-layer ledger.
+    role_contract::space_ledger::overlay_common(&mut manifest, &repo).map_err(io::Error::other)?;
     ManifestPolicy::from_manifest(&manifest, "single")
         .and_then(|policy| policy.resolve(Some(BuildMethod::Native), None))
         .map_err(io::Error::other)?;

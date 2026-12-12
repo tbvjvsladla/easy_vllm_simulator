@@ -82,8 +82,54 @@ pub fn claude_edit_items(topology: &str, sub_mode: &str) -> Result<String, Strin
         .join(",\n      "))
 }
 
+/// The topology-neutral roots: the union of every topology's rows under the sub_mode the role contract gives it,
+/// first occurrence kept (plan_26121214). A branch switch is a runtime event: it changes which skills and constitution
+/// layer are visible, not what the installed permission files allow, so they render from this union and are the same
+/// bytes on both branches. Rows a topology owns stay apart by path (`output/single/…` vs `output/multi/…`).
+pub fn neutral_roots() -> Result<Vec<Root>, String> {
+    let mut out: Vec<Root> = Vec::new();
+    for topology in ["single", "multi"] {
+        for r in roots(topology, role_contract::sub_mode_by_topology(topology))? {
+            if !out.iter().any(|o| o.path == r.path) {
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Directory roots of [`neutral_roots`] for the Codex profile.
+pub fn codex_dirs_neutral() -> Result<Vec<String>, String> {
+    Ok(neutral_roots()?.into_iter().filter(|r| r.dir).map(|r| r.path).collect())
+}
+
+/// Claude `Edit(...)` items of [`neutral_roots`].
+pub fn claude_edit_items_neutral() -> Result<String, String> {
+    Ok(neutral_roots()?
+        .iter()
+        .map(|r| {
+            let tail = if r.dir { "/**" } else { "" };
+            format!("\"Edit(/{{{{ WORKSPACE_PATH }}}}/{}{tail})\"", r.path)
+        })
+        .collect::<Vec<_>>()
+        .join(",\n      "))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn neutral_union_keeps_each_topology_lane() {
+        let n = super::codex_dirs_neutral().unwrap();
+        for want in ["output/single/build_patches", "output/single/configs", "output/multi/configs", "output/multi/envs", "hints/.drafts", "configs"] {
+            assert!(n.contains(&want.to_string()), "{want}");
+        }
+        assert!(!n.iter().any(|p| p == "output/multi/build_patches"));
+        let c = super::claude_edit_items_neutral().unwrap();
+        assert!(c.contains("output/single/Dockerfile)"));
+        assert!(!c.contains("output/multi/Dockerfile"));
+        assert_eq!(n.len(), n.iter().collect::<std::collections::BTreeSet<_>>().len());
+    }
+
     use super::*;
 
     #[test]
