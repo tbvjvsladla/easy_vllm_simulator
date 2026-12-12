@@ -74602,6 +74602,107 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612120346-single-to-multi-space-ladder-r6r8",
+      "utc": "2026-12-12T03:46:50Z",
+      "departure": "multi-node",
+      "departure_commit": "5baaf9d750bbf8d72a01fddc6e324d72bcb61539",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121209_등록외부공간_권한등급_CUSTOM통합_개정 · R6 카나리·R8 재연 이음매 교정 multi 공통층 수렴 · 진행 지시 'ㅇㅇ 계속 진행' · push 는 HITL ④ 별도 · 게이트 원자 plan_26121212_사다리개정_R6R8_멀티_공통층_sync · 2026-12-12T00:58:19Z)",
+      "approved_utc": "2026-12-12T00:58:19Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 b6af72ff4292(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-codex-instruction) [single-node@c29dd267] The Codex canary is told not to run the plan's Write probe, and the procedure states that Codex rules do not see inside compound scripts",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-codex-instruction) [single-node@c29dd267] The Codex canary is told not to run the plan's Write probe, and the procedure states that Codex rules do not see inside compound scripts",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/native_probes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-codex-canary) [single-node@fa84376e] Codex rules forbid interpreters, nested shells and detached rm; the canary reads Codex quoting and judges a silent denial by its survivor",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/provider_claude_code.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-canary-verdict) [single-node@fb5949ca] A permission canary whose only denials are its own declared deny probes can complete",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-held-reissue) [single-node@5baaf9d7] The continue gate also keeps a completed attempt with held steps open",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-report-parse) [single-node@1eed9973] The relay takes the last report-shaped object as the report, not a predicate quoted after it",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/dispatch.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-held-reissue) [single-node@6e711b97] A completed attempt that held steps is reissued, not answered with its stored result",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-held-reissue) [single-node@6e711b97] A completed attempt that held steps is reissued, not answered with its stored result",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-delivery) [single-node@b5e0f8a6] Deliver scoped_rm.sh to the sub, and fail the render self-test when the sub's instructions name an undelivered launcher",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-delivery) [single-node@b5e0f8a6] Deliver scoped_rm.sh to the sub, and fail the render self-test when the sub's instructions name an undelivered launcher",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/permission_drift.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-codex-drift-direction) [single-node@b351ae81] The Codex permission drift tells a pending registration (narrower) from a dangerous difference",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/codex.sub.rules",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-codex-canary) [single-node@fa84376e] Codex rules forbid interpreters, nested shells and detached rm; the canary reads Codex quoting and judges a silent denial by its survivor",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/comms.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-comms-held-enum) [single-node@c7838015] comms gives the closed values of held_steps predicate.observed and artifacts kind",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/settings.local.template.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-python-deny) [single-node@c482a886] The sub template denies host python, since an absent allow is not a denial",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r8-card-delivery) [single-node@cb998d77] The measured permission surface is a render input, never delivered to the sub",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

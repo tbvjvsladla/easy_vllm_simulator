@@ -476,7 +476,10 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         let last_index = attempts(&doc).iter().rposition(reached_sub);
         let last = last_index.map(|index| attempts(&doc)[index].clone());
         if let Some(l) = &last {
+            // held steps keep a completed attempt open for the held reissue (R8(b) 2026-12-12)
+            let held_open = matches!(g(l, "held_steps"), V::Array(h) if !h.is_empty());
             if is(g(l, "status"), "completed")
+                && !held_open
                 && recovery_requirement(l).is_none()
                 && a.handoff_issue.is_none()
                 && !a.historical.as_ref().is_some_and(StoredJson::truthy)

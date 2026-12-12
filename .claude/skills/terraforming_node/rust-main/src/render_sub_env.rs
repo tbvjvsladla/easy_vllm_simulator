@@ -59,6 +59,8 @@ pub const CAMPAIGN_TOOLS: [&str; 2] = ["campaign_init.sh", "campaign_template_va
 pub const SUB_CONTRACT_READERS: [&str; 2] = ["manifest_contract.sh", "node_role_contract.sh"];
 /// The local permission canary, delivered as its Rust launcher (was `harness_permission_probe.py`).
 pub const SUB_PERMISSION_PROBES: [&str; 1] = ["harness_permission_probe.sh"];
+/// The sub's only deletion door (plan_26121209 R2): comms and the Codex rules name it, so it must be delivered.
+pub const SUB_DELETE_DOOR: [&str; 1] = ["scoped_rm.sh"];
 pub const SUB_RUST_BOOTSTRAP: [&str; 3] = [
     "rust_bootstrap.sh",
     "rust_toolchain.pin",
@@ -941,6 +943,7 @@ fn delivered_tn_tools() -> Vec<&'static str> {
     let mut v: Vec<&str> = CAMPAIGN_TOOLS.to_vec();
     v.extend(SUB_CONTRACT_READERS);
     v.extend(SUB_PERMISSION_PROBES);
+    v.extend(SUB_DELETE_DOOR);
     v.extend(SUB_RUST_BOOTSTRAP);
     v
 }

@@ -69,6 +69,43 @@ pub fn compare_claude(active: &Value, staged: &Value) -> Value {
     })
 }
 
+/// The direction of a Codex config/rules difference, line by line (comments and blank lines ignored). A filesystem
+/// grant line (`"<path>" = "read"|"write"`) or an `allow` rule the active file lacks makes it narrower (an install
+/// is pending — a registration widened the staging); a `forbidden` rule it lacks, or a grant/allow only it has, makes
+/// it wider. Any other changed line is `differs`. Byte comparison alone could not tell a pending registration from a
+/// dangerous difference, so a Codex sub held every step after a rung change (R8(b), 2026-12-12).
+pub fn compare_codex_lines(active: &str, staged: &str) -> Value {
+    let lines = |t: &str| -> BTreeSet<String> {
+        t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
+    };
+    let (a, st) = (lines(active), lines(staged));
+    let grant = |l: &str| l.starts_with('"') && (l.ends_with("= \"write\"") || l.ends_with("= \"read\""));
+    let rule = |l: &str, d: &str| l.starts_with("prefix_rule(") && l.contains(&format!("decision = \"{d}\""));
+    let missing = diff(&st, &a);
+    let extra = diff(&a, &st);
+    let (mut wider, mut narrower, mut other) = (false, false, Vec::new());
+    for l in &missing {
+        if grant(l) || rule(l, "allow") {
+            narrower = true;
+        } else if rule(l, "forbidden") {
+            wider = true;
+        } else {
+            other.push(l.clone());
+        }
+    }
+    for l in &extra {
+        if grant(l) || rule(l, "allow") {
+            wider = true;
+        } else if rule(l, "forbidden") {
+            narrower = true;
+        } else {
+            other.push(l.clone());
+        }
+    }
+    let verdict = if wider { "wider" } else if !other.is_empty() { "differs" } else if narrower { "narrower" } else { "match" };
+    json!({"verdict": verdict, "missing_lines": missing, "extra_lines": extra, "other_lines": other})
+}
+
 fn read(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
@@ -119,13 +156,16 @@ pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, c
     for (active, staged_name) in codex_pairs {
         let staged_rel = format!("{staging}/{staged_name}");
         let active_rel = active.rel;
-        let v = match (read(&active.at(workspace)), read(&workspace.join(&staged_rel))) {
-            (_, None) => "no_staging",
-            (None, Some(_)) => "not_installed",
-            (Some(a), Some(s)) if a == s => "match",
-            _ => "differs",
+        let (v, detail) = match (read(&active.at(workspace)), read(&workspace.join(&staged_rel))) {
+            (_, None) => ("no_staging".to_string(), Value::Null),
+            (None, Some(_)) => ("not_installed".to_string(), Value::Null),
+            (Some(a), Some(s)) if a == s => ("match".to_string(), Value::Null),
+            (Some(a), Some(s)) => {
+                let d = compare_codex_lines(&String::from_utf8_lossy(&a), &String::from_utf8_lossy(&s));
+                (d["verdict"].as_str().unwrap_or("differs").to_string(), d)
+            }
         };
-        rows.push(row(active_rel, &staged_rel, v, Value::Null, false));
+        rows.push(row(active_rel, &staged_rel, &v, detail, false));
     }
     let blocking: Vec<Value> = rows
         .iter()
@@ -203,6 +243,24 @@ mod tests {
         let mut bypass = staged.clone();
         bypass["permissions"]["defaultMode"] = json!("bypassPermissions");
         assert_eq!(compare_claude(&bypass, &staged)["verdict"], "wider");
+    }
+
+    #[test]
+    fn codex_line_direction() {
+        let base = "default_permissions = \":danger-full-access\"\n\"/srv/ws/configs\" = \"write\"\n";
+        let rules = "prefix_rule(pattern = [\"rm\"], decision = \"forbidden\", justification = \"x\")\n";
+        // a registration added a writable root to the staging: install pending, not blocking
+        let staged = format!("{base}\"/srv/new-space\" = \"write\"\n");
+        assert_eq!(compare_codex_lines(base, &staged)["verdict"], "narrower");
+        assert_eq!(compare_codex_lines(&staged, base)["verdict"], "wider");
+        // a forbidden rule the active file lacks is wider; an added allow rule is narrower
+        let more_forbid = format!("{rules}prefix_rule(pattern = [\"python3\"], decision = \"forbidden\", justification = \"y\")\n");
+        assert_eq!(compare_codex_lines(rules, &more_forbid)["verdict"], "wider");
+        let more_allow = format!("{rules}prefix_rule(pattern = [\"bash\", \"x.sh\"], decision = \"allow\", justification = \"z\")\n");
+        assert_eq!(compare_codex_lines(rules, &more_allow)["verdict"], "narrower");
+        // any other changed line is differs; comments do not count
+        assert_eq!(compare_codex_lines(base, "default_permissions = \":workspace\"\n\"/srv/ws/configs\" = \"write\"\n")["verdict"], "differs");
+        assert_eq!(compare_codex_lines(&format!("# note\n{base}"), base)["verdict"], "match");
     }
 
     #[test]

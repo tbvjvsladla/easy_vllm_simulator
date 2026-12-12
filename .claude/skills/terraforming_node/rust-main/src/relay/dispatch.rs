@@ -338,6 +338,12 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<
     if a.handoff_issue.is_some() {
         return Ok(false);
     }
+    // Held steps are an open hand-off: a completed attempt that held its cleanup delete (cleanup_only) is reissued
+    // through --emit-held-reissue → --continue --task-file --apply, never answered with the stored result (R8(b) Codex,
+    // 2026-12-12: the approved reissue was silently skipped as reuse_completed_result).
+    if matches!(g(&last, "held_steps"), V::Array(h) if !h.is_empty()) {
+        return Ok(false);
+    }
     let prior_axis = doc.subtree(&format!("/attempts/{}{ECHO}", attempts(doc).len() - 1));
     if !pv::is_none(&prior_axis) && !doc.subtree(CONTROLS).equals(&prior_axis) {
         return Ok(false);

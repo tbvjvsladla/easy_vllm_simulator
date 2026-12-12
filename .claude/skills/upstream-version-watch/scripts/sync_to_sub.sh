@@ -509,7 +509,7 @@ SOURCE_PORT_BUNDLE_SHA=""                          # materialize 단계에서 �
 #     처방은 전파 경로 신설이 아니라 **공유 스토리지 + manifest 포인터**다(사용자 결정 — NAS 배치).
 #       자산 정본 = `manifest.tiktoken_host_path` 가 가리키는 공유 경로. 그러면 전파가 불필요해지므로
 #       이 제외 목록은 그대로 옳다. 되돌아감 방지는 `manifest_contract.py` 의 노드-로컬 경고가 맡는다.
-BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_main_values.yaml)
+BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_main_values.yaml permission_surface_measured.json)
 #   Legacy build_patches_src remains excluded dynamically; only verified script-modules
 #   enter Band2. files/ never enters this direct-file plane.
 #   build_patches is admitted by snapshot_post_build_patches; absent/empty slots stay
@@ -1396,6 +1396,14 @@ prepare_transactional_source() {
         fi
         mkdir -p "$(dirname "$dst_input")" || return 9
         install -m 0600 "$src_input" "$dst_input" || return 9
+        # 권한면 실측(plan_26121207 Q8-1 · 비추적 · writer = bootstrap_canary --record-surface)은 카드 렌더 입력이다.
+        #   인덱스 권위만 싣던 사본에 없어서 서브로 가는 Agent_Card 가 실측이 있어도 늘 unknown 이었다(2026-12-12 침묵 누락).
+        #   부재는 정상(실측 전) — 렌더가 unknown 으로 낸다.
+        if [ -f "${CANONICAL_SRC}output/$topology/permission_surface_measured.json" ]; then
+            install -m 0644 "${CANONICAL_SRC}output/$topology/permission_surface_measured.json" \
+                "$TRANSACTIONAL_SRC/output/$topology/permission_surface_measured.json" || return 9
+            echo "[sync] info: 권한면 실측 스냅샷 편입(비추적 · 파일시스템): output/$topology/permission_surface_measured.json" >&2
+        fi
     done
     for topology in "${TARGETS[@]}"; do
         snapshot_post_build_patches "$topology" || return 9

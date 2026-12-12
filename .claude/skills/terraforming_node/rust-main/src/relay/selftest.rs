@@ -285,6 +285,18 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
             && truthy(g(&got, "continue_workflow")),
         "handoff: return the original report without native execution",
     );
+    let mut held_att = att.clone();
+    set(
+        &mut held_att,
+        "held_steps",
+        pv::list(vec![obj(vec![("step_id", s("task")), ("cleanup_only", V::Bool(true))])]),
+    );
+    let mut held = base.clone();
+    set(&mut held, "attempts", pv::list(vec![held_att]));
+    chk.c(
+        matches!(capture(|| reuse_completed_handoff(&a, &mut held.into(), &lp)).0, Ok(false)),
+        "handoff: a completed attempt with held steps is reissued, not answered with the stored result (R8(b))",
+    );
     let rejected = |doc: V, args: &Args| -> bool {
         capture(|| reuse_completed_handoff(args, &mut doc.into(), &lp))
             .0
@@ -581,6 +593,11 @@ pub fn self_test() -> Res<i32> {
         chk.c(
             pv::is_none(&parse_report(&s("리포트 없음"))),
             "JSON 이 없으면 None(추측 파싱 ✗)",
+        );
+        let tail = "```json\n{\"task_id\": \"t\", \"context_id\": \"c\", \"status\": \"completed\"}\n```\n술어는 `{\"path\": \"/k\", \"expect\": \"absent\"}` 다.";
+        chk.c(
+            pv::is(g(&parse_report(&s(tail)), "task_id"), "t"),
+            "★리포트 뒤 산문에 인용된 객체(리포트 키 없음)가 리포트를 대신하지 않는다(R8(b) 2026-12-12)",
         );
         let trunc = "[permission_denials] 1건 — 거부된 도구 호출:\n  - Bash {\"command\": \"cat > /tmp/slice.json <<'EOF'\\n{\\\"schema_version\\\":1,\\\"id\\\":\\\"camp\n\n[서브가 남긴 말]\n```json\n{\"task_id\": \"t\", \"status\": \"completed\", \"image\": {\"tag\": \"x\"}, \"artifacts\": [{\"path\": \"a\"}]}\n```\n끝";
         let pr = parse_report(&s(trunc));

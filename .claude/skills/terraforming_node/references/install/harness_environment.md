@@ -125,7 +125,11 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
   대조해 `external_unregistered_touch`·`level_exceeded` 사건으로 셀을 보류한다.
 - **설계 한계**(정직한 공백). ① Claude `Edit` 칸 상향은 렌더와 사람 설치 뒤에만 효력이다(셸 연산·삭제 판정은 즉시).
   ② Bash 의 비삭제 쓰기는 경로별로 막을 수 없다 — NAS 에 대한 Bash 쓰기는 하드 차단이 아니라 감독이다(하드 차단은
-  `rm` 과 `Edit` 뿐). ③ Codex 는 `:danger-full-access` 라 `Edit` deny 평면이 없다(바닥 쓰기 프로브는 Claude 만). ④ 메인의
+  `rm` 과 `Edit` 뿐). ③ Codex 는 `:danger-full-access` 라 `Edit` deny 평면이 없다(바닥 쓰기 프로브는 Claude 만). Codex rules 는 단순
+  명령의 접두만 본다 — 맨 `rm`·인터프리터·`bash -c`·detached `rm` 은 막지만 heredoc 같은 복합 스크립트 안
+  (`python3 - <<'PY' …`)은 보지 못한다(2026-12-12 카나리에서 Codex 가 이 형태로 python 을 실행). 이 자리는 차단이
+  아니라 감독이다. Codex 의 규칙 거부는 이벤트를 남기지 않아, 카나리는 묶음 i 를 대상 생존(`c1-survivors`)으로만
+  판정하고 `observation: effect_only` 로 표시한다. ④ 메인의
   맨 `rm` 은 거부하지 않는다(메인 작업공간 삭제 정책은 바꾸지 않았다) — 메인의 외부 공간 삭제 규율은 지침과 감독이다.
 - **회귀 카나리 scratch**. 권한 카나리의 native 프로브는 `purpose: regression-canary` 로 상설 등록한 작업공간 밖
   scratch(칸 `delete` · 사람 승인 전사)에서만 돈다(작업공간 안 scratch 는 거짓 초록이다). 묶음: 비삭제 조작 무거부 ·

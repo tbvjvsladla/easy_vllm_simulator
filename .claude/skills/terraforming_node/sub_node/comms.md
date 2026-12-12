@@ -15,7 +15,7 @@
   Claude Code/claude-sub와 Codex는 같은 역할·업무·승인 계약을 따르되 도구 승인·OS sandbox는 다른 집행 표면이다.
   실제 호출 옵션이 정본이며 과거 문서의 permission mode 예제를 현재 실행으로 간주하지 않는다.
   권한 부족은 `input-required` 리포트로 돌린다. 셸 래퍼·다른 provider·권한 완화로 우회하지 않는다.
-- **직접 작성하는 HTTP health·스모크 점검은 python urllib 로** 한다. 직접 `curl`/`wget` 호출의 deny는 유지한다. 승인된 정본 서빙·벤치 스크립트가 선언된 서비스 endpoint에 수행하는 내부 health·metrics·추론 HTTP 호출은 그 업무의 구현으로 허용한다. 임의 래퍼·다운로드·endpoint 변경으로 제한을 우회하지 않으며, 실제 도구 거부는 그대로 보고한다. 직접 작성하는 대기는 python `time.sleep`을 사용한다.
+- **HTTP health·스모크 점검은 정본 런처로** 한다: `bash .claude/skills/vllm-recipe-explorer/scripts/functional_smoke.sh --base-url http://127.0.0.1:<PORT> --model <served_model_name>`(대기·폴링은 정본 서빙·벤치 스크립트 안에 있다). 호스트 `python3`·`python` 과 직접 `curl`/`wget` 은 거부된다(plan_26121209 — 인터프리터는 삭제 우회 통로다). 그 거부는 HITL 사유가 아니며 재시도·우회하지 않는다. 승인된 정본 서빙·벤치 스크립트가 선언된 서비스 endpoint에 수행하는 내부 health·metrics·추론 HTTP 호출은 그 업무의 구현으로 허용한다. 컨테이너 안 python 은 그 컨테이너의 업무다(호스트 인터프리터가 아니다).
 - 서브 → 메인: stdout 으로 **task-report.schema.json 에 맞는 JSON 1개**. raw 로그 금지.
 - 코드/정본 전달은 별개 평면: 메인이 `sync_to_sub.sh`(rsync)로 push. 너는 정본을 받기만 한다.
 
@@ -93,7 +93,7 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply             
 <!-- MODE:a2a-agent -->
 | config | 지정 모델 3종(.yaml+.sh+.env)을 **vllm-recipe-explorer 결정론 엔진으로 자율 생성** + config-parse OK(+ 가능 시 로컬 스모크 응답). |
 | build | `docker compose --profile debug build` 성공(메인 빌드 독립 재현). |
-| serve | **독립서빙(T3 검증, 0.23.0 E2E)**: `--profile serve up -d`(env export: NAS_MODEL_PATH·TIKTOKEN_HOST_PATH·CONFIG_FILE·SERVING_PORT) → `:PORT/health` http200 폴링(정본 스크립트 내부 호출 또는 직접 점검 시 python urllib, §전송) → 로컬 functional smoke(완성/reasoning, finish=stop). "startup complete" 로그는 거짓양성. |
+| serve | **독립서빙(T3 검증, 0.23.0 E2E)**: `--profile serve up -d`(env export: NAS_MODEL_PATH·TIKTOKEN_HOST_PATH·CONFIG_FILE·SERVING_PORT) → `:PORT/health` http200 폴링(정본 스크립트 내부 호출 · 직접 점검은 `functional_smoke.sh`, §전송) → 로컬 functional smoke(완성/reasoning, finish=stop). "startup complete" 로그는 거짓양성. |
 <!-- /MODE:a2a-agent -->
 <!-- MODE:ray-worker -->
 | config | 저작하지 않는다. 받은 빌드킷과 주입된 env 로 합류만 한다(트리플렛은 서브로 전파되지 않는다). |
@@ -113,7 +113,7 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply             
   - 종료 0: 지워졌다(원래 없던 대상도 0).
   - 종료 3(held): 원장에 없거나 그 공간의 칸이 `delete` 미만이다. 아무것도 지워지지 않았다. 그 단계와, 지시가 그 단계에 의존한다고 **선언한** 단계만 보류하고 나머지는 계속한다. 산문 지시는 의존 선언이 없는 단일 단계(`step_id: "task"`)라 삭제가 섞이면 과업 전체를 보류한다. 의존을 추측해 일부만 진행하지 않는다. 사람이 승인하면 메인이 `delete` 칸을 부여하고 보류 단계만 다시 보낸다.
   - 종료 4(forbidden): 시스템 바닥·홈과 자격 경로·작업공간·NAS 루트다. 승인 경로가 없다. 실행하지 않고 리포트에 사유를 적는다.
-- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
+- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태이며 값은 `"present"` 또는 `"absent"` 둘 중 하나다(그 밖의 낱말은 스키마 위반으로 리포트 전체가 거부된다). `artifacts[].kind` 도 스키마 enum 의 값만 쓴다 — 해당하는 kind 가 없으면 그 항목을 넣지 않는다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
 - 이번 턴에 권한 거부가 하나라도 있었으면 `denial_class`를 적는다. deny 규칙에 걸렸으면 `deny_rule_match`, allow 에 없어서 막혔으면 `allow_missing`, 작업 디렉터리 밖 경로라서 막혔으면 `outside_workdir`다. 빠뜨리면 메인 감독자가 그 셀을 '교훈 미분류'로 보류한다.
 - 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
 
