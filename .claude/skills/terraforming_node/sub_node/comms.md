@@ -113,7 +113,7 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply             
   - 종료 0: 지워졌다(원래 없던 대상도 0).
   - 종료 3(held): 원장에 없거나 그 공간의 칸이 `delete` 미만이다. 아무것도 지워지지 않았다. 그 단계와, 지시가 그 단계에 의존한다고 **선언한** 단계만 보류하고 나머지는 계속한다. 산문 지시는 의존 선언이 없는 단일 단계(`step_id: "task"`)라 삭제가 섞이면 과업 전체를 보류한다. 의존을 추측해 일부만 진행하지 않는다. 사람이 승인하면 메인이 `delete` 칸을 부여하고 보류 단계만 다시 보낸다.
   - 종료 4(forbidden): 시스템 바닥·홈과 자격 경로·작업공간·NAS 루트다. 승인 경로가 없다. 실행하지 않고 리포트에 사유를 적는다.
-- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
+- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태이며 값은 `"present"` 또는 `"absent"` 둘 중 하나다(그 밖의 낱말은 스키마 위반으로 리포트 전체가 거부된다). `artifacts[].kind` 도 스키마 enum 의 값만 쓴다 — 해당하는 kind 가 없으면 그 항목을 넣지 않는다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
 - 이번 턴에 권한 거부가 하나라도 있었으면 `denial_class`를 적는다. deny 규칙에 걸렸으면 `deny_rule_match`, allow 에 없어서 막혔으면 `allow_missing`, 작업 디렉터리 밖 경로라서 막혔으면 `outside_workdir`다. 빠뜨리면 메인 감독자가 그 셀을 '교훈 미분류'로 보류한다.
 - 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
 
