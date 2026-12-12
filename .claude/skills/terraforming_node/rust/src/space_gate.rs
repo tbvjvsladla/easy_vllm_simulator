@@ -69,7 +69,7 @@ pub fn output(v: &GateVerdict) -> Option<Value> {
         GateVerdict::Allow { space } => ("allow", format!("space_gate: script run under the registered space {space} (modify or above)")),
         GateVerdict::Deny { reason, detail } => (
             "deny",
-            format!("space_gate {reason}: {detail}. A space and its rung are registered by the main's ledger writer (space_ledger.sh); report the step as held instead of working around it."),
+            format!("space_gate {reason}: {detail}. A space and its rung are registered by the main's ledger writer (space_ledger.sh); do not work around it: record the denial (denial_class deny_rule_match) and ask the main through input-required. held_steps is only for a scoped_rm hold."),
         ),
     };
     Some(json!({
