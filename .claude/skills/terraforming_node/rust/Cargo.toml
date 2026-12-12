@@ -89,6 +89,10 @@ name = "harness_permission_probe"
 path = "src/bin/harness_permission_probe.rs"
 
 [[bin]]
+name = "scoped_rm"
+path = "src/bin/scoped_rm.rs"
+
+[[bin]]
 name = "check_sub_hint_equip"
 path = "src/bin/check_sub_hint_equip.rs"
 

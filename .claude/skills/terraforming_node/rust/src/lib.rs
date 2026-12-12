@@ -32,6 +32,7 @@ pub mod pytime;
 pub mod raise;
 pub mod regen_envelope;
 pub mod renew_loop;
+pub mod scoped_rm;
 pub mod seed_journal;
 pub mod serve_shares;
 pub mod stress;
