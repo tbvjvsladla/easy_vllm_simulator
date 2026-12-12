@@ -74703,6 +74703,23 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612120423-single-to-multi-library-root",
+      "utc": "2026-12-12T04:23:47Z",
+      "departure": "multi-node",
+      "departure_commit": "c97f07824d93a0118f120ed02d5a38d83e1f0a99",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121209 · multi R6·R8 진행 지시 'multi R6·R8 진행해줘 … 브랜치 전환부터 쭉 작업 진행해' · 게이트 원자 plan_26121213_사다리개정_서고접근자_멀티_공통층_sync · 2026-12-12T00:58:19Z)",
+      "approved_utc": "2026-12-12T00:58:19Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 5baaf9d74…(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/library_access.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-multi-library-root) [single-node@c97f0782] A checkout without its own library issues the sub's library access point against the one its manifest names",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }
