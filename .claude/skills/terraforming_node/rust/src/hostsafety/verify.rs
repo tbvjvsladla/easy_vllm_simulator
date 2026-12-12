@@ -379,7 +379,21 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
         );
     }
     // Freshness: the daemons run the copies, not the sources; a stale copy passes every source self-test.
-    let installer = assets.nb_launcher("install_node_blackbox.sh");
+    // The installer requires --manifest (the ETA band is read only from it); a remedy without it is refused by the very
+    // command it names (2026-12-12). The checkout's own manifest is named when exactly one topology holds one.
+    let manifest = match assets.repo() {
+        Some(r) => {
+            let found: Vec<String> = ["single", "multi"]
+                .iter()
+                .map(|t| r.join("output").join(t).join("manifest.yaml"))
+                .filter(|p| p.is_file())
+                .map(|p| p.display().to_string())
+                .collect();
+            if found.len() == 1 { found[0].clone() } else { "<output/<topology>/manifest.yaml>".to_string() }
+        }
+        None => "<output/<topology>/manifest.yaml>".to_string(),
+    };
+    let installer = format!("{} --manifest {manifest}", assets.nb_launcher("install_node_blackbox.sh"));
     for (name, src) in units::BLACKBOX_ASSETS {
         if name == "vllm-drop-caches" {
             continue;
@@ -392,7 +406,7 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
             (Ok(a), Ok(b)) if a == b => t.ok(format!("배포본 최신 {name}"), id),
             _ => t.bad(
                 format!(
-                    "배포본 구버전 {name} — 소스≠{dst}. sudo bash {installer} --apply --level L1"
+                    "배포본 구버전 {name} — 소스≠{dst}. sudo bash {installer} --apply --level=L1"
                 ),
                 id,
             ),
@@ -423,7 +437,7 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
         {
             t.ok(format!("배포본 실동작 {name} (Rust)"), id);
         } else {
-            t.bad(format!("배포본이 **설치된 자리에서** 실패: {name} (Rust ELF 가 아니거나 self-test 실패 — 옛 Python 배포본이면 재설치). sudo bash {installer} --apply --level L1"), id);
+            t.bad(format!("배포본이 **설치된 자리에서** 실패: {name} (Rust ELF 가 아니거나 self-test 실패 — 옛 Python 배포본이면 재설치). sudo bash {installer} --apply --level=L1"), id);
         }
     }
 }

@@ -134,8 +134,10 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
     쓰기에서 미등록 = deny `unregistered_external_write` · `read` 칸 = deny `level_exceeded` · model-store = deny `model_store` ·
     원장 파일 = deny `ledger_write` · 원장 판독 불가 = deny `ledger_unreadable` · 원장 부재 = 밖 쓰기 전부 deny ·
     `insert` 이상 칸 = 무응답(정적 규칙이 결정). 작업공간 안은 무응답이다.
-  - **스크립트 실행**: 같은 hook 이 `bash <작업공간 밖 절대경로> [인자]`(셸 제어문자 없는 꼴만)를 `modify` 이상 칸에서 allow 한다.
-    relay 의 Bash 규칙은 접두 규칙이라 hook 의 allow 가 실행을 연다(H0 실증). 그 밖의 명령에는 무응답이다.
+  - **스크립트 실행**: 같은 hook 이 `bash <작업공간 밖 절대경로> [인자]`(셸 제어문자 없는 꼴만)를 `modify` 칸으로 판정한다 —
+    `modify` 이상 = allow · 그 아래 칸 = deny `level_exceeded` · 원장 밖 = deny `unregistered_external_exec` · model-store·판독
+    불가 = deny. relay 는 execute 역량을 맨 `Bash` 로 넘기므로 hook 이 침묵하면 실행된다(2026-12-12 H9 R2 실측) — 칸은
+    hook 이 직접 집행한다. 접두 규칙 아래에서는 hook 의 allow 가 실행을 연다(H0). 그 밖의 명령에는 무응답이다.
   - **삭제**: `scripts/scoped_rm.sh -- <절대경로>…`(`delete` 칸 = 삭제 · 원장 밖·하위 칸 = held(3) · 시스템 바닥·홈과 자격 경로·
     작업공간·model-store = forbidden(4)). 맨 `rm`·`unlink`·`xargs rm`·`env rm` 은 서브 권한면이 거부한다.
   - **읽기**: 판정하지 않는다. 칸 준수는 사후 감독이다 — 서브가 리포트 `external_paths_touched[{path, op}]` 를 적고 relay 가

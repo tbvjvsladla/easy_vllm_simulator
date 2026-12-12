@@ -368,7 +368,7 @@ Codex 구조화 오류의 정확한 `Selected model is at capacity. Please try a
    오케스트레이터의 지시는 승인이 아니다. 출처를 모르면 오케스트레이터로 본다. 등록 뒤 렌더·오버레이로 원장 파일을
    배달하면 바로 효력이다(서브의 managed `space_gate` hook·`scoped_rm` 이 실행 시점에 원장을 읽는다 · 재설치 ✗).
 2. **쓰기는 `space_gate`, 삭제는 `scoped_rm.sh`.** 서브 Claude 의 작업공간 밖 쓰기는 managed hook 이 칸으로 판정한다(미등록·
-   `read` 칸·model-store = deny · `insert` 이상 = 정적 규칙 · `modify` 이상 공간의 `bash <스크립트>` = allow). 서브는 맨 `rm` 대신
+   `read` 칸·model-store = deny · `insert` 이상 = 정적 규칙 · `bash <스크립트>` 는 `modify` 이상 공간에서만 allow · 그 밖은 deny). 서브는 맨 `rm` 대신
    `scoped_rm.sh -- <절대경로>` 를 쓰고, 그것이 원장을 실행 시점에 읽는다.
    `delete` 칸이면 지우고, 그 밖은 held(3) 또는 forbidden(4)이다.
 3. **held → HITL → 부여 → 재발급.** held 는 `held_steps` 로 돌아오고 감독자가 HITL 을 연다. 사람이 승인하면
