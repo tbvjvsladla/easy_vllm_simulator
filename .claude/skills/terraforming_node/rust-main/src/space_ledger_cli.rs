@@ -6,7 +6,14 @@
 //! space_ledger.sh --topology T [--repo R] --register --node ID --path P --level L --purpose X --source user|orchestrator --reason R [--approval TEXT]
 //! space_ledger.sh --topology T [--repo R] --set-level --node ID --path P --level L [--approval TEXT]
 //! space_ledger.sh --topology T [--repo R] --remove --node ID --path P
+//! space_ledger.sh --topology T [--repo R] --render-main-staging
 //! ```
+//!
+//! `--render-main-staging` writes the main's own Claude permission staging
+//! (`R/.claude/permission_staging/T/settings.local.json`, ignored by git) from the main node's ledger entries: the
+//! `scoped_rm` door, the rules each rung needs, the model-store layer (read, no edit) and the edit floor. A human
+//! installs it as `.claude/settings.local.json`; `harness_permission_probe.sh --permission-drift --surface claude`
+//! compares the two. Bare `rm` is not denied here: the main's workspace deletion policy is unchanged (plan_26121209).
 //!
 //! Moving between `read`, `insert` and `modify`, and lowering any rung, needs nothing. Reaching `delete` needs
 //! `--approval`: the transcribed human utterance (a direct instruction in the conversation session, or the answer to the
@@ -22,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 const EXIT_REFUSED: i32 = 1;
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: space_ledger.sh --topology single|multi [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P)";
+const USAGE: &str = "usage: space_ledger.sh --topology single|multi [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P | --render-main-staging)";
 
 #[derive(Default)]
 struct Args {
@@ -30,7 +37,40 @@ struct Args {
     opts: BTreeMap<String, String>,
 }
 
-const ACTIONS: [&str; 4] = ["--show", "--register", "--set-level", "--remove"];
+const ACTIONS: [&str; 5] = ["--show", "--register", "--set-level", "--remove", "--render-main-staging"];
+/// The edit floor shared with the sub template (credentials, harness homes, system trees).
+pub const EDIT_FLOOR: [&str; 8] = [
+    "Edit(//etc/**)",
+    "Edit(//usr/**)",
+    "Edit(//boot/**)",
+    "Edit(//var/lib/**)",
+    "Edit(~/.ssh/**)",
+    "Edit(~/.claude/**)",
+    "Edit(~/.codex/**)",
+    "Edit(~/.config/gh/**)",
+];
+pub const SCOPED_RM_RULE: &str = "Bash(bash .claude/skills/terraforming_node/scripts/scoped_rm.sh *)";
+
+/// The main's Claude permission staging for its own ledger entries (see the module text).
+pub fn main_staging(manifest: &agent_runtime_support::serde_json::Value) -> Result<agent_runtime_support::serde_json::Value, String> {
+    use agent_runtime_support::serde_json::json;
+    let node = ledger::self_node_id(manifest);
+    let spaces = ledger::from_manifest(manifest, &node)?;
+    let stores = ledger::model_store_roots(manifest);
+    let mut allow = vec![SCOPED_RM_RULE.to_string()];
+    allow.extend(stores.iter().map(|s| format!("Read(/{s}/**)")));
+    allow.extend(crate::registered_spaces::claude_allow_items(&spaces));
+    let mut deny: Vec<String> = stores.iter().map(|s| format!("Edit(/{s}/**)")).collect();
+    deny.extend(EDIT_FLOOR.iter().map(|s| s.to_string()));
+    Ok(json!({
+        "_note": format!("메인({node}) 권한 스테이징 — space_ledger.sh --render-main-staging 이 원장에서 파생(손편집 ✗ · plan_26121209 R3). 사람이 .claude/settings.local.json 으로 설치한다. 삭제는 scoped_rm 만, 등록 공간 Edit 은 칸별, NAS 는 model-store 특별 계층(읽기만)."),
+        "permissions": {
+            "additionalDirectories": spaces.iter().map(|s| s.path.clone()).collect::<Vec<_>>(),
+            "allow": allow,
+            "deny": deny,
+        }
+    }))
+}
 const VALUED: [&str; 10] = ["--topology", "--repo", "--node", "--path", "--level", "--purpose", "--source", "--reason", "--approval", "--manifest"];
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -136,6 +176,24 @@ pub fn main(args: &[String]) -> i32 {
             return EXIT_REFUSED;
         }
     };
+    if action == "--render-main-staging" {
+        let staged = match main_staging(&manifest) {
+            Ok(v) => v,
+            Err(m) => {
+                eprintln!("[space_ledger] REFUSED: {m}");
+                return EXIT_REFUSED;
+            }
+        };
+        let t = a.opts.get("--topology").map(String::as_str).unwrap_or("single");
+        let repo = a.opts.get("--repo").map(String::as_str).unwrap_or(".");
+        let out = Path::new(repo).join(".claude/permission_staging").join(t).join("settings.local.json");
+        if let Err(e) = out.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&out, json::pretty(&staged) + "\n")) {
+            eprintln!("[space_ledger] {}: {e}", out.display());
+            return EXIT_REFUSED;
+        }
+        println!("{}", out.display());
+        return 0;
+    }
     if action == "--show" {
         let shown = match a.opts.get("--node") {
             Some(n) => all.into_iter().filter(|(k, _)| k == n).collect(),
@@ -213,6 +271,13 @@ mod tests {
         assert_eq!(run(&m, &["--remove", "--node", "sub", "--path", "/data/kit"]), 0);
         assert!(ledger::all_from_manifest(&agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap()).unwrap().is_empty());
         assert_eq!(run(&m, &["--bogus"]), EXIT_USAGE);
+        let v = agent_runtime_support::yaml::from_str("self_role: main\nnas_model_path: /mnt/llm/Model\nregistered_external_spaces:\n  main:\n    - {path: /data/bench, level: modify, purpose: orchestrator-space, source: orchestrator, reason: r}\n  sub:\n    - {path: /data/other, level: read, purpose: p, source: user, reason: r}\n").unwrap();
+        let st = main_staging(&v).unwrap();
+        let strs = |k: &str| -> Vec<String> { st["permissions"][k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() };
+        assert_eq!(strs("additionalDirectories"), vec!["/data/bench".to_string()]);
+        assert!(strs("allow").contains(&SCOPED_RM_RULE.to_string()) && strs("allow").contains(&"Edit(//data/bench/**)".to_string()));
+        assert!(strs("allow").contains(&"Read(//mnt/llm/Model/**)".to_string()) && strs("deny").contains(&"Edit(//mnt/llm/Model/**)".to_string()));
+        assert!(!strs("allow").iter().any(|r| r.contains("/data/other")));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

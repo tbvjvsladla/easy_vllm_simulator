@@ -16,8 +16,8 @@
 //! * `allow` — under a `delete` space: removed (a missing target is already absent: success).
 //! * `held` — unregistered, or the covering space is below `delete`: nothing is removed. The agent reports the step as
 //!   held; a human approval grants `delete` through the main's ledger writer and the held step is reissued.
-//! * `forbidden` — the system floor, the workspace (or above it), a model-store root: nothing is removed and no approval
-//!   opens it.
+//! * `forbidden` — the system floor, the home directory or its credential directories (`.ssh`, `.claude`, `.codex`,
+//!   `.config/gh`), the workspace (or above it), a model-store root: nothing is removed and no approval opens it.
 //!
 //! All targets are judged before anything is removed: one non-`allow` target removes nothing.
 //!
@@ -131,6 +131,21 @@ pub fn resolve(target: &str) -> Option<PathBuf> {
     }
 }
 
+/// Credential and harness directories under the home directory (the floor that depends on the account).
+const HOME_FLOOR: [&str; 4] = [".ssh", ".claude", ".codex", ".config/gh"];
+
+/// The target is the home directory, lies above it, or touches one of its credential directories.
+pub fn home_guard(target: &Path, home: &Option<PathBuf>) -> bool {
+    let Some(home) = home.as_ref().and_then(|h| ledger::lexical(h)) else {
+        return false;
+    };
+    let Some(t) = ledger::lexical(target) else {
+        return false;
+    };
+    ledger::within(&home, &t)
+        || HOME_FLOOR.iter().map(|d| home.join(d)).any(|d| ledger::within(&t, &d) || ledger::within(&d, &t))
+}
+
 fn remove(p: &Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -157,12 +172,14 @@ pub fn main(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let home: Option<PathBuf> = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let judged: Vec<(String, Option<PathBuf>, RmVerdict)> = a
         .targets
         .iter()
         .map(|t| {
             let r = resolve(t);
             let v = match &r {
+                Some(p) if home_guard(p, &home) => RmVerdict::Forbidden(ledger::Forbidden::Floor),
                 Some(p) => ledger::rm_verdict(p, &workspace, &auth.stores, &auth.spaces),
                 None => RmVerdict::Forbidden(ledger::Forbidden::NotAbsolute),
             };
@@ -272,6 +289,17 @@ mod tests {
         assert_eq!(run(&root, &[s("del/kit"), s("del/never")]), 0);
         assert!(!ext.join("del/kit").exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_home_floor_holds() {
+        let h = Some(PathBuf::from("/home/u"));
+        assert!(home_guard(Path::new("/home/u"), &h));
+        assert!(home_guard(Path::new("/home"), &h));
+        assert!(home_guard(Path::new("/home/u/.ssh/id"), &h));
+        assert!(home_guard(Path::new("/home/u/.config"), &h));
+        assert!(!home_guard(Path::new("/home/u/work/kit"), &h));
+        assert!(!home_guard(Path::new("/home/u/work/kit"), &None));
     }
 
     #[test]
