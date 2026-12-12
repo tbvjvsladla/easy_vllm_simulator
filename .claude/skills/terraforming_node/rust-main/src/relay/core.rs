@@ -1171,7 +1171,7 @@ pub fn relay_header(
     timeout_seconds: &V,
 ) -> String {
     format!(
-        "## [relay] 위임 헤더 — 메인이 결정론으로 붙였다. 서브는 이 값을 그대로 회신한다.\n- context_id: {context_id}\n- attempt: {attempt}\n- max_turns_allocated: {}\n{}- 예산 근거(메인 선언): {budget_source}\n- 규약: 리포트 `context_id` 에 위 값을 그대로 적는다. 예산이 모자라면 **소진하지 말고**\n  `input-required` 로 끊고 남은 일을 `next_steps` 에 적어라(scope ⊥ budget).\n- 외부지식을 검색했다면 `external_search[]` 에 질의·출처·요지를 남겨라 — 그 기록이\n  메인의 자산이 되고, 인용 없는 결정은 거짓이 아니라 **누락**이다(헌법 불변식 B).\n\n",
+        "## [relay] 위임 헤더 — 메인이 결정론으로 붙였다. 서브는 이 값을 아래 규약의 자리에 그대로 회신한다(그 밖의 키로 옮겨 적지 않는다 — 최상위 `attempt` 는 스키마 밖이다).\n- context_id: {context_id}\n- attempt: {attempt}\n- max_turns_allocated: {}\n{}- 예산 근거(메인 선언): {budget_source}\n- 규약: 리포트 `context_id` 에 위 값을 그대로 적는다. 예산이 모자라면 **소진하지 말고**\n  `input-required` 로 끊고 남은 일을 `next_steps` 에 적어라(scope ⊥ budget).\n- 외부지식을 검색했다면 `external_search[]` 에 질의·출처·요지를 남겨라 — 그 기록이\n  메인의 자산이 되고, 인용 없는 결정은 거짓이 아니라 **누락**이다(헌법 불변식 B).\n\n",
         pv::dumps_a(allocated),
         if truthy(timeout_seconds) { format!("- timeout_seconds_allocated: {}\n", py_str(timeout_seconds)) } else { String::new() }
     )
