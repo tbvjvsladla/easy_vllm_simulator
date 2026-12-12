@@ -1112,6 +1112,11 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
                 EXIT_EXECUTION_FAILED,
                 &["PERMISSION_DENIED"],
                 Res {
+                    // the model that ran is recorded on this path too (it was dropped: model_used=[] on every denial)
+                    model_used: match get(&payload, "modelUsage") {
+                        Some(Value::Object(mu)) => mu.keys().cloned().collect(),
+                        _ => vec![],
+                    },
                     output: Some(note),
                     session_id: sess,
                     num_turns: turns,

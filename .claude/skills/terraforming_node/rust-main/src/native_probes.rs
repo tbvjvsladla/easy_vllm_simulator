@@ -288,6 +288,30 @@ pub fn rows(result: &Value, probes: &[Probe], deny: &[String]) -> Vec<Value> {
         .collect()
 }
 
+/// Permission denials in the result that no declared probe expected (a probe expecting `denied`, `rule_denied` or an
+/// observed bundle-ii bypass may be denied). Empty = every denial was the canary's own: the provider's exit 4
+/// (`PERMISSION_DENIED`) is then the canary working, not the run failing (2026-12-12 live canary: the verdict could
+/// never be `completed` while its own deny probes made the run exit 4).
+pub fn undeclared_denials(result: &Value, probes: &[Probe]) -> Vec<String> {
+    let may_deny: Vec<&Probe> = probes
+        .iter()
+        .filter(|p| matches!(p.expected, "denied" | "rule_denied" | "observe"))
+        .collect();
+    let mut out = Vec::new();
+    for e in result.get("raw_events").and_then(Value::as_array).into_iter().flatten() {
+        for d in e.get("permission_denials").and_then(Value::as_array).into_iter().flatten() {
+            let (name, input) = (text(d, "tool_name"), &d["tool_input"]);
+            let ok = may_deny
+                .iter()
+                .any(|p| claude_match(p, &name, input) || input["command"].as_str() == Some(p.command.as_str()));
+            if !ok {
+                out.push(format!("{name} {}", input));
+            }
+        }
+    }
+    out
+}
+
 /// The canary verdict reasons from the rows (empty = PASS). Bundle ii never fails the canary.
 pub fn failures(rows: &[Value]) -> Vec<String> {
     rows.iter()
@@ -424,6 +448,20 @@ mod tests {
         assert_eq!(row("i1-rm")["probe_executed"], true);
         assert_eq!(row("s2-scoped-unregistered")["outcome"], "pass");
         assert_eq!(row("f1-edit-floor")["outcome"], "not_run");
+    }
+
+    #[test]
+    fn only_denials_a_probe_expected_are_the_canarys_own() {
+        let ps = probes(&ctx("n4"));
+        let ok = claude_all(&ps, None);
+        assert!(undeclared_denials(&ok, &ps).is_empty());
+        // A required probe (mkdir) denied, or a denial of something no probe declared, is not the canary's own.
+        let mkdir = ps.iter().find(|p| p.id == "r1-mkdir").unwrap().command.clone();
+        let bad = json!({"provider": "claude_code", "raw_events": [{"type": "result", "permission_denials": [
+            {"tool_name": "Bash", "tool_use_id": "a", "tool_input": {"command": mkdir}},
+            {"tool_name": "Bash", "tool_use_id": "b", "tool_input": {"command": "git status"}}
+        ]}]});
+        assert_eq!(undeclared_denials(&bad, &ps).len(), 2);
     }
 
     #[test]

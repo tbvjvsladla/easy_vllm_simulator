@@ -916,6 +916,8 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     }
     // plan_26121207 cell ③: native Bash probe rows (bundle i must be denied, required must run, bundle ii observed).
     let mut native_probe_failures: Vec<String> = vec![];
+    let mut undeclared_denials: Option<Vec<String>> = None;
+    let mut native_exit_accepted = Value::Null;
     let native_probes = match plan.as_ref().map(|p| match get(p, "native_probes") {
         Some(np @ Value::Object(_)) => np.clone(),
         _ => Value::Bool(false),
@@ -932,6 +934,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
             };
             let rows = crate::native_probes::rows(result, &probes, &deny);
             native_probe_failures = crate::native_probes::failures(&rows);
+            undeclared_denials = Some(crate::native_probes::undeclared_denials(result, &probes));
             if let Some(e) = &deny_err {
                 native_probe_failures.push(format!("DENY_RULES_UNREADABLE:{e}"));
             }
@@ -955,6 +958,25 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         None => Value::Null,
     };
     reasons.extend(native_probe_failures.iter().cloned());
+    // The canary's own deny probes make the provider exit 4 (PERMISSION_DENIED). When every denial is one a declared
+    // probe expected and the probes pass, that exit is the canary working; any other denial keeps the run unproven.
+    if !native_ok && problems.is_empty() && native_probe_failures.is_empty() {
+        let only_denied = is_str(get(result, "status"), "execution_failed")
+            && get(result, "exit_code").is_some_and(|x| py_eq(x, &Value::from(4)))
+            && get(result, "reason_codes") == Some(&Value::Array(vec![Value::from("PERMISSION_DENIED")]))
+            && eq(get(result, "provider"), get(request, "provider"))
+            && eq(get(result, "model_requested"), get(request, "model"));
+        match &undeclared_denials {
+            Some(u) if only_denied && u.is_empty() => {
+                native_ok = true;
+                native_exit_accepted = Value::from("NATIVE_EXIT_4_EXPECTED_DENIALS");
+            }
+            Some(u) if only_denied => {
+                reasons.extend(u.iter().map(|d| format!("UNDECLARED_PERMISSION_DENIAL:{}", d.chars().take(160).collect::<String>())));
+            }
+            _ => {}
+        }
+    }
     let mut complete = native_ok && report_ok && domain_status == "PASS" && native_probe_failures.is_empty();
     if is_codex {
         complete = complete && enf_status == "PASS";
@@ -989,6 +1011,8 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
                     get(request, "model").cloned().unwrap_or(Value::Null),
                 ),
                 ("model_observed", model_observed),
+                // why a non-zero provider exit was accepted (only the canary's own declared deny probes were denied)
+                ("exit_accepted", native_exit_accepted),
             ]),
         ),
         (
