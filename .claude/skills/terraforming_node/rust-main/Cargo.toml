@@ -57,6 +57,10 @@ name = "bootstrap_canary"
 path = "src/bin/bootstrap_canary.rs"
 
 [[bin]]
+name = "space_ledger"
+path = "src/bin/space_ledger.rs"
+
+[[bin]]
 name = "staleness_gate"
 path = "src/bin/staleness_gate.rs"
 

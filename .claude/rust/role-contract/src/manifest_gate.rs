@@ -758,6 +758,16 @@ pub(crate) fn evaluate_contract<'a>(
         );
     }
 
+    // plan_26121209 D2·F3·F4: the registered external spaces ledger must read, and a CUSTOM model root must be a
+    // registered `model-root` space of this node (an unregistered custom path is never mounted silently).
+    if let Err(problem) = crate::space_ledger::all_from_manifest(man) {
+        return finish(evaluation, format!("registered_external_spaces 판독 불가: {problem}"), EXIT_MISSING_FIELD);
+    }
+    let custom = crate::space_ledger::custom_root_problems(man, &crate::space_ledger::self_node_id(man));
+    if !custom.is_empty() {
+        return finish(evaluation, format!("CUSTOM 모델 루트 미등록: {}", custom.join("; ")), EXIT_MISSING_FIELD);
+    }
+
     if let Some(tik) = man.get("tiktoken_host_path").filter(|value| truthy(value)) {
         if nodes.and_then(sized_len).is_some_and(|count| count > 1) {
             if let Some(found) = first_tiktoken_owner(tik, &members)? {

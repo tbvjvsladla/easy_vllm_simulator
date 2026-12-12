@@ -1482,7 +1482,7 @@ fn self_test() -> i32 {
             "topology: multi\ncpu_arch: \"aarch64\"\nnodes:\n",
             "  - role: main\n    node_id: main\n    host: \"203.0.113.10\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
             "  - role: sub\n    node_id: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
-            "registered_external_spaces:\n  sub:\n    - {path: /srv/canary, purpose: regression-canary, reason: r, approval: a}\n"
+            "registered_external_spaces:\n  sub:\n    - {path: /srv/canary, level: delete, purpose: regression-canary, source: user, reason: r, approval: a}\n"
         );
         let mp2 = d.join("manifest_ledger.yaml").display().to_string();
         std::fs::write(&mp2, with_ledger).unwrap();

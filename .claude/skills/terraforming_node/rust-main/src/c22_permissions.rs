@@ -236,10 +236,14 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
         );
     }
     let workspace = map_str(&sub, "work_dir");
-    let extra: Vec<String> = crate::registered_spaces::load(path_text(&path)?, &map_str(&sub, "node_id"))?
-        .into_iter()
-        .map(|s| s.path)
-        .collect();
+    // Only the rungs that write (`insert` and up) become Codex write roots (plan_26121209 D4).
+    let extra: Vec<String> = crate::registered_spaces::writable(&crate::registered_spaces::load(
+        path_text(&path)?,
+        &map_str(&sub, "node_id"),
+    )?)
+    .into_iter()
+    .map(|s| s.path)
+    .collect();
     let config = sub_config(Path::new(&workspace), topology, &extra)?;
     let mut roots = sub_roots(topology)?;
     roots.extend(extra);
