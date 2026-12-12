@@ -595,15 +595,32 @@ pub fn script_run(command: &str) -> Option<String> {
     script.starts_with('/').then(|| script.to_string())
 }
 
-/// A script run `bash <script>` (resolved) outside the workspace: allowed under a space at `modify` and up, otherwise the
-/// gate is silent (the static rules refuse it). A hook allow is what opens the run, so it is given only here.
+/// A script run `bash <script>` (resolved) outside the workspace, judged on the `modify` rung (a run is a modify): allowed
+/// under a space at `modify` and up; denied under a lower rung (`level_exceeded`), outside every space
+/// (`unregistered_external_exec`), under a model-store root and when the ledger is unreadable. The relay grants the
+/// execute capability as bare `Bash`, so a silent gate would let the run through (H9 R2 live, 2026-12-12): the rung is
+/// enforced here, not left to the static prefix rules. Inside the workspace the gate is silent.
 pub fn exec_verdict(script: &Path, workspace: &Path, stores: &[String], ledger: &Result<Vec<Space>, String>) -> GateVerdict {
-    if within(script, workspace) || stores.iter().any(|s| within(script, Path::new(s))) {
+    if within(script, workspace) {
         return GateVerdict::Silent;
     }
-    match ledger.as_ref().ok().and_then(|spaces| covering(script, spaces)) {
+    if let Some(s) = stores.iter().find(|s| within(script, Path::new(s))) {
+        return GateVerdict::Deny { reason: "model_store", detail: format!("{} is under the model-store root {s} (NAS layer: read only, no run)", script.display()) };
+    }
+    let spaces = match ledger {
+        Ok(s) => s,
+        Err(m) => return GateVerdict::Deny { reason: "ledger_unreadable", detail: m.clone() },
+    };
+    match covering(script, spaces) {
         Some(s) if s.level >= Level::Modify => GateVerdict::Allow { space: s.path.clone() },
-        _ => GateVerdict::Silent,
+        Some(s) => GateVerdict::Deny {
+            reason: "level_exceeded",
+            detail: format!("{} is in the space {} at level {} (a script run needs modify or above)", script.display(), s.path, s.level.as_str()),
+        },
+        None => GateVerdict::Deny {
+            reason: "unregistered_external_exec",
+            detail: format!("{} is outside the workspace and no registered external space covers it", script.display()),
+        },
     }
 }
 

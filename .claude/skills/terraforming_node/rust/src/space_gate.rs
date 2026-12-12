@@ -14,8 +14,10 @@
 //!   deny `ledger_write`; a model-store root — deny `model_store`; a space at `insert` and up — silent; a `read` space —
 //!   deny `level_exceeded`; anything else outside — deny `unregistered_external_write`; an unreadable ledger — deny
 //!   `ledger_unreadable` for every outside write.
-//! * Bash: only `bash <absolute script> [args]` (no shell control character) is judged. Outside `W`, under a space at
-//!   `modify` and up — allow (the relay's Bash rules are prefix rules, so the hook's allow is what opens the run, H0).
+//! * Bash: only `bash <absolute script> [args]` (no shell control character) is judged, on the `modify` rung. Outside
+//!   `W`: under a space at `modify` and up — allow (under prefix Bash rules the hook's allow is what opens the run, H0);
+//!   under a lower rung — deny `level_exceeded`; outside every space — deny `unregistered_external_exec`; a model-store
+//!   root or an unreadable ledger — deny (the relay grants bare `Bash`, so silence would run it: H9 R2, 2026-12-12).
 //!   Every other command — silent.
 //!
 //! Reads are not judged (the `read` rung is supervised after the fact by the relay).
@@ -232,9 +234,10 @@ mod tests {
         let e = fx.ext.display().to_string();
         let bash = |c: String| decision(&hook(&fx, "Bash", json!({ "command": c })));
         assert_eq!(bash(format!("bash {e}/mod/bin/run.sh --x 1")), "allow");
-        assert_eq!(bash(format!("bash {e}/ins/run.sh")), "silent");
-        assert_eq!(bash(format!("bash {e}/ro/run.sh")), "silent");
-        assert_eq!(bash(format!("bash {e}/free/run.sh")), "silent");
+        // Below modify and outside every space a run is denied: the relay's bare `Bash` would let it through.
+        assert_eq!(bash(format!("bash {e}/ins/run.sh")), "deny:level_exceeded");
+        assert_eq!(bash(format!("bash {e}/ro/run.sh")), "deny:level_exceeded");
+        assert_eq!(bash(format!("bash {e}/free/run.sh")), "deny:unregistered_external_exec");
         assert_eq!(bash(format!("bash {e}/mod/bin/run.sh; rm -rf /")), "silent");
         assert_eq!(bash(format!("bash {e}/mod/bin/run.sh && x")), "silent");
         assert_eq!(bash(format!("sh {e}/mod/bin/run.sh")), "silent");
