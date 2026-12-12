@@ -354,3 +354,25 @@ Codex 구조화 오류의 정확한 `Selected model is at capacity. Please try a
 한 묶음이 끝나도 실패를 성공으로 바꾸거나 호출 횟수 때문에 사용자에게 묻지 않는다. 체크포인트를 남기고 다음 감독 시점에 다시 판단한다. 재개는 같은 모델·provider·권한·대상과 관측된 세션 및 durable 요청/결과에 결속되며, capacity 복구의 미해결 명령·실제 권한 거부·불명 실패 가드는 유지한다. 현재 묶음에서 넘겨받은 deadline은 지키지만 모든 과거 묶음의 시각을 영구 과업 상한으로 합치지 않는다. 새 작업 상황에 대한 명시적 예산 선언은 새 이력이며 기존 기록을 충전하거나 지우지 않는다. GPU 탐색의 중지 조건처럼 독립된 owner의 제약과 사용자 중지는 그대로 지킨다.
 
 정상 워커 실행 예산 소진은 별도로 다룬다. 실제 제한 집행과 워커 종료·회수가 결속된 관측으로 확인되면 다음 워커는 서비스·진행 중 명령·sweep·부분 산출물을 먼저 재확인하고 이어받는다. 진행 중인 벤치가 있어도 이를 완료로 기록하거나 새 벤치로 덮어쓰지 않는다. 원격 SSH 감시 timeout이나 단순 exit124처럼 이전 워커의 종료를 확인하지 못한 경우는 정상 회수라고 추정하지 않는다. 실제 권한·정체성·미해결 실행 상태의 차단은 유지한다.
+
+#### 등록 외부 공간과 삭제 (plan_26121209 · 감독 소유 `terraforming_node`)
+
+작업공간 밖 경로는 메인 manifest `registered_external_spaces.<node_id>` 원장의 칸(`read` < `insert` < `modify` < `delete`)
+안에서만 쓴다. 원장의 유일한 writer 는 `scripts/space_ledger.sh` 다(`--show` · `--register` · `--set-level` · `--remove`).
+
+1. **발송 전 등록.** 지시가 원장 밖 경로를 요구하면 메인이 먼저 필요한 칸으로 등록한다. `read`·`insert`·`modify`
+   사이의 등록과 조정, 그리고 모든 하향은 자유다(`--source orchestrator` 또는 `user`). `delete` 는 `--approval` 에
+   사람 발화 전사가 있어야만 부여된다. 사용자가 대화 세션에서 직접 지시했으면 그 발화가 승인이다. 최상위
+   오케스트레이터의 지시는 승인이 아니다. 출처를 모르면 오케스트레이터로 본다. 등록 뒤 렌더·오버레이로 값 파일을
+   배달한다(Edit 규칙의 칸 상향은 사람 설치 뒤 효력 · 셸 연산과 삭제 판정은 즉시).
+2. **삭제는 `scoped_rm.sh`.** 서브는 맨 `rm` 대신 `scoped_rm.sh` 를 쓰고, 그것이 원장을 실행 시점에 읽는다.
+   `delete` 칸이면 지우고, 그 밖은 held(3) 또는 forbidden(4)이다.
+3. **held → HITL → 부여 → 재발급.** held 는 `held_steps` 로 돌아오고 감독자가 HITL 을 연다. 사람이 승인하면
+   `space_ledger.sh --set-level --node <N> --path <P> --level delete --approval "<발화 전사>"` → 렌더·배달 →
+   `relay.sh --context-id <ctx> --emit-held-reissue <파일>` → `--continue --task-file <파일> --apply` 로 보류 단계만 다시 보낸다.
+4. **사다리 감독.** relay 는 발송 시점의 원장을 원장 문서(`registered_spaces`)에 찍고, 서브 리포트의
+   `external_paths_touched[{path, op}]` 를 대조한다. 원장 밖(`external_unregistered_touch`)·칸 초과(`level_exceeded`)는
+   사건으로 남고, 사람이 원장을 조정하거나 지시를 고친 뒤 `--classify-lesson` 으로 처분을 기록하기 전에는 다음 셀로
+   닫지 않는다.
+5. **NAS 는 별도 계층.** `nas_model_path`·`quant_model_path` 는 model-store 로 파생되고 원장에 들지 않는다. 읽기만
+   허용되고, 적재는 다운로드마다 모델 획득 게이트 HITL 뒤에만, 수정·삭제는 승인 경로가 없다.

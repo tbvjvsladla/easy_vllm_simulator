@@ -753,6 +753,15 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 ),
             )
         });
+    // plan_26121209 R4: the sub's registered external spaces at dispatch, for the supervisor's rung check of the report.
+    if let Ok(man) = crate::render_sub_env::parse_manifest(&a.manifest_path) {
+        let node_id = crate::render_sub_env::map_str(&man.node("sub"), "node_id");
+        if !node_id.is_empty() {
+            let spaces = crate::registered_spaces::load(&a.manifest_path, &node_id)
+                .map_err(|e| Exit::msg(&format!("[relay] STOP: {e}")))?;
+            set(&mut doc, SPACES_KEY, space_snapshot(&spaces));
+        }
+    }
     let mut timeout = a.timeout_seconds;
     let mut src = a.budget_source.clone().unwrap_or_default();
     if a.budget_from_phase && timeout.is_none() {

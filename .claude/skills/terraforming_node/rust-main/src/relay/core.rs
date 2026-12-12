@@ -617,6 +617,70 @@ pub fn held_incidents(doc: &V, att: &V) -> Vec<V> {
     out
 }
 
+/// The doc key holding the sub's registered external spaces at dispatch (`[{path, level}]` · plan_26121209 R4).
+pub const SPACES_KEY: &str = "registered_spaces";
+/// The sub touched an external path no registered space covers.
+pub const EXTERNAL_UNREGISTERED: &str = "external_unregistered_touch";
+/// The sub's reported operation is above the covering space's rung.
+pub const LEVEL_EXCEEDED: &str = "level_exceeded";
+
+/// The dispatch-time snapshot of the registered spaces.
+pub fn space_snapshot(spaces: &[crate::registered_spaces::Space]) -> V {
+    pv::list(
+        spaces
+            .iter()
+            .map(|sp| obj(vec![("path", s(&sp.path)), ("level", s(sp.level.as_str()))]))
+            .collect(),
+    )
+}
+
+/// The supervisor's rung check (owner `terraforming_node` · plan_26121209 D4): every `external_paths_touched` entry of
+/// the report must lie under a registered space whose rung covers its `op`. An unknown `op`, an uncovered path or an
+/// operation above the rung is an incident (the report is kept; the cell is held until a human classifies it). Deletion
+/// is enforced before this by `scoped_rm`; this check is the after-the-fact watch over read/insert/modify.
+pub fn touched_incidents(doc: &V, att: &V) -> Vec<V> {
+    use crate::registered_spaces::Level;
+    let touched = items(g(att, "external_paths_touched"));
+    if touched.is_empty() {
+        return vec![];
+    }
+    let spaces: Vec<(String, Option<Level>)> = items(g(doc, SPACES_KEY))
+        .iter()
+        .map(|x| (py_str(g(x, "path")), Level::parse(&py_str(g(x, "level")))))
+        .collect();
+    let mut unregistered = Vec::new();
+    let mut exceeded = Vec::new();
+    for t in touched {
+        let path = py_str(g(t, "path"));
+        let op = py_str(g(t, "op"));
+        let cover = role_contract::space_ledger::lexical(std::path::Path::new(&path)).and_then(|lp| {
+            spaces
+                .iter()
+                .filter(|(sp, _)| lp.starts_with(sp))
+                .max_by_key(|(sp, _)| sp.len())
+                .cloned()
+        });
+        match (cover, Level::parse(&op)) {
+            (None, _) => unregistered.push(t.clone()),
+            (Some((_, Some(have))), Some(want)) if want <= have => {}
+            (Some((sp, have)), _) => exceeded.push(obj(vec![
+                ("path", s(&path)),
+                ("op", s(&op)),
+                ("space", s(&sp)),
+                ("level", have.map_or(V::Null, |l| s(l.as_str()))),
+            ])),
+        }
+    }
+    let mut out = Vec::new();
+    if !unregistered.is_empty() {
+        out.push(obj(vec![("event", s(EXTERNAL_UNREGISTERED)), ("detail", pv::list(unregistered))]));
+    }
+    if !exceeded.is_empty() {
+        out.push(obj(vec![("event", s(LEVEL_EXCEEDED)), ("detail", pv::list(exceeded))]));
+    }
+    out
+}
+
 /// The re-dispatch text for the held steps of the last attempt (after a human approved the held deletion).
 /// Structured: only the held closure, with predicates. Prose: the original instruction as its one step.
 pub fn held_reissue_task(doc: &V) -> Result<String, String> {
@@ -2176,6 +2240,15 @@ pub fn record_attempt(
                 V::Null
             },
         ),
+        // plan_26121209 R4: the external paths the sub touched, for the supervisor's rung check.
+        (
+            "external_paths_touched",
+            if report_present {
+                or_list(g(&report, "external_paths_touched"))
+            } else {
+                V::Null
+            },
+        ),
         ("status", g(&report, "status").clone()),
         ("phase", g(&report, "phase").clone()),
         ("context_id_reported", g(&report, "context_id").clone()),
@@ -2224,7 +2297,7 @@ pub fn record_attempt(
         let incident = obj(vec![("event", s(DENIAL_CLASS_MISSING)), ("detail", V::Null)]);
         pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
     }
-    for incident in held_incidents(doc, &att) {
+    for incident in held_incidents(doc, &att).into_iter().chain(touched_incidents(doc, &att)) {
         pv::append(pv::setdefault(&mut att, "incidents", pv::list(vec![])), incident);
     }
     if let Some(lesson) = derived_lesson(&att) {
@@ -3260,6 +3333,27 @@ pub fn supervise_decide(doc: &V, brief: &V, ladder: &[V], doc_progress: Option<&
     };
     let reason = py_str(g(&last, "end_reason"));
     let cell = g(doc, "campaign_cell").clone();
+    // plan_26121209 R4: a report that touched an unregistered external path or went above a space's rung holds the
+    // cell for a human (adjust the ledger with space_ledger.sh, then record the disposition as a lesson).
+    let rung: Vec<String> = items(g(&last, "incidents"))
+        .iter()
+        .map(|e| py_str(g(e, "event")))
+        .filter(|e| e == EXTERNAL_UNREGISTERED || e == LEVEL_EXCEEDED)
+        .collect();
+    let human_record = items(g(doc, "lesson_records")).iter().any(|r| pv::eq(g(r, "attempt"), g(&last, "attempt")));
+    if !rung.is_empty() && !human_record {
+        let mut d = decision(
+            "popup",
+            &format!(
+                "등록 외부 공간 사다리 감독 사건({}) — 서브가 원장 밖 경로를 썼거나 칸을 넘었다. 사람이 원장을 조정(space_ledger.sh)하거나 지시를 고친 뒤 `--classify-lesson {}={}` 로 처분을 기록하기 전에는 다음 셀로 닫지 않는다 · 자동 재발급 ✗",
+                rung.join(","),
+                py_str(g(&last, "attempt")),
+                LESSON_CLASSES.join("|")
+            ),
+        );
+        set(&mut d, "lesson", s("unclassified"));
+        return d;
+    }
     // plan_26121207 Q7·Q10-1: a denied or rm-held cell closes only after its lesson is classified; a missing
     // classification is held for a human and never reissued automatically.
     if needs_lesson(&last) {
