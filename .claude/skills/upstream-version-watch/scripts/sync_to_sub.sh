@@ -2750,6 +2750,12 @@ for t in "${TARGETS[@]}"; do
     # 토폴로지-aware 은퇴(2026-09-11) — 위 감사(retirement consumer)를 통과한 뒤에만 부른다.
     #   기본은 미집행이고, `--retire-residue` + `RETIRE_ALLOW=<정확한 수>` 가 함께 와야 지운다.
     retire_runtime_block_residue "$t" 0 || { echo "[sync] FAIL: 은퇴 게이트 거부($t)" >&2; exit 2; }
+    # (4c) 공통층 런타임 데이터는 어느 브랜치에서도 비추적이다(plan_26121214). 규칙이 생기기 전의 .gitignore 를 가진 서브
+    #   브랜치에서는 위 dirty 보존 커밋(git add -A)이 이 파일을 추적물로 실어 버린다 — 그러면 브랜치를 떠날 때 파일이
+    #   지워지고 돌아올 때 낡은 사본으로 되돌아간다(2026-12-12 H10 실측: multi→single 전환 뒤 원장 부재). 새 .gitignore 가
+    #   배달된 지금 인덱스에서만 뺀다(파일은 그대로). 추적돼 있지 않으면 아무 일도 없다.
+    sub_run "git rm --cached -q --ignore-unmatch -- output/registered_external_spaces.yaml output/permission_surface_measured.json" \
+        || { echo "[sync] FAIL: 공통층 런타임 데이터 추적 해제 실패($t) — commit 전 중단" >&2; exit 8; }
     # (5) [sync] 스크립트저작 커밋 (변경분만)
     sub_run "git add -A"
     if sub_run "git diff --cached --quiet"; then
