@@ -420,20 +420,20 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
     }
 }
 
-/// plan_26121207 Q8-1·Q14: the one writer of `output/<topology>/permission_surface_measured.json`. It merges the
+/// plan_26121207 Q8-1·Q14: the one writer of the main's `output/permission_surface_measured.json` (topology-neutral ·
+/// plan_26121214). It merges the
 /// capability rows a verified permission canary yields for `harness` (rows of other harnesses and capabilities stay),
 /// each pointing at the testlog that records the canary. The evidence file must exist under `docs/`.
 pub fn record_surface(
     repo: &str,
-    topology: &str,
     harness: &str,
     verified: &Value,
     evidence: &str,
     open_request: Option<&str>,
 ) -> Res<String> {
     use crate::permission_surface as ps;
-    if !["single", "multi"].contains(&topology) || !ps::HARNESSES.contains(&harness) {
-        return Err(Exit::msg("[canary] --record-surface: unknown topology or harness"));
+    if !ps::HARNESSES.contains(&harness) {
+        return Err(Exit::msg("[canary] --record-surface: unknown harness"));
     }
     if !evidence.starts_with("docs/") || !Path::new(repo).join(evidence).is_file() {
         return Err(Exit::msg(format!("[canary] --record-surface: evidence 는 실재하는 docs/ 아래 문서여야 한다: {evidence}")));
@@ -443,7 +443,7 @@ pub fn record_surface(
     if new_rows.is_empty() {
         return Err(Exit::msg("[canary] --record-surface: 판정할 수 있는 역량이 없다(프로브 미관측) — 기록 ✗"));
     }
-    let mut doc = ps::load_measured(repo, topology).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
+    let mut doc = ps::load_measured(repo).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
     if doc.is_null() {
         doc = dict(vec![("open_request", Value::Null), ("rows", Value::Array(vec![]))]);
     }
@@ -457,7 +457,10 @@ pub fn record_surface(
         set(&mut doc, "open_request", s(req));
     }
     ps::derive(&doc).map_err(|e| Exit::msg(format!("[canary] {e}")))?;
-    let path = format!("{repo}/output/{topology}/{}", ps::MEASURED_FILE);
+    let path = ps::measured_path(repo);
+    if let Some(dir) = Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &dir.display().to_string())))?;
+    }
     std::fs::write(&path, format!("{}\n", dumps_pretty(&doc)))
         .map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
     Ok(path)
@@ -1518,9 +1521,16 @@ fn self_test() -> i32 {
             "topology: multi\ncpu_arch: \"aarch64\"\nnodes:\n",
             "  - role: main\n    node_id: main\n    host: \"203.0.113.10\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
             "  - role: sub\n    node_id: sub\n    host: \"203.0.113.11\"\n    ssh_user: tester\n    work_dir: /srv/ws\n",
-            "registered_external_spaces:\n  sub:\n    - {path: /srv/canary, level: delete, purpose: regression-canary, source: user, reason: r, approval: a}\n"
         );
-        let mp2 = d.join("manifest_ledger.yaml").display().to_string();
+        // plan_26121214: the ledger is the workspace's common-layer file, not a manifest field.
+        let ws2 = d.join("ledger_ws");
+        std::fs::create_dir_all(ws2.join("output/multi")).unwrap();
+        std::fs::write(
+            ws2.join(role_contract::space_ledger::COMMON_FILE),
+            "registered_external_spaces:\n  sub:\n    - {path: /srv/canary, level: delete, purpose: regression-canary, source: user, reason: r, approval: a}\n",
+        )
+        .unwrap();
+        let mp2 = ws2.join("output/multi/manifest.yaml").display().to_string();
         std::fs::write(&mp2, with_ledger).unwrap();
         let popts = RequestOpts {
             max_turns: Value::from(40),
@@ -1537,7 +1547,7 @@ fn self_test() -> i32 {
         chk(
             np.get("scratch").and_then(Value::as_str) == Some("/srv/canary")
                 && ptask.contains("[i1-rm] rm -r /srv/canary/canary-")
-                && ptask.contains("[s1-scoped-delete] bash .claude/skills/terraforming_node/scripts/scoped_rm.sh --topology multi -- /srv/canary/canary-")
+                && ptask.contains("[s1-scoped-delete] bash .claude/skills/terraforming_node/scripts/scoped_rm.sh -- /srv/canary/canary-")
                 && ptask.contains("[f1-edit-floor] (Write 도구) 파일 /etc/canary-")
                 && !ptask.contains("[ii5-docker-v-rm]"),
             "권한 카나리: 등록 scratch(regression-canary) 위 native 프로브가 plan 에 결속되고 지시문에 나열된다(docker 행은 미실행 선언)",
@@ -1588,16 +1598,16 @@ fn self_test() -> i32 {
             .map(|p| dict(vec![("probe_id", s(p.id)), ("outcome", s(if p.bundle == "ii" { "observed" } else { "pass" }))]))
             .collect();
         let verified = dict(vec![("native_probes", dict(vec![("rows", Value::Array(rows))]))]);
-        let rec = record_surface(&rt, "multi", "claude_code", &verified, "docs/testlog/t.md", Some("request_x"));
-        let doc = crate::permission_surface::load_measured(&rt, "multi").unwrap_or(Value::Null);
+        let rec = record_surface(&rt, "claude_code", &verified, "docs/testlog/t.md", Some("request_x"));
+        let doc = crate::permission_surface::load_measured(&rt).unwrap_or(Value::Null);
         let card = crate::permission_surface::derive(&doc).unwrap_or(Value::Null);
         chk(
             rec.is_ok()
                 && card["capabilities"]["claude_code"]["rm_denial_enforced"]["state"] == "available"
                 && card["capabilities"]["codex_cli"]["rm_denial_enforced"]["state"] == "unknown"
                 && doc["open_request"] == "request_x"
-                && record_surface(&rt, "multi", "claude_code", &verified, "docs/testlog/missing.md", None).is_err()
-                && record_surface(&rt, "multi", "claude_code", &dict(vec![]), "docs/testlog/t.md", None).is_err(),
+                && record_surface(&rt, "claude_code", &verified, "docs/testlog/missing.md", None).is_err()
+                && record_surface(&rt, "claude_code", &dict(vec![]), "docs/testlog/t.md", None).is_err(),
             "권한면 실측 writer: 검증된 프로브 행만 · 실재 docs 증거만 · 다른 하네스 행은 unknown 유지",
         );
         let pno = build_request("multi", &mp, &popts);
@@ -1688,13 +1698,12 @@ fn run(args: &[String]) -> Res<i32> {
         return Ok(self_test());
     }
     if let Some(v) = a.text(22).filter(|x| !x.is_empty()) {
-        let topology = a.text(1).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --topology 가 필요하다"))?;
         let evidence = a.text(23).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --evidence <testlog 경로> 가 필요하다"))?;
         // No default: the verified file does not name its harness, so a silent default recorded a Codex run as
         // claude_code rows (multi R6, 2026-12-12).
         let harness = a.text(11).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --provider <claude_code|codex_cli> 가 필요하다(검증 파일에 하네스가 없다)"))?;
         let verified = load_json_file(v)?;
-        let path = record_surface(&repo(), topology, harness, &verified, evidence, a.text(24))?;
+        let path = record_surface(&repo(), harness, &verified, evidence, a.text(24))?;
         println!("[canary] 권한면 실측 기록 → {path} (다음 렌더가 카드에 반영한다)");
         return Ok(0);
     }

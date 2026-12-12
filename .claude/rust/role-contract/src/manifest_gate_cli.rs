@@ -848,10 +848,20 @@ pub fn execute(
         });
     }
 
-    let loaded = match load_yaml_at(Path::new(OsStr::from_bytes(&manifest))) {
+    let mut loaded = match load_yaml_at(Path::new(OsStr::from_bytes(&manifest))) {
         Ok(value) => manifest_or_empty(value),
         Err(failure) => return parse_failure(failure),
     };
+    // plan_26121214: the external spaces ledger is common-layer, not part of the topology's manifest. The gate checks it
+    // (CUSTOM model root) from its one home; a manifest outside `W/output/<t>/` is checked without one.
+    if let Some(ws) = crate::space_ledger::workspace_of(Path::new(OsStr::from_bytes(&manifest))) {
+        if let Err(problem) = crate::space_ledger::overlay_common(&mut loaded, &ws) {
+            return Ok(Answer::message(
+                Text::from(format!("registered_external_spaces 공통층 원장 판독 불가: {problem}")),
+                crate::manifest_gate::EXIT_MISSING_FIELD,
+            ));
+        }
+    }
 
     let evaluation = match evaluate_contract(&loaded, &Value::String(topology)) {
         Ok(evaluation) => evaluation,

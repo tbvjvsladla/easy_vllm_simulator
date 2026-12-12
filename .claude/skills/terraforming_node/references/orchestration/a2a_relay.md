@@ -357,15 +357,19 @@ Codex 구조화 오류의 정확한 `Selected model is at capacity. Please try a
 
 #### 등록 외부 공간과 삭제 (plan_26121209 · 감독 소유 `terraforming_node`)
 
-작업공간 밖 경로는 메인 manifest `registered_external_spaces.<node_id>` 원장의 칸(`read` < `insert` < `modify` < `delete`)
-안에서만 쓴다. 원장의 유일한 writer 는 `scripts/space_ledger.sh` 다(`--show` · `--register` · `--set-level` · `--remove`).
+작업공간 밖 경로는 공통층 원장 `output/registered_external_spaces.yaml`(메인 작업트리 · 노드 키 · 토폴로지 없음 · plan_26121214)의
+칸(`read` < `insert` < `modify` < `delete`) 안에서만 쓴다. 원장의 유일한 writer 는 `scripts/space_ledger.sh` 다(`--show` ·
+`--register` · `--set-level` · `--remove` · 옛 manifest 사본은 `--migrate`). 원장은 런타임 데이터다 — 등록·칸 조정·해제와
+브랜치 전환에 서브의 사람 설치가 없다.
 
 1. **발송 전 등록.** 지시가 원장 밖 경로를 요구하면 메인이 먼저 필요한 칸으로 등록한다. `read`·`insert`·`modify`
    사이의 등록과 조정, 그리고 모든 하향은 자유다(`--source orchestrator` 또는 `user`). `delete` 는 `--approval` 에
    사람 발화 전사가 있어야만 부여된다. 사용자가 대화 세션에서 직접 지시했으면 그 발화가 승인이다. 최상위
-   오케스트레이터의 지시는 승인이 아니다. 출처를 모르면 오케스트레이터로 본다. 등록 뒤 렌더·오버레이로 값 파일을
-   배달한다(Edit 규칙의 칸 상향은 사람 설치 뒤 효력 · 셸 연산과 삭제 판정은 즉시).
-2. **삭제는 `scoped_rm.sh`.** 서브는 맨 `rm` 대신 `scoped_rm.sh` 를 쓰고, 그것이 원장을 실행 시점에 읽는다.
+   오케스트레이터의 지시는 승인이 아니다. 출처를 모르면 오케스트레이터로 본다. 등록 뒤 렌더·오버레이로 원장 파일을
+   배달하면 바로 효력이다(서브의 managed `space_gate` hook·`scoped_rm` 이 실행 시점에 원장을 읽는다 · 재설치 ✗).
+2. **쓰기는 `space_gate`, 삭제는 `scoped_rm.sh`.** 서브 Claude 의 작업공간 밖 쓰기는 managed hook 이 칸으로 판정한다(미등록·
+   `read` 칸·model-store = deny · `insert` 이상 = 정적 규칙 · `modify` 이상 공간의 `bash <스크립트>` = allow). 서브는 맨 `rm` 대신
+   `scoped_rm.sh -- <절대경로>` 를 쓰고, 그것이 원장을 실행 시점에 읽는다.
    `delete` 칸이면 지우고, 그 밖은 held(3) 또는 forbidden(4)이다.
 3. **held → HITL → 부여 → 재발급.** held 는 `held_steps` 로 돌아오고 감독자가 HITL 을 연다. 사람이 승인하면
    `space_ledger.sh --set-level --node <N> --path <P> --level delete --approval "<발화 전사>"` → 렌더·배달 →

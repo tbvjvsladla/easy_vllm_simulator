@@ -1,26 +1,38 @@
-//! `space_ledger.sh` — the one writer of the registered external spaces ledger in the main manifest
-//! (plan_26121209 D4 · owner `terraforming_node` supervision). The rules live in `role_contract::space_ledger`.
+//! `space_ledger.sh` — the one writer of the registered external spaces ledger (plan_26121209 D4 · owner
+//! `terraforming_node` supervision). The rules live in `role_contract::space_ledger`.
 //!
 //! ```text
-//! space_ledger.sh --topology T [--repo R] --show [--node ID]
-//! space_ledger.sh --topology T [--repo R] --register --node ID --path P --level L --purpose X --source user|orchestrator --reason R [--approval TEXT]
-//! space_ledger.sh --topology T [--repo R] --set-level --node ID --path P --level L [--approval TEXT]
-//! space_ledger.sh --topology T [--repo R] --remove --node ID --path P
-//! space_ledger.sh --topology T [--repo R] --render-main-staging
+//! space_ledger.sh [--repo R] --show [--node ID]
+//! space_ledger.sh [--repo R] --register --node ID --path P --level L --purpose X --source user|orchestrator --reason R [--approval TEXT]
+//! space_ledger.sh [--repo R] --set-level --node ID --path P --level L [--approval TEXT]
+//! space_ledger.sh [--repo R] --remove --node ID --path P
+//! space_ledger.sh [--repo R] --migrate
+//! space_ledger.sh [--repo R] --render-main-staging
 //! ```
 //!
+//! The ledger is one common-layer file, `role_contract::space_ledger::COMMON_FILE` under the main work tree of `R`
+//! (plan_26121214): not a value of a topology, so a branch switch changes nothing and the multi worktree writes the same
+//! file. It is runtime data — registering, adjusting a rung and removing take effect through this writer and the A2A
+//! delivery alone, with no permission install (the sub's installed files carry no space; its managed hook and
+//! `scoped_rm` read this ledger when they run). The model-store roots it guards come from every
+//! `R/output/{single,multi}/manifest.yaml`.
+//!
+//! `--migrate` moves the per-topology copies an older writer left inside `R/output/{single,multi}/manifest.yaml` into the
+//! common file (the union; one path held with two different entries is refused) and removes the block from each
+//! manifest. Every other action refuses while such a copy remains, so no copy is ever silently ignored.
+//!
 //! `--render-main-staging` writes the main's own Claude permission staging
-//! (`R/.claude/permission_staging/T/settings.local.json`, ignored by git) from the main node's ledger entries: the
+//! (`R/.claude/permission_staging/main/settings.local.json`, ignored by git) from the main node's ledger entries: the
 //! `scoped_rm` door, the rules each rung needs, the model-store layer (read, no edit) and the edit floor. A human
 //! installs it as `.claude/settings.local.json`; `harness_permission_probe.sh --permission-drift --surface claude`
-//! compares the two. Bare `rm` is not denied here: the main's workspace deletion policy is unchanged (plan_26121209).
+//! compares the two. Bare `rm` is not denied here: the main's workspace deletion policy is unchanged (plan_26121209;
+//! the main permission plane is outside plan_26121214).
 //!
 //! Moving between `read`, `insert` and `modify`, and lowering any rung, needs nothing. Reaching `delete` needs
 //! `--approval`: the transcribed human utterance (a direct instruction in the conversation session, or the answer to the
-//! HITL a held delete raised). An orchestrator instruction is never an approval. Only the ledger block is rewritten;
-//! every other byte of the manifest, comments included, is kept.
+//! HITL a held delete raised). An orchestrator instruction is never an approval.
 //!
-//! Exit: 0 written or shown · 1 refused by a ledger rule (nothing written) · 2 usage or unreadable manifest.
+//! Exit: 0 written or shown · 1 refused by a ledger rule (nothing written) · 2 usage or an unreadable file.
 
 use agent_runtime_support::json;
 use role_contract::space_ledger::{self as ledger, Change, Level, Source, Space};
@@ -29,7 +41,7 @@ use std::path::{Path, PathBuf};
 
 const EXIT_REFUSED: i32 = 1;
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: space_ledger.sh --topology single|multi [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P | --render-main-staging)";
+const USAGE: &str = "usage: space_ledger.sh [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P | --migrate | --render-main-staging)";
 
 #[derive(Default)]
 struct Args {
@@ -37,7 +49,7 @@ struct Args {
     opts: BTreeMap<String, String>,
 }
 
-const ACTIONS: [&str; 5] = ["--show", "--register", "--set-level", "--remove", "--render-main-staging"];
+const ACTIONS: [&str; 6] = ["--show", "--register", "--set-level", "--remove", "--migrate", "--render-main-staging"];
 /// The edit floor shared with the sub template (credentials, harness homes, system trees).
 pub const EDIT_FLOOR: [&str; 8] = [
     "Edit(//etc/**)",
@@ -71,7 +83,7 @@ pub fn main_staging(manifest: &agent_runtime_support::serde_json::Value) -> Resu
         }
     }))
 }
-const VALUED: [&str; 10] = ["--topology", "--repo", "--node", "--path", "--level", "--purpose", "--source", "--reason", "--approval", "--manifest"];
+const VALUED: [&str; 8] = ["--repo", "--node", "--path", "--level", "--purpose", "--source", "--reason", "--approval"];
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
@@ -98,16 +110,40 @@ fn need<'a>(a: &'a Args, k: &str) -> Result<&'a str, String> {
     a.opts.get(k).map(String::as_str).filter(|v| !v.trim().is_empty()).ok_or_else(|| format!("{k} is required"))
 }
 
-fn manifest_path(a: &Args) -> Result<PathBuf, String> {
-    if let Some(m) = a.opts.get("--manifest") {
-        return Ok(PathBuf::from(m));
+/// The manifests of the checkout `R/output/{single,multi}/manifest.yaml` that exist: (path, text, parsed).
+fn manifests(repo: &Path) -> Result<Vec<(PathBuf, String, agent_runtime_support::serde_json::Value)>, String> {
+    let mut out = Vec::new();
+    for t in ["single", "multi"] {
+        let path = repo.join("output").join(t).join("manifest.yaml");
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let v = agent_runtime_support::yaml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        out.push((path, text, v));
     }
-    let t = need(a, "--topology")?;
-    if !matches!(t, "single" | "multi") {
-        return Err(format!("--topology must be single|multi, got {t}"));
+    Ok(out)
+}
+
+/// Fold the per-topology copies into `into`. One path held by two copies is one space when the rung, purpose and source
+/// agree (the entry already held is kept — the copies were registered per topology with their own reason and
+/// approval text); a path held at two different rungs or purposes is refused (a human decides which rung is meant).
+fn merge(into: &mut BTreeMap<String, Vec<Space>>, from: BTreeMap<String, Vec<Space>>) -> Result<Vec<String>, String> {
+    let mut kept = Vec::new();
+    for (node, list) in from {
+        let have = into.entry(node.clone()).or_default();
+        for s in list {
+            match have.iter().find(|h| h.path == s.path) {
+                Some(h) if *h == s => {}
+                Some(h) if (h.level, &h.purpose, h.source) == (s.level, &s.purpose, s.source) => {
+                    kept.push(format!("{node} {}: kept the entry already held (same rung · purpose · source)", s.path));
+                }
+                Some(_) => return Err(format!("node {node} holds {} at two different rungs or purposes — reconcile by hand before --migrate", s.path)),
+                None => have.push(s),
+            }
+        }
     }
-    let repo = a.opts.get("--repo").map(String::as_str).unwrap_or(".");
-    Ok(Path::new(repo).join("output").join(t).join("manifest.yaml"))
+    Ok(kept)
 }
 
 fn level(a: &Args) -> Result<Level, String> {
@@ -156,35 +192,78 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("[space_ledger] an action is required\n{USAGE}");
         return EXIT_USAGE;
     };
-    let path = match manifest_path(&a) {
-        Ok(p) => p,
+    let repo = PathBuf::from(a.opts.get("--repo").map(String::as_str).unwrap_or("."));
+    let found = match manifests(&repo) {
+        Ok(f) => f,
         Err(m) => {
-            eprintln!("[space_ledger] {m}\n{USAGE}");
+            eprintln!("[space_ledger] {m}");
             return EXIT_USAGE;
         }
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("[space_ledger] {}: {e}", path.display());
+    let mut stores: Vec<String> = found.iter().flat_map(|(_, _, v)| ledger::model_store_roots(v)).collect();
+    stores.sort();
+    stores.dedup();
+    let common = match ledger::read_common(&repo) {
+        Ok(c) => c,
+        Err(m) => {
+            eprintln!("[space_ledger] {m}");
             return EXIT_USAGE;
         }
     };
-    let manifest = match agent_runtime_support::yaml::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("[space_ledger] {}: {e}", path.display());
-            return EXIT_USAGE;
-        }
+    let as_manifest = |field: agent_runtime_support::serde_json::Value| {
+        let mut m = agent_runtime_support::serde_json::Map::new();
+        m.insert(ledger::FIELD.to_string(), field);
+        agent_runtime_support::serde_json::Value::Object(m)
     };
-    let mut all = match ledger::all_from_manifest(&manifest) {
+    let mut all = match ledger::all_from_manifest(&as_manifest(common)) {
         Ok(l) => l,
         Err(m) => {
-            eprintln!("[space_ledger] REFUSED: the ledger in {} is malformed: {m}", path.display());
+            eprintln!("[space_ledger] REFUSED: the ledger in {} is malformed: {m}", ledger::common_path(&repo).display());
             return EXIT_REFUSED;
         }
     };
+    let stale: Vec<&PathBuf> = found.iter().filter(|(_, _, v)| v.get(ledger::FIELD).is_some()).map(|(p, _, _)| p).collect();
+    if action == "--migrate" {
+        for (path, _, v) in &found {
+            let copy = match ledger::all_from_manifest(v) {
+                Ok(c) => c,
+                Err(m) => {
+                    eprintln!("[space_ledger] REFUSED: the copy in {} is malformed: {m}", path.display());
+                    return EXIT_REFUSED;
+                }
+            };
+            match merge(&mut all, copy) {
+                Ok(kept) => kept.iter().for_each(|k| println!("merged: {k}")),
+                Err(m) => {
+                    eprintln!("[space_ledger] REFUSED: {m}");
+                    return EXIT_REFUSED;
+                }
+            }
+        }
+        if let Err(m) = ledger::write_common(&repo, &all) {
+            eprintln!("[space_ledger] {m}");
+            return EXIT_REFUSED;
+        }
+        for (path, text, _) in found.iter().filter(|(p, _, _)| stale.contains(&p)) {
+            if let Err(e) = std::fs::write(path, ledger::replace_block(text, "")) {
+                eprintln!("[space_ledger] {}: {e}", path.display());
+                return EXIT_REFUSED;
+            }
+            println!("migrated: {}", path.display());
+        }
+        println!("{}", ledger::common_path(&repo).display());
+        return 0;
+    }
+    if !stale.is_empty() {
+        eprintln!("[space_ledger] REFUSED: a per-topology copy of the ledger remains in {stale:?} — run --migrate first (plan_26121214)");
+        return EXIT_REFUSED;
+    }
     if action == "--render-main-staging" {
+        // The main node is the one the checkout's manifests describe; its spaces come from the common ledger.
+        let mut manifest = found.first().map(|(_, _, v)| v.clone()).unwrap_or_else(|| as_manifest(agent_runtime_support::serde_json::Value::Null));
+        if let Some(m) = manifest.as_object_mut() {
+            m.insert(ledger::FIELD.to_string(), ledger::to_json(&all));
+        }
         let staged = match main_staging(&manifest) {
             Ok(v) => v,
             Err(m) => {
@@ -192,9 +271,7 @@ pub fn main(args: &[String]) -> i32 {
                 return EXIT_REFUSED;
             }
         };
-        let t = a.opts.get("--topology").map(String::as_str).unwrap_or("single");
-        let repo = a.opts.get("--repo").map(String::as_str).unwrap_or(".");
-        let out = Path::new(repo).join(".claude/permission_staging").join(t).join("settings.local.json");
+        let out = repo.join(".claude/permission_staging/main/settings.local.json");
         if let Err(e) = out.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&out, json::pretty(&staged) + "\n")) {
             eprintln!("[space_ledger] {}: {e}", out.display());
             return EXIT_REFUSED;
@@ -224,26 +301,24 @@ pub fn main(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
-    if let Err(m) = ledger::apply(&mut all, &node, ch, &ledger::model_store_roots(&manifest)) {
+    if let Err(m) = ledger::apply(&mut all, &node, ch, &stores) {
         eprintln!("[space_ledger] REFUSED: {m}");
         return EXIT_REFUSED;
     }
-    let out = ledger::replace_block(&text, &ledger::render_block(&all));
-    // Read back before writing: the new text must parse to exactly this ledger.
-    match agent_runtime_support::yaml::from_str(&out).map_err(|e| e.to_string()).and_then(|v| ledger::all_from_manifest(&v)) {
-        Ok(back) if back == all => {}
-        Ok(_) => {
-            eprintln!("[space_ledger] REFUSED: the rewritten manifest does not read back to the same ledger");
-            return EXIT_REFUSED;
-        }
+    let path = match ledger::write_common(&repo, &all) {
+        Ok(p) => p,
         Err(m) => {
-            eprintln!("[space_ledger] REFUSED: the rewritten manifest does not parse: {m}");
+            eprintln!("[space_ledger] {m}");
             return EXIT_REFUSED;
         }
-    }
-    if let Err(e) = std::fs::write(&path, out) {
-        eprintln!("[space_ledger] {}: {e}", path.display());
-        return EXIT_REFUSED;
+    };
+    // Read back: the written file must parse to exactly this ledger.
+    match ledger::read_common(&repo).map(as_manifest).and_then(|v| ledger::all_from_manifest(&v)) {
+        Ok(back) if back == all => {}
+        _ => {
+            eprintln!("[space_ledger] REFUSED: {} does not read back to the same ledger", path.display());
+            return EXIT_REFUSED;
+        }
     }
     let shown: BTreeMap<String, Vec<Space>> = all.into_iter().filter(|(k, _)| *k == node).collect();
     println!("{}", json::pretty(&ledger::to_json(&shown)));
@@ -254,36 +329,65 @@ pub fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn run(m: &Path, extra: &[&str]) -> i32 {
-        let mut v: Vec<String> = vec!["--manifest".into(), m.display().to_string()];
+    fn run(repo: &Path, extra: &[&str]) -> i32 {
+        let mut v: Vec<String> = vec!["--repo".into(), repo.display().to_string()];
         v.extend(extra.iter().map(|s| s.to_string()));
         main(&v)
     }
 
+    fn common(repo: &Path) -> BTreeMap<String, Vec<Space>> {
+        let mut m = agent_runtime_support::serde_json::Map::new();
+        m.insert(ledger::FIELD.into(), ledger::read_common(repo).unwrap());
+        ledger::all_from_manifest(&agent_runtime_support::serde_json::Value::Object(m)).unwrap()
+    }
+
     #[test]
-    fn writer_keeps_comments_and_enforces_the_delete_grant() {
+    fn writer_keeps_one_common_ledger_and_enforces_the_delete_grant() {
         let dir = std::env::temp_dir().join(format!("space_ledger_cli_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let m = dir.join("manifest.yaml");
+        let _ = std::fs::remove_dir_all(&dir);
+        for t in ["single", "multi"] {
+            std::fs::create_dir_all(dir.join("output").join(t)).unwrap();
+        }
+        let m = dir.join("output/single/manifest.yaml");
         std::fs::write(&m, "topology: single  # 사람 승인 주석\nnas_model_path: /mnt/llm/Model\nnodes: []\n").unwrap();
+        // The other topology names a store of its own: it is guarded too.
+        std::fs::write(dir.join("output/multi/manifest.yaml"), "topology: multi\nnas_model_path: /mnt/multi/Model\nnodes: []\n").unwrap();
         let reg = ["--register", "--node", "sub", "--path", "/data/kit", "--level", "modify", "--purpose", "orchestrator-space", "--source", "orchestrator", "--reason", "bm1"];
-        assert_eq!(run(&m, &reg), 0);
-        assert_eq!(run(&m, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete"]), EXIT_REFUSED);
+        assert_eq!(run(&dir, &reg), 0);
+        assert_eq!(run(&dir, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete"]), EXIT_REFUSED);
         let root = ["--register", "--node", "main", "--path", "/data/models", "--purpose", "model-root", "--source", "user", "--reason", "custom"];
-        assert_eq!(run(&m, &root), 0);
-        let man = agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap();
-        assert_eq!(ledger::from_manifest(&man, "main").unwrap()[0].level, Level::Insert);
-        assert_eq!(run(&m, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete", "--approval", "사용자: 삭제 허용"]), 0);
-        assert_eq!(run(&m, &["--register", "--node", "sub", "--path", "/mnt/llm/Model/x", "--level", "read", "--purpose", "p", "--source", "user", "--reason", "r"]), EXIT_REFUSED);
-        let text = std::fs::read_to_string(&m).unwrap();
-        assert!(text.starts_with("topology: single  # 사람 승인 주석\n"));
-        let v = agent_runtime_support::yaml::from_str(&text).unwrap();
-        let s = ledger::from_manifest(&v, "sub").unwrap();
+        assert_eq!(run(&dir, &root), 0);
+        assert_eq!(common(&dir)["main"][0].level, Level::Insert);
+        assert_eq!(run(&dir, &["--set-level", "--node", "sub", "--path", "/data/kit", "--level", "delete", "--approval", "사용자: 삭제 허용"]), 0);
+        for store in ["/mnt/llm/Model/x", "/mnt/multi/Model/y"] {
+            assert_eq!(run(&dir, &["--register", "--node", "sub", "--path", store, "--level", "read", "--purpose", "p", "--source", "user", "--reason", "r"]), EXIT_REFUSED);
+        }
+        // The manifests are untouched: the ledger lives only in the common file.
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "topology: single  # 사람 승인 주석\nnas_model_path: /mnt/llm/Model\nnodes: []\n");
+        let s = &common(&dir)["sub"];
         assert_eq!((s[0].level, s[0].approval.as_deref()), (Level::Delete, Some("사용자: 삭제 허용")));
-        assert_eq!(run(&m, &["--remove", "--node", "sub", "--path", "/data/kit"]), 0);
-        let left = ledger::all_from_manifest(&agent_runtime_support::yaml::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap()).unwrap();
+        assert_eq!(run(&dir, &["--remove", "--node", "sub", "--path", "/data/kit"]), 0);
+        let left = common(&dir);
         assert!(!left.contains_key("sub") && left["main"].len() == 1);
-        assert_eq!(run(&m, &["--bogus"]), EXIT_USAGE);
+        assert_eq!(run(&dir, &["--bogus"]), EXIT_USAGE);
+        assert_eq!(run(&dir, &["--topology", "single", "--show"]), EXIT_USAGE);
+        // A copy left in a manifest blocks every action until --migrate folds it in and removes it.
+        let entry = "    - {\"path\":\"/data/bench\",\"level\":\"modify\",\"purpose\":\"orchestrator-space\",\"source\":\"orchestrator\",\"reason\":\"r\"}\n";
+        std::fs::write(&m, format!("topology: single\nregistered_external_spaces:\n  sub:\n{entry}nas_model_path: /mnt/llm/Model\n")).unwrap();
+        std::fs::write(dir.join("output/multi/manifest.yaml"), format!("topology: multi\nregistered_external_spaces:\n  sub:\n{entry}")).unwrap();
+        assert_eq!(run(&dir, &["--show"]), EXIT_REFUSED);
+        assert_eq!(run(&dir, &["--migrate"]), 0);
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "topology: single\nnas_model_path: /mnt/llm/Model\n");
+        assert_eq!(common(&dir)["sub"].len(), 1);
+        assert_eq!(run(&dir, &["--show"]), 0);
+        // The same space registered per topology with its own reason is one space; the entry already held stays.
+        std::fs::write(&m, "topology: single\nregistered_external_spaces:\n  sub:\n    - {\"path\":\"/data/bench\",\"level\":\"modify\",\"purpose\":\"orchestrator-space\",\"source\":\"orchestrator\",\"reason\":\"r (multi)\"}\n").unwrap();
+        assert_eq!(run(&dir, &["--migrate"]), 0);
+        assert_eq!(common(&dir)["sub"][0].reason, "r");
+        // Two different rungs for one path are not merged.
+        std::fs::write(&m, "topology: single\nregistered_external_spaces:\n  sub:\n    - {\"path\":\"/data/bench\",\"level\":\"read\",\"purpose\":\"orchestrator-space\",\"source\":\"orchestrator\",\"reason\":\"r\"}\n").unwrap();
+        assert_eq!(run(&dir, &["--migrate"]), EXIT_REFUSED);
+        std::fs::remove_dir_all(&dir).ok();
         let v = agent_runtime_support::yaml::from_str("self_role: main\nnas_model_path: /mnt/llm/Model\nregistered_external_spaces:\n  main:\n    - {path: /data/bench, level: modify, purpose: orchestrator-space, source: orchestrator, reason: r}\n  sub:\n    - {path: /data/other, level: read, purpose: p, source: user, reason: r}\n").unwrap();
         let st = main_staging(&v).unwrap();
         let strs = |k: &str| -> Vec<String> { st["permissions"][k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() };
@@ -291,6 +395,5 @@ mod tests {
         assert!(strs("allow").contains(&SCOPED_RM_RULE.to_string()) && strs("allow").contains(&"Edit(//data/bench/**)".to_string()));
         assert!(strs("allow").contains(&"Read(//mnt/llm/Model/**)".to_string()) && strs("deny").contains(&"Edit(//mnt/llm/Model/**)".to_string()));
         assert!(!strs("allow").iter().any(|r| r.contains("/data/other")));
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

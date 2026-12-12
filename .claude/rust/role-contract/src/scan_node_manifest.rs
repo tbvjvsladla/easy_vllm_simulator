@@ -259,12 +259,9 @@ fn assemble<V: AssemblyValue>(
     for key in ["quant_model_path", "tiktoken_host_path"] {
         manifest.push((key, main_manifest.member(key)?.or(|| Ok(V::text("")))?));
     }
-    // plan_26121209: the registered external spaces ledger rides along (a rescan must not drop the main's ledger, and a
-    // sub assembled from the main values must see its own model-root spaces for the CUSTOM gate).
-    let spaces = main_manifest.member(crate::space_ledger::FIELD)?;
-    if spaces.truthy() {
-        manifest.push((crate::space_ledger::FIELD, spaces));
-    }
+    // plan_26121214: the registered external spaces ledger does not ride along. Its one home is the common-layer file
+    // (`space_ledger::COMMON_FILE`, delivered beside the values), which the gate reads at assembly and every reader reads
+    // at run time; a copy in the sub's manifest would be a second authority that a branch switch leaves behind.
     if egress_peer.truthy() {
         manifest.push((
             "network",

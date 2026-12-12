@@ -423,6 +423,7 @@ terraforming_node	verdict	verdict	narrower	서브 권한면 drift: 설치본이 
 terraforming_node	verdict	verdict	differs	서브 권한면 drift: 방향을 정할 수 없는 바이트 차이(Codex) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
 terraforming_node	verdict	verdict	not_installed	서브 권한면 drift: 활성 경로에 설치본 없음 — 카드 역량 unknown · 사람 설치 요청 (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
 terraforming_node	verdict	verdict	no_staging	서브 권한면 drift: 비교할 스테이징 없음(옛 오버레이) — fail-closed (plan_26121207 ⑦)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
+terraforming_node	verdict	verdict	not_built	서브 권한면 drift: space_gate hook 실행파일 미빌드 — hook 이 무응답이 되어 작업공간 밖 쓰기가 판정 없이 정적 규칙으로 떨어진다 · fail-closed (plan_26121214)	fixed	-	.claude/skills/terraforming_node/rust/src/permission_drift.rs	-
 terraforming_node	verdict	result	PASS	Native 휠하우스 검증의 개별 게이트 통과	fixed	c20-code-table	.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi_checks.rs:42-46	evs-rust-261122:h69
 terraforming_node	verdict	outcome	allowed	권한 탐침: 허용	fixed	-	.claude/skills/terraforming_node/rust/src/harness_permission_probe.rs:338	-
 terraforming_node	verdict	outcome	denied	권한 탐침: 권한 거부(W10)	fixed	-	.claude/skills/terraforming_node/rust-main/src/selftests/bootstrap_permissions.rs:280	-
@@ -607,5 +608,6 @@ exec	exit	scoped_rm	4	forbidden — 시스템 바닥·작업공간(또는 그 �
 terraforming_node	verdict	verdict	held	scoped_rm 판정: 삭제 보류(사람 승인 대기) — 등록 외부 공간 사다리 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
 terraforming_node	verdict	verdict	forbidden	scoped_rm 판정: 삭제 금지(바닥·작업공간·model-store) (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
 terraforming_node	verdict	verdict	allow	scoped_rm 판정: delete 칸 공간 하위 — 삭제 수행 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+exec	exit	space_gate	1	입력·사용법 오류 — 비차단 hook 오류(정적 규칙이 결정). 2 를 쓰지 않는다: Claude Code 의 차단 신호라 깨진 설치가 재빌드 Bash 까지 막는다 · 미빌드는 drift not_built 가 fail-closed 로 잡는다 (plan_26121214)	fixed	-	.claude/skills/terraforming_node/rust/src/space_gate.rs	-
 terraforming_node	status	event	external_unregistered_touch	relay 원장 사건: 서브가 등록 외부 공간 원장 밖 경로를 썼다고 보고했다 — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	level_exceeded	relay 원장 사건: 서브의 보고 연산이 덮는 등록 공간의 칸을 넘었다(또는 미지의 op) — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-

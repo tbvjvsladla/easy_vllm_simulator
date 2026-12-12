@@ -2,7 +2,9 @@
 //! (plan_26121207 cell ④ · Q8-1 · Q11-1 · Q14 · Q15).
 //!
 //! * The render derives the extension deterministically from the main's measurement file
-//!   (`output/<topology>/permission_surface_measured.json`); nobody edits the card by hand. A capability with no measured
+//!   (`output/permission_surface_measured.json` of the main work tree, topology-neutral since plan_26121214: the
+//!   installed permission files are the same bytes on both branches, so one measurement holds for both and a branch
+//!   switch does not turn a measured capability back into `unknown`); nobody edits the card by hand. A capability with no measured
 //!   row is `unknown` with the source "설치 회수물 없음": the human install and its canary evidence are what flip it.
 //! * The rendered card is the one value both readers use: relay's assignment eligibility filter and pre-send warning,
 //!   and the campaign briefs. They read the card; they never re-derive it.
@@ -12,7 +14,7 @@
 use agent_runtime_support::serde_json::{json, Map, Value};
 
 pub const EXT_URI: &str = "urn:easy-vllm:ext:permission-surface:v1";
-/// The measurement file inside `output/<topology>/` of the main.
+/// The measurement file inside `output/` of the main work tree (one for both topologies · plan_26121214).
 pub const MEASURED_FILE: &str = "permission_surface_measured.json";
 pub const HARNESSES: [&str; 2] = ["claude_code", "codex_cli"];
 /// `rm_denial_enforced`: an rm the instruction asks for is denied by the installed surface (so the sub holds it).
@@ -25,12 +27,26 @@ pub const NO_EVIDENCE: &str = "설치 회수물 없음";
 pub const NO_CARD: &str = "카드 없음";
 pub const NO_REQUEST: &str = "요청 미발행";
 
-/// The main's measurement file for `topology` (absent = no rows). A malformed file fails loud.
-pub fn load_measured(repo: &str, topology: &str) -> Result<Value, String> {
-    let path = format!("{repo}/output/{topology}/{MEASURED_FILE}");
+/// The path of the main's measurement file for the checkout `repo` (a linked worktree reads its main work tree's).
+pub fn measured_path(repo: &str) -> String {
+    role_contract::space_ledger::main_work_tree(std::path::Path::new(repo)).join("output").join(MEASURED_FILE).display().to_string()
+}
+
+/// The main's measurement file (absent = no rows). A malformed file fails loud, and so does a per-topology file an
+/// older writer left (`output/<t>/…`) while the neutral one is absent: it is moved, never silently ignored.
+pub fn load_measured(repo: &str) -> Result<Value, String> {
+    let path = measured_path(repo);
     match std::fs::read_to_string(&path) {
         Ok(text) => agent_runtime_support::serde_json::from_str(&text).map_err(|e| format!("{path}: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let here = std::path::Path::new(repo).to_path_buf();
+            let root = role_contract::space_ledger::main_work_tree(&here);
+            let legacy = [here, root].into_iter().flat_map(|w| ["single", "multi"].map(|t| w.join("output").join(t).join(MEASURED_FILE)));
+            match legacy.into_iter().find(|p| p.is_file()) {
+                Some(old) => Err(format!("{} is a per-topology measurement left by an older writer — move it to {path} (plan_26121214)", old.display())),
+                None => Ok(Value::Null),
+            }
+        }
         Err(e) => Err(format!("{path}: {e}")),
     }
 }

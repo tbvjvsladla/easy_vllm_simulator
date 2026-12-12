@@ -35,5 +35,6 @@ pub mod renew_loop;
 pub mod scoped_rm;
 pub mod seed_journal;
 pub mod serve_shares;
+pub mod space_gate;
 pub mod stress;
 pub mod sysexit;

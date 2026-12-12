@@ -5,12 +5,14 @@
 //! takes effect without a new permission install.
 //!
 //! ```text
-//! scoped_rm.sh --topology single|multi [--workspace W] [--node-id ID] [--dry-run] -- <absolute path>...
+//! scoped_rm.sh [--workspace W] [--node-id ID] [--dry-run] -- <absolute path>...
 //! ```
 //!
-//! The ledger source: on a sub, the main's delivered values file `W/output/T/sub_main_values.yaml` (the sub's own
-//! manifest is never the authority for its permissions); on the main, `W/output/T/manifest.yaml`. The model-store
-//! roots are read from both files. Each target is resolved (lexical normal form, the parent directory made canonical,
+//! The ledger source is the one common-layer file `role_contract::space_ledger::COMMON_FILE` under the main work tree
+//! of `W` (plan_26121214): on the main its writer keeps it, on a sub it is the main's delivery. It is not a value of a
+//! topology, so the same file answers on either branch and a branch switch changes nothing here. The node is the one
+//! the checkout's manifests name (`self_role`), or `--node-id`. The model-store roots are read from every manifest and
+//! values file under `W/output/{single,multi}/` (a store named anywhere is a store).
 //! the last component kept so a symbolic link is removed as a link) and judged by `role_contract::space_ledger`:
 //!
 //! * `allow` — under a `delete` space: removed (a missing target is already absent: success).
@@ -26,19 +28,17 @@
 
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{json, Value};
-use role_contract::space_ledger::{self as ledger, RmVerdict, Space};
+use role_contract::space_ledger::{self as ledger, RmVerdict};
 use std::path::{Path, PathBuf};
 
 pub const EXIT_REMOVE_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_HELD: i32 = 3;
 pub const EXIT_FORBIDDEN: i32 = 4;
-const USAGE: &str = "usage: scoped_rm.sh --topology single|multi [--workspace W] [--node-id ID] [--dry-run] -- <absolute path>...";
-/// The main's delivered values file on a sub (`render_sub_env` → `sync_to_sub`).
-pub const VALUES_FILE: &str = "sub_main_values.yaml";
+const USAGE: &str = "usage: scoped_rm.sh [--workspace W] [--node-id ID] [--dry-run] -- <absolute path>...";
+pub use ledger::VALUES_FILE;
 
 struct Args {
-    topology: String,
     workspace: PathBuf,
     node_id: Option<String>,
     dry_run: bool,
@@ -46,7 +46,6 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut topology = None;
     let mut workspace = None;
     let mut node_id = None;
     let mut dry_run = false;
@@ -59,10 +58,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 break;
             }
             "--dry-run" => dry_run = true,
-            k @ ("--topology" | "--workspace" | "--node-id") => {
+            k @ ("--workspace" | "--node-id") => {
                 let v = args.get(i + 1).ok_or_else(|| format!("{k} needs a value"))?.clone();
                 match k {
-                    "--topology" => topology = Some(v),
                     "--workspace" => workspace = Some(PathBuf::from(v)),
                     _ => node_id = Some(v),
                 }
@@ -73,10 +71,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
         }
         i += 1;
     }
-    let topology = topology.ok_or("--topology is required")?;
-    if !matches!(topology.as_str(), "single" | "multi") {
-        return Err(format!("--topology must be single|multi, got {topology}"));
-    }
     if targets.is_empty() {
         return Err("no target".into());
     }
@@ -84,38 +78,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
         Some(w) => w,
         None => std::env::current_dir().map_err(|e| format!("current directory: {e}"))?,
     };
-    Ok(Args { topology, workspace, node_id, dry_run, targets })
+    Ok(Args { workspace, node_id, dry_run, targets })
 }
 
-/// The ledger this node obeys and where it came from.
-pub struct Authority {
-    pub node_id: String,
-    pub source: String,
-    pub spaces: Vec<Space>,
-    pub stores: Vec<String>,
-}
+/// The ledger this node obeys and where it came from (shared with the space gate hook).
+pub use ledger::NodeAuthority as Authority;
 
-/// Read the authority for `workspace`/`topology` (see the module text).
-pub fn authority(workspace: &Path, topology: &str, node_id: Option<&str>) -> Result<Authority, String> {
-    let dir = workspace.join("output").join(topology);
-    let own_path = dir.join("manifest.yaml");
-    let values_path = dir.join(VALUES_FILE);
-    let own = if own_path.is_file() { Some(ledger::read_manifest(&own_path)?) } else { None };
-    let values = if values_path.is_file() { Some(ledger::read_manifest(&values_path)?) } else { None };
-    let (source_path, source) = match (&values, &own) {
-        (Some(v), _) => (values_path.clone(), v),
-        (None, Some(o)) => (own_path.clone(), o),
-        (None, None) => return Err(format!("neither {} nor {} exists", values_path.display(), own_path.display())),
-    };
-    let node_id = match node_id {
-        Some(n) => n.to_string(),
-        None => own.as_ref().map(ledger::self_node_id).unwrap_or_else(|| ledger::self_node_id(source)),
-    };
-    let spaces = ledger::from_manifest(source, &node_id)?;
-    let mut stores: Vec<String> = own.iter().chain(values.iter()).flat_map(ledger::model_store_roots).collect();
-    stores.sort();
-    stores.dedup();
-    Ok(Authority { node_id, source: source_path.display().to_string(), spaces, stores })
+/// Read the authority for `workspace` (see the module text).
+pub fn authority(workspace: &Path, node_id: Option<&str>) -> Result<Authority, String> {
+    ledger::node_authority(workspace, node_id)
 }
 
 /// The path the deletion acts on: lexical normal form, the parent made canonical when it exists, the last component
@@ -165,7 +136,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let workspace = std::fs::canonicalize(&a.workspace).unwrap_or_else(|_| a.workspace.clone());
-    let auth = match authority(&workspace, &a.topology, a.node_id.as_deref()) {
+    let auth = match authority(&workspace, a.node_id.as_deref()) {
         Ok(x) => x,
         Err(m) => {
             eprintln!("[scoped_rm] the ledger cannot be read: {m}");
@@ -213,7 +184,7 @@ pub fn main(args: &[String]) -> i32 {
     let report = json!({
         "verdict": overall,
         "node_id": auth.node_id,
-        "ledger_source": auth.source,
+        "ledger_source": auth.source.display().to_string(),
         "dry_run": a.dry_run,
         "targets": rows,
     });
@@ -239,6 +210,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let ws = root.join("ws");
         std::fs::create_dir_all(ws.join("output/single")).unwrap();
+        std::fs::create_dir_all(ws.join("output/multi")).unwrap();
         let ext = root.join("ext");
         for d in ["del/kit", "mod/kit", "free"] {
             std::fs::create_dir_all(ext.join(d)).unwrap();
@@ -247,18 +219,21 @@ mod tests {
             "registered_external_spaces:\n  sub:\n    - {{path: {e}/del, level: delete, purpose: orchestrator-space, source: user, reason: r, approval: \"사용자: 삭제 허용\"}}\n    - {{path: {e}/mod, level: modify, purpose: orchestrator-space, source: orchestrator, reason: r}}\n",
             e = ext.display()
         );
+        std::fs::write(ws.join(ledger::COMMON_FILE), &ledger).unwrap();
         let own = "self_role: sub\nnodes:\n  - {role: sub, node_id: sub}\n".to_string();
+        // A stale copy in a manifest is never the authority.
+        let stale = format!("{own}registered_external_spaces:\n  sub:\n    - {{path: {}/free, level: delete, purpose: orchestrator-space, source: user, reason: r, approval: \"x\"}}\n", ext.display());
+        std::fs::write(ws.join("output/single/manifest.yaml"), &stale).unwrap();
         if values {
-            std::fs::write(ws.join("output/single/manifest.yaml"), &own).unwrap();
-            std::fs::write(ws.join("output/single").join(VALUES_FILE), format!("nas_model_path: {}/nas\n{ledger}", ext.display())).unwrap();
-        } else {
-            std::fs::write(ws.join("output/single/manifest.yaml"), format!("{own}{ledger}")).unwrap();
+            // The store is named only in the other topology's values file: it still counts.
+            std::fs::write(ws.join("output/multi").join(VALUES_FILE), format!("nas_model_path: {}/nas\n", ext.display())).unwrap();
+            std::fs::write(ws.join("output/multi/manifest.yaml"), &own).unwrap();
         }
         root
     }
 
     fn run(root: &Path, targets: &[String]) -> i32 {
-        let mut v: Vec<String> = vec!["--topology".into(), "single".into(), "--workspace".into(), root.join("ws").display().to_string(), "--".into()];
+        let mut v: Vec<String> = vec!["--workspace".into(), root.join("ws").display().to_string(), "--".into()];
         v.extend(targets.iter().cloned());
         main(&v)
     }
@@ -303,13 +278,22 @@ mod tests {
     }
 
     #[test]
-    fn main_reads_its_own_manifest_and_a_malformed_ledger_is_usage() {
+    fn the_common_ledger_is_the_one_authority() {
         let root = setup("b", false);
         let ext = root.join("ext");
         assert_eq!(run(&root, &[ext.join("del/kit").display().to_string()]), 0);
-        std::fs::write(root.join("ws/output/single/manifest.yaml"), "registered_external_spaces: [1]\n").unwrap();
+        // The manifest's stale copy does not open `free`.
+        assert_eq!(run(&root, &[ext.join("free").display().to_string()]), EXIT_HELD);
+        // A malformed common file is usage; an absent one holds everything.
+        std::fs::write(root.join("ws").join(ledger::COMMON_FILE), "registered_external_spaces: [1]\n").unwrap();
         assert_eq!(run(&root, &[ext.join("mod/kit").display().to_string()]), EXIT_USAGE);
-        assert_eq!(main(&["--topology".into(), "single".into()]), EXIT_USAGE);
+        std::fs::remove_file(root.join("ws").join(ledger::COMMON_FILE)).unwrap();
+        assert_eq!(run(&root, &[ext.join("mod/kit").display().to_string()]), EXIT_HELD);
+        // Two manifests naming different nodes need --node-id; the retired --topology is an unknown option.
+        std::fs::write(root.join("ws/output/multi/manifest.yaml"), "self_role: sub\nnodes:\n  - {role: sub, node_id: other}\n").unwrap();
+        assert_eq!(run(&root, &[ext.join("mod/kit").display().to_string()]), EXIT_USAGE);
+        assert_eq!(main(&["--topology".into(), "single".into(), "--".into(), "/x".into()]), EXIT_USAGE);
+        assert_eq!(main(&[]), EXIT_USAGE);
         std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -59,8 +59,9 @@ pub const CAMPAIGN_TOOLS: [&str; 2] = ["campaign_init.sh", "campaign_template_va
 pub const SUB_CONTRACT_READERS: [&str; 2] = ["manifest_contract.sh", "node_role_contract.sh"];
 /// The local permission canary, delivered as its Rust launcher (was `harness_permission_probe.py`).
 pub const SUB_PERMISSION_PROBES: [&str; 1] = ["harness_permission_probe.sh"];
-/// The sub's only deletion door (plan_26121209 R2): comms and the Codex rules name it, so it must be delivered.
-pub const SUB_DELETE_DOOR: [&str; 1] = ["scoped_rm.sh"];
+/// The sub's only deletion door (plan_26121209 R2) and the managed space gate hook (plan_26121214): comms, the Codex
+/// rules and the managed settings name them, so they must be delivered.
+pub const SUB_DELETE_DOOR: [&str; 2] = ["scoped_rm.sh", "space_gate.sh"];
 pub const SUB_RUST_BOOTSTRAP: [&str; 3] = [
     "rust_bootstrap.sh",
     "rust_toolchain.pin",
@@ -1677,12 +1678,8 @@ fn load_json(path: &str) -> Res<OpenJson> {
 /// The single shared physical sub keeps one staging per topology; the overlay is additive, so the
 /// other topology's staging survives a delivery.
 pub const PERMISSION_STAGING_ROOT: &str = ".claude/permission_staging";
-/// Placeholder carrying the sub's registered external spaces (one absolute path per line) into the render.
-pub const REGISTERED_SPACES_PH: &str = "SUB_REGISTERED_SPACES";
 /// Placeholder carrying the card's permission-surface extension params (JSON).
 pub const PERMISSION_SURFACE_PH: &str = "PERMISSION_SURFACE_JSON";
-/// JSON array item of the settings template that the registered directories replace (`additionalDirectories`).
-pub const REGISTERED_DIRS_SENTINEL: &str = "\"@SUB_REGISTERED_DIRS@\"";
 pub const STAGED_CLAUDE_SETTINGS: &str = "settings.local.json";
 pub const STAGED_MANAGED_SETTINGS: &str = "managed-settings.json";
 pub const STAGED_CODEX_CONFIG: &str = "codex/config.toml";
@@ -1720,29 +1717,17 @@ pub fn render_tree(
     let mut produced: Vec<String> = vec![];
     let sub_mode = ph.get("SUB_MODE").cloned().unwrap_or_default();
     let subnode = ctx.subnode_dir();
-    let registered = crate::registered_spaces::decode(
-        ph.get(REGISTERED_SPACES_PH).map(String::as_str).unwrap_or_default(),
-    );
 
     let render_file =
         |tmpl: &str, dest_rel: &str, kind: &str, produced: &mut Vec<String>| -> Res<String> {
             let mut raw = read_text(&pj(&subnode, tmpl))?;
             if raw.contains(crate::sub_write_roots::CLAUDE_SENTINEL) {
-                let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
-                let mut items = crate::sub_write_roots::claude_edit_items(topology, &sub_mode)
+                // Topology-neutral and ledger-free (plan_26121214): the installed permission file is the same bytes on
+                // both branches and never carries a registered external space (the ledger is runtime data, judged by
+                // the managed space gate hook and scoped_rm, supervised by the relay).
+                let items = crate::sub_write_roots::claude_edit_items_neutral()
                     .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
-                // The registered external spaces only add rules (plan_26121207 G5).
-                for rule in crate::registered_spaces::claude_allow_items(&registered) {
-                    items.push_str(&format!(",\n      {}", crate::pyhelp::dumps_unicode(&Value::String(rule))));
-                }
                 raw = raw.replace(crate::sub_write_roots::CLAUDE_SENTINEL, &items);
-            }
-            if raw.contains(REGISTERED_DIRS_SENTINEL) {
-                let dirs: Vec<String> = registered
-                    .iter()
-                    .map(|s| crate::pyhelp::dumps_unicode(&Value::String(s.path.clone())))
-                    .collect();
-                raw = raw.replace(REGISTERED_DIRS_SENTINEL, &dirs.join(", "));
             }
             if kind == "md" || kind == "toml" {
                 raw = textre::strip_template_header(&raw);
@@ -1817,17 +1802,14 @@ pub fn render_tree(
         "toml",
         &mut produced,
     )?;
-    // R2: the A2A sub carries its Codex profile in every render, so an overlay keeps it.
-    if sub_mode == "a2a-agent" {
-        let topology = ph.get("TOPOLOGY").map(String::as_str).unwrap_or_default();
+    // R2: every render carries the Codex C22 sub profile, topology-neutral (plan_26121214), so the installed config is
+    // the same bytes on both branches.
+    {
         let workspace = ph
             .get("WORKSPACE_PATH")
             .map(String::as_str)
             .unwrap_or_default();
-        // Write roots for the rungs that write (`insert` and up · plan_26121209 D4).
-        let extra: Vec<String> =
-            crate::registered_spaces::writable(&registered).into_iter().map(|s| s.path).collect();
-        let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology, &extra)
+        let profile = crate::c22_permissions::sub_profile(Path::new(workspace))
             .map_err(|e| sys(format!("[render] FAIL: Codex sub profile — {e}")))?;
         let text = read_text(&codex_config)? + &profile;
         toml::loads(&text).map_err(|e| sys(format!("[render] Codex sub profile: {e}")))?;
@@ -2265,18 +2247,11 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         None => None,
     };
     let (mut ph, missing) = build_placeholders(ctx, &data, tracked.as_deref())?;
-    // plan_26121207 G5: the main-manifest ledger of this sub's registered external spaces.
     // plan_26121207 cell ④: the card's permission-surface extension, derived from the main's measurement file.
-    let measured = crate::permission_surface::load_measured(&ctx.repo, &topology)
+    let measured = crate::permission_surface::load_measured(&ctx.repo)
         .and_then(|m| crate::permission_surface::derive(&m))
         .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
     ph.insert(PERMISSION_SURFACE_PH.into(), measured.to_string());
-    let sub_node_id = map_str(&data.node("sub"), "node_id");
-    if !sub_node_id.is_empty() {
-        let spaces = crate::registered_spaces::load(&manifest, &sub_node_id)
-            .map_err(|e| sys(format!("[render] FAIL: {e}")))?;
-        ph.insert(REGISTERED_SPACES_PH.into(), crate::registered_spaces::encode(&spaces));
-    }
     if !missing.is_empty() {
         eprintln!(
             "[render] FAIL: manifest 필수 필드 누락 {} — 무증거 빈 정체성 렌더 금지.",
@@ -2324,6 +2299,28 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     produced.push(format!(
         "{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"
     ));
+    // plan_26121214: the external spaces ledger is common-layer runtime data (the main repo's file, whatever manifest
+    // the render was given). It travels as its own file at the sub's
+    // workspace `output/` (untracked, so a branch switch on the sub leaves it in place), never inside a topology's
+    // values file and never inside an installed permission file.
+    let ledger = role_contract::space_ledger::read_common(Path::new(&ctx.repo))
+        .and_then(|field| {
+            let mut m = agent_runtime_support::serde_json::Map::new();
+            m.insert(role_contract::space_ledger::FIELD.to_string(), field);
+            role_contract::space_ledger::all_from_manifest(&Value::Object(m))
+        })
+        .map_err(|m| Raised::new("RuntimeError", &format!("[render] FAIL: 등록 외부 공간 원장 — {m}")))?;
+    let ledger_rel = role_contract::space_ledger::COMMON_FILE;
+    let ledger_dest = pj(&res.out_dir, ledger_rel);
+    makedirs(&dirname(&ledger_dest))?;
+    write_text(
+        &ledger_dest,
+        &format!(
+            "# 등록 외부 공간 원장 — 메인 공통층 원장의 배달본(plan_26121214). 서브는 읽기만 한다(hook·scoped_rm·감독).\n{}",
+            role_contract::space_ledger::render_block(&ledger)
+        ),
+    )?;
+    produced.push(format!("{ledger_rel} (등록 외부 공간 원장 · 공통층 · 브랜치 무관)"));
     println!("[render] OK → {}", res.out_dir);
     println!(
         "[render] external hint write scopes: {} (native access unverified)",

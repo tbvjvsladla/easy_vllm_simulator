@@ -93,6 +93,10 @@ name = "scoped_rm"
 path = "src/bin/scoped_rm.rs"
 
 [[bin]]
+name = "space_gate"
+path = "src/bin/space_gate.rs"
+
+[[bin]]
 name = "check_sub_hint_equip"
 path = "src/bin/check_sub_hint_equip.rs"
 

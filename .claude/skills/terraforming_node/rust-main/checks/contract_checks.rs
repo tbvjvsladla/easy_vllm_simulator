@@ -701,6 +701,10 @@ fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_manifest() {
         !o.join("output").join(&t).join("manifest.yaml").exists(),
         "no manifest is delivered: the sub assembles its own"
     );
+    // plan_26121214: the spaces ledger travels as its own common-layer file, never as a topology value.
+    assert!(!values.contains("registered_external_spaces"), "{values}");
+    let ledger = std::fs::read_to_string(o.join("output/registered_external_spaces.yaml")).unwrap();
+    assert!(ledger.contains("registered_external_spaces:"), "{ledger}");
     let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
     if t == "single" {
         assert!(
