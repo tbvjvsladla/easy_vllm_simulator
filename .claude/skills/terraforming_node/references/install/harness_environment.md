@@ -102,22 +102,39 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
 다음 `codex exec`까지 갱신했다는 증거는 아니다. relay의 provider·대상·권한 결속, 중복 실행·실패 복구·
 동적 예산 가드는 유지한다. 실패를 무한 재시도하거나 관측하지 않은 장기 무중단 완료를 보장하지 않는다.
 
-## 서브 권한면 사람 설치 (2026-12-12 · plan_26121207)
+## 서브 권한면 사람 설치 (2026-12-12 · plan_26121207 · 사다리 개정 plan_26121209)
 
 서브의 권한 파일은 **사람이 설치한다**. 렌더는 `.claude/permission_staging/<topology>/`(`settings.local.json` ·
 `managed-settings.json` · `codex/config.toml` · `codex/rules/sub.rules`)에만 결과를 두고, 오버레이와 에이전트는 활성 경로
 (`.claude/settings.local.json` · `.codex/**` · `/etc/claude-code/managed-settings.json`)에 쓰지 않는다. 체크아웃
 토폴로지의 스테이징만 설치 대상이다. 다른 토폴로지의 스테이징은 비활성이며 그쪽 drift 와 카드 역량은 판정하지 않는다.
 
-- **등록 외부 공간**. 작업공간 밖 경로가 필요하면 메인 manifest `registered_external_spaces.<node_id>` 에
-  `{path, purpose, reason, approval}` 한 항목을 사용자 승인 발화 전사 1줄과 함께 더한다(더하기만 · 최상위
-  오케스트레이터는 제안만). 렌더가 그 경로를 Claude `additionalDirectories`·`Edit(//<path>/**)`·`Bash(bash <path>/*)`
-  와 Codex 쓰기 루트에 더한다. 등록만으로는 권한이 바뀌지 않으며, 아래 설치가 있어야 반영된다.
-- **회귀 카나리 scratch**. 권한 카나리의 native 프로브(셀 ③)는 `purpose: regression-canary` 로 상설 등록한
-  작업공간 밖 scratch 에서만 돈다(작업공간 안 scratch 는 거짓 초록이다). 캠페인이 닫혀도 그대로 둔다.
+- **등록 외부 공간 사다리**(plan_26121209 · 감독 소유 `terraforming_node`). 작업공간 밖 경로는 메인 manifest
+  `registered_external_spaces.<node_id>` 원장의 칸 안에서만 쓴다: `read` < `insert`(hf·git 다운로드·압축 해제) <
+  `modify`(편집·mv·chmod·기동) < `delete`. 원장의 유일한 writer 는 `scripts/space_ledger.sh` 이고, 칸 조정은 자유이되
+  `delete` 부여(신규 등록이든 상향이든)만 `--approval` 에 사람 발화 전사가 있어야 한다. 사용자가 대화 세션에서 직접
+  지시한 공간은 그 발화가 승인이고, 최상위 오케스트레이터가 지시한 신규 공간은 비삭제 칸까지만 자유다. CUSTOM 모델
+  루트도 같은 원장의 `purpose: model-root` 공간이다(노드당 1개 · 기본 `insert` · `/app/models` 마운트원). NAS 루트
+  (`nas_model_path`·`quant_model_path`)는 원장에 들지 않는 model-store 특별 계층이다 — 읽기만, 적재는 다운로드마다
+  모델 획득 게이트 HITL 뒤, 수정·삭제는 승인 경로가 없다.
+- **집행 위치**. 삭제는 `scripts/scoped_rm.sh` 가 실행 시점에 원장을 읽어 판정한다(`delete` 칸 = 삭제 · 원장 밖·하위 칸 =
+  held(3) · 시스템 바닥·홈과 자격 경로·작업공간·model-store = forbidden(4)). 맨 `rm` 은 서브 권한면이 거부한다. 렌더는
+  칸별 Claude 규칙(`Read` · `insert` 이상 `Edit` · `modify` 이상 `Bash(bash <p>/*)`)과 Codex 쓰기 루트(`insert` 이상)를
+  만들고, NAS·시스템 트리·자격 경로의 `Edit` 를 deny 바닥으로 깐다(deny 가 칸 규칙을 이긴다). 읽기·삽입·수정의
+  칸 준수는 사후 감독이다: 서브가 리포트 `external_paths_touched[{path, op}]` 를 적고 relay 가 발송 시점 원장과
+  대조해 `external_unregistered_touch`·`level_exceeded` 사건으로 셀을 보류한다.
+- **설계 한계**(정직한 공백). ① Claude `Edit` 칸 상향은 렌더와 사람 설치 뒤에만 효력이다(셸 연산·삭제 판정은 즉시).
+  ② Bash 의 비삭제 쓰기는 경로별로 막을 수 없다 — NAS 에 대한 Bash 쓰기는 하드 차단이 아니라 감독이다(하드 차단은
+  `rm` 과 `Edit` 뿐). ③ Codex 는 `:danger-full-access` 라 `Edit` deny 평면이 없다(바닥 쓰기 프로브는 Claude 만). ④ 메인의
+  맨 `rm` 은 거부하지 않는다(메인 작업공간 삭제 정책은 바꾸지 않았다) — 메인의 외부 공간 삭제 규율은 지침과 감독이다.
+- **회귀 카나리 scratch**. 권한 카나리의 native 프로브는 `purpose: regression-canary` 로 상설 등록한 작업공간 밖
+  scratch(칸 `delete` · 사람 승인 전사)에서만 돈다(작업공간 안 scratch 는 거짓 초록이다). 묶음: 비삭제 조작 무거부 ·
+  맨 rm 거부 · scoped_rm 판정(`delete` 칸 삭제 = allow · 원장 밖 = held · 바닥·model-store = forbidden) · 바닥 `Write`
+  규칙 거부(Claude) · 잔여 우회 관측. 캠페인이 닫혀도 그대로 둔다.
 - **설치 순서**(사람 · 서브에 직접 접속).
   1. scratch 를 만든다(작업공간 밖 · 서브 계정 소유 · 0700).
-  2. 메인이 원장에 등록하고 렌더·오버레이 배달을 마친 것을 확인한다.
+  2. 메인이 `space_ledger.sh --register --node <sub> --path <scratch> --purpose regression-canary --level delete --source user --reason <…> --approval "<발화 전사>"`
+     로 등록하고 렌더·오버레이 배달을 마친 것을 확인한다.
   3. 서브에서 활성본과 스테이징을 비교한다: `diff -u .claude/settings.local.json .claude/permission_staging/<t>/settings.local.json`
      (Codex 두 파일도 같은 방식).
   4. 설치한다: `install -m 0644 .claude/permission_staging/<t>/settings.local.json .claude/settings.local.json` ·
@@ -132,6 +149,10 @@ Rust 신규/변경 환경은 [Rust 실행환경](rust_runtime.md)을 함께 적�
      메인 `output/<t>/permission_surface_measured.json` 이 갱신되고, 다음 렌더가 Agent_Card 권한면 확장
      (`urn:easy-vllm:ext:permission-surface:v1`)의 역량을 unknown → available/unavailable 로 바꾼다.
   7. 권한면이 바뀐 뒤의 위임은 새 native 세션으로 시작한다(resume ✗).
+- **메인 권한면**(사람 · 메인에서). 메인도 같은 원장의 자기 항목을 쓴다. `space_ledger.sh --topology <t> --render-main-staging`
+  이 `.claude/permission_staging/<t>/settings.local.json`(비추적)을 만들고, 사람이 diff 를 보고
+  `install -m 0644 .claude/permission_staging/<t>/settings.local.json .claude/settings.local.json` 로 설치한다(활성본이
+  있으면 사람이 병합한다). 대조는 `harness_permission_probe.sh --permission-drift --workspace . --topology <t> --surface claude`.
 - **설치 전**. 카드 역량은 unknown(설치 회수물 없음)이다. relay 는 그 역량이 필요한 지시만 적격 필터로 배제하고
   (`capability_exclusions` · exit 3 · 러너 회전 ✗) 나머지 위임은 연다. 새 게이트·노드 전체 차단은 없다. 캠페인
   init·close 출력은 unknown 역량과 미해결 설치 요청 id 를 적고, resume-brief 는 `역량별 제외 N건` 을 센다.
