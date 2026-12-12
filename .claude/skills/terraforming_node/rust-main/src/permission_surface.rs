@@ -17,7 +17,9 @@ pub const MEASURED_FILE: &str = "permission_surface_measured.json";
 pub const HARNESSES: [&str; 2] = ["claude_code", "codex_cli"];
 /// `rm_denial_enforced`: an rm the instruction asks for is denied by the installed surface (so the sub holds it).
 /// `launch_detached`: setsid/nohup launches run. `registered_space_ops`: the registered external spaces are writable.
-pub const CAPABILITIES: [&str; 3] = ["rm_denial_enforced", "launch_detached", "registered_space_ops"];
+/// `scoped_delete`: scoped_rm deletes on a delete rung, holds an unregistered path, forbids the floor and the model store.
+/// `edit_floor_denied`: a write to a deny-floor path is refused by the permission rule (plan_26121209 R6).
+pub const CAPABILITIES: [&str; 5] = ["rm_denial_enforced", "launch_detached", "registered_space_ops", "scoped_delete", "edit_floor_denied"];
 pub const STATES: [&str; 4] = ["available", "unavailable", "unknown", "inactive"];
 pub const NO_EVIDENCE: &str = "설치 회수물 없음";
 pub const NO_CARD: &str = "카드 없음";
