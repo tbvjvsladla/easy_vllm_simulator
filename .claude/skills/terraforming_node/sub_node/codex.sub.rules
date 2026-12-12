@@ -12,4 +12,5 @@ prefix_rule(pattern = ["curl"], decision = "forbidden", justification = "Sub she
 prefix_rule(pattern = ["wget"], decision = "forbidden", justification = "Sub shell downloads are not automatically authorized")
 prefix_rule(pattern = ["huggingface-cli"], decision = "forbidden", justification = "Model acquisition uses the existing approval gate")
 prefix_rule(pattern = ["hf"], decision = "forbidden", justification = "Model acquisition uses the existing approval gate")
-prefix_rule(pattern = ["rm"], decision = "forbidden", justification = "Preserve existing sub direct deletion restriction")
+prefix_rule(pattern = ["rm"], decision = "forbidden", justification = "Bare rm stays denied: delete through scoped_rm.sh, which reads the registered external spaces ledger (plan_26121209 D4)")
+prefix_rule(pattern = ["bash", ".claude/skills/terraforming_node/scripts/scoped_rm.sh"], decision = "allow", justification = "The only door for deletion: delete-rung spaces only, held or forbidden otherwise (plan_26121209 R2)")

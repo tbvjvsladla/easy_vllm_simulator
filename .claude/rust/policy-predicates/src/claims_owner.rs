@@ -57,10 +57,16 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C1() -> R {
         ems("null", "\"custom\"")?.as_deref() == Some("custom"),
         "predicate requirement failed at original line 1072",
     )?;
-    let res = evaluate("{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"custom\", \"nas_model_path\": \"/mnt/models\", \"custom_model_paths\": {\"my-model\": \"/data/models/my-model\"}, \"nodes\": [], \"terraforming\": {\"complete\": true, \"branch_verified\": true}}", "single")?;
+    let res = evaluate("{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"custom\", \"nas_model_path\": \"/mnt/models\", \"custom_model_paths\": {\"my-model\": \"/data/models/my-model\"}, \"registered_external_spaces\": {\"main\": [{\"path\": \"/data/models\", \"level\": \"insert\", \"purpose\": \"model-root\", \"source\": \"user\", \"reason\": \"custom root\"}]}, \"nodes\": [], \"terraforming\": {\"complete\": true, \"branch_verified\": true}}", "single")?;
     req(
         res.flag(),
         "predicate requirement failed at original line 1083",
+    )?;
+    // plan_26121209 F3: a custom path outside every registered model-root space of the node closes the gate.
+    let unregistered = evaluate("{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"custom\", \"nas_model_path\": \"/mnt/models\", \"custom_model_paths\": {\"my-model\": \"/data/models/my-model\"}, \"nodes\": [], \"terraforming\": {\"complete\": true, \"branch_verified\": true}}", "single")?;
+    req(
+        !unregistered.flag(),
+        "an unregistered custom model root must close the manifest gate (plan_26121209 F3)",
     )?;
     req(
         res.text("nas_model_path").as_deref() == Some("/mnt/models"),

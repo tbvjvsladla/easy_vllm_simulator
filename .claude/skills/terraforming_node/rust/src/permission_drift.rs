@@ -83,6 +83,12 @@ fn row(path: &str, staged: &str, verdict: &str, detail: Value, detect_only: bool
 
 /// The drift report of `workspace` for the active `topology`, with the managed settings read from `managed_active`.
 pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
+    check_surfaces(workspace, topology, managed_active, true)
+}
+
+/// [`check`], with the Codex rows only when `codex` (the main's staging is Claude-only: `--surface claude`,
+/// plan_26121209 R3).
+pub fn check_surfaces(workspace: &Path, topology: &str, managed_active: &Path, codex: bool) -> Value {
     let staging = format!(".claude/permission_staging/{topology}");
     let mut rows = Vec::new();
     let claude_pairs = [
@@ -105,7 +111,12 @@ pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
         };
         rows.push(row_v);
     }
-    for (active, staged_name) in [(ACTIVE_CODEX_CONFIG, "codex/config.toml"), (ACTIVE_CODEX_RULES, "codex/rules/sub.rules")] {
+    let codex_pairs = if codex {
+        vec![(ACTIVE_CODEX_CONFIG, "codex/config.toml"), (ACTIVE_CODEX_RULES, "codex/rules/sub.rules")]
+    } else {
+        Vec::new()
+    };
+    for (active, staged_name) in codex_pairs {
         let staged_rel = format!("{staging}/{staged_name}");
         let active_rel = active.rel;
         let v = match (read(&active.at(workspace)), read(&workspace.join(&staged_rel))) {
@@ -130,6 +141,7 @@ pub fn check(workspace: &Path, topology: &str, managed_active: &Path) -> Value {
         "schema_version": 1,
         "topology": topology,
         "staging": staging,
+        "surfaces": if codex { json!(["claude", "codex"]) } else { json!(["claude"]) },
         "rows": rows,
         "fail_closed_paths": blocking,
         "install_request_paths": request,
@@ -141,28 +153,30 @@ pub fn main(args: &[String]) -> i32 {
     let mut ws = None;
     let mut topology = None;
     let mut managed = MANAGED_ACTIVE.to_string();
+    let mut codex = true;
     let mut i = 0;
     while i < args.len() {
         match (args[i].as_str(), args.get(i + 1)) {
             ("--workspace", Some(v)) => ws = Some(v.clone()),
             ("--topology", Some(v)) => topology = Some(v.clone()),
             ("--managed", Some(v)) => managed = v.clone(),
+            ("--surface", Some(v)) if v == "claude" || v == "all" => codex = v == "all",
             _ => {
-                eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH]");
+                eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH] [--surface claude|all]");
                 return 2;
             }
         }
         i += 2;
     }
     let (Some(ws), Some(t)) = (ws, topology) else {
-        eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH]");
+        eprintln!("usage: harness_permission_probe.sh {FLAG} --workspace ABS --topology single|multi [--managed PATH] [--surface claude|all]");
         return 2;
     };
     if !Path::new(&ws).is_absolute() || !matches!(t.as_str(), "single" | "multi") {
         eprintln!("[permission-drift] absolute --workspace and --topology single|multi are required");
         return 2;
     }
-    let report = check(Path::new(&ws), &t, Path::new(&managed));
+    let report = check_surfaces(Path::new(&ws), &t, Path::new(&managed), codex);
     println!("{}", agent_runtime_support::serde_json::to_string_pretty(&report).unwrap_or_default());
     if report["fail_closed_paths"].as_array().is_some_and(|a| !a.is_empty()) {
         1
@@ -221,6 +235,12 @@ mod tests {
         // The other topology's staging is not this check's business: an absent staging is no_staging (fail-closed).
         let m = check(&d, "multi", &managed);
         assert!(m["fail_closed_paths"].as_array().unwrap().len() >= 2);
+        // The main's Claude-only surface (plan_26121209 R3): no Codex rows, so no Codex no_staging.
+        std::fs::remove_dir_all(st.join("codex")).unwrap();
+        std::fs::write(ACTIVE_SETTINGS.at(&d), staged.to_string()).unwrap();
+        let c = check_surfaces(&d, "single", &managed, false);
+        assert_eq!(c["rows"].as_array().unwrap().len(), 2);
+        assert!(c["fail_closed_paths"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

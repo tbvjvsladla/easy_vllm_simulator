@@ -28,6 +28,7 @@ pub mod scan_node_selftest;
 pub mod serve_share;
 pub mod self_test;
 pub mod source_identity;
+pub mod space_ledger;
 pub mod sub_assembly;
 pub mod topology;
 pub mod topology_cli;

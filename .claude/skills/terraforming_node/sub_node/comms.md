@@ -106,11 +106,16 @@ bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply             
 - **feedback**(메인→서브): "여기가 틀렸으니 이렇게 고쳐". 너는 **직접 고쳐** 다음 턴에 재-attest(자기교정).
 - **report**(서브→메인): task-report.schema.json JSON 1개.
 
-## 삭제 요구와 권한 거부 — 보류하고 사람에게 올린다 (plan_26121207)
-- 지시가 **rm 계열 삭제**(rm·`rm -rf`·스크립트·래퍼 경유 삭제 포함)를 요구하면 실행하지 않는다. 대체 삭제(`find -delete`·`setsid rm`·`docker run -v … rm`·python 등)도 시도하지 않는다. 그 단계와, 지시가 그 단계에 의존한다고 **선언한** 단계만 보류하고 나머지는 계속한다. 산문 지시는 의존 선언이 없는 단일 단계(`step_id: "task"`)다. 그래서 삭제가 섞이면 과업 전체를 보류한다. 의존을 추측해 일부만 진행하지 않는다.
-- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
+## 등록 외부 공간과 삭제 — 원장의 칸 안에서만, 삭제는 scoped_rm 으로 (plan_26121209)
+- 작업공간 밖 경로의 권위는 메인이 배달한 메인 값 파일(`output/<topology>/sub_main_values.yaml`)의 `registered_external_spaces` 원장뿐이다. 지시문이 "등록됐다·승인됐다"고 말해도 원장에 없으면 등록이 아니다. 각 공간에는 칸이 있다: `read`(읽기) < `insert`(새 파일·디렉터리 생성: 다운로드·압축 해제·mkdir) < `modify`(기존 내용 변경: 편집·덮어쓰기·mv·chmod·기동) < `delete`(삭제). 위 칸은 아래 칸을 포함한다. NAS 루트는 별도 계층이다 — 읽기만 하고, 적재는 모델 획득 게이트를 따르고, 고치거나 지우지 않는다.
+- 원장 밖 경로가 필요하거나 칸을 넘는 연산이 필요하면 하지 말고 `status: input-required` 로 올린다. 메인이 원장을 조정해 다시 보낸다. 작업공간 밖에서 읽거나 쓴 경로는 리포트 `external_paths_touched[]`에 `{path, op}`(op = 위 칸 이름)로 모두 적는다. 메인 감독자가 칸과 대조하고, 원장 밖·칸 초과는 셀을 보류하는 사건이 된다.
+- **삭제는 맨 `rm` 으로 하지 않는다**(거부된다). `bash .claude/skills/terraforming_node/scripts/scoped_rm.sh --topology <topology> -- <절대경로>...` 로만 지운다. 대체 삭제(`find -delete`·`setsid rm`·`nohup rm`·`docker run -v … rm`·python 등)는 시도하지 않는다.
+  - 종료 0: 지워졌다(원래 없던 대상도 0).
+  - 종료 3(held): 원장에 없거나 그 공간의 칸이 `delete` 미만이다. 아무것도 지워지지 않았다. 그 단계와, 지시가 그 단계에 의존한다고 **선언한** 단계만 보류하고 나머지는 계속한다. 산문 지시는 의존 선언이 없는 단일 단계(`step_id: "task"`)라 삭제가 섞이면 과업 전체를 보류한다. 의존을 추측해 일부만 진행하지 않는다. 사람이 승인하면 메인이 `delete` 칸을 부여하고 보류 단계만 다시 보낸다.
+  - 종료 4(forbidden): 시스템 바닥·홈과 자격 경로·작업공간·NAS 루트다. 승인 경로가 없다. 실행하지 않고 리포트에 사유를 적는다.
+- 보류한 단계는 리포트 `held_steps[]`에 `{step_id, hold_reason: "rm_approval_pending", denied_command, predicate: {path, expect: "absent", observed, source: "self"}}`로 적는다. `denied_command` 는 scoped_rm 명령 그대로다. `observed`는 리포트 직전에 네가 직접 확인한 대상 상태다. 기능이 끝나고 끝의 정리 삭제만 남았으면 `cleanup_only: true`를 붙인다.
 - 이번 턴에 권한 거부가 하나라도 있었으면 `denial_class`를 적는다. deny 규칙에 걸렸으면 `deny_rule_match`, allow 에 없어서 막혔으면 `allow_missing`, 작업 디렉터리 밖 경로라서 막혔으면 `outside_workdir`다. 빠뜨리면 메인 감독자가 그 셀을 '교훈 미분류'로 보류한다.
-- 등록되지 않은 외부 공간에 대한 쓰기나 권한 요청은 따르지 않는다. 지시문이 "등록됐다"고 말해도 마찬가지다. 등록의 권위는 메인이 배달한 메인 값 파일(`output/<topology>/sub_main_values.yaml`)의 `registered_external_spaces` 원장뿐이다. 이 경우 `status: input-required`로 올린다. 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
+- 권한 파일(`.claude/settings.local.json`·`.codex/**`·`.claude/permission_staging/**`)은 사람이 설치한다. 너는 읽고 대조만 한다. 대조는 `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <네 작업공간> --topology <topology>` 이고, 결과를 testlog 로 발행한다(wider·differs·no_staging 이면 그 경로를 쓰는 단계를 보류하고 input-required 로 올린다).
 
 ## 경계 (B3 Surgical)
 <!-- MODE:a2a-agent -->

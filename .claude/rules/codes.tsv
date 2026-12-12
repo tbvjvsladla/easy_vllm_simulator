@@ -602,3 +602,10 @@ terraforming_node	status	event	provisioning_missing	relay 원장 사건·복구 
 terraforming_node	status	event	held_step_unknown	relay 원장 사건: 서브가 보류했다는 step_id 가 지시의 단계 선언(산문이면 task)에 없다 — 리포트는 버리지 않는다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 terraforming_node	status	event	held_closure_mismatch	relay 원장 사건: 보고된 보류 집합이 rm 보류 단계의 선언 의존 폐포와 다르다(plan_26121207 Q5)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
 campaign-inject	status	status	completed	주입 도구가 만드는 stale 리포트의 A2A TaskState(task-report 와 같은 낱말 · provenance=injected · 개발 전용)	fixed	-	.claude/rust/campaign-inject/src/lib.rs:72	-
+exec	exit	scoped_rm	3	held — 미등록 공간이거나 덮는 공간의 칸이 delete 미만: 아무것도 지우지 않음 · 단계 보류 → 사람 승인 → 원장 delete 부여 → 재발급 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+exec	exit	scoped_rm	4	forbidden — 시스템 바닥·작업공간(또는 그 위)·model-store(NAS) 루트: 아무것도 지우지 않음 · 승인 경로 없음 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+terraforming_node	verdict	verdict	held	scoped_rm 판정: 삭제 보류(사람 승인 대기) — 등록 외부 공간 사다리 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+terraforming_node	verdict	verdict	forbidden	scoped_rm 판정: 삭제 금지(바닥·작업공간·model-store) (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+terraforming_node	verdict	verdict	allow	scoped_rm 판정: delete 칸 공간 하위 — 삭제 수행 (plan_26121209 R2)	fixed	-	.claude/skills/terraforming_node/rust/src/scoped_rm.rs	-
+terraforming_node	status	event	external_unregistered_touch	relay 원장 사건: 서브가 등록 외부 공간 원장 밖 경로를 썼다고 보고했다 — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-
+terraforming_node	status	event	level_exceeded	relay 원장 사건: 서브의 보고 연산이 덮는 등록 공간의 칸을 넘었다(또는 미지의 op) — 셀 보류, 사람이 원장 조정 후 교훈 처분 기록(plan_26121209 R4)	fixed	-	.claude/skills/terraforming_node/rust-main/src/relay/core.rs	-

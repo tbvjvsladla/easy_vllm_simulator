@@ -74357,6 +74357,251 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612120140-single-to-multi-space-ladder-layer1",
+      "utc": "2026-12-12T01:40:40Z",
+      "departure": "multi-node",
+      "departure_commit": "b6af72ff429282e73ec2f68838e5ae0957ee7c9d",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121209_등록외부공간_권한등급_CUSTOM통합_개정 · allowed_action execute_registered_space_ladder_revision_layer1 · 층1 multi 공통층 수렴 · push 는 HITL ④ 별도 · 게이트 원자 plan_26121210_사다리개정_멀티_공통층_sync · 2026-12-12T00:58:19Z)",
+      "approved_utc": "2026-12-12T00:58:19Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 52ed676a4899(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/rules/codes.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/policy-predicates/src/claims_owner.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_allowlist.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/py-boundary-guard/code_table_exec_map.tsv",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/manifest_gate.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/scan_node_manifest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/role-contract/src/space_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/SKILL.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r7-procedure) [single-node@b6af72ff] The install procedure states the registered space ladder, where each rung is enforced, and its limits",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/harness_environment.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r7-procedure) [single-node@b6af72ff] The install procedure states the registered space ladder, where each rung is enforced, and its limits",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/install/onboarding.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/references/orchestration/a2a_relay.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bin/space_ledger.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-canary) [single-node@de4079a2] The permission canary checks the ladder: scoped_rm verdicts and the edit floor",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/c22_permissions.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/native_probes.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-canary) [single-node@de4079a2] The permission canary checks the ladder: scoped_rm verdicts and the edit floor",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/permission_surface.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-canary) [single-node@de4079a2] The permission canary checks the ladder: scoped_rm verdicts and the edit floor",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/registered_spaces.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/core.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/relay/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/render_sub_env/selftest.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/space_ledger_cli.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/Cargo.toml",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/bin/scoped_rm.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/permission_drift.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r3-render) [single-node@2182c392] The permission render carries the edit floor and the model-store layer, and the main gets its own staging",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/rust/src/scoped_rm.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r3-render) [single-node@2182c392] The permission render carries the edit floor and the model-store layer, and the main gets its own staging",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/scoped_rm.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/scripts/space_ledger.sh",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r1-ledger) [single-node@71e08fec] Registered external spaces carry a permission ladder, and a CUSTOM model root must be a registered model-root space",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/codex.sub.rules",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r2-scoped-rm) [single-node@9917a2c0] Deletion goes through scoped_rm, which reads the registered spaces ledger at run time",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/comms.md",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/settings.local.template.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r3-render) [single-node@2182c392] The permission render carries the edit floor and the model-store layer, and the main gets its own staging",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/terraforming_node/sub_node/task-report.schema.json",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r4-supervision) [single-node@57166301] The supervisor checks the sub's reported external paths against the ladder, and the sub deletes through scoped_rm",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve/plan.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/skills/upstream-version-watch/rust/runtime/src/render_dockerfile.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r5-custom) [single-node@9392934f] A CUSTOM node mounts its one registered model-root space, and the ledger survives a rescan",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

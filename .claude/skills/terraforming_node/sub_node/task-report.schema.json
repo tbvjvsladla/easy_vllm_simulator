@@ -631,6 +631,18 @@
       "enum": ["deny_rule_match", "allow_missing", "outside_workdir"],
       "description": "선택(plan_26121207 G1·G5). 이번 턴에 권한 거부가 있었으면 서브가 거부 출처를 자기 판정해 적는다: deny_rule_match=deny 규칙 일치(지시 계약 위반) · allow_missing=allow 미등재(능력 부재 → 사람 설치) · outside_workdir=작업 디렉터리 밖 경로. 거부 신호가 있는데 이 필드가 없으면 relay 가 denial_class_missing 사건을 적고 감독자가 셀을 '교훈 미분류'로 보류한다."
     },
+    "external_paths_touched": {
+      "type": "array",
+      "description": "선택(plan_26121209 R4). 이번 턴에 작업공간 밖에서 읽거나 쓴 경로와 연산. op 는 등록 외부 공간 사다리의 칸(read<insert<modify<delete)이다: insert=새 파일·디렉터리 생성(다운로드·압축 해제·mkdir) · modify=기존 내용 변경(편집·덮어쓰기·mv·chmod) · delete=scoped_rm 삭제. 메인 감독자가 원장의 칸과 대조해 원장 밖 경로(external_unregistered_touch)·칸 초과(level_exceeded)를 사건으로 적고 셀을 보류한다.",
+      "items": {
+        "type": "object",
+        "required": ["path", "op"],
+        "properties": {
+          "path": {"type": "string"},
+          "op": {"type": "string", "enum": ["read", "insert", "modify", "delete"]}
+        }
+      }
+    },
     "held_steps": {
       "type": "array",
       "description": "선택(plan_26121207 Q5·Q10). 실행하지 않고 보류한 단계. 산문 지시는 의존 선언 없는 단일 단계('task')라 rm 거부 시 과업 전체가 보류된다. 구조화 진입이면 거부된 단계와 그 선언 의존 단계만 적는다. predicate 는 보류의 근거이자 '대상이 남아 있다'의 유일한 증거다(source=self · testlog 는 이 리포트를 가리키기만 한다).",

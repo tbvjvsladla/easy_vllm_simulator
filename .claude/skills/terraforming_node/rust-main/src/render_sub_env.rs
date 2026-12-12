@@ -1821,7 +1821,9 @@ pub fn render_tree(
             .get("WORKSPACE_PATH")
             .map(String::as_str)
             .unwrap_or_default();
-        let extra: Vec<String> = registered.iter().map(|s| s.path.clone()).collect();
+        // Write roots for the rungs that write (`insert` and up · plan_26121209 D4).
+        let extra: Vec<String> =
+            crate::registered_spaces::writable(&registered).into_iter().map(|s| s.path).collect();
         let profile = crate::c22_permissions::sub_profile(Path::new(workspace), topology, &extra)
             .map_err(|e| sys(format!("[render] FAIL: Codex sub profile — {e}")))?;
         let text = read_text(&codex_config)? + &profile;

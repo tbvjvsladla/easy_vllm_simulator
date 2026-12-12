@@ -482,7 +482,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let mut d = parse_manifest(&mpath)?;
         d.set("topology", MVal::Str("single".into()));
         let (mut p, _) = phs(&d)?;
-        p.insert(REGISTERED_SPACES_PH.into(), "/srv/regression-canary".into());
+        p.insert(REGISTERED_SPACES_PH.into(), "/srv/regression-canary\tdelete\n/srv/read-only\tread".into());
         let o = pj(&tmp, "perm_registered");
         render_tree(ctx, &p, &o, false, None, None)?;
         let staged = permission_staging_dir("single")?;
@@ -498,7 +498,10 @@ fn body(ctx: &Ctx) -> Res<bool> {
             &["/srv/regression-canary".to_string()],
         )
         .map_err(|e| Fail::Raise(Raised::new("RuntimeError", &e)))?;
-        let c = dirs == vec!["/srv/regression-canary".to_string()]
+        let c = dirs == vec!["/srv/regression-canary".to_string(), "/srv/read-only".to_string()]
+            && al.contains(&"Read(//srv/read-only/**)".to_string())
+            && !al.contains(&"Edit(//srv/read-only/**)".to_string())
+            && !codex.contains("\"/srv/read-only\"")
             && al.contains(&"Edit(//srv/regression-canary/**)".to_string())
             && al.contains(&"Bash(bash /srv/regression-canary/*)".to_string())
             && codex == expected

@@ -96,6 +96,24 @@ fn handoff_args(td: &str, ctx: &str) -> Args {
 }
 
 /// plan_26121207 cell ⑥: structured steps, the main-side closure check and the held-only reissue.
+/// plan_26121209 R4: the supervisor's rung check of the sub's reported external paths.
+fn self_test_space_rungs(chk: &mut Chk) -> Res<()> {
+    let doc = obj(vec![(SPACES_KEY, j(r#"[{"path": "/data/kit", "level": "modify"}, {"path": "/data/ro", "level": "read"}]"#))]);
+    let att = |t: &str| obj(vec![("attempt", pv::i(1)), ("external_paths_touched", j(t))]);
+    let events = |a: &V| -> Vec<String> { touched_incidents(&doc, a).iter().map(|e| py_str(g(e, "event"))).collect() };
+    chk.c(
+        events(&att(r#"[{"path": "/data/kit/run", "op": "modify"}, {"path": "/data/ro/a", "op": "read"}]"#)).is_empty()
+            && events(&att(r#"[{"path": "/data/ro/a", "op": "insert"}]"#)) == vec![LEVEL_EXCEEDED.to_string()]
+            && events(&att(r#"[{"path": "/data/kit/../other", "op": "read"}]"#)) == vec![EXTERNAL_UNREGISTERED.to_string()]
+            && events(&att(r#"[{"path": "/data/kit/x", "op": "wipe"}]"#)) == vec![LEVEL_EXCEEDED.to_string()]
+            && events(&att(r#"[{"path": "/elsewhere", "op": "read"}, {"path": "/data/kit/x", "op": "delete"}]"#))
+                == vec![EXTERNAL_UNREGISTERED.to_string(), LEVEL_EXCEEDED.to_string()]
+            && touched_incidents(&doc, &obj(vec![("attempt", pv::i(1))])).is_empty(),
+        "★사다리 감독: 칸 안 = 사건 없음 · 칸 초과·미지 연산 = level_exceeded · 원장 밖(`..` 정규화 포함) = external_unregistered_touch",
+    );
+    Ok(())
+}
+
 fn self_test_structured_steps(chk: &mut Chk) -> Res<()> {
     let steps = parse_steps(&j(r#"[
         {"step_id": "extract", "instruction": "tar xf kit.tar -C /s"},
@@ -456,6 +474,7 @@ pub fn self_test() -> Res<i32> {
     self_test_handoff_reuse(&mut chk)?;
     self_test_permission_surface_gate(&mut chk)?;
     self_test_structured_steps(&mut chk)?;
+    self_test_space_rungs(&mut chk)?;
     let bud25 = declare(
         pv::i(25),
         pv::i(1800),

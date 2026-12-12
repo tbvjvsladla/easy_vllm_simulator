@@ -25,6 +25,7 @@ pub mod registered_spaces;
 pub mod publish_install_request;
 pub mod relay;
 pub mod render_sub_env;
+pub mod space_ledger_cli;
 pub mod staleness_gate;
 pub mod sub_supervision;
 pub mod sub_write_roots;
