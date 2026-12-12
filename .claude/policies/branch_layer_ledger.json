@@ -74720,6 +74720,23 @@
           "provenance": "agent-judged"
         }
       ]
+    },
+    {
+      "entry_id": "sync-202612120459-single-to-multi-record-surface-provider",
+      "utc": "2026-12-12T04:59:08Z",
+      "departure": "multi-node",
+      "departure_commit": "eaea05a866958d01d92d709505e01a7d95b7c329",
+      "approved_by": "user: 대화 세션 발화 전사 (plan_26121209 · multi R6·R8 진행 지시 · 게이트 원자 plan_26121213_사다리개정_실측기록_멀티_공통층_sync · 2026-12-12T00:58:19Z)",
+      "approved_utc": "2026-12-12T00:58:19Z",
+      "_reach": "single-node vs HEAD 트리차이 · 동기 지점 c97f0782(departure-landed)",
+      "classification": [
+        {
+          "file": ".claude/skills/terraforming_node/rust-main/src/bootstrap_canary.rs",
+          "verdict": "common_promote",
+          "reason": "공통층 교정(space-ladder/r6-record-surface-provider) [single-node@eaea05a8] Recording the measured permission surface requires the harness to be named",
+          "provenance": "agent-judged"
+        }
+      ]
     }
   ]
 }

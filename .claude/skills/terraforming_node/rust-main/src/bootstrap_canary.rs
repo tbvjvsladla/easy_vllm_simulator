@@ -1690,7 +1690,9 @@ fn run(args: &[String]) -> Res<i32> {
     if let Some(v) = a.text(22).filter(|x| !x.is_empty()) {
         let topology = a.text(1).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --topology 가 필요하다"))?;
         let evidence = a.text(23).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --evidence <testlog 경로> 가 필요하다"))?;
-        let harness = a.text(11).unwrap_or("claude_code");
+        // No default: the verified file does not name its harness, so a silent default recorded a Codex run as
+        // claude_code rows (multi R6, 2026-12-12).
+        let harness = a.text(11).filter(|x| !x.is_empty()).ok_or_else(|| Exit::msg("[canary] --record-surface 는 --provider <claude_code|codex_cli> 가 필요하다(검증 파일에 하네스가 없다)"))?;
         let verified = load_json_file(v)?;
         let path = record_surface(&repo(), topology, harness, &verified, evidence, a.text(24))?;
         println!("[canary] 권한면 실측 기록 → {path} (다음 렌더가 카드에 반영한다)");
