@@ -285,6 +285,18 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
             && truthy(g(&got, "continue_workflow")),
         "handoff: return the original report without native execution",
     );
+    let mut held_att = att.clone();
+    set(
+        &mut held_att,
+        "held_steps",
+        pv::list(vec![obj(vec![("step_id", s("task")), ("cleanup_only", V::Bool(true))])]),
+    );
+    let mut held = base.clone();
+    set(&mut held, "attempts", pv::list(vec![held_att]));
+    chk.c(
+        matches!(capture(|| reuse_completed_handoff(&a, &mut held.into(), &lp)).0, Ok(false)),
+        "handoff: a completed attempt with held steps is reissued, not answered with the stored result (R8(b))",
+    );
     let rejected = |doc: V, args: &Args| -> bool {
         capture(|| reuse_completed_handoff(args, &mut doc.into(), &lp))
             .0
