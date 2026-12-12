@@ -1396,6 +1396,14 @@ prepare_transactional_source() {
         fi
         mkdir -p "$(dirname "$dst_input")" || return 9
         install -m 0600 "$src_input" "$dst_input" || return 9
+        # 권한면 실측(plan_26121207 Q8-1 · 비추적 · writer = bootstrap_canary --record-surface)은 카드 렌더 입력이다.
+        #   인덱스 권위만 싣던 사본에 없어서 서브로 가는 Agent_Card 가 실측이 있어도 늘 unknown 이었다(2026-12-12 침묵 누락).
+        #   부재는 정상(실측 전) — 렌더가 unknown 으로 낸다.
+        if [ -f "${CANONICAL_SRC}output/$topology/permission_surface_measured.json" ]; then
+            install -m 0644 "${CANONICAL_SRC}output/$topology/permission_surface_measured.json" \
+                "$TRANSACTIONAL_SRC/output/$topology/permission_surface_measured.json" || return 9
+            echo "[sync] info: 권한면 실측 스냅샷 편입(비추적 · 파일시스템): output/$topology/permission_surface_measured.json" >&2
+        fi
     done
     for topology in "${TARGETS[@]}"; do
         snapshot_post_build_patches "$topology" || return 9
