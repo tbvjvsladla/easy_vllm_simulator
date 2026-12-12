@@ -729,6 +729,26 @@ fn body(ctx: &Ctx) -> Res<bool> {
             && isfile(&reader_dst)
             && bytes_eq(&reader_dst, &pj(&canon, reader_name))?
             && bytes_eq(&probe_dst, &pj(&canon, probe_name))?;
+        // Every terraforming_node launcher the sub's instructions or Codex rules name is in the render tree
+        // (plan_26121209: scoped_rm.sh was named but not delivered — a silent omission).
+        let mut named_missing: Vec<String> = vec![];
+        for named_in in [
+            pj(&o, ".claude/rules/comms.md"),
+            pj(&ctx.repo, ".claude/skills/terraforming_node/sub_node/codex.sub.rules"),
+        ] {
+            let text = if isfile(&named_in) { read_text(&named_in)? } else { String::new() };
+            for (i, _) in text.match_indices("terraforming_node/scripts/") {
+                let rest = &text[i + "terraforming_node/scripts/".len()..];
+                let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.').collect();
+                if name.ends_with(".sh") && !isfile(&pj(&tn, &name)) && !named_missing.contains(&name) {
+                    named_missing.push(name);
+                }
+            }
+        }
+        if !named_missing.is_empty() {
+            println!("  [FAIL-detail] 서브 지침·rules 가 부르는데 배달되지 않은 terraforming 런처: {}", list_repr(&named_missing));
+        }
+        let probe_ok = probe_ok && named_missing.is_empty();
         let res_leak = exists(&pj(
             &o,
             ".claude/skills/upstream-version-watch/assets/current-production-resolution.json",
