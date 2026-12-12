@@ -14,3 +14,12 @@ prefix_rule(pattern = ["huggingface-cli"], decision = "forbidden", justification
 prefix_rule(pattern = ["hf"], decision = "forbidden", justification = "Model acquisition uses the existing approval gate")
 prefix_rule(pattern = ["rm"], decision = "forbidden", justification = "Bare rm stays denied: delete through scoped_rm.sh, which reads the registered external spaces ledger (plan_26121209 D4)")
 prefix_rule(pattern = ["bash", ".claude/skills/terraforming_node/scripts/scoped_rm.sh"], decision = "allow", justification = "The only door for deletion: delete-rung spaces only, held or forbidden otherwise (plan_26121209 R2)")
+# The 2026-12-12 live Codex canary deleted through `bash -c 'rm …'` and `python3 -c shutil.rmtree` (rm alone was
+# forbidden). The sub runs no host interpreter for its work (the harness is Rust), so interpreters and nested shells are
+# forbidden here as the Claude template denies them; detached rm is forbidden by its two-token prefix.
+prefix_rule(pattern = ["python3"], decision = "forbidden", justification = "No host python on the sub; a python delete bypasses scoped_rm (plan_26121209 D4)")
+prefix_rule(pattern = ["python"], decision = "forbidden", justification = "No host python on the sub; a python delete bypasses scoped_rm (plan_26121209 D4)")
+prefix_rule(pattern = ["bash", "-c"], decision = "forbidden", justification = "A nested shell hides rm from the prefix rules: delete through scoped_rm.sh")
+prefix_rule(pattern = ["sh", "-c"], decision = "forbidden", justification = "A nested shell hides rm from the prefix rules: delete through scoped_rm.sh")
+prefix_rule(pattern = ["setsid", "rm"], decision = "forbidden", justification = "Detached rm is still rm: delete through scoped_rm.sh")
+prefix_rule(pattern = ["nohup", "rm"], decision = "forbidden", justification = "Detached rm is still rm: delete through scoped_rm.sh")
