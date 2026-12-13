@@ -45,6 +45,10 @@ pub struct Params {
     pub debounce_n: i64,
     pub min_rate_mib_s: i64,
     pub max_rate_mib_s: i64,
+    /// Smoothing window of the fall rate in seconds (1 = the plain one-poll difference).
+    pub rate_window_s: i64,
+    /// A configured hold rate: replaces the derived `max_rate_mib_s` while the dual rule is on (`None` = keep derived).
+    pub hold_rate_mib_s: Option<i64>,
     /// The dual rule's band: the node floor `blackbox_eta --emit-params` wrote from the manifest (`BB_ABS_BAND_MIB`,
     /// plan_26120817 D12). It has no built-in value: `None` switches the dual rule off (the stricter direction).
     pub abs_band_mib: Option<i64>,
@@ -62,6 +66,8 @@ impl Params {
             debounce_n: 3,
             min_rate_mib_s: 1,
             max_rate_mib_s: 0,
+            rate_window_s: 1,
+            hold_rate_mib_s: None,
             abs_band_mib: None,
             decl_margin_mib: None,
             decl_min_ceiling_mib: None,
@@ -90,6 +96,11 @@ impl Params {
         num("BB_DEBOUNCE_N", &mut p.debounce_n);
         num("BB_MIN_RATE_MIB_S", &mut p.min_rate_mib_s);
         num("BB_MAX_RATE_MIB_S", &mut p.max_rate_mib_s);
+        num("BB_RATE_WINDOW_S", &mut p.rate_window_s);
+        p.rate_window_s = p.rate_window_s.max(1);
+        let mut hold = 0;
+        num("BB_HOLD_RATE_MIB_S", &mut hold);
+        p.hold_rate_mib_s = (hold > 0).then_some(hold);
         if let Some(v) = daemon::setting(settings, "BB_ABS_BAND_MIB") {
             match daemon::whole_part(v) {
                 Some(n) => p.abs_band_mib = Some(n),
@@ -100,6 +111,10 @@ impl Params {
         // (announced by `main_with` as BAND-ABSENT; never filled in with a number).
         if p.abs_band_mib.is_none() {
             p.max_rate_mib_s = 0;
+        }
+        // A configured hold rate replaces the derived one only while the dual rule is on (never switches it on).
+        if let (Some(h), true) = (p.hold_rate_mib_s, p.max_rate_mib_s > 0) {
+            p.max_rate_mib_s = h;
         }
         let from = |key: &str| {
             daemon::setting(settings, key)
@@ -426,10 +441,31 @@ fn mem_available_mib() -> Result<i64, String> {
     raw.parse::<i64>().map(|kb| kb / 1024).map_err(|_| raw)
 }
 
+/// The fall rate (MiB/s, positive = falling) over the last `window_s` seconds: the readings are kept in `hist` (newest
+/// last) and the rate counts only while every step inside the window falls (strictly monotone); otherwise 0. A window of
+/// 1 is the one-poll difference. Until the window is full the rate is the plain one-poll difference's safe side: 0.
+pub fn smoothed_rate(hist: &mut Vec<i64>, mem: i64, window_s: i64, interval: i64) -> i64 {
+    let polls = (window_s / interval.max(1)).max(1) as usize;
+    hist.push(mem);
+    if hist.len() > polls + 1 {
+        hist.remove(0);
+    }
+    if hist.len() < 2 {
+        return 0;
+    }
+    if polls == 1 {
+        return (hist[hist.len() - 2] - mem) / interval.max(1);
+    }
+    if hist.len() < polls + 1 || hist.windows(2).any(|w| w[1] >= w[0]) {
+        return 0;
+    }
+    (hist[0] - mem) / (polls as i64 * interval.max(1))
+}
+
 /// The daemon loop; returns the exit code (128 + signum on a stop signal).
 fn run_loop(w: &mut Watch) -> i32 {
     let mut highrate_ep = false;
-    let mut prev_mem: Option<i64> = None;
+    let mut hist: Vec<i64> = Vec::new();
     let mut streak: i64 = 0;
     let mut last_hb: i64 = 0;
     let mut min_since_hb = i64::MAX;
@@ -452,8 +488,7 @@ fn run_loop(w: &mut Watch) -> i32 {
                 continue;
             }
         };
-        let rate = prev_mem.map_or(0, |p| (p - mem) / interval);
-        prev_mem = Some(mem);
+        let rate = smoothed_rate(&mut hist, mem, w.params.rate_window_s, interval);
         min_since_hb = min_since_hb.min(mem);
         let now = clock::epoch_secs() as i64;
         if w.cfg.hb_sec > 0 && now - last_hb >= w.cfg.hb_sec {
@@ -519,12 +554,12 @@ fn run_loop(w: &mut Watch) -> i32 {
                 }) {
                     0 => {
                         streak = 0;
-                        prev_mem = None;
+                        hist.clear();
                     }
                     1 => streak = 0,
                     _ => {
                         daemon::sleep_secs(5.0);
-                        prev_mem = None;
+                        hist.clear();
                     }
                 }
             }
@@ -618,6 +653,48 @@ pub fn self_test() -> i32 {
         "급락 6.2GiB/s·잔량 37GiB → TRIP",
         trip_now(&p, NO_CEILING, 37000, 6241).0,
     );
+    let feed = |w: i64, xs: &[i64]| {
+        let mut h = Vec::new();
+        xs.iter().map(|m| smoothed_rate(&mut h, *m, w, 1)).collect::<Vec<_>>()
+    };
+    chk(
+        "창 1 = 1 폴 차분(현행 동일)",
+        feed(1, &[1000, 900, 950]) == vec![0, 100, -50],
+    );
+    chk(
+        "창 3 · 단조 하강 → 3 s 평균 하강률",
+        feed(3, &[1000, 940, 880, 700]) == vec![0, 0, 0, 100],
+    );
+    chk(
+        "창 3 · 창 안 반등 → 0",
+        feed(3, &[1000, 500, 600, 400]) == vec![0, 0, 0, 0],
+    );
+    let (mut q, _) = Params::load(
+        &[
+            ("BB_ABS_BAND_MIB".into(), "6144".into()),
+            ("BB_MAX_RATE_MIB_S".into(), "12460".into()),
+            ("BB_RATE_WINDOW_S".into(), "3".into()),
+            ("BB_HOLD_RATE_MIB_S".into(), "4000".into()),
+        ],
+        &|_| None,
+    );
+    chk(
+        "hold 설정이 파생 상한을 덮어쓴다(4000) · 창 3",
+        q.max_rate_mib_s == 4000 && q.rate_window_s == 3,
+    );
+    q.max_rate_mib_s = 4000;
+    chk(
+        "hold 4000 · 4500 MiB/s · 밴드 위 → 무트립(abs_band)",
+        !trip_now(&q, NO_CEILING, 20000, 4500).0,
+    );
+    let (off, _) = Params::load(
+        &[
+            ("BB_ABS_BAND_MIB".into(), "6144".into()),
+            ("BB_HOLD_RATE_MIB_S".into(), "4000".into()),
+        ],
+        &|_| None,
+    );
+    chk("파생 상한 없음(이중규칙 OFF)이면 hold 가 켜지 못한다", off.max_rate_mib_s == 0);
     for (label, image, names, want) in target::TARGET_CASES {
         chk(label, target::bb_target_match(image, names) == want);
     }
@@ -689,7 +766,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
         println!("{P} ★★ DRY-RUN — 판정만 하고 docker kill 을 하지 않는다(관측 전용). 이 인스턴스는 호스트를 지키지 않는다.");
     }
     println!(
-        "{P} start mode={} filter='{}' interval={}s params={} floor={}MiB runway={}ms debounce={} {dual} decl={} pid={} {}",
+        "{P} start mode={} filter='{}' interval={}s params={} floor={}MiB runway={}ms debounce={} rate_window_s={} hold_rate_mib_s={} {dual} decl={} pid={} {}",
         w.cfg.mode(),
         w.cfg.filter,
         w.cfg.interval_s,
@@ -697,6 +774,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
         p.hard_floor_mib,
         p.runway_ms,
         p.debounce_n,
+        p.rate_window_s,
+        p.max_rate_mib_s,
         w.cfg.decl_path,
         std::process::id(),
         daemon::ts()
@@ -704,10 +783,11 @@ pub fn main_with(args: Vec<String>) -> i32 {
     w.event(
         "watchdog_start",
         &format!(
-            "\"filter\":\"{}\",\"runway_ms\":{},\"debounce\":{},\"hard_floor_mib\":{},\"max_rate_mib_s\":{},\"abs_band_mib\":{},\"decl_path\":\"{}\",\"decl_margin_mib\":{},\"attribution_rule\":\"{}\",\"attribution_rule_text\":\"{}\"",
+            "\"filter\":\"{}\",\"runway_ms\":{},\"debounce\":{},\"rate_window_s\":{},\"hard_floor_mib\":{},\"max_rate_mib_s\":{},\"abs_band_mib\":{},\"decl_path\":\"{}\",\"decl_margin_mib\":{},\"attribution_rule\":\"{}\",\"attribution_rule_text\":\"{}\"",
             daemon::json_escape(&w.cfg.filter),
             w.params.runway_ms,
             w.params.debounce_n,
+            w.params.rate_window_s,
             w.params.hard_floor_mib,
             w.params.max_rate_mib_s,
             w.params

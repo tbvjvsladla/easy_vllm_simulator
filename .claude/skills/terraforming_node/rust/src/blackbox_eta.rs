@@ -27,7 +27,7 @@ pub enum D {
 }
 
 /// `DEFAULTS`, in the original's key order (initial arbitrary values; see the original's header).
-pub const DEFAULTS: [(&str, D); 10] = [
+pub const DEFAULTS: [(&str, D); 12] = [
     ("kill_latency_s", D::F(4.0)),
     ("detect_margin_s", D::F(2.0)),
     ("debounce_polls", D::F(3.0)),
@@ -38,6 +38,9 @@ pub const DEFAULTS: [(&str, D); 10] = [
     ("decl_margin_mib", D::I(3072)),
     ("decl_min_ceiling_mib", D::I(8192)),
     ("hard_floor_mib", D::F(5120.0)),
+    // plan_26121404: smoothing window (s) of the fall rate and the dual-rule hold rate (MiB/s; overrides the derived one).
+    ("rate_window_s", D::I(3)),
+    ("hold_rate_mib_s", D::I(4000)),
 ];
 
 /// The dual rule's absolute band. It has no default: it is the node's memory-watchdog floor, manifest
@@ -426,6 +429,12 @@ pub fn validate_params(params: &Params) -> Result<(bool, Vec<String>), Raised> {
     }
     if as_float(g(&p, "poll_interval_s"))? <= 0.0 {
         errs.push("poll_interval_s must be > 0".into());
+    }
+    if as_float(g(&p, "rate_window_s"))? < 1.0 {
+        errs.push("rate_window_s must be >= 1".into());
+    }
+    if as_float(g(&p, "hold_rate_mib_s"))? <= 0.0 {
+        errs.push("hold_rate_mib_s must be > 0".into());
     }
     if runway < floor {
         errs.push(format!(
