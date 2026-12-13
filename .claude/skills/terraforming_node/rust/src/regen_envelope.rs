@@ -312,6 +312,7 @@ fn build_envelope(
     mem_total_mib: Option<i64>,
     mem_total_source: &str,
     abs_band: (i64, &str),
+    kill_latency_floor: Option<(f64, &str)>,
 ) -> Result<OpenJson, Raised> {
     let day0 = epoch(now_utc)?;
     let mut days: Vec<String> = (0..window_days.max(0))
@@ -432,25 +433,41 @@ fn build_envelope(
 
     let mut eta_params = OpenJson::Native(json!({}));
     let mut eta_src = agent_runtime_support::serde_json::Map::new();
-    if let Some(m) = lat_max {
-        eta_params.set("kill_latency_s", OpenJson::float(m));
-        eta_src.insert(
-            "kill_latency_s".into(),
-            json!(format!(
-                "measured:events watchdog_trip→watchdog_kill_ack max (n={} · 1s 해상도 · {})",
-                lat_used.len(),
-                lat_window
-            )),
-        );
-    } else {
-        eta_params.set(
-            "kill_latency_s",
-            OpenJson::float(eta::default_float("kill_latency_s")),
-        );
-        eta_src.insert(
-            "kill_latency_s".into(),
-            json!("default:blackbox_eta.DEFAULTS (실측 표본 0)"),
-        );
+    match (lat_max, kill_latency_floor) {
+        (Some(m), floor) if floor.is_none_or(|(f, _)| m >= f) => {
+            eta_params.set("kill_latency_s", OpenJson::float(m));
+            eta_src.insert(
+                "kill_latency_s".into(),
+                json!(format!(
+                    "measured:events watchdog_trip→watchdog_kill_ack max (n={} · 1s 해상도 · {})",
+                    lat_used.len(),
+                    lat_window
+                )),
+            );
+        }
+        (measured, Some((f, src))) => {
+            eta_params.set("kill_latency_s", OpenJson::float(f));
+            let seen = match measured {
+                Some(m) => format!("measured_max={m} n={} {}", lat_used.len(), lat_window),
+                None => "실측 표본 0".to_string(),
+            };
+            eta_src.insert(
+                "kill_latency_s".into(),
+                json!(format!(
+                    "declared:manifest:host_safety.kill_latency_floor_s({src}) · {seen}"
+                )),
+            );
+        }
+        (None, None) | (Some(_), None) => {
+            eta_params.set(
+                "kill_latency_s",
+                OpenJson::float(eta::default_float("kill_latency_s")),
+            );
+            eta_src.insert(
+                "kill_latency_s".into(),
+                json!("default:blackbox_eta.DEFAULTS (실측 표본 0)"),
+            );
+        }
     }
     for k in PASSTHROUGH_DEFAULT_KEYS {
         eta_params.set(k, OpenJson::float(eta::default_float(k)));
@@ -955,6 +972,14 @@ fn cmd_regen_with(a: &A, mem_reader: fn() -> Option<i64>) -> R<i32> {
             return Ok(1);
         }
     };
+    let kl_floor = match a.manifest.as_deref().filter(|m| !m.is_empty()).map(eta::manifest_kill_latency_floor) {
+        Some(Ok(f)) => f,
+        Some(Err(e)) => {
+            eprintln!("[regen] FAIL(envelope 미기록): {e}");
+            return Ok(1);
+        }
+        None => None,
+    };
     let env = build_envelope(
         &node_id,
         &node_dir,
@@ -963,6 +988,7 @@ fn cmd_regen_with(a: &A, mem_reader: fn() -> Option<i64>) -> R<i32> {
         mt,
         &mts,
         (band_mib, &band_source),
+        kl_floor.as_ref().map(|(f, s)| (*f, s.as_str())),
     )?;
     let (ok, errs, _) = check_keys(env.as_ref())?;
     if !ok {
@@ -1116,6 +1142,7 @@ fn self_test() -> i32 {
         Some(124610),
         "explicit:self-test",
         (band.0, &band.1),
+        None,
     )
     .unwrap();
     c(
@@ -1206,6 +1233,7 @@ fn self_test() -> i32 {
         Some(62305),
         "explicit:self-test",
         (band.0, &band.1),
+        None,
     )
     .unwrap();
     c(
@@ -1215,6 +1243,51 @@ fn self_test() -> i32 {
             &["derived", "unconditional_trip_rate_mib_s"],
             json!(8900.7),
         ),
+    );
+    let mk = |floor: Option<(f64, &str)>| {
+        build_envelope(
+            "node-x",
+            &nd,
+            "2026-07-31T12:00:00Z",
+            3,
+            Some(124610),
+            "explicit:self-test",
+            (band.0, &band.1),
+            floor,
+        )
+        .unwrap()
+    };
+    let src_of = |e: &OpenJson| match field(e, &["eta_params_source", "kill_latency_s"]) {
+        Some(v) => str_of(Some(v)).map(|x| x.to_string()).unwrap_or_default(),
+        None => String::new(),
+    };
+    let env_hi = mk(Some((6.0, "fixture 하한")));
+    c(
+        "★ kill_latency 하한이 실측(3.0)보다 크면 하한 · declared 출처에 실측 병기",
+        equals(&env_hi, &["eta_params", "kill_latency_s"], json!(6.0))
+            && src_of(&env_hi).starts_with("declared:manifest:host_safety.kill_latency_floor_s(fixture 하한)")
+            && src_of(&env_hi).contains("measured_max=3"),
+    );
+    let env_lo = mk(Some((2.0, "fixture 하한")));
+    c(
+        "kill_latency 실측이 하한보다 크면 실측 · measured 출처",
+        equals(&env_lo, &["eta_params", "kill_latency_s"], json!(3.0)) && src_of(&env_lo).starts_with("measured:events"),
+    );
+    c(
+        "kill_latency 하한 없음 = 현행 동작(실측)",
+        equals(&env, &["eta_params", "kill_latency_s"], json!(3.0)) && src_of(&env).starts_with("measured:events"),
+    );
+    let fl_ok = bb::join(td.path(), "manifest_floor.yaml");
+    let fl_nosrc = bb::join(td.path(), "manifest_floor_nosrc.yaml");
+    let w1 = std::fs::write(&fl_ok, "host_safety:\n  kill_latency_floor_s: 6.0\n  kill_latency_floor_source: \"x\"\n");
+    let w2 = std::fs::write(&fl_nosrc, "host_safety:\n  kill_latency_floor_s: 6.0\n");
+    c(
+        "★ manifest kill_latency_floor 판독: 출처 동반만 읽고 출처 없으면 거부 · 선언 없으면 None",
+        w1.is_ok()
+            && w2.is_ok()
+            && eta::manifest_kill_latency_floor(&fl_ok) == Ok(Some((6.0, "x".to_string())))
+            && eta::manifest_kill_latency_floor(&fl_nosrc).is_err()
+            && eta::manifest_kill_latency_floor(&manifest) == Ok(None),
     );
     c(
         "이중규칙 정수 상한이 envelope 에 실린다(124610/7=17801)",

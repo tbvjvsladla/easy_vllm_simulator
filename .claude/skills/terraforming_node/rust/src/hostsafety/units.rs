@@ -82,7 +82,8 @@ pub fn earlyoom_defaults(blackbox: bool) -> &'static str {
     if blackbox {
         "# easy-vllm node blackbox — ETA 워치독보다 낮은 프로세스-레벨 최후선.
 # 워치독은 컨테이너 평면만 본다(docker ps) → 빌드 평면(buildkit·cicc·JIT)은 여기서만 잡힌다.
-EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm)'\"
+# -s 100,100 = SIGTERM·SIGKILL 양쪽 swap 조건 무력화(메모리 조건만으로 동작 · 2026-12-14 umr-measure). --avoid 에 tailscaled·NetworkManager 포함.
+EARLYOOM_ARGS=\"-m 4 -s 100,100 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm|tailscaled|NetworkManager)'\"
 "
     } else {
         "# easy-vllm host-safety (plan_26071019 §2.5) — 노드 메모리 워치독보다 낮은 최후선(≈4%).
@@ -287,4 +288,23 @@ pub fn narrow_memwatch_pids(proc_dir: &std::path::Path) -> Vec<(i32, Vec<String>
     }
     found.sort_by_key(|(p, _)| *p);
     found
+}
+
+#[cfg(test)]
+mod earlyoom_defaults_tests {
+    use super::earlyoom_defaults;
+
+    #[test]
+    fn blackbox_matches_node_args() {
+        let t = earlyoom_defaults(true);
+        assert!(t.contains("-m 4 -s 100,100 -r 3600"));
+        assert!(t.contains("tailscaled|NetworkManager"));
+    }
+
+    #[test]
+    fn memwatch_is_unchanged() {
+        let t = earlyoom_defaults(false);
+        assert!(!t.contains("-s "));
+        assert!(t.contains("easy-vllm-memw"));
+    }
 }

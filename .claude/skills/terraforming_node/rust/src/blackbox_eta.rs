@@ -82,6 +82,31 @@ pub fn manifest_band(manifest_path: &str) -> Result<(i64, String), String> {
     ))
 }
 
+/// The declared lower bound of the kill latency of a node: manifest `host_safety.kill_latency_floor_s` with its
+/// mandatory `kill_latency_floor_source`. `Ok(None)` = not declared (the envelope keeps measured / DEFAULTS); a value
+/// without a source, or a non-positive value, is an error (a floor without a recorded origin is never read).
+pub fn manifest_kill_latency_floor(manifest_path: &str) -> Result<Option<(f64, String)>, String> {
+    let text = std::fs::read(manifest_path).map_err(|e| format!("{manifest_path} 판독 실패: {e}"))?;
+    let manifest = agent_runtime_support::yaml::from_slice(&text)
+        .map_err(|e| format!("{manifest_path} manifest YAML 판독 실패: {e}"))?;
+    let Some(block) = manifest.get("host_safety") else {
+        return Ok(None);
+    };
+    let Some(value) = block.get("kill_latency_floor_s") else {
+        return Ok(None);
+    };
+    let secs = value
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| format!("manifest host_safety.kill_latency_floor_s 가 양수가 아니다(got={value})"))?;
+    let source = block
+        .get("kill_latency_floor_source")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "manifest host_safety.kill_latency_floor_source 부재 — 값 옆 출처가 없으면 읽지 않는다".to_string())?;
+    Ok(Some((secs, source.to_owned())))
+}
+
 const BAND_MISSING: &str = "abs_band_mib 미지정 — 노드 manifest host_safety.mem_floor_mib 를 --set abs_band_mib=<MiB> 로 넘겨라(기본값 없음 · plan_26120817 D12)";
 
 fn band_missing() -> Raised {
