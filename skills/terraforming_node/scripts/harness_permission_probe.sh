@@ -8,6 +8,29 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
 SDIR="$(cd "$SDIR_RAW" && pwd -P)"
+# POSIX command rules match a token prefix. Reject appended options before dispatch.
+if [[ ${1-} == --workspace && $# -gt 8 ]]; then
+  printf '%s\n' 'unexpected permission probe arguments' >&2
+  exit 2
+fi
+if [[ ${1-} == --discovery ]]; then
+  [[ $# == 3 && $2 == "$(pwd -P)" && $SDIR == "$2/skills/terraforming_node/scripts" ]] || exit 2
+  skills=(adversarial-benchmark hint-publisher upstream-version-watch vllm-recipe-explorer wiki-desk)
+  case "$3" in
+    main) skills+=(terraforming_node) ;;
+    sub) ;;
+    *) exit 2 ;;
+  esac
+  pwd -P
+  git branch --show-current
+  for skill in "${skills[@]}"; do
+    for path in "skills/$skill/SKILL.md" ".agents/skills/$skill/SKILL.md"; do
+      [[ -f $path ]] || { printf 'missing %s\n' "$path" >&2; exit 1; }
+      printf '%s\n' "$path"
+    done
+  done
+  exit 0
+fi
 BIN="${TERRAFORMING_BIN_DIR:-$SDIR/../rust/target/release}/harness_permission_probe"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[harness_permission_probe] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2

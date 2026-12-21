@@ -348,10 +348,15 @@ fn shlex_split(text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn probe_argv(work_dir: &str, topology: &str, role: &str, nonce: &str) -> Vec<String> {
+fn probe_argv(provider: &str, work_dir: &str, topology: &str, role: &str, nonce: &str) -> Vec<String> {
+    let launcher = if provider == "agy" && topology == "single" {
+        format!("{work_dir}/{PROBE_REL}")
+    } else {
+        PROBE_REL.to_owned()
+    };
     [
         "bash",
-        PROBE_REL,
+        &launcher,
         "--workspace",
         work_dir,
         "--topology",
@@ -364,6 +369,31 @@ fn probe_argv(work_dir: &str, topology: &str, role: &str, nonce: &str) -> Vec<St
     .iter()
     .map(|x| x.to_string())
     .collect()
+}
+
+fn agy_discovery(workspace: &str, role: &str) -> String {
+    format!("bash {workspace}/{PROBE_REL} --discovery {workspace} {role}")
+}
+
+pub(crate) fn stage_agy_canary(settings: &mut Value, workspace: &str, role: &str) -> Result<(), String> {
+    let root = Path::new(workspace);
+    if !root.is_absolute()
+        || workspace.split('/').skip(1).any(|part| matches!(part, "" | "." | ".."))
+        || !workspace.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c))
+        || !matches!(role, "main" | "sub")
+    {
+        return Err("invalid agy canary workspace or role".into());
+    }
+    let permissions = settings.get_mut("permissions").and_then(Value::as_object_mut)
+        .ok_or("missing agy permissions")?;
+    let allow = permissions.entry("allow").or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut().ok_or("invalid agy allow")?;
+    let discovery = agy_discovery(workspace, role);
+    let probe = probe_argv("agy", workspace, "single", role, "[0-9a-f]{32}").join(" ");
+    for command in [discovery, probe] {
+        allow.push(s(&format!("command(regex:^{}$)", command.replace('.', "[.]"))));
+    }
+    Ok(())
 }
 
 fn str_list(v: &[String]) -> Value {
@@ -405,6 +435,7 @@ pub fn permission_plan(request: &Value) -> Option<Value> {
     }
     let target = get(request, "target")?;
     let expected = probe_argv(
+        &display_opt(get(request, "provider")),
         &display_opt(get(target, "work_dir")),
         &topo,
         &display_opt(get(target, "role")),
@@ -492,6 +523,7 @@ fn permission_task(
 ) -> String {
     let probes = ctx.map(crate::native_probes::plan_value);
     let argv = probe_argv(
+        provider,
         &display_opt(get(target, "work_dir")),
         topology,
         &display_opt(get(target, "role")),
@@ -1273,6 +1305,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         let t = format!("AGENTS.md 를 먼저 읽고 그 문서가 지정한 정본 지침을 읽어라. {task}");
         set(&mut req, "task", s(&t));
     }
+    if o.provider == "agy" && topology == "single" && o.phase == "discovery" {
+        let command = agy_discovery(&display_opt(get(&target, "work_dir")), if want_sub { "sub" } else { "main" });
+        set(&mut req, "task", s(&format!("{task} 작업공간·브랜치·스킬 경로는 다음 명령만 단독으로 실행해 확인하라. 문서는 파일 읽기 도구로 조회하라.\n{command}")));
+    }
     if o.phase == "permissions" {
         if !nonempty_option(&o.model) {
             return Err(Exit::msg(
@@ -1880,6 +1916,26 @@ pub fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use role_contract::turn_budget::schema_cap_at;
+
+    #[test]
+    fn agy_rules_bind_the_launcher_workspace_and_role() {
+        let original = agent_runtime_support::serde_json::json!({"permissions":{"deny":["command(sudo *)"]}});
+        for role in ["main", "sub"] {
+            let mut staged = original.clone();
+            stage_agy_canary(&mut staged, "/work/a.b", role).unwrap();
+            let rules = staged["permissions"].as_object_mut().unwrap().remove("allow").unwrap();
+            assert_eq!(staged, original);
+            assert_eq!(rules.as_array().unwrap().len(), 2);
+            for rule in rules.as_array().unwrap() {
+                let pattern = rule.as_str().unwrap();
+                assert!(pattern.starts_with("command(regex:^bash /work/a[.]b/skills/terraforming_node/scripts/harness_permission_probe[.]sh "));
+                assert!(pattern.contains(role) && pattern.ends_with("$)"));
+            }
+        }
+        for root in ["relative", "/a/../b", "/a b", "/a.*", "/a;b"] {
+            assert!(stage_agy_canary(&mut original.clone(), root, "sub").is_err());
+        }
+    }
 
     #[test]
     fn budget_refusal_prints_its_message_and_read_failure_keeps_traceback_status() {

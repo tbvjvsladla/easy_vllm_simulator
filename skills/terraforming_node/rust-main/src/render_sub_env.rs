@@ -1733,6 +1733,15 @@ pub fn render_tree(
                 raw = apply_mode_blocks(&raw, &sub_mode)?;
             }
             let mut txt = render_text(&raw, ph);
+            // Both topology stages carry the same rules. Only the single probe command matches.
+            if tmpl == "agy-settings.template.json" {
+                let mut settings = agent_runtime_support::serde_json::from_str(&txt)
+                    .map_err(|e| sys(format!("[render] invalid agy settings: {e}")))?;
+                let workspace = ph.get("WORKSPACE_PATH").ok_or_else(|| sys("missing agy workspace"))?;
+                crate::bootstrap_canary::stage_agy_canary(&mut settings, workspace, "sub")
+                    .map_err(|e| sys(format!("[render] {e}")))?;
+                txt = crate::pyhelp::dumps_pretty(&settings);
+            }
             let left = unrendered(&txt);
             if !left.is_empty() {
                 return Err(sys(format!(

@@ -276,7 +276,7 @@ pub fn main(args: &[String]) -> i32 {
             eprintln!("[space_ledger] {}: {e}", out.display());
             return EXIT_REFUSED;
         }
-        if let Err(e) = stage_main_harnesses(&repo) {
+        if let Err(e) = stage_main_harnesses(&repo, manifest["topology"] == "single") {
             eprintln!("[space_ledger] permission staging: {e}");
             return EXIT_REFUSED;
         }
@@ -402,7 +402,7 @@ mod tests {
     }
 }
 
-fn stage_main_harnesses(repo: &std::path::Path) -> std::io::Result<()> {
+fn stage_main_harnesses(repo: &std::path::Path, single: bool) -> std::io::Result<()> {
     use std::io::Error;
     let stage = repo.join("permission_staging/main");
     std::fs::create_dir_all(stage.join("agy"))?;
@@ -425,6 +425,9 @@ fn stage_main_harnesses(repo: &std::path::Path) -> std::io::Result<()> {
         if let Some(denies) = value["permissions"]["deny"].as_array_mut() {
             // Only the sub is local-Git-only.
             denies.retain(|d| !d.as_str().is_some_and(|s| s.starts_with("command(git ")));
+        }
+        if single && template == "agy-settings" {
+            crate::bootstrap_canary::stage_agy_canary(&mut value, path, "main").map_err(Error::other)?;
         }
         std::fs::write(stage.join("agy").join(active), json::pretty(&value) + "\n")?;
     }
