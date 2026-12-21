@@ -413,7 +413,7 @@ bench_with_guidellm(){
   fi
 
   # 토크나이저는 **호스트 경로**가 필요하다. serve 컨테이너 안의 /app/models/... 를 manifest 의
-  # nas_model_path 로 되돌린다. 되돌리지 못하면 추측하지 않고 멈춘다.
+  # 모델 루트로 되돌린다. 되돌리지 못하면 추측하지 않고 멈춘다.
   local NAS HOSTTOK
   if [ "$SERVE_PLANE" = native ] && [ "$TOPO" = single ]; then
     HOSTTOK="$(bench_native_model_path)" || return 3
@@ -427,11 +427,12 @@ bench_with_guidellm(){
   local QUANT
   QUANT="$(sed -n 's/^[[:space:]]*quant_model_path:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}.*/\1/p'           "$REPO/output/$TOPO/manifest.yaml" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')"
   local CUSTOM_ROOT=""
-# CUSTOM roots come from the shared ledger, including offline verdicts.
-if [[ -f "$REPO/output/$TOPO/manifest.yaml" ]] && grep -Eq "^model_source:[[:space:]]*['\"]?custom" "$REPO/output/$TOPO/manifest.yaml"; then
-  CUSTOM_ROOT="$(bash "$REPO/skills/upstream-version-watch/scripts/check_smoke_model.sh" --custom-mount-root "$REPO/output/$TOPO")" || exit 2
-  [[ "$CUSTOM_ROOT" == /* ]] || exit 2
-fi
+  # CUSTOM roots come from the shared ledger, including offline verdicts.
+  if [[ -f "$REPO/output/$TOPO/manifest.yaml" ]] && grep -Eq "^model_source:[[:space:]]*['\"]?custom" "$REPO/output/$TOPO/manifest.yaml"; then
+    CUSTOM_ROOT="$(bash "$REPO/skills/upstream-version-watch/scripts/check_smoke_model.sh" --custom-mount-root "$REPO/output/$TOPO")" || return 2
+    [[ "$CUSTOM_ROOT" == /* ]] || return 2
+    NAS="$CUSTOM_ROOT"
+  fi
   # The running single-node container is authoritative for CUSTOM mounts too.
   # Require exactly one bind mount for each destination; never guess a root.
   if [ "$SERVE_PLANE" = docker ] && [ "$TOPO" = single ]; then

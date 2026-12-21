@@ -48,3 +48,69 @@ echo 'PASS permission_surface claude_code codex_cli agy'
 drift="$(suite "$tn/rust" --lib permission_drift::)"
 grep -F 'permission_drift::tests::report_paths_and_exit_classes ... ok' <<<"$drift"
 echo 'PASS permission_drift claude_code codex_cli agy'
+
+# Exercise the production tokenizer mapping against the shared ledger.
+mkdir -p "$tmp/output/multi"
+ln -s "$PWD/skills" "$tmp/skills"
+mapping="$(sed -n '/^  local NAS HOSTTOK$/,/^  \[ -d "\$HOSTTOK" \]/p' skills/adversarial-benchmark/scripts/run_bench.sh)"
+test -n "$mapping"
+{
+  echo 'map_tokenizer() {'
+  echo "$mapping"
+  echo 'echo "$HOSTTOK"'
+  echo '}'
+} >"$tmp/mapping.sh"
+(
+  source "$tmp/mapping.sh"
+  REPO=$tmp SERVE_PLANE=docker MODEL_PATH=/app/models/bf16 TOPO=multi CTR=fixture
+  echo 'model_source: custom' >"$tmp/output/multi/manifest.yaml"
+  test "$(map_tokenizer)" = "$tmp/models/bf16"
+  echo 'nas_model_path: /stale' >>"$tmp/output/multi/manifest.yaml"
+  test "$(map_tokenizer)" = "$tmp/models/bf16"
+  TOPO=single
+  docker() { printf '/app/models\t%s\n' "$mount"; }
+  mount=$tmp/models
+  test "$(map_tokenizer)" = "$tmp/models/bf16"
+  mount=/stale
+  if map_tokenizer; then exit 1; else test "$?" = 2; fi
+)
+echo 'PASS CUSTOM multi and single tokenizer roots'
+
+# A failing guard must retain supervision until termination or confirmed removal.
+mkdir "$tmp/bin"
+ln -s /bin/false "$tmp/bin/blackbox_watchdog"
+cat >"$tmp/bin/docker" <<'DOCKER'
+#!/bin/bash
+set -eu
+echo "$*" >>"$LOG"
+[[ "${!#}" == "$CID" ]] || exit 3
+case "$1" in
+  inspect)
+    if [[ "$SCENARIO" == removed ]]; then echo "Error: No such container: $CID" >&2; exit 1; fi
+    if [[ $(grep -c '^inspect ' "$LOG") == 1 ]]; then echo offline >&2; exit 1; fi
+    if [[ $(grep -c '^kill ' "$LOG") == 2 ]]; then echo false; else echo true; fi ;;
+  kill) [[ $(grep -c '^kill ' "$LOG") == 2 ]] ;;
+  *) exit 3 ;;
+esac
+DOCKER
+chmod +x "$tmp/bin/docker"
+(
+  export CID="$(printf '%064d' 8)" LOG="$tmp/docker.log" PATH="$tmp/bin:$PATH" TERRAFORMING_BIN_DIR="$tmp/bin"
+  for SCENARIO in recovery removed; do
+    export SCENARIO
+    : >"$LOG"
+    if timeout 10 bash "$tn/scripts/node_blackbox/vram_watchdog.sh" --supervise "$CID" --strict sample; then
+      exit 1
+    else
+      test "$?" = 1
+    fi
+    if [[ "$SCENARIO" == recovery ]]; then
+      test "$(grep -Fxc "kill $CID" "$LOG")" = 2
+      test "$(grep -c '^inspect ' "$LOG")" = 4
+    else
+      test "$(wc -l <"$LOG")" = 1
+      grep -F 'inspect ' "$LOG"
+    fi
+  done
+)
+echo 'PASS watchdog recovery and removal'

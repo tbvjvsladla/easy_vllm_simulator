@@ -26,7 +26,27 @@ if [[ "${1:-}" == --supervise ]]; then
   [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || exit 2
   shift 2
   # Loss of protection must stop only this launch, even after its name is reused.
-  trap 'if [[ $(docker inspect --format "{{.State.Running}}" "$cid" 2>/dev/null) == true ]]; then docker kill "$cid"; fi' EXIT
+  stop_launch() {
+    local state
+    while true; do
+      if state=$(docker inspect --type container --format '{{.State.Running}}' "$cid" 2>&1); then
+        case "$state" in
+          false) return 0 ;;
+          true)
+            if docker kill "$cid"; then continue; fi
+            echo "[bb-watchdog] kill failed for $cid, retrying" >&2 ;;
+          *) echo "[bb-watchdog] unexpected state for $cid: $state" >&2 ;;
+        esac
+      else
+        case "$state" in
+          "Error: No such container: $cid"|"Error: No such object: $cid"|"Error response from daemon: No such container: $cid") return 0 ;;
+          *) echo "[bb-watchdog] inspect failed for $cid: $state" >&2 ;;
+        esac
+      fi
+      sleep 1
+    done
+  }
+  trap stop_launch EXIT
   bash "$SDIR/vram_watchdog.sh" --container-id "$cid" "$@"
   exit 0
 fi
