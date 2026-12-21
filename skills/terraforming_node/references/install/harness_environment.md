@@ -159,12 +159,8 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
 - **빌드 설치 순서**(사람 · 서브에 직접 접속 · 하네스 개정 때만).
   1. 메인이 렌더·오버레이 배달을 마친 것을 확인한다(원장·`space_gate.sh`·스테이징 포함). 서브에서
      `bash skills/terraforming_node/scripts/build_rust_packages.sh` 로 `space_gate` 를 포함한 실행파일을 빌드한다.
-  2. 서브에서 활성본과 스테이징을 비교한다: `diff -u .claude/settings.local.json permission_staging/<t>/settings.local.json`
-     (Codex 두 파일 · managed 도 같은 방식).
-  3. 설치한다: `install -m 0644 permission_staging/<t>/settings.local.json .claude/settings.local.json` ·
-     `install -m 0644 permission_staging/<t>/codex/config.toml .codex/config.toml` ·
-     `install -m 0644 permission_staging/<t>/codex/rules/sub.rules .codex/rules/sub.rules` ·
-     `sudo install -m 0644 permission_staging/<t>/managed-settings.json /etc/claude-code/managed-settings.json`(hook 포함).
+  2. [공통 설치 안내](rust_runtime.md#양쪽-공통-명령)에 따라 일반 사용자 터미널에서 `"$probe" --install-permissions`로 각 경로를 대조한다.
+  3. 검토를 마친 사람이 `"$probe" --install-permissions --apply`를 실행한다. 사용자 설정, managed와 space_gate를 확인한 뒤 새 세션을 연다.
   4. drift 자기검사: `bash skills/terraforming_node/scripts/harness_permission_probe.sh --permission-drift --workspace <W> --topology <t>`.
      wider·differs·no_staging·not_built 는 그 경로 fail-closed(exit 1)다. narrower·not_installed 는 경고와 설치 요청이다.
      managed 의 권한 규칙은 감지만 하고, `space_gate` 행은 빌드·hook 설치를 본다. 서브는 결과를 testlog 로 발행하고 메인은
@@ -176,10 +172,8 @@ role contract 가 바뀐 때)에만 있다. 하네스가 안정된 뒤의 **런�
   6. 권한면이 바뀐 뒤의 위임은 새 native 세션으로 시작한다(resume ✗).
 - **런타임 조작**(사람 설치 0). 등록·칸 조정·해제는 메인 `space_ledger.sh` → 렌더 → 오버레이 배달로 끝난다. 브랜치 전환은
   메인이 A2A 로 지시하고 서브가 체크아웃한다. 둘 다 설치 파일을 바꾸지 않으며 drift 는 match 를 유지한다.
-- **메인 권한면**(사람 · 메인에서 · plan_26121214 대상 밖). 메인도 같은 원장의 자기 항목을 쓴다. `space_ledger.sh --render-main-staging`
-  이 `permission_staging/main/settings.local.json`(비추적)을 만들고, 사람이 diff 를 보고
-  `install -m 0644 permission_staging/main/settings.local.json .claude/settings.local.json` 로 설치한다(활성본이
-  있으면 사람이 병합한다). 대조는 `harness_permission_probe.sh --permission-drift --workspace "$PWD" --topology main`.
+- **메인 권한면**. 초기 설치와 재배포 모두 `space_ledger.sh --render-main-staging`으로 원장을 반영하고
+  [공통 설치 안내](rust_runtime.md#양쪽-공통-명령)로 Claude, Codex와 agy를 대조·설치한 뒤 새 세션에서 검증한다.
 - **설치 전**. 카드 역량은 unknown(설치 회수물 없음)이다. relay 는 그 역량이 필요한 지시만 적격 필터로 배제하고
   (`capability_exclusions` · exit 3 · 러너 회전 ✗) 나머지 위임은 연다. 새 게이트·노드 전체 차단은 없다. 캠페인
   init·close 출력은 unknown 역량과 미해결 설치 요청 id 를 적고, resume-brief 는 `역량별 제외 N건` 을 센다.

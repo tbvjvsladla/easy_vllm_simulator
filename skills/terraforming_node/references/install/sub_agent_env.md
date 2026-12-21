@@ -1,5 +1,9 @@
 # 서브 에이전트 환경, Agent_Card v2와 서브 manifest 설치
 
+공식 배달과 자기 조립 후 [서브에도 배달되는 설치 안내](rust_runtime.md#양쪽-공통-명령)에 따라
+사람이 직접 세 하네스의 권한을 동기화한다. 최초 설치와 재배포 모두 새 세션에서 권한을 검증한다.
+
+
 > terraforming_node 스킬 reference, SKILL.md §2 · §2.1–§2.5 · §2.7.10 의 본문이다. SKILL.md(라우터)는 § 번호·제목·포인터만 든다.
 > 이관 전 원문: `git show dcb713a:skills/terraforming_node/SKILL.md`. 이 절차는 plan_26093022 Step 4에서 이관했다.
 

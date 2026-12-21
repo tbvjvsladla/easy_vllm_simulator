@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 
 const EXIT_REFUSED: i32 = 1;
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: space_ledger.sh [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P | --migrate | --render-main-staging)";
+const USAGE: &str = "usage: space_ledger.sh [--repo R] (--show [--node ID] | --register --node ID --path P --level read|insert|modify|delete --purpose X --source user|orchestrator --reason R [--approval TEXT] | --set-level --node ID --path P --level L [--approval TEXT] | --remove --node ID --path P | --migrate | --render-main-staging | --check-main-staging)";
 
 #[derive(Default)]
 struct Args {
@@ -49,7 +49,7 @@ struct Args {
     opts: BTreeMap<String, String>,
 }
 
-const ACTIONS: [&str; 6] = ["--show", "--register", "--set-level", "--remove", "--migrate", "--render-main-staging"];
+const ACTIONS: [&str; 7] = ["--check-main-staging", "--show", "--register", "--set-level", "--remove", "--migrate", "--render-main-staging"];
 /// The edit floor shared with the sub template (credentials, harness homes, system trees).
 pub const EDIT_FLOOR: [&str; 8] = [
     "Edit(//etc/**)",
@@ -258,7 +258,8 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("[space_ledger] REFUSED: a per-topology copy of the ledger remains in {stale:?} — run --migrate first (plan_26121214)");
         return EXIT_REFUSED;
     }
-    if action == "--render-main-staging" {
+    if action == "--render-main-staging" || action == "--check-main-staging" {
+        let check = action == "--check-main-staging";
         // The main node is the one the checkout's manifests describe; its spaces come from the common ledger.
         let mut manifest = found.first().map(|(_, _, v)| v.clone()).unwrap_or_else(|| as_manifest(agent_runtime_support::serde_json::Value::Null));
         if let Some(m) = manifest.as_object_mut() {
@@ -272,11 +273,11 @@ pub fn main(args: &[String]) -> i32 {
             }
         };
         let out = repo.join("permission_staging/main/settings.local.json");
-        if let Err(e) = out.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&out, json::pretty(&staged) + "\n")) {
+        if let Err(e) = stage_file(&out, (json::pretty(&staged) + "\n").as_bytes(), check) {
             eprintln!("[space_ledger] {}: {e}", out.display());
             return EXIT_REFUSED;
         }
-        if let Err(e) = stage_main_harnesses(&repo, &manifest) {
+        if let Err(e) = stage_main_harnesses(&repo, &manifest, check) {
             eprintln!("[space_ledger] permission staging: {e}");
             return EXIT_REFUSED;
         }
@@ -402,18 +403,29 @@ mod tests {
     }
 }
 
-fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support::serde_json::Value) -> std::io::Result<()> {
+fn stage_file(path: &std::path::Path, bytes: &[u8], check: bool) -> std::io::Result<()> {
+    if check {
+        return role_contract::native_install::require(
+            std::fs::read(path)? == bytes,
+            format!("stale permission staging: {}", path.display()),
+        );
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support::serde_json::Value, check: bool) -> std::io::Result<()> {
     use std::io::Error;
     let stage = repo.join("permission_staging/main");
-    std::fs::create_dir_all(stage.join("agy"))?;
-    std::fs::create_dir_all(stage.join("codex/rules"))?;
     for rel in ["config.toml", "rules/main.rules"] {
         let output = std::process::Command::new("git").current_dir(repo)
             .args(["show", &format!("HEAD:.codex/{rel}")]).output()?;
         if !output.status.success() {
             return Err(Error::other(format!("missing committed .codex/{rel}")));
         }
-        std::fs::write(stage.join("codex").join(rel), output.stdout)?;
+        stage_file(&stage.join("codex").join(rel), &output.stdout, check)?;
     }
     let workspace = repo.canonicalize()?;
     let path = workspace.to_str().ok_or_else(|| Error::other("workspace is not UTF-8"))?;
@@ -432,7 +444,7 @@ fn stage_main_harnesses(repo: &std::path::Path, manifest: &agent_runtime_support
             crate::bootstrap_canary::stage_agy_directory(&mut value, path, &spaces, &ledger::model_store_roots(manifest))
                 .map_err(Error::other)?;
         }
-        std::fs::write(stage.join("agy").join(active), json::pretty(&value) + "\n")?;
+        stage_file(&stage.join("agy").join(active), (json::pretty(&value) + "\n").as_bytes(), check)?;
     }
     Ok(())
 }

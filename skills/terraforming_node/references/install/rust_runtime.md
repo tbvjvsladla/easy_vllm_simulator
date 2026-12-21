@@ -4,6 +4,88 @@
 main 및 등록된 sub가 각자 실행하며, topology별 서브 역할·기존 승인·캠페인·native 권한을 보존한다.
 버전·컴포넌트·지원 target의 정본은 `scripts/rust_toolchain.pin`이다.
 
+## Claude·Codex·agy 권한 설치
+
+처음 설치할 때와 업데이트를 받은 뒤 각 노드 사용자가 프로젝트 루트의 일반 사용자 터미널에서 실행한다.
+먼저 이 노드의 manifest와 Rust 빌드를 준비한다. 메인에서는 원장 승인 후
+`bash skills/terraforming_node/scripts/space_ledger.sh --render-main-staging`을 실행한다.
+서브에서는 메인이 렌더한 공식 오버레이를 받은 뒤 manifest 자기 조립 및 감독 대조까지 마친다.
+메인 스킬 본문이나 메인 manifest를 복사하지 않는다.
+
+서브의 기존 `/etc/claude-code/hooks/guard-settings.sh`는 교체하지 않는다. 배포본에 이 파일의 원본이 없다.
+새 서브에서는 운영자가 승인한 훅을 검토한 뒤 `$HOME/guard-settings.sh`에 준비한다.
+기존 경로가 있거나 링크라면 직접 점검하고 아래 신규 설치를 건너뛴다.
+다음 블록은 **새 서브에서만** 실행한다. 실패하면 중단한다.
+
+```bash
+(
+  set -eu
+  d=/etc/claude-code
+  src="$HOME/guard-settings.sh"
+  test -f "$src" && test ! -L "$src" || exit 1
+  for p in "$d" "$d/hooks" "$d/hooks/guard-settings.sh"; do
+    test ! -L "$p"
+    test ! -e "$p"
+  done
+  sudo -v
+  sudo -n /usr/bin/install -d -o root -g root -m 0755 "$d" "$d/hooks"
+  sudo -n /usr/bin/install -o root -g root -m 0755 "$src" "$d/hooks/guard-settings.sh"
+)
+```
+
+### 양쪽 공통 명령
+
+```bash
+probe=skills/terraforming_node/rust/target/release/harness_permission_probe
+"$probe" --install-permissions
+```
+
+위 명령은 읽기 전용이다. 표시된 `permission_staging/main` 또는 `permission_staging/<topology>`와
+활성 경로를 확인한다. `create`는 신규 설치, `update`는 이전 설치본의 갱신이다.
+바뀔 파일은 직접 열어 검토하고 기존 파일과는 로컬에서 `diff -u`로 비교한다. 설정 내용은 공유 로그에 복사하지 않는다.
+메인은 Claude 설정, Codex config와 main.rules, agy 설정과 hooks를 점검한다.
+서브에서는 sub.rules를 쓰며 시스템 managed 설정과 space_gate도 확인한다.
+
+```bash
+"$probe" --install-permissions --apply
+```
+
+사용자가 `APPLY`를 입력한다. 일반 파일은 사용자로 설치한다. 서브의 시스템 설정이 바뀔 때만
+sudo 인증을 한 번 요청한다. 이때 기존 관리 훅과 다른 로컬 설정은 보존한다.
+모두 일치해도 첫 적용으로 Git 관리 디렉터리의 installed-permissions에 기준을 기록한다.
+서브는 배달 커밋을, 메인은 비추적 생성물의 비교용 바이트를 기록한다. 인증 정보는 저장하지 않는다.
+재실행하면 일치하는 파일은 건너뛴다. 변경 후 세 하네스가 모두 match인지 확인한다.
+
+### 한 번 인증하고 선택한 시스템 작업을 함께 수행하기
+
+새 서브의 선행 단계에서 이미 인증했다면 같은 터미널을 유지한다. 미인증 상태에서 시스템 작업이
+필요할 때만 `sudo -v`를 한 번 실행한다. 위 일반 적용 명령 대신
+`"$probe" --install-permissions --apply --authenticated`를 쓴다. 인증 만료 시 재질문 없이 멈춘다.
+
+L1은 Flag 발급 후 해당 노드에서 사용자가 선택한 경우에만 이어간다. 메인에서는
+`bb=skills/terraforming_node/scripts/node_blackbox`, 서브에서는 `bb=runtime/node_blackbox`로 정한다.
+`topology`는 확정된 manifest의 single 또는 multi 값으로 지정한다.
+시스템 서비스, 감시기, 로그 수집과 캐시 헬퍼 변경을 미리 검토한다.
+
+```bash
+sudo -n bash "$bb/install_node_blackbox.sh" --level=L1 --manifest "output/$topology/manifest.yaml"
+```
+
+미리보기가 성공하고 변경을 수락한 경우에만 다음을 실행한다.
+
+```bash
+sudo -n bash "$bb/install_node_blackbox.sh" --apply --level=L1 --manifest "output/$topology/manifest.yaml" &&
+  bash "$bb/verify_node_blackbox.sh" --check
+```
+
+인증 만료나 부분 실패 시 이후 작업을 중단한다. 완료된 경로를 확인하고 원인을 해결한 뒤
+다시 미리보기부터 진행한다. 시스템 작업이 남았으면 같은 터미널에서 다시 인증한다.
+`CONFLICT`나 링크 오류가 나오면 원본을 별도 보존하고 소유자와 경로를 확인한다.
+사용자 수정은 검토·병합 후 승인된 원장과 렌더에 반영하거나 관리 대상에서 분리한다.
+메인 Codex의 Git 수정은 먼저 검토해 정리한다. 미확인 파일을 강제 교체하지 않는다.
+활성 정책 변경 후 새 세션에서 discovery와 실제 permissions 카나리를 각각 수행하고
+서브 왕복 및 보고서 검증을 별도로 마친다. 설치 성공만으로 업무 권한을 판정하지 않는다.
+
 ## 현재 노드 준비
 
 프로젝트 루트에서 실행한다. `--runtime-home DIR`은 필요한 경우에만 지정한다.
