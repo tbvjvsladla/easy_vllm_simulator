@@ -131,12 +131,17 @@ pub(crate) fn denial_counts(events: &[Value]) -> (usize, usize) {
         .collect();
     let total = steps.len();
     let mut unmatched = 0;
-    for action in events
+    let mut actions: Vec<_> = events
         .iter()
         .filter(|e| e["event"] == "result")
         .filter_map(|e| e["result"]["denied_actions"].as_array())
         .flatten()
-    {
+        .collect();
+    // An index identifies one step. Within a tool, exact parameters narrow the name-only set.
+    actions.sort_unstable_by_key(|action| {
+        (action["step_index"].is_null(), action.get("parameters").is_none())
+    });
+    for action in actions {
         let name = action.get("action").unwrap_or(action);
         let index = action.get("step_index").filter(|i| !i.is_null());
         let found = steps.iter().position(|step| {

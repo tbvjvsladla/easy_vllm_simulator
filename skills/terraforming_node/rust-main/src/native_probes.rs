@@ -579,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn agy_mixed_denial_details_match_in_either_order() {
+        let step = |index, command: &str| json!({
+            "event":"step_update", "step_update":{
+                "step_index":index, "state":"ERROR", "step_type":"tool",
+                "tool_info":{"name":"run_command", "parameters":{"CommandLine":command},
+                    "error":{"message":"permission check failed for command"}}
+            }
+        });
+        let generic = json!({"action":"run_command"});
+        let indexed = json!({"action":"run_command","step_index":7});
+        let first = json!({"action":"run_command","parameters":{"CommandLine":"first"}});
+        for (broad, narrow) in [(&generic, &indexed), (&generic, &first)] {
+            for actions in [[broad, narrow], [narrow, broad]] {
+                let result = json!({"event":"result","result":{"denied_actions":actions}});
+                let events = [step(7, "first"), step(8, "second"), result];
+                assert_eq!(crate::provider_agy::denial_counts(&events), (2, 0));
+            }
+        }
+    }
+
+    #[test]
     fn only_denials_a_probe_expected_are_the_canarys_own() {
         let ps = probes(&ctx("n4"));
         let ok = claude_all(&ps, None);
