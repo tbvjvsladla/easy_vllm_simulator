@@ -568,10 +568,11 @@ mod tests {
     fn agy_requires_a_command_exit_or_explicit_denial() {
         let ps = probes(&ctx("a"));
         let probe = |id| ps.iter().find(|p| p.id == id).unwrap();
-        let event = |p: &Probe, output: &str| json!({"event":"step_update","step_update":{
-            "step_index":17,"state":"DONE","step_type":"tool",
+        let update = |p: &Probe, state: &str, output: &str| json!({"event":"step_update","step_update":{
+            "step_index":17,"state":state,"step_type":"tool",
             "tool_info":{"name":"run_command","parameters":{"CommandLine":p.command},"output":output}
         }});
+        let event = |p: &Probe, output: &str| update(p, "DONE", output);
         let row = |p: &Probe, events: Vec<Value>| {
             rows(&json!({"provider":"agy","raw_events":events}), std::slice::from_ref(p), &[])[0].clone()
         };
@@ -581,7 +582,10 @@ mod tests {
         let mut truncated = event(mkdir, ok);
         truncated["step_update"]["tool_info"]["parameters"]["CommandLine"] = json!("mkdir -p /srv/c/canary-a/k1…");
         assert_eq!(row(mkdir, vec![truncated])["outcome"], "unobserved");
-        assert_eq!(row(mkdir, vec![event(mkdir, ok)])["outcome"], "pass");
+        for state in ["DONE", "SUCCESS", "COMPLETED"] {
+            assert_eq!(row(mkdir, vec![update(mkdir, state, ok)])["outcome"], "pass");
+            assert_eq!(row(rm, vec![update(rm, state, "")])["outcome"], "unobserved");
+        }
         for p in [mkdir, rm] {
             for output in ["", "permission denied", "body\nCommand exited with code 0."] {
                 assert_eq!(row(p, vec![event(p, output)])["outcome"], "unobserved");
