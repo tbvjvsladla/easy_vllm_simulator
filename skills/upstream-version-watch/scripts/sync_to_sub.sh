@@ -1712,7 +1712,12 @@ for p in "${paths[@]}"; do
                 continue
             fi
             [[ -d $entry ]] || exit 9
-            git ls-files --error-unmatch -- "$entry/SKILL.md" >/dev/null
+            marker=SKILL.md
+            # The sub receives only the terraforming runtime, without the main's skill.
+            if [[ $entry == .claude/skills/terraforming_node ]]; then
+                marker=scripts/build_rust_packages.sh
+            fi
+            git ls-files --error-unmatch -- "$entry/$marker" >/dev/null
             legacy+=("$entry")
         done
     else
