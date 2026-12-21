@@ -4,6 +4,7 @@ use agent_runtime_support::{
     yaml,
 };
 use role_contract::native_install::{fail, require};
+use role_contract::repo_input::RepoInput;
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -214,8 +215,8 @@ fn check_source(root: &Path, main: bool) -> io::Result<()> {
                 "--quiet",
                 "HEAD",
                 "--",
-                ".codex/config.toml",
-                ".codex/rules/main.rules",
+                RepoInput::node_installed(".codex/config.toml").rel,
+                RepoInput::node_installed(".codex/rules/main.rules").rel,
             ],
         )?;
         for name in ["agy-settings", "agy-hooks"] {
@@ -254,7 +255,10 @@ fn plan(root: &Path, managed: &Path, stage: String, show: bool) -> io::Result<Pl
     let rules = if main { "main.rules" } else { "sub.rules" };
     for (active, source) in [
         (".claude/settings.local.json", "settings.local.json"),
-        (".codex/config.toml", "codex/config.toml"),
+        (
+            RepoInput::node_installed(".codex/config.toml").rel,
+            "codex/config.toml",
+        ),
         (
             &format!(".codex/rules/{rules}"),
             &format!("codex/rules/{rules}"),
@@ -325,7 +329,7 @@ fn plan(root: &Path, managed: &Path, stage: String, show: bool) -> io::Result<Pl
         let current = read(&path, owner(&path))?;
         let receipt = records.join(rel);
         let previous = read(&receipt, uid())?;
-        let record = if main && !active.starts_with(".codex/") {
+        let record = if main && !active.starts_with(RepoInput::node_installed(".codex/").rel) {
             desired.clone()
         } else {
             head.clone()
@@ -394,7 +398,9 @@ fn plan(root: &Path, managed: &Path, stage: String, show: bool) -> io::Result<Pl
                     }
                     other => other.clone(),
                 };
-                if old.as_ref() == Some(c) && !(main && active.starts_with(".codex/")) {
+                if old.as_ref() == Some(c)
+                    && !(main && active.starts_with(RepoInput::node_installed(".codex/").rel))
+                {
                     "update"
                 } else {
                     conflict = true;
